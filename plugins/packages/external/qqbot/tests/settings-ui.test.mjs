@@ -18,7 +18,7 @@ function fixture(options = {}) {
       service: { status: config.listenerEnabled ? "ready" : "stopped", sessionId: "", lastError: "", receivedCount: 0 },
       queue: { size: 0, capacity: 200 }, autoReply: { config: config.autoReply, running, lastError: "", bindings: {}, repliedCount: 0 } });
   }
-  const screen = load("ui/settings.ui", { ToolPkg: { ipc: { async call(channel, request) {
+  const screen = load("ui/settings.ui", { getLang: () => options.lang ?? "zh-CN", ToolPkg: { ipc: { async call(channel, request) {
     assert.equal(channel, "qqbot.service"); requests.push(plain(request));
     if (request.action === "status") {
       if (++reads === 1 && options.failFirstLoad) throw new Error("offline");
@@ -210,4 +210,16 @@ test("group context, listening and reply trigger controls persist without starti
  await f.find("groupReplyMode").props.onClick(2);await f.click("saveReplies");
  assert.equal(f.config.autoReply.groupReplyMode,"ai");
  assert.match(f.text(),/AI 判断是否接话/);
+});
+
+test("non-Chinese locales render English UI text instead of Chinese",async()=>{
+ const f=fixture({lang:"en"});await f.initialize();
+ const rendered=f.text();
+ assert.match(rendered,/QQ Bot/);
+ assert.match(rendered,/1\. Connect QQ/);
+ assert.match(rendered,/2\. Set up replies/);
+ assert.match(rendered,/Reply only when mentioned/);
+ assert.doesNotMatch(rendered,/QQ 机器人/);
+ assert.doesNotMatch(rendered,/接入 QQ/);
+ assert.doesNotMatch(rendered,/仅被 @ 时回复/);
 });
