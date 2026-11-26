@@ -44,7 +44,7 @@ function runtime(options = {}) {
     return { outcome: { type: "committed", status: "completed" } };
   } }, System: { async toast(message) { toasts.push(message); } } };
   const PluginConfig = { async use(name, defaults) { if (!configs.has(name)) configs.set(name, defaults); return configs.get(name); }, async flush() {} };
-  load("main", { ToolPkg, Tools, PluginConfig, ...time }).registerToolPkg();
+  load("main", { ToolPkg, Tools, PluginConfig, getLang: () => options.lang ?? "zh-CN", ...time }).registerToolPkg();
   return { handlers, apis, time, configs, requests, toasts, bindings,
     admin: request => channels.get("waifu.settings")(request),
     async enable(changes = {}) {
@@ -81,6 +81,7 @@ test("ordinary Waifu starts disabled and its switch is bound to the actual chara
   assert.equal(await r.handlers.response(response("started")), true);
   assert.equal(await r.handlers.response(response("started", "", "bob")), false);
   const menu = await r.handlers.menu({ eventPayload: { action: "create", chatId: "alice" } });
+  assert.equal(menu.toggles[0].title, "Waifu 模式");
   assert.equal(menu.toggles[0].isChecked, true);
 });
 
@@ -274,6 +275,17 @@ test("native settings restore role cards, direct switches and sliders without pr
   const emojiNodes = nodes(tree);
   assert.ok(emojiNodes.some(node => node.type === "Image"));
   assert.ok(emojiNodes.some(node => node.props.text === "从设备导入图片"));
+});
+
+
+test("non-Chinese locales render English Waifu settings text instead of Chinese", async () => {
+  const r = runtime({ lang: "en" }), ctx = context();
+  let tree = r.handlers.screen(ctx); await tree.props.onLoad(); tree = r.handlers.screen(ctx);
+  const all = nodes(tree), texts = all.map(node => node.props.text).filter(Boolean);
+  for (const label of ["Waifu Mode", "Bind to a character card", "Merged sending", "Typing speed", "Custom Waifu prompt", "Manage custom stickers", "Selfie"]) assert.ok(texts.includes(label), label);
+  assert.ok(!texts.some(text => /Waifu 模式|绑定到角色卡|合并发送|打字速度|自定义 Waifu 提示词|管理自定义表情包/.test(text)));
+  const menu = await r.handlers.menu({ eventPayload: { action: "create", chatId: "alice" } });
+  assert.equal(menu.toggles[0].title, "Waifu Mode");
 });
 
 
