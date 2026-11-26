@@ -12,7 +12,7 @@ const sourceRoot = fileURLToPath(new URL("../src/", import.meta.url));
 /** Executes actual package TypeScript as isolated CommonJS modules, with explicit host boundaries supplied by each test. */
 export function modules(globals = {}, prepareModule = /** Preserves ordinary source modules before their test execution. */ source => source) {
   const cache = new Map();
-  const sandbox = vm.createContext({ console, setTimeout, clearTimeout, AbortController, ...globals });
+  const sandbox = vm.createContext({ console, setTimeout, clearTimeout, AbortController, getLang: () => "zh-CN", ...globals });
   /** Loads one exact relative source path without reading stale production dist artifacts. */
   function load(name, parent = resolve(sourceRoot, "entry.ts")) {
     const file = resolve(dirname(parent), name.replace(/\.js$/, "") + ".ts");
