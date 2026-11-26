@@ -59,8 +59,8 @@ export async function toolRuntime(io) {
 }
 
 /** Runs the workbench through the production Compose compiler and streamed-tree protocol. */
-export async function screen(io, state = {}, toolCall = async () => { throw new Error('Unexpected tool call'); }) {
-  const context = vm.createContext({ console, Tools: io.tools, module: { exports: {} }, toolCall });
+export async function screen(io, state = {}, toolCall = async () => { throw new Error('Unexpected tool call'); }, lang = 'zh-CN') {
+  const context = vm.createContext({ console, Tools: io.tools, module: { exports: {} }, toolCall, getLang: () => lang });
   vm.runInContext(readSdkScript('ToolPkgComposeDslBridge.rs'), context);
   vm.runInContext(wrapComposeScript(await bundle('../src/ui/workbench.ui.ts')), context);
   const fixture = composeStreamFixture(context);

@@ -2,12 +2,12 @@ import type { Provider, ProviderId, ImageRequest, VideoRequest } from './model';
 
 export const PACKAGE_NAME = 'image_workbench';
 export const PROVIDERS: Provider[] = [
-  { id: 'openai', title: 'OpenAI', description: 'OpenAI 与兼容图像接口', model: 'gpt-image-1', apiKey: 'OPENAI_API_KEY', endpointKey: 'OPENAI_API_BASE_URL', endpoint: 'https://api.openai.com', options: ['size'] },
-  { id: 'qwen', title: '通义千问', description: '百炼 / 通义万相，支持负面提示词', model: 'qwen-image-plus', apiKey: 'DASHSCOPE_API_KEY', endpointKey: 'DASHSCOPE_API_BASE_URL', endpoint: 'https://dashscope.aliyuncs.com', options: ['size', 'count', 'negative_prompt', 'optimize_prompt', 'watermark'] },
-  { id: 'zhipu', title: '智谱', description: 'GLM Image 图像生成', model: 'glm-image', apiKey: 'ZHIPU_API_KEY', options: ['size'] },
-  { id: 'xai', title: 'xAI / Grok', description: '图像生成，也可切换到视频', model: 'grok-2-image-1212', apiKey: 'XAI_API_KEY', options: ['size'] },
-  { id: 'minimax', title: 'MiniMax', description: '文生图、参考图与批量生成', model: 'image-01', apiKey: 'MINIMAX_API_KEY', endpointKey: 'MINIMAX_API_BASE_URL', endpoint: 'https://api.minimaxi.com', options: ['size', 'aspect_ratio', 'count', 'optimize_prompt', 'watermark', 'seed', 'reference_images'] },
-  { id: 'nanobanana', title: 'Nano Banana', description: 'Grsai 接口，支持参考图与高分辨率', model: 'nano-banana-pro', apiKey: 'NANOBANANA_API_KEY', endpointKey: 'NANOBANANA_API_BASE_URL', endpoint: 'https://grsai.dakka.com.cn', options: ['aspect_ratio', 'resolution', 'reference_images'] },
+  { id: 'openai', title: 'OpenAI', titleEn: 'OpenAI', description: 'OpenAI 与兼容图像接口', descriptionEn: 'OpenAI and compatible image endpoints', model: 'gpt-image-1', apiKey: 'OPENAI_API_KEY', endpointKey: 'OPENAI_API_BASE_URL', endpoint: 'https://api.openai.com', options: ['size'] },
+  { id: 'qwen', title: '通义千问', titleEn: 'Qwen', description: '百炼 / 通义万相，支持负面提示词', descriptionEn: 'Bailian / Tongyi Wanxiang; supports negative prompts', model: 'qwen-image-plus', apiKey: 'DASHSCOPE_API_KEY', endpointKey: 'DASHSCOPE_API_BASE_URL', endpoint: 'https://dashscope.aliyuncs.com', options: ['size', 'count', 'negative_prompt', 'optimize_prompt', 'watermark'] },
+  { id: 'zhipu', title: '智谱', titleEn: 'Zhipu', description: 'GLM Image 图像生成', descriptionEn: 'GLM Image generation', model: 'glm-image', apiKey: 'ZHIPU_API_KEY', options: ['size'] },
+  { id: 'xai', title: 'xAI / Grok', titleEn: 'xAI / Grok', description: '图像生成，也可切换到视频', descriptionEn: 'Image generation; can also switch to video', model: 'grok-2-image-1212', apiKey: 'XAI_API_KEY', options: ['size'] },
+  { id: 'minimax', title: 'MiniMax', titleEn: 'MiniMax', description: '文生图、参考图与批量生成', descriptionEn: 'Text-to-image, reference images and batch generation', model: 'image-01', apiKey: 'MINIMAX_API_KEY', endpointKey: 'MINIMAX_API_BASE_URL', endpoint: 'https://api.minimaxi.com', options: ['size', 'aspect_ratio', 'count', 'optimize_prompt', 'watermark', 'seed', 'reference_images'] },
+  { id: 'nanobanana', title: 'Nano Banana', titleEn: 'Nano Banana', description: 'Grsai 接口，支持参考图与高分辨率', descriptionEn: 'Grsai endpoint; supports reference images and high resolution', model: 'nano-banana-pro', apiKey: 'NANOBANANA_API_KEY', endpointKey: 'NANOBANANA_API_BASE_URL', endpoint: 'https://grsai.dakka.com.cn', options: ['aspect_ratio', 'resolution', 'reference_images'] },
 ];
 
 /** Resolves a provider by its exact public identifier. */
