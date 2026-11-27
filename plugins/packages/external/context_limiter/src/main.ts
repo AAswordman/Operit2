@@ -9,6 +9,11 @@ import {
   TOGGLE_IDS,
 } from "./constants";
 
+/** Selects user-facing text using the host locale; the Chinese entry keeps the original wording. */
+function text(zh: string, en: string): string {
+  return getLang().startsWith("zh") ? zh : en;
+}
+
 function readEnv(key: (typeof ENV_KEYS)[keyof typeof ENV_KEYS]): string {
   if (typeof getEnv !== "function") {
     return "";
@@ -89,17 +94,17 @@ export async function onInputMenuToggle(
         {
           id: TOGGLE_IDS.limiter,
           icon: "layers_outlined",
-          title: "楼层限制器",
+          title: text("楼层限制器", "Context limiter"),
           description: limiterEnabled
-            ? `已开启 · 保留最近 ${floorLimit} 层`
-            : "已关闭",
+            ? text(`已开启 · 保留最近 ${floorLimit} 层`, `On · keeping the latest ${floorLimit} turns`)
+            : text("已关闭", "Off"),
           isChecked: limiterEnabled,
         },
         {
           id: TOGGLE_IDS.adjust,
           icon: "format_list_numbered",
-          title: `调节楼层数 ▶ ${floorLimit}`,
-          description: `点击切换: ${FLOOR_OPTIONS.join("/")}`,
+          title: text(`调节楼层数 ▶ ${floorLimit}`, `Adjust turn count ▶ ${floorLimit}`),
+          description: text(`点击切换: ${FLOOR_OPTIONS.join("/")}`, `Tap to cycle: ${FLOOR_OPTIONS.join("/")}`),
           isChecked: true,
         },
       ],
