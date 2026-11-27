@@ -1,5 +1,5 @@
 import type { ComposeDslContext, ComposeNode } from "../../../../types/compose-dsl";
-import { CHANNEL, DEFAULTS, LABELS, MIN_WIDTH, MAX_WIDTH, petCaption, taskProgress, selectView, type Request, type Status, type Settings, type View } from "./model";
+import { CHANNEL, DEFAULTS, LABELS, localized, MIN_WIDTH, MAX_WIDTH, petCaption, taskProgress, selectView, type Request, type Status, type Settings, type View } from "./model";
 
 /** Sends UI operations to the main runtime instead of maintaining per-window task state. */
 function call(request: Request): Promise<Status> { return ToolPkg.ipc.call<Request, Status>(CHANNEL, request, { targetRuntime: "main" }); }
@@ -17,7 +17,7 @@ export function petScreen(ctx: ComposeDslContext): ComposeNode {
   }
   return ctx.UI.Column({ fillMaxSize: true, horizontalAlignment: "center", spacing: 0 }, [
     ctx.UI.Image({ key: "task-cat", uri: sprite, animationKey: `${view.mood}:${view.sequence}`, contentScale: "fit", fillMaxWidth: true, weight: 1,
-      contentDescription: `${LABELS[view.mood]}，点击查看任务，按住拖动`, modifier: ctx.Modifier.tapGestures({ onTap: open }) }),
+      contentDescription: localized(`${LABELS[view.mood]}，点击查看任务，按住拖动`, `${LABELS[view.mood]}. Tap to view tasks; press and hold to drag`), modifier: ctx.Modifier.tapGestures({ onTap: open }) }),
     ctx.UI.Box({ height: 32, fillMaxWidth: true, contentAlignment: "center", modifier: ctx.Modifier.tapGestures({ onTap: open }) }, [
       ctx.UI.Column({ fillMaxWidth: true, horizontalAlignment: "center", spacing: 0,
         modifier: ctx.Modifier.background("#D91B3144", { type: "rounded", cornerRadius: 8 }).padding(3) }, [
@@ -49,31 +49,31 @@ export function detailsScreen(ctx: ComposeDslContext): ComposeNode {
     UI.Column({ fillMaxSize: true, padding: 16, spacing: 10 }, [
       UI.Row({ fillMaxWidth: true, verticalAlignment: "center" }, [
         UI.Text({ text: LABELS[view.mood], style: "titleLarge", weight: 1 }),
-        UI.TextButton({ text: "收起", enabled: !busy, onClick: () => act({ kind: "closeDetails" }) }),
+        UI.TextButton({ text: localized("收起", "Collapse"), enabled: !busy, onClick: () => act({ kind: "closeDetails" }) }),
       ]),
       UI.ScrollArea({ weight: 1, fillMaxWidth: true }, [UI.Column({ fillMaxWidth: true, spacing: 10 }, [
         UI.Text({ text: view.message, style: "bodyMedium" }),
         ...(request ? [
-          UI.Text({ text: `${view.approvals.length} 项待批准`, color: colors.primary }),
+          UI.Text({ text: `${view.approvals.length} ${localized("项待批准", "pending approvals")}`, color: colors.primary }),
           UI.Text({ text: request.description, style: "titleMedium" }),
           UI.Text({ text: request.tool.name, style: "labelLarge" }),
           ...request.tool.parameters.map(parameter => UI.Column({ fillMaxWidth: true, spacing: 3 }, [
             UI.Text({ text: parameter.name, color: colors.primary }), UI.Text({ text: parameter.value, style: "bodySmall" }),
           ])),
         ] : view.tasks.map(task => UI.Column({ fillMaxWidth: true, spacing: 4 }, [
-          UI.Text({ text: task.title || "当前任务", style: "titleSmall", maxLines: 2 }),
+          UI.Text({ text: task.title || localized("当前任务", "Current task"), style: "titleSmall", maxLines: 2 }),
           UI.Text({ text: taskProgress(task), style: "bodyMedium" }),
           ...(task.state === "error" && task.message ? [UI.Text({ text: task.message, color: colors.error })] : []),
-          UI.TextButton({ text: "切换到此对话", enabled: !busy, onClick: () => act({ kind: "switchChat", chatId: task.chatId }) }),
+          UI.TextButton({ text: localized("切换到此对话", "Switch to this chat"), enabled: !busy, onClick: () => act({ kind: "switchChat", chatId: task.chatId }) }),
         ]))),
       ])]),
       ...(error ? [UI.Text({ text: error, color: colors.error, maxLines: 3 })] : []),
       ...(request ? [UI.Row({ fillMaxWidth: true, spacing: 8 }, [
-        UI.Button({ text: "拒绝", weight: 1, enabled: !busy, onClick: () => act({ kind: "respond", chatId: request.chatId, requestId: request.requestId, decision: "deny" }) }),
-        UI.Button({ text: "允许一次", weight: 1, enabled: !busy, onClick: () => act({ kind: "respond", chatId: request.chatId, requestId: request.requestId, decision: "allow" }) }),
+        UI.Button({ text: localized("拒绝", "Deny"), weight: 1, enabled: !busy, onClick: () => act({ kind: "respond", chatId: request.chatId, requestId: request.requestId, decision: "deny" }) }),
+        UI.Button({ text: localized("允许一次", "Allow once"), weight: 1, enabled: !busy, onClick: () => act({ kind: "respond", chatId: request.chatId, requestId: request.requestId, decision: "allow" }) }),
       ])] : []),
-      ...(view.chatId ? [UI.TextButton({ text: "切换到对应对话", enabled: !busy, onClick: () => act({ kind: "switchChat", chatId: view.chatId }) })] : []),
-      UI.TextButton({ text: "隐藏任务猫", enabled: !busy, onClick: () => act({ kind: "hide" }) }),
+      ...(view.chatId ? [UI.TextButton({ text: localized("切换到对应对话", "Switch to chat"), enabled: !busy, onClick: () => act({ kind: "switchChat", chatId: view.chatId }) })] : []),
+      UI.TextButton({ text: localized("隐藏任务猫", "Hide task cat"), enabled: !busy, onClick: () => act({ kind: "hide" }) }),
     ]),
   ]);
 }
@@ -85,7 +85,7 @@ export function settingsScreen(ctx: ComposeDslContext): ComposeNode {
   const [ready, setReady] = ctx.useState("ready", false);
   const [busy, setBusy] = ctx.useState("busy", false);
   const running = ctx.useRef("running", false);
-  const [status, setStatus] = ctx.useState("status", "正在读取状态…");
+  const [status, setStatus] = ctx.useState("status", localized("正在读取状态…", "Reading status…"));
   const [scope, setScope] = ctx.useState("scope", "");
   /** Applies a serialized command and refreshes controls from the main owner. */
   async function act(request: Request): Promise<void> {
@@ -93,8 +93,8 @@ export function settingsScreen(ctx: ComposeDslContext): ComposeNode {
     running.current = true; setBusy(true);
     try {
       const result = await call(request); setSettings(result.settings); setReady(true);
-      setScope(result.scope === "system" ? "系统悬浮 · 可显示在其他应用上方" : result.scope === "application" ? "应用内悬浮 · 离开 Operit 后不可见" : "当前宿主不支持悬浮窗");
-      setStatus(!result.permissionGranted ? "需要授予系统悬浮权限，授权返回后点击刷新。" : result.presentation === "shown" ? "任务猫已显示" : result.presentation === "unsupported" ? "当前宿主不支持悬浮窗" : "已就绪，将根据后台状态和设置显示");
+      setScope(result.scope === "system" ? localized("系统悬浮 · 可显示在其他应用上方", "System overlay · Can appear above other apps") : result.scope === "application" ? localized("应用内悬浮 · 离开 Operit 后不可见", "In-app overlay · Hidden after leaving Operit") : localized("当前宿主不支持悬浮窗", "Floating windows are unavailable on this host"));
+      setStatus(!result.permissionGranted ? localized("需要授予系统悬浮权限，授权返回后点击刷新。", "Grant the system overlay permission, then tap Refresh.") : result.presentation === "shown" ? localized("任务猫已显示", "Task cat is visible") : result.presentation === "unsupported" ? localized("当前宿主不支持悬浮窗", "Floating windows are unavailable on this host") : localized("已就绪，将根据后台状态和设置显示", "Ready; shown according to background state and settings"));
     } catch (error) { setStatus(error instanceof Error ? error.message : String(error)); }
     finally { running.current = false; setBusy(false); }
   }
@@ -109,23 +109,23 @@ export function settingsScreen(ctx: ComposeDslContext): ComposeNode {
       UI.Switch({ checked: settings[key], enabled: ready && !busy, onCheckedChange: value => act({ kind: "save", settings: { ...settings, [key]: value } }) })]);
   }
   return UI.LazyColumn({ fillMaxSize: true, padding: 20, spacing: 16, onLoad: () => act({ kind: "status" }) }, [
-    UI.Text({ text: "任务状态猫", style: "headlineMedium" }),
-    UI.Text({ text: "后台敲键盘，完成后休息；等待批准时抬爪，点击猫查看任务和审批。" }),
+    UI.Text({ text: localized("任务状态猫", "Task Status Cat"), style: "headlineMedium" }),
+    UI.Text({ text: localized("后台敲键盘，完成后休息；等待批准时抬爪，点击猫查看任务和审批。", "Types away in the background, then rests when done; raises a paw while awaiting approval. Tap the cat to view tasks and approvals.") }),
     UI.Text({ text: scope, style: "titleMedium" }), UI.Text({ text: status }),
     UI.FlowRow({ spacing: 8 }, [
-      UI.Button({ text: "显示任务猫", enabled: ready && settings.enabled && !busy, onClick: () => act({ kind: "show" }) }),
-      UI.TextButton({ text: "隐藏", enabled: ready && !busy, onClick: () => act({ kind: "hide" }) }),
-      UI.TextButton({ text: "授予系统悬浮权限", enabled: !busy, onClick: authorize }),
-      UI.TextButton({ text: "刷新", enabled: !busy, onClick: () => act({ kind: "status" }) }),
+      UI.Button({ text: localized("显示任务猫", "Show task cat"), enabled: ready && settings.enabled && !busy, onClick: () => act({ kind: "show" }) }),
+      UI.TextButton({ text: localized("隐藏", "Hide"), enabled: ready && !busy, onClick: () => act({ kind: "hide" }) }),
+      UI.TextButton({ text: localized("授予系统悬浮权限", "Grant system overlay permission"), enabled: !busy, onClick: authorize }),
+      UI.TextButton({ text: localized("刷新", "Refresh"), enabled: !busy, onClick: () => act({ kind: "status" }) }),
     ]),
-    toggle("enabled", "启用任务猫"), toggle("backgroundOnly", "只在 Operit 后台时显示"), toggle("keepIdle", "完成后保留空闲状态"),
-    UI.Text({ text: `大小 · ${settings.width} 逻辑像素` }),
+    toggle("enabled", localized("启用任务猫", "Enable task cat")), toggle("backgroundOnly", localized("只在 Operit 后台时显示", "Only show while Operit is in the background")), toggle("keepIdle", localized("完成后保留空闲状态", "Keep idle state after completion")),
+    UI.Text({ text: `${localized("大小", "Size")} · ${settings.width} ${localized("逻辑像素", "logical pixels")}` }),
     UI.Slider({ value: settings.width, min: MIN_WIDTH, max: MAX_WIDTH, divisions: (MAX_WIDTH - MIN_WIDTH) / 8,
       label: `${settings.width}`, enabled: ready && !busy,
       onValueChange: value => setSettings({ ...settings, width: Math.round(value) }),
       onValueChangeFinished: value => act({ kind: "save", settings: { ...settings, width: Math.round(value) } }) }),
-    UI.Text({ text: "按住拖动；点击查看详情。多任务共用一只猫，待批准请求优先显示。单次完成动作 3 秒后转入空闲。", style: "bodySmall" }),
-    UI.Text({ text: "Windows、macOS、Android、X11 使用系统悬浮能力；iOS、Web、OHOS、Wayland 当前只能在应用内显示。后台执行仍受宿主进程生命周期约束。", style: "bodySmall" }),
-    UI.Text({ text: "只保存六个无损透明动画 WebP，不携带序列图集和预览副本。", style: "bodySmall" }),
+    UI.Text({ text: localized("按住拖动；点击查看详情。多任务共用一只猫，待批准请求优先显示。单次完成动作 3 秒后转入空闲。", "Press and hold to drag; tap to view details. Multiple tasks share one cat, and pending approvals take priority. A single completed action returns to idle after 3 seconds."), style: "bodySmall" }),
+    UI.Text({ text: localized("Windows、macOS、Android、X11 使用系统悬浮能力；iOS、Web、OHOS、Wayland 当前只能在应用内显示。后台执行仍受宿主进程生命周期约束。", "Windows, macOS, Android and X11 use the system overlay; iOS, Web, OHOS and Wayland can only show it in-app. Background execution is still bound by the host process lifecycle."), style: "bodySmall" }),
+    UI.Text({ text: localized("只保存六个无损透明动画 WebP，不携带序列图集和预览副本。", "Stores only six lossless transparent animated WebPs, with no sprite sheets or preview copies."), style: "bodySmall" }),
   ]);
 }
