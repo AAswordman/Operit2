@@ -2,18 +2,23 @@ import type { ComposeDslContext, ComposeNode } from "../../../../../../types/com
 import {
   MODEL_SITES_ENV_KEY,
   MODEL_SITES_VIEWER_ROUTE,
-  getModelSitesByCategory,
-  type ModelSiteEntry,
+  getLocalizedSitesByCategory,
+  type LocalizedSite,
 } from "../../shared/site_catalog.js";
+
+/** Selects user-facing text using the host locale; the Chinese entry keeps the original wording. */
+function text(zh: string, en: string): string {
+  return getLang().startsWith("zh") ? zh : en;
+}
 
 function renderSiteCard(
   ctx: ComposeDslContext,
-  site: ModelSiteEntry
+  site: LocalizedSite
 ): ComposeNode {
   const { UI } = ctx;
   const colors = ctx.MaterialTheme.colorScheme;
 
-  const subtitle = [site.provider, site.requiresLogin ? "需登录" : "直达"]
+  const subtitle = [site.provider, site.requiresLogin ? text("需登录", "Sign-in required") : text("直达", "Direct link")]
     .filter(Boolean)
     .join(" · ");
   const tagLine = site.tags.slice(0, 3).join(" · ");
@@ -122,7 +127,7 @@ function renderSiteCard(
 function renderSection(
   ctx: ComposeDslContext,
   title: string,
-  sites: ModelSiteEntry[]
+  sites: LocalizedSite[]
 ): ComposeNode[] {
   const { UI } = ctx;
   const colors = ctx.MaterialTheme.colorScheme;
@@ -144,8 +149,8 @@ function renderSection(
 export default function Screen(ctx: ComposeDslContext): ComposeNode {
   const { UI } = ctx;
   const colors = ctx.MaterialTheme.colorScheme;
-  const domesticSites = getModelSitesByCategory("domestic");
-  const globalSites = getModelSitesByCategory("global");
+  const domesticSites = getLocalizedSitesByCategory("domestic");
+  const globalSites = getLocalizedSitesByCategory("global");
 
   return UI.LazyColumn(
     {
@@ -154,8 +159,8 @@ export default function Screen(ctx: ComposeDslContext): ComposeNode {
       spacing: 10,
     },
     [
-      ...renderSection(ctx, "国内站点", domesticSites),
-      ...renderSection(ctx, "国际站点", globalSites),
+      ...renderSection(ctx, text("国内站点", "Domestic sites"), domesticSites),
+      ...renderSection(ctx, text("国际站点", "Global sites"), globalSites),
     ]
   );
 }
