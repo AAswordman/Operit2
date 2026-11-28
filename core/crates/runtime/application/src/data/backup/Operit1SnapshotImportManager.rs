@@ -30,7 +30,7 @@ use uuid::Uuid;
 use crate::data::archive::ArchiveSource::ArchiveSource;
 use crate::data::backup::Operit1LmdbReader::visitLmdbRecords;
 use crate::data::backup::Operit1RoomSchemaMigration::{
-    prepareOperit1RoomImport, Operit1ToOperit2ChatArchiveBridge,
+    prepareOperit1RoomImport, Operit1RoomSchemaVersion,
 };
 use crate::data::backup::Operit1SnapshotArchive::{
     validateRelativePath, Operit1PreferenceValue, Operit1SnapshotArchive, Operit1SnapshotEntry,
@@ -686,7 +686,7 @@ impl Operit1SnapshotImportManager {
         parsed: &ParsedOperit1Snapshot,
         fileImportPlan: &SnapshotFileImportPlan,
     ) -> Result<(i32, i32, i32, i32), String> {
-        self.withStagedOperit1ChatDatabase(parsed, |connection, archiveBridge| {
+        self.withStagedOperit1ChatDatabase(parsed, |connection, sourceSchema| {
             let (totalChatCount, totalMessageCount) = operit1ChatDatabaseCounts(connection)?;
             let mut parsedMessageCount = 0usize;
             let mut parsedMessageProgressThrottle = Operit1SnapshotProgressThrottle::new();
@@ -708,8 +708,8 @@ impl Operit1SnapshotImportManager {
                     );
                 }
             };
-            let mut archive = buildChatArchiveFromOperit1ToOperit2DatabaseBridge(
-                archiveBridge,
+            let mut archive = buildChatArchiveFromOperit1Database(
+                sourceSchema,
                 connection,
                 fileImportPlan,
                 &mut onMessageParsed,
@@ -779,8 +779,8 @@ impl Operit1SnapshotImportManager {
     #[allow(non_snake_case)]
     /// Imports the OP1 v21 token ledger and pricing identities without deriving usage from chats.
     fn importTokenStatistics(&self, parsed: &ParsedOperit1Snapshot) -> Result<(i32, i32), String> {
-        self.withStagedOperit1ChatDatabase(parsed, |connection, bridge| {
-            if bridge != Operit1ToOperit2ChatArchiveBridge::Operit1RoomV21ToOperit2SqliteV30 {
+        self.withStagedOperit1ChatDatabase(parsed, |connection, sourceSchema| {
+            if sourceSchema != Operit1RoomSchemaVersion::V21 {
                 return Ok((0, 0));
             }
             let usageRows = connection
@@ -959,13 +959,13 @@ impl Operit1SnapshotImportManager {
         operation()
     }
 
-    /// Stages, normalizes, opens, and removes the Operit1 chat database for one operation.
+    /// Stages, validates, opens, and removes the Operit1 chat database for one operation.
     fn withStagedOperit1ChatDatabase<T>(
         &self,
         parsed: &ParsedOperit1Snapshot,
         operation: impl FnOnce(
             &mut dyn RuntimeSqliteConnection,
-            Operit1ToOperit2ChatArchiveBridge,
+            Operit1RoomSchemaVersion,
         ) -> Result<T, String>,
     ) -> Result<T, String> {
         self.withStagedArchiveEntry(
@@ -987,8 +987,8 @@ impl Operit1SnapshotImportManager {
                                     .sqliteHost
                                     .openSqliteDatabase(OPERIT1_SNAPSHOT_SQLITE_INSPECTION_PATH)
                                     .map_err(|error| error.to_string())?;
-                                let archiveBridge = prepareOperit1RoomImport(connection.as_mut())?;
-                                operation(connection.as_mut(), archiveBridge)
+                                let sourceSchema = prepareOperit1RoomImport(connection.as_mut())?;
+                                operation(connection.as_mut(), sourceSchema)
                             },
                         )
                     },

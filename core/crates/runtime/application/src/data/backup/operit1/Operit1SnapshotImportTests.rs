@@ -296,7 +296,7 @@ fn memory_space_import_preserves_fixed_bindings_without_registry_metadata() {
     writeArchiveEntryToStorage(host.as_ref(), &parsed, &entry, "runtime/orphan.mdb").unwrap();
     let mut connection = TestSqliteConnection::open(&fixture.databasePath);
     let bridge = prepareOperit1RoomImport(&mut connection).unwrap();
-    let archive = buildChatArchiveFromOperit1ToOperit2DatabaseBridge(bridge, &mut connection,
+    let archive = buildChatArchiveFromOperit1Database(bridge, &mut connection,
         &SnapshotFileImportPlan::new(), &mut |_| {}).unwrap();
     assert!(buildOperit1PluginMemoryRecords(host.as_ref(), "runtime/orphan.mdb",
         parsed.archive.entries[&entry].uncompressedSize, "shared:orphan", &SnapshotFileImportPlan::new(),
@@ -580,7 +580,7 @@ fn model_binding_import_rejects_snapshots_without_any_models() {
     assert!(buildOperit2CharacterCards(&parsed, &SnapshotFileImportPlan::new()).unwrap_err().starts_with("Operit1 快照中没有配置任何模型"));
 }
 
-/// Executes the production source bridge and target projection using the same database bytes retained in the ZIP.
+/// Projects original Room rows into the current archive while preserving the source schema.
 fn verifySourceProjection(version: i32, expectedPinned: bool) {
     let fixture = completeSnapshotFixture(version);
     let parsed = ParsedOperit1Snapshot::fromSource(fixture.clone()).unwrap();
@@ -590,8 +590,12 @@ fn verifySourceProjection(version: i32, expectedPinned: bool) {
     let mut connection = TestSqliteConnection::open(&fixture.databasePath);
     let bridge = prepareOperit1RoomImport(&mut connection).unwrap();
     let mut messageCount = 0;
-    let archive = buildChatArchiveFromOperit1ToOperit2DatabaseBridge(bridge, &mut connection,
+    let archive = buildChatArchiveFromOperit1Database(bridge, &mut connection,
         &SnapshotFileImportPlan::new(), &mut |_| messageCount += 1).unwrap();
+    assert_eq!(archive.archiveType, ARCHIVE_TYPE);
+    assert_eq!(archive.formatVersion, CURRENT_FORMAT_VERSION);
+    let sourceVersion = connection.query("PRAGMA user_version", Vec::new()).unwrap();
+    assert_eq!(sourceVersion[0].valueAt(0).unwrap().asI64().unwrap(), i64::from(version));
     assert_eq!(operit1ChatDatabaseCounts(&mut connection).unwrap(), (1, 1));
     assert_eq!(messageCount, 1);
     assert_eq!(archive.chats.len(), 1);
@@ -629,7 +633,7 @@ fn room_v10_complete_snapshot_projects_chats_without_legacy_associations() { ver
 #[test]
 fn room_v20_complete_snapshot_projects_chats_without_legacy_associations() { verifySourceProjection(20, true); }
 
-/// Accepts the original v21 source version against the explicit new target schema without changing the source version.
+/// Projects the original v21 source into the current archive without changing the source version.
 #[test]
 fn room_v21_complete_snapshot_projects_chats_without_legacy_associations() { verifySourceProjection(21, true); }
 
@@ -678,7 +682,7 @@ fn importChatsWithWorkspacePaths(
     connection.executeBatch("DELETE FROM messages WHERE chatId = 'source-chat'; DELETE FROM chats WHERE id = 'source-chat';");
     let bridge = prepareOperit1RoomImport(&mut connection)?;
     let mut parsed = 0;
-    let archive = buildChatArchiveFromOperit1ToOperit2DatabaseBridge(
+    let archive = buildChatArchiveFromOperit1Database(
         bridge,
         &mut connection,
         &SnapshotFileImportPlan::new(),
@@ -1413,7 +1417,7 @@ fn archive_binding_migration_cleans_unresolved_references_without_replacing_them
             let fixture = completeSnapshotFixture(10);
             let mut connection = TestSqliteConnection::open(&fixture.databasePath);
             let bridge = prepareOperit1RoomImport(&mut connection).unwrap();
-            let mut archive = buildChatArchiveFromOperit1ToOperit2DatabaseBridge(
+            let mut archive = buildChatArchiveFromOperit1Database(
                 bridge,
                 &mut connection,
                 &SnapshotFileImportPlan::new(),
