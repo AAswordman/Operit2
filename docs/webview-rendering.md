@@ -38,6 +38,27 @@ browser. It retains a main-frame document-start script separately from user
 scripts, applies zoom to the current document, and restores preexisting inline
 root zoom when reset. Application zoom itself does not require page JavaScript.
 
+## JavaScript completion values
+
+`runJavaScriptReturningResult` and Compose DSL `evaluateJavascript` return Dart
+`null` for JavaScript `null`, `undefined` and void-function completions. Plugins
+can issue canvas updates and camera commands without appending a dummy value.
+The Apple host normalizes `FWFEvaluateJavaScriptError` only when its native
+`NSError` has domain `WKErrorDomain` and code
+`WKErrorCode.javaScriptResultTypeIsUnsupported`. WebKit uses that code for native
+completion values it cannot represent, including null/undefined on affected
+versions. Both iOS and macOS use the same normalization for calls with and
+without a result. The original script executes once, unchanged, through the
+native evaluator; page-owned `eval` and CSP do not participate in this path.
+JavaScript execution errors, other native errors and JSON serialization failures
+continue to reject the call.
+
+From `apps/flutter/app`:
+
+```powershell
+fvm flutter test --no-pub ../thirdparty/webview_flutter_wkwebview/test/javascript_result_test.dart
+```
+
 ## Android legacy WebView scripts
 
 Android checks the active provider's `DOCUMENT_START_SCRIPT` capability when

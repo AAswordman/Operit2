@@ -8,6 +8,7 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 
 import 'web_kit.g.dart';
+import 'webkit_constants.dart';
 
 /// Platform agnostic native WebView.
 ///
@@ -111,17 +112,31 @@ class PlatformWebView {
     throw UnimplementedError('${webView.runtimeType} is not supported.');
   }
 
-  /// Evaluates the specified JavaScript string.
+  /// Evaluates once and normalizes unsupported native completions to null.
+  ///
+  /// WebKit can report null/undefined completions as an unsupported result.
+  /// Execution errors and failures to serialize a returned value still reject.
   Future<Object?> evaluateJavaScript(String javaScriptString) async {
     final WKWebView webView = nativeWebView;
     final Object? result;
-    switch (webView) {
-      case UIViewWKWebView():
-        result = await webView.evaluateJavaScript(javaScriptString);
-      case NSViewWKWebView():
-        result = await webView.evaluateJavaScript(javaScriptString);
-      default:
-        throw UnimplementedError('${webView.runtimeType} is not supported.');
+    try {
+      switch (webView) {
+        case UIViewWKWebView():
+          result = await webView.evaluateJavaScript(javaScriptString);
+        case NSViewWKWebView():
+          result = await webView.evaluateJavaScript(javaScriptString);
+        default:
+          throw UnimplementedError('${webView.runtimeType} is not supported.');
+      }
+    } on PlatformException catch (exception) {
+      final details = exception.details;
+      if (exception.code == 'FWFEvaluateJavaScriptError' &&
+          details is NSError &&
+          details.domain == 'WKErrorDomain' &&
+          details.code == WKErrorCode.javaScriptResultTypeIsUnsupported) {
+        return null;
+      }
+      rethrow;
     }
     final envelope = jsonDecode(result as String) as Map<String, dynamic>;
     return envelope['value'];

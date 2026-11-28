@@ -628,19 +628,7 @@ class WebKitWebViewController extends PlatformWebViewController {
 
   @override
   Future<void> runJavaScript(String javaScript) async {
-    try {
-      await _webView.evaluateJavaScript(javaScript);
-    } on PlatformException catch (exception) {
-      // WebKit will throw an error when the type of the evaluated value is
-      // unsupported. This also goes for `null` and `undefined` on iOS 14+. For
-      // example, when running a void function. For ease of use, this specific
-      // error is ignored when no return value is expected.
-      final Object? details = exception.details;
-      if (details is! NSError ||
-          details.code != WKErrorCode.javaScriptResultTypeIsUnsupported) {
-        rethrow;
-      }
-    }
+    await _webView.evaluateJavaScript(javaScript);
   }
 
   @override

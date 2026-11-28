@@ -52,6 +52,7 @@ test("graph waits for late host installation and loads once across interface ref
   const runtime = source.match(/return '''([\s\S]*?)''';/)[1]
     .replaceAll("$hiddenBridgeNameJson", JSON.stringify("__ComposeDslWebViewHostBridge__"))
     .replaceAll("$channelNameJson", JSON.stringify("__ComposeDslWebViewHostBridgeChannel__"))
+    .replaceAll("$scrollScript", "")
     .replaceAll("$interfacesJson", JSON.stringify({ MemoryGraphHost: ["load", "select"] }));
   const data = fixture();
   await p.evaluate(display => {
