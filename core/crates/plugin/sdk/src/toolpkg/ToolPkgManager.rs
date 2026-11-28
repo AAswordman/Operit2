@@ -481,12 +481,12 @@ impl ToolPkgManager {
         packageName: &str,
         enabledPackageNames: &[String],
     ) -> bool {
-        let hasExclusions = self.containers.read().expect("toolpkg container runtime lock poisoned")
-            .values().any(|runtime| !runtime.suspends.is_empty()
-                && container_activated(runtime, |name| enabledPackageNames.iter().any(|enabled| enabled == name)));
-        if !hasExclusions { return self.isRequestedToolPkgContainer(packageName, enabledPackageNames); }
-        self.getEnabledToolPkgContainerRuntimes(enabledPackageNames)
-            .iter().any(|runtime| runtime.packageName == packageName.trim())
+        let containers = self.containers.read().expect("toolpkg container runtime lock poisoned");
+        let noSuspensions = BTreeSet::new();
+        let suspended = containers.values().filter(|runtime| !runtime.suspends.is_empty()
+            && Self::containerEnabled(&containers, &runtime.packageName, enabledPackageNames, &noSuspensions))
+            .flat_map(|runtime| runtime.suspends.iter().map(String::as_str)).collect();
+        Self::containerEnabled(&containers, packageName, enabledPackageNames, &suspended)
     }
 
     /// Checks requested activation and prerequisites before applying environment exclusions.
@@ -497,8 +497,20 @@ impl ToolPkgManager {
         enabledPackageNames: &[String],
     ) -> bool {
         let containers = self.containers.read().expect("toolpkg container runtime lock poisoned");
+        Self::containerEnabled(&containers, packageName, enabledPackageNames, &BTreeSet::new())
+    }
+
+    /// Checks one borrowed dependency tree without cloning scripts or constructing catalog diagnostics.
+    #[allow(non_snake_case)]
+    fn containerEnabled(
+        containers: &BTreeMap<String, ToolPkgContainerRuntime>,
+        packageName: &str,
+        enabledPackageNames: &[String],
+        suspended: &BTreeSet<&str>,
+    ) -> bool {
         let Some(owner) = containers.get(packageName.trim()) else { return false; };
-        let activated = |runtime| container_activated(runtime, |name| enabledPackageNames.iter().any(|enabled| enabled == name));
+        let activated = |runtime: &ToolPkgContainerRuntime| !suspended.contains(runtime.packageName.as_str())
+            && container_activated(runtime, |name| enabledPackageNames.iter().any(|enabled| enabled == name));
         if !activated(owner) { return false; }
         if owner.requires.is_empty() { return true; }
 
@@ -1912,14 +1924,18 @@ mod tests {
         assert_eq!(manager.getEnabledToolPkgContainerRuntimes(&requested).len(), 4);
     }
 
+    /// Checks admission against the complete catalog for every activation combination.
     #[test]
     fn owner_admission_matches_catalog_with_each_activation_combination() {
         let manager = dependency_manager(&[("a", &["b", "c"]), ("b", &["d"]), ("c", &["d"]),
-            ("d", &[]), ("cycle", &["cycle"]), ("missing", &["absent"])]);
+            ("d", &[]), ("cycle", &["cycle"]), ("missing", &["absent"]),
+            ("coding", &["c"]), ("other", &[])]);
         manager.containers.write().unwrap().get_mut("d").unwrap().subpackages.push(ToolPkgSubpackageRuntime {
             packageName: "child".into(), containerPackageName: "d".into(), ..Default::default()
         });
-        let names = ["a", "b", "c", "d", "cycle", "missing", "child"];
+        manager.containers.write().unwrap().get_mut("coding").unwrap().suspends = vec!["d".into()];
+        manager.containers.write().unwrap().get_mut("other").unwrap().suspends = vec!["coding".into()];
+        let names = ["a", "b", "c", "d", "cycle", "missing", "child", "coding", "other"];
         for mask in 0..1 << names.len() {
             let enabled = names.iter().enumerate().filter(|(index, _)| mask & (1 << index) != 0)
                 .map(|(_, name)| (*name).into()).collect::<Vec<_>>();
@@ -1929,6 +1945,40 @@ mod tests {
                     active.iter().any(|runtime| runtime.packageName == name), "{name}, {enabled:?}");
             }
         }
+    }
+
+    /// Measures the former catalog-cloning admission path with realistic owned hook payloads.
+    #[test]
+    #[ignore = "manual admission performance comparison"]
+    fn owner_admission_payload_benchmark() {
+        let manager = dependency_manager(&[("coding", &[]), ("characters", &[]), ("review", &[])]);
+        {
+            let mut containers = manager.containers.write().unwrap();
+            containers.get_mut("coding").unwrap().suspends = vec!["characters".into()];
+            let template = containers.get("review").unwrap().clone();
+            for index in 0..40 {
+                let mut runtime = template.clone();
+                runtime.packageName = format!("plugin-{index}");
+                runtime.messageProcessingPlugins.push(crate::toolpkg::ToolPkgParser::ToolPkgFunctionHookRuntime {
+                    id: "display".into(), function: "display".into(),
+                    functionSource: Some("x".repeat(128 * 1024)),
+                });
+                containers.insert(runtime.packageName.clone(), runtime);
+            }
+        }
+        let enabled = manager.getToolPkgContainerRuntimes().into_iter().map(|runtime| runtime.packageName).collect::<Vec<_>>();
+        let iterations = 1000;
+        let started = std::time::Instant::now();
+        for _ in 0..iterations {
+            assert!(std::hint::black_box(manager.getEnabledToolPkgContainerRuntimes(&enabled))
+                .iter().any(|runtime| runtime.packageName == "review"));
+        }
+        let previous = started.elapsed();
+        let started = std::time::Instant::now();
+        for _ in 0..iterations {
+            assert!(std::hint::black_box(manager.isEnabledToolPkgContainer("review", &enabled)));
+        }
+        eprintln!("ADMISSION_BENCH iterations={iterations} oldMs={:.3} newMs={:.3}", previous.as_secs_f64() * 1000.0, started.elapsed().as_secs_f64() * 1000.0);
     }
 
     /// Reports cycles, self-dependencies and missing prerequisites without activating their consumers.

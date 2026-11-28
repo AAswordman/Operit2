@@ -291,20 +291,25 @@ void main() {
   );
 
   testWidgets(
-    'top bar capsule collapses to minimal size when empty and caps long labels',
+    'top bar capsule keeps its bounds across short and long statuses on phones',
     (tester) async {
+      tester.view.physicalSize = const Size(320, 800);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
       final emptyBridge = _DeviceStatsBridge('')..maxContextTokens = 0;
       final processingState = ValueNotifier<InputProcessingState>(
         InputProcessingState.idle(),
       );
       addTearDown(processingState.dispose);
+      final capsule = find.byType(TopBarDynamicCapsule);
 
       await tester.pumpWidget(
         _app(emptyBridge, processingState: processingState),
       );
       await tester.pumpAndSettle();
-      final emptyWidth = tester.getSize(find.byType(TopBarDynamicCapsule)).width;
-      expect(emptyWidth, lessThan(64.0));
+      final initialBounds = tester.getRect(capsule);
+      expect(initialBounds.width, lessThan(120));
 
       final activeBridge = _DeviceStatsBridge('local')
         ..currentWindowSize = 200000;
@@ -312,20 +317,24 @@ void main() {
         _app(activeBridge, processingState: processingState),
       );
       await tester.pumpAndSettle();
-      final idleWidth = tester.getSize(find.byType(TopBarDynamicCapsule)).width;
-      expect(idleWidth, greaterThan(emptyWidth));
-      expect(idleWidth, lessThanOrEqualTo(208.0));
+      expect(tester.getRect(capsule), initialBounds);
 
-      processingState.value = InputProcessingState.executingTool(
-        toolName: 'very_long_remote_tool_name_for_overflow_cap_verification',
-      );
-      await tester.pump();
-      await tester.pump(const Duration(milliseconds: 300));
-      final longWidth = tester.getSize(find.byType(TopBarDynamicCapsule)).width;
-      expect(longWidth, greaterThan(idleWidth));
-      expect(longWidth, lessThanOrEqualTo(208.0));
+      for (final status in <InputProcessingState>[
+        InputProcessingState.receiving(message: ''),
+        InputProcessingState.executingTool(
+          toolName: 'very_long_remote_tool_name_for_overflow_cap_verification',
+        ),
+      ]) {
+        processingState.value = status;
+        await tester.pump();
+        expect(tester.getRect(capsule), initialBounds);
+        await tester.pump(const Duration(milliseconds: 300));
+        expect(tester.getRect(capsule), initialBounds);
+        expect(tester.takeException(), isNull);
+      }
       processingState.value = InputProcessingState.idle();
       await tester.pumpAndSettle();
+      expect(tester.getRect(capsule), initialBounds);
       await tester.pumpWidget(const SizedBox.shrink());
     },
   );

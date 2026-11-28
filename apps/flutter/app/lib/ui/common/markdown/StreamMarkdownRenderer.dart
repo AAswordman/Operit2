@@ -108,6 +108,10 @@ class _StreamMarkdownRendererState extends State<StreamMarkdownRenderer> {
   bool _streamDone = false;
   bool _streamDoneNotified = false;
   int _startGeneration = 0;
+  Stopwatch? _staticPreparation;
+  int _staticSplitMicros = 0;
+  int _staticNodesMicros = 0;
+  bool _staticCacheHit = false;
 
   @override
   void initState() {
@@ -166,9 +170,14 @@ class _StreamMarkdownRendererState extends State<StreamMarkdownRenderer> {
 
     final stream = widget.contentStream;
     _streamDone = stream == null;
+    _staticPreparation = stream == null ? (Stopwatch()..start()) : null;
+    _staticSplitMicros = 0;
+    _staticNodesMicros = 0;
+    _staticCacheHit = false;
     if (stream == null) {
       final cachedNodes = _staticMarkdownNodeCache.get(widget.content);
       if (cachedNodes != null) {
+        _staticCacheHit = true;
         _rendererState.reset();
         _streamDone = true;
         _rendererState.collectedContent.write(widget.content);
@@ -205,6 +214,7 @@ class _StreamMarkdownRendererState extends State<StreamMarkdownRenderer> {
     if (!mounted || generation != _startGeneration) {
       return;
     }
+    _staticSplitMicros = _staticPreparation!.elapsedMicroseconds;
     // Keep the live tree visible until the persisted source has been parsed.
     _rendererState.reset();
     for (final event in events) {
@@ -215,6 +225,8 @@ class _StreamMarkdownRendererState extends State<StreamMarkdownRenderer> {
     _rendererState.streamParsingCompletedSuccessfully = true;
     _synchronizeRenderNodes(isStreaming: false);
     _staticMarkdownNodeCache.put(content, _rendererState.renderNodes);
+    _staticNodesMicros =
+        _staticPreparation!.elapsedMicroseconds - _staticSplitMicros;
     for (var index = 0; index < _rendererState.renderNodes.length; index++) {
       _rendererState.nodeAnimationStates[_nodeKeyForIndex(_rendererId, index)] =
           true;
@@ -223,19 +235,31 @@ class _StreamMarkdownRendererState extends State<StreamMarkdownRenderer> {
     _notifyContentReady(generation);
   }
 
-  /// Reports static render readiness after its completed nodes have painted once.
+  /// Reports first paint and separates slow parser round trips from local preparation and layout.
   void _notifyContentReady(int generation) {
     final callback = widget.onContentReady;
-    if (callback == null) {
-      return;
-    }
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (!mounted ||
           generation != _startGeneration ||
           widget.contentStream != null) {
         return;
       }
-      callback();
+      final timer = _staticPreparation;
+      _staticPreparation = null;
+      if (timer != null &&
+          timer.elapsedMilliseconds >= 200 &&
+          ClientLogger.isInitialized) {
+        ClientLogger.v(
+          'chat_render.markdown rendererId=$_rendererId '
+          'chars=${widget.content.length} cacheHit=$_staticCacheHit '
+          'splitMs=${_staticSplitMicros ~/ 1000} '
+          'nodesMs=${_staticNodesMicros ~/ 1000} '
+          'toFirstPaintMs=${timer.elapsedMilliseconds}',
+          tag: 'ChatRenderTrace',
+          verboseLevel: VerboseLevel.level2,
+        );
+      }
+      callback?.call();
     });
   }
 

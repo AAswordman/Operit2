@@ -22,7 +22,11 @@ import 'package:operit2/l10n/generated/app_localizations.dart';
 import 'package:operit2/ui/common/markdown/StreamMarkdownRenderer.dart';
 import 'package:operit2/ui/features/chat/components/ChatArea.dart';
 import 'package:operit2/ui/features/chat/components/ChatMessageExtent.dart';
+import 'package:operit2/ui/features/chat/components/style/input/agent/AgentChatInputSection.dart';
+import 'package:operit2/ui/features/chat/components/workspace/ChatContextStatsTopBarButton.dart';
+import 'package:operit2/ui/features/chat/viewmodel/ChatViewModel.dart';
 import 'package:operit2/ui/theme/OperitTheme.dart';
+import 'chat_voice_input_session.dart';
 
 const _paragraph =
     '这是超长会话压力测试正文，包含中文与 English、**加粗文字**、'
@@ -38,13 +42,51 @@ String _content(int chars, String identity) {
 }
 
 /// Produces the canonical archive schema consumed by the production importer.
-Map<String, Object?> _archivedMessage(int index, String content) => {
+Map<String, Object?> _archivedMessage(
+  int index,
+  String content, {
+  int toolCount = 0,
+}) => {
   'baseMessage': {
     'sender': index.isEven ? 'user' : 'ai',
     'parts': [
+      if (index.isOdd)
+        for (var tool = 0; tool < toolCount; tool++) ...[
+          {
+            'partId': 'call-$tool',
+            'sequence': tool * 2,
+            'kind': 'tool_call',
+            'content': '',
+            'toolCallId': 'call-$tool',
+            'toolName': 'apply_file',
+            'attributes': {'path': 'src/file-$tool.dart'},
+          },
+          {
+            'partId': 'result-$tool',
+            'sequence': tool * 2 + 1,
+            'kind': 'tool_result',
+            'content': 'Applied file change',
+            'toolCallId': 'call-$tool',
+            'toolName': 'apply_file',
+            'attributes': {
+              'status': 'success',
+              'display': jsonEncode({
+                'label': {'en': 'Edit file', 'zh': '编辑文件'},
+                'resultRenderer': 'fileDiff',
+              }),
+              'result_data': jsonEncode({
+                'operation': {'path': 'src/file-$tool.dart'},
+                'diffContent': List.filled(
+                  80,
+                  '+added line\n-removed line',
+                ).join('\n'),
+              }),
+            },
+          },
+        ],
       {
         'partId': 'body',
-        'sequence': 0,
+        'sequence': toolCount * 2,
         'kind': 'markdown',
         'content': content,
         'toolCallId': null,
@@ -164,7 +206,11 @@ class _NativeRuntime {
         '$id-$index',
       );
       totalChars += content.length;
-      return _archivedMessage(index, content);
+      return _archivedMessage(
+        index,
+        content,
+        toolCount: id == 'two-tool-messages' ? 32 : 0,
+      );
     });
     final archive = jsonEncode({
       'archiveType': 'operit_chat_archive',
@@ -237,6 +283,46 @@ Future<Map<String, Object?>> runChatSwitchStress(
       frameTimings.addAll(timings);
   SchedulerBinding.instance.addTimingsCallback(collectTimings);
   final clients = native.clients;
+  await tester.runAsync(() async {
+    final manager = clients.application.packageManager();
+    await manager.getToolPkgPublicApiOwners(
+      apiName: 'chat.configuration.resolve',
+    );
+    final issues = await manager.getToolPkgLoadIssues();
+    expect(
+      issues,
+      isEmpty,
+      reason: 'All fixture plugins must load from the matching native bundle',
+    );
+    stdout.writeln(
+      'CHAT_STRESS_PLUGINS enabled=${await manager.getEnabledPackageNames()}',
+    );
+  });
+  final modelViewModel = ChatViewModel(bridge: clients.bridge);
+  final inputController = TextEditingController();
+  final inputFocus = FocusNode();
+  final voiceInput = createIdleVoiceInputSession();
+  if (const bool.fromEnvironment('OPERIT_CHAT_STRESS_CODING')) {
+    await tester.runAsync(() async {
+      final manager = clients.application.packageManager();
+      // Discovery waits for the production registry before applying this fixture's activation.
+      await manager.getToolPkgPublicApiOwners(
+        apiName: 'chat.configuration.resolve',
+      );
+      final enabled = await manager.getEnabledPackageNames();
+      await manager.setEnabledPackageNames(
+        packageNames: [...enabled, 'com.operit.coding_suite'],
+      );
+      expect(
+        await manager.getToolPkgPublicApiOwners(
+          apiName: 'chat.configuration.resolve',
+        ),
+        isEmpty,
+        reason:
+            'The coding fixture must suspend the character configuration owner',
+      );
+    });
+  }
   Uri? serviceUri;
   if (const bool.fromEnvironment('OPERIT_CHAT_STRESS_CPU_PROFILE')) {
     serviceUri = (await tester.runAsync(
@@ -244,6 +330,9 @@ Future<Map<String, Object?>> runChatSwitchStress(
     ))!.serverUri;
   }
   final cases = [
+    ('two-messages', 2, 2000, 2000),
+    ('two-dense-messages', 2, 20000, 20000),
+    ('two-tool-messages', 2, 2000, 2000),
     ('small', 20, 2000, 2000),
     ('history-200', 200, 2000, 2000),
     ('history-2000', 2000, 2000, 2000),
@@ -290,43 +379,67 @@ Future<Map<String, Object?>> runChatSwitchStress(
               },
               child: ValueListenableBuilder<(String, List<ChatMessage>)>(
                 valueListenable: data,
-                builder: (context, value, _) => ChatArea(
-                  messages: value.$2,
-                  currentChatId: value.$1,
-                  isLoading: false,
-                  errorMessage: null,
-                  scrollController: scroll,
-                  identityAvatarUri: null,
-                  clients: clients,
-                  packageManager: clients.application.packageManager(),
-                  autoScrollToBottomListenable: autoScroll,
-                  hasOlderDisplayHistory: true,
-                  hasNewerDisplayHistory: false,
-                  isLoadingDisplayWindow: false,
-                  loadLocatorEntries: (_, _) async => [],
-                  onRevealMessageForLocator: (_) async => false,
-                  onAutoScrollToBottomChanged: (value) =>
-                      autoScroll.value = value,
-                  onLoadOlderDisplayWindow: () async {},
-                  onLoadNewerDisplayWindow: () async {},
-                  onShowLatestDisplayWindow: () async {},
-                  onToggleFavoriteMessage: (_, _) async {},
-                  onDeleteMessage: (_) async {},
-                  onDeleteMessagesFrom: (_) async => true,
-                  onDeleteMessageVariant: (_, _) async {},
-                  onSelectMessageVariant: (_, _) async {},
-                  onRollbackToMessage: (_) {},
-                  onSelectMessageToEdit: (_) {},
-                  onRegenerateMessage: (_) async {},
-                  onInsertSummary: (_) {},
-                  onCreateBranch: (_) async {},
-                  onReplyToMessage: (_) {},
-                  onPlayVoice: (_) async {},
-                  onToggleMultiSelectMode: (_) {},
-                  onToggleMessageSelection: (_) {},
-                  onRefreshRequested: () async {},
-                  bottomContentInset: 0,
-                  splitMarkdownContent: split,
+                builder: (context, value, _) => Column(
+                  children: [
+                    if (value.$1 != 'empty')
+                      ChatContextStatsTopBarButton(
+                        viewModel: modelViewModel,
+                        currentChatId: value.$1,
+                      ),
+                    Expanded(
+                      child: ChatArea(
+                        messages: value.$2,
+                        currentChatId: value.$1,
+                        isLoading: false,
+                        errorMessage: null,
+                        scrollController: scroll,
+                        identityAvatarUri: null,
+                        clients: clients,
+                        packageManager: clients.application.packageManager(),
+                        autoScrollToBottomListenable: autoScroll,
+                        hasOlderDisplayHistory: true,
+                        hasNewerDisplayHistory: false,
+                        isLoadingDisplayWindow: false,
+                        loadLocatorEntries: (_, _) async => [],
+                        onRevealMessageForLocator: (_) async => false,
+                        onAutoScrollToBottomChanged: (value) =>
+                            autoScroll.value = value,
+                        onLoadOlderDisplayWindow: () async {},
+                        onLoadNewerDisplayWindow: () async {},
+                        onShowLatestDisplayWindow: () async {},
+                        onToggleFavoriteMessage: (_, _) async {},
+                        onDeleteMessage: (_) async {},
+                        onDeleteMessagesFrom: (_) async => true,
+                        onDeleteMessageVariant: (_, _) async {},
+                        onSelectMessageVariant: (_, _) async {},
+                        onRollbackToMessage: (_) {},
+                        onSelectMessageToEdit: (_) {},
+                        onRegenerateMessage: (_) async {},
+                        onInsertSummary: (_) {},
+                        onCreateBranch: (_) async {},
+                        onReplyToMessage: (_) {},
+                        onPlayVoice: (_) async {},
+                        onToggleMultiSelectMode: (_) {},
+                        onToggleMessageSelection: (_) {},
+                        onRefreshRequested: () async {},
+                        bottomContentInset: 0,
+                        splitMarkdownContent: split,
+                      ),
+                    ),
+                    if (value.$1 != 'empty')
+                      AgentChatInputSection(
+                        controller: inputController,
+                        focusNode: inputFocus,
+                        isLoading: false,
+                        inputState: InputProcessingState.idle(),
+                        viewModel: modelViewModel,
+                        currentChatId: value.$1,
+                        onSendMessage: () {},
+                        onQueueMessage: () {},
+                        onCancelMessage: () {},
+                        voiceInput: voiceInput,
+                      ),
+                  ],
                 ),
               ),
             ),
@@ -383,7 +496,7 @@ Future<Map<String, Object?>> runChatSwitchStress(
               );
         });
         while (receivedWindow == null) {
-          await tester.pump();
+          await tester.pump(const Duration(milliseconds: 16));
           await tester.runAsync(
             () => Future<void>.delayed(const Duration(milliseconds: 2)),
           );
@@ -398,11 +511,26 @@ Future<Map<String, Object?>> runChatSwitchStress(
         var readyFrames = 0;
         var frames = 0;
         double? firstContentFrameMs;
+        double? afterMessageSurfaceMs;
+        double? modelSelectionMs;
+        final changeSummary = find.textContaining(
+          RegExp(r'Edited 32 files|已编辑 32 个文件'),
+          findRichText: true,
+        );
         while (readyFrames < 3) {
-          await tester.pump();
+          await tester.pump(const Duration(milliseconds: 16));
           final exception = tester.takeException();
           if (exception != null) throw exception;
           frames++;
+          if (find.byType(AgentChatInputSection).evaluate().isNotEmpty &&
+              find.text('加载中...').evaluate().isEmpty) {
+            expect(find.text('模型配置不可用'), findsNothing);
+            modelSelectionMs ??= timer.elapsedMicroseconds / 1000;
+          }
+          if (id == 'two-tool-messages' &&
+              changeSummary.evaluate().isNotEmpty) {
+            afterMessageSurfaceMs ??= timer.elapsedMicroseconds / 1000;
+          }
           await tester.runAsync(
             () => Future<void>.delayed(const Duration(milliseconds: 2)),
           );
@@ -412,13 +540,14 @@ Future<Map<String, Object?>> runChatSwitchStress(
           final rows = tester.widgetList<ChatMessageExtentBox>(
             find.byType(ChatMessageExtentBox, skipOffstage: false),
           );
-          final ready =
+          final bodyReady =
               renderers.isNotEmpty &&
               rows.every((row) => !row.extent.hasPendingContent) &&
               renderers.every((element) {
                 final widget = element.widget as StreamMarkdownRenderer;
                 return widget.state?.streamParsingCompletedSuccessfully == true;
               });
+          final ready = bodyReady && modelSelectionMs != null;
           readyFrames = ready ? readyFrames + 1 : 0;
           if (frames % 1000 == 0) {
             stdout.writeln(
@@ -427,7 +556,9 @@ Future<Map<String, Object?>> runChatSwitchStress(
               'parses=${parseSamples.length}',
             );
           }
-          if (ready) firstContentFrameMs ??= timer.elapsedMicroseconds / 1000;
+          if (bodyReady) {
+            firstContentFrameMs ??= timer.elapsedMicroseconds / 1000;
+          }
           if (timer.elapsed > const Duration(seconds: 120)) {
             throw TimeoutException(
               'First content layout: $id pending=${pending.length} renderers=${renderers.length}',
@@ -435,6 +566,22 @@ Future<Map<String, Object?>> runChatSwitchStress(
           }
         }
         final totalMs = timer.elapsedMicroseconds / 1000;
+        if (id == 'two-tool-messages') {
+          while (changeSummary.evaluate().isEmpty) {
+            await tester.pump(const Duration(milliseconds: 16));
+            await tester.runAsync(
+              () => Future<void>.delayed(const Duration(milliseconds: 2)),
+            );
+            final exception = tester.takeException();
+            if (exception != null) throw exception;
+            if (timer.elapsed > const Duration(seconds: 30)) {
+              throw TimeoutException(
+                'The real 32-file change-review summary did not render',
+              );
+            }
+          }
+          afterMessageSurfaceMs ??= timer.elapsedMicroseconds / 1000;
+        }
         expect(tester.takeException(), isNull);
         expect(messages.last.timestamp, 1700000000000 + count - 1);
         expect(
@@ -458,6 +605,8 @@ Future<Map<String, Object?>> runChatSwitchStress(
           'contentLayoutAndPaintMs': totalMs,
           'clientAfterReceiveMs': totalMs - receivedMs,
           'firstContentFrameMs': firstContentFrameMs,
+          'afterMessageSurfaceMs': afterMessageSurfaceMs,
+          'modelSelectionMs': modelSelectionMs,
           'windowMessages': messages.length,
           'mountedRows': extents,
           'frames': frames,
@@ -523,12 +672,18 @@ Future<Map<String, Object?>> runChatSwitchStress(
     };
   } finally {
     await tester.pumpWidget(const SizedBox());
-    await tester.runAsync(
-      () => Future<void>.delayed(const Duration(milliseconds: 100)),
-    );
+    // Session disposal awaits native replies; drain those before closing their transport.
+    for (var frame = 0; frame < 10; frame++) {
+      await tester.pump(const Duration(milliseconds: 16));
+      await tester.runAsync(
+        () => Future<void>.delayed(const Duration(milliseconds: 10)),
+      );
+    }
     data.dispose();
     scroll.dispose();
     autoScroll.dispose();
+    inputController.dispose();
+    inputFocus.dispose();
     SchedulerBinding.instance.removeTimingsCallback(collectTimings);
     await tester.runAsync(native.close);
   }

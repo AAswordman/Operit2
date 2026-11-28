@@ -1,6 +1,8 @@
 #!/usr/bin/env python3
 from __future__ import annotations
 
+from app_build_options import add_app_build_options, apply_app_build_options, flutter_build_options
+
 import argparse
 import os
 import sys
@@ -62,12 +64,14 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--skip-proxy-generation", action="store_true")
     parser.add_argument("--skip-package", action="store_true")
     parser.add_argument("--enforce-lockfile", action="store_true")
+    add_app_build_options(parser)
     return parser.parse_args()
 
 
 # Builds the unsigned iOS Flutter app and writes a zip archive for CI artifacts.
 def main() -> int:
     args = parse_args()
+    apply_app_build_options(args)
     prepare_apple_sherpa()
     os.environ.setdefault("RUSTFLAGS", "-Awarnings")
     prepare_plugin_assets(flutter_assets=True)
@@ -80,6 +84,7 @@ def main() -> int:
     flutter_pub_get(enforce_lockfile=args.enforce_lockfile)
 
     command = [flutter, "build", "ios", "--release", "--no-pub", "--no-codesign"]
+    command.extend(flutter_build_options(args))
     if args.build_name:
         command.extend(["--build-name", args.build_name])
     if args.build_number:

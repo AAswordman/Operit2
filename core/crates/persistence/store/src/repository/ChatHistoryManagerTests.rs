@@ -7,6 +7,49 @@ use std::time::Duration;
 const CHAT_ID: &str = "chat-variants";
 const MESSAGE_TIMESTAMP: i64 = 123;
 
+/// Bounds SQLite work on all context queries, including histories without a summary checkpoint.
+#[test]
+fn context_summary_lookup_runs_once_for_long_histories() {
+    use rusqlite::{params, Connection, StatementStatus};
+    let connection = Connection::open_in_memory().unwrap();
+    connection.execute_batch("CREATE TABLE messages(chatId TEXT,sender TEXT,timestamp INTEGER);
+        CREATE UNIQUE INDEX index_messages_chatId_timestamp ON messages(chatId,timestamp);
+        WITH RECURSIVE n(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM n WHERE i<10000)
+        INSERT INTO messages SELECT 'long-chat','ai',i FROM n;
+        INSERT INTO messages VALUES('other-chat','summary',10001);").unwrap();
+    for summaries in [false, true] {
+        if summaries {
+            connection.execute("UPDATE messages SET sender='summary' WHERE chatId='long-chat' AND timestamp IN (2000,8000)", []).unwrap();
+        }
+        for (sql, upper, before, expectedStart, expectedEnd) in [
+            (RUNTIME_CHAT_MESSAGES_SQL, None, None, if summaries { 8000 } else { 1 }, 10000),
+            (RUNTIME_CHAT_MESSAGES_UP_TO_SQL, Some(6000), None, if summaries { 2000 } else { 1 }, 6000),
+            (RUNTIME_CHAT_MESSAGES_UP_TO_SQL, Some(2000), None, if summaries { 2000 } else { 1 }, 2000),
+            (MESSAGES_AFTER_SUMMARY_IN_RANGE_SQL, Some(4000), Some(6000), if summaries { 2001 } else { 1 }, 4000),
+            (MESSAGES_AFTER_SUMMARY_IN_RANGE_SQL, None, None, if summaries { 8001 } else { 1 }, 10000),
+            (MESSAGES_AFTER_SUMMARY_IN_RANGE_SQL, Some(6000), None, if summaries { 2001 } else { 1 }, 6000),
+            (MESSAGES_AFTER_SUMMARY_IN_RANGE_SQL, None, Some(2000), 1, 1999),
+            (MESSAGES_AFTER_SUMMARY_IN_RANGE_SQL, Some(1000), Some(6000), if summaries { 2001 } else { 1 }, 1000),
+        ] {
+            let mut statement = connection.prepare(sql).unwrap();
+            let mut rows = match statement.parameter_count() {
+                1 => statement.query(params!["long-chat"]).unwrap(),
+                2 => statement.query(params!["long-chat", upper]).unwrap(),
+                3 => statement.query(params!["long-chat", before, upper]).unwrap(),
+                _ => unreachable!(),
+            };
+            let mut timestamps = Vec::<i64>::new();
+            while let Some(row) = rows.next().unwrap() { timestamps.push(row.get("timestamp").unwrap()); }
+            drop(rows);
+            assert_eq!(timestamps, (expectedStart..=expectedEnd).collect::<Vec<_>>());
+            // Count VM work instead of depending on machine speed or asserting a planner's text.
+            assert!(statement.get_status(StatementStatus::VmStep) < 1_000_000,
+                "summary lookup repeated per message: summaries={summaries}, steps={}",
+                statement.get_status(StatementStatus::VmStep));
+        }
+    }
+}
+
 /// Depth lookup preserves request order and counts unselected messages, unsaved snapshots and new inserts correctly.
 #[test]
 fn display_depth_lookup_reads_only_ordered_message_identities() {

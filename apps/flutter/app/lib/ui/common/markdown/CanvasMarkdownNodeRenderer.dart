@@ -725,7 +725,7 @@ List<_MarkdownTextParagraph> _markdownTextParagraphs(
   final start = text.length - text.trimLeft().length;
   final end = text.trimRight().length;
   if (start >= end) return const [];
-  final ranges = MarkdownSpanRangeIndex(span);
+  MarkdownSpanRangeIndex? ranges;
   final paragraphs = <_MarkdownTextParagraph>[];
   var previousEnd = 0;
   var revealOffset = 0;
@@ -734,7 +734,9 @@ List<_MarkdownTextParagraph> _markdownTextParagraphs(
     revealOffset += text.substring(previousEnd, from).characters.length;
     paragraphs.add(
       _MarkdownTextParagraph(
-        from == 0 && to == text.length ? span : ranges.slice(from, to),
+        from == 0 && to == text.length
+            ? span
+            : (ranges ??= MarkdownSpanRangeIndex(span)).slice(from, to),
         revealOffset,
       ),
     );

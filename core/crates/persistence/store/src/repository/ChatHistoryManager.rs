@@ -36,6 +36,43 @@ use serde::{Deserialize, Serialize};
 
 const LOCATOR_PREVIEW_CHAR_COUNT: i32 = 48;
 
+// CROSS JOIN keeps the single summary lookup outside the ordered message scan.
+const MESSAGES_AFTER_SUMMARY_IN_RANGE_SQL: &str = r#"
+            WITH latest AS (
+                SELECT MAX(timestamp) AS timestamp FROM messages
+                WHERE chatId = ?1 AND sender = 'summary'
+                    AND (?2 IS NULL OR timestamp < ?2)
+                    AND (?2 IS NOT NULL OR ?3 IS NULL OR timestamp <= ?3)
+            )
+            SELECT messages.* FROM latest CROSS JOIN messages
+            WHERE chatId = ?1
+                AND (latest.timestamp IS NULL OR messages.timestamp > latest.timestamp)
+                AND (?2 IS NULL OR messages.timestamp < ?2)
+                AND (?3 IS NULL OR messages.timestamp <= ?3)
+            ORDER BY messages.timestamp ASC
+            "#;
+
+const RUNTIME_CHAT_MESSAGES_SQL: &str = r#"
+            WITH latest AS (
+                SELECT MAX(timestamp) AS timestamp FROM messages WHERE chatId = ?1 AND sender = 'summary'
+            )
+            SELECT messages.* FROM latest CROSS JOIN messages
+            WHERE chatId = ?1 AND (latest.timestamp IS NULL OR messages.timestamp >= latest.timestamp)
+            ORDER BY messages.timestamp ASC
+            "#;
+
+const RUNTIME_CHAT_MESSAGES_UP_TO_SQL: &str = r#"
+            WITH latest AS (
+                SELECT MAX(timestamp) AS timestamp FROM messages
+                WHERE chatId = ?1 AND sender = 'summary' AND timestamp <= ?2
+            )
+            SELECT messages.* FROM latest CROSS JOIN messages
+            WHERE chatId = ?1
+                AND (latest.timestamp IS NULL OR messages.timestamp >= latest.timestamp)
+                AND messages.timestamp <= ?2
+            ORDER BY messages.timestamp ASC
+            "#;
+
 /// Builds persistence rows for every part in one message revision.
 fn messagePartEntities(
     chatId: &str,
@@ -1697,20 +1734,7 @@ impl ChatHistoryManager {
     ) -> ChatHistoryManagerResult<Vec<ChatMessage>> {
         self.loadMessagesSnapshot(
             &chatId,
-            r#"
-            WITH latest AS (
-                SELECT MAX(timestamp) AS timestamp FROM messages
-                WHERE chatId = ?1 AND sender = 'summary'
-                    AND (?2 IS NULL OR timestamp < ?2)
-                    AND (?2 IS NOT NULL OR ?3 IS NULL OR timestamp <= ?3)
-            )
-            SELECT messages.* FROM messages, latest
-            WHERE chatId = ?1
-                AND (latest.timestamp IS NULL OR messages.timestamp > latest.timestamp)
-                AND (?2 IS NULL OR messages.timestamp < ?2)
-                AND (?3 IS NULL OR messages.timestamp <= ?3)
-            ORDER BY messages.timestamp ASC
-            "#,
+            MESSAGES_AFTER_SUMMARY_IN_RANGE_SQL,
             sqliteParams![chatId, beforeTimestampExclusive, upToTimestampInclusive],
         )
     }
@@ -1731,14 +1755,7 @@ impl ChatHistoryManager {
         chatId: String,
     ) -> ChatHistoryManagerResult<Vec<ChatMessage>> {
         self.loadMessagesSnapshot(&chatId,
-            r#"
-            WITH latest AS (
-                SELECT MAX(timestamp) AS timestamp FROM messages WHERE chatId = ?1 AND sender = 'summary'
-            )
-            SELECT messages.* FROM messages, latest
-            WHERE chatId = ?1 AND (latest.timestamp IS NULL OR messages.timestamp >= latest.timestamp)
-            ORDER BY messages.timestamp ASC
-            "#,
+            RUNTIME_CHAT_MESSAGES_SQL,
             sqliteParams![chatId])
     }
 
@@ -1749,17 +1766,7 @@ impl ChatHistoryManager {
         upToTimestampInclusive: i64,
     ) -> ChatHistoryManagerResult<Vec<ChatMessage>> {
         self.loadMessagesSnapshot(&chatId,
-            r#"
-            WITH latest AS (
-                SELECT MAX(timestamp) AS timestamp FROM messages
-                WHERE chatId = ?1 AND sender = 'summary' AND timestamp <= ?2
-            )
-            SELECT messages.* FROM messages, latest
-            WHERE chatId = ?1
-                AND (latest.timestamp IS NULL OR messages.timestamp >= latest.timestamp)
-                AND messages.timestamp <= ?2
-            ORDER BY messages.timestamp ASC
-            "#,
+            RUNTIME_CHAT_MESSAGES_UP_TO_SQL,
             sqliteParams![chatId, upToTimestampInclusive])
     }
 

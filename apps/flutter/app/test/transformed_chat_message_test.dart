@@ -139,6 +139,40 @@ ChatMessage _message([
 
 /// Exercises actual generated projection requests, revision watches, and widget lifetime.
 void main() {
+  if (!chatMessageProjectionEnabled) {
+    testWidgets(
+      'disabled projection renders canonical content without RPC or watch',
+      (tester) async {
+        final bridge = _ProjectionBridge();
+        addTearDown(bridge.revisions.close);
+        final clients = GeneratedCoreProxyClients(bridge);
+        final cache = MessageTransformCache(clients);
+        addTearDown(cache.dispose);
+        final message = _message();
+        await tester.pumpWidget(
+          MaterialApp(
+            home: TransformedChatMessage(
+              message: message,
+              chatId: 'chat',
+              clients: clients,
+              depthAnchor: 42,
+              cache: cache,
+              builder: (rendered) {
+                expect(identical(rendered, message), isTrue);
+                return const Text('canonical body');
+              },
+            ),
+          ),
+        );
+        expect(find.text('canonical body'), findsOneWidget);
+        expect(bridge.requests, isEmpty);
+        expect(bridge.subscription, isNull);
+        await tester.pumpWidget(const SizedBox.shrink());
+        expect(tester.takeException(), isNull);
+      },
+    );
+    return;
+  }
   testWidgets(
     'preserves measured bubble height while display projection waits',
     (tester) async {

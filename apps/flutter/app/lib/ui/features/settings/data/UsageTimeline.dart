@@ -1132,38 +1132,41 @@ class _UsageTimelineState extends State<UsageTimeline> {
                     color: colors.outlineVariant.withValues(alpha: 0.32),
                   ),
                 ),
-                child: DropdownButtonHideUnderline(
-                  child: DropdownButton<UsageTimelineMetric>(
-                    key: const ValueKey('usage-timeline-metric'),
-                    value: _metric,
-                    isDense: true,
-                    items: [
-                      for (final metric in UsageTimelineMetric.values.where(
-                        (metric) =>
-                            !metric.isMoney &&
-                            metric != UsageTimelineMetric.averageInput &&
-                            metric != UsageTimelineMetric.cacheRate &&
-                            metric != UsageTimelineMetric.speed,
-                      ))
-                        DropdownMenuItem(
-                          value: metric,
-                          child: Text(_metricLabel(l10n, metric)),
-                        ),
-                    ],
-                    onChanged: (metric) {
-                      if (metric == null) return;
-                      setState(() {
-                        _metric = metric;
-                        _cachedData = null;
-                        _cachedSpend = null;
-                        _cachedRate = null;
-                        _cachedAverageInput = null;
-                        _cachedSavings = null;
-                        _cachedSpeed = null;
-                        _insightRecords = null;
-                        _insightCurrencies = null;
-                      });
-                    },
+                child: IntrinsicWidth(
+                  child: DropdownButtonHideUnderline(
+                    child: DropdownButton<UsageTimelineMetric>(
+                      key: const ValueKey('usage-timeline-metric'),
+                      value: _metric,
+                      isExpanded: true,
+                      itemHeight: null,
+                      items: [
+                        for (final metric in UsageTimelineMetric.values.where(
+                          (metric) =>
+                              !metric.isMoney &&
+                              metric != UsageTimelineMetric.averageInput &&
+                              metric != UsageTimelineMetric.cacheRate &&
+                              metric != UsageTimelineMetric.speed,
+                        ))
+                          DropdownMenuItem(
+                            value: metric,
+                            child: Text(_metricLabel(l10n, metric)),
+                          ),
+                      ],
+                      onChanged: (metric) {
+                        if (metric == null) return;
+                        setState(() {
+                          _metric = metric;
+                          _cachedData = null;
+                          _cachedSpend = null;
+                          _cachedRate = null;
+                          _cachedAverageInput = null;
+                          _cachedSavings = null;
+                          _cachedSpeed = null;
+                          _insightRecords = null;
+                          _insightCurrencies = null;
+                        });
+                      },
+                    ),
                   ),
                 ),
               ),

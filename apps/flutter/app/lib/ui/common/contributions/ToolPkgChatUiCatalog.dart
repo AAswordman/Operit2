@@ -1,6 +1,7 @@
 // ignore_for_file: file_names
 
 import '../../../core/proxy/generated/CoreProxyClients.g.dart';
+import '../../../core/logging/ClientLogger.dart';
 import '../../../core/proxy/generated/CoreProxyModels.g.dart' as core_proxy;
 import '../../features/chat/components/workspace/WorkspaceOverviewModels.dart';
 import 'ChatModelSelection.dart';
@@ -17,86 +18,120 @@ class ToolPkgChatUiCatalog {
   Future<ChatModelSelection> loadModelSelection({
     required String? chatId,
   }) async {
-    final global = chatId == null
-        ? await clients.preferencesFunctionalConfigManager
-              .getModelBindingForFunction(
-                functionType: core_proxy.FunctionType.chat,
-              )
-        : await clients.chatRuntimeHolderMain.chatModelBinding(chatId: chatId);
-    final owners = await _owners('chat.configuration.resolve');
-    if (owners.isEmpty) {
-      return ChatModelSelection(globalBinding: global, participants: const []);
-    }
-    if (owners.length != 1) {
-      throw StateError('Multiple chat configuration owners.');
-    }
-    final owner = owners.single;
-    const api = 'chat.model.selection';
-    final apis = await clients.application
-        .packageManager()
-        .getToolPkgPublicApis(packageName: owner);
-    if (!apis.contains(api)) {
-      throw StateError('Chat configuration owner does not publish $api.');
-    }
-    final data = _object(
-      await _invoke(owner, api, <String, Object?>{
-        'chatId': chatId,
-        'defaultModelBinding': <String, Object?>{
-          'providerId': global.providerId,
-          'modelId': global.modelId,
-        },
-      }),
-      'chat model selection',
-    );
-    _fields(data, const {'participants'}, 'chat model selection');
-    final participants = <ChatParticipantModel>[];
-    final ids = <String>{};
-    for (final raw in _list(data['participants'], 'participants')) {
-      final participant = _object(raw, 'participant model');
-      _fields(participant, const {
-        'id',
-        'name',
-        'binding',
-        'followsGlobal',
-      }, 'participant model');
-      final id = _identity(participant['id'], 'participant.id');
-      if (!ids.add(id)) {
-        throw const FormatException('Duplicate model participant.');
-      }
-      final followsGlobal = participant['followsGlobal'];
-      if (followsGlobal is! bool) {
-        throw const FormatException('followsGlobal must be a boolean.');
-      }
-      final binding = _object(participant['binding'], 'model binding');
-      _fields(binding, const {'providerId', 'modelId'}, 'model binding');
-      final providerId = _identity(binding['providerId'], 'providerId');
-      final modelId = _identity(binding['modelId'], 'modelId');
-      if (followsGlobal &&
-          (providerId != global.providerId || modelId != global.modelId)) {
-        throw const FormatException(
-          'Global participant has a different model binding.',
+    final timer = Stopwatch()..start();
+    var stage = 'binding';
+    var bindingMs = 0;
+    var ownersMs = 0;
+    var declarationsMs = 0;
+    var invocationMs = 0;
+    try {
+      final global = chatId == null
+          ? await clients.preferencesFunctionalConfigManager
+                .getModelBindingForFunction(
+                  functionType: core_proxy.FunctionType.chat,
+                )
+          : await clients.chatRuntimeHolderMain.chatModelBinding(
+              chatId: chatId,
+            );
+      bindingMs = timer.elapsedMilliseconds;
+      stage = 'owners';
+      final owners = await _owners('chat.configuration.resolve');
+      ownersMs = timer.elapsedMilliseconds - bindingMs;
+      if (owners.isEmpty) {
+        return ChatModelSelection(
+          globalBinding: global,
+          participants: const [],
         );
       }
-      participants.add(
-        ChatParticipantModel(
-          id: id,
-          name: _identity(participant['name'], 'participant.name'),
-          followsGlobal: followsGlobal,
-          binding: core_proxy.FunctionModelBinding(
-            providerId: providerId,
-            modelId: modelId,
-            followsChat: false,
-          ),
-        ),
+      if (owners.length != 1) {
+        throw StateError('Multiple chat configuration owners.');
+      }
+      final owner = owners.single;
+      const api = 'chat.model.selection';
+      stage = 'declarations';
+      final apis = await clients.application
+          .packageManager()
+          .getToolPkgPublicApis(packageName: owner);
+      declarationsMs = timer.elapsedMilliseconds - bindingMs - ownersMs;
+      if (!apis.contains(api)) {
+        throw StateError('Chat configuration owner does not publish $api.');
+      }
+      stage = 'invocation';
+      final data = _object(
+        await _invoke(owner, api, <String, Object?>{
+          'chatId': chatId,
+          'defaultModelBinding': <String, Object?>{
+            'providerId': global.providerId,
+            'modelId': global.modelId,
+          },
+        }),
+        'chat model selection',
       );
+      invocationMs =
+          timer.elapsedMilliseconds - bindingMs - ownersMs - declarationsMs;
+      stage = 'decode';
+      _fields(data, const {'participants'}, 'chat model selection');
+      final participants = <ChatParticipantModel>[];
+      final ids = <String>{};
+      for (final raw in _list(data['participants'], 'participants')) {
+        final participant = _object(raw, 'participant model');
+        _fields(participant, const {
+          'id',
+          'name',
+          'binding',
+          'followsGlobal',
+        }, 'participant model');
+        final id = _identity(participant['id'], 'participant.id');
+        if (!ids.add(id)) {
+          throw const FormatException('Duplicate model participant.');
+        }
+        final followsGlobal = participant['followsGlobal'];
+        if (followsGlobal is! bool) {
+          throw const FormatException('followsGlobal must be a boolean.');
+        }
+        final binding = _object(participant['binding'], 'model binding');
+        _fields(binding, const {'providerId', 'modelId'}, 'model binding');
+        final providerId = _identity(binding['providerId'], 'providerId');
+        final modelId = _identity(binding['modelId'], 'modelId');
+        if (followsGlobal &&
+            (providerId != global.providerId || modelId != global.modelId)) {
+          throw const FormatException(
+            'Global participant has a different model binding.',
+          );
+        }
+        participants.add(
+          ChatParticipantModel(
+            id: id,
+            name: _identity(participant['name'], 'participant.name'),
+            followsGlobal: followsGlobal,
+            binding: core_proxy.FunctionModelBinding(
+              providerId: providerId,
+              modelId: modelId,
+              followsChat: false,
+            ),
+          ),
+        );
+      }
+      if (participants.isEmpty) {
+        throw const FormatException(
+          'Chat model selection has no participants.',
+        );
+      }
+      return ChatModelSelection(
+        globalBinding: global,
+        participants: List.unmodifiable(participants),
+      );
+    } finally {
+      if (timer.elapsedMilliseconds >= 200 && ClientLogger.isInitialized) {
+        ClientLogger.v(
+          'chat_render.modelSelection chatId=$chatId elapsedMs=${timer.elapsedMilliseconds} '
+          'stage=$stage bindingMs=$bindingMs ownersMs=$ownersMs '
+          'declarationsMs=$declarationsMs invocationMs=$invocationMs',
+          tag: 'ChatRenderTrace',
+          verboseLevel: VerboseLevel.level2,
+        );
+      }
     }
-    if (participants.isEmpty) {
-      throw const FormatException('Chat model selection has no participants.');
-    }
-    return ChatModelSelection(
-      globalBinding: global,
-      participants: List.unmodifiable(participants),
-    );
   }
 
   /// Resolves selector, identity, and background display data from actual owners.

@@ -365,6 +365,8 @@ def _generate_plugin_sdk_types(repo_root: Path, *, dry_run: bool) -> None:
 
 # Requires the production loader and registration engine to accept every synchronized artifact.
 def _validate_plugin_packages(repo_root: Path, jobs: list[tuple[Path, Path]], *, dry_run: bool) -> None:
+    if os.environ.get("OPERIT_LOCAL_PACKAGE_WITHOUT_TESTS") == "1":
+        return
     environment = _host_cargo_environment()
     environment.pop("CARGO_BUILD_TARGET", None)
     environment["OPERIT_PLUGIN_PARSE_INPUTS"] = json.dumps(

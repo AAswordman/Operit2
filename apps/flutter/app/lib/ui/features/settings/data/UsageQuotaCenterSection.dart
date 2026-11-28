@@ -400,14 +400,12 @@ class _UsageQuotaCenterSectionState extends State<UsageQuotaCenterSection> {
                   children: [
                     Text(
                       snapshot.providerName,
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style: text.titleSmall?.copyWith(fontWeight: FontWeight.w700),
+                      style: text.titleSmall?.copyWith(
+                        fontWeight: FontWeight.w700,
+                      ),
                     ),
                     Text(
                       snapshot.plan ?? snapshot.protocol.value,
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
                       style: text.labelSmall?.copyWith(
                         color: colors.onSurfaceVariant,
                       ),
@@ -703,25 +701,21 @@ class _UsageQuotaCenterSectionState extends State<UsageQuotaCenterSection> {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
-        Row(
+        Wrap(
+          spacing: 8,
+          runSpacing: 4,
           children: [
-            Expanded(
-              child: Text(
-                window.name,
-                maxLines: 1,
-                overflow: TextOverflow.ellipsis,
-                style: text.bodySmall?.copyWith(fontWeight: FontWeight.w600),
-              ),
+            Text(
+              window.name,
+              style: text.bodySmall?.copyWith(fontWeight: FontWeight.w600),
             ),
-            if (resetText.isNotEmpty) ...[
+            if (resetText.isNotEmpty)
               Text(
                 resetText,
                 style: tabularTextStyle(
                   text.labelSmall?.copyWith(color: colors.onSurfaceVariant),
                 ),
               ),
-              const SizedBox(width: 8),
-            ],
             Text(
               window.display,
               style: tabularTextStyle(
@@ -906,19 +900,16 @@ class _UsageQuotaCenterSectionState extends State<UsageQuotaCenterSection> {
         color: colors.surface,
         borderRadius: BorderRadius.circular(8),
       ),
-      child: Row(
+      child: Wrap(
+        spacing: 8,
+        runSpacing: 4,
         children: [
-          Expanded(
-            child: Text(
-              keySnap.keyName != null && keySnap.keyName!.isNotEmpty
-                  ? '${keySnap.keyName} (${keySnap.keyFingerprint})'
-                  : keySnap.keyFingerprint,
-              maxLines: 1,
-              overflow: TextOverflow.ellipsis,
-              style: text.labelSmall,
-            ),
+          Text(
+            keySnap.keyName != null && keySnap.keyName!.isNotEmpty
+                ? '${keySnap.keyName} (${keySnap.keyFingerprint})'
+                : keySnap.keyFingerprint,
+            style: text.labelSmall,
           ),
-          const SizedBox(width: 8),
           Text(
             balText,
             style: text.labelSmall?.copyWith(fontWeight: FontWeight.w600),

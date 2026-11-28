@@ -1,17 +1,14 @@
 // ignore_for_file: file_names
 
 import 'dart:math' as math;
-import 'dart:ui' as ui;
 
 import 'package:flutter/material.dart';
 
 import 'TopBarCapsuleModels.dart';
 
-/// Elongated dynamic status capsule rendered in the chat top bar.
-///
-/// Renders only from [TopBarCapsulePresentation]: a dynamic kinetic icon on the
-/// left, an animated status label on the right, and an expansion chevron.
-class TopBarDynamicCapsule extends StatefulWidget {
+/// Shows live chat status in a stable slot beside the chat title.
+class TopBarDynamicCapsule extends StatelessWidget {
+  /// Creates the status button and its menu entry point.
   const TopBarDynamicCapsule({
     super.key,
     required this.presentation,
@@ -23,285 +20,134 @@ class TopBarDynamicCapsule extends StatefulWidget {
   final bool isOpen;
   final VoidCallback onPressed;
 
-  @override
-  State<TopBarDynamicCapsule> createState() => _TopBarDynamicCapsuleState();
-}
-
-class _TopBarDynamicCapsuleState extends State<TopBarDynamicCapsule>
-    with SingleTickerProviderStateMixin {
-  late final AnimationController _shimmerController;
-
-  @override
-  void initState() {
-    super.initState();
-    _shimmerController = AnimationController(
-      vsync: this,
-      duration: const Duration(milliseconds: 1600),
-    );
-    _syncShimmer();
-  }
-
-  @override
-  void didUpdateWidget(covariant TopBarDynamicCapsule oldWidget) {
-    super.didUpdateWidget(oldWidget);
-    if (oldWidget.presentation.showShimmer != widget.presentation.showShimmer) {
-      _syncShimmer();
-    }
-  }
-
-  void _syncShimmer() {
-    if (widget.presentation.showShimmer) {
-      if (!_shimmerController.isAnimating) {
-        _shimmerController.repeat();
-      }
-    } else {
-      _shimmerController.stop();
-      _shimmerController.value = 0;
-    }
-  }
-
-  @override
-  void dispose() {
-    _shimmerController.dispose();
-    super.dispose();
-  }
-
+  /// Keeps status updates inside the same bounds for the current viewport.
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
     final colors = theme.colorScheme;
-    final presentation = widget.presentation;
-    final palette = _CapsulePalette.fromTone(
-      tone: presentation.tone,
-      colors: colors,
+    final labelStyle = theme.textTheme.labelSmall?.copyWith(
+      color: colors.onSurfaceVariant,
+      fontFeatures: const <FontFeature>[FontFeature.tabularFigures()],
     );
-
     final screenWidth = MediaQuery.sizeOf(context).width;
-    final maxCapsuleWidth = math.min(208.0, math.max(96.0, screenWidth * 0.44));
+    final capsuleWidth = (screenWidth * 0.30).clamp(118.0, 148.0);
+    final capsuleHeight = math.max(
+      28.0,
+      MediaQuery.textScalerOf(context).scale(12) + 10,
+    );
+    final accent = _iconColor(presentation.tone, colors);
+    final hasStatusTint = presentation.tone != TopBarCapsuleTone.idle;
+    final label = screenWidth < 600 ? presentation.compactLabel : null;
+    final containerColor = hasStatusTint
+        ? Color.alphaBlend(
+            accent.withValues(alpha: 0.09),
+            colors.surfaceContainerLow,
+          )
+        : colors.surfaceContainerLow;
 
     return Tooltip(
       message: presentation.tooltip,
-      child: Material(
-        color: Colors.transparent,
-        child: InkWell(
-          onTap: widget.onPressed,
-          borderRadius: BorderRadius.circular(999),
-          child: AnimatedContainer(
-            duration: const Duration(milliseconds: 220),
-            curve: Curves.easeOutCubic,
-            constraints: BoxConstraints(maxWidth: maxCapsuleWidth),
-            decoration: BoxDecoration(
-              color: palette.background,
-              borderRadius: BorderRadius.circular(999),
-              border: Border.all(
-                color: widget.isOpen ? colors.primary : palette.border,
-              ),
-              boxShadow:
-                  presentation.tone == TopBarCapsuleTone.active ||
-                      presentation.tone == TopBarCapsuleTone.success
-                  ? <BoxShadow>[
-                      BoxShadow(
-                        color: palette.accent.withValues(alpha: 0.22),
-                        blurRadius: 10,
-                        offset: const Offset(0, 2),
-                      ),
-                    ]
-                  : null,
+      child: AnimatedContainer(
+        duration: const Duration(milliseconds: 240),
+        width: capsuleWidth,
+        height: capsuleHeight,
+        decoration: ShapeDecoration(
+          color: containerColor,
+          shape: StadiumBorder(
+            side: BorderSide(
+              color: accent.withValues(alpha: isOpen ? 0.40 : 0.22),
             ),
-            child: ClipRRect(
-              borderRadius: BorderRadius.circular(999),
-              child: Stack(
-                alignment: Alignment.centerLeft,
-                children: <Widget>[
-                  if (presentation.progressFraction case final fraction?)
-                    Positioned.fill(
-                      child: Align(
-                        alignment: AlignmentDirectional.centerStart,
-                        child: AnimatedFractionallySizedBox(
-                          duration: const Duration(milliseconds: 360),
-                          curve: Curves.easeOutCubic,
-                          widthFactor: fraction.clamp(0.0, 1.0),
-                          heightFactor: 1,
-                          child: ColoredBox(
-                            color: palette.accent.withValues(alpha: 0.14),
-                          ),
-                        ),
-                      ),
-                    ),
-                  if (presentation.showShimmer)
-                    Positioned.fill(
-                      child: AnimatedBuilder(
-                        animation: _shimmerController,
-                        builder: (context, _) {
-                          return CustomPaint(
-                            painter: _ShimmerSweepPainter(
-                              progress: _shimmerController.value,
-                              color: colors.onSurface.withValues(alpha: 0.10),
-                            ),
-                          );
-                        },
-                      ),
-                    ),
-                  Padding(
-                    padding: const EdgeInsets.symmetric(
-                      horizontal: 8,
-                      vertical: 3.5,
-                    ),
-                    child: AnimatedSize(
-                      duration: const Duration(milliseconds: 220),
+          ),
+        ),
+        child: Material(
+          type: MaterialType.transparency,
+          child: InkWell(
+            onTap: onPressed,
+            customBorder: const StadiumBorder(),
+            child: Stack(
+              fit: StackFit.expand,
+              children: <Widget>[
+                if (presentation.progressFraction case final fraction?)
+                  PositionedDirectional(
+                    start: 12,
+                    end: 12,
+                    bottom: 3,
+                    height: 1,
+                    child: AnimatedFractionallySizedBox(
+                      alignment: AlignmentDirectional.centerStart,
+                      duration: const Duration(milliseconds: 360),
                       curve: Curves.easeOutCubic,
-                      child: Row(
-                        mainAxisSize: MainAxisSize.min,
-                        children: <Widget>[
-                          _KineticCapsuleIcon(
-                            iconKey: presentation.iconKey,
-                            kind: presentation.iconKind,
-                            accent: palette.accent,
-                            trackColor: colors.onSurface.withValues(alpha: 0.18),
-                            percentage: presentation.contextPercentage,
-                          ),
-                          if (presentation.label.isNotEmpty) ...<Widget>[
-                            const SizedBox(width: 5),
-                            Flexible(
-                              child: AnimatedSwitcher(
-                                duration: const Duration(milliseconds: 220),
-                                switchInCurve: Curves.easeOutCubic,
-                                switchOutCurve: Curves.easeInCubic,
-                                transitionBuilder: (child, animation) {
-                                  final offset = Tween<Offset>(
-                                    begin: const Offset(0, 0.35),
-                                    end: Offset.zero,
-                                  ).animate(animation);
-                                  return FadeTransition(
-                                    opacity: animation,
-                                    child: SlideTransition(
-                                      position: offset,
-                                      child: child,
-                                    ),
-                                  );
-                                },
-                                child: Text(
-                                  presentation.label,
-                                  key: ValueKey<String>(presentation.key),
-                                  maxLines: 1,
-                                  overflow: TextOverflow.ellipsis,
-                                  style: theme.textTheme.labelSmall?.copyWith(
-                                    color: palette.foreground,
-                                    fontWeight: FontWeight.w500,
-                                    fontFeatures: const <FontFeature>[
-                                      FontFeature.tabularFigures(),
-                                    ],
-                                  ),
-                                ),
-                              ),
-                            ),
-                          ],
-                          const SizedBox(width: 3),
-                          AnimatedRotation(
-                            turns: widget.isOpen ? 0.5 : 0.0,
-                            duration: const Duration(milliseconds: 180),
-                            curve: Curves.easeOutCubic,
-                            child: Icon(
-                              Icons.expand_more_rounded,
-                              size: 14,
-                              color: colors.onSurfaceVariant,
-                            ),
-                          ),
-                        ],
+                      widthFactor: fraction.clamp(0.0, 1.0),
+                      child: ColoredBox(
+                        color: colors.onSurfaceVariant.withValues(alpha: 0.35),
                       ),
                     ),
                   ),
-                ],
-              ),
+                Padding(
+                  padding: const EdgeInsets.symmetric(horizontal: 7),
+                  child: Row(
+                    children: <Widget>[
+                      SizedBox.square(
+                        dimension: 14,
+                        child: Center(
+                          child: _KineticCapsuleIcon(
+                            iconKey: presentation.iconKey,
+                            kind: presentation.iconKind,
+                            accent: accent,
+                            trackColor: colors.onSurface.withValues(
+                              alpha: 0.18,
+                            ),
+                            percentage: presentation.contextPercentage,
+                          ),
+                        ),
+                      ),
+                      const SizedBox(width: 4),
+                      Expanded(
+                        child: Text(
+                          label ?? presentation.label,
+                          maxLines: 1,
+                          textAlign: TextAlign.center,
+                          overflow: TextOverflow.ellipsis,
+                          style: labelStyle,
+                        ),
+                      ),
+                      const SizedBox(width: 2),
+                      AnimatedRotation(
+                        turns: isOpen ? 0.5 : 0.0,
+                        duration: const Duration(milliseconds: 180),
+                        curve: Curves.easeOutCubic,
+                        child: Icon(
+                          Icons.expand_more_rounded,
+                          size: 14,
+                          color: colors.onSurfaceVariant,
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              ],
             ),
           ),
         ),
       ),
     );
   }
-}
 
-class _CapsulePalette {
-  const _CapsulePalette({
-    required this.background,
-    required this.border,
-    required this.foreground,
-    required this.accent,
-  });
-
-  final Color background;
-  final Color border;
-  final Color foreground;
-  final Color accent;
-
-  static _CapsulePalette fromTone({
-    required TopBarCapsuleTone tone,
-    required ColorScheme colors,
-  }) {
-    final successColor = colors.brightness == Brightness.dark
-        ? Colors.green.shade400
-        : Colors.green.shade700;
-    final warnColor = colors.brightness == Brightness.dark
-        ? Colors.amber.shade300
-        : Colors.orange.shade800;
-
-    return switch (tone) {
-      TopBarCapsuleTone.idle => _CapsulePalette(
-        background: colors.surfaceContainerHigh.withValues(alpha: 0.72),
-        border: colors.outlineVariant.withValues(alpha: 0.7),
-        foreground: colors.onSurface,
-        accent: colors.primary,
-      ),
-      TopBarCapsuleTone.active => _CapsulePalette(
-        background: colors.primary.withValues(alpha: 0.13),
-        border: colors.primary.withValues(alpha: 0.52),
-        foreground: colors.onSurface,
-        accent: colors.primary,
-      ),
-      TopBarCapsuleTone.success => _CapsulePalette(
-        background: successColor.withValues(alpha: 0.14),
-        border: successColor.withValues(alpha: 0.52),
-        foreground: colors.onSurface,
-        accent: successColor,
-      ),
-      TopBarCapsuleTone.warning => _CapsulePalette(
-        background: warnColor.withValues(alpha: 0.12),
-        border: warnColor.withValues(alpha: 0.45),
-        foreground: colors.onSurface,
-        accent: warnColor,
-      ),
-      TopBarCapsuleTone.error => _CapsulePalette(
-        background: colors.error.withValues(alpha: 0.14),
-        border: colors.error.withValues(alpha: 0.52),
-        foreground: colors.error,
-        accent: colors.error,
-      ),
-    };
-  }
-}
-
-class _ShimmerSweepPainter extends CustomPainter {
-  const _ShimmerSweepPainter({required this.progress, required this.color});
-
-  final double progress;
-  final Color color;
-
-  @override
-  void paint(Canvas canvas, Size size) {
-    final centerX = -0.3 + progress * 1.6;
-    final paint = Paint()
-      ..shader = ui.Gradient.linear(
-        Offset((centerX - 0.25) * size.width, 0),
-        Offset((centerX + 0.25) * size.width, size.height),
-        <Color>[Colors.transparent, color, Colors.transparent],
-        const <double>[0.0, 0.5, 1.0],
-      );
-    canvas.drawRect(Offset.zero & size, paint);
-  }
-
-  @override
-  bool shouldRepaint(covariant _ShimmerSweepPainter oldDelegate) =>
-      oldDelegate.progress != progress || oldDelegate.color != color;
+  /// Selects the accent for the icon and the capsule's light tint.
+  Color _iconColor(TopBarCapsuleTone tone, ColorScheme colors) =>
+      switch (tone) {
+        TopBarCapsuleTone.idle => colors.onSurfaceVariant,
+        TopBarCapsuleTone.active => colors.primary,
+        TopBarCapsuleTone.success =>
+          colors.brightness == Brightness.dark
+              ? Colors.green.shade400
+              : Colors.green.shade700,
+        TopBarCapsuleTone.warning =>
+          colors.brightness == Brightness.dark
+              ? Colors.amber.shade300
+              : Colors.orange.shade800,
+        TopBarCapsuleTone.error => colors.error,
+      };
 }
 
 class _KineticCapsuleIcon extends StatefulWidget {
@@ -361,7 +207,9 @@ class _KineticCapsuleIconState extends State<_KineticCapsuleIcon>
     TopBarCapsuleIconKind.compacting => const Duration(milliseconds: 900),
     TopBarCapsuleIconKind.completedBurst => const Duration(milliseconds: 700),
     TopBarCapsuleIconKind.routingFiber => const Duration(milliseconds: 1100),
-    TopBarCapsuleIconKind.executingCompute => const Duration(milliseconds: 1800),
+    TopBarCapsuleIconKind.executingCompute => const Duration(
+      milliseconds: 1800,
+    ),
     TopBarCapsuleIconKind.linkAlert => const Duration(milliseconds: 520),
     TopBarCapsuleIconKind.usageRing => const Duration(milliseconds: 350),
   };
@@ -425,8 +273,10 @@ class _KineticCapsuleIconState extends State<_KineticCapsuleIcon>
               t: t,
               accent: widget.accent,
             ),
-            TopBarCapsuleIconKind.executingCompute =>
-              _ExecutingComputePainter(t: t, accent: widget.accent),
+            TopBarCapsuleIconKind.executingCompute => _ExecutingComputePainter(
+              t: t,
+              accent: widget.accent,
+            ),
             TopBarCapsuleIconKind.linkAlert => _LinkAlertPainter(
               t: t,
               accent: widget.accent,
@@ -665,11 +515,7 @@ class _RoutingFiberIconPainter extends CustomPainter {
 
     final tangent = metric.getTangentForOffset(head);
     if (tangent != null) {
-      canvas.drawCircle(
-        tangent.position,
-        2.1,
-        Paint()..color = accent,
-      );
+      canvas.drawCircle(tangent.position, 2.1, Paint()..color = accent);
     }
 
     canvas.drawCircle(p0, 1.8, Paint()..color = accent);

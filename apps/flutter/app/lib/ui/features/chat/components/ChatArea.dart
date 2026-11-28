@@ -1195,7 +1195,8 @@ class _ChatAreaState extends State<ChatArea>
     final cachedMessageMatches =
         cached != null &&
         cached.index == messageIndex &&
-        cached.depthAnchor == widget.messages.lastOrNull?.timestamp &&
+        (!chatMessageProjectionEnabled ||
+            cached.depthAnchor == widget.messages.lastOrNull?.timestamp) &&
         cached.selected == selected &&
         cached.selectionMode == selectionMode &&
         cached.isStreaming == isStreaming &&
@@ -1223,7 +1224,7 @@ class _ChatAreaState extends State<ChatArea>
           enableDialogs: !selectionMode,
         );
     final currentChatId = widget.currentChatId;
-    final chatMessage = currentChatId == null
+    final chatMessage = !chatMessageProjectionEnabled || currentChatId == null
         ? renderMessage(message)
         : TransformedChatMessage(
             cache: _messageTransforms,

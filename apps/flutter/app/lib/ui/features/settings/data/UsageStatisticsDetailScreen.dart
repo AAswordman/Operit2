@@ -12,6 +12,8 @@ import '../../../../core/proxy/generated/CoreProxyModels.g.dart' as core_proxy;
 import '../../../../l10n/generated/app_localizations.dart';
 import '../../../common/ModelDisplayName.dart';
 import '../../../common/components/M3LoadingIndicator.dart';
+import '../../../main/MainLayoutController.dart';
+import '../../../main/TopBarController.dart';
 import '../model/ProviderLogo.dart';
 import 'UsageAttributionSection.dart';
 import 'UsageBentoComponents.dart';
@@ -26,6 +28,8 @@ const double _dashboardWidePadding = 24;
 const double _dashboardSectionSpacing = 12;
 
 enum _DashboardSection { analytics, quotas }
+
+enum _UsageReportAction { refresh, reset }
 
 enum _HeatmapMetric { tokens, requests, cost }
 
@@ -80,11 +84,67 @@ class _UsageStatisticsDetailScreenState
   DateTimeRange? _customDateRange;
   String? _selectedNodeId;
   bool _resetting = false;
+  TopBarController? _topBarController;
 
   @override
   void initState() {
     super.initState();
     _future = _load();
+  }
+
+  /// Publishes report actions only while this screen owns the shell chrome.
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    final controller = TopBarScope.of(context);
+    if (!identical(controller, _topBarController)) {
+      _topBarController?.clearActions(owner: this);
+      _topBarController = controller;
+    }
+    if (MainScreenActivityScope.isCurrentScreenOf(context)) {
+      controller.setActions(_buildTopBarActions, owner: this);
+    } else {
+      controller.clearActions(owner: this);
+    }
+  }
+
+  /// Releases the shell actions without disturbing a new screen's actions.
+  @override
+  void dispose() {
+    _topBarController?.clearActions(owner: this);
+    super.dispose();
+  }
+
+  /// Builds the overflow menu in the shell's top-right action slot.
+  List<Widget> _buildTopBarActions(BuildContext context) {
+    final l10n = AppLocalizations.of(context)!;
+    return <Widget>[
+      PopupMenuButton<_UsageReportAction>(
+        key: const ValueKey('usage-report-actions-menu'),
+        icon: const Icon(Icons.more_vert),
+        position: PopupMenuPosition.under,
+        onSelected: (action) {
+          if (!mounted) return;
+          switch (action) {
+            case _UsageReportAction.refresh:
+              _reload();
+            case _UsageReportAction.reset:
+              if (!_resetting) _resetStatistics();
+          }
+        },
+        itemBuilder: (context) => [
+          PopupMenuItem<_UsageReportAction>(
+            value: _UsageReportAction.refresh,
+            child: Text(l10n.refresh),
+          ),
+          PopupMenuItem<_UsageReportAction>(
+            value: _UsageReportAction.reset,
+            enabled: !_resetting,
+            child: Text(l10n.settingsDataResetTokenStats),
+          ),
+        ],
+      ),
+    ];
   }
 
   Future<_UsageStatisticsSnapshot> _load() async {
@@ -392,161 +452,142 @@ class _UsageStatisticsDetailScreenState
     return selected.length > 12 ? '${selected.substring(0, 8)}...' : selected;
   }
 
+  /// Displays the report below the shared settings top bar.
   @override
   Widget build(BuildContext context) {
     final l10n = AppLocalizations.of(context)!;
 
-    return Scaffold(
-      appBar: AppBar(
-        title: Text(l10n.settingsUsageReportTitle),
-        actions: <Widget>[
-          IconButton(
-            tooltip: l10n.refresh,
-            onPressed: _reload,
-            icon: const Icon(Icons.refresh),
-          ),
-          IconButton(
-            tooltip: l10n.settingsDataResetTokenStats,
-            onPressed: _resetting ? null : _resetStatistics,
-            icon: const Icon(Icons.delete_sweep_outlined),
-          ),
-        ],
-      ),
-      body: FutureBuilder<_UsageStatisticsSnapshot>(
-        future: _future,
-        builder: (context, snapshot) {
-          if (snapshot.connectionState == ConnectionState.waiting &&
-              !snapshot.hasData) {
-            return const Center(child: M3LoadingIndicator());
-          }
-          if (snapshot.hasError) {
-            return Center(
-              child: Padding(
-                padding: const EdgeInsets.all(24),
-                child: Column(
-                  mainAxisSize: MainAxisSize.min,
+    return FutureBuilder<_UsageStatisticsSnapshot>(
+      future: _future,
+      builder: (context, snapshot) {
+        if (snapshot.connectionState == ConnectionState.waiting &&
+            !snapshot.hasData) {
+          return const Center(child: M3LoadingIndicator());
+        }
+        if (snapshot.hasError) {
+          return Center(
+            child: Padding(
+              padding: const EdgeInsets.all(24),
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                children: <Widget>[
+                  Text('${snapshot.error}', textAlign: TextAlign.center),
+                  const SizedBox(height: 12),
+                  FilledButton.icon(
+                    onPressed: _reload,
+                    icon: const Icon(Icons.refresh),
+                    label: Text(l10n.refresh),
+                  ),
+                ],
+              ),
+            ),
+          );
+        }
+
+        final data = snapshot.data!;
+        final spaceDevices =
+            data.deviceSpace?.topology.devices ??
+            const <core_proxy.RuntimeDeviceSpaceDevice>[];
+        final localDeviceId = data.deviceSpace?.topology.currentDeviceId;
+        final devicesById = <String, core_proxy.RuntimeDeviceSpaceDevice>{
+          for (final d in spaceDevices) d.deviceId: d,
+        };
+
+        final now = DateTime.now();
+        final dateRange = _effectiveDateRange(now);
+        final viewData = _UsageStatisticsViewData.compute(
+          records: data.records,
+          pricing: data.pricing,
+          dateRange: dateRange,
+          selectedNodeId: _selectedNodeId,
+          localDeviceId: localDeviceId,
+          now: now,
+        );
+
+        return LayoutBuilder(
+          builder: (context, constraints) {
+            final compact = constraints.maxWidth < 720;
+            final hPadding = compact
+                ? _dashboardCompactPadding
+                : _dashboardWidePadding;
+            final availableWidth =
+                math.min(_dashboardMaxWidth, constraints.maxWidth) -
+                hPadding * 2;
+
+            return Align(
+              alignment: Alignment.topCenter,
+              child: ConstrainedBox(
+                constraints: const BoxConstraints(maxWidth: _dashboardMaxWidth),
+                child: ListView(
+                  padding: EdgeInsets.fromLTRB(hPadding, 12, hPadding, 28),
                   children: <Widget>[
-                    Text(
-                      '${snapshot.error}',
-                      textAlign: TextAlign.center,
+                    _UsageStatisticsHeaderBar(
+                      activeSection: _activeSection,
+                      onSectionChanged: (section) =>
+                          setState(() => _activeSection = section),
+                      dateLabel: _dateRangeLabel(l10n),
+                      onDateRangePressed: _selectDateRange,
+                      sourceLabel: viewData.sourceSummaryLabel(l10n),
+                      deviceScopeLabel: _deviceScopeLabel(
+                        l10n,
+                        devicesById,
+                        localDeviceId,
+                      ),
+                      spaceDevices: spaceDevices,
+                      localDeviceId: localDeviceId,
+                      onDeviceScopeSelected: (nodeId) =>
+                          setState(() => _selectedNodeId = nodeId),
+                      exportEnabled:
+                          _activeSection == _DashboardSection.analytics &&
+                          viewData.filteredRecords.isNotEmpty,
+                      onExportSelected: (csv) => _exportUsageData(
+                        viewData.filteredRecords,
+                        data.pricing,
+                        asCsv: csv,
+                      ),
                     ),
-                    const SizedBox(height: 12),
-                    FilledButton.icon(
-                      onPressed: _reload,
-                      icon: const Icon(Icons.refresh),
-                      label: Text(l10n.refresh),
+                    const SizedBox(height: _dashboardSectionSpacing),
+                    AnimatedSwitcher(
+                      duration: const Duration(milliseconds: 220),
+                      switchInCurve: Curves.easeOutCubic,
+                      switchOutCurve: Curves.easeInCubic,
+                      child: _activeSection == _DashboardSection.analytics
+                          ? Column(
+                              key: const ValueKey('usage-section-analytics'),
+                              crossAxisAlignment: CrossAxisAlignment.stretch,
+                              children: _buildAnalyticsWidgets(
+                                context,
+                                l10n,
+                                data,
+                                viewData,
+                                devicesById,
+                                dateRange,
+                                wide: constraints.maxWidth >= 900,
+                                availableWidth: availableWidth,
+                              ),
+                            )
+                          : KeyedSubtree(
+                              key: const ValueKey('usage-section-quotas'),
+                              child: _buildQuotaCenterBody(
+                                context,
+                                l10n,
+                                data,
+                                spaceDevices,
+                                localDeviceId,
+                              ),
+                            ),
                     ),
                   ],
                 ),
               ),
             );
-          }
-
-          final data = snapshot.data!;
-          final spaceDevices =
-              data.deviceSpace?.topology.devices ??
-              const <core_proxy.RuntimeDeviceSpaceDevice>[];
-          final localDeviceId = data.deviceSpace?.topology.currentDeviceId;
-          final devicesById = <String, core_proxy.RuntimeDeviceSpaceDevice>{
-            for (final d in spaceDevices) d.deviceId: d,
-          };
-
-          final now = DateTime.now();
-          final dateRange = _effectiveDateRange(now);
-          final viewData = _UsageStatisticsViewData.compute(
-            records: data.records,
-            pricing: data.pricing,
-            dateRange: dateRange,
-            selectedNodeId: _selectedNodeId,
-            localDeviceId: localDeviceId,
-            now: now,
-          );
-
-          return LayoutBuilder(
-            builder: (context, constraints) {
-              final compact = constraints.maxWidth < 720;
-              final hPadding = compact
-                  ? _dashboardCompactPadding
-                  : _dashboardWidePadding;
-              final availableWidth =
-                  math.min(_dashboardMaxWidth, constraints.maxWidth) -
-                  hPadding * 2;
-
-              return Align(
-                alignment: Alignment.topCenter,
-                child: ConstrainedBox(
-                  constraints: const BoxConstraints(maxWidth: _dashboardMaxWidth),
-                  child: ListView(
-                    padding: EdgeInsets.fromLTRB(hPadding, 12, hPadding, 28),
-                    children: <Widget>[
-                      _UsageStatisticsHeaderBar(
-                        activeSection: _activeSection,
-                        onSectionChanged: (section) =>
-                            setState(() => _activeSection = section),
-                        dateLabel: _dateRangeLabel(l10n),
-                        onDateRangePressed: _selectDateRange,
-                        sourceLabel: viewData.sourceSummaryLabel(l10n),
-                        deviceScopeLabel: _deviceScopeLabel(
-                          l10n,
-                          devicesById,
-                          localDeviceId,
-                        ),
-                        spaceDevices: spaceDevices,
-                        localDeviceId: localDeviceId,
-                        onDeviceScopeSelected: (nodeId) =>
-                            setState(() => _selectedNodeId = nodeId),
-                        exportEnabled:
-                            _activeSection == _DashboardSection.analytics &&
-                            viewData.filteredRecords.isNotEmpty,
-                        onExportSelected: (csv) => _exportUsageData(
-                          viewData.filteredRecords,
-                          data.pricing,
-                          asCsv: csv,
-                        ),
-                      ),
-                      const SizedBox(height: _dashboardSectionSpacing),
-                      AnimatedSwitcher(
-                        duration: const Duration(milliseconds: 220),
-                        switchInCurve: Curves.easeOutCubic,
-                        switchOutCurve: Curves.easeInCubic,
-                        child: _activeSection == _DashboardSection.analytics
-                            ? Column(
-                                key: const ValueKey('usage-section-analytics'),
-                                crossAxisAlignment: CrossAxisAlignment.stretch,
-                                children: _buildAnalyticsWidgets(
-                                  context,
-                                  l10n,
-                                  data,
-                                  viewData,
-                                  devicesById,
-                                  dateRange,
-                                  compact: compact,
-                                  wide: constraints.maxWidth >= 900,
-                                  availableWidth: availableWidth,
-                                ),
-                              )
-                            : KeyedSubtree(
-                                key: const ValueKey('usage-section-quotas'),
-                                child: _buildQuotaCenterBody(
-                                  context,
-                                  l10n,
-                                  data,
-                                  spaceDevices,
-                                  localDeviceId,
-                                ),
-                              ),
-                      ),
-                    ],
-                  ),
-                ),
-              );
-            },
-          );
-        },
-      ),
+          },
+        );
+      },
     );
   }
 
+  /// Builds analytics sections using the space available in the settings pane.
   List<Widget> _buildAnalyticsWidgets(
     BuildContext context,
     AppLocalizations l10n,
@@ -554,7 +595,6 @@ class _UsageStatisticsDetailScreenState
     _UsageStatisticsViewData viewData,
     Map<String, core_proxy.RuntimeDeviceSpaceDevice> devicesById,
     DateTimeRange? dateRange, {
-    required bool compact,
     required bool wide,
     required double availableWidth,
   }) {
@@ -694,48 +734,28 @@ class _UsageStatisticsDetailScreenState
       ),
     ];
 
-    const spacing = 12.0;
+    final textScale = MediaQuery.textScalerOf(context).scale(14) / 14;
+    final columnCount = switch (availableWidth / math.max(1.0, textScale)) {
+      >= 852 => 4,
+      >= 300 => 2,
+      _ => 1,
+    };
 
     return <Widget>[
-      if (wide)
+      for (var start = 0; start < kpiCards.length; start += columnCount) ...[
         IntrinsicHeight(
           child: Row(
             crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
-              for (var i = 0; i < kpiCards.length; i++) ...[
-                Expanded(child: kpiCards[i]),
-                if (i + 1 < kpiCards.length) const SizedBox(width: spacing),
+              for (var offset = 0; offset < columnCount; offset++) ...[
+                if (offset > 0) const SizedBox(width: _dashboardSectionSpacing),
+                Expanded(child: kpiCards[start + offset]),
               ],
             ],
           ),
-        )
-      else
-        Column(
-          children: [
-            IntrinsicHeight(
-              child: Row(
-                crossAxisAlignment: CrossAxisAlignment.stretch,
-                children: [
-                  Expanded(child: kpiCards[0]),
-                  const SizedBox(width: spacing),
-                  Expanded(child: kpiCards[1]),
-                ],
-              ),
-            ),
-            const SizedBox(height: spacing),
-            IntrinsicHeight(
-              child: Row(
-                crossAxisAlignment: CrossAxisAlignment.stretch,
-                children: [
-                  Expanded(child: kpiCards[2]),
-                  const SizedBox(width: spacing),
-                  Expanded(child: kpiCards[3]),
-                ],
-              ),
-            ),
-          ],
         ),
-      const SizedBox(height: _dashboardSectionSpacing),
+        const SizedBox(height: _dashboardSectionSpacing),
+      ],
       if (viewData.filteredRecords.isEmpty)
         _UsageStatisticsEmptyState(
           icon: Icons.filter_alt_off_outlined,
@@ -1221,6 +1241,7 @@ class _UsageStatisticsHeaderBar extends StatelessWidget {
   final bool exportEnabled;
   final ValueChanged<bool> onExportSelected;
 
+  /// Arranges report tabs and wrapping filters for the available width.
   @override
   Widget build(BuildContext context) {
     final l10n = AppLocalizations.of(context)!;
@@ -1236,6 +1257,7 @@ class _UsageStatisticsHeaderBar extends StatelessWidget {
         children: <Widget>[
           LayoutBuilder(
             builder: (context, constraints) {
+              final compactTabs = constraints.maxWidth < 400;
               final segmented = BentoSegmentedControl<_DashboardSection>(
                 expand: constraints.maxWidth < 600,
                 selected: activeSection,
@@ -1244,13 +1266,15 @@ class _UsageStatisticsHeaderBar extends StatelessWidget {
                   BentoSegmentedOption<_DashboardSection>(
                     value: _DashboardSection.analytics,
                     itemKey: const ValueKey('usage-tab-analytics'),
-                    icon: Icons.analytics_outlined,
+                    icon: compactTabs ? null : Icons.analytics_outlined,
                     label: l10n.settingsUsageTabAnalytics,
                   ),
                   BentoSegmentedOption<_DashboardSection>(
                     value: _DashboardSection.quotas,
                     itemKey: const ValueKey('usage-tab-quotas'),
-                    icon: Icons.account_balance_wallet_outlined,
+                    icon: compactTabs
+                        ? null
+                        : Icons.account_balance_wallet_outlined,
                     label: l10n.settingsUsageTabQuotas,
                   ),
                 ],
@@ -1555,6 +1579,7 @@ class _MetricCard extends StatelessWidget {
   final double? progress;
   final bool mutedValue;
 
+  /// Keeps the label and supporting details readable independently of badges.
   @override
   Widget build(BuildContext context) {
     final colorScheme = Theme.of(context).colorScheme;
@@ -1566,39 +1591,40 @@ class _MetricCard extends StatelessWidget {
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: <Widget>[
-          Row(
-            children: <Widget>[
-              Container(
-                width: 26,
-                height: 26,
-                decoration: BoxDecoration(
-                  color: accent.withValues(alpha: 0.14),
-                  borderRadius: BorderRadius.circular(8),
-                ),
-                child: Icon(icon, size: 15, color: accent),
-              ),
-              const SizedBox(width: 8),
-              Expanded(
-                child: Text(
-                  label,
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                  style: textTheme.labelLarge?.copyWith(
-                    color: colorScheme.onSurfaceVariant,
-                    fontWeight: FontWeight.w600,
+          SizedBox(
+            width: double.infinity,
+            child: Wrap(
+              spacing: 8,
+              runSpacing: 4,
+              crossAxisAlignment: WrapCrossAlignment.center,
+              alignment: WrapAlignment.spaceBetween,
+              children: <Widget>[
+                Container(
+                  width: 26,
+                  height: 26,
+                  decoration: BoxDecoration(
+                    color: accent.withValues(alpha: 0.14),
+                    borderRadius: BorderRadius.circular(8),
                   ),
+                  child: Icon(icon, size: 15, color: accent),
                 ),
-              ),
-              if (badgeText != null && badgeText!.trim().isNotEmpty) ...[
-                const SizedBox(width: 6),
-                BentoDeltaBadge(
-                  label: badgeText!,
-                  color: badgeColor ?? accent,
-                ),
+                if (badgeText != null && badgeText!.trim().isNotEmpty)
+                  BentoDeltaBadge(
+                    label: badgeText!,
+                    color: badgeColor ?? accent,
+                  ),
               ],
-            ],
+            ),
           ),
-          const SizedBox(height: 10),
+          const SizedBox(height: 6),
+          Text(
+            label,
+            style: textTheme.labelLarge?.copyWith(
+              color: colorScheme.onSurfaceVariant,
+              fontWeight: FontWeight.w600,
+            ),
+          ),
+          const SizedBox(height: 4),
           SizedBox(
             width: double.infinity,
             child: FittedBox(
@@ -1631,8 +1657,6 @@ class _MetricCard extends StatelessWidget {
           const SizedBox(height: 8),
           Text(
             subtitle,
-            maxLines: 2,
-            overflow: TextOverflow.ellipsis,
             style: tabularTextStyle(
               textTheme.labelSmall?.copyWith(
                 color: colorScheme.onSurfaceVariant,
@@ -1814,6 +1838,7 @@ class _ModelCompositionBentoCard extends StatelessWidget {
     );
   }
 
+  /// Separates the model name from its statistics so both can wrap.
   Widget _buildModelRow(
     BuildContext context,
     _ModelUsageSummary item,
@@ -1837,21 +1862,23 @@ class _ModelCompositionBentoCard extends StatelessWidget {
             Expanded(
               child: Text(
                 '${item.provider} · ${formatModelDisplayName(item.modelName)}',
-                maxLines: 1,
-                overflow: TextOverflow.ellipsis,
                 style: text.labelMedium?.copyWith(fontWeight: FontWeight.w600),
               ),
             ),
-            const SizedBox(width: 8),
-            if (item.avgSpeedTokPerSec != null) ...[
+          ],
+        ),
+        const SizedBox(height: 5),
+        Wrap(
+          spacing: 8,
+          runSpacing: 4,
+          children: [
+            if (item.avgSpeedTokPerSec != null)
               Text(
                 '${item.avgSpeedTokPerSec!.toStringAsFixed(1)} t/s',
                 style: tabularTextStyle(
                   text.labelSmall?.copyWith(color: colors.onSurfaceVariant),
                 ),
               ),
-              const SizedBox(width: 8),
-            ],
             Text(
               '${_formatCompactInt(item.tokens)} (${(share * 100).toStringAsFixed(0)}%)',
               style: tabularTextStyle(
@@ -1873,6 +1900,7 @@ class _ModelCompositionBentoCard extends StatelessWidget {
     );
   }
 
+  /// Allows long legend labels to wrap beside their color markers.
   Widget _mixLegendItem(
     BuildContext context, {
     required Color color,
@@ -1890,10 +1918,12 @@ class _ModelCompositionBentoCard extends StatelessWidget {
           decoration: BoxDecoration(shape: BoxShape.circle, color: color),
         ),
         const SizedBox(width: 5),
-        Text(
-          '$label $value',
-          style: tabularTextStyle(
-            text.labelSmall?.copyWith(color: colors.onSurfaceVariant),
+        Flexible(
+          child: Text(
+            '$label $value',
+            style: tabularTextStyle(
+              text.labelSmall?.copyWith(color: colors.onSurfaceVariant),
+            ),
           ),
         ),
       ],
@@ -2207,14 +2237,7 @@ class _UsageHeatmapLegend extends StatelessWidget {
 
     return Row(
       children: <Widget>[
-        Expanded(
-          child: Text(
-            detailLabel,
-            maxLines: 1,
-            overflow: TextOverflow.ellipsis,
-            style: labelStyle,
-          ),
-        ),
+        Expanded(child: Text(detailLabel, style: labelStyle)),
         const SizedBox(width: 12),
         Row(
           mainAxisSize: MainAxisSize.min,

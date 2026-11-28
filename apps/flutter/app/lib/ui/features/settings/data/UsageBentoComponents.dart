@@ -400,9 +400,7 @@ class _BentoSegmentItemState<T> extends State<_BentoSegmentItem<T>> {
                           TextStyle(color: fg),
                       child: Text(
                         widget.option.label,
-                        maxLines: widget.multiline ? 2 : 1,
                         textAlign: widget.multiline ? TextAlign.center : null,
-                        overflow: TextOverflow.ellipsis,
                       ),
                     ),
                   ),
@@ -525,8 +523,6 @@ class _BentoInteractivePillState extends State<BentoInteractivePill> {
                 Flexible(
                   child: Text(
                     widget.label,
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
                     style: tabularTextStyle(
                       text.labelMedium?.copyWith(
                         color: fg,

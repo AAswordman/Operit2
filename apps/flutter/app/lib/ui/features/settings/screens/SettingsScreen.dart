@@ -161,9 +161,14 @@ class _SettingsScreenState extends State<SettingsScreen> {
     );
   }
 
+  /// Switches panes and removes report actions before the old pane animates out.
   void _selectWideCategory(SettingsCategory category) {
     if (_wideSelectedCategory == category) {
       return;
+    }
+    if (_isCurrentMainScreen &&
+        _wideSelectedCategory == SettingsCategory.usage) {
+      _topBarController?.clearActions();
     }
     setState(() {
       _wideSelectedCategory = category;

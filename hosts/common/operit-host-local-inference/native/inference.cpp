@@ -1,7 +1,11 @@
 #include "operit_local_llm_export.h"
+#if OPERIT_ENABLE_LLAMA
 #include "llama.h"
 #include "SparkChatTemplate.hpp"
+#endif
+#if OPERIT_ENABLE_MNN
 #include "llm/llm.hpp"
+#endif
 #include <nlohmann/json.hpp>
 #include <algorithm>
 #include <cstdlib>
@@ -17,13 +21,29 @@
 
 using json = nlohmann::json;
 namespace {
+#if OPERIT_ENABLE_LLAMA
 using Model = std::unique_ptr<llama_model, decltype(&llama_model_free)>;
 using Context = std::unique_ptr<llama_context, decltype(&llama_free)>;
 using Sampler = std::unique_ptr<llama_sampler, decltype(&llama_sampler_free)>;
+#endif
 std::mutex inference_mutex;
 std::string loaded_key;
+#if OPERIT_ENABLE_LLAMA
 Model llama_model_cache{nullptr, llama_model_free};
+#endif
+#if OPERIT_ENABLE_MNN
 std::unique_ptr<MNN::Transformer::Llm> mnn_cache;
+#endif
+
+/// Releases only caches belonging to engines included in this build.
+void clear_models() {
+#if OPERIT_ENABLE_LLAMA
+    llama_model_cache.reset();
+#endif
+#if OPERIT_ENABLE_MNN
+    mnn_cache.reset();
+#endif
+}
 
 std::string text_content(const json &message) {
     const auto &content = message.at("content");
@@ -37,6 +57,7 @@ std::string text_content(const json &message) {
     return text;
 }
 
+#if OPERIT_ENABLE_LLAMA
 json llama_generate(const std::string &path, const json &messages, const json &body, const json &settings) {
     static std::once_flag init;
     std::call_once(init, [] { llama_backend_init(); });
@@ -134,6 +155,8 @@ json llama_generate(const std::string &path, const json &messages, const json &b
     return {{"text", output}, {"metadata", {{"engine", "llama.cpp"}, {"inputTokens", count}, {"outputTokens", generated}}}};
 }
 
+#endif
+#if OPERIT_ENABLE_MNN
 // MNN's loader can report success with missing embeddings. Validate the bundle
 // before entering native loading and keep all generated caches on this device.
 std::string prepare_mnn_config(const std::string &path) {
@@ -264,6 +287,7 @@ json mnn_generate(const std::string &path, const json &messages, const json &bod
     return {{"text", output}, {"metadata", {{"engine", "MNN"}, {"inputTokens", context->prompt_len}, {"outputTokens", context->gen_seq_len}}}};
 }
 
+#endif
 } // namespace
 
 /// Generates one response and keeps C++ exception ownership inside the engine.
@@ -276,9 +300,20 @@ extern "C" OPERIT_LOCAL_LLM_EXPORT char *operit_local_llm_generate(const char *e
         std::string key = std::string(engine) + ":" + path + ":" + settings_json;
         if (std::strcmp(engine, "mnn") == 0) key += json({{"temperature", body.value("temperature", 0.7)},
             {"top_p", body.value("top_p", 0.9)}, {"top_k", body.value("top_k", 40)}}).dump();
-        if (loaded_key != key) { mnn_cache.reset(); llama_model_cache.reset(); loaded_key = key; }
-        if (std::strcmp(engine, "llama-cpp") == 0) result = llama_generate(path, body.at("messages"), body, settings);
-        else if (std::strcmp(engine, "mnn") == 0) result = mnn_generate(path, body.at("messages"), body, settings);
+        if (loaded_key != key) { clear_models(); loaded_key = key; }
+        if (std::strcmp(engine, "llama-cpp") == 0) {
+#if OPERIT_ENABLE_LLAMA
+            result = llama_generate(path, body.at("messages"), body, settings);
+#else
+            throw std::runtime_error("llama.cpp was disabled when this application was built");
+#endif
+        } else if (std::strcmp(engine, "mnn") == 0) {
+#if OPERIT_ENABLE_MNN
+            result = mnn_generate(path, body.at("messages"), body, settings);
+#else
+            throw std::runtime_error("MNN was disabled when this application was built");
+#endif
+        }
         else throw std::runtime_error("Unknown local LLM engine");
     } catch (const std::exception &error) { result = {{"error", error.what()}}; }
     catch (...) { result = {{"error", "Native local inference failed"}}; }
@@ -292,5 +327,5 @@ extern "C" OPERIT_LOCAL_LLM_EXPORT void operit_local_llm_free(char *text) noexce
 /// Releases the engine-owned model caches across the plain C boundary.
 extern "C" OPERIT_LOCAL_LLM_EXPORT void operit_local_llm_unload() noexcept {
     std::lock_guard<std::mutex> lock(inference_mutex);
-    mnn_cache.reset(); llama_model_cache.reset(); loaded_key.clear();
+    clear_models(); loaded_key.clear();
 }

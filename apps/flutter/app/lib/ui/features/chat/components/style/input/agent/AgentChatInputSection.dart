@@ -149,6 +149,9 @@ class _AgentChatInputSectionState extends State<AgentChatInputSection>
   _modelProfilesSubscription;
   StreamSubscription<void>? _modelCatalogSubscription;
   int _modelLabelGeneration = 0;
+  int _modelRefreshContext = 0;
+  bool _modelRefreshRunning = false;
+  bool _modelRefreshPending = false;
   int _modelSettingsRevision = 0;
   List<core_proxy.ProviderProfile> _modelProfiles = const [];
   bool _draggingFiles = false;
@@ -173,6 +176,9 @@ class _AgentChatInputSectionState extends State<AgentChatInputSection>
     super.didUpdateWidget(oldWidget);
     if (oldWidget.currentChatId != widget.currentChatId ||
         oldWidget.viewModel != widget.viewModel) {
+      // A new conversation must not queue behind the previous conversation's lookup.
+      _modelRefreshContext++;
+      _modelRefreshRunning = false;
       _inputMenuContextGeneration++;
       _dismissInputMenuPopup();
       _dismissModelSettingsPopup();
@@ -474,9 +480,29 @@ class _AgentChatInputSectionState extends State<AgentChatInputSection>
 
   /// Refreshes open model controls in place and reloads the actual chat binding.
   void _requestModelRefresh() {
+    if (!mounted) return;
+    _modelLabelGeneration++;
+    _modelRefreshPending = true;
     _modelSettingsRevision++;
     _modelPopupEntry?.markNeedsBuild();
-    unawaited(_refreshCurrentModelLabel());
+    if (_modelRefreshRunning) return;
+    _modelRefreshRunning = true;
+    final context = _modelRefreshContext;
+    unawaited(Future<void>.microtask(() => _drainModelRefreshes(context)));
+  }
+
+  /// Serializes subscription bursts and resolves only the latest pending selection.
+  Future<void> _drainModelRefreshes(int context) async {
+    try {
+      while (mounted &&
+          context == _modelRefreshContext &&
+          _modelRefreshPending) {
+        _modelRefreshPending = false;
+        await _refreshCurrentModelLabel(_modelLabelGeneration);
+      }
+    } finally {
+      if (context == _modelRefreshContext) _modelRefreshRunning = false;
+    }
   }
 
   void _logModelLabelError(Object error, StackTrace stackTrace) {
@@ -489,8 +515,7 @@ class _AgentChatInputSectionState extends State<AgentChatInputSection>
   }
 
   /// Resolves display metadata from the same owner and model rule as execution.
-  Future<void> _refreshCurrentModelLabel() async {
-    final generation = ++_modelLabelGeneration;
+  Future<void> _refreshCurrentModelLabel(int generation) async {
     if (!mounted) return;
     setState(() {
       _modelLabel = '加载中...';
@@ -929,7 +954,8 @@ class _InputBody extends StatelessWidget {
     final theme = Theme.of(context);
     final colorScheme = theme.colorScheme;
     final l10n = AppLocalizations.of(context)!;
-    final showMissingHost = hostMissing && !showCancelAction && !showQueueAction;
+    final showMissingHost =
+        hostMissing && !showCancelAction && !showQueueAction;
     final modelLabelStyle =
         theme.textTheme.bodyMedium?.copyWith(
           color: colorScheme.onSurface,

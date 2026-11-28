@@ -7,13 +7,21 @@ import 'package:operit2/l10n/generated/app_localizations.dart';
 
 import '../../../../core/proxy/generated/CoreProxyClients.g.dart';
 import '../../../../core/proxy/generated/CoreProxyModels.g.dart' as core_proxy;
+import '../../../../core/logging/ClientLogger.dart';
 import '../../../common/ChatResponsePresentation.dart';
 import '../../../common/markdown/StreamMarkdownRenderer.dart';
+
+/// Enables optional plugin display projection only in explicitly opted-in builds.
+const chatMessageProjectionEnabled = bool.fromEnvironment(
+  'OPERIT_CHAT_MESSAGE_PROJECTION',
+  defaultValue: false,
+);
 
 /// Retains completed display copies across viewport mounts without changing canonical messages.
 class MessageTransformCache {
   /// Observes one invalidation subscription for the entire displayed history window.
   MessageTransformCache(this.clients) {
+    if (!chatMessageProjectionEnabled) return;
     _subscription = clients.chatRuntimeHolderMain
         .messageTransformRevisionFlow()
         .listen(
@@ -45,7 +53,7 @@ class MessageTransformCache {
 
   final GeneratedCoreProxyClients clients;
   final _entries = <int, _MessageProjection>{};
-  late final StreamSubscription<int> _subscription;
+  StreamSubscription<int>? _subscription;
   String? _chatId;
   int? _revision;
   bool _disposed = false;
@@ -176,6 +184,8 @@ class MessageTransformCache {
       }
     }
 
+    final timer = Stopwatch()..start();
+    var outcome = 'completed';
     try {
       final projected = await clients.chatRuntimeHolderMain
           .projectMessagesForDisplay(
@@ -199,10 +209,23 @@ class MessageTransformCache {
         );
       }
     } catch (error, stack) {
+      outcome = 'failed';
       for (var index = 0; index < pending.length; index++) {
         publish(
           index,
           AsyncSnapshot.withError(ConnectionState.done, error, stack),
+        );
+      }
+    } finally {
+      if (timer.elapsedMilliseconds >= 200 && ClientLogger.isInitialized) {
+        ClientLogger.v(
+          'chat_render.projection chatId=$chatId '
+          'count=${pending.length} '
+          'firstTimestamp=${pending.first.$1.source.timestamp} '
+          'lastTimestamp=${pending.last.$1.source.timestamp} '
+          'elapsedMs=${timer.elapsedMilliseconds} outcome=$outcome',
+          tag: 'ChatRenderTrace',
+          verboseLevel: VerboseLevel.level2,
         );
       }
     }
@@ -211,7 +234,7 @@ class MessageTransformCache {
   /// Releases the owning window's subscription; outstanding requests cannot publish after disposal.
   void dispose() {
     _disposed = true;
-    unawaited(_subscription.cancel());
+    unawaited(_subscription?.cancel());
     _pending.clear();
     for (final entry in _entries.values) {
       if (entry.mounts == 0) entry.snapshot.dispose();
@@ -278,13 +301,14 @@ class _TransformedChatMessageState extends State<TransformedChatMessage> {
   @override
   void initState() {
     super.initState();
-    _bind();
+    if (chatMessageProjectionEnabled) _bind();
   }
 
   /// Updates standalone projections without disrupting shared history-window ownership.
   @override
   void didUpdateWidget(covariant TransformedChatMessage oldWidget) {
     super.didUpdateWidget(oldWidget);
+    if (!chatMessageProjectionEnabled) return;
     if (oldWidget.clients.bridge != widget.clients.bridge ||
         oldWidget.cache != widget.cache) {
       _cache._release(_entry);
@@ -305,8 +329,10 @@ class _TransformedChatMessageState extends State<TransformedChatMessage> {
   /// Releases only caches owned by this row.
   @override
   void dispose() {
-    _cache._release(_entry);
-    if (widget.cache == null) _cache.dispose();
+    if (chatMessageProjectionEnabled) {
+      _cache._release(_entry);
+      if (widget.cache == null) _cache.dispose();
+    }
     super.dispose();
   }
 
@@ -323,6 +349,7 @@ class _TransformedChatMessageState extends State<TransformedChatMessage> {
   /// Renders completed projections and explicit failures while retaining valid prior display copies.
   @override
   Widget build(BuildContext context) {
+    if (!chatMessageProjectionEnabled) return widget.builder(widget.message);
     return ValueListenableBuilder<AsyncSnapshot<core_proxy.ChatMessage>>(
       valueListenable: _entry.snapshot,
       builder: (context, snapshot, _) {

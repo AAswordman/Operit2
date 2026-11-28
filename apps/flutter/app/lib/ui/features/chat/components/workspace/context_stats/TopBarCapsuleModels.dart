@@ -111,26 +111,24 @@ class ContextSegmentEntry {
 /// Immutable presentation snapshot consumed by [TopBarDynamicCapsule].
 class TopBarCapsulePresentation {
   const TopBarCapsulePresentation({
-    required this.key,
     required this.iconKey,
     required this.iconKind,
     required this.tone,
     required this.label,
     required this.tooltip,
+    this.compactLabel,
     this.progressFraction,
     this.contextPercentage,
-    this.showShimmer = false,
   });
 
-  final String key;
   final String iconKey;
   final TopBarCapsuleIconKind iconKind;
   final TopBarCapsuleTone tone;
   final String label;
   final String tooltip;
+  final String? compactLabel;
   final double? progressFraction;
   final double? contextPercentage;
-  final bool showShimmer;
 }
 
 /// Aggregated state inputs used to derive [TopBarCapsulePresentation].
@@ -195,7 +193,6 @@ class TopBarCapsuleResolver {
             )
           : '节点';
       return TopBarCapsulePresentation(
-        key: 'routing-$targetId',
         iconKey: 'routing',
         iconKind: TopBarCapsuleIconKind.routingFiber,
         tone: TopBarCapsuleTone.active,
@@ -203,14 +200,12 @@ class TopBarCapsuleResolver {
         tooltip: '正在将任务路由交接至 $targetShort',
         progressFraction: 0.65,
         contextPercentage: pct,
-        showShimmer: true,
       );
     }
 
     // 2. Recent route handoff completion pulse
     if (snapshot.recentSwitchedDeviceName case final switchedName?) {
       return TopBarCapsulePresentation(
-        key: 'route-done-$switchedName',
         iconKey: 'completed',
         iconKind: TopBarCapsuleIconKind.completedBurst,
         tone: TopBarCapsuleTone.success,
@@ -229,7 +224,6 @@ class TopBarCapsuleResolver {
           : 0.35;
       final stageLabel = _compactStageLabel(snapshot.processingState, l10n);
       return TopBarCapsulePresentation(
-        key: 'compacting-${snapshot.processingState.message}',
         iconKey: 'compacting',
         iconKind: TopBarCapsuleIconKind.compacting,
         tone: TopBarCapsuleTone.active,
@@ -237,7 +231,6 @@ class TopBarCapsuleResolver {
         tooltip: stageLabel,
         progressFraction: stageProgress.clamp(0.15, 0.95),
         contextPercentage: pct,
-        showShimmer: true,
       );
     }
 
@@ -248,7 +241,6 @@ class TopBarCapsuleResolver {
           ? '压缩完毕 · 省 ${formatCompactTokenCount(saved)}'
           : '压缩完毕';
       return TopBarCapsulePresentation(
-        key: 'compact-done-${saved ?? 0}',
         iconKey: 'completed',
         iconKind: TopBarCapsuleIconKind.completedBurst,
         tone: TopBarCapsuleTone.success,
@@ -262,7 +254,6 @@ class TopBarCapsuleResolver {
     if (snapshot.routeFailed || snapshot.routeStatus?.ownerReachable == false) {
       final nodeLabel = ownerShort ?? '执行节点';
       return TopBarCapsulePresentation(
-        key: 'link-alert-$nodeLabel',
         iconKey: 'link-alert',
         iconKind: TopBarCapsuleIconKind.linkAlert,
         tone: TopBarCapsuleTone.error,
@@ -278,14 +269,17 @@ class TopBarCapsuleResolver {
       final activity = _executionActivityLabel(processing);
       final prefix = ownerShort != null ? '$ownerShort · ' : '';
       return TopBarCapsulePresentation(
-        key: 'exec-${processing.tag}-${processing.toolName}-$ownerShort',
         iconKey: 'executing',
         iconKind: TopBarCapsuleIconKind.executingCompute,
         tone: TopBarCapsuleTone.active,
         label: '$prefix$activity',
         tooltip: '$prefix$activity',
+        compactLabel: switch (processing.tag) {
+          'ExecutingTool' || 'ToolProgress' => '调用工具',
+          'ProcessingToolResult' => '处理结果',
+          _ => activity,
+        },
         contextPercentage: pct,
-        showShimmer: true,
       );
     }
 
@@ -293,7 +287,6 @@ class TopBarCapsuleResolver {
     if (processing.tag == 'Error') {
       final nodeLabel = ownerShort ?? '会话';
       return TopBarCapsulePresentation(
-        key: 'exec-error',
         iconKey: 'link-alert',
         iconKind: TopBarCapsuleIconKind.linkAlert,
         tone: TopBarCapsuleTone.error,
@@ -334,7 +327,6 @@ class TopBarCapsuleResolver {
         ? TopBarCapsuleTone.warning
         : TopBarCapsuleTone.idle;
     return TopBarCapsulePresentation(
-      key: 'idle-$idleLabel',
       iconKey: 'ring-$pctTooltip-${tone.name}',
       iconKind: TopBarCapsuleIconKind.usageRing,
       tone: tone,

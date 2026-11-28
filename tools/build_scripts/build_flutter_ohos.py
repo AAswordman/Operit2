@@ -1,4 +1,6 @@
 #!/usr/bin/env python3
+from app_build_options import add_app_build_options, apply_app_build_options, flutter_build_options
+
 import argparse
 import io
 import json
@@ -127,12 +129,14 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--build-name")
     parser.add_argument("--build-number")
     parser.add_argument("--enforce-lockfile", action="store_true")
+    add_app_build_options(parser)
     return parser.parse_args()
 
 
 # Builds the signed OpenHarmony HAP through the FVM-selected Flutter SDK.
 def main() -> int:
     args = parse_args()
+    apply_app_build_options(args)
     if not OHOS_PROJECT_DIR.is_dir():
         raise RuntimeError(
             "OpenHarmony Flutter project not found at "
@@ -173,6 +177,7 @@ def build_unsigned_ohos_hap(args: argparse.Namespace, env: dict[str, str]) -> No
         + (["--build-name", args.build_name] if args.build_name else [])
         + (["--build-number", args.build_number] if args.build_number else [])
     )
+    command.extend(flutter_build_options(args))
     run([require_command("fvm"), "flutter", *command], cwd=FLUTTER_APP_DIR, env=env)
     if not OHOS_UNSIGNED_HAP_PATH.is_file():
         raise RuntimeError(f"OpenHarmony unsigned HAP was not produced: {OHOS_UNSIGNED_HAP_PATH}")

@@ -556,11 +556,20 @@ impl ChatServiceCore {
                     .into_iter()
                     .find(|chat| chat.id == chatId)
                 {
-                    delegate.tokenStatisticsDelegate.setTokenCounts(
+                    // Navigation restores counters without invalidating a computed context.
+                    let breakdown = delegate.tokenStatisticsDelegate
+                        .getLastContextBreakdown(Some(chat.id.clone()));
+                    let windowSize = if breakdown.is_some() {
+                        delegate.tokenStatisticsDelegate.getLastCurrentWindowSize(Some(chat.id.clone()))
+                    } else {
+                        chat.currentWindowSize
+                    };
+                    delegate.tokenStatisticsDelegate.setTokenCountsWithBreakdown(
                         Some(chat.id),
                         chat.inputTokens,
                         chat.outputTokens,
-                        chat.currentWindowSize,
+                        windowSize,
+                        breakdown,
                     );
                 }
             }
@@ -1167,15 +1176,15 @@ impl ChatServiceCore {
         ToolPkgXmlRenderBridge::revisionFlow()
     }
 
-    /// Renders one XML block through registered ToolPkg XML render hooks.
+    /// Releases the chat receiver before awaiting plugin XML rendering.
     #[allow(non_snake_case)]
-    pub async fn renderToolPkgXml(
+    pub fn renderToolPkgXml(
         &self,
         tagName: String,
         xmlContent: String,
         chatId: Option<String>,
-    ) -> serde_json::Value {
-        ToolPkgXmlRenderBridge::renderRegisteredXml(tagName, xmlContent, chatId).await
+    ) -> impl std::future::Future<Output = serde_json::Value> + 'static {
+        ToolPkgXmlRenderBridge::renderRegisteredXml(tagName, xmlContent, chatId)
     }
 
     /// Creates a new chat and makes it available through chat history state.
@@ -3134,127 +3143,131 @@ impl ChatServiceCore {
             .triggerToggleForFlutter(toggleId, chatId, Some("main".into()))
     }
 
-    /// Returns usage and context limits for the effective conversation model.
+    /// Captures shared accounting handles and releases the receiver before cold prompt estimation.
     #[operit_route_macros::operit_core_route(binding = chatId)]
-    pub async fn chatInputMenuSummary(
+    pub fn chatInputMenuSummary(
         &self,
         chatId: Option<String>,
-    ) -> Result<ChatInputMenuSummary, String> {
+    ) -> impl std::future::Future<Output = Result<ChatInputMenuSummary, String>> + 'static {
         let binding = match &chatId {
-            Some(id) => self.chatModelBinding(id.clone())?,
+            Some(id) => self.chatModelBinding(id.clone()),
             None => FunctionalConfigManager::default()
                 .getModelBindingForFunction(FunctionType::CHAT)
-                .map_err(|error| error.to_string())?,
+                .map_err(|error| error.to_string()),
         };
-        let config = ModelConfigManager::default()
-            .getResolvedModelConfig(&binding.providerId, &binding.modelId)
-            .map_err(|e| e.to_string())?;
-        let chat = match &chatId {
-            Some(id) => self
-                .chatHistoryDelegate
-                .chatHistoryManager
-                .loadChatHistory(id.clone())
-                .map_err(|e| e.to_string())?,
-            None => None,
-        };
-        // A non-zero live estimate tracks every request/tool round and is reseeded on each
-        // persisted write, so it is never older than the row; zero means a cold cache.
-        let mut liveWindowSize = if chatId.is_some() {
-            self.getTokenStatisticsDelegate()
-                .map(|delegate| delegate.getLastCurrentWindowSize(chatId.clone()))
-                .unwrap_or(0)
-        } else {
-            0
-        };
-        let liveBreakdown = if chatId.is_some() {
-            self.getTokenStatisticsDelegate()
-                .and_then(|delegate| delegate.getLastContextBreakdown(chatId.clone()))
-        } else {
-            None
-        };
-        let persistedWindowSize = chat.as_ref().map(|c| c.currentWindowSize).unwrap_or(0);
-        let breakdown = if liveBreakdown.is_some() {
-            liveBreakdown
-        } else if let (Some(id), Some(chatRecord)) = (chatId.as_ref(), chat.as_ref()) {
-            let hasContent = persistedWindowSize > 0
-                || !self
-                    .chatHistoryDelegate
-                    .getRuntimeChatHistory(id.clone())
-                    .is_empty();
-            if hasContent {
-                if let Some(mut service) = self.newEnhancedAiServiceForChat(id) {
-                    match MessageCoordinationDelegate::calculateStableWindowWithBreakdownFromDelegates(
-                        &self.chatHistoryDelegate,
-                        &mut service,
-                        &chatRecord.id,
-                        None,
-                        PromptFunctionType::CHAT,
-                        None,
-                        None,
-                    )
-                    .await
-                    {
-                        Ok((windowSize, computedBreakdown)) => {
-                            liveWindowSize = windowSize;
-                            if let Some(delegate) = self.getTokenStatisticsDelegate() {
-                                delegate.cacheContextBreakdown(
-                                    Some(id.clone()),
-                                    windowSize,
-                                    computedBreakdown,
-                                );
+        let history = self.chatHistoryDelegate.clone_for_core();
+        let statistics = self.getTokenStatisticsDelegate().cloned();
+        let service = chatId.as_ref().and_then(|id| self.newEnhancedAiServiceForChat(id));
+        async move {
+            let binding = binding?;
+            let config = ModelConfigManager::default()
+                .getResolvedModelConfig(&binding.providerId, &binding.modelId)
+                .map_err(|e| e.to_string())?;
+            let chat = match &chatId {
+                Some(id) => history
+                    .chatHistoryManager
+                    .loadChatHistory(id.clone())
+                    .map_err(|e| e.to_string())?,
+                None => None,
+            };
+            // A non-zero live estimate tracks every request/tool round and is reseeded on each
+            // persisted write, so it is never older than the row; zero means a cold cache.
+            let mut liveWindowSize = if chatId.is_some() {
+                statistics.as_ref()
+                    .map(|delegate| delegate.getLastCurrentWindowSize(chatId.clone()))
+                    .unwrap_or(0)
+            } else {
+                0
+            };
+            let liveBreakdown = if chatId.is_some() {
+                statistics.as_ref()
+                    .and_then(|delegate| delegate.getLastContextBreakdown(chatId.clone()))
+            } else {
+                None
+            };
+            let persistedWindowSize = chat.as_ref().map(|c| c.currentWindowSize).unwrap_or(0);
+            let breakdown = if liveBreakdown.is_some() {
+                liveBreakdown
+            } else if let (Some(id), Some(chatRecord)) = (chatId.as_ref(), chat.as_ref()) {
+                let hasContent = persistedWindowSize > 0
+                    || history
+                        .chatHistoryManager
+                        .hasMessagesAfter(id.clone(), i64::MIN)
+                        .map_err(|error| error.to_string())?;
+                if hasContent {
+                    if let Some(mut service) = service {
+                        match MessageCoordinationDelegate::calculateStableWindowWithBreakdownFromDelegates(
+                            &history,
+                            &mut service,
+                            &chatRecord.id,
+                            None,
+                            PromptFunctionType::CHAT,
+                            None,
+                            None,
+                        )
+                        .await
+                        {
+                            Ok((windowSize, computedBreakdown)) => {
+                                liveWindowSize = windowSize;
+                                if let Some(delegate) = statistics.as_ref() {
+                                    delegate.cacheContextBreakdown(
+                                        Some(id.clone()),
+                                        windowSize,
+                                        computedBreakdown,
+                                    );
+                                }
+                                computedBreakdown
                             }
-                            computedBreakdown
+                            Err(error) => {
+                                AppLogger::v_with_level(
+                                    "ChatServiceCore",
+                                    &format!("Cold context breakdown estimation skipped for {}: {}", id, error),
+                                    operit_util::AppLogger::VERBOSE_LEVEL_2,
+                                );
+                                None
+                            }
                         }
-                        Err(error) => {
-                            AppLogger::v_with_level(
-                                "ChatServiceCore",
-                                &format!("Cold context breakdown estimation skipped for {}: {}", id, error),
-                                operit_util::AppLogger::VERBOSE_LEVEL_2,
-                            );
-                            None
-                        }
+                    } else {
+                        None
                     }
                 } else {
                     None
                 }
             } else {
                 None
-            }
-        } else {
-            None
-        };
-        let summaryThresholdRatio = if config.summary.enableSummary {
-            let ratio = config.summary.tokenThresholdRatio();
-            (ratio.is_finite() && ratio > 0.0).then_some(ratio)
-        } else {
-            None
-        };
-        let (measuredInputTokens, cachedTokens) = match &chatId {
-            Some(id) => self
-                .chatHistoryDelegate
-                .chatHistoryManager
-                .getChatCachedTokenTotals(id)
-                .map_err(|e| e.to_string())?,
-            None => (0, 0),
-        };
-        let (cachedInputTokenCount, cacheHitRate) = if measuredInputTokens > 0 {
-            (
-                Some(cachedTokens),
-                Some((cachedTokens as f64 / measuredInputTokens as f64).clamp(0.0, 1.0)),
-            )
-        } else {
-            (None, None)
-        };
-        Ok(ChatInputMenuSummary {
-            currentWindowSize: if liveWindowSize > 0 { liveWindowSize } else { persistedWindowSize },
-            inputTokenCount: chat.as_ref().map(|c| c.inputTokens).unwrap_or(0),
-            outputTokenCount: chat.as_ref().map(|c| c.outputTokens).unwrap_or(0),
-            cachedInputTokenCount,
-            cacheHitRate,
-            maxContextTokens: i64::from(config.context.maxContextTokens),
-            breakdown,
-            summaryThresholdRatio,
-        })
+            };
+            let summaryThresholdRatio = if config.summary.enableSummary {
+                let ratio = config.summary.tokenThresholdRatio();
+                (ratio.is_finite() && ratio > 0.0).then_some(ratio)
+            } else {
+                None
+            };
+            let (measuredInputTokens, cachedTokens) = match &chatId {
+                Some(id) => history
+                    .chatHistoryManager
+                    .getChatCachedTokenTotals(id)
+                    .map_err(|e| e.to_string())?,
+                None => (0, 0),
+            };
+            let (cachedInputTokenCount, cacheHitRate) = if measuredInputTokens > 0 {
+                (
+                    Some(cachedTokens),
+                    Some((cachedTokens as f64 / measuredInputTokens as f64).clamp(0.0, 1.0)),
+                )
+            } else {
+                (None, None)
+            };
+            Ok(ChatInputMenuSummary {
+                currentWindowSize: if liveWindowSize > 0 { liveWindowSize } else { persistedWindowSize },
+                inputTokenCount: chat.as_ref().map(|c| c.inputTokens).unwrap_or(0),
+                outputTokenCount: chat.as_ref().map(|c| c.outputTokens).unwrap_or(0),
+                cachedInputTokenCount,
+                cacheHitRate,
+                maxContextTokens: i64::from(config.context.maxContextTokens),
+                breakdown,
+                summaryThresholdRatio,
+            })
+        }
     }
 
     /// Responds to a tool permission request through the owning chat route.

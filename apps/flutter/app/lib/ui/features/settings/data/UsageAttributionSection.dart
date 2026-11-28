@@ -360,8 +360,6 @@ class _UsageAttributionSectionState extends State<UsageAttributionSection> {
             Expanded(
               child: Text(
                 '${record.provider} · ${formatModelDisplayName(record.modelName)}',
-                maxLines: 1,
-                overflow: TextOverflow.ellipsis,
                 style: text.bodyMedium?.copyWith(fontWeight: FontWeight.w600),
               ),
             ),
@@ -553,6 +551,7 @@ class _UsageAttributionSectionState extends State<UsageAttributionSection> {
     );
   }
 
+  /// Lets narrow cards show the full attribution and its metrics on separate rows.
   Widget _buildAttributionRowCard({
     required BuildContext context,
     required AppLocalizations l10n,
@@ -567,6 +566,23 @@ class _UsageAttributionSectionState extends State<UsageAttributionSection> {
     final colors = Theme.of(context).colorScheme;
     final share = grandTokens > 0 ? group.totalTokens / grandTokens : 0.0;
     final costSummary = _formatGroupCosts(group.costByCurrency);
+    final metrics = <Widget>[
+      Text(
+        '${formatCompactTokenCount(group.totalTokens)} tok',
+        style: tabularTextStyle(
+          text.bodyMedium?.copyWith(fontWeight: FontWeight.w700),
+        ),
+      ),
+      Text(
+        '${(share * 100).toStringAsFixed(1)}%',
+        style: tabularTextStyle(
+          text.labelSmall?.copyWith(
+            color: colors.primary,
+            fontWeight: FontWeight.w700,
+          ),
+        ),
+      ),
+    ];
 
     return Padding(
       padding: const EdgeInsets.only(bottom: 10),
@@ -587,16 +603,12 @@ class _UsageAttributionSectionState extends State<UsageAttributionSection> {
                     children: [
                       Text(
                         title,
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
                         style: text.bodyMedium?.copyWith(
                           fontWeight: FontWeight.w600,
                         ),
                       ),
                       Text(
                         subtitle,
-                        maxLines: compact ? 2 : 1,
-                        overflow: TextOverflow.ellipsis,
                         style: tabularTextStyle(
                           text.labelSmall?.copyWith(
                             color: colors.onSurfaceVariant,
@@ -606,29 +618,23 @@ class _UsageAttributionSectionState extends State<UsageAttributionSection> {
                     ],
                   ),
                 ),
-                const SizedBox(width: 8),
-                Column(
-                  crossAxisAlignment: CrossAxisAlignment.end,
-                  children: [
-                    Text(
-                      '${formatCompactTokenCount(group.totalTokens)} tok',
-                      style: tabularTextStyle(
-                        text.bodyMedium?.copyWith(fontWeight: FontWeight.w700),
-                      ),
-                    ),
-                    Text(
-                      '${(share * 100).toStringAsFixed(1)}%',
-                      style: tabularTextStyle(
-                        text.labelSmall?.copyWith(
-                          color: colors.primary,
-                          fontWeight: FontWeight.w700,
-                        ),
-                      ),
-                    ),
-                  ],
-                ),
+                if (!compact) ...[
+                  const SizedBox(width: 8),
+                  Column(
+                    crossAxisAlignment: CrossAxisAlignment.end,
+                    children: metrics,
+                  ),
+                ],
               ],
             ),
+            if (compact) ...[
+              const SizedBox(height: 6),
+              Wrap(
+                spacing: 8,
+                crossAxisAlignment: WrapCrossAlignment.center,
+                children: metrics,
+              ),
+            ],
             const SizedBox(height: 8),
             BentoAnimatedProgressBar(
               value: share.clamp(0.0, 1.0),

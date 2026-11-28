@@ -2,17 +2,51 @@ import 'dart:typed_data';
 
 import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/rendering.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:operit2/core/bridge/OperitRuntimeBridge.dart';
 import 'package:operit2/core/link/CoreLinkCodec.dart';
 import 'package:operit2/core/link/CoreLinkProtocol.dart';
 import 'package:operit2/core/proxy/generated/CoreProxyClients.g.dart';
 import 'package:operit2/data/preferences/UserPreferencesManager.dart';
+import 'package:operit2/l10n/generated/app_localizations.dart';
 import 'package:operit2/ui/features/settings/data/UsageBentoComponents.dart';
 import 'package:operit2/ui/features/settings/data/UsageStatisticsDetailScreen.dart';
+import 'package:operit2/ui/main/TopBarController.dart';
 import 'package:operit2/ui/theme/OperitTheme.dart';
+import 'package:operit_ui/operit_ui.dart';
 
 void main() {
+  testWidgets('keeps one shell header and readable metrics on narrow screens', (
+    tester,
+  ) async {
+    await _pumpDashboard(
+      tester,
+      bridge: _UsageStatisticsBridge(),
+      size: const Size(320, 800),
+      textScaler: const TextScaler.linear(1.35),
+    );
+    expect(find.byType(ThemeTopBarChrome), findsOneWidget);
+    expect(find.byType(AppBar), findsNothing);
+    expect(find.byTooltip('Refresh'), findsNothing);
+    expect(find.byTooltip('Reset statistics'), findsNothing);
+    final requests = find.byKey(const ValueKey('usage-kpi-requests'));
+    final label = find.descendant(
+      of: requests,
+      matching: find.text('Total requests'),
+    );
+    expect(
+      tester.renderObject<RenderParagraph>(label).didExceedMaxLines,
+      isFalse,
+    );
+    final tokens = find.byKey(const ValueKey('usage-kpi-tokens'));
+    expect(
+      tester.getTopLeft(requests).dy,
+      greaterThan(tester.getBottomLeft(tokens).dy),
+    );
+    expect(tester.takeException(), isNull);
+  });
+
   testWidgets(
     'keeps timeline visible during repeated desktop wheel scrolling',
     (tester) async {
@@ -73,6 +107,10 @@ void main() {
         find.byKey(const ValueKey('usage-heatmap-metric-cost')),
         findsOneWidget,
       );
+      await tester.ensureVisible(
+        find.byKey(const ValueKey('usage-heatmap-metric-requests')),
+      );
+      await tester.pumpAndSettle();
       await tester.tap(
         find.byKey(const ValueKey('usage-heatmap-metric-requests')),
       );
@@ -257,8 +295,7 @@ void main() {
         265100,
       );
       expect(window.end, closeTo(now.millisecondsSinceEpoch, 5000));
-      await tester.tap(find.byTooltip('Refresh'));
-      await tester.pumpAndSettle();
+      await _selectReportAction(tester, 'Refresh');
       expect(find.textContaining('Last 24 hours'), findsOneWidget);
       expect(_plotData(tester).requestCount, 3);
       await _openDateRangeDialog(tester);
@@ -476,8 +513,7 @@ void main() {
       await _scrollToText(tester, 'Model usage over time');
       expect(find.textContaining('OpenAI · Gpt 5'), findsWidgets);
       expect(find.textContaining('LegacyAI · Legacy Model'), findsNothing);
-      await tester.tap(find.byTooltip('Refresh'));
-      await tester.pumpAndSettle();
+      await _selectReportAction(tester, 'Refresh');
       expect(find.textContaining('LegacyAI · Legacy Model'), findsNothing);
       expect(tester.takeException(), isNull);
     },
@@ -488,17 +524,13 @@ void main() {
   ) async {
     final bridge = _UsageStatisticsBridge();
     await _pumpDashboard(tester, bridge: bridge, size: const Size(390, 844));
-    final reset = find.byTooltip('Reset statistics');
-
-    await tester.tap(reset);
-    await tester.pumpAndSettle();
+    await _selectReportAction(tester, 'Reset statistics');
     await tester.tap(find.text('Cancel'));
     await tester.pumpAndSettle();
     expect(bridge.resetCount, 0);
     expect(find.text('Usage heatmap'), findsOneWidget);
 
-    await tester.tap(reset);
-    await tester.pumpAndSettle();
+    await _selectReportAction(tester, 'Reset statistics');
     await tester.tap(find.widgetWithText(TextButton, 'Reset statistics'));
     await tester.pumpAndSettle();
     expect(bridge.resetCount, 1);
@@ -506,21 +538,17 @@ void main() {
     expect(find.text('No detailed usage records yet'), findsOneWidget);
   });
 
-  testWidgets(
-    'reset dialog can target all devices in Space',
-    (tester) async {
-      final bridge = _UsageStatisticsBridge();
-      await _pumpDashboard(tester, bridge: bridge, size: const Size(390, 844));
-      await tester.tap(find.byTooltip('Reset statistics'));
-      await tester.pumpAndSettle();
-      await tester.tap(find.text('All devices in Space'));
-      await tester.pumpAndSettle();
-      await tester.tap(find.widgetWithText(TextButton, 'Reset statistics'));
-      await tester.pumpAndSettle();
-      expect(bridge.resetCount, 1);
-      expect(bridge.lastResetScope, 'ALL_DEVICES_IN_SPACE');
-    },
-  );
+  testWidgets('reset dialog can target all devices in Space', (tester) async {
+    final bridge = _UsageStatisticsBridge();
+    await _pumpDashboard(tester, bridge: bridge, size: const Size(390, 844));
+    await _selectReportAction(tester, 'Reset statistics');
+    await tester.tap(find.text('All devices in Space'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.widgetWithText(TextButton, 'Reset statistics'));
+    await tester.pumpAndSettle();
+    expect(bridge.resetCount, 1);
+    expect(bridge.lastResetScope, 'ALL_DEVICES_IN_SPACE');
+  });
 
   testWidgets(
     'renders speed KPI, speed timeline, attribution tabs and request detail sheet',
@@ -645,6 +673,16 @@ Future<void> _openDateRangeDialog(WidgetTester tester) async {
   await tester.pumpAndSettle();
 }
 
+/// Selects a report action from the shell's overflow menu.
+Future<void> _selectReportAction(WidgetTester tester, String action) async {
+  await tester.tap(find.byKey(const ValueKey('usage-report-actions-menu')));
+  await tester.pumpAndSettle();
+  expect(find.text('Refresh'), findsOneWidget);
+  expect(find.text('Reset statistics'), findsOneWidget);
+  await tester.tap(find.text(action));
+  await tester.pumpAndSettle();
+}
+
 dynamic _plotData(WidgetTester tester, [String key = 'usage-timeline-plot']) {
   final dynamic painter = tester
       .widget<CustomPaint>(
@@ -662,6 +700,7 @@ Future<Size> _pumpDashboard(
   WidgetTester tester, {
   required _UsageStatisticsBridge bridge,
   required Size size,
+  TextScaler textScaler = TextScaler.noScaling,
 }) async {
   tester.view.devicePixelRatio = 1;
   tester.view.physicalSize = size;
@@ -674,8 +713,11 @@ Future<Size> _pumpDashboard(
       initialThemeIsReady: false,
       unconfiguredChildEnabled: true,
       hostInteractionHostsEnabled: false,
-      child: UsageStatisticsDetailScreen(
-        clients: GeneratedCoreProxyClients(bridge),
+      child: _ReportShell(
+        textScaler: textScaler,
+        child: UsageStatisticsDetailScreen(
+          clients: GeneratedCoreProxyClients(bridge),
+        ),
       ),
     ),
   );
@@ -689,6 +731,62 @@ Future<Size> _pumpDashboard(
       .first;
   expect(metricSurface, findsOneWidget);
   return tester.getSize(metricSurface);
+}
+
+class _ReportShell extends StatefulWidget {
+  const _ReportShell({required this.child, required this.textScaler});
+
+  final Widget child;
+  final TextScaler textScaler;
+
+  /// Creates a shell that owns the report's shared top bar.
+  @override
+  State<_ReportShell> createState() => _ReportShellState();
+}
+
+class _ReportShellState extends State<_ReportShell> {
+  final TopBarController _controller = TopBarController();
+
+  /// Releases the test shell controller.
+  @override
+  void dispose() {
+    _controller.dispose();
+    super.dispose();
+  }
+
+  /// Hosts the dashboard beneath the same chrome used by the main layout.
+  @override
+  Widget build(BuildContext context) {
+    final l10n = AppLocalizations.of(context)!;
+    final colors = Theme.of(context).colorScheme;
+    return TopBarScope(
+      controller: _controller,
+      child: MediaQuery(
+        data: MediaQuery.of(context).copyWith(textScaler: widget.textScaler),
+        child: Scaffold(
+          body: Column(
+            children: [
+              ListenableBuilder(
+                listenable: _controller,
+                builder: (context, _) => ThemeTopBarChrome(
+                  title: ThemeTopBarTitle(
+                    primaryText: l10n.settingsUsageReportTitle,
+                    contentColor: colors.onSurface,
+                  ),
+                  navigationIcon: Icons.arrow_back,
+                  onNavigationPressed: () {},
+                  contentColor: colors.surface,
+                  contentForeground: colors.onSurface,
+                  actions: _controller.actions?.call(context) ?? const [],
+                ),
+              ),
+              Expanded(child: widget.child),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
 }
 
 class _UsageStatisticsBridge extends OperitRuntimeBridge {
