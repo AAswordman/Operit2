@@ -1739,38 +1739,38 @@ impl ChatServiceCore {
         self.chatHistoryDelegate.getBranches(parentChatId)
     }
 
-    /// Manually compacts the current chat into a checkpoint, regardless of thresholds.
+    /// Captures manual compaction before releasing Holder for configuration, model and storage work.
     #[allow(non_snake_case)]
     #[operit_route_macros::operit_core_route(binding = chatId)]
-    pub async fn compactChat(&mut self, chatId: Option<String>) -> Result<bool, String> {
-        let targetChatId = match chatId {
-            Some(id) if !id.trim().is_empty() => id,
-            _ => self.chatHistoryDelegate.currentChatIdFlow.value().ok_or_else(|| "No chat is active".to_string())?,
-        };
-        let executionLease = ChatModelBindingService::beginExecution(
-            &self.chatHistoryDelegate.chatHistoryManager, &targetChatId,
-        )?;
-        let Some(mut enhancedAiService) = self.newEnhancedAiServiceForChat(&targetChatId) else {
-            return Ok(false);
-        };
-        let compacted = match self.messageCoordinationDelegate.as_mut() {
-            Some(delegate) => {
-                let compacted = delegate
+    pub fn compactChat(&mut self, chatId: Option<String>)
+        -> impl std::future::Future<Output = Result<bool, String>> + 'static {
+        let captured = (|| {
+            let targetChatId = match chatId {
+                Some(id) if !id.trim().is_empty() => id,
+                _ => self.chatHistoryDelegate.currentChatIdFlow.value().ok_or_else(|| "No chat is active".to_string())?,
+            };
+            let executionLease = ChatModelBindingService::beginExecution(
+                &self.chatHistoryDelegate.chatHistoryManager, &targetChatId,
+            )?;
+            let service = self.newEnhancedAiServiceForChat(&targetChatId);
+            let coordinator = self.messageCoordinationDelegate.as_ref()
+                .map(MessageCoordinationDelegate::clone_for_core);
+            Ok::<_, String>((targetChatId, executionLease, service, coordinator))
+        })();
+        async move {
+            let (targetChatId, executionLease, service, coordinator) = captured?;
+            let compacted = match (service, coordinator) {
+                (Some(mut enhancedAiService), Some(mut delegate)) => delegate
                     .manuallySummarizeConversationForChat(
                         &mut enhancedAiService,
-                        targetChatId.clone(),
+                        targetChatId,
                     )
-                    .await;
-                self.chatHistoryDelegate = delegate.chatHistoryDelegate.clone_for_core();
-                self.messageProcessingDelegate = delegate.messageProcessingDelegate.clone_for_core();
-                compacted
-            }
-            None => false,
-        };
-        executionLease
-            .release()
-            .map_err(|error| error.to_string())?;
-        Ok(compacted)
+                    .await,
+                _ => false,
+            };
+            executionLease.release().map_err(|error| error.to_string())?;
+            Ok(compacted)
+        }
     }
 
     /// Updates whether a chat is locked against destructive changes.

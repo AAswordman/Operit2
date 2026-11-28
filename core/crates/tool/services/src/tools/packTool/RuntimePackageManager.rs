@@ -2467,10 +2467,15 @@ impl RuntimePackageManager {
     }
 
     #[allow(non_snake_case)]
-    /// Returns package tools with active state applied.
+    /// Returns effective tools using the owning extension type's enabled state.
     #[operit_route_macros::operit_plugin_sdk_expose]
     pub fn getEffectivePackageTools(&self, packageName: &str) -> Option<ToolPackage> {
-        if !self.isPackageEnabled(packageName) { return None; }
+        let enabled = if self.isRegisteredMCPServer(packageName) {
+            MCPLocalServer::getInstance(&self.context).isServerEnabled(packageName)
+        } else {
+            self.isPackageEnabled(packageName)
+        };
+        if !enabled { return None; }
         self.pluginPackageManager.effectivePackage(packageName)
     }
 
@@ -4812,9 +4817,12 @@ impl RuntimePackageManager {
             if !guard.isRegisteredMCPServer(packageName) {
                 return Ok(());
             }
+            if !MCPLocalServer::getInstance(&guard.context).isServerEnabled(packageName) {
+                return Err(format!("MCP server is disabled: {packageName}"));
+            }
             guard.mcpManager.clone()
         };
-        let client = mcpManager
+        mcpManager
             .getOrCreateClient(packageName)
             .await
             .ok_or_else(|| {
@@ -4822,9 +4830,6 @@ impl RuntimePackageManager {
                     .getLastConnectionFailureReason(packageName)
                     .unwrap_or_else(|| format!("Cannot connect to MCP server: {packageName}"))
             })?;
-        if !client.ping() {
-            return Err(format!("MCP server is not ready: {packageName}"));
-        }
         Ok(())
     }
 

@@ -73,8 +73,8 @@ The `executions` envelope, `cursor`, `timed_out`, empty output arrays, null erro
 and zero counters are not sent to the model. Execution ownership, retained
 results, output offsets and delivery progress remain in the runtime.
 
-`package_wait` accepts optional `execution_id` and `timeout_ms` (default 20000,
-range 0–20000). With an ID it reads that exact execution, including an already
+`package_wait` accepts optional `execution_id` and `timeout_ms` (default 30000,
+range 0–30000). With an ID it reads that exact execution, including an already
 completed result. Without an ID it snapshots existing executions in the same
 authenticated configuration owner and chat, including completed results not yet
 delivered. Later invocations do not join an outstanding wait. An empty snapshot
@@ -92,8 +92,9 @@ built-in symbols use an exhaustive match on the canonical `BuiltinToolName`
 catalog: adding a built-in requires assigning its TUI symbol at compile time.
 The CLI public `search` tool uses the search symbol (`⌕`).
 
-Wait returns on new intermediate output, completion of any selected invocation,
-or expiry of its single total budget. Each response collects one ready execution;
+Wait returns when a selected invocation finishes or the wait budget expires.
+Intermediate output accumulates until the wait returns. Use `timeout_ms: 0` to
+take an immediate snapshot. Each response collects one execution.
 `pending_execution_count` reports how many selected executions still need reads,
 and is included only when another execution besides the returned one needs a read.
 This keeps unrelated completed results from being merged into an oversized tool
@@ -101,10 +102,8 @@ response. Each output entry has a monotonically increasing `sequence`, UTF-8 byt
 `offset`, textual `value` and `complete` flag. Large intermediate events are
 split into Unicode-safe fragments under a 20 KB serialized JSON output budget;
 concatenate fragments with the same sequence before interpreting structured JSON
-text. `has_more_output: true` means another wait can immediately read retained
-fragments; the field is omitted when there are none. A running status,
-`has_more_output`, or a nonzero `pending_execution_count` calls for more reads.
-Subsequent reads consume
+text. `has_more_output: true` indicates retained fragments that can be read if
+needed. Subsequent reads consume
 only new output; final results remain available through an explicit ID. Completed
 executions disappear from the implicit snapshot only after all their output and
 final results have been delivered. Executions and their retained output belong to the current runtime;

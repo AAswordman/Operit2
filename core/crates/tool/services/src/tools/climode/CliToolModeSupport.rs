@@ -2,6 +2,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use operit_host_api::HostEnvironmentDescriptor;
 
+use crate::PackageExecution::PACKAGE_WAIT_MS;
 use crate::runtime_support::{CachedMcpToolInfo, ToolRuntimeSupport};
 use crate::tools::mcp_runtime::MCPLocalServer::MCPLocalServer;
 use crate::tools::packTool::RuntimePackageManager::RuntimePackageManager;
@@ -208,24 +209,28 @@ impl CliToolModeSupport {
         }
     }
 
+    /// Explains public tools and the proxy flow for continuing package executions.
     #[allow(non_snake_case)]
     pub fn buildCliModePrompt(useEnglish: bool) -> String {
+        let packageWaitSeconds = PACKAGE_WAIT_MS / 1000;
         let intro = if useEnglish {
-            r#"CLI TOOL MODE
+            format!(r#"CLI TOOL MODE
 - Only two public tools are available: `search` and `proxy`.
 - `search` only searches the hidden tool catalog. It does not read files, search code, or browse the web.
 - All real capabilities are hidden behind `proxy`.
 - Do not call hidden tools directly. Use `search` first, then call `proxy` with the discovered target tool name and JSON params.
-- Package calls wait at most 20 seconds and return completed business results directly. Running work returns execution_id and continues in the background. Collect output and completion through `proxy` targeting `package_wait`; omit execution_id to collect earlier executions in this chat. has_more_output or a nonzero pending_execution_count requires further reads.
-- Operations in one response execute serially through actual completion, including after foreground expiry. Different batches can overlap; `package_wait` observes progress independently."#
+- Package calls wait at most 20 seconds and return completed business results directly. Running work returns execution_id and continues in the background. Collect output and completion through `proxy` targeting `package_wait`. Omit execution_id to collect earlier executions in this chat. Read extra output pages only if needed.
+- `package_wait` returns on completion or at the timeout, with any output it has collected. Omit `timeout_ms` from `params` for the default of {packageWaitSeconds} seconds.
+- Operations in one response execute serially through actual completion, including after foreground expiry. Different batches can overlap; `package_wait` observes progress independently."#)
         } else {
-            r#"CLI 工具模式
+            format!(r#"CLI 工具模式
 - 当前只有两个公开工具：`search` 和 `proxy`。
 - `search` 只搜索隐藏工具目录，不会直接读文件、搜代码或访问网页。
 - 所有真实能力都隐藏在 `proxy` 后面。
 - 不要直接调用隐藏工具。先用 `search`，再用发现到的目标工具名和 JSON 参数调用 `proxy`。
-- 包执行最多等待20秒，完成时直接返回业务结果，仍在运行时返回 execution_id。使用 `proxy` 调用 `package_wait` 收取输出和完成结果，省略 execution_id 可收取当前对话前面的执行。has_more_output 或非零 pending_execution_count 表示仍需继续领取。
-- 同一次响应中的操作按实际完成顺序串行执行，前台超时不会放行后续操作；不同批次可以并行，`package_wait` 独立读取进度。"#
+- 包执行最多等待20秒，完成时直接返回业务结果，仍在运行时返回 execution_id。使用 `proxy` 调用 `package_wait` 收取输出和完成结果，省略 execution_id 可收取当前对话前面的执行。按需读取后续输出分页。
+- `package_wait` 在任务结束或等待到期时集中返回输出。省略 `params` 里的 `timeout_ms` 时，默认等待 {packageWaitSeconds} 秒。
+- 同一次响应中的操作按实际完成顺序串行执行，前台超时不会放行后续操作；不同批次可以并行，`package_wait` 独立读取进度。"#)
         };
         let category = SystemToolPromptCategory {
             categoryName: if useEnglish {

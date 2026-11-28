@@ -1,0 +1,133 @@
+use super::*;
+use operit_host_api::{HostRuntimeAsyncTask, HostRuntimeTask, HostRuntimeTurnFuture};
+use operit_model::ChatEntity::ChatEntity;
+use operit_model::FunctionType::FunctionType;
+use operit_model::ModelConfigData::{ApiProviderType, ModelProfile, ProviderProfile};
+use operit_runtime::data::preferences::FunctionalConfigManager::FunctionalConfigManager;
+use operit_runtime::data::preferences::ModelConfigManager::ModelConfigManager;
+use operit_store::db::AppDatabase::AppDatabase;
+use operit_store::RuntimeStorePaths::RuntimeStorePaths;
+
+/// Pauses the real configuration boundary while all unrelated Host work remains available.
+struct CompactionScheduler {
+    native: NativeHostRuntimeTaskSchedulerHost,
+    configurations: Mutex<Vec<HostRuntimeAsyncTask>>,
+}
+
+impl HostRuntimeTaskSchedulerHost for CompactionScheduler {
+    /// Uses the Host clock for all task timing.
+    fn monotonicTimeMillis(&self) -> HostResult<u64> { self.native.monotonicTimeMillis() }
+    /// Retains the native notification scheduler.
+    fn scheduleHostRuntimeTask(&self, name: &str, task: HostRuntimeTask) -> HostResult<()> {
+        self.native.scheduleHostRuntimeTask(name, task)
+    }
+    /// Holds configuration resolution at a deterministic pending point.
+    fn scheduleHostRuntimeAsyncTask(&self, name: &str, task: HostRuntimeAsyncTask) -> HostResult<()> {
+        if name == "resolve-chat-configuration" {
+            self.configurations.lock().unwrap().push(task);
+            Ok(())
+        } else {
+            self.native.scheduleHostRuntimeAsyncTask(name, task)
+        }
+    }
+    /// Retains the native cooperative scheduler.
+    fn scheduleHostRuntimeCooperativeAsyncTask(&self, name: &str, task: HostRuntimeAsyncTask) -> HostResult<()> {
+        self.native.scheduleHostRuntimeCooperativeAsyncTask(name, task)
+    }
+    /// Retains native delayed notifications.
+    fn scheduleDelayedHostRuntimeTask(&self, name: &str, delay: u64, task: HostRuntimeTask) -> HostResult<()> {
+        self.native.scheduleDelayedHostRuntimeTask(name, delay, task)
+    }
+    /// Uses the Host delay boundary without introducing a test timer.
+    fn waitForHostRuntimeDelay(&self, delay: u64) -> HostRuntimeTurnFuture {
+        self.native.waitForHostRuntimeDelay(delay)
+    }
+}
+
+/// Requires a control-plane read to finish without waiting for the blocked compaction.
+async fn immediatelyReady<T>(future: impl std::future::Future<Output = T>) -> T {
+    let mut future = Box::pin(future);
+    std::future::poll_fn(|context| match std::future::Future::poll(future.as_mut(), context) {
+        std::task::Poll::Ready(result) => std::task::Poll::Ready(result),
+        std::task::Poll::Pending => panic!("compaction must not block chat or model reads"),
+    }).await
+}
+
+/// Local and Space calls release Holder before configuration waits and clean up failed or dropped requests.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn compaction_keeps_chat_and_model_reads_available() {
+    let _guard = SHARED_CONCURRENCY_TEST_LOCK.lock().await;
+    tokio::task::LocalSet::new().run_until(async {
+        let storage = register_test_runtime_roots();
+        let scheduler = Arc::new(CompactionScheduler {
+            native: NativeHostRuntimeTaskSchedulerHost::new(),
+            configurations: Mutex::new(Vec::new()),
+        });
+        let mut hosts = HostManager::withFileSystemHost(Arc::new(PosixFileSystemHost::new()));
+        hosts.runtimeStorageHost = Some(storage.clone());
+        hosts.runtimeSqliteHost = Some(storage);
+        hosts.hostSecretStore = Some(Arc::new(TestSecretStore::default()));
+        hosts.hostJavaScriptRuntimeHost = Some(Arc::new(NativeHostJavaScriptRuntimeHost::new()));
+        hosts.hostRuntimeTaskSchedulerHost = Some(scheduler.clone());
+        let proxy = LocalCoreProxy::new(OperitApplication::newWithContext(hosts));
+        let holder = proxy.chatRuntimeHolder();
+        let space = operit_node_runtime::SpaceRuntime::SpaceRuntime::new(holder.clone());
+        let models = ModelConfigManager::default();
+        let mut provider = ProviderProfile::new(
+            "compact-provider".into(), "Compact test".into(), ApiProviderType::LOCAL_MODEL, String::new(),
+        );
+        provider.models = vec![ModelProfile::new("compact-model".into())];
+        models.importAllProvidersFromBackupContent(&serde_json::to_string(&vec![provider]).unwrap()).unwrap();
+        FunctionalConfigManager::default().setModelForFunction(
+            FunctionType::CHAT, "compact-provider".into(), "compact-model".into(),
+        ).unwrap();
+        let database = AppDatabase::getDatabase(RuntimeStorePaths::default()).unwrap();
+
+        for (throughSpace, abandon) in [(false, false), (false, true), (true, false), (true, true)] {
+            let chatId = format!("compact-{throughSpace}-{abandon}");
+            database.chatDao().insertChat(ChatEntity::new(chatId.clone(), chatId.clone(), 1)).unwrap();
+            let target = if throughSpace { operit_link::CORE_INTERNAL_TARGET } else {
+                LocalCoreProxy::generatedTargetForSchema("chatRuntimeHolderMain").unwrap()
+            };
+            let args = toCoreValue(json!({"chatId": chatId})).unwrap();
+            let request = CoreCallRequest::new("compact", target, "compactChat", args.clone());
+            let mut pending = Box::pin(async {
+                if throughSpace { space.call(request).await } else {
+                    CoreLinkSharedClient::call(&proxy, request).await
+                }
+            });
+            std::future::poll_fn(|context| {
+                assert!(std::future::Future::poll(pending.as_mut(), context).is_pending());
+                std::task::Poll::Ready(())
+            }).await;
+            assert_eq!(scheduler.configurations.lock().unwrap().len(), 1);
+            assert!(holder.try_lock().is_ok(), "configuration must not retain Holder");
+            assert!(database.store().beginChatExecution(&chatId).is_err(), "only the target chat stays reserved");
+
+            let read = CoreCallRequest::new("compact-model", target, "chatModelBinding", args.clone());
+            let response = immediatelyReady(async {
+                if throughSpace { space.call(read).await } else {
+                    CoreLinkSharedClient::call(&proxy, read).await
+                }
+            }).await;
+            assert!(response.result.is_ok(), "model reads must remain available: {response:?}");
+            for property in ["chatMessagesFlow", "chatStateFlow"] {
+                let read = CoreWatchRequest::new(property, target, property, args.clone());
+                immediatelyReady(async {
+                    if throughSpace { space.watchSnapshot(read).await } else {
+                        CoreLinkSharedClient::watchSnapshot(&proxy, read).await
+                    }
+                }).await.unwrap();
+            }
+            if abandon {
+                drop(pending);
+                scheduler.configurations.lock().unwrap().clear();
+            } else {
+                scheduler.configurations.lock().unwrap().clear();
+                let response = immediatelyReady(pending).await;
+                assert_eq!(fromCoreValue::<bool>(response.result.unwrap()).unwrap(), false);
+            }
+            database.store().beginChatExecution(&chatId).expect("failure and dropped requests must release execution").release().unwrap();
+        }
+    }).await;
+}

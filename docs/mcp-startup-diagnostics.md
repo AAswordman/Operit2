@@ -4,6 +4,10 @@ MCP 启动顺序为注册服务、`initialize`、`notifications/initialized`、�
 `tools/list`。远程服务使用 Host 的流式 HTTP 能力；本地服务使用 Host 的托管进程能力。
 所有启动阶段共用用户设置的启动截止时间。
 
+工具列表正常但调用报 `Tool not found: <server>:<tool>` 时，应检查发现后的执行器注册。
+MCP 工具的有效性由 MCP 配置的启用状态决定；普通脚本包的启用名单不包含 MCP，不能用来
+拦截 MCP 执行器注册。调用统一先异步准备连接，再复用或注册执行器；禁用的 MCP 在连接前拒绝。
+
 应用后台自动启动和手动 `mcp start` 可能同时到达。远程连接配置相同的重复注册必须
 保留原注册的启动锁和当前会话，两个调用在已有锁上串行完成初始化；重新注册时取消
 旧会话并换锁，会使另一调用收到 `MCP service stopped while connecting`。只有端点、

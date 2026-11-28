@@ -135,6 +135,8 @@ return ctx.UI.MediaStage({
 
 `MediaStage` 需要悬浮窗上下文。普通节点的 `key`、插件包名和路由名称不会触发媒体布局。一个窗口使用一个媒体界面；子节点负责插件自己的操作和状态展示。
 
+`imageUri`、`imageTitle`、`activeParticipantId` 以及成员的 `imageUri` 都是可选属性，可以省略或传入 `undefined`。Compose 传输保留 `undefined` 标记以区分未提供的子节点与显式 `null`；Flutter 在生成控件属性时将该标记统一转换为 `null`，包括嵌套对象和数组，避免将传输标记当作字符串转换而导致打开通话窗时灰屏。
+
 `capabilities()` 返回 `cameraSupported` 和 `cameraRequiresApplicationWindow`。需要应用内摄像头预览时，插件先查询 `capabilities({ applicationOnly: true })`，再用 `open({ ..., applicationOnly: true })` 或 `set(id, { ..., applicationOnly: true })` 创建窗口。`applicationOnly` 默认为 `false`，窗口存在期间不能切换范围。应用内窗口不需要系统悬浮窗权限；桌面插件可以继续选择系统窗口。
 
 `setFullscreen(id, true | false)` 是显式窗口操作，保留正在运行的 UI 和摄像头。它不读取或修改插件的会话状态。

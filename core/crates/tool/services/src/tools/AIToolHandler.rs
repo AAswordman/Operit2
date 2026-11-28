@@ -687,24 +687,7 @@ impl AIToolHandler {
             RuntimePackageManager::prepareMcpPackage(&manager, packageName.trim()).await?;
         }
         if self.hasToolExecutor(toolName) {
-            if let Some((packageName, _)) = toolName.split_once(':') {
-                let packageName = packageName.trim();
-                if !packageName.is_empty() {
-                    let packageManager = self.getOrCreatePackageManager();
-                    let isMcpAvailable = packageManager
-                        .lock()
-                        .expect("package manager mutex poisoned")
-                        .getAvailableServerPackages()
-                        .contains_key(packageName);
-                    if isMcpAvailable && !self.isMcpServiceActive(packageName) {
-                        let _ = packageManager
-                            .lock()
-                            .expect("package manager mutex poisoned")
-                            .usePackage(packageName);
-                    }
-                }
-            }
-            return Ok(self.hasToolExecutor(toolName));
+            return Ok(true);
         }
 
         self.registerDefaultTools();
@@ -712,45 +695,19 @@ impl AIToolHandler {
             return Ok(true);
         }
 
-        if let Some((packageName, _)) = toolName.split_once(':') {
-            let packageName = packageName.trim();
-            if !packageName.is_empty() {
-                let packageManager = self.getOrCreatePackageManager();
-                let selectedPackage = {
-                    let mut guard = packageManager
-                        .lock()
-                        .expect("package manager mutex poisoned");
-                    let isPackageAvailable = guard.getAvailablePackages().contains_key(packageName);
-                    let isMcpAvailable =
-                        guard.getAvailableServerPackages().contains_key(packageName);
-                    if isPackageAvailable || isMcpAvailable {
-                        let _ = guard.usePackage(packageName);
-                        guard
-                            .getEffectivePackageTools(packageName)
-                            .filter(|package| !guard.isToolPkgContainer(&package.name))
-                    } else {
-                        None
-                    }
-                };
-                if let Some(selectedPackage) = selectedPackage {
-                    self.registerPackageTools(packageManager, selectedPackage);
-                }
-            }
+        let Some((packageName, _)) = toolName.split_once(':') else { return Ok(false); };
+        let packageManager = self.getOrCreatePackageManager();
+        let selectedPackage = {
+            let mut guard = packageManager.lock().expect("package manager mutex poisoned");
+            let _ = guard.usePackage(packageName.trim());
+            guard.getEffectivePackageTools(packageName.trim())
+                .filter(|package| !guard.isToolPkgContainer(&package.name))
+        };
+        if let Some(selectedPackage) = selectedPackage {
+            self.registerPackageTools(packageManager, selectedPackage);
         }
 
         Ok(self.hasToolExecutor(toolName))
-    }
-
-    #[allow(non_snake_case)]
-    fn isMcpServiceActive(&self, packageName: &str) -> bool {
-        let mcpManager = MCPManager::getInstance(self.getContext());
-        let Some(client) = mcpManager.getClientForMetadata(packageName) else {
-            return false;
-        };
-        client
-            .getServiceInfo()
-            .map(|info| info.active && info.ready)
-            .unwrap_or(false)
     }
 
     /// Registers package targets once without capturing an execution caller.
@@ -1041,12 +998,14 @@ impl AIToolHandler {
         &self, request: &ToolCall, policy: ToolExecutionPolicy,
         context: ToolInvocationContext, toolName: String,
     ) -> Result<Vec<ToolResult>, String> {
+        use crate::PackageExecution::{waitBudget, PACKAGE_CALL_WAIT_MS};
+
         let waitMs = if matches!(request.name.as_str(), "package_proxy" | "proxy") {
-            match crate::PackageExecution::waitBudget(request.parameters.get("timeout_ms")) {
+            match waitBudget(request.parameters.get("timeout_ms"), PACKAGE_CALL_WAIT_MS) {
                 Ok(value) => value,
                 Err(error) => return Ok(vec![Self::failedInvocation(&request.toLegacyTool(), error)]),
             }
-        } else { crate::PackageExecution::DEFAULT_WAIT_MS };
+        } else { PACKAGE_CALL_WAIT_MS };
         let scheduler = self.getContext().hostRuntimeTaskSchedulerHost
             .ok_or("Runtime task scheduler host is unavailable")?;
         let manager = self.packageExecutions();
@@ -2749,6 +2708,39 @@ mod tests {
                 .map(|value| serde_json::from_str::<operit_plugin_sdk::js_sdk::tool_display::ToolDisplayDeclaration>(value).unwrap());
             assert_eq!(display, expected, "{markup}");
         }
+    }
+
+    /// MCP discovery must produce executors without ordinary package preferences and honor disablement.
+    #[tokio::test(flavor = "current_thread")]
+    async fn mcp_tools_register_without_ordinary_package_enablement() {
+        use crate::tools::mcp_runtime::{MCPLocalServer::MCPLocalServer, plugins::MCPBridge::MCPBridge};
+        let mut fixture = PipelineFixture::new();
+        let context = fixture.handler.getContext();
+        operit_store::RuntimeStorageHost::setDefaultRuntimeStorageHost(context.runtimeStorageHost.clone().unwrap());
+        operit_store::RuntimeStorageHost::setDefaultRuntimeSqliteHost(context.runtimeSqliteHost.clone().unwrap());
+        let manager = fixture.handler.getOrCreatePackageManager();
+        let id = format!("mcp-registration-{}", uuid::Uuid::new_v4());
+        let local = MCPLocalServer::getInstance(&context);
+        local.addOrUpdateMCPServer(id.clone(), "unused".into(), vec![], BTreeMap::new(), false, vec![]).unwrap();
+        let mcp = MCPManager::getInstance(context.clone());
+        mcp.registerServerFromEndpoint(id.clone(), "mcp://registration-test".into(), String::new());
+        let bridge = MCPBridge::getInstance(&context);
+        bridge.cacheTools(id.clone(), vec![serde_json::json!({"name":"list_apks","description":"List APKs"})]);
+        let package = {
+            let mut guard = manager.lock().unwrap();
+            guard.setAvailablePackage("disabled_script".into(), operit_plugin_sdk::package::ToolPackage::default());
+            assert!(guard.getEffectivePackageTools("disabled_script").is_none());
+            assert!(!guard.isPackageEnabled(&id));
+            assert!(guard.usePackage(&id).contains("list_apks"));
+            guard.getEffectivePackageTools(&id).expect("enabled MCP must expose executable tools")
+        };
+        fixture.handler.registerPackageTools(manager.clone(), package);
+        assert!(fixture.handler.hasToolExecutor(&format!("{id}:list_apks")));
+        local.setServerEnabled(&id, false).unwrap();
+        assert!(manager.lock().unwrap().getEffectivePackageTools(&id).is_none());
+        assert!(RuntimePackageManager::prepareMcpPackage(&manager, &id).await.unwrap_err().starts_with("MCP server is disabled:"));
+        mcp.unregisterServer(&id);
+        bridge.unregisterMcpService(&id);
     }
 
     /// Discovery stays read-only, but executing any package tool requires approval in restricted AI modes.

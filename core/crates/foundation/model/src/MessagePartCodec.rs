@@ -303,6 +303,7 @@ pub struct AssistantMarkupStreamState {
     activeThinkingOpenTag: Option<String>,
     activeThinkingCloseTag: Option<String>,
     preserveUnsupportedTags: bool,
+    allowMissingAttributes: bool,
     segments: Option<Vec<AssistantMarkupSegment>>,
     activeOpaqueCloseTag: Option<String>,
 }
@@ -328,6 +329,7 @@ impl Default for AssistantMarkupStreamState {
             activeThinkingOpenTag: None,
             activeThinkingCloseTag: None,
             preserveUnsupportedTags: false,
+            allowMissingAttributes: false,
             segments: None,
             activeOpaqueCloseTag: None,
         }
@@ -338,6 +340,11 @@ impl AssistantMarkupStreamState {
     /// Creates an assistant-markup stream state with a canonical empty message part.
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// Preserves partial response snapshots without requiring tool or parameter attributes.
+    pub fn forPartialSnapshot() -> Self {
+        Self { allowMissingAttributes: true, ..Self::default() }
     }
 
     /// Emits semantic chunks without retaining the full source or building canonical parts.
@@ -376,7 +383,10 @@ impl AssistantMarkupStreamState {
 
     /// Rebuilds the semantic state from one explicit revision snapshot.
     pub fn resetToSnapshot(&mut self, snapshot: &str) -> Result<(), String> {
-        *self = Self::new();
+        *self = Self {
+            allowMissingAttributes: self.allowMissingAttributes,
+            ..Self::default()
+        };
         self.pushSnapshot(snapshot)
     }
 
@@ -564,6 +574,12 @@ impl AssistantMarkupStreamState {
             let sequence = self.parts.len() as i32;
             let partId = MessagePartCodec::partId(sequence);
             let parsedPart = match normalizedTagName.as_str() {
+                "tool" if self.allowMissingAttributes => Ok(
+                    MessagePartCodec::parseUnfinishedToolCall(partId, sequence, &raw),
+                ),
+                "tool_result" if self.allowMissingAttributes => Ok(
+                    MessagePartCodec::parseUnfinishedToolResult(partId, sequence, &raw, &openingTag),
+                ),
                 "tool" => MessagePartCodec::parseToolCall(partId, sequence, &raw),
                 "tool_result" => MessagePartCodec::parseToolResult(partId, sequence, &raw),
                 "status" => MessagePartCodec::parseStatus(partId, sequence, &raw),
@@ -1119,6 +1135,77 @@ mod tests {
             "Before<tool><param name=path>a.txt</param></tool>After",
             "Before<tool_result name=\"search\" status=\"success\">PRIVATE-RESULT</tool_result>",
         ] { assert!(MessagePartCodec::parseAssistantMarkup(content).is_err(), "{content}"); }
+    }
+
+    /// Partial snapshots preserve unnamed calls and parameters even when their tags are closed.
+    #[test]
+    fn partial_snapshots_accept_missing_tool_and_parameter_names() {
+        for (source, toolName, parameterName) in [
+            ("<tool></tool>", None, None),
+            ("<tool><param name=path>文档/a.txt</param></tool>", None, Some("path")),
+            ("<tool name=read_file><param>文档/a.txt</param></tool>", Some("read_file"), None),
+            ("<tool><param>文档/a.txt</param></tool>", None, None),
+            ("<tool name=read_file><param name=\"path</param></tool>", Some("read_file"), None),
+        ] {
+            let mut snapshot = AssistantMarkupStreamState::forPartialSnapshot();
+            snapshot.resetToSnapshot(source).unwrap();
+            assert_eq!(snapshot.parts().len(), 2);
+            let parts = snapshot.finish().unwrap();
+            assert_eq!(parts[1].kind, MessagePartKind::ToolCall);
+            assert_eq!(parts[1].toolName.as_deref(), toolName);
+            assert_eq!(parts[1].attributes.len(), usize::from(parameterName.is_some()));
+            if let Some(name) = parameterName {
+                assert_eq!(parts[1].attributes[name], "文档/a.txt");
+            }
+            assert_eq!(MessagePartCodec::assistantMarkup(&parts), source);
+            let encoded = serde_json::to_string(&parts).unwrap();
+            let restored: Vec<super::MessagePart> = serde_json::from_str(&encoded).unwrap();
+            assert_eq!(restored, parts);
+        }
+    }
+
+    /// Result snapshots retain payloads for every combination of absent result attributes.
+    #[test]
+    fn partial_snapshots_accept_missing_result_attributes() {
+        for mask in 0..8 {
+            let mut source = "<tool_result".to_string();
+            for (bit, attribute) in [
+                (1, " name=read_file"), (2, " status=success"), (4, " call_id=call-1"),
+            ] {
+                if mask & bit != 0 { source.push_str(attribute); }
+            }
+            source.push_str("><content>文档/a.txt</content></tool_result>");
+            let mut snapshot = AssistantMarkupStreamState::forPartialSnapshot();
+            snapshot.resetToSnapshot(&source).unwrap();
+            let parts = snapshot.finish().unwrap();
+            assert_eq!(parts[1].kind, MessagePartKind::ToolResult);
+            assert_eq!(parts[1].content, "文档/a.txt");
+            assert_eq!(parts[1].toolName.as_deref(), (mask & 1 != 0).then_some("read_file"));
+            assert_eq!(parts[1].attributes.get("status").map(String::as_str), (mask & 2 != 0).then_some("success"));
+            assert_eq!(parts[1].toolCallId.as_deref(), (mask & 4 != 0).then_some("call-1"));
+        }
+    }
+
+    /// Cancellation can occur at any UTF-8 boundary without making missing attributes mandatory.
+    #[test]
+    fn partial_snapshots_finish_at_every_boundary_with_missing_attributes() {
+        for source in [
+            "Before<tool_G543><param>文档/a.txt</param></tool_G543>After",
+            "Before<tool><param name=\"path</param></tool>After",
+            "Before<tool_result><content>文档/a.txt</content></tool_result>After",
+            "Before<tool_result status=success></tool_result>After",
+            "Before<status>已取消</status>After",
+        ] {
+            let mut snapshot = AssistantMarkupStreamState::forPartialSnapshot();
+            for end in source.char_indices().map(|(end, _)| end)
+                .chain(std::iter::once(source.len()))
+            {
+                let prefix = &source[..end];
+                snapshot.resetToSnapshot(prefix).expect(prefix);
+                let parts = snapshot.finish().expect(prefix);
+                assert_eq!(snapshot.finish().unwrap(), parts, "{prefix}");
+            }
+        }
     }
 
     /// Verifies that visible text excludes internal thinking and tool protocol payloads.

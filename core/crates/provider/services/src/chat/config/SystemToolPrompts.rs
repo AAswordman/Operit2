@@ -2,6 +2,7 @@ use std::collections::{BTreeSet, HashMap};
 use std::fmt::{self, Display};
 
 use operit_host_api::HostEnvironmentDescriptor;
+use operit_tools::PackageExecution::PACKAGE_WAIT_MS;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
@@ -774,15 +775,16 @@ fn param(
 }
 
 fn basic_tools_en() -> SystemToolPromptCategory {
+    let default_wait_ms = PACKAGE_WAIT_MS.to_string();
     category(
         "Available tools",
         vec![
             tool(
                 "package_wait",
-                "Collect new output and final results from earlier package executions in this chat. Waits at most 20 seconds without cancelling running work. Omit execution_id to collect all existing uncollected executions; any new output or completion returns early.",
+                "Wait for an earlier package execution in this chat to finish or for the timeout. Output accumulates during the wait. Omit execution_id to observe existing uncollected executions in this chat.",
                 vec![
                     param("execution_id", "string", "Execution ID returned by a package call; omit to collect earlier executions in this chat", false, None),
-                    param("timeout_ms", "integer", "Foreground wait from 0 to 20000 milliseconds; 0 reads immediately", false, Some("20000")),
+                    param("timeout_ms", "integer", &format!("Foreground wait from 0 to {PACKAGE_WAIT_MS} milliseconds. Omit to use the maximum; 0 reads immediately."), false, Some(&default_wait_ms)),
                 ],
             ),
             tool(
@@ -828,15 +830,16 @@ fn basic_tools_en() -> SystemToolPromptCategory {
 }
 
 fn basic_tools_cn() -> SystemToolPromptCategory {
+    let default_wait_ms = PACKAGE_WAIT_MS.to_string();
     category(
         "可用工具",
         vec![
             tool(
                 "package_wait",
-                "收取当前对话前面包执行的新输出和最终结果。最多等待20秒，到时后台任务继续运行；有新输出或任务完成时提前返回。省略 execution_id 会收取当前已有的未领取执行。",
+                "等待当前对话前面的包执行结束或等到超时。期间产生的输出会累积，随结果一起返回。省略 execution_id 可等待当前已有的未领取执行。",
                 vec![
                     param("execution_id", "string", "包调用返回的执行 ID；省略时收取当前对话前面的执行", false, None),
-                    param("timeout_ms", "integer", "前台等待毫秒数，0至20000，0表示立即读取", false, Some("20000")),
+                    param("timeout_ms", "integer", &format!("前台等待毫秒数，0 至 {PACKAGE_WAIT_MS}。省略时使用最大值，0 表示立即读取。"), false, Some(&default_wait_ms)),
                 ],
             ),
             tool(

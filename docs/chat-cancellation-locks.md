@@ -18,10 +18,25 @@ reserved cancellation before its execution lease and busy state are released.
 Repeated cancellation cannot settle the receipt early, and a removed or replaced
 runtime cannot receive an old cancellation's partial response.
 
+Cancellation and periodic streaming persistence parse partial-response snapshots
+without requiring tool names, parameter names, result status, or call IDs. A
+closing tag does not make those attributes mandatory in a partial snapshot.
+Tool-call parts retain the original received markup, including unnamed or
+unfinished parameters, and expose only the attributes that have arrived. Result
+parts retain available metadata and content. This snapshot policy is selected
+before parsing; completed provider output still uses its existing validation.
+
 Request concurrency uses asynchronous semaphore guards. Waiting does not block a
 Host scheduler thread; dropping a waiting or executing request cannot leak a
 permit. The guard covers the existing `send_message` admission interval. This
 change does not redefine that interval as the lifetime of the returned stream.
+
+Manual compaction uses the same owned-operation contract as cancellation. Its
+entry point reserves only the target conversation and captures the existing
+coordinator and service. Generated local and Space dispatch release Holder before
+configuration resolution or summary completion is awaited. The existing summary
+task still owns generation, persistence, progress and cleanup; a long conversation
+or a slow model cannot retain Holder and block chat or model reads.
 
 Plugin-provider streaming and final usage share one update function. It acquires
 the usage mutex once, merges partial counters, then unlocks before text or error
@@ -34,3 +49,7 @@ provider, dropping an in-flight request with a provider guard and permit, return
 permits after dropping waiters, partial streaming usage updates, duplicate
 cancellation, and releasing execution ownership after successful or failed
 cancellation settlement.
+
+The local-proxy compaction regression pauses configuration resolution and checks
+that Holder, model reads and chat watches remain available through both local and
+Space dispatch. Failed and dropped requests must release their conversation lease.

@@ -102,6 +102,10 @@ class _FixtureBufferWriter {
       }
       return offset;
     }
+    if (value is Map && value['__composeUndefined'] == true) {
+      view.setUint32(offset, 7, Endian.little);
+      return offset;
+    }
     final array = value is List;
     if (!array && value is! Map) {
       throw ArgumentError('Unsupported fixture value');

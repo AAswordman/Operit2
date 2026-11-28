@@ -1482,6 +1482,9 @@ mod ui_resource_tests;
 #[path = "support/failed_package_tests.rs"]
 mod failed_package_tests;
 
+#[path = "support/chat_compaction_tests.rs"]
+mod chat_compaction_tests;
+
 #[path = "support/relative_terminal_tests.rs"]
 mod relative_terminal_tests;
 

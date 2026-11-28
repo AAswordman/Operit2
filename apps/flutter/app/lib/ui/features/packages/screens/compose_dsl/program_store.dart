@@ -259,6 +259,7 @@ class _ComposeProgramInstance extends ChangeNotifier {
           throw const FormatException('Unknown Compose patch field');
       }
     }
+    props.updateAll((_, value) => store.widgetProperty(value));
     return _ComposeProgramProjection(type, props, children, slots);
   });
 
@@ -338,6 +339,21 @@ class _ComposeProgramStore {
     }
     if (value is List)
       return [for (final member in value) resolveValue(member)];
+    return value;
+  }
+
+  /// Converts wire-level undefined to nullable widget properties after resolving content and slots.
+  Object? widgetProperty(Object? value) {
+    if (value is Map) {
+      if (value['__composeUndefined'] == true) return null;
+      return <String, Object?>{
+        for (final entry in value.entries)
+          entry.key as String: widgetProperty(entry.value),
+      };
+    }
+    if (value is List) {
+      return [for (final member in value) widgetProperty(member)];
+    }
     return value;
   }
 

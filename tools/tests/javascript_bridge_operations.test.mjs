@@ -463,12 +463,13 @@ test('page bootstrap owns no compiler and precompiled factories use shared prepa
   assert.throws(() => context.__operitGetFactory('main', 'pkg:bad', '// @operit-compose-artifact 999\n', true), /Unsupported Compose artifact/);
 });
 
-for (const [folder, bucket, screen, text] of [
+for (const [folder, bucket, screen, text, state = {}] of [
   ['voice_call', 'uiRoutes', 'dist/call.ui.js', 'Uses the selected speech recognition and voice settings. Each call window gets its own conversation.'],
+  ['voice_call', 'uiRoutes', 'dist/call.ui.js', 'Start call', { callSurface: true }],
   ['ai_chat_presentation', 'toolboxUiModules', 'dist/settings.ui.js', '正在加载对话配置…'],
 ]) {
   /** Exercises registration and rendering with separate CommonJS modules in the production loader. */
-  test(`${folder} registers an isolated default UI entry and renders its first frame`, async () => {
+  test(`${folder} registers an isolated default UI entry and renders its first frame ${JSON.stringify(state)}`, async () => {
     const base = new URL(`../../plugins/packages/external/${folder}/`, import.meta.url);
     const manifest = JSON.parse(readFileSync(new URL('manifest.json', base), 'utf8'));
     const resources = new Map();
@@ -527,12 +528,18 @@ for (const [folder, bucket, screen, text] of [
       (id, value) => rendering.outputs.set(id, value),
     );
     stream = composeStreamFixture(rendering.context);
-    executeScript(rendering.context, 'render-ui', { ...params, __operit_script_screen: entry.screen, moduleSpec: entry },
+    executeScript(rendering.context, 'render-ui', { ...params, __operit_script_screen: entry.screen, moduleSpec: entry, state },
       resource(entry.screen), '__operit_render_compose_dsl', true);
     await flush();
     assert.equal(rendering.failures.size, 0, JSON.stringify([...rendering.failures]));
     assert.ok(stream.latest, 'The registered entry must publish a complete frame');
     assert.ok([...stream.nodes.values()].some(node => node.props.text === text));
+    if (state.callSurface) {
+      const stage = [...stream.nodes.values()].find(node => node.nodeType === 'MediaStage');
+      assert.ok(stage, 'The floating call must publish its media surface');
+      assert.equal(stage.props.imageUri.__composeUndefined, true);
+      assert.equal(stage.props.activeParticipantId.__composeUndefined, true);
+    }
     assert.equal(rendering.context.__operit_compose_entry.__operit_toolpkg_export_name, 'default');
   });
 }

@@ -144,6 +144,20 @@ impl MessageCoordinationDelegate {
         }
     }
 
+    /// Captures shared conversation state and options without installing another error observer.
+    pub(crate) fn clone_for_core(&self) -> Self {
+        Self {
+            chatHistoryDelegate: self.chatHistoryDelegate.clone_for_core(),
+            messageProcessingDelegate: self.messageProcessingDelegate.clone_for_core(),
+            tokenStatisticsDelegate: self.tokenStatisticsDelegate.clone(),
+            isUpdatingMemory: self.isUpdatingMemory,
+            currentPromptFunctionType: self.currentPromptFunctionType.clone(),
+            currentChatProviderIdOverride: self.currentChatProviderIdOverride.clone(),
+            currentChatModelIdOverride: self.currentChatModelIdOverride.clone(),
+            nonFatalErrorCollectorJob: None,
+        }
+    }
+
     /// Subscribes non-fatal processing errors into toast notifications.
     fn ensureNonFatalErrorCollectorStarted(&mut self) {
         if self.nonFatalErrorCollectorJob.is_some() {
@@ -993,11 +1007,7 @@ impl MessageCoordinationDelegate {
         } else {
             self.messageProcessingDelegate.registerSummaryTask(chatId.clone(), task)?;
         }
-        let mut worker = Self::forBackgroundWork(
-            self.chatHistoryDelegate.clone_for_core(),
-            self.messageProcessingDelegate.clone_for_core(),
-        );
-        worker.tokenStatisticsDelegate = self.tokenStatisticsDelegate.clone();
+        let mut worker = self.clone_for_core();
         let mut cleanup = self.messageProcessingDelegate.clone_for_core();
         cleanup.setPendingAsyncSummaryUiForChat(chatId.clone(), true);
         cleanup.setSuppressIdleCompletedStateForChat(chatId.clone(), true);

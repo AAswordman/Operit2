@@ -497,7 +497,7 @@ impl TurnCancellationSnapshot {
         aiMessage.inputTokens = tokens.inputTokens;
         aiMessage.outputTokens = tokens.outputTokens;
         aiMessage.cachedInputTokens = tokens.cachedInputTokens;
-        let mut partStream = AssistantMarkupStreamState::new();
+        let mut partStream = AssistantMarkupStreamState::forPartialSnapshot();
         partStream.resetToSnapshot(&self.partialContent)
             .expect("cancelled assistant snapshot must parse into message parts");
         aiMessage.parts = partStream.finish()
@@ -2368,7 +2368,7 @@ impl MessageProcessingDelegate {
                 .lock()
                 .expect("worker AI message mutex poisoned")
                 .clone();
-            let mut snapshotPartStream = AssistantMarkupStreamState::new();
+            let mut snapshotPartStream = AssistantMarkupStreamState::forPartialSnapshot();
             snapshotPartStream
                 .resetToSnapshot(content)
                 .expect("streaming assistant snapshot must parse into message parts");
@@ -3320,6 +3320,48 @@ mod tests {
         assert_eq!(saved["outputTokens"], 37);
         assert_eq!(saved["cachedInputTokens"], 80);
         assert_eq!(saved["timestamp"], 42);
+    }
+
+    /// Cancellation persists partial tool markup without requiring any protocol attributes.
+    #[test]
+    fn cancelled_message_accepts_missing_tool_attributes() {
+        for source in [
+            "Before<tool><param>文档/a.txt</param></tool>",
+            "Before<tool><param name=\"path</param></tool>",
+            "Before<tool_result><content>payload</content></tool_result>",
+            "Before<tool_result status=success></tool_result>",
+            "Before<status>已取消</status>",
+        ] {
+            for end in source.char_indices().map(|(end, _)| end)
+                .chain(std::iter::once(source.len()))
+            {
+                let mut message = operit_model::ChatMessage::ChatMessage::new("ai".into());
+                message.timestamp = 42;
+                message.pluginExtensions.insert(
+                    super::PRESENTATION_EXTENSION.into(), serde_json::json!({ "pending": true }),
+                );
+                let snapshot = super::TurnCancellationSnapshot {
+                    chatId: "chat-a".into(),
+                    turnId: 1,
+                    aiMessage: Some(message),
+                    partialContent: source[..end].into(),
+                    turnOptions: Default::default(),
+                    tokenSnapshot: super::TurnTokenSnapshot {
+                        inputTokens: 200, outputTokens: 37, cachedInputTokens: 80,
+                    },
+                };
+                let partial = snapshot.intoPartialMessage().unwrap();
+                assert!(partial.contentStream.is_none());
+                assert_eq!(partial.pluginExtensions[super::PRESENTATION_EXTENSION]["pending"], false);
+                assert_eq!(partial.inputTokens, 200);
+                assert_eq!(partial.outputTokens, 37);
+                assert_eq!(partial.cachedInputTokens, 80);
+                assert_eq!(partial.timestamp, 42);
+                let encoded = serde_json::to_string(&partial).unwrap();
+                let restored: operit_model::ChatMessage::ChatMessage = serde_json::from_str(&encoded).unwrap();
+                assert_eq!(restored.parts, partial.parts);
+            }
+        }
     }
 
     /// Emits each physical chunk once without clearing completed blocks between updates.
