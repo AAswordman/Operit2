@@ -228,6 +228,7 @@ artifacts/*
 apps/flutter/app/web/runtime/generated/*
 # Developer-local Flutter macOS signing identity (never includes a private key).
 apps/flutter/app/macos/Runner/Configs/Signing.local.xcconfig
+apps/flutter/app/ios/Flutter/DebugSigning.local.xcconfig
 
 # Build-owned Flutter engine font resources
 apps/flutter/app/web/fonts/

@@ -1,5 +1,9 @@
 {
   "string": [
+    {
+      "name": "data_rescue_debug_label",
+      "value": "Operit2 Debug Data Rescue"
+    },
     { "name": "DataRescue_label", "value": "Operit2 数据救援" },
     {
       "name": "module_desc",

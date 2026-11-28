@@ -221,7 +221,12 @@ impl SystemOperationHost for WindowsSystemOperationHost {
 
 /// Displays one native Windows toast notification through the WinRT notification manager.
 fn show_windows_notification(request: &SystemNotificationRequest) -> HostResult<()> {
-    let launch_uri = windows_notification_launch_uri(&request.activation);
+    let (app_id, scheme) = if super::storage::is_debug_variant() {
+        ("app.operit.operit2.debug", "operit2-debug")
+    } else {
+        ("app.operit.operit2", "operit2")
+    };
+    let launch_uri = windows_notification_launch_uri(scheme, &request.activation);
     let xml = format!(
         "<toast activationType=\"protocol\" launch=\"{}\"><visual><binding template=\"ToastGeneric\"><text>{}</text><text>{}</text></binding></visual></toast>",
         escape_windows_toast_xml_attribute(&launch_uri),
@@ -239,7 +244,7 @@ fn show_windows_notification(request: &SystemNotificationRequest) -> HostResult<
         ))
     })?;
     let notifier =
-        ToastNotificationManager::CreateToastNotifierWithId(&HSTRING::from("app.operit.operit2"))
+        ToastNotificationManager::CreateToastNotifierWithId(&HSTRING::from(app_id))
             .map_err(|error| {
             HostError::new(format!("Failed to create Windows toast notifier: {error}"))
         })?;
@@ -251,15 +256,18 @@ fn show_windows_notification(request: &SystemNotificationRequest) -> HostResult<
 }
 
 /// Builds the app protocol URI selected when a Windows notification is activated.
-fn windows_notification_launch_uri(activation: &SystemNotificationActivation) -> String {
+fn windows_notification_launch_uri(
+    scheme: &str,
+    activation: &SystemNotificationActivation,
+) -> String {
     match activation {
         SystemNotificationActivation::OpenApplication => {
-            "operit2://notification/open-app".to_string()
+            format!("{scheme}://notification/open-app")
         }
         SystemNotificationActivation::OpenChat { chatId } => {
             let encoded_chat_id: String =
                 url::form_urlencoded::byte_serialize(chatId.as_bytes()).collect();
-            format!("operit2://notification/open-chat?chatId={encoded_chat_id}")
+            format!("{scheme}://notification/open-chat?chatId={encoded_chat_id}")
         }
     }
 }
@@ -629,15 +637,16 @@ struct WindowsSettingTarget {
 }
 
 #[allow(non_snake_case)]
+/// Resolves an application setting within this variant's registry namespace.
 fn windows_setting_target(namespace: &str, setting: &str) -> HostResult<WindowsSettingTarget> {
     let valueName = setting.trim();
     if valueName.is_empty() {
         return Err(HostError::new("setting is required"));
     }
     let base = match namespace {
-        "system" => "HKCU:\\Software\\Operit2\\System",
-        "secure" => "HKCU:\\Software\\Operit2\\Secure",
-        "global" => "HKCU:\\Software\\Operit2\\Global",
+        "system" => "System",
+        "secure" => "Secure",
+        "global" => "Global",
         _ => {
             return Err(HostError::new(format!(
                 "Unsupported Windows setting namespace: {namespace}"
@@ -645,7 +654,7 @@ fn windows_setting_target(namespace: &str, setting: &str) -> HostResult<WindowsS
         }
     };
     Ok(WindowsSettingTarget {
-        registryPath: base.to_string(),
+        registryPath: format!("HKCU:\\Software\\{}\\{base}", super::storage::app_storage_name()),
         valueName: valueName.to_string(),
     })
 }

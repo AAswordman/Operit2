@@ -112,11 +112,12 @@ pub unsafe extern "C" fn operit_flutter_bridge_create_with_storage_roots(
 /// Creates an OpenHarmony bridge with immutable owner-supplied startup metadata.
 #[no_mangle]
 #[cfg(target_env = "ohos")]
-pub unsafe extern "C" fn operit_flutter_bridge_create_ohos(
+pub unsafe extern "C" fn operit_flutter_bridge_create_ohos_with_bundle(
     runtime_root: *const c_char,
     workspace_root: *const c_char,
     system_language_code: *const c_char,
     device_model: *const c_char,
+    bundle_name: *const c_char,
     resource_manager: *mut std::ffi::c_void,
 ) -> *mut OperitFlutterBridge {
     let resources = match operit_host_ohos_native::OhosBundledResourceHost::new(resource_manager) {
@@ -181,11 +182,23 @@ pub unsafe extern "C" fn operit_flutter_bridge_create_ohos(
             return std::ptr::null_mut();
         }
     };
+    if bundle_name.is_null() {
+        set_last_create_error("OpenHarmony bundle name pointer is null".to_string());
+        return std::ptr::null_mut();
+    }
+    let bundle_name = match CStr::from_ptr(bundle_name).to_str() {
+        Ok(value) => value.to_string(),
+        Err(error) => {
+            set_last_create_error(format!("OpenHarmony bundle name is not valid UTF-8: {error}"));
+            return std::ptr::null_mut();
+        }
+    };
     match OperitFlutterBridge::new_with_storage_roots(
         runtime_root,
         workspace_root,
         system_language_code,
         device_model,
+        bundle_name,
     ) {
         Ok(bridge) => Arc::into_raw(Arc::new(bridge)) as *mut OperitFlutterBridge,
         Err(error) => {

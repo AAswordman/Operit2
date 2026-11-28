@@ -1,4 +1,5 @@
 #include "native_crash_report.h"
+#include "operit_app_identity.h"
 
 #include <dbghelp.h>
 #include <strsafe.h>
@@ -21,7 +22,7 @@ DWORD CreateCrashDirectory(wchar_t (&directory)[MAX_PATH]) {
   if (length >= MAX_PATH) {
     return ERROR_FILENAME_EXCED_RANGE;
   }
-  if (FAILED(StringCchCatW(directory, MAX_PATH, L"\\Operit2"))) {
+  if (FAILED(StringCchCatW(directory, MAX_PATH, L"\\" OPERIT_WIDEN(OPERIT_APP_NAME)))) {
     return ERROR_FILENAME_EXCED_RANGE;
   }
   if (!CreateDirectoryW(directory, nullptr)) {

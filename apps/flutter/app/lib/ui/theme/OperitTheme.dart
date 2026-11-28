@@ -10,6 +10,7 @@ import 'package:operit_ui/operit_ui.dart';
 import 'package:fvp/fvp.dart' show FvpCreateCancelledException;
 import 'package:video_player/video_player.dart';
 
+import '../../core/application/OperitBuildIdentity.dart';
 import '../../core/errors/UnhandledErrorReporter.dart';
 import '../../core/host/AppToastController.dart';
 import '../../core/logging/ClientLogger.dart';
@@ -385,7 +386,7 @@ class _OperitThemeState extends State<OperitTheme> {
             if (!activeThemeReady && !showUnconfiguredApp)
               ThemeRenderRoot(
                 key: const ValueKey('appearance-status'),
-                title: 'Operit2',
+                title: operitAppDisplayName,
                 themePreferenceSnapshot: _controller.themePreferenceSnapshot,
                 lightColorScheme: operitColorScheme(
                   Brightness.light,
@@ -469,7 +470,7 @@ class _OperitMaterialApp extends StatelessWidget {
       themePreferenceSnapshot,
     );
     return ThemeRenderRoot(
-      title: 'Operit2',
+      title: operitAppDisplayName,
       themePreferenceSnapshot: themePreferenceSnapshot,
       lightColorScheme: lightColorScheme,
       darkColorScheme: darkColorScheme,

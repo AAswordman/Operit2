@@ -14,7 +14,7 @@ class AppDelegate: FlutterAppDelegate, UNUserNotificationCenterDelegate {
   /// Adds a native menu command that starts a separate maintenance process.
   private func installDataRescueMenuItem() {
     let item = NSMenuItem(
-      title: "Operit2 Data Rescue",
+      title: "\(Bundle.main.object(forInfoDictionaryKey: "CFBundleName") as! String) Data Rescue",
       action: #selector(openDataRescue),
       keyEquivalent: ""
     )

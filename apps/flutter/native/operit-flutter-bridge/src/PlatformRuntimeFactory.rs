@@ -38,6 +38,7 @@ pub(crate) enum StartupMetadata {
     OpenHarmonyDevice {
         model: String,
         systemLanguageCode: String,
+        bundleName: String,
     },
 }
 

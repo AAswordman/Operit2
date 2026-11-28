@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:operit2/core/application/OperitBuildIdentity.dart';
 import 'package:operit2/data/preferences/UserPreferencesManager.dart';
 import 'package:operit2/ui/features/settings/about/AboutOperitScreen.dart';
 import 'package:operit2/ui/theme/OperitTheme.dart';
@@ -14,7 +15,7 @@ void main() {
     await _pumpAbout(tester);
     await tester.pumpAndSettle();
 
-    expect(find.text('Operit2'), findsWidgets);
+    expect(find.text(operitAppDisplayName), findsWidgets);
     expect(find.text('版本 2.0.0+15'), findsOneWidget);
     expect(find.text('项目源码'), findsOneWidget);
 
@@ -82,6 +83,9 @@ void _setPackageMetadata({
 
 /// Renders the About page inside the application theme scope.
 Future<void> _pumpAbout(WidgetTester tester) {
+  final dispatcher = tester.binding.platformDispatcher;
+  dispatcher.localesTestValue = const [Locale('zh')];
+  addTearDown(dispatcher.clearLocalesTestValue);
   return tester.pumpWidget(
     OperitTheme(
       initialThemePreferenceSnapshot:

@@ -63,6 +63,14 @@ class MainFlutterWindow: NSWindow {
 
   /// Creates the Flutter engine while retaining the window after close.
   override func awakeFromNib() {
+    #if OPERIT_DEBUG_VARIANT
+      precondition(setenv("OPERIT_PLUGIN_SDK_INSTANCE", "debug", 1) == 0)
+      precondition(setenv("OPERIT_DEBUG_VARIANT", "1", 1) == 0)
+    #else
+      precondition(setenv("OPERIT_PLUGIN_SDK_INSTANCE", "", 1) == 0)
+      precondition(setenv("OPERIT_DEBUG_VARIANT", "0", 1) == 0)
+    #endif
+    title = Bundle.main.object(forInfoDictionaryKey: "CFBundleName") as! String
     isReleasedWhenClosed = false
     observeLifecycle()
     let flutterViewController = FlutterViewController()

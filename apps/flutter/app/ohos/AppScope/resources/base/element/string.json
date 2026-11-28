@@ -3,6 +3,10 @@
     {
       "name": "app_name",
       "value": "operit2"
+    },
+    {
+      "name": "app_name_debug",
+      "value": "Operit2 Debug"
     }
   ]
 }

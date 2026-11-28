@@ -3,6 +3,7 @@ import 'dart:async';
 
 import 'package:flutter/foundation.dart';
 
+import '../application/OperitBuildIdentity.dart';
 import '../logging/ClientLogger.dart';
 import 'AppUpdateModels.dart';
 import 'AppUpdateBasePicker.dart';
@@ -13,6 +14,7 @@ class AppUpdateController extends ChangeNotifier {
   /// Binds Core decisions and the platform-neutral installer picker.
   AppUpdateController({
     required AppUpdateBackend backend,
+    this.enabled = true,
     Future<String?> Function() pickBase = pickAppUpdateBase,
     Future<void> Function(String) deleteSelection =
         deleteAppUpdateBaseSelection,
@@ -20,7 +22,11 @@ class AppUpdateController extends ChangeNotifier {
        _pickBase = pickBase,
        _deleteSelection = deleteSelection;
 
-  static final instance = AppUpdateController(backend: CoreAppUpdateBackend());
+  static final instance = AppUpdateController(
+    backend: CoreAppUpdateBackend(),
+    enabled: !operitDebugVariant,
+  );
+  final bool enabled;
   final AppUpdateBackend _backend;
   final Future<String?> Function() _pickBase;
   final Future<void> Function(String) _deleteSelection;
@@ -96,6 +102,7 @@ class AppUpdateController extends ChangeNotifier {
 
   /// Requests native discovery; the core owns check caching and release selection.
   Future<void> check({bool force = false}) async {
+    if (!enabled) return;
     _networkSubscription ??= _backend.backgroundNetwork.distinct().listen(
       _networkChanged,
       onError: (Object error, StackTrace stack) {

@@ -86,7 +86,7 @@ internal class AndroidAccessibilitySetup(private val activity: Activity) : Acces
     }
 
     private companion object {
-        private const val PACKAGE = "app.operit.accessibility"
-        private val SERVICE = ComponentName(PACKAGE, "$PACKAGE.UiAccessibilityService")
+        private const val PACKAGE = BuildConfig.OPERIT_ACCESSIBILITY_PACKAGE
+        private val SERVICE = ComponentName(PACKAGE, "app.operit.accessibility.UiAccessibilityService")
     }
 }

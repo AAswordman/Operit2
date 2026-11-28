@@ -1,4 +1,5 @@
 #include "operit_runtime_channel.h"
+#include "operit_app_identity.h"
 
 #include <flutter/encodable_value.h>
 #include <flutter/method_channel.h>
@@ -183,8 +184,8 @@ bool ParseNotificationActivationUri(const std::string& uri,
   if (activation == nullptr) {
     return false;
   }
-  constexpr char kOpenApplicationUri[] = "operit2://notification/open-app";
-  constexpr char kOpenChatPrefix[] = "operit2://notification/open-chat?";
+  constexpr char kOpenApplicationUri[] = OPERIT_URI_SCHEME "://notification/open-app";
+  constexpr char kOpenChatPrefix[] = OPERIT_URI_SCHEME "://notification/open-chat?";
   if (uri == kOpenApplicationUri) {
     (*activation)[flutter::EncodableValue("type")] =
         flutter::EncodableValue("open_application");
@@ -336,7 +337,7 @@ bool ResolveWindowsDefaultStorageRoots(std::string* runtime_root,
   }
   app_data.resize(written);
   const std::filesystem::path base =
-      std::filesystem::path(app_data) / L"Operit2";
+      std::filesystem::path(app_data) / OPERIT_WIDEN(OPERIT_APP_NAME);
   *runtime_root = PathToUtf8(base / L"runtime");
   *workspace_root = PathToUtf8(base / L"workspaces");
   return true;

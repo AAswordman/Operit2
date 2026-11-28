@@ -15,14 +15,14 @@
             "toolArgs": ["--dart-define=OPERIT_DESIGN_BRIDGE=true", "--vmservice-out-file=/tmp/operit-design-vm.txt"]
         },
         {
-            "name": "app",
+            "name": "Operit2 Debug",
             "cwd": "${workspaceFolder}/apps/flutter/app",
             "program": "${workspaceFolder}/apps/flutter/app/lib/main.dart",
             "request": "launch",
             "type": "dart"
         },
         {
-            "name": "Operit2: Web (isolated)",
+            "name": "Operit2 Debug: Web (isolated)",
             "cwd": "${workspaceFolder}/apps/flutter/app",
             "program": "${workspaceFolder}/apps/flutter/app/lib/main.dart",
             "request": "launch",

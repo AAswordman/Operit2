@@ -198,19 +198,15 @@ fvm flutter run -d windows
 
 `windows` is only an example device name. Android, Linux, macOS, iOS, OpenHarmony, and browser modes each require their own platform toolchains, and their Host capabilities are not identical.
 
+See [Operit2 Debug](docs/operit2-debug.md) for side-by-side development builds and platform signing instructions.
+
 ### Web Access Development
 
-Local Flutter Web development requires two terminals:
-
 ```powershell
-# Terminal 1: apps/flutter/app
-fvm flutter run -d web-server --web-hostname 127.0.0.1 --web-port 4835
-
-# Terminal 2: repository root
-node tools/dev_web_access_proxy.mjs --upstream-port 4835 --listen-port 4836
+fvm flutter run -d web-server
 ```
 
-Then open `http://127.0.0.1:4836`. If a port is already in use, you can change the Flutter upstream port and the proxy's `--upstream-port` at the same time, but keep the two values identical.
+Run this from `apps/flutter/app` and open `http://127.0.0.1:4835`. The FVM Flutter SDK reads the cross-origin isolation headers from `web_dev_config.yaml`.
 
 ## Repository Structure
 

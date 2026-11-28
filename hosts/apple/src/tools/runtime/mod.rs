@@ -64,7 +64,7 @@ impl ManagedRuntimeHost for AppleManagedRuntimeHost {
     /// Returns the persistent Apple managed runtime workspace directory.
     fn runtimeWorkspaceDir(&self) -> HostResult<String> {
         let dir = appleApplicationSupportDirectory()
-            .join("Operit2")
+            .join(super::storage::app_storage_name())
             .join("managed_runtime");
         std::fs::create_dir_all(&dir)?;
         Ok(dir.to_string_lossy().to_string())

@@ -365,7 +365,7 @@ final class AppleRuntimeChannel: NSObject {
   /// Returns the default Apple runtime and workspace roots.
   private func defaultStorageRoots() -> (runtime: URL, workspace: URL) {
     let base = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
-      .appendingPathComponent("Operit2", isDirectory: true)
+      .appendingPathComponent(Bundle.main.object(forInfoDictionaryKey: "CFBundleName") as! String, isDirectory: true)
     return (
       base.appendingPathComponent("runtime", isDirectory: true),
       base.appendingPathComponent("workspaces", isDirectory: true)

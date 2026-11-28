@@ -20,7 +20,6 @@ const NATIVE_TERMINAL: &str = "native";
 const QEMU_VROOT_TERMINAL: &str = "qemu-vroot";
 const SHELL_TERMINAL_TYPE: &str = "shell";
 const QEMU_VROOT_EXECUTABLE: &str = "/data/app/bin/qemu-harmonix-aarch64";
-const QEMU_VROOT_LIBRARY_DIRECTORY: &str = "/data/app/app.operit.mobile/harmonix_1.0/lib";
 const VROOT_ASSET_DIRECTORY: &str = "ohos-vroot";
 const VROOT_ROOTFS_DIRECTORY: &str = "alpine-3.23.6-aarch64";
 const VROOT_ROOTFS_ARCHIVE: &str = "alpine-minirootfs-3.23.6-aarch64.tar.gz";
@@ -39,16 +38,18 @@ enum OhosTerminalBackend {
 struct OhosVrootRuntime {
     runtimeRoot: PathBuf,
     workspaceRoot: PathBuf,
+    libraryDirectory: PathBuf,
     installationLock: Arc<Mutex<bool>>,
     customRootfs: Option<PathBuf>,
 }
 
 impl OhosVrootRuntime {
     /// Creates the OpenHarmony QEMU-vroot runtime paths for one app storage root.
-    fn new(runtimeRoot: PathBuf, workspaceRoot: PathBuf) -> Self {
+    fn new(runtimeRoot: PathBuf, workspaceRoot: PathBuf, libraryDirectory: PathBuf) -> Self {
         Self {
             runtimeRoot,
             workspaceRoot,
+            libraryDirectory,
             installationLock: Arc::new(Mutex::new(false)),
             customRootfs: None,
         }
@@ -173,7 +174,7 @@ impl OhosVrootRuntime {
         let destination = rootfs;
         let output = std::process::Command::new(self.executablePath())
             .current_dir(destination)
-            .env("LD_LIBRARY_PATH", QEMU_VROOT_LIBRARY_DIRECTORY)
+            .env("LD_LIBRARY_PATH", &self.libraryDirectory)
             .args([
                 "-E",
                 "LD_LIBRARY_PATH=",
@@ -203,7 +204,7 @@ impl OhosVrootRuntime {
         }
         let status = std::process::Command::new(self.executablePath())
             .current_dir(destination)
-            .env("LD_LIBRARY_PATH", QEMU_VROOT_LIBRARY_DIRECTORY)
+            .env("LD_LIBRARY_PATH", &self.libraryDirectory)
             .args([
                 "-E",
                 "LD_LIBRARY_PATH=",
@@ -247,8 +248,16 @@ pub struct OhosTerminalHost {
 
 impl OhosTerminalHost {
     /// Creates the OpenHarmony terminal host for explicit app runtime and workspace roots.
-    pub fn new(runtimeRoot: PathBuf, workspaceRoot: PathBuf) -> HostResult<Self> {
-        let vrootRuntime = OhosVrootRuntime::new(runtimeRoot, workspaceRoot);
+    pub fn new(runtimeRoot: PathBuf, workspaceRoot: PathBuf, bundleName: &str) -> HostResult<Self> {
+        let valid_bundle_name = bundleName.split('.').all(|part| {
+            !part.is_empty()
+                && part.bytes().all(|byte| byte.is_ascii_alphanumeric() || byte == b'_')
+        });
+        if !valid_bundle_name {
+            return Err(HostError::new("Invalid OpenHarmony terminal bundle name"));
+        }
+        let libraryDirectory = Path::new("/data/app").join(bundleName).join("harmonix_1.0/lib");
+        let vrootRuntime = OhosVrootRuntime::new(runtimeRoot, workspaceRoot, libraryDirectory);
         let vrootShell = createVrootShell(&vrootRuntime)?;
         Ok(Self {
             nativeShell: NativePtyTerminalHost::systemShell(),
@@ -695,7 +704,7 @@ fn createVrootShell(runtime: &OhosVrootRuntime) -> HostResult<NativePtyTerminalH
         defaultSessionWorkingDirectory: format!("{VROOT_HOST_MOUNT_ROOT}{}", runtime.workspaceRoot.to_string_lossy()),
         environment: vec![(
             "LD_LIBRARY_PATH".to_string(),
-            QEMU_VROOT_LIBRARY_DIRECTORY.to_string(),
+            runtime.libraryDirectory.to_string_lossy().into_owned(),
         )],
         sessionWorkingDirectoryEnvironment: VROOT_HOST_WORKING_DIRECTORY_ENV.to_string(),
     })

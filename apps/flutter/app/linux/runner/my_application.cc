@@ -6,6 +6,7 @@
 
 #include "flutter/generated_plugin_registrant.h"
 #include "crash_channel.h"
+#include "operit_app_identity.h"
 #include "operit_runtime_channel.h"
 #include "window_chrome.h"
 #include "app_visibility.h"
@@ -89,8 +90,8 @@ static void register_plugin_sdk_activation() {
   }
   g_autofree gchar* quoted = g_shell_quote(executable);
   g_autofree gchar* content = g_strdup_printf(
-      "[D-BUS Service]\nName=org.operit.PluginSdk\nExec=%s --plugin-sdk\n", quoted);
-  g_autofree gchar* path = g_build_filename(directory, "org.operit.PluginSdk.service", nullptr);
+      "[D-BUS Service]\nName=" OPERIT_PLUGIN_SDK_BUS_NAME "\nExec=%s --plugin-sdk\n", quoted);
+  g_autofree gchar* path = g_build_filename(directory, OPERIT_PLUGIN_SDK_BUS_NAME ".service", nullptr);
   if (!g_file_set_contents(path, content, -1, &error)) {
     g_error("Cannot register Operit D-Bus activation: %s", error->message);
   }
@@ -110,10 +111,10 @@ static void register_data_rescue_desktop_entry() {
   }
   g_autofree gchar* quoted = quote_desktop_exec_argument(executable);
   g_autofree gchar* content = g_strdup_printf(
-      "[Desktop Entry]\nType=Application\nName=Operit2 Data Rescue\nExec=%s --data-rescue\nTerminal=false\nCategories=Utility;\n",
+      "[Desktop Entry]\nType=Application\nName=" OPERIT_APP_NAME " Data Rescue\nExec=%s --data-rescue\nTerminal=false\nCategories=Utility;\n",
       quoted);
   g_autofree gchar* path = g_build_filename(
-      directory, "operit2-data-rescue.desktop", nullptr);
+      directory, OPERIT_APP_DATA_DIRECTORY "-data-rescue.desktop", nullptr);
   if (!g_file_set_contents(path, content, -1, &error)) {
     g_error("Cannot register Operit data rescue desktop entry: %s", error->message);
   }
@@ -139,7 +140,7 @@ static void my_application_activate(GApplication* application) {
   GtkWindow* window =
       GTK_WINDOW(gtk_application_window_new(GTK_APPLICATION(application)));
 
-  gtk_window_set_title(window, "Operit2");
+  gtk_window_set_title(window, OPERIT_APP_NAME);
 
   gtk_window_set_default_size(window, 1280, 720);
 
@@ -258,14 +259,19 @@ static void my_application_init(MyApplication* self) {
                    }), nullptr);
 }
 
+/// Selects this build's GTK and Plugin SDK process identities before startup.
 MyApplication* my_application_new() {
+  if (!g_setenv("OPERIT_PLUGIN_SDK_INSTANCE", OPERIT_PLUGIN_SDK_INSTANCE, TRUE) ||
+      !g_setenv("OPERIT_DEBUG_VARIANT", OPERIT_DEBUG_ENV_VALUE, TRUE)) {
+    g_error("Cannot set the Operit Host identity");
+  }
   // Set the program name to the application ID, which helps various systems
   // like GTK and desktop environments map this running application to its
   // corresponding .desktop file. This ensures better integration by allowing
   // the application to be recognized beyond its binary name.
-  g_set_prgname(APPLICATION_ID);
+  g_set_prgname(OPERIT_GTK_APP_ID);
 
   return MY_APPLICATION(g_object_new(my_application_get_type(),
-                                     "application-id", APPLICATION_ID, "flags",
+                                     "application-id", OPERIT_GTK_APP_ID, "flags",
                                      G_APPLICATION_NON_UNIQUE, nullptr));
 }

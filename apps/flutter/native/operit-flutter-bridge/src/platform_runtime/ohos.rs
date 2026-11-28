@@ -18,7 +18,7 @@ use crate::FlutterOwnerCapabilities::{
 
 /// Creates OpenHarmony hosts with every owner callback fixed during assembly.
 pub(crate) fn create_host_context(startup: &BridgeStartup) -> Result<HostManager, String> {
-    let StartupMetadata::OpenHarmonyDevice { systemLanguageCode, .. } = &startup.metadata else {
+    let StartupMetadata::OpenHarmonyDevice { systemLanguageCode, bundleName, .. } = &startup.metadata else {
         return Err("OpenHarmony startup requires its owner device metadata".to_string());
     };
     if systemLanguageCode.trim().is_empty() {
@@ -26,7 +26,7 @@ pub(crate) fn create_host_context(startup: &BridgeStartup) -> Result<HostManager
     }
     let language = systemLanguageCode.clone();
     let terminal = Arc::new(
-        OhosTerminalHost::new(startup.runtimeRoot.clone(), startup.workspaceRoot.clone())
+        OhosTerminalHost::new(startup.runtimeRoot.clone(), startup.workspaceRoot.clone(), bundleName)
             .map_err(|error| error.message)?,
     );
     let managed = Arc::new(OhosManagedRuntimeHost::new(
@@ -95,11 +95,12 @@ impl crate::OperitFlutterBridge {
         workspaceRoot: PathBuf,
         systemLanguageCode: String,
         model: String,
+        bundleName: String,
     ) -> Result<Self, String> {
         crate::PlatformRuntimeFactory::startBridge(BridgeStartup {
             runtimeRoot,
             workspaceRoot,
-            metadata: StartupMetadata::OpenHarmonyDevice { model, systemLanguageCode },
+            metadata: StartupMetadata::OpenHarmonyDevice { model, systemLanguageCode, bundleName },
         })
     }
 }

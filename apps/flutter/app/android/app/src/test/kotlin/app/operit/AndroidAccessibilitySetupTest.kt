@@ -17,12 +17,12 @@ class AndroidAccessibilitySetupTest {
             val manager = mock(PackageManager::class.java)
             `when`(activity.packageManager).thenReturn(manager)
             if (version == null) {
-                `when`(manager.getPackageInfo("app.operit.accessibility", 0))
+                `when`(manager.getPackageInfo(BuildConfig.OPERIT_ACCESSIBILITY_PACKAGE, 0))
                     .thenThrow(mock(PackageManager.NameNotFoundException::class.java))
             } else {
                 val info = mock(PackageInfo::class.java)
                 info.versionCode = version
-                `when`(manager.getPackageInfo("app.operit.accessibility", 0)).thenReturn(info)
+                `when`(manager.getPackageInfo(BuildConfig.OPERIT_ACCESSIBILITY_PACKAGE, 0)).thenReturn(info)
             }
             test(AndroidAccessibilitySetup(activity))
         }

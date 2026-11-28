@@ -1200,6 +1200,9 @@ class _PluginsTabPane extends StatelessWidget {
     final textTheme = theme.textTheme;
     final isDark = theme.brightness == Brightness.dark;
     final isCompletelyEmpty = toggles.isEmpty && !sectionsHasContent;
+    final sectionBackground = isDark
+        ? colorScheme.surfaceContainerLowest.withValues(alpha: 0.72)
+        : colorScheme.surfaceContainerLow;
 
     return Padding(
       padding: const EdgeInsets.fromLTRB(6, 1, 6, 1),
@@ -1224,23 +1227,22 @@ class _PluginsTabPane extends StatelessWidget {
           // Built-in character-card memory & plugin menu sections stay tucked
           // inside this secondary Plugins tab instead of the top level.
           AnimatedContainer(
+            key: const ValueKey('plugin-menu-sections'),
             duration: const Duration(milliseconds: 180),
             curve: Curves.easeOutCubic,
-            decoration: sectionsHasContent
-                ? BoxDecoration(
-                    color: isDark
-                        ? colorScheme.surfaceContainerLowest.withValues(
-                            alpha: 0.72,
-                          )
-                        : colorScheme.surfaceContainerLow,
-                    borderRadius: BorderRadius.circular(8),
-                    border: Border.all(
-                      color: colorScheme.outlineVariant.withValues(alpha: 0.45),
-                      width: 1,
-                    ),
-                  )
-                : null,
-            clipBehavior: sectionsHasContent ? Clip.antiAlias : Clip.none,
+            decoration: BoxDecoration(
+              color: sectionsHasContent
+                  ? sectionBackground
+                  : Colors.transparent,
+              borderRadius: BorderRadius.circular(8),
+              border: Border.all(
+                color: sectionsHasContent
+                    ? colorScheme.outlineVariant.withValues(alpha: 0.45)
+                    : Colors.transparent,
+                width: sectionsHasContent ? 1 : 0,
+              ),
+            ),
+            clipBehavior: Clip.antiAlias,
             child: Theme(
               data: theme.copyWith(
                 switchTheme: SwitchThemeData(

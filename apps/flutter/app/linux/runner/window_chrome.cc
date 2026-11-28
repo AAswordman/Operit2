@@ -1,4 +1,5 @@
 #include "window_chrome.h"
+#include "operit_app_identity.h"
 
 #include <cstdint>
 #include <cstring>
@@ -90,7 +91,7 @@ void handle_window_chrome(FlMethodChannel*, FlMethodCall* call, gpointer data) {
 void prepare_operit_window_chrome(GtkWindow* window) {
   if (gtk_window_get_titlebar(window) != nullptr) return;
   GtkWidget* header = gtk_header_bar_new();
-  gtk_header_bar_set_title(GTK_HEADER_BAR(header), "Operit2");
+  gtk_header_bar_set_title(GTK_HEADER_BAR(header), OPERIT_APP_NAME);
   gtk_header_bar_set_show_close_button(GTK_HEADER_BAR(header), TRUE);
   gtk_widget_show(header);
   gtk_window_set_titlebar(window, header);

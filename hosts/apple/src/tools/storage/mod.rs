@@ -23,14 +23,14 @@ impl AppleRuntimeStorageHost {
     #[allow(non_snake_case)]
     pub fn defaultRuntimeRoot() -> PathBuf {
         let base = appleApplicationSupportDirectory();
-        base.join("Operit2").join("runtime")
+        base.join(app_storage_name()).join("runtime")
     }
 
     /// Returns the default Apple workspace collection root.
     #[allow(non_snake_case)]
     pub fn defaultWorkspaceRoot() -> PathBuf {
         let base = appleApplicationSupportDirectory();
-        base.join("Operit2").join("workspaces")
+        base.join(app_storage_name()).join("workspaces")
     }
 
     /// Creates an Apple runtime storage host with explicit runtime and workspace roots.
@@ -47,7 +47,7 @@ impl HostSecretStore for AppleRuntimeStorageHost {
     /// Reads secret bytes from Apple Keychain.
     fn readSecret(&self, key: &str) -> HostResult<Option<Vec<u8>>> {
         let account = validateSecretKey(key)?;
-        match get_generic_password(APPLE_SECRET_SERVICE, &account) {
+        match get_generic_password(&apple_secret_service(), &account) {
             Ok(content) => Ok(Some(content)),
             Err(error) if error.code() == -25300 => Ok(None),
             Err(error) => Err(HostError::new(format!(
@@ -59,14 +59,14 @@ impl HostSecretStore for AppleRuntimeStorageHost {
     /// Writes secret bytes into Apple Keychain.
     fn writeSecret(&self, key: &str, content: &[u8]) -> HostResult<()> {
         let account = validateSecretKey(key)?;
-        set_generic_password(APPLE_SECRET_SERVICE, &account, content)
+        set_generic_password(&apple_secret_service(), &account, content)
             .map_err(|error| HostError::new(format!("write Apple Keychain item failed: {error}")))
     }
 
     /// Deletes secret bytes from Apple Keychain.
     fn deleteSecret(&self, key: &str) -> HostResult<()> {
         let account = validateSecretKey(key)?;
-        match delete_generic_password(APPLE_SECRET_SERVICE, &account) {
+        match delete_generic_password(&apple_secret_service(), &account) {
             Ok(()) => Ok(()),
             Err(error) if error.code() == -25300 => Ok(()),
             Err(error) => Err(HostError::new(format!(
@@ -77,7 +77,19 @@ impl HostSecretStore for AppleRuntimeStorageHost {
 }
 
 #[cfg(any(target_os = "ios", target_os = "macos"))]
-const APPLE_SECRET_SERVICE: &str = "Operit2.HostSecretStore";
+/// Returns the Keychain service for the current Apple application variant.
+fn apple_secret_service() -> String {
+    format!("{}.HostSecretStore", app_storage_name())
+}
+
+/// Returns the directory and Keychain namespace for the current Apple application.
+pub(super) fn app_storage_name() -> &'static str {
+    if env::var_os("OPERIT_DEBUG_VARIANT").as_deref() == Some(std::ffi::OsStr::new("1")) {
+        "Operit2 Debug"
+    } else {
+        "Operit2"
+    }
+}
 
 /// Validates and returns a platform-safe host secret key.
 #[cfg(any(target_os = "ios", target_os = "macos"))]

@@ -33,8 +33,11 @@ For Chrome, use `fvm flutter run -d chrome`. To open a browser manually, use
 These devices share the same native server configuration; Flutter's debug
 connection and hot reload use that origin directly.
 
-For VS Code, select `Operit2: Web (isolated)` from Run and Debug and press F5.
+For VS Code, select `Operit2 Debug: Web (isolated)` from Run and Debug and press F5.
 It launches Edge through the FVM Flutter SDK without a pre-launch proxy task.
+The development origin keeps the runtime's IndexedDB, secrets, local storage,
+and browser locks separate from the published app at `https://web.operit.app`.
+Use a dedicated origin when hosting a shared development instance.
 
 These headers enable cross-origin isolation, not unrestricted CORS access to
 remote APIs. Remote API servers must still authorize the development origin

@@ -8,6 +8,14 @@
         "compileSdkVersion": 18,
         "compatibleSdkVersion": 18,
         "runtimeOS": "OpenHarmony",
+      },
+      {
+        "name": "operitDebug",
+        "bundleName": "app.operit.mobile.debug",
+        "label": "$string:app_name_debug",
+        "compileSdkVersion": 18,
+        "compatibleSdkVersion": 18,
+        "runtimeOS": "OpenHarmony",
       }
     ],
     "buildModeSet": [
@@ -31,6 +39,12 @@
           "name": "default",
           "applyToProducts": [
             "default"
+          ]
+        },
+        {
+          "name": "operitDebug",
+          "applyToProducts": [
+            "operitDebug"
           ]
         }
       ]

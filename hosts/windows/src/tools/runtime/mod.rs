@@ -82,7 +82,7 @@ impl ManagedRuntimeHost for WindowsManagedRuntimeHost {
         })?;
         let dir = PathBuf::from(localAppData)
             .join("app.operit")
-            .join("Operit2")
+            .join(super::storage::app_storage_name())
             .join("managed-runtime");
         std::fs::create_dir_all(&dir)?;
         Ok(dir.to_string_lossy().to_string())

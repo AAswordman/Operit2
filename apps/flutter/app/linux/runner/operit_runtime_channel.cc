@@ -1,4 +1,5 @@
 #include "operit_runtime_channel.h"
+#include "operit_app_identity.h"
 
 #include <dlfcn.h>
 #include <gtk/gtk.h>
@@ -139,7 +140,7 @@ bool resolve_linux_default_storage_roots(std::string* runtime_root,
     return false;
   }
   const std::filesystem::path base =
-      std::filesystem::path(user_data_dir) / "operit2";
+      std::filesystem::path(user_data_dir) / OPERIT_APP_DATA_DIRECTORY;
   *runtime_root = (base / "runtime").string();
   *workspace_root = (base / "workspaces").string();
   return true;

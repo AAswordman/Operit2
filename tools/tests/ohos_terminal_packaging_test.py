@@ -72,8 +72,8 @@ class OhosTerminalPackagingTests(unittest.TestCase):
                     'module': {'hnpPackages': [{'package': name} for name in names]}
                 }))
                 archive.writestr('libs/arm64-v8a/runtime.so', b'other native payload')
-            with patch.object(build, 'OHOS_PROJECT_DIR', project), patch.object(build, 'OHOS_UNSIGNED_HAP_PATH', hap):
-                build.package_ohos_terminal_hnp()
+            with patch.object(build, 'OHOS_PROJECT_DIR', project):
+                build.package_ohos_terminal_hnp(build.OhosTargetPlatform.ARM64, hap, 'release')
             with zipfile.ZipFile(hap) as archive:
                 self.assertIsNone(archive.testzip())
                 self.assertEqual(archive.read('libs/arm64-v8a/runtime.so'), b'other native payload')
@@ -101,10 +101,28 @@ class OhosTerminalPackagingTests(unittest.TestCase):
             })
             hap = project / 'unsigned.hap'
             hap.write_bytes(b'unchanged package')
-            with patch.object(build, 'OHOS_PROJECT_DIR', project), patch.object(build, 'OHOS_UNSIGNED_HAP_PATH', hap):
+            with patch.object(build, 'OHOS_PROJECT_DIR', project):
                 with self.assertRaisesRegex(RuntimeError, 'libmissing.so'):
-                    build.package_ohos_terminal_hnp()
+                    build.package_ohos_terminal_hnp(build.OhosTargetPlatform.ARM64, hap, 'release')
             self.assertEqual(hap.read_bytes(), b'unchanged package')
+
+    def test_debug_hap_packages_only_private_terminal(self):
+        """Keeps Debug installable alongside an app that owns the public HNP."""
+        with TemporaryDirectory() as temporary:
+            project = Path(temporary)
+            directory = project / 'entry/hnp/arm64-v8a'
+            directory.mkdir(parents=True)
+            name = 'harmonix-private.hnp'
+            self.write_hnp(directory / name, {'libz.so': elf64(('libc.so',))})
+            hap = project / 'debug.hap'
+            with zipfile.ZipFile(hap, 'w') as archive:
+                archive.writestr('module.json', json.dumps({
+                    'module': {'hnpPackages': [{'package': name, 'type': 'private'}]}
+                }))
+            with patch.object(build, 'OHOS_PROJECT_DIR', project):
+                build.package_ohos_terminal_hnp(build.OhosTargetPlatform.ARM64, hap, 'debug')
+            with zipfile.ZipFile(hap) as archive:
+                self.assertEqual(archive.namelist(), ['module.json', f'hnp/arm64-v8a/{name}'])
 
     # Rejects incompatible native libraries instead of shipping a broken terminal.
     def test_non_arm64_dependency_is_rejected(self):
@@ -140,7 +158,7 @@ class OhosTerminalPackagingTests(unittest.TestCase):
         with TemporaryDirectory() as temporary:
             with patch.object(build, 'OHOS_PROJECT_DIR', Path(temporary)):
                 with self.assertRaisesRegex(RuntimeError, 'Required OHOS terminal HNP is missing'):
-                    build.package_ohos_terminal_hnp()
+                    build.package_ohos_terminal_hnp(build.OhosTargetPlatform.ARM64, Path(temporary) / 'unsigned.hap', 'release')
 
 
 class OhosHapArchitectureTests(unittest.TestCase):
@@ -159,8 +177,7 @@ class OhosHapArchitectureTests(unittest.TestCase):
         with TemporaryDirectory() as temporary:
             path = Path(temporary) / 'app.hap'
             self.write_hap(path)
-            with patch.object(build, 'OHOS_UNSIGNED_HAP_PATH', path):
-                build.verify_ohos_hap_native_libraries(build.OhosTargetPlatform.X64)
+            build.verify_ohos_hap_native_libraries(build.OhosTargetPlatform.X64, path, 'release')
 
     # Rejects stale libraries from a previous architecture build.
     def test_mixed_hap_is_rejected(self):
@@ -169,9 +186,8 @@ class OhosHapArchitectureTests(unittest.TestCase):
             self.write_hap(path)
             with zipfile.ZipFile(path, 'a') as hap:
                 hap.writestr('libs/arm64-v8a/old.so', elf64(('libc.so',)))
-            with patch.object(build, 'OHOS_UNSIGNED_HAP_PATH', path):
-                with self.assertRaisesRegex(RuntimeError, 'Unexpected native ABI'):
-                    build.verify_ohos_hap_native_libraries(build.OhosTargetPlatform.X64)
+            with self.assertRaisesRegex(RuntimeError, 'Unexpected native ABI'):
+                build.verify_ohos_hap_native_libraries(build.OhosTargetPlatform.X64, path, 'release')
 
     # Rejects a manifest that declares an engine without packaging its shared library.
     def test_missing_engine_is_rejected(self):
@@ -179,9 +195,8 @@ class OhosHapArchitectureTests(unittest.TestCase):
             path = Path(temporary) / 'app.hap'
             with zipfile.ZipFile(path, 'w') as hap:
                 hap.writestr('libs/x86_64/libapp.so', elf64(('libc.so',), machine=62))
-            with patch.object(build, 'OHOS_UNSIGNED_HAP_PATH', path):
-                with self.assertRaisesRegex(RuntimeError, 'libflutter.so'):
-                    build.verify_ohos_hap_native_libraries(build.OhosTargetPlatform.X64)
+            with self.assertRaisesRegex(RuntimeError, 'libflutter.so'):
+                build.verify_ohos_hap_native_libraries(build.OhosTargetPlatform.X64, path, 'release')
 
 
 if __name__ == '__main__':

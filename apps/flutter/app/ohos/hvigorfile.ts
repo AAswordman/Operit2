@@ -46,6 +46,8 @@ interface HvigorModule {
 }
 
 interface AppContext {
+    getBuildMode(): string
+    getCurrentProduct(): { getProductName(): string }
     getOverrides(): Record<string, string>
     setOverrides(overrides: Record<string, string>): void
 }
@@ -60,6 +62,8 @@ interface NativeBuildProfile {
 interface HapContext {
     getBuildProfileOpt(): NativeBuildProfile
     setBuildProfileOpt(profile: NativeBuildProfile): void
+    getModuleJsonOpt(): { module: { hnpPackages: Array<{ type: string }> } }
+    setModuleJsonOpt(profile: { module: { hnpPackages: Array<{ type: string }> } }): void
 }
 
 const { hvigor } = requireActiveHvigorPackage<HvigorModule>('@ohos/hvigor')
@@ -80,14 +84,16 @@ function operitArchitecturePlugin() {
                 throw new Error('Select exactly one TARGET_PLATFORM: ohos-arm64 or ohos-x64')
             }
             const nativePackage = `flutter_native_${abi.replace('-', '_')}`
-            const nativeHar = `${abi.replace('-', '_')}_release.har`
-            const embedding = 'file:' + path.join(__dirname, 'har', 'flutter_embedding_release.har')
-            const native = 'file:' + path.join(__dirname, 'har', nativeHar)
             rootNode.afterNodeEvaluate(node => {
                 const context = node.getContext(OhosPluginId.OHOS_APP_PLUGIN) as AppContext
+                const debugProduct = context.getCurrentProduct().getProductName() === 'operitDebug'
+                if ((context.getBuildMode() === 'debug') !== debugProduct) {
+                    throw new Error('OpenHarmony Debug builds require --flavor operitDebug and --debug together')
+                }
+                const mode = debugProduct ? 'debug' : 'release'
                 const overrides = context.getOverrides()
-                overrides['@ohos/flutter_ohos'] = embedding
-                overrides[nativePackage] = native
+                overrides['@ohos/flutter_ohos'] = 'file:' + path.join(__dirname, 'har', `flutter_embedding_${mode}.har`)
+                overrides[nativePackage] = 'file:' + path.join(__dirname, 'har', `${abi.replace('-', '_')}_${mode}.har`)
                 context.setOverrides(overrides)
             })
             rootNode.subNodes(subNode => {
@@ -96,6 +102,12 @@ function operitArchitecturePlugin() {
                 }
                 subNode.afterNodeEvaluate(node => {
                     const context = node.getContext(OhosPluginId.OHOS_HAP_PLUGIN) as HapContext
+                    const app = rootNode.getContext(OhosPluginId.OHOS_APP_PLUGIN) as AppContext
+                    if (app.getCurrentProduct().getProductName() === 'operitDebug') {
+                        const manifest = context.getModuleJsonOpt()
+                        manifest.module.hnpPackages = manifest.module.hnpPackages.filter(entry => entry.type === 'private')
+                        context.setModuleJsonOpt(manifest)
+                    }
                     const profile = context.getBuildProfileOpt()
                     profile.buildOption.externalNativeOptions.abiFilters = [abi]
                     profile.buildOption.nativeLib.filter.excludes.push(

@@ -68,7 +68,7 @@ impl ManagedRuntimeHost for LinuxManagedRuntimeHost {
         let dir = PathBuf::from(home)
             .join(".local")
             .join("share")
-            .join("operit2")
+            .join(super::storage::app_storage_name())
             .join("managed_runtime");
         std::fs::create_dir_all(&dir)?;
         Ok(dir.to_string_lossy().to_string())

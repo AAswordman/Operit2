@@ -260,7 +260,7 @@ interface RuntimeNativeModule {
   renderPdf(handle: bigint, request: string): Promise<string>;
   /** Creates Core on a worker using owner-supplied startup identity. */
   create(runtimeRoot: string, workspaceRoot: string, systemLanguageCode: string, deviceModel: string,
-    resources: resourceManager.ResourceManager): Promise<bigint>;
+    bundleName: string, resources: resourceManager.ResourceManager): Promise<bigint>;
   /** Reads the client bootstrap record before the native Runtime is created. */
   runtimeBootstrapRead(defaultRuntimeRoot: string): string;
   /** Writes the client bootstrap record before the native Runtime is created. */
@@ -644,6 +644,7 @@ export class OperitRuntimeChannel {
       this.workspaceRoot,
       i18n.System.getSystemLocale(),
       deviceInfo.productModel,
+      this.context.abilityInfo.bundleName,
       this.context.resourceManager
     );
     if (this.destroyed) {

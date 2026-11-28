@@ -1,0 +1,2 @@
+OPERIT_DEBUG_BUNDLE_ID = app.operit.debug
+#include? "DebugSigning.local.xcconfig"

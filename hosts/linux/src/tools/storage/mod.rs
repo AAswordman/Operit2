@@ -22,13 +22,13 @@ impl LinuxRuntimeStorageHost {
     #[allow(non_snake_case)]
     pub fn defaultRuntimeRoot() -> PathBuf {
         if let Some(xdg_data_home) = env::var_os("XDG_DATA_HOME") {
-            return PathBuf::from(xdg_data_home).join("operit2").join("runtime");
+            return PathBuf::from(xdg_data_home).join(app_storage_name()).join("runtime");
         }
         let home = env::var_os("HOME").expect("HOME is required for Operit2 runtime storage");
         PathBuf::from(home)
             .join(".local")
             .join("share")
-            .join("operit2")
+            .join(app_storage_name())
             .join("runtime")
     }
 
@@ -37,14 +37,14 @@ impl LinuxRuntimeStorageHost {
     pub fn defaultWorkspaceRoot() -> PathBuf {
         if let Some(xdg_data_home) = env::var_os("XDG_DATA_HOME") {
             return PathBuf::from(xdg_data_home)
-                .join("operit2")
+                .join(app_storage_name())
                 .join("workspaces");
         }
         let home = env::var_os("HOME").expect("HOME is required for Operit2 runtime storage");
         PathBuf::from(home)
             .join(".local")
             .join("share")
-            .join("operit2")
+            .join(app_storage_name())
             .join("workspaces")
     }
 
@@ -156,15 +156,24 @@ impl LinuxRuntimeStorageHost {
 fn defaultHostSecretRoot() -> PathBuf {
     if let Some(xdg_state_home) = env::var_os("XDG_STATE_HOME") {
         return PathBuf::from(xdg_state_home)
-            .join("operit2")
+            .join(app_storage_name())
             .join("secrets");
     }
     let home = env::var_os("HOME").expect("HOME is required for Operit2 host secrets");
     PathBuf::from(home)
         .join(".local")
         .join("state")
-        .join("operit2")
+        .join(app_storage_name())
         .join("secrets")
+}
+
+/// Returns the directory name for this Linux application's data namespace.
+pub(super) fn app_storage_name() -> &'static str {
+    if env::var_os("OPERIT_DEBUG_VARIANT").as_deref() == Some(std::ffi::OsStr::new("1")) {
+        "operit2-debug"
+    } else {
+        "operit2"
+    }
 }
 
 impl HostSecretStore for LinuxRuntimeStorageHost {

@@ -611,6 +611,7 @@
 				GCC_WARN_UNUSED_VARIABLE = YES;
 				IPHONEOS_DEPLOYMENT_TARGET = 16.4;
 				OPERIT_INCOMING_APP_GROUP = group.app.operit.incoming;
+				OPERIT_APP_DISPLAY_NAME = Operit2;
 				MTL_ENABLE_DEBUG_INFO = NO;
 				SDKROOT = iphoneos;
 				SUPPORTED_PLATFORMS = "iphoneos iphonesimulator";
@@ -766,6 +767,7 @@
 				GCC_WARN_UNUSED_VARIABLE = YES;
 				IPHONEOS_DEPLOYMENT_TARGET = 16.4;
 				OPERIT_INCOMING_APP_GROUP = group.app.operit.incoming;
+				OPERIT_APP_DISPLAY_NAME = "Operit2 Debug";
 				MTL_ENABLE_DEBUG_INFO = YES;
 				ONLY_ACTIVE_ARCH = YES;
 				SDKROOT = iphoneos;
@@ -818,6 +820,7 @@
 				GCC_WARN_UNUSED_VARIABLE = YES;
 				IPHONEOS_DEPLOYMENT_TARGET = 16.4;
 				OPERIT_INCOMING_APP_GROUP = group.app.operit.incoming;
+				OPERIT_APP_DISPLAY_NAME = Operit2;
 				MTL_ENABLE_DEBUG_INFO = NO;
 				SDKROOT = iphoneos;
 				SUPPORTED_PLATFORMS = "iphoneos iphonesimulator";
@@ -839,7 +842,8 @@
 				CLANG_LD_EXPORT_GLOBAL_SYMBOLS = NO;
 				CURRENT_PROJECT_VERSION = "$(FLUTTER_BUILD_NUMBER)";
 				DEAD_CODE_STRIPPING = YES;
-				DEVELOPMENT_TEAM = "";
+				CODE_SIGN_STYLE = Automatic;
+				DEVELOPMENT_TEAM = "$(OPERIT_DEBUG_DEVELOPMENT_TEAM)";
 				ENABLE_BITCODE = NO;
 				ENABLE_DEBUG_DYLIB = NO;
 				HEADER_SEARCH_PATHS = (
@@ -866,7 +870,8 @@
 					"-lz",
 					"-lresolv",
 				);
-				PRODUCT_BUNDLE_IDENTIFIER = app.operit;
+				OPERIT_INCOMING_APP_GROUP = "group.$(OPERIT_DEBUG_BUNDLE_ID).incoming";
+				PRODUCT_BUNDLE_IDENTIFIER = "$(OPERIT_DEBUG_BUNDLE_ID)";
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				SUPPORTED_PLATFORMS = "iphoneos iphonesimulator";
 				SWIFT_OBJC_BRIDGING_HEADER = "Runner/Runner-Bridging-Header.h";
@@ -931,13 +936,13 @@
 				CODE_SIGN_ENTITLEMENTS = ShareExtension/ShareExtension.entitlements;
 				CODE_SIGN_STYLE = Automatic;
 				CURRENT_PROJECT_VERSION = "$(FLUTTER_BUILD_NUMBER)";
-				DEVELOPMENT_TEAM = 8KLRN8Q2NA;
+				DEVELOPMENT_TEAM = "$(OPERIT_DEBUG_DEVELOPMENT_TEAM)";
 				GENERATE_INFOPLIST_FILE = NO;
 				INFOPLIST_FILE = ShareExtension/Info.plist;
 				IPHONEOS_DEPLOYMENT_TARGET = 16.4;
-				OPERIT_INCOMING_APP_GROUP = group.app.operit.incoming;
+				OPERIT_INCOMING_APP_GROUP = "group.$(OPERIT_DEBUG_BUNDLE_ID).incoming";
 				LD_RUNPATH_SEARCH_PATHS = ("$(inherited)", "@executable_path/Frameworks", "@executable_path/../../Frameworks", );
-				PRODUCT_BUNDLE_IDENTIFIER = app.operit.ShareExtension;
+				PRODUCT_BUNDLE_IDENTIFIER = "$(OPERIT_DEBUG_BUNDLE_ID).ShareExtension";
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				SKIP_INSTALL = YES;
 				SWIFT_VERSION = 5.0;

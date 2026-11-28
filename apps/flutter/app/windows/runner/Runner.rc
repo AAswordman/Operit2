@@ -2,6 +2,7 @@
 //
 #pragma code_page(65001)
 #include "resource.h"
+#include "operit_app_identity.h"
 
 #define APSTUDIO_READONLY_SYMBOLS
 /////////////////////////////////////////////////////////////////////////////
@@ -90,12 +91,12 @@ BEGIN
         BLOCK "040904e4"
         BEGIN
             VALUE "CompanyName", "app.operit" "\0"
-            VALUE "FileDescription", "Operit2" "\0"
+            VALUE "FileDescription", OPERIT_APP_NAME "\0"
             VALUE "FileVersion", VERSION_AS_STRING "\0"
             VALUE "InternalName", "operit2" "\0"
             VALUE "LegalCopyright", "Copyright (C) 2026 app.operit. All rights reserved." "\0"
             VALUE "OriginalFilename", "operit2.exe" "\0"
-            VALUE "ProductName", "Operit2" "\0"
+            VALUE "ProductName", OPERIT_APP_NAME "\0"
             VALUE "ProductVersion", VERSION_AS_STRING "\0"
         END
     END

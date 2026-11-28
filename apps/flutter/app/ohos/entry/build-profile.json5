@@ -15,6 +15,16 @@
       "runtimeOS": "OpenHarmony"
     },
     {
+      "name": "operitDebug",
+      "runtimeOS": "OpenHarmony",
+      "source": {
+        "abilities": [
+          { "name": "EntryAbility", "label": "$string:app_name_debug" },
+          { "name": "DataRescueAbility", "label": "$string:data_rescue_debug_label" }
+        ]
+      }
+    },
+    {
       "name": "ohosTest",
     }
   ]

@@ -8,6 +8,7 @@ import 'package:url_launcher/url_launcher.dart';
 
 import '../../../common/OperitLogoMark.dart';
 import '../../../theme/OperitGlassSurface.dart';
+import '../../../../core/application/OperitBuildIdentity.dart';
 import '../../../../core/update/AppUpdateController.dart';
 import '../../../../core/update/AppUpdateModels.dart';
 import '../../update/AppUpdateBadge.dart';
@@ -26,6 +27,7 @@ class AboutOperitScreen extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final l10n = AppLocalizations.of(context)!;
+    final updates = AppUpdateScope.maybeOf(context) ?? AppUpdateController.instance;
     return LayoutBuilder(
       builder: (context, constraints) {
         return SingleChildScrollView(
@@ -41,10 +43,12 @@ class AboutOperitScreen extends StatelessWidget {
                 children: <Widget>[
                   _AboutHeader(),
                   SizedBox(height: 24),
-                  _AboutSection(title: l10n.aboutUpdateSection, child: _AboutUpdateAction()),
-                  SizedBox(height: 12),
+                  if (updates.enabled) ...[
+                    _AboutSection(title: l10n.aboutUpdateSection, child: _AboutUpdateAction()),
+                    SizedBox(height: 12),
+                  ],
                   _AboutSection(
-                    title: 'Operit2',
+                    title: operitAppDisplayName,
                     child: Text(
                       l10n.aboutAppDescription,
                     ),
@@ -113,7 +117,7 @@ class _AboutHeaderState extends State<_AboutHeader> {
         ),
         const SizedBox(height: 14),
         Text(
-          'Operit2',
+          operitAppDisplayName,
           style: Theme.of(
             context,
           ).textTheme.headlineSmall?.copyWith(fontWeight: FontWeight.w800),

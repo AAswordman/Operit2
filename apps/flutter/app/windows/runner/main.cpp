@@ -23,13 +23,15 @@
 #include "engine_channel_lifetime.h"
 #include "flutter_window.h"
 #include "keyboard_message_normalizer.h"
+#include "operit_app_identity.h"
 #include "operit_runtime_channel.h"
 #include "system_audio_input_channel.h"
 #include "utils.h"
 
 namespace {
 
-constexpr wchar_t kOperitToastAppUserModelId[] = L"app.operit.operit2";
+constexpr wchar_t kOperitToastAppUserModelId[] = OPERIT_WIDEN(OPERIT_APP_USER_MODEL_ID);
+constexpr wchar_t kOperitAppName[] = OPERIT_WIDEN(OPERIT_APP_NAME);
 
 /// Throws a descriptive startup error when one Windows toast setup call fails.
 void RequireWindowsToastSuccess(HRESULT result, const char* operation) {
@@ -64,9 +66,9 @@ void ConfigureOperitWindowsToastIdentity() {
                              &start_menu_path),
       "Failed to resolve the Windows Start Menu path.");
   const std::filesystem::path shortcut_directory =
-      std::filesystem::path(start_menu_path) / L"Programs" / L"Operit2";
+      std::filesystem::path(start_menu_path) / L"Programs" / kOperitAppName;
   const std::filesystem::path shortcut_path =
-      shortcut_directory / L"Operit2.lnk";
+      shortcut_directory / (std::wstring(kOperitAppName) + L".lnk");
   ::CoTaskMemFree(start_menu_path);
   std::error_code directory_error;
   std::filesystem::create_directories(shortcut_directory, directory_error);
@@ -112,7 +114,7 @@ void ConfigureOperitWindowsToastIdentity() {
       shell_link->SetArguments(L"--data-rescue"),
       "Failed to set the Operit data rescue shortcut arguments.");
   const std::filesystem::path rescue_shortcut_path =
-      shortcut_directory / L"Operit2 Data Rescue.lnk";
+      shortcut_directory / (std::wstring(kOperitAppName) + L" Data Rescue.lnk");
   RequireWindowsToastSuccess(
       persist_file->Save(rescue_shortcut_path.c_str(), TRUE),
       "Failed to save the Operit data rescue shortcut.");
@@ -129,11 +131,11 @@ void ConfigureOperitNotificationProtocol() {
 
   HKEY protocol_key = nullptr;
   RequireWindowsRegistrySuccess(
-      ::RegCreateKeyExW(HKEY_CURRENT_USER, L"Software\\Classes\\operit2", 0,
+      ::RegCreateKeyExW(HKEY_CURRENT_USER, L"Software\\Classes\\" OPERIT_WIDEN(OPERIT_URI_SCHEME), 0,
                         nullptr, 0, KEY_SET_VALUE, nullptr, &protocol_key,
                         nullptr),
       "Failed to create the Operit notification protocol registry key.");
-  const std::wstring protocol_description = L"URL:Operit2 Protocol";
+  const std::wstring protocol_description = L"URL:" OPERIT_WIDEN(OPERIT_APP_NAME) L" Protocol";
   RequireWindowsRegistrySuccess(
       ::RegSetValueExW(protocol_key, nullptr, 0, REG_SZ,
                        reinterpret_cast<const BYTE*>(protocol_description.c_str()),
@@ -148,7 +150,7 @@ void ConfigureOperitNotificationProtocol() {
   HKEY command_key = nullptr;
   RequireWindowsRegistrySuccess(
       ::RegCreateKeyExW(HKEY_CURRENT_USER,
-                        L"Software\\Classes\\operit2\\shell\\open\\command", 0,
+                        L"Software\\Classes\\" OPERIT_WIDEN(OPERIT_URI_SCHEME) L"\\shell\\open\\command", 0,
                         nullptr, 0, KEY_SET_VALUE, nullptr, &command_key,
                         nullptr),
       "Failed to create the Operit notification protocol command registry key.");
@@ -165,7 +167,7 @@ void ConfigureOperitNotificationProtocol() {
 /// Extracts the notification protocol URI from a Flutter desktop command line.
 std::optional<std::string> NotificationActivationArgument(
     const std::vector<std::string>& command_line_arguments) {
-  constexpr char kNotificationPrefix[] = "operit2://notification/";
+  constexpr char kNotificationPrefix[] = OPERIT_URI_SCHEME "://notification/";
   for (const std::string& argument : command_line_arguments) {
     if (argument.compare(0, sizeof(kNotificationPrefix) - 1,
                          kNotificationPrefix) == 0) {
@@ -177,7 +179,7 @@ std::optional<std::string> NotificationActivationArgument(
 
 /// Transfers one notification protocol URI to the existing main Operit window.
 bool ForwardNotificationActivationToExistingWindow(const std::string& uri) {
-  HWND window = ::FindWindowW(L"FLUTTER_RUNNER_WIN32_WINDOW", L"Operit2");
+  HWND window = ::FindWindowW(L"FLUTTER_RUNNER_WIN32_WINDOW", kOperitAppName);
   if (window == nullptr) {
     return false;
   }
@@ -209,6 +211,10 @@ int APIENTRY wWinMain(_In_ HINSTANCE instance, _In_opt_ HINSTANCE prev,
                       _In_ wchar_t *command_line, _In_ int show_command) {
   ::SetUnhandledExceptionFilter(OperitUnhandledExceptionFilter);
   try {
+    if (!::SetEnvironmentVariableW(L"OPERIT_PLUGIN_SDK_INSTANCE", OPERIT_WIDEN(OPERIT_PLUGIN_SDK_INSTANCE)) ||
+        !::SetEnvironmentVariableW(L"OPERIT_DEBUG_VARIANT", OPERIT_WIDEN(OPERIT_DEBUG_ENV_VALUE))) {
+      throw std::runtime_error("Cannot set the Operit Host identity");
+    }
     // Attach to console when present (e.g., 'flutter run') or create a
     // new console when running with a debugger.
     if (!::AttachConsole(ATTACH_PARENT_PROCESS) && ::IsDebuggerPresent()) {
@@ -230,12 +236,12 @@ int APIENTRY wWinMain(_In_ HINSTANCE instance, _In_opt_ HINSTANCE prev,
     }
     // SDK activations share the primary process even while its Core is initializing.
     const bool sdk_activation = !data_rescue && std::find(command_line_arguments.begin(),
-        command_line_arguments.end(), "operit2://plugin-sdk") != command_line_arguments.end();
+        command_line_arguments.end(), OPERIT_URI_SCHEME "://plugin-sdk") != command_line_arguments.end();
     const bool child_window = !command_line_arguments.empty() &&
         command_line_arguments.front() == "multi_window";
     HANDLE sdk_owner = nullptr;
     if (!data_rescue && !child_window) {
-      sdk_owner = ::CreateMutexW(nullptr, FALSE, L"Local\\Operit2.PluginSdkOwner");
+      sdk_owner = ::CreateMutexW(nullptr, FALSE, L"Local\\" OPERIT_WIDEN(OPERIT_APP_NAME) L".PluginSdkOwner");
       if (sdk_owner == nullptr) {
         throw std::runtime_error("Cannot create Operit Plugin SDK process identity");
       }
@@ -260,7 +266,7 @@ int APIENTRY wWinMain(_In_ HINSTANCE instance, _In_opt_ HINSTANCE prev,
               break;
             }
           } else {
-            HWND window = ::FindWindowW(L"FLUTTER_RUNNER_WIN32_WINDOW", L"Operit2");
+            HWND window = ::FindWindowW(L"FLUTTER_RUNNER_WIN32_WINDOW", kOperitAppName);
             if (window != nullptr) {
               ::ShowWindow(window, ::IsIconic(window) ? SW_RESTORE : SW_SHOW);
               ::SetForegroundWindow(window);
@@ -288,7 +294,7 @@ int APIENTRY wWinMain(_In_ HINSTANCE instance, _In_opt_ HINSTANCE prev,
     FlutterWindow window(project, data_rescue);
     Win32Window::Point origin(10, 10);
     Win32Window::Size size(1280, 720);
-    if (!window.Create(L"Operit2", origin, size)) {
+    if (!window.Create(kOperitAppName, origin, size)) {
       return EXIT_FAILURE;
     }
     window.SetQuitOnClose(true);
