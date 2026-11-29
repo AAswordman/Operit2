@@ -48,6 +48,7 @@ pub fn openai(usage: &Value) -> Option<ProviderUsageSnapshot> {
         ),
         reasoningIncludedInOutput: true,
         cacheWriteSeparateBilling: false,
+        ..Default::default()
     };
     snapshot.has_known_fields().then_some(snapshot)
 }
@@ -86,6 +87,7 @@ pub fn anthropic(usage: &Value) -> Option<ProviderUsageSnapshot> {
         reasoningTokens: None,
         reasoningIncludedInOutput: true,
         cacheWriteSeparateBilling: true,
+        ..Default::default()
     };
     snapshot.has_known_fields().then_some(snapshot)
 }

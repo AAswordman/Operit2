@@ -903,6 +903,7 @@ mod tests {
         assert!(store.getAllTokenUsageRecords().unwrap().is_empty());
         capture.reportedUsage = Some(ProviderUsageSnapshot {
             totalInputTokens: Some(100), outputTokens: Some(0),
+            attemptCount: Some(3), unreportedAttemptCount: Some(2),
             reasoningIncludedInOutput: true, ..Default::default()
         });
         let reported = store.recordProviderModelRequestDetailed(capture).unwrap();
@@ -1049,6 +1050,7 @@ mod tests {
                     cachedInputTokens: Some(800), cacheWriteTokens: Some(40),
                     outputTokens: Some(320), reasoningTokens: Some(210),
                     reasoningIncludedInOutput: true, cacheWriteSeparateBilling: true,
+                    ..Default::default()
                 }),
                 providerModel: "DEEPSEEK:deepseek-reasoner".to_string(),
                 functionType: FunctionType::CHAT,

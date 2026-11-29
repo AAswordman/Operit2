@@ -1,6 +1,6 @@
 use serde::{Deserialize, Serialize};
 
-/// Provider-reported counters for one physical request; missing fields stay unknown.
+/// Provider-reported counters, including known retry usage; missing fields stay unknown.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 #[allow(non_snake_case)]
@@ -13,6 +13,12 @@ pub struct ProviderUsageSnapshot {
     pub reasoningTokens: Option<i64>,
     pub reasoningIncludedInOutput: bool,
     pub cacheWriteSeparateBilling: bool,
+    /// Provider retry-loop attempts; absent for records without retry tracking.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub attemptCount: Option<u32>,
+    /// Attempts with no server usage; their charges are not included in these counters.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub unreportedAttemptCount: Option<u32>,
 }
 
 impl ProviderUsageSnapshot {
@@ -47,7 +53,12 @@ impl ProviderUsageSnapshot {
     /// Prices only reported components; unknown cache splits require identical input prices.
     pub fn estimated_cost(&self, pricing: &crate::ModelConfigData::ModelPricing) -> Option<f64> {
         if pricing.billingMode == crate::BillingMode::BillingMode::COUNT {
-            return Some(pricing.pricePerRequest.max(0.0));
+            let reportedAttempts = match (self.attemptCount, self.unreportedAttemptCount) {
+                (Some(attempts), Some(unreported)) => attempts.saturating_sub(unreported),
+                _ => 1,
+            };
+            if reportedAttempts == 0 { return None; }
+            return Some(pricing.pricePerRequest.max(0.0) * f64::from(reportedAttempts));
         }
         let input_cost = if self.cacheWriteSeparateBilling {
             self.uncachedInputTokens? as f64 * pricing.inputPricePerMillion.max(0.0)
@@ -90,6 +101,23 @@ impl ProviderUsageSnapshot {
 mod tests {
     use super::*;
     use crate::ModelConfigData::{ModelPricing, PricingCurrency};
+
+    /// Count billing covers known reports only and preserves unknown retry charges.
+    #[test]
+    fn count_pricing_includes_reported_retry_attempts() {
+        let mut pricing = ModelPricing::token(0.0, None, 0.0, PricingCurrency::USD);
+        pricing.billingMode = crate::BillingMode::BillingMode::COUNT;
+        pricing.pricePerRequest = 0.5;
+        let mut usage = ProviderUsageSnapshot {
+            attemptCount: Some(3), unreportedAttemptCount: Some(1), ..Default::default()
+        };
+        assert_eq!(usage.estimated_cost(&pricing), Some(1.0));
+        usage.unreportedAttemptCount = Some(3);
+        assert_eq!(usage.estimated_cost(&pricing), None);
+        let legacy: ProviderUsageSnapshot = serde_json::from_str("{}").unwrap();
+        assert_eq!(legacy.attemptCount, None);
+        assert_eq!(legacy.estimated_cost(&pricing), Some(0.5));
+    }
 
     /// Unknown cache splits cannot establish a price when cache and uncached rates differ.
     #[test]

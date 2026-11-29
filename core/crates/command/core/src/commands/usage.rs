@@ -24,6 +24,9 @@ struct RequestCosts {
     requests: usize,
     priced_requests: usize,
     unpriced_requests: usize,
+    retried_requests: usize,
+    retry_attempts: u64,
+    unreported_attempts: u64,
     totals_by_currency: BTreeMap<String, f64>,
 }
 
@@ -171,6 +174,12 @@ fn print_summary(chat_id: Option<&str>, output: &mut CoreCommandOutput) -> Resul
     for (currency, cost) in &costs.totals_by_currency {
         output.push_stdout_line(format!("Estimated cost ({currency}): {cost}"));
     }
+    if costs.retried_requests > 0 {
+        output.push_stdout_line(format!(
+            "Retries: {} requests, {} additional attempts, {} attempts without server usage. Token and cost totals include received reports only; unreported attempts may also be billed.",
+            costs.retried_requests, costs.retry_attempts, costs.unreported_attempts,
+        ));
+    }
     let mut value = serde_json::to_value(summary).map_err(|error| error.to_string())?;
     value["requestCosts"] = serde_json::to_value(costs).map_err(|error| error.to_string())?;
     output.setJsonStdout(value);
@@ -184,6 +193,15 @@ fn summarize_request_costs(records: &[UsageRequestRecord]) -> RequestCosts {
         ..RequestCosts::default()
     };
     for record in records {
+        if let Some(usage) = &record.reportedUsage {
+            if let (Some(attempts), Some(unreported)) = (
+                usage.attemptCount.filter(|attempts| *attempts > 1), usage.unreportedAttemptCount,
+            ) {
+                costs.retried_requests += 1;
+                costs.retry_attempts += u64::from(attempts - 1);
+                costs.unreported_attempts += u64::from(unreported);
+            }
+        }
         let currency = record.currency.trim().to_ascii_uppercase();
         if currency.is_empty() {
             costs.unpriced_requests += 1;
@@ -221,6 +239,7 @@ fn summarize_requests(chat_id: &str, records: &[UsageRequestRecord]) -> UsageSum
             incomplete_requests: reports.iter().filter(|usage|
                 usage.totalInputTokens.is_none() || usage.cachedInputTokens.is_none()
                     || usage.uncachedInputTokens.is_none() || usage.billed_output_tokens().is_none()
+                    || usage.unreportedAttemptCount.is_some_and(|count| count > 0)
             ).count(),
         }),
         records: records.len(),
@@ -537,6 +556,7 @@ mod tests {
             serde_json::to_value(costs).unwrap(),
             serde_json::json!({
                 "requests": 5, "pricedRequests": 4, "unpricedRequests": 1,
+                "retriedRequests": 0, "retryAttempts": 0, "unreportedAttempts": 0,
                 "totalsByCurrency": {"USD": 0.375, "CNY": 2.0},
             })
         );
@@ -544,9 +564,34 @@ mod tests {
             serde_json::to_value(summarize_request_costs(&[])).unwrap(),
             serde_json::json!({
                 "requests": 0, "pricedRequests": 0, "unpricedRequests": 0,
+                "retriedRequests": 0, "retryAttempts": 0, "unreportedAttempts": 0,
                 "totalsByCurrency": {},
             })
         );
+    }
+
+    /// Warns about retry charges even when every physical attempt lacks a usage report.
+    #[test]
+    fn retry_coverage_survives_missing_reports_and_marks_partial_totals() {
+        let mut partial = request(100, 40, 20, "CHAT_RESPONSE", "COMPLETED");
+        let usage = partial.reportedUsage.as_mut().unwrap();
+        usage.attemptCount = Some(3);
+        usage.unreportedAttemptCount = Some(1);
+        let mut missing = request(0, 0, 0, "CHAT_RESPONSE", "FAILED");
+        missing.reportedUsage = Some(operit_model::ProviderUsageSnapshot::ProviderUsageSnapshot {
+            attemptCount: Some(2), unreportedAttemptCount: Some(2), ..Default::default()
+        });
+        let records = [partial, missing];
+        let costs = summarize_request_costs(&records);
+        assert_eq!(costs.retried_requests, 2);
+        assert_eq!(costs.retry_attempts, 3);
+        assert_eq!(costs.unreported_attempts, 3);
+        let summary = summarize_requests("chat-1", &records);
+        assert_eq!(summary.total_input_tokens, 100);
+        let coverage = summary.measurement_coverage.unwrap();
+        assert_eq!(coverage.reported_requests, 1);
+        assert_eq!(coverage.incomplete_requests, 1);
+        assert_eq!(coverage.unreported_requests, 1);
     }
 
     /// Retains imported historical identities and marks incomplete rates as unconfigured.
