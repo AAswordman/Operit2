@@ -1042,7 +1042,7 @@ class _ThemeTestController extends PlatformWebViewController {
   /// Accepts native text dialog handling.
   @override
   Future<void> setOnJavaScriptTextInputDialog(
-    Future<String> Function(JavaScriptTextInputDialogRequest) callback,
+    Future<String?> Function(JavaScriptTextInputDialogRequest) callback,
   ) async {}
 
   /// Accepts zoom configuration.
