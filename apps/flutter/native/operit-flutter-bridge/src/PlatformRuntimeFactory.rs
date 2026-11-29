@@ -79,15 +79,7 @@ pub(crate) fn startBridge(startup: BridgeStartup) -> Result<OperitFlutterBridge,
         not(any(target_os = "android", target_os = "ios", target_env = "ohos"))
     ))]
     {
-        let socket_path =
-            operit_host_native_common::GatewayControlClient::gateway_control_socket_path(
-                &startup.runtimeRoot,
-            );
-        if operit_host_native_common::GatewayControlClient::gateway_control_probe(&socket_path) {
-            let client =
-                operit_host_native_common::GatewayControlClient::GatewayCoreLinkClient::new(
-                    socket_path,
-                );
+        if let Some(client) = gateway_client_for_active_identity(&startup.runtimeRoot) {
             return OperitFlutterBridge::start_gateway_client(client, context);
         }
     }
@@ -175,4 +167,40 @@ pub(crate) fn rescue_secret_store(
     root: &std::path::Path,
 ) -> Result<Option<std::sync::Arc<dyn operit_host_api::HostSecretStore>>, String> {
     platform::rescue_secret_store(root)
+}
+
+/// Builds a gateway control client when the active identity from the client
+/// storage has a ready gateway owner. The endpoint scheme hashes the identity
+/// directory, exactly like the CLI gateway owner.
+#[cfg(all(
+    unix,
+    not(any(target_os = "android", target_os = "ios", target_env = "ohos"))
+))]
+fn gateway_client_for_active_identity(
+    runtimeRoot: &std::path::Path,
+) -> Option<operit_host_native_common::GatewayControlClient::GatewayCoreLinkClient> {
+    use operit_host_native_common::GatewayControlClient::{
+        gateway_control_probe, gateway_control_socket_path,
+    };
+
+    let storage = runtimeRoot
+        .parent()?
+        .join("client/link/local_runtime_storage.json");
+    let raw = std::fs::read_to_string(storage).ok()?;
+    let parsed: serde_json::Value = serde_json::from_str(&raw).ok()?;
+    let identityId = parsed["activeIdentityId"].as_str()?.to_string();
+    if identityId.is_empty() {
+        return None;
+    }
+    let identity_dir = runtimeRoot.join("identities").join(identityId);
+    if !identity_dir.is_dir() {
+        return None;
+    }
+    let socket_path = gateway_control_socket_path(&identity_dir);
+    if !gateway_control_probe(&socket_path) {
+        return None;
+    }
+    Some(operit_host_native_common::GatewayControlClient::GatewayCoreLinkClient::new(
+        socket_path,
+    ))
 }

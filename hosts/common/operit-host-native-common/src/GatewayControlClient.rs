@@ -578,12 +578,13 @@ impl CoreLinkSharedClient for GatewayCoreLinkClient {
     }
 }
 
-/// Derives the control endpoint for one runtime root, matching the gateway
-/// owner's path scheme (`$XDG_RUNTIME_DIR/operit2-<hash8>/control.sock`).
-pub fn gateway_control_socket_path(runtime_root: &Path) -> PathBuf {
+/// Derives the control endpoint for one identity directory, matching the
+/// gateway owner's path scheme (`$XDG_RUNTIME_DIR/operit2-<hash8>/control.sock`
+/// where hash8 covers the identity directory itself).
+pub fn gateway_control_socket_path(identity_dir: &Path) -> PathBuf {
     let hex = format!(
         "{:x}",
-        Sha256::digest(runtime_root.as_os_str().as_encoded_bytes())
+        Sha256::digest(identity_dir.as_os_str().as_encoded_bytes())
     );
     std::env::var_os("XDG_RUNTIME_DIR")
         .map(PathBuf::from)
