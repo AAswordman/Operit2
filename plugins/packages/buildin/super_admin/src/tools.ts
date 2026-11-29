@@ -1,4 +1,6 @@
 import { manageSessions } from "./sessions";
+import { TerminalProgress } from "./progress";
+import type { TerminalExecEvent } from "../../../../types/system";
 
 type SuperAdminParams = Record<string, unknown>;
 
@@ -346,6 +348,16 @@ const superAdmin = (function () {
     async function terminal(params: TerminalParams) {
         let acquiredFamily: string | undefined;
         let activeSession: string | undefined;
+        const progress = new TerminalProgress();
+        let lastChunk: Extract<TerminalExecEvent, { type: "chunk" }> | undefined;
+        /** Publishes compacted text with the native stream identity and source position. */
+        function emitChunk(chunk: string): void {
+            if (chunk && lastChunk) sendIntermediateResult({
+                type: "chunk", sessionId: lastChunk.sessionId,
+                platform: lastChunk.platform, terminal: lastChunk.terminal, terminalType: lastChunk.terminalType,
+                chunk, chunkIndex: lastChunk.chunkIndex, receivedChars: lastChunk.receivedChars,
+            });
+        }
         try {
             if (!params.command) {
                 throw new Error("命令不能为空");
@@ -367,11 +379,17 @@ const superAdmin = (function () {
                 command,
             })) {
                 if (event.type === "completed") {
+                    emitChunk(progress.finish());
                     const result = event.result;
                     return {
                         ...await commandResult(result),
                         terminalEnvironment: { ...terminalInfo, platform: result.platform, terminal: result.terminal, terminalType: result.terminalType },
                     };
+                }
+                if (event.type === "chunk") {
+                    lastChunk = event;
+                    emitChunk(progress.write(event.chunk, Date.now()));
+                    continue;
                 }
                 if (event.type === "start") {
                     await manageSessions({ action: "track", sessionId: event.sessionId, sessionName: sessionFamily });
@@ -382,9 +400,6 @@ const superAdmin = (function () {
                 sendIntermediateResult({
                     type: event.type, sessionId: event.sessionId,
                     platform: event.platform, terminal: event.terminal, terminalType: event.terminalType,
-                    ...(event.type === "chunk" ? {
-                        chunk: event.chunk, chunkIndex: event.chunkIndex, receivedChars: event.receivedChars,
-                    } : {}),
                 });
             }
             throw new Error("Terminal stream ended without a completion result");
@@ -395,6 +410,7 @@ const superAdmin = (function () {
             throw error;
         }
         finally {
+            emitChunk(progress.finish());
             if (activeSession !== undefined) await manageSessions({ action: "release_session", sessionId: activeSession });
             if (acquiredFamily !== undefined) await manageSessions({ action: "release_family", sessionName: acquiredFamily });
         }

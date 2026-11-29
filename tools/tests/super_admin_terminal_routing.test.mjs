@@ -350,6 +350,56 @@ test('completion metadata does not replay streamed output before or after foregr
   }
 });
 
+/** Compacts only terminal refresh controls while retaining diagnostic lines and completion state. */
+test('terminal progress is throttled across chunks while logs and final progress survive', async () => {
+  const chunks = ['diagnostic 雪🌍\r\n', ...Array.from({length:200}, (_, i) => `\rReceiving objects: ${(i + 1) / 2}%`),
+    '\nwarning: keep this\nsame\nsame\n', '\rFinal phase: 1%', '\rFinal phase: 100%'];
+  const output = chunks.join('');
+  for (const fragments of [chunks, [output], Array.from(output)]) {
+    const f = managedFixture({output});
+    const original = f.context.Tools.System.terminal.runStream;
+    f.context.Tools.System.terminal.runStream = async function*(request) {
+      for await (const event of original.call(this, request)) {
+        if (event.type !== 'chunk') { yield event; continue; }
+        let receivedChars = 0;
+        for (const [chunkIndex, chunk] of fragments.entries()) {
+          receivedChars += chunk.length;
+          f.setTime(Math.floor(receivedChars * 20000 / output.length));
+          yield {...event, chunk, chunkIndex, receivedChars};
+        }
+      }
+    };
+    const result = await f.tools.terminal({command:'git clone fixture'});
+    const compacted = f.intermediate.filter(event => event.type === 'chunk').map(event => event.chunk).join('');
+    assert.match(compacted, /diagnostic 雪🌍\r\n/);
+    assert.match(compacted, /warning: keep this\nsame\nsame\n/);
+    assert.match(compacted, /Receiving objects: 100%/);
+    assert.match(compacted, /Final phase: 100%/);
+    assert.ok((compacted.match(/Receiving objects:/g) ?? []).length <= 6, compacted);
+    assert.ok(compacted.length < output.length / 5);
+    assert.equal(result.status, 'completed');
+    assert.equal(f.sessions.get(result.sessionId).receipt.output, output);
+  }
+});
+
+/** Keeps CRLF boundaries intact and flushes pending progress when the stream fails. */
+test('terminal progress handles split controls and flushes before a stream failure', async () => {
+  const chunks = ['log 雪🌍\r', '\n', '\r', 'progress 1%', '\r', 'progress 99%'];
+  const f = managedFixture({output:chunks.join('')});
+  const original = f.context.Tools.System.terminal.runStream;
+  f.context.Tools.System.terminal.runStream = async function*(request) {
+    for await (const event of original.call(this, request)) {
+      if (event.type === 'completed') throw new Error('fixture stream failed');
+      if (event.type !== 'chunk') { yield event; continue; }
+      for (const [chunkIndex, chunk] of chunks.entries()) yield {...event, chunk, chunkIndex};
+    }
+  };
+  await assert.rejects(f.tools.terminal({command:'fixture'}), /fixture stream failed/);
+  const text = f.intermediate.filter(event => event.type === 'chunk').map(event => event.chunk).join('');
+  assert.match(text, /^log 雪🌍\r\n/);
+  assert.match(text, /progress 99%/);
+});
+
 /** Rejects an incomplete observation and releases leases without inventing a successful result. */
 test('a stream without completion fails and releases its session for idle cleanup', async () => {
   const f = managedFixture();
