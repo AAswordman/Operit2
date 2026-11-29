@@ -531,7 +531,8 @@ impl OperitTui {
         frame.render_widget(popup, area);
     }
 
-    fn render_footer(&self, frame: &mut Frame, area: Rect) {
+    fn render_footer(&mut self, frame: &mut Frame, area: Rect) {
+        self.footer_area = area;
         let status_text = if self.status_message.is_empty() {
             self.text().ready().to_string()
         } else {

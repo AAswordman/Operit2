@@ -1,6 +1,6 @@
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::fs::File;
-use std::io::{self, Read, Seek, SeekFrom, Stdout};
+use std::io::{self, Read, Seek, SeekFrom, Stdout, Write};
 use std::path::PathBuf;
 use std::sync::mpsc;
 use std::time::{Duration, Instant};
@@ -10,6 +10,7 @@ use crossterm::event::{
     Event, KeyCode, KeyEvent, KeyEventKind, KeyboardEnhancementFlags, KeyModifiers, MouseButton,
     MouseEvent, MouseEventKind, PopKeyboardEnhancementFlags, PushKeyboardEnhancementFlags,
 };
+use base64::{engine::general_purpose::STANDARD as BASE64_ENGINE, Engine};
 use crossterm::execute;
 use crossterm::terminal::{
     disable_raw_mode, enable_raw_mode, EnterAlternateScreen, LeaveAlternateScreen,
@@ -96,6 +97,41 @@ const GATEWAY_RECONNECT_INTERVAL: Duration = Duration::from_secs(2);
 /// of leaving the UI frozen on stale state.
 const STATE_FLOW_SNAPSHOT_STALL_LIMIT: Duration = Duration::from_secs(5);
 const MAX_PENDING_TERMINAL_EVENTS_PER_FRAME: usize = 64;
+
+/// Ceiling for the base64 payload of one OSC 52 clipboard sequence; larger
+/// selections would risk tripping terminal-side escape parsers.
+const OSC52_MAX_BASE64_PAYLOAD: usize = 100_000;
+
+/// Which clipboard transport served a copy.
+enum ClipboardRoute {
+    /// The process-owned X11/Wayland clipboard.
+    Platform,
+    /// The terminal's own clipboard, written through OSC 52.
+    Terminal,
+}
+
+/// Base64 payload of an OSC 52 sequence for `text`; exposed for tests.
+fn osc52_payload(text: &str) -> String {
+    BASE64_ENGINE.encode(text.as_bytes())
+}
+
+/// Writes the text to the terminal clipboard via OSC 52. The sequence rides
+/// the tty itself, so it works over SSH and inside tmux where a local
+/// X11/Wayland clipboard is unreachable; terminals without OSC 52 support
+/// ignore it silently.
+fn write_osc52_clipboard(text: &str) -> Result<(), String> {
+    let payload = osc52_payload(text);
+    if payload.len() > OSC52_MAX_BASE64_PAYLOAD {
+        return Err(format!(
+            "selection too large for the terminal clipboard ({} KiB)",
+            payload.len() / 1024
+        ));
+    }
+    let mut stdout = io::stdout();
+    write!(stdout, "\x1b]52;c;{payload}\x07")
+        .and_then(|()| stdout.flush())
+        .map_err(|error| error.to_string())
+}
 
 pub(super) struct OperitTui {
     pub(super) compose: super::compose::ComposeHost,
@@ -230,6 +266,8 @@ pub(super) struct OperitTui {
     /// Long-lived clipboard owner. On Linux the clipboard is served by this
     /// process, so a short-lived instance loses the contents when dropped.
     clipboard: Option<arboard::Clipboard>,
+    /// Rendered status row; a click there copies the full status message.
+    pub(super) footer_area: Rect,
     pub(super) scrollbar_hovered: bool,
     pub(super) scrollbar_pressed: bool,
     pub(super) scrollbar_dragging: bool,
@@ -1443,6 +1481,7 @@ impl OperitTui {
             popup_selection_rect: None,
             popup_copy_rows: Vec::new(),
             clipboard: None,
+            footer_area: Rect::ZERO,
             scrollbar_hovered: false,
             scrollbar_pressed: false,
             scrollbar_dragging: false,
@@ -2158,6 +2197,28 @@ impl OperitTui {
                     self.scrollbar_dragging = false;
                     return Ok(());
                 }
+                // A click on the status row copies the full message: status
+                // text regularly exceeds the terminal width and is clipped
+                // on screen, so selecting the visible part loses the tail.
+                // Drags keep the transcript path — releasing below the
+                // transcript clamps into it as before.
+                if !self.transcript_selection.is_dragging()
+                    && mouse.row >= self.footer_area.y
+                    && mouse.row < self.footer_area.y + self.footer_area.height
+                    && !self.status_message.is_empty()
+                {
+                    let text = self.status_message.clone();
+                    match self.write_clipboard(&text) {
+                        Ok(_) => {
+                            self.status_message =
+                                self.text().status_message_copied().to_string();
+                        }
+                        Err(error) => {
+                            self.status_message = self.text().copy_failed(&error);
+                        }
+                    }
+                    return Ok(());
+                }
                 if let Some(position) = mouse_drag_transcript_position(
                     mouse,
                     self.transcript_area,
@@ -2250,27 +2311,37 @@ impl OperitTui {
     }
 
     fn copy_text_to_clipboard(&mut self, text: String) -> bool {
+        match self.write_clipboard(&text) {
+            Ok(ClipboardRoute::Platform) => {
+                self.status_message = self.text().selection_copied().to_string();
+            }
+            Ok(ClipboardRoute::Terminal) => {
+                self.status_message = self.text().selection_copied_terminal().to_string();
+            }
+            Err(error) => {
+                self.status_message = self.text().copy_failed(&error);
+            }
+        }
+        true
+    }
+
+    /// Tries the platform clipboard first and falls back to the terminal
+    /// clipboard (OSC 52) when no reachable X11/Wayland clipboard exists
+    /// (SSH sessions, bare ttys) or the platform write fails. Reports which
+    /// route served the copy so the status line can say what happened.
+    fn write_clipboard(&mut self, text: &str) -> Result<ClipboardRoute, String> {
         if self.clipboard.is_none() {
             match arboard::Clipboard::new() {
                 Ok(clipboard) => self.clipboard = Some(clipboard),
-                Err(error) => {
-                    self.status_message = self.text().copy_failed(&error.to_string());
-                    return true;
-                }
+                Err(_) => return write_osc52_clipboard(text).map(|()| ClipboardRoute::Terminal),
             }
         }
         let Some(clipboard) = self.clipboard.as_mut() else {
-            return false;
+            return Err("clipboard unavailable".to_string());
         };
-        match clipboard.set_text(text) {
-            Ok(()) => {
-                self.status_message = self.text().selection_copied().to_string();
-                true
-            }
-            Err(error) => {
-                self.status_message = self.text().copy_failed(&error.to_string());
-                true
-            }
+        match clipboard.set_text(text.to_string()) {
+            Ok(()) => Ok(ClipboardRoute::Platform),
+            Err(_) => write_osc52_clipboard(text).map(|()| ClipboardRoute::Terminal),
         }
     }
 
@@ -8428,6 +8499,14 @@ mod tests {
     };
     use operit_node_runtime::SpaceDoctor::JoinHealth;
     use std::collections::BTreeSet;
+
+    /// The OSC 52 payload is standard padded base64 of the UTF-8 bytes, so
+    /// any terminal decodes exactly what the TUI copied.
+    #[test]
+    fn osc52_payload_is_standard_base64() {
+        assert_eq!(osc52_payload("abc"), "YWJj");
+        assert_eq!(osc52_payload("已复制"), "5bey5aSN5Yi2");
+    }
 
     /// Builds a device window fixture: self plus two foreign devices, one
     /// restricted, one carrying an identity, and one pending join request.
