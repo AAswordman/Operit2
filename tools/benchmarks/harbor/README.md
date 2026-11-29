@@ -69,9 +69,16 @@ python3 tools/benchmarks/harbor/run_smoke.py --root ~/prog/operit-benchmark --ta
 Omitting `--task` runs the original two tasks. Pass it once for a single task or
 repeat it to select several; each selected task still runs once with no retries.
 
-Harbor writes the run configuration, each trial's verifier logs and score, and
-the CLI's receipt and chat transcript under `jobs/`. Containers are deleted after
-their trials. The two task images are retained for subsequent local evaluations.
+Harbor writes the run configuration, each trial's verifier logs and score under
+`jobs/`. In each trial's `agent/` directory, `instruction.txt` holds the task and
+the CLI writes `receipt.json` and `stderr.txt` to Harbor's agent log directory
+inside the container. Harbor retains those files on the host through its log
+collection. The receipt is only complete when the CLI returns. The adapter
+exports `chat.json` before teardown on success, error, or timeout. For a timed
+out run it contains the history available at capture time. If the export fails,
+`transcript-error.txt` records why. The sandbox can then be deleted while its
+host logs remain available. The two task images are retained for subsequent
+local evaluations.
 
 Inspect the verifier log as well as `reward.txt`. The original shell graders can
 write a zero reward when their dependency downloads fail, before pytest runs.

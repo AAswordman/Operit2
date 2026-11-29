@@ -1,5 +1,6 @@
 """Run the packaged Operit2 CLI inside a Harbor task sandbox."""
 
+import asyncio
 import json
 import shlex
 import tempfile
@@ -93,24 +94,43 @@ class OperitAgent(BaseAgent):
         self.logs_dir.mkdir(parents=True, exist_ok=True)
         (self.logs_dir / "model.json").write_text(json.dumps(model, ensure_ascii=False, indent=2))
 
-    # Submit exactly one task instruction to the real CLI and save its transcript.
+    # Save the native transcript while the task environment is still available.
+    async def save_transcript(self, environment, context, *, agent_finished):
+        try:
+            async with asyncio.timeout(20):
+                history = await self.cli(environment, "chat", "show", self.chat_id)
+            (self.logs_dir / "chat.json").write_text(
+                json.dumps(history, ensure_ascii=False, indent=2), encoding="utf-8"
+            )
+        except Exception as error:
+            (self.logs_dir / "transcript-error.txt").write_text(
+                f"{type(error).__name__}: {error}\n", encoding="utf-8"
+            )
+            if agent_finished:
+                raise
+        else:
+            context.metadata["native_transcript"] = "chat.json"
+
+    # Submit once and retain diagnostics before Harbor tears down the sandbox.
     async def run(self, instruction: str, environment: BaseEnvironment, context: AgentContext):
-        with tempfile.TemporaryDirectory() as temporary:
-            path = Path(temporary) / "instruction.txt"
-            path.write_text(instruction)
-            await environment.upload_file(path, "/opt/operit-state/instruction.txt")
+        context.metadata = {"chat_id": self.chat_id, "thinking": self.thinking}
+        instruction_path = self.logs_dir / "instruction.txt"
+        instruction_path.write_text(instruction, encoding="utf-8")
         command = shlex.join(["/opt/operit/operit2", "cli", "chat", "send", "--chat", self.chat_id])
-        result = await environment.exec(
-            command=command + ' "$(cat /opt/operit-state/instruction.txt)" --json',
-            env=self.cli_env,
-        )
-        (self.logs_dir / "receipt.json").write_text(result.stdout or "")
-        (self.logs_dir / "stderr.txt").write_text(result.stderr or "")
-        history = await self.cli(environment, "chat", "show", self.chat_id)
-        (self.logs_dir / "chat.json").write_text(json.dumps(history, ensure_ascii=False, indent=2))
-        context.metadata = {"chat_id": self.chat_id, "return_code": result.return_code,
-                            "thinking": self.thinking, "native_transcript": "chat.json"}
-        if result.return_code:
-            raise RuntimeError(f"Operit2 task exited with {result.return_code}: {result.stderr}")
-        receipt = json.loads(result.stdout)
-        context.metadata["outcome"] = receipt.get("outcome")
+        agent_finished = False
+        try:
+            await environment.upload_file(instruction_path, "/opt/operit-state/instruction.txt")
+            result = await environment.exec(
+                command=command + ' "$(cat /opt/operit-state/instruction.txt)" --json'
+                ' > /logs/agent/receipt.json 2> /logs/agent/stderr.txt; status=$?;'
+                ' cat /logs/agent/receipt.json; exit "$status"',
+                env=self.cli_env,
+            )
+            context.metadata["return_code"] = result.return_code
+            if result.return_code:
+                raise RuntimeError(f"Operit2 task exited with {result.return_code}; see agent/stderr.txt")
+            receipt = json.loads(result.stdout)
+            context.metadata["outcome"] = receipt.get("outcome")
+            agent_finished = True
+        finally:
+            await self.save_transcript(environment, context, agent_finished=agent_finished)
