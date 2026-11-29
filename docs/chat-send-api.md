@@ -311,3 +311,5 @@ SQLite and requires a target with its C standard library.
 # CLI completion
 
 `operit2 cli chat send --strict <message>` requires a committed, completed turn and a nonempty assistant response. Blocked, consumed, cancelled and empty outcomes return a command error containing the receipt JSON. The default mode retains the existing receipt and success behavior.
+
+A generation is limited to 100 model rounds. If the model needs another round, the turn returns an explicit error before dispatching further tools.
