@@ -1,3 +1,7 @@
+// The core command executor's async block exceeds the default 128-step trait
+// resolution depth when compiled in release mode.
+#![recursion_limit = "256"]
+
 use std::env;
 use std::process::ExitCode;
 
