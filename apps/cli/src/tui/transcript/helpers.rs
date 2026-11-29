@@ -666,37 +666,77 @@ fn wrap_folded_lines(block: FoldedLines, width: usize) -> FoldedLines {
     }
 }
 
+/// Recognizes the fold-body gutter span emitted by `indent_lines`
+/// (markdown.rs): leading spaces, the vertical rule, and a trailing space.
+pub(super) fn is_fold_gutter_span(span: &Span<'_>) -> bool {
+    let content = span.content.as_ref();
+    match content.strip_suffix("│ ") {
+        Some(prefix) => prefix.chars().all(|ch| ch == ' '),
+        None => false,
+    }
+}
+
+/// Splits a leading fold gutter off so every wrapped row can carry the rule.
+fn split_leading_fold_gutter(
+    spans: Vec<Span<'static>>,
+) -> (Option<Span<'static>>, Vec<Span<'static>>) {
+    match spans.first() {
+        Some(span) if is_fold_gutter_span(span) => {
+            let mut iter = spans.into_iter();
+            let gutter = iter.next().expect("first span checked");
+            (Some(gutter), iter.collect())
+        }
+        _ => (None, spans),
+    }
+}
+
 fn wrap_message_lines(lines: Vec<Line<'static>>, width: usize) -> Vec<Line<'static>> {
     let width = width.max(1);
     let mut wrapped = Vec::new();
     for line in lines {
+        let (gutter, body_spans) = split_leading_fold_gutter(line.spans);
+        // The gutter is re-attached to every wrapped row, so the body wraps
+        // at the width that remains next to the rule and continuation rows
+        // stay aligned under the first row's text.
+        let body_width = width
+            .saturating_sub(
+                gutter
+                    .as_ref()
+                    .map(|span| display_width(span.content.as_ref()))
+                    .unwrap_or(0),
+            )
+            .max(1);
         let mut current = Vec::new();
         let mut current_width = 0usize;
         let mut emitted_count = 0usize;
-        for span in line.spans {
+        for span in body_spans {
             let style = span.style;
             let mut text = String::new();
             for ch in span.content.chars() {
                 let ch_width = char_display_width(ch);
-                if current_width > 0 && current_width + ch_width > width {
+                if current_width > 0 && current_width + ch_width > body_width {
                     push_wrapped_span(&mut current, &mut text, style);
-                    push_wrapped_line(&mut wrapped, &mut current, &mut emitted_count);
+                    push_wrapped_line(&mut wrapped, &mut current, &mut emitted_count, &gutter);
                     current_width = 0;
                 }
                 text.push(ch);
                 current_width += ch_width;
-                if current_width >= width {
+                if current_width >= body_width {
                     push_wrapped_span(&mut current, &mut text, style);
-                    push_wrapped_line(&mut wrapped, &mut current, &mut emitted_count);
+                    push_wrapped_line(&mut wrapped, &mut current, &mut emitted_count, &gutter);
                     current_width = 0;
                 }
             }
             push_wrapped_span(&mut current, &mut text, style);
         }
         if !current.is_empty() {
-            push_wrapped_line(&mut wrapped, &mut current, &mut emitted_count);
+            push_wrapped_line(&mut wrapped, &mut current, &mut emitted_count, &gutter);
         } else if emitted_count == 0 {
-            wrapped.push(Line::from(""));
+            let mut line = Line::from("");
+            if let Some(gutter) = &gutter {
+                line.spans.insert(0, gutter.clone());
+            }
+            wrapped.push(line);
         }
     }
     wrapped
@@ -706,8 +746,12 @@ fn push_wrapped_line(
     wrapped: &mut Vec<Line<'static>>,
     current: &mut Vec<Span<'static>>,
     emitted_count: &mut usize,
+    gutter: &Option<Span<'static>>,
 ) {
     let mut line = Line::from(std::mem::take(current));
+    if let Some(gutter) = gutter {
+        line.spans.insert(0, gutter.clone());
+    }
     if *emitted_count > 0 {
         mark_soft_wrap_continuation(&mut line);
     }
@@ -1414,6 +1458,56 @@ mod tests {
             vec!["上/下 选择", "p 配对"]
         );
         assert_eq!(wrap_hint_rows("abc · defg", 3), vec!["abc", "def", "g"]);
+    }
+
+    /// A thinking body line longer than the width wraps into rows that all
+    /// carry the fold rule — the left gutter stays continuous across soft
+    /// wraps — and copying the rows never emits the rule as content.
+    #[test]
+    fn wrapped_thinking_rows_keep_the_fold_gutter() {
+        let prose = "abcdefghij".repeat(10);
+        let message = ChatMessage::new_with_markdown_timestamp(
+            "ai".to_string(),
+            format!("<thinking>{prose}</thinking>"),
+            1,
+        );
+        let mut fold_state = TranscriptFoldState::default();
+        fold_state.set_user_expanded(1, "think-0", true);
+        let mut typewriter_state = TypewriterState::default();
+        let lines = render_transcript_message_lines_with_cache(
+            &message,
+            0,
+            1,
+            48,
+            false,
+            &Line::from("Thinking Process"),
+            &mut typewriter_state,
+            &fold_state,
+            TuiLanguage::English.text(),
+        )
+        .lines;
+
+        let prose_rows: Vec<&Line<'static>> = lines
+            .iter()
+            .filter(|line| line.spans.iter().any(|span| span.content.contains("abcdef")))
+            .collect();
+        assert!(prose_rows.len() >= 2, "the body line must wrap");
+        let mut joined = String::new();
+        for row in &prose_rows {
+            assert!(
+                row.spans.iter().any(|span| is_fold_gutter_span(span)),
+                "every wrapped row must carry the fold rule"
+            );
+            let copy = super::super::selection::transcript_copy_line(row);
+            assert!(
+                !copy.content().contains('│'),
+                "the rule must never be copied"
+            );
+            joined.push_str(copy.content());
+        }
+        // Message-level padding survives the copy; the prose itself must
+        // reassemble contiguously once whitespace is ignored.
+        assert_eq!(joined.split_whitespace().collect::<String>(), prose);
     }
 
     /// A wide glyph rooted on the cell left of a popup border (its right half

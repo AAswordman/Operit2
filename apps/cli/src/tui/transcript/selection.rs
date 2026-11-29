@@ -4,7 +4,7 @@ use ratatui::layout::Rect;
 use ratatui::style::{Modifier, Style};
 use ratatui::text::{Line, Span};
 
-use super::helpers::cell_column_to_char_index;
+use super::helpers::{cell_column_to_char_index, is_fold_gutter_span};
 use super::scrollbar::split_transcript_inner;
 use super::theme;
 
@@ -111,11 +111,18 @@ pub(super) fn transcript_copy_line(line: &Line<'static>) -> TranscriptCopyLine {
     let mut text = String::new();
     let mut soft_wrap_continuation = false;
     let mut copy_start_column = 0usize;
+    // Leading whitespace spans (message padding) may precede the fold rule;
+    // the rule itself is screen furniture and is never copied.
+    let mut at_line_start = true;
     for span in &line.spans {
         if is_soft_wrap_marker(span) {
             soft_wrap_continuation = true;
             copy_start_column = text.chars().count();
+        } else if at_line_start && is_fold_gutter_span(span) {
         } else {
+            if !span.content.chars().all(|ch| ch == ' ') {
+                at_line_start = false;
+            }
             text.push_str(span.content.as_ref());
         }
     }
@@ -138,6 +145,11 @@ fn is_soft_wrap_marker(span: &Span<'static>) -> bool {
 }
 
 impl TranscriptCopyLine {
+    /// The row's copyable text with screen furniture (the fold rule) removed.
+    pub(super) fn content(&self) -> &str {
+        &self.text
+    }
+
     fn selection_text(&self, start_column: usize, end_column: usize) -> String {
         let start_column = if self.soft_wrap_continuation {
             start_column.max(self.copy_start_column)
