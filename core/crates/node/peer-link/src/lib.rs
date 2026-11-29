@@ -9,6 +9,8 @@ use serde::{Deserialize, Serialize};
 use std::sync::Arc;
 mod transport;
 pub use transport::HostPeerLink;
+pub use operit_relay_protocol as relay_protocol;
+pub use transport::relay;
 
 /// Default encoded physical-frame ceiling; authenticated runtimes may reassemble larger logical messages.
 pub const DEFAULT_MAX_PEER_MESSAGE_BYTES: usize = 4 * 1024 * 1024;
@@ -26,6 +28,7 @@ pub enum PeerTransport {
     Tcp,
     Serial,
     Bluetooth,
+    Relay,
 }
 
 /// Enumerates independently available inbound peer transports and LAN discovery.
@@ -97,6 +100,8 @@ pub trait PeerConnection: Send + Sync {
     fn source(&self) -> &PeerEndpoint;
     fn target(&self) -> &PeerEndpoint;
     fn transport(&self) -> PeerTransport;
+    /// Reports the active data carrier for diagnostics; never use this as authentication evidence.
+    fn usesRelay(&self) -> bool { self.transport() == PeerTransport::Relay }
     /// 实际接入来源；不是客户端自报身份/地址。
     fn remoteAddress(&self) -> Option<std::net::SocketAddr> {
         None

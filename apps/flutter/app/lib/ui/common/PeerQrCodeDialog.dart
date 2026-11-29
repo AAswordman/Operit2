@@ -94,7 +94,11 @@ class _PeerQrCodeDialogState extends State<PeerQrCodeDialog> {
     try {
       final code = await widget.clients.server.runtimeRemoteLinkService
           .peerConnectionCode();
-      if (mounted && generation == _generation) setState(() => _ownCode = code);
+      if (mounted && generation == _generation) {
+        setState(() {
+          _ownCode = code;
+        });
+      }
     } catch (error) {
       if (mounted && generation == _generation) {
         setState(() => _error = error);

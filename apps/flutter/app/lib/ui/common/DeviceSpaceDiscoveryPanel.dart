@@ -473,6 +473,7 @@ class _AddDeviceDialogState extends State<_AddDeviceDialog> {
 
   /// Builds a compact device card with a single pairing action.
   Widget _buildDeviceCard(BuildContext context, generated.DiscoveredPeer peer) {
+    final l10n = AppLocalizations.of(context)!;
     final theme = Theme.of(context);
     final colors = theme.colorScheme;
     final radius = BorderRadius.circular(16);
@@ -517,7 +518,10 @@ class _AddDeviceDialogState extends State<_AddDeviceDialog> {
                     ),
                     const SizedBox(height: 4),
                     Text(
-                      peer.address,
+                      peerEndpointTransport(peer.address) ==
+                              generated.PeerTransport.relay
+                          ? l10n.peerRelayDevice
+                          : peer.address,
                       maxLines: 1,
                       overflow: TextOverflow.ellipsis,
                       style: theme.textTheme.bodySmall?.copyWith(

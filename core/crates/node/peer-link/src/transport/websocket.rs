@@ -41,12 +41,12 @@ impl ByteConnection for Client {
         let _ = self.host.closeWebSocket(&self.id);
     }
 }
-pub(super) async fn connect(
+/// Opens one Host-owned WebSocket byte stream for peer and relay transports.
+pub(super) async fn open(
     host: &HostManager,
-    source: PeerEndpoint,
-    target: PeerEndpoint,
+    address: &str,
     maxMessageBytes: usize,
-) -> Result<Arc<dyn PeerConnection>, String> {
+) -> Result<Arc<dyn ByteConnection>, String> {
     let provider = host
         .webSocketHost
         .clone()
@@ -71,7 +71,7 @@ pub(super) async fn connect(
         .openWebSocket(
             client.id.clone(),
             WebSocketRequestData {
-                url: target.address.clone(),
+                url: address.to_owned(),
                 headers: vec![],
                 connectTimeoutSeconds: 15,
                 ignoreSsl: false,
@@ -96,6 +96,14 @@ pub(super) async fn connect(
     ready
         .await
         .map_err(|_| "WebSocket opening cancelled".to_string())??;
+    Ok(client)
+}
+
+/// Wraps a Host WebSocket with the existing ordered Link framing.
+pub(super) async fn connect(
+    host: &HostManager, source: PeerEndpoint, target: PeerEndpoint, maxMessageBytes: usize,
+) -> Result<Arc<dyn PeerConnection>, String> {
+    let client = open(host, &target.address, maxMessageBytes).await?;
     Ok(FramedPeerConnection::new(
         source,
         target,

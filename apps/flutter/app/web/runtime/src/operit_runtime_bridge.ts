@@ -1,6 +1,8 @@
 import { createTerminal9p } from "./terminal_9p.js";
 import { createBrowserJavaScriptHost } from "./operit_javascript_runtime.js";
 import { createBrowserHttpStreamHost } from "./browser_http_stream.js";
+import { createBrowserIceHost } from "./browser_ice.js";
+import { createBrowserIceClient } from "./browser_ice_client.js";
 import { openBrowserFile } from "./browser_file_open.js";
 import { captureBrowserScreen, readBrowserLocation, recognizeBrowserText, requireBrowserSharedMemory,
   type BrowserOcrEngine } from "./browser_system_capabilities.js";
@@ -4073,6 +4075,8 @@ exec /bin/sh ${session.launch.command === null ? "-i" : "-c " + quote(session.la
   installWebLocalInferenceTestApi();
 
   runtimeGlobal.__operitHost = {
+    ice: registerMainHostModule(createBrowserIceHost()),
+    iceClient: registerWorkerHostModule(createBrowserIceClient()),
     javaScriptRuntime: registerMainHostModule(createBrowserJavaScriptHost()),
     terminal: registerMainHostModule({
       /** Starts one browser-local Linux VM terminal session. */

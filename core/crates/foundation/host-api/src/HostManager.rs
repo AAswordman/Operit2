@@ -153,6 +153,7 @@ pub struct HostManager {
     pub serviceDiscoveryHost: Option<Arc<dyn ServiceDiscoveryHost>>,
     pub httpServerHost: Option<Arc<dyn crate::HttpServer::HttpServerHost>>,
     pub tcpHost: Option<Arc<dyn TcpHost>>,
+    pub iceHost: Option<Arc<dyn crate::IceHost>>,
     pub serialPortHost: Option<Arc<dyn SerialPortHost>>,
     pub fileSystemHost: Option<Arc<dyn FileSystemHost>>,
     pub webVisitHost: Option<Arc<dyn WebVisitHost>>,
@@ -221,6 +222,7 @@ impl HostManager {
             webSocketHost: None,
             httpServerHost: None,
             tcpHost: None,
+            iceHost: None,
             serialPortHost: None,
             serviceDiscoveryHost: None,
             systemOperationHost: None,
@@ -266,6 +268,7 @@ impl HostManager {
             webSocketHost: None,
             httpServerHost: None,
             tcpHost: None,
+            iceHost: None,
             serialPortHost: None,
             serviceDiscoveryHost: None,
             systemOperationHost: None,
@@ -314,6 +317,7 @@ impl HostManager {
             webSocketHost: None,
             httpServerHost: None,
             tcpHost: None,
+            iceHost: None,
             serialPortHost: None,
             serviceDiscoveryHost: None,
             systemOperationHost: None,
@@ -363,6 +367,7 @@ impl HostManager {
             webSocketHost: None,
             httpServerHost: None,
             tcpHost: None,
+            iceHost: None,
             serialPortHost: None,
             serviceDiscoveryHost: None,
             systemOperationHost: Some(systemOperationHost),
@@ -423,6 +428,7 @@ impl HostManager {
             webSocketHost: None,
             httpServerHost: None,
             tcpHost: None,
+            iceHost: None,
             serialPortHost: None,
             serviceDiscoveryHost: None,
             systemOperationHost: Some(systemOperationHost),
@@ -477,6 +483,12 @@ impl HostManager {
     #[allow(non_snake_case)]
     pub fn withHostEnvironment(mut self, hostEnvironment: HostEnvironmentDescriptor) -> Self {
         self.hostEnvironment = hostEnvironment;
+        self
+    }
+
+    /// Installs the platform ICE and reliable data-channel provider.
+    pub fn withIceHost(mut self, host: Arc<dyn crate::IceHost>) -> Self {
+        self.iceHost = Some(host);
         self
     }
 

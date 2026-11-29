@@ -658,6 +658,13 @@ impl CoreNodeRouter {
         request: CorePushRequest,
     ) -> Result<Box<dyn CoreLinkPushSession>, CoreLinkError> {
         let route = crate::generated_core_push_route(&request)?;
+        if matches!(route, GeneratedCoreRoute::Node { .. }) {
+            let metadata = crate::generated_space_route_for_method(&request.methodName)
+                .expect("annotated node push has route metadata");
+            let mut request = request;
+            request.target = metadata.routeId.to_string();
+            return self.openSpacePush(request).await;
+        }
         let targetNodeId = self.routeNodeId(route).await?;
         self.requirePushPermission(&request, &self.localNodeId, &targetNodeId)?;
         if targetNodeId == self.localNodeId {
@@ -1085,13 +1092,8 @@ impl CoreNodeRouter {
                 "Space watch route is not registered",
             )
         })?;
-        let bindingKey = route.bindingKey(&request.args)?;
-        let targetNodeId = self
-            .routeNodeId(GeneratedCoreRoute::Binding {
-                scope: 0,
-                key: bindingKey.clone(),
-            })
-            .await?;
+        let address = crate::resolveRouteArgument(&request.args, route.bindingArgument, route.nodeAddressed)?;
+        let targetNodeId = self.routeNodeId(address).await?;
         self.requireRoutePermission(&route, &originNodeId, &targetNodeId)?;
         if targetNodeId == self.localNodeId {
             return self.localCore.watchSpaceSnapshot(request).await;
@@ -1123,6 +1125,16 @@ impl CoreNodeRouter {
                 "Space watch route is not registered",
             )
         })?;
+        if route.nodeAddressed {
+            let address = crate::resolveRouteArgument(&request.args, route.bindingArgument, true)?;
+            let targetNodeId = self.routeNodeId(address).await?;
+            self.requireRoutePermission(&route, &originNodeId, &targetNodeId)?;
+            return if targetNodeId == self.localNodeId {
+                self.localCore.watchSpace(request).await
+            } else {
+                self.watchNodeSpaceWithOrigin(targetNodeId, request, originNodeId).await
+            };
+        }
         let bindingKey = route.bindingKey(&request.args)?;
         let targetNodeId = self
             .routeNodeId(GeneratedCoreRoute::Binding {
@@ -1258,13 +1270,8 @@ impl CoreNodeRouter {
                 "Space push route is not registered",
             )
         })?;
-        let bindingKey = route.bindingKey(&request.args)?;
-        let targetNodeId = self
-            .routeNodeId(GeneratedCoreRoute::Binding {
-                scope: 0,
-                key: bindingKey,
-            })
-            .await?;
+        let address = crate::resolveRouteArgument(&request.args, route.bindingArgument, route.nodeAddressed)?;
+        let targetNodeId = self.routeNodeId(address).await?;
         self.requireRoutePermission(&route, &originNodeId, &targetNodeId)?;
         if targetNodeId == self.localNodeId {
             return self.localCore.openSpacePush(request).await;
@@ -2227,6 +2234,13 @@ impl CoreLinkSharedClient for CoreNodeRouter {
         let context = format!("Space request {}::{} [{}]", request.target, request.propertyName, request.requestId.0);
         crate::fault_isolation::link(&context, async {
         let route = crate::generated_core_watch_route(&request)?;
+        if matches!(route, GeneratedCoreRoute::Node { .. }) {
+            let metadata = crate::generated_space_route_for_method(&request.propertyName)
+                .expect("annotated node watch has route metadata");
+            let mut request = request;
+            request.target = metadata.routeId.to_string();
+            return self.watchSpaceSnapshot(request).await;
+        }
         if let GeneratedCoreRoute::Binding { key, .. } = &route {
             operit_util::AppLogger::AppLogger::trace(
                 "CoreNodeRouteTrace",
@@ -2273,6 +2287,13 @@ impl CoreLinkSharedClient for CoreNodeRouter {
             return self.watchSpaceEmbeddedStream(request).await;
         }
         let route = crate::generated_core_watch_route(&request)?;
+        if matches!(route, GeneratedCoreRoute::Node { .. }) {
+            let metadata = crate::generated_space_route_for_method(&request.propertyName)
+                .expect("annotated node watch has route metadata");
+            let mut request = request;
+            request.target = metadata.routeId.to_string();
+            return self.watchSpace(request).await;
+        }
         if let GeneratedCoreRoute::Binding { key, .. } = &route {
             operit_util::AppLogger::AppLogger::trace(
                 "CoreNodeRouteTrace",
@@ -4528,6 +4549,8 @@ mod tests {
             _previousNodeId: String,
             request: RoutedCoreRequest<CoreWatchRequest>,
         ) -> Result<CoreEventStream, CoreLinkError> {
+            assert_eq!(request.routeKind, RoutedCoreRequestKind::SpaceRoute);
+            assert!(crate::generated_space_watch_route(&request.payload).is_some());
             Err(CoreLinkError::watchNotFound(&request.payload.registryKey()))
         }
 
@@ -4538,6 +4561,8 @@ mod tests {
             _previousNodeId: String,
             request: RoutedCoreRequest<CorePushRequest>,
         ) -> Result<Box<dyn CoreLinkPushSession>, CoreLinkError> {
+            assert_eq!(request.routeKind, RoutedCoreRequestKind::SpaceRoute);
+            assert!(crate::generated_space_push_route(&request.payload).is_some());
             Err(CoreLinkError::new(
                 "UNEXPECTED_TEST_PUSH",
                 format!(
@@ -5272,6 +5297,38 @@ mod tests {
             route.methodName, args)).await;
         assert!(result.result.is_ok(), "{:?}", result.result);
         assert_eq!(target.methodNames(), vec!["probeProviderQuota", "probeProviderQuota"]);
+        link.close();
+    }
+
+    /// Routes device session calls, output watches and browser input through generated Space metadata.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn node_session_annotations_route_calls_watches_and_pushes() {
+        let _guard = routeTestGlobalLock().lock().await;
+        installTestRuntimeScheduler();
+        let router = testCoreNodeRouter("session-client", "session-target", "unused-chat");
+        let target = TestRoutedCallEndpoint::new();
+        let link = installTestPeer(&router, "session-target".into(), target.clone()).unwrap();
+        let args = CoreValue::Map(BTreeMap::from([
+            ("targetNodeId".into(), CoreValue::String("session-target".into())),
+            ("sessionId".into(), CoreValue::String("same-id".into())),
+        ]));
+        for method in ["listTerminalSessions", "listBrowserSessions", "closeTerminalPty", "closeBrowserSession"] {
+            let response = CoreLinkSharedClient::call(&router, CoreCallRequest::new(
+                method, "local/proxy-id", method, args.clone())).await;
+            assert!(response.result.is_ok(), "{:?}", response.result);
+        }
+        for method in ["terminalPtyOutput", "browserSessionEvents"] {
+            let error = CoreLinkSharedClient::watch(&router, CoreWatchRequest::new(
+                method, "local/proxy-id", method, args.clone())).await.err()
+                .expect("test endpoint rejects an annotation-routed watch");
+            assert_eq!(error.code, "WATCH_NOT_FOUND");
+        }
+        let error = router.openPushSession(CorePushRequest::new(
+            "session-input", "local/proxy-id", "submitBrowserInteractions").withArgs(args))
+            .await.err().expect("test endpoint rejects an annotation-routed push");
+        assert_eq!(error.code, "UNEXPECTED_TEST_PUSH");
+        assert_eq!(target.methodNames(), vec![
+            "listTerminalSessions", "listBrowserSessions", "closeTerminalPty", "closeBrowserSession"]);
         link.close();
     }
 

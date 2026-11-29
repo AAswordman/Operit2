@@ -493,6 +493,11 @@ function installWorkerHostProxy(): void {
         return module;
       }
       if (mainHostModuleRegistry.has(module)) {
+        // ICE sessions retain their creating page across asynchronous Core operations.
+        if (property === "ice") {
+          if (activeHostClientId === null) throw new Error("ICE Host has no owning page");
+          return mainHostModule(property, activeHostClientId);
+        }
         return mainHostModule(property);
       }
       throw new Error(`worker host module has no execution owner: ${property}`);
@@ -501,8 +506,9 @@ function installWorkerHostProxy(): void {
 }
 
 /** Returns one proxy module whose methods synchronously execute on the UI thread. */
-function mainHostModule(module: string): object {
-  const cached = mainHostModules.get(module);
+function mainHostModule(module: string, owner?: string): object {
+  const key = owner === undefined ? module : JSON.stringify([module, owner]);
+  const cached = mainHostModules.get(key);
   if (cached !== undefined) {
     return cached;
   }
@@ -511,10 +517,10 @@ function mainHostModule(module: string): object {
       if (typeof property !== "string") {
         return undefined;
       }
-      return (...args: unknown[]): unknown => callMainHost(module, property, args);
+      return (...args: unknown[]): unknown => callMainHost(module, property, args, owner);
     },
   });
-  mainHostModules.set(module, proxy);
+  mainHostModules.set(key, proxy);
   return proxy;
 }
 
@@ -555,8 +561,9 @@ function waitForMainHost(control: Int32Array): void {
 }
 
 /** Calls one UI-thread host method while blocking only this dedicated runtime worker. */
-function callMainHost(module: string, method: string, args: unknown[]): unknown {
-  if (activeHostClientId === null) {
+function callMainHost(module: string, method: string, args: unknown[], owner?: string): unknown {
+  const hostClientId = owner ?? activeHostClientId;
+  if (hostClientId === null) {
     throw new Error("runtime worker host call has no client identity");
   }
   const id = ++nextHostCallId;
@@ -570,7 +577,7 @@ function callMainHost(module: string, method: string, args: unknown[]): unknown 
     args,
     filesystem: terminalFilesystemBuffer,
     control: controlBuffer,
-    clientId: activeHostClientId,
+    clientId: hostClientId,
   });
   waitForMainHost(control);
   if (Atomics.load(control, controlStateIndex) !== controlReady) {
@@ -587,7 +594,7 @@ function callMainHost(module: string, method: string, args: unknown[]): unknown 
     id,
     payload: payloadBuffer,
     control: controlBuffer,
-    clientId: activeHostClientId,
+    clientId: hostClientId,
   });
   waitForMainHost(control);
   if (Atomics.load(control, controlStateIndex) !== controlPayloadReady) {

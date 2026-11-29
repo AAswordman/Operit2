@@ -4,6 +4,8 @@ Android 的“分享给 Operit2”和“使用 Operit2 打开”，以及 iOS �
 
 Android 注册 `ACTION_SEND`、`ACTION_SEND_MULTIPLE`、`ACTION_VIEW`，在发送方授予临时读取权限期间将内容复制到应用缓存，再通过 `operit/incoming_files` 的有界读取接口上传。`MainActivity` 同时处理启动 intent 和 `onNewIntent`。输入关闭时释放句柄并删除缓存副本。
 
+Android 主界面使用 `singleTask` 和 `${applicationId}` 任务亲和性。外部应用分享或打开文件时，系统将 Operit2 自己的任务带到前台；已有主界面通过 `onNewIntent` 接收文件，冷启动通过 `onCreate` 接收。这样不会因在来源应用的任务栈内创建另一个 Flutter 主界面，导致来源应用的最近任务卡片显示 Operit2。正式版、Debug 版和 Module 版使用各自的 application ID 隔离任务。
+
 iOS 注册 `public.data`、`public.content` 文档类型，并处理 Scene 的首次 URL 和运行中 URL。主应用和 `ShareExtension` 将文件复制到 App Group 收件箱，完成整批复制后原子发布。文件提供者的临时 URL 和 security scope 在复制完成之前保持有效；文件内容不通过 MethodChannel 整体传输。主应用在启动、恢复前台或收到扩展发布通知时读取新批次，成功或失败结束上传后清理对应输入。
 
 分享扩展使用公开扩展 API，不主动拉起主应用。分享完成后提示用户打开 Operit2；应用回到前台后自动添加附件。App Group 内已发布的文件可以跨进程启动保留。主应用与其他应用并排显示时，扩展的发布通知也可直接唤醒主应用内部的接收队列。
@@ -35,3 +37,4 @@ fvm dart analyze lib/main.dart lib/core/host/IncomingAttachmentService.dart lib/
 4. iOS 分享面板选择 Operit2，等待扩展显示保存完成，再打开主应用；检查同一批文件只添加一次。另测主应用未启动时分享、重启主应用后接收，以及 iPad 并排显示。
 5. 接收过程中切换对话，确认不会把旧对话的未完成上传附加到新对话；确认分享操作本身不发送消息。
 6. 测试无权读取的提供者、超出附件保留限制的文件和多个同名文件，确认显示实际错误且不覆盖原文件。
+7. Android 分别在 Operit2 未启动、位于后台、连续接收分享时，从文件管理器执行“分享”和“打开”。记录分享前后 `adb shell dumpsys activity activities` 中的任务 ID：Operit2 应位于自己的任务，已运行时复用原主界面；来源应用任务中不应出现 Operit2 的 `MainActivity`。在最近任务中切回来源应用，确认仍显示其原界面；附件应每次只添加一份，原对话状态应保留。另测系统返回导航及 Debug/Module 与正式版同时安装时的任务隔离。

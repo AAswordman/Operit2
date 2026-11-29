@@ -4,10 +4,13 @@ import 'dart:typed_data';
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:operit2/core/browser/BrowserSessions.dart';
+import 'package:operit2/core/logging/ClientLogger.dart';
 import 'package:operit2/core/proxy/generated/CoreProxyModels.g.dart';
 import 'package:operit2/ui/features/chat/components/workspace/browser/WorkspaceBrowserViewStore.dart';
+import 'package:operit2/ui/features/chat/components/workspace/WorkspaceArtifactOwner.dart';
 
 void main() {
+  setUpAll(ClientLogger.initialize);
   late _RecordingBrowserSessions sessions;
   late WorkspaceBrowserViewStore store;
 
@@ -27,6 +30,40 @@ void main() {
     store.dispose();
     sessions.events.close();
   });
+
+  test(
+    'equal session ids on separate devices retain distinct browser state',
+    () async {
+      const owner = WorkspaceArtifactOwner(
+        nodeId: 'remote-device',
+        deviceName: 'Remote',
+        platform: 'linux',
+        isLocal: false,
+      );
+      final remoteSessions = _RecordingBrowserSessions();
+      final remote = WorkspaceBrowserViewStore.forTesting(
+        sessions: remoteSessions,
+        owner: owner,
+      );
+      try {
+        await remote.attachSession(_session('first'));
+        expect(remote.usesNativeSurface, isFalse);
+        expect(remote.currentTab!.owner, same(owner));
+        expect(identical(store.currentTab, remote.currentTab), isFalse);
+        remote.selectSession('first');
+        remote.detachSession('first');
+        expect(remote.tabs, isEmpty);
+        expect(store.tabById('first'), isNotNull);
+        expect(sessions.activations, isEmpty);
+        expect(remoteSessions.activations, ['first']);
+      } finally {
+        remote.sessionCount.dispose();
+        remote.permissions.dispose();
+        remote.dispose();
+        await remoteSessions.events.close();
+      }
+    },
+  );
 
   test(
     'opening and switching two sessions keeps the requested tab active',
@@ -238,6 +275,20 @@ class _RecordingBrowserSessions extends BrowserSessions {
   Completer<RuntimeBrowserCommandResult>? pendingNavigation;
   Object? externalFailure;
   String downloadSnapshot = '{"ownerEpoch":"test","revision":0,"items":[]}';
+
+  /// Supplies the existing encoded compositor descriptor for a remote attachment.
+  @override
+  Future<RuntimeBrowserCommandResult> getSnapshot(
+    String sessionId, {
+    required Map<String, Object?> displayIntent,
+  }) async => const RuntimeBrowserCommandResult(
+    success: true,
+    session: null,
+    sessions: [],
+    resultJson:
+        '{"transport":"encodedStream","platform":"linux","streamId":"remote-surface"}',
+    error: null,
+  );
 
   /// Records navigation commands without creating another browser session.
   @override

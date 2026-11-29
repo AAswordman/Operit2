@@ -20,6 +20,8 @@ const sampleCode =
 
 class QrBridge extends DeviceBridge {
   bool failCode = false;
+  String code = sampleCode;
+  int version = 2;
   Completer<Uint8List>? inspection;
   String? pairingFailure;
   @override
@@ -27,18 +29,21 @@ class QrBridge extends DeviceBridge {
     if (request.methodName == 'peerConnectionCode') {
       calls.add(request.methodName);
       if (failCode) throw StateError('Listener unavailable');
-      return encodeCoreLink([0, sampleCode]);
+      return encodeCoreLink([0, code]);
+    }
+    if (request.methodName == 'relayServer') {
+      return encodeCoreLink([0, 'wss://relay.example.com']);
     }
     if (request.methodName == 'inspectPeerConnectionCode') {
       calls.add(request.methodName);
       if (inspection != null) return inspection!.future;
-      if ((request.args as Map)['code'] != sampleCode) {
+      if ((request.args as Map)['code'] != code) {
         throw StateError('INVALID_CONNECTION_CODE');
       }
       return encodeCoreLink([
         0,
         {
-          'version': 2,
+          'version': version,
           'nodeId': 'core-target',
           'displayName': 'Mac',
           'addresses': ['http://192.168.1.5:37195'],
@@ -193,6 +198,56 @@ void main() {
     });
     return camera;
   }
+
+  /// Relay and LAN QR invitations share the same device confirmation flow.
+  testWidgets(
+    'relay QR confirms the scanned device without service configuration',
+    (tester) async {
+      final camera = installCamera();
+      final bridge = QrBridge()
+        ..code = 'operit://connect/v3/test-invitation'
+        ..version = 3;
+      String? result;
+      await mount(
+        tester,
+        bridge,
+        platform: TargetPlatform.iOS,
+        onResult: (code) => result = code,
+      );
+      camera.captures.add(
+        BarcodeCapture(barcodes: [Barcode(rawValue: bridge.code)]),
+      );
+      await tester.pumpAndSettle();
+      expect(result, isNull);
+      expect(find.text('Mac'), findsOneWidget);
+      expect(find.byType(TextField), findsNothing);
+      await tester.tap(find.text('确认加入'));
+      await tester.pumpAndSettle();
+      expect(result, bridge.code);
+      expect(find.byType(PeerQrCodeDialog), findsNothing);
+      expect(
+        bridge.calls.where((call) => call == 'inspectPeerConnectionCode'),
+        hasLength(1),
+      );
+      await close(tester, bridge);
+    },
+  );
+
+  /// QR sharing never adds a second relay settings or manual invitation form.
+  testWidgets('relay QR displays only the shared invitation controls', (
+    tester,
+  ) async {
+    final bridge = QrBridge()
+      ..code = 'operit://connect/v3/test-invitation'
+      ..version = 3;
+    await mount(tester, bridge, mode: PeerQrMode.show);
+    expect(find.text('ABCD-EFGH-JKMN'), findsNothing);
+    expect(find.text('wss://relay.example.com'), findsNothing);
+    expect(find.byType(TextField), findsNothing);
+    expect(bridge.calls, ['peerConnectionCode']);
+    expect(find.byType(QrImageView), findsOneWidget);
+    await close(tester, bridge);
+  });
 
   testWidgets('iOS camera scans a QR code and requires confirmation', (
     tester,

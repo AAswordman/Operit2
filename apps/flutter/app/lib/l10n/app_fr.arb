@@ -2597,8 +2597,8 @@
       }
     }
   },
-  "devicePickerEmpty": "Aucun appareil à proximité trouvé",
-  "devicePickerHint": "Connectez les deux appareils au même réseau et activez la découverte sur l'autre appareil.",
+  "devicePickerEmpty": "Aucun appareil disponible",
+  "devicePickerHint": "Choisissez un appareil du réseau local ou du relais, puis saisissez le code affiché sur cet appareil.",
   "devicePickerManual": "Se connecter via une adresse",
   "deviceSpaceMyRequests": "Mes demandes",
   "deviceSpaceMyReviews": "En attente de ma validation",
@@ -2848,7 +2848,7 @@
   "peerQrCameraPermission": "L'accès à la caméra est requis. Autorisez-le dans les paramètres système ou importez une image QR.",
   "peerQrDevice": "Connecter l'appareil",
   "peerQrScanAgain": "Scanner un autre code",
-  "peerQrMethodsHint": "Appareil introuvable ? Connectez-vous avec un code QR.",
+  "peerQrMethodsHint": "Vous pouvez aussi scanner un code QR pour vous connecter et rejoindre l’espace de l’autre appareil.",
   "toolParametersLabel": "Paramètres",
   "toolResultLabel": "Résultat",
   "toolGroupThinkingCount": "{count} réflexion",
@@ -3658,5 +3658,14 @@
   "settingsUsageWeekdayMon": "Lun",
   "settingsUsageWeekdayWed": "Mer",
   "settingsUsageWeekdayFri": "Ven",
-  "settingsUsageWeekdaySun": "Dim"
+  "settingsUsageWeekdaySun": "Dim",
+  "peerRelayReceiving": "Relais",
+  "peerRelayReceivingHint": "Après autorisation du serveur, les appareils ayant le même jeton de groupe apparaissent dans Ajouter un appareil. Effacez l’adresse pour désactiver.",
+  "peerRelayServer": "Adresse du relais",
+  "peerRelayRegistrationToken": "Jeton d’accès au serveur",
+  "peerRelayRegistrationTokenHint": "Fourni par l’administrateur du relais pour autoriser son utilisation. Laissez vide pour conserver le jeton enregistré.",
+  "peerRelayDevice": "Découvert via le relais",
+  "peerRelayDiscoveryToken": "Jeton du groupe de découverte",
+  "peerRelayDiscoveryTokenHint": "Choisissez une valeur. Les appareils ayant la même valeur se découvrent, sans inscription sur le serveur.",
+  "peerRelayDiscoveryTokenInvalid": "Saisissez un jeton de groupe (1 à 256 octets)."
 }

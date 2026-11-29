@@ -4972,11 +4972,11 @@ class AppLocalizationsEn extends AppLocalizations {
   }
 
   @override
-  String get devicePickerEmpty => 'No nearby devices found';
+  String get devicePickerEmpty => 'No connectable devices found';
 
   @override
   String get devicePickerHint =>
-      'Connect both devices to the same network and enable discovery on the other device.';
+      'Select a device on your LAN or relay, then enter the pairing code shown on that device.';
 
   @override
   String get devicePickerManual => 'Connect using an address';
@@ -5395,7 +5395,7 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String get peerQrMethodsHint =>
-      'Can’t find the device? Connect with a QR code.';
+      'You can also scan a QR code to connect and join the other device’s Space.';
 
   @override
   String get toolParametersLabel => 'Parameters';
@@ -7800,4 +7800,35 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String get settingsUsageWeekdaySun => 'Sun';
+
+  @override
+  String get peerRelayReceiving => 'Relay';
+
+  @override
+  String get peerRelayReceivingHint =>
+      'After server authorization, online devices with the same discovery group token appear in Add device. Clear the address to disable.';
+
+  @override
+  String get peerRelayServer => 'Relay address';
+
+  @override
+  String get peerRelayRegistrationToken => 'Server access token';
+
+  @override
+  String get peerRelayRegistrationTokenHint =>
+      'Provided by the relay operator to authorize service use. Leave blank to keep the saved access token for this relay.';
+
+  @override
+  String get peerRelayDevice => 'Discovered through relay';
+
+  @override
+  String get peerRelayDiscoveryToken => 'Discovery group token';
+
+  @override
+  String get peerRelayDiscoveryTokenHint =>
+      'Choose any value. Devices using the same value discover each other; no server registration is needed.';
+
+  @override
+  String get peerRelayDiscoveryTokenInvalid =>
+      'Enter a discovery group token (1–256 bytes).';
 }

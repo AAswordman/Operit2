@@ -548,6 +548,8 @@ const Set<String> _webRuntimeArtifactNames = <String>{
   'browser_system_capabilities.js',
   'browser_file_open.js',
   'browser_http_stream.js',
+  'browser_ice.js',
+  'browser_ice_client.js',
   'terminal_9p.js',
   'operit_runtime_worker.js',
   'runtime_storage_compaction.js',

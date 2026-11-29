@@ -22,11 +22,13 @@ import 'history/WorkspaceBrowserHistorySheet.dart';
 import 'permissions/WorkspaceBrowserPermissionSheet.dart';
 import 'surface/WorkspaceBrowserSurface.dart';
 import 'userscripts/WorkspaceUserscriptSheet.dart';
+import '../WorkspaceArtifactOwner.dart';
 
 class WorkspaceBrowserContent extends StatefulWidget {
   const WorkspaceBrowserContent({
     super.key,
     this.sessionId,
+    this.owner,
     this.initialUrl,
     this.initialUserAgent,
     this.initialHeaders,
@@ -42,6 +44,7 @@ class WorkspaceBrowserContent extends StatefulWidget {
   });
 
   final String? sessionId;
+  final WorkspaceArtifactOwner? owner;
   final String? initialUrl;
   final String? initialUserAgent;
   final Map<String, String>? initialHeaders;
@@ -67,8 +70,9 @@ class WorkspaceBrowserContent extends StatefulWidget {
 }
 
 class _WorkspaceBrowserContentState extends State<WorkspaceBrowserContent> {
-  final WorkspaceBrowserViewStore _sessionStore =
-      WorkspaceBrowserViewStore.instance;
+  /// Resolves the browser client and surface using the artifact's fixed owner.
+  WorkspaceBrowserViewStore get _sessionStore =>
+      WorkspaceBrowserViewStore.forOwner(widget.owner);
   final FocusNode _browserFocusNode = FocusNode();
   final GlobalKey _menuButtonKey = GlobalKey();
   final GlobalKey _zoomButtonKey = GlobalKey();
@@ -80,10 +84,7 @@ class _WorkspaceBrowserContentState extends State<WorkspaceBrowserContent> {
   WorkspaceBrowserTabState? get _activeTab {
     final explicitId = widget.sessionId;
     if (explicitId != null && explicitId.isNotEmpty) {
-      final tab = _sessionStore.tabById(explicitId);
-      if (tab != null) {
-        return tab;
-      }
+      return _sessionStore.tabById(explicitId);
     }
     return _sessionStore.currentTab;
   }

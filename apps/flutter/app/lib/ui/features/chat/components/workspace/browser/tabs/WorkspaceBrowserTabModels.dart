@@ -6,6 +6,7 @@ import 'package:flutter/material.dart';
 import 'package:webview_all/webview_all.dart';
 
 import '../../../../../../../l10n/generated/app_localizations.dart';
+import '../../WorkspaceArtifactOwner.dart';
 
 class WorkspaceBrowserTabState extends ChangeNotifier {
   /// Creates a browser session state owned by the workspace browser host.
@@ -18,11 +19,13 @@ class WorkspaceBrowserTabState extends ChangeNotifier {
     this.localFilePath,
     this.preferredUserAgent,
     this.requestHeaders = const <String, String>{},
+    this.owner,
   }) : _controller = controller,
        url = initialUrl,
        addressText = initialUrl;
 
   final String id;
+  final WorkspaceArtifactOwner? owner;
   final WebViewController? _controller;
   final WorkspaceBrowserSessionCapabilities capabilities;
   final String? localFilePath;

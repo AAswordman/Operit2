@@ -11,6 +11,8 @@ pub mod PluginStorage;
 pub mod HttpServer;
 pub mod PluginSdkIpc;
 pub mod Tcp;
+pub mod Ice;
+pub use Ice::{IceHost, IceSession};
 pub mod TerminalWorkingDirectory;
 pub mod TerminalCommand;
 pub mod TerminalText;

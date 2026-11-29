@@ -1,0 +1,302 @@
+//! Real ICE/STUN, path agreement, relay fallback and ordinary Link framing over both paths.
+use operit_host_api::{HostManager::HostManager, *};
+use operit_host_native_common::{NativeHostRuntimeTaskSchedulerHost, NativeIceHost};
+use operit_host_native_http::NativeHttpHost;
+use operit_link::*;
+use operit_peer_link::*;
+use std::{sync::Arc, time::Duration};
+
+struct Server {
+    url: String,
+    http: tokio::task::JoinHandle<()>,
+    stun: tokio::task::JoinHandle<()>,
+}
+impl Drop for Server {
+    /// Cancels both deployment services when the test exits.
+    fn drop(&mut self) {
+        self.http.abort();
+        self.stun.abort();
+    }
+}
+
+/// Runs a real self-hosted rendezvous and binding responder on the same TCP/UDP port.
+async fn server() -> Server {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    let udp = tokio::net::UdpSocket::bind(address).await.unwrap();
+    let stun = tokio::spawn(async move {
+        operit_relay::stun::serve(udp).await.unwrap();
+    });
+    let http = tokio::spawn(async move {
+        axum::serve(
+            listener,
+            operit_relay::Relay::new(relay_protocol::digest("test", "registration"))
+                .unwrap()
+                .router(),
+        )
+        .await
+        .unwrap();
+    });
+    Server {
+        url: format!("ws://{address}"),
+        http,
+        stun,
+    }
+}
+
+/// Installs production Host networking with a selectable ICE implementation.
+fn host(ice: Option<Arc<dyn IceHost>>) -> Arc<HostManager> {
+    Arc::new(HostManager {
+        webSocketHost: Some(Arc::new(NativeHttpHost::new())),
+        iceHost: ice,
+        hostRuntimeTaskSchedulerHost: Some(Arc::new(NativeHostRuntimeTaskSchedulerHost)),
+        ..Default::default()
+    })
+}
+
+/// Connects through the ordinary relay coordinate and lets both devices agree on the carrier.
+async fn pair(
+    server: &Server,
+    caller: Arc<HostManager>,
+    receiver: Arc<HostManager>,
+) -> (
+    Arc<dyn PeerConnection>,
+    Arc<dyn PeerConnection>,
+    Arc<dyn PeerListener>,
+) {
+    let config = relay_protocol::RelayConfig {
+        server: server.url.clone(),
+        accessToken: relay_protocol::digest("test", "registration"),
+        discoveryToken: "home".into(),
+        receiverKey: relay_protocol::digest("test", "receiver"),
+    };
+    let endpoint = PeerEndpoint {
+        nodeId: "receiver".into(),
+        address: relay_protocol::endpoint(
+            &server.url,
+            &relay_protocol::digest("receiver", &config.receiverKey),
+        )
+        .unwrap(),
+    };
+    let listener = relay::listen(
+        receiver,
+        endpoint.clone(),
+        config.clone(),
+        DEFAULT_MAX_PEER_MESSAGE_BYTES,
+        "Receiver".into(),
+    )
+    .await
+    .unwrap();
+    let link = HostPeerLink::default();
+    let (client, accepted) = tokio::join!(
+        link.connectRelay(
+            caller,
+            PeerEndpoint {
+                nodeId: "caller".into(),
+                address: String::new()
+            },
+            endpoint,
+            &config
+        ),
+        listener.accept(),
+    );
+    (client.unwrap(), accepted.unwrap().unwrap(), listener)
+}
+
+/// Uses binary Link values to test fragmentation, reliability and reverse traffic.
+async fn transfer(client: &Arc<dyn PeerConnection>, receiver: &Arc<dyn PeerConnection>) {
+    let message = PeerMessage::Request(CoreLinkRequest::Call(CoreCallRequest::new(
+        "test",
+        "$test",
+        "echo",
+        CoreValue::Bytes(vec![0xa5; 1024 * 1024].into()),
+    )));
+    let encoded = encodeLink(&message).unwrap();
+    let (sent, received) = tokio::join!(client.send(message), receiver.receive());
+    sent.unwrap();
+    let received = received.unwrap().unwrap();
+    assert_eq!(encoded, encodeLink(&received).unwrap());
+    let (sent, received) = tokio::join!(receiver.send(received), client.receive());
+    sent.unwrap();
+    assert_eq!(encoded, encodeLink(received.unwrap().unwrap()).unwrap());
+}
+
+/// Proves actual UDP ICE carries Link data after a successful coordinated selection.
+#[tokio::test]
+async fn direct_ice_preserves_large_bidirectional_link_messages() {
+    tokio::time::timeout(Duration::from_secs(25), async {
+        let server = server().await;
+        let (caller, receiver, listener) = pair(
+            &server,
+            host(Some(Arc::new(NativeIceHost))),
+            host(Some(Arc::new(NativeIceHost))),
+        )
+        .await;
+        assert!(!caller.usesRelay());
+        assert!(!receiver.usesRelay());
+        transfer(&caller, &receiver).await;
+        caller.close().await;
+        receiver.close().await;
+        listener.close().await;
+    })
+    .await
+    .unwrap();
+}
+
+struct BlockedIce;
+#[async_trait::async_trait]
+impl IceHost for BlockedIce {
+    /// Models a platform/network where UDP session creation is rejected.
+    async fn createSession(
+        &self,
+        _: Vec<String>,
+        _: Option<String>,
+    ) -> HostResult<Arc<dyn IceSession>> {
+        Err(HostError::new("UDP blocked"))
+    }
+}
+
+/// Both ICE-capable endpoints still agree on a relay path when direct setup fails.
+#[tokio::test]
+async fn rejected_direct_setup_uses_existing_relay_without_losing_link_bytes() {
+    tokio::time::timeout(Duration::from_secs(10), async {
+        let server = server().await;
+        let (caller, receiver, listener) = pair(
+            &server,
+            host(Some(Arc::new(BlockedIce))),
+            host(Some(Arc::new(NativeIceHost))),
+        )
+        .await;
+        assert!(caller.usesRelay());
+        assert!(receiver.usesRelay());
+        transfer(&caller, &receiver).await;
+        caller.close().await;
+        receiver.close().await;
+        listener.close().await;
+    })
+    .await
+    .unwrap();
+}
+
+/// A relay-only device receives ordinary Link bytes without any SDP prelude.
+#[tokio::test]
+async fn mixed_capabilities_keep_the_relay_protocol_compatible() {
+    let server = server().await;
+    let (caller, receiver, listener) =
+        pair(&server, host(Some(Arc::new(NativeIceHost))), host(None)).await;
+    assert!(caller.usesRelay());
+    assert!(receiver.usesRelay());
+    transfer(&caller, &receiver).await;
+    caller.close().await;
+    receiver.close().await;
+    listener.close().await;
+}
+
+struct StalledIce;
+struct StalledSession(Arc<dyn IceSession>);
+#[async_trait::async_trait]
+impl IceHost for StalledIce {
+    /// Supplies real candidates while modeling a connectivity check that never completes.
+    async fn createSession(
+        &self,
+        urls: Vec<String>,
+        offer: Option<String>,
+    ) -> HostResult<Arc<dyn IceSession>> {
+        Ok(Arc::new(StalledSession(
+            NativeIceHost.createSession(urls, offer).await?,
+        )))
+    }
+}
+#[async_trait::async_trait]
+impl IceSession for StalledSession {
+    /// Preserves real SDP so setup reaches the connectivity deadline.
+    async fn localDescription(&self) -> HostResult<String> {
+        self.0.localDescription().await
+    }
+    /// Installs the answer on the underlying real session.
+    async fn setRemoteDescription(&self, value: String) -> HostResult<()> {
+        self.0.setRemoteDescription(value).await
+    }
+    /// Models a network whose direct connectivity checks never become ready.
+    async fn waitOpen(&self) -> HostResult<()> {
+        std::future::pending().await
+    }
+}
+#[async_trait::async_trait]
+impl TcpConnection for StalledSession {
+    /// Delegates byte writes to the actual data channel.
+    async fn write(&self, bytes: &[u8]) -> HostResult<()> {
+        self.0.write(bytes).await
+    }
+    /// Delegates cancellation-safe reads to the actual data channel.
+    async fn read(&self) -> HostResult<Option<Vec<u8>>> {
+        self.0.read().await
+    }
+    /// Ensures timed-out attempts release their OS resources.
+    async fn close(&self) {
+        self.0.close().await;
+    }
+}
+
+/// A timeout after SDP exchange selects relay even when the receiver's direct channel is ready.
+#[tokio::test]
+async fn stalled_connectivity_checks_commit_relay_on_both_sides() {
+    tokio::time::timeout(Duration::from_secs(15), async {
+        let server = server().await;
+        let (caller, receiver, listener) = pair(
+            &server,
+            host(Some(Arc::new(StalledIce))),
+            host(Some(Arc::new(NativeIceHost))),
+        )
+        .await;
+        assert!(caller.usesRelay());
+        assert!(receiver.usesRelay());
+        transfer(&caller, &receiver).await;
+        caller.close().await;
+        receiver.close().await;
+        listener.close().await;
+    })
+    .await
+    .unwrap();
+}
+
+/// Receiver-side ICE failure also selects relay after the caller has already allocated candidates.
+#[tokio::test]
+async fn receiver_ice_failure_is_acknowledged_before_relay_link_framing() {
+    tokio::time::timeout(Duration::from_secs(10), async {
+        let server = server().await;
+        let (caller, receiver, listener) = pair(
+            &server,
+            host(Some(Arc::new(NativeIceHost))),
+            host(Some(Arc::new(BlockedIce))),
+        )
+        .await;
+        assert!(caller.usesRelay());
+        assert!(receiver.usesRelay());
+        transfer(&caller, &receiver).await;
+        caller.close().await;
+        receiver.close().await;
+        listener.close().await;
+    })
+    .await
+    .unwrap();
+}
+
+/// Receiver readiness can veto direct selection without letting either side emit direct Link bytes.
+#[tokio::test]
+async fn receiver_readiness_timeout_commits_relay_even_after_caller_is_ready() {
+    tokio::time::timeout(Duration::from_secs(15), async {
+        let server = server().await;
+        let (caller, receiver, listener) = pair(
+            &server,
+            host(Some(Arc::new(NativeIceHost))),
+            host(Some(Arc::new(StalledIce))),
+        ).await;
+        assert!(caller.usesRelay());
+        assert!(receiver.usesRelay());
+        transfer(&caller, &receiver).await;
+        caller.close().await;
+        receiver.close().await;
+        listener.close().await;
+    }).await.unwrap();
+}

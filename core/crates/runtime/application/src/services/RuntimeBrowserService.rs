@@ -92,6 +92,7 @@ pub struct RuntimeBrowserStreamEvent {
 }
 
 /// Facade over owner-host browser sessions and their Link event streams.
+#[derive(Clone)]
 pub struct RuntimeBrowserService {
     browserSessionHost: Arc<dyn BrowserSessionHost>,
 }
@@ -254,125 +255,169 @@ impl RuntimeBrowserService {
 
     /// Lists browser sessions currently owned by the owner host.
     #[allow(non_snake_case)]
-    pub async fn listBrowserSessions(&self) -> Result<Vec<RuntimeBrowserSessionInfo>, String> {
-        self.browserSessionHost
-            .listBrowserSessions()
-            .await
-            .map(runtime_browser_session_infos)
-            .map_err(|error| error.message)
+    #[operit_route_macros::operit_core_route(target = targetNodeId, permission = "target:runtime.execute")]
+    pub fn listBrowserSessions(
+        &self,
+        targetNodeId: Option<String>,
+    ) -> impl std::future::Future<Output = Result<Vec<RuntimeBrowserSessionInfo>, String>> + 'static
+    {
+        let _ = targetNodeId;
+        let service = self.clone();
+        async move {
+            service
+                .browserSessionHost
+                .listBrowserSessions()
+                .await
+                .map(runtime_browser_session_infos)
+                .map_err(|error| error.message)
+        }
     }
 
     /// Creates a browser session on the owner host.
     #[allow(non_snake_case)]
-    pub async fn createBrowserSession(
+    #[operit_route_macros::operit_core_route(target = targetNodeId, permission = "target:runtime.execute")]
+    pub fn createBrowserSession(
         &self,
         initialUrl: String,
         userAgent: Option<String>,
         headers: BTreeMap<String, String>,
-    ) -> Result<RuntimeBrowserSessionInfo, String> {
-        let session = self
-            .browserSessionHost
-            .createBrowserSession(&initialUrl, userAgent.as_deref(), headers)
-            .await
-            .map(runtime_browser_session_info)
-            .map_err(|error| error.message)?;
-        browser_event_stream(&session.sessionId);
-        publish_browser_event(RuntimeBrowserSessionEvent {
-            sessionId: session.sessionId.clone(),
-            eventType: "created".to_string(),
-            session: Some(session.clone()),
-            resultJson: String::new(),
-            frameData: Vec::new(),
-            frameCodec: None,
-            frameWidth: None,
-            frameHeight: None,
-            error: None,
-        })?;
-        Ok(session)
+        targetNodeId: Option<String>,
+    ) -> impl std::future::Future<Output = Result<RuntimeBrowserSessionInfo, String>> + 'static
+    {
+        let _ = targetNodeId;
+        let service = self.clone();
+        async move {
+            let session = service
+                .browserSessionHost
+                .createBrowserSession(&initialUrl, userAgent.as_deref(), headers)
+                .await
+                .map(runtime_browser_session_info)
+                .map_err(|error| error.message)?;
+            browser_event_stream(&session.sessionId);
+            publish_browser_event(RuntimeBrowserSessionEvent {
+                sessionId: session.sessionId.clone(),
+                eventType: "created".to_string(),
+                session: Some(session.clone()),
+                resultJson: String::new(),
+                frameData: Vec::new(),
+                frameCodec: None,
+                frameWidth: None,
+                frameHeight: None,
+                error: None,
+            })?;
+            Ok(session)
+        }
     }
 
     /// Updates browser session metadata on the owner host.
     #[allow(non_snake_case)]
-    pub async fn updateBrowserSession(
+    #[operit_route_macros::operit_core_route(target = targetNodeId, permission = "target:runtime.execute")]
+    pub fn updateBrowserSession(
         &self,
         sessionId: String,
         userAgent: Option<String>,
         headers: BTreeMap<String, String>,
-    ) -> Result<RuntimeBrowserSessionInfo, String> {
-        self.browserSessionHost
-            .updateBrowserSession(&sessionId, userAgent.as_deref(), headers)
-            .await
-            .map(runtime_browser_session_info)
-            .map_err(|error| error.message)
+        targetNodeId: Option<String>,
+    ) -> impl std::future::Future<Output = Result<RuntimeBrowserSessionInfo, String>> + 'static
+    {
+        let _ = targetNodeId;
+        let service = self.clone();
+        async move {
+            service
+                .browserSessionHost
+                .updateBrowserSession(&sessionId, userAgent.as_deref(), headers)
+                .await
+                .map(runtime_browser_session_info)
+                .map_err(|error| error.message)
+        }
     }
 
     /// Returns the shared event stream used by an attached browser controller.
     #[allow(non_snake_case)]
-    pub fn browserSessionEvents(&self, sessionId: String) -> RuntimeBrowserEventStream {
+    #[operit_route_macros::operit_core_route(target = targetNodeId, permission = "target:runtime.execute", stream)]
+    pub fn browserSessionEvents(
+        &self,
+        sessionId: String,
+        targetNodeId: Option<String>,
+    ) -> RuntimeBrowserEventStream {
+        let _ = targetNodeId;
         RuntimeBrowserEventStream::new(browser_event_stream(&sessionId))
     }
 
     /// Submits one semantic browser command to the owner host.
     #[allow(non_snake_case)]
-    pub async fn submitBrowserCommand(
+    #[operit_route_macros::operit_core_route(target = targetNodeId, permission = "target:runtime.execute")]
+    pub fn submitBrowserCommand(
         &self,
         command: RuntimeBrowserCommand,
-    ) -> Result<RuntimeBrowserCommandResult, String> {
-        let startedAtMillis = currentTimeMillis();
-        let log_context = (command.action != BROWSER_RUNTIME_INTERACTION_ACTION)
-            .then(|| (command.action.clone(), command.sessionId.clone()));
-        if let Some((action, session_id)) = log_context.as_ref() {
-            AppLogger::v_with_level(
-                BROWSER_RUNTIME_LOG_TAG,
-                &format!("command start action={} session={:?}", action, session_id),
-                operit_util::AppLogger::VERBOSE_LEVEL_3,
-            );
+        targetNodeId: Option<String>,
+    ) -> impl std::future::Future<Output = Result<RuntimeBrowserCommandResult, String>> + 'static
+    {
+        let _ = targetNodeId;
+        let service = self.clone();
+        async move {
+            let startedAtMillis = currentTimeMillis();
+            let log_context = (command.action != BROWSER_RUNTIME_INTERACTION_ACTION)
+                .then(|| (command.action.clone(), command.sessionId.clone()));
+            if let Some((action, session_id)) = log_context.as_ref() {
+                AppLogger::v_with_level(
+                    BROWSER_RUNTIME_LOG_TAG,
+                    &format!("command start action={} session={:?}", action, session_id),
+                    operit_util::AppLogger::VERBOSE_LEVEL_3,
+                );
+            }
+            let result = service
+                .browserSessionHost
+                .submitBrowserCommand(host_browser_session_command(command))
+                .await
+                .map(runtime_browser_command_result)
+                .map_err(|error| error.message)?;
+            if let Some((action, session_id)) = log_context.as_ref() {
+                AppLogger::v_with_level(
+                    BROWSER_RUNTIME_LOG_TAG,
+                    &format!(
+                        "command done action={} session={:?} elapsedMs={}",
+                        action,
+                        session_id,
+                        currentTimeMillis() - startedAtMillis
+                    ),
+                    operit_util::AppLogger::VERBOSE_LEVEL_3,
+                );
+            }
+            Ok(result)
         }
-        let result = self
-            .browserSessionHost
-            .submitBrowserCommand(host_browser_session_command(command))
-            .await
-            .map(runtime_browser_command_result)
-            .map_err(|error| error.message)?;
-        if let Some((action, session_id)) = log_context.as_ref() {
-            AppLogger::v_with_level(
-                BROWSER_RUNTIME_LOG_TAG,
-                &format!(
-                    "command done action={} session={:?} elapsedMs={}",
-                    action,
-                    session_id,
-                    currentTimeMillis() - startedAtMillis
-                ),
-                operit_util::AppLogger::VERBOSE_LEVEL_3,
-            );
-        }
-        Ok(result)
     }
 
     /// Applies ordered compositor interactions supplied by one caller-owned input stream.
     #[allow(non_snake_case)]
-    pub async fn submitBrowserInteractions(
+    #[operit_route_macros::operit_core_route(target = targetNodeId, permission = "target:runtime.execute")]
+    pub fn submitBrowserInteractions(
         &self,
-        mut commands: ReverseStream<RuntimeBrowserCommand>,
-    ) -> Result<(), String> {
-        let mut interactionError = None;
-        while let Some(command) = commands.recv().await {
-            if interactionError.is_some() {
-                continue;
+        mut commands: ReverseStream<crate::services::RuntimeBrowserService::RuntimeBrowserCommand>,
+        targetNodeId: Option<String>,
+    ) -> impl std::future::Future<Output = Result<(), String>> + 'static {
+        let _ = targetNodeId;
+        let service = self.clone();
+        async move {
+            let mut interactionError = None;
+            while let Some(command) = commands.recv().await {
+                if interactionError.is_some() {
+                    continue;
+                }
+                if command.action != BROWSER_RUNTIME_INTERACTION_ACTION {
+                    interactionError = Some(
+                        "browser interaction stream received a non-interaction command".to_string(),
+                    );
+                    continue;
+                }
+                if let Err(error) = service.submitBrowserCommand(command, None).await {
+                    interactionError = Some(error);
+                }
             }
-            if command.action != BROWSER_RUNTIME_INTERACTION_ACTION {
-                interactionError = Some(
-                    "browser interaction stream received a non-interaction command".to_string(),
-                );
-                continue;
+            match interactionError {
+                Some(error) => Err(error),
+                None => Ok(()),
             }
-            if let Err(error) = self.submitBrowserCommand(command).await {
-                interactionError = Some(error);
-            }
-        }
-        match interactionError {
-            Some(error) => Err(error),
-            None => Ok(()),
         }
     }
 
@@ -400,31 +445,40 @@ impl RuntimeBrowserService {
 
     /// Explicitly closes a browser session on the owner host.
     #[allow(non_snake_case)]
-    pub async fn closeBrowserSession(&self, sessionId: String) -> Result<(), String> {
-        let result = self
-            .browserSessionHost
-            .closeBrowserSession(&sessionId)
-            .await
-            .map(runtime_browser_command_result)
-            .map_err(|error| error.message)?;
-        publish_browser_event(RuntimeBrowserSessionEvent {
-            sessionId: sessionId.clone(),
-            eventType: "closed".to_string(),
-            session: result.session,
-            resultJson: result.resultJson,
-            frameData: Vec::new(),
-            frameCodec: None,
-            frameWidth: None,
-            frameHeight: None,
-            error: result.error,
-        })?;
-        let stream = browser_event_streams()
-            .lock()
-            .expect("browser event streams mutex poisoned")
-            .remove(&sessionId);
-        if let Some(stream) = stream {
-            stream.close();
+    #[operit_route_macros::operit_core_route(target = targetNodeId, permission = "target:runtime.execute")]
+    pub fn closeBrowserSession(
+        &self,
+        sessionId: String,
+        targetNodeId: Option<String>,
+    ) -> impl std::future::Future<Output = Result<(), String>> + 'static {
+        let _ = targetNodeId;
+        let service = self.clone();
+        async move {
+            let result = service
+                .browserSessionHost
+                .closeBrowserSession(&sessionId)
+                .await
+                .map(runtime_browser_command_result)
+                .map_err(|error| error.message)?;
+            publish_browser_event(RuntimeBrowserSessionEvent {
+                sessionId: sessionId.clone(),
+                eventType: "closed".to_string(),
+                session: result.session,
+                resultJson: result.resultJson,
+                frameData: Vec::new(),
+                frameCodec: None,
+                frameWidth: None,
+                frameHeight: None,
+                error: result.error,
+            })?;
+            let stream = browser_event_streams()
+                .lock()
+                .expect("browser event streams mutex poisoned")
+                .remove(&sessionId);
+            if let Some(stream) = stream {
+                stream.close();
+            }
+            Ok(())
         }
-        Ok(())
     }
 }

@@ -62,6 +62,7 @@ pub fn createRuntimeHostManager(
     hostManager.httpHost = Some(Arc::new(IosHttpHost::new()));
     hostManager.httpServerHost = Some(Arc::new(operit_host_native_common::NativeHttpServerHost));
     hostManager.tcpHost = Some(Arc::new(operit_host_native_common::NativeTcpHost));
+    hostManager.iceHost = Some(Arc::new(operit_host_native_common::NativeIceHost));
     hostManager.serialPortHost = Some(Arc::new(IosSerialPortHost));
     hostManager.webSocketHost = Some(Arc::new(IosHttpHost::new()));
     hostManager.managedRuntimeHost = Some(managedRuntimeHost);

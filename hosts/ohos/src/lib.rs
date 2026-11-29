@@ -82,6 +82,7 @@ pub fn createRuntimeHostManager(
     context.httpHost = Some(Arc::new(OhosHttpHost::new()));
     context.httpServerHost = Some(Arc::new(operit_host_native_common::NativeHttpServerHost));
     context.tcpHost = Some(Arc::new(operit_host_native_common::NativeTcpHost));
+    context.iceHost = Some(Arc::new(operit_host_native_common::NativeIceHost));
     context.serialPortHost = Some(Arc::new(operit_host_native_common::NativeSerialPortHost));
     context.webSocketHost = Some(Arc::new(OhosHttpHost::new()));
     context.managedRuntimeHost = Some(managedRuntimeHost);

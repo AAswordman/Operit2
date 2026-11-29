@@ -55,6 +55,8 @@ pub mod Tcp;
     not(any(target_os = "espidf", target_arch = "wasm32"))
 ))]
 pub use Tcp::NativeTcpHost;
+#[cfg(all(feature = "tcp", not(any(target_os = "espidf", target_arch = "wasm32"))))]
+pub use operit_host_native_ice::NativeIceHost;
 
 #[cfg(not(any(target_os = "espidf", target_arch = "wasm32")))]
 pub use operit_host_native_scheduler::{

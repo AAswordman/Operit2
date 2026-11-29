@@ -15,7 +15,7 @@ http = ["dep:operit-host-native-http"]
 scheduler = ["operit-host-native-scheduler/javascript"]
 storage = ["dep:operit-host-native-storage"]
 terminal = ["dep:operit-host-native-terminal"]
-tcp = ["dep:async-trait", "dep:tokio"]
+tcp = ["dep:async-trait", "dep:tokio", "dep:operit-host-native-ice"]
 serial = ["dep:async-trait", "dep:tokio", "dep:serial2", "dep:libc", "dep:windows-sys"]
 
 [dependencies]
@@ -38,6 +38,7 @@ serial2 = { version = "0.2.37", features = ["unix"], optional = true }
 libc = { version = "0.2", optional = true }
 [target.'cfg(not(any(target_os = "espidf", target_arch = "wasm32")))'.dependencies]
 operit-host-native-scheduler = { path = "../operit-host-native-scheduler", default-features = false }
+operit-host-native-ice = { path = "../operit-host-native-ice", optional = true }
 async-trait = { version = "0.1", optional = true }
 tokio = { version = "1", features = ["io-util", "macros", "rt", "net", "sync", "time"], optional = true }
 

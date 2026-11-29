@@ -98,6 +98,9 @@ class _PeerListenerSettingsState extends State<PeerListenerSettings> {
   final _directoryUrl = TextEditingController();
   final _groupKey = TextEditingController();
   final _discoveryPort = TextEditingController();
+  final _relayServer = TextEditingController();
+  final _relayToken = TextEditingController();
+  final _relayDiscoveryToken = TextEditingController();
   Set<PeerTransport> _transports = {};
   PeerListenerCapabilities? _capabilities;
   PeerHostPortMode? _portMode;
@@ -123,6 +126,9 @@ class _PeerListenerSettingsState extends State<PeerListenerSettings> {
     _directoryUrl.dispose();
     _groupKey.dispose();
     _discoveryPort.dispose();
+    _relayServer.dispose();
+    _relayToken.dispose();
+    _relayDiscoveryToken.dispose();
     super.dispose();
   }
 
@@ -142,11 +148,17 @@ class _PeerListenerSettingsState extends State<PeerListenerSettings> {
       final capabilities = await widget.clients.server.runtimeRemoteLinkService
           .listenerCapabilities();
       final discovery = config.discovery;
+      final relayServer = await widget.clients.server.runtimeRemoteLinkService
+          .relayServer();
+      final relayDiscoveryToken = await widget.clients.server.runtimeRemoteLinkService
+          .relayDiscoveryToken();
       if (!mounted) return;
       setState(() {
         _directoryUrl.text = discovery?.directoryUrl ?? '';
         _groupKey.text = discovery?.groupKey ?? '';
         _discoveryPort.text = (discovery?.listenPort ?? 37196).toString();
+        _relayServer.text = relayServer;
+        _relayDiscoveryToken.text = relayDiscoveryToken;
         _capabilities = capabilities;
         _updateFields(config);
         _loaded = true;
@@ -165,6 +177,11 @@ class _PeerListenerSettingsState extends State<PeerListenerSettings> {
   Future<bool> _apply() async {
     if (_busy || !_loaded || !widget.enabled) return false;
     final l10n = AppLocalizations.of(context)!;
+    if (_relayServer.text.trim().isNotEmpty &&
+        (_relayDiscoveryToken.text.isEmpty || utf8.encode(_relayDiscoveryToken.text).length > 256)) {
+      setState(() => _error = l10n.peerRelayDiscoveryTokenInvalid);
+      return false;
+    }
     final discoverable = _discoverable;
     final activeTransports = _transports.where(_supports).toList();
     final activeDiscovery =
@@ -232,8 +249,16 @@ class _PeerListenerSettingsState extends State<PeerListenerSettings> {
       );
       await service.stopListening();
       await service.saveLocalHostConfig(config: config);
+      await service.configureRelay(
+        server: _relayServer.text.trim(),
+        accessToken: _relayToken.text.trim(),
+        discoveryToken: _relayDiscoveryToken.text,
+      );
+      _relayToken.clear();
       if (mounted) setState(() => _updateFields(config));
-      if (activeTransports.isNotEmpty || discovery != null) {
+      if (activeTransports.isNotEmpty ||
+          discovery != null ||
+          _relayServer.text.trim().isNotEmpty) {
         await service.startListening(transports: activeTransports);
       }
       final applied = await service.localHostConfig();
@@ -308,6 +333,55 @@ class _PeerListenerSettingsState extends State<PeerListenerSettings> {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
+        ExpansionTile(
+          tilePadding: EdgeInsets.zero,
+          title: Text(l10n.peerRelayReceiving),
+          subtitle: Text(l10n.peerRelayReceivingHint),
+          children: [
+            const SizedBox(height: 12),
+            TextField(
+              key: const ValueKey('peer-relay-server'),
+              controller: _relayServer,
+              enabled: enabled,
+              keyboardType: TextInputType.url,
+              decoration: InputDecoration(
+                labelText: l10n.peerRelayServer,
+                hintText: '192.0.2.1:37197',
+                border: const OutlineInputBorder(),
+              ),
+            ),
+            const SizedBox(height: 12),
+            TextField(
+              key: const ValueKey('peer-relay-token'),
+              controller: _relayToken,
+              enabled: enabled,
+              obscureText: true,
+              autocorrect: false,
+              enableSuggestions: false,
+              decoration: InputDecoration(
+                labelText: l10n.peerRelayRegistrationToken,
+                helperText: l10n.peerRelayRegistrationTokenHint,
+                helperMaxLines: 3,
+                border: const OutlineInputBorder(),
+              ),
+            ),
+            const SizedBox(height: 12),
+            TextField(
+              key: const ValueKey('peer-relay-discovery-token'),
+              controller: _relayDiscoveryToken,
+              enabled: enabled,
+              autocorrect: false,
+              enableSuggestions: false,
+              decoration: InputDecoration(
+                labelText: l10n.peerRelayDiscoveryToken,
+                helperText: l10n.peerRelayDiscoveryTokenHint,
+                helperMaxLines: 3,
+                border: const OutlineInputBorder(),
+              ),
+            ),
+            const SizedBox(height: 12),
+          ],
+        ),
         SwitchListTile(
           contentPadding: EdgeInsets.zero,
           dense: true,

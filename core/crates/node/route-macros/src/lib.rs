@@ -10,6 +10,7 @@ struct CoreRouteArguments {
     binding: Ident,
     permission: LitStr,
     sdk: bool,
+    stream: bool,
 }
 
 impl Parse for CoreRouteArguments {
@@ -19,6 +20,7 @@ impl Parse for CoreRouteArguments {
         let mut target = None;
         let mut permission = None;
         let mut sdk = false;
+        let mut stream = false;
         let mut create_binding = None;
         while !input.is_empty() {
             let name: Ident = input.parse()?;
@@ -36,10 +38,12 @@ impl Parse for CoreRouteArguments {
                 create_binding = Some(input.parse::<LitStr>()?);
             } else if name == "sdk" {
                 sdk = true;
+            } else if name == "stream" {
+                stream = true;
             } else {
                 return Err(Error::new(
                     name.span(),
-                    "expected `binding = argument`, `target = argument`, `permission = \"scope:capability\"`, or `sdk`",
+                    "expected `binding = argument`, `target = argument`, `permission = \"scope:capability\"`, `create_binding = \"capability\"`, `stream`, or `sdk`",
                 ));
             }
             if input.peek(Token![,]) {
@@ -66,6 +70,7 @@ impl Parse for CoreRouteArguments {
             binding,
             permission,
             sdk,
+            stream,
         })
     }
 }
@@ -232,6 +237,7 @@ fn expand_core_route(
     arguments: CoreRouteArguments,
     mut function: ImplItemFn,
 ) -> syn::Result<proc_macro2::TokenStream> {
+    let event_stream = arguments.stream;
     if let Some(output) = owned_future_output(&function.sig.output).cloned() {
         return expand_owned_core_route(arguments, function, output);
     }
@@ -445,6 +451,7 @@ fn expand_core_route(
         &call_helper_name,
         &watch_snapshot_helper_name,
         &watch_helper_name,
+        event_stream,
     ) };
 
     function.sig = local_signature.clone();
@@ -483,6 +490,7 @@ fn render_route_helpers(
     call_helper_name: &Ident,
     watch_snapshot_helper_name: &Ident,
     watch_helper_name: &Ident,
+    event_stream: bool,
 ) -> proc_macro2::TokenStream {
     let argument_specs = function
         .sig
@@ -529,6 +537,28 @@ fn render_route_helpers(
     } else {
         quote! { self.#local_name(#(#call_arguments),*) }
     };
+    if event_stream {
+        return quote! {
+            /// Rejects snapshots for an ordered event source without a current value.
+            #[doc(hidden)]
+            pub async fn #watch_snapshot_helper_name(
+                &mut self, _request: &operit_link::CoreWatchRequest,
+            ) -> Result<operit_link::CoreValue, operit_link::CoreLinkError> {
+                Err(operit_link::CoreLinkError::new("EVENT_STREAM_HAS_NO_SNAPSHOT", "Event streams require a watch"))
+            }
+
+            /// Opens the annotated local event source through the shared Link stream adapter.
+            #[doc(hidden)]
+            pub async fn #watch_helper_name(
+                &mut self, request: operit_link::CoreWatchRequest,
+                _attachmentAdopter: std::sync::Arc<dyn Fn(Vec<operit_link::CoreStreamAttachment>) + Send + Sync>,
+            ) -> Result<operit_link::CoreEventStream, operit_link::CoreLinkError> {
+                let mut __core_args = operit_rslink_runtime::object_args(request.args.clone())?;
+                #(#decode_statements)*
+                Ok(operit_rslink_runtime::core_json_event_stream(#call_expression, request))
+            }
+        };
+    }
     let return_encoding = render_return_encoding(&function.sig.output);
     let is_state_flow = return_type_is_state_flow(&function.sig.output);
     let call_helper_body = quote! {

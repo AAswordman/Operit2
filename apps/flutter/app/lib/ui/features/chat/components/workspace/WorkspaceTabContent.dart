@@ -15,6 +15,7 @@ import 'WorkspaceFilePreviewContent.dart';
 import 'WorkspaceHomeContent.dart';
 import 'WorkspaceOverviewModels.dart';
 import 'WorkspaceTabModels.dart';
+import 'WorkspaceArtifactOwner.dart';
 import 'browser/WorkspaceBrowserViewStore.dart';
 import 'terminal/WorkspaceTerminalContent.dart';
 import 'terminal/WorkspaceTerminalSessions.dart';
@@ -97,6 +98,7 @@ class WorkspaceTabContent extends StatelessWidget {
   final VoidCallback onOpenTerminalSessions;
   final VoidCallback onOpenBrowserSessions;
   final void Function({
+    WorkspaceArtifactOwner? owner,
     String? url,
     String? localFilePath,
     String? workspaceHtmlPath,
@@ -105,7 +107,7 @@ class WorkspaceTabContent extends StatelessWidget {
   final ValueChanged<WorkspaceTerminalSessionInfo>? onSelectTerminalSession;
   final ValueChanged<WorkspaceTerminalSessionInfo>? onCloseTerminalSession;
   final ValueChanged<WorkspaceBrowserTabState>? onSelectBrowserTab;
-  final ValueChanged<String>? onCloseBrowserSession;
+  final ValueChanged<WorkspaceBrowserTabState>? onCloseBrowserSession;
   final VoidCallback onCloseCurrentTab;
   final VoidCallback onOpenWorkspaceCreator;
   final Future<void> Function(String workspace) onBindWorkspace;
@@ -198,12 +200,14 @@ class WorkspaceTabContent extends StatelessWidget {
           );
         }
         return WorkspaceTerminalContent(
+          owner: tab.owner,
           sessionId: sessionId,
           terminalType: terminalType,
           workingDir: tab.terminalWorkingDir ?? '',
         );
       case WorkspaceTabKind.browser:
         return WorkspaceBrowserContent(
+          owner: tab.owner,
           sessionId: tab.browserSessionId,
           workspacePath: workspacePath,
           initialUrl: tab.url,
@@ -215,7 +219,13 @@ class WorkspaceTabContent extends StatelessWidget {
           onReadWorkspaceFileBytes: onReadWorkspaceFileBytes,
           onWriteWorkspaceFileBytes: onWriteWorkspaceFileBytes,
           onOpenWorkspaceFile: onOpenWorkspaceFile,
-          onOpenBrowserTab: onOpenBrowser,
+          onOpenBrowserTab: ({url, localFilePath, workspaceHtmlPath}) =>
+              onOpenBrowser(
+                owner: tab.owner,
+                url: url,
+                localFilePath: localFilePath,
+                workspaceHtmlPath: workspaceHtmlPath,
+              ),
           onCloseRequested: onCloseCurrentTab,
         );
       case WorkspaceTabKind.webVisit:
@@ -227,9 +237,7 @@ class WorkspaceTabContent extends StatelessWidget {
             subtitle: 'visit_web 请求未指定。',
           );
         }
-        return WorkspaceWebVisitContent(
-          request: request,
-        );
+        return WorkspaceWebVisitContent(request: request);
       case WorkspaceTabKind.filePreview:
         if (tab.pluginPresentation case final presentation?) {
           return PluginWorkspacePageHost(

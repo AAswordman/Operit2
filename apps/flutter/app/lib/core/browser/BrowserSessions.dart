@@ -25,12 +25,14 @@ class _BrowserSurfaceInteraction {
 class BrowserSessions {
   /// Creates a Core-only browser session client.
   BrowserSessions({
+    this.targetNodeId,
     GeneratedCoreProxyClients clients = const GeneratedCoreProxyClients(
       ProxyCoreRuntimeBridge(),
     ),
   }) : _clients = clients;
 
   final GeneratedCoreProxyClients _clients;
+  final String? targetNodeId;
   StreamController<RuntimeBrowserCommand>? _interactionInput;
   final Queue<_BrowserSurfaceInteraction> _orderedInteractions =
       Queue<_BrowserSurfaceInteraction>();
@@ -42,7 +44,7 @@ class BrowserSessions {
 
   /// Lists sessions owned by the runtime app browser host.
   Future<List<RuntimeBrowserSessionInfo>> listSessions() {
-    return _browser.listBrowserSessions();
+    return _browser.listBrowserSessions(targetNodeId: targetNodeId);
   }
 
   /// Creates a session in the runtime app browser host.
@@ -52,6 +54,7 @@ class BrowserSessions {
     Map<String, String> headers = const <String, String>{},
   }) {
     return _browser.createBrowserSession(
+      targetNodeId: targetNodeId,
       initialUrl: initialUrl,
       userAgent: userAgent,
       headers: headers,
@@ -65,6 +68,7 @@ class BrowserSessions {
     Map<String, String> headers = const <String, String>{},
   }) {
     return _browser.updateBrowserSession(
+      targetNodeId: targetNodeId,
       sessionId: sessionId,
       userAgent: userAgent,
       headers: headers,
@@ -85,7 +89,10 @@ class BrowserSessions {
 
   /// Watches semantic state and surface events for one browser session.
   Stream<BrowserSessionEvent> watchEvents(String sessionId) {
-    return _browser.browserSessionEvents(sessionId: sessionId);
+    return _browser.browserSessionEvents(
+      sessionId: sessionId,
+      targetNodeId: targetNodeId,
+    );
   }
 
   /// Activates one owner browser session.
@@ -173,7 +180,10 @@ class BrowserSessions {
 
   /// Closes one owner browser session through Core.
   Future<void> close(String sessionId) {
-    return _browser.closeBrowserSession(sessionId: sessionId);
+    return _browser.closeBrowserSession(
+      sessionId: sessionId,
+      targetNodeId: targetNodeId,
+    );
   }
 
   /// Submits a complete typed browser command through Core Link.
@@ -185,6 +195,7 @@ class BrowserSessions {
     String payloadJson = '',
   }) async {
     final result = await _browser.submitBrowserCommand(
+      targetNodeId: targetNodeId,
       command: RuntimeBrowserCommand(
         action: action,
         sessionId: sessionId,
@@ -211,7 +222,12 @@ class BrowserSessions {
       return current;
     }
     final input = StreamController<RuntimeBrowserCommand>();
-    unawaited(_browser.submitBrowserInteractions(commands: input.stream));
+    unawaited(
+      _browser.submitBrowserInteractions(
+        commands: input.stream,
+        targetNodeId: targetNodeId,
+      ),
+    );
     _interactionInput = input;
     return input;
   }

@@ -7,7 +7,16 @@ use operit_host_api::ServiceDiscovery::{DiscoveredService, DiscoverySubscription
 pub(super) struct DiscoveryState {
     pub(super) records: Mutex<BTreeMap<String, CachedService>>,
     pub(super) directory: directory::Directory,
+    relay: Mutex<Option<RelayDiscovery>>,
 }
+/// A complete relay directory snapshot scoped to its private configuration and monotonic lease.
+struct RelayDiscovery {
+    scope: String,
+    expires: u64,
+    peers: Vec<DiscoveredPeer>,
+}
+const RELAY_DISCOVERY_LEASE_MS: u64 = 30_000;
+
 pub(super) struct CachedService {
     records: Vec<DiscoveredService>,
     pub(super) expires: Option<u64>,
@@ -43,10 +52,48 @@ impl HostRuntimePeerService {
         }
         Ok(config)
     }
-    pub(super) fn needsDirectoryRefresh(&self) -> bool {
-        self.directoryConfig()
-            .is_ok_and(|config| config.is_some_and(|config| !config.directoryUrl.is_empty()))
+    /// Keeps configured remote sources refreshed independently of LAN discovery availability.
+    pub(super) fn needsRemoteDiscoveryRefresh(&self) -> bool {
+        self.state.store.relayConfig().is_ok_and(|config| config.is_some())
+            || self.directoryConfig().is_ok_and(|config| config.is_some_and(|config| !config.directoryUrl.is_empty()))
     }
+    /// Binds a snapshot to the exact server, token and receiving identity that produced it.
+    fn relayDiscoveryScope(config: &operit_peer_link::relay_protocol::RelayConfig) -> String {
+        operit_peer_link::relay_protocol::digest("discovery-scope", &format!("{}\0{}\0{}\0{}", config.server, config.accessToken, config.receiverKey, config.discoveryToken))
+    }
+
+    /// Returns unexpired route hints for paired and unpaired devices without trusting advertised identities.
+    pub(super) fn relayDiscoveryPeers(&self) -> Vec<DiscoveredPeer> {
+        let config = self.state.store.relayConfig().ok().flatten();
+        let now = self.discoveryNow().ok();
+        let mut snapshot = self.state.discovery.relay.lock().unwrap_or_else(|p| p.into_inner());
+        match (&*snapshot, config, now) {
+            (Some(known), Some(config), Some(now)) if known.scope == Self::relayDiscoveryScope(&config) && known.expires > now => known.peers.clone(),
+            _ => { snapshot.take(); Vec::new() },
+        }
+    }
+
+    /// Refreshes relay candidates for the same manual and automatic reconnection consumers as LAN discovery.
+    async fn refreshRelayDiscovery(&self, timeoutMs: u64) -> Result<bool, CoreLinkError> {
+        let Some(config) = self.state.store.relayConfig().map_err(error)? else {
+            self.state.discovery.relay.lock().unwrap_or_else(|p| p.into_inner()).take();
+            return Ok(false);
+        };
+        let result = self.timeout(std::time::Duration::from_millis(timeoutMs),
+            operit_peer_link::relay::discover(&self.state.host, &config)).await
+            .map_err(|_| error("Relay discovery timed out"))?.map_err(error)?;
+        let peers = result.into_iter().map(|device| Ok(DiscoveredPeer {
+            nodeId: device.identity.nodeId, displayName: device.identity.displayName,
+            address: operit_peer_link::relay_protocol::endpoint(&config.server, &device.endpoint).map_err(error)?,
+        })).collect::<Result<Vec<_>, CoreLinkError>>()?;
+        let expires = self.discoveryNow()?.saturating_add(RELAY_DISCOVERY_LEASE_MS);
+        *self.state.discovery.relay.lock().unwrap_or_else(|p| p.into_inner()) = Some(RelayDiscovery {
+            scope: Self::relayDiscoveryScope(&config), expires, peers,
+        });
+        Ok(true)
+    }
+
+    /// Stores LAN announcements as untrusted address hints.
     pub(super) fn rememberDiscoveryRecords(&self, records: &[DiscoveredService]) {
         let mut grouped = BTreeMap::<String, Vec<DiscoveredService>>::new();
         for record in records {
@@ -94,6 +141,7 @@ impl HostRuntimePeerService {
         known.values().flat_map(|entry| entry.records.iter().cloned()).collect()
     }
     pub(super) fn clearDiscovery(&self) {
+        self.state.discovery.relay.lock().unwrap_or_else(|p| p.into_inner()).take();
         self.state
             .discovery
             .records
@@ -119,9 +167,10 @@ impl HostRuntimePeerService {
 
     /// Interactive and background callers use identical source and partial-failure semantics.
     pub(super) async fn refreshDiscovery(&self, timeoutMs: u64, retrySubscription: bool) -> DiscoveryRefresh {
-        let (lan, directory) = tokio::join!(
+        let (lan, directory, relay) = tokio::join!(
             self.refreshLanDiscovery(timeoutMs, retrySubscription),
-            self.refreshDirectory(timeoutMs)
+            self.refreshDirectory(timeoutMs),
+            self.refreshRelayDiscovery(timeoutMs)
         );
         let mut refresh = lan.unwrap_or_else(|failure| DiscoveryRefresh {
             subscription: None,
@@ -159,6 +208,11 @@ impl HostRuntimePeerService {
                 refresh.scan = Ok(());
             }
         }
+        match relay {
+            Ok(true) => refresh.scan = Ok(()),
+            Ok(false) => {},
+            Err(failure) => refresh.scan = Err(failure),
+        }
         refresh
     }
     async fn refreshLanDiscovery(&self, timeoutMs: u64, retrySubscription: bool) -> Result<DiscoveryRefresh, CoreLinkError> {
@@ -186,29 +240,30 @@ impl HostRuntimePeerService {
         });
         Ok(DiscoveryRefresh { subscription, scan })
     }
+    /// Resolves untrusted coordinates by stable identity, including devices hidden from Add device.
     pub(super) fn discoveredPeerEndpoints(&self, node: &str) -> Vec<(String, PeerTransport)> {
-        discoveredEndpoints(self.discoveryRecords(), &self.state.nodeId, &BTreeSet::new())
-            .into_iter()
-            .filter(|peer| peer.nodeId == node)
-            .map(|peer| {
-                let mode = if peer.address.starts_with("http://") {
-                    PeerTransport::Http
-                } else if peer.address.starts_with("ws://") {
-                    PeerTransport::WebSocket
-                } else {
-                    PeerTransport::Tcp
-                };
-                (peer.address, mode)
-            })
-            .collect()
+        let mut endpoints: Vec<_> = self.relayDiscoveryPeers().into_iter()
+            .filter(|peer| peer.nodeId == node).map(|peer| (peer.address, PeerTransport::Relay)).collect();
+        for peer in discoveredEndpoints(self.discoveryRecords(), &self.state.nodeId, &BTreeSet::new())
+            .into_iter().filter(|peer| peer.nodeId == node) {
+            let mode = match url::Url::parse(&peer.address).ok().map(|url| url.scheme().to_owned()).as_deref() {
+                Some("http" | "https") => PeerTransport::Http,
+                Some("ws" | "wss") => PeerTransport::WebSocket,
+                _ => PeerTransport::Tcp,
+            };
+            endpoints.push((peer.address, mode));
+        }
+        endpoints
     }
+
+    /// Lets authenticated pairings cross local and relay carriers without replacing their credentials.
     pub(super) fn reconnectionEndpoints(
         &self,
         node: &str,
         record: &StoredOutbound,
     ) -> Result<Vec<(String, PeerTransport)>, CoreLinkError> {
         let transport = parseTransport(&record.transport)?;
-        let mut endpoints = if isNetworkTransport(transport) {
+        let mut endpoints = if isDiscoverableTransport(transport) {
             self.discoveredPeerEndpoints(node)
         } else {
             Vec::new()

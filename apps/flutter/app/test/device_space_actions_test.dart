@@ -75,6 +75,11 @@ class DeviceBridge extends JoinBridge {
             'discoveryAdvertisement': true,
           },
         ]);
+      case 'relayServer':
+      case 'relayDiscoveryToken':
+        return encodeCoreLink([0, '']);
+      case 'configureRelay':
+        return encodeCoreLink([0, null]);
       case 'localHostConfig':
         return encodeCoreLink([0, config]);
       case 'saveLocalHostConfig':
@@ -257,7 +262,7 @@ void main() {
     await tester.pumpAndSettle();
     expect(tester.widget<IconButton>(refresh).onPressed, isNotNull);
     expect(find.text('扫描中…'), findsNothing);
-    expect(find.text('暂未发现附近设备'), findsOneWidget);
+    expect(find.text('暂未发现可连接的设备'), findsOneWidget);
     await dispose(tester, bridge);
   });
   testWidgets(
@@ -418,6 +423,43 @@ void main() {
     );
     await dispose(tester, bridge);
   });
+
+  /// Discovered relay peers use the same code dialog without another address or token form.
+  testWidgets('relay devices share the existing list and pairing code flow', (
+    tester,
+  ) async {
+    final address = 'relay+wss://relay.example.com/${'a' * 64}';
+    final bridge = DeviceBridge()
+      ..peers = [
+        {'nodeId': 'ios', 'displayName': '我的 iPhone', 'address': address},
+      ];
+    await mount(tester, bridge);
+    await tester.tap(find.text('添加设备'));
+    await tester.pumpAndSettle();
+    expect(find.text('通过中继器发现'), findsOneWidget);
+    expect(find.text(address), findsNothing);
+    expect(find.text('通过中继连接'), findsNothing);
+    expect(find.byType(TextField), findsNothing);
+    await tester.tap(find.text('我的 iPhone'));
+    await tester.pumpAndSettle();
+    expect(bridge.pairingArgs, {
+      'nodeId': 'ios',
+      'address': address,
+      'transport': 'relay',
+    });
+    expect(find.text('配对码'), findsOneWidget);
+    expect(find.byType(TextField), findsOneWidget);
+    await tester.enterText(find.byType(TextField), '123456');
+    await tester.tap(find.text('完成连接'));
+    await tester.pumpAndSettle();
+    expect(bridge.finishArgs, {
+      'pairingId': 'pair-1',
+      'confirmationCode': '123456',
+    });
+    expect(bridge.calls, isNot(contains('configureRelay')));
+    await dispose(tester, bridge);
+  });
+
   testWidgets('discovery errors are visible and refresh remains available', (
     tester,
   ) async {
@@ -432,7 +474,7 @@ void main() {
       find.text('附近设备发现失败：Bad state: Discovery unavailable'),
       findsOneWidget,
     );
-    expect(find.text('暂未发现附近设备'), findsNothing);
+    expect(find.text('暂未发现可连接的设备'), findsNothing);
     expect(find.byIcon(Icons.error_outline_rounded), findsOneWidget);
     expect(
       tester
@@ -557,11 +599,11 @@ void main() {
       expect(find.byType(OperitDialogScaffold), findsOneWidget);
       expect(tester.takeException(), isNull);
       await tester.scrollUntilVisible(
-        find.text('暂未发现附近设备'),
+        find.text('暂未发现可连接的设备'),
         80,
         scrollable: find.byType(Scrollable),
       );
-      expect(find.text('暂未发现附近设备'), findsOneWidget);
+      expect(find.text('暂未发现可连接的设备'), findsOneWidget);
       await tester.tap(find.text('取消'));
       await tester.pumpAndSettle();
       expect(find.byType(OperitDialogScaffold), findsNothing);

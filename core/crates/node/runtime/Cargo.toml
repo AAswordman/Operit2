@@ -50,6 +50,8 @@ quote = "1"
 syn = { version = "2", features = ["full"] }
 
 [dev-dependencies]
+operit-relay = { path = "../../../../tools/relay" }
+axum = { version = "0.7", features = ["ws"] }
 operit-vfs = { path = "../../foundation/vfs" }
 quote = "1"
 syn = { version = "2", features = ["full"] }

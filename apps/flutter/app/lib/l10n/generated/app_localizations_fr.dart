@@ -5080,11 +5080,11 @@ class AppLocalizationsFr extends AppLocalizations {
   }
 
   @override
-  String get devicePickerEmpty => 'Aucun appareil à proximité trouvé';
+  String get devicePickerEmpty => 'Aucun appareil disponible';
 
   @override
   String get devicePickerHint =>
-      'Connectez les deux appareils au même réseau et activez la découverte sur l\'autre appareil.';
+      'Choisissez un appareil du réseau local ou du relais, puis saisissez le code affiché sur cet appareil.';
 
   @override
   String get devicePickerManual => 'Se connecter via une adresse';
@@ -5509,7 +5509,7 @@ class AppLocalizationsFr extends AppLocalizations {
 
   @override
   String get peerQrMethodsHint =>
-      'Appareil introuvable ? Connectez-vous avec un code QR.';
+      'Vous pouvez aussi scanner un code QR pour vous connecter et rejoindre l’espace de l’autre appareil.';
 
   @override
   String get toolParametersLabel => 'Paramètres';
@@ -7971,4 +7971,35 @@ class AppLocalizationsFr extends AppLocalizations {
 
   @override
   String get settingsUsageWeekdaySun => 'Dim';
+
+  @override
+  String get peerRelayReceiving => 'Relais';
+
+  @override
+  String get peerRelayReceivingHint =>
+      'Après autorisation du serveur, les appareils ayant le même jeton de groupe apparaissent dans Ajouter un appareil. Effacez l’adresse pour désactiver.';
+
+  @override
+  String get peerRelayServer => 'Adresse du relais';
+
+  @override
+  String get peerRelayRegistrationToken => 'Jeton d’accès au serveur';
+
+  @override
+  String get peerRelayRegistrationTokenHint =>
+      'Fourni par l’administrateur du relais pour autoriser son utilisation. Laissez vide pour conserver le jeton enregistré.';
+
+  @override
+  String get peerRelayDevice => 'Découvert via le relais';
+
+  @override
+  String get peerRelayDiscoveryToken => 'Jeton du groupe de découverte';
+
+  @override
+  String get peerRelayDiscoveryTokenHint =>
+      'Choisissez une valeur. Les appareils ayant la même valeur se découvrent, sans inscription sur le serveur.';
+
+  @override
+  String get peerRelayDiscoveryTokenInvalid =>
+      'Saisissez un jeton de groupe (1 à 256 octets).';
 }

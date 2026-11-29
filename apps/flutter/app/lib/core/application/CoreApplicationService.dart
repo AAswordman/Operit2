@@ -308,7 +308,10 @@ class CoreApplicationService with WidgetsBindingObserver {
       final transports = config.transports
           .where(capabilities.transports.contains)
           .toList();
-      if (transports.isNotEmpty || config.discovery != null) {
+      final relayServer = await peerService.relayServer();
+      if (transports.isNotEmpty ||
+          config.discovery != null ||
+          relayServer.isNotEmpty) {
         await peerService.startListening(transports: transports);
       }
       await spaceStep('Start Space synchronization', () async {

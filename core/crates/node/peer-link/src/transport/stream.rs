@@ -19,6 +19,8 @@ const MAX_PEER_MESSAGE_BYTES: usize = crate::DEFAULT_MAX_PEER_MESSAGE_BYTES;
 
 #[async_trait]
 pub(super) trait ByteConnection: Send + Sync {
+    /// Distinguishes relay data forwarding from direct carriers behind a rendezvous coordinate.
+    fn usesRelay(&self) -> bool { false }
     fn remoteAddress(&self) -> Option<std::net::SocketAddr> {
         None
     }
@@ -225,6 +227,8 @@ impl PeerConnection for FramedPeerConnection {
     fn transport(&self) -> PeerTransport {
         self.transport
     }
+    /// Keeps the reconnect coordinate separate from the carrier selected for this connection.
+    fn usesRelay(&self) -> bool { self.io.usesRelay() }
     fn remoteAddress(&self) -> Option<std::net::SocketAddr> {
         self.io.remoteAddress()
     }

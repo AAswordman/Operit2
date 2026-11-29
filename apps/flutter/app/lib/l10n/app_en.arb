@@ -2607,8 +2607,8 @@
       }
     }
   },
-  "devicePickerEmpty": "No nearby devices found",
-  "devicePickerHint": "Connect both devices to the same network and enable discovery on the other device.",
+  "devicePickerEmpty": "No connectable devices found",
+  "devicePickerHint": "Select a device on your LAN or relay, then enter the pairing code shown on that device.",
   "devicePickerManual": "Connect using an address",
   "deviceSpaceMyRequests": "My requests",
   "deviceSpaceMyReviews": "Awaiting my review",
@@ -2858,7 +2858,7 @@
   "peerQrCameraPermission": "Camera access is required. Allow it in system settings, or import a QR image.",
   "peerQrDevice": "Connect device",
   "peerQrScanAgain": "Scan another code",
-  "peerQrMethodsHint": "Can’t find the device? Connect with a QR code.",
+  "peerQrMethodsHint": "You can also scan a QR code to connect and join the other device’s Space.",
   "toolParametersLabel": "Parameters",
   "toolResultLabel": "Result",
   "toolGroupThinkingCount": "{count} thinking",
@@ -4135,5 +4135,14 @@
   "settingsUsageWeekdayMon": "Mon",
   "settingsUsageWeekdayWed": "Wed",
   "settingsUsageWeekdayFri": "Fri",
-  "settingsUsageWeekdaySun": "Sun"
+  "settingsUsageWeekdaySun": "Sun",
+  "peerRelayReceiving": "Relay",
+  "peerRelayReceivingHint": "After server authorization, online devices with the same discovery group token appear in Add device. Clear the address to disable.",
+  "peerRelayServer": "Relay address",
+  "peerRelayRegistrationToken": "Server access token",
+  "peerRelayRegistrationTokenHint": "Provided by the relay operator to authorize service use. Leave blank to keep the saved access token for this relay.",
+  "peerRelayDevice": "Discovered through relay",
+  "peerRelayDiscoveryToken": "Discovery group token",
+  "peerRelayDiscoveryTokenHint": "Choose any value. Devices using the same value discover each other; no server registration is needed.",
+  "peerRelayDiscoveryTokenInvalid": "Enter a discovery group token (1–256 bytes)."
 }

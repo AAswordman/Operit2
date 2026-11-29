@@ -1,7 +1,7 @@
+use operit_link::CoreBuffer;
 use std::collections::HashMap;
 use std::future::Future;
 use std::sync::{Arc, Mutex, OnceLock};
-use operit_link::CoreBuffer;
 
 use operit_host_api::TerminalProfiles::{
     TerminalDistribution, TerminalInstallProgressCallback, TerminalProfileSettings,
@@ -95,11 +95,15 @@ fn terminal_install_jobs() -> &'static Mutex<Vec<TerminalInstallJob>> {
 impl TerminalInstallJob {
     /// Reports whether this attempt has released its installation resources.
     fn isFinished(&self) -> bool {
-        matches!(self.snapshot.state.as_str(), "completed" | "failed" | "cancelled")
+        matches!(
+            self.snapshot.state.as_str(),
+            "completed" | "failed" | "cancelled"
+        )
     }
 }
 
 /// Facade over host terminal APIs and shared terminal output streams.
+#[derive(Clone)]
 pub struct RuntimeTerminalService {
     terminalHost: Arc<dyn TerminalHost>,
     context: HostManager,
@@ -206,17 +210,19 @@ fn start_terminal_pty_output_reader(
     taskScheduler
         .scheduleHostRuntimeAsyncTask(
             "operit-terminal-pty-output",
-            Box::new(move || Box::pin(async move {
-                loop {
-                    match terminalHost.nextPtySessionOutput(&sessionId).await {
-                        Ok(Some(data)) => stream.emit(CoreBuffer(data.into())),
-                        Ok(None) | Err(_) => break,
+            Box::new(move || {
+                Box::pin(async move {
+                    loop {
+                        match terminalHost.nextPtySessionOutput(&sessionId).await {
+                            Ok(Some(data)) => stream.emit(CoreBuffer(data.into())),
+                            Ok(None) | Err(_) => break,
+                        }
                     }
-                }
-                // The host drains its final bytes before producing EOF.
-                let _ = publish_terminal_sessions(terminalHost.as_ref());
-                close_terminal_pty_output_stream(&sessionId);
-            })),
+                    // The host drains its final bytes before producing EOF.
+                    let _ = publish_terminal_sessions(terminalHost.as_ref());
+                    close_terminal_pty_output_stream(&sessionId);
+                })
+            }),
         )
         .expect("terminal PTY output task must be scheduled");
 }
@@ -236,7 +242,12 @@ impl RuntimeTerminalService {
 
     #[allow(non_snake_case)]
     /// Lists terminal sessions currently known by the host.
-    pub fn listTerminalSessions(&self) -> Result<Vec<RuntimeTerminalSessionInfo>, String> {
+    #[operit_route_macros::operit_core_route(target = targetNodeId, permission = "target:runtime.execute")]
+    pub fn listTerminalSessions(
+        &self,
+        targetNodeId: Option<String>,
+    ) -> Result<Vec<RuntimeTerminalSessionInfo>, String> {
+        let _ = targetNodeId;
         publish_terminal_sessions(self.terminalHost.as_ref())
     }
 
@@ -251,7 +262,9 @@ impl RuntimeTerminalService {
 
     #[allow(non_snake_case)]
     /// Returns the host-declared terminal type for manual PTY creation.
-    pub fn defaultTerminalType(&self) -> Result<String, String> {
+    #[operit_route_macros::operit_core_route(target = targetNodeId, permission = "target:runtime.execute")]
+    pub fn defaultTerminalType(&self, targetNodeId: Option<String>) -> Result<String, String> {
+        let _ = targetNodeId;
         self.terminalHost
             .terminalInfo()
             .map(|info| info.terminalType)
@@ -260,7 +273,12 @@ impl RuntimeTerminalService {
 
     #[allow(non_snake_case)]
     /// Returns every terminal type that the active host exposes to users.
-    pub fn terminalInfo(&self) -> Result<RuntimeTerminalInfo, String> {
+    #[operit_route_macros::operit_core_route(target = targetNodeId, permission = "target:runtime.execute")]
+    pub fn terminalInfo(
+        &self,
+        targetNodeId: Option<String>,
+    ) -> Result<RuntimeTerminalInfo, String> {
+        let _ = targetNodeId;
         let info = self
             .terminalHost
             .terminalInfo()
@@ -399,7 +417,10 @@ impl RuntimeTerminalService {
             let mut jobs = terminal_install_jobs()
                 .lock()
                 .expect("Terminal installation registry is poisoned");
-            if let Some(job) = jobs.iter_mut().find(|job| job.snapshot.installId == progressId) {
+            if let Some(job) = jobs
+                .iter_mut()
+                .find(|job| job.snapshot.installId == progressId)
+            {
                 job.snapshot.state = value.state;
                 job.snapshot.downloadedBytes = value.downloadedBytes;
                 job.snapshot.totalBytes = value.totalBytes;
@@ -420,7 +441,10 @@ impl RuntimeTerminalService {
                 let mut jobs = terminal_install_jobs()
                     .lock()
                     .expect("Terminal installation registry is poisoned");
-                if let Some(job) = jobs.iter_mut().find(|job| job.snapshot.installId == workerId) {
+                if let Some(job) = jobs
+                    .iter_mut()
+                    .find(|job| job.snapshot.installId == workerId)
+                {
                     match result {
                         Ok(profile) => {
                             job.snapshot.state = "completed".into();
@@ -480,6 +504,7 @@ impl RuntimeTerminalService {
 
     #[allow(non_snake_case)]
     /// Starts a PTY on the host's blocking pool without holding the Core proxy lock.
+    #[operit_route_macros::operit_core_route(target = targetNodeId, permission = "target:runtime.execute")]
     pub fn startTerminalPty(
         &self,
         sessionName: String,
@@ -488,7 +513,9 @@ impl RuntimeTerminalService {
         workingDir: String,
         rows: i32,
         cols: i32,
+        targetNodeId: Option<String>,
     ) -> impl Future<Output = Result<String, String>> + 'static {
+        let _ = targetNodeId;
         let service = Self {
             terminalHost: self.terminalHost.clone(),
             context: self.context.clone(),
@@ -515,7 +542,7 @@ impl RuntimeTerminalService {
                             cols,
                         );
                         if let Err(Ok(session_id)) = send.send(result) {
-                            let _ = service.closeTerminalPty(session_id);
+                            let _ = service.closeTerminalPty(session_id, None);
                         }
                     }),
                 )
@@ -577,21 +604,43 @@ impl RuntimeTerminalService {
 
     #[allow(non_snake_case)]
     /// Returns the shared output stream for a PTY session.
-    pub fn terminalPtyOutput(&self, sessionId: String) -> RuntimeTerminalPtyOutputStream {
+    #[operit_route_macros::operit_core_route(target = targetNodeId, permission = "target:runtime.execute", stream)]
+    pub fn terminalPtyOutput(
+        &self,
+        sessionId: String,
+        targetNodeId: Option<String>,
+    ) -> RuntimeTerminalPtyOutputStream {
+        let _ = targetNodeId;
         RuntimeTerminalPtyOutputStream::new(self.ensureTerminalPtyOutputStream(sessionId))
     }
 
     #[allow(non_snake_case)]
     /// Writes binary bytes directly to a PTY session.
-    pub fn writeTerminalPty(&self, sessionId: String, data: Vec<u8>) -> Result<i32, String> {
-        self.terminalHost.writePtySession(&sessionId, &data)
+    #[operit_route_macros::operit_core_route(target = targetNodeId, permission = "target:runtime.execute")]
+    pub fn writeTerminalPty(
+        &self,
+        sessionId: String,
+        data: Vec<u8>,
+        targetNodeId: Option<String>,
+    ) -> Result<i32, String> {
+        let _ = targetNodeId;
+        self.terminalHost
+            .writePtySession(&sessionId, &data)
             .map(|written| written as i32)
             .map_err(|error| error.message)
     }
 
     #[allow(non_snake_case)]
     /// Resizes a PTY session.
-    pub fn resizeTerminalPty(&self, sessionId: String, rows: i32, cols: i32) -> Result<(), String> {
+    #[operit_route_macros::operit_core_route(target = targetNodeId, permission = "target:runtime.execute")]
+    pub fn resizeTerminalPty(
+        &self,
+        sessionId: String,
+        rows: i32,
+        cols: i32,
+        targetNodeId: Option<String>,
+    ) -> Result<(), String> {
+        let _ = targetNodeId;
         self.terminalHost
             .resizePtySession(&sessionId, rows as u16, cols as u16)
             .map_err(|error| error.message)
@@ -599,7 +648,13 @@ impl RuntimeTerminalService {
 
     #[allow(non_snake_case)]
     /// Polls the exit code for a PTY session.
-    pub fn pollTerminalPtyExit(&self, sessionId: String) -> Result<Option<i32>, String> {
+    #[operit_route_macros::operit_core_route(target = targetNodeId, permission = "target:runtime.execute")]
+    pub fn pollTerminalPtyExit(
+        &self,
+        sessionId: String,
+        targetNodeId: Option<String>,
+    ) -> Result<Option<i32>, String> {
+        let _ = targetNodeId;
         self.terminalHost
             .pollPtyExitCode(&sessionId)
             .map_err(|error| error.message)
@@ -607,7 +662,13 @@ impl RuntimeTerminalService {
 
     #[allow(non_snake_case)]
     /// Closes a PTY session and removes its output stream.
-    pub fn closeTerminalPty(&self, sessionId: String) -> Result<(), String> {
+    #[operit_route_macros::operit_core_route(target = targetNodeId, permission = "target:runtime.execute")]
+    pub fn closeTerminalPty(
+        &self,
+        sessionId: String,
+        targetNodeId: Option<String>,
+    ) -> Result<(), String> {
+        let _ = targetNodeId;
         close_terminal_pty_output_stream(&sessionId);
         self.terminalHost
             .closePtySession(&sessionId)
@@ -618,7 +679,14 @@ impl RuntimeTerminalService {
 
     #[allow(non_snake_case)]
     /// Sends text input to a terminal session.
-    pub fn inputTerminalSession(&self, sessionId: String, input: String) -> Result<i32, String> {
+    #[operit_route_macros::operit_core_route(target = targetNodeId, permission = "target:runtime.execute")]
+    pub fn inputTerminalSession(
+        &self,
+        sessionId: String,
+        input: String,
+        targetNodeId: Option<String>,
+    ) -> Result<i32, String> {
+        let _ = targetNodeId;
         self.terminalHost
             .inputInSession(&sessionId, Some(&input), None)
             .map(|output| output.acceptedChars as i32)
@@ -627,10 +695,13 @@ impl RuntimeTerminalService {
 
     #[allow(non_snake_case)]
     /// Reads the current screen contents for a terminal session.
+    #[operit_route_macros::operit_core_route(target = targetNodeId, permission = "target:runtime.execute")]
     pub fn getTerminalSessionScreen(
         &self,
         sessionId: String,
+        targetNodeId: Option<String>,
     ) -> Result<RuntimeTerminalScreen, String> {
+        let _ = targetNodeId;
         self.terminalHost
             .getSessionScreen(&sessionId)
             .map_err(|error| error.message)
@@ -647,7 +718,10 @@ impl RuntimeTerminalService {
     }
 
     #[allow(non_snake_case)]
-    fn ensureTerminalPtyOutputStream(&self, sessionId: String) -> MutableSharedStreamImpl<CoreBuffer> {
+    fn ensureTerminalPtyOutputStream(
+        &self,
+        sessionId: String,
+    ) -> MutableSharedStreamImpl<CoreBuffer> {
         let mut streams = terminal_pty_output_streams()
             .lock()
             .expect("terminal pty output streams mutex poisoned");

@@ -22,6 +22,7 @@ members = [
     "crates/node/route-macros",
     "crates/node/runtime",
     "crates/node/peer-link",
+    "crates/node/relay-protocol",
     "crates/rslink/runtime",
     "crates/rslink/codegen",
     "crates/proxy/scan",

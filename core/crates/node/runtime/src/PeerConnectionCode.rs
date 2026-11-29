@@ -6,7 +6,9 @@ use operit_link::CoreLinkError;
 use operit_peer_link::PeerTransport;
 
 pub const VERSION: u32 = 2;
+pub const RELAY_VERSION: u32 = 3;
 const PREFIX: &str = "operit://connect/v2/";
+const RELAY_PREFIX: &str = "operit://connect/v3/";
 const MAX_CODE_BYTES: usize = 4096;
 const MAX_ADDRESSES: usize = 8;
 
@@ -33,7 +35,8 @@ fn require(valid: bool, message: &str) -> Result<(), CoreLinkError> {
 pub fn encode(invitation: &ConnectionInvitation) -> Result<String, CoreLinkError> {
     validate(invitation, "")?;
     let bytes = serde_json::to_vec(invitation).map_err(|error| invalid(error.to_string()))?;
-    let code = format!("{PREFIX}{}", URL_SAFE_NO_PAD.encode(bytes));
+    let prefix = if invitation.info.version == RELAY_VERSION { RELAY_PREFIX } else { PREFIX };
+    let code = format!("{prefix}{}", URL_SAFE_NO_PAD.encode(bytes));
     require(code.len() <= MAX_CODE_BYTES, "Connection code is too large")?;
     Ok(code)
 }
@@ -42,7 +45,7 @@ pub fn encode(invitation: &ConnectionInvitation) -> Result<String, CoreLinkError
 pub fn decode(code: &str, localNodeId: &str) -> Result<ConnectionInvitation, CoreLinkError> {
     let code = code.trim();
     require(code.len() <= MAX_CODE_BYTES, "Connection code is too large")?;
-    let payload = code.strip_prefix(PREFIX).ok_or_else(|| {
+    let payload = code.strip_prefix(PREFIX).or_else(|| code.strip_prefix(RELAY_PREFIX)).ok_or_else(|| {
         if code.starts_with("operit://connect/") {
             CoreLinkError::new("CONNECTION_CODE_VERSION", "This connection code requires a different app version")
         } else { invalid("This is not an Operit device connection code") }
@@ -50,13 +53,14 @@ pub fn decode(code: &str, localNodeId: &str) -> Result<ConnectionInvitation, Cor
     let bytes = URL_SAFE_NO_PAD.decode(payload).map_err(|_| invalid("Connection code is damaged"))?;
     let invitation = serde_json::from_slice(&bytes).map_err(|_| invalid("Connection code has an invalid format"))?;
     validate(&invitation, localNodeId)?;
+    require(code.starts_with(RELAY_PREFIX) == (invitation.info.version == RELAY_VERSION), "Connection code version does not match its contents")?;
     Ok(invitation)
 }
 
 /// Validates identity, invitation entropy and every advertised endpoint together.
 fn validate(invitation: &ConnectionInvitation, localNodeId: &str) -> Result<(), CoreLinkError> {
     let info = &invitation.info;
-    if info.version != VERSION {
+    if !matches!(info.version, VERSION | RELAY_VERSION) {
         return Err(CoreLinkError::new("CONNECTION_CODE_VERSION", "Unsupported connection code version"));
     }
     if info.nodeId == localNodeId {
@@ -73,7 +77,8 @@ fn validate(invitation: &ConnectionInvitation, localNodeId: &str) -> Result<(), 
     require(secret.len() == 32, "Invalid pairing invitation secret")?;
     let mut unique = BTreeSet::new();
     for address in &info.addresses {
-        endpointTransport(address)?;
+        let transport = endpointTransport(address)?;
+        require((transport == PeerTransport::Relay) == (info.version == RELAY_VERSION), "Connection code mixes incompatible transports")?;
         require(unique.insert(address), "Connection code contains duplicate addresses")?;
     }
     Ok(())
@@ -81,6 +86,10 @@ fn validate(invitation: &ConnectionInvitation, localNodeId: &str) -> Result<(), 
 
 /// Accepts only reachable network coordinates, excluding credentials and URL parameters.
 pub fn endpointTransport(address: &str) -> Result<PeerTransport, CoreLinkError> {
+    if address.starts_with("relay+") {
+        operit_peer_link::relay_protocol::parse_endpoint(address).map_err(invalid)?;
+        return Ok(PeerTransport::Relay);
+    }
     require(address.len() <= 320 && !address.chars().any(|ch| ch.is_whitespace() || ch.is_control()), "Invalid connection address")?;
     let url = url::Url::parse(address).map_err(|_| invalid("Invalid connection address"))?;
     let transport = match url.scheme() {
@@ -205,5 +214,19 @@ mod tests {
         }
         let bound = [(PeerTransport::Http, "192.168.1.8:5712".parse().unwrap())];
         assert_eq!(listenerAddresses(&bound, &interfaces).unwrap(), vec!["http://192.168.1.8:5712"]);
+    }
+
+    /// Keeps relay QR invitations distinct from direct coordinates.
+    #[test]
+    fn relay_invitation_round_trip_rejects_mixed_transports() {
+        let mut invite = invitation();
+        invite.info.version = RELAY_VERSION;
+        invite.info.addresses = vec![operit_peer_link::relay_protocol::endpoint("wss://relay.example.com", &"a".repeat(64)).unwrap()];
+        let code = encode(&invite).unwrap();
+        assert!(code.starts_with(RELAY_PREFIX));
+        assert_eq!(decode(&code, "other").unwrap().info, invite.info);
+        assert!(decode(&code.replacen(RELAY_PREFIX, PREFIX, 1), "other").is_err());
+        invite.info.addresses.push("http://192.168.1.2:37195".into());
+        assert!(encode(&invite).is_err());
     }
 }

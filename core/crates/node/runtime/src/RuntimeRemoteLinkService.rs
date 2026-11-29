@@ -171,7 +171,9 @@ impl RuntimeRemoteLinkService {
         let addresses = self.nodeServices()?.peers().pairingAddresses().await
             .map_err(|error| error.to_string())?;
         let info = crate::NodeServices::PeerConnectionInfo {
-            version: crate::PeerConnectionCode::VERSION,
+            version: if self.nodeServices()?.peers().relayServer().map_err(|error| error.to_string())?.is_empty() {
+                crate::PeerConnectionCode::VERSION
+            } else { crate::PeerConnectionCode::RELAY_VERSION },
             nodeId: self.nodeRouter.localNodeId(),
             displayName: self.spaceStore.deviceProfiles().ok()
                 .and_then(|profiles| profiles.get(&self.nodeRouter.localNodeId()).cloned())
@@ -190,6 +192,21 @@ impl RuntimeRemoteLinkService {
             .map_err(|error| error.to_string())
     }
 
+    /// Returns the saved relay origin without exporting deployment credentials.
+    pub fn relayServer(&self) -> Result<String, String> {
+        self.nodeServices()?.peers().relayServer().map_err(|error| error.to_string())
+    }
+
+    /// Returns the user-chosen discovery token for editing in the single relay settings form.
+    pub fn relayDiscoveryToken(&self) -> Result<String, String> {
+        self.nodeServices()?.peers().relayDiscoveryToken().map_err(|error| error.to_string())
+    }
+
+    /// Configures server access and a user-selected group; an empty access token keeps the saved credential.
+    pub async fn configureRelay(&self, server: String, accessToken: String, discoveryToken: String) -> Result<(), String> {
+        self.nodeServices()?.peers().configureRelay(&server, &accessToken, &discoveryToken).await.map_err(|error| error.to_string())
+    }
+
     /// Completes identity-bound QR pairing using the invitation secret without manual code entry.
     pub async fn startPairingFromCode(&self, code: String) -> Result<crate::NodeServices::PairedPeer, String> {
         let invitation = crate::PeerConnectionCode::decode(&code, &self.nodeRouter.localNodeId()).map_err(|error| error.to_string())?;
@@ -202,7 +219,7 @@ impl RuntimeRemoteLinkService {
                 nodeId: info.nodeId.clone(), address: address.clone(),
             }, transport, &invitation.invitationId);
             let result = crate::fault_isolation::link("QR pairing address", async {
-                crate::host_time::timeout(std::time::Duration::from_secs(4), attempt).await
+                crate::host_time::timeout(std::time::Duration::from_secs(if transport == operit_peer_link::PeerTransport::Relay { 30 } else { 4 }), attempt).await
                     .map_err(|_| operit_link::CoreLinkError::new("PAIRING_TIMEOUT", "Connection timed out"))?
             }).await;
             match result {

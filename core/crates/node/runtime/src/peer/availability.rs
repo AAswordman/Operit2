@@ -91,7 +91,7 @@ impl HostRuntimePeerService {
                         };
                         if let Some(failure) = failure {
                             operit_util::AppLogger::AppLogger::w("RuntimePeerService", &format!(
-                                "Background LAN discovery refresh failed: {failure}"));
+                                "Background device discovery refresh failed: {failure}"));
                         }
                     }
                     result = pending.next(), if !pending.is_empty() => {
@@ -126,7 +126,7 @@ impl HostRuntimePeerService {
                         peers.sort_by(|left, right| left.nodeId.cmp(&right.nodeId));
                         let split = peers.partition_point(|peer| lastPeer.as_ref().is_some_and(|last| &peer.nodeId <= last));
                         peers.rotate_left(split);
-                        let mut needsDiscovery = service.needsDirectoryRefresh();
+                        let mut needsDiscovery = service.needsRemoteDiscoveryRefresh();
                         for peer in peers {
                             if policyRevokedUntil.contains_key(&peer.nodeId) { continue; }
                             if service.requirePeerConnectionAllowed(&peer.nodeId).is_err() {
@@ -136,7 +136,7 @@ impl HostRuntimePeerService {
                             if !peer.outbound || service.hasLiveChannel(&peer.nodeId) { continue; }
                             if service.requirePeerProtocolAllowed(&peer.nodeId).is_err() { continue; }
                             if service.outbound(&peer.nodeId).ok().and_then(|record| parseTransport(&record.transport).ok())
-                                .is_some_and(isNetworkTransport) { needsDiscovery = true; }
+                                .is_some_and(isDiscoverableTransport) { needsDiscovery = true; }
                             if connecting.contains(&peer.nodeId) { continue; }
                             if connecting.len() >= MAX_CONNECTING_PEERS.min(service.state.limits.concurrentProbes) { continue; }
                             let node = peer.nodeId;
@@ -153,7 +153,7 @@ impl HostRuntimePeerService {
                         }
                         // Manual direct-link scans already restart this same browser. Do that
                         // automatically for offline network pairings, with one bounded scan for all peers.
-                        if needsDiscovery && (service.state.host.serviceDiscoveryHost.is_some() || service.needsDirectoryRefresh())
+                        if needsDiscovery && (service.state.host.serviceDiscoveryHost.is_some() || service.needsRemoteDiscoveryRefresh())
                             && discoveryRefresh.is_empty() && now >= nextDiscoveryRefresh {
                             nextDiscoveryRefresh = now.saturating_add(DISCOVERY_REFRESH_INTERVAL_MS);
                             let retrySubscription = discovery.is_none();

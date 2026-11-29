@@ -17,6 +17,7 @@ PeerTransport peerEndpointTransport(String address) {
     'tcp' => PeerTransport.tcp,
     'serial' => PeerTransport.serial,
     'bluetooth' => PeerTransport.bluetooth,
+    'relay+ws' || 'relay+wss' => PeerTransport.relay,
     _ => throw FormatException('Unsupported peer transport', address),
   };
 }

@@ -15,7 +15,7 @@ final _reviewFixture =
 /// Exercises the native overview layout and its existing workspace callbacks.
 void main() {
   testWidgets(
-    'terminal plus creates the default and the arrow selects another profile',
+    'terminal plus creates locally and the arrow opens device sessions',
     (tester) async {
       final fixture = _HomeFixture();
       addTearDown(fixture.dispose);
@@ -24,7 +24,7 @@ void main() {
       await tester.scrollUntilVisible(find.byTooltip('新建终端'), 80);
       await tester.tap(find.byTooltip('新建终端'));
       expect(fixture.calls.last, 'terminal');
-      await tester.tap(find.byTooltip('选择终端配置'));
+      await tester.tap(find.byTooltip('设备空间终端'));
       expect(fixture.calls.last, 'choose-terminal');
       expect(tester.takeException(), isNull);
     },

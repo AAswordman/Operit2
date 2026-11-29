@@ -670,6 +670,23 @@ impl PeerStateStore {
             .map_err(|error: PreferencesDataStoreError| error.to_string())
     }
 
+    /// Reads private relay registration independently of local listener preferences.
+    pub fn relayConfig(&self) -> Result<Option<operit_peer_link::relay_protocol::RelayConfig>, String> {
+        let preferences = self.preferences(RUNTIME_LINK_ACCESS_HOST_CONFIG_PATH)?;
+        preferences.get(&stringPreferencesKey("relayConfig"))
+            .map(|value| serde_json::from_value(value.clone()).map_err(|error| error.to_string()))
+            .transpose().map(Option::flatten)
+    }
+
+    /// Preserves the receiver identity across restarts without exporting it in device invitations.
+    pub fn saveRelayConfig(&self, config: &Option<operit_peer_link::relay_protocol::RelayConfig>) -> Result<(), String> {
+        let value = serde_json::to_value(config).map_err(|error| error.to_string())?;
+        self.store(RUNTIME_LINK_ACCESS_HOST_CONFIG_PATH).try_edit_result(|preferences| {
+            preferences.set(&stringPreferencesKey("relayConfig"), value);
+            Ok::<_, PreferencesDataStoreError>(())
+        }).map_err(|error| error.to_string())
+    }
+
     /// 从原入站/出站文件分别读取授权，只在 UI 投影中按节点归并，不合并凭证或反向授权。
     pub fn pairedPeers(&self, localNodeId: &str) -> Result<Vec<PairedPeer>, String> {
         let mut peers = BTreeMap::<String, PairedPeer>::new();
@@ -693,7 +710,7 @@ impl PeerStateStore {
                 || record.sessionId.is_empty()
                 || !matches!(
                     record.transport.as_str(),
-                    "http" | "ws" | "tcp" | "serial" | "bluetooth"
+                    "http" | "ws" | "tcp" | "serial" | "bluetooth" | "relay"
                 )
             {
                 return Err("Invalid outbound peer identity or transport".into());

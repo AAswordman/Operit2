@@ -9,6 +9,8 @@ publish.workspace = true
 async-trait.workspace = true
 operit-host-api = { path = "../../foundation/host-api" }
 operit-link = { path = "../../foundation/link" }
+operit-relay-protocol = { path = "../relay-protocol" }
+serde_json.workspace = true
 serde.workspace = true
 tokio = { workspace = true, features = ["sync", "macros", "time"] }
 
@@ -19,8 +21,11 @@ futures-util.workspace = true
 uuid.workspace = true
 base64.workspace = true
 http-body = "1"
+url = "2"
 
 [dev-dependencies]
+operit-relay = { path = "../../../../tools/relay" }
+axum = { version = "0.7", features = ["ws"] }
 operit-host-native-common = { path = "../../../../hosts/common/operit-host-native-common", default-features = false, features = ["tcp"] }
 operit-host-native-http = { path = "../../../../hosts/common/operit-host-native-http" }
 tokio = { workspace = true, features = ["rt", "macros", "time", "net"] }

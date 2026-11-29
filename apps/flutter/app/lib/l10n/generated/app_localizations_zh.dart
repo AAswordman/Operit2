@@ -4772,10 +4772,10 @@ class AppLocalizationsZh extends AppLocalizations {
   }
 
   @override
-  String get devicePickerEmpty => '暂未发现附近设备';
+  String get devicePickerEmpty => '暂未发现可连接的设备';
 
   @override
-  String get devicePickerHint => '请让两台设备连接同一网络，并在对方设备开启允许被搜索。';
+  String get devicePickerHint => '选择局域网或同一中继器中的设备，输入对方显示的配对码即可连接。';
 
   @override
   String get devicePickerManual => '通过地址连接';
@@ -5176,7 +5176,7 @@ class AppLocalizationsZh extends AppLocalizations {
   String get peerQrScanAgain => '重新扫码';
 
   @override
-  String get peerQrMethodsHint => '发现不到设备？也可以使用连接码。';
+  String get peerQrMethodsHint => '也可以扫码连接并加入对方空间。';
 
   @override
   String get toolParametersLabel => '参数';
@@ -7435,4 +7435,33 @@ class AppLocalizationsZh extends AppLocalizations {
 
   @override
   String get settingsUsageWeekdaySun => '周日';
+
+  @override
+  String get peerRelayReceiving => '中继器';
+
+  @override
+  String get peerRelayReceivingHint =>
+      '服务鉴权通过后，发现组 token 相同的在线设备会显示在添加设备中。清空地址可关闭。';
+
+  @override
+  String get peerRelayServer => '中继器地址';
+
+  @override
+  String get peerRelayRegistrationToken => '服务器鉴权 token';
+
+  @override
+  String get peerRelayRegistrationTokenHint =>
+      '由中继服务部署者提供，用于验证服务使用权限。同一中继器留空可保留已保存的鉴权 token。';
+
+  @override
+  String get peerRelayDevice => '通过中继器发现';
+
+  @override
+  String get peerRelayDiscoveryToken => '发现组 token';
+
+  @override
+  String get peerRelayDiscoveryTokenHint => '自己填写一个值，其他设备填相同值即可互相发现，无需在服务器登记。';
+
+  @override
+  String get peerRelayDiscoveryTokenInvalid => '请填写发现组 token（1～256 字节）。';
 }

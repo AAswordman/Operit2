@@ -8,6 +8,7 @@ mod serial;
 mod stream;
 mod tcp;
 mod websocket;
+pub mod relay;
 
 use crate::{
     PeerConnection, PeerEndpoint, PeerLink, PeerListener, PeerListenerCapabilities, PeerTransport,
@@ -26,6 +27,17 @@ impl Default for HostPeerLink {
 }
 
 impl HostPeerLink {
+    /// Dials a private relay group using explicit node-local credentials and the configured frame limit.
+    pub async fn connectRelay(
+        &self,
+        host: Arc<HostManager>,
+        source: PeerEndpoint,
+        target: PeerEndpoint,
+        config: &crate::relay_protocol::RelayConfig,
+    ) -> Result<Arc<dyn PeerConnection>, String> {
+        relay::connect(&host, source, target, self.maxMessageBytes, config).await
+    }
+
     /// Resource policy belongs to the embedding app, not the OS or transport.
     pub fn withMaxMessageBytes(maxMessageBytes: usize) -> Result<Self, String> {
         if maxMessageBytes == 0 || maxMessageBytes > (u32::MAX as usize).saturating_sub(12) {
@@ -84,6 +96,7 @@ impl PeerLink for HostPeerLink {
             PeerTransport::Http => http::connect(&host, source, target, self.maxMessageBytes).await,
             PeerTransport::WebSocket => websocket::connect(&host, source, target, self.maxMessageBytes).await,
             PeerTransport::Bluetooth => bluetooth::connect(&host, source, target, self.maxMessageBytes).await,
+            PeerTransport::Relay => Err("Relay connections require explicit registration settings".into()),
         }
     }
     /// Rejects unsupported inbound transports before acquiring any Host resource.
@@ -107,6 +120,7 @@ impl PeerLink for HostPeerLink {
             PeerTransport::Http => http::listen(&self.networkServers, &host, source, self.maxMessageBytes).await,
             PeerTransport::WebSocket => websocket::listen(&self.networkServers, &host, source, self.maxMessageBytes).await,
             PeerTransport::Bluetooth => bluetooth::listen(&host, source, self.maxMessageBytes).await,
+            PeerTransport::Relay => Err("Relay receivers require explicit registration settings".into()),
         }
     }
 }

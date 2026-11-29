@@ -60,7 +60,7 @@ class WorkspaceHomeContent extends StatefulWidget {
   final ValueChanged<WorkspaceTerminalSessionInfo>? onSelectTerminalSession;
   final ValueChanged<WorkspaceTerminalSessionInfo>? onCloseTerminalSession;
   final ValueChanged<WorkspaceBrowserTabState>? onSelectBrowserTab;
-  final ValueChanged<String>? onCloseBrowserSession;
+  final ValueChanged<WorkspaceBrowserTabState>? onCloseBrowserSession;
   final Widget pluginContent;
 
   @override
@@ -256,7 +256,7 @@ class _WorkspaceWorkstationGrid extends StatelessWidget {
   final ValueChanged<WorkspaceTerminalSessionInfo>? onSelectTerminalSession;
   final ValueChanged<WorkspaceTerminalSessionInfo>? onCloseTerminalSession;
   final ValueChanged<WorkspaceBrowserTabState>? onSelectBrowserTab;
-  final ValueChanged<String>? onCloseBrowserSession;
+  final ValueChanged<WorkspaceBrowserTabState>? onCloseBrowserSession;
 
   /// Stacks the original cards only when the available width requires it.
   @override
@@ -368,7 +368,7 @@ class _TerminalWorkstationCard extends StatelessWidget {
                 ),
                 IconButton(
                   onPressed: onChooseTerminal,
-                  tooltip: '选择终端配置',
+                  tooltip: '设备空间终端',
                   visualDensity: VisualDensity.compact,
                   color: colorScheme.onSurfaceVariant,
                   icon: const Icon(Icons.arrow_drop_down_rounded, size: 18),
@@ -379,7 +379,7 @@ class _TerminalWorkstationCard extends StatelessWidget {
             ListenableBuilder(
               listenable: Listenable.merge(<Listenable>[
                 terminalCountListenable,
-                if (sessionsListenable != null) sessionsListenable!,
+                ?sessionsListenable,
               ]),
               builder: (context, _) {
                 final sessions =
@@ -439,7 +439,7 @@ class _TerminalWorkstationCard extends StatelessWidget {
                                     ),
                                     if (session.workingDir.isNotEmpty)
                                       Text(
-                                        session.workingDir,
+                                        '${session.owner?.label ?? '本设备 · ${session.platform}'}\n${session.workingDir}',
                                         maxLines: 1,
                                         overflow: TextOverflow.ellipsis,
                                         style: theme.textTheme.labelSmall
@@ -527,7 +527,7 @@ class _BrowserWorkstationCard extends StatelessWidget {
   final VoidCallback onOpenBrowser;
   final VoidCallback onOpenBrowserSessions;
   final ValueChanged<WorkspaceBrowserTabState>? onSelectBrowserTab;
-  final ValueChanged<String>? onCloseBrowserSession;
+  final ValueChanged<WorkspaceBrowserTabState>? onCloseBrowserSession;
 
   /// Shows live pages and exposes management when the preview is incomplete.
   @override
@@ -572,16 +572,24 @@ class _BrowserWorkstationCard extends StatelessWidget {
                   color: colorScheme.onSurfaceVariant,
                   icon: const Icon(Icons.add_rounded, size: 18),
                 ),
+                IconButton(
+                  onPressed: onOpenBrowserSessions,
+                  tooltip: '设备空间浏览器',
+                  visualDensity: VisualDensity.compact,
+                  color: colorScheme.onSurfaceVariant,
+                  icon: const Icon(Icons.arrow_drop_down_rounded, size: 18),
+                ),
               ],
             ),
             const SizedBox(height: 10),
             ListenableBuilder(
               listenable: Listenable.merge(<Listenable>[
                 browserStore,
+                WorkspaceBrowserViewStore.sessionChanges,
                 browserCountListenable,
               ]),
               builder: (context, _) {
-                final tabs = browserStore.tabs;
+                final tabs = WorkspaceBrowserViewStore.allTabs;
                 if (tabs.isEmpty && browserCountListenable.value == 0) {
                   return Padding(
                     padding: const EdgeInsets.symmetric(vertical: 8),
@@ -636,7 +644,7 @@ class _BrowserWorkstationCard extends StatelessWidget {
                                     ),
                                     if (tab.url.isNotEmpty)
                                       Text(
-                                        tab.url,
+                                        '${tab.owner?.label ?? ''}\n${tab.url}',
                                         maxLines: 1,
                                         overflow: TextOverflow.ellipsis,
                                         style: theme.textTheme.labelSmall
@@ -670,8 +678,7 @@ class _BrowserWorkstationCard extends StatelessWidget {
                               ),
                               if (onCloseBrowserSession != null)
                                 InkWell(
-                                  onTap: () =>
-                                      onCloseBrowserSession?.call(tab.id),
+                                  onTap: () => onCloseBrowserSession?.call(tab),
                                   borderRadius: BorderRadius.circular(4),
                                   child: const Padding(
                                     padding: EdgeInsets.all(2),

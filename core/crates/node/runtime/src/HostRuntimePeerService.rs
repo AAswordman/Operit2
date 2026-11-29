@@ -24,6 +24,8 @@ use crypto::{Channel, MultiplexedChannel, error};
 #[path = "peer/discovery.rs"] mod discovery;
 #[path = "peer/directory.rs"] mod directory;
 #[path = "peer/pairing_throttle.rs"] mod pairing_throttle;
+#[cfg(test)]
+#[path = "peer/relay_tests.rs"] mod relay_tests;
 use pairing_throttle::{pairingSource, PairingThrottle};
 const HANDSHAKE: &str = "$peer.pairing";
 
@@ -56,6 +58,7 @@ async fn resolvePairingTransport(
             "http" | "https" => Ok(PeerTransport::Http),
             "ws" | "wss" => Ok(PeerTransport::WebSocket),
             "tcp" => Ok(PeerTransport::Tcp),
+            "relay+ws" | "relay+wss" => Ok(PeerTransport::Relay),
             other => Err(format!("unsupported link address scheme: {other}")),
         };
     }
@@ -88,6 +91,10 @@ fn parseOperatorEndpoint(input: &str) -> Result<OperatorEndpoint, CoreLinkError>
     let value = input.trim();
     if value.is_empty() {
         return Err(error("Endpoint address is empty"));
+    }
+    if value.starts_with("relay+") {
+        operit_peer_link::relay_protocol::parse_endpoint(value).map_err(error)?;
+        return Ok(OperatorEndpoint { rendered: value.into(), transport: Some(PeerTransport::Relay) });
     }
     if let Some((scheme, rest)) = value.split_once("://") {
         let transport = match scheme {
@@ -353,7 +360,7 @@ impl HostRuntimePeerService {
                 .map_err(error)?,
         };
         let mut endpoints = vec![(pairingAddressFor(&target.address, transport), transport)];
-        if !target.nodeId.is_empty() && isNetworkTransport(transport) {
+        if !target.nodeId.is_empty() && isDiscoverableTransport(transport) {
             for endpoint in self.discoveredPeerEndpoints(&target.nodeId) {
                 if !endpoints.contains(&endpoint) { endpoints.push(endpoint); }
             }
@@ -456,8 +463,15 @@ impl HostRuntimePeerService {
         }
         Ok(())
     }
+    /// Supplies private relay authorization only to its explicitly configured service.
     async fn raw(&self, target: PeerEndpoint, transport: PeerTransport) -> Result<Arc<dyn PeerConnection>, CoreLinkError> {
-        self.state.link.connect(self.state.host.clone(), PeerEndpoint { nodeId: self.state.nodeId.clone(), address: String::new() }, target, transport).await.map_err(error)
+        let source = PeerEndpoint { nodeId: self.state.nodeId.clone(), address: String::new() };
+        if transport == PeerTransport::Relay {
+            let config = self.state.store.relayConfig().map_err(error)?
+                .ok_or_else(|| error("Configure the relay server and token before connecting"))?;
+            return self.state.link.connectRelay(self.state.host.clone(), source, target, &config).await.map_err(error);
+        }
+        self.state.link.connect(self.state.host.clone(), source, target, transport).await.map_err(error)
     }
     async fn listeningAddresses(&self) -> Result<Vec<String>, CoreLinkError> {
         // Snapshot actual listeners, never a saved wildcard or a requested port zero.
@@ -476,6 +490,38 @@ impl HostRuntimePeerService {
         crate::PeerConnectionCode::listenerAddresses(&sockets, &interfaces)
     }
 
+    /// Registers outbound relay reception and feeds its connections into the existing authentication owner.
+    async fn startRelayReceiver(&self, config: &operit_peer_link::relay_protocol::RelayConfig) -> Result<(), CoreLinkError> {
+        if self.state.listeners.lock().await.contains_key(&PeerTransport::Relay) { return Ok(()); }
+        let scheduler = self.state.host.hostRuntimeTaskSchedulerHost.clone().ok_or_else(|| error("Host scheduler is not installed"))?;
+        let source = PeerEndpoint { nodeId: self.state.nodeId.clone(), address: String::new() };
+        let listener = self.timeout(std::time::Duration::from_secs(15),
+            operit_peer_link::relay::listen(self.state.host.clone(), source, config.clone(), self.state.limits.maxMessageBytes, self.state.info.displayName()))
+            .await.map_err(|_| error("Relay registration timed out"))?.map_err(error)?;
+        let accepting = listener.clone();
+        let service = self.clone();
+        let tasks = scheduler.clone();
+        if let Err(failure) = scheduler.scheduleHostRuntimeAsyncTask("relay-receive", Box::new(move || Box::pin(async move {
+            while let Ok(Some(raw)) = accepting.accept().await {
+                let Ok(permit) = service.state.slots.clone().try_acquire_owned() else { raw.close().await; continue; };
+                let (service, connection) = (service.clone(), raw.clone());
+                service.track("", &connection);
+                if tasks.scheduleHostRuntimeAsyncTask("relay-authenticate", Box::new(move || Box::pin(async move {
+                    let _permit = permit;
+                    if let Err(failure) = service.serve(connection.clone()).await {
+                        operit_util::AppLogger::AppLogger::w("RuntimePeerService", &format!("Relay peer authentication failed: {failure}"));
+                    }
+                    connection.close().await;
+                }))).is_err() { raw.close().await; }
+            }
+        }))) {
+            listener.close().await;
+            return Err(error(failure.to_string()));
+        }
+        self.state.listeners.lock().await.insert(PeerTransport::Relay, listener);
+        Ok(())
+    }
+
     /// Pairing and reconnection share candidate deadlines and failed-connection cleanup.
     async fn tryPeerEndpoints<T, F, Fut>(&self, node: &str, endpoints: &[(String, PeerTransport)], authenticate: F)
         -> Result<(T, Arc<dyn PeerConnection>, String, PeerTransport), CoreLinkError>
@@ -486,7 +532,7 @@ impl HostRuntimePeerService {
         let mut failure = error("No peer endpoint is available");
         for (address, transport) in endpoints {
             let opening = self.raw(PeerEndpoint { nodeId: node.into(), address: address.clone() }, *transport);
-            let opened = self.timeout(std::time::Duration::from_secs(if multiple { 5 } else { 10 }), opening).await
+            let opened = self.timeout(std::time::Duration::from_secs(if *transport == PeerTransport::Relay { 25 } else if multiple { 5 } else { 10 }), opening).await
                 .unwrap_or_else(|_| Err(CoreLinkError::new("PEER_CONNECT_TIMEOUT", "Peer connection timed out")));
             let raw = match opened {
                 Ok(raw) => raw,
@@ -969,6 +1015,12 @@ impl HostRuntimePeerService {
             let result = (|| {
                 let _guard = self.state.mutation.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
                 let pending = self.pending(true, &id)?;
+                if let Some(invitationId) = &pending.invitationId {
+                    let invitation = self.state.invitation.lock().unwrap_or_else(|p| p.into_inner());
+                    if !invitation.as_ref().is_some_and(|invite| &invite.id == invitationId && invite.consent.expiresAt > currentTimeMillis()) {
+                        return Err(error("Pairing invitation expired or was already used"));
+                    }
+                }
                 // Only a peer that entered the same code derives this key; a
                 // wrong guess fails here after the attempt was already counted.
                 crypto::verify(&sessionSecret, id.as_bytes(), b"finish", &proof)?;
@@ -987,6 +1039,9 @@ impl HostRuntimePeerService {
                 }
                 self.state.store.putRecord(RUNTIME_LINK_ACCESS_INBOUND_SESSIONS_PATH, &id, &record).map_err(error)?;
                 self.state.store.deleteRecord(RUNTIME_LINK_ACCESS_PENDING_PAIRINGS_PATH, &id).map_err(error)?;
+                if pending.invitationId.is_some() {
+                    self.state.invitation.lock().unwrap_or_else(|p| p.into_inner()).take();
+                }
                 Ok(CoreValue::Null)
             })();
             if replacing {
@@ -1054,10 +1109,12 @@ async fn sendError(raw: &Arc<dyn PeerConnection>, id: CoreRequestId, e: CoreLink
 fn transportName(t: PeerTransport) -> &'static str { match t {
     PeerTransport::Http => "http", PeerTransport::WebSocket => "ws", PeerTransport::Tcp => "tcp",
     PeerTransport::Serial => "serial", PeerTransport::Bluetooth => "bluetooth",
+    PeerTransport::Relay => "relay",
 } }
 fn parseTransport(t: &str) -> Result<PeerTransport, CoreLinkError> { match t {
     "http" => Ok(PeerTransport::Http), "ws" => Ok(PeerTransport::WebSocket), "tcp" => Ok(PeerTransport::Tcp),
-    "serial" => Ok(PeerTransport::Serial), "bluetooth" => Ok(PeerTransport::Bluetooth), _ => Err(error("Unknown transport")),
+    "serial" => Ok(PeerTransport::Serial), "bluetooth" => Ok(PeerTransport::Bluetooth),
+    "relay" => Ok(PeerTransport::Relay), _ => Err(error("Unknown transport")),
 } }
 #[async_trait(?Send)]
 impl RuntimePeerService for HostRuntimePeerService {
@@ -1075,12 +1132,80 @@ impl RuntimePeerService for HostRuntimePeerService {
         let pairedNodeIds = self.state.store.pairedPeers(&self.state.nodeId).map_err(error)?
             .into_iter().map(|peer| peer.nodeId).collect::<BTreeSet<_>>();
         let recordCount = records.len();
-        let peers = discoveredPeers(records, &self.state.nodeId, &pairedNodeIds);
+        let mut candidates: BTreeMap<_, _> = discoveredPeers(records, &self.state.nodeId, &pairedNodeIds)
+            .into_iter().map(|peer| (peer.nodeId.clone(), peer)).collect();
+        for peer in self.relayDiscoveryPeers() {
+            if peer.nodeId == self.state.nodeId || pairedNodeIds.contains(&peer.nodeId) { continue; }
+            candidates.insert(peer.nodeId.clone(), peer);
+        }
+        let peers: Vec<_> = candidates.into_values().collect();
         operit_util::AppLogger::AppLogger::trace_detail("RuntimePeerService", &format!(
             "Peer discovery completed records={recordCount} paired={} candidates={}", pairedNodeIds.len(), peers.len()));
         Ok(peers)
     }
-    async fn pairingAddresses(&self) -> Result<Vec<String>, CoreLinkError> { self.listeningAddresses().await }
+    /// Exports the explicitly configured relay route or the active local listener coordinates.
+    async fn pairingAddresses(&self) -> Result<Vec<String>, CoreLinkError> {
+        if let Some(config) = self.state.store.relayConfig().map_err(error)? {
+            if !self.state.listeners.lock().await.contains_key(&PeerTransport::Relay) {
+                return Err(CoreLinkError::new("RELAY_UNAVAILABLE", "Relay receiving is not running"));
+            }
+            let id = operit_peer_link::relay_protocol::digest("receiver", &config.receiverKey);
+            return Ok(vec![operit_peer_link::relay_protocol::endpoint(&config.server, &id).map_err(error)?]);
+        }
+        self.listeningAddresses().await
+    }
+
+    /// Reports only public relay configuration to application clients.
+    fn relayServer(&self) -> Result<String, CoreLinkError> {
+        Ok(self.state.store.relayConfig().map_err(error)?.map(|config| config.server).unwrap_or_default())
+    }
+
+    /// Returns the editable user group without exposing the deployment access credential.
+    fn relayDiscoveryToken(&self) -> Result<String, CoreLinkError> {
+        Ok(self.state.store.relayConfig().map_err(error)?.map(|config| config.discoveryToken).unwrap_or_default())
+    }
+
+    /// Applies a relay registration without changing local port bindings or Space membership.
+    async fn configureRelay(&self, server: &str, accessToken: &str, discoveryToken: &str) -> Result<(), CoreLinkError> {
+        let _lifecycle = self.state.lifecycle.lock().await;
+        if server.trim().is_empty() {
+            {
+                let _mutation = self.state.mutation.lock().unwrap_or_else(|p| p.into_inner());
+                self.state.invitation.lock().unwrap_or_else(|p| p.into_inner()).take();
+            }
+            let listener = self.state.listeners.lock().await.remove(&PeerTransport::Relay);
+            if let Some(listener) = listener { listener.close().await; }
+            self.state.store.saveRelayConfig(&None).map_err(error)?;
+            self.changed();
+            return Ok(());
+        }
+        let server = operit_peer_link::relay_protocol::server_url(server).map_err(error)?;
+        let previous = self.state.store.relayConfig().map_err(error)?;
+        let receiverKey = match &previous {
+            Some(config) if config.server == server => config.receiverKey.clone(),
+            _ => operit_peer_link::relay_protocol::digest("receiver-key", &BASE64.encode(crypto::random()?)),
+        };
+        let accessToken = if accessToken.is_empty() {
+            previous.as_ref().filter(|config| config.server == server).map(|config| config.accessToken.clone())
+                .ok_or_else(|| error("Relay registration token is required"))?
+        } else { accessToken.to_owned() };
+        let config = operit_peer_link::relay_protocol::RelayConfig { server, accessToken, receiverKey, discoveryToken: discoveryToken.to_owned() };
+        config.group().map_err(error)?;
+        if previous.as_ref().is_some_and(|old| old.server == config.server && old.accessToken == config.accessToken && old.discoveryToken == config.discoveryToken)
+            && self.state.listeners.lock().await.contains_key(&PeerTransport::Relay) { return Ok(()); }
+        {
+            let _mutation = self.state.mutation.lock().unwrap_or_else(|p| p.into_inner());
+            self.state.invitation.lock().unwrap_or_else(|p| p.into_inner()).take();
+        }
+        if let Some(old) = self.state.listeners.lock().await.remove(&PeerTransport::Relay) { old.close().await; }
+        self.startRelayReceiver(&config).await?;
+        if let Err(failure) = self.state.store.saveRelayConfig(&Some(config)) {
+            if let Some(listener) = self.state.listeners.lock().await.remove(&PeerTransport::Relay) { listener.close().await; }
+            return Err(error(failure));
+        }
+        self.changed();
+        Ok(())
+    }
 
     /// Starts manual pairing with a receiver-displayed confirmation code.
     async fn startPairing(&self, target: PeerEndpoint, transport: Option<PeerTransport>) -> Result<PendingPairing, CoreLinkError> {
@@ -1094,6 +1219,7 @@ impl RuntimePeerService for HostRuntimePeerService {
 
     /// Rotates the QR invitation and binds it to the displayed Space for five minutes.
     fn pairingInvitation(&self, spaceId: &str) -> Result<(String, String), CoreLinkError> {
+        let _mutation = self.state.mutation.lock().unwrap_or_else(|p| p.into_inner());
         let id = uuid::Uuid::new_v4().to_string();
         let secret = base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(crypto::random()?);
         let consent = QrJoinConsent { spaceId: spaceId.into(), expiresAt: currentTimeMillis() + PAIRING_LIFETIME_MS };
@@ -1243,6 +1369,7 @@ impl RuntimePeerService for HostRuntimePeerService {
                     return Err(failure);
                 }
                 if !advertisements.is_empty() { *self.state.advertisements.lock().unwrap_or_else(|poisoned| poisoned.into_inner()) = advertisements; }
+                if let Some(config) = self.state.store.relayConfig().map_err(error)? { self.startRelayReceiver(&config).await?; }
                 self.startAvailabilityWorker()?;
                 self.changed(); Ok(())
             }
@@ -1488,6 +1615,11 @@ fn isAddressInUse(message: &str) -> bool {
     let message = message.to_ascii_lowercase();
     message.contains("address already in use") || message.contains("os error 48")
         || message.contains("os error 98") || message.contains("os error 10048")
+}
+
+/// Allows discovered network coordinates to repair saved routes across LAN and rendezvous carriers.
+fn isDiscoverableTransport(transport: PeerTransport) -> bool {
+    isNetworkTransport(transport) || transport == PeerTransport::Relay
 }
 
 fn isNetworkTransport(transport: PeerTransport) -> bool {

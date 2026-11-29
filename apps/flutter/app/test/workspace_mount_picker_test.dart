@@ -93,7 +93,7 @@ Future<void> _mountWorkspacePicker(
             onOpenTerminal: () {},
             onOpenTerminalSessions: () {},
             onOpenBrowserSessions: () {},
-            onOpenBrowser: ({url, localFilePath, workspaceHtmlPath}) {},
+            onOpenBrowser: ({owner, url, localFilePath, workspaceHtmlPath}) {},
             onCloseCurrentTab: () {},
             onOpenWorkspaceCreator: () {},
             onBindWorkspace: (workspace) async => bindings.add(workspace),

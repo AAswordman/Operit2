@@ -8799,13 +8799,13 @@ abstract class AppLocalizations {
   /// No description provided for @devicePickerEmpty.
   ///
   /// In en, this message translates to:
-  /// **'No nearby devices found'**
+  /// **'No connectable devices found'**
   String get devicePickerEmpty;
 
   /// No description provided for @devicePickerHint.
   ///
   /// In en, this message translates to:
-  /// **'Connect both devices to the same network and enable discovery on the other device.'**
+  /// **'Select a device on your LAN or relay, then enter the pairing code shown on that device.'**
   String get devicePickerHint;
 
   /// No description provided for @devicePickerManual.
@@ -9519,7 +9519,7 @@ abstract class AppLocalizations {
   /// No description provided for @peerQrMethodsHint.
   ///
   /// In en, this message translates to:
-  /// **'Can’t find the device? Connect with a QR code.'**
+  /// **'You can also scan a QR code to connect and join the other device’s Space.'**
   String get peerQrMethodsHint;
 
   /// No description provided for @toolParametersLabel.
@@ -13649,6 +13649,60 @@ abstract class AppLocalizations {
   /// In en, this message translates to:
   /// **'Sun'**
   String get settingsUsageWeekdaySun;
+
+  /// No description provided for @peerRelayReceiving.
+  ///
+  /// In en, this message translates to:
+  /// **'Relay'**
+  String get peerRelayReceiving;
+
+  /// No description provided for @peerRelayReceivingHint.
+  ///
+  /// In en, this message translates to:
+  /// **'After server authorization, online devices with the same discovery group token appear in Add device. Clear the address to disable.'**
+  String get peerRelayReceivingHint;
+
+  /// No description provided for @peerRelayServer.
+  ///
+  /// In en, this message translates to:
+  /// **'Relay address'**
+  String get peerRelayServer;
+
+  /// No description provided for @peerRelayRegistrationToken.
+  ///
+  /// In en, this message translates to:
+  /// **'Server access token'**
+  String get peerRelayRegistrationToken;
+
+  /// No description provided for @peerRelayRegistrationTokenHint.
+  ///
+  /// In en, this message translates to:
+  /// **'Provided by the relay operator to authorize service use. Leave blank to keep the saved access token for this relay.'**
+  String get peerRelayRegistrationTokenHint;
+
+  /// No description provided for @peerRelayDevice.
+  ///
+  /// In en, this message translates to:
+  /// **'Discovered through relay'**
+  String get peerRelayDevice;
+
+  /// No description provided for @peerRelayDiscoveryToken.
+  ///
+  /// In en, this message translates to:
+  /// **'Discovery group token'**
+  String get peerRelayDiscoveryToken;
+
+  /// No description provided for @peerRelayDiscoveryTokenHint.
+  ///
+  /// In en, this message translates to:
+  /// **'Choose any value. Devices using the same value discover each other; no server registration is needed.'**
+  String get peerRelayDiscoveryTokenHint;
+
+  /// No description provided for @peerRelayDiscoveryTokenInvalid.
+  ///
+  /// In en, this message translates to:
+  /// **'Enter a discovery group token (1–256 bytes).'**
+  String get peerRelayDiscoveryTokenInvalid;
 }
 
 class _AppLocalizationsDelegate

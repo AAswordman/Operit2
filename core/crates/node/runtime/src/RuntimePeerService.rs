@@ -24,7 +24,7 @@ pub trait RuntimePeerService: Send + Sync {
     /// connection. Callers that assemble their own payloads must stay below it.
     fn maxMessageBytes(&self) -> usize { operit_peer_link::DEFAULT_MAX_PEER_MESSAGE_BYTES }
 
-    /// Returns unpaired local-discovery candidates for every application using this Core.
+    /// Returns unpaired LAN and configured relay discovery candidates for every application using this Core.
     /// Excludes local and paired node IDs in either authorization direction, including offline peers.
     /// Discovery is not authentication or Space membership proof; candidates still require pairing.
     async fn discoverPeers(
@@ -35,6 +35,17 @@ pub trait RuntimePeerService: Send + Sync {
     /// Returns addresses of active listeners, without enabling listeners or multicast discovery.
     async fn pairingAddresses(&self) -> Result<Vec<String>, CoreLinkError> {
         Err(CoreLinkError::new("PAIRING_QR_UNAVAILABLE", "This Host cannot share listener addresses"))
+    }
+
+    /// Reports the configured relay origin without exposing its registration token.
+    fn relayServer(&self) -> Result<String, CoreLinkError> { Ok(String::new()) }
+
+    /// Reads the user-chosen discovery group independently of the private server access credential.
+    fn relayDiscoveryToken(&self) -> Result<String, CoreLinkError> { Ok(String::new()) }
+
+    /// Configures an independent relay receiver using explicit deployment credentials.
+    async fn configureRelay(&self, _server: &str, _accessToken: &str, _discoveryToken: &str) -> Result<(), CoreLinkError> {
+        Err(CoreLinkError::new("RELAY_UNAVAILABLE", "This Host cannot receive relay connections"))
     }
 
     /// Issues a short-lived QR invitation whose secret replaces manual code entry.

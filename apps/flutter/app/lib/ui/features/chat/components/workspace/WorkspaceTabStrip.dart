@@ -99,7 +99,8 @@ class WorkspaceTabStrip extends StatelessWidget {
 
   Widget _wrapTab(BuildContext context, WorkspaceTab tab, Widget child) {
     return Tooltip(
-      message: _tabTitle(AppLocalizations.of(context)!, tab),
+      message:
+          '${_tabTitle(AppLocalizations.of(context)!, tab)}${tab.owner == null ? '' : '\n${tab.owner!.label}'}',
       triggerMode: _openWithAction(tab) != null
           ? TooltipTriggerMode.manual
           : null,
@@ -579,7 +580,9 @@ class _OpenWithButton extends StatelessWidget {
 
 String _tabTitle(AppLocalizations l10n, WorkspaceTab tab) {
   if (tab.title.isNotEmpty) {
-    return tab.title;
+    return tab.owner == null
+        ? tab.title
+        : '${tab.title} · ${tab.owner!.deviceName}';
   }
   switch (tab.kind) {
     case WorkspaceTabKind.home:

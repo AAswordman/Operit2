@@ -42,7 +42,7 @@ pub async fn run_terminal_command(
     }
     let service = RuntimeTerminalService::getInstance(&application.hostManager);
     let value = match args {
-        [command] if command == "info" => json!(service.terminalInfo()?),
+        [command] if command == "info" => json!(service.terminalInfo(None)?),
         [command] if command == "support" => json!(service.terminalProfileSupport()?),
         [command] if command == "profiles" => json!(service.terminalProfileSettings()?),
         [command, input] if command == "save" => {
@@ -91,7 +91,7 @@ pub async fn run_terminal_command(
             service.cancelTerminalDistributionInstall(id.clone())?;
             json!({"installId": id, "cancelRequested": true})
         }
-        [command] if command == "sessions" => json!(service.listTerminalSessions()?),
+        [command] if command == "sessions" => json!(service.listTerminalSessions(None)?),
         [command, name, directory, rest @ ..] if command == "open" && rest.len() <= 1 => {
             let settings = service.terminalProfileSettings()?;
             let id = rest.first().unwrap_or(&settings.defaultProfileId);
@@ -108,19 +108,20 @@ pub async fn run_terminal_command(
                     directory.clone(),
                     24,
                     80,
+                    None,
                 )
                 .await?;
             json!({"sessionId": session_id, "profileId": profile.id})
         }
         [command, id, input] if command == "input" => {
             let input = read_content_arg(&application.hostManager, input)?;
-            json!({"sessionId": id, "written": service.inputTerminalSession(id.clone(), input)?})
+            json!({"sessionId": id, "written": service.inputTerminalSession(id.clone(), input, None)?})
         }
         [command, id] if command == "screen" => {
-            json!(service.getTerminalSessionScreen(id.clone())?)
+            json!(service.getTerminalSessionScreen(id.clone(), None)?)
         }
         [command, id] if command == "close" => {
-            service.closeTerminalPty(id.clone())?;
+            service.closeTerminalPty(id.clone(), None)?;
             json!({"sessionId": id, "closed": true})
         }
         _ => return Err("Invalid terminal arguments; use 'operit2 terminal help'".into()),

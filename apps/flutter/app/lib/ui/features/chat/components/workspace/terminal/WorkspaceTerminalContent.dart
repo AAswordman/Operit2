@@ -12,6 +12,7 @@ import '../../../../../theme/OperitTheme.dart';
 import 'package:operit2/ui/common/markdown/MarkdownCodeTypeface.dart';
 import 'WorkspacePtyProcess.dart';
 import 'TerminalPinchZoom.dart';
+import '../WorkspaceArtifactOwner.dart';
 
 class WorkspaceTerminalContent extends StatefulWidget {
   const WorkspaceTerminalContent({
@@ -19,11 +20,13 @@ class WorkspaceTerminalContent extends StatefulWidget {
     required this.sessionId,
     required this.terminalType,
     required this.workingDir,
+    this.owner,
   });
 
   final String sessionId;
   final String terminalType;
   final String workingDir;
+  final WorkspaceArtifactOwner? owner;
 
   @override
   State<WorkspaceTerminalContent> createState() =>
@@ -75,7 +78,8 @@ class _WorkspaceTerminalContentState extends State<WorkspaceTerminalContent> {
   @override
   void didUpdateWidget(covariant WorkspaceTerminalContent oldWidget) {
     super.didUpdateWidget(oldWidget);
-    if (oldWidget.sessionId != widget.sessionId) {
+    if (oldWidget.sessionId != widget.sessionId ||
+        oldWidget.owner?.nodeId != widget.owner?.nodeId) {
       _restartSession();
     }
   }
@@ -235,7 +239,10 @@ class _WorkspaceTerminalContentState extends State<WorkspaceTerminalContent> {
   /// Parses terminal output immediately so protocol replies cannot accumulate.
   Future<void> _attachPty() async {
     try {
-      final pty = attachWorkspacePty(widget.sessionId);
+      final owner = widget.owner;
+      final pty = owner == null
+          ? attachWorkspacePty(widget.sessionId)
+          : attachWorkspacePty(widget.sessionId, targetNodeId: owner.nodeId);
       _pty = pty;
       _syncPtySize();
       _exited = false;
@@ -612,10 +619,7 @@ TerminalStyle _terminalStyleFromTheme(BuildContext context, TextStyle style) {
     final family = operitCodeFontFamily(snapshot);
     if (family != markdownCodeFontFamily) {
       fontFamily = family;
-      fontFamilyFallback = <String>[
-        family,
-        ..._terminalMonospaceFontFamilies,
-      ];
+      fontFamilyFallback = <String>[family, ..._terminalMonospaceFontFamilies];
     }
   }
   return TerminalStyle.fromTextStyle(

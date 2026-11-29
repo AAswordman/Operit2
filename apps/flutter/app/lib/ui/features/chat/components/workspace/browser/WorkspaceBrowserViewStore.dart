@@ -17,6 +17,7 @@ import 'downloads/WorkspaceBrowserDownloadStore.dart';
 import 'permissions/WorkspaceBrowserPermissionStore.dart';
 import 'tabs/WorkspaceBrowserTabModels.dart';
 import 'userscripts/WorkspaceUserscriptModels.dart';
+import '../WorkspaceArtifactOwner.dart';
 
 export 'tabs/WorkspaceBrowserTabModels.dart';
 
@@ -29,18 +30,43 @@ class WorkspaceBrowserViewDelegate {
 
 class WorkspaceBrowserViewStore extends ChangeNotifier {
   /// Creates the workspace browser surface store.
-  WorkspaceBrowserViewStore._({BrowserSessions? sessions})
+  WorkspaceBrowserViewStore._({BrowserSessions? sessions, this.owner})
     : _sessions = sessions ?? BrowserSessions() {
     stores.downloads.remoteControl = _controlDownload;
   }
 
   /// Creates an isolated store with a supplied browser client for tests.
   @visibleForTesting
-  WorkspaceBrowserViewStore.forTesting({required BrowserSessions sessions})
-    : this._(sessions: sessions);
+  WorkspaceBrowserViewStore.forTesting({
+    required BrowserSessions sessions,
+    WorkspaceArtifactOwner? owner,
+  }) : this._(sessions: sessions, owner: owner);
 
   static final WorkspaceBrowserViewStore instance =
       WorkspaceBrowserViewStore._();
+
+  static final Map<String, WorkspaceBrowserViewStore> _deviceStores = {};
+  static final ChangeNotifier sessionChanges = ChangeNotifier();
+  WorkspaceArtifactOwner? owner;
+
+  /// Reuses the presentation store belonging to one explicit execution device.
+  static WorkspaceBrowserViewStore forOwner(WorkspaceArtifactOwner? owner) {
+    if (owner == null || owner.isLocal) return instance;
+    return _deviceStores.putIfAbsent(owner.nodeId, () {
+      final store = WorkspaceBrowserViewStore._(
+        sessions: BrowserSessions(targetNodeId: owner.nodeId),
+        owner: owner,
+      );
+      store.addListener(sessionChanges.notifyListeners);
+      return store;
+    });
+  }
+
+  /// Exposes all attached browser artifacts across execution devices.
+  static List<WorkspaceBrowserTabState> get allTabs => [
+    ...instance.tabs,
+    for (final store in _deviceStores.values) ...store.tabs,
+  ];
 
   static const String _homeUrl = 'about:blank';
   // Keep the workspace UI aligned with the host-owned WebView default.
@@ -88,7 +114,7 @@ class WorkspaceBrowserViewStore extends ChangeNotifier {
 
   /// Returns whether workspace can mount the owner WebView directly.
   bool get usesNativeSurface {
-    return !kIsWeb;
+    return (owner == null || owner!.isLocal) && !kIsWeb;
   }
 
   int get activeDownloadCount => stores.downloads.items
@@ -239,6 +265,9 @@ class WorkspaceBrowserViewStore extends ChangeNotifier {
     unawaited(_sessions.close(sessionId));
     _removeSession(sessionId);
   }
+
+  /// Removes the viewer after an independently awaited owner-side close.
+  void detachSession(String sessionId) => _removeSession(sessionId);
 
   /// Closes the current browser session through Core.
   void closeCurrentTab() {
@@ -467,6 +496,7 @@ class WorkspaceBrowserViewStore extends ChangeNotifier {
       return existing;
     }
     final tab = WorkspaceBrowserTabState(
+      owner: owner,
       id: info.sessionId,
       initialUrl: info.currentUrl,
       title: info.title,

@@ -39,6 +39,7 @@ Future<WorkspacePtyProcess> startWorkspacePty({
     ProxyCoreRuntimeBridge(),
   ).servicesRuntimeTerminalService;
   final sessionId = await terminalService.startTerminalPty(
+    targetNodeId: null,
     sessionName: sessionName,
     terminal: terminal,
     terminalType: terminalType,
@@ -52,19 +53,28 @@ Future<WorkspacePtyProcess> startWorkspacePty({
 /// Attaches to an existing workspace PTY session.
 WorkspacePtyProcess attachWorkspacePty(
   String sessionId, {
+  String? targetNodeId,
   GeneratedCoreProxyClients clients = const GeneratedCoreProxyClients(
     ProxyCoreRuntimeBridge(),
   ),
 }) {
   final terminal = clients.servicesRuntimeTerminalService;
-  return _BridgeWorkspacePtyProcess(terminal, sessionId);
+  return _BridgeWorkspacePtyProcess(
+    terminal,
+    sessionId,
+    targetNodeId: targetNodeId,
+  );
 }
 
 class _BridgeWorkspacePtyProcess implements WorkspacePtyProcess {
   /// Creates a process wrapper around a runtime terminal service session.
-  _BridgeWorkspacePtyProcess(this._terminal, this._sessionId) {
+  _BridgeWorkspacePtyProcess(
+    this._terminal,
+    this._sessionId, {
+    this.targetNodeId,
+  }) {
     _outputSubscription = _terminal
-        .terminalPtyOutput(sessionId: _sessionId)
+        .terminalPtyOutput(targetNodeId: targetNodeId, sessionId: _sessionId)
         .listen(
           _handleEvent,
           onError: _handleOutputError,
@@ -74,6 +84,7 @@ class _BridgeWorkspacePtyProcess implements WorkspacePtyProcess {
 
   final GeneratedServicesRuntimeTerminalServiceCoreProxy _terminal;
   final String _sessionId;
+  final String? targetNodeId;
   final _output = StreamController<Uint8List>.broadcast();
   final _exitCode = Completer<int>();
   StreamSubscription<Uint8List>? _outputSubscription;
@@ -101,13 +112,16 @@ class _BridgeWorkspacePtyProcess implements WorkspacePtyProcess {
       return;
     }
     unawaited(
-      _terminal.writeTerminalPty(sessionId: _sessionId, data: data).catchError((
-        Object error,
-        StackTrace stackTrace,
-      ) {
-        _handleOutputError(error, stackTrace);
-        return 0;
-      }),
+      _terminal
+          .writeTerminalPty(
+            targetNodeId: targetNodeId,
+            sessionId: _sessionId,
+            data: data,
+          )
+          .catchError((Object error, StackTrace stackTrace) {
+            _handleOutputError(error, stackTrace);
+            return 0;
+          }),
     );
   }
 
@@ -135,7 +149,12 @@ class _BridgeWorkspacePtyProcess implements WorkspacePtyProcess {
     }
     unawaited(
       _terminal
-          .resizeTerminalPty(sessionId: _sessionId, rows: rows, cols: columns)
+          .resizeTerminalPty(
+            targetNodeId: targetNodeId,
+            sessionId: _sessionId,
+            rows: rows,
+            cols: columns,
+          )
           .catchError((Object error, StackTrace stackTrace) {
             _handleOutputError(error, stackTrace);
           }),
@@ -188,7 +207,10 @@ class _BridgeWorkspacePtyProcess implements WorkspacePtyProcess {
     try {
       await _outputSubscription?.cancel();
       _outputSubscription = null;
-      final code = await _terminal.pollTerminalPtyExit(sessionId: _sessionId);
+      final code = await _terminal.pollTerminalPtyExit(
+        targetNodeId: targetNodeId,
+        sessionId: _sessionId,
+      );
       await _output.close();
       if (!_exitCode.isCompleted) {
         _exitCode.complete(code ?? -1);
