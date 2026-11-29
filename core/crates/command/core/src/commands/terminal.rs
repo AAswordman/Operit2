@@ -13,23 +13,23 @@ pub async fn run_terminal_command(
 ) -> Result<(), String> {
     if args.is_empty() || matches!(args, [flag] if flag == "help" || flag == "--help") {
         let usage = [
-            "operit2 terminal info",
-            "operit2 terminal support",
-            "operit2 terminal profiles",
-            "operit2 terminal save <settings-json|@vfs-file>",
-            "operit2 terminal add <profile-json|@vfs-file>",
-            "operit2 terminal update <profile-json|@vfs-file>",
-            "operit2 terminal default <profile-id>",
-            "operit2 terminal delete <profile-id>",
-            "operit2 terminal distributions",
-            "operit2 terminal install <distribution-id> <instance-name>",
-            "operit2 terminal installs",
-            "operit2 terminal cancel <install-id>",
-            "operit2 terminal sessions",
-            "operit2 terminal open <session-name> <vfs-directory> [profile-id]",
-            "operit2 terminal input <session-id> <text|@vfs-file>",
-            "operit2 terminal screen <session-id>",
-            "operit2 terminal close <session-id>",
+            "operit2-cli terminal info",
+            "operit2-cli terminal support",
+            "operit2-cli terminal profiles",
+            "operit2-cli terminal save <settings-json|@vfs-file>",
+            "operit2-cli terminal add <profile-json|@vfs-file>",
+            "operit2-cli terminal update <profile-json|@vfs-file>",
+            "operit2-cli terminal default <profile-id>",
+            "operit2-cli terminal delete <profile-id>",
+            "operit2-cli terminal distributions",
+            "operit2-cli terminal install <distribution-id> <instance-name>",
+            "operit2-cli terminal installs",
+            "operit2-cli terminal cancel <install-id>",
+            "operit2-cli terminal sessions",
+            "operit2-cli terminal open <session-name> <vfs-directory> [profile-id]",
+            "operit2-cli terminal input <session-id> <text|@vfs-file>",
+            "operit2-cli terminal screen <session-id>",
+            "operit2-cli terminal close <session-id>",
         ];
         for line in usage {
             output.push_stdout_line(line);
@@ -124,7 +124,7 @@ pub async fn run_terminal_command(
             service.closeTerminalPty(id.clone(), None)?;
             json!({"sessionId": id, "closed": true})
         }
-        _ => return Err("Invalid terminal arguments; use 'operit2 terminal help'".into()),
+        _ => return Err("Invalid terminal arguments; use 'operit2-cli terminal help'".into()),
     };
     output
         .push_stdout_line(serde_json::to_string_pretty(&value).map_err(|error| error.to_string())?);

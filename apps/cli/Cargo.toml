@@ -9,7 +9,7 @@ publish = false
 default = []
 
 [[bin]]
-name = "operit2"
+name = "operit2-cli"
 path = "src/main.rs"
 
 [dependencies]

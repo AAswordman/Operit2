@@ -35,7 +35,7 @@ fn reset_transactions(
 /// Prints sync command usage.
 fn print_sync_usage(output: &mut CoreCommandOutput) {
     let lines = vec![
-        "operit2 sync reset-transactions  Rebuild local synchronization history from current data (recovery for stuck immutable-operation conflicts).",
+        "operit2-cli sync reset-transactions  Rebuild local synchronization history from current data (recovery for stuck immutable-operation conflicts).",
     ];
     for line in &lines {
         output.push_stdout_line(line);

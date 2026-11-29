@@ -57,7 +57,7 @@ use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
 #[cfg(not(any(windows, target_os = "linux", target_os = "macos")))]
-compile_error!("operit2 CLI host is implemented for Windows, Linux, and macOS.");
+compile_error!("operit2-cli CLI host is implemented for Windows, Linux, and macOS.");
 
 /// Creates the CLI host manager with the configured runtime and workspace roots.
 pub(crate) fn create_cli_host_manager() -> HostManager {

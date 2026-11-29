@@ -91,7 +91,7 @@ async fn show_chat(
 ) -> Result<(), String> {
     let chatId = args
         .get(0)
-        .ok_or_else(|| "usage: operit2 chat show <chat-id> [--runtime]".to_string())?
+        .ok_or_else(|| "usage: operit2-cli chat show <chat-id> [--runtime]".to_string())?
         .clone();
     let (chat, messages) = async {
         let mut holder = application.chatRuntimeHolder.lock().await;
@@ -125,7 +125,7 @@ async fn delete_chat(
 ) -> Result<(), String> {
     let chatId = args
         .get(0)
-        .ok_or_else(|| "usage: operit2 chat delete <chat-id>".to_string())?
+        .ok_or_else(|| "usage: operit2-cli chat delete <chat-id>".to_string())?
         .clone();
     let deleted = async {
         let mut holder = application.chatRuntimeHolder.lock().await;
@@ -151,7 +151,7 @@ async fn delete_chat_message(
 ) -> Result<(), String> {
     let messageTimestamp = args
         .get(0)
-        .ok_or_else(|| "usage: operit2 chat delete-message <message-timestamp>".to_string())?
+        .ok_or_else(|| "usage: operit2-cli chat delete-message <message-timestamp>".to_string())?
         .parse::<i64>()
         .map_err(|error| error.to_string())?;
     let chatId = async {
@@ -194,7 +194,7 @@ async fn rollback_chat(
 ) -> Result<(), String> {
     let messageTimestamp = args
         .get(0)
-        .ok_or_else(|| "usage: operit2 chat rollback <message-timestamp>".to_string())?
+        .ok_or_else(|| "usage: operit2-cli chat rollback <message-timestamp>".to_string())?
         .parse::<i64>()
         .map_err(|error| error.to_string())?;
     let (chatId, pending) = {
@@ -263,7 +263,7 @@ fn list_chat_branches(
             core.chatHistoryDelegate
                 .currentChatIdFlow()
                 .value()
-                .ok_or_else(|| "usage: operit2 chat branches [parent-chat-id]".to_string())
+                .ok_or_else(|| "usage: operit2-cli chat branches [parent-chat-id]".to_string())
         })?;
         let branches = core.getBranches(parentChatId.clone());
         Ok::<_, String>((parentChatId, branches))
@@ -341,7 +341,7 @@ async fn switch_chat_command(
 ) -> Result<(), String> {
     let chatId = args
         .get(0)
-        .ok_or_else(|| "usage: operit2 chat switch <chat-id>".to_string())?
+        .ok_or_else(|| "usage: operit2-cli chat switch <chat-id>".to_string())?
         .clone();
     async {
         let mut holder = application.chatRuntimeHolder.lock().await;
@@ -416,7 +416,7 @@ async fn create_chat(
 
 /// Parses only the generic source, opaque JSON input and current-selection switches.
 fn parse_chat_new_args(args: &[String]) -> Result<ChatNewArgs, String> {
-    let usage = "usage: operit2 chat new [--set-current <true|false>] [--source <chat-id>] [--workspace <workspace-id>] [--input <json-object>]";
+    let usage = "usage: operit2-cli chat new [--set-current <true|false>] [--source <chat-id>] [--workspace <workspace-id>] [--input <json-object>]";
     let mut options = ChatNewArgs {
         setAsCurrentChat: true,
         sourceChatId: None,
@@ -475,7 +475,7 @@ fn parse_chat_new_args(args: &[String]) -> Result<ChatNewArgs, String> {
 
 /// Parses the explicit source cutoff for a branch without changing its identity.
 fn parse_branch_args(args: &[String]) -> Result<Option<i64>, String> {
-    let usage = "usage: operit2 chat branch [--up-to <message-timestamp>]";
+    let usage = "usage: operit2-cli chat branch [--up-to <message-timestamp>]";
     let mut upToMessageTimestamp = None;
     let mut index = 0;
     while index < args.len() {
@@ -495,7 +495,7 @@ fn parse_branch_args(args: &[String]) -> Result<Option<i64>, String> {
 
 /// Parses the exact host metadata flag and its target conversation.
 fn parse_chat_bool_update_args(args: &[String], command: &str) -> Result<(String, bool), String> {
-    let usage = format!("usage: operit2 chat {command} <chat-id> <true|false>");
+    let usage = format!("usage: operit2-cli chat {command} <chat-id> <true|false>");
     let chatId = args.get(0).ok_or_else(|| usage.clone())?.clone();
     let value = args.get(1).ok_or_else(|| usage.clone())?;
     let parsed = parse_bool_arg(value).map_err(|_| usage)?;
@@ -523,9 +523,9 @@ struct ChatSendArgs {
 /// Parses a neutral chat send with explicit attachments and reply identity.
 fn parse_chat_send_args(args: &[String]) -> Result<ChatSendArgs, String> {
     if args.is_empty() {
-        return Err("usage: operit2 chat send [--chat <chat-id>] [--attachment <path>] [--reply-to <timestamp>] <message>".to_string());
+        return Err("usage: operit2-cli chat send [--chat <chat-id>] [--attachment <path>] [--reply-to <timestamp>] <message>".to_string());
     }
-    let usage = "usage: operit2 chat send [--chat <chat-id>] [--attachment <path>] [--reply-to <timestamp>] <message>";
+    let usage = "usage: operit2-cli chat send [--chat <chat-id>] [--attachment <path>] [--reply-to <timestamp>] <message>";
     let mut chatId = None;
     let mut attachmentPaths = Vec::new();
     let mut replyToTimestamp = None;
@@ -801,21 +801,21 @@ fn option_text(value: Option<&str>) -> &str {
 /// Prints chat command usage.
 fn print_chat_usage(output: &mut CoreCommandOutput) {
     let lines = [
-        "operit2 chat new [--set-current <true|false>] [--source <chat-id>] [--input <json-object>]",
-        "operit2 chat list",
-        "operit2 chat show <chat-id> [--runtime]",
-        "operit2 chat current",
-        "operit2 chat switch <chat-id>",
-        "operit2 chat delete <chat-id>",
-        "operit2 chat delete-message <message-timestamp>",
-        "operit2 chat clear",
-        "operit2 chat rollback <message-timestamp>",
-        "operit2 chat branch [--up-to <message-timestamp>]",
-        "operit2 chat branches [parent-chat-id]",
-        "operit2 chat lock <chat-id> <true|false>",
-        "operit2 chat pin <chat-id> <true|false>",
-        "operit2 chat stats",
-        "operit2 chat send [--strict] [--chat <chat-id>] <message>",
+        "operit2-cli chat new [--set-current <true|false>] [--source <chat-id>] [--input <json-object>]",
+        "operit2-cli chat list",
+        "operit2-cli chat show <chat-id> [--runtime]",
+        "operit2-cli chat current",
+        "operit2-cli chat switch <chat-id>",
+        "operit2-cli chat delete <chat-id>",
+        "operit2-cli chat delete-message <message-timestamp>",
+        "operit2-cli chat clear",
+        "operit2-cli chat rollback <message-timestamp>",
+        "operit2-cli chat branch [--up-to <message-timestamp>]",
+        "operit2-cli chat branches [parent-chat-id]",
+        "operit2-cli chat lock <chat-id> <true|false>",
+        "operit2-cli chat pin <chat-id> <true|false>",
+        "operit2-cli chat stats",
+        "operit2-cli chat send [--strict] [--chat <chat-id>] <message>",
     ];
     for line in lines {
         output.push_stdout_line(line);

@@ -117,7 +117,7 @@ pub(crate) async fn run_tui_command(args: &[String]) -> Result<(), String> {
     }
     crate::gateway::ensure_started(&gateway_args).await?;
     let Some(client) = crate::gateway::GatewayCoreLinkClient::attach().await else {
-        return Err("gateway did not become ready; run 'operit2 gateway status'".to_string());
+        return Err("gateway did not become ready; run 'operit2-cli gateway status'".to_string());
     };
     let gateway_pid = crate::gateway::GatewayCoreLinkClient::attached_owner_pid()
         .await
@@ -218,7 +218,7 @@ fn tui_toast_host(sender: mpsc::Sender<String>) -> Arc<dyn operit_host_api::Toas
 /// Returns the TUI startup usage text, shared by `tui --help` and argument
 /// parsing errors.
 fn tui_usage_text() -> &'static str {
-    "usage: operit2 tui [--link-listen <http|ws|tcp|serial|bluetooth>[,<transport>...]] [--no-listen] [--link-join <node-id>] [--chat <chat-id>] [--resume] [--source <chat-id>] [--input <json-object>] [--update-current-version <version>]"
+    "usage: operit2-cli tui [--link-listen <http|ws|tcp|serial|bluetooth>[,<transport>...]] [--no-listen] [--link-join <node-id>] [--chat <chat-id>] [--resume] [--source <chat-id>] [--input <json-object>] [--update-current-version <version>]"
 }
 
 /// Splits TUI Link startup arguments from normal shell startup arguments.

@@ -6284,8 +6284,8 @@ impl OperitTui {
             match message {
                 StartupInstallMessage::Progress(progress) => {
                     let message = match progress {
+                        CliInstallProgress::CopyOperitCli => text.install_command_copying_operit_cli(),
                         CliInstallProgress::CopyOperit => text.install_command_copying_operit(),
-                        CliInstallProgress::CopyOperit2 => text.install_command_copying_operit2(),
                         CliInstallProgress::UpdatePath => text.install_command_updating_path(),
                         CliInstallProgress::Complete => text.install_command_installed(),
                     }

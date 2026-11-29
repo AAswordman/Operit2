@@ -20,7 +20,7 @@ pub(super) async fn run_export_command(core: &mut CliCore, args: &[String]) -> R
         "memory" => {
             let path = args
                 .get(1)
-                .ok_or_else(|| "usage: operit2 export memory <path> <owner-key>".to_string())?;
+                .ok_or_else(|| "usage: operit2-cli export memory <path> <owner-key>".to_string())?;
             let ownerKey = memory_owner_key_arg_for_transfer(args.get(2))?;
             let result = run_memory_plugin_command(core, &ownerKey, &["export".to_string()]).await?;
             let content = result.get("content").and_then(serde_json::Value::as_str)
@@ -36,7 +36,7 @@ pub(super) async fn run_export_command(core: &mut CliCore, args: &[String]) -> R
         "chat" => {
             let path = args
                 .get(1)
-                .ok_or_else(|| "usage: operit2 export chat <path>".to_string())?;
+                .ok_or_else(|| "usage: operit2-cli export chat <path>".to_string())?;
             let content = core
                 .chat_runtime_holder_main()
                 .exportChatHistoriesToJson()
@@ -67,7 +67,7 @@ pub(super) async fn run_import_command(core: &mut CliCore, args: &[String]) -> R
     match args[0].as_str() {
         "memory" => {
             let path = args.get(1).ok_or_else(|| {
-                "usage: operit2 import memory <path> <SKIP|UPDATE|CREATE_NEW> <owner-key>"
+                "usage: operit2-cli import memory <path> <SKIP|UPDATE|CREATE_NEW> <owner-key>"
                     .to_string()
             })?;
             let strategy = args.get(2).ok_or("Memory import strategy is required")?.clone();
@@ -86,7 +86,7 @@ pub(super) async fn run_import_command(core: &mut CliCore, args: &[String]) -> R
         "chat" => {
             let path = args
                 .get(1)
-                .ok_or_else(|| "usage: operit2 import chat <path>".to_string())?;
+                .ok_or_else(|| "usage: operit2-cli import chat <path>".to_string())?;
             let content = read_text(path)?;
             let result = core
                 .chat_runtime_holder_main()
@@ -123,7 +123,7 @@ pub(super) async fn run_backup_command(core: &mut CliCore, args: &[String]) -> R
         "inspect" => {
             let path = args
                 .get(1)
-                .ok_or_else(|| "usage: operit2 backup inspect <snapshot-zip-path>".to_string())?;
+                .ok_or_else(|| "usage: operit2-cli backup inspect <snapshot-zip-path>".to_string())?;
             let archive = stageArchiveUpload(core, path).await?;
             let result = core
                 .services_snapshot_import_manager()
@@ -145,7 +145,7 @@ pub(super) async fn run_backup_command(core: &mut CliCore, args: &[String]) -> R
         }
         "inspect-operit1-snapshot" => {
             let path = args.get(1).ok_or_else(|| {
-                "usage: operit2 backup inspect-operit1-snapshot <snapshot-zip-path>".to_string()
+                "usage: operit2-cli backup inspect-operit1-snapshot <snapshot-zip-path>".to_string()
             })?;
             let archive = stageArchiveUpload(core, path).await?;
             let result = core
@@ -191,7 +191,7 @@ pub(super) async fn run_backup_command(core: &mut CliCore, args: &[String]) -> R
 
 /// Copies a host-backed snapshot to the requested file without loading its bytes into memory.
 async fn export_snapshot(core: &mut CliCore, path: Option<&String>) -> Result<(), String> {
-    let path = path.ok_or_else(|| "usage: operit2 export snapshot <path>".to_string())?;
+    let path = path.ok_or_else(|| "usage: operit2-cli export snapshot <path>".to_string())?;
     let file = core
         .services_snapshot_import_manager()
         .exportRawSnapshot()
@@ -231,7 +231,7 @@ async fn export_snapshot(core: &mut CliCore, path: Option<&String>) -> Result<()
 
 /// Restores a raw runtime snapshot from a local archive file.
 async fn import_snapshot(core: &mut CliCore, path: Option<&String>) -> Result<(), String> {
-    let path = path.ok_or_else(|| "usage: operit2 import snapshot <path>".to_string())?;
+    let path = path.ok_or_else(|| "usage: operit2-cli import snapshot <path>".to_string())?;
     let archive = stageArchiveUpload(core, path).await?;
     let result = async {
         core.services_snapshot_import_manager()
@@ -256,7 +256,7 @@ async fn import_snapshot(core: &mut CliCore, path: Option<&String>) -> Result<()
 /// Imports an Operit1 snapshot and reports the structured migration result.
 async fn import_operit1_snapshot(core: &mut CliCore, path: Option<&String>) -> Result<(), String> {
     let path = path
-        .ok_or_else(|| "usage: operit2 import operit1-snapshot <snapshot-zip-path>".to_string())?;
+        .ok_or_else(|| "usage: operit2-cli import operit1-snapshot <snapshot-zip-path>".to_string())?;
     let archive = stageArchiveUpload(core, path).await?;
     let importResult = async {
         core.services_snapshot_import_manager()
@@ -414,38 +414,38 @@ fn write_text(path: &str, content: &str) -> Result<(), String> {
 /// Prints export command usage in the selected output format.
 fn print_export_usage() {
     if cli_json_mode() {
-        emit_cli_json(serde_json::json!({ "usage": "operit2 cli export <memory|chat|snapshot>" }));
+        emit_cli_json(serde_json::json!({ "usage": "operit2-cli cli export <memory|chat|snapshot>" }));
         return;
     }
-    println!("operit2 cli export memory <path> <owner-key>");
-    println!("operit2 cli export chat <path>");
-    println!("operit2 cli export snapshot <path>");
+    println!("operit2-cli cli export memory <path> <owner-key>");
+    println!("operit2-cli cli export chat <path>");
+    println!("operit2-cli cli export snapshot <path>");
 }
 
 /// Prints import command usage in the selected output format.
 fn print_import_usage() {
     if cli_json_mode() {
         emit_cli_json(
-            serde_json::json!({ "usage": "operit2 cli import <memory|chat|snapshot|operit1-snapshot>" }),
+            serde_json::json!({ "usage": "operit2-cli cli import <memory|chat|snapshot|operit1-snapshot>" }),
         );
         return;
     }
-    println!("operit2 cli import memory <path> <SKIP|UPDATE|CREATE_NEW> <owner-key>");
-    println!("operit2 cli import chat <path>");
-    println!("operit2 cli import snapshot <path>");
-    println!("operit2 cli import operit1-snapshot <snapshot-zip-path>");
+    println!("operit2-cli cli import memory <path> <SKIP|UPDATE|CREATE_NEW> <owner-key>");
+    println!("operit2-cli cli import chat <path>");
+    println!("operit2-cli cli import snapshot <path>");
+    println!("operit2-cli cli import operit1-snapshot <snapshot-zip-path>");
 }
 
 /// Prints backup command usage in the selected output format.
 fn print_backup_usage() {
     if cli_json_mode() {
         emit_cli_json(
-            serde_json::json!({ "usage": "operit2 cli backup <create|restore|inspect|inspect-operit1-snapshot>" }),
+            serde_json::json!({ "usage": "operit2-cli cli backup <create|restore|inspect|inspect-operit1-snapshot>" }),
         );
         return;
     }
-    println!("operit2 cli backup create <snapshot-zip-path>");
-    println!("operit2 cli backup restore <snapshot-zip-path>");
-    println!("operit2 cli backup inspect <snapshot-zip-path>");
-    println!("operit2 cli backup inspect-operit1-snapshot <snapshot-zip-path>");
+    println!("operit2-cli cli backup create <snapshot-zip-path>");
+    println!("operit2-cli cli backup restore <snapshot-zip-path>");
+    println!("operit2-cli cli backup inspect <snapshot-zip-path>");
+    println!("operit2-cli cli backup inspect-operit1-snapshot <snapshot-zip-path>");
 }

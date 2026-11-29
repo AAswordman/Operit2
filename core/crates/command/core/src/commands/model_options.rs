@@ -15,7 +15,7 @@ pub(super) fn run_model_options_command(
     if command == "provider-set" {
         if args.len() != 4 {
             return Err(
-                "usage: operit2 model provider-set <provider-id> <field> <value|@vfs-file>".into(),
+                "usage: operit2-cli model provider-set <provider-id> <field> <value|@vfs-file>".into(),
             );
         }
         let mut provider = manager
@@ -35,7 +35,7 @@ pub(super) fn run_model_options_command(
     };
     if args.len() != expected && !(command == "param-set" && args.len() == 6) {
         return Err(format!(
-            "invalid arguments for model {command}; run operit2 model for usage"
+            "invalid arguments for model {command}; run operit2-cli model for usage"
         ));
     }
     let provider = &args[1];

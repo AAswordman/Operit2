@@ -22,7 +22,7 @@ fn validate_options(args: &[String], command: &str) -> Result<(), String> {
         "export" | "inspect" | "import" => ["--runtime-root", "--workspace-root", "--confirm"].as_slice(),
         "resume" => ["--runtime-root", "--workspace-root", "--confirm"].as_slice(),
         "describe" => ["--runtime-root", "--workspace-root"].as_slice(),
-        _ => return Err("Unknown rescue command; run operit2 rescue --help".into()),
+        _ => return Err("Unknown rescue command; run operit2-cli rescue --help".into()),
     };
     let takes_path = matches!(command, "export" | "inspect" | "import");
     let mut index = if takes_path { 2 } else { 1 };
@@ -82,7 +82,7 @@ fn upload(session: &mut NativeRescueSession, path: &str) -> Result<String, Strin
 /// Executes the independent rescue command before any normal CLI bootstrap is reached.
 pub(crate) fn run(args: &[String]) -> Result<(), String> {
     if args.is_empty() || args[0] == "--help" || args[0] == "help" {
-        println!("operit2 rescue describe\noperit2 rescue export <new.zip>\noperit2 rescue inspect <backup.zip>\noperit2 rescue import <backup.zip> --confirm\noperit2 rescue resume --confirm\nAll commands accept explicit --runtime-root <directory> --workspace-root <directory>. Close every Operit window and background service first.");
+        println!("operit2-cli rescue describe\noperit2-cli rescue export <new.zip>\noperit2-cli rescue inspect <backup.zip>\noperit2-cli rescue import <backup.zip> --confirm\noperit2-cli rescue resume --confirm\nAll commands accept explicit --runtime-root <directory> --workspace-root <directory>. Close every Operit window and background service first.");
         return Ok(());
     }
     validate_options(args, &args[0])?;
@@ -157,7 +157,7 @@ pub(crate) fn run(args: &[String]) -> Result<(), String> {
             if !args.iter().any(|arg| arg == "--confirm") { return Err("Resuming import publication requires --confirm".into()); }
             session.execute(json!({"operation": "resumeRestore"}))?
         }
-        _ => return Err("Unknown rescue command; run operit2 rescue --help".into()),
+        _ => return Err("Unknown rescue command; run operit2-cli rescue --help".into()),
     };
     println!("{}", serde_json::to_string_pretty(&value).map_err(|error| error.to_string())?);
     Ok(())

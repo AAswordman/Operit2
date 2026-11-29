@@ -70,7 +70,7 @@ def host_arch() -> str:
 
 
 def cli_binary_name(target_platform: str) -> str:
-    return "operit2.exe" if target_platform == "windows" else "operit2"
+    return "operit2-cli.exe" if target_platform == "windows" else "operit2-cli"
 
 
 def cli_archive_extension(target_platform: str) -> str:
@@ -113,10 +113,10 @@ def write_windows_cli_installer_files(package_dir: Path) -> None:
         r'''@echo off
 setlocal
 
-set "SOURCE=%~dp0operit2.exe"
+set "SOURCE=%~dp0operit2-cli.exe"
 
 if not exist "%SOURCE%" (
-  echo operit2.exe not found next to install.bat 1>&2
+  echo operit2-cli.exe not found next to install.bat 1>&2
   exit /b 1
 )
 
@@ -129,10 +129,10 @@ exit /b %ERRORLEVEL%
         r'''@echo off
 setlocal
 
-set "SOURCE=%~dp0operit2.exe"
+set "SOURCE=%~dp0operit2-cli.exe"
 
 if not exist "%SOURCE%" (
-  echo operit2.exe not found next to uninstall.bat 1>&2
+  echo operit2-cli.exe not found next to uninstall.bat 1>&2
   exit /b 1
 )
 
@@ -151,8 +151,8 @@ Uninstall:
   uninstall.bat
 
 Command after install:
+  operit2-cli
   operit
-  operit2
 """,
     )
 
@@ -164,7 +164,7 @@ def write_unix_cli_installer_files(package_dir: Path) -> None:
 set -eu
 
 script_dir=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
-source_file="$script_dir/operit2"
+source_file="$script_dir/operit2-cli"
 
 test -f "$source_file"
 chmod +x "$source_file"
@@ -177,7 +177,7 @@ chmod +x "$source_file"
 set -eu
 
 script_dir=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
-source_file="$script_dir/operit2"
+source_file="$script_dir/operit2-cli"
 
 test -f "$source_file"
 chmod +x "$source_file"
@@ -197,8 +197,8 @@ Uninstall:
   ./uninstall.sh
 
 Command after install:
+  operit2-cli
   operit
-  operit2
 """,
     )
 

@@ -31,24 +31,24 @@ pub fn run_skill_command(
         "load" => {
             let name = args
                 .get(1)
-                .ok_or_else(|| "usage: operit2 skill load <name>".to_string())?;
+                .ok_or_else(|| "usage: operit2-cli skill load <name>".to_string())?;
             load_more_skill(&repository, name, output)
         }
         "show" => {
             let name = args
                 .get(1)
-                .ok_or_else(|| "usage: operit2 skill show <name>".to_string())?;
+                .ok_or_else(|| "usage: operit2-cli skill show <name>".to_string())?;
             show_skill(&repository, name, output)
         }
         "create" => {
             let skillId = args.get(1).ok_or_else(|| {
-                "usage: operit2 skill create <skill-id> <description> <content-or-@file> [attachment-path...]".to_string()
+                "usage: operit2-cli skill create <skill-id> <description> <content-or-@file> [attachment-path...]".to_string()
             })?;
             let description = args.get(2).ok_or_else(|| {
-                "usage: operit2 skill create <skill-id> <description> <content-or-@file> [attachment-path...]".to_string()
+                "usage: operit2-cli skill create <skill-id> <description> <content-or-@file> [attachment-path...]".to_string()
             })?;
             let contentArg = args.get(3).ok_or_else(|| {
-                "usage: operit2 skill create <skill-id> <description> <content-or-@file> [attachment-path...]".to_string()
+                "usage: operit2-cli skill create <skill-id> <description> <content-or-@file> [attachment-path...]".to_string()
             })?;
             let content = read_content_arg(&application.hostManager, contentArg)?;
             let attachmentPaths = args[4..].iter().map(PathBuf::from).collect::<Vec<_>>();
@@ -70,7 +70,7 @@ pub fn run_skill_command(
         }
         "import-zip" => {
             let zipPath = args.get(1).ok_or_else(|| {
-                "usage: operit2 skill import-zip <zip-path> [sub-dir-in-zip]".to_string()
+                "usage: operit2-cli skill import-zip <zip-path> [sub-dir-in-zip]".to_string()
             })?;
             let result = match args.get(2) {
                 Some(subDir) => {
@@ -90,7 +90,7 @@ pub fn run_skill_command(
         "delete" => {
             let name = args
                 .get(1)
-                .ok_or_else(|| "usage: operit2 skill delete <name>".to_string())?;
+                .ok_or_else(|| "usage: operit2-cli skill delete <name>".to_string())?;
             if repository.deleteSkill(name) {
                 output.push_stdout_line(format!("Deleted skill {name}"));
                 output.setJsonStdout(json!({
@@ -105,7 +105,7 @@ pub fn run_skill_command(
         "visible" => {
             let name = args
                 .get(1)
-                .ok_or_else(|| "usage: operit2 skill visible <name> [true|false]".to_string())?;
+                .ok_or_else(|| "usage: operit2-cli skill visible <name> [true|false]".to_string())?;
             if args.len() == 2 {
                 let visible = repository.isSkillVisibleToAi(name);
                 output.push_stdout_line(format!("Skill {name} visibility: {visible}"));
@@ -116,7 +116,7 @@ pub fn run_skill_command(
             } else {
                 let visible = parse_bool_arg(
                     args.get(2),
-                    "usage: operit2 skill visible <name> [true|false]",
+                    "usage: operit2-cli skill visible <name> [true|false]",
                 )?;
                 repository
                     .setSkillVisibleToAi(name, visible)
@@ -256,16 +256,16 @@ fn skill_repository(application: &OperitApplication) -> SkillRepository {
 /// Prints skill command usage.
 fn print_skill_usage(output: &mut CoreCommandOutput) {
     let lines = [
-        "operit2 skill dir",
-        "operit2 skill list",
-        "operit2 skill more",
-        "operit2 skill load <name>",
-        "operit2 skill show <name>",
-        "operit2 skill create <skill-id> <description> <content-or-@file> [attachment-path...]",
-        "operit2 skill import-zip <zip-path> [sub-dir-in-zip]",
-        "operit2 skill delete <name>",
-        "operit2 skill visible <name> [true|false]",
-        "operit2 skill errors",
+        "operit2-cli skill dir",
+        "operit2-cli skill list",
+        "operit2-cli skill more",
+        "operit2-cli skill load <name>",
+        "operit2-cli skill show <name>",
+        "operit2-cli skill create <skill-id> <description> <content-or-@file> [attachment-path...]",
+        "operit2-cli skill import-zip <zip-path> [sub-dir-in-zip]",
+        "operit2-cli skill delete <name>",
+        "operit2-cli skill visible <name> [true|false]",
+        "operit2-cli skill errors",
     ];
     for line in lines {
         output.push_stdout_line(line);
