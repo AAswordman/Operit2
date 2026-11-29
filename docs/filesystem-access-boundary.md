@@ -16,7 +16,7 @@ Workspace prompt preparation resolves persisted device ownership before calling 
 
 ## File reads
 
-The model-facing `read_file` accepts `path`, optional one-based `offset`, and optional `limit` in lines. A text page contains at most 2000 complete lines or 50 KiB of text, with an explicit next offset when more remains. Reading stops after the page instead of loading the whole source. A first line larger than the byte budget reports the limit explicitly. Media capabilities and recognition intent are supplied by the current chat turn, including CLI proxy calls; the model does not select media transport flags.
+The model-facing `read_file` accepts `path`, optional one-based `offset`, and optional `limit` in lines. A text page contains at most 2000 complete lines or 50 KiB of text, with an explicit next offset when more remains. Reading stops after the page instead of loading the whole source. A first line larger than the byte budget reports the limit explicitly. Media capabilities and recognition intent are supplied by the current chat turn; the model does not select media transport flags.
 
 Plugin `Tools.Files.read` still calls the internal `read_file_full` and returns full original text. `Tools.Files.readPart` still calls the now-internal `read_file_part` with its existing inclusive `start_line` / `end_line` arguments, default 200-line range, 32000-byte text budget, and numbered content. Its result keeps the existing zero-based `startLine` and exclusive `endLine` fields. Invalid or beyond-EOF ranges return an error; byte truncation reports the actual returned end, and selected blank lines retain their numbers. No v1 declaration changes are required.
 

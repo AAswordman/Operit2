@@ -1,7 +1,12 @@
 # Package execution and bounded waits
 
+All model providers use the same registered tool surface, subject to the active
+tool policies. Local model providers receive ordinary built-in tool definitions
+and the package activation tools. Built-ins such as `edit_file` and `package_wait`
+are called directly.
+
 AI calls to namespaced tools (`package:tool`, including MCP namespaces) run as
-runtime-owned executions. Both `package_proxy` and CLI `proxy` resolve their
+runtime-owned executions. `package_proxy` resolves its
 target through the existing permission and hook pipeline. Native built-in tools
 retain their ordinary execution contract. Direct SDK calls inside a package keep
 their awaited final-result semantics so dependent operations remain ordered.
@@ -78,19 +83,17 @@ range 0–30000). With an ID it reads that exact execution, including an already
 completed result. Without an ID it snapshots existing executions in the same
 authenticated configuration owner and chat, including completed results not yet
 delivered. Later invocations do not join an outstanding wait. An empty snapshot
-returns `{"status":"idle"}` immediately. CLI models call it through `proxy` with
-`tool_name: "package_wait"`.
+returns an idle receipt immediately. Models call `package_wait` directly.
 
 Wait receipts retain `execution_id`, `tool_name` and `status` so the model can
 associate a result with its original operation, even when waiting without an ID.
 An observed execution failure is reported inside the receipt; the wait itself
 only fails when observation cannot be performed.
 
-The CLI TUI renders `package_wait` as an ordinary tool row (`→`) for direct
-calls and calls through either proxy, including merged call/result rows. Its
+The CLI TUI renders `package_wait` as an ordinary tool row (`→`), including
+merged call/result rows. Its
 built-in symbols use an exhaustive match on the canonical `BuiltinToolName`
 catalog: adding a built-in requires assigning its TUI symbol at compile time.
-The CLI public `search` tool uses the search symbol (`⌕`).
 
 Wait returns when a selected invocation finishes or the wait budget expires.
 Intermediate output accumulates until the wait returns. Use `timeout_ms: 0` to
