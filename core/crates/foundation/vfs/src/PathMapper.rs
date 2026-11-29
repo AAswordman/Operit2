@@ -508,7 +508,11 @@ impl PathMapper {
                     physicalPath: physicalPathString(joinUnixPhysical("/data", rest)),
                 })
             }
-            _ => Err(format!("Unknown VFS root: {normalizedPath}")),
+            _ => {
+                let entries = self.virtualDirectoryEntries("/")?.unwrap_or_default();
+                let roots = entries.iter().map(|entry| format!("/{}", entry.name)).collect::<Vec<_>>().join(", ");
+                Err(format!("Unknown VFS root: {normalizedPath}. Available roots: {roots}. List these directories to discover valid paths; /operitapp contains data, workspaces and outputs."))
+            },
         }
     }
 
@@ -1114,6 +1118,15 @@ mod tests {
         }
         assert!(PathMapper::nativePathToVfsForHost("/app", HostFileSystemRoots::Windows).is_err());
         assert!(PathMapper::nativePathToVfsForHost("/app", HostFileSystemRoots::Browser).is_err());
+    }
+
+    /// Explicit virtual ingress must not guess a native interpretation for an unknown root.
+    #[test]
+    fn unknownRootSuggestsDiscoverableVfsDirectories() {
+        let error = mapper().resolve("/app/results.txt").unwrap_err();
+        assert!(error.contains("Unknown VFS root: /app/results.txt"));
+        assert!(error.contains("/operitapp"));
+        assert!(error.contains("workspaces"));
     }
 
     /// Explicit virtual ingress must not guess a native interpretation for an unknown root.

@@ -1089,7 +1089,12 @@ impl AIToolHandler {
                 }
             }
             if !self.getToolExecutorOrActivate(&request.name).await? {
-                return Ok(vec![Self::failedInvocation(tool(), format!("Tool not found: {}", request.name))]);
+                let package = request.name.split_once(':').map(|(package, _)| package);
+                let names = self.getPublicToolNames().into_iter().filter(|name|
+                    package.is_some_and(|package| name.split_once(':').is_some_and(|(candidate, _)| candidate == package))
+                ).collect::<Vec<_>>();
+                let options = if names.is_empty() { String::new() } else { format!(" Registered tools in this package: {}.", names.join(", ")) };
+                return Ok(vec![Self::failedInvocation(tool(), format!("Tool not found: {}.{options} Check the available tool definitions for the exact name and parameters.", request.name))]);
             }
             let executor = self.getToolExecutor(&request.name)
                 .ok_or_else(|| format!("Registered executor disappeared: {}", request.name))?;
