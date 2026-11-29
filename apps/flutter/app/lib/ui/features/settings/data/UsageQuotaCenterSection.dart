@@ -107,7 +107,7 @@ class _UsageQuotaCenterSectionState extends State<UsageQuotaCenterSection> {
     }).toList();
 
     return Column(
-      crossAxisAlignment: CrossAxisAlignment.start,
+      crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
         BentoStaggeredEntrance(
           child: _buildPortfolioBanner(
@@ -119,8 +119,9 @@ class _UsageQuotaCenterSectionState extends State<UsageQuotaCenterSection> {
             budgetsByProvider,
           ),
         ),
-        const SizedBox(height: 12),
+        const SizedBox(height: 10),
         BentoSegmentedControl<QuotaCategoryFilter>(
+          compact: true,
           selected: _filter,
           onSelected: (filter) => setState(() => _filter = filter),
           options: [
@@ -141,11 +142,12 @@ class _UsageQuotaCenterSectionState extends State<UsageQuotaCenterSection> {
               ),
           ],
         ),
-        const SizedBox(height: 14),
+        const SizedBox(height: 10),
         if (filtered.isEmpty)
           BentoSurfaceCard(
-            padding: const EdgeInsets.all(28),
-            radius: 18,
+            width: double.infinity,
+            padding: const EdgeInsets.all(20),
+            radius: 14,
             child: Center(
               child: Text(
                 l10n.settingsQuotaEmptyProviders,
@@ -161,7 +163,7 @@ class _UsageQuotaCenterSectionState extends State<UsageQuotaCenterSection> {
                   : constraints.maxWidth >= 660
                   ? 2
                   : 1;
-              const spacing = 12.0;
+              const spacing = 10.0;
               final cardWidth =
                   (constraints.maxWidth - spacing * (columns - 1)) / columns;
               return Wrap(
@@ -231,82 +233,108 @@ class _UsageQuotaCenterSectionState extends State<UsageQuotaCenterSection> {
     }
 
     return BentoSurfaceCard(
-      padding: const EdgeInsets.all(16),
-      radius: 18,
+      width: double.infinity,
+      padding: const EdgeInsets.all(12),
+      radius: 14,
       accent: colors.primary,
       child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
+        crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
-          Wrap(
-            spacing: 12,
-            runSpacing: 10,
-            alignment: WrapAlignment.spaceBetween,
-            crossAxisAlignment: WrapCrossAlignment.center,
+          Row(
             children: [
-              Wrap(
-                spacing: 8,
-                runSpacing: 6,
-                crossAxisAlignment: WrapCrossAlignment.center,
-                children: [
-                  Text(
-                    l10n.settingsQuotaSummaryProviders(
-                      readyCount,
-                      snapshots.length,
+              Expanded(
+                child: Wrap(
+                  spacing: 6,
+                  runSpacing: 4,
+                  crossAxisAlignment: WrapCrossAlignment.center,
+                  children: [
+                    Text(
+                      l10n.settingsQuotaSummaryProviders(
+                        readyCount,
+                        snapshots.length,
+                      ),
+                      style: tabularTextStyle(
+                        text.labelMedium?.copyWith(fontWeight: FontWeight.w700),
+                      ),
                     ),
-                    style: tabularTextStyle(
-                      text.labelLarge?.copyWith(fontWeight: FontWeight.w700),
-                    ),
-                  ),
-                  if (alertCount > 0)
-                    BentoDeltaBadge(
-                      icon: Icons.warning_amber_rounded,
-                      label: l10n.settingsQuotaSummaryAlertCount(alertCount),
-                      color: colors.error,
-                    ),
-                ],
+                    if (alertCount > 0)
+                      BentoDeltaBadge(
+                        icon: Icons.warning_amber_rounded,
+                        label: l10n.settingsQuotaSummaryAlertCount(alertCount),
+                        color: colors.error,
+                      ),
+                  ],
+                ),
               ),
+              const SizedBox(width: 8),
               FilledButton.icon(
                 key: const ValueKey('quota-probe-all-button'),
                 onPressed: _probingAll ? null : _probeAll,
+                style: FilledButton.styleFrom(
+                  visualDensity: VisualDensity.compact,
+                  tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                  minimumSize: const Size(0, 30),
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 10,
+                    vertical: 5,
+                  ),
+                  textStyle: text.labelSmall?.copyWith(
+                    fontWeight: FontWeight.w700,
+                  ),
+                ),
                 icon: _probingAll
                     ? const SizedBox(
-                        width: 16,
-                        height: 16,
+                        width: 13,
+                        height: 13,
                         child: CircularProgressIndicator(strokeWidth: 2),
                       )
-                    : const Icon(Icons.refresh, size: 18),
+                    : const Icon(Icons.refresh, size: 15),
                 label: Text(l10n.settingsQuotaProbeAll),
               ),
             ],
           ),
-          const SizedBox(height: 14),
-          Wrap(
-            spacing: 18,
-            runSpacing: 10,
-            children: [
-              for (final entry in totalsByCurrency.entries)
+          const SizedBox(height: 10),
+          LayoutBuilder(
+            builder: (context, constraints) {
+              final stats = <Widget>[
+                for (final entry in totalsByCurrency.entries)
+                  _miniSummaryStat(
+                    context,
+                    '${entry.key} ${l10n.settingsQuotaSummaryTotalRemaining}',
+                    formatCurrencyWithCode(entry.key, entry.value),
+                    accent: colors.primary,
+                  ),
                 _miniSummaryStat(
                   context,
-                  '${entry.key} ${l10n.settingsQuotaSummaryTotalRemaining}',
-                  formatCurrencyWithCode(entry.key, entry.value),
-                  accent: colors.primary,
+                  l10n.settingsQuotaFilterSubscription,
+                  '$subscriptionPlans',
                 ),
-              _miniSummaryStat(
-                context,
-                l10n.settingsQuotaFilterSubscription,
-                '$subscriptionPlans',
-              ),
-              _miniSummaryStat(
-                context,
-                l10n.settingsQuotaFilterLocal,
-                '$localComputeNodes',
-              ),
-              _miniSummaryStat(
-                context,
-                l10n.settingsQuotaSetBudget,
-                '${budgetsByProvider.length}',
-              ),
-            ],
+                _miniSummaryStat(
+                  context,
+                  l10n.settingsQuotaFilterLocal,
+                  '$localComputeNodes',
+                ),
+                _miniSummaryStat(
+                  context,
+                  l10n.settingsQuotaSetBudget,
+                  '${budgetsByProvider.length}',
+                ),
+              ];
+              final cols = constraints.maxWidth >= 520
+                  ? stats.length.clamp(2, 4)
+                  : 2;
+              const gap = 8.0;
+              final itemWidth =
+                  (constraints.maxWidth - gap * (cols - 1)) / cols;
+              return Wrap(
+                spacing: gap,
+                runSpacing: gap,
+                children: [
+                  for (final stat in stats)
+                    SizedBox(width: itemWidth, child: stat),
+                ],
+              );
+            },
           ),
         ],
       ),
@@ -322,12 +350,12 @@ class _UsageQuotaCenterSectionState extends State<UsageQuotaCenterSection> {
     final colors = Theme.of(context).colorScheme;
     final text = Theme.of(context).textTheme;
     return Container(
-      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
       decoration: BoxDecoration(
         color: (accent ?? colors.surfaceContainerHighest).withValues(
           alpha: accent != null ? 0.10 : 0.42,
         ),
-        borderRadius: BorderRadius.circular(12),
+        borderRadius: BorderRadius.circular(10),
         border: Border.all(
           color: (accent ?? colors.outlineVariant).withValues(alpha: 0.25),
         ),
@@ -338,13 +366,17 @@ class _UsageQuotaCenterSectionState extends State<UsageQuotaCenterSection> {
         children: [
           Text(
             label,
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
             style: text.labelSmall?.copyWith(color: colors.onSurfaceVariant),
           ),
-          const SizedBox(height: 2),
+          const SizedBox(height: 1),
           Text(
             value,
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
             style: tabularTextStyle(
-              text.titleMedium?.copyWith(
+              text.titleSmall?.copyWith(
                 fontWeight: FontWeight.w800,
                 color: accent ?? colors.onSurface,
               ),
@@ -380,8 +412,9 @@ class _UsageQuotaCenterSectionState extends State<UsageQuotaCenterSection> {
 
     return BentoSurfaceCard(
       key: ValueKey('quota-card-${snapshot.providerId}'),
-      padding: const EdgeInsets.all(16),
-      radius: 18,
+      width: double.infinity,
+      padding: const EdgeInsets.all(12),
+      radius: 14,
       accent: statusAccent,
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
@@ -391,18 +424,19 @@ class _UsageQuotaCenterSectionState extends State<UsageQuotaCenterSection> {
               ProviderLogo(
                 providerTypeId: snapshot.providerTypeId,
                 fallbackName: snapshot.providerName,
-                size: 38,
+                size: 28,
+                contentScale: 0.62,
               ),
-              const SizedBox(width: 10),
+              const SizedBox(width: 8),
               Expanded(
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
                     Text(
                       snapshot.providerName,
-                      style: text.titleSmall?.copyWith(
-                        fontWeight: FontWeight.w700,
-                      ),
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: text.labelLarge?.copyWith(fontWeight: FontWeight.w700),
                     ),
                     Text(
                       snapshot.plan ?? snapshot.protocol.value,
@@ -417,7 +451,7 @@ class _UsageQuotaCenterSectionState extends State<UsageQuotaCenterSection> {
               _statusChip(context, l10n, colors, snapshot.status),
             ],
           ),
-          const SizedBox(height: 12),
+          const SizedBox(height: 10),
           if (snapshot.accountKind == core.QuotaAccountKind.balance &&
               snapshot.balance != null)
             _buildBalanceBody(context, l10n, colors, text, snapshot.balance!),
@@ -472,7 +506,7 @@ class _UsageQuotaCenterSectionState extends State<UsageQuotaCenterSection> {
                       curve: Curves.easeOutCubic,
                       child: Icon(
                         Icons.expand_more,
-                        size: 18,
+                        size: 16,
                         color: colors.primary,
                       ),
                     ),
@@ -504,10 +538,10 @@ class _UsageQuotaCenterSectionState extends State<UsageQuotaCenterSection> {
                   : const SizedBox.shrink(),
             ),
           ],
-          const SizedBox(height: 10),
+          const SizedBox(height: 8),
           if (snapshot.asOfMs > 0)
             Padding(
-              padding: const EdgeInsets.only(bottom: 8),
+              padding: const EdgeInsets.only(bottom: 6),
               child: Text(
                 l10n.settingsQuotaProbedBy(
                   snapshot.probedByDeviceName.isEmpty
@@ -526,6 +560,7 @@ class _UsageQuotaCenterSectionState extends State<UsageQuotaCenterSection> {
             children: [
               if (snapshot.protocol != core.ProviderBalanceProtocol.localCompute)
                 BentoInteractivePill(
+                  compact: true,
                   icon: isProbing ? Icons.hourglass_top_rounded : Icons.refresh,
                   label: l10n.settingsQuotaProbeSingle,
                   accent: colors.primary,
@@ -551,17 +586,20 @@ class _UsageQuotaCenterSectionState extends State<UsageQuotaCenterSection> {
                       ),
                   ],
                   child: BentoInteractivePill(
+                    compact: true,
                     icon: Icons.hub_outlined,
                     trailingIcon: Icons.expand_more,
                     label: l10n.settingsQuotaProbeViaNode,
                   ),
                 ),
               BentoInteractivePill(
+                compact: true,
                 icon: Icons.tune,
                 label: l10n.settingsQuotaProtocolConfig,
                 onTap: () => _openProtocolDialog(snapshot, config, onlinePeers),
               ),
               BentoInteractivePill(
+                compact: true,
                 icon: Icons.account_balance_wallet_outlined,
                 label: budget == null
                     ? l10n.settingsQuotaSetBudget
@@ -571,6 +609,7 @@ class _UsageQuotaCenterSectionState extends State<UsageQuotaCenterSection> {
               if (snapshot.consoleUrl != null &&
                   snapshot.consoleUrl!.trim().isNotEmpty)
                 BentoInteractivePill(
+                  compact: true,
                   icon: Icons.open_in_new,
                   label: l10n.settingsQuotaOpenConsole,
                   onTap: () async {
@@ -601,10 +640,10 @@ class _UsageQuotaCenterSectionState extends State<UsageQuotaCenterSection> {
 
     return Container(
       width: double.infinity,
-      padding: const EdgeInsets.all(12),
+      padding: const EdgeInsets.all(10),
       decoration: BoxDecoration(
         color: colors.surfaceContainerHighest.withValues(alpha: 0.34),
-        borderRadius: BorderRadius.circular(12),
+        borderRadius: BorderRadius.circular(10),
         border: Border.all(
           color: colors.outlineVariant.withValues(alpha: 0.25),
         ),
@@ -617,16 +656,16 @@ class _UsageQuotaCenterSectionState extends State<UsageQuotaCenterSection> {
                 ? formatCurrencyWithCode(bal.currency, bal.totalBalance!)
                 : '—',
             style: tabularTextStyle(
-              text.headlineSmall?.copyWith(
+              text.titleLarge?.copyWith(
                 fontWeight: FontWeight.w800,
                 letterSpacing: -0.4,
               ),
             ),
           ),
           if (hasMixBar) ...[
-            const SizedBox(height: 8),
+            const SizedBox(height: 6),
             BentoStackedBar(
-              height: 6,
+              height: 5,
               segments: [
                 BentoBarSegment(value: cash, color: colors.primary),
                 BentoBarSegment(value: granted, color: const Color(0xFF10B981)),
@@ -728,11 +767,11 @@ class _UsageQuotaCenterSectionState extends State<UsageQuotaCenterSection> {
           ],
         ),
         if (!window.unlimited && window.usedPercent != null) ...[
-          const SizedBox(height: 5),
+          const SizedBox(height: 4),
           BentoAnimatedProgressBar(
             value: (pctUsed / 100.0).clamp(0.0, 1.0),
             color: barColor,
-            height: 7,
+            height: 5,
           ),
         ],
       ],
@@ -837,11 +876,11 @@ class _UsageQuotaCenterSectionState extends State<UsageQuotaCenterSection> {
               ),
             ],
           ),
-          const SizedBox(height: 5),
+          const SizedBox(height: 4),
           BentoAnimatedProgressBar(
             value: (pct / 100.0).clamp(0.0, 1.0),
             color: barColor,
-            height: 7,
+            height: 5,
           ),
           if (alert) ...[
             const SizedBox(height: 4),
@@ -933,7 +972,7 @@ class _UsageQuotaCenterSectionState extends State<UsageQuotaCenterSection> {
       core.QuotaProbeStatus.unsupported => colors.secondary,
     };
     return Container(
-      padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 4),
+      padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 2.5),
       decoration: BoxDecoration(
         color: color.withValues(alpha: 0.13),
         borderRadius: BorderRadius.circular(999),
@@ -945,9 +984,9 @@ class _UsageQuotaCenterSectionState extends State<UsageQuotaCenterSection> {
           BentoStatusDot(
             color: color,
             glow: status == core.QuotaProbeStatus.ok,
-            size: 6,
+            size: 5,
           ),
-          const SizedBox(width: 5),
+          const SizedBox(width: 4),
           Text(
             _statusText(l10n, status),
             style: Theme.of(context).textTheme.labelSmall?.copyWith(
