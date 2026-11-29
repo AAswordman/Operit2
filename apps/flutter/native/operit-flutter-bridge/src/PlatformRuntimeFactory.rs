@@ -54,6 +54,12 @@ pub(crate) fn startBridge(startup: BridgeStartup) -> Result<OperitFlutterBridge,
     if startup.runtimeRoot.as_os_str().is_empty() || startup.workspaceRoot.as_os_str().is_empty() {
         return Err("Runtime and workspace storage roots must be explicit".to_string());
     }
+    eprintln!(
+        "[gateway-attach] startBridge entered runtimeRoot={} workspaceRoot={} ohosEnv={}",
+        startup.runtimeRoot.display(),
+        startup.workspaceRoot.display(),
+        cfg!(target_env = "ohos"),
+    );
     let mut context = platform::create_host_context(&startup)?;
     let composeDslHost =
         FlutterComposeDslWebViewBridge::new(&context).map_err(|error| error.to_string())?;
@@ -79,7 +85,13 @@ pub(crate) fn startBridge(startup: BridgeStartup) -> Result<OperitFlutterBridge,
         not(any(target_os = "android", target_os = "ios", target_env = "ohos"))
     ))]
     {
-        if let Some(client) = gateway_client_for_active_identity(&startup.runtimeRoot) {
+        eprintln!(
+            "[gateway-attach] runtimeRoot={} probeStart",
+            startup.runtimeRoot.display()
+        );
+        let probed = gateway_client_for_active_identity(&startup.runtimeRoot);
+        eprintln!("[gateway-attach] probed attached={} ", probed.is_some());
+        if let Some(client) = probed {
             return OperitFlutterBridge::start_gateway_client(client, context);
         }
     }
@@ -169,9 +181,9 @@ pub(crate) fn rescue_secret_store(
     platform::rescue_secret_store(root)
 }
 
-/// Builds a gateway control client when the active identity from the client
-/// storage has a ready gateway owner. The endpoint scheme hashes the identity
-/// directory, exactly like the CLI gateway owner.
+/// Builds a gateway control client when the runtime root — which Dart passes
+/// as the active identity directory — has a ready gateway owner. The endpoint
+/// scheme hashes the identity directory, exactly like the CLI gateway owner.
 #[cfg(all(
     unix,
     not(any(target_os = "android", target_os = "ios", target_env = "ohos"))
@@ -183,20 +195,7 @@ fn gateway_client_for_active_identity(
         gateway_control_probe, gateway_control_socket_path,
     };
 
-    let storage = runtimeRoot
-        .parent()?
-        .join("client/link/local_runtime_storage.json");
-    let raw = std::fs::read_to_string(storage).ok()?;
-    let parsed: serde_json::Value = serde_json::from_str(&raw).ok()?;
-    let identityId = parsed["activeIdentityId"].as_str()?.to_string();
-    if identityId.is_empty() {
-        return None;
-    }
-    let identity_dir = runtimeRoot.join("identities").join(identityId);
-    if !identity_dir.is_dir() {
-        return None;
-    }
-    let socket_path = gateway_control_socket_path(&identity_dir);
+    let socket_path = gateway_control_socket_path(runtimeRoot);
     if !gateway_control_probe(&socket_path) {
         return None;
     }
@@ -204,3 +203,4 @@ fn gateway_client_for_active_identity(
         socket_path,
     ))
 }
+
