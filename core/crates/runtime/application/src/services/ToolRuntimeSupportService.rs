@@ -1013,6 +1013,7 @@ impl ToolRuntimeSupport for RuntimeToolSupport {
                     .loadChatMessageVariant(&context.chatId, timestamp, 0).map_err(|error| error.to_string())).transpose()?;
                 let submission = core.startUserMessage(PromptFunctionType::CHAT, request.participantId,
                     Some(context.chatId), request.message, request.proxySenderName, None, None,
+                        provider.reported_token_usage(),
                     request.attachments, reply, request.turnOptions, None).await?;
                 holder.observeStats();
                 submission
@@ -1040,6 +1041,7 @@ impl ToolRuntimeSupport for RuntimeToolSupport {
                 .map_err(|error| error.to_string())?;
             let providerModel = {
                 let provider = aiService.lock().await;
+                            reportedUsage,
                 provider.provider_model()
             };
             let startedAtMs = operit_host_api::TimeUtils::currentTimeMillis();
@@ -1087,7 +1089,7 @@ impl ToolRuntimeSupport for RuntimeToolSupport {
             })?;
             let completedAtMs = operit_host_api::TimeUtils::currentTimeMillis();
             if request.recordTokenUsage {
-                let (inputTokens, cachedInputTokens, cacheWriteTokens, reasoningTokens, outputTokens) = {
+                let (inputTokens, cachedInputTokens, cacheWriteTokens, reasoningTokens, outputTokens, reportedUsage) = {
                     let provider = aiService.lock().await;
                     (
                         provider.input_token_count(),
@@ -1097,16 +1099,14 @@ impl ToolRuntimeSupport for RuntimeToolSupport {
                         provider.output_token_count(),
                     )
                 };
-                service
-                    .provider_runtime_context
-                    .support()
-                    .updateTokensForProviderModel(
+                if let Some(reported) = &reportedUsage {
+                    service.provider_runtime_context.support().updateTokensForProviderModel(
                         &providerModel,
-                        inputTokens,
-                        outputTokens,
-                        cachedInputTokens,
-                    )
-                    .map_err(|error| error.to_string())?;
+                        reported.totalInputTokens.unwrap_or(0),
+                        reported.billed_output_tokens().unwrap_or(0),
+                        reported.cachedInputTokens.unwrap_or(0),
+                    ).map_err(|error| error.to_string())?;
+                }
                 let totalDurationMs = (completedAtMs - startedAtMs).max(0);
                 let waitDurationMs = firstOutputAtMs
                     .map(|first| (first - startedAtMs).max(0))
@@ -1114,18 +1114,11 @@ impl ToolRuntimeSupport for RuntimeToolSupport {
                 let outputDurationMs = firstOutputAtMs
                     .map(|first| (completedAtMs - first).max(0))
                     .unwrap_or(0);
-                let (estimatedCost, currency) = match modelConfig.pricing.as_ref() {
-                    Some(pricing) => (
-                        operit_model::ProviderQuota::calculate_model_cost(
-                            pricing,
-                            inputTokens,
-                            cachedInputTokens,
-                            cacheWriteTokens,
-                            outputTokens,
-                        ),
-                        operit_model::ProviderQuota::pricing_currency_code(&pricing.currency)
-                            .to_string(),
-                    ),
+                let (estimatedCost, currency) = match modelConfig.pricing.as_ref().and_then(|pricing| {
+                    reportedUsage.as_ref().and_then(|usage| usage.estimated_cost(pricing))
+                        .map(|cost| (cost, operit_model::ProviderQuota::pricing_currency_code(&pricing.currency).to_string()))
+                }) {
+                    Some(cost) => cost,
                     None => (0.0, String::new()),
                 };
                 operit_store::repository::UsageStatisticsStore::UsageStatisticsStore::new()

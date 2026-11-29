@@ -90,6 +90,46 @@ fn sendRequest(chat_history: Vec<PromptTurn>) -> SendMessageRequest {
     }
 }
 
+/// Requests usage only for streaming Chat Completions, preserving Responses protocol shape.
+#[test]
+fn streaming_chat_requests_usage_and_buffered_requests_do_not() {
+    let provider = testProvider();
+    let mut request = sendRequest(Vec::new());
+    assert!(provider.create_request_body(&request).unwrap().get("stream_options").is_none());
+    request.stream = true;
+    assert_eq!(provider.create_request_body(&request).unwrap()["stream_options"]["include_usage"], true);
+    let responses = testProvider().with_responses_api(true);
+    assert!(responses.create_request_body(&request).unwrap().get("stream_options").is_none());
+}
+
+/// A usage-only frame overrides prefix estimates, including an explicitly zero cache/output.
+#[test]
+fn reported_zero_cache_and_output_replace_estimates() {
+    use crate::chat::llmprovider::AIService::AIService;
+    let mut provider = testProvider();
+    let history = vec![("user".to_string(), "a sufficiently long repeated prompt".to_string())];
+    {
+        let mut state = provider.state.lock().unwrap();
+        state.tokenCacheManager.calculate_input_tokens(&history, None, true);
+        state.tokenCacheManager.calculate_input_tokens(&history, None, true);
+    }
+    provider.set_estimated_output_tokens("estimated output");
+    assert!(provider.cached_input_token_count() > 0);
+    assert!(provider.reported_token_usage().is_none());
+    let mut stream = streamingState();
+    provider.processResponseChunk(&json!({"choices": [], "usage": {
+        "prompt_tokens": 1000, "completion_tokens": 0,
+        "prompt_tokens_details": {"cached_tokens": 0}
+    }}), &mut stream, None).unwrap();
+    provider.set_estimated_output_tokens("an estimate must not overwrite a server-reported zero");
+    assert_eq!(provider.input_token_count(), 1000);
+    assert_eq!(provider.cached_input_token_count(), 0);
+    assert_eq!(provider.output_token_count(), 0);
+    assert_eq!(provider.reported_token_usage().unwrap().cachedInputTokens, Some(0));
+    provider.reset_token_counts();
+    assert!(provider.reported_token_usage().is_none());
+}
+
 /// Verifies image media links become OpenAI image_url content parts.
 #[test]
 fn imageLinksBecomeOpenAiContentParts() {

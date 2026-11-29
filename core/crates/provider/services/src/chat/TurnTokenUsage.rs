@@ -6,7 +6,7 @@ use crate::runtime_support::ProviderRuntimeSupport;
 use operit_host_api::TimeUtils::currentTimeMillis;
 use operit_model::FunctionType::FunctionType;
 use operit_model::ProviderQuota::{
-    calculate_model_cost, pricing_currency_code, UsageRequestStatus,
+    UsageRequestStatus,
 };
 use operit_store::repository::UsageStatisticsStore::{
     UsageRequestCapture, UsageRequestSource, UsageStatisticsStore,
@@ -183,19 +183,21 @@ impl TurnTokenUsage {
         request: &RequestTokenUsage,
         runtime: &dyn ProviderRuntimeSupport,
     ) -> TokenCounts {
-        self.finishRequestWithExtended(request, |providerModel, tokens, extended| {
-            if let Err(error) = runtime.updateTokensForProviderModel(
-                providerModel,
-                tokens.input,
-                tokens.output,
-                tokens.cached_input,
-            ) {
-                AppLogger::w(
-                    TAG,
-                    &format!(
-                        "Failed to update cumulative token usage for {providerModel}: {error}"
-                    ),
-                );
+        self.finishRequestWithExtended(request, |providerModel, tokens, extended, reportedUsage| {
+            if let Some(usage) = reportedUsage {
+                if let Err(error) = runtime.updateTokensForProviderModel(
+                    providerModel,
+                    usage.totalInputTokens.unwrap_or(0),
+                    usage.billed_output_tokens().unwrap_or(0),
+                    usage.cachedInputTokens.unwrap_or(0),
+                ) {
+                    AppLogger::w(
+                        TAG,
+                        &format!(
+                            "Failed to update cumulative token usage for {providerModel}: {error}"
+                        ),
+                    );
+                }
             }
             let completedAtMs = currentTimeMillis();
             let telemetry = request
@@ -219,21 +221,16 @@ impl TurnTokenUsage {
                         .ok()
                 })
                 .and_then(|config| config.pricing);
-            let (estimatedCost, currency) = match pricing.as_ref() {
-                Some(pricing) => (
-                    calculate_model_cost(
-                        pricing,
-                        tokens.input,
-                        tokens.cached_input,
-                        extended.cache_write_input,
-                        tokens.output,
-                    ),
-                    pricing_currency_code(&pricing.currency).to_string(),
-                ),
+            let (estimatedCost, currency) = match pricing.as_ref().and_then(|pricing| {
+                reportedUsage.and_then(|usage| usage.estimated_cost(pricing))
+                    .map(|cost| (cost, operit_model::ProviderQuota::pricing_currency_code(&pricing.currency).to_string()))
+            }) {
+                Some(cost) => cost,
                 None => (0.0, String::new()),
             };
             UsageStatisticsStore::new()
                 .recordProviderModelRequestDetailed(UsageRequestCapture {
+                    reportedUsage: reportedUsage.cloned(),
                     providerModel: providerModel.to_string(),
                     functionType: request.functionType.clone(),
                     source: request.source.clone(),
@@ -267,7 +264,7 @@ impl TurnTokenUsage {
         request: &RequestTokenUsage,
         record: impl FnOnce(&str, &TokenCounts) -> Result<(), String>,
     ) -> TokenCounts {
-        self.finishRequestWithExtended(request, |providerModel, tokens, _| {
+        self.finishRequestWithExtended(request, |providerModel, tokens, _, _| {
             record(providerModel, tokens)
         })
         .await
@@ -277,7 +274,12 @@ impl TurnTokenUsage {
     async fn finishRequestWithExtended(
         &self,
         request: &RequestTokenUsage,
-        record: impl FnOnce(&str, &TokenCounts, &ExtendedTokenCounts) -> Result<(), String>,
+        record: impl FnOnce(
+            &str,
+            &TokenCounts,
+            &ExtendedTokenCounts,
+            Option<&operit_model::ProviderUsageSnapshot::ProviderUsageSnapshot>,
+        ) -> Result<(), String>,
     ) -> TokenCounts {
         let mut result = request.result.lock().await;
         if let Some(result) = result.as_ref() {
@@ -294,6 +296,7 @@ impl TurnTokenUsage {
             reasoning: service.reasoning_token_count().max(0),
         };
         let providerModel = service.provider_model();
+        let reportedUsage = service.reported_token_usage();
         drop(service);
         {
             let mut state = self.0.lock().expect("turn token usage mutex poisoned");
@@ -302,7 +305,7 @@ impl TurnTokenUsage {
             state.snapshot.cachedInputTokens += tokens.cached_input;
             state.lastRequestTokens = Some((tokens.input, tokens.output));
         }
-        if let Err(error) = record(&providerModel, &tokens, &extended) {
+        if let Err(error) = record(&providerModel, &tokens, &extended, reportedUsage.as_ref()) {
             AppLogger::w(
                 TAG,
                 &format!("Failed to record request usage for {providerModel}: {error}"),

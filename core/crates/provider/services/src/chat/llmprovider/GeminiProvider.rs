@@ -51,6 +51,8 @@ pub struct GeminiProvider {
 
 #[derive(Debug, Default)]
 struct GeminiProviderState {
+    reportedUsage: Option<operit_model::ProviderUsageSnapshot::ProviderUsageSnapshot>,
+    reportedUsageFields: Map<String, Value>,
     inputTokenCount: i64,
     cachedInputTokenCount: i64,
     reasoningTokenCount: i64,
@@ -836,6 +838,7 @@ impl GeminiProvider {
         });
         let mut retry_count = 0;
         loop {
+            self.reset_token_counts();
             let request_body = self.create_request_body(&request)?;
             let first_output = FirstOutputDeadline::default();
             let result = first_output
@@ -1088,6 +1091,15 @@ impl GeminiProvider {
         let Some(usage) = usage else {
             return;
         };
+        let Some(fields) = usage.as_object() else { return; };
+        let accumulated = {
+            let mut state = self.state.lock().expect("GeminiProvider state mutex poisoned");
+            state.reportedUsageFields.extend(fields.clone());
+            let accumulated = Value::Object(state.reportedUsageFields.clone());
+            state.reportedUsage = super::ProviderUsageNormalizer::gemini(&accumulated);
+            accumulated
+        };
+        let usage = &accumulated;
         let prompt = usage
             .get("promptTokenCount")
             .and_then(Value::as_i64)
@@ -1108,12 +1120,13 @@ impl GeminiProvider {
             .and_then(Value::as_i64)
             .unwrap_or(0)
             .max(0) as i64;
-        if thoughts > 0 {
+        if usage.get("thoughtsTokenCount").is_some() {
             if let Ok(mut state) = self.state.lock() {
                 state.reasoningTokenCount = thoughts;
             }
         }
-        if prompt > 0 || cached > 0 || candidates > 0 {
+        if ["promptTokenCount", "cachedContentTokenCount", "candidatesTokenCount"]
+            .iter().any(|key| usage.get(*key).is_some()) {
             self.set_token_counts(TokenCounts {
                 input: (prompt - cached).max(0),
                 cached_input: cached,
@@ -1126,6 +1139,11 @@ impl GeminiProvider {
 #[cfg_attr(not(target_arch = "wasm32"), async_trait)]
 #[cfg_attr(target_arch = "wasm32", async_trait(?Send))]
 impl AIService for GeminiProvider {
+    /// Returns cumulative server metadata independently of locally estimated counters.
+    fn reported_token_usage(&self) -> Option<operit_model::ProviderUsageSnapshot::ProviderUsageSnapshot> {
+        self.state.lock().expect("GeminiProvider state mutex poisoned").reportedUsage.clone()
+    }
+
     fn input_token_count(&self) -> i64 {
         self.state
             .lock()
@@ -1162,6 +1180,8 @@ impl AIService for GeminiProvider {
         });
         if let Ok(mut state) = self.state.lock() {
             state.reasoningTokenCount = 0;
+            state.reportedUsage = None;
+            state.reportedUsageFields.clear();
         }
         self.isInThinkingMode = false;
     }

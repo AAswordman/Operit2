@@ -56,24 +56,8 @@ impl TokenCacheManager {
 
     /// Updates measured input token counts reported by a provider.
     pub fn update_actual_tokens(&mut self, actual_input: i64, cached_input: i64) {
-        if cached_input > 0 {
-            self.current_input_token_count = actual_input;
-            self.cached_input_token_count = cached_input;
-        } else if self.cached_input_token_count > 0 {
-            let total_estimated = self.cached_input_token_count + self.current_input_token_count;
-            if total_estimated > 0 && actual_input > 0 {
-                let ratio = (actual_input as f64) / (total_estimated as f64);
-                let scaled_cached =
-                    ((self.cached_input_token_count as f64) * ratio).round() as i64;
-                self.cached_input_token_count = scaled_cached.clamp(0, actual_input);
-                self.current_input_token_count =
-                    (actual_input - self.cached_input_token_count).max(0);
-            } else {
-                self.current_input_token_count = actual_input;
-            }
-        } else {
-            self.current_input_token_count = actual_input;
-        }
+        self.current_input_token_count = actual_input.max(0);
+        self.cached_input_token_count = cached_input.max(0);
         self.previous_history_token_count =
             self.cached_input_token_count + self.current_input_token_count;
     }

@@ -34,6 +34,11 @@ impl RateLimitedAIService {
 #[cfg_attr(not(target_arch = "wasm32"), async_trait)]
 #[cfg_attr(target_arch = "wasm32", async_trait(?Send))]
 impl AIService for RateLimitedAIService {
+    /// Forwards server usage independently of the live display counters.
+    fn reported_token_usage(&self) -> Option<operit_model::ProviderUsageSnapshot::ProviderUsageSnapshot> {
+        self.delegate.reported_token_usage()
+    }
+
     fn input_token_count(&self) -> i64 {
         self.delegate.input_token_count()
     }

@@ -74,6 +74,11 @@ impl OpenRouterProvider {
 #[cfg_attr(not(target_arch = "wasm32"), async_trait)]
 #[cfg_attr(target_arch = "wasm32", async_trait(?Send))]
 impl AIService for OpenRouterProvider {
+    /// Forwards server usage independently of the live display counters.
+    fn reported_token_usage(&self) -> Option<operit_model::ProviderUsageSnapshot::ProviderUsageSnapshot> {
+        self.inner.reported_token_usage()
+    }
+
     fn input_token_count(&self) -> i64 {
         self.inner.input_token_count()
     }

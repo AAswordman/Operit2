@@ -46,6 +46,7 @@ pub struct ClaudeProvider {
 
 #[derive(Debug, Default)]
 struct ClaudeProviderState {
+    reportedUsage: Option<operit_model::ProviderUsageSnapshot::ProviderUsageSnapshot>,
     inputTokenCount: i64,
     cachedInputTokenCount: i64,
     cacheWriteInputTokenCount: i64,
@@ -736,6 +737,16 @@ impl ClaudeProvider {
             output,
         };
         self.set_token_counts(token_counts.clone());
+        if let Some(usage) = usage {
+            let reported = if open_ai_compatible || usage.get("prompt_tokens").is_some() {
+                super::ProviderUsageNormalizer::openai(usage)
+            } else {
+                super::ProviderUsageNormalizer::anthropic(usage)
+            };
+            let mut state = self.state.lock().expect("ClaudeProvider state mutex poisoned");
+            state.reportedUsage = reported;
+            state.cacheWriteInputTokenCount = cache_creation;
+        }
         token_counts
     }
 }
@@ -743,6 +754,11 @@ impl ClaudeProvider {
 #[cfg_attr(not(target_arch = "wasm32"), async_trait)]
 #[cfg_attr(target_arch = "wasm32", async_trait(?Send))]
 impl AIService for ClaudeProvider {
+    /// Returns the accumulated server report, with missing fields left unknown.
+    fn reported_token_usage(&self) -> Option<operit_model::ProviderUsageSnapshot::ProviderUsageSnapshot> {
+        self.state.lock().expect("ClaudeProvider state mutex poisoned").reportedUsage.clone()
+    }
+
     fn input_token_count(&self) -> i64 {
         self.state
             .lock()
@@ -780,7 +796,8 @@ impl AIService for ClaudeProvider {
             .lock()
             .expect("ClaudeProvider state mutex poisoned");
         state.tokenCacheManager.reset_token_counts();
-        state.inputTokenCount = 0;
+        state.reportedUsage = None;
+            state.inputTokenCount = 0;
         state.cachedInputTokenCount = 0;
         state.cacheWriteInputTokenCount = 0;
         state.outputTokenCount = 0;
@@ -879,6 +896,7 @@ impl ClaudeProvider {
         });
         let mut retry_count = 0;
         loop {
+            self.reset_token_counts();
             let request_body = self.create_request_body(&request)?;
             let first_output = FirstOutputDeadline::default();
             let result = first_output

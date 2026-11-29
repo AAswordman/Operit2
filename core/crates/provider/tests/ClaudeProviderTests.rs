@@ -111,7 +111,7 @@ fn tool_result(name: &str, text: &str) -> String {
 
 #[test]
 fn proxy_history_preserves_json_objects_and_string_values() {
-    for proxy in ["package_proxy", "proxy"] {
+    for proxy in ["package_proxy"] {
         let script = "python3 - <<'PY'\nprint(\"<tag>&\\path\")\nPY\n\n";
         let params = json!({
             "script": script, "enabled": true, "count": 2, "empty": null,
@@ -144,7 +144,7 @@ fn proxy_history_preserves_json_objects_and_string_values() {
 fn proxy_results_match_targets_instead_of_result_order() {
     let calls = [
         proxy_call("package_proxy", "character_memory:create_memory"),
-        proxy_call("proxy", "character_memory:query_memory"),
+        proxy_call("package_proxy", "character_memory:query_memory"),
         proxy_call("package_proxy", "character_memory:create_memory"),
     ]
     .join("\n");

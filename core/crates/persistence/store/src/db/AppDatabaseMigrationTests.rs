@@ -5,6 +5,23 @@ use crate::SqliteStore::{SqliteRow, SqliteRowGet, SqliteValue};
 use std::collections::BTreeMap;
 
 const VERSION_27_FIXTURE: &str = include_str!("fixtures/version27-chat-records.sql");
+
+/// Adds measurement provenance to existing databases while leaving historical counts unclassified.
+#[test]
+fn version32_usage_reports_migrate_as_unknown_and_preserve_legacy_counts() {
+    let _guard = DATABASE_MUTEX.lock().unwrap();
+    let (_, database) = version27Database("database-v32-reported-usage");
+    MIGRATION_27_28(&database).unwrap();
+    MIGRATION_28_29(&database).unwrap();
+    MIGRATION_29_30(&database).unwrap();
+    MIGRATION_30_31(&database).unwrap();
+    MIGRATION_31_32(&database).unwrap();
+    let before = database.store.queryRows("SELECT id, inputTokens, outputTokens, cachedInputTokens FROM usage_request_records ORDER BY id", Vec::new()).unwrap();
+    MIGRATION_32_33(&database).unwrap();
+    assert_eq!(database.store.getUserVersion().unwrap(), 33);
+    assert_eq!(database.store.queryRows("SELECT id, inputTokens, outputTokens, cachedInputTokens FROM usage_request_records ORDER BY id", Vec::new()).unwrap(), before);
+    assert_eq!(database.store.queryScalar::<i64>("SELECT COUNT(*) FROM usage_request_records WHERE reportedUsage IS NOT NULL", Vec::new()).unwrap(), 0);
+}
 const EXTENSION_TABLES: [&str; 6] = [
     "chats",
     "messages",
@@ -176,6 +193,7 @@ fn opening_version27_atomically_upgrades_records_and_reopens_current_version() {
                 "estimatedCost".to_string(),
                 "currency".to_string(),
                 "stream".to_string(),
+                "reportedUsage".to_string(),
             ]);
             row.values.extend([
                 SqliteValue::Integer(0),
@@ -191,6 +209,7 @@ fn opening_version27_atomically_upgrades_records_and_reopens_current_version() {
                 SqliteValue::Real(0.0),
                 SqliteValue::Text(String::new()),
                 SqliteValue::Integer(0),
+                SqliteValue::Null,
             ]);
         }
     }

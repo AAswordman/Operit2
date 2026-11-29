@@ -305,6 +305,7 @@ pub struct DeepseekProvider {
 
 #[derive(Default)]
 struct DeepseekProviderState {
+    reportedUsage: Option<operit_model::ProviderUsageSnapshot::ProviderUsageSnapshot>,
     inputTokenCount: i64,
     cachedInputTokenCount: i64,
     cacheWriteInputTokenCount: i64,
@@ -435,17 +436,11 @@ impl DeepseekProvider {
 
     fn apply_token_counts(&self, token_counts: TokenCounts) {
         if let Ok(mut state) = self.state.lock() {
-            if token_counts.input > 0 || token_counts.cached_input > 0 {
-                state.tokenCacheManager.update_actual_tokens(
-                    token_counts.input.max(0),
-                    token_counts.cached_input.max(0),
-                );
-            }
-            if token_counts.output > 0 {
-                state
-                    .tokenCacheManager
-                    .set_output_tokens(token_counts.output.max(0));
-            }
+            state.tokenCacheManager.update_actual_tokens(
+                token_counts.input.max(0),
+                token_counts.cached_input.max(0),
+            );
+            state.tokenCacheManager.set_output_tokens(token_counts.output.max(0));
             state.inputTokenCount = state.tokenCacheManager.total_input_token_count();
             state.cachedInputTokenCount = state.tokenCacheManager.cached_input_token_count();
             state.outputTokenCount = state.tokenCacheManager.output_token_count();
@@ -507,7 +502,10 @@ impl DeepseekProvider {
             .lock()
             .expect("DeepseekProvider state mutex poisoned");
         if state.activeParentGeneration == generation {
-            state.tokenCacheManager.update_actual_tokens(counts.input, counts.cached_input);
+            state.reportedUsage = state.activeParent.as_ref().and_then(AIService::reported_token_usage);
+            state.tokenCacheManager.update_actual_tokens(
+                counts.input.saturating_sub(counts.cached_input).max(0), counts.cached_input,
+            );
             state.tokenCacheManager.set_output_tokens(counts.output);
             state.inputTokenCount = state.tokenCacheManager.total_input_token_count();
             state.cachedInputTokenCount = state.tokenCacheManager.cached_input_token_count();
@@ -589,6 +587,9 @@ impl DeepseekProvider {
             )?,
         );
         json_object.insert("stream".to_string(), json!(request.stream));
+        if request.stream {
+            json_object.insert("stream_options".to_string(), json!({"include_usage": true}));
+        }
         let mut request_object = Value::Object(json_object);
         ThinkingDialect::ChatThinkingType.apply(&mut request_object, &request.thinking)?;
         let json_object = request_object
@@ -807,6 +808,10 @@ impl DeepseekProvider {
 
     /// Decodes buffered chat or Responses output with the same DSML grammar as streaming.
     fn parse_response_chunks(&self, response: &Value) -> Result<Vec<String>, AiServiceError> {
+        if let Some(usage) = response.get("usage") {
+            self.state.lock().expect("DeepseekProvider state mutex poisoned").reportedUsage =
+                super::ProviderUsageNormalizer::openai(usage);
+        }
         if self.uses_responses_protocol()? {
             let parsed = DeepseekResponsesPayloadAdapter::parse_non_streaming_response(response);
             if let Some(usage) = parsed.usage {
@@ -891,6 +896,15 @@ mod responses_tests;
 #[cfg_attr(not(target_arch = "wasm32"), async_trait)]
 #[cfg_attr(target_arch = "wasm32", async_trait(?Send))]
 impl AIService for DeepseekProvider {
+    /// Reads the current transport's server report and retains it after settlement.
+    fn reported_token_usage(&self) -> Option<operit_model::ProviderUsageSnapshot::ProviderUsageSnapshot> {
+        let state = self.state.lock().expect("DeepseekProvider state mutex poisoned");
+        match &state.activeParent {
+            Some(parent) => parent.reported_token_usage(),
+            None => state.reportedUsage.clone(),
+        }
+    }
+
     fn input_token_count(&self) -> i64 {
         self.currentTokenCounts().input
     }
@@ -919,6 +933,7 @@ impl AIService for DeepseekProvider {
         if let Ok(mut state) = self.state.lock() {
             state.activeParentGeneration = state.activeParentGeneration.wrapping_add(1);
             state.activeParent = None;
+            state.reportedUsage = None;
             state.inputTokenCount = 0;
             state.cachedInputTokenCount = 0;
             state.cacheWriteInputTokenCount = 0;

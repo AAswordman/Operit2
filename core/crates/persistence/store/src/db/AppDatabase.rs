@@ -14,7 +14,7 @@ use operit_model::MessagePartCodec::MessagePartCodec;
 use operit_model::MessagePartEntity::MessagePartEntity;
 
 /// Current SQLite schema version expected by the runtime.
-pub const DATABASE_VERSION: i32 = 32;
+pub const DATABASE_VERSION: i32 = 33;
 
 #[derive(Debug, Error)]
 /// Error surface for opening and migrating the application database.
@@ -149,6 +149,7 @@ impl AppDatabase {
             29 => MIGRATION_29_30(self)?,
             30 => MIGRATION_30_31(self)?,
             31 => MIGRATION_31_32(self)?,
+            32 => MIGRATION_32_33(self)?,
             version => {
                 return Err(AppDatabaseError::MissingMigration {
                     from: version,
@@ -1107,6 +1108,7 @@ fn createUsageRequestRecordsTable(store: &SqliteStore) -> Result<(), SqliteStore
             inputTokens INTEGER NOT NULL,
             outputTokens INTEGER NOT NULL,
             cachedInputTokens INTEGER NOT NULL,
+            reportedUsage TEXT,
             cacheWriteTokens INTEGER NOT NULL DEFAULT 0,
             reasoningTokens INTEGER NOT NULL DEFAULT 0,
             waitDurationMs INTEGER NOT NULL DEFAULT 0,
@@ -1444,6 +1446,16 @@ fn MIGRATION_31_32(database: &AppDatabase) -> Result<(), SqliteStoreError> {
     database.store.transaction(|transaction| {
         transaction.execute("CREATE TABLE IF NOT EXISTS usage_reset_watermark (id INTEGER PRIMARY KEY CHECK(id = 1), beforeMs INTEGER NOT NULL)", sqliteParams![])?;
         transaction.execute("PRAGMA user_version = 32", sqliteParams![])?;
+        Ok(())
+    })
+}
+
+/// Preserves legacy telemetry without claiming its estimated counters were server reports.
+fn MIGRATION_32_33(database: &AppDatabase) -> Result<(), SqliteStoreError> {
+    addColumnIfMissing(database.store(), "usage_request_records", "reportedUsage",
+        "ALTER TABLE usage_request_records ADD COLUMN reportedUsage TEXT")?;
+    database.store.transaction(|transaction| {
+        transaction.execute("PRAGMA user_version = 33", sqliteParams![])?;
         Ok(())
     })
 }

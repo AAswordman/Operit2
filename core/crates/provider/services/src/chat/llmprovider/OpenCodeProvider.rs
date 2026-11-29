@@ -366,6 +366,16 @@ macro_rules! delegate_provider_method {
 #[cfg_attr(not(target_arch = "wasm32"), async_trait)]
 #[cfg_attr(target_arch = "wasm32", async_trait(?Send))]
 impl AIService for OpenCodeProvider {
+    /// Reads the server usage from the selected wire protocol.
+    fn reported_token_usage(&self) -> Option<operit_model::ProviderUsageSnapshot::ProviderUsageSnapshot> {
+        match &self.delegate {
+            OpenCodeDelegate::Chat(provider) => provider.reported_token_usage(),
+            OpenCodeDelegate::Responses(provider) => provider.reported_token_usage(),
+            OpenCodeDelegate::Claude(provider) => provider.reported_token_usage(),
+            OpenCodeDelegate::Gemini(provider) => provider.reported_token_usage(),
+        }
+    }
+
     /// Returns the routed provider model identifier.
     fn provider_model(&self) -> String {
         format!("OPENCODE:{}", self.model_name)

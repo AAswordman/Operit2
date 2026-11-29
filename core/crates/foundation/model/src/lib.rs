@@ -142,3 +142,6 @@ pub use WorkspaceRenameResult::*;
 
 #[path = "PluginExtensionTarget.rs"]
 pub mod PluginExtensionTarget;
+
+#[path = "ProviderUsageSnapshot.rs"]
+pub mod ProviderUsageSnapshot;

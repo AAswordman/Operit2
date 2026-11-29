@@ -34,6 +34,8 @@ pub struct ToolPkgJsAiProviderService {
 
 #[derive(Clone, Debug, Default)]
 struct ToolPkgProviderTokenCounts {
+    reportedUsageFields: serde_json::Map<String, Value>,
+    reportedUsage: Option<operit_model::ProviderUsageSnapshot::ProviderUsageSnapshot>,
     input: i64,
     cachedInput: i64,
     output: i64,
@@ -234,6 +236,11 @@ impl ToolPkgJsAiProviderService {
 #[cfg_attr(not(target_arch = "wasm32"), async_trait)]
 #[cfg_attr(target_arch = "wasm32", async_trait(?Send))]
 impl AIService for ToolPkgJsAiProviderService {
+    /// Returns only counters explicitly reported by the ToolPkg provider.
+    fn reported_token_usage(&self) -> Option<operit_model::ProviderUsageSnapshot::ProviderUsageSnapshot> {
+        self.tokenCounts.lock().expect("token mutex poisoned").reportedUsage.clone()
+    }
+
     fn input_token_count(&self) -> i64 {
         self.tokenCounts.lock().expect("token mutex poisoned").input
     }
@@ -539,6 +546,12 @@ struct TokenUsage {
 #[allow(non_snake_case)]
 fn applyTokenUsage(counts: &Mutex<ToolPkgProviderTokenCounts>, decoded: &Value) {
     let mut counts = counts.lock().expect("token mutex poisoned");
+    if let Some(fields) = decoded.get("usage").unwrap_or(decoded).as_object() {
+        counts.reportedUsageFields.extend(fields.clone());
+        counts.reportedUsage = super::ProviderUsageNormalizer::toolpkg(
+            &Value::Object(counts.reportedUsageFields.clone()),
+        );
+    }
     if let Some(usage) = extractUsage(decoded, &counts) {
         counts.input = usage.input;
         counts.cachedInput = usage.cachedInput;

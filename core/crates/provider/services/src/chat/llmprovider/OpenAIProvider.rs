@@ -68,6 +68,7 @@ pub(crate) enum ResponsesStreamProtocol {
 }
 
 struct OpenAIProviderState {
+    reportedUsage: Option<operit_model::ProviderUsageSnapshot::ProviderUsageSnapshot>,
     inputTokenCount: i64,
     cachedInputTokenCount: i64,
     cacheWriteInputTokenCount: i64,
@@ -83,6 +84,7 @@ impl Default for OpenAIProviderState {
     fn default() -> Self {
         let (cancelSignal, _) = watch::channel(0);
         Self {
+            reportedUsage: None,
             inputTokenCount: 0,
             cachedInputTokenCount: 0,
             cacheWriteInputTokenCount: 0,
@@ -631,40 +633,56 @@ impl OpenAIProvider {
     /// Applies reported usage to the live counters shared with cancellation and provider wrappers.
     pub(super) fn apply_token_counts(&self, token_counts: TokenCounts) {
         if let Ok(mut state) = self.state.lock() {
-            if token_counts.input > 0 || token_counts.cached_input > 0 {
-                state.tokenCacheManager.update_actual_tokens(
-                    token_counts.input.max(0),
-                    token_counts.cached_input.max(0),
-                );
-            }
-            if token_counts.output > 0 {
-                state
-                    .tokenCacheManager
-                    .set_output_tokens(token_counts.output.max(0));
-            }
+            state.tokenCacheManager.update_actual_tokens(
+                token_counts.input.max(0),
+                token_counts.cached_input.max(0),
+            );
+            state.tokenCacheManager.set_output_tokens(token_counts.output.max(0));
             state.inputTokenCount = state.tokenCacheManager.total_input_token_count();
             state.cachedInputTokenCount = state.tokenCacheManager.cached_input_token_count();
             state.outputTokenCount = state.tokenCacheManager.output_token_count();
         }
     }
 
-    pub(super) fn apply_extended_token_counts(&self, extended: ExtendedTokenCounts) {
-        if let Ok(mut state) = self.state.lock() {
-            if extended.cache_write_input > 0 {
-                state.cacheWriteInputTokenCount = extended.cache_write_input;
-            }
-            if extended.reasoning > 0 {
-                state.reasoningTokenCount = extended.reasoning;
-            }
+    /// Stores a server report separately from live estimates, including explicit zeroes.
+    pub(super) fn apply_reported_usage(&self, usage: &Value) {
+        let Some(reported) = super::ProviderUsageNormalizer::openai(usage) else { return; };
+        let mut state = self.state.lock().expect("OpenAIProvider state mutex poisoned");
+        if let Some(total) = reported.totalInputTokens {
+            let cached = reported.cachedInputTokens.unwrap_or(0);
+            state.tokenCacheManager.update_actual_tokens(total.saturating_sub(cached).max(0), cached);
+            state.inputTokenCount = state.tokenCacheManager.total_input_token_count();
+            state.cachedInputTokenCount = state.tokenCacheManager.cached_input_token_count();
         }
+        if let Some(output) = reported.outputTokens {
+            state.tokenCacheManager.set_output_tokens(output);
+            state.outputTokenCount = output;
+        }
+        if let Some(write) = reported.cacheWriteTokens { state.cacheWriteInputTokenCount = write; }
+        if let Some(reasoning) = reported.reasoningTokens { state.reasoningTokenCount = reasoning; }
+        state.reportedUsage = Some(reported);
     }
 
+    /// Clears the superseded attempt's measurements before a retry sends a new request.
+    fn reset_reported_usage(&self) {
+        let mut state = self.state.lock().expect("OpenAIProvider state mutex poisoned");
+        state.reportedUsage = None;
+        state.cacheWriteInputTokenCount = 0;
+        state.reasoningTokenCount = 0;
+        state.tokenCacheManager.set_output_tokens(0);
+        state.outputTokenCount = 0;
+    }
+
+    /// Updates live progress only while the server has not reported an output counter.
     fn set_estimated_output_tokens(&self, text: &str) {
         let estimated = ChatUtils::estimate_token_count(text);
         if estimated <= 0 {
             return;
         }
         if let Ok(mut state) = self.state.lock() {
+            if state.reportedUsage.as_ref().is_some_and(|usage| usage.outputTokens.is_some()) {
+                return;
+            }
             state.tokenCacheManager.set_output_tokens(estimated);
             state.outputTokenCount = state.tokenCacheManager.output_token_count();
         }
@@ -842,6 +860,9 @@ impl OpenAIProvider {
         let mut json_object = Map::new();
         json_object.insert("model".to_string(), json!(self.model_name));
         json_object.insert("stream".to_string(), json!(request.stream));
+        if request.stream && !self.use_responses_api {
+            json_object.insert("stream_options".to_string(), json!({"include_usage": true}));
+        }
 
         let mut request_object = Value::Object(json_object);
         let json_object = request_object
@@ -1384,8 +1405,6 @@ impl OpenAIProvider {
                     }
                     // Keep completion accounting available when this stream is interrupted.
                     self.set_estimated_output_tokens(&emitter.received_content);
-                    self.apply_token_counts(state.usage.clone());
-                    self.apply_extended_token_counts(state.extendedUsage.clone());
                     if state.streamEndReceived {
                         break;
                     }
@@ -1407,8 +1426,6 @@ impl OpenAIProvider {
             }
 
             self.set_estimated_output_tokens(&emitter.received_content);
-            self.apply_token_counts(state.usage.clone());
-            self.apply_extended_token_counts(state.extendedUsage.clone());
             AppLogger::v_with_level(
                 PROVIDER_TRANSPORT_LOG_TAG,
                 &format!(
@@ -1839,6 +1856,7 @@ impl OpenAIProvider {
         let choices = jsonResponse.get("choices").and_then(Value::as_array);
         if choices.map(|items| items.is_empty()).unwrap_or(true) {
             if let Some(usage) = usage {
+                self.apply_reported_usage(usage);
                 state.usage = parse_usage_counts(usage);
                 state.extendedUsage = parse_extended_usage_counts(usage);
             }
@@ -1892,6 +1910,7 @@ impl OpenAIProvider {
         }
 
         if let Some(usage) = usage {
+            self.apply_reported_usage(usage);
             state.usage = parse_usage_counts(usage);
             state.extendedUsage = parse_extended_usage_counts(usage);
         }
@@ -2157,6 +2176,7 @@ impl OpenAIProvider {
                 self.emitResponsesWebSearch(response, state);
                 self.closeAllOpenToolCalls(state);
                 if let Some(usage) = response.get("usage") {
+                    self.apply_reported_usage(usage);
                     state.usage = parse_usage_counts(usage);
                     state.extendedUsage = parse_extended_usage_counts(usage);
                 }
@@ -2503,6 +2523,11 @@ impl OpenAIProvider {
 #[cfg_attr(not(target_arch = "wasm32"), async_trait)]
 #[cfg_attr(target_arch = "wasm32", async_trait(?Send))]
 impl AIService for OpenAIProvider {
+    /// Returns the latest server usage without converting estimates into measurements.
+    fn reported_token_usage(&self) -> Option<operit_model::ProviderUsageSnapshot::ProviderUsageSnapshot> {
+        self.state.lock().expect("OpenAIProvider state mutex poisoned").reportedUsage.clone()
+    }
+
     fn input_token_count(&self) -> i64 {
         self.state
             .lock()
@@ -2548,6 +2573,7 @@ impl AIService for OpenAIProvider {
 
     fn reset_token_counts(&mut self) {
         if let Ok(mut state) = self.state.lock() {
+            state.reportedUsage = None;
             state.inputTokenCount = 0;
             state.cachedInputTokenCount = 0;
             state.cacheWriteInputTokenCount = 0;
@@ -2637,6 +2663,7 @@ impl OpenAIProvider {
         request: SendMessageRequest,
         request_body: Value,
     ) -> Result<Box<dyn RevisableTextStreamLike>, AiServiceError> {
+        self.reset_reported_usage();
         self.begin_request();
         if request.stream {
             let output = SharedAiResponseStream::new_ordered(
@@ -2661,6 +2688,7 @@ impl OpenAIProvider {
                         emitter.emit_savepoint(&request_savepoint_id);
                         let mut retryCount = 0;
                         let result = loop {
+                            provider.reset_reported_usage();
                             let attempt = retryCount + 1;
                             AppLogger::v_with_level(
                                 PROVIDER_TRANSPORT_LOG_TAG,
@@ -2828,14 +2856,6 @@ impl OpenAIProvider {
                 }
             }
         };
-        let token_counts = json_response
-            .get("usage")
-            .map(parse_usage_counts)
-            .unwrap_or(TokenCounts {
-                input: 0,
-                cached_input: 0,
-                output: 0,
-            });
         let mut chunks = Vec::new();
         let nativeToolCallChunks = extract_tool_calls_xml_chunks(&json_response);
         if let Some(reasoning) = extract_reasoning_chunk(&json_response) {
@@ -2850,9 +2870,8 @@ impl OpenAIProvider {
         }
         chunks.extend(nativeToolCallChunks);
         self.set_estimated_output_tokens(&chunks.concat());
-        self.apply_token_counts(token_counts);
         if let Some(usage) = json_response.get("usage") {
-            self.apply_extended_token_counts(parse_extended_usage_counts(usage));
+            self.apply_reported_usage(usage);
         }
         Ok(chunks)
     }

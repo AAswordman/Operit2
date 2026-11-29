@@ -18,7 +18,7 @@ use operit_model::FunctionType::FunctionType;
 use operit_model::ModelParameter::ModelParameter;
 use operit_model::PromptTurn::{PromptTurn, PromptTurnKind};
 use operit_model::ProviderQuota::{
-    calculate_model_cost, pricing_currency_code, UsageRequestStatus,
+    UsageRequestStatus,
 };
 use operit_store::repository::UsageStatisticsStore::{
     UsageRequestCapture, UsageRequestSource, UsageStatisticsStore,
@@ -584,7 +584,8 @@ impl ConversationService {
             return Err(AiServiceError::RequestFailed("Conversation summary attempted to call a tool".into()));
         }
         let mut summaryContent = ChatMarkupRegex::remove_meta_tags(&removeThinkingContent(content.trim()));
-        let (usage, cacheWriteTokens, reasoningTokens) = {
+        let (usage, cacheWriteTokens, reasoningTokens, reportedUsage) = {
+                service.reported_token_usage(),
             let service = summaryService.lock().await;
             (
                 TokenCounts {
@@ -635,21 +636,20 @@ impl ConversationService {
         );
         summaryContent = ChatMarkupRegex::remove_meta_tags(&summaryContent);
         validateSummaryContent(&summaryContent)?;
-        self.runtime_context
-            .support()
-            .updateTokensForProviderModel(
+        if let Some(reported) = &reportedUsage {
+            self.runtime_context.support().updateTokensForProviderModel(
                 &providerModel,
-                usage.input,
-                usage.output,
-                usage.cached_input,
-            )
-            .map_err(AiServiceError::RequestFailed)?;
-        let (estimatedCost, currency) = match summaryConfig.pricing.as_ref() {
-            Some(pricing) => (
-                calculate_model_cost(pricing, usage.input, usage.cached_input,
-                    cacheWriteTokens, usage.output),
-                pricing_currency_code(&pricing.currency).to_string(),
-            ),
+                reported.totalInputTokens.unwrap_or(0),
+                reported.billed_output_tokens().unwrap_or(0),
+                reported.cachedInputTokens.unwrap_or(0),
+            ).map_err(AiServiceError::RequestFailed)?;
+        }
+                reportedUsage,
+        let (estimatedCost, currency) = match summaryConfig.pricing.as_ref().and_then(|pricing| {
+            reportedUsage.as_ref().and_then(|usage| usage.estimated_cost(pricing))
+                .map(|cost| (cost, operit_model::ProviderQuota::pricing_currency_code(&pricing.currency).to_string()))
+        }) {
+            Some(cost) => cost,
             None => (0.0, String::new()),
         };
         UsageStatisticsStore::new()
@@ -742,8 +742,9 @@ impl ConversationService {
         })
         .await?;
         let completedAtMs = currentTimeMillis();
+                service.reported_token_usage(),
         let title = sanitizeConversationTitle(&removeThinkingContent(&title_content));
-        let (input_tokens, cached_input_tokens, cache_write_tokens, reasoning_tokens, output_tokens) = {
+        let (input_tokens, cached_input_tokens, cache_write_tokens, reasoning_tokens, output_tokens, reportedUsage) = {
             let service = title_service.lock().await;
             (
                 service.input_token_count(),
@@ -753,15 +754,14 @@ impl ConversationService {
                 service.output_token_count(),
             )
         };
-        self.runtime_context
-            .support()
-            .updateTokensForProviderModel(
+        if let Some(reported) = &reportedUsage {
+            self.runtime_context.support().updateTokensForProviderModel(
                 &provider_model,
-                input_tokens,
-                output_tokens,
-                cached_input_tokens,
-            )
-            .map_err(AiServiceError::RequestFailed)?;
+                reported.totalInputTokens.unwrap_or(0),
+                reported.billed_output_tokens().unwrap_or(0),
+                reported.cachedInputTokens.unwrap_or(0),
+            ).map_err(AiServiceError::RequestFailed)?;
+        }
         let totalDurationMs = (completedAtMs - startedAtMs).max(0);
         let waitDurationMs = firstOutputAtMs
             .map(|first| (first - startedAtMs).max(0))
@@ -769,12 +769,12 @@ impl ConversationService {
         let outputDurationMs = firstOutputAtMs
             .map(|first| (completedAtMs - first).max(0))
             .unwrap_or(0);
-        let (estimatedCost, currency) = match titleConfig.pricing.as_ref() {
-            Some(pricing) => (
-                calculate_model_cost(pricing, input_tokens, cached_input_tokens,
-                    cache_write_tokens, output_tokens),
-                pricing_currency_code(&pricing.currency).to_string(),
-            ),
+                reportedUsage,
+        let (estimatedCost, currency) = match titleConfig.pricing.as_ref().and_then(|pricing| {
+            reportedUsage.as_ref().and_then(|usage| usage.estimated_cost(pricing))
+                .map(|cost| (cost, operit_model::ProviderQuota::pricing_currency_code(&pricing.currency).to_string()))
+        }) {
+            Some(cost) => cost,
             None => (0.0, String::new()),
         };
         UsageStatisticsStore::new()
