@@ -1322,13 +1322,14 @@ impl EnhancedAIService {
     #[allow(non_snake_case)]
     pub async fn generateConversationTitle(
         &mut self,
+        chatId: String,
         user_text: String,
         attachment_file_names: Vec<String>,
         onNonFatalError: Arc<dyn Fn(String) + Send + Sync>,
     ) -> Result<String, AiServiceError> {
         let mut multi_service_manager = self.multi_service_manager.clone();
         self.conversation_service
-            .generateConversationTitle(user_text, attachment_file_names, &mut multi_service_manager, onNonFatalError)
+            .generateConversationTitle(chatId, user_text, attachment_file_names, &mut multi_service_manager, onNonFatalError)
             .await
     }
 

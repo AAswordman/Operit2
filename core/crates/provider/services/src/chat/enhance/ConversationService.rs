@@ -596,7 +596,7 @@ impl ConversationService {
         let afterGenerateContext =
             SummaryHookRegistry::dispatchSummaryGenerateHooks(SummaryHookContext {
                 stage: "after_generate_summary".to_string(),
-                chat_id: summaryChatId,
+                chat_id: summaryChatId.clone(),
                 use_english: Some(useEnglish),
                 previous_summary: previousSummary,
                 chat_history: summaryHistory,
@@ -648,7 +648,7 @@ impl ConversationService {
                 providerModel,
                 functionType: FunctionType::SUMMARY,
                 source: UsageRequestSource::SUMMARY_GENERATION,
-                chatId: None,
+                chatId: summaryChatId,
                 inputTokens: usage.input,
                 outputTokens: usage.output,
                 cachedInputTokens: usage.cached_input,
@@ -678,6 +678,7 @@ impl ConversationService {
     #[allow(non_snake_case)]
     pub async fn generateConversationTitle(
         &self,
+        chatId: String,
         user_text: String,
         attachment_file_names: Vec<String>,
         multi_service_manager: &mut MultiServiceManager,
@@ -773,7 +774,7 @@ impl ConversationService {
                 providerModel: provider_model,
                 functionType: FunctionType::TITLE_GENERATION,
                 source: UsageRequestSource::TITLE_GENERATION,
-                chatId: None,
+                chatId: Some(chatId),
                 inputTokens: input_tokens,
                 outputTokens: output_tokens,
                 cachedInputTokens: cached_input_tokens,

@@ -946,6 +946,8 @@ impl ToolRuntimeSupport for RuntimeToolSupport {
         request: RuntimeChatCallRequest,
     ) -> ToolRuntimeSupportFuture<'a, Result<String, String>> {
         Box::pin(async move {
+            let chatId = operit_tools::ToolExecutionManager::ToolExecutionManager::currentToolRuntimeContext()
+                .and_then(|context| context.callerChatId);
             let modelErrors = self.chatRuntimeHolder.lock().await
                 .getCore(ChatRuntimeSlot::MAIN).messageProcessingDelegate.toastEventFlow.clone();
             let providerErrors = modelErrors.clone();
@@ -1045,7 +1047,7 @@ impl ToolRuntimeSupport for RuntimeToolSupport {
                             providerModel,
                             functionType: request.functionType,
                             source: operit_store::repository::UsageStatisticsStore::UsageRequestSource::CHAT_RESPONSE,
-                            chatId: None,
+                            chatId,
                             inputTokens,
                             outputTokens,
                             cachedInputTokens,

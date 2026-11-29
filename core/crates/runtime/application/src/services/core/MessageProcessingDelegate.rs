@@ -786,6 +786,7 @@ impl MessageProcessingDelegate {
                     Box::pin(async move {
                         match enhanced_ai_service
                             .generateConversationTitle(
+                                chat_id.clone(),
                                 user_text,
                                 attachments
                                     .into_iter()
