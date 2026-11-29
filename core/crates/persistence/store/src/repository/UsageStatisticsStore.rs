@@ -184,14 +184,29 @@ impl UsageStatisticsStore {
     }
 
     #[allow(non_snake_case)]
-    /// Deletes every recorded provider model request.
-    pub fn clearAllRequestRecords(&self) -> Result<(), String> {
+    /// Reads one chat's recorded requests using exact chat identity and chronological order.
+    pub fn getRequestRecordsByChat(&self, chatId: &str) -> Result<Vec<UsageRequestRecord>, String> {
         let database = AppDatabase::default().map_err(|error| error.to_string())?;
         database
             .store()
-            .execute("DELETE FROM usage_request_records", sqliteParams![])
-            .map_err(|error| error.to_string())?;
-        Ok(())
+            .queryRows(
+                r#"
+                SELECT id, createdAtMs, providerModel, provider, modelName,
+                    functionType, source, chatId, inputTokens, outputTokens,
+                    cachedInputTokens, cacheWriteTokens, reasoningTokens,
+                    waitDurationMs, outputDurationMs, totalDurationMs, status,
+                    originNodeId, providerId, keyId, keyFingerprint,
+                    estimatedCost, currency, stream, reportedUsage
+                FROM usage_request_records
+                WHERE chatId = ?1
+                ORDER BY createdAtMs ASC, id ASC
+                "#,
+                sqliteParams![chatId],
+            )
+            .map_err(|error| error.to_string())?
+            .into_iter()
+            .map(|row| mapUsageRequestRecord(&row).map_err(|error| error.to_string()))
+            .collect()
     }
 
     #[allow(non_snake_case)]
@@ -695,6 +710,7 @@ pub fn applySyncedUsageOperation(operation: &SyncOperation) -> Result<(), String
     }
 }
 
+
 #[allow(non_snake_case)]
 /// Maps one database row into a usage request record.
 fn mapUsageRequestRecord(row: &SqliteRow) -> Result<UsageRequestRecord, SqliteStoreError> {
@@ -884,6 +900,88 @@ mod tests {
     use super::*;
     use crate::sync::SqlChatSyncStore::tests::{openTestStore, DATABASE_MUTEX};
 
+    /// Never converts live estimates into ledger entries and preserves missing server fields as NULL.
+    #[test]
+    fn measured_ledger_keeps_unknown_fields_and_ignores_estimated_counters() {
+        let _guard = DATABASE_MUTEX.lock().unwrap_or_else(|error| error.into_inner());
+        let (_paths, _db, _sync) = openTestStore("usage-reported-only");
+        let store = UsageStatisticsStore::new();
+        let mut capture: UsageRequestCapture = serde_json::from_value(serde_json::json!({
+            "providerModel": "OPENAI:test", "functionType": "CHAT", "source": "CHAT_RESPONSE",
+            "inputTokens": 10000, "cachedInputTokens": 9999, "outputTokens": 500,
+        })).unwrap();
+        let unknown = store.recordProviderModelRequestDetailed(capture.clone()).unwrap();
+        assert!(unknown.reportedUsage.is_none());
+        assert_eq!(unknown.inputTokens, 0);
+        assert!(store.getAllTokenUsageRecords().unwrap().is_empty());
+        capture.reportedUsage = Some(ProviderUsageSnapshot {
+            totalInputTokens: Some(100), outputTokens: Some(0),
+            reasoningIncludedInOutput: true, ..Default::default()
+        });
+        let reported = store.recordProviderModelRequestDetailed(capture).unwrap();
+        assert_eq!(reported.inputTokens, 100);
+        assert_eq!(reported.outputTokens, 0);
+        let records = store.getAllTokenUsageRecords().unwrap();
+        assert_eq!(records.len(), 1);
+        assert_eq!(records[0].totalInputTokens, Some(100));
+        assert_eq!(records[0].outputTokens, Some(0));
+        assert_eq!(records[0].cachedInputTokens, None);
+        assert_eq!(records[0].uncachedInputTokens, None);
+        let restored = store.getAllRequestRecords().unwrap().into_iter()
+            .find(|record| record.id == reported.id).unwrap();
+        assert_eq!(restored.reportedUsage, reported.reportedUsage);
+    }
+
+    /// Verifies exact chat isolation, stable ordering, nullable scope, and request detail preservation.
+    #[test]
+    fn request_records_by_chat_exclude_other_chats_and_unscoped_requests() {
+        let _guard = DATABASE_MUTEX.lock().unwrap_or_else(|e| e.into_inner());
+        let (_paths, db, _sync) = openTestStore("usage-by-chat");
+        let store = UsageStatisticsStore::new();
+        let base: UsageRequestRecord = serde_json::from_value(serde_json::json!({
+            "id": "later", "createdAtMs": 20,
+            "providerModel": "OPENAI:test", "provider": "OPENAI", "modelName": "test",
+            "functionType": "CHAT", "source": "TOOL_RESULT_RESPONSE", "chatId": "chat-1",
+            "inputTokens": 100, "outputTokens": 20, "cachedInputTokens": 40,
+            "cacheWriteTokens": 7, "status": "CANCELLED",
+        }))
+        .unwrap();
+        for (id, timestamp, chat_id) in [
+            ("later", 20, Some("chat-1")),
+            ("earlier-b", 10, Some("chat-1")),
+            ("earlier-a", 10, Some("chat-1")),
+            ("other-chat", 5, Some("chat-10")),
+            ("unscoped", 1, None),
+            ("quoted", 1, Some("chat' OR 1=1 --")),
+        ] {
+            let record = UsageRequestRecord {
+                reportedUsage: None,
+                id: id.into(),
+                createdAtMs: timestamp,
+                chatId: chat_id.map(str::to_string),
+                ..base.clone()
+            };
+            // Synced telemetry is queried even when it has no corresponding local token ledger row.
+            insertOrReplaceRequestRecord(&db, &record, false).unwrap();
+        }
+        let records = store.getRequestRecordsByChat("chat-1").unwrap();
+        assert_eq!(
+            records.iter().map(|r| r.id.as_str()).collect::<Vec<_>>(),
+            vec!["earlier-a", "earlier-b", "later"]
+        );
+        assert_eq!(records[2], base);
+        assert_eq!(store.getRequestRecordsByChat("chat-10").unwrap().len(), 1);
+        assert_eq!(
+            store.getRequestRecordsByChat("chat' OR 1=1 --").unwrap()[0].id,
+            "quoted"
+        );
+        assert!(store.getRequestRecordsByChat("missing").unwrap().is_empty());
+        assert!(store.getRequestRecordsByChat("").unwrap().is_empty());
+        assert_eq!(store.getAllRequestRecords().unwrap().len(), 6);
+        assert!(store.getAllTokenUsageRecords().unwrap().is_empty());
+        AppDatabase::closeDatabase();
+    }
+
     /// Keeps requests for the same model joinable to each provider configuration's pricing.
     #[test]
     fn live_token_ledger_joins_pricing_by_provider_configuration() {
@@ -951,38 +1049,7 @@ mod tests {
         AppDatabase::closeDatabase();
     }
 
-    /// Never converts live estimates into ledger entries and preserves missing server fields as NULL.
-    #[test]
-    fn measured_ledger_keeps_unknown_fields_and_ignores_estimated_counters() {
-        let _guard = DATABASE_MUTEX.lock().unwrap_or_else(|error| error.into_inner());
-        let (_paths, _db, _sync) = openTestStore("usage-reported-only");
-        let store = UsageStatisticsStore::new();
-        let mut capture: UsageRequestCapture = serde_json::from_value(serde_json::json!({
-            "providerModel": "OPENAI:test", "functionType": "CHAT", "source": "CHAT_RESPONSE",
-            "inputTokens": 10000, "cachedInputTokens": 9999, "outputTokens": 500,
-        })).unwrap();
-        let unknown = store.recordProviderModelRequestDetailed(capture.clone()).unwrap();
-        assert!(unknown.reportedUsage.is_none());
-        assert_eq!(unknown.inputTokens, 0);
-        assert!(store.getAllTokenUsageRecords().unwrap().is_empty());
-        capture.reportedUsage = Some(ProviderUsageSnapshot {
-            totalInputTokens: Some(100), outputTokens: Some(0),
-            reasoningIncludedInOutput: true, ..Default::default()
-        });
-        let reported = store.recordProviderModelRequestDetailed(capture).unwrap();
-        assert_eq!(reported.inputTokens, 100);
-        assert_eq!(reported.outputTokens, 0);
-        let records = store.getAllTokenUsageRecords().unwrap();
-        assert_eq!(records.len(), 1);
-        assert_eq!(records[0].totalInputTokens, Some(100));
-        assert_eq!(records[0].outputTokens, Some(0));
-        assert_eq!(records[0].cachedInputTokens, None);
-        assert_eq!(records[0].uncachedInputTokens, None);
-        let restored = store.getAllRequestRecords().unwrap().into_iter()
-            .find(|record| record.id == reported.id).unwrap();
-        assert_eq!(restored.reportedUsage, reported.reportedUsage);
-    }
-
+    /// Preserves detailed accounting and configuration identity across the local reset boundary.
     #[test]
     fn detailed_usage_record_roundtrips_and_sync_watermark_clears() {
         let _guard = DATABASE_MUTEX.lock().unwrap_or_else(|e| e.into_inner());
