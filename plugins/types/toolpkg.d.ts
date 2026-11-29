@@ -280,6 +280,16 @@ export namespace ToolPkg {
   export type AiProviderCalculateInputTokensEventBaseType1 = "ToolpkgAiProviderCalculateInputTokens";
 
   /**
+   * Categorizes a registered AI provider for host presentation.
+   */
+  export type AiProviderCategory = "vendor" | "relay" | "local" | "custom";
+
+  /**
+   * Identifies one supported AI provider authentication method.
+   */
+  export type AiProviderAuthKind = "api_key" | "none" | "oauth" | "device_code";
+
+  /**
    * Selects one of the callbacks supported by an AI provider registration.
    */
   export type AiProviderHandlerRegistrationFunction = AiProviderListModelsHandler | AiProviderSendMessageHandler | AiProviderTestConnectionHandler | AiProviderCalculateInputTokensHandler;
@@ -2417,7 +2427,11 @@ export namespace ToolPkg {
     /**
      * Identifies the model selected for this provider request.
      */
-    modelName: string;
+    modelId: string;
+    /**
+     * Legacy model name alias retained for released provider packages.
+     */
+    modelName?: string;
     /**
      * Adds provider-specific HTTP headers to requests.
      */
@@ -2681,6 +2695,144 @@ export namespace ToolPkg {
    * Callback that calculates token usage for an AI provider input.
    */
   export type AiProviderCalculateInputTokensHandler = (arg0: AiProviderCalculateInputTokensEvent) => AiProviderCalculateInputTokensReturn;
+
+  /**
+   * Describes one selectable API endpoint for an AI provider.
+   */
+  export interface AiProviderEndpointOption {
+    endpoint: string;
+    label: string;
+  }
+
+  /**
+   * Carries shared identity and endpoint data for a provider auth event.
+   */
+  export interface AiProviderAuthBasePayload extends JsonObject {
+    providerId: string;
+    authMethodId: string;
+    endpoint: string;
+  }
+
+  /**
+   * Carries the private state and authorization code used to complete an auth flow.
+   */
+  export interface AiProviderAuthCompletePayload extends JsonObject {
+    providerId: string;
+    authMethodId: string;
+    endpoint: string;
+    state?: string;
+    code: string | null;
+  }
+
+  /**
+   * Carries the refresh token supplied to a provider auth refresh hook.
+   */
+  export interface AiProviderAuthRefreshPayload extends JsonObject {
+    providerId: string;
+    authMethodId: string;
+    endpoint: string;
+    refreshToken: string;
+  }
+
+  /**
+   * Wraps an auth hook payload in the provider auth event shape.
+   */
+  export interface AiProviderAuthHookEvent<TPayload> {
+    event: string;
+    eventName: string;
+    eventPayload: TPayload;
+  }
+
+  /**
+   * Returns the URL and optional user guidance for the start phase of an auth flow.
+   */
+  export interface AiProviderAuthStartResult extends JsonObject {
+    url: string;
+    instructions?: string;
+    userCode?: string;
+    state?: string;
+    expiresInSeconds?: number;
+    intervalSeconds?: number;
+  }
+
+  /**
+   * Identifies the pending state of a provider auth completion.
+   */
+  export type AiProviderAuthPendingStatus = "pending";
+
+  /**
+   * Identifies the authorized state of a provider auth completion.
+   */
+  export type AiProviderAuthAuthorizedStatus = "authorized";
+
+  /**
+   * Returns authorized credentials and optional account details.
+   */
+  export interface AiProviderAuthAuthorizedResult extends JsonObject {
+    status: AiProviderAuthAuthorizedStatus;
+    accessToken: string;
+    refreshToken?: string;
+    expiresAtMillis?: number;
+    accountLabel?: string;
+  }
+
+  /**
+   * Indicates that an auth flow is still waiting for user action.
+   */
+  export interface AiProviderAuthPendingResult extends JsonObject {
+    status: AiProviderAuthPendingStatus;
+  }
+
+  /**
+   * Returns either a pending flow or completed provider authorization.
+   */
+  export type AiProviderAuthCompleteResult = AiProviderAuthPendingResult | AiProviderAuthAuthorizedResult;
+
+  /**
+   * Allows auth start to complete immediately or asynchronously.
+   */
+  export type AiProviderAuthStartReturn = AiProviderAuthStartResult | Promise<AiProviderAuthStartResult>;
+
+  /**
+   * Allows auth completion to complete immediately or asynchronously.
+   */
+  export type AiProviderAuthCompleteReturn = AiProviderAuthCompleteResult | Promise<AiProviderAuthCompleteResult>;
+
+  /**
+   * Allows auth refresh to complete immediately or asynchronously.
+   */
+  export type AiProviderAuthRefreshReturn = AiProviderAuthAuthorizedResult | Promise<AiProviderAuthAuthorizedResult>;
+
+  export type AiProviderAuthStartHandler = (arg0: AiProviderAuthHookEvent<AiProviderAuthBasePayload>) => AiProviderAuthStartReturn;
+
+  export type AiProviderAuthCompleteHandler = (arg0: AiProviderAuthHookEvent<AiProviderAuthCompletePayload>) => AiProviderAuthCompleteReturn;
+
+  export type AiProviderAuthRefreshHandler = (arg0: AiProviderAuthHookEvent<AiProviderAuthRefreshPayload>) => AiProviderAuthRefreshReturn;
+
+  export interface AiProviderAuthStartRegistration {
+    function: AiProviderAuthStartHandler;
+  }
+
+  export interface AiProviderAuthCompleteRegistration {
+    function: AiProviderAuthCompleteHandler;
+  }
+
+  export interface AiProviderAuthRefreshRegistration {
+    function: AiProviderAuthRefreshHandler;
+  }
+
+  /**
+   * Describes one provider auth method and its optional lifecycle callbacks.
+   */
+  export interface AiProviderAuthMethodRegistration {
+    id: string;
+    kind: AiProviderAuthKind;
+    label: string;
+    labels?: Record<string, string>;
+    start?: AiProviderAuthStartRegistration;
+    complete?: AiProviderAuthCompleteRegistration;
+    refresh?: AiProviderAuthRefreshRegistration;
+  }
 
   /**
    * Collects settings and callbacks used to register AI provider handler.
@@ -3857,9 +4009,29 @@ export namespace ToolPkg {
      */
     displayName?: string;
     /**
+     * Provides localized provider names keyed by language tag.
+     */
+    displayNames?: Record<string, string>;
+    /**
+     * Groups this provider in the Core catalog.
+     */
+    category?: AiProviderCategory;
+    /**
      * Provides explanatory text for users or model-facing metadata.
      */
     description?: string;
+    /**
+     * Supplies the default endpoint shown during configuration.
+     */
+    defaultEndpoint?: string;
+    /**
+     * Supplies selectable endpoint presets.
+     */
+    endpointOptions?: AiProviderEndpointOption[];
+    /**
+     * Supplies the provider's supported authorization methods.
+     */
+    authMethods?: AiProviderAuthMethodRegistration[];
     /**
      * Supplies the callback used to enumerate provider models.
      */

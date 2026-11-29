@@ -206,11 +206,42 @@ pub struct ToolPkgAiProviderHandlerRuntime {
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
+pub struct ToolPkgAiProviderEndpointOption {
+    pub endpoint: String,
+    pub label: String,
+}
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+pub struct ToolPkgAiProviderAuthMethod {
+    pub id: String,
+    pub kind: String,
+    pub label: String,
+    #[serde(default)]
+    pub labels: BTreeMap<String, String>,
+    #[serde(default)]
+    pub start: Option<ToolPkgAiProviderHandlerRuntime>,
+    #[serde(default)]
+    pub complete: Option<ToolPkgAiProviderHandlerRuntime>,
+    #[serde(default)]
+    pub refresh: Option<ToolPkgAiProviderHandlerRuntime>,
+}
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
 pub struct ToolPkgAiProviderRuntime {
     pub id: String,
     #[serde(rename = "displayName")]
     pub displayName: String,
     pub description: String,
+    #[serde(default)]
+    pub category: String,
+    #[serde(default)]
+    pub displayNames: BTreeMap<String, String>,
+    #[serde(default)]
+    pub defaultEndpoint: String,
+    #[serde(default)]
+    pub endpointOptions: Vec<ToolPkgAiProviderEndpointOption>,
+    #[serde(default)]
+    pub authMethods: Vec<ToolPkgAiProviderAuthMethod>,
     #[serde(rename = "listModelsHandler")]
     pub listModelsHandler: ToolPkgAiProviderHandlerRuntime,
     #[serde(rename = "sendMessageHandler")]
@@ -428,6 +459,21 @@ pub struct ToolPkgRegisteredAiProviderHandler {
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
+pub struct ToolPkgRegisteredAiProviderAuthMethod {
+    pub id: String,
+    pub kind: String,
+    pub label: String,
+    #[serde(default)]
+    pub labels: BTreeMap<String, String>,
+    #[serde(default)]
+    pub start: Option<ToolPkgRegisteredAiProviderHandler>,
+    #[serde(default)]
+    pub complete: Option<ToolPkgRegisteredAiProviderHandler>,
+    #[serde(default)]
+    pub refresh: Option<ToolPkgRegisteredAiProviderHandler>,
+}
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
 pub struct ToolPkgRegisteredAiProvider {
     pub id: String,
     #[serde(rename = "displayName")]
@@ -435,6 +481,16 @@ pub struct ToolPkgRegisteredAiProvider {
     pub displayName: String,
     #[serde(default)]
     pub description: String,
+    #[serde(default)]
+    pub category: Option<String>,
+    #[serde(default)]
+    pub displayNames: BTreeMap<String, String>,
+    #[serde(default)]
+    pub defaultEndpoint: String,
+    #[serde(default)]
+    pub endpointOptions: Vec<ToolPkgAiProviderEndpointOption>,
+    #[serde(default)]
+    pub authMethods: Option<Vec<ToolPkgRegisteredAiProviderAuthMethod>>,
     #[serde(rename = "listModelsHandler", alias = "listModels", default)]
     pub listModelsHandler: ToolPkgRegisteredAiProviderHandler,
     #[serde(rename = "sendMessageHandler", alias = "sendMessage", default)]
@@ -1697,7 +1753,7 @@ impl ToolPkgArchiveParser {
             TOOLPKG_REGISTRATION_SUMMARY_GENERATE_HOOK,
         )?;
         let coreCommands = validateCoreCommands(&mainRegistration.coreCommands)?;
-        let aiProviders = validateAiProviders(&mainRegistration.aiProviders)?;
+        let aiProviders = validateAiProviders(&mainRegistration.aiProviders, &manifest.toolpkgId)?;
 
         let containerDescription = if hasLocalizedTextContent(&manifest.description) {
             manifest.description.clone()
@@ -2389,7 +2445,15 @@ fn validateChatMessageMenuItems(
 /// Validates ToolPkg AI provider declarations and required handlers.
 fn validateAiProviders(
     providers: &[ToolPkgRegisteredAiProvider],
+    containerPackageName: &str,
 ) -> Result<Vec<ToolPkgAiProviderRuntime>, String> {
+    if !providers.is_empty()
+        && (containerPackageName.trim().is_empty()
+            || containerPackageName.trim() != containerPackageName
+            || containerPackageName.contains(':'))
+    {
+        return Err("AI provider container package identity is invalid for the toolpkg: namespace".to_string());
+    }
     let mut runtimes = Vec::new();
     let mut ids = BTreeSet::new();
     for (index, provider) in providers.iter().enumerate() {
@@ -2399,20 +2463,135 @@ fn validateAiProviders(
                 "{TOOLPKG_REGISTRATION_AI_PROVIDER}[{index}].id is required"
             ));
         }
-        if !ids.insert(id.to_ascii_lowercase()) {
+        if id.contains(':') {
+            return Err(format!(
+                "{TOOLPKG_REGISTRATION_AI_PROVIDER}[{index}].id must not contain ':'"
+            ));
+        }
+        if !ids.insert(id.to_lowercase()) {
             return Err(format!("Duplicate ai provider id: {id}"));
         }
+
+        let displayName = {
+            let value = provider.displayName.trim();
+            if value.is_empty() { id.clone() } else { value.to_string() }
+        };
+        let displayNames = normalizedAiProviderLocaleMap(&provider.displayNames, &displayName);
+        let category = provider.category.as_deref().unwrap_or("custom").trim().to_ascii_lowercase();
+        let category = if category.is_empty() { "custom".to_string() } else { category };
+        if !matches!(category.as_str(), "vendor" | "relay" | "local" | "custom") {
+            return Err(format!(
+                "{TOOLPKG_REGISTRATION_AI_PROVIDER}[{index}].category must be vendor, relay, local, or custom"
+            ));
+        }
+
+        let mut endpointOptions = Vec::new();
+        let mut endpoints = BTreeSet::new();
+        for (option_index, option) in provider.endpointOptions.iter().enumerate() {
+            let endpoint = option.endpoint.trim().to_string();
+            let label = option.label.trim().to_string();
+            if endpoint.is_empty() || label.is_empty() {
+                return Err(format!(
+                    "{TOOLPKG_REGISTRATION_AI_PROVIDER}[{index}].endpointOptions[{option_index}] requires endpoint and label"
+                ));
+            }
+            if !endpoints.insert(endpoint.clone()) {
+                return Err(format!(
+                    "{TOOLPKG_REGISTRATION_AI_PROVIDER}[{index}].endpointOptions contains duplicate endpoint: {endpoint}"
+                ));
+            }
+            endpointOptions.push(ToolPkgAiProviderEndpointOption { endpoint, label });
+        }
+
+        let authMethods = match provider.authMethods.as_deref() {
+            None => vec![ToolPkgAiProviderAuthMethod {
+                id: "api_key".to_string(),
+                kind: "api_key".to_string(),
+                label: "API Key".to_string(),
+                labels: BTreeMap::from([
+                    ("en".to_string(), "API Key".to_string()),
+                    ("fr".to_string(), "Clé API".to_string()),
+                    ("zh".to_string(), "API 密钥".to_string()),
+                ]),
+                start: None,
+                complete: None,
+                refresh: None,
+            }],
+            Some(methods) => {
+                if methods.is_empty() {
+                    return Err(format!(
+                        "{TOOLPKG_REGISTRATION_AI_PROVIDER}[{index}].authMethods must not be empty"
+                    ));
+                }
+                let mut authIds = BTreeSet::new();
+                let mut runtimes = Vec::with_capacity(methods.len());
+                for (method_index, method) in methods.iter().enumerate() {
+                    let methodId = method.id.trim().to_string();
+                    if methodId.is_empty() || methodId.contains(':') {
+                        return Err(format!(
+                            "{TOOLPKG_REGISTRATION_AI_PROVIDER}[{index}].authMethods[{method_index}].id is required and must not contain ':'"
+                        ));
+                    }
+                    if !authIds.insert(methodId.to_lowercase()) {
+                        return Err(format!(
+                            "Duplicate AI provider auth method id: {methodId}"
+                        ));
+                    }
+                    let kind = method.kind.trim().to_ascii_lowercase();
+                    if !matches!(kind.as_str(), "api_key" | "none" | "oauth" | "device_code") {
+                        return Err(format!(
+                            "{TOOLPKG_REGISTRATION_AI_PROVIDER}[{index}].authMethods[{method_index}].kind is unsupported: {kind}"
+                        ));
+                    }
+                    let label = method.label.trim().to_string();
+                    if label.is_empty() {
+                        return Err(format!(
+                            "{TOOLPKG_REGISTRATION_AI_PROVIDER}[{index}].authMethods[{method_index}].label is required"
+                        ));
+                    }
+                    let hooksPresent = method.start.is_some() || method.complete.is_some() || method.refresh.is_some();
+                    match kind.as_str() {
+                        "oauth" | "device_code" if method.start.is_none() || method.complete.is_none() => {
+                            return Err(format!(
+                                "{TOOLPKG_REGISTRATION_AI_PROVIDER}[{index}].authMethods[{method_index}] requires start and complete hooks"
+                            ));
+                        }
+                        "api_key" | "none" if hooksPresent => {
+                            return Err(format!(
+                                "{TOOLPKG_REGISTRATION_AI_PROVIDER}[{index}].authMethods[{method_index}] kind '{kind}' does not allow hooks"
+                            ));
+                        }
+                        _ => {}
+                    }
+                    runtimes.push(ToolPkgAiProviderAuthMethod {
+                        id: methodId,
+                        kind,
+                        label: label.clone(),
+                        labels: normalizedAiProviderLocaleMap(&method.labels, &label),
+                        start: method.start.as_ref().map(|handler| {
+                            buildAiProviderHandler(index, "authMethods.start", handler)
+                        }).transpose()?,
+                        complete: method.complete.as_ref().map(|handler| {
+                            buildAiProviderHandler(index, "authMethods.complete", handler)
+                        }).transpose()?,
+                        refresh: method.refresh.as_ref().map(|handler| {
+                            buildAiProviderHandler(index, "authMethods.refresh", handler)
+                        }).transpose()?,
+                    });
+                }
+                runtimes
+            }
+        };
+
         runtimes.push(ToolPkgAiProviderRuntime {
             id: id.clone(),
-            displayName: {
-                let value = provider.displayName.trim();
-                if value.is_empty() {
-                    id.clone()
-                } else {
-                    value.to_string()
-                }
-            },
+            displayName,
             description: provider.description.trim().to_string(),
+            category,
+            displayNames,
+            defaultEndpoint: provider.defaultEndpoint.trim().to_string(),
+            endpointOptions,
+            authMethods,
             listModelsHandler: buildAiProviderHandler(
                 index,
                 "listModels",
@@ -2436,6 +2615,21 @@ fn validateAiProviders(
         });
     }
     Ok(runtimes)
+}
+
+#[allow(non_snake_case)]
+/// Completes the fixed provider locale set using the provider display name when a locale is empty.
+fn normalizedAiProviderLocaleMap(
+    localized: &BTreeMap<String, String>,
+    displayName: &str,
+) -> BTreeMap<String, String> {
+    ["en", "fr", "zh"]
+        .into_iter()
+        .map(|language| {
+            let value = localized.get(language).map(String::as_str).unwrap_or("").trim();
+            (language.to_string(), if value.is_empty() { displayName.to_string() } else { value.to_string() })
+        })
+        .collect()
 }
 
 #[allow(non_snake_case)]

@@ -229,6 +229,34 @@ pub struct SdkToolPkgWorkspaceTemplate {
     pub projectType: String,
 }
 
+/// Generated SDK model for `operit_plugin_sdk::toolpkg::ToolPkgParser::ToolPkgAiProviderAuthMethod`.
+#[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
+pub struct SdkToolPkgAiProviderAuthMethod {
+    #[serde(rename = "id")]
+    pub id: String,
+    #[serde(rename = "kind")]
+    pub kind: String,
+    #[serde(rename = "label")]
+    pub label: String,
+    #[serde(rename = "labels")]
+    pub labels: std::collections::BTreeMap<String, String>,
+    #[serde(rename = "start")]
+    pub start: Option<SdkToolPkgAiProviderHandlerRuntime>,
+    #[serde(rename = "complete")]
+    pub complete: Option<SdkToolPkgAiProviderHandlerRuntime>,
+    #[serde(rename = "refresh")]
+    pub refresh: Option<SdkToolPkgAiProviderHandlerRuntime>,
+}
+
+/// Generated SDK model for `operit_plugin_sdk::toolpkg::ToolPkgParser::ToolPkgAiProviderEndpointOption`.
+#[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
+pub struct SdkToolPkgAiProviderEndpointOption {
+    #[serde(rename = "endpoint")]
+    pub endpoint: String,
+    #[serde(rename = "label")]
+    pub label: String,
+}
+
 /// Generated SDK model for `operit_plugin_sdk::toolpkg::ToolPkgParser::ToolPkgAiProviderHandlerRuntime`.
 #[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
 pub struct SdkToolPkgAiProviderHandlerRuntime {
@@ -247,6 +275,16 @@ pub struct SdkToolPkgAiProviderRuntime {
     pub displayName: String,
     #[serde(rename = "description")]
     pub description: String,
+    #[serde(rename = "category")]
+    pub category: String,
+    #[serde(rename = "displayNames")]
+    pub displayNames: std::collections::BTreeMap<String, String>,
+    #[serde(rename = "defaultEndpoint")]
+    pub defaultEndpoint: String,
+    #[serde(rename = "endpointOptions")]
+    pub endpointOptions: Vec<SdkToolPkgAiProviderEndpointOption>,
+    #[serde(rename = "authMethods")]
+    pub authMethods: Vec<SdkToolPkgAiProviderAuthMethod>,
     #[serde(rename = "listModelsHandler")]
     pub listModelsHandler: SdkToolPkgAiProviderHandlerRuntime,
     #[serde(rename = "sendMessageHandler")]

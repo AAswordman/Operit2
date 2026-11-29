@@ -797,6 +797,53 @@
   "settingsModelProviderId": "供应商 ID",
   "settingsModelProvidersSection": "LLM 供应商",
   "settingsModelProviderType": "供应商类型",
+  "settingsModelProviderCategorySubscription": "订阅",
+  "settingsModelProviderCategoryPlugin": "来自插件",
+  "settingsModelProviderCategoryPluginEmpty": "安装并启用提供 AI 供应商的插件后，供应商会显示在这里。",
+  "settingsModelProviderCategoryVendor": "供应商",
+  "settingsModelProviderCategoryRelay": "中转",
+  "settingsModelProviderCategoryLocal": "本地",
+  "settingsModelProviderCategoryCustom": "自定义",
+  "settingsModelProviderSearch": "搜索供应商",
+  "settingsModelProviderSearchEmpty": "没有匹配的供应商",
+  "settingsModelProviderAlreadyAdded": "已添加",
+  "settingsModelProviderUnavailable": "供应商类型 {provider} 不可用，因为对应的 ToolPkg 未启用。",
+  "@settingsModelProviderUnavailable": {
+    "placeholders": {
+      "provider": {}
+    }
+  },
+  "settingsModelProviderAuthMethodUnavailable": "已保存的登录方式不再可用。请选择可用的登录方式并保存供应商。",
+  "settingsModelProviderInvalidNumber": "请输入整数。",
+  "settingsModelProviderAuthTitle": "登录 {provider}",
+  "@settingsModelProviderAuthTitle": {
+    "placeholders": {
+      "provider": {}
+    }
+  },
+  "settingsModelProviderAuthStarting": "正在准备登录…",
+  "settingsModelProviderAuthBrowserStep": "打开授权页面，然后粘贴供应商返回的代码。",
+  "settingsModelProviderAuthDeviceStep": "打开验证页面并输入设备码。Operit 会等待授权完成。",
+  "settingsModelProviderAuthPending": "等待授权…",
+  "settingsModelProviderAuthPasteCode": "授权代码",
+  "settingsModelProviderAuthConfirm": "完成登录",
+  "settingsModelProviderAuthCopyCode": "复制设备码",
+  "settingsModelProviderAuthCodeCopied": "设备码已复制",
+  "settingsModelProviderAuthExpired": "此授权会话已过期。",
+  "settingsModelProviderAuthOpenFailed": "无法打开授权页面。",
+  "settingsModelProviderAuthMethod": "登录方式",
+  "settingsModelProviderAuthSignedIn": "已登录",
+  "settingsModelProviderAuthSignedInAs": "已登录为 {account}",
+  "@settingsModelProviderAuthSignedInAs": {
+    "placeholders": {
+      "account": {}
+    }
+  },
+  "settingsModelProviderAuthSignedOut": "未登录",
+  "settingsModelProviderAuthSignIn": "登录",
+  "settingsModelProviderAuthSignInAgain": "重新登录",
+  "settingsModelProviderAuthSignOut": "退出登录",
+  "settingsModelProviderSaveAndSignIn": "保存并登录",
   "settingsModelProviderTypeOption": "{name}（{original}）",
   "@settingsModelProviderTypeOption": {
     "placeholders": {

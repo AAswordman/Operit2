@@ -516,6 +516,72 @@ class ToolPkgWorkspaceTemplate {
   final String projectType;
 }
 
+/// Generated SDK model for Rust type `operit_plugin_sdk::toolpkg::ToolPkgParser::ToolPkgAiProviderAuthMethod`.
+class ToolPkgAiProviderAuthMethod {
+  const ToolPkgAiProviderAuthMethod({
+    required this.id,
+    required this.kind,
+    required this.label,
+    required this.labels,
+    required this.start,
+    required this.complete,
+    required this.refresh,
+  });
+
+  /// Decodes `operit_plugin_sdk::toolpkg::ToolPkgParser::ToolPkgAiProviderAuthMethod` from a MessagePack value map.
+  factory ToolPkgAiProviderAuthMethod.fromMessagePackValue(Map<String, Object?> value) => ToolPkgAiProviderAuthMethod(
+    id: value['id'] as String,
+    kind: value['kind'] as String,
+    label: value['label'] as String,
+    labels: (value['labels'] as Map).map((key, item) => MapEntry(key as String, item as String)),
+    start: value['start'] == null ? null : ToolPkgAiProviderHandlerRuntime.fromMessagePackValue(value['start'] as Map<String, Object?>),
+    complete: value['complete'] == null ? null : ToolPkgAiProviderHandlerRuntime.fromMessagePackValue(value['complete'] as Map<String, Object?>),
+    refresh: value['refresh'] == null ? null : ToolPkgAiProviderHandlerRuntime.fromMessagePackValue(value['refresh'] as Map<String, Object?>),
+  );
+
+  /// Encodes this model into a MessagePack-compatible value map.
+  Map<String, Object?> toMessagePackValue() => <String, Object?>{
+    'id': id,
+    'kind': kind,
+    'label': label,
+    'labels': labels.map((key, item) => MapEntry(key, item)),
+    'start': start == null ? null : start!.toMessagePackValue(),
+    'complete': complete == null ? null : complete!.toMessagePackValue(),
+    'refresh': refresh == null ? null : refresh!.toMessagePackValue(),
+  };
+
+  final String id;
+  final String kind;
+  final String label;
+  final Map<String, String> labels;
+  final ToolPkgAiProviderHandlerRuntime? start;
+  final ToolPkgAiProviderHandlerRuntime? complete;
+  final ToolPkgAiProviderHandlerRuntime? refresh;
+}
+
+/// Generated SDK model for Rust type `operit_plugin_sdk::toolpkg::ToolPkgParser::ToolPkgAiProviderEndpointOption`.
+class ToolPkgAiProviderEndpointOption {
+  const ToolPkgAiProviderEndpointOption({
+    required this.endpoint,
+    required this.label,
+  });
+
+  /// Decodes `operit_plugin_sdk::toolpkg::ToolPkgParser::ToolPkgAiProviderEndpointOption` from a MessagePack value map.
+  factory ToolPkgAiProviderEndpointOption.fromMessagePackValue(Map<String, Object?> value) => ToolPkgAiProviderEndpointOption(
+    endpoint: value['endpoint'] as String,
+    label: value['label'] as String,
+  );
+
+  /// Encodes this model into a MessagePack-compatible value map.
+  Map<String, Object?> toMessagePackValue() => <String, Object?>{
+    'endpoint': endpoint,
+    'label': label,
+  };
+
+  final String endpoint;
+  final String label;
+}
+
 /// Generated SDK model for Rust type `operit_plugin_sdk::toolpkg::ToolPkgParser::ToolPkgAiProviderHandlerRuntime`.
 class ToolPkgAiProviderHandlerRuntime {
   const ToolPkgAiProviderHandlerRuntime({
@@ -545,6 +611,11 @@ class ToolPkgAiProviderRuntime {
     required this.id,
     required this.displayName,
     required this.description,
+    required this.category,
+    required this.displayNames,
+    required this.defaultEndpoint,
+    required this.endpointOptions,
+    required this.authMethods,
     required this.listModelsHandler,
     required this.sendMessageHandler,
     required this.testConnectionHandler,
@@ -556,6 +627,11 @@ class ToolPkgAiProviderRuntime {
     id: value['id'] as String,
     displayName: value['displayName'] as String,
     description: value['description'] as String,
+    category: value['category'] as String,
+    displayNames: (value['displayNames'] as Map).map((key, item) => MapEntry(key as String, item as String)),
+    defaultEndpoint: value['defaultEndpoint'] as String,
+    endpointOptions: (value['endpointOptions'] as List<Object?>).map((item) => ToolPkgAiProviderEndpointOption.fromMessagePackValue(item as Map<String, Object?>)).toList(growable: false),
+    authMethods: (value['authMethods'] as List<Object?>).map((item) => ToolPkgAiProviderAuthMethod.fromMessagePackValue(item as Map<String, Object?>)).toList(growable: false),
     listModelsHandler: ToolPkgAiProviderHandlerRuntime.fromMessagePackValue(value['listModelsHandler'] as Map<String, Object?>),
     sendMessageHandler: ToolPkgAiProviderHandlerRuntime.fromMessagePackValue(value['sendMessageHandler'] as Map<String, Object?>),
     testConnectionHandler: ToolPkgAiProviderHandlerRuntime.fromMessagePackValue(value['testConnectionHandler'] as Map<String, Object?>),
@@ -567,6 +643,11 @@ class ToolPkgAiProviderRuntime {
     'id': id,
     'displayName': displayName,
     'description': description,
+    'category': category,
+    'displayNames': displayNames.map((key, item) => MapEntry(key, item)),
+    'defaultEndpoint': defaultEndpoint,
+    'endpointOptions': endpointOptions.map((item) => item.toMessagePackValue()).toList(growable: false),
+    'authMethods': authMethods.map((item) => item.toMessagePackValue()).toList(growable: false),
     'listModelsHandler': listModelsHandler.toMessagePackValue(),
     'sendMessageHandler': sendMessageHandler.toMessagePackValue(),
     'testConnectionHandler': testConnectionHandler.toMessagePackValue(),
@@ -576,6 +657,11 @@ class ToolPkgAiProviderRuntime {
   final String id;
   final String displayName;
   final String description;
+  final String category;
+  final Map<String, String> displayNames;
+  final String defaultEndpoint;
+  final List<ToolPkgAiProviderEndpointOption> endpointOptions;
+  final List<ToolPkgAiProviderAuthMethod> authMethods;
   final ToolPkgAiProviderHandlerRuntime listModelsHandler;
   final ToolPkgAiProviderHandlerRuntime sendMessageHandler;
   final ToolPkgAiProviderHandlerRuntime testConnectionHandler;

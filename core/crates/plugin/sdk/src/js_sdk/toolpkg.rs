@@ -266,6 +266,30 @@ pub enum ToolPkgAiProviderTestConnectionEventBaseType1 {
 pub enum ToolPkgAiProviderCalculateInputTokensEventBaseType1 {
     ToolpkgAiProviderCalculateInputTokens,
 }
+/// Categorizes a registered AI provider for host presentation.
+#[derive(Clone, Copy, Debug, Serialize, Deserialize)]
+pub enum ToolPkgAiProviderCategory {
+    #[serde(rename = "vendor")]
+    Vendor,
+    #[serde(rename = "relay")]
+    Relay,
+    #[serde(rename = "local")]
+    Local,
+    #[serde(rename = "custom")]
+    Custom,
+}
+/// Identifies one supported AI provider authentication method.
+#[derive(Clone, Copy, Debug, Serialize, Deserialize)]
+pub enum ToolPkgAiProviderAuthKind {
+    #[serde(rename = "api_key")]
+    ApiKey,
+    #[serde(rename = "none")]
+    None,
+    #[serde(rename = "oauth")]
+    OAuth,
+    #[serde(rename = "device_code")]
+    DeviceCode,
+}
 /// Selects one of the callbacks supported by an AI provider registration.
 pub enum ToolPkgAiProviderHandlerRegistrationFunction {
     Variant1(ToolPkgAiProviderListModelsHandler),
@@ -1889,7 +1913,9 @@ pub struct ToolPkgAiProviderConfig {
     /// Provides the base endpoint for provider API requests.
     pub apiEndpoint: String,
     /// Identifies the model selected for this provider request.
-    pub modelName: String,
+    pub modelId: String,
+    /// Legacy model name alias retained for released provider packages.
+    pub modelName: Option<String>,
     /// Adds provider-specific HTTP headers to requests.
     pub customHeaders: ToolPkgJsonObject,
     /// Adds provider-specific request parameters.
@@ -2082,6 +2108,125 @@ pub type ToolPkgAiProviderCalculateInputTokensHandler = Arc<
         + Send
         + Sync,
 >;
+/// Describes one selectable API endpoint for an AI provider.
+pub struct ToolPkgAiProviderEndpointOption {
+    pub endpoint: String,
+    pub label: String,
+}
+/// Carries shared identity and endpoint data for a provider auth event.
+pub struct ToolPkgAiProviderAuthBasePayload {
+    pub base_json_object: ToolPkgJsonObject,
+    pub providerId: String,
+    pub authMethodId: String,
+    pub endpoint: String,
+}
+/// Carries the private state and authorization code used to complete an auth flow.
+pub struct ToolPkgAiProviderAuthCompletePayload {
+    pub base_json_object: ToolPkgJsonObject,
+    pub providerId: String,
+    pub authMethodId: String,
+    pub endpoint: String,
+    pub state: Option<String>,
+    pub code: JsNullable<String>,
+}
+/// Carries the refresh token supplied to a provider auth refresh hook.
+pub struct ToolPkgAiProviderAuthRefreshPayload {
+    pub base_json_object: ToolPkgJsonObject,
+    pub providerId: String,
+    pub authMethodId: String,
+    pub endpoint: String,
+    pub refreshToken: String,
+}
+/// Wraps an auth hook payload in the provider auth event shape.
+pub struct ToolPkgAiProviderAuthHookEvent<TPayload> {
+    pub event: String,
+    pub eventName: String,
+    pub eventPayload: TPayload,
+}
+/// Returns the URL and optional user guidance for the start phase of an auth flow.
+pub struct ToolPkgAiProviderAuthStartResult {
+    pub base_json_object: ToolPkgJsonObject,
+    pub url: String,
+    pub instructions: Option<String>,
+    pub userCode: Option<String>,
+    pub state: Option<String>,
+    pub expiresInSeconds: Option<f64>,
+    pub intervalSeconds: Option<f64>,
+}
+/// Identifies the pending state of a provider auth completion.
+#[derive(Clone, Copy, Debug, Serialize, Deserialize)]
+pub enum ToolPkgAiProviderAuthPendingStatus {
+    #[serde(rename = "pending")]
+    Pending,
+}
+/// Identifies the authorized state of a provider auth completion.
+#[derive(Clone, Copy, Debug, Serialize, Deserialize)]
+pub enum ToolPkgAiProviderAuthAuthorizedStatus {
+    #[serde(rename = "authorized")]
+    Authorized,
+}
+/// Returns authorized credentials and optional account details.
+pub struct ToolPkgAiProviderAuthAuthorizedResult {
+    pub base_json_object: ToolPkgJsonObject,
+    pub status: ToolPkgAiProviderAuthAuthorizedStatus,
+    pub accessToken: String,
+    pub refreshToken: Option<String>,
+    pub expiresAtMillis: Option<f64>,
+    pub accountLabel: Option<String>,
+}
+/// Indicates that an auth flow is still waiting for user action.
+pub struct ToolPkgAiProviderAuthPendingResult {
+    pub base_json_object: ToolPkgJsonObject,
+    pub status: ToolPkgAiProviderAuthPendingStatus,
+}
+/// Returns either a pending flow or completed provider authorization.
+pub enum ToolPkgAiProviderAuthCompleteResult {
+    Variant1(ToolPkgAiProviderAuthPendingResult),
+    Variant2(ToolPkgAiProviderAuthAuthorizedResult),
+}
+/// Allows auth start to complete immediately or asynchronously.
+pub enum ToolPkgAiProviderAuthStartReturn {
+    Variant1(ToolPkgAiProviderAuthStartResult),
+    Variant2(JsFuture<ToolPkgAiProviderAuthStartResult>),
+}
+/// Allows auth completion to complete immediately or asynchronously.
+pub enum ToolPkgAiProviderAuthCompleteReturn {
+    Variant1(ToolPkgAiProviderAuthCompleteResult),
+    Variant2(JsFuture<ToolPkgAiProviderAuthCompleteResult>),
+}
+/// Allows auth refresh to complete immediately or asynchronously.
+pub enum ToolPkgAiProviderAuthRefreshReturn {
+    Variant1(ToolPkgAiProviderAuthAuthorizedResult),
+    Variant2(JsFuture<ToolPkgAiProviderAuthAuthorizedResult>),
+}
+pub type ToolPkgAiProviderAuthStartHandler = Arc<
+    dyn Fn(ToolPkgAiProviderAuthHookEvent<ToolPkgAiProviderAuthBasePayload>) -> ToolPkgAiProviderAuthStartReturn + Send + Sync,
+>;
+pub type ToolPkgAiProviderAuthCompleteHandler = Arc<
+    dyn Fn(ToolPkgAiProviderAuthHookEvent<ToolPkgAiProviderAuthCompletePayload>) -> ToolPkgAiProviderAuthCompleteReturn + Send + Sync,
+>;
+pub type ToolPkgAiProviderAuthRefreshHandler = Arc<
+    dyn Fn(ToolPkgAiProviderAuthHookEvent<ToolPkgAiProviderAuthRefreshPayload>) -> ToolPkgAiProviderAuthRefreshReturn + Send + Sync,
+>;
+pub struct ToolPkgAiProviderAuthStartRegistration {
+    pub function: ToolPkgAiProviderAuthStartHandler,
+}
+pub struct ToolPkgAiProviderAuthCompleteRegistration {
+    pub function: ToolPkgAiProviderAuthCompleteHandler,
+}
+pub struct ToolPkgAiProviderAuthRefreshRegistration {
+    pub function: ToolPkgAiProviderAuthRefreshHandler,
+}
+/// Describes one provider auth method and its optional lifecycle callbacks.
+pub struct ToolPkgAiProviderAuthMethodRegistration {
+    pub id: String,
+    pub kind: ToolPkgAiProviderAuthKind,
+    pub label: String,
+    pub labels: Option<BTreeMap<String, String>>,
+    pub start: Option<ToolPkgAiProviderAuthStartRegistration>,
+    pub complete: Option<ToolPkgAiProviderAuthCompleteRegistration>,
+    pub refresh: Option<ToolPkgAiProviderAuthRefreshRegistration>,
+}
 /// Collects settings and callbacks used to register AI provider handler.
 pub struct ToolPkgAiProviderHandlerRegistration {
     /// Provides the callback invoked for this AI provider handler registration.
@@ -2933,8 +3078,18 @@ pub struct ToolPkgAiProviderRegistration {
     pub id: String,
     /// Provides the user-facing name for this registration.
     pub displayName: Option<String>,
+    /// Provides localized provider names keyed by language tag.
+    pub displayNames: Option<BTreeMap<String, String>>,
+    /// Groups this provider in the Core catalog.
+    pub category: Option<ToolPkgAiProviderCategory>,
     /// Provides explanatory text for users or model-facing metadata.
     pub description: Option<String>,
+    /// Supplies the default endpoint shown during configuration.
+    pub defaultEndpoint: Option<String>,
+    /// Supplies selectable endpoint presets.
+    pub endpointOptions: Option<Vec<ToolPkgAiProviderEndpointOption>>,
+    /// Supplies the provider's supported authorization methods.
+    pub authMethods: Option<Vec<ToolPkgAiProviderAuthMethodRegistration>>,
     /// Supplies the callback used to enumerate provider models.
     pub listModels: ToolPkgAiProviderRegistrationListModels,
     /// Supplies the callback used to generate a provider response.

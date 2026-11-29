@@ -11,59 +11,60 @@ use crate::ModelConfigData::{
     ProviderOperationSpec,
 };
 
-/// Built-in provider definitions: endpoints, operations, and the fixed model lists of
-/// providers that serve no model-list endpoint. Every other model is described by the
-/// models.dev catalog downloaded at runtime (`ModelsDevCatalog`).
+/// Built-in providers: display metadata, endpoints, operations, and fixed model lists.
+/// Other models are described by the models.dev catalog (`ModelsDevCatalog`).
 pub struct ModelCatalog;
 
 /// Fixed model rows, parsed once.
 static FIXED_MODELS: OnceLock<Vec<ModelCatalogEntry>> = OnceLock::new();
 
+// Columns: ID | legacy name | category | en | zh | fr | logo filename | colored | default endpoint | endpoint options | operations
 const MODEL_CATALOG_PROVIDER_ROWS: &str = r#"
-OPENAI|OpenAI|https://api.openai.com/v1/chat/completions||list_models:GET:/v1/models:$.data:$.id:::::::::::::true
-XAI|xAI|https://api.x.ai/v1/chat/completions||list_models:GET:/v1/models:$.data:$.id:::::::::::::true
-OPENAI_RESPONSES|OpenAI Responses|https://api.openai.com/v1/responses||list_models:GET:/v1/models:$.data:$.id:::::::::::::true
-OPENAI_CODEX|OpenAI Codex|https://chatgpt.com/backend-api/codex/responses||
-OPENAI_RESPONSES_GENERIC|OpenAI Responses Generic|||list_models:GET:/v1/models:$.data:$.id:::::::::::::true
-OPENAI_GENERIC|OpenAI Generic|||list_models:GET:/v1/models:$.data:$.id:::::::::::::true
-ANTHROPIC|Anthropic|https://api.anthropic.com/v1/messages||list_models:GET:/v1/models:$.data:$.id:::::::::::::true
-ANTHROPIC_GENERIC|Anthropic Generic|||list_models:GET:/v1/models:$.data:$.id:::::::::::::true
-GOOGLE|Google Gemini|https://generativelanguage.googleapis.com/v1beta/models||list_models:GET:/v1beta/models:$.models:$.name:::::::::::::true
-GEMINI_GENERIC|Gemini Generic|||list_models:GET:/v1beta/models:$.models:$.name:::::::::::::true
-BAIDU|Baidu|https://aip.baidubce.com/rpc/2.0/ai_custom/v1/wenxinworkshop/chat/completions||
-ALIYUN|Aliyun|https://dashscope.aliyuncs.com/compatible-mode/v1/chat/completions||list_models:GET:/compatible-mode/v1/models:$.data:$.id:::::::::::::true
-XUNFEI|Xunfei|https://spark-api-open.xf-yun.com/v2/chat/completions||
-ZHIPU|Zhipu AI|https://open.bigmodel.cn/api/paas/v4/chat/completions|https://open.bigmodel.cn/api/paas/v4/chat/completions~CN standard;https://open.bigmodel.cn/api/coding/paas/v4/chat/completions~CN coding;https://api.z.ai/api/paas/v4/chat/completions~International standard;https://api.z.ai/api/coding/paas/v4/chat/completions~International coding|list_models:GET:/api/paas/v4/models:$.data:$.id:::::::::::::true
-BAICHUAN|Baichuan|https://api.baichuan-ai.com/v1/chat/completions||list_models:GET:/v1/models:$.data:$.id:::::::::::::true
-MOONSHOT|Moonshot|https://api.moonshot.cn/v1/chat/completions|https://api.moonshot.cn/v1/chat/completions~China (moonshot.cn);https://api.moonshot.ai/v1/chat/completions~International (moonshot.ai);https://api.kimi.com/coding/v1/chat/completions~Kimi Code (api.kimi.com)|list_models:GET:/v1/models:$.data:$.id:::::::::::::true
-MIMO|MiMo|https://api.xiaomimimo.com/v1/chat/completions||list_models:GET:/v1/models:$.data:$.id:::::::::::::true
-DEEPSEEK|DeepSeek|https://api.deepseek.com/v1/chat/completions|https://api.deepseek.com/v1/chat/completions~Chat Completions;https://api.deepseek.com/v1/responses~Responses|list_models:GET:/v1/models:$.data:$.id:::::::::::::true,balance:GET:/user/balance:$.balance_infos[0].total_balance:$.balance_infos[0].currency:true
-MISTRAL|Mistral|https://codestral.mistral.ai/v1/chat/completions||list_models:GET:/v1/models:$.data:$.id:::::::::::::true
-SILICONFLOW|SiliconFlow|https://api.siliconflow.cn/v1/chat/completions||list_models:GET:/v1/models:$.data:$.id:::::::::::::true,balance:GET:/v1/user/info:$.data.balance::true
-OPENROUTER|OpenRouter|https://openrouter.ai/api/v1/chat/completions||list_models:GET:/api/v1/models:$.data:$.id:$.pricing.prompt:$.pricing.input_cache_read:$.pricing.completion::USD:$.context_length:$.architecture.input_modalities~image:$.architecture.input_modalities~audio:$.architecture.input_modalities~video::$.supported_parameters~tools:$.supported_parameters~tools:true,balance:GET:/api/v1/credits:$.data.total_credits::true
-OPENCODE|OpenCode|https://opencode.ai/zen|https://opencode.ai/zen~Zen;https://opencode.ai/zen/go~Go|list_models:GET:/v1/models:$.data:$.id:::::::::::::false
-FOUR_ROUTER|4Router|https://4router.net/v1/chat/completions||list_models:GET:/v1/models:$.data:$.id:::::::::::::true
-NOUS_PORTAL|Nous Portal|https://inference-api.nousresearch.com/v1/chat/completions||list_models:GET:/v1/models:$.data:$.id:::::::::::::true
-INFINIAI|InfiniAI|https://cloud.infini-ai.com/maas/v1/chat/completions||list_models:GET:/maas/v1/models:$.data:$.id:::::::::::::true
-ALIPAY_BAILING|Alipay Bailing|https://api.tbox.cn/api/llm/v1/chat/completions||list_models:GET:/api/llm/v1/models:$.data:$.id:::::::::::::true
-DOUBAO|Doubao|https://ark.cn-beijing.volces.com/api/v3/chat/completions|https://ark.cn-beijing.volces.com/api/v3/chat/completions~CN standard;https://ark.cn-beijing.volces.com/api/coding/v3/chat/completions~CN coding|list_models:GET:/api/v3/models:$.data:$.id:::::::::::::true
-NVIDIA|NVIDIA|https://integrate.api.nvidia.com/v1/chat/completions||list_models:GET:/v1/models:$.data:$.id:::::::::::::true
-LMSTUDIO|LM Studio|http://localhost:1234/v1/chat/completions||list_models:GET:/v1/models:$.data:$.id:::::::::::::false
-OLLAMA|Ollama|http://localhost:11434/v1/chat/completions||list_models:GET:/v1/models:$.data:$.id:::::::::::::false
-OPENAI_LOCAL|OpenAI Local|http://localhost:8000/v1/chat/completions||list_models:GET:/v1/models:$.data:$.id:::::::::::::false
-LOCAL_MODEL|Local Models|||
-LOCAL_GATEWAY|Local Gateway|http://localhost:8000/v1/chat/completions||list_models:GET:/v1/models:$.data:$.id:::::::::::::false
-PPINFRA|PPInfra|https://api.ppinfra.com/openai/v1/chat/completions||list_models:GET:/openai/v1/models:$.data:$.id:::::::::::::true
-NOVITA|Novita AI|https://api.novita.ai/openai/v1/chat/completions|https://api.novita.ai/openai/v1/chat/completions~OpenAI-compatible;https://api.novita.ai/anthropic/v1/messages~Anthropic-compatible|list_models:GET:/openai/v1/models:$.data:$.id:::::::::::::true
-MINIMAX|MiniMax|https://api.minimaxi.com/v1/chat/completions|https://api.minimaxi.com/v1/chat/completions~China (minimaxi.com);https://api.minimax.io/v1/chat/completions~International (minimax.io)|list_models:GET:/v1/models:$.data:$.id:::::::::::::true
-OTHER|Other|||list_models:GET:/v1/models:$.data:$.id:::::::::::::true
+OPENAI|OpenAI|vendor|OpenAI|OpenAI|OpenAI|OPENAI.svg|false|https://api.openai.com/v1/chat/completions||list_models:GET:/v1/models:$.data:$.id:::::::::::::true
+XAI|xAI|vendor|xAI|xAI|xAI|XAI.svg|false|https://api.x.ai/v1/chat/completions||list_models:GET:/v1/models:$.data:$.id:::::::::::::true
+OPENAI_RESPONSES|OpenAI Responses|vendor|OpenAI Responses|OpenAI Responses|OpenAI Responses|OPENAI_RESPONSES.svg|false|https://api.openai.com/v1/responses||list_models:GET:/v1/models:$.data:$.id:::::::::::::true
+OPENAI_CODEX|OpenAI Codex|subscription|OpenAI Codex|OpenAI Codex|OpenAI Codex|OPENAI_CODEX.svg|false|https://chatgpt.com/backend-api/codex/responses||
+OPENAI_GENERIC|OpenAI Generic|custom|OpenAI compatible|OpenAI 兼容|Compatible OpenAI|OPENAI_GENERIC.svg|false|||list_models:GET:/v1/models:$.data:$.id:::::::::::::true
+OPENAI_RESPONSES_GENERIC|OpenAI Responses Generic|custom|OpenAI Responses|OpenAI Responses|OpenAI Responses|OPENAI_RESPONSES_GENERIC.svg|false|||list_models:GET:/v1/models:$.data:$.id:::::::::::::true
+ANTHROPIC|Anthropic|vendor|Anthropic|Anthropic|Anthropic|ANTHROPIC.svg|false|https://api.anthropic.com/v1/messages||list_models:GET:/v1/models:$.data:$.id:::::::::::::true
+ANTHROPIC_GENERIC|Anthropic Generic|custom|Anthropic compatible|Anthropic 兼容|Compatible Anthropic|ANTHROPIC_GENERIC.svg|false|||list_models:GET:/v1/models:$.data:$.id:::::::::::::true
+GOOGLE|Google Gemini|vendor|Google Gemini|Google Gemini|Google Gemini|GOOGLE.svg|false|https://generativelanguage.googleapis.com/v1beta/models||list_models:GET:/v1beta/models:$.models:$.name:::::::::::::true
+GEMINI_GENERIC|Gemini Generic|custom|Gemini compatible|Gemini 兼容|Compatible Gemini|GEMINI_GENERIC.svg|false|||list_models:GET:/v1beta/models:$.models:$.name:::::::::::::true
+BAIDU|Baidu|vendor|Baidu|百度|Baidu|BAIDU.svg|false|https://aip.baidubce.com/rpc/2.0/ai_custom/v1/wenxinworkshop/chat/completions||
+ALIYUN|Aliyun|vendor|Aliyun|阿里云|Aliyun|ALIYUN.svg|false|https://dashscope.aliyuncs.com/compatible-mode/v1/chat/completions||list_models:GET:/compatible-mode/v1/models:$.data:$.id:::::::::::::true
+XUNFEI|Xunfei|vendor|Xunfei|讯飞|Xunfei|XUNFEI.svg|false|https://spark-api-open.xf-yun.com/v2/chat/completions||
+ZHIPU|Zhipu AI|vendor|Zhipu AI|智谱|Zhipu AI|ZHIPU.svg|false|https://open.bigmodel.cn/api/paas/v4/chat/completions|https://open.bigmodel.cn/api/paas/v4/chat/completions~CN standard;https://open.bigmodel.cn/api/coding/paas/v4/chat/completions~CN coding;https://api.z.ai/api/paas/v4/chat/completions~International standard;https://api.z.ai/api/coding/paas/v4/chat/completions~International coding|list_models:GET:/api/paas/v4/models:$.data:$.id:::::::::::::true
+BAICHUAN|Baichuan|vendor|Baichuan|百川|Baichuan|BAICHUAN.svg|false|https://api.baichuan-ai.com/v1/chat/completions||list_models:GET:/v1/models:$.data:$.id:::::::::::::true
+MOONSHOT|Moonshot|vendor|Moonshot|月之暗面|Moonshot|MOONSHOT.svg|false|https://api.moonshot.cn/v1/chat/completions|https://api.moonshot.cn/v1/chat/completions~China (moonshot.cn);https://api.moonshot.ai/v1/chat/completions~International (moonshot.ai);https://api.kimi.com/coding/v1/chat/completions~Kimi Code (api.kimi.com)|list_models:GET:/v1/models:$.data:$.id:::::::::::::true
+MIMO|MiMo|vendor|MiMo|小米 MiMo|MiMo|MIMO.svg|false|https://api.xiaomimimo.com/v1/chat/completions||list_models:GET:/v1/models:$.data:$.id:::::::::::::true
+DEEPSEEK|DeepSeek|vendor|DeepSeek|DeepSeek|DeepSeek|DEEPSEEK.svg|false|https://api.deepseek.com/v1/chat/completions|https://api.deepseek.com/v1/chat/completions~Chat Completions;https://api.deepseek.com/v1/responses~Responses|list_models:GET:/v1/models:$.data:$.id:::::::::::::true,balance:GET:/user/balance:$.balance_infos[0].total_balance:$.balance_infos[0].currency:true
+MISTRAL|Mistral|vendor|Mistral|Mistral|Mistral|MISTRAL.svg|false|https://codestral.mistral.ai/v1/chat/completions||list_models:GET:/v1/models:$.data:$.id:::::::::::::true
+SILICONFLOW|SiliconFlow|relay|SiliconFlow|硅基流动|SiliconFlow|SILICONFLOW.svg|false|https://api.siliconflow.cn/v1/chat/completions||list_models:GET:/v1/models:$.data:$.id:::::::::::::true,balance:GET:/v1/user/info:$.data.balance::true
+OPENROUTER|OpenRouter|relay|OpenRouter|OpenRouter|OpenRouter|OPENROUTER.svg|false|https://openrouter.ai/api/v1/chat/completions||list_models:GET:/api/v1/models:$.data:$.id:$.pricing.prompt:$.pricing.input_cache_read:$.pricing.completion::USD:$.context_length:$.architecture.input_modalities~image:$.architecture.input_modalities~audio:$.architecture.input_modalities~video::$.supported_parameters~tools:$.supported_parameters~tools:true,balance:GET:/api/v1/credits:$.data.total_credits::true
+OPENCODE|OpenCode|relay|OpenCode|OpenCode|OpenCode|OPENCODE.svg|false|https://opencode.ai/zen|https://opencode.ai/zen~Zen;https://opencode.ai/zen/go~Go|list_models:GET:/v1/models:$.data:$.id:::::::::::::false
+FOUR_ROUTER|4Router|relay|4Router|4Router|4Router|FOUR_ROUTER.svg|true|https://4router.net/v1/chat/completions||list_models:GET:/v1/models:$.data:$.id:::::::::::::true
+NOUS_PORTAL|Nous Portal|relay|Nous Portal|Nous Portal|Nous Portal|NOUS_PORTAL.svg|false|https://inference-api.nousresearch.com/v1/chat/completions||list_models:GET:/v1/models:$.data:$.id:::::::::::::true
+INFINIAI|InfiniAI|relay|InfiniAI|无问芯穹|InfiniAI|INFINIAI.png|true|https://cloud.infini-ai.com/maas/v1/chat/completions||list_models:GET:/maas/v1/models:$.data:$.id:::::::::::::true
+ALIPAY_BAILING|Alipay Bailing|vendor|Alipay Bailing|支付宝百灵|Alipay Bailing|ALIPAY_BAILING.svg|false|https://api.tbox.cn/api/llm/v1/chat/completions||list_models:GET:/api/llm/v1/models:$.data:$.id:::::::::::::true
+DOUBAO|Doubao|vendor|Doubao|豆包|Doubao|DOUBAO.svg|false|https://ark.cn-beijing.volces.com/api/v3/chat/completions|https://ark.cn-beijing.volces.com/api/v3/chat/completions~CN standard;https://ark.cn-beijing.volces.com/api/coding/v3/chat/completions~CN coding|list_models:GET:/api/v3/models:$.data:$.id:::::::::::::true
+NVIDIA|NVIDIA|relay|NVIDIA|NVIDIA|NVIDIA|NVIDIA.svg|false|https://integrate.api.nvidia.com/v1/chat/completions||list_models:GET:/v1/models:$.data:$.id:::::::::::::true
+LMSTUDIO|LM Studio|local|LM Studio|LM Studio|LM Studio|LMSTUDIO.svg|false|http://localhost:1234/v1/chat/completions||list_models:GET:/v1/models:$.data:$.id:::::::::::::false
+OLLAMA|Ollama|local|Ollama|Ollama|Ollama|OLLAMA.svg|false|http://localhost:11434/v1/chat/completions||list_models:GET:/v1/models:$.data:$.id:::::::::::::false
+OPENAI_LOCAL|OpenAI Local|local|OpenAI Local|OpenAI 本地|OpenAI Local|OPENAI_LOCAL.svg|false|http://localhost:8000/v1/chat/completions||list_models:GET:/v1/models:$.data:$.id:::::::::::::false
+LOCAL_MODEL|Local Models|local|Local model|本地模型|Modèle local||false|||
+LOCAL_GATEWAY|Local Gateway|local|Local gateway|本地网关|Passerelle locale|LOCAL_GATEWAY.svg|false|http://localhost:8000/v1/chat/completions||list_models:GET:/v1/models:$.data:$.id:::::::::::::false
+PPINFRA|PPInfra|relay|PPInfra|PPInfra|PPInfra|PPINFRA.svg|false|https://api.ppinfra.com/openai/v1/chat/completions||list_models:GET:/openai/v1/models:$.data:$.id:::::::::::::true
+NOVITA|Novita AI|relay|Novita AI|Novita AI|Novita AI|NOVITA.svg|false|https://api.novita.ai/openai/v1/chat/completions|https://api.novita.ai/openai/v1/chat/completions~OpenAI-compatible;https://api.novita.ai/anthropic/v1/messages~Anthropic-compatible|list_models:GET:/openai/v1/models:$.data:$.id:::::::::::::true
+MINIMAX|MiniMax|vendor|MiniMax|MiniMax|MiniMax|MINIMAX.svg|false|https://api.minimaxi.com/v1/chat/completions|https://api.minimaxi.com/v1/chat/completions~China (minimaxi.com);https://api.minimax.io/v1/chat/completions~International (minimax.io)|list_models:GET:/v1/models:$.data:$.id:::::::::::::true
+OTHER|Other|custom|Other|其他|Autre||false|||list_models:GET:/v1/models:$.data:$.id:::::::::::::true
 "#;
 
 impl ModelCatalog {
     pub fn provider(providerTypeId: &str) -> Result<ProviderCatalogEntry, String> {
-        Self::providers()?
-            .into_iter()
+        providerCatalog()?
+            .iter()
             .find(|provider| provider.providerTypeId.eq_ignore_ascii_case(providerTypeId))
+            .cloned()
             .ok_or_else(|| format!("catalog provider not found: {providerTypeId}"))
     }
 
@@ -78,30 +79,49 @@ impl ModelCatalog {
     }
 
     pub fn providers() -> Result<Vec<ProviderCatalogEntry>, String> {
-        let models = fixedModelRows();
-        let mut providers = Vec::new();
-        for line in dataLines(MODEL_CATALOG_PROVIDER_ROWS) {
-            let parts: Vec<&str> = line.split('|').collect();
-            if parts.len() != 5 {
-                return Err(format!("invalid provider catalog row: {line}"));
-            }
-            let providerTypeId = parts[0].trim().to_string();
-            let providerModels = models
-                .iter()
-                .filter(|model| model.providerTypeId.eq_ignore_ascii_case(&providerTypeId))
-                .cloned()
-                .collect();
-            providers.push(ProviderCatalogEntry {
-                providerTypeId,
-                displayName: parts[1].trim().to_string(),
-                defaultEndpoint: parts[2].trim().to_string(),
-                endpointOptions: parseEndpointOptions(parts[3])?,
-                operations: parseOperations(parts[4])?,
-                models: providerModels,
-            });
-        }
-        Ok(providers)
+        providerCatalog().cloned()
     }
+}
+
+fn providerCatalog() -> Result<&'static Vec<ProviderCatalogEntry>, String> {
+    static PROVIDERS: OnceLock<Result<Vec<ProviderCatalogEntry>, String>> = OnceLock::new();
+    PROVIDERS
+        .get_or_init(|| dataLines(MODEL_CATALOG_PROVIDER_ROWS).map(parseProviderRow).collect())
+        .as_ref()
+        .map_err(Clone::clone)
+}
+
+fn parseProviderRow(line: &str) -> Result<ProviderCatalogEntry, String> {
+    let columns: Vec<_> = line.split('|').map(str::trim).collect();
+    let &[id, name, category, en, zh, fr, logo, colored, endpoint, options, operations] =
+        columns.as_slice()
+    else {
+        return Err(format!("invalid provider catalog row: {line}"));
+    };
+    if !matches!(category, "subscription" | "vendor" | "relay" | "local" | "custom") {
+        return Err(format!("invalid provider category `{category}` for {id}"));
+    }
+    let localizedNames = [("en", en), ("zh", zh), ("fr", fr)];
+    if let Some((locale, _)) = localizedNames.iter().find(|(_, name)| name.is_empty()) {
+        return Err(format!("missing {locale} provider display name for {id}"));
+    }
+    Ok(ProviderCatalogEntry {
+        providerTypeId: id.to_string(),
+        displayName: name.to_string(),
+        category: category.to_string(),
+        displayNames: localizedNames
+            .into_iter()
+            .map(|(locale, name)| (locale.to_string(), name.to_string()))
+            .collect(),
+        logoAsset: (!logo.is_empty()).then(|| format!("assets/model_logos/{logo}")),
+        logoColored: parseBool(colored, "logo colored", line)?,
+        pluginPackageName: None,
+        authMethods: Vec::new(),
+        defaultEndpoint: endpoint.to_string(),
+        endpointOptions: parseEndpointOptions(options)?,
+        operations: parseOperations(operations)?,
+        models: ModelCatalog::fixedModels(id),
+    })
 }
 
 /// Returns the parsed fixed model rows; the rows are built in, so a malformed one is a build defect.
@@ -415,6 +435,7 @@ mod tests {
     #[test]
     fn openai_codex_provider_has_catalog_models_with_fast_variants() {
         let provider = ModelCatalog::provider("OPENAI_CODEX").expect("OPENAI_CODEX catalog entry");
+        assert_eq!(provider.category, "subscription");
         assert!(!provider.models.is_empty());
         assert!(provider.models.iter().any(|model| model.modelId == "gpt-5.5"));
         assert!(provider.models.iter().any(|model| model.modelId == "gpt-5.5-fast"));

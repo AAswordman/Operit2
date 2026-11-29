@@ -139,10 +139,11 @@ pub struct ToolPkgPromptHookRegistration {
 }
 
 /// Registration for one ToolPkg-backed AI provider.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 #[allow(non_snake_case)]
 pub struct ToolPkgAiProviderRegistration {
     pub containerPackageName: String,
+    pub containerVersion: String,
     pub providerId: String,
     pub displayName: String,
     pub description: String,

@@ -45,6 +45,9 @@ pub const TOOLPKG_EVENT_AI_PROVIDER_SEND_MESSAGE: &str = "toolpkg_ai_provider_se
 pub const TOOLPKG_EVENT_AI_PROVIDER_TEST_CONNECTION: &str = "toolpkg_ai_provider_test_connection";
 pub const TOOLPKG_EVENT_AI_PROVIDER_CALCULATE_INPUT_TOKENS: &str =
     "toolpkg_ai_provider_calculate_input_tokens";
+pub const TOOLPKG_EVENT_AI_PROVIDER_AUTH_START: &str = "toolpkg_ai_provider_auth_start";
+pub const TOOLPKG_EVENT_AI_PROVIDER_AUTH_COMPLETE: &str = "toolpkg_ai_provider_auth_complete";
+pub const TOOLPKG_EVENT_AI_PROVIDER_AUTH_REFRESH: &str = "toolpkg_ai_provider_auth_refresh";
 
 pub const TOOLPKG_REGISTRATION_TOOLBOX_UI_MODULE: &str = "ToolPkg.registerToolboxUiModule";
 pub const TOOLPKG_REGISTRATION_UI_ROUTE: &str = "ToolPkg.registerUiRoute";

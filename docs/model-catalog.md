@@ -4,6 +4,36 @@
 和思考档位来自 [models.dev](https://models.dev) 目录。程序内置一份完整快照，首次安装离线也能
 进入模型界面并识别能力；后台下载成功后，完整替换当前使用的数据。
 
+## 内置供应商目录
+
+`core/crates/foundation/model/src/ModelCatalog.rs` 集中维护供应商的稳定 ID、名称、端点、操作和展示元数据。
+`getProviderCatalogEntries` 返回 `category`（`subscription` 订阅、`plugin` 来自插件、`vendor` 供应商、
+`relay` 中转、`local` 本地、`custom` 自定义）、`displayNames`（包含 `en`、`zh`、`fr`）、可空的
+`logoAsset` 和表示图标使用原色的 `logoColored`，以及端点、操作和固定模型。
+
+Flutter 的「添加供应商」先显示可搜索的分类网格，条目包含图标、名称和已添加标记，按可用宽度与字体大小
+调整列数。选择后进入配置页，自动填写名称和默认地址；名称重名时使用数字后缀。配置页的供应商类型字段
+打开同一个选择器，返回配置页时保留草稿，选择另一类型时应用该类型的默认地址。OpenAI Codex 归入「订阅」；
+「自定义」提供 OpenAI 兼容、OpenAI Responses、Anthropic 兼容和 Gemini 兼容四种内置协议，不需要插件。
+旧 `OTHER` 类型不再作为 Flutter/TUI 的新建选项，现有配置和 CLI ID 保持可用。
+
+CLI 的 `provider-type-list` 通过同一入口读取目录，文本显示分类，JSON 输出完整条目。TUI 选择器读取同一目录，
+按稳定 ID 或任一语言的名称搜索，确认时回填稳定 ID。
+
+## ToolPkg 供应商
+
+启用的 ToolPkg 在 `registerToolPkg()` 中调用 `ToolPkg.registerAiProvider` 注册供应商。其 `id` 是包内稳定 ID；Core 根据实际包名生成 `toolpkg:<packageName>:<providerId>`，并作为配置中稳定的 `providerTypeId`。包名由启用的 Core 注册表绑定，不由插件自报。仅当前活动注册出现在共享供应商目录中，停用或卸载插件后，既有配置保留，但该节点不能继续解析或执行它。
+
+注册可声明 `displayNames`（`en`、`zh`、`fr`）、`defaultEndpoint`、`endpointOptions` 和 `authMethods`。端点选项有 `endpoint` 与 `label`。验证后的元数据用于默认地址和端点选择；Core 将所有活动的 ToolPkg 供应商归入「来自插件」（`plugin`），不受注册中 `category` 的影响。无内置品牌图标的插件供应商使用名称缩写图标。
+
+`authMethods` 声明 `api_key`、`none`、`oauth` 或 `device_code`。未填写时按 API Key 方法处理。OAuth 和设备码方法必须提供 `start` 与 `complete` handler，可以提供 `refresh`。授权 hook 的 `event` 与 `eventName` 分别为 `toolpkg_ai_provider_auth_start`、`toolpkg_ai_provider_auth_complete` 或 `toolpkg_ai_provider_auth_refresh`。hook 使用标准 ToolPkg `event.eventPayload`：包含插件内 `providerId`、`authMethodId` 和所选 `endpoint`；`complete` 还接收 Core 持有的 `state` 与 `code`（设备码轮询时为 `null`），`refresh` 接收 `refreshToken`。`start` 返回 HTTPS 授权 URL，可附带说明、用户码和过期/轮询间隔；`complete` 返回 `pending` 或带 `accessToken` 的 `authorized` 结果。
+
+交互式登录由 Core 按已保存的 provider profile 发起。会话绑定 profile、动态 provider ID、插件包及版本、endpoint 和认证方法；设备码轮询间隔及有效期由 Core 限制。访问/刷新 token 写入 CoreNode 本地 secret store，不返回 Flutter/CLI，也不随 provider profile 的 Space 同步数据传输。在 Flutter 中通过浏览器授权页或设备码完成交互式登录。CLI 的 `provider-type-list` 会提示需要从图形设置完成授权；TUI 显示认证方式供选择与配置。
+
+模型列表、连接检测和对话经 ToolPkg 已注册 handler 执行，不按目录中的 HTTP 操作调用内置协议适配器。handler 配置使用 `config.modelId`、`apiEndpoint` 与 Core 注入的 `apiKey`；API Key 方法沿用 profile 的密钥/key pool，`none` 注入空密钥，OAuth/device-code 在请求时取得 access token 并由 Core 按需刷新。
+
+流式 provider 可通过 `OkHttp3` 请求的 `onIntermediateResult` 接收真实响应头与网络 chunk，并按 OpenAI-compatible SSE 自行解析。provider service 将文本、usage、结构化 tool-call delta 转为 Operit 流；取消执行会关闭对应的 HTTP response stream。这个流式入口只接受 Core provider runtime；普通插件 `toolCall` 的中间结果约束仍然有效。
+
 ## 数据来源与更新
 
 - Core 下载 `https://models.dev/api.json`（各服务商的模型）和 `https://models.dev/models.json`
@@ -118,6 +148,7 @@ HTTP 402（额度或请求预算不足）和 HTTP 429（限流或上游冷却）
 ## 命令行
 
 ```text
+operit2 model provider-type-list
 operit2 model catalog-status
 operit2 model catalog-refresh
 operit2 model thinking <provider-id> <model-id> [off|enabled|minimal|low|medium|high|xhigh|max]

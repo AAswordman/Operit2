@@ -1782,6 +1782,114 @@ class AppLocalizationsEn extends AppLocalizations {
   String get settingsModelProviderType => 'Provider type';
 
   @override
+  String get settingsModelProviderCategorySubscription => 'Subscriptions';
+
+  @override
+  String get settingsModelProviderCategoryPlugin => 'From plugins';
+
+  @override
+  String get settingsModelProviderCategoryPluginEmpty =>
+      'Install and enable a plugin that provides an AI provider.';
+
+  @override
+  String get settingsModelProviderCategoryVendor => 'Providers';
+
+  @override
+  String get settingsModelProviderCategoryRelay => 'Relays and aggregators';
+
+  @override
+  String get settingsModelProviderCategoryLocal => 'Local services';
+
+  @override
+  String get settingsModelProviderCategoryCustom => 'Custom endpoints';
+
+  @override
+  String get settingsModelProviderSearch => 'Search providers';
+
+  @override
+  String get settingsModelProviderSearchEmpty => 'No matching providers';
+
+  @override
+  String get settingsModelProviderAlreadyAdded => 'Already added';
+
+  @override
+  String settingsModelProviderUnavailable(Object provider) {
+    return 'Provider type $provider is unavailable because its ToolPkg is not active.';
+  }
+
+  @override
+  String get settingsModelProviderAuthMethodUnavailable =>
+      'The saved sign-in method is no longer available. Choose an available method and save the provider.';
+
+  @override
+  String get settingsModelProviderInvalidNumber => 'Enter a whole number.';
+
+  @override
+  String settingsModelProviderAuthTitle(Object provider) {
+    return 'Sign in to $provider';
+  }
+
+  @override
+  String get settingsModelProviderAuthStarting => 'Preparing sign-in…';
+
+  @override
+  String get settingsModelProviderAuthBrowserStep =>
+      'Open the authorization page, then paste the code returned by the provider.';
+
+  @override
+  String get settingsModelProviderAuthDeviceStep =>
+      'Open the verification page and enter the device code. Operit will wait for approval.';
+
+  @override
+  String get settingsModelProviderAuthPending => 'Waiting for authorization…';
+
+  @override
+  String get settingsModelProviderAuthPasteCode => 'Authorization code';
+
+  @override
+  String get settingsModelProviderAuthConfirm => 'Complete sign-in';
+
+  @override
+  String get settingsModelProviderAuthCopyCode => 'Copy device code';
+
+  @override
+  String get settingsModelProviderAuthCodeCopied => 'Device code copied';
+
+  @override
+  String get settingsModelProviderAuthExpired =>
+      'This authorization session expired.';
+
+  @override
+  String get settingsModelProviderAuthOpenFailed =>
+      'Could not open the authorization page.';
+
+  @override
+  String get settingsModelProviderAuthMethod => 'Sign-in method';
+
+  @override
+  String get settingsModelProviderAuthSignedIn => 'Signed in';
+
+  @override
+  String settingsModelProviderAuthSignedInAs(Object account) {
+    return 'Signed in as $account';
+  }
+
+  @override
+  String get settingsModelProviderAuthSignedOut => 'Not signed in';
+
+  @override
+  String get settingsModelProviderAuthSignIn => 'Sign in';
+
+  @override
+  String get settingsModelProviderAuthSignInAgain => 'Sign in again';
+
+  @override
+  String get settingsModelProviderAuthSignOut => 'Sign out';
+
+  @override
+  String get settingsModelProviderSaveAndSignIn => 'Save and sign in';
+
+  @override
   String settingsModelProviderTypeOption(String name, String original) {
     return '$name ($original)';
   }

@@ -13,96 +13,114 @@ import 'package:operit2/ui/features/settings/model/ModelSettingsPanel.dart';
 import 'package:operit2/ui/theme/OperitTheme.dart';
 
 void main() {
-  testWidgets('provider limit fields reject non-integer text and save integers', (
-    tester,
-  ) async {
-    tester.view.devicePixelRatio = 1;
-    tester.view.physicalSize = const Size(1000, 1600);
-    addTearDown(tester.view.resetDevicePixelRatio);
-    addTearDown(tester.view.resetPhysicalSize);
-    final bridge = _ProviderLimitBridge();
-    final panelKey = GlobalKey<ModelSettingsPanelState>();
-    await tester.pumpWidget(
-      OperitTheme(
-        initialThemePreferenceSnapshot:
-            UserPreferencesManager.defaultThemePreferenceSnapshot,
-        initialThemeIsReady: false,
-        unconfiguredChildEnabled: true,
-        hostInteractionHostsEnabled: false,
-        child: Scaffold(
-          body: ModelSettingsPanel(
-            key: panelKey,
-            clients: GeneratedCoreProxyClients(bridge),
+  testWidgets(
+    'provider limit fields reject non-integer text and save integers',
+    (tester) async {
+      tester.view.devicePixelRatio = 1;
+      tester.view.physicalSize = const Size(1000, 1600);
+      addTearDown(tester.view.resetDevicePixelRatio);
+      addTearDown(tester.view.resetPhysicalSize);
+      final bridge = _ProviderLimitBridge();
+      final panelKey = GlobalKey<ModelSettingsPanelState>();
+      await tester.pumpWidget(
+        OperitTheme(
+          initialThemePreferenceSnapshot:
+              UserPreferencesManager.defaultThemePreferenceSnapshot,
+          initialThemeIsReady: false,
+          unconfiguredChildEnabled: true,
+          hostInteractionHostsEnabled: false,
+          child: Scaffold(
+            body: ModelSettingsPanel(
+              key: panelKey,
+              clients: GeneratedCoreProxyClients(bridge),
+            ),
           ),
         ),
-      ),
-    );
-    await tester.pumpAndSettle();
-    final l10n = AppLocalizations.of(panelKey.currentContext!)!;
-    await tester.tap(find.text('Test Provider'));
-    await tester.pumpAndSettle();
-    await tester.tap(find.byTooltip(l10n.settingsModelEditProvider));
-    await tester.pumpAndSettle();
+      );
+      await tester.pumpAndSettle();
+      final l10n = AppLocalizations.of(panelKey.currentContext!)!;
+      await tester.tap(find.text('Test Provider'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.byTooltip(l10n.settingsModelEditProvider));
+      await tester.pumpAndSettle();
 
-    final dialog = find.byType(AlertDialog);
-    expect(dialog, findsOneWidget);
-    await tester.tap(
-      find.descendant(of: dialog, matching: find.text(l10n.settingsAdvanced)),
-    );
-    await tester.pumpAndSettle();
+      final dialog = find.byType(AlertDialog);
+      expect(dialog, findsOneWidget);
+      await tester.tap(
+        find.descendant(of: dialog, matching: find.text(l10n.settingsAdvanced)),
+      );
+      await tester.pumpAndSettle();
 
-    final limitField = find.descendant(
-      of: dialog,
-      matching: find.widgetWithText(TextFormField, l10n.settingsModelRequestLimit),
-    );
-    final concurrentField = find.descendant(
-      of: dialog,
-      matching: find.widgetWithText(
-        TextFormField,
-        l10n.settingsModelMaxConcurrent,
-      ),
-    );
-    final saveButton = find.descendant(
-      of: dialog,
-      matching: find.text(l10n.save),
-    );
+      final limitField = find.descendant(
+        of: dialog,
+        matching: find.widgetWithText(
+          TextFormField,
+          l10n.settingsModelRequestLimit,
+        ),
+      );
+      final concurrentField = find.descendant(
+        of: dialog,
+        matching: find.widgetWithText(
+          TextFormField,
+          l10n.settingsModelMaxConcurrent,
+        ),
+      );
+      final saveButton = find.descendant(
+        of: dialog,
+        matching: find.text(l10n.save),
+      );
 
-    // Hardware-keyboard text must not reach int.parse in the save callback.
-    await tester.enterText(limitField, 'abc');
-    await tester.enterText(concurrentField, '1.5');
-    await tester.ensureVisible(saveButton);
-    await tester.tap(saveButton);
-    await tester.pump();
-    expect(tester.takeException(), isNull);
-    expect(bridge.savedProvider, isNull);
-    expect(dialog, findsOneWidget);
-    expect(tester.widget<TextFormField>(concurrentField).controller!.text, '1.5');
+      // Hardware-keyboard text must not reach int.parse in the save callback.
+      await tester.enterText(limitField, 'abc');
+      await tester.enterText(concurrentField, '1.5');
+      await tester.ensureVisible(saveButton);
+      await tester.tap(saveButton);
+      await tester.pump();
+      expect(tester.takeException(), isNull);
+      expect(bridge.savedProvider, isNull);
+      expect(dialog, findsOneWidget);
+      expect(
+        find.text(l10n.settingsModelProviderInvalidNumber),
+        findsNWidgets(2),
+      );
+      expect(
+        tester.widget<TextFormField>(concurrentField).controller!.text,
+        '1.5',
+      );
 
-    final testButton = find.descendant(
-      of: dialog,
-      matching: find.text(l10n.settingsModelPoolTest),
-    );
-    await tester.ensureVisible(testButton);
-    await tester.tap(testButton);
-    await tester.pump();
-    expect(bridge.keyTestCalls, 0);
-    await tester.pump(const Duration(seconds: 5));
+      final testButton = find.descendant(
+        of: dialog,
+        matching: find.text(l10n.settingsModelPoolTest),
+      );
+      await tester.ensureVisible(testButton);
+      await tester.tap(testButton);
+      await tester.pump();
+      expect(bridge.keyTestCalls, 0);
+      await tester.pump(const Duration(seconds: 5));
 
-    // Valid integers still save normally.
-    await tester.enterText(limitField, '12');
-    await tester.enterText(concurrentField, '3');
-    await tester.ensureVisible(saveButton);
-    await tester.tap(saveButton);
-    await tester.pumpAndSettle();
-    expect(tester.takeException(), isNull);
-    expect(bridge.savedProvider, isNotNull);
-    expect(bridge.savedProvider!.requestLimitPerMinute, 12);
-    expect(bridge.savedProvider!.maxConcurrentRequests, 3);
-  });
+      // A valid draft reaches Core with integer fields and can also be saved.
+      await tester.enterText(limitField, '12');
+      await tester.enterText(concurrentField, '3');
+      await tester.ensureVisible(testButton);
+      await tester.tap(testButton);
+      await tester.pumpAndSettle();
+      expect(bridge.keyTestCalls, 1);
+      expect(bridge.testedProvider!.requestLimitPerMinute, 12);
+      expect(bridge.testedProvider!.maxConcurrentRequests, 3);
+      await tester.ensureVisible(saveButton);
+      await tester.tap(saveButton);
+      await tester.pumpAndSettle();
+      expect(tester.takeException(), isNull);
+      expect(bridge.savedProvider, isNotNull);
+      expect(bridge.savedProvider!.requestLimitPerMinute, 12);
+      expect(bridge.savedProvider!.maxConcurrentRequests, 3);
+    },
+  );
 }
 
 class _ProviderLimitBridge extends OperitRuntimeBridge {
   core.ProviderProfile? savedProvider;
+  core.ProviderProfile? testedProvider;
   int keyTestCalls = 0;
 
   static const binding = core.FunctionModelBinding(
@@ -168,14 +186,22 @@ class _ProviderLimitBridge extends OperitRuntimeBridge {
     name: 'Test Provider',
     providerTypeId: 'OPENAI',
     providerType: core.ApiProviderType.openai,
+    authMethodId: null,
     endpoint: 'https://example.com/v1',
     apiKey: '',
     useMultipleApiKeys: true,
-    apiKeyPool: const [core.ApiKeyInfo(
-      id: 'key-1', key: 'fake-key', name: 'test', isEnabled: true,
-      availabilityStatus: core.ApiKeyAvailabilityStatus.untested,
-      usageCount: 0, lastUsed: 0, errorCount: 0,
-    )],
+    apiKeyPool: const [
+      core.ApiKeyInfo(
+        id: 'key-1',
+        key: 'fake-key',
+        name: 'test',
+        isEnabled: true,
+        availabilityStatus: core.ApiKeyAvailabilityStatus.untested,
+        usageCount: 0,
+        lastUsed: 0,
+        errorCount: 0,
+      ),
+    ],
     currentKeyIndex: 0,
     keyRotationMode: 'ROUND_ROBIN',
     customHeaders: '{}',
@@ -220,9 +246,16 @@ class _ProviderLimitBridge extends OperitRuntimeBridge {
   Future<Uint8List> callBytes(CoreCallRequest request) async {
     final Object? result;
     switch (request.methodName) {
-      case 'testProviderApiKey':
+      case 'test_provider_api_key':
+        expect(request.target, 'core/application');
         keyTestCalls++;
-        throw StateError('Invalid limits must not trigger a key test');
+        final args = request.args as Map;
+        testedProvider = core.ProviderProfile.fromJson(
+          args['provider'] as Map<String, Object?>,
+        );
+        result = testedProvider!.apiKeyPool
+            .singleWhere((entry) => entry.id == args['key_id'])
+            .toJson();
       case 'getModelBindingForFunction':
         result = binding.toJson();
       case 'getProviderProfiles':
@@ -274,10 +307,17 @@ class _ProviderLimitBridge extends OperitRuntimeBridge {
       case 'getSelectedSttConfigId':
         result = '';
       case 'getProviderCatalogEntries':
+        expect(request.target, 'core/application');
         result = [
           const core.ProviderCatalogEntry(
             providerTypeId: 'OPENAI',
             displayName: 'OpenAI',
+            category: 'vendor',
+            displayNames: {'en': 'OpenAI', 'zh': 'OpenAI', 'fr': 'OpenAI'},
+            logoAsset: 'assets/model_logos/OPENAI.svg',
+            logoColored: false,
+            pluginPackageName: null,
+            authMethods: const [],
             defaultEndpoint: 'https://api.openai.com/v1',
             endpointOptions: [],
             operations: [],

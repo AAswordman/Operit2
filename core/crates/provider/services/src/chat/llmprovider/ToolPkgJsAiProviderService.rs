@@ -1,3 +1,4 @@
+use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
 
 use async_trait::async_trait;
@@ -7,6 +8,7 @@ use crate::chat::EnhancedAIService::MessageCancellationToken;
 use crate::chat::llmprovider::AIService::{
     AIService, AiServiceError, SendMessageRequest, SharedAiResponseStream,
 };
+use crate::chat::llmprovider::OpenAIProvider::{StreamingJsonXmlConverter, StreamingJsonXmlEvent};
 use crate::runtime_support::{ProviderRuntimeContext, ProviderToolPkgAiProviderRegistration};
 use operit_host_api::HostManager::defaultHostRuntimeTaskSchedulerHost;
 use operit_model::ModelConfigData::ResolvedModelConfig;
@@ -17,6 +19,7 @@ use operit_plugin_sdk::toolpkg::ToolPkgCommonPluginConstants::{
     TOOLPKG_EVENT_AI_PROVIDER_CALCULATE_INPUT_TOKENS, TOOLPKG_EVENT_AI_PROVIDER_LIST_MODELS,
     TOOLPKG_EVENT_AI_PROVIDER_SEND_MESSAGE, TOOLPKG_EVENT_AI_PROVIDER_TEST_CONNECTION,
 };
+use operit_util::ChatMarkupRegex::ChatMarkupRegex;
 use operit_util::stream::HotStream::mutable_shared_stream;
 use operit_util::stream::RevisableTextStream::RevisableTextStreamLike;
 
@@ -39,6 +42,27 @@ struct ToolPkgProviderTokenCounts {
     input: i64,
     cachedInput: i64,
     output: i64,
+}
+
+/// Accumulates the structured function deltas emitted by an OpenAI-compatible SSE.
+/// Arguments are kept as provider bytes and converted to Operit's canonical tool
+/// markup only after the provider marks one call complete.
+#[derive(Default)]
+struct ToolPkgToolCallStreamState {
+    calls: BTreeMap<i64, ToolPkgToolCallAccumulator>,
+}
+
+#[derive(Default)]
+struct ToolPkgToolCallAccumulator {
+    id: String,
+    name: String,
+    arguments: String,
+    notified: bool,
+    emitted: bool,
+    closed: bool,
+    fedArgumentLength: usize,
+    tagName: String,
+    parser: StreamingJsonXmlConverter,
 }
 
 impl ToolPkgJsAiProviderService {
@@ -79,9 +103,24 @@ impl ToolPkgJsAiProviderService {
         onIntermediateResult: Option<Arc<dyn Fn(String) + Send + Sync>>,
     ) -> Result<Value, AiServiceError> {
         let mut payload = eventPayload;
-        payload["config"]["apiKey"] = Value::String(
-            self.keyGetter.acquire().map_err(AiServiceError::RequestFailed)?,
-        );
+        let credential = self
+            .runtimeContext
+            .support()
+            .toolPkgProviderCredential(
+                &self.config.apiProviderTypeId,
+                &self.config.providerId,
+                &self.config.apiEndpoint,
+            )
+            .await
+            .map_err(AiServiceError::RequestFailed)?;
+        let apiKey = match credential {
+            None => self
+                .keyGetter
+                .acquire()
+                .map_err(AiServiceError::RequestFailed)?,
+            Some(token) => token,
+        };
+        payload["config"]["apiKey"] = Value::String(apiKey);
         if let Value::Object(object) = &mut payload {
             object.insert(
                 "chatId".to_string(),
@@ -130,10 +169,10 @@ impl ToolPkgJsAiProviderService {
             "providerId": self.config.providerId,
             "providerName": self.config.providerName,
             "modelId": self.config.modelId,
+            "modelName": self.config.modelId,
             "apiProviderType": self.config.apiProviderTypeId,
             "apiProviderTypeId": self.config.apiProviderTypeId,
             "apiEndpoint": self.config.apiEndpoint,
-            "modelId": self.config.modelId,
             "customHeaders": decodeJsonObjectString(&self.config.customHeaders),
             "modelParameters": self.config.parameters,
             "enableDirectImageProcessing": self.config.capabilities.directImage,
@@ -183,8 +222,13 @@ impl ToolPkgJsAiProviderService {
         let has_intermediate_text_chunk_for_callback = has_intermediate_text_chunk.clone();
         let token_counts = self.tokenCounts.clone();
         let on_non_fatal_error = request.on_non_fatal_error.clone();
+        let on_tool_invocation = request.on_tool_invocation.clone();
+        let enable_tool_call = self.config.capabilities.toolCall;
         let runtime_support = self.runtimeContext.shared_support();
         let stream_for_intermediate = producer.clone();
+        let tool_call_state = Arc::new(Mutex::new(ToolPkgToolCallStreamState::default()));
+        let tool_call_state_for_callback = tool_call_state.clone();
+        let on_tool_invocation_for_callback = on_tool_invocation.clone();
         let decoded = self
             .invokeProviderFunction(
                 &self.provider.sendMessageFunctionName,
@@ -209,6 +253,14 @@ impl ToolPkgJsAiProviderService {
                             stream_for_intermediate.emit_chunk(chunk);
                         }
                     }
+                    if enable_tool_call {
+                        processToolPkgIntermediate(
+                            &decoded,
+                            &stream_for_intermediate,
+                            &tool_call_state_for_callback,
+                            on_tool_invocation_for_callback.as_ref(),
+                        );
+                    }
                 })),
             )
             .await?;
@@ -217,6 +269,17 @@ impl ToolPkgJsAiProviderService {
         if let Some(error) = extractNonFatalError(&decoded) {
             if let Some(callback) = &request.on_non_fatal_error {
                 callback(error);
+            }
+        }
+        if enable_tool_call {
+            for tool_call in extractFinalToolCalls(&decoded) {
+                processToolPkgToolCallValue(
+                    &tool_call,
+                    true,
+                    producer,
+                    &tool_call_state,
+                    request.on_tool_invocation.as_ref(),
+                );
             }
         }
         if !*has_intermediate_text_chunk
@@ -231,6 +294,179 @@ impl ToolPkgJsAiProviderService {
         }
         Ok(())
     }
+}
+
+/// Handles semantic provider events produced by the real HTTP SSE parser.
+fn processToolPkgIntermediate(
+    decoded: &Value,
+    producer: &SharedAiResponseStream,
+    state: &Arc<Mutex<ToolPkgToolCallStreamState>>,
+    on_tool_invocation: Option<&Arc<dyn Fn(String) + Send + Sync>>,
+) {
+    let Some(object) = decoded.as_object() else {
+        return;
+    };
+    if let Some(tool_call) = object.get("toolCall") {
+        let done = object
+            .get("toolCallDone")
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
+        processToolPkgToolCallValue(tool_call, done, producer, state, on_tool_invocation);
+    }
+    if let Some(Value::Array(tool_calls)) = object.get("toolCalls") {
+        for tool_call in tool_calls {
+            processToolPkgToolCallValue(tool_call, true, producer, state, on_tool_invocation);
+        }
+    }
+    if object
+        .get("toolCallsDone")
+        .and_then(Value::as_bool)
+        .unwrap_or(false)
+    {
+        let indexes = state
+            .lock()
+            .expect("ToolPkg tool-call mutex poisoned")
+            .calls
+            .keys()
+            .copied()
+            .collect::<Vec<_>>();
+        for index in indexes {
+            processToolPkgToolCallValue(
+                &serde_json::json!({"index": index, "done": true}),
+                true,
+                producer,
+                state,
+                on_tool_invocation,
+            );
+        }
+    }
+}
+
+fn extractFinalToolCalls(decoded: &Value) -> Vec<Value> {
+    let Some(object) = decoded.as_object() else {
+        return Vec::new();
+    };
+    if let Some(Value::Array(values)) = object.get("toolCalls").or_else(|| object.get("tool_calls")) {
+        return values.clone();
+    }
+    let Some(message) = object
+        .get("choices")
+        .and_then(Value::as_array)
+        .and_then(|choices| choices.first())
+        .and_then(|choice| choice.get("message"))
+    else {
+        return Vec::new();
+    };
+    if let Some(Value::Array(values)) = message.get("tool_calls") {
+        return values.clone();
+    }
+    if let Some(function_call) = message.get("function_call") {
+        return vec![serde_json::json!({"index": 0, "function": function_call})];
+    }
+    Vec::new()
+}
+
+/// Converts one complete provider tool call into the canonical Operit markup.
+fn processToolPkgToolCallValue(
+    raw: &Value,
+    final_call: bool,
+    producer: &SharedAiResponseStream,
+    state: &Arc<Mutex<ToolPkgToolCallStreamState>>,
+    on_tool_invocation: Option<&Arc<dyn Fn(String) + Send + Sync>>,
+) {
+    let object = raw.as_object();
+    let index = object
+        .and_then(|object| object.get("index"))
+        .and_then(Value::as_i64)
+        .unwrap_or(0);
+    let function = object
+        .and_then(|object| object.get("function"))
+        .and_then(Value::as_object);
+    let name = function
+        .and_then(|function| function.get("name"))
+        .and_then(Value::as_str)
+        .or_else(|| object.and_then(|object| object.get("name")).and_then(Value::as_str))
+        .unwrap_or_default();
+    let id = object
+        .and_then(|object| object.get("id"))
+        .and_then(Value::as_str)
+        .unwrap_or_default();
+    let arguments = function
+        .and_then(|function| function.get("arguments"))
+        .and_then(Value::as_str)
+        .or_else(|| object.and_then(|object| object.get("argumentsDelta")).and_then(Value::as_str))
+        .unwrap_or_default();
+    let mut state = state.lock().expect("ToolPkg tool-call mutex poisoned");
+    let call = state.calls.entry(index).or_default();
+    if call.tagName.is_empty() {
+        call.tagName = ChatMarkupRegex::generate_random_tool_tag_name();
+    }
+    if !id.is_empty() {
+        call.id = id.to_string();
+    }
+    if !name.is_empty() {
+        call.name = name.to_string();
+    }
+    if !call.emitted && !call.name.is_empty() {
+        call.emitted = true;
+        producer.emit_chunk(format!("\n<{} name=\"{}\">", call.tagName, escapeXmlAttribute(&call.name)));
+        if !call.notified {
+            call.notified = true;
+            if let Some(callback) = on_tool_invocation {
+                callback(call.name.clone());
+            }
+        }
+    }
+    if !arguments.is_empty() {
+        let next = if arguments.starts_with(&call.arguments) {
+            arguments.to_string()
+        } else if call.arguments.is_empty() {
+            arguments.to_string()
+        } else {
+            format!("{}{}", call.arguments, arguments)
+        };
+        call.arguments = next;
+        if call.emitted && call.fedArgumentLength < call.arguments.len() {
+            let delta = &call.arguments[call.fedArgumentLength..];
+            for event in call.parser.feed(delta) {
+                producer.emit_chunk(toolCallXmlEventText(event));
+            }
+            call.fedArgumentLength = call.arguments.len();
+        }
+    }
+    if call.emitted && call.fedArgumentLength < call.arguments.len() {
+        let delta = &call.arguments[call.fedArgumentLength..];
+        for event in call.parser.feed(delta) {
+            producer.emit_chunk(toolCallXmlEventText(event));
+        }
+        call.fedArgumentLength = call.arguments.len();
+    }
+    if final_call && !call.closed {
+        for event in call.parser.flush() {
+            producer.emit_chunk(toolCallXmlEventText(event));
+        }
+        if call.parser.hasUnfinishedParam() && serde_json::from_str::<Value>(&call.arguments).is_ok() {
+            producer.emit_chunk("</param>".to_string());
+        }
+        if call.emitted {
+            producer.emit_chunk(format!("\n</{}>", call.tagName));
+        }
+        call.closed = true;
+    }
+}
+
+fn toolCallXmlEventText(event: StreamingJsonXmlEvent) -> String {
+    match event {
+        StreamingJsonXmlEvent::Tag(value) | StreamingJsonXmlEvent::Content(value) => value,
+    }
+}
+
+fn escapeXmlAttribute(value: &str) -> String {
+    value
+        .replace('&', "&amp;")
+        .replace('"', "&quot;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;")
 }
 
 #[cfg_attr(not(target_arch = "wasm32"), async_trait)]
@@ -260,7 +496,8 @@ impl AIService for ToolPkgJsAiProviderService {
     }
 
     fn provider_model(&self) -> String {
-        format!("{}:{}", self.provider.displayName, self.config.modelId)
+        // Usage attribution resolves the persisted provider type id, not the display name.
+        format!("{}:{}", self.config.apiProviderTypeId, self.config.modelId)
     }
 
     fn reset_token_counts(&mut self) {

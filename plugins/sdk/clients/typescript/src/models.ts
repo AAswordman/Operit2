@@ -420,6 +420,63 @@ export function encodeToolPkgWorkspaceTemplate(value: ToolPkgWorkspaceTemplate):
   };
 }
 
+export interface ToolPkgAiProviderAuthMethod {
+  readonly id: string;
+  readonly kind: string;
+  readonly label: string;
+  readonly labels: Record<string, string>;
+  readonly start: ToolPkgAiProviderHandlerRuntime | null;
+  readonly complete: ToolPkgAiProviderHandlerRuntime | null;
+  readonly refresh: ToolPkgAiProviderHandlerRuntime | null;
+}
+
+export function decodeToolPkgAiProviderAuthMethod(value: unknown): ToolPkgAiProviderAuthMethod {
+  const input = value as Record<string, unknown>;
+  return {
+    id: input['id'] as string,
+    kind: input['kind'] as string,
+    label: input['label'] as string,
+    labels: input['labels'] as Record<string, string>,
+    start: input['start'] == null ? null : decodeToolPkgAiProviderHandlerRuntime(input['start']) as ToolPkgAiProviderHandlerRuntime | null,
+    complete: input['complete'] == null ? null : decodeToolPkgAiProviderHandlerRuntime(input['complete']) as ToolPkgAiProviderHandlerRuntime | null,
+    refresh: input['refresh'] == null ? null : decodeToolPkgAiProviderHandlerRuntime(input['refresh']) as ToolPkgAiProviderHandlerRuntime | null,
+  };
+}
+
+/** Encodes a typed SDK model into its Link argument representation. */
+export function encodeToolPkgAiProviderAuthMethod(value: ToolPkgAiProviderAuthMethod): Record<string, unknown> {
+  return {
+    'id': value.id,
+    'kind': value.kind,
+    'label': value.label,
+    'labels': Object.fromEntries(Object.entries(value.labels).map(([key, item]) => [key, item])),
+    'start': value.start === null ? null : encodeToolPkgAiProviderHandlerRuntime(value.start),
+    'complete': value.complete === null ? null : encodeToolPkgAiProviderHandlerRuntime(value.complete),
+    'refresh': value.refresh === null ? null : encodeToolPkgAiProviderHandlerRuntime(value.refresh),
+  };
+}
+
+export interface ToolPkgAiProviderEndpointOption {
+  readonly endpoint: string;
+  readonly label: string;
+}
+
+export function decodeToolPkgAiProviderEndpointOption(value: unknown): ToolPkgAiProviderEndpointOption {
+  const input = value as Record<string, unknown>;
+  return {
+    endpoint: input['endpoint'] as string,
+    label: input['label'] as string,
+  };
+}
+
+/** Encodes a typed SDK model into its Link argument representation. */
+export function encodeToolPkgAiProviderEndpointOption(value: ToolPkgAiProviderEndpointOption): Record<string, unknown> {
+  return {
+    'endpoint': value.endpoint,
+    'label': value.label,
+  };
+}
+
 export interface ToolPkgAiProviderHandlerRuntime {
   readonly function: string;
   readonly functionSource: string | null;
@@ -445,6 +502,11 @@ export interface ToolPkgAiProviderRuntime {
   readonly id: string;
   readonly displayName: string;
   readonly description: string;
+  readonly category: string;
+  readonly displayNames: Record<string, string>;
+  readonly defaultEndpoint: string;
+  readonly endpointOptions: Array<ToolPkgAiProviderEndpointOption>;
+  readonly authMethods: Array<ToolPkgAiProviderAuthMethod>;
   readonly listModelsHandler: ToolPkgAiProviderHandlerRuntime;
   readonly sendMessageHandler: ToolPkgAiProviderHandlerRuntime;
   readonly testConnectionHandler: ToolPkgAiProviderHandlerRuntime;
@@ -457,6 +519,11 @@ export function decodeToolPkgAiProviderRuntime(value: unknown): ToolPkgAiProvide
     id: input['id'] as string,
     displayName: input['displayName'] as string,
     description: input['description'] as string,
+    category: input['category'] as string,
+    displayNames: input['displayNames'] as Record<string, string>,
+    defaultEndpoint: input['defaultEndpoint'] as string,
+    endpointOptions: (input['endpointOptions'] as unknown[]).map((item) => decodeToolPkgAiProviderEndpointOption(item)) as Array<ToolPkgAiProviderEndpointOption>,
+    authMethods: (input['authMethods'] as unknown[]).map((item) => decodeToolPkgAiProviderAuthMethod(item)) as Array<ToolPkgAiProviderAuthMethod>,
     listModelsHandler: decodeToolPkgAiProviderHandlerRuntime(input['listModelsHandler']) as ToolPkgAiProviderHandlerRuntime,
     sendMessageHandler: decodeToolPkgAiProviderHandlerRuntime(input['sendMessageHandler']) as ToolPkgAiProviderHandlerRuntime,
     testConnectionHandler: decodeToolPkgAiProviderHandlerRuntime(input['testConnectionHandler']) as ToolPkgAiProviderHandlerRuntime,
@@ -470,6 +537,11 @@ export function encodeToolPkgAiProviderRuntime(value: ToolPkgAiProviderRuntime):
     'id': value.id,
     'displayName': value.displayName,
     'description': value.description,
+    'category': value.category,
+    'displayNames': Object.fromEntries(Object.entries(value.displayNames).map(([key, item]) => [key, item])),
+    'defaultEndpoint': value.defaultEndpoint,
+    'endpointOptions': value.endpointOptions.map(item => encodeToolPkgAiProviderEndpointOption(item)),
+    'authMethods': value.authMethods.map(item => encodeToolPkgAiProviderAuthMethod(item)),
     'listModelsHandler': encodeToolPkgAiProviderHandlerRuntime(value.listModelsHandler),
     'sendMessageHandler': encodeToolPkgAiProviderHandlerRuntime(value.sendMessageHandler),
     'testConnectionHandler': encodeToolPkgAiProviderHandlerRuntime(value.testConnectionHandler),

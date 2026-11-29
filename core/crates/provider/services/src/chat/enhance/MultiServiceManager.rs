@@ -50,12 +50,14 @@ struct FunctionServiceInstance {
     providerId: String,
     modelId: String,
     config: ResolvedModelConfig,
+    runtimeFingerprint: String,
     service: SharedAIServiceHandle,
 }
 
 /// Tracks the resolved configuration backing one explicitly addressed model service.
 struct ModelServiceInstance {
     config: ResolvedModelConfig,
+    runtimeFingerprint: String,
     service: SharedAIServiceHandle,
 }
 
@@ -106,11 +108,13 @@ impl MultiServiceManager {
             .support()
             .resolvedModelConfig(&binding.providerId, &binding.modelId)
             .map_err(AiServiceError::RequestFailed)?;
+        let runtimeFingerprint = Self::toolPkgRuntimeFingerprint(&inner, &config);
         if !Self::functionServiceMatchesBinding(
             inner.serviceInstances.get(&functionType),
             &binding.providerId,
             &binding.modelId,
             &config,
+            &runtimeFingerprint,
         ) {
             let service = Self::createServiceFromResolvedConfigLocked(&inner, config.clone())?;
             inner.serviceInstances.insert(
@@ -119,6 +123,7 @@ impl MultiServiceManager {
                     providerId: binding.providerId.clone(),
                     modelId: binding.modelId.clone(),
                     config,
+                    runtimeFingerprint,
                     service: Arc::new(AsyncMutex::new(service)),
                 },
             );
@@ -151,12 +156,18 @@ impl MultiServiceManager {
             .support()
             .resolvedModelConfig(&providerId, &modelId)
             .map_err(AiServiceError::RequestFailed)?;
-        if !Self::modelServiceMatchesConfig(inner.modelServiceInstances.get(&serviceKey), &config) {
+        let runtimeFingerprint = Self::toolPkgRuntimeFingerprint(&inner, &config);
+        if !Self::modelServiceMatchesConfig(
+            inner.modelServiceInstances.get(&serviceKey),
+            &config,
+            &runtimeFingerprint,
+        ) {
             let service = Self::createServiceFromResolvedConfigLocked(&inner, config.clone())?;
             inner.modelServiceInstances.insert(
                 serviceKey.clone(),
                 ModelServiceInstance {
                     config,
+                    runtimeFingerprint,
                     service: Arc::new(AsyncMutex::new(service)),
                 },
             );
@@ -202,11 +213,13 @@ impl MultiServiceManager {
             .resolvedModelConfig(&binding.providerId, &binding.modelId)
             .map_err(AiServiceError::RequestFailed)?;
         let modelParameters = config.parameters.clone();
+        let runtimeFingerprint = Self::toolPkgRuntimeFingerprint(&inner, &config);
         if !Self::functionServiceMatchesBinding(
             inner.serviceInstances.get(&functionType),
             &binding.providerId,
             &binding.modelId,
             &config,
+            &runtimeFingerprint,
         ) {
             let service = Self::createServiceFromResolvedConfigLocked(&inner, config.clone())?;
             inner.serviceInstances.insert(
@@ -215,6 +228,7 @@ impl MultiServiceManager {
                     providerId: binding.providerId.clone(),
                     modelId: binding.modelId.clone(),
                     config: config.clone(),
+                    runtimeFingerprint,
                     service: Arc::new(AsyncMutex::new(service)),
                 },
             );
@@ -255,12 +269,18 @@ impl MultiServiceManager {
             .resolvedModelConfig(&providerId, &modelId)
             .map_err(AiServiceError::RequestFailed)?;
         let modelParameters = config.parameters.clone();
-        if !Self::modelServiceMatchesConfig(inner.modelServiceInstances.get(&serviceKey), &config) {
+        let runtimeFingerprint = Self::toolPkgRuntimeFingerprint(&inner, &config);
+        if !Self::modelServiceMatchesConfig(
+            inner.modelServiceInstances.get(&serviceKey),
+            &config,
+            &runtimeFingerprint,
+        ) {
             let service = Self::createServiceFromResolvedConfigLocked(&inner, config.clone())?;
             inner.modelServiceInstances.insert(
                 serviceKey.clone(),
                 ModelServiceInstance {
                     config: config.clone(),
+                    runtimeFingerprint,
                     service: Arc::new(AsyncMutex::new(service)),
                 },
             );
@@ -438,17 +458,60 @@ impl MultiServiceManager {
         Ok(())
     }
 
+    /// Captures the active ToolPkg package and handler identity for service-cache invalidation.
+    /// The runtime support registration contains the source-backed handler identity, so a
+    /// package update cannot reuse a service built from the old handler. Built-ins have no
+    /// dynamic identity and retain the existing config-only cache behavior.
+    fn toolPkgRuntimeFingerprint(
+        inner: &MultiServiceManagerState,
+        config: &ResolvedModelConfig,
+    ) -> String {
+        if !ApiProviderType::isToolPkgProviderTypeId(&config.apiProviderTypeId) {
+            return String::new();
+        }
+        let Some(provider) = inner
+            .runtime_context
+            .support()
+            .toolPkgAiProvider(&config.apiProviderTypeId)
+        else {
+            return "inactive".to_string();
+        };
+        let authMethod = inner
+            .runtime_context
+            .support()
+            .providerProfile(&config.providerId)
+            .ok()
+            .and_then(|profile| profile.authMethodId);
+        format!(
+            "{}|{}|{}|{}|{:?}|{}|{:?}|{}|{:?}|{}|{:?}|{:?}",
+            provider.containerPackageName,
+            provider.containerVersion,
+            provider.providerId,
+            provider.listModelsFunctionName,
+            provider.listModelsFunctionSource,
+            provider.sendMessageFunctionName,
+            provider.sendMessageFunctionSource,
+            provider.testConnectionFunctionName,
+            provider.testConnectionFunctionSource,
+            provider.calculateInputTokensFunctionName,
+            provider.calculateInputTokensFunctionSource,
+            authMethod,
+        )
+    }
+
     /// Checks whether a cached function service still matches the configured binding.
     fn functionServiceMatchesBinding(
         instance: Option<&FunctionServiceInstance>,
         providerId: &str,
         modelId: &str,
         config: &ResolvedModelConfig,
+        runtimeFingerprint: &str,
     ) -> bool {
         match instance {
             Some(instance) => {
                 instance.providerId == providerId
                     && instance.modelId == modelId
+                    && instance.runtimeFingerprint == runtimeFingerprint
                     && Self::sameRequestConfig(&instance.config, config)
             }
             None => false,
@@ -459,9 +522,13 @@ impl MultiServiceManager {
     fn modelServiceMatchesConfig(
         instance: Option<&ModelServiceInstance>,
         config: &ResolvedModelConfig,
+        runtimeFingerprint: &str,
     ) -> bool {
         match instance {
-            Some(instance) => Self::sameRequestConfig(&instance.config, config),
+            Some(instance) => {
+                instance.runtimeFingerprint == runtimeFingerprint
+                    && Self::sameRequestConfig(&instance.config, config)
+            }
             None => false,
         }
     }
@@ -509,14 +576,24 @@ impl MultiServiceManager {
         config: ResolvedModelConfig,
     ) -> Result<Box<dyn AIService>, AiServiceError> {
         let providerTypeId = config.apiProviderTypeId.trim().to_string();
-        let toolPkgProviderRegistered = inner
-            .runtime_context
-            .support()
-            .hasToolPkgAiProvider(&providerTypeId);
-        let providerType = match toolPkgProviderRegistered {
-            true => config.apiProviderType.clone(),
-            false => ApiProviderType::fromProviderTypeId(&providerTypeId)
-                .expect("apiProviderTypeId must map to ApiProviderType"),
+        let dynamicProviderType = ApiProviderType::isToolPkgProviderTypeId(&providerTypeId);
+        let toolPkgProviderRegistered = dynamicProviderType
+            && inner
+                .runtime_context
+                .support()
+                .hasToolPkgAiProvider(&providerTypeId);
+        if dynamicProviderType && !toolPkgProviderRegistered {
+            return Err(AiServiceError::ProviderNotImplemented(providerTypeId));
+        }
+        // OTHER remains the built-in OpenAI-compatible adapter. Only the stable toolpkg:
+        // namespace may select the plugin service, and only while its active registration is
+        // present in this runtime context.
+        let providerType = if dynamicProviderType {
+            ApiProviderType::OTHER
+        } else {
+            ApiProviderType::fromProviderTypeId(&providerTypeId).ok_or_else(|| {
+                AiServiceError::ProviderNotImplemented(providerTypeId.clone())
+            })?
         };
         let requestLimitPerMinute = config.requestLimitPerMinute.max(0);
         let maxConcurrentRequests = config.maxConcurrentRequests.max(0);

@@ -1811,6 +1811,120 @@ class AppLocalizationsFr extends AppLocalizations {
   String get settingsModelProviderType => 'Type de fournisseur';
 
   @override
+  String get settingsModelProviderCategorySubscription => 'Abonnements';
+
+  @override
+  String get settingsModelProviderCategoryPlugin => 'Depuis les extensions';
+
+  @override
+  String get settingsModelProviderCategoryPluginEmpty =>
+      'Installez et activez une extension qui ajoute un fournisseur IA.';
+
+  @override
+  String get settingsModelProviderCategoryVendor => 'Fournisseurs';
+
+  @override
+  String get settingsModelProviderCategoryRelay => 'Relais et agrégateurs';
+
+  @override
+  String get settingsModelProviderCategoryLocal => 'Services locaux';
+
+  @override
+  String get settingsModelProviderCategoryCustom => 'API personnalisées';
+
+  @override
+  String get settingsModelProviderSearch => 'Rechercher un fournisseur';
+
+  @override
+  String get settingsModelProviderSearchEmpty =>
+      'Aucun fournisseur correspondant';
+
+  @override
+  String get settingsModelProviderAlreadyAdded => 'Déjà ajouté';
+
+  @override
+  String settingsModelProviderUnavailable(Object provider) {
+    return 'Le type de fournisseur $provider est indisponible, car son ToolPkg n’est pas actif.';
+  }
+
+  @override
+  String get settingsModelProviderAuthMethodUnavailable =>
+      'Le mode de connexion enregistré n’est plus disponible. Sélectionnez un mode disponible et enregistrez le fournisseur.';
+
+  @override
+  String get settingsModelProviderInvalidNumber =>
+      'Saisissez un nombre entier.';
+
+  @override
+  String settingsModelProviderAuthTitle(Object provider) {
+    return 'Se connecter à $provider';
+  }
+
+  @override
+  String get settingsModelProviderAuthStarting =>
+      'Préparation de la connexion…';
+
+  @override
+  String get settingsModelProviderAuthBrowserStep =>
+      'Ouvrez la page d’autorisation, puis collez le code renvoyé par le fournisseur.';
+
+  @override
+  String get settingsModelProviderAuthDeviceStep =>
+      'Ouvrez la page de vérification et saisissez le code de l’appareil. Operit attendra l’autorisation.';
+
+  @override
+  String get settingsModelProviderAuthPending =>
+      'En attente de l’autorisation…';
+
+  @override
+  String get settingsModelProviderAuthPasteCode => 'Code d’autorisation';
+
+  @override
+  String get settingsModelProviderAuthConfirm => 'Terminer la connexion';
+
+  @override
+  String get settingsModelProviderAuthCopyCode =>
+      'Copier le code de l’appareil';
+
+  @override
+  String get settingsModelProviderAuthCodeCopied => 'Code de l’appareil copié';
+
+  @override
+  String get settingsModelProviderAuthExpired =>
+      'Cette session d’autorisation a expiré.';
+
+  @override
+  String get settingsModelProviderAuthOpenFailed =>
+      'Impossible d’ouvrir la page d’autorisation.';
+
+  @override
+  String get settingsModelProviderAuthMethod => 'Méthode de connexion';
+
+  @override
+  String get settingsModelProviderAuthSignedIn => 'Connecté';
+
+  @override
+  String settingsModelProviderAuthSignedInAs(Object account) {
+    return 'Connecté en tant que $account';
+  }
+
+  @override
+  String get settingsModelProviderAuthSignedOut => 'Non connecté';
+
+  @override
+  String get settingsModelProviderAuthSignIn => 'Se connecter';
+
+  @override
+  String get settingsModelProviderAuthSignInAgain => 'Se reconnecter';
+
+  @override
+  String get settingsModelProviderAuthSignOut => 'Se déconnecter';
+
+  @override
+  String get settingsModelProviderSaveAndSignIn =>
+      'Enregistrer et se connecter';
+
+  @override
   String settingsModelProviderTypeOption(String name, String original) {
     return '$name ($original)';
   }
@@ -3555,33 +3669,33 @@ class AppLocalizationsFr extends AppLocalizations {
   String get settingsAppearanceFontMonospace => 'Mono';
 
   @override
-  String get settingsAppearanceNormalFontSection => 'Body font';
+  String get settingsAppearanceNormalFontSection => 'Police du corps';
 
   @override
-  String get settingsAppearanceFontsSection => 'Fonts';
+  String get settingsAppearanceFontsSection => 'Polices';
 
   @override
-  String get settingsAppearanceCodeFontSection => 'Code font';
+  String get settingsAppearanceCodeFontSection => 'Police du code';
 
   @override
   String get settingsAppearanceCodeFontDescription =>
-      'Used by code blocks, inline code, diffs, file previews and the terminal';
+      'Utilisée par les blocs de code, le code en ligne, les diffs, les aperçus de fichiers et le terminal';
 
   @override
-  String get settingsAppearanceCodeFontBuiltin => 'Built-in mono';
+  String get settingsAppearanceCodeFontBuiltin => 'Monospace intégré';
 
   @override
-  String get settingsAppearanceChatBodyFontSection => 'Chat text font';
+  String get settingsAppearanceChatBodyFontSection => 'Police du texte du chat';
 
   @override
-  String get settingsAppearanceChatBodyFontFollow => 'Follows the body font';
+  String get settingsAppearanceChatBodyFontFollow => 'Suit la police du corps';
 
   @override
   String get settingsAppearanceChatBodySplitSides =>
-      'Set user and AI separately';
+      'Définir séparément pour l\'utilisateur et l\'IA';
 
   @override
-  String get settingsAppearanceChatBodyAdjust => 'Adjust';
+  String get settingsAppearanceChatBodyAdjust => 'Ajuster';
 
   @override
   String get settingsAppearanceInterfaceScale => 'Échelle de l\'interface';
@@ -3818,14 +3932,15 @@ class AppLocalizationsFr extends AppLocalizations {
 
   @override
   String get settingsAppearanceChatHorizontalPadding =>
-      'Chat content side padding';
+      'Marges latérales du contenu du chat';
 
   @override
-  String get settingsAppearanceChatHorizontalPaddingEdge => 'Edge to edge';
+  String get settingsAppearanceChatHorizontalPaddingEdge =>
+      'D\'un bord à l\'autre';
 
   @override
   String get settingsAppearanceChatHorizontalPaddingDetail =>
-      'Smaller values widen the transcript; bubble and composer insets are unaffected.';
+      'Une valeur plus faible élargit le fil de discussion, tout en conservant les marges internes des bulles et de la zone de saisie.';
 
   @override
   String get settingsAppearanceWideLayout =>

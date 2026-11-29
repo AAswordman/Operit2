@@ -3268,6 +3268,198 @@ abstract class AppLocalizations {
   /// **'Provider type'**
   String get settingsModelProviderType;
 
+  /// No description provided for @settingsModelProviderCategorySubscription.
+  ///
+  /// In en, this message translates to:
+  /// **'Subscriptions'**
+  String get settingsModelProviderCategorySubscription;
+
+  /// No description provided for @settingsModelProviderCategoryPlugin.
+  ///
+  /// In en, this message translates to:
+  /// **'From plugins'**
+  String get settingsModelProviderCategoryPlugin;
+
+  /// No description provided for @settingsModelProviderCategoryPluginEmpty.
+  ///
+  /// In en, this message translates to:
+  /// **'Install and enable a plugin that provides an AI provider.'**
+  String get settingsModelProviderCategoryPluginEmpty;
+
+  /// No description provided for @settingsModelProviderCategoryVendor.
+  ///
+  /// In en, this message translates to:
+  /// **'Providers'**
+  String get settingsModelProviderCategoryVendor;
+
+  /// No description provided for @settingsModelProviderCategoryRelay.
+  ///
+  /// In en, this message translates to:
+  /// **'Relays and aggregators'**
+  String get settingsModelProviderCategoryRelay;
+
+  /// No description provided for @settingsModelProviderCategoryLocal.
+  ///
+  /// In en, this message translates to:
+  /// **'Local services'**
+  String get settingsModelProviderCategoryLocal;
+
+  /// No description provided for @settingsModelProviderCategoryCustom.
+  ///
+  /// In en, this message translates to:
+  /// **'Custom endpoints'**
+  String get settingsModelProviderCategoryCustom;
+
+  /// No description provided for @settingsModelProviderSearch.
+  ///
+  /// In en, this message translates to:
+  /// **'Search providers'**
+  String get settingsModelProviderSearch;
+
+  /// No description provided for @settingsModelProviderSearchEmpty.
+  ///
+  /// In en, this message translates to:
+  /// **'No matching providers'**
+  String get settingsModelProviderSearchEmpty;
+
+  /// No description provided for @settingsModelProviderAlreadyAdded.
+  ///
+  /// In en, this message translates to:
+  /// **'Already added'**
+  String get settingsModelProviderAlreadyAdded;
+
+  /// No description provided for @settingsModelProviderUnavailable.
+  ///
+  /// In en, this message translates to:
+  /// **'Provider type {provider} is unavailable because its ToolPkg is not active.'**
+  String settingsModelProviderUnavailable(Object provider);
+
+  /// No description provided for @settingsModelProviderAuthMethodUnavailable.
+  ///
+  /// In en, this message translates to:
+  /// **'The saved sign-in method is no longer available. Choose an available method and save the provider.'**
+  String get settingsModelProviderAuthMethodUnavailable;
+
+  /// No description provided for @settingsModelProviderInvalidNumber.
+  ///
+  /// In en, this message translates to:
+  /// **'Enter a whole number.'**
+  String get settingsModelProviderInvalidNumber;
+
+  /// No description provided for @settingsModelProviderAuthTitle.
+  ///
+  /// In en, this message translates to:
+  /// **'Sign in to {provider}'**
+  String settingsModelProviderAuthTitle(Object provider);
+
+  /// No description provided for @settingsModelProviderAuthStarting.
+  ///
+  /// In en, this message translates to:
+  /// **'Preparing sign-in…'**
+  String get settingsModelProviderAuthStarting;
+
+  /// No description provided for @settingsModelProviderAuthBrowserStep.
+  ///
+  /// In en, this message translates to:
+  /// **'Open the authorization page, then paste the code returned by the provider.'**
+  String get settingsModelProviderAuthBrowserStep;
+
+  /// No description provided for @settingsModelProviderAuthDeviceStep.
+  ///
+  /// In en, this message translates to:
+  /// **'Open the verification page and enter the device code. Operit will wait for approval.'**
+  String get settingsModelProviderAuthDeviceStep;
+
+  /// No description provided for @settingsModelProviderAuthPending.
+  ///
+  /// In en, this message translates to:
+  /// **'Waiting for authorization…'**
+  String get settingsModelProviderAuthPending;
+
+  /// No description provided for @settingsModelProviderAuthPasteCode.
+  ///
+  /// In en, this message translates to:
+  /// **'Authorization code'**
+  String get settingsModelProviderAuthPasteCode;
+
+  /// No description provided for @settingsModelProviderAuthConfirm.
+  ///
+  /// In en, this message translates to:
+  /// **'Complete sign-in'**
+  String get settingsModelProviderAuthConfirm;
+
+  /// No description provided for @settingsModelProviderAuthCopyCode.
+  ///
+  /// In en, this message translates to:
+  /// **'Copy device code'**
+  String get settingsModelProviderAuthCopyCode;
+
+  /// No description provided for @settingsModelProviderAuthCodeCopied.
+  ///
+  /// In en, this message translates to:
+  /// **'Device code copied'**
+  String get settingsModelProviderAuthCodeCopied;
+
+  /// No description provided for @settingsModelProviderAuthExpired.
+  ///
+  /// In en, this message translates to:
+  /// **'This authorization session expired.'**
+  String get settingsModelProviderAuthExpired;
+
+  /// No description provided for @settingsModelProviderAuthOpenFailed.
+  ///
+  /// In en, this message translates to:
+  /// **'Could not open the authorization page.'**
+  String get settingsModelProviderAuthOpenFailed;
+
+  /// No description provided for @settingsModelProviderAuthMethod.
+  ///
+  /// In en, this message translates to:
+  /// **'Sign-in method'**
+  String get settingsModelProviderAuthMethod;
+
+  /// No description provided for @settingsModelProviderAuthSignedIn.
+  ///
+  /// In en, this message translates to:
+  /// **'Signed in'**
+  String get settingsModelProviderAuthSignedIn;
+
+  /// No description provided for @settingsModelProviderAuthSignedInAs.
+  ///
+  /// In en, this message translates to:
+  /// **'Signed in as {account}'**
+  String settingsModelProviderAuthSignedInAs(Object account);
+
+  /// No description provided for @settingsModelProviderAuthSignedOut.
+  ///
+  /// In en, this message translates to:
+  /// **'Not signed in'**
+  String get settingsModelProviderAuthSignedOut;
+
+  /// No description provided for @settingsModelProviderAuthSignIn.
+  ///
+  /// In en, this message translates to:
+  /// **'Sign in'**
+  String get settingsModelProviderAuthSignIn;
+
+  /// No description provided for @settingsModelProviderAuthSignInAgain.
+  ///
+  /// In en, this message translates to:
+  /// **'Sign in again'**
+  String get settingsModelProviderAuthSignInAgain;
+
+  /// No description provided for @settingsModelProviderAuthSignOut.
+  ///
+  /// In en, this message translates to:
+  /// **'Sign out'**
+  String get settingsModelProviderAuthSignOut;
+
+  /// No description provided for @settingsModelProviderSaveAndSignIn.
+  ///
+  /// In en, this message translates to:
+  /// **'Save and sign in'**
+  String get settingsModelProviderSaveAndSignIn;
+
   /// No description provided for @settingsModelProviderTypeOption.
   ///
   /// In en, this message translates to:

@@ -19,6 +19,8 @@ pub mod LocalProviderService;
 pub mod ProviderQuotaService;
 #[path = "ProviderRuntimeSupportService.rs"]
 pub mod ProviderRuntimeSupportService;
+#[path = "ToolPkgProviderAuthService.rs"]
+pub mod ToolPkgProviderAuthService;
 #[path = "RuntimeBrowserService.rs"]
 pub mod RuntimeBrowserService;
 #[path = "RuntimeDeviceSurfaceService.rs"]
@@ -53,6 +55,7 @@ pub use GitHubOAuthBrokerService::*;
 pub use LocalModelService::*;
 pub use LocalProviderService::*;
 pub use ProviderRuntimeSupportService::*;
+pub use ToolPkgProviderAuthService::*;
 pub use RuntimeBrowserService::*;
 pub use RuntimeEventIngressService::*;
 pub use RemoteAnnouncementService::*;

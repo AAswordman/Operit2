@@ -71,13 +71,12 @@ class ProviderLogo extends StatelessWidget {
     final colorScheme = Theme.of(context).colorScheme;
     final asset = providerLogoAssets[providerTypeId];
     final glyphSize = showBackdrop ? size * contentScale : size;
-    final child = asset == null
-        ? _ProviderLogoInitial(name: fallbackName, size: glyphSize)
-        : _ProviderLogoAsset(
-            asset: asset,
-            providerTypeId: providerTypeId,
-            size: glyphSize,
-          );
+    final child = ProviderBrandLogo(
+      asset: asset,
+      colored: _coloredLogoProviderTypeIds.contains(providerTypeId),
+      name: fallbackName,
+      size: glyphSize,
+    );
     if (!showBackdrop) {
       return SizedBox(
         width: size,
@@ -121,29 +120,43 @@ class ProviderIdentityLogo extends StatelessWidget {
       throw StateError('Provider logo is not declared: $providerTypeId');
     }
     return Center(
-      child: _ProviderLogoAsset(
+      child: ProviderBrandLogo(
         asset: asset,
-        providerTypeId: providerTypeId,
+        colored: _coloredLogoProviderTypeIds.contains(providerTypeId),
+        name: providerTypeId,
         size: size * 0.75,
       ),
     );
   }
 }
 
-class _ProviderLogoAsset extends StatelessWidget {
-  const _ProviderLogoAsset({
+/// Renders the logo asset and color policy declared by a provider definition.
+class ProviderBrandLogo extends StatelessWidget {
+  const ProviderBrandLogo({
+    super.key,
     required this.asset,
-    required this.providerTypeId,
+    required this.colored,
+    required this.name,
     required this.size,
   });
 
-  final String asset;
-  final String providerTypeId;
+  final String? asset;
+  final bool colored;
+  final String name;
   final double size;
 
   @override
   Widget build(BuildContext context) {
-    final monochromeTint = _coloredLogoProviderTypeIds.contains(providerTypeId)
+    final asset = this.asset;
+    if (asset == null) {
+      return SizedBox.square(
+        dimension: size,
+        child: Center(
+          child: _ProviderLogoInitial(name: name, size: size),
+        ),
+      );
+    }
+    final monochromeTint = colored
         ? null
         : ColorFilter.mode(
             Theme.of(context).colorScheme.onSurface,

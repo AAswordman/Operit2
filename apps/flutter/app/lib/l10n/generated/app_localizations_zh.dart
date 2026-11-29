@@ -1714,6 +1714,111 @@ class AppLocalizationsZh extends AppLocalizations {
   String get settingsModelProviderType => '供应商类型';
 
   @override
+  String get settingsModelProviderCategorySubscription => '订阅';
+
+  @override
+  String get settingsModelProviderCategoryPlugin => '来自插件';
+
+  @override
+  String get settingsModelProviderCategoryPluginEmpty =>
+      '安装并启用提供 AI 供应商的插件后，供应商会显示在这里。';
+
+  @override
+  String get settingsModelProviderCategoryVendor => '供应商';
+
+  @override
+  String get settingsModelProviderCategoryRelay => '中转';
+
+  @override
+  String get settingsModelProviderCategoryLocal => '本地';
+
+  @override
+  String get settingsModelProviderCategoryCustom => '自定义';
+
+  @override
+  String get settingsModelProviderSearch => '搜索供应商';
+
+  @override
+  String get settingsModelProviderSearchEmpty => '没有匹配的供应商';
+
+  @override
+  String get settingsModelProviderAlreadyAdded => '已添加';
+
+  @override
+  String settingsModelProviderUnavailable(Object provider) {
+    return '供应商类型 $provider 不可用，因为对应的 ToolPkg 未启用。';
+  }
+
+  @override
+  String get settingsModelProviderAuthMethodUnavailable =>
+      '已保存的登录方式不再可用。请选择可用的登录方式并保存供应商。';
+
+  @override
+  String get settingsModelProviderInvalidNumber => '请输入整数。';
+
+  @override
+  String settingsModelProviderAuthTitle(Object provider) {
+    return '登录 $provider';
+  }
+
+  @override
+  String get settingsModelProviderAuthStarting => '正在准备登录…';
+
+  @override
+  String get settingsModelProviderAuthBrowserStep => '打开授权页面，然后粘贴供应商返回的代码。';
+
+  @override
+  String get settingsModelProviderAuthDeviceStep =>
+      '打开验证页面并输入设备码。Operit 会等待授权完成。';
+
+  @override
+  String get settingsModelProviderAuthPending => '等待授权…';
+
+  @override
+  String get settingsModelProviderAuthPasteCode => '授权代码';
+
+  @override
+  String get settingsModelProviderAuthConfirm => '完成登录';
+
+  @override
+  String get settingsModelProviderAuthCopyCode => '复制设备码';
+
+  @override
+  String get settingsModelProviderAuthCodeCopied => '设备码已复制';
+
+  @override
+  String get settingsModelProviderAuthExpired => '此授权会话已过期。';
+
+  @override
+  String get settingsModelProviderAuthOpenFailed => '无法打开授权页面。';
+
+  @override
+  String get settingsModelProviderAuthMethod => '登录方式';
+
+  @override
+  String get settingsModelProviderAuthSignedIn => '已登录';
+
+  @override
+  String settingsModelProviderAuthSignedInAs(Object account) {
+    return '已登录为 $account';
+  }
+
+  @override
+  String get settingsModelProviderAuthSignedOut => '未登录';
+
+  @override
+  String get settingsModelProviderAuthSignIn => '登录';
+
+  @override
+  String get settingsModelProviderAuthSignInAgain => '重新登录';
+
+  @override
+  String get settingsModelProviderAuthSignOut => '退出登录';
+
+  @override
+  String get settingsModelProviderSaveAndSignIn => '保存并登录';
+
+  @override
   String settingsModelProviderTypeOption(String name, String original) {
     return '$name（$original）';
   }

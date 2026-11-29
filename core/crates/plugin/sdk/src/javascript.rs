@@ -240,6 +240,27 @@ pub trait JsExecutionHost: Send + Sync {
         request: JsToolCallRequest,
     ) -> JsExecutionCompletion<JsToolCallResult>;
 
+    /// Opens one host-owned HTTP response stream for the OkHttp streaming facade.
+    ///
+    /// This is deliberately separate from `execute_tool_call`: ordinary JavaScript
+    /// tools retain their final-result-only contract, while provider HTTP can carry
+    /// real response bytes and close the exact network stream on call cancellation.
+    fn execute_http_request_stream(
+        &self,
+        _stream_id: String,
+        _request: Value,
+        _on_intermediate_result: Arc<dyn Fn(Value) + Send + Sync>,
+    ) -> JsExecutionCompletion<Result<Value, String>> {
+        Box::pin(async {
+            Err("Streaming HTTP is unavailable on this execution host".to_string())
+        })
+    }
+
+    /// Closes one host-owned HTTP response stream.
+    fn close_http_request_stream(&self, _stream_id: &str) -> Result<(), String> {
+        Err("Streaming HTTP is unavailable on this execution host".to_string())
+    }
+
     /// Returns the language code exposed to package JavaScript.
     fn package_language(&self) -> Result<String, String>;
 

@@ -202,7 +202,9 @@ impl StandardHttpTools {
     }
 
     #[allow(non_snake_case)]
-    fn prepareHttpRequest(&self, tool: &AITool) -> Result<HttpRequestData, String> {
+    /// Builds the shared Host request used by both the ordinary HTTP tool and
+    /// the provider-only streaming bridge.
+    pub(crate) fn prepareHttpRequest(&self, tool: &AITool) -> Result<HttpRequestData, String> {
         let url = parameterValue(tool, "url");
         let method = optionalParameterValue(tool, "method")
             .map(|value| value.to_uppercase())

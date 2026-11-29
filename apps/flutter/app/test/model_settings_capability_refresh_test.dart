@@ -603,7 +603,10 @@ void main() {
       };
       await tester.tap(find.text(l10n.settingsModelSyncModels));
       await tester.pumpAndSettle();
-      expect(find.text(l10n.settingsModelSyncMissingBinding(1)), findsOneWidget);
+      expect(
+        find.text(l10n.settingsModelSyncMissingBinding(1)),
+        findsOneWidget,
+      );
       expect(tester.takeException(), isNull);
     },
   );
@@ -1075,6 +1078,7 @@ class _ModelSettingsBridge extends OperitRuntimeBridge {
         name: 'Test Provider',
         providerTypeId: 'OPENAI',
         providerType: core.ApiProviderType.openai,
+        authMethodId: null,
         endpoint: 'https://example.com/v1',
         apiKey: '',
         useMultipleApiKeys: false,
@@ -1333,11 +1337,22 @@ class _ModelSettingsBridge extends OperitRuntimeBridge {
         );
         result = savedProvider!.toJson();
       case 'getProviderCatalogEntries':
-        result = request.target == 'core/preferences.modelConfigManager'
+        result = request.target == 'core/preferences.modelConfigManager' ||
+                request.target == 'core/application'
             ? [
                 const core.ProviderCatalogEntry(
                   providerTypeId: 'OPENAI',
                   displayName: 'OpenAI',
+                  category: 'vendor',
+                  displayNames: {
+                    'en': 'OpenAI',
+                    'zh': 'OpenAI',
+                    'fr': 'OpenAI',
+                  },
+                  logoAsset: 'assets/model_logos/OPENAI.svg',
+                  logoColored: false,
+                  pluginPackageName: null,
+                  authMethods: const [],
                   defaultEndpoint: 'https://example.com/v1',
                   endpointOptions: [],
                   operations: [],

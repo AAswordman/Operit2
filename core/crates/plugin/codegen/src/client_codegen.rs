@@ -642,7 +642,11 @@ fn render_typescript(
 /// Maps one Rust protocol type to a TypeScript type.
 fn ts_type(ty: &str, serializable_types: &HashMap<String, SerializableType>) -> String {
     let mapped = dart_type(ty, serializable_types);
-    mapped.replace("Uint8List", "__BYTES__").replace("Object?", "unknown").replace("bool", "boolean").replace("int", "number").replace("double", "number").replace("String", "string").replace("?", " | null").replace("List<", "Array<").replace("Map<", "Record<").replace("__BYTES__", "Uint8Array")
+    let mapped = replace_type_identifier(&mapped, "int", "number");
+    let mapped = replace_type_identifier(&mapped, "double", "number");
+    let mapped = replace_type_identifier(&mapped, "bool", "boolean");
+    let mapped = replace_type_identifier(&mapped, "String", "string");
+    mapped.replace("Uint8List", "__BYTES__").replace("Object?", "unknown").replace("?", " | null").replace("List<", "Array<").replace("Map<", "Record<").replace("__BYTES__", "Uint8Array")
 }
 
 /// Qualifies generated model types from the TypeScript models module.
@@ -654,7 +658,7 @@ fn ts_public_type(ty: &str, serializable_types: &HashMap<String, SerializableTyp
     result
 }
 
-/// Replaces a whole TypeScript identifier without touching longer names or imports.
+/// Replaces a whole type identifier without touching longer or qualified names.
 fn replace_type_identifier(value: &str, name: &str, replacement: &str) -> String {
     let chars: Vec<char> = value.chars().collect();
     let name_chars: Vec<char> = name.chars().collect();
@@ -781,7 +785,10 @@ fn render_kotlin_models(objects: &[SdkObject], serializable_types: &HashMap<Stri
 /// Maps one Rust protocol type to a Kotlin type.
 fn kotlin_type(ty: &str, serializable_types: &HashMap<String, SerializableType>) -> String {
     let mapped = dart_type(ty, serializable_types);
-    mapped.replace("Uint8List", "ByteArray").replace("Object?", "Any?").replace("bool", "Boolean").replace("int", "Int").replace("double", "Double")
+    let mapped = replace_type_identifier(&mapped, "int", "Int");
+    let mapped = replace_type_identifier(&mapped, "double", "Double");
+    let mapped = replace_type_identifier(&mapped, "bool", "Boolean");
+    mapped.replace("Uint8List", "ByteArray").replace("Object?", "Any?")
 }
 
 /// Returns a stable Kotlin decoder function name.
@@ -872,10 +879,19 @@ mod parameter_tests {
         let models = HashMap::from([
             ("dto::Snapshot".to_string(), model("dto::Snapshot")),
             ("dto::ExtensionCatalogSnapshot".to_string(), model("dto::ExtensionCatalogSnapshot")),
+            ("dto::EndpointOption".to_string(), model("dto::EndpointOption")),
         ]);
         assert_eq!(
             ts_public_type("dto::ExtensionCatalogSnapshot", &models),
             "models.ExtensionCatalogSnapshot"
+        );
+        assert_eq!(
+            ts_public_type("Vec<dto::EndpointOption>", &models),
+            "Array<models.EndpointOption>"
+        );
+        assert_eq!(
+            kotlin_type("Vec<dto::EndpointOption>", &models),
+            "List<EndpointOption>"
         );
     }
 }

@@ -819,6 +819,53 @@
   "settingsModelProviderId": "Provider ID",
   "settingsModelProvidersSection": "LLM providers",
   "settingsModelProviderType": "Provider type",
+  "settingsModelProviderCategorySubscription": "Subscriptions",
+  "settingsModelProviderCategoryPlugin": "From plugins",
+  "settingsModelProviderCategoryPluginEmpty": "Install and enable a plugin that provides an AI provider.",
+  "settingsModelProviderCategoryVendor": "Providers",
+  "settingsModelProviderCategoryRelay": "Relays and aggregators",
+  "settingsModelProviderCategoryLocal": "Local services",
+  "settingsModelProviderCategoryCustom": "Custom endpoints",
+  "settingsModelProviderSearch": "Search providers",
+  "settingsModelProviderSearchEmpty": "No matching providers",
+  "settingsModelProviderAlreadyAdded": "Already added",
+  "settingsModelProviderUnavailable": "Provider type {provider} is unavailable because its ToolPkg is not active.",
+  "@settingsModelProviderUnavailable": {
+    "placeholders": {
+      "provider": {}
+    }
+  },
+  "settingsModelProviderAuthMethodUnavailable": "The saved sign-in method is no longer available. Choose an available method and save the provider.",
+  "settingsModelProviderInvalidNumber": "Enter a whole number.",
+  "settingsModelProviderAuthTitle": "Sign in to {provider}",
+  "@settingsModelProviderAuthTitle": {
+    "placeholders": {
+      "provider": {}
+    }
+  },
+  "settingsModelProviderAuthStarting": "Preparing sign-in…",
+  "settingsModelProviderAuthBrowserStep": "Open the authorization page, then paste the code returned by the provider.",
+  "settingsModelProviderAuthDeviceStep": "Open the verification page and enter the device code. Operit will wait for approval.",
+  "settingsModelProviderAuthPending": "Waiting for authorization…",
+  "settingsModelProviderAuthPasteCode": "Authorization code",
+  "settingsModelProviderAuthConfirm": "Complete sign-in",
+  "settingsModelProviderAuthCopyCode": "Copy device code",
+  "settingsModelProviderAuthCodeCopied": "Device code copied",
+  "settingsModelProviderAuthExpired": "This authorization session expired.",
+  "settingsModelProviderAuthOpenFailed": "Could not open the authorization page.",
+  "settingsModelProviderAuthMethod": "Sign-in method",
+  "settingsModelProviderAuthSignedIn": "Signed in",
+  "settingsModelProviderAuthSignedInAs": "Signed in as {account}",
+  "@settingsModelProviderAuthSignedInAs": {
+    "placeholders": {
+      "account": {}
+    }
+  },
+  "settingsModelProviderAuthSignedOut": "Not signed in",
+  "settingsModelProviderAuthSignIn": "Sign in",
+  "settingsModelProviderAuthSignInAgain": "Sign in again",
+  "settingsModelProviderAuthSignOut": "Sign out",
+  "settingsModelProviderSaveAndSignIn": "Save and sign in",
   "settingsModelProviderTypeOption": "{name} ({original})",
   "@settingsModelProviderTypeOption": {
     "placeholders": {

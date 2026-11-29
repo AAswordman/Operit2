@@ -1,11 +1,11 @@
 use std::path::PathBuf;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, OnceLock};
 
 use serde_json::Value;
 
 use operit_model::FunctionType::FunctionType;
 use operit_model::ModelConfigData::{ModelCapabilities, ProviderProfile, ResolvedModelConfig};
-use operit_plugin_sdk::toolpkg::ToolPkgHooks::{ToolPkgAiProviderRegistration, decodeToolPkgHookResult};
+use operit_plugin_sdk::toolpkg::ToolPkgHooks::decodeToolPkgHookResult;
 use operit_providers::runtime_support::{
     ChatConfigurationDisplayResult, ChatConfigurationPurpose, ChatConfigurationRequest, ChatConfigurationResult,
     ChatDisplayIdentity, ChatDisplayParticipant, ChatParticipantProfile, ChatToolAccess, ProviderFunctionModelBinding,
@@ -22,16 +22,39 @@ use crate::data::preferences::ModelConfigManager::ModelConfigManager;
 use crate::data::preferences::TtsConfigManager::TtsConfigManager;
 use crate::plugins::toolpkg::ToolPkgAiProviderRegistry::ToolPkgAiProviderRegistry;
 use crate::services::ChatModelBindingService::ChatModelBindingService;
+use crate::services::ToolPkgProviderAuthService::ToolPkgProviderAuthService;
 use operit_store::repository::ChatHistoryManager::ChatHistoryManager;
 use operit_store::RuntimeStorePaths::RuntimeStorePaths;
 
 /// Creates runtime-backed services required by provider crates.
 pub struct ProviderRuntimeSupportService;
 
+static CURRENT_PROVIDER_RUNTIME_CONTEXT: OnceLock<Mutex<Option<ProviderRuntimeContext>>> =
+    OnceLock::new();
+
 impl ProviderRuntimeSupportService {
-    /// Creates provider runtime support bound to one tool handler instance.
-    pub fn create(tool_handler: AIToolHandler) -> ProviderRuntimeContext {
-        ProviderRuntimeContext::new(Arc::new(RuntimeProviderSupport { tool_handler }))
+    /// Creates provider runtime support bound to one tool handler and its Core auth service.
+    pub fn create(
+        tool_handler: AIToolHandler,
+        tool_pkg_provider_auth: ToolPkgProviderAuthService,
+    ) -> ProviderRuntimeContext {
+        let context = ProviderRuntimeContext::new(Arc::new(RuntimeProviderSupport {
+            tool_handler,
+            tool_pkg_provider_auth,
+        }));
+        *CURRENT_PROVIDER_RUNTIME_CONTEXT
+            .get_or_init(|| Mutex::new(None))
+            .lock()
+            .expect("provider runtime context mutex poisoned") = Some(context.clone());
+        context
+    }
+
+    /// Returns the application's live provider context for model discovery calls made by the
+    /// preferences proxy, which otherwise has no application receiver to carry the context.
+    pub fn currentContext() -> Option<ProviderRuntimeContext> {
+        CURRENT_PROVIDER_RUNTIME_CONTEXT
+            .get()
+            .and_then(|context| context.lock().ok().and_then(|context| context.clone()))
     }
 }
 
@@ -248,9 +271,7 @@ impl ChatConfigurationApi {
 
     /// Reads the exact configured model through the runtime's platform-neutral host-backed manager.
     fn modelProfile(&self, request: &ChatConfigurationRequest) -> Result<ChatParticipantProfile, String> {
-        let support = RuntimeProviderSupport {
-            tool_handler: self.toolHandler.clone(),
-        };
+        let support = RuntimeProviderSupport::fromToolHandler(self.toolHandler.clone());
         let binding = &request.defaultModelBinding;
         let model = support.resolvedModelConfig(&binding.providerId, &binding.modelId)?;
         if request.defaultTtsConfigId.trim().is_empty() {
@@ -440,6 +461,17 @@ fn requireChatId(chatId: &str) -> Result<(), String> {
 /// Bridges provider-owned interfaces to runtime-owned managers and registries.
 struct RuntimeProviderSupport {
     tool_handler: AIToolHandler,
+    tool_pkg_provider_auth: ToolPkgProviderAuthService,
+}
+
+impl RuntimeProviderSupport {
+    fn fromToolHandler(tool_handler: AIToolHandler) -> Self {
+        let tool_pkg_provider_auth = ToolPkgProviderAuthService::fromToolHandler(&tool_handler);
+        Self {
+            tool_handler,
+            tool_pkg_provider_auth,
+        }
+    }
 }
 
 impl ProviderRuntimeSupport for RuntimeProviderSupport {
@@ -510,6 +542,27 @@ impl ProviderRuntimeSupport for RuntimeProviderSupport {
                 cachedInputTokens,
             )
             .map_err(|error| error.to_string())
+    }
+
+    fn usageAttributionForProviderModel(
+        &self,
+        providerModel: &str,
+    ) -> Option<ProviderUsageAttribution> {
+        let manager = crate::data::preferences::ModelConfigManager::ModelConfigManager::default();
+        let summaries = manager.getAllModelSummaries().ok()?;
+        let summary = summaries.into_iter().find(|item| {
+            format!("{}:{}", item.providerTypeId, item.modelId) == providerModel
+        })?;
+        let keyFingerprint = manager
+            .getProviderProfile(&summary.providerId)
+            .ok()
+            .map(|profile| operit_model::ProviderQuota::mask_api_key_fingerprint(&profile.apiKey))
+            .unwrap_or_default();
+        Some(ProviderUsageAttribution {
+            providerId: summary.providerId,
+            keyFingerprint,
+            modelPricing: summary.pricing,
+        })
     }
 
     /// Returns the application preference controlling profile-document prompt visibility.
@@ -671,14 +724,38 @@ impl ProviderRuntimeSupport for RuntimeProviderSupport {
         ModelConfigManager::default().reportProviderApiKey(providerId, key, startedAt, outcome).map_err(|error| error.to_string())
     }
 
-    /// Returns whether a ToolPkg AI provider is registered.
-    fn hasToolPkgAiProvider(&self, providerId: &str) -> bool {
-        ToolPkgAiProviderRegistry::get(providerId).is_some()
+    /// Resolves a ToolPkg provider token through the same Core-node auth service used by the proxy.
+    fn toolPkgProviderCredential(
+        &self,
+        providerTypeId: &str,
+        providerId: &str,
+        endpoint: &str,
+    ) -> std::pin::Pin<
+        Box<dyn std::future::Future<Output = Result<Option<String>, String>> + Send + '_>,
+    > {
+        let auth = self.tool_pkg_provider_auth.clone();
+        let providerTypeId = providerTypeId.to_string();
+        let providerId = providerId.to_string();
+        let endpoint = endpoint.to_string();
+        Box::pin(async move {
+            auth.providerCredential(&providerTypeId, &providerId, &endpoint)
+                .await
+        })
     }
 
-    /// Returns a ToolPkg AI provider registration.
+    fn hasToolPkgAiProvider(&self, providerId: &str) -> bool {
+        let packageManager = self.tool_handler.getOrCreatePackageManager();
+        packageManager.lock().ok().is_some_and(|manager| {
+            ToolPkgAiProviderRegistry::activeEntry(&manager, providerId).is_some()
+        })
+    }
+
+    /// Returns the active ToolPkg provider handler bound to its published package runtime.
     fn toolPkgAiProvider(&self, providerId: &str) -> Option<ProviderToolPkgAiProviderRegistration> {
-        ToolPkgAiProviderRegistry::get(providerId).map(providerRegistrationToProvider)
+        let packageManager = self.tool_handler.getOrCreatePackageManager();
+        let manager = packageManager.lock().ok()?;
+        ToolPkgAiProviderRegistry::activeEntry(&manager, providerId)
+            .map(|entry| entry.handlerRegistration())
     }
 
     /// Invokes a ToolPkg AI provider hook.
@@ -742,26 +819,6 @@ impl ProviderRuntimeSupport for RuntimeProviderSupport {
             },
             details,
         );
-    }
-}
-
-/// Converts a runtime ToolPkg provider registration to the provider crate shape.
-fn providerRegistrationToProvider(
-    registration: ToolPkgAiProviderRegistration,
-) -> ProviderToolPkgAiProviderRegistration {
-    ProviderToolPkgAiProviderRegistration {
-        containerPackageName: registration.containerPackageName,
-        providerId: registration.providerId,
-        displayName: registration.displayName,
-        description: registration.description,
-        listModelsFunctionName: registration.listModelsFunctionName,
-        listModelsFunctionSource: registration.listModelsFunctionSource,
-        sendMessageFunctionName: registration.sendMessageFunctionName,
-        sendMessageFunctionSource: registration.sendMessageFunctionSource,
-        testConnectionFunctionName: registration.testConnectionFunctionName,
-        testConnectionFunctionSource: registration.testConnectionFunctionSource,
-        calculateInputTokensFunctionName: registration.calculateInputTokensFunctionName,
-        calculateInputTokensFunctionSource: registration.calculateInputTokensFunctionSource,
     }
 }
 
