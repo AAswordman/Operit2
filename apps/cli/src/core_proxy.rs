@@ -107,24 +107,17 @@ pub(crate) async fn local_cli_core() -> Result<CliCore, String> {
     })
 }
 
-/// Attaches to the identity's running gateway when one speaks the proxy protocol,
-/// reporting whether the attach succeeded. Falls back to an in-process Core.
-pub(crate) async fn cli_core_attached_to_gateway() -> Result<(CliCore, bool), String> {
-    if let Some(remote) = GatewayCoreLinkClient::attach().await {
-        let pid = GatewayCoreLinkClient::attached_owner_pid().await;
-        let core = CliCore {
-            proxy: GeneratedCoreProxy::new(CliCoreBackend::Remote(remote)),
-            localHostManager: None,
-            _coreApplication: None,
-        };
-        match pid {
-            Some(pid) => println!("core: attached to gateway (pid {pid})"),
-            None => println!("core: attached to gateway"),
-        }
-        return Ok((core, true));
-    }
-    println!("core: local runtime");
-    Ok((local_cli_core().await?, false))
+/// Starts the identity gateway and attaches an interactive CLI client to its sole Core.
+pub(crate) async fn cli_core_attached_to_gateway() -> Result<CliCore, String> {
+    crate::bootstrap::install_cli_client_scheduler();
+    crate::gateway::ensure_started(&[]).await?;
+    let remote = GatewayCoreLinkClient::attach().await
+        .ok_or("Cannot attach to the gateway; run 'operit2 gateway status'")?;
+    Ok(CliCore {
+        proxy: GeneratedCoreProxy::new(CliCoreBackend::Remote(remote)),
+        localHostManager: None,
+        _coreApplication: None,
+    })
 }
 
 impl CliCore {

@@ -39,7 +39,7 @@ use operit_node_runtime::RuntimeRemoteLinkService::{
     RuntimeDeviceSpaceDevice, RuntimeDeviceSpaceTopology, RuntimePairedDevice,
     RuntimePairedDeviceStatus, SpaceJoinRequest, SpaceJoinStatus,
 };
-use operit_node_runtime::SpaceDoctor::{diagnose as space_diagnose, SpaceHealthReport};
+use operit_node_runtime::SpaceDoctor::SpaceHealthReport;
 use super::network_control::TuiNetworkControl;
 use crate::core_proxy::CliCoreBackend;
 use operit_runtime::services::ChatServiceCore::ChatState;
@@ -92,10 +92,6 @@ const SPACE_MEMBERSHIP_REFRESH_INTERVAL: Duration = Duration::from_secs(2);
 const TRANSIENT_STATUS_DURATION: Duration = Duration::from_secs(3);
 /// Delay between gateway reconnect attempts while the connection is lost.
 const GATEWAY_RECONNECT_INTERVAL: Duration = Duration::from_secs(2);
-/// A reopened chatStateFlow that delivers no event within this window is the
-/// known gateway-side forwarding stall; the supervisor re-subscribes instead
-/// of leaving the UI frozen on stale state.
-const STATE_FLOW_SNAPSHOT_STALL_LIMIT: Duration = Duration::from_secs(5);
 const MAX_PENDING_TERMINAL_EVENTS_PER_FRAME: usize = 64;
 
 /// Ceiling for the base64 payload of one OSC 52 clipboard sequence; larger
@@ -115,10 +111,6 @@ fn osc52_payload(text: &str) -> String {
     BASE64_ENGINE.encode(text.as_bytes())
 }
 
-/// Writes the text to the terminal clipboard via OSC 52. The sequence rides
-/// the tty itself, so it works over SSH and inside tmux where a local
-/// X11/Wayland clipboard is unreachable; terminals without OSC 52 support
-/// ignore it silently.
 /// Bracketed paste hands clipboard bytes through verbatim, and text copied
 /// from other applications often carries CRLF endings. A raw CR would land
 /// in the input buffer, render as a carriage return mid-row, and corrupt
@@ -131,6 +123,7 @@ fn normalize_paste_line_breaks(text: String) -> String {
     }
 }
 
+/// Writes one OSC 52 sequence directly to the terminal clipboard transport.
 fn write_osc52_clipboard(text: &str) -> Result<(), String> {
     let payload = osc52_payload(text);
     if payload.len() > OSC52_MAX_BASE64_PAYLOAD {
@@ -149,6 +142,7 @@ pub(super) struct OperitTui {
     pub(super) compose: super::compose::ComposeHost,
     pub(super) core: TuiCore,
     networkControl: TuiNetworkControl,
+    network_tasks: Vec<tokio::task::JoinHandle<()>>,
     /// Set while the attached gateway connection is known lost and being
     /// re-established; drives the reconnect notice and throttled retries.
     pub(super) gateway_reconnecting: bool,
@@ -159,16 +153,7 @@ pub(super) struct OperitTui {
     /// Latest reconnect stage or failure reason (single line); shown inside
     /// the reconnect notice popup instead of a multi-line status dump.
     pub(super) gateway_reconnect_note: String,
-    /// Set when a StateFlow delta arrived without its complete base; the next
-    /// apply pass re-subscribes the watches so a fresh snapshot rebuilds the
-    /// bases instead of ending the terminal loop.
-    state_flow_resync_needed: bool,
-    /// Watch-stall self-heal: after a watch reopen, flipped once any
-    /// chatStateFlow event arrives; a flow that stays silent for
-    /// STATE_FLOW_SNAPSHOT_STALL_LIMIT is the known gateway-side forwarding
-    /// stall and gets re-subscribed instead of freezing the UI on stale state.
-    state_flow_seen_since_reopen: bool,
-    state_flow_reopened_at: Option<Instant>,
+    gateway_startup_args: Vec<String>,
     pub(super) initial_shell_args: ShellArgs,
     pub(super) current_chat_id_cache: Option<String>,
     pub(super) current_messages_cache: Vec<ChatMessage>,
@@ -1303,6 +1288,7 @@ impl OperitTui {
         mut core: TuiCore,
         networkControl: TuiNetworkControl,
         initial_shell_args: ShellArgs,
+        gateway_startup_args: Vec<String>,
         initial_chat_id: String,
         language: TuiLanguage,
         startup_install_prompt: Option<StartupInstallPrompt>,
@@ -1412,12 +1398,11 @@ impl OperitTui {
             gateway_reconnect_next: None,
             gateway_reconnect_attempts: 0,
             gateway_reconnect_note: String::new(),
-            state_flow_resync_needed: false,
-            state_flow_seen_since_reopen: false,
-            state_flow_reopened_at: None,
+            gateway_startup_args,
             compose: super::compose::ComposeHost::default(),
             core,
             networkControl,
+            network_tasks: Vec::new(),
             initial_shell_args,
             current_chat_id_cache: current_chat_id_cache.clone(),
             current_messages_cache,
@@ -1647,45 +1632,26 @@ impl OperitTui {
         self.join_decision = None;
     }
 
+    /// Restores watches after a gateway disconnect using the original startup options.
     async fn ensure_gateway_connection(&mut self) {
-        if !self.core.connection_lost() {
-            // Watch-stall self-heal: a reopened chatStateFlow that stays
-            // completely silent is the known gateway-side forwarding stall;
-            // re-subscribing usually lands on a healthy stream.
-            if let Some(opened_at) = self.state_flow_reopened_at {
-                if !self.state_flow_seen_since_reopen
-                    && opened_at.elapsed() >= STATE_FLOW_SNAPSHOT_STALL_LIMIT
-                {
-                    self.state_flow_reopened_at = None;
-                    self.state_flow_resync_needed = true;
-                    AppLogger::w(
-                        "TuiStreamTrace",
-                        "state_flow snapshot stalled; re-subscribing main chat watches",
-                    );
-                }
-            }
-            if self.gateway_reconnecting {
-                self.gateway_reconnecting = false;
-                self.gateway_reconnect_next = None;
-                self.gateway_reconnect_attempts = 0;
-                self.gateway_reconnect_note.clear();
-            }
+        if !self.gateway_reconnecting && !self.core.connection_lost() {
             return;
         }
+        self.stop_network_monitors();
         // Modal state held by the old core's brokers died with it; drop it so
         // it cannot keep blocking the keyboard during the reconnect.
         self.clear_dead_core_modal_state();
+        // The owner's persisted stop intent applies during every reconnect phase.
+        if crate::gateway::manual_stop_requested() {
+            self.gateway_reconnecting = false;
+            self.gateway_reconnect_next = None;
+            self.set_status_message(
+                "gateway 已手动停止 — 自动重启已暂停 (运行 'gateway start' 或重开 TUI 恢复)"
+                    .to_string(),
+            );
+            return;
+        }
         if !self.gateway_reconnecting {
-            // An explicit 'gateway stop' must win over auto-restart: stand
-            // down until a gateway becomes owner again (any start clears the
-            // marker, after which the next tick reattaches on its own).
-            if crate::gateway::manual_stop_requested() {
-                self.set_status_message(
-                    "gateway 已手动停止 — 自动重启已暂停 (运行 'gateway start' 或重开 TUI 恢复)"
-                        .to_string(),
-                );
-                return;
-            }
             self.gateway_reconnecting = true;
             self.gateway_reconnect_next = None;
             self.gateway_reconnect_attempts = 0;
@@ -1710,7 +1676,7 @@ impl OperitTui {
             // single-line so it cannot push the input layout around.
             self.gateway_reconnect_note =
                 "正在重新拉起 gateway… (restarting the gateway)".to_string();
-            if let Err(error) = crate::gateway::ensure_started_quiet(&[]).await {
+            if let Err(error) = crate::gateway::ensure_started_quiet(&self.gateway_startup_args).await {
                 let first_line = error.lines().next().unwrap_or(&error).to_string();
                 self.gateway_reconnect_note = format!("重新拉起失败: {first_line}");
             }
@@ -1728,8 +1694,8 @@ impl OperitTui {
             self.gateway_reconnect_note = format!("重连失败: {first_line}");
             return;
         }
-        self.state_flow_reopened_at = Some(Instant::now());
-        self.state_flow_seen_since_reopen = false;
+        self.networkControl = TuiNetworkControl::new(client);
+        self.start_network_monitors();
         self.set_status_message(
             "gateway 已重连 — 中断中的执行已随旧进程结束,排队消息将继续发送 (queued messages will resume)"
                 .to_string(),
@@ -1738,6 +1704,20 @@ impl OperitTui {
         self.gateway_reconnect_next = None;
         self.gateway_reconnect_attempts = 0;
         self.gateway_reconnect_note.clear();
+    }
+
+    /// Starts network observers on the frontend local executor.
+    pub(super) fn start_network_monitors(&mut self) {
+        self.stop_network_monitors();
+        self.network_tasks.push(self.networkControl.spawn_changes(self.network_event_sender.clone()));
+        self.network_tasks.push(super::outgoing_joins::spawn_outgoing_join_monitor(
+            self.networkControl.clone(), self.network_event_sender.clone(),
+        ));
+    }
+
+    /// Cancels every network observer before reconnecting or leaving the frontend.
+    pub(super) fn stop_network_monitors(&mut self) {
+        for task in self.network_tasks.drain(..) { task.abort(); }
     }
 
     /// Consumes a gateway-transport error from the loop bodies. The reconnect
@@ -1770,7 +1750,7 @@ impl OperitTui {
                 }
             }
             self.apply_toast_messages();
-            self.apply_network_events();
+            self.apply_network_events().await;
             if let Err(error) = self.sync_compose_surfaces().await {
                 if Self::is_route_permission_error_message(&error) {
                     self.apply_route_permission_error(error);
@@ -1829,7 +1809,7 @@ impl OperitTui {
     /// Applies background network results and opens popups when ids beyond the
     /// previous snapshot appear. The first fetch only seeds the snapshots so
     /// a TUI start does not replay requests that predate the session.
-    fn apply_network_events(&mut self) {
+    async fn apply_network_events(&mut self) {
         while let Ok(event) = self.network_event_receiver.try_recv() {
             match event {
                 NetworkUiEvent::OutgoingJoinSettled(updated) => {
@@ -1851,7 +1831,7 @@ impl OperitTui {
                     self.set_transient_status_message(message);
                 }
                 NetworkUiEvent::Snapshot { prompts, requests } => {
-                    self.apply_network_snapshots(prompts, requests);
+                    self.apply_network_snapshots(prompts, requests).await;
                 }
                 NetworkUiEvent::DiscoveryFinished(result) => {
                     self.apply_discovery_result(result);
@@ -1879,17 +1859,21 @@ impl OperitTui {
         }
     }
 
+    /// Fetches a complete gateway snapshot and reports transport failures explicitly.
     async fn refresh_network_snapshots(&mut self) {
-        let prompts = self.networkControl.pairingPrompts().await.unwrap_or_default();
-        let requests = self.networkControl.incomingDeviceSpaceJoins().await.ok();
-        self.apply_network_snapshots(prompts, requests);
+        match super::outgoing_joins::network_snapshot(&self.networkControl).await {
+            Ok((prompts, requests)) => {
+                self.apply_network_snapshots(prompts, requests).await;
+            }
+            Err(error) => self.note_gateway_transport_error(error),
+        }
     }
 
-    /// Applies already-fetched data without waiting for network I/O.
-    fn apply_network_snapshots(
+    /// Applies pairing and join snapshots and refreshes an open network hub.
+    async fn apply_network_snapshots(
         &mut self,
         prompts: Vec<PairingPrompt>,
-        requests: Option<Vec<SpaceJoinRequest>>,
+        requests: Vec<SpaceJoinRequest>,
     ) {
         let has_new_prompts = prompts
             .iter()
@@ -1904,15 +1888,10 @@ impl OperitTui {
             .map(|prompt| prompt.pairingId.clone())
             .collect();
 
-        // Hub snapshots are local reads, so refresh them even when fetching
-        // incoming join requests failed, without blocking the terminal loop.
+        // Keep an open hub aligned with the gateway-owned network state.
         if self.network_hub.is_some() {
-            self.refresh_network_hub();
+            self.refresh_network_hub().await;
         }
-        let Some(requests) = requests else {
-            self.network_snapshots_seeded = true;
-            return;
-        };
         let has_new_requests = requests
             .iter()
             .any(|request| !self.seen_join_request_ids.contains(&request.requestId));
@@ -2353,24 +2332,32 @@ impl OperitTui {
         true
     }
 
-    /// Tries the platform clipboard first and falls back to the terminal
-    /// clipboard (OSC 52) when no reachable X11/Wayland clipboard exists
-    /// (SSH sessions, bare ttys) or the platform write fails. Reports which
-    /// route served the copy so the status line can say what happened.
+    /// Uses the explicitly selected clipboard transport and preserves its errors.
     fn write_clipboard(&mut self, text: &str) -> Result<ClipboardRoute, String> {
-        if self.clipboard.is_none() {
-            match arboard::Clipboard::new() {
-                Ok(clipboard) => self.clipboard = Some(clipboard),
-                Err(_) => return write_osc52_clipboard(text).map(|()| ClipboardRoute::Terminal),
+        let terminal = match std::env::var("OPERIT_TUI_CLIPBOARD") {
+            Ok(mode) => match mode.as_str() {
+                "terminal" => true,
+                "platform" => false,
+                _ => return Err("OPERIT_TUI_CLIPBOARD must be terminal or platform".into()),
+            },
+            Err(std::env::VarError::NotPresent) => {
+                std::env::var_os("SSH_CONNECTION").is_some()
+                    || std::env::var_os("SSH_TTY").is_some()
             }
+            Err(error) => return Err(error.to_string()),
+        };
+        if terminal {
+            write_osc52_clipboard(text)?;
+            return Ok(ClipboardRoute::Terminal);
+        }
+        if self.clipboard.is_none() {
+            self.clipboard = Some(arboard::Clipboard::new().map_err(|error| error.to_string())?);
         }
         let Some(clipboard) = self.clipboard.as_mut() else {
             return Err("clipboard unavailable".to_string());
         };
-        match clipboard.set_text(text.to_string()) {
-            Ok(()) => Ok(ClipboardRoute::Platform),
-            Err(_) => write_osc52_clipboard(text).map(|()| ClipboardRoute::Terminal),
-        }
+        clipboard.set_text(text.to_string()).map_err(|error| error.to_string())?;
+        Ok(ClipboardRoute::Platform)
     }
 
     /// Snapshots the topmost popup's rendered cells and paints the live selection
@@ -3093,7 +3080,7 @@ impl OperitTui {
                 self.resume_previous_chat().await?;
             }
             "language" => {
-                self.handle_language_command(&parts[1..])?;
+                self.handle_language_command(&parts[1..]).await?;
             }
             "network" => {
                 if let Err(error) = self.handle_network_command(&parts[1..]).await {
@@ -3257,7 +3244,7 @@ impl OperitTui {
                 self.network_audit_popup().await?;
             }
             Some("doctor") if args.len() == 1 => {
-                self.network_doctor_popup()?;
+                self.network_doctor_popup().await?;
             }
             Some("devices") if args.len() == 1 => {
                 self.open_device_manager().await;
@@ -4213,7 +4200,8 @@ impl OperitTui {
         }
     }
 
-    fn handle_language_command(&mut self, args: &[String]) -> Result<(), String> {
+    /// Reads or saves the gateway-owned language preference for this frontend.
+    async fn handle_language_command(&mut self, args: &[String]) -> Result<(), String> {
         match args.first().map(String::as_str) {
             None | Some("status") => {
                 self.status_message = self.text().language_status(self.language);
@@ -4226,8 +4214,9 @@ impl OperitTui {
             Some(value) => {
                 let language = TuiLanguage::from_language_code(value)
                     .map_err(|_| self.text().unsupported_language(value))?;
-                // Attached mode has no local storage host: the language applies
-                // for this session and is not persisted to preferences.
+                self.core.preferences_user_preferences_manager()
+                    .saveAppLanguage(language.code().to_string()).await
+                    .map_err(|error| error.to_string())?;
                 self.language = language;
                 self.transcript_render_cache.clear();
                 self.status_message = self.text().language_updated(language);
@@ -4399,14 +4388,13 @@ impl OperitTui {
     /// Runs the read-only shared-Space doctor and lists its report, including
     /// the reconciliation counters. Repair stays a CLI action
     /// (`operit2 cli link doctor --repair`); the TUI only observes health.
-    fn network_doctor_popup(&mut self) -> Result<(), String> {
-        // Space diagnosis reads the local stores directly; the attached TUI
-        // has no local core, so the popup reports the limitation explicitly.
-        // Run `operit2 cli link doctor` against the gateway instead.
-        Err(format!(
-            "{}: unavailable while attached to the gateway; run 'operit2 cli link doctor' instead",
-            self.text().network_doctor_title()
-        ))
+    async fn network_doctor_popup(&mut self) -> Result<(), String> {
+        let output = crate::gateway::owner_link_command(&["doctor".into()], true).await
+            .ok_or("The identity gateway is not running")??;
+        let report: SpaceHealthReport = serde_json::from_str(&output).map_err(|error| error.to_string())?;
+        let lines = space_health_report_lines(self.text(), &report);
+        self.open_list_popup(self.text().network_doctor_title().to_string(), lines);
+        Ok(())
     }
 
     /// Opens the network hub: the persistent `/network` panel answering
@@ -4427,7 +4415,7 @@ impl OperitTui {
             blocked: BTreeSet::new(),
             selected: 0,
         });
-        self.refresh_network_hub();
+        self.refresh_network_hub().await;
     }
 
     /// Re-pulls every hub snapshot, keeping the selection on the same row.
@@ -4605,7 +4593,7 @@ impl OperitTui {
                 }
             }
             KeyCode::Char('h') | KeyCode::Char('H') => {
-                if let Err(error) = self.network_doctor_popup() {
+                if let Err(error) = self.network_doctor_popup().await {
                     self.status_message = error;
                 }
             }
@@ -5703,7 +5691,7 @@ impl OperitTui {
                     }
                     Err(error) => self.status_message = status_error_line(&error),
                 }
-                self.refresh_network_hub();
+                self.refresh_network_hub().await;
             }
             KeyCode::Char('n') | KeyCode::Char('N') | KeyCode::Esc => {
                 self.unpair_confirm = None;
@@ -6057,7 +6045,7 @@ impl OperitTui {
             match event.propertyName.as_str() {
                 "currentChatIdFlow" => {
                     if let Some(value) =
-                        self.decode_state_flow_resilient::<Option<String>>(&event).await?
+                        self.core.decodeStateFlowEvent::<Option<String>>(&event)?
                     {
                         if self.current_chat_id_cache != value {
                             self.current_chat_id_cache = value;
@@ -6068,7 +6056,7 @@ impl OperitTui {
                 "chatMessagesFlow" => {
                     if self.core.isActiveMainChatMessagesEvent(&event) {
                         if let Some(value) =
-                            self.decode_state_flow_resilient::<Vec<ChatMessage>>(&event).await?
+                            self.core.decodeStateFlowEvent::<Vec<ChatMessage>>(&event)?
                         {
                             let streamIds = value
                                 .iter()
@@ -6110,12 +6098,9 @@ impl OperitTui {
                     }
                 }
                 "chatStateFlow" => {
-                    // Any event on this flow proves the stream forwards; the
-                    // watch-stall self-heal keys off this.
-                    self.state_flow_seen_since_reopen = true;
                     if self.core.isActiveMainChatStateEvent(&event) {
                         if let Some(value) =
-                            self.decode_state_flow_resilient::<ChatState>(&event).await?
+                            self.core.decodeStateFlowEvent::<ChatState>(&event)?
                         {
                             self.apply_chat_state(value);
                         }
@@ -6123,7 +6108,7 @@ impl OperitTui {
                 }
                 "chatHistoriesFlow" => {
                     if let Some(value) =
-                        self.decode_state_flow_resilient::<Vec<ChatHistory>>(&event).await?
+                        self.core.decodeStateFlowEvent::<Vec<ChatHistory>>(&event)?
                     {
                         self.chats = chat_histories_to_list(value);
                         if let Some(chat_id) = self.current_chat_id_cache.clone() {
@@ -6133,7 +6118,7 @@ impl OperitTui {
                 }
                 "currentWindowSizeFlow" => {
                     if let Some(value) =
-                        self.decode_state_flow_resilient::<i64>(&event).await?
+                        self.core.decodeStateFlowEvent::<i64>(&event)?
                     {
                         self.current_window_size_cache = value;
                     }
@@ -6145,24 +6130,6 @@ impl OperitTui {
                 }
             }
         }
-        if self.state_flow_resync_needed {
-            self.state_flow_resync_needed = false;
-            AppLogger::w(
-                "TuiStreamTrace",
-                "state_flow base missing; re-subscribing main chat watches",
-            );
-            if let Err(error) = self
-                .core
-                .reopen_main_chat_watches(self.current_chat_id_cache.clone())
-                .await
-            {
-                // The next reconnect tick retries through ensure_gateway_connection.
-                self.state_flow_resync_needed = true;
-                return Err(error.to_string());
-            }
-            self.state_flow_reopened_at = Some(Instant::now());
-            self.state_flow_seen_since_reopen = false;
-        }
         if should_refresh_messages {
             self.refresh_current_messages_for_cached_chat().await?;
             should_sync_content_streams = false;
@@ -6171,27 +6138,6 @@ impl OperitTui {
             self.sync_content_stream_watches().await?;
         }
         Ok(())
-    }
-
-    /// Decodes one StateFlow event, tolerating a delta whose complete base was
-    /// lost (for example after a gateway-side stream interruption): the event
-    /// is skipped and the watches are re-subscribed for a fresh snapshot
-    /// instead of surfacing a fatal error to the terminal loop.
-    async fn decode_state_flow_resilient<T: serde::de::DeserializeOwned>(
-        &mut self,
-        event: &operit_link::CoreEvent,
-    ) -> Result<Option<T>, String> {
-        match self.core.decodeStateFlowEvent::<T>(event) {
-            Ok(value) => Ok(value),
-            Err(error) => {
-                if error.starts_with(super::link_proxy_rs::STATE_FLOW_BASE_MISSING_PREFIX) {
-                    self.state_flow_resync_needed = true;
-                    Ok(None)
-                } else {
-                    Err(error)
-                }
-            }
-        }
     }
 
     /// Synchronizes active embedded content streams with the current TUI message cache.

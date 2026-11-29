@@ -53,9 +53,7 @@ use i18n::TuiLanguage;
 use link_proxy_rs::tui_core;
 use network_control::TuiNetworkControl;
 use operit_node_runtime::NodeServices::{DiscoveredPeer, PairingPrompt, PeerTransport};
-use operit_node_runtime::RuntimeRemoteLinkService::{RuntimeRemoteLinkService, SpaceJoinRequest};
-use operit_node_runtime::RuntimePeerService::RuntimePeerService;
-use operit_core_application::CoreApplication;
+use operit_node_runtime::RuntimeRemoteLinkService::SpaceJoinRequest;
 use operit_util::AppLogger::AppLogger;
 use operit_util::GithubReleaseUtil::{FullUpdateStatus, GithubReleaseUtil};
 use std::fs;
@@ -78,6 +76,7 @@ struct TuiLinkStartupArgs {
 }
 
 /// Returns the control-channel spelling for one peer transport.
+/// Returns the control argument spelling for a listener transport.
 fn transport_spelling(transport: &PeerTransport) -> &'static str {
     match transport {
         PeerTransport::Http => "http",
@@ -85,24 +84,19 @@ fn transport_spelling(transport: &PeerTransport) -> &'static str {
         PeerTransport::Tcp => "tcp",
         PeerTransport::Serial => "serial",
         PeerTransport::Bluetooth => "bluetooth",
+        PeerTransport::Relay => "relay",
     }
 }
 
-/// Runs the local TUI directly against the local Core after completing setup.
+/// Starts the identity gateway and runs its TUI client with local frontend hosts.
 pub(crate) async fn run_tui_command(args: &[String]) -> Result<(), String> {
     if args.iter().any(|arg| arg == "--help" || arg == "-h") {
         println!("{}", tui_usage_text());
         return Ok(());
     }
     let (shell_args, link_args) = parse_tui_startup_args(args)?;
-    // The generated client layer schedules its pumps through the default
-    // scheduler static; attached mode has no HostManager, so install the
-    // native scheduler directly (the same host the transport fixture uses).
-    operit_host_api::HostManager::setDefaultHostRuntimeTaskSchedulerHost(Arc::new(
-        operit_host_native_scheduler::NativeHostRuntimeTaskSchedulerHost::new(),
-    ));
-    // cli/tui 与 core 彻底分离：TUI 是 identity gateway 的客户端。gateway 未
-    // 运行时先自动拉起（继承监听与 join 参数）；退出只断开附着，从不停止它。
+    crate::bootstrap::install_cli_client_scheduler();
+    // The gateway owns the identity Core; the frontend retains only local UI hosts.
     let mut gateway_args: Vec<String> = Vec::new();
     if link_args.noListen {
         gateway_args.push("--no-listen".to_string());
@@ -130,10 +124,17 @@ pub(crate) async fn run_tui_command(args: &[String]) -> Result<(), String> {
         .map(|pid| pid.to_string())
         .unwrap_or_else(|| "?".to_string());
     println!("core: attached to gateway (pid {gateway_pid})");
-    let language = TuiLanguage::from_environment();
     let (toast_sender, toast_receiver) = mpsc::channel::<String>();
     let (network_event_sender, network_event_receiver) = mpsc::channel::<NetworkUiEvent>();
-    let mut core = tui_core(CliCoreBackend::Remote(client.clone()), None);
+    let frontend_host = crate::bootstrap::create_cli_host_manager()
+        .withToastHost(tui_toast_host(toast_sender));
+    operit_host_api::HostManager::setDefaultHttpHost(
+        frontend_host.httpHost.clone().ok_or("TUI HTTP host is not configured")?,
+    );
+    let mut core = tui_core(CliCoreBackend::Remote(client.clone()), Some(frontend_host.clone()));
+    let saved_language = core.preferences_user_preferences_manager().getCurrentLanguage()
+        .await.map_err(|error| error.to_string())?;
+    let language = TuiLanguage::from_saved_language(&frontend_host, &saved_language)?;
     let existing_chat_id = if let Some(chat_id) = &shell_args.chatId { Some(chat_id.clone()) }
         else if shell_args.resume {
             let chats = core.chat_runtime_holder_main().chatHistoriesFlowSnapshot().await.map_err(|error| error.to_string())?;
@@ -149,14 +150,8 @@ pub(crate) async fn run_tui_command(args: &[String]) -> Result<(), String> {
     let initial_chat_id = result.get("chatId").and_then(serde_json::Value::as_str)
         .ok_or_else(|| "chat initialization did not return a chatId".to_string())?.to_string();
     let startup_install_prompt = build_startup_install_prompt()?;
-    // 应用内更新走本地宿主网络栈；附着模式显式跳过（更新仍由本地进程负责，
-    // 停止 gateway 后执行 `operit2 cli update`）。
-    let startup_update_prompt = if shell_args.updateCurrentVersion.is_some() {
-        println!("update prompt skipped in gateway-attached mode");
-        None
-    } else {
-        None
-    };
+    let startup_update_prompt =
+        build_startup_update_prompt(shell_args.updateCurrentVersion.as_deref()).await?;
     let startup_workspace_prompt_path = if shell_args.chatId.is_none() && !shell_args.resume {
         Some(
             std::env::current_dir()
@@ -172,6 +167,7 @@ pub(crate) async fn run_tui_command(args: &[String]) -> Result<(), String> {
         core,
         network_control,
         shell_args,
+        gateway_args,
         initial_chat_id,
         language,
         startup_install_prompt,
@@ -182,15 +178,12 @@ pub(crate) async fn run_tui_command(args: &[String]) -> Result<(), String> {
         network_event_sender.clone(),
     )
     .await?;
-    // Attached mode crosses the gateway control channel, so no in-process
-    // monitors or LocalSet are needed here; the terminal loop runs directly.
-    // The network hub still fetches on demand through the remote surface;
-    // live peer-change push events are not part of the attached slice yet.
-    // Attached clients return !Send proxy futures; keep the terminal loop on
-    // a LocalSet so in-flight spawns (e.g. peer discovery) stay on one thread.
+    // Generated proxy futures and peer monitors share the frontend local executor.
     let result = tokio::task::LocalSet::new()
         .run_until(async move {
+            tui.start_network_monitors();
             let result = tui.run().await;
+            tui.stop_network_monitors();
             drop(tui);
             result
         })
@@ -207,37 +200,10 @@ pub(crate) enum NetworkUiEvent {
     /// Snapshots fetched in the background after peer changes or a settled join.
     Snapshot {
         prompts: Vec<PairingPrompt>,
-        requests: Option<Vec<SpaceJoinRequest>>,
+        requests: Vec<SpaceJoinRequest>,
     },
     /// A background LAN scan finished; the candidate list opens on the loop.
     DiscoveryFinished(Result<Vec<DiscoveredPeer>, String>),
-}
-
-/// Fetches change-triggered snapshots off the terminal loop. Peer futures are
-/// not Send, so this watcher shares the local executor with the join monitor.
-fn spawn_network_ui_events(
-    peers: Arc<dyn RuntimePeerService>,
-    network: RuntimeRemoteLinkService,
-    events: mpsc::Sender<NetworkUiEvent>,
-) -> tokio::task::JoinHandle<()> {
-    tokio::task::spawn_local(async move {
-        let mut changes = peers.subscribePeerChanges();
-        loop {
-            match changes.recv().await {
-                Ok(()) => {}
-                // A lagged receiver recovers on the next recv; only a stopped
-                // peer service ends the watcher.
-                Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => {}
-                Err(tokio::sync::broadcast::error::RecvError::Closed) => break,
-            }
-            if events
-                .send(outgoing_joins::network_snapshot(&network).await)
-                .is_err()
-            {
-                break;
-            }
-        }
-    })
 }
 
 /// Creates the toast host that feeds the active TUI event loop.
@@ -294,84 +260,7 @@ fn parse_tui_startup_args(args: &[String]) -> Result<(ShellArgs, TuiLinkStartupA
     Ok((shell_args, link_args))
 }
 
-/// Starts inbound listeners the way desktop startup does: the saved listener
-/// config applies on every launch, and `--link-listen` replaces it before
-/// starting. Only the explicit flag can fail the launch; automatic startup
-/// degrades to a status warning so a busy port or a second instance never
-/// blocks the terminal. `--no-listen` keeps the session dial-out only.
-async fn start_tui_listeners(
-    core_application: &CoreApplication,
-    link_args: &TuiLinkStartupArgs,
-    toast_sender: &mpsc::Sender<String>,
-) -> Result<(), String> {
-    if link_args.noListen {
-        return Ok(());
-    }
-    let services = core_application.accessServices();
-    let explicit = !link_args.listen.is_empty();
-    let transports = if explicit {
-        let mut config = services.localHostConfig()?.ok_or("Node listener preferences are not initialized")?;
-        config.transports = link_args.listen.clone();
-        config.updatedAt = operit_host_api::TimeUtils::currentTimeMillis();
-        services.saveLocalHostConfig(config)?;
-        link_args.listen.clone()
-    } else {
-        let Some(config) = services.localHostConfig()? else {
-            return Ok(());
-        };
-        let capabilities = services.listenerCapabilities()?;
-        saved_listener_transports(&config.transports, &capabilities.transports)
-    };
-    if transports.is_empty() && services.localHostConfig()?.is_none_or(|config| config.discovery.is_none()) && services.relayServer()?.is_empty() {
-        return Ok(());
-    }
-    match services.startListening(transports).await {
-        Ok(()) => Ok(()),
-        Err(error) if explicit => Err(error),
-        Err(error) => {
-            AppLogger::w(
-                "TuiListener",
-                &format!("automatic listener start failed: {error}"),
-            );
-            let _ = toast_sender.send(format!("listener start failed: {error}"));
-            Ok(())
-        }
-    }
-}
-
-/// Keeps saved transports this Host can actually open, in saved order and
-/// without duplicates; unsupported spellings are dropped like desktop startup.
-fn saved_listener_transports(
-    saved: &[PeerTransport],
-    supported: &[PeerTransport],
-) -> Vec<PeerTransport> {
-    let mut transports = Vec::new();
-    for transport in saved {
-        if supported.contains(transport) && !transports.contains(transport) {
-            transports.push(*transport);
-        }
-    }
-    transports
-}
-
-/// Joins configured paired device spaces inside the TUI Core process.
-async fn join_tui_paired_nodes(
-    core_application: &CoreApplication,
-    link_args: &TuiLinkStartupArgs,
-) -> Result<(), String> {
-    let service = core_application.accessServices();
-    for nodeId in &link_args.joinNodes {
-        let space = service.joinPairedDeviceSpace(nodeId.clone()).await?;
-        println!(
-            "tui link joined node={} space={} members={}",
-            nodeId,
-            space.spaceName,
-            space.members.len()
-        );
-    }
-    Ok(())
-}
-
+/// Builds the first-run installation prompt for this frontend.
 fn build_startup_install_prompt() -> Result<Option<StartupInstallPrompt>, String> {
     if crate::cli::cli_is_installed()? {
         return Ok(None);
@@ -478,23 +367,4 @@ mod tests {
         );
     }
 
-    #[test]
-    fn saved_transports_keep_saved_order_and_drop_unsupported() {
-        let saved = [
-            PeerTransport::Tcp,
-            PeerTransport::Bluetooth,
-            PeerTransport::Http,
-            PeerTransport::Tcp,
-        ];
-        let supported = [
-            PeerTransport::Http,
-            PeerTransport::WebSocket,
-            PeerTransport::Tcp,
-        ];
-        assert_eq!(
-            saved_listener_transports(&saved, &supported),
-            vec![PeerTransport::Tcp, PeerTransport::Http]
-        );
-        assert!(saved_listener_transports(&[], &supported).is_empty());
-    }
 }

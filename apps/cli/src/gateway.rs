@@ -142,8 +142,9 @@ impl GatewayPaths {
 
 /// Records the manual-stop intent so attached TUIs pause their auto-restart
 /// supervisor until a gateway becomes owner again.
-fn write_manual_stop_marker(paths: &GatewayPaths) {
-    let _ = fs::write(&paths.stop_marker_path, std::process::id().to_string());
+fn write_manual_stop_marker(paths: &GatewayPaths) -> Result<(), String> {
+    fs::write(&paths.stop_marker_path, std::process::id().to_string())
+        .map_err(|error| format!("cannot record gateway stop: {error}"))
 }
 
 /// Clears the manual-stop intent; called when a gateway becomes owner.
@@ -317,14 +318,10 @@ impl ControlResponse {
     }
 
     /// Builds a response carrying one typed Link payload.
-    fn typed(payload: serde_json::Value) -> Self {
-        Self {
-            ok: true,
-            stdout: None,
-            stderr: None,
-            status: None,
-            error: None,
-            payload: Some(payload),
+    fn typed(payload: impl serde::Serialize) -> Self {
+        match serde_json::to_value(payload) {
+            Ok(payload) => Self { payload: Some(payload), ..Self::ok() },
+            Err(error) => Self::error(format!("control payload serialization failed: {error}")),
         }
     }
 
@@ -577,6 +574,9 @@ async fn handle_request(
             if status.mode == "tui" {
                 return ControlResponse::error("the TUI owns this identity; quit it from the TUI");
             }
+            let result = GatewayPaths::for_active_identity()
+                .and_then(|paths| write_manual_stop_marker(&paths));
+            if let Err(error) = result { return ControlResponse::error(error); }
             shutdown.send_replace(true);
             ControlResponse::ok()
         }
@@ -617,9 +617,7 @@ async fn handle_request(
                 Err(response) => return response,
             };
             let mut shared = SharedLocalCore(client);
-            ControlResponse::typed(
-                serde_json::to_value(shared.call(request).await).unwrap_or(serde_json::Value::Null),
-            )
+            ControlResponse::typed(shared.call(request).await)
         }
         "proxy-watch-snapshot" => {
             commands.fetch_add(1, Ordering::Relaxed);
@@ -629,9 +627,7 @@ async fn handle_request(
             };
             let mut shared = SharedLocalCore(client);
             match shared.watchSnapshot(request).await {
-                Ok(event) => ControlResponse::typed(
-                    serde_json::to_value(event).unwrap_or(serde_json::Value::Null),
-                ),
+                Ok(event) => ControlResponse::typed(event),
                 Err(error) => ControlResponse::error(error.to_string()),
             }
         }
@@ -727,10 +723,7 @@ async fn serve_proxy_watch(
             }
             event = events.recv() => match event {
                 Some(event) => {
-                    let frame = ControlResponse::typed(
-                        serde_json::to_value(ProxyWatchFrame::item(event))
-                            .unwrap_or(serde_json::Value::Null),
-                    );
+                    let frame = ControlResponse::typed(ProxyWatchFrame::item(event));
                     if write_control_frame(&mut write_half, &frame).await.is_err() {
                         return;
                     }
@@ -932,12 +925,12 @@ impl GatewayCoreLinkClient {
     }
 
     /// Opens one watch stream connection and waits for its open acknowledgement.
-    async fn connect_watch(&self, watch: &CoreWatchRequest) -> Result<ControlStream, CoreLinkError> {
+    async fn connect_watch(&self, watch: &CoreWatchRequest) -> Result<BufReader<ControlStream>, CoreLinkError> {
         Self::open_stream(&self.socket_path, "proxy-watch-open", watch).await
     }
 
     /// Opens one push stream connection and waits for its open acknowledgement.
-    async fn connect_push(&self, push: &CorePushRequest) -> Result<ControlStream, CoreLinkError> {
+    async fn connect_push(&self, push: &CorePushRequest) -> Result<BufReader<ControlStream>, CoreLinkError> {
         Self::open_stream(&self.socket_path, "proxy-push-open", push).await
     }
 
@@ -946,7 +939,7 @@ impl GatewayCoreLinkClient {
         socket_path: &Path,
         op: &str,
         payload: &impl serde::Serialize,
-    ) -> Result<ControlStream, CoreLinkError> {
+    ) -> Result<BufReader<ControlStream>, CoreLinkError> {
         let mut stream = GatewayHost::connect(socket_path)
             .await
             .map_err(|error| CoreLinkError::new("GATEWAY_TRANSPORT", error.to_string()))?;
@@ -967,30 +960,36 @@ impl GatewayCoreLinkClient {
         if let Err(error) = write.await {
             return Err(CoreLinkError::new("GATEWAY_TRANSPORT", error.to_string()));
         }
-        let mut reader = BufReader::new(&mut stream);
-        let mut line = String::new();
-        let read = tokio::time::timeout(Duration::from_secs(30), reader.read_line(&mut line))
-            .await
-            .map_err(|_| CoreLinkError::new("GATEWAY_TRANSPORT", "stream open timed out"))?
-            .map_err(|error| CoreLinkError::new("GATEWAY_TRANSPORT", error.to_string()))?;
-        if read == 0 {
-            return Err(CoreLinkError::new(
-                "GATEWAY_TRANSPORT",
-                "stream connection closed without an acknowledgement",
-            ));
-        }
-        let response: ControlResponse = serde_json::from_str(line.trim())
-            .map_err(|error| CoreLinkError::new("GATEWAY_TRANSPORT", format!("invalid open ack: {error}")))?;
-        if !response.ok {
-            return Err(CoreLinkError::new(
-                "GATEWAY_TRANSPORT",
-                response
-                    .error
-                    .unwrap_or_else(|| "stream was refused".to_string()),
-            ));
-        }
-        Ok(stream)
+        read_stream_open(BufReader::new(stream)).await
     }
+}
+
+/// Retains bytes read beyond the acknowledgement for the following watch or push frames.
+async fn read_stream_open<S: tokio::io::AsyncRead + Unpin>(
+    mut reader: BufReader<S>,
+) -> Result<BufReader<S>, CoreLinkError> {
+    let response = tokio::time::timeout(Duration::from_secs(30), read_control_response(&mut reader))
+        .await
+        .map_err(|_| CoreLinkError::new("GATEWAY_TRANSPORT", "stream open timed out"))?
+        .map_err(|error| CoreLinkError::new("GATEWAY_TRANSPORT", error))?;
+    if !response.ok {
+        return Err(CoreLinkError::new(
+            "GATEWAY_TRANSPORT",
+            response.error.unwrap_or_else(|| "stream was refused".to_string()),
+        ));
+    }
+    if response.payload != Some(serde_json::json!({ "kind": "open" })) {
+        return Err(CoreLinkError::new("GATEWAY_TRANSPORT", "invalid stream open acknowledgement"));
+    }
+    Ok(reader)
+}
+
+/// Reads one complete, bounded control response without discarding subsequent frames.
+async fn read_control_response(
+    reader: &mut (impl tokio::io::AsyncBufRead + Unpin),
+) -> Result<ControlResponse, String> {
+    let bytes = read_command_frame(reader).await?;
+    serde_json::from_slice(&bytes).map_err(|error| format!("invalid control response: {error}"))
 }
 
 #[async_trait(?Send)]
@@ -1030,56 +1029,38 @@ impl CoreLinkClient for GatewayCoreLinkClient {
         &mut self,
         request: CorePushRequest,
     ) -> Result<Box<dyn CoreLinkPushSession>, CoreLinkError> {
-        let stream = self.connect_push(&request).await?;
-        let (read_half, write_half) = tokio::io::split(stream);
-        Ok(Box::new(GatewayPushSession {
-            read_half: BufReader::new(read_half),
-            write_half,
-        }))
+        Ok(Box::new(GatewayPushSession { stream: self.connect_push(&request).await? }))
     }
 }
 
 /// Pumps watch frames from the gateway into the consumer's event stream.
-async fn pump_gateway_watch(
-    stream: ControlStream,
+async fn pump_gateway_watch<S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin>(
+    mut reader: BufReader<S>,
     sender: tokio::sync::mpsc::UnboundedSender<CoreEvent>,
     mut cancel_receiver: tokio::sync::watch::Receiver<bool>,
 ) {
-    let (read_half, mut write_half) = tokio::io::split(stream);
-    let mut reader = BufReader::new(read_half);
-    let mut line = String::new();
     loop {
         tokio::select! {
             biased;
             _ = cancel_receiver.changed() => {
                 let close = "{\"op\":\"proxy-watch-close\"}\n";
-                let _ = write_half.write_all(close.as_bytes()).await;
-                let _ = write_half.flush().await;
+                let _ = reader.get_mut().write_all(close.as_bytes()).await;
+                let _ = reader.get_mut().flush().await;
                 return;
             }
-            read = reader.read_line(&mut line) => match read {
-                Ok(0) | Err(_) => return,
-                Ok(_) => {
-                    let parsed: Result<ControlResponse, _> = serde_json::from_str(line.trim());
-                    line.clear();
-                    let event = match parsed {
-                        Ok(response) if !response.ok => return,
-                        Ok(response) => match serde_json::from_value::<ProxyWatchFrame>(
-                            response.payload.unwrap_or(serde_json::Value::Null),
-                        ) {
-                            Ok(ProxyWatchFrame { event: Some(event), .. }) => Some(event),
-                            _ => None,
-                        },
-                        Err(_) => None,
-                    };
-                    match event {
-                        Some(event) => {
-                            if sender.send(event).is_err() {
-                                return;
-                            }
-                        }
-                        None => return,
-                    }
+            response = read_control_response(&mut reader) => {
+                let event = match response {
+                    Ok(response) if !response.ok => return,
+                    Ok(response) => match serde_json::from_value::<ProxyWatchFrame>(
+                        response.payload.unwrap_or(serde_json::Value::Null),
+                    ) {
+                        Ok(ProxyWatchFrame { event: Some(event), .. }) => event,
+                        _ => return,
+                    },
+                    Err(_) => return,
+                };
+                if sender.send(event).is_err() {
+                    return;
                 }
             }
         }
@@ -1088,8 +1069,7 @@ async fn pump_gateway_watch(
 
 /// One client-owned push session carried by a dedicated gateway connection.
 struct GatewayPushSession {
-    read_half: BufReader<tokio::io::ReadHalf<ControlStream>>,
-    write_half: tokio::io::WriteHalf<ControlStream>,
+    stream: BufReader<ControlStream>,
 }
 
 /// Maps a push acknowledgement payload into a link result.
@@ -1117,28 +1097,16 @@ impl CoreLinkPushSession for GatewayPushSession {
         .map_err(|error| CoreLinkError::new("GATEWAY_TRANSPORT", error.to_string()))?;
         let mut text = frame;
         text.push('\n');
-        self.write_half
+        self.stream.get_mut()
             .write_all(text.as_bytes())
             .await
             .map_err(|error| CoreLinkError::new("GATEWAY_TRANSPORT", error.to_string()))?;
-        self.write_half
+        self.stream.get_mut()
             .flush()
             .await
             .map_err(|error| CoreLinkError::new("GATEWAY_TRANSPORT", error.to_string()))?;
-        let mut line = String::new();
-        let read = self
-            .read_half
-            .read_line(&mut line)
-            .await
-            .map_err(|error| CoreLinkError::new("GATEWAY_TRANSPORT", error.to_string()))?;
-        if read == 0 {
-            return Err(CoreLinkError::new(
-                "GATEWAY_TRANSPORT",
-                "push connection closed before acknowledgement",
-            ));
-        }
-        let response: ControlResponse = serde_json::from_str(line.trim())
-            .map_err(|error| CoreLinkError::new("GATEWAY_TRANSPORT", format!("invalid ack: {error}")))?;
+        let response = read_control_response(&mut self.stream).await
+            .map_err(|error| CoreLinkError::new("GATEWAY_TRANSPORT", error))?;
         if !response.ok {
             return Err(CoreLinkError::new(
                 "GATEWAY_TRANSPORT",
@@ -1158,26 +1126,17 @@ impl CoreLinkPushSession for GatewayPushSession {
         let mut text = frame;
         text.push('\n');
         session
-            .write_half
+            .stream.get_mut()
             .write_all(text.as_bytes())
             .await
             .map_err(|error| CoreLinkError::new("GATEWAY_TRANSPORT", error.to_string()))?;
         session
-            .write_half
+            .stream.get_mut()
             .flush()
             .await
             .map_err(|error| CoreLinkError::new("GATEWAY_TRANSPORT", error.to_string()))?;
-        let mut line = String::new();
-        let read = session
-            .read_half
-            .read_line(&mut line)
-            .await
-            .map_err(|error| CoreLinkError::new("GATEWAY_TRANSPORT", error.to_string()))?;
-        if read == 0 {
-            return Ok(());
-        }
-        let response: ControlResponse = serde_json::from_str(line.trim())
-            .map_err(|error| CoreLinkError::new("GATEWAY_TRANSPORT", format!("invalid close: {error}")))?;
+        let response = read_control_response(&mut session.stream).await
+            .map_err(|error| CoreLinkError::new("GATEWAY_TRANSPORT", error))?;
         if !response.ok {
             return Err(CoreLinkError::new(
                 "GATEWAY_TRANSPORT",
@@ -1813,6 +1772,7 @@ async fn start_listeners(
         && services
             .localHostConfig()?
             .is_none_or(|config| config.discovery.is_none())
+        && services.relayServer()?.is_empty()
     {
         return Ok(());
     }
@@ -2015,9 +1975,7 @@ async fn stop_command(json: bool) -> Result<(), String> {
             .error
             .unwrap_or_else(|| "shutdown request failed".to_string()));
     }
-    // The shutdown was accepted: record the manual-stop intent so attached
-    // TUIs stand down instead of resurrecting the gateway mid-wait.
-    write_manual_stop_marker(&paths);
+    // The owner persisted its stop intent before closing any client watches.
     let deadline = Instant::now() + Duration::from_secs(20);
     while owner_lock_held(&paths) {
         if let Ok(Some(new_status)) = query_status_at(&paths).await {
@@ -2122,6 +2080,54 @@ fn now_millis() -> u64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A coalesced acknowledgement, snapshot and delta all reach the watch consumer in order.
+    #[tokio::test]
+    async fn gateway_watch_preserves_frames_buffered_with_open_ack() {
+        let snapshot = CoreEvent {
+            requestId: Some(CoreRequestId::new("watch")),
+            target: "chat".into(),
+            propertyName: "chatStateFlow".into(),
+            kind: operit_link::CoreEventKind::Snapshot,
+            value: CoreValue::String("initial".into()),
+        };
+        let mut delta = snapshot.clone();
+        delta.kind = operit_link::CoreEventKind::Delta;
+        delta.value = CoreValue::String("changed".into());
+        let mut packet = Vec::new();
+        write_control_frame(&mut packet, &ControlResponse::typed(serde_json::json!({"kind": "open"})))
+            .await.unwrap();
+        for event in [&snapshot, &delta] {
+            write_control_frame(&mut packet, &ControlResponse::typed(
+                serde_json::to_value(ProxyWatchFrame::item(event.clone())).unwrap(),
+            )).await.unwrap();
+        }
+        let (mut server, client) = tokio::io::duplex(packet.len() * 2);
+        server.write_all(&packet).await.unwrap();
+        let reader = read_stream_open(BufReader::new(client)).await.unwrap();
+        assert!(!reader.buffer().is_empty(), "the ack read must also buffer the following frames");
+        let (sender, mut receiver) = tokio::sync::mpsc::unbounded_channel();
+        let (cancel, cancelled) = watch::channel(false);
+        let pump = tokio::spawn(pump_gateway_watch(reader, sender, cancelled));
+        for expected in [snapshot, delta] {
+            let event = tokio::time::timeout(Duration::from_secs(1), receiver.recv()).await.unwrap();
+            assert_eq!(event, Some(expected));
+        }
+        cancel.send(true).unwrap();
+        pump.await.unwrap();
+        assert!(receiver.recv().await.is_none());
+        let mut close = String::new();
+        BufReader::new(server).read_line(&mut close).await.unwrap();
+        assert_eq!(close, "{\"op\":\"proxy-watch-close\"}\n");
+    }
+
+    /// A successful control response is not a stream-open acknowledgement by itself.
+    #[tokio::test]
+    async fn gateway_stream_open_rejects_missing_or_invalid_ack() {
+        for bytes in [b"{\"ok\":true}\n".as_slice(), b"{\"ok\":true,\"payload\":{\"kind\":\"closed\"}}\n", b""] {
+            assert!(read_stream_open(BufReader::new(bytes)).await.is_err());
+        }
+    }
 
     /// Streams a real progress frame before the final output becomes available.
     #[tokio::test]

@@ -21,7 +21,7 @@ mod error;
 mod host;
 mod mdns;
 mod rescue;
-#[cfg(test)]
+#[cfg(all(test, unix))]
 mod gateway_bench;
 #[cfg(test)]
 mod profile_migration_acceptance_tests;

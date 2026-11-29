@@ -12,15 +12,45 @@ pub(super) struct TuiNetworkControl {
 }
 
 impl TuiNetworkControl {
+    /// Retains the generated client transport for the identity gateway.
     pub(super) fn new(backend: GatewayCoreLinkClient) -> Self {
         Self { backend }
     }
+
+    /// Observes gateway-owned network flows and fetches snapshots off the terminal loop.
+    pub(super) fn spawn_changes(
+        &self,
+        events: std::sync::mpsc::Sender<crate::tui::NetworkUiEvent>,
+    ) -> tokio::task::JoinHandle<()> {
+        let network = self.clone();
+        tokio::task::spawn_local(async move {
+            let result: Result<(), String> = async {
+                let (sender, mut changes) = tokio::sync::mpsc::unbounded_channel();
+                GeneratedCoreProxy::new(network.backend.clone())
+                    .server_runtime_remote_link_service()
+                    .watchAllGeneratedStateFlows(sender).await
+                    .map_err(|error| error.to_string())?;
+                while changes.recv().await.is_some() {
+                    while changes.try_recv().is_ok() {}
+                    let (prompts, requests) = super::outgoing_joins::network_snapshot(&network).await?;
+                    if events.send(crate::tui::NetworkUiEvent::Snapshot { prompts, requests }).is_err() {
+                        break;
+                    }
+                }
+                Ok(())
+            }.await;
+            if let Err(error) = result {
+                operit_util::AppLogger::AppLogger::w("TuiNetwork", &error);
+            }
+        })
+    }
 }
 
-macro_rules! tui_network_methods_async {
+macro_rules! tui_network_methods {
     ($( $name:ident ( $( $pname:ident : $pty:ty ),* $(,)? ) -> $ret:ty ; )*) => {
         impl TuiNetworkControl {
             $(
+                /// Forwards this operation through the generated gateway proxy.
                 #[allow(non_snake_case)]
                 pub(super) async fn $name(&self, $($pname : $pty),*) -> Result<$ret, String> {
                     GeneratedCoreProxy::new(self.backend.clone())
@@ -34,24 +64,7 @@ macro_rules! tui_network_methods_async {
     };
 }
 
-macro_rules! tui_network_methods_sync {
-    ($( $name:ident ( $( $pname:ident : $pty:ty ),* $(,)? ) -> $ret:ty ; )*) => {
-        impl TuiNetworkControl {
-            $(
-                #[allow(non_snake_case)]
-                pub(super) async fn $name(&self, $($pname : $pty),*) -> Result<$ret, String> {
-                    GeneratedCoreProxy::new(self.backend.clone())
-                        .server_runtime_remote_link_service()
-                        .$name($($pname),*)
-                        .await
-                        .map_err(|error| error.to_string())
-                }
-            )*
-        }
-    };
-}
-
-tui_network_methods_async! {
+tui_network_methods! {
     discoverPeers(timeoutMs: u64) -> Vec<operit_node_runtime::NodeServices::DiscoveredPeer>;
     peerConnectionCode() -> String;
     startPairingFromCode(code: String) -> operit_node_runtime::NodeServices::PairedPeer;
@@ -76,7 +89,7 @@ tui_network_methods_async! {
     removePairedDevice(deviceId: String) -> ();
 }
 
-tui_network_methods_sync! {
+tui_network_methods! {
     inspectPeerConnectionCode(code: String) -> operit_node_runtime::NodeServices::PeerConnectionInfo;
     pairingPrompts() -> Vec<operit_node_runtime::NodeServices::PairingPrompt>;
     listenerCapabilities() -> operit_node_runtime::NodeServices::PeerListenerCapabilities;

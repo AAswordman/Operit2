@@ -65,6 +65,13 @@ pub(crate) fn create_cli_host_manager() -> HostManager {
         .withClipboardHost(Arc::new(console_clipboard))
 }
 
+/// Installs the Host scheduler used by generated clients without starting a Core.
+pub(crate) fn install_cli_client_scheduler() {
+    operit_host_api::HostManager::setDefaultHostRuntimeTaskSchedulerHost(Arc::new(
+        NativeHostRuntimeTaskSchedulerHost::new(),
+    ));
+}
+
 /// Returns the OS host name so CLI Cores on different machines stay distinguishable.
 #[allow(non_snake_case)]
 fn cliHostName() -> Option<String> {

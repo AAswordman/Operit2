@@ -8,16 +8,16 @@ use std::time::Duration;
 
 use futures_util::stream::{FuturesUnordered, Stream};
 use futures_util::{FutureExt, StreamExt};
-use operit_node_runtime::RuntimeRemoteLinkService::{
-    RuntimeRemoteLinkService, SpaceJoinRequest, SpaceJoinStatus,
-};
+use operit_node_runtime::RuntimeRemoteLinkService::{SpaceJoinRequest, SpaceJoinStatus};
 
 use crate::tui::NetworkUiEvent;
+use super::network_control::TuiNetworkControl;
 
 const OUTGOING_JOIN_REFRESH_INTERVAL: Duration = Duration::from_secs(5);
 
+/// Refreshes independent outgoing joins through the identity gateway.
 pub(super) fn spawn_outgoing_join_monitor(
-    network: RuntimeRemoteLinkService,
+    network: TuiNetworkControl,
     events: mpsc::Sender<NetworkUiEvent>,
 ) -> tokio::task::JoinHandle<()> {
     tokio::task::spawn_local(async move {
@@ -31,7 +31,10 @@ pub(super) fn spawn_outgoing_join_monitor(
         let list_network = network.clone();
         monitor_outgoing_joins(
             ticks,
-            move || list_network.outgoingDeviceSpaceJoins(),
+            move || {
+                let network = list_network.clone();
+                async move { network.outgoingDeviceSpaceJoins().await }
+            },
             move |id| {
                 let network = network.clone();
                 let events = events.clone();
@@ -51,7 +54,12 @@ pub(super) fn spawn_outgoing_join_monitor(
                     }
                     // Report the decision before fetching snapshots: even a
                     // slow reviewer must not delay the status or block the UI.
-                    let _ = events.send(network_snapshot(&network).await);
+                    match network_snapshot(&network).await {
+                        Ok((prompts, requests)) => {
+                            let _ = events.send(NetworkUiEvent::Snapshot { prompts, requests });
+                        }
+                        Err(error) => { operit_util::AppLogger::AppLogger::w("TuiNetwork", &error); }
+                    }
                 }
             },
         )
@@ -59,23 +67,27 @@ pub(super) fn spawn_outgoing_join_monitor(
     })
 }
 
-pub(super) async fn network_snapshot(network: &RuntimeRemoteLinkService) -> NetworkUiEvent {
-    let prompts = network.pairingPrompts().unwrap_or_default();
-    let requests = network.incomingDeviceSpaceJoins().await.ok();
-    NetworkUiEvent::Snapshot { prompts, requests }
+/// Reads current pairing and join state through generated Core calls.
+pub(super) async fn network_snapshot(
+    network: &TuiNetworkControl,
+) -> Result<(Vec<operit_node_runtime::NodeServices::PairingPrompt>, Vec<SpaceJoinRequest>), String> {
+    let prompts = network.pairingPrompts().await?;
+    let requests = network.incomingDeviceSpaceJoins().await?;
+    Ok((prompts, requests))
 }
 
 /// At most one refresh per request is in flight. Distinct requests are polled
 /// concurrently, so a live but unresponsive peer cannot hold up other joins.
 /// Dropping/aborting the monitor drops every pending future; ordinary ticks do
 /// not cancel RPCs or repeatedly enqueue copies of a stalled request.
-async fn monitor_outgoing_joins<Ticks, List, Refresh, RefreshFuture>(
+async fn monitor_outgoing_joins<Ticks, List, ListFuture, Refresh, RefreshFuture>(
     mut ticks: Ticks,
     mut list: List,
     mut refresh: Refresh,
 ) where
     Ticks: Stream<Item = ()> + Unpin,
-    List: FnMut() -> Result<Vec<SpaceJoinRequest>, String>,
+    List: FnMut() -> ListFuture,
+    ListFuture: Future<Output = Result<Vec<SpaceJoinRequest>, String>>,
     Refresh: FnMut(String) -> RefreshFuture,
     RefreshFuture: Future<Output = ()> + 'static,
 {
@@ -87,7 +99,7 @@ async fn monitor_outgoing_joins<Ticks, List, Refresh, RefreshFuture>(
                 if tick.is_none() {
                     return;
                 }
-                let Ok(requests) = list() else {
+                let Ok(requests) = list().await else {
                     continue;
                 };
                 for request in requests {
@@ -175,7 +187,7 @@ mod tests {
                 let (finished_sender, mut finished_receiver) = unbounded_channel();
                 let task = tokio::task::spawn_local(monitor_outgoing_joins(
                     ticks(tick_receiver),
-                    || {
+                    || async {
                         Ok(vec![
                             request("slow", SpaceJoinStatus::Pending),
                             request("fast", SpaceJoinStatus::Pending),
@@ -230,7 +242,7 @@ mod tests {
                     ticks(tick_receiver),
                     move || {
                         listed_sender.send(()).unwrap();
-                        Ok(vec![request("slow", SpaceJoinStatus::Pending)])
+                        std::future::ready(Ok(vec![request("slow", SpaceJoinStatus::Pending)]))
                     },
                     move |id| {
                         let guard = DropFlag(future_dropped.clone());
@@ -264,7 +276,7 @@ mod tests {
                 let (attempt_sender, mut attempt_receiver) = unbounded_channel();
                 let task = tokio::task::spawn_local(monitor_outgoing_joins(
                     ticks(tick_receiver),
-                    || Ok(vec![request("offline", SpaceJoinStatus::Pending)]),
+                    || async { Ok(vec![request("offline", SpaceJoinStatus::Pending)]) },
                     move |id| {
                         let attempt_sender = attempt_sender.clone();
                         async move {
@@ -304,7 +316,7 @@ mod tests {
                     ticks(tick_receiver),
                     move || {
                         listed_sender.send(()).unwrap();
-                        Ok(list_requests.borrow().clone())
+                        std::future::ready(Ok(list_requests.borrow().clone()))
                     },
                     move |id| {
                         let attempt_sender = attempt_sender.clone();
@@ -347,11 +359,11 @@ mod tests {
                     ticks(tick_receiver),
                     move || {
                         listed_sender.send(()).unwrap();
-                        if std::mem::take(&mut fail_once) {
+                        std::future::ready(if std::mem::take(&mut fail_once) {
                             Err("temporary store failure".to_string())
                         } else {
                             Ok(vec![request("join", SpaceJoinStatus::Pending)])
-                        }
+                        })
                     },
                     move |id| {
                         let attempt_sender = attempt_sender.clone();
@@ -378,7 +390,7 @@ mod tests {
                 let future_dropped = dropped.clone();
                 let task = tokio::task::spawn_local(monitor_outgoing_joins(
                     ticks(tick_receiver),
-                    || Ok(vec![request("slow", SpaceJoinStatus::Pending)]),
+                    || async { Ok(vec![request("slow", SpaceJoinStatus::Pending)]) },
                     move |_| {
                         let guard = DropFlag(future_dropped.clone());
                         started_sender.send(()).unwrap();

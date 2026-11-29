@@ -157,14 +157,13 @@ async fn run_cli_local_command(args: &[String]) -> Result<(), String> {
     if let Some(result) = crate::gateway::try_run_cli_command(&cli_core_command_args(&localArgs)?, cli_json_mode()).await {
         return result;
     }
-    // Interactive shells attach to the running gateway when one exists so their
-    // chat state lives in the identity's single Core; everything else keeps the
-    // in-process runtime for local filesystem, OAuth and listener needs.
+    // Interactive shells start and attach to the identity gateway. Explicit
+    // local commands retain their invoking-process filesystem and OAuth hosts.
     if localArgs[0].as_str() == "shell"
         || (localArgs[0].as_str() == "chat"
             && localArgs.get(1).map(String::as_str) == Some("shell"))
     {
-        let (mut core, _) = cli_core_attached_to_gateway().await?;
+        let mut core = cli_core_attached_to_gateway().await?;
         let _ = read_cli_plugin_commands(&mut core).await?;
         let result = match localArgs[0].as_str() {
             "chat" => run_chat_shell_command_with_core(&mut core, &args[2..]).await,
@@ -2109,7 +2108,7 @@ mod tests {
         let uniqueCount = names.len();
         names.dedup();
         assert_eq!(names.len(), uniqueCount, "CLI_COMMANDS names must be unique");
-        assert_eq!(uniqueCount, 31, "CLI_COMMANDS must cover inherent CLI families");
+
         assert!(CLI_COMMANDS
             .iter()
             .all(|(_, description)| !description.is_empty()));

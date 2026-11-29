@@ -15,8 +15,7 @@ use serde::de::DeserializeOwned;
 
 pub(super) struct TuiCore {
     proxy: GeneratedCoreProxy<CliCoreBackend>,
-    /// Present only when this process booted an in-process Core; attached
-    /// mode has no local host context.
+    /// Frontend Host context for local update downloads; chat storage belongs to the gateway.
     localHostManager: Option<HostManager>,
     eventSender: tokio::sync::mpsc::UnboundedSender<CoreEvent>,
     eventReceiver: tokio::sync::mpsc::UnboundedReceiver<CoreEvent>,
@@ -41,9 +40,7 @@ struct TuiStateFlowValues {
     values: BTreeMap<TuiStateFlowKey, CoreValue>,
 }
 
-/// Error prefix produced when one StateFlow delta arrives without its
-/// retained complete base. `apply_pushed_events` treats it as recoverable by
-/// re-subscribing the affected watch instead of ending the terminal loop.
+/// Identifies a protocol error when a delta arrives before its complete snapshot.
 pub(super) const STATE_FLOW_BASE_MISSING_PREFIX: &str = "TUI StateFlow delta has no complete base";
 
 impl TuiStateFlowValues {
@@ -128,11 +125,11 @@ pub(super) fn tui_core(
 }
 
 impl TuiCore {
-    /// Returns the in-process host context; attached mode reports explicitly.
+    /// Returns frontend-owned hosts without accessing the gateway Core locally.
     pub(super) fn local_host_manager(&self) -> Result<HostManager, String> {
         self.localHostManager
             .clone()
-            .ok_or_else(|| "this TUI action requires the in-process core (stop the gateway to use it)".to_string())
+            .ok_or_else(|| "TUI frontend hosts are not configured".to_string())
     }
 
     /// Gives a persistent session command future its own generated proxy over the same local Core.
@@ -623,6 +620,11 @@ impl TuiCore {
         self.clearMainChatMessagesWatch();
         self.clearMainChatContentStreams();
         self.stateFlowValues = TuiStateFlowValues::default();
+        // Closing the old receiver cancels generated flow pumps and discards
+        // queued events whose retained bases belong to the previous connection.
+        let (sender, receiver) = tokio::sync::mpsc::unbounded_channel();
+        self.eventSender = sender;
+        self.eventReceiver = receiver;
         self.watchMainChatGeneratedStateFlows().await?;
         if let Some(chatId) = chatId {
             self.watchMainChatStateFlow(chatId.clone()).await?;

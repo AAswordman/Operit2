@@ -3,7 +3,6 @@ use image::codecs::png::PngEncoder;
 use image::{ColorType, ImageEncoder};
 use operit_host_api::TimeUtils::currentTimeMillis;
 use operit_model::AttachmentInfo::AttachmentInfo;
-use operit_runtime::services::AttachmentTransferManager::AttachmentTransferManager;
 use operit_store::FileSyncPolicy::FileSyncPolicy;
 use operit_util::stream::ReverseStream::ReverseStream;
 use std::path::PathBuf;
@@ -527,16 +526,18 @@ impl OperitTui {
             currentTimeMillis(),
             self.paste_attachment_counter
         );
-        let host = self.core.local_host_manager()?;
-        let transfer = AttachmentTransferManager::getInstance(&host)?;
-        let policy: FileSyncPolicy = serde_json::from_str(&transfer.selectedAttachmentPolicy(chat_id.clone())?)
+        let mut transfer = self.core.services_attachment_transfer_manager();
+        let policy_json = transfer.selectedAttachmentPolicy(chat_id.clone()).await
+            .map_err(|error| error.to_string())?;
+        let policy: FileSyncPolicy = serde_json::from_str(&policy_json)
             .map_err(|error| error.to_string())?;
         let size = i64::try_from(png.len()).map_err(|_| "Clipboard image size overflow")?;
         if size as u64 > policy.maxTotalBytes {
             return Err("Clipboard image exceeds the retention limit in .operit/sync.json".into());
         }
         let large = size as u64 > policy.maxFileBytes;
-        let id = transfer.beginAttachmentUpload(file_name.clone(), Some(size))?;
+        let id = transfer.beginAttachmentUpload(file_name.clone(), Some(size)).await
+            .map_err(|error| error.to_string())?;
         let (mut sender, input) = ReverseStream::channel();
         let producer = async {
             for chunk in png.chunks(1024 * 1024) {
@@ -555,13 +556,16 @@ impl OperitTui {
             }
         };
         let (produced, written) = tokio::join!(producer, consumer);
-        written?;
+        written.map_err(|error| error.to_string())?;
         produced?;
         if large {
-            let reference = transfer.completeAttachmentSource(id, file_name, Some(size))?;
-            transfer.createReferenceAttachment(chat_id, reference)
+            let reference = transfer.completeAttachmentSource(id, file_name, Some(size)).await
+                .map_err(|error| error.to_string())?;
+            transfer.createReferenceAttachment(chat_id, reference).await
+                .map_err(|error| error.to_string())
         } else {
-            transfer.completeSelectedAttachment(chat_id, id, file_name, Some(size))
+            transfer.completeSelectedAttachment(chat_id, id, file_name, Some(size)).await
+                .map_err(|error| error.to_string())
         }
     }
 
