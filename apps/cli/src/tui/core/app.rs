@@ -90,6 +90,10 @@ const SPACE_MEMBERSHIP_REFRESH_INTERVAL: Duration = Duration::from_secs(2);
 const TRANSIENT_STATUS_DURATION: Duration = Duration::from_secs(3);
 /// Delay between gateway reconnect attempts while the connection is lost.
 const GATEWAY_RECONNECT_INTERVAL: Duration = Duration::from_secs(2);
+/// A reopened chatStateFlow that delivers no event within this window is the
+/// known gateway-side forwarding stall; the supervisor re-subscribes instead
+/// of leaving the UI frozen on stale state.
+const STATE_FLOW_SNAPSHOT_STALL_LIMIT: Duration = Duration::from_secs(5);
 const MAX_PENDING_TERMINAL_EVENTS_PER_FRAME: usize = 64;
 
 pub(super) struct OperitTui {
@@ -110,6 +114,12 @@ pub(super) struct OperitTui {
     /// apply pass re-subscribes the watches so a fresh snapshot rebuilds the
     /// bases instead of ending the terminal loop.
     state_flow_resync_needed: bool,
+    /// Watch-stall self-heal: after a watch reopen, flipped once any
+    /// chatStateFlow event arrives; a flow that stays silent for
+    /// STATE_FLOW_SNAPSHOT_STALL_LIMIT is the known gateway-side forwarding
+    /// stall and gets re-subscribed instead of freezing the UI on stale state.
+    state_flow_seen_since_reopen: bool,
+    state_flow_reopened_at: Option<Instant>,
     pub(super) initial_shell_args: ShellArgs,
     pub(super) current_chat_id_cache: Option<String>,
     pub(super) current_messages_cache: Vec<ChatMessage>,
@@ -1336,6 +1346,8 @@ impl OperitTui {
             gateway_reconnect_attempts: 0,
             gateway_reconnect_note: String::new(),
             state_flow_resync_needed: false,
+            state_flow_seen_since_reopen: false,
+            state_flow_reopened_at: None,
             compose: super::compose::ComposeHost::default(),
             core,
             networkControl,
@@ -1550,6 +1562,21 @@ impl OperitTui {
 
     async fn ensure_gateway_connection(&mut self) {
         if !self.core.connection_lost() {
+            // Watch-stall self-heal: a reopened chatStateFlow that stays
+            // completely silent is the known gateway-side forwarding stall;
+            // re-subscribing usually lands on a healthy stream.
+            if let Some(opened_at) = self.state_flow_reopened_at {
+                if !self.state_flow_seen_since_reopen
+                    && opened_at.elapsed() >= STATE_FLOW_SNAPSHOT_STALL_LIMIT
+                {
+                    self.state_flow_reopened_at = None;
+                    self.state_flow_resync_needed = true;
+                    AppLogger::w(
+                        "TuiStreamTrace",
+                        "state_flow snapshot stalled; re-subscribing main chat watches",
+                    );
+                }
+            }
             if self.gateway_reconnecting {
                 self.gateway_reconnecting = false;
                 self.gateway_reconnect_next = None;
@@ -1614,8 +1641,11 @@ impl OperitTui {
             self.gateway_reconnect_note = format!("重连失败: {first_line}");
             return;
         }
+        self.state_flow_reopened_at = Some(Instant::now());
+        self.state_flow_seen_since_reopen = false;
         self.set_status_message(
-            "gateway 已重连 — 中断中的执行已随旧进程结束,需手动重新触发".to_string(),
+            "gateway 已重连 — 中断中的执行已随旧进程结束,排队消息将继续发送 (queued messages will resume)"
+                .to_string(),
         );
         self.gateway_reconnecting = false;
         self.gateway_reconnect_next = None;
@@ -5884,6 +5914,9 @@ impl OperitTui {
                     }
                 }
                 "chatStateFlow" => {
+                    // Any event on this flow proves the stream forwards; the
+                    // watch-stall self-heal keys off this.
+                    self.state_flow_seen_since_reopen = true;
                     if self.core.isActiveMainChatStateEvent(&event) {
                         if let Some(value) =
                             self.decode_state_flow_resilient::<ChatState>(&event).await?
@@ -5931,6 +5964,8 @@ impl OperitTui {
                 self.state_flow_resync_needed = true;
                 return Err(error.to_string());
             }
+            self.state_flow_reopened_at = Some(Instant::now());
+            self.state_flow_seen_since_reopen = false;
         }
         if should_refresh_messages {
             self.refresh_current_messages_for_cached_chat().await?;
@@ -7791,6 +7826,11 @@ impl OperitTui {
     }
 
     fn input_processing_status_text(&self, state: &InputProcessingState) -> String {
+        // A tool parked on user approval is not "executing": say what the
+        // user must do, since nothing progresses until the prompt is answered.
+        if !self.current_tool_permission_requests.is_empty() {
+            return self.text().awaiting_tool_approval().to_string();
+        }
         match state {
             InputProcessingState::Processing { message } => self.text().processing_message(message),
             InputProcessingState::Connecting { message } => self.text().processing_message(message),
