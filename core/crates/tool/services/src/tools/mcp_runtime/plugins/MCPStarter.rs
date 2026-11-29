@@ -189,16 +189,24 @@ impl MCPStarter {
                 .and_then(|config| config.mcpServers.get(&actualServiceName).cloned())
                 .or_else(|| localServer.getMCPServer(pluginId));
             let Some(serverConfig) = serverConfig else {
-                statusCallback(StartStatus::Error(format!(
-                    "Invalid plugin config: {pluginId}"
-                )));
-                return false;
+                return reportStartupFailure(
+                    &localServer,
+                    pluginId,
+                    statusCallback,
+                    &format!("Invalid plugin config: {pluginId}"),
+                    "Invalid MCP plugin configuration",
+                );
             };
             let runtimeDir = match localServer.preparePluginRuntimeDirectory(pluginId) {
                 Ok(directory) => directory,
                 Err(error) => {
-                    statusCallback(StartStatus::Error(error));
-                    return false;
+                    return reportStartupFailure(
+                        &localServer,
+                        pluginId,
+                        statusCallback,
+                        &error,
+                        "Failed to prepare the MCP runtime directory",
+                    );
                 }
             };
             bridge.registerMcpService(
@@ -221,18 +229,20 @@ impl MCPStarter {
                 .and_then(Value::as_str)
                 .unwrap_or("Failed to register MCP service")
                 .to_string();
-            statusCallback(StartStatus::Error(message));
-            return false;
+            // The bridge's registration errors are static and contain no connection data.
+            return reportStartupFailure(&localServer, pluginId, statusCallback, &message, &message);
         }
 
         let client = MCPBridgeClient::new(self.context.clone(), actualServiceName.clone());
         if !client.connectWithSpawnTimeoutMs(timeoutMs).await {
-            statusCallback(StartStatus::Error(
-                client
-                    .getLastConnectionFailureDetail()
-                    .unwrap_or_else(|| "Failed to connect to MCP service".to_string()),
-            ));
-            return false;
+            let detail = client.getLastConnectionFailureDetail();
+            return reportStartupFailure(
+                &localServer,
+                pluginId,
+                statusCallback,
+                detail.as_deref().unwrap_or("Failed to connect to MCP service"),
+                "Failed to connect to MCP service; see startup diagnostics",
+            );
         }
 
         let tools = client.getTools();
@@ -257,7 +267,13 @@ impl MCPStarter {
                 cachedAt: currentTimeMillis(),
             })
             .collect::<Vec<_>>();
-        if let Err(error) = localServer.cacheServerTools(pluginId.to_string(), cachedTools) {
+        if let Err(error) = localServer.updateServerStatus(
+            pluginId.to_string(),
+            None,
+            Some(cachedTools),
+            Some(currentTimeMillis()),
+            None,
+        ) {
             statusCallback(StartStatus::Error(format!(
                 "Failed to persist MCP tools: {error}"
             )));
@@ -291,6 +307,28 @@ impl MCPStarter {
         )));
         true
     }
+}
+
+/// Persists only a safe summary; detailed errors may include HTTP bodies or process output.
+fn reportStartupFailure<F>(
+    localServer: &MCPLocalServer,
+    pluginId: &str,
+    statusCallback: &mut F,
+    message: &str,
+    summary: &str,
+) -> bool
+where
+    F: FnMut(StartStatus),
+{
+    let mut detail = message.to_string();
+    if localServer
+        .updateServerStatus(pluginId.to_string(), Some(summary.to_string()), None, None, None)
+        .is_err()
+    {
+        detail.push_str(" (could not persist MCP startup status)");
+    }
+    statusCallback(StartStatus::Error(detail));
+    false
 }
 
 #[allow(non_snake_case)]

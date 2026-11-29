@@ -91,7 +91,7 @@ struct RegisteredService {
     args: Vec<String>,
     cwd: Option<String>,
     endpoint: Option<String>,
-    connectionType: Option<String>,
+    remoteTransport: Option<RemoteTransport>,
     bearerToken: Option<String>,
     headers: BTreeMap<String, String>,
     description: String,
@@ -109,21 +109,32 @@ struct ActiveService {
     logs: String,
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum RemoteTransport {
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(in crate::tools::mcp_runtime) enum RemoteTransport {
     StreamableHttp,
     Sse,
 }
 
 impl RemoteTransport {
-    /// Resolves the public configuration name and the Kotlin runtime name.
-    fn from_config(value: Option<&str>) -> Result<Self, String> {
-        match value {
-            None => Ok(Self::StreamableHttp),
-            Some(name) if name.eq_ignore_ascii_case("streamable-http")
-                || name.eq_ignore_ascii_case("httpStream") => Ok(Self::StreamableHttp),
-            Some(name) if name.eq_ignore_ascii_case("sse") => Ok(Self::Sse),
-            Some(name) => Err(format!("Unsupported MCP connection type: {name}")),
+    /// Resolves known config spellings without silently falling back on unknown values.
+    pub(in crate::tools::mcp_runtime) fn from_name(name: &str) -> Option<Self> {
+        let name = name.trim();
+        if name.eq_ignore_ascii_case("streamable-http")
+            || name.eq_ignore_ascii_case("streamable_http")
+            || name.eq_ignore_ascii_case("httpStream")
+        {
+            Some(Self::StreamableHttp)
+        } else if name.eq_ignore_ascii_case("sse") {
+            Some(Self::Sse)
+        } else {
+            None
+        }
+    }
+
+    pub(in crate::tools::mcp_runtime) fn canonical_name(self) -> &'static str {
+        match self {
+            Self::StreamableHttp => "streamable-http",
+            Self::Sse => "sse",
         }
     }
 }
@@ -392,7 +403,7 @@ impl MCPBridge {
                 args,
                 cwd,
                 endpoint: None,
-                connectionType: None,
+                remoteTransport: None,
                 bearerToken: None,
                 headers: BTreeMap::new(),
                 description: description.unwrap_or_else(|| format!("MCP Service: {name}")),
@@ -420,11 +431,24 @@ impl MCPBridge {
                 "Invalid remote MCP service registration",
             );
         }
+        let transport = match connectionType.as_deref() {
+            None => RemoteTransport::StreamableHttp,
+            Some(name) => match RemoteTransport::from_name(name) {
+                Some(transport) => transport,
+                None => {
+                    return errorResponse(
+                        "register",
+                        -32602,
+                        "Unsupported MCP connection type (expected streamable-http or sse)",
+                    );
+                }
+            },
+        };
         let mut state = bridgeState().lock().expect("mcp bridge mutex poisoned");
         if let Some(current) = state.services.get_mut(&name) {
             if current.serviceType == "remote"
                 && current.endpoint.as_ref() == Some(&endpoint)
-                && current.connectionType == connectionType
+                && current.remoteTransport == Some(transport)
                 && current.bearerToken == bearerToken
                 && current.headers == headers
             {
@@ -446,7 +470,7 @@ impl MCPBridge {
                 args: Vec::new(),
                 cwd: None,
                 endpoint: Some(endpoint),
-                connectionType,
+                remoteTransport: Some(transport),
                 bearerToken,
                 headers,
                 description: description.unwrap_or_else(|| format!("Remote MCP Service: {name}")),
@@ -854,7 +878,9 @@ fn createRemoteServiceSession(
     service: &RegisteredService,
     deadline: &StartupDeadline,
 ) -> Result<ActiveService, String> {
-    let transport = RemoteTransport::from_config(service.connectionType.as_deref())?;
+    let transport = service
+        .remoteTransport
+        .ok_or_else(|| "Remote MCP service transport is missing".to_string())?;
     let endpoint = service
         .endpoint
         .clone()
@@ -1812,7 +1838,7 @@ mod startup_tests {
             args: Vec::new(),
             cwd: None,
             endpoint: None,
-            connectionType: None,
+            remoteTransport: None,
             bearerToken: None,
             headers: BTreeMap::new(),
             description: String::new(),

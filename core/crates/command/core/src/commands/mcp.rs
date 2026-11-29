@@ -226,7 +226,7 @@ async fn start_mcp_server(
         .getMcpStartupTimeoutSeconds()
         .map_err(|error| error.to_string())?;
     let timeoutMs = timeoutSeconds.max(1) as u64 * 1000;
-    let starter = MCPStarter::new(context.clone());
+    let starter = MCPStarter::new(context);
     let mut statuses = Vec::new();
     let started = starter
         .startPluginWithTimeout(id, timeoutMs, |status| {
@@ -251,13 +251,6 @@ async fn start_mcp_server(
             .join("\n");
         return Err(format!("MCP start failed: {id}\n{errors}"));
     }
-    mcp_local_server(&context).updateServerStatus(
-        id.to_string(),
-        None,
-        None,
-        Some(current_time_millis()),
-        None,
-    )?;
     output.push_stdout_line(format!("MCP server started: {id}"));
     output.setJsonStdout(serde_json::json!({
         "id": id,

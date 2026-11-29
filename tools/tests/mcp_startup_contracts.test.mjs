@@ -43,7 +43,7 @@ test('imported MCP processes prepare their working directory through the host', 
   const local = source(`${base}MCPLocalServer.rs`);
   const prepare = section(local, 'pub fn preparePluginRuntimeDirectory(', 'pub fn getPluginConfig(');
   assert.match(prepare, /pluginDirectoryPath\(pluginId\)\?/);
-  assert.match(prepare, /\.fileSystemHost\s*\.makeDirectory\(&directory, true\)/);
+  assert.match(prepare, /self\.filesystem\s*\.makeDirectory\(&directory, true\)/);
   assert.doesNotMatch(prepare, /std::fs|cfg\(|unwrap_or/);
 });
 
@@ -60,7 +60,7 @@ test('empty MCP tool discovery replaces old cache', () => {
   const starter = source(`${base}plugins/MCPStarter.rs`);
   const publish = section(starter, 'let tools = client.getTools();', 'MCPManager::getInstance');
   assert.doesNotMatch(publish, /if !tools\.is_empty\(\)/);
-  assert.match(publish, /if let Err\(error\) = localServer\.cacheServerTools/);
+  assert.match(publish, /if let Err\(error\) = localServer\.updateServerStatus\(\s*pluginId\.to_string\(\),\s*None,\s*Some\(cachedTools\),\s*Some\(currentTimeMillis\(\)\)/);
 });
 
 /** Ensures every initialization phase consumes the shared deadline. */
