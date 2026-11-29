@@ -1986,14 +1986,14 @@ impl ChatServiceCore {
         &mut self,
         chatId: String,
         messageTimestamp: i64,
-    ) -> Option<Vec<WorkspaceFileChange>> {
+    ) -> Result<Option<Vec<WorkspaceFileChange>>, String> {
         let Some((chatId, workspacePath)) =
-            self.resolveWorkspaceRewindTarget(chatId, messageTimestamp)
+            self.resolveWorkspaceRewindTarget(chatId, messageTimestamp)?
         else {
-            return Some(Vec::new());
+            return Ok(Some(Vec::new()));
         };
-        WorkspaceBackupManager::getInstance(self.runtimeToolHandler().getContext())
-            .previewChangesForMessage(workspacePath, messageTimestamp, Some(chatId))
+        Ok(WorkspaceBackupManager::getInstance(self.runtimeToolHandler().getContext())
+            .previewChangesForMessage(workspacePath, messageTimestamp, Some(chatId)))
     }
 
     /// Restores the bound workspace to the snapshot before one message timestamp.
@@ -2003,11 +2003,11 @@ impl ChatServiceCore {
         &mut self,
         chatId: String,
         messageTimestamp: i64,
-    ) -> bool {
-        !matches!(
-            self.rewindWorkspaceForMessageTimestamp(chatId, messageTimestamp),
+    ) -> Result<bool, String> {
+        Ok(!matches!(
+            self.rewindWorkspaceForMessageTimestamp(chatId, messageTimestamp)?,
             WorkspaceRewindOutcome::Unavailable
-        )
+        ))
     }
 
     /// Restores the bound workspace before one timestamp without crossing route again.
@@ -2016,29 +2016,36 @@ impl ChatServiceCore {
         &mut self,
         chatId: String,
         messageTimestamp: i64,
-    ) -> WorkspaceRewindOutcome {
+    ) -> Result<WorkspaceRewindOutcome, String> {
         let Some((chatId, workspacePath)) =
-            self.resolveWorkspaceRewindTarget(chatId, messageTimestamp)
+            self.resolveWorkspaceRewindTarget(chatId, messageTimestamp)?
         else {
-            return WorkspaceRewindOutcome::NoRestoreNeeded;
+            return Ok(WorkspaceRewindOutcome::NoRestoreNeeded);
         };
-        WorkspaceBackupManager::getInstance(self.runtimeToolHandler().getContext())
-            .restoreWorkspaceForMessage(workspacePath, messageTimestamp, Some(chatId))
+        Ok(WorkspaceBackupManager::getInstance(self.runtimeToolHandler().getContext())
+            .restoreWorkspaceForMessage(workspacePath, messageTimestamp, Some(chatId)))
     }
 
     /// Captures shared state so plugin cancellation can reenter Core after Holder is released.
     fn captureHistoryTruncate(
         &self, chatId: String, messageTimestamp: i64,
     ) -> impl std::future::Future<Output = Result<ChatMessage, String>> + 'static {
-        let target = self.chatHistoryDelegate.chatMessagesSnapshotForChat(chatId.clone())
-            .into_iter().find(|message| message.timestamp == messageTimestamp && message.sender == "user")
-            .ok_or_else(|| "History truncation requires an existing user message".to_string());
+        let target = self.chatHistoryDelegate.chatHistoryManager
+            .loadChatMessageVariant(&chatId, messageTimestamp, 0)
+            .map_err(|error| error.to_string())
+            .and_then(|message| {
+                if message.sender != "user" {
+                    return Err("History truncation requires an existing user message".to_string());
+                }
+                Ok(message)
+            });
         let workspace = self.resolveWorkspaceRewindTarget(chatId.clone(), messageTimestamp);
         let context = self.runtimeToolHandler().getContext();
         let mut history = self.chatHistoryDelegate.clone_for_core();
         let mut processing = self.messageProcessingDelegate.clone_for_core();
         async move {
             let target = target?;
+            let workspace = workspace?;
             crate::plugins::toolpkg::ToolPkgChatLifecycleHookBridge::ToolPkgChatLifecycleHookBridge::dispatchBeforeHistoryTruncate(&chatId, messageTimestamp).await?;
             processing.cancelMessageForDestructiveMutation(chatId.clone()).await?;
             if let Some((workspaceChatId, workspacePath)) = workspace {
@@ -2060,16 +2067,11 @@ impl ChatServiceCore {
         &mut self,
         chatId: String,
         messageTimestamp: i64,
-    ) -> impl std::future::Future<Output = Option<String>> + 'static {
+    ) -> impl std::future::Future<Output = Result<Option<String>, String>> + 'static {
         let pending = self.captureHistoryTruncate(chatId, messageTimestamp);
         async move {
-            match pending.await {
-                Ok(message) => Some(stripXmlLikeTags(&message.displayText())),
-                Err(error) => {
-                    AppLogger::e("ChatServiceCore", &format!("History rollback preparation failed: {error}"));
-                    None
-                }
-            }
+            let message = pending.await?;
+            Ok(Some(stripXmlLikeTags(&message.displayText())))
         }
     }
 
@@ -2081,24 +2083,15 @@ impl ChatServiceCore {
         chatId: String,
         messageTimestamp: i64,
         editedContent: String,
-    ) -> impl std::future::Future<Output = bool> + 'static {
+    ) -> impl std::future::Future<Output = Result<bool, String>> + 'static {
         let pending = self.captureHistoryTruncate(chatId.clone(), messageTimestamp);
         let starter = self.captureUserMessageStarter(Some(chatId), &ChatTurnOptions::default(), None);
         async move {
-            let result = async {
-                let starter = starter?;
-                pending.await?;
-                starter.start(PromptFunctionType::CHAT, None, editedContent,
-                    None, None, None, Vec::new(), None, ChatTurnOptions::default(), None).await?;
-                Ok::<(), String>(())
-            }.await;
-            match result {
-                Ok(()) => true,
-                Err(error) => {
-                    AppLogger::e("ChatServiceCore", &format!("History resend preparation failed: {error}"));
-                    false
-                }
-            }
+            let starter = starter?;
+            pending.await?;
+            starter.start(PromptFunctionType::CHAT, None, editedContent,
+                None, None, None, Vec::new(), None, ChatTurnOptions::default(), None).await?;
+            Ok(true)
         }
     }
 
@@ -2133,22 +2126,16 @@ impl ChatServiceCore {
         &self,
         chatId: String,
         messageTimestamp: i64,
-    ) -> Option<(String, String)> {
-        let currentMessages = self
-            .chatHistoryDelegate
-            .chatMessagesSnapshotForChat(chatId.clone());
-        currentMessages
-            .iter()
-            .position(|message| message.timestamp == messageTimestamp)?;
-        let currentChat = self
-            .chatHistoryDelegate
-            .chatHistoriesFlow
-            .value()
-            .into_iter()
-            .find(|history| history.id == chatId)?;
-        let workspacePath = self.chatHistoryDelegate.primaryWorkspacePathForChat(&currentChat)
-            .filter(|value| !value.trim().is_empty())?;
-        Some((chatId, workspacePath))
+    ) -> Result<Option<(String, String)>, String> {
+        let manager = &self.chatHistoryDelegate.chatHistoryManager;
+        manager.loadChatMessageVariant(&chatId, messageTimestamp, 0)
+            .map_err(|error| error.to_string())?;
+        let chat = manager.loadChatHistory(chatId.clone())
+            .map_err(|error| error.to_string())?
+            .ok_or_else(|| format!("Chat does not exist: {chatId}"))?;
+        Ok(self.chatHistoryDelegate.primaryWorkspacePathForChat(&chat)
+            .filter(|value| !value.trim().is_empty())
+            .map(|workspacePath| (chatId, workspacePath)))
     }
 
     /// Clears the token counters associated with the current chat service.

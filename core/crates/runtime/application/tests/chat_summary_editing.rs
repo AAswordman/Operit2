@@ -133,4 +133,19 @@ async fn summary_memory_edits_are_persisted() {
             .updateMessage("chat".into(), 999, "Missing".into())
             .await
     );
+
+    // An editor may outlive the display page that originally supplied its message.
+    for timestamp in 200..260 {
+        core.chatHistoryDelegate.chatHistoryManager.addMessage(
+            "chat".into(),
+            ChatMessage::new_with_markdown_timestamp("user".into(), format!("Input {timestamp}"), timestamp),
+        ).unwrap();
+    }
+    core.chatHistoryDelegate.loadLatestCurrentChatDisplayWindow();
+    assert!(!core.chatHistoryDelegate.currentChatMessagesSnapshot().iter()
+        .any(|message| message.timestamp == 200));
+    assert_eq!(core.previewWorkspaceChangesForMessage("chat".into(), 200).await.unwrap(), Some(Vec::new()));
+    assert!(core.previewWorkspaceChangesForMessage("chat".into(), 999).await.is_err());
+    assert_eq!(core.chatHistoryDelegate.chatHistoryManager.loadChatMessageVariant("chat", 200, 0)
+        .unwrap().displayText(), "Input 200");
 }

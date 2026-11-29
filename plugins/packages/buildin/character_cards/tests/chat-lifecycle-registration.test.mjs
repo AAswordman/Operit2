@@ -195,11 +195,20 @@ test("rollback and edit-resend await lifecycle and native cancellation before wo
   assert.ok(prepare.indexOf(".restoreWorkspaceForMessage(") < prepare.indexOf(".truncateChatHistoryForChat("));
   for (const name of ["rollbackToMessage", "rewindAndResendMessage"]) {
     const body = rustFunction(core, name);
-    assert.match(body, /Future<Output = (?:Option<String>|bool)> \+ 'static/);
+    assert.match(body, /Future<Output = Result<(?:Option<String>|bool), String>> \+ 'static/);
     assert.ok(body.indexOf("captureHistoryTruncate") < body.indexOf("async move"));
     assert.match(body, /pending\.await/);
+    assert.doesNotMatch(body, /AppLogger::e|Err\(error\) =>/);
     if (name === "rewindAndResendMessage") assert.ok(body.indexOf("starter.start(") > body.indexOf("pending.await?"));
   }
+  assert.match(prepare, /loadChatMessageVariant\(&chatId, messageTimestamp, 0\)/);
+  assert.doesNotMatch(prepare, /chatMessagesSnapshotForChat/);
+  const workspace = rustFunction(core, "resolveWorkspaceRewindTarget");
+  assert.match(workspace, /loadChatMessageVariant\(&chatId, messageTimestamp, 0\)/);
+  assert.match(workspace, /loadChatHistory\(chatId\.clone\(\)\)/);
+  assert.doesNotMatch(workspace, /chatMessagesSnapshotForChat|chatHistoriesFlow/);
+  const cli = rustFunction(source("core/crates/command/core/src/commands/chat.rs"), "rollback_chat");
+  assert.match(cli, /let \(chatId, pending\) = \{[\s\S]*?lock\(\)\.await[\s\S]*?rollbackToMessage\([\s\S]*?\(chatId, pending\)\s*\};\s*let rolledBack = pending\.await\?/);
   const dispatch = rustFunction(source(bridgePath), "dispatchBeforeHistoryTruncate");
   assert.match(dispatch, /Self::snapshot\(\)\.await\?/);
   assert.match(dispatch, /CHAT_LIFECYCLE_BEFORE_HISTORY_TRUNCATE[\s\S]*?firstDeletedMessageTimestamp[\s\S]*?\.await\?/);

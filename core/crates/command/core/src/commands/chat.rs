@@ -197,7 +197,7 @@ async fn rollback_chat(
         .ok_or_else(|| "usage: operit2 chat rollback <message-timestamp>".to_string())?
         .parse::<i64>()
         .map_err(|error| error.to_string())?;
-    let (chatId, rolledBack) = async {
+    let (chatId, pending) = {
         let mut holder = application.chatRuntimeHolder.lock().await;
         let core = holder.getCore(ChatRuntimeSlot::MAIN);
         let chatId = core
@@ -205,12 +205,10 @@ async fn rollback_chat(
             .currentChatIdFlow()
             .value()
             .ok_or_else(|| "core has no active chat".to_string())?;
-        let rolledBack = core
-            .rollbackToMessage(chatId.clone(), messageTimestamp)
-            .await;
-        Ok::<_, String>((chatId, rolledBack))
-    }
-    .await?;
+        let pending = core.rollbackToMessage(chatId.clone(), messageTimestamp);
+        (chatId, pending)
+    };
+    let rolledBack = pending.await?;
     let rolledBackMessage = rolledBack.clone();
     if rolledBack.is_some() {
         output.push_stdout_line(format!(

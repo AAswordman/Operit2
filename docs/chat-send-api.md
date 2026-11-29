@@ -235,6 +235,15 @@ before releasing execution ownership. Only after these steps may history be
 truncated and edited content submitted as a new turn. Host and plugin updates must
 be installed together for this lifecycle contract.
 
+Message actions locate their target by `(chatId, messageTimestamp)` in persisted
+history, independently of the currently loaded display window. Workspace lookup
+uses the persisted chat binding as well, so moving the display window cannot turn
+a workspace restore into an empty preview. Missing messages, lifecycle failures,
+cancellation failures and unavailable snapshots propagate as operation errors.
+The confirmation dialog displays the error and prevents duplicate confirmations
+while a mutation is pending. CLI rollback captures its owned operation under the
+chat runtime lock and releases the lock before awaiting plugin disposal.
+
 ## Verification scope
 
 Repeatable checks without Rust/Flutter compilation:

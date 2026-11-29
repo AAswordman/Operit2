@@ -2911,11 +2911,21 @@ class _AIChatSurfaceState extends State<_AIChatSurface> {
                 },
               );
             } else {
-              await _viewModel.rewindAndResendMessage(
-                chatId,
-                message.timestamp,
-                content,
-              );
+              try {
+                await _viewModel.rewindAndResendMessage(
+                  chatId,
+                  message.timestamp,
+                  content,
+                );
+              } catch (error, stackTrace) {
+                ClientLogger.e(
+                  'Failed to edit and resend message',
+                  tag: 'AIChatScreen',
+                  error: error,
+                  stackTrace: stackTrace,
+                );
+                if (mounted) _showLocalToast(error.toString());
+              }
             }
           },
         );
@@ -2923,20 +2933,34 @@ class _AIChatSurfaceState extends State<_AIChatSurface> {
     );
   }
 
+  /// Previews the exact persisted message and reports failures before requesting confirmation.
   Future<void> _showWorkspaceChangeConfirm({
     required WorkspaceChangeConfirmMode mode,
     required String chatId,
     required int messageTimestamp,
     required Future<void> Function() onConfirm,
   }) async {
-    final changes = await _viewModel.previewWorkspaceChangesForMessage(
-      chatId,
-      messageTimestamp,
-    );
+    final List<WorkspaceFileChange>? changes;
+    try {
+      changes = await _viewModel.previewWorkspaceChangesForMessage(
+        chatId,
+        messageTimestamp,
+      );
+    } catch (error, stackTrace) {
+      ClientLogger.e(
+        'Failed to preview workspace changes',
+        tag: 'AIChatScreen',
+        error: error,
+        stackTrace: stackTrace,
+      );
+      if (mounted) _showLocalToast(error.toString());
+      return;
+    }
     if (!mounted) {
       return;
     }
-    if (changes == null) {
+    final workspaceChanges = changes;
+    if (workspaceChanges == null) {
       await showDialog<void>(
         context: context,
         builder: (context) {
@@ -2961,7 +2985,7 @@ class _AIChatSurfaceState extends State<_AIChatSurface> {
       builder: (context) {
         return WorkspaceChangeConfirmDialog(
           mode: mode,
-          changes: changes,
+          changes: workspaceChanges,
           onConfirm: onConfirm,
         );
       },
