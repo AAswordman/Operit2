@@ -345,9 +345,16 @@ impl OperitTui {
                 ));
             }
         }
-        let input = Paragraph::new(Text::from(rendered_lines))
-            .block(input_block)
-            .wrap(Wrap { trim: false });
+        // No Paragraph::wrap here: the rows are already pre-wrapped by
+        // wrap_approx_lines at exactly this width, and ratatui's WordWrapper
+        // emits an extra empty row for a whitespace-only line — which every
+        // empty input row is (prompt indent, no text). Each empty row then
+        // pushed all following rows one line down out of the box while
+        // cursor_position still counted one row per line, so text typed
+        // after an empty line stayed invisible until an edit on the empty
+        // line moved everything back. One rendered row per pre-wrapped line
+        // is the invariant input_window and cursor_position are built on.
+        let input = Paragraph::new(Text::from(rendered_lines)).block(input_block);
         frame.render_widget(input, area);
 
         if scrollbar_fit {

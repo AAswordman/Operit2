@@ -1668,4 +1668,56 @@ mod tests {
             "frame diff must include the cell left of the popup border"
         );
     }
+
+    /// The input box renders its pre-wrapped rows one row per line. This is
+    /// the invariant `input_window` and `cursor_position` are built on, and
+    /// it is why `render_input` must not hand the Paragraph to
+    /// `Paragraph::wrap`: ratatui's WordWrapper emits an extra empty row for
+    /// a whitespace-only line (which every empty input row is — prompt
+    /// indent, no text), so text after an empty line shifted out of the box
+    /// while the cursor math still counted one row per line.
+    #[test]
+    fn prewrapped_input_rows_render_one_row_per_line() {
+        use ratatui::backend::TestBackend;
+        use ratatui::widgets::Paragraph;
+        use ratatui::Terminal;
+
+        // The same rows render_input builds for the buffer "a\n\nbcd":
+        // prompt-prefixed first row, prompt-indented rows after.
+        let rows = wrap_approx_lines("a\n\nbcd", 116);
+        let rendered_lines = rows
+            .iter()
+            .enumerate()
+            .map(|(index, line)| {
+                if index == 0 {
+                    Line::from(format!("> {line}"))
+                } else {
+                    Line::from(format!("  {line}"))
+                }
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(rows.len(), 3, "an empty line occupies one row");
+
+        let mut terminal = Terminal::new(TestBackend::new(120, 5)).unwrap();
+        terminal
+            .draw(|frame| {
+                frame.render_widget(
+                    Paragraph::new(ratatui::text::Text::from(rendered_lines)),
+                    frame.area(),
+                );
+            })
+            .unwrap();
+        let buffer = terminal.backend().buffer();
+
+        let row_text = |y: u16| -> String {
+            (0..120)
+                .map(|x| buffer[(x, y)].symbol())
+                .collect::<String>()
+                .trim_end()
+                .to_string()
+        };
+        assert_eq!(row_text(0), "> a");
+        assert_eq!(row_text(1), "", "the empty line renders exactly one blank row");
+        assert_eq!(row_text(2), "  bcd", "content after the empty line stays in place");
+    }
 }
