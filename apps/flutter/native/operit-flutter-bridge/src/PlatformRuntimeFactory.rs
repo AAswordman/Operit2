@@ -89,7 +89,7 @@ pub(crate) fn startBridge(startup: BridgeStartup) -> Result<OperitFlutterBridge,
             "[gateway-attach] runtimeRoot={} probeStart",
             startup.runtimeRoot.display()
         );
-        let probed = gateway_client_for_active_identity(&startup.runtimeRoot);
+        let probed = gateway_client_for_running_gateway();
         eprintln!("[gateway-attach] probed attached={} ", probed.is_some());
         if let Some(client) = probed {
             return OperitFlutterBridge::start_gateway_client(client, context);
@@ -188,14 +188,13 @@ pub(crate) fn rescue_secret_store(
     unix,
     not(any(target_os = "android", target_os = "ios", target_env = "ohos"))
 ))]
-fn gateway_client_for_active_identity(
-    runtimeRoot: &std::path::Path,
+fn gateway_client_for_running_gateway(
 ) -> Option<operit_host_native_common::GatewayControlClient::GatewayCoreLinkClient> {
     use operit_host_native_common::GatewayControlClient::{
         gateway_control_probe, gateway_control_socket_path,
     };
 
-    let socket_path = gateway_control_socket_path(runtimeRoot);
+    let socket_path = gateway_control_socket_path();
     if !gateway_control_probe(&socket_path) {
         return None;
     }

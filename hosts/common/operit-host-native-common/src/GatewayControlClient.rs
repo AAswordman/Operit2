@@ -11,7 +11,6 @@ use operit_link::{
     CoreLinkPushSession, CoreLinkSharedClient, CoreWatchRequest, CorePushRequest, CoreValue,
 };
 use serde::{Deserialize, Serialize};
-use sha2::{Digest, Sha256};
 use std::future::Future;
 use std::path::{Path, PathBuf};
 use std::pin::Pin;
@@ -578,19 +577,16 @@ impl CoreLinkSharedClient for GatewayCoreLinkClient {
     }
 }
 
-/// Derives the control endpoint for one identity directory, matching the
-/// gateway owner's path scheme (`$XDG_RUNTIME_DIR/operit2-<hash8>/control.sock`
-/// where hash8 covers the identity directory itself).
-pub fn gateway_control_socket_path(identity_dir: &Path) -> PathBuf {
-    let hex = format!(
-        "{:x}",
-        Sha256::digest(identity_dir.as_os_str().as_encoded_bytes())
-    );
+/// The device-level gateway control endpoint. One gateway serves the whole
+/// machine (`$XDG_RUNTIME_DIR/operit2/control.sock`), so every frontend —
+/// CLI, TUI, or the Flutter bridge regardless of build variant — finds it at
+/// the same well-known path.
+pub fn gateway_control_socket_path() -> PathBuf {
     std::env::var_os("XDG_RUNTIME_DIR")
         .map(PathBuf::from)
         .filter(|path| path.is_dir())
         .unwrap_or_else(std::env::temp_dir)
-        .join(format!("operit2-{}", &hex[..8]))
+        .join("operit2")
         .join("control.sock")
 }
 

@@ -27,7 +27,6 @@ use operit_tools::tools::ToolPermissionSystem::PermissionRequestResult;
 use operit_util::AppLogger::AppLogger;
 use operit_command_core::progress::CoreCommandEvent;
 use serde::{Deserialize, Serialize};
-use sha2::{Digest, Sha256};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::sync::watch;
 use tokio::task::{JoinHandle, JoinSet};
@@ -98,21 +97,17 @@ impl GatewayPaths {
     /// Builds persistent paths and the host-owned endpoint for one identity.
     fn at(identity_root: &Path, identity: &CliIdentity) -> Self {
         let daemon_dir = identity_root.join("daemon");
-        let hex = format!(
-            "{:x}",
-            Sha256::digest(identity_root.as_os_str().as_encoded_bytes())
-        );
         let socket_dir = std::env::var_os("XDG_RUNTIME_DIR")
             .map(PathBuf::from)
             .filter(|path| path.is_dir())
             .unwrap_or_else(std::env::temp_dir)
-            .join(format!("operit2-{}", &hex[..8]));
+            .join("operit2");
         Self {
             identity_id: identity.id.clone(),
             identity_name: identity.name.clone(),
             lock_path: daemon_dir.join("owner.lock"),
             status_path: daemon_dir.join("status.json"),
-            socket_path: GatewayHost::control_endpoint(&socket_dir, &hex),
+            socket_path: GatewayHost::control_endpoint(&socket_dir, ""),
             output_log_path: identity_root.join("logs").join("daemon.out"),
             stop_marker_path: daemon_dir.join("stop-requested"),
             daemon_dir,
