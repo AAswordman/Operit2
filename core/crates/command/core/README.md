@@ -34,6 +34,15 @@ runtime application context and the existing output shape.
 
 ## Command Ownership
 
+`progress.rs` defines invocation-local command observations and terminal event
+frames. `run_core_command_with_progress` attaches a bounded latest-state
+observer without changing the final `CoreCommandOutput`. `chat send` publishes
+its native semantic message snapshots through `ChatTurnOptions.outputObserver`.
+It continues to await the originating turn receipt for completion and strict
+success checks. CLI and daemon transports consume these events without routing
+on command names. See [chat send](../../../../docs/chat-send-api.md#cli-completion)
+for stream, output, and disconnect behavior.
+
 The router accepts argument vectors after the executable name. Empty arguments
 produce usage from the inherent Core directory and the enabled registered
 plugin commands. Unknown roots return an explicit routing error.
@@ -116,15 +125,6 @@ rules instead of relying on an uninitialized registry clone.
 
 ### Usage, Aliases, and Output
 
-Root usage builds its root list from the inherent Core directory and registered
-plugin metadata. Each contributed command supplies its own usage, description,
-and owner. JSON help retains `usage` and adds `builtinCommands` and
-`registeredCommands` for structured discovery.
-
-`plugin`, `package`, `skill`, and `mcp` retain their existing `scope` aliases.
-Alias processing occurs only after the root is resolved to its inherent Core
-handler and passes the original extension kind and scope arguments unchanged.
-Other inherent Core command families retain their handlers and argument slices.
 `usage summary --chat <chat-id>` aggregates captured requests for one chat;
 `usage records --chat <chat-id>` returns its request details with chat identity,
 source, and status. Unscoped commands retain their global token ledger fields.
@@ -136,6 +136,15 @@ request details through `clearUsageStatistics(LOCAL_ONLY)`, retaining synced
 peer requests and pricing configuration.
 See [CLI token usage](../../../../docs/cli-usage.md) for accounting and JSON contracts.
 
+Root usage builds its root list from the inherent Core directory and registered
+plugin metadata. Each contributed command supplies its own usage, description,
+and owner. JSON help retains `usage` and adds `builtinCommands` and
+`registeredCommands` for structured discovery.
+
+`plugin`, `package`, `skill`, and `mcp` retain their existing `scope` aliases.
+Alias processing occurs only after the root is resolved to its inherent Core
+handler and passes the original extension kind and scope arguments unchanged.
+Other inherent Core command families retain their handlers and argument slices.
 
 Plugin subcommand arguments, including empty values, and JSON mode are forwarded
 unchanged to the selected handler. Text stdout/stderr are preserved. JSON mode

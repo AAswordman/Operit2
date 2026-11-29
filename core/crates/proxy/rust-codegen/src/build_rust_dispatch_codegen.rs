@@ -373,6 +373,8 @@ pub(crate) fn render_core_proxy_dispatch(objects: &[SourceObject]) -> String {
     output.push_str("#[allow(unused_mut, unused_variables)]\n");
     output.push_str("async fn generated_dispatch_core_proxy_watch_async(proxy: &LocalCoreProxy, request: operit_link::CoreWatchRequest) -> Result<operit_link::CoreEventStream, operit_link::CoreLinkError> {\n");
     output.push_str("    if request.target == operit_link::CORE_STREAM_TARGET {\n        return proxy.openCoreStreamWatch(request);\n    }\n");
+    output.push_str("    #[cfg(not(target_arch = \"wasm32\"))]\n");
+    output.push_str(&format!("    if request.target == {application_id:?} && request.propertyName == \"runCoreCommandStream\" {{\n        return proxy.openCoreCommandStream(request);\n    }}\n"));
     output.push_str(&render_routed_watch_dispatch(objects, false));
     for object in objects {
         let Some((holder_field, resolver_method)) = resolved_holder_metadata(&object.access) else {

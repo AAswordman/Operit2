@@ -932,10 +932,10 @@ impl MessageProcessingDelegate {
     ) -> u64 {
         self.withRuntime(Some(chatId), |runtime| {
             let previousInbox = runtime.guidanceInbox.take();
+            // Observation has no execution authority; native sequence ownership controls guidance.
             let supportsGuidance = turnOptions.persistTurn
                 && !turnOptions.deferSequenceCompletion
-                && turnOptions.nativeExecutionId.is_none()
-                && turnOptions.outputObserver.is_none();
+                && turnOptions.nativeExecutionId.is_none();
             runtime.guidanceInbox = if supportsGuidance {
                 match (turnOptions.continuation.is_some(), previousInbox) {
                     (true, Some(inbox)) if inbox.isAccepting() => Some(inbox),

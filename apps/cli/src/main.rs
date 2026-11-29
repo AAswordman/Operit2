@@ -11,6 +11,7 @@ mod chat_runtime;
 mod cli;
 mod client_paths;
 mod core_proxy;
+mod command_output;
 mod daemon;
 mod error;
 mod host;

@@ -2,6 +2,7 @@
 
 mod commands;
 mod output;
+pub mod progress;
 
 pub use output::CoreCommandOutput;
 

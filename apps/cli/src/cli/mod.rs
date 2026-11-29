@@ -1220,6 +1220,8 @@ fn cli_core_command_args(args: &[String]) -> Result<Vec<String>, String> {
     command.extend_from_slice(args);
     Ok(command)
 }
+
+/// Awaits a Core command and renders its result using the selected CLI output mode.
 async fn run_core_command_and_print(
     core: &mut crate::core_proxy::CliCore,
     args: &[String],
@@ -1228,10 +1230,12 @@ async fn run_core_command_and_print(
     if cli_json_mode() {
         commandArgs.push("--json".to_string());
     }
-    let output = core
-        .runCoreCommand(&commandArgs)
+    let stream = core
+        .runCoreCommandStream(&commandArgs)
         .await
         .map_err(core_command_error_message)?;
+    let output = crate::command_output::consume_command_stream(stream, cli_json_mode()).await
+        .map_err(rewrite_core_command_usage_message)?;
     if cli_json_mode() {
         if !output.stdout.is_empty() {
             ::std::println!("{}", output.stdout);
@@ -1472,10 +1476,12 @@ async fn run_local_core_command_and_print(
     if cli_json_mode() {
         commandArgs.push("--json".to_string());
     }
-    let output = core
-        .runCoreCommand(&commandArgs)
+    let stream = core
+        .runCoreCommandStream(&commandArgs)
         .await
         .map_err(core_command_error_message)?;
+    let output = crate::command_output::consume_command_stream(stream, cli_json_mode()).await
+        .map_err(rewrite_core_command_usage_message)?;
     if args.first().map(String::as_str) == Some("storage") {
         if cli_json_mode() {
             persist_cli_storage_config_json(&output.stdout)?;

@@ -14,6 +14,7 @@ use operit_host_native_common::DaemonHost::ControlStream;
 use operit_node_runtime::NodeServices::PeerTransport;
 use operit_proxy_local::{GeneratedCoreProxy, LocalCoreProxy};
 use operit_util::AppLogger::AppLogger;
+use operit_command_core::progress::CoreCommandEvent;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
@@ -408,6 +409,12 @@ async fn handle_connection(
             ControlResponse::error("control request is too large")
         }
         Ok(Ok(_)) => match serde_json::from_str::<ControlRequest>(&line) {
+            Ok(request) if request.op == "run-stream" => {
+                if let Err(error) = serve_command_stream(&mut write_half, client, commands, request.argv).await {
+                    AppLogger::e("DaemonControl", &format!("command observation disconnected: {error}"));
+                }
+                return;
+            }
             Ok(request) => Box::pin(handle_request(request, client, link, status, commands, shutdown)).await,
             Err(error) => ControlResponse::error(format!("invalid control request: {error}")),
         },
@@ -428,6 +435,51 @@ async fn handle_connection(
     let _ = write_half.write_all(text.as_bytes()).await;
     let _ = write_half.write_all(b"\n").await;
     let _ = write_half.flush().await;
+}
+
+/// Relays the same generic command events used by in-process CLI callers.
+async fn serve_command_stream(
+    writer: &mut (impl tokio::io::AsyncWrite + Unpin),
+    client: Arc<LocalCoreProxy>,
+    commands: Arc<AtomicU64>,
+    argv: Vec<String>,
+) -> Result<(), String> {
+    commands.fetch_add(1, Ordering::Relaxed);
+    let mut proxy = GeneratedCoreProxy::new(SharedLocalCore(client));
+    let mut stream = match proxy.runCoreCommandStream(&argv).await {
+        Ok(stream) => stream,
+        Err(error) => return write_command_frame(writer, &CoreCommandEvent::Failed { error: error.to_string() }).await,
+    };
+    while let Some(frame) = stream.recv().await {
+        let event: CoreCommandEvent = operit_link::fromCoreValue(frame.value).map_err(|error| error.to_string())?;
+        let terminal = frame.kind == operit_link::CoreEventKind::Completed;
+        crate::command_output::validate_command_frame(&event, terminal)?;
+        write_command_frame(writer, &event).await?;
+        if terminal { return Ok(()); }
+    }
+    write_command_frame(writer, &CoreCommandEvent::Failed {
+        error: "Command stream closed before its terminal result".into(),
+    }).await
+}
+
+/// Writes one bounded JSON event and flushes it immediately instead of buffering until completion.
+async fn write_command_frame(
+    writer: &mut (impl tokio::io::AsyncWrite + Unpin),
+    event: &CoreCommandEvent,
+) -> Result<(), String> {
+    let text = serde_json::to_string(event).map_err(|error| error.to_string())?;
+    if text.len() + 1 > MAX_CONTROL_BYTES {
+        let error = serde_json::to_string(&CoreCommandEvent::Failed {
+            error: "Command event exceeds control frame limit".into(),
+        }).map_err(|error| error.to_string())?;
+        writer.write_all(error.as_bytes()).await.map_err(|error| error.to_string())?;
+        writer.write_all(b"\n").await.map_err(|error| error.to_string())?;
+        writer.flush().await.map_err(|error| error.to_string())?;
+        return Err("Command event exceeds control frame limit".into());
+    }
+    writer.write_all(text.as_bytes()).await.map_err(|error| error.to_string())?;
+    writer.write_all(b"\n").await.map_err(|error| error.to_string())?;
+    writer.flush().await.map_err(|error| error.to_string())
 }
 
 /// Dispatches owner operations and commands against the shared Core.
@@ -535,7 +587,7 @@ pub(crate) async fn try_run_cli_command(args: &[String], json: bool) -> Option<R
         argv.push("--json".to_string());
     }
     let request = ControlRequest {
-        op: "run".to_string(),
+        op: "run-stream".to_string(),
         argv,
     };
     let stream = match connect_with_retry(&paths).await {
@@ -551,9 +603,57 @@ pub(crate) async fn try_run_cli_command(args: &[String], json: bool) -> Option<R
             return None;
         }
     };
-    match exchange(stream, &request).await {
-        Ok(response) => Some(print_response(response, json)),
+    match exchange_command_stream(stream, &request, json).await {
+        Ok(output) => Some(print_response(ControlResponse::output(output.stdout, output.stderr), json)),
         Err(error) => Some(Err(format!("control command failed: {error}"))),
+    }
+}
+
+/// Delivers real progress while retaining stdout as one final command result document.
+async fn exchange_command_stream(
+    mut stream: ControlStream,
+    request: &ControlRequest,
+    json: bool,
+) -> Result<operit_command_core::CoreCommandOutput, String> {
+    let request = serde_json::to_string(request).map_err(|error| error.to_string())? + "\n";
+    stream.write_all(request.as_bytes()).await.map_err(|error| error.to_string())?;
+    stream.flush().await.map_err(|error| error.to_string())?;
+    read_command_stream(BufReader::new(stream), json).await
+}
+
+/// Reads explicit progress and terminal frames; EOF cannot stand in for successful completion.
+async fn read_command_stream(
+    mut reader: impl tokio::io::AsyncBufRead + Unpin,
+    json: bool,
+) -> Result<operit_command_core::CoreCommandOutput, String> {
+    let mut renderer = crate::command_output::CommandProgressRenderer::default();
+    loop {
+        let text = tokio::time::timeout(CONTROL_READ_TIMEOUT, read_command_frame(&mut reader)).await
+            .map_err(|_| "Control command event timed out".to_string())??;
+        let event: CoreCommandEvent = serde_json::from_slice(&text)
+            .map_err(|error| format!("Invalid command event: {error}"))?;
+        match event {
+            CoreCommandEvent::Progress { progress } => renderer.write(&progress, json)?,
+            CoreCommandEvent::Completed { output } => return Ok(output),
+            CoreCommandEvent::Failed { error } => return Err(error),
+        }
+    }
+}
+
+/// Bounds memory before parsing each newline-delimited command frame.
+async fn read_command_frame(reader: &mut (impl tokio::io::AsyncBufRead + Unpin)) -> Result<Vec<u8>, String> {
+    let mut frame = Vec::new();
+    loop {
+        let buffer = reader.fill_buf().await.map_err(|error| error.to_string())?;
+        if buffer.is_empty() { return Err("Control channel closed before a terminal command event".into()); }
+        let end = buffer.iter().position(|byte| *byte == b'\n');
+        let consumed = end.map_or(buffer.len(), |end| end + 1);
+        if frame.len().saturating_add(consumed) > MAX_CONTROL_BYTES {
+            return Err("Command event exceeds control frame limit".into());
+        }
+        frame.extend_from_slice(&buffer[..consumed]);
+        reader.consume(consumed);
+        if end.is_some() { return Ok(frame); }
     }
 }
 
@@ -903,7 +1003,7 @@ async fn start_listeners(
         }
         transports
     };
-    if transports.is_empty() && services.localHostConfig()?.is_none_or(|config| config.discovery.is_none()) {
+    if transports.is_empty() && services.localHostConfig()?.is_none_or(|config| config.discovery.is_none()) && services.relayServer()?.is_empty() {
         return Ok(());
     }
     match services.startListening(transports).await {
@@ -1191,6 +1291,65 @@ fn now_millis() -> u64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Streams a real progress frame before the final output becomes available.
+    #[tokio::test]
+    async fn command_frames_arrive_before_terminal_output() {
+        let (mut writer, reader) = tokio::io::duplex(64);
+        let (seen_tx, seen_rx) = tokio::sync::oneshot::channel();
+        let progress = CoreCommandEvent::Progress { progress:
+            operit_command_core::progress::CoreCommandProgress::ChatSubmitting { chatId: "chat".into() } };
+        let produce = async {
+            write_command_frame(&mut writer, &progress).await.unwrap();
+            seen_rx.await.unwrap();
+            let mut output = operit_command_core::CoreCommandOutput::new();
+            output.push_stdout("{\"receipt\":true}");
+            write_command_frame(&mut writer, &CoreCommandEvent::Completed {
+                output,
+            }).await.unwrap();
+        };
+        let consume = async {
+            let mut reader = BufReader::new(reader);
+            let first = read_command_frame(&mut reader).await.unwrap();
+            assert_eq!(serde_json::from_slice::<CoreCommandEvent>(&first).unwrap(), progress);
+            seen_tx.send(()).unwrap();
+            let terminal = read_command_frame(&mut reader).await.unwrap();
+            let CoreCommandEvent::Completed { output } = serde_json::from_slice(&terminal).unwrap() else {
+                panic!("expected a terminal output frame");
+            };
+            assert_eq!(output.stdout, "{\"receipt\":true}");
+        };
+        tokio::join!(produce, consume);
+    }
+
+    /// EOF, incomplete frames, and over-limit frames cannot be interpreted as command success.
+    #[tokio::test]
+    async fn command_frame_reader_rejects_truncation_and_overflow() {
+        for bytes in [Vec::new(), b"{\"type\":\"completed\"}".to_vec(), vec![b'x'; MAX_CONTROL_BYTES + 1]] {
+            let mut reader = BufReader::new(bytes.as_slice());
+            assert!(read_command_frame(&mut reader).await.is_err());
+        }
+        let mut reader = BufReader::new(b"{bad json}\n".as_slice());
+        assert!(read_command_stream(&mut reader, true).await.unwrap_err().contains("Invalid command event"));
+    }
+
+    /// Structured command failures retain their actual error and do not become an empty result.
+    #[tokio::test]
+    async fn daemon_command_stream_preserves_failure() {
+        let bytes = serde_json::to_string(&CoreCommandEvent::Failed { error: "provider failure".into() }).unwrap() + "\n";
+        assert_eq!(read_command_stream(BufReader::new(bytes.as_bytes()), true).await.unwrap_err(), "provider failure");
+    }
+
+    /// Over-limit output produces an explicit failure frame before the control writer stops.
+    #[tokio::test]
+    async fn oversized_output_has_a_terminal_error_frame() {
+        let mut output = operit_command_core::CoreCommandOutput::new();
+        output.push_stdout("x".repeat(MAX_CONTROL_BYTES));
+        let mut writer = Vec::new();
+        assert!(write_command_frame(&mut writer, &CoreCommandEvent::Completed { output }).await.is_err());
+        let event: CoreCommandEvent = serde_json::from_slice(&writer).unwrap();
+        assert_eq!(event, CoreCommandEvent::Failed { error: "Command event exceeds control frame limit".into() });
+    }
 
     /// Checks that interactive and local-only commands bypass owner routing.
     #[test]

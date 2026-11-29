@@ -313,3 +313,51 @@ SQLite and requires a target with its C standard library.
 `operit2 cli chat send --strict <message>` requires a committed, completed turn and a nonempty assistant response. Blocked, consumed, cancelled and empty outcomes return a command error containing the receipt JSON. The default mode retains the existing receipt and success behavior.
 
 A generation is limited to 100 model rounds. If the model needs another round, the turn returns an explicit error before dispatching further tools.
+
+`chat send` attaches an observer to its originating turn through
+`ChatTurnOptions.outputObserver`. Native parsing publishes complete message-part
+snapshots containing markdown, thinking, tool calls, tool results, and status.
+The command emits `chat_submitting` when it submits the request and
+`chat_snapshot` when native semantic state changes. Retried or removed text is
+represented by a replacement snapshot with the same message timestamp, rather
+than being appended to the previous attempt. No timer invents progress when
+the model or a tool is silent.
+
+The CLI uses `runCoreCommandStream` for command execution. The generated proxy
+opens a Host-owned command task and streams `progress`, followed by exactly one
+`completed` or `failed` event. It does not inspect command names. In-process and
+daemon clients use the same events and progress renderer. The daemon control
+operation is `run-stream`, with each JSON event newline-delimited and flushed
+immediately. An older daemon that does not recognize this operation must be
+restarted with the updated CLI; protocol errors are returned explicitly.
+
+Progress goes to stderr in both text and JSON modes; stdout retains the final
+command result, including a single receipt document in JSON mode. JSON progress
+is newline-delimited `CoreCommandProgress` data. Snapshots replace the previous
+snapshot for their `(chatId, messageTimestamp)`; they are observations, not a
+lossless token or tool audit log. Slow readers receive the latest pending
+snapshot. Native execution does not wait for their reads. Each snapshot is
+capped at 1 MiB before copying; exceeding the limit emits `observation_failed`
+without changing the native execution result. The final receipt retains the
+original completion, cancellation, blocked, consumed, or nonpersistent outcome,
+and `--strict` still checks that receipt.
+
+Closing the observation does not cancel an accepted turn. Losing the stream
+before a terminal event is an error for the CLI, not successful completion.
+The progress mailbox and transport queue are bounded, and the application lock
+is released before command execution awaits model generation.
+Attaching an output observer does not change whether an ordinary turn accepts
+guidance; native sequence ownership retains that execution policy.
+
+Non-compiling wiring check:
+
+```sh
+node core/crates/command/core/scripts/check-command-progress.mjs
+```
+
+Behavioral regressions are in command Core's `progress.rs` and `commands/chat.rs`,
+local proxy's `command_stream.rs` and `tests/shared_concurrency_test.rs`, and
+CLI's `command_output.rs` and daemon tests. They cover invocation isolation,
+rollback snapshots, bounded progress under a stalled consumer, disconnects,
+terminal ordering, fragmented daemon frames, premature EOF, and startup errors.
+The source checker does not execute those Rust tests or a provider request.

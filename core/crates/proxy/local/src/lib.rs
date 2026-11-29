@@ -19,6 +19,9 @@ use operit_tools::runtime_support::{
 use std::sync::Arc;
 use tokio::sync::Mutex;
 
+#[cfg(not(target_arch = "wasm32"))]
+mod command_stream;
+
 include!(concat!(env!("OUT_DIR"), "/generated_core_dispatch.rs"));
 
 mod generated_plugin_sdk_surface {

@@ -1,4 +1,5 @@
 use crate::output::CoreCommandOutput;
+use crate::progress::{current_command_progress, CoreCommandProgress, CoreCommandProgressSender};
 use operit_model::ChatHistory::ChatHistory;
 use operit_model::ChatMessage::ChatMessage;
 use operit_model::ChatTurnOptions::ChatTurnOptions;
@@ -610,9 +611,63 @@ mod strict_send_tests {
         }
     }
 
+    /// Attaches real snapshots to their originating chat and makes observation overflow explicit.
+    #[test]
+    fn command_observer_preserves_replacements_and_bounds_retained_output() {
+        use operit_model::ChatTurnOptions::ChatOutputObserver;
+        use operit_model::MessagePart::MessagePart;
+        let (progress, receiver) = crate::progress::command_progress_channel();
+        let observer = ChatCommandObserver { chatId: "origin-chat".into(), progress };
+        observer.snapshot(42, &[MessagePart::markdown("part".into(), 0, "initial".into())]);
+        observer.snapshot(42, &[MessagePart::markdown("part".into(), 0, "replaced".into())]);
+        let Some(CoreCommandProgress::ChatSnapshot { chatId, messageTimestamp, parts }) = receiver.borrow().clone() else {
+            panic!("expected the latest semantic snapshot");
+        };
+        assert_eq!(chatId, "origin-chat");
+        assert_eq!(messageTimestamp, 42);
+        assert_eq!(parts[0].content, "replaced");
+        observer.snapshot(42, &[MessagePart::markdown("part".into(), 0, "x".repeat(1024 * 1024 + 1))]);
+        assert!(matches!(*receiver.borrow(), Some(CoreCommandProgress::ObservationFailed { .. })));
+        observer.snapshot(42, &[]);
+        assert!(matches!(*receiver.borrow(), Some(CoreCommandProgress::ObservationFailed { .. })));
+    }
 }
 
-/// Awaits the generic originating-turn receipt without inferring an assistant from global history.
+/// Observes only the originating turn's native parsed message state.
+#[derive(Debug)]
+struct ChatCommandObserver {
+    chatId: String,
+    progress: CoreCommandProgressSender,
+}
+
+impl operit_model::ChatTurnOptions::ChatOutputObserver for ChatCommandObserver {
+    /// Publishes complete replacements so retries and rollback never masquerade as appended text.
+    fn snapshot(&self, messageTimestamp: i64, parts: &[operit_model::MessagePart::MessagePart]) {
+        if self.progress.is_closed() { return; }
+        let bytes = parts.iter().fold(0usize, |bytes, part| {
+            bytes.saturating_add(part.partId.len()).saturating_add(part.content.len())
+                .saturating_add(part.toolCallId.as_ref().map_or(0, String::len))
+                .saturating_add(part.toolName.as_ref().map_or(0, String::len))
+                .saturating_add(part.attributes.iter().fold(0usize, |bytes, (key, value)| {
+                    bytes.saturating_add(key.len()).saturating_add(value.len()).saturating_add(128)
+                })).saturating_add(256)
+        });
+        if bytes > 1024 * 1024 {
+            self.failed("Chat command progress exceeded its 1 MiB snapshot limit".into());
+            return;
+        }
+        self.progress.publish(CoreCommandProgress::ChatSnapshot {
+            chatId: self.chatId.clone(), messageTimestamp, parts: parts.to_vec(),
+        });
+    }
+
+    /// Reports an observation error without changing native execution or its completion receipt.
+    fn failed(&self, message: String) {
+        self.progress.publish(CoreCommandProgress::ObservationFailed { message });
+    }
+}
+
+/// Awaits the generic originating-turn receipt while exposing its real execution snapshots.
 async fn send_chat_message_with_application(
     application: &mut OperitApplication,
     sendArgs: ChatSendArgs,
@@ -652,6 +707,13 @@ async fn send_chat_message_with_application(
             })
             .collect::<Result<Vec<_>, _>>()?
     };
+    let mut turnOptions = ChatTurnOptions::default();
+    if let Some(progress) = current_command_progress() {
+        progress.publish(CoreCommandProgress::ChatSubmitting { chatId: chatId.clone() });
+        turnOptions.outputObserver = Some(std::sync::Arc::new(ChatCommandObserver {
+            chatId: chatId.clone(), progress,
+        }));
+    }
     let request = RuntimeChatSendRequest {
         slot: RuntimeChatSlot::MAIN,
         participantId: None,
@@ -660,7 +722,7 @@ async fn send_chat_message_with_application(
         proxySenderName: None,
         attachments,
         replyToMessageTimestamp: sendArgs.replyToTimestamp,
-        turnOptions: ChatTurnOptions::default(),
+        turnOptions,
     };
     let receipt = application
         .toolHandler

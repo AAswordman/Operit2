@@ -1234,6 +1234,13 @@ async fn owned_core_command_releases_application_while_registry_is_loading() {
         toCoreValue(json!({"args": ["--json"]})).unwrap());
     let mut pending = Box::pin(CoreLinkSharedClient::call(&proxy, request));
     assert!(tokio::time::timeout(Duration::from_millis(100), &mut pending).await.is_err());
+    let scheduler = HostManager::defaultHostRuntimeTaskSchedulerHost();
+    let stream_request = CoreWatchRequest::new("owned-command-stream", app_target,
+        "runCoreCommandStream", toCoreValue(json!({"args": ["--json"]})).unwrap());
+    let mut command_stream = tokio::select! {
+        stream = CoreLinkSharedClient::watch(&proxy, stream_request) => stream.unwrap(),
+        _ = scheduler.waitForHostRuntimeDelay(2000) => panic!("opening a command stream must not await registry readiness"),
+    };
     let unrelated = CoreLinkSharedClient::call(&proxy, CoreCallRequest::new(
         "owned-core-unrelated", app_target, "coreVersion", toCoreValue(json!({})).unwrap()));
     let response = tokio::time::timeout(Duration::from_secs(2), unrelated).await;
@@ -1241,6 +1248,14 @@ async fn owned_core_command_releases_application_while_registry_is_loading() {
     let command = tokio::time::timeout(Duration::from_secs(2), pending).await.unwrap();
     assert!(response.expect("Core command must release the application lock").result.is_ok());
     assert_eq!(command.result.unwrap_err().message, "core command startup error");
+    let event = tokio::select! {
+        event = command_stream.recv() => event.expect("a failed command must publish a terminal event"),
+        _ = scheduler.waitForHostRuntimeDelay(2000) => panic!("command stream must retain the startup failure"),
+    };
+    assert_eq!(event.kind, CoreEventKind::Completed);
+    assert_eq!(fromCoreValue::<operit_command_core::progress::CoreCommandEvent>(event.value).unwrap(),
+        operit_command_core::progress::CoreCommandEvent::Failed { error: "core command startup error".into() });
+    assert!(command_stream.recv().await.is_none());
     for method in ["getExtensionCatalogSnapshot", "checkExtensionCatalogUpdates"] {
         let response = tokio::time::timeout(Duration::from_secs(2), CoreLinkSharedClient::call(
             &proxy, CoreCallRequest::new(method, app_target, method, toCoreValue(json!({})).unwrap()),

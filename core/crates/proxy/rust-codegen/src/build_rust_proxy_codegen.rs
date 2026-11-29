@@ -28,6 +28,12 @@ pub(crate) fn render_generated_proxy(objects: &[SourceObject]) -> String {
     output.push_str("        let value = response.result?;\n");
     output.push_str("        operit_rslink_runtime::from_core_response_value(value)\n");
     output.push_str("    }\n\n");
+    output.push_str("    /// Opens generic command progress followed by exactly one terminal result.\n");
+    output.push_str("    #[cfg(not(target_arch = \"wasm32\"))]\n");
+    output.push_str("    pub async fn runCoreCommandStream(&mut self, args: &[String]) -> Result<operit_link::CoreEventStream, operit_link::CoreLinkError> {\n");
+    output.push_str("        let args = operit_rslink_runtime::to_core_arg_value(std::collections::BTreeMap::from([(\"args\", args)]))?;\n");
+    output.push_str(&format!("        self.client.watch(operit_link::CoreWatchRequest::new(operit_rslink_runtime::generated_proxy_request_id(), {application_id:?}, \"runCoreCommandStream\", args)).await\n"));
+    output.push_str("    }\n\n");
     for object in objects
         .iter()
         .filter(|object| !matches!(object.access, ObjectAccess::FactoryMethodConstruct { .. }))
