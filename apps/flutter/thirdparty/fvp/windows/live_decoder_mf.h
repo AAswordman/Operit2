@@ -49,8 +49,9 @@ public:
         ComPtr<ICodecAPI> api;
         if (FAILED(codec_.As(&api))) return false;
         VARIANT latency{};
-        latency.vt = VT_BOOL;
-        latency.boolVal = VARIANT_TRUE;
+        // The decoder's AVLowLatencyMode property takes a DWORD, not VARIANT_BOOL.
+        latency.vt = VT_UI4;
+        latency.ulVal = TRUE;
         if (FAILED(api->SetValue(&CODECAPI_AVLowLatencyMode, &latency))) return false;
         UINT token = 0;
         if (FAILED(MFCreateDXGIDeviceManager(&token, &manager_)) ||
