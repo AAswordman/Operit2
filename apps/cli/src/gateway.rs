@@ -1466,7 +1466,7 @@ async fn query_status_at(paths: &GatewayPaths) -> Result<Option<GatewayStatus>, 
 pub(crate) async fn run(args: &[String]) -> Result<(), String> {
     match args.first().map(String::as_str) {
         Some("run") => run_foreground(&args[1..]).await,
-        Some("start") => start_background(&args[1..]).await,
+        Some("start") => start_background(&args[1..], true).await,
         Some("restart") => {
             restart_command(&args[1..], args.iter().any(|arg| arg == "--json")).await
         }
@@ -1526,7 +1526,7 @@ async fn restart_command(args: &[String], json: bool) -> Result<(), String> {
             paths.identity_name
         ));
     }
-    start_background(args).await
+    start_background(args, true).await
 }
 
 #[derive(Default)]
@@ -1743,7 +1743,14 @@ async fn join_gateway_paired_nodes(
 /// given run arguments (`--no-listen`, `--link-listen`, `--link-join`).
 /// An already-running gateway is left untouched with its own listeners.
 pub(crate) async fn ensure_started(extra_args: &[String]) -> Result<(), String> {
-    start_background(extra_args).await
+    start_background(extra_args, true).await
+}
+
+/// Same startup without terminal announcements. The attached TUI restarts the
+/// gateway from inside its alternate screen, where raw prints would corrupt
+/// the layout; it surfaces progress through its own UI instead.
+pub(crate) async fn ensure_started_quiet(extra_args: &[String]) -> Result<(), String> {
+    start_background(extra_args, false).await
 }
 
 /// Starts the listeners selected by explicit or saved configuration.
@@ -1796,7 +1803,7 @@ async fn start_listeners(
 }
 
 /// Starts a detached Core owner and waits for its ready status.
-async fn start_background(args: &[String]) -> Result<(), String> {
+async fn start_background(args: &[String], announce: bool) -> Result<(), String> {
     RunOptions::parse(args)?;
     let paths = GatewayPaths::for_active_identity()?;
     if let Some(status) = query_status_at(&paths).await? {
@@ -1806,10 +1813,12 @@ async fn start_background(args: &[String]) -> Result<(), String> {
                 paths.identity_name, status.pid
             ));
         }
-        println!(
-            "gateway already running (pid {}, state {})",
-            status.pid, status.state
-        );
+        if announce {
+            println!(
+                "gateway already running (pid {}, state {})",
+                status.pid, status.state
+            );
+        }
         return Ok(());
     }
     if owner_lock_held(&paths) {
@@ -1823,7 +1832,9 @@ async fn start_background(args: &[String]) -> Result<(), String> {
     loop {
         if let Some(status) = query_status_at(&paths).await? {
             if status.state == "ready" {
-                print_status_human(&status);
+                if announce {
+                    print_status_human(&status);
+                }
                 return Ok(());
             }
         }

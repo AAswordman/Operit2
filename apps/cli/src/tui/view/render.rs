@@ -82,6 +82,13 @@ impl OperitTui {
             self.render_overlay(frame, kind);
         }
 
+        // The gateway reconnect notice sits above every overlay but is purely
+        // informational: it routes no keys, so typing and queueing keep
+        // working while the supervisor restarts the gateway.
+        if self.gateway_reconnecting {
+            self.render_gateway_reconnect_popup(frame);
+        }
+
         self.finish_popup_selection(frame.buffer_mut());
     }
 
@@ -1320,6 +1327,37 @@ impl OperitTui {
             .wrap(Wrap { trim: false });
         self.popup_selection_rect = Some(Block::default().borders(Borders::ALL).inner(popup));
         frame.render_widget(modal, popup);
+    }
+
+    /// Small informational notice while the reconnect supervisor restarts a
+    /// lost gateway. Replaces the previous raw multi-line status dumps that
+    /// used to push the input layout around.
+    fn render_gateway_reconnect_popup(&mut self, frame: &mut Frame) {
+        let popup = centered_rect(46, 22, frame.area());
+        frame.render_widget(Clear, popup);
+        let block = theme::popup_block().title(" Gateway ");
+        let inner = block.inner(popup);
+        frame.render_widget(block, popup);
+        let mut lines = vec![
+            Line::from("gateway 已退出 — 正在自动重启…"),
+            Line::from(Span::styled(
+                "gateway connection lost — restarting automatically",
+                Style::default().fg(theme::TEXT_SUBTLE),
+            )),
+            Line::from(""),
+            Line::from(format!(
+                "第 {} 次尝试… (attempt {})",
+                self.gateway_reconnect_attempts, self.gateway_reconnect_attempts
+            )),
+        ];
+        if !self.gateway_reconnect_note.is_empty() {
+            lines.push(Line::from(Span::styled(
+                self.gateway_reconnect_note.clone(),
+                Style::default().fg(theme::TEXT_SUBTLE),
+            )));
+        }
+        let modal = Paragraph::new(Text::from(lines)).wrap(Wrap { trim: false });
+        frame.render_widget(modal, inner);
     }
 
     fn render_approval_modal(&mut self, frame: &mut Frame) {

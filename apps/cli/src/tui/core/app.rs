@@ -98,8 +98,14 @@ pub(super) struct OperitTui {
     networkControl: TuiNetworkControl,
     /// Set while the attached gateway connection is known lost and being
     /// re-established; drives the reconnect notice and throttled retries.
-    gateway_reconnecting: bool,
+    pub(super) gateway_reconnecting: bool,
     gateway_reconnect_next: Option<Instant>,
+    /// How many reconnect attempts the supervisor has made for the current
+    /// loss; shown inside the reconnect notice popup.
+    pub(super) gateway_reconnect_attempts: u32,
+    /// Latest reconnect stage or failure reason (single line); shown inside
+    /// the reconnect notice popup instead of a multi-line status dump.
+    pub(super) gateway_reconnect_note: String,
     /// Set when a StateFlow delta arrived without its complete base; the next
     /// apply pass re-subscribes the watches so a fresh snapshot rebuilds the
     /// bases instead of ending the terminal loop.
@@ -1327,6 +1333,8 @@ impl OperitTui {
         Ok(Self {
             gateway_reconnecting: false,
             gateway_reconnect_next: None,
+            gateway_reconnect_attempts: 0,
+            gateway_reconnect_note: String::new(),
             state_flow_resync_needed: false,
             compose: super::compose::ComposeHost::default(),
             core,
@@ -1531,29 +1539,32 @@ impl OperitTui {
             if self.gateway_reconnecting {
                 self.gateway_reconnecting = false;
                 self.gateway_reconnect_next = None;
+                self.gateway_reconnect_attempts = 0;
+                self.gateway_reconnect_note.clear();
             }
             return;
         }
         if !self.gateway_reconnecting {
             self.gateway_reconnecting = true;
             self.gateway_reconnect_next = None;
-            self.set_status_message(
-                "gateway 连接已断开 — 正在自动重连… (gateway connection lost, reconnecting)"
-                    .to_string(),
-            );
+            self.gateway_reconnect_attempts = 0;
+            self.gateway_reconnect_note.clear();
         }
         let now = Instant::now();
         if self.gateway_reconnect_next.is_some_and(|next| now < next) {
             return;
         }
         self.gateway_reconnect_next = Some(now + GATEWAY_RECONNECT_INTERVAL);
+        self.gateway_reconnect_attempts += 1;
         let Some(client) = crate::gateway::GatewayCoreLinkClient::attach().await else {
             // The gateway process is gone: bring it back with its saved config.
-            self.set_status_message(
-                "gateway 未运行 — 正在重新拉起… (restarting gateway)".to_string(),
-            );
-            if let Err(error) = crate::gateway::ensure_started(&[]).await {
-                self.set_status_message(format!("gateway 重连失败: {error}"));
+            // Progress goes to the reconnect popup; keep the status line
+            // single-line so it cannot push the input layout around.
+            self.gateway_reconnect_note =
+                "正在重新拉起 gateway… (restarting the gateway)".to_string();
+            if let Err(error) = crate::gateway::ensure_started_quiet(&[]).await {
+                let first_line = error.lines().next().unwrap_or(&error).to_string();
+                self.gateway_reconnect_note = format!("重新拉起失败: {first_line}");
             }
             return; // ready; the next loop tick attaches and reopens watches.
         };
@@ -1564,7 +1575,9 @@ impl OperitTui {
             .reopen_main_chat_watches(self.current_chat_id_cache.clone())
             .await
         {
-            self.set_status_message(format!("gateway 重连失败: {error}"));
+            let first_line = error.to_string();
+            let first_line = first_line.lines().next().unwrap_or(&first_line).to_string();
+            self.gateway_reconnect_note = format!("重连失败: {first_line}");
             return;
         }
         self.set_status_message(
@@ -1572,6 +1585,8 @@ impl OperitTui {
         );
         self.gateway_reconnecting = false;
         self.gateway_reconnect_next = None;
+        self.gateway_reconnect_attempts = 0;
+        self.gateway_reconnect_note.clear();
     }
 
     async fn run_loop(
