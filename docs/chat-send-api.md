@@ -307,3 +307,7 @@ lockfile records the removed storage dependency. Native storage tests include
 cross-process lease retention. Runtime wasm production checks remain independent
 of these native test fixtures; `--tests` additionally includes bundled native
 SQLite and requires a target with its C standard library.
+
+# CLI completion
+
+`operit2 cli chat send --strict <message>` requires a committed, completed turn and a nonempty assistant response. Blocked, consumed, cancelled and empty outcomes return a command error containing the receipt JSON. The default mode retains the existing receipt and success behavior.

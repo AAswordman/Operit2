@@ -518,6 +518,7 @@ struct ChatSendArgs {
     message: String,
     attachmentPaths: Vec<String>,
     replyToTimestamp: Option<i64>,
+    strict: bool,
 }
 
 /// Parses a neutral chat send with explicit attachments and reply identity.
@@ -529,10 +530,12 @@ fn parse_chat_send_args(args: &[String]) -> Result<ChatSendArgs, String> {
     let mut chatId = None;
     let mut attachmentPaths = Vec::new();
     let mut replyToTimestamp = None;
+    let mut strict = false;
     let mut messageParts = Vec::new();
     let mut index = 0;
     while index < args.len() {
         match args[index].as_str() {
+            "--strict" => strict = true,
             "--chat" => {
                 index += 1;
                 chatId = Some(args.get(index).ok_or_else(|| usage.to_string())?.clone());
@@ -562,6 +565,7 @@ fn parse_chat_send_args(args: &[String]) -> Result<ChatSendArgs, String> {
         message: messageParts.join(" "),
         attachmentPaths,
         replyToTimestamp,
+        strict,
     })
 }
 
@@ -572,9 +576,40 @@ async fn send_chat_message_command(
     output: &mut CoreCommandOutput,
 ) -> Result<(), String> {
     let sendArgs = parse_chat_send_args(args)?;
+    let strict = sendArgs.strict;
     let result = send_chat_message_with_application(application, sendArgs).await?;
+    if strict && !chat_send_completed(&result) {
+        return Err(format!("chat send did not complete: {}", result));
+    }
     print_chat_send_result(&result, output)?;
     Ok(())
+}
+
+/// Requires a completed committed turn with a nonempty response for strict CLI callers.
+fn chat_send_completed(result: &serde_json::Value) -> bool {
+    result["outcome"]["type"] == "committed"
+        && result["outcome"]["status"] == "completed"
+        && result["aiResponse"].as_str().is_some_and(|text| !text.trim().is_empty())
+}
+
+#[cfg(test)]
+mod strict_send_tests {
+    use super::*;
+
+    /// Distinguishes completed responses from cancelled, intercepted, and empty turns.
+    #[test]
+    fn strict_send_requires_a_completed_response() {
+        for (outcome, response, expected) in [
+            (json!({"type":"committed", "status":"completed"}), json!("done"), true),
+            (json!({"type":"committed", "status":"cancelled"}), json!("partial"), false),
+            (json!({"type":"blocked"}), json!(null), false),
+            (json!({"type":"consumed"}), json!(null), false),
+            (json!({"type":"committed", "status":"completed"}), json!(" "), false),
+        ] {
+            assert_eq!(chat_send_completed(&json!({"outcome":outcome, "aiResponse":response})), expected);
+        }
+    }
+
 }
 
 /// Awaits the generic originating-turn receipt without inferring an assistant from global history.
@@ -720,7 +755,7 @@ fn print_chat_usage(output: &mut CoreCommandOutput) {
         "operit2 chat lock <chat-id> <true|false>",
         "operit2 chat pin <chat-id> <true|false>",
         "operit2 chat stats",
-        "operit2 chat send [--chat <chat-id>] <message>",
+        "operit2 chat send [--strict] [--chat <chat-id>] <message>",
     ];
     for line in lines {
         output.push_stdout_line(line);
