@@ -31,7 +31,7 @@ test('automation completion releases hosted displays without needing an accessib
   const owner = source(android + 'AndroidUiAutomation.kt');
   const client = source(android + 'AndroidUiServer.kt');
   const main = source(payload + 'src/main/java/app/operit/uiserver/UiServerMain.java');
-  const clear = owner.slice(owner.indexOf('if (operation == "focus_window"'), owner.indexOf('val provider = requireProvider()', owner.indexOf('fun execute(')));
+  const clear = owner.slice(owner.indexOf('if (operation == "focus_window"'), owner.indexOf('val hosted = uiServer.windows()', owner.indexOf('private fun executeOperation')));
   assert.match(clear, /optBoolean\("close_windows", false\)\) uiServer\.closeWindows\(\)/);
   assert.match(clear, /selectedWindowId = null/);
   const release = client.slice(client.indexOf('fun closeWindows()'), client.indexOf('/** Disposes windows'));
@@ -39,8 +39,8 @@ test('automation completion releases hosted displays without needing an accessib
   assert.doesNotMatch(release, /requireServer\(|shutdown|server = null/);
   const dispatch = main.slice(main.indexOf('if (operation.equals("close_windows"))'), main.indexOf('} else if (operation.equals("close_package"))'));
   assert.match(dispatch, /new ArrayList<>\(windows\.values\(\)\)\) window\.close\(\)/);
-  assert.match(client, /endpoint\.protocolVersion == 2/);
-  assert.match(main, /getProtocolVersion\(\) \{ checkCaller\(\); return 2; \}/);
+  assert.match(client, /endpoint\.protocolVersion == 4/);
+  assert.match(main, /getProtocolVersion\(\) \{ checkCaller\(\); return 4; \}/);
 });
 
 test('Root and Shizuku use the existing Host shell identity boundary before the payload starts Binder', () => {
@@ -63,7 +63,7 @@ test('Root and Shizuku use the existing Host shell identity boundary before the 
 
 test('the tmp process owns direct Surfaces and preserves full native event streams', () => {
   const directory = new URL(payload + 'src/main/java/app/operit/uiserver/', root);
-  const java = readdirSync(directory).filter(name => name.endsWith('.java'))
+  const java = readdirSync(directory).filter(name => name.endsWith('.java') && name !== 'ShellUiAutomation.java')
     .map(name => readFileSync(new URL(name, directory), 'utf8')).join('\n');
   assert.doesNotMatch(java, /MediaCodec|ImageReader|Bitmap|VideoSink|Base64/);
   assert.match(java, /createVirtualDisplay\([\s\S]*?holder\.getSurface\(\), flags\)/);
@@ -132,7 +132,7 @@ test('ordinary launch and window selection share the existing public abstraction
   const host = source(android + 'AndroidUiAutomation.kt');
   assert.match(host, /uiServer\.launch\(component\)/);
   assert.match(host, /it\.getInt\("displayId"\) == window\.getInt\("displayId"\)/);
-  assert.match(host, /virtual\.getString\("windowId"\)/);
+  assert.match(host, /it\.getString\("windowId"\) == targetId/);
   assert.match(host, /parameters\.put\("display_id", displayId\)/);
   assert.match(host, /result\.put\("windowId", targetId\)/);
   assert.match(host, /operation == "get_page_info" && targetId != null\) selectedWindowId = targetId/);
@@ -151,11 +151,55 @@ test('ordinary launch and window selection share the existing public abstraction
 
 test('Android automation targets the display without restoring or gating its minimized preview', () => {
   const host = source(android + 'AndroidUiAutomation.kt');
-  const route = host.slice(host.indexOf('val virtual = hosted.values.singleOrNull'), host.indexOf('val result = readResponse(provider, JSONObject().put("operation", operation)'));
+  const route = host.slice(host.indexOf('val virtual = hosted.values.singleOrNull'), host.indexOf('val result = readProviderResponse(JSONObject().put("operation", operation)'));
   assert.match(route, /parameters\.put\("display_id", displayId\)/);
   assert.doesNotMatch(route, /isMinimized|uiServer\.control\("focus"/);
   const main = source(payload + 'src/main/java/app/operit/uiserver/UiServerMain.java');
   const reuse = main.slice(main.indexOf('if (window.packageName.equals(packageName))'), main.indexOf('DisplayWindow window = new DisplayWindow'));
   assert.match(reuse, /window\.launch\(component\)/);
   assert.doesNotMatch(reuse, /window\.raise\(\)/);
+});
+
+test('authorized shell automation uses a private streamed endpoint and never requires the companion or overlay', () => {
+  const host = source(android + 'AndroidUiAutomation.kt');
+  const client = source(android + 'AndroidUiServer.kt');
+  const setup = source(android + 'AndroidAccessibilitySetup.kt');
+  const main = source(payload + 'src/main/java/app/operit/uiserver/UiServerMain.java');
+  assert.match(source(payload + 'contract/src/main/aidl/app/operit/windowserver/IUiServer.aidl'), /ParcelFileDescriptor executeAutomation\(String requestJson\)/);
+  assert.match(client, /endpoint\.executeAutomation\(request\.toString\(\)\)/);
+  assert.doesNotMatch(client.slice(client.indexOf('private fun requireServer()')), /canDrawOverlays/);
+  assert.match(host, /if \(privileged\) uiServer\.executeAutomation\(request\)\s+else readResponse\(requireProvider\(\), request\)/);
+  assert.doesNotMatch(host.slice(host.indexOf('private fun readSelectedProvider'), host.indexOf('private fun readResponse')), /catch|runCatching/);
+  assert.match(host, /manualPrivileged \?: uiServer\.isAuthorized\(\)/);
+  assert.match(setup, /if \(hasPrivilegedAutomation\(\)\) return "Satisfied"/);
+  assert.match(setup, /if \(hasPrivilegedAutomation\(\)\) \{ complete\(null\); return \}/);
+  assert.match(main, /ParcelFileDescriptor\.createPipe\(\)/);
+  assert.match(main, /\? captureWorker : automationWorker/);
+});
+
+test('shell input preserves exact displays, native hover and physical state without an accessibility gesture dependency', () => {
+  const shell = source(payload + 'src/main/java/app/operit/uiserver/ShellUiAutomation.java');
+  assert.match(shell, /UiAutomation\.FLAG_DONT_SUPPRESS_ACCESSIBILITY_SERVICES/);
+  assert.match(shell, /new HandlerThread\("operit-ui-events"\)/);
+  assert.match(shell, /getWindowsOnAllDisplays\(\)/);
+  assert.match(shell, /if \(first\) mouse\(pointerDisplay, MotionEvent\.ACTION_DOWN/);
+  assert.match(shell, /MotionEvent\.ACTION_HOVER_MOVE : MotionEvent\.ACTION_MOVE/);
+  assert.match(shell, /input\.send\(event, display\)/);
+  assert.match(shell, /key\(keyboardDisplay, code, false\)/);
+  assert.doesNotMatch(shell, /dispatchGesture|GestureDescription|extends AccessibilityService|takeScreenshot\(/);
+  const nativeTarget = shell.slice(shell.indexOf('private Target target('), shell.indexOf('private Target semanticTarget('));
+  assert.match(nativeTarget, /return new Target\(display,/);
+  assert.match(shell, /"captureDisplay", int\.class, arguments, listenerType/);
+  assert.match(shell, /"mirrorDisplay", int\.class, surfaceType/);
+  assert.match(shell, /"captureLayers", surfaceType, Rect\.class, float\.class/);
+  assert.match(shell, /node\.isPassword\(\) \? JSONObject\.NULL/);
+});
+
+test('device smoke coverage can exercise the privileged endpoint with no installed companion', () => {
+  const fixture = source('tools/tests/fixtures/android_window_smoke/SmokeActivity.java');
+  const driver = source('tools/tests/run_android_window_smoke.py');
+  assert.match(fixture, /server\.executeAutomation\(request\)/);
+  assert.doesNotMatch(fixture, /IUiAutomationProvider|bindService|app\.operit\.accessibility/);
+  assert.match(driver, /parser\.add_argument\("--automation", action="store_true"\)/);
+  assert.doesNotMatch(driver, /accessibilityCompanion\/generated/);
 });

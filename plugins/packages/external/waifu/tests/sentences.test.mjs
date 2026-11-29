@@ -5,7 +5,7 @@ const defaults = load("settings").defaultSettings();
 const { splitSnapshot, SentenceSession } = load("sentences");
 
 /** Extracts readable text for segmentation expectations. */
-function texts(source, final = true, settings = defaults) { return plain(splitSnapshot(source, final, settings)).map(segment => segment.kind === "text" ? segment.text : segment); }
+function texts(source, final = true, settings = defaults) { return plain(splitSnapshot(source, final, settings)).map(segment => segment.kind === "text" ? segment.text : segment.kind === "markup" ? segment.content : segment); }
 
 test("stable sentences arrive incrementally and finalization flushes only the unfinished tail", () => {
   const stream = new SentenceSession(defaults);
@@ -61,6 +61,33 @@ test("internal markup is never delivered and malformed terminal structures fail 
   assert.throws(() => texts('<think>private'), /Unclosed internal/);
   assert.throws(() => texts('```ts\nprivate'), /Unclosed fenced/);
   assert.throws(() => texts('<emotion>happy'), /Unclosed emotion/);
+});
+
+test("custom XML stays opaque at every streaming prefix and keeps its original attributes and body", () => {
+  const tags = [
+    '<voice src="/storage/emulated/0/Download/voice_bar_voices/48f5a039.wav" dur="5.0" text="你好。 **原样** > 好的！" hash="48f5a039">',
+    '<widget title="a > b。" data=\'![不要变图片](x)\'><widget>内层！</widget><!-- </widget> --><![CDATA[</widget>]]><emotion>不是 Waifu 表情</emotion>\n  **原样。**\n</widget>',
+    '<another_plugin payload="a > b！" />',
+    '<custom-panel>保留。\n  原样！</custom-panel>',
+  ];
+  const settings = { ...defaults, removePunctuation: true, enableEmoticons: true };
+  for (const tag of tags) {
+    const suffix = /\/>$|<\//.test(tag) ? '后面的句子。再见！' : '';
+    const source = `前面的句子。${tag}${suffix}`, stream = new SentenceSession(settings), all = [];
+    for (let end = 0; end <= source.length; end++) all.push(...stream.feed(source.slice(0, end), false));
+    all.push(...stream.feed(source, true));
+    assert.deepEqual(plain(all), [
+      { kind: 'text', text: '前面的句子' }, { kind: 'markup', content: tag },
+      ...(suffix === '' ? [] : [{ kind: 'text', text: '后面的句子' }, { kind: 'text', text: '再见' }]),
+    ]);
+  }
+});
+
+test("unfinished custom markup is held during streaming and passed to its renderer unchanged at completion", () => {
+  for (const source of ['<voice src="未完成。', '<custom>内容。后续！', '<custom attr="x > y">**正文！**']) {
+    assert.deepEqual(texts(source, false), []);
+    assert.deepEqual(texts(source), [source]);
+  }
 });
 
 test("revisions of already delivered sentences are rejected", () => {

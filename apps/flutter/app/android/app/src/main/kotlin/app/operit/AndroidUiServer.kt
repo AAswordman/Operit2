@@ -8,6 +8,7 @@ import android.content.IntentFilter
 import android.os.Binder
 import android.os.Build
 import android.os.Process
+import android.os.ParcelFileDescriptor
 import android.util.Base64
 import app.operit.core.tools.system.AndroidPrivilegedCommandExecutor
 import app.operit.core.tools.system.AndroidPrivilegedCommandTarget
@@ -25,12 +26,26 @@ internal class AndroidUiServer(private val context: Context) {
     @Volatile private var released = false
 
     /** Selects the already-authorized platform capability without requesting permissions. */
-    fun isAuthorized(): Boolean = server != null || AndroidPrivilegeAuthorization.isShizukuAuthorized() ||
-        AndroidPrivilegeAuthorization.hasRootConsent(context)
+    fun isAuthorized(): Boolean = Build.VERSION.SDK_INT >= 30 && (server != null ||
+        AndroidPrivilegeAuthorization.isShizukuAuthorized() || AndroidPrivilegeAuthorization.hasRootConsent(context))
 
     /** Launches an ordinary application in the Host's independently rendered native window. */
     @Synchronized
-    fun launch(component: String): JSONObject = call(requireServer(), JSONObject().put("operation", "launch").put("component", component))
+    fun launch(component: String): JSONObject {
+        check(android.provider.Settings.canDrawOverlays(context)) { "Enable the existing Android overlay permission for native windows" }
+        return call(requireServer(), JSONObject().put("operation", "launch").put("component", component))
+    }
+
+    /** Streams full native UI responses without requiring an installed accessibility service. */
+    fun executeAutomation(request: JSONObject): JSONObject {
+        val endpoint = synchronized(this) { requireServer() }
+        check(endpoint.asBinder().isBinderAlive) { "Android UI server disconnected" }
+        val descriptor = checkNotNull(endpoint.executeAutomation(request.toString())) { "Android UI server returned no response" }
+        val response = ParcelFileDescriptor.AutoCloseInputStream(descriptor).bufferedReader(Charsets.UTF_8)
+            .use { JSONObject(it.readText()) }
+        check(response.getBoolean("success")) { response.getString("error") }
+        return response.getJSONObject("data")
+    }
 
     /** Queries live overlay geometry; a dead server never silently becomes a new session. */
     @Synchronized
@@ -47,6 +62,18 @@ internal class AndroidUiServer(private val context: Context) {
         val request = JSONObject().put("operation", operation).put("windowId", windowId)
         if (key != null) request.put("key", key)
         return call(checkNotNull(server) { "Android window server has not started" }, request)
+    }
+
+    /** Shares a native virtual display directly with the hardware video capture Surface. */
+    @Synchronized fun attachVideoSurface(windowId: String, surface: android.view.Surface) {
+        check(!released) { "Android window owner has been released" }
+        checkNotNull(server) { "Android window server has not started" }.attachVideoSurface(windowId, surface)
+    }
+
+    /** Releases a display's video mirror without disturbing its existing native window. */
+    @Synchronized fun detachVideoSurface(windowId: String) {
+        check(!released) { "Android window owner has been released" }
+        checkNotNull(server) { "Android window server has not started" }.detachVideoSurface(windowId)
     }
 
     /** Releases only this package's native windows after an explicit stop-app request. */
@@ -90,7 +117,6 @@ internal class AndroidUiServer(private val context: Context) {
         check(!released) { "Android window owner has been released" }
         server?.let { return it }
         check(Build.VERSION.SDK_INT >= 30) { "Native Android windows require Android 11 or newer" }
-        check(android.provider.Settings.canDrawOverlays(context)) { "Enable the existing Android overlay permission for native windows" }
         val target = when {
             AndroidPrivilegeAuthorization.isShizukuAuthorized() -> AndroidPrivilegedCommandTarget.Shizuku
             AndroidPrivilegeAuthorization.hasRootConsent(context) -> AndroidPrivilegedCommandTarget.RootAuto
@@ -135,7 +161,7 @@ internal class AndroidUiServer(private val context: Context) {
                 "${quote(nonce)} ${quote(nativeLibrary)} > ${quote("$directory/server.log")} 2>&1 < /dev/null &")
             launched = true
             val endpoint = ready.get(12, TimeUnit.SECONDS)
-            check(endpoint.protocolVersion == 2) { "Unsupported Android window server protocol" }
+            check(endpoint.protocolVersion == 4) { "Unsupported Android UI server protocol" }
             val windowSession = Class.forName("android.view.WindowManagerGlobal")
                 .getMethod("getWindowSession").invoke(null) as android.os.IInterface
             endpoint.attach(owner, windowSession.asBinder())

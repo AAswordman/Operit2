@@ -141,15 +141,25 @@ class _FfiPushSink implements CorePushSink {
 
   /// Drains ordered sends and closes their native resource exactly once.
   Future<void> _close() async {
+    AsyncError? failure;
     try {
       await _tail;
-    } finally {
+    } catch (error, stack) {
+      failure = AsyncError(error, stack);
+    }
+    try {
       decodeNativeCoreVoidResult(
         await _transport.request(
           CoreTransportOperation.pushClose,
           CoreLinkMessage.bytes(utf8.encode(_id)),
         ),
       );
+    } catch (error, stack) {
+      // A terminal send can already have removed the native stream.
+      failure ??= AsyncError(error, stack);
+    }
+    if (failure != null) {
+      Error.throwWithStackTrace(failure.error, failure.stackTrace);
     }
   }
 }

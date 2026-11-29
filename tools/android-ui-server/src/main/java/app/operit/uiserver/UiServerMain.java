@@ -9,6 +9,7 @@ import android.os.Handler;
 import android.os.IBinder;
 import android.os.Looper;
 import android.os.Process;
+import android.os.ParcelFileDescriptor;
 import android.system.Os;
 import android.util.Log;
 import java.io.File;
@@ -20,6 +21,8 @@ import java.util.Map;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.ExecutionException;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
 import org.json.JSONArray;
 import org.json.JSONObject;
 
@@ -31,8 +34,11 @@ public final class UiServerMain {
     private final ShellContext context;
     private final DisplayInput input;
     private final int ownerUid;
-    private IBinder owner;
-    private boolean stopping;
+    private volatile IBinder owner;
+    private volatile boolean stopping;
+    private final ExecutorService automationWorker = Executors.newSingleThreadExecutor();
+    private final ExecutorService captureWorker = Executors.newSingleThreadExecutor();
+    private ShellUiAutomation automation;
     private final IBinder.DeathRecipient death = () -> main.post(this::shutdown);
 
     /** Uses the existing Android Host's terminal identity implementation for Root launches. */
@@ -87,11 +93,12 @@ public final class UiServerMain {
         this.ownerUid = ownerUid;
         context = ShellContext.create(ownerUid, ownerPackage);
         input = new DisplayInput();
+        automation = new ShellUiAutomation(context, input);
     }
 
     private final IUiServer.Stub binder = new IUiServer.Stub() {
         /** Exposes the wire version only to the process that launched this server. */
-        @Override public int getProtocolVersion() { checkCaller(); return 2; }
+        @Override public int getProtocolVersion() { checkCaller(); return 4; }
 
         /** Ties every window to one live Android Host Binder token. */
         @Override public void attach(IBinder token, IBinder windowSession) {
@@ -130,7 +137,70 @@ public final class UiServerMain {
                 catch (Exception encodingError) { throw new IllegalStateException(encodingError); }
             }
         }
+
+        /** Transfers a GPU consumer Surface through the existing private native Binder boundary. */
+        @Override public void attachVideoSurface(String windowId, android.view.Surface surface) {
+            checkCaller(); videoSurface(windowId, surface);
+        }
+
+        /** Detaches the exact display video consumer on explicit close or reader lease expiry. */
+        @Override public void detachVideoSurface(String windowId) { checkCaller(); videoSurface(windowId, null); }
+
+        /** Streams large semantic trees and screenshots outside the native window Looper. */
+        @Override public ParcelFileDescriptor executeAutomation(String encoded) {
+            checkCaller();
+            if (stopping || owner == null || !owner.isBinderAlive()) throw new IllegalStateException("UI server owner disconnected");
+            try {
+                ParcelFileDescriptor[] pipe = ParcelFileDescriptor.createPipe();
+                try {
+                    JSONObject request = new JSONObject(encoded);
+                    String operation = request.getString("operation");
+                    ExecutorService worker = operation.equals("capture_surface") || operation.equals("capture_screenshot")
+                            ? captureWorker : automationWorker;
+                    worker.execute(() -> {
+                        try (java.io.Writer writer = new java.io.OutputStreamWriter(
+                                new ParcelFileDescriptor.AutoCloseOutputStream(pipe[1]), java.nio.charset.StandardCharsets.UTF_8)) {
+                            JSONObject response;
+                            try {
+                                response = new JSONObject().put("success", true).put("data", automation.execute(request));
+                            } catch (Exception error) {
+                                Log.e("OperitUiServer", "Privileged UI operation failed", error);
+                                Throwable cause = error;
+                                while (cause instanceof InvocationTargetException && cause.getCause() != null) cause = cause.getCause();
+                                response = new JSONObject().put("success", false).put("error", cause.toString());
+                            }
+                            writer.write(response.toString());
+                        } catch (Exception error) { Log.e("OperitUiServer", "UI response pipe failed", error); }
+                    });
+                } catch (Exception error) {
+                    try { pipe[0].close(); } catch (Exception cleanup) { error.addSuppressed(cleanup); }
+                    try { pipe[1].close(); } catch (Exception cleanup) { error.addSuppressed(cleanup); }
+                    throw new IllegalStateException("Could not dispatch UI request", error);
+                }
+                return pipe[0];
+            } catch (java.io.IOException error) { throw new IllegalStateException("Could not create UI response pipe", error); }
+        }
     };
+
+    /** Serializes native display mirroring with creation and destruction of its source window. */
+    private void videoSurface(String windowId, android.view.Surface surface) {
+        CompletableFuture<JSONObject> result = new CompletableFuture<>();
+        main.post(() -> {
+            try {
+                if (result.isCancelled()) { if (surface != null) surface.release(); return; }
+                if (stopping || owner == null || !owner.isBinderAlive()) throw new IllegalStateException("UI server owner disconnected");
+                DisplayWindow selected = null;
+                for (DisplayWindow candidate : windows.values()) if (candidate.windowId.equals(windowId)) { selected = candidate; break; }
+                if (selected == null && surface == null) { result.complete(new JSONObject()); return; }
+                if (selected == null) throw new IllegalStateException("The captured native display has closed");
+                if (surface == null) selected.detachVideoSurface(); else selected.attachVideoSurface(surface);
+                if (!result.complete(new JSONObject()) && surface != null) selected.detachVideoSurface();
+            } catch (Exception error) {
+                if (surface != null) surface.release(); result.completeExceptionally(error);
+            }
+        });
+        await(result);
+    }
 
     /** Rejects callers from other application UIDs even if they obtain the Binder. */
     private void checkCaller() {
@@ -214,6 +284,15 @@ public final class UiServerMain {
     private void shutdown() {
         if (stopping) return;
         stopping = true;
+        automation.requestStop();
+        captureWorker.shutdownNow();
+        try {
+            automationWorker.submit(() -> {
+                try { automation.close(); }
+                catch (Exception error) { Log.e("OperitUiServer", "Privileged UI cleanup failed", error); }
+            }).get(3, TimeUnit.SECONDS);
+        } catch (Exception error) { Log.e("OperitUiServer", "UI worker did not finish cleanup", error); }
+        finally { automationWorker.shutdownNow(); }
         for (DisplayWindow window : new ArrayList<>(windows.values())) {
             try { window.close(); }
             catch (Exception error) { Log.e("OperitUiServer", "Window cleanup failed", error); }

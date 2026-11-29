@@ -67,8 +67,14 @@ never receives old sessions through a replacement connection.
 Each application has its own `DisplayWindow` and opaque UUID window identity.
 Repeated launches of an app use its existing display. The server owns the handles,
 SurfaceView, VirtualDisplay and input injection. VirtualDisplay writes directly
-to the SurfaceView's Surface. Binder carries control and geometry only: no frame
-buffers, screenshots, encoders, decoders or video streams. Drag the top handle
+to the SurfaceView's Surface. Private Binder protocol 4 also accepts one native
+video consumer Surface for an exact hosted display. DisplayManager mirrors that
+display to the consumer without replacing the original window's Surface. The
+Android Host owns EGL scaling and the hardware codec; Binder carries the native
+Surface handle, not encoded video packets or screenshots. Detach releases only
+the mirror, preserving the source display/tasks. WindowManager recording is not
+enabled for this DisplayManager mirror because it requires its own recording
+session. Drag the top handle
 to move the rounded card, or tap its slim, light grip to open Minimize, Fullscreen,
 Back and Close. Fullscreen moves the display's existing task stacks onto the
 physical primary display before closing the floating window, preserving the
@@ -84,6 +90,34 @@ preview restores the previous bounds, with the same display and window ID. Motio
 retain all pointers, history and axes and transform coordinates into that exact
 display. Android's IME policy is local to the virtual display.
 
+## Shell automation
+
+The Android Host selects the already-authorized Shizuku/Root provider before
+dispatch. Without that authorization, the separate companion capability remains
+available. A privileged failure propagates; it never retries through the companion.
+A manual-control lease pins its provider through input release. Overlay permission
+is needed to create floating windows, not to start the automation endpoint.
+
+UI semantics connect lazily on a worker Looper using UiAutomation and
+FLAG_DONT_SUPPRESS_ACCESSIBILITY_SERVICES. This uses Android's system accessibility
+subsystem but does not register an installed AccessibilityService or require a
+user-enabled companion. Existing accessibility services remain active. Password
+text stays masked. Display-wide native input and snapshots do not open that
+semantic connection. Android framework/security restrictions still apply.
+
+Private Binder protocol 4 appends executeAutomation to the existing endpoint;
+large trees and still snapshots travel through a pipe. Separate snapshot and input
+workers keep encoding off the native window Looper and input queue. Android 14+
+snapshots use WindowManager captureDisplay; Android 11-13 snapshots use an exact
+mirrored display and SurfaceControl captureLayers. Compositor buffers and mirror
+handles are released after capture. These are AI still snapshots; the remote
+video pipeline continues using its hardware encoder and Surface transport.
+
+Source contracts and parser checks cover this integration. Root/Shizuku startup,
+OEM framework compatibility, text focus and end-to-end latency need validation
+with a newly built payload. No detection or speed guarantee follows from provider
+selection alone.
+
 ## Existing public interfaces
 
 With existing Shizuku or Root authorization, Android `start_app` / the UI package's
@@ -92,10 +126,11 @@ the existing Android activity launch remains its separate capability. A failed
 privileged launch is an error. Automation never prompts for permissions or tries
 another transport after a failed command.
 
-Privileged launch requires the existing UI automation companion connection before
-creating a window, then confirms the app's actual accessibility window appears on
-the requested display. Activity launch acceptance alone is not reported as
-success; display rejection/redirection and unavailable accessibility are errors.
+Privileged launch confirms that the application exposes a system UI window on
+the requested display through the shell-owned UiAutomation connection. No companion
+installation or user-enabled AccessibilityService is required. Activity launch
+acceptance alone is not reported as success; display rejection/redirection and
+unavailable system UI semantics are errors.
 
 The Android owner reports system-operation failures with the operation name,
 exception types and cause chain, and logs the full stack trace under
@@ -111,8 +146,9 @@ without restoring or raising its preview. Minimizing or resizing the preview doe
 not disable trees, screenshots, gestures or keys on that display. Repeated app
 launches preserve the preview's current size and minimized state. Only explicit
 human interaction with the preview restores it. `get_page_info`
-continues to use the signed accessibility companion and stream its full tree
-through its existing pipe. Subsequent input follows the selected window. The
+uses shell-owned UiAutomation and streams its complete tree through a private
+ParcelFileDescriptor pipe. The same server handles native InputManager touch,
+mouse hover, button/drag, wheel and physical-key events on the exact display. Subsequent input follows the selected window. The
 Android Host alone translates the opaque session ID to an internal display ID;
 the common Rust/Dart/JS contracts have no virtual-window operation or transport
 parameter. Closed IDs fail. Minimized sessions remain discoverable and can be
@@ -120,8 +156,8 @@ restored with the same window ID.
 
 Completion passes the shared `close_windows` flag to the Android Host. It clears
 selection and releases every hosted display and floating surface, including a
-launched screen that was never selected. The native server's protocol version 2
-adds `close_windows`; it closes its current windows synchronously and remains
+launched screen that was never selected. The native server's protocol version 4
+retains `close_windows`; it closes its current windows synchronously and remains
 available for the next launch. This cleanup does not require a live accessibility
 companion connection. `complete_ui_operation` waits for cleanup after the last
 active chat finishes, and propagates native failures so cleanup can be retried.
@@ -129,7 +165,7 @@ active chat finishes, and propagates native failures so cleanup can be retried.
 Window metadata bounds describe the physical floating content area for the
 existing indicator. Tree bounds and automation coordinates belong to the native
 virtual display, independent of the floating window's scale. The server scales
-human touch input; accessibility gestures target the same display explicitly.
+human touch input; privileged native input targets the same display explicitly.
 This payload requires Android 11/API 30 or newer for multi-display accessibility
 and input routing. Native focus/flags and IME setup use the Android release's API.
 Android 12+ enforces `ADD_TRUSTED_DISPLAY`; AOSP grants this to shell from Android
@@ -161,9 +197,8 @@ they do not replace these device checks.
 
 `tools/tests/run_android_window_smoke.py --sdk <Android SDK>` builds a small
 debug-only test owner, signed with the normal Android debug keystore. Install the
-matching debug accessibility companion, enable it and grant the test owner's overlay
-permission. `--start-server` pushes the actual production payload to tmp and starts
-it as the ADB shell. `--verify` exercises the production Binder and accessibility
+test owner and grant its overlay permission; no accessibility companion is needed. `--start-server` pushes the actual production payload to tmp and starts
+it as the ADB shell. `--verify` exercises the production window and shell automation
 protocols, captures screenshots and saves evidence under
 `tools/release/work/android-window-smoke/`. The fixture currently targets an Android
 15 emulator with Google Clock and Files, a 1080x2400 display and density 420. This

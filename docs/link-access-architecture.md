@@ -98,6 +98,16 @@ args 发送。接收侧检查序号和认证标签，解密并恢复原始 Call�
 匿名连接不能进入普通业务 dispatch。认证后每个业务入口仍重校授权。
 配对授权方向、Space 成员准入、业务权限分别检查，单向配对不产生反向授权。
 
+已认证通道的普通 EOF、接收 I/O 失败和分片中途断开使用
+`PEER_CONNECTION_CLOSED`，发送 I/O 失败使用 `PEER_SEND_FAILED`；这些错误保留
+底层原因，不再包装为 `PEER_SECURITY`。认证标签、序号和分片边界校验失败仍属于
+`PEER_SECURITY`。连接终止时记录一次 `RuntimePeerService peer_channel.closed`，
+包含已认证 peer、连接 generation、transport、错误 code 和具体原因；本地主动关闭
+与对端 EOF 使用不同消息。终止仍立即释放所有待完成调用和 Watch，并通知可用性
+服务；同步继续沿用现有网络失败退避与连接重建流程，不重放可能已执行的业务调用。
+`sync_gate.probe_failed` 只表明该次探测失败；定位连接关闭原因应结合两端对应时段的通道
+关闭日志，不能从该条日志推断认证失败或同步数据损坏。
+
 握手包含两个独立版本：
 
 * `PeerStateStore::PAIRING_SERVICE_VERSION = 1` 是持久化凭据格式

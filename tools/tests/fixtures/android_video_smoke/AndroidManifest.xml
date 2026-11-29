@@ -1,0 +1,11 @@
+<manifest xmlns:android="http://schemas.android.com/apk/res/android" package="app.operit.videosmoke">
+    <uses-sdk android:minSdkVersion="29" android:targetSdkVersion="35" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PROJECTION" />
+    <uses-permission android:name="android.permission.SYSTEM_ALERT_WINDOW" />
+    <application android:label="Operit video device test" android:theme="@android:style/Theme.Material.Light.NoActionBar" android:debuggable="true">
+        <activity android:name="app.operit.core.tools.system.VideoSmokeActivity" android:exported="true" />
+        <activity android:name="app.operit.core.tools.system.MirrorSourceActivity" android:exported="true" android:resizeableActivity="true" />
+        <service android:name="app.operit.core.tools.system.VideoSmokeService" android:foregroundServiceType="mediaProjection" android:exported="false" />
+    </application>
+</manifest>

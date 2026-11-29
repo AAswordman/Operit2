@@ -900,6 +900,55 @@ mod tests {
         blocks
     }
 
+    /// SVG tags must retain their vector markup at every transport chunk boundary.
+    #[test]
+    fn svg_tags_preserve_vector_markup_at_every_stream_split() {
+        let source = r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 200 100"><title>图形</title><defs><linearGradient id="paint"><stop stop-color="#4488cc"/></linearGradient></defs><g><path d="M 0 0 L 200 100" fill="url(#paint)"/><text x="10" y="50">SVG &amp; 图形</text></g></svg>"##;
+        for split in source
+            .char_indices()
+            .map(|(index, _)| index)
+            .chain([source.len()])
+        {
+            let mut stream = MarkdownRenderEventStream::new("svg".to_string());
+            let mut events = stream.pushChunk(&source[..split]);
+            events.extend(stream.pushChunk(&source[split..]));
+            events.extend(stream.finish());
+            assert_eq!(
+                block_bodies(&events),
+                vec![(Some("XmlBlock".to_string()), source.to_string())],
+                "split={split}"
+            );
+            let xml = events
+                .iter()
+                .find(|event| event.eventType == "markdownBlockEnd")
+                .and_then(|event| event.xml.as_ref())
+                .expect("the SVG block must retain XML metadata");
+            assert_eq!(xml.tagName.as_deref(), Some("svg"));
+            assert_eq!(xml.isClosed, Some(true));
+            assert_eq!(
+                xml.attributes
+                    .as_ref()
+                    .unwrap()
+                    .get("viewBox")
+                    .map(String::as_str),
+                Some("0 0 200 100")
+            );
+        }
+    }
+
+    /// SVG examples in code fences must stay literal code rather than diagrams.
+    #[test]
+    fn fenced_svg_stays_a_code_block() {
+        let source = "```svg\n<svg viewBox=\"0 0 20 10\"><path d=\"M 0 0\"/></svg>\n```";
+        let mut stream = MarkdownRenderEventStream::new("svg-code".to_string());
+        let mut events = stream.pushChunk(source);
+        events.extend(stream.finish());
+        assert_eq!(
+            block_bodies(&events),
+            vec![(Some("CodeBlock".to_string()), source.to_string())]
+        );
+    }
+
     /// XML plugins must retain attribute syntax through the ordinary shared dispatcher.
     #[test]
     fn xml_attributes_keep_image_markers_at_every_stream_split() {

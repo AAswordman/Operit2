@@ -8,6 +8,9 @@ package com.mediadevkit.fvp;
 import android.content.Context;
 import android.content.pm.PackageManager;
 import android.graphics.SurfaceTexture;
+import android.media.MediaCodecInfo;
+import android.media.MediaCodecList;
+import android.os.Build;
 import android.os.Bundle;
 import android.util.Log;
 import android.view.Surface;
@@ -71,6 +74,12 @@ public class FvpPlugin implements FlutterPlugin, MethodCallHandler {
       final int width = (int)call.argument("width");
       final int height = (int)call.argument("height");
       final boolean tunnel = (boolean)call.argument("tunnel");
+      final boolean live = nativeIsLive(handle);
+      final String component = live ? hardwareDecoder(width, height) : null;
+      if (live && component == null) {
+        result.error("decoder", "No hardware H.264 decoder supports the negotiated dimensions", null);
+        return;
+      }
       TextureEntry te = null;
       Surface surface = null;
       final SurfaceProducer sp = impeller ? texRegistry.createSurfaceProducer() : null;
@@ -86,7 +95,15 @@ public class FvpPlugin implements FlutterPlugin, MethodCallHandler {
         te = ste;
       }
       final long texId = te.id();
-      nativeSetSurface(handle, texId, surface, width, height, tunnel);
+      if (live) {
+        if (!nativeSetLiveSurface(handle, texId, surface, width, height, component)) {
+          te.release();
+          result.error("decoder", "Could not attach the direct hardware decoder", null);
+          return;
+        }
+      } else {
+        nativeSetSurface(handle, texId, surface, width, height, tunnel);
+      }
       textures.put(texId, te);
       surfaces.put(texId, surface);
       result.success(texId);
@@ -101,13 +118,16 @@ public class FvpPlugin implements FlutterPlugin, MethodCallHandler {
                     final Surface newSurface = sp.getSurface();
                     surfaces.put(texId, newSurface);
                     // will do nothing if same surface
+                    if (live) {
+                      nativeSetLiveSurface(handle, texId, newSurface, width, height, component);
+                      return;
+                    }
                     nativeSetSurface(handle, texId, newSurface, width, height, tunnel);
                   }
 
                   @Override
                   public void onSurfaceCleanup() {
                     Log.d("FvpPlugin", "SurfaceProducer.onSurfaceCleanup for textureId " + texId);
-                    textures.remove(texId);
                     nativeSetSurface(handle, texId, null, 0, 0, tunnel);
                   }
                 }
@@ -160,6 +180,27 @@ public class FvpPlugin implements FlutterPlugin, MethodCallHandler {
     render path needs it; with "tunnel" the decoder owns the buffer geometry.
    */
   static native void nativeSetSurfaceSize(long texId, int w, int h);
+
+  /** Selects a hardware component using platform capability metadata. */
+  private static String hardwareDecoder(int width, int height) {
+    if (Build.VERSION.SDK_INT < 29) return null;
+    for (MediaCodecInfo info : new MediaCodecList(MediaCodecList.ALL_CODECS).getCodecInfos()) {
+      if (info.isEncoder() || !info.isHardwareAccelerated()) continue;
+      for (String type : info.getSupportedTypes()) {
+        if (!type.equalsIgnoreCase("video/avc")) continue;
+        MediaCodecInfo.VideoCapabilities caps = info.getCapabilitiesForType(type).getVideoCapabilities();
+        if (caps != null && caps.isSizeSupported(width, height)) return info.getName();
+      }
+    }
+    return null;
+  }
+
+  /** Identifies a native access-unit receiver before creating its output Surface. */
+  static native boolean nativeIsLive(long handle);
+
+  /** Installs direct hardware decoding without a media container or player queue. */
+  static native boolean nativeSetLiveSurface(long handle, long texture, Surface surface,
+      int width, int height, String component);
 
   static {
     try {

@@ -1,0 +1,17 @@
+use std::{env, path::PathBuf};
+
+/// Compiles the native GPU capture/encoder helper with the Windows SDK at build time.
+fn main() {
+    println!("cargo:rerun-if-changed=src/device_video.cpp");
+    if env::var("CARGO_CFG_TARGET_OS").as_deref() != Ok("windows") { return; }
+    let target = env::var("TARGET").unwrap();
+    let tool = cc::windows_registry::find_tool(&target, "cl.exe").expect("The Windows video Host requires the MSVC toolchain");
+    let directory = PathBuf::from(env::var_os("OUT_DIR").unwrap());
+    let executable = directory.join("operit-device-video.exe");
+    let status = tool.to_command().args(["/nologo", "/std:c++20", "/EHsc", "/O2", "/D_WIN32_WINNT=0x0A00", "/DWINVER=0x0A00"])
+        .arg("src/device_video.cpp").arg(format!("/Fo{}", directory.join("device_video.obj").display()))
+        .arg(format!("/Fe{}", executable.display())).args(["/link", "windowsapp.lib", "mfplat.lib", "mf.lib", "mfuuid.lib",
+            "wmcodecdspuuid.lib", "d3d11.lib", "dxgi.lib", "ole32.lib", "oleaut32.lib", "user32.lib"])
+        .status().expect("Could not invoke the Windows video compiler");
+    assert!(status.success(), "Native Windows GPU video helper compilation failed");
+}

@@ -73,6 +73,17 @@ pub(crate) fn create_host_context(startup: &BridgeStartup) -> Result<HostManager
     ))));
     context = context.withUiAutomationHost(Arc::new(operit_host_api::UiAutomation::OwnerUiAutomationHost {
         invoke: Arc::new(|operation, parameters| ownerSystemOperation("ui_automation", serde_json::json!({ "operation": operation, "parameters": parameters }))),
+        start_video: Arc::new(|session_id, sink| {
+            std::thread::Builder::new().name("android-video-output".into()).spawn(move || {
+                loop {
+                    let result = ownerSystemOperation("ui_automation", serde_json::json!({
+                        "operation":"next_surface_video", "parameters":{"session_id":session_id}
+                    })).and_then(operit_host_api::UiAutomation::decode_video_batch);
+                    let failed = result.is_err();
+                    if !sink(result) || failed { break; }
+                }
+            }).map(|_| ()).map_err(|error| operit_host_api::HostError::new(error.to_string()))
+        }),
     }));
     context.fileSystemHost = Some(Arc::new(AndroidFileSystemHost::withPresentation(Arc::new(
         |operation, path, title| match operation {

@@ -26,6 +26,16 @@ test("session ownership is enforced for feeding and closing", async () => {
   await assert.rejects(feed(p, session, "hello! Next"), /does not exist/);
 });
 
+test("public sessions retain opaque XML in the existing text transport without resolving nested emotions", async () => {
+  const p = provider(), settings = await p.call("settings.get", { profile: "default" });
+  await p.call("settings.set", { profile: "default", settings: { ...settings, enableEmoticons: true, removePunctuation: true } });
+  const session = await open(p);
+  const markup = '<custom_widget title="a > b"><emotion>插件内容</emotion>\n **保持。**\n</custom_widget>';
+  assert.deepEqual(plain(await feed(p, session, markup, true)), [{ kind: 'text', text: markup }]);
+  assert.deepEqual(p.resources, []);
+  await p.call("session.close", { sessionId: session.sessionId });
+});
+
 test("emotion selection produces one actual extracted image and remains stable across snapshots", async () => {
   const p = provider(), settings = await p.call("settings.get", { profile: "default" });
   await p.call("settings.set", { profile: "default", settings: { ...settings, enableEmoticons: true } });

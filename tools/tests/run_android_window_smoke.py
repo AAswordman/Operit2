@@ -21,13 +21,13 @@ def shell(*arguments):
     return subprocess.check_output(["adb", "shell", shlex.join(str(value) for value in arguments)], text=True)
 
 
-def request(encoded, accessibility):
+def request(encoded, automation):
     """Waits for one correlated Binder response and fails on device-reported errors."""
     sequence = str(time.time_ns())
     json.loads(encoded)
     print(shell("am", "start", "-n", "app.operit.windowsmoke/.SmokeActivity",
                 "--es", "request", encoded, "--es", "sequence", sequence,
-                "--ez", "accessibility", str(accessibility).lower()).strip())
+                "--ez", "automation", str(automation).lower()).strip())
     deadline = time.monotonic() + 20
     while time.monotonic() < deadline:
         logs = subprocess.check_output(["adb", "logcat", "-d", "-s", "OperitWindowSmoke:I"], text=True)
@@ -59,7 +59,7 @@ def verify(output):
         return request(json.dumps(parameters), False)
 
     def automate(operation, **parameters):
-        """Sends one production accessibility request to its exact native display."""
+        """Sends one production shell automation request to its exact native display."""
         return request(json.dumps({"operation": operation, "parameters": parameters}), True)
 
     def capture(name):
@@ -260,11 +260,11 @@ def verify(output):
 
 
 def main():
-    """Builds and installs the tiny test owner beside the production companion."""
+    """Builds and installs the tiny test owner without an accessibility companion."""
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--sdk", type=Path)
     parser.add_argument("--request")
-    parser.add_argument("--accessibility", action="store_true")
+    parser.add_argument("--automation", action="store_true")
     parser.add_argument("--start-server", action="store_true")
     parser.add_argument("--screenshot", type=Path)
     parser.add_argument("--verify", action="store_true")
@@ -275,7 +275,7 @@ def main():
         verify(root / "tools/release/work/android-window-smoke/floating-window")
         return
     if arguments.request:
-        request(arguments.request, arguments.accessibility)
+        request(arguments.request, arguments.automation)
         return
     if arguments.screenshot:
         arguments.screenshot.parent.mkdir(parents=True, exist_ok=True)
@@ -315,8 +315,7 @@ def main():
     platform = arguments.sdk / "platforms/android-35/android.jar"
     generated = root / "apps/flutter/app/build"
     sources = [fixture / "SmokeActivity.java",
-               generated / "windowServer/generated/aidl_source_output_dir/debug/out/app/operit/windowserver/IUiServer.java",
-               generated / "accessibilityCompanion/generated/aidl_source_output_dir/debug/out/app/operit/accessibility/IUiAutomationProvider.java"]
+               generated / "windowServer/generated/aidl_source_output_dir/debug/out/app/operit/windowserver/IUiServer.java"]
     if arguments.owner_probe:
         sources = [fixture / "OwnerProbe.java"]
     run(["javac", "-source", "17", "-target", "17", "-classpath", platform, "-d", classes, *sources])

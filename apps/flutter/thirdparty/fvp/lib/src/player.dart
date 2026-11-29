@@ -311,6 +311,22 @@ class Player {
   /// Current media.
   String get media => _media;
 
+  /// Feeds a native stream reader without interpreting or decoding pixels in Dart.
+  bool appendBuffer(Uint8List bytes) {
+    // Four newer function pointers follow appendBuffer in the generated ABI.
+    final requiredSize = sizeOf<mdkPlayerAPI>() - 4 * sizeOf<Pointer<Void>>();
+    if (_player.ref.unnamed.size < requiredSize || _player.ref.appendBuffer == nullptr) {
+      throw UnsupportedError('The packaged MDK runtime does not expose the stream input ABI');
+    }
+    final data = calloc<Uint8>(bytes.length);
+    try {
+      data.asTypedList(bytes.length).setAll(0, bytes);
+      return _player.ref.appendBuffer.asFunction<bool Function(Pointer<mdkPlayer>, Pointer<Uint8>, int, int)>()(
+        _player.ref.object, data, bytes.length, 0,
+      );
+    } finally { calloc.free(data); }
+  }
+
   /// Set audio decoder priority. Usually not required.
   set audioDecoders(List<String> value) => setDecoders(MediaType.audio, value);
 

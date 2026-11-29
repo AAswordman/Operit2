@@ -120,9 +120,154 @@ def capture_surface(window):
     return screenshot(window.get_process_id(), (rect.x, rect.y, rect.width, rect.height))
 
 
+_surface_connection = None
+_surface_capture = None
+_surface_capture_id = None
+_surface_keys = set()
+_surface_buttons = set()
+
+
+def insert_surface_text(target, text):
+    """Insert Unicode at the focused AT-SPI caret without replacing the entire field."""
+    _, _, window = selected_surface(target)
+    matches = []
+    find_inputs(window, None, matches)
+    if len(matches) != 1:
+        raise RuntimeError("Select one unique focused editable accessible element")
+    field = matches[0]
+    contents = field.queryText()
+    editable = field.queryEditableText()
+    selections = contents.getNSelections()
+    if selections > 1:
+        raise RuntimeError("Remote text insertion requires a single caret or selection")
+    if selections == 1:
+        start, end = contents.getSelection(0)
+        if not 0 <= start <= end <= contents.characterCount:
+            raise RuntimeError("AT-SPI did not expose a valid focused selection")
+        if not editable.deleteText(start, end):
+            raise RuntimeError("AT-SPI rejected deleting the selected text")
+    else:
+        start = contents.caretOffset
+    if not 0 <= start <= contents.characterCount:
+        raise RuntimeError("AT-SPI did not expose a valid focused caret")
+    if not editable.insertText(start, text, len(text.encode("utf-8"))):
+        raise RuntimeError("AT-SPI rejected remote text insertion")
+    if not contents.setCaretOffset(start + len(text)):
+        raise RuntimeError("AT-SPI rejected the remote caret position")
+
+
+def remote_surface(request):
+    """Capture persistent XComposite surfaces or inject physical XTest input explicitly."""
+    global _surface_connection, _surface_capture, _surface_capture_id
+    import ctypes as C
+    from window_surface import X11, WindowSurface
+    from gi.repository import Gdk, GdkPixbuf
+    params = request["parameters"]
+    target = params.get("target_window_id")
+    if _surface_connection is None:
+        _surface_connection = X11()
+    connection = _surface_connection
+    window = None
+    rect = None
+    if target is not None:
+        _, app, window = selected_surface(target)
+        rect = window.queryComponent().getExtents(pyatspi.DESKTOP_COORDS)
+    if request["operation"] == "capture_surface":
+        if _surface_capture_id != target:
+            if _surface_capture is not None:
+                _surface_capture.close()
+                _surface_capture = None
+            if window is not None:
+                _surface_capture = WindowSurface(connection, window.get_process_id(), (rect.x, rect.y, rect.width, rect.height))
+            _surface_capture_id = target
+        if _surface_capture is None:
+            _, _, width, height = connection.geometry(connection.root)
+            image = connection.image(connection.root, width, height, connection.root)
+        else:
+            image = _surface_capture.frame()
+            width, height = image.get_width(), image.get_height()
+        pixbuf = Gdk.pixbuf_get_from_surface(image, 0, 0, width, height)
+        scaled_width = min(width, int(params["max_width"]))
+        scaled_height = max(1, height * scaled_width // width)
+        if scaled_width != width:
+            pixbuf = pixbuf.scale_simple(scaled_width, scaled_height, GdkPixbuf.InterpType.BILINEAR)
+        success, encoded = pixbuf.save_to_bufferv("jpeg", ["quality"], [str(params["quality"])])
+        if not success:
+            raise RuntimeError("GdkPixbuf could not encode the device frame")
+        return {"width": scaled_width, "height": scaled_height, "sourceWidth": width, "sourceHeight": height,
+                "jpegBase64": base64.b64encode(encoded).decode("ascii")}
+    xtest = C.CDLL("libXtst.so.6")
+    xtest.XTestFakeMotionEvent.argtypes = [C.c_void_p, C.c_int, C.c_int, C.c_int, C.c_ulong]
+    xtest.XTestFakeButtonEvent.argtypes = [C.c_void_p, C.c_uint, C.c_int, C.c_ulong]
+    xtest.XTestFakeKeyEvent.argtypes = [C.c_void_p, C.c_uint, C.c_int, C.c_ulong]
+    connection.lib.XFlush.argtypes = [C.c_void_p]
+    if window is not None and any(event["type"] != "release" for event in params["inputs"]):
+        client, _ = connection.resolve(window.get_process_id(), (rect.x, rect.y, rect.width, rect.height))
+        connection.lib.XSetInputFocus.argtypes = [C.c_void_p, C.c_ulong, C.c_int, C.c_ulong]
+        connection.lib.XSetInputFocus(connection.display, client, 1, 0)
+        connection.sync()
+    letters = [30,48,46,32,18,33,34,35,23,36,37,38,50,49,24,25,16,19,31,20,22,47,17,45,21,44]
+    keycodes = dict(enumerate(letters, 4))
+    keycodes.update(dict(enumerate(range(2, 12), 30)))
+    keycodes.update(dict(enumerate(range(59, 69), 58)))
+    keycodes.update({40:28,41:1,42:14,43:15,44:57,45:12,46:13,47:26,48:27,49:43,51:39,52:40,53:41,54:51,55:52,56:53,57:58,
+        68:87,69:88,73:110,74:102,75:104,76:111,77:107,78:109,79:106,80:105,81:108,82:103,
+        224:29,225:42,226:56,227:125,228:97,229:54,230:100,231:126})
+    for event in params["inputs"]:
+        kind = event["type"]
+        if kind in ("pointer", "scroll"):
+            x, y = event["x"], event["y"]
+            if rect is not None:
+                if not 0 <= x < rect.width or not 0 <= y < rect.height:
+                    raise ValueError("Input coordinate is outside the requested window")
+                x, y = x + rect.x, y + rect.y
+            if not xtest.XTestFakeMotionEvent(connection.display, -1, int(x), int(y), 0):
+                raise RuntimeError("XTest rejected pointer input")
+        if kind == "pointer" and event["phase"] != "move":
+            button = [1, 3, 2][event["button"]]
+            down = event["phase"] == "down"
+            if not xtest.XTestFakeButtonEvent(connection.display, button, int(down), 0):
+                raise RuntimeError("XTest rejected the pointer button")
+            if down: _surface_buttons.add(button)
+            else: _surface_buttons.discard(button)
+        elif kind == "key":
+            if event["usage"] not in keycodes:
+                raise ValueError("Unsupported physical USB keyboard usage")
+            code = keycodes[event["usage"]] + 8
+            if not xtest.XTestFakeKeyEvent(connection.display, code, int(event["down"]), 0):
+                raise RuntimeError("XTest rejected the key transition")
+            if event["down"]: _surface_keys.add(code)
+            else: _surface_keys.discard(code)
+        elif kind == "scroll":
+            for delta, negative, positive in ((event["dy"],4,5),(event["dx"],6,7)):
+                for _ in range(min(24, int(abs(delta) / 40 + 0.5))):
+                    button = positive if delta > 0 else negative
+                    xtest.XTestFakeButtonEvent(connection.display, button, 1, 0)
+                    xtest.XTestFakeButtonEvent(connection.display, button, 0, 0)
+        elif kind == "release":
+            for code in _surface_keys: xtest.XTestFakeKeyEvent(connection.display, code, 0, 0)
+            for button in _surface_buttons: xtest.XTestFakeButtonEvent(connection.display, button, 0, 0)
+            _surface_keys.clear()
+            _surface_buttons.clear()
+        elif kind == "text":
+            connection.sync()
+            insert_surface_text(target, event["text"])
+        elif kind == "action":
+            action = event["action"]
+            action["parameters"] = dict(action["parameters"])
+            if target is not None: action["parameters"]["window_id"] = target
+            execute(action)
+    connection.lib.XFlush(connection.display)
+    return {}
+
+
 def execute(request):
     """Execute a single structured request without interpreting shell source."""
     operation, params = request["operation"], dict(request["parameters"])
+    if operation == "surface_capabilities":
+        return {"maxFps": 30, "physicalKeyboard": True, "systemKeys": ["ENTER", "TAB", "ESCAPE", "BACKSPACE", "DELETE", "HOME", "END", "LEFT", "UP", "RIGHT", "DOWN"], "textMode": "insert"}
+    if operation in ("capture_surface", "interact_surface"):
+        return remote_surface(request)
     if operation == "list_windows":
         result = [describe_window(*entry) for entry in windows(params.get("preview_process_id"))]
         if params.get("preview_process_id"):
@@ -204,6 +349,23 @@ def execute(request):
 
 if __name__ == "__main__":
     request = json.loads(sys.stdin.readline())
+    if request["operation"] == "surface_worker":
+        try:
+            for line in sys.stdin:
+                try:
+                    print(json.dumps({"result": execute(json.loads(line))}, ensure_ascii=False), flush=True)
+                except Exception as error:
+                    try:
+                        remote_surface({"operation": "interact_surface", "parameters": {"target_window_id": None, "inputs": [{"type": "release"}]}})
+                    except Exception as cleanup_error:
+                        print(str(cleanup_error), file=sys.stderr)
+                    print(json.dumps({"error": str(error)}), flush=True)
+        finally:
+            if _surface_keys or _surface_buttons:
+                remote_surface({"operation": "interact_surface", "parameters": {"target_window_id": None, "inputs": [{"type": "release"}]}})
+            if _surface_capture is not None: _surface_capture.close()
+            if _surface_connection is not None: _surface_connection.close()
+        sys.exit(0)
     try:
         result = execute(request)
         if request["operation"] != "preview_window":

@@ -41,8 +41,10 @@ void main() {
           (terminal ? 'listTerminalSessions' : 'listBrowserSessions', 'local'),
           (terminal ? 'listTerminalSessions' : 'listBrowserSessions', 'remote'),
         ]);
-        expect(find.text('Local · windows · 本设备'), findsOneWidget);
-        expect(find.text('Remote · linux'), findsOneWidget);
+        expect(find.text('Local'), findsOneWidget);
+        expect(find.text('windows · 本设备'), findsOneWidget);
+        expect(find.text('Remote'), findsOneWidget);
+        expect(find.text('linux'), findsOneWidget);
         expect(find.textContaining('Offline'), findsNothing);
         await tester.tap(find.text('remote-session'));
         await tester.pumpAndSettle();
@@ -56,6 +58,40 @@ void main() {
           'same-id',
         );
         expect(selected!.close, isFalse);
+
+        await tester.tap(find.text('Open'));
+        await tester.pumpAndSettle();
+        final newLabel = terminal ? '新建终端' : '新建页面';
+        final remoteNewRow = find.ancestor(
+          of: find.text(newLabel).last,
+          matching: find.byType(ListTile),
+        );
+        final row = tester.getRect(remoteNewRow);
+        expect(row.height, greaterThanOrEqualTo(kMinInteractiveDimension));
+        final createArrow = find.descendant(
+          of: remoteNewRow,
+          matching: find.byIcon(Icons.arrow_outward_rounded),
+        );
+        final sessionMenu = find.byIcon(Icons.more_horiz).last;
+        expect(
+          tester.getCenter(createArrow).dx,
+          tester.getCenter(sessionMenu).dx,
+        );
+        await tester.tapAt(row.centerRight - const Offset(4, 0));
+        await tester.pumpAndSettle();
+        expect(selected!.owner.nodeId, 'remote');
+        expect(selected!.terminal, isNull);
+        expect(selected!.browser, isNull);
+        expect(selected!.close, isFalse);
+
+        await tester.tap(find.text('Open'));
+        await tester.pumpAndSettle();
+        await tester.tap(find.byTooltip('会话操作').last);
+        await tester.pumpAndSettle();
+        await tester.tap(find.text(terminal ? '结束进程' : '关闭页面'));
+        await tester.pumpAndSettle();
+        expect(selected!.owner.nodeId, 'remote');
+        expect(selected!.close, isTrue);
       },
     );
   }

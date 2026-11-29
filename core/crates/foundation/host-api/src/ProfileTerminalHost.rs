@@ -484,30 +484,33 @@ impl TerminalHost for ProfileTerminalHost {
     fn pollPtyExitCode(&self, id: &str) -> HostResult<Option<i32>> {
         self.session(id)?.pollPtyExitCode(id)
     }
-    /// Removes routing only after the original host closes successfully.
+    /// Serializes PTY release; closing an absent session already satisfies the request.
     fn closePtySession(&self, id: &str) -> HostResult<()> {
-        self.session(id)?.closePtySession(id)?;
         let mut state = self.state()?;
+        let Some(host) = state.sessions.get(id) else {
+            return Ok(());
+        };
+        host.closePtySession(id)?;
         state.sessions.remove(id);
         state.names.remove(id);
         Ok(())
     }
-    /// Merges distinct host snapshots and adopts sessions created by host-owned integrations.
+    /// Serializes host snapshots with release so stale lists cannot restore closed routing.
     fn listSessions(&self) -> HostResult<Vec<TerminalSessionListEntry>> {
+        let mut state = self.state()?;
         let mut hosts = vec![self.base.clone()];
-        {
-            let state = self.state()?;
-            for host in state.hosts.values().chain(state.sessions.values()) {
-                if !hosts.iter().any(|entry| Arc::ptr_eq(entry, host)) {
-                    hosts.push(host.clone());
-                }
+        for host in state.hosts.values().chain(state.sessions.values()) {
+            if !hosts.iter().any(|entry| Arc::ptr_eq(entry, host)) {
+                hosts.push(host.clone());
             }
         }
         let mut sessions = Vec::new();
         for host in hosts {
             for mut session in host.listSessions()? {
-                self.remember(&session.sessionId, host.clone())?;
-                if let Some((name, _)) = self.state()?.names.get(&session.sessionId) {
+                state
+                    .sessions
+                    .insert(session.sessionId.clone(), host.clone());
+                if let Some((name, _)) = state.names.get(&session.sessionId) {
                     session.sessionName = name.clone();
                 }
                 sessions.push(session);
@@ -609,20 +612,28 @@ impl TerminalHost for ProfileTerminalHost {
     }
     /// Releases a named session after successful host closure.
     fn closeSession(&self, id: &str) -> HostResult<TerminalCloseOutput> {
-        let result = self.session(id)?.closeSession(id)?;
         let mut state = self.state()?;
+        let host = state
+            .sessions
+            .get(id)
+            .ok_or_else(|| HostError::new(format!("Terminal session is not registered: {id}")))?;
+        let result = host.closeSession(id)?;
         state.sessions.remove(id);
         state.names.remove(id);
         Ok(result)
     }
     /// Preserves the original host's atomic idle-session ownership check.
     fn closeSessionIfIdle(&self, id: &str, name: &str) -> HostResult<TerminalCloseOutput> {
-        let actual = match self.state()?.names.get(id) {
+        let mut state = self.state()?;
+        let actual = match state.names.get(id) {
             Some((_, prefix)) => format!("{prefix}{name}"),
             None => name.to_string(),
         };
-        let result = self.session(id)?.closeSessionIfIdle(id, &actual)?;
-        let mut state = self.state()?;
+        let host = state
+            .sessions
+            .get(id)
+            .ok_or_else(|| HostError::new(format!("Terminal session is not registered: {id}")))?;
+        let result = host.closeSessionIfIdle(id, &actual)?;
         state.sessions.remove(id);
         state.names.remove(id);
         Ok(result)

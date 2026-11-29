@@ -12,15 +12,17 @@ import org.json.JSONObject
 /** Streams versioned operations for the same-signature Operit2 application. */
 class UiAutomationBinderService : Service() {
     private val worker = Executors.newSingleThreadExecutor()
+    private val captureWorker = Executors.newSingleThreadExecutor()
     private val binder = object : IUiAutomationProvider.Stub() {
         /** Reports the exact wire version implemented by this companion. */
-        override fun getProtocolVersion(): Int = 3
+        override fun getProtocolVersion(): Int = 4
 
         /** Returns a pipe immediately and serializes device operations on one worker. */
         override fun execute(requestJson: String): ParcelFileDescriptor {
             val pipe = ParcelFileDescriptor.createPipe()
             try {
-                worker.execute {
+                val executor = if (JSONObject(requestJson).getString("operation") == "capture_surface") captureWorker else worker
+                executor.execute {
                     try {
                         ParcelFileDescriptor.AutoCloseOutputStream(pipe[1]).bufferedWriter(Charsets.UTF_8).use { writer ->
                             val response = try {
@@ -51,6 +53,7 @@ class UiAutomationBinderService : Service() {
     /** Finishes already accepted operations before shutting down the worker. */
     override fun onDestroy() {
         worker.shutdown()
+        captureWorker.shutdown()
         super.onDestroy()
     }
 }

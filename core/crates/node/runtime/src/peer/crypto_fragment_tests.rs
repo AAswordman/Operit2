@@ -136,6 +136,7 @@ async fn disconnect_discards_partial_message_and_never_delivers_it() {
     raw.frames.lock().unwrap().truncate(1);
     raw.close().await;
     let failure = receiver.receiveEncoded().await.err().unwrap();
+    assert_eq!(failure.code, "PEER_CONNECTION_CLOSED");
     assert!(failure.message.contains("during a fragmented message"));
     assert!(receiver.receive.lock().await.partial.is_none());
 }
@@ -160,7 +161,7 @@ async fn invalid_fragment_boundaries_fail_without_partial_delivery() {
         let mut cipher = Cipher::new(key, b"fragments").unwrap();
         // Bypass the carrier only for deliberately invalid oversized inbound fragment tests.
         raw.frames.lock().unwrap().push_back(fragment(&mut cipher, total, offset, &payload));
-        assert!(receiver.receiveEncoded().await.is_err());
+        assert_eq!(receiver.receiveEncoded().await.err().unwrap().code, "PEER_SECURITY");
         assert!(receiver.receive.lock().await.partial.is_none());
     }
     for (total, offset) in [(13, 4), (12, 3), (12, 0)] {
@@ -169,7 +170,7 @@ async fn invalid_fragment_boundaries_fail_without_partial_delivery() {
         let mut cipher = Cipher::new(key, b"fragments").unwrap();
         raw.send(fragment(&mut cipher, 12, 0, &[1; 4])).await.unwrap();
         raw.send(fragment(&mut cipher, total, offset, &[2; 4])).await.unwrap();
-        assert!(receiver.receiveEncoded().await.is_err());
+        assert_eq!(receiver.receiveEncoded().await.err().unwrap().code, "PEER_SECURITY");
         assert!(receiver.receive.lock().await.partial.is_none());
     }
 }
@@ -193,7 +194,7 @@ async fn tampered_or_replayed_fragments_are_rejected() {
             frames.push_front(PeerMessage::decode(&encoded).unwrap());
         }
         drop(frames);
-        assert!(receiver.receiveEncoded().await.is_err());
+        assert_eq!(receiver.receiveEncoded().await.err().unwrap().code, "PEER_SECURITY");
         assert!(receiver.receive.lock().await.partial.is_none());
     }
 }

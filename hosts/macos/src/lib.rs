@@ -70,7 +70,13 @@ pub fn createRuntimeHostManager(
     .withLocalInferenceHost(Arc::new(operit_host_local_inference::NativeLocalInferenceHost::new()))
     .withUiAutomationHost(Arc::new(ui_automation::ScriptUiAutomationHost::new(
         "/usr/bin/osascript", &["-l", "JavaScript", "-e", include_str!("ui_automation.js")],
-    ).with_window_previews(Arc::new(move || window_preview::command(&preview_directory)))))
+    ).with_surface_capture({
+        let directory = preview_directory.clone();
+        Arc::new(move || window_preview::command(&directory))
+    }).with_surface_video({
+        let directory = preview_directory.clone();
+        Arc::new(move || window_preview::command(&directory))
+    }).with_window_previews(Arc::new(move || window_preview::command(&preview_directory)))))
     .withHostSecretStore(hostSecretStore)
     .withWebSocketHost(Arc::new(MacosHttpHost::new()))
     .withHttpServerHost(Arc::new(operit_host_native_common::NativeHttpServerHost))

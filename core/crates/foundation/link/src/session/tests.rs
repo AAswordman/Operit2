@@ -162,9 +162,26 @@ async fn watches_are_fair_and_source_end_is_reported() {
     assert_eq!(state.watchDrops.load(Ordering::SeqCst), 2);
 }
 
-/// A delayed consumer receives the whole backlog in order, then waits for a new burst.
+/// Large payloads stop a writer turn after its byte budget while another Watch remains serviceable.
 #[tokio::test]
-async fn watch_batch_drains_all_ready_streams_beyond_the_cooperative_budget() {
+async fn watch_batch_bounds_large_payload_bursts() {
+    let (mut session, state) = session(8);
+    session.dispatch(open_watch("a")).await;
+    session.dispatch(open_watch("b")).await;
+    for _ in 0..8 {
+        let mut update = event("a"); update.value = CoreValue::Bytes(vec![0; 160 * 1024].into());
+        state.events.lock().unwrap()["a"].send(update).unwrap();
+    }
+    state.events.lock().unwrap()["b"].send(event("b")).unwrap();
+    let batch = session.nextWatchBatch().await.unwrap();
+    assert_eq!(batch.len(), 3);
+    assert!(matches!(&batch[1], CoreLinkResponse::Watch { requestId, .. } if requestId.0 == "b"));
+    assert_eq!(session.nextWatchBatch().await.unwrap().len(), 2);
+}
+
+/// A delayed consumer receives bounded fair writer turns while retaining every event in order.
+#[tokio::test]
+async fn watch_batch_bounds_writer_turns_and_preserves_fair_order() {
     let (mut session, state) = session(8);
     for id in ["a", "b"] {
         session.dispatch(open_watch(id)).await;
@@ -174,7 +191,16 @@ async fn watch_batch_drains_all_ready_streams_beyond_the_cooperative_budget() {
             state.events.lock().unwrap()[id].send(update).unwrap();
         }
     }
-    let batch = session.nextWatchBatch().await.unwrap();
+    let mut batch = Vec::new();
+    for _ in 0..16 {
+        let turn = session.nextWatchBatch().await.unwrap();
+        assert_eq!(turn.len(), 32);
+        for pair in turn.chunks_exact(2) {
+            assert!(matches!(&pair[0], CoreLinkResponse::Watch { requestId, .. } if requestId.0 == "a"));
+            assert!(matches!(&pair[1], CoreLinkResponse::Watch { requestId, .. } if requestId.0 == "b"));
+        }
+        batch.extend(turn);
+    }
     assert_eq!(batch.len(), 512);
     for id in ["a", "b"] {
         let values = batch.iter().filter_map(|response| match response {

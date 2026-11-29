@@ -1,0 +1,1031 @@
+import 'dart:async';
+import 'dart:convert';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:flutter/material.dart';
+import 'package:flutter/gestures.dart';
+import 'package:flutter/services.dart';
+import 'package:fvp/fvp.dart';
+import 'package:operit2/core/bridge/OperitRuntimeBridge.dart';
+import 'package:operit2/core/device/DeviceSurfaceController.dart';
+import 'package:operit2/core/link/CoreLinkCodec.dart';
+import 'package:operit2/core/link/CoreLinkProtocol.dart';
+import 'package:operit2/core/logging/ClientLogger.dart';
+import 'package:operit2/core/proxy/generated/CoreProxyClients.g.dart';
+import 'package:operit2/ui/features/chat/components/workspace/device/DeviceSurfaceGeometry.dart';
+import 'package:operit2/ui/features/chat/components/workspace/device/WorkspaceDeviceSurfaceContent.dart';
+
+/// Verifies the coordinate and connection invariants that prevent cross-window input mistakes.
+void main() {
+  setUpAll(ClientLogger.initialize);
+  testWidgets(
+    'locked-window trackpad moves before drag recognition and repaints hover',
+    (tester) async {
+      final bridge = _VideoBridge();
+      late DeviceSurfaceController controller;
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(
+            body: WorkspaceDeviceSurfaceContent(
+              owner: null,
+              windowId: 'window-7',
+              title: 'Test window',
+              createController: (nodeId, windowId) =>
+                  controller = DeviceSurfaceController(
+                    nodeId: nodeId,
+                    windowId: windowId,
+                    clients: GeneratedCoreProxyClients(bridge),
+                    createPresenter: _Presenter.new,
+                  ),
+            ),
+          ),
+        ),
+      );
+      await tester.pump();
+      bridge.complete(epoch: 1, key: true, sequence: 1);
+      await tester.pumpAndSettle();
+      controller.startControl();
+      await tester.pumpAndSettle();
+      await tester.tap(find.byTooltip('远控操作（控制中）'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('切换为触控板'));
+      await tester.pumpAndSettle();
+      bridge.sink.items.clear();
+      final rect = tester.getRect(find.byKey(const ValueKey('device-video')));
+      final finger = await tester.startGesture(rect.center);
+      await finger.moveBy(const Offset(1, 0));
+      await tester.pump(const Duration(milliseconds: 10));
+      final move =
+          (jsonDecode(bridge.sink.items.single as String) as List).single
+              as Map;
+      expect(move['phase'], 'move');
+      expect(move['x'], closeTo(960 + 1920 / rect.width, .001));
+      expect((bridge.pushRequest!.args as Map)['windowId'], 'window-7');
+      final second = await tester.startGesture(
+        rect.center + const Offset(50, 0),
+        pointer: 2,
+      );
+      await second.up();
+      await finger.moveBy(const Offset(1, 0));
+      await tester.pump(const Duration(milliseconds: 10));
+      final resumed =
+          (jsonDecode(bridge.sink.items.last as String) as List).single as Map;
+      expect(resumed['x'], closeTo(960 + 3840 / rect.width, .001));
+      await finger.up();
+      await tester.pumpAndSettle();
+      final mouse = await tester.createGesture(kind: PointerDeviceKind.mouse);
+      await mouse.addPointer(location: rect.center);
+      await mouse.moveTo(rect.center + const Offset(20, 10));
+      await tester.pump(const Duration(milliseconds: 10));
+      final dynamic painter = tester
+          .widget<CustomPaint>(
+            find.byKey(const ValueKey('device-pointer-overlay')),
+          )
+          .painter;
+      expect(
+        painter.cursor,
+        Offset(960 + 20 * 1920 / rect.width, 540 + 10 * 1080 / rect.height),
+      );
+      await mouse.removePointer();
+      await tester.pumpWidget(const SizedBox());
+      bridge.complete(epoch: 1);
+      await tester.pumpAndSettle();
+      expect(tester.takeException(), isNull);
+    },
+  );
+  testWidgets(
+    'bottom controls map IME composition and deletion without a local editor',
+    (tester) async {
+      final bridge = _VideoBridge();
+      addTearDown(tester.view.resetViewInsets);
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(
+            body: WorkspaceDeviceSurfaceContent(
+              owner: null,
+              windowId: 'window-7',
+              title: 'Test window',
+              createController: (nodeId, windowId) => DeviceSurfaceController(
+                nodeId: nodeId,
+                windowId: windowId,
+                clients: GeneratedCoreProxyClients(bridge),
+                createPresenter: _Presenter.new,
+              ),
+            ),
+          ),
+        ),
+      );
+      await tester.pump();
+      bridge.complete(epoch: 1, key: true, sequence: 1);
+      await tester.pumpAndSettle();
+      expect(tester.getRect(find.text('接管')).top, greaterThan(500));
+      await tester.tap(find.text('接管'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('输入'));
+      await tester.pumpAndSettle();
+      expect(tester.testTextInput.isVisible, isTrue);
+      expect(find.byType(TextField), findsNothing);
+      expect(find.byType(AlertDialog), findsNothing);
+      bridge.sink.items.clear();
+      tester.testTextInput.updateEditingValue(
+        const TextEditingValue(
+          text: '\u200bzhong',
+          selection: TextSelection.collapsed(offset: 6),
+          composing: TextRange(start: 1, end: 6),
+        ),
+      );
+      await tester.pump(const Duration(milliseconds: 10));
+      expect(bridge.sink.items, isEmpty);
+      tester.testTextInput.updateEditingValue(
+        const TextEditingValue(
+          text: '\u200b中文',
+          selection: TextSelection.collapsed(offset: 3),
+        ),
+      );
+      await tester.pump(const Duration(milliseconds: 10));
+      tester.testTextInput.updateEditingValue(
+        const TextEditingValue(
+          text: '',
+          selection: TextSelection.collapsed(offset: 0),
+        ),
+      );
+      tester.testTextInput.updateEditingValue(
+        const TextEditingValue(
+          text: '\u200b\n',
+          selection: TextSelection.collapsed(offset: 2),
+        ),
+      );
+      await tester.testTextInput.receiveAction(TextInputAction.newline);
+      await tester.pump(const Duration(milliseconds: 10));
+      final events = bridge.sink.items
+          .expand((item) => jsonDecode(item as String) as List)
+          .toList();
+      expect(
+        events.where((event) => event['type'] == 'text').single['text'],
+        '中文',
+      );
+      expect(
+        events
+            .where((event) => event['type'] == 'key')
+            .map((event) => [event['usage'], event['down']]),
+        [
+          [42, true],
+          [42, false],
+          [40, true],
+          [40, false],
+        ],
+      );
+      tester.view.viewInsets = const FakeViewPadding(bottom: 180);
+      await tester.pump();
+      tester.testTextInput.hide();
+      tester.view.resetViewInsets();
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('输入'));
+      await tester.pumpAndSettle();
+      expect(tester.testTextInput.isVisible, isTrue);
+      tester.view.viewInsets = const FakeViewPadding(bottom: 180);
+      await tester.pump();
+      await tester.tap(find.text('收起'));
+      await tester.pumpAndSettle();
+      tester.view.resetViewInsets();
+      await tester.pumpAndSettle();
+      expect(tester.testTextInput.hasAnyClients, isFalse);
+      await tester.tap(find.text('输入'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('快捷键'));
+      await tester.pumpAndSettle();
+      expect(tester.testTextInput.hasAnyClients, isFalse);
+      expect(find.byType(BottomSheet), findsOneWidget);
+      await tester.tap(find.text('返回'));
+      await tester.tap(find.text('返回'));
+      await tester.pump(const Duration(milliseconds: 10));
+      final actions = bridge.sink.items
+          .expand((item) => jsonDecode(item as String) as List)
+          .where((event) => event['type'] == 'action')
+          .toList();
+      expect(actions, hasLength(2));
+      expect(actions.first['action']['parameters']['key_code'], 'BACK');
+      await tester.tap(find.byTooltip('关闭'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('输入'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('释放控制'));
+      await tester.pumpAndSettle();
+      expect(tester.testTextInput.hasAnyClients, isFalse);
+      expect(tester.takeException(), isNull);
+      await tester.pumpWidget(const SizedBox());
+      bridge.complete(epoch: 1);
+      await tester.pumpAndSettle();
+      expect(tester.takeException(), isNull);
+    },
+  );
+
+  testWidgets(
+    'swipes pan locally, pinch anchors at fingers and held drags control',
+    (tester) async {
+      final bridge = _VideoBridge();
+      final opening = Completer<void>();
+      bridge.openingInput = opening.future;
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(
+            body: WorkspaceDeviceSurfaceContent(
+              owner: null,
+              windowId: 'window-7',
+              title: 'Test window',
+              createController: (nodeId, windowId) => DeviceSurfaceController(
+                nodeId: nodeId,
+                windowId: windowId,
+                clients: GeneratedCoreProxyClients(bridge),
+                createPresenter: _Presenter.new,
+              ),
+            ),
+          ),
+        ),
+      );
+      await tester.pump();
+      bridge.complete(epoch: 1, key: true, sequence: 1);
+      await tester.pumpAndSettle();
+      const start = Offset(240, 260);
+      final video = find.byKey(const ValueKey('device-video'));
+      final initialRect = tester.getRect(video);
+      final pan = await tester.startGesture(start);
+      await pan.moveBy(const Offset(50, 30));
+      await pan.up();
+      await tester.pump();
+      expect(
+        tester.getRect(video).topLeft - initialRect.topLeft,
+        const Offset(50, 30),
+      );
+      await tester.tapAt(start);
+      expect(bridge.pushRequest, isNull);
+
+      await tester.tap(find.text('接管'));
+      await tester.pumpAndSettle();
+      expect(find.text('正在接管…'), findsOneWidget);
+      await tester.tapAt(start);
+      opening.complete();
+      await tester.pumpAndSettle();
+      expect(bridge.sink.items, isEmpty);
+      expect(find.text('释放控制'), findsOneWidget);
+
+      await tester.tapAt(const Offset(240, 50));
+      await tester.tapAt(start);
+      await tester.pump(const Duration(milliseconds: 10));
+      final tap = jsonDecode(bridge.sink.items.single as String) as List;
+      expect(tap.map((event) => event['phase']), ['down', 'up']);
+      final drag = await tester.startGesture(start);
+      await tester.pump(const Duration(milliseconds: 600));
+      await drag.moveBy(const Offset(50, 0));
+      await drag.moveBy(const Offset(20, 0));
+      await tester.pump(const Duration(milliseconds: 10));
+      final moves = jsonDecode(bridge.sink.items.last as String) as List;
+      expect(moves.map((event) => event['phase']), ['down', 'move']);
+      expect(moves.first['x'], tap.first['x']);
+      expect(moves.last['x'], greaterThan(moves.first['x'] as num));
+
+      await drag.up();
+      await tester.pump(const Duration(milliseconds: 10));
+      final released = jsonDecode(bridge.sink.items.last as String) as List;
+      expect(released.map((event) => event['phase']), ['up']);
+      expect(bridge.sink.items, hasLength(3));
+
+      final beforePinch = tester.getRect(video);
+      const focal = Offset(300, 300);
+      final normalized = Offset(
+        (focal.dx - beforePinch.left) / beforePinch.width,
+        (focal.dy - beforePinch.top) / beforePinch.height,
+      );
+      final left = await tester.startGesture(focal - const Offset(50, 0));
+      final right = await tester.startGesture(
+        focal + const Offset(50, 0),
+        pointer: 2,
+      );
+      await left.moveBy(const Offset(-50, 0));
+      await right.moveBy(const Offset(50, 0));
+      await tester.pump();
+      final afterPinch = tester.getRect(video);
+      expect(afterPinch.width, greaterThan(beforePinch.width));
+      expect(
+        afterPinch.left + normalized.dx * afterPinch.width,
+        closeTo(focal.dx, .01),
+      );
+      expect(
+        afterPinch.top + normalized.dy * afterPinch.height,
+        closeTo(focal.dy, .01),
+      );
+      await right.up();
+      final beforePan = tester.getRect(video);
+      await left.moveBy(const Offset(40, 20));
+      await tester.pump();
+      final afterPan = tester.getRect(video);
+      expect(afterPan.topLeft - beforePan.topLeft, const Offset(40, 20));
+      await left.up();
+      await tester.pump(const Duration(milliseconds: 10));
+      expect(bridge.sink.items, hasLength(3));
+
+      await tester.tap(find.byTooltip('远控操作（控制中）'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('重置缩放'));
+      await tester.pumpAndSettle();
+      final fitted = tester.getRect(video);
+      final inwardLeft = await tester.startGesture(const Offset(250, 300));
+      final inwardRight = await tester.startGesture(
+        const Offset(350, 300),
+        pointer: 2,
+      );
+      await inwardLeft.moveBy(const Offset(35, 0));
+      await inwardRight.moveBy(const Offset(-35, 0));
+      await tester.pump();
+      final elastic = tester.getRect(video);
+      expect(elastic.width, lessThan(fitted.width));
+      expect(elastic.width, greaterThanOrEqualTo(fitted.width * .7));
+      await inwardRight.up();
+      await inwardLeft.up();
+      await tester.pump(const Duration(milliseconds: 80));
+      expect(tester.getRect(video).width, lessThan(fitted.width));
+      await tester.pumpAndSettle();
+      expect(tester.getRect(video), fitted);
+
+      await tester.pumpWidget(const SizedBox());
+      bridge.complete(epoch: 1);
+      await tester.pumpAndSettle();
+      expect(tester.takeException(), isNull);
+    },
+  );
+
+  testWidgets(
+    'missing packets retain the picture until the next independent frame',
+    (tester) async {
+      final bridge = _VideoBridge();
+      final renderers = <_Presenter>[];
+      final controller = DeviceSurfaceController(
+        nodeId: 'device-b',
+        windowId: 'window-7',
+        clients: GeneratedCoreProxyClients(bridge),
+        createPresenter: () {
+          final presenter = _Presenter();
+          renderers.add(presenter);
+          return presenter;
+        },
+      );
+      controller.setActive(true);
+      await tester.pump();
+      expect(bridge.watches, hasLength(1));
+      bridge.complete(epoch: 1, key: true, sequence: 1, pts: 123000);
+      await tester.pump();
+      expect(renderers, hasLength(1));
+      expect(renderers.single.timestamps, [123000]);
+      expect(controller.presenter, renderers.single);
+      var changes = 0;
+      controller.addListener(() => changes++);
+      bridge.complete(epoch: 1);
+      await tester.pump();
+      expect(controller.presenter, renderers.single);
+      expect(changes, 0);
+      bridge.complete(epoch: 2, key: false, sequence: 3, pts: 156000);
+      await tester.pump();
+      expect(controller.presenter, renderers.single);
+      expect(renderers.single.timestamps, [123000]);
+      expect(changes, 0);
+      expect(renderers.single.resets, 1);
+      await tester.pump(const Duration(milliseconds: 33));
+      expect(
+        (bridge.feedbackSinks.last.items.last as Map)['requestKeyFrame'],
+        isTrue,
+      );
+      bridge.complete(epoch: 2, key: true, sequence: 4, pts: 189000);
+      await tester.pump();
+      expect(renderers.single.timestamps, [123000, 189000]);
+      expect(changes, 0);
+      controller.setActive(false);
+      bridge.complete(epoch: 2, key: false, sequence: 5, pts: 222000);
+      await tester.pump();
+      expect(renderers.single.timestamps, [123000, 189000]);
+      expect(renderers.last.closed, isTrue);
+      expect(bridge.cancelledVideo, 1);
+      expect((bridge.watches.last.args as Map)['targetNodeId'], 'device-b');
+      controller.dispose();
+    },
+  );
+
+  testWidgets(
+    'receiver overload requests a key frame without replacing the presenter',
+    (tester) async {
+      final bridge = _VideoBridge();
+      final renderer = _Presenter();
+      final controller = DeviceSurfaceController(
+        nodeId: 'device-b',
+        windowId: null,
+        clients: GeneratedCoreProxyClients(bridge),
+        createPresenter: () => renderer,
+      );
+      controller.setActive(true);
+      await tester.pump();
+      bridge.complete(epoch: 1, key: true, sequence: 1, pts: 1000000);
+      await tester.pump();
+      renderer.requireKey = true;
+      bridge.complete(epoch: 1);
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 33));
+      expect(
+        (bridge.feedbackSinks.last.items.last as Map)['requestKeyFrame'],
+        isTrue,
+      );
+      expect(controller.presenter, same(renderer));
+      renderer.requireKey = false;
+      bridge.complete(epoch: 1, key: true, sequence: 2, pts: 1100000);
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 33));
+      expect(
+        (bridge.feedbackSinks.last.items.last as Map)['requestKeyFrame'],
+        isFalse,
+      );
+      controller.setActive(false);
+      bridge.complete(epoch: 1);
+      await tester.pump();
+      expect(renderer.closed, isTrue);
+      controller.dispose();
+    },
+  );
+
+  testWidgets(
+    'feedback retires native input and coalesces while the writer is paused',
+    (tester) async {
+      final bridge = _VideoBridge()..feedbackHold = Completer<void>();
+      final renderer = _Presenter()..consumed = 0;
+      final controller = DeviceSurfaceController(
+        nodeId: 'device-b',
+        windowId: null,
+        clients: GeneratedCoreProxyClients(bridge),
+        createPresenter: () => renderer,
+      );
+      controller.setActive(true);
+      await tester.pump();
+      expect(controller.presenter, same(renderer));
+      expect(renderer.timestamps, isEmpty);
+      bridge.complete(epoch: 1, key: true, sequence: 1, pts: 1000);
+      await tester.pump(const Duration(milliseconds: 33));
+      final sink = bridge.feedbackSinks.single;
+      expect(sink.items, hasLength(1));
+      expect((sink.items.single as Map)['ready'], isTrue);
+      expect((sink.items.single as Map)['retiredSequence'], 0);
+      renderer.consumed = 1;
+      await tester.pump(const Duration(seconds: 1));
+      expect(sink.items, hasLength(1));
+      bridge.feedbackHold!.complete();
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 33));
+      expect((sink.items.last as Map)['retiredSequence'], 1);
+      controller.setActive(false);
+      await tester.pump();
+      expect(bridge.cancelledVideo, 1);
+      expect(renderer.closed, isTrue);
+      expect(sink.closed, isTrue);
+      controller.dispose();
+    },
+  );
+
+  testWidgets('asynchronous decoder failures close the video subscription', (
+    tester,
+  ) async {
+    final bridge = _VideoBridge();
+    final renderer = _Presenter();
+    final controller = DeviceSurfaceController(
+      nodeId: 'device-b',
+      windowId: null,
+      clients: GeneratedCoreProxyClients(bridge),
+      createPresenter: () => renderer,
+    );
+    controller.setActive(true);
+    await tester.pump();
+    renderer.failed = true;
+    await tester.pump(const Duration(milliseconds: 33));
+    await tester.pump();
+    expect(controller.error, contains('test hardware failure'));
+    expect(renderer.closed, isTrue);
+    expect(bridge.cancelledVideo, 1);
+    controller.dispose();
+  });
+
+  test('losing manual control leaves continuous video running', () async {
+    final bridge = _VideoBridge();
+    final presenter = _Presenter();
+    final controller = DeviceSurfaceController(
+      nodeId: 'device-b',
+      windowId: 'window-7',
+      clients: GeneratedCoreProxyClients(bridge),
+      createPresenter: () => presenter,
+    );
+    controller.setActive(true);
+    await Future<void>.delayed(Duration.zero);
+    bridge.complete(epoch: 1, key: true, sequence: 1, pts: 120000);
+    await Future<void>.delayed(Duration.zero);
+    controller.startControl();
+    bridge.sink.failAdd = StateError('Input target unavailable');
+    await Future<void>.delayed(Duration.zero);
+    expect(controller.controlling, isTrue);
+    final lostControl = Completer<void>();
+    controller.addListener(() {
+      if (controller.controlError != null && !lostControl.isCompleted) {
+        lostControl.complete();
+      }
+    });
+    controller.send({'type': 'key', 'usage': 5, 'down': true});
+    await lostControl.future;
+    expect(bridge.sink.items, hasLength(1));
+    expect(bridge.sink.closed, isTrue);
+    expect(controller.controlError, contains('Input target unavailable'));
+    expect(controller.controlling, isFalse);
+    expect(controller.error, isNull);
+
+    bridge.complete(epoch: 1, sequence: 2, pts: 150000);
+    await Future<void>.delayed(Duration.zero);
+    expect(controller.presenter, same(presenter));
+    expect(presenter.timestamps, [120000, 150000]);
+    controller.startControl();
+    await Future<void>.delayed(Duration.zero);
+    expect(controller.controlError, isNull);
+    expect(controller.controlling, isTrue);
+    controller.dispose();
+    bridge.complete(epoch: 1);
+    await Future<void>.delayed(Duration.zero);
+  });
+
+  testWidgets('blur releases input while leaving the video session open', (
+    tester,
+  ) async {
+    final bridge = _VideoBridge();
+    final controller = DeviceSurfaceController(
+      nodeId: 'device-b',
+      windowId: 'window-7',
+      clients: GeneratedCoreProxyClients(bridge),
+      createPresenter: _Presenter.new,
+    );
+    controller.setActive(true);
+    await tester.pump();
+    bridge.complete(epoch: 1, key: true, sequence: 1, pts: 120000);
+    await tester.pump();
+    controller.startControl();
+    await tester.pump();
+    controller.setInteractive(false);
+    controller.send({'type': 'key', 'usage': 5, 'down': true});
+    await tester.pump(const Duration(milliseconds: 10));
+    expect(jsonDecode(bridge.sink.items.single as String), [
+      {'type': 'release'},
+    ]);
+    expect(controller.presenter, isNotNull);
+    expect(
+      bridge.watches.where((call) => call.propertyName == 'watchDeviceVideo'),
+      hasLength(1),
+    );
+    expect(bridge.cancelledVideo, 0);
+    controller.setInteractive(true);
+    controller.setActive(false);
+    bridge.complete(epoch: 1);
+    await tester.pump();
+    expect(bridge.sink.closed, isTrue);
+    expect(bridge.cancelledVideo, 1);
+    controller.dispose();
+  });
+
+  testWidgets(
+    'locking another window waits for the old target to release control',
+    (tester) async {
+      final bridge = _VideoBridge();
+      final controller = DeviceSurfaceController(
+        nodeId: 'device-b',
+        windowId: null,
+        clients: GeneratedCoreProxyClients(bridge),
+        createPresenter: _Presenter.new,
+      );
+      controller.setActive(true);
+      await tester.pump();
+      bridge.complete(epoch: 1, key: true, sequence: 1, pts: 120000);
+      await tester.pump();
+      controller.startControl();
+      await tester.pump();
+      expect((bridge.pushRequest!.args as Map)['windowId'], isNull);
+      bridge.sink.holdClose = Completer<void>();
+      final switched = controller.switchWindow('window-7');
+      expect(controller.presenter, isNull);
+      expect(controller.controlling, isFalse);
+      bridge.complete(epoch: 1);
+      await tester.pump();
+      expect(bridge.cancelledVideo, 1);
+      controller.startControl();
+      expect(controller.controlling, isFalse);
+      bridge.sink.holdClose!.complete();
+      await tester.pump();
+      expect(await switched, isTrue);
+      final capture = bridge.watches.last;
+      expect((capture.args as Map)['windowId'], 'window-7');
+      controller.startControl();
+      await tester.pump();
+      expect((bridge.pushRequest!.args as Map)['windowId'], 'window-7');
+      controller.dispose();
+      bridge.complete(epoch: 1);
+      await tester.pump();
+    },
+  );
+  test('letterbox and zoom retain native source coordinates', () {
+    final geometry = DeviceSurfaceGeometry(
+      viewport: const Size(1000, 1000),
+      source: const Size(1920, 1080),
+    );
+    expect(
+      geometry.toSource(const Offset(500, 500))!.dx,
+      closeTo(960, 0.00001),
+    );
+    expect(
+      geometry.toSource(const Offset(500, 500))!.dy,
+      closeTo(540, 0.00001),
+    );
+    expect(geometry.toSource(const Offset(500, 100)), isNull);
+    final zoom = DeviceSurfaceGeometry(
+      viewport: const Size(1000, 1000),
+      source: const Size(1920, 1080),
+      zoom: 2,
+      pan: const Offset(100, -50),
+    );
+    final point = zoom.toSource(zoom.toViewer(const Offset(320, 240)))!;
+    expect(point.dx, closeTo(320, 0.00001));
+    expect(point.dy, closeTo(240, 0.00001));
+    expect(geometry.toSource(const Offset(-50, 100), clamp: true), Offset.zero);
+  });
+
+  testWidgets(
+    'a pending native open stays bound to its device and closes when hidden',
+    (tester) async {
+      final bridge = _DeviceBridge();
+      final controller = DeviceSurfaceController(
+        nodeId: 'device-b',
+        windowId: 'window-7',
+        clients: GeneratedCoreProxyClients(bridge),
+      );
+      controller.setActive(true);
+      await tester.pump();
+      expect(bridge.calls.map((r) => r.methodName), [
+        'deviceSurfaceCapabilities',
+      ]);
+      expect(controller.maxFps, 30);
+      await tester.pump(const Duration(seconds: 10));
+      expect(
+        bridge.watches.where((r) => r.propertyName == 'watchDeviceVideo'),
+        hasLength(1),
+      );
+      for (final request in bridge.calls) {
+        expect((request.args as Map)['targetNodeId'], 'device-b');
+      }
+      expect((bridge.watches.last.args as Map)['windowId'], 'window-7');
+      controller.setActive(false);
+      bridge.frame.complete(
+        encodeCoreLink([
+          0,
+          {
+            'sessionId': 'video-1',
+            'codec': 'h264',
+            'encoder': 'test-hardware',
+            'width': 1280,
+            'height': 720,
+            'sourceWidth': 1920,
+            'sourceHeight': 1080,
+          },
+        ]),
+      );
+      await tester.pump(const Duration(seconds: 2));
+      expect(controller.presenter, isNull);
+      expect(bridge.cancelledVideo, 1);
+      expect(bridge.feedbackSinks, isEmpty);
+      expect(
+        bridge.watches.where((r) => r.propertyName == 'watchDeviceVideo'),
+        hasLength(1),
+      );
+      controller.dispose();
+    },
+  );
+
+  testWidgets(
+    'release waits for closure and a new control session can flush input',
+    (tester) async {
+      final bridge = _DeviceBridge();
+      final controller = DeviceSurfaceController(
+        nodeId: 'device-b',
+        windowId: null,
+        clients: GeneratedCoreProxyClients(bridge),
+      );
+      controller.setActive(true);
+      await tester.pump();
+      controller.startControl();
+      await tester.pump();
+      controller.send({'type': 'key', 'usage': 4, 'down': true});
+      bridge.sink.holdClose = Completer<void>();
+      final stopped = controller.stopControl();
+      await tester.pump();
+      expect(controller.releasingControl, isTrue);
+      controller.startControl();
+      expect(controller.controlling, isFalse);
+      bridge.sink.holdClose!.complete();
+      await tester.pump();
+      await stopped;
+      expect(controller.releasingControl, isFalse);
+      controller.startControl();
+      await tester.pump();
+      controller.send({'type': 'key', 'usage': 5, 'down': true});
+      await tester.pump(const Duration(milliseconds: 10));
+      final events = jsonDecode(bridge.sink.items.single as String) as List;
+      expect(events.single['usage'], 5);
+      controller.setActive(false);
+      await tester.pump();
+      bridge.frame.completeError(StateError('closed capture'));
+      await tester.pump();
+      controller.dispose();
+    },
+  );
+
+  testWidgets(
+    'motion coalesces while transitions retain order and stream closure',
+    (tester) async {
+      final bridge = _DeviceBridge();
+      final controller = DeviceSurfaceController(
+        nodeId: 'device-b',
+        windowId: 'window-7',
+        clients: GeneratedCoreProxyClients(bridge),
+      );
+      controller.setActive(true);
+      await tester.pump();
+      controller.startControl();
+      await tester.pump();
+      for (var x = 1; x <= 50; x++) {
+        controller.send({
+          'type': 'pointer',
+          'phase': 'move',
+          'x': x,
+          'y': 2,
+          'button': 0,
+        });
+      }
+      controller.send({
+        'type': 'pointer',
+        'phase': 'down',
+        'x': 50,
+        'y': 2,
+        'button': 0,
+      });
+      controller.send({'type': 'key', 'usage': 224, 'down': true});
+      controller.send({'type': 'key', 'usage': 224, 'down': false});
+      await tester.pump(const Duration(milliseconds: 10));
+      final batch = jsonDecode(bridge.sink.items.single as String) as List;
+      expect(batch.map((e) => e['type']), ['pointer', 'pointer', 'key', 'key']);
+      expect(batch.first['x'], 50);
+      expect((bridge.pushRequest!.args as Map)['targetNodeId'], 'device-b');
+      expect((bridge.pushRequest!.args as Map)['windowId'], 'window-7');
+      final stopped = controller.stopControl();
+      await tester.pump();
+      await stopped;
+      expect(bridge.sink.closed, isTrue);
+      expect(controller.controlling, isFalse);
+      controller.setActive(false);
+      bridge.frame.completeError(StateError('late interrupted capture'));
+      await tester.pump();
+      controller.dispose();
+    },
+  );
+}
+
+class _Presenter extends FvpLiveVideo {
+  /// Tracks hardware presenter ownership without allocating a real test texture.
+  _Presenter() : super.platform();
+  final timestamps = <int>[];
+  bool closed = false;
+  int resets = 0;
+  bool requireKey = false;
+  bool failed = false;
+  @override
+  String? get decoder => 'test-hardware';
+  @override
+  String? get error => null;
+  @override
+  int? get textureId => 1;
+  @override
+  int get queuedMilliseconds => 0;
+  int? consumed;
+  @override
+  int get retiredPackets {
+    if (failed) throw StateError('test hardware failure');
+    return consumed ?? timestamps.length;
+  }
+
+  @override
+  bool get needsKeyFrame => requireKey;
+
+  /// Records native prediction resets without removing the displayed picture.
+  @override
+  void reset() => resets++;
+
+  /// Completes negotiated receiver initialization.
+  @override
+  Future<void> open({
+    required String codec,
+    required int width,
+    required int height,
+  }) async {}
+
+  /// Records the original capture PTS delivered to the video backend.
+  @override
+  void append(Uint8List bytes, {required int ptsUs, required bool keyFrame}) =>
+      timestamps.add(ptsUs);
+
+  /// Supplies a test-only presentation surface.
+  @override
+  Widget buildView() => const SizedBox(key: ValueKey('device-video'));
+
+  /// Confirms release when a viewer hides or changes target.
+  @override
+  Future<void> close() async {
+    closed = true;
+  }
+}
+
+class _VideoBridge extends _DeviceBridge {
+  /// Opens metadata independently of the first access unit, as production Watch does.
+  @override
+  Stream<CoreEvent> watchStream(CoreWatchRequest request) {
+    final stream = super.watchStream(request);
+    scheduleMicrotask(() {
+      if (!streams.last.isClosed)
+        streams.last.add(videoEvent(request, 'opened'));
+    });
+    return stream;
+  }
+
+  /// Pushes arbitrary source notifications without requiring a matching read call.
+  void complete({
+    required int epoch,
+    bool key = false,
+    int? sequence,
+    int pts = 0,
+  }) {
+    if (sequence == null || streams.last.isClosed) return;
+    streams.last.add(
+      videoEvent(
+        watches.last,
+        'packet',
+        packet: {
+          'data': Uint8List.fromList([0, 0, 0, 1]),
+          'ptsUs': pts,
+          'sequence': sequence,
+          'keyFrame': key,
+        },
+        epoch: epoch,
+      ),
+    );
+  }
+}
+
+/// Encodes the same typed stream envelope consumed by the generated Watch client.
+CoreEvent videoEvent(
+  CoreWatchRequest request,
+  String kind, {
+  Map<String, Object?>? packet,
+  int epoch = 0,
+  Map<String, Object?>? session,
+}) => CoreEvent.raw(
+  requestId: request.requestId,
+  target: request.target,
+  propertyName: request.propertyName,
+  kind: 'Changed',
+  valueBytes: encodeCoreLink({
+    'kind': kind,
+    'session': kind == 'opened'
+        ? session ??
+              {
+                'sessionId': 'video-1',
+                'codec': 'h264',
+                'encoder': 'test-hardware',
+                'width': 1280,
+                'height': 720,
+                'sourceWidth': 1920,
+                'sourceHeight': 1080,
+              }
+        : null,
+    'feedbackToken': kind == 'opened' ? 'viewer-token' : null,
+    'packet': packet,
+    'sourceWidth': 1920,
+    'sourceHeight': 1080,
+    'epoch': epoch,
+    'thermalStatus': 0,
+    'error': null,
+  }),
+  decodeValue: (bytes) => decodeCoreLink(bytes),
+);
+
+class _DeviceBridge extends OperitRuntimeBridge {
+  final calls = <CoreCallRequest>[];
+  final watches = <CoreWatchRequest>[];
+  final streams = <StreamController<CoreEvent>>[];
+  final feedbackSinks = <_InputSink>[];
+  Completer<void>? feedbackHold;
+  int cancelledVideo = 0;
+  final frame = Completer<Uint8List>();
+  var sink = _InputSink();
+  CorePushRequest? pushRequest;
+  Future<void>? openingInput;
+
+  /// Leaves capture pending to verify bounded in-flight work and hidden-page behavior.
+  @override
+  Future<Uint8List> callBytes(CoreCallRequest request) {
+    calls.add(request);
+    if (request.methodName == 'deviceSurfaceCapabilities') {
+      return Future.value(
+        encodeCoreLink([
+          0,
+          {
+            'maxFps': 3,
+            'physicalKeyboard': false,
+            'systemKeys': ['BACK'],
+            'textMode': 'replace',
+          },
+        ]),
+      );
+    }
+    if (request.methodName == 'closeDeviceVideo') {
+      return Future.value(encodeCoreLink([0, null]));
+    }
+    return frame.future;
+  }
+
+  /// Records the generated target route and the lifetime of its reverse input stream.
+  @override
+  Future<CorePushSink> push(CorePushRequest request) async {
+    if (request.methodName == 'submitDeviceVideoFeedback') {
+      final feedback = _InputSink()..holdAdd = feedbackHold;
+      feedbackSinks.add(feedback);
+      return feedback;
+    }
+    pushRequest = request;
+    await openingInput;
+    if (sink.closed) sink = _InputSink();
+    return sink;
+  }
+
+  /// Rejects unsupported snapshots for the cold video event stream.
+  @override
+  Future<CoreEvent> watchSnapshot(CoreWatchRequest request) =>
+      throw UnimplementedError();
+
+  /// Records immediate cancellation even when native opening or the next frame is still pending.
+  @override
+  Stream<CoreEvent> watchStream(CoreWatchRequest request) {
+    watches.add(request);
+    late final StreamController<CoreEvent> stream;
+    stream = StreamController<CoreEvent>(
+      onCancel: () {
+        cancelledVideo++;
+      },
+    );
+    streams.add(stream);
+    frame.future.then(
+      (bytes) {
+        if (!stream.isClosed && stream.hasListener) {
+          final result = decodeCoreLink(bytes) as List;
+          stream.add(
+            videoEvent(
+              request,
+              'opened',
+              session: Map<String, Object?>.from(result[1] as Map),
+            ),
+          );
+        }
+      },
+      onError: (Object error, StackTrace stack) {
+        if (!stream.isClosed && stream.hasListener)
+          stream.addError(error, stack);
+      },
+    );
+    return stream.stream;
+  }
+}
+
+class _InputSink implements CorePushSink {
+  final items = <Object?>[];
+  bool closed = false;
+  Completer<void>? holdClose;
+  Object? failAdd;
+  Completer<void>? holdAdd;
+
+  /// Records ordered batches accepted by the generated reverse-stream transport.
+  @override
+  Future<void> add(Object? item) async {
+    items.add(item);
+    final error = failAdd;
+    if (error != null) throw error;
+    await holdAdd?.future;
+  }
+
+  /// Confirms that detaching a controller closes its owning input stream.
+  @override
+  Future<void> close() async {
+    closed = true;
+    await holdClose?.future;
+  }
+}

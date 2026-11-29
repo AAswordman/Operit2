@@ -60,54 +60,60 @@ abstract class Libfvp {
   }
 
   static final instance = _load();
-  static final setKey = instance
-      .lookupFunction<
-        Void Function(Pointer<Char>),
-        void Function(Pointer<Char>)
-      >('MdkSetKey');
-  static final registerPort = instance
-      .lookupFunction<
-        Void Function(Int64, Pointer<Void>, Int64),
-        void Function(int, Pointer<Void>, int)
-      >('MdkCallbacksRegisterPort');
-  static final unregisterPort = instance
-      .lookupFunction<Void Function(Int64), void Function(int)>(
-        'MdkCallbacksUnregisterPort',
-      );
-  static final registerType = instance
-      .lookupFunction<
-        Void Function(Int64, Int, Bool),
-        void Function(int, int, bool)
-      >('MdkCallbacksRegisterType');
+  static final liveAllocate = instance.lookupFunction<
+      Pointer<Uint8> Function(Int),
+      Pointer<Uint8> Function(int)>('FvpLiveAllocate');
+  static final liveCreate =
+      instance.lookupFunction<Bool Function(Int64), bool Function(int)>(
+          'FvpLiveCreate');
+  static final livePush = instance.lookupFunction<
+      Int Function(Int64, Pointer<Uint8>, Int, Int64, Bool),
+      int Function(int, Pointer<Uint8>, int, int, bool)>('FvpLivePushOwned');
+  static final liveReset = instance
+      .lookupFunction<Void Function(Int64), void Function(int)>('FvpLiveReset');
+  static final liveQueued = instance
+      .lookupFunction<Int Function(Int64), int Function(int)>('FvpLiveQueued');
+  static final liveRetired =
+      instance.lookupFunction<Int64 Function(Int64), int Function(int)>(
+          'FvpLiveRetired');
+  static final liveNeedsKey =
+      instance.lookupFunction<Bool Function(Int64), bool Function(int)>(
+          'FvpLiveNeedsKey');
+  static final liveBackend = instance.lookupFunction<
+      Pointer<Char> Function(Int64),
+      Pointer<Char> Function(int)>('FvpLiveBackend');
+  static final liveClose = instance
+      .lookupFunction<Void Function(Int64), void Function(int)>('FvpLiveClose');
+  static final setKey = instance.lookupFunction<Void Function(Pointer<Char>),
+      void Function(Pointer<Char>)>('MdkSetKey');
+  static final registerPort = instance.lookupFunction<
+      Void Function(Int64, Pointer<Void>, Int64),
+      void Function(int, Pointer<Void>, int)>('MdkCallbacksRegisterPort');
+  static final unregisterPort =
+      instance.lookupFunction<Void Function(Int64), void Function(int)>(
+    'MdkCallbacksUnregisterPort',
+  );
+  static final registerType = instance.lookupFunction<
+      Void Function(Int64, Int, Bool),
+      void Function(int, int, bool)>('MdkCallbacksRegisterType');
   static final unregisterType = instance
       .lookupFunction<Void Function(Int64, Int), void Function(int, int)>(
-        'MdkCallbacksUnregisterType',
-      );
-  static final replyType = instance
-      .lookupFunction<
-        Void Function(Int64, Int, Pointer<Void>),
-        void Function(int, int, Pointer<Void>)
-      >('MdkCallbacksReplyType');
-  static final prepare = instance
-      .lookupFunction<
-        Bool Function(Int64, Int64, Int64, Pointer<Void>, Int64),
-        bool Function(int, int, int, Pointer<Void>, int)
-      >('MdkPrepare');
-  static final seek = instance
-      .lookupFunction<
-        Bool Function(Int64, Int64, Int64, Pointer<Void>, Int64),
-        bool Function(int, int, int, Pointer<Void>, int)
-      >('MdkSeek');
-  static final snapshot = instance
-      .lookupFunction<
-        Bool Function(Int64, Int64, Int, Int, Pointer<Void>, Int64),
-        bool Function(int, int, int, int, Pointer<Void>, int)
-      >('MdkSnapshot');
+    'MdkCallbacksUnregisterType',
+  );
+  static final replyType = instance.lookupFunction<
+      Void Function(Int64, Int, Pointer<Void>),
+      void Function(int, int, Pointer<Void>)>('MdkCallbacksReplyType');
+  static final prepare = instance.lookupFunction<
+      Bool Function(Int64, Int64, Int64, Pointer<Void>, Int64),
+      bool Function(int, int, int, Pointer<Void>, int)>('MdkPrepare');
+  static final seek = instance.lookupFunction<
+      Bool Function(Int64, Int64, Int64, Pointer<Void>, Int64),
+      bool Function(int, int, int, Pointer<Void>, int)>('MdkSeek');
+  static final snapshot = instance.lookupFunction<
+      Bool Function(Int64, Int64, Int, Int, Pointer<Void>, Int64),
+      bool Function(int, int, int, int, Pointer<Void>, int)>('MdkSnapshot');
   static final isEmulator = instance
       .lookupFunction<Bool Function(), bool Function()>('MdkIsEmulator');
-  static final getVid = instance
-      .lookupFunction<
-        Pointer<Void> Function(Int64),
-        Pointer<Void> Function(int)
-      >('MdkGetPlayerVid');
+  static final getVid = instance.lookupFunction<Pointer<Void> Function(Int64),
+      Pointer<Void> Function(int)>('MdkGetPlayerVid');
 }

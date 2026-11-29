@@ -206,7 +206,7 @@ class _KineticCapsuleIconState extends State<_KineticCapsuleIcon>
   Duration _durationForKind(TopBarCapsuleIconKind kind) => switch (kind) {
     TopBarCapsuleIconKind.compacting => const Duration(milliseconds: 900),
     TopBarCapsuleIconKind.completedBurst => const Duration(milliseconds: 700),
-    TopBarCapsuleIconKind.routingFiber => const Duration(milliseconds: 1100),
+    TopBarCapsuleIconKind.routingFiber => const Duration(milliseconds: 1500),
     TopBarCapsuleIconKind.executingCompute => const Duration(
       milliseconds: 1800,
     ),
@@ -291,6 +291,55 @@ class _KineticCapsuleIconState extends State<_KineticCapsuleIcon>
       },
     );
   }
+}
+
+/// Paints a shared routing pulse that fully leaves the fiber before restarting.
+void paintRoutingFiberPulse(
+  Canvas canvas,
+  Path path, {
+  required double phase,
+  required Color color,
+  double trailFraction = 0.32,
+  double? strokeWidth,
+  double? photonRadius,
+}) {
+  final metric = path.computeMetrics().first;
+  final head = phase * (1 + trailFraction);
+  final tail = (head - trailFraction).clamp(0.0, 1.0);
+  final end = head.clamp(0.0, 1.0);
+  const fadeDistance = 0.12;
+
+  if (strokeWidth != null && tail < end) {
+    final opacity = math
+        .min(head / fadeDistance, (1 + trailFraction - head) / fadeDistance)
+        .clamp(0.0, 1.0);
+    canvas.drawPath(
+      metric.extractPath(metric.length * tail, metric.length * end),
+      Paint()
+        ..color = color.withValues(
+          alpha: color.a * Curves.easeInOut.transform(opacity),
+        )
+        ..style = PaintingStyle.stroke
+        ..strokeWidth = strokeWidth
+        ..strokeCap = StrokeCap.round,
+    );
+  }
+
+  if (photonRadius == null || head <= 0 || head >= 1) return;
+  final opacity = Curves.easeInOut.transform(
+    math.min(head, 1 - head).clamp(0.0, fadeDistance) / fadeDistance,
+  );
+  final position = metric.getTangentForOffset(metric.length * head)!.position;
+  canvas.drawCircle(
+    position,
+    photonRadius * 1.8,
+    Paint()..color = color.withValues(alpha: color.a * opacity * 0.28),
+  );
+  canvas.drawCircle(
+    position,
+    photonRadius,
+    Paint()..color = color.withValues(alpha: color.a * opacity),
+  );
 }
 
 class _UsageRingIconPainter extends CustomPainter {
@@ -498,25 +547,15 @@ class _RoutingFiberIconPainter extends CustomPainter {
         ..strokeCap = StrokeCap.round,
     );
 
-    final metrics = fiber.computeMetrics().toList(growable: false);
-    if (metrics.isEmpty || metrics.first.length <= 0) return;
-    final metric = metrics.first;
-    final head = metric.length * t;
-    final tail = math.max(0.0, head - metric.length * 0.36);
-    final beam = metric.extractPath(tail, head);
-    canvas.drawPath(
-      beam,
-      Paint()
-        ..color = accent
-        ..style = PaintingStyle.stroke
-        ..strokeWidth = 1.7
-        ..strokeCap = StrokeCap.round,
+    paintRoutingFiberPulse(
+      canvas,
+      fiber,
+      phase: t,
+      color: accent,
+      trailFraction: 0.36,
+      strokeWidth: 1.7,
+      photonRadius: 2.1,
     );
-
-    final tangent = metric.getTangentForOffset(head);
-    if (tangent != null) {
-      canvas.drawCircle(tangent.position, 2.1, Paint()..color = accent);
-    }
 
     canvas.drawCircle(p0, 1.8, Paint()..color = accent);
     canvas.drawCircle(
@@ -531,7 +570,9 @@ class _RoutingFiberIconPainter extends CustomPainter {
       p1,
       1.8 + t * 3.4,
       Paint()
-        ..color = accent.withValues(alpha: (1 - t) * 0.7)
+        ..color = accent.withValues(
+          alpha: math.pow(math.sin(t * math.pi), 2) * 0.7,
+        )
         ..style = PaintingStyle.stroke
         ..strokeWidth = 1.1,
     );
@@ -582,7 +623,7 @@ class _ExecutingComputePainter extends CustomPainter {
       ..strokeCap = StrokeCap.round;
     canvas.drawArc(
       Rect.fromCircle(center: center, radius: innerR),
-      -angle * 1.4,
+      -angle,
       math.pi * 1.1,
       false,
       innerPaint,

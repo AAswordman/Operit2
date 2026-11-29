@@ -162,18 +162,23 @@ fn runtime_terminal_session_info(session: TerminalSessionListEntry) -> RuntimeTe
     }
 }
 
+/// Lists live PTY processes without counting retained completion records as active sessions.
 fn load_terminal_sessions(
     terminalHost: &dyn TerminalHost,
 ) -> Result<Vec<RuntimeTerminalSessionInfo>, String> {
-    terminalHost
+    let sessions = terminalHost
         .listSessions()
-        .map_err(|error| error.message)
-        .map(|sessions| {
-            sessions
-                .into_iter()
-                .map(runtime_terminal_session_info)
-                .collect()
-        })
+        .map_err(|error| error.message)?;
+    let mut active = Vec::with_capacity(sessions.len());
+    for session in sessions {
+        let exitCode = terminalHost
+            .pollPtyExitCode(&session.sessionId)
+            .map_err(|error| error.message)?;
+        if exitCode.is_none() {
+            active.push(runtime_terminal_session_info(session));
+        }
+    }
+    Ok(active)
 }
 
 fn publish_terminal_sessions(
@@ -669,10 +674,10 @@ impl RuntimeTerminalService {
         targetNodeId: Option<String>,
     ) -> Result<(), String> {
         let _ = targetNodeId;
-        close_terminal_pty_output_stream(&sessionId);
         self.terminalHost
             .closePtySession(&sessionId)
             .map_err(|error| error.message)?;
+        close_terminal_pty_output_stream(&sessionId);
         publish_terminal_sessions(self.terminalHost.as_ref())?;
         Ok(())
     }
@@ -750,7 +755,7 @@ impl RuntimeTerminalService {
     }
 }
 
-/// Resolves host-owned directories after the selected terminal has dispatched its namespace.
+/// Prepares conversation outputs on the executing device before resolving its native directory.
 fn resolve_terminal_working_dir(
     context: &HostManager,
     terminalHost: &dyn TerminalHost,
@@ -758,6 +763,13 @@ fn resolve_terminal_working_dir(
 ) -> Result<String, String> {
     let filesystem = terminal_vfs(context)?;
     let path = filesystem.resolveResourcePath(None, workingDir.trim())?;
+    if path.rsplit_once('/').is_some_and(|(parent, name)| {
+        parent == "/operitapp/outputs" && !name.is_empty()
+    }) {
+        let storage = context.runtimeStorageHost.clone()
+            .ok_or("RuntimeStorageHost is required for terminal output directories")?;
+        operit_store::ChatOutputStore::ChatOutputStore::new(storage).prepareDirectory(&path)?;
+    }
     filesystem.terminalDirectory(terminalHost, &path)
 }
 

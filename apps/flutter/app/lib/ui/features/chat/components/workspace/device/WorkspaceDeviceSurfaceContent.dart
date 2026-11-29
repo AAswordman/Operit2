@@ -1,0 +1,1189 @@
+// ignore_for_file: file_names
+import 'dart:async';
+import 'package:flutter/foundation.dart';
+import 'package:flutter/gestures.dart';
+import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
+import 'package:operit2/core/device/DeviceSurfaceController.dart';
+import 'package:operit2/core/host/AppToastController.dart';
+import '../WorkspaceArtifactOwner.dart';
+import 'DeviceSurfaceGeometry.dart';
+import 'DeviceSurfaceKeyboard.dart';
+import 'WorkspaceDeviceSurfacePicker.dart';
+
+/// Presents an existing desktop/window artifact without acquiring its source lifetime.
+class WorkspaceDeviceSurfaceContent extends StatefulWidget {
+  /// Opens the artifact on its owner, retaining the same target when expanded into a page.
+  const WorkspaceDeviceSurfaceContent({
+    super.key,
+    required this.owner,
+    required this.windowId,
+    required this.title,
+    this.onTargetChanged,
+    this.createController = _createController,
+  });
+  final WorkspaceArtifactOwner? owner;
+  final String? windowId;
+  final String title;
+  final void Function(String? windowId, String title)? onTargetChanged;
+  final DeviceSurfaceController Function(String? nodeId, String? windowId)
+  createController;
+
+  /// Opens the generated proxy for the artifact's owner and target.
+  static DeviceSurfaceController _createController(
+    String? nodeId,
+    String? windowId,
+  ) => DeviceSurfaceController(nodeId: nodeId, windowId: windowId);
+
+  /// Retains the controller while the artifact is moved or expanded.
+  @override
+  State<WorkspaceDeviceSurfaceContent> createState() =>
+      _WorkspaceDeviceSurfaceContentState();
+}
+
+class _WorkspaceDeviceSurfaceContentState
+    extends State<WorkspaceDeviceSurfaceContent>
+    with WidgetsBindingObserver {
+  late final DeviceSurfaceController _controller;
+  late final ValueNotifier<String> _title;
+  ValueListenable<TickerModeData>? _visibility;
+  bool _standalone = false;
+  bool _foreground = true;
+  String? _shownControlError;
+
+  /// Creates one connection per artifact instead of one per page mount.
+  @override
+  void initState() {
+    super.initState();
+    WidgetsBinding.instance.addObserver(this);
+    _title = ValueNotifier(widget.title);
+    _controller = widget.createController(
+      widget.owner?.nodeId,
+      widget.windowId,
+    );
+    _controller.addListener(_showControlError);
+  }
+
+  /// Reports input failures without covering or restarting the video surface.
+  void _showControlError() {
+    final error = _controller.controlError;
+    if (error == _shownControlError) return;
+    _shownControlError = error;
+    if (error != null) {
+      AppToastController.instance.show('设备控制失败 · $error');
+    }
+  }
+
+  /// Suspends work when the workspace tab is retained offscreen.
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    final notifier = TickerMode.getValuesNotifier(context);
+    if (!identical(notifier, _visibility)) {
+      _visibility?.removeListener(_visibilityChanged);
+      _visibility = notifier;
+      notifier.addListener(_visibilityChanged);
+    }
+    scheduleMicrotask(_visibilityChanged);
+  }
+
+  /// Keeps a detached page active while its originating workspace is covered.
+  void _visibilityChanged() {
+    if (!mounted) return;
+    _controller.setActive(
+      _foreground && (_standalone || (_visibility?.value.enabled ?? false)),
+    );
+  }
+
+  /// Releases pressed input on blur, and stops capture only when no longer visible.
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    _controller.setInteractive(state == AppLifecycleState.resumed);
+    _foreground =
+        state == AppLifecycleState.resumed ||
+        state == AppLifecycleState.inactive;
+    _visibilityChanged();
+  }
+
+  /// Retains a window selection across docking, navigation and workspace tab moves.
+  void _targetChanged(String? windowId, String title) {
+    _title.value = title;
+    widget.onTargetChanged?.call(windowId, title);
+  }
+
+  /// Opens the same connection in a dedicated page and returns it to its artifact afterward.
+  Future<void> _openPage() async {
+    setState(() => _standalone = true);
+    _visibilityChanged();
+    await Navigator.of(context, rootNavigator: true).push<void>(
+      MaterialPageRoute(
+        builder: (context) => _DeviceSurfaceViewer(
+          controller: _controller,
+          title: _title,
+          owner: widget.owner,
+          onTargetChanged: _targetChanged,
+        ),
+      ),
+    );
+    if (!mounted) return;
+    setState(() => _standalone = false);
+    _visibilityChanged();
+  }
+
+  /// Renders the same target in a docked tab or an independently navigable page.
+  @override
+  Widget build(BuildContext context) => _standalone
+      ? const Center(child: Text('设备界面已在独立页面打开'))
+      : _DeviceSurfaceViewer(
+          controller: _controller,
+          title: _title,
+          owner: widget.owner,
+          onTargetChanged: _targetChanged,
+          onOpenPage: _openPage,
+        );
+
+  /// Closes the viewing connection without closing native windows or stopping applications.
+  @override
+  void dispose() {
+    _visibility?.removeListener(_visibilityChanged);
+    WidgetsBinding.instance.removeObserver(this);
+    _controller.dispose();
+    _title.dispose();
+    super.dispose();
+  }
+}
+
+enum _DeviceSurfaceAction {
+  control,
+  lockWindow,
+  desktop,
+  trackpad,
+  shortcuts,
+  settings,
+  resetZoom,
+  openPage,
+}
+
+class _DeviceSurfaceViewer extends StatefulWidget {
+  /// Attaches presentation and gestures to the artifact's existing connection.
+  const _DeviceSurfaceViewer({
+    required this.controller,
+    required this.title,
+    required this.owner,
+    required this.onTargetChanged,
+    this.onOpenPage,
+  });
+  final DeviceSurfaceController controller;
+  final ValueListenable<String> title;
+  final WorkspaceArtifactOwner? owner;
+  final void Function(String? windowId, String title) onTargetChanged;
+  final VoidCallback? onOpenPage;
+
+  /// Keeps gesture and keyboard focus state local to the viewing page.
+  @override
+  State<_DeviceSurfaceViewer> createState() => _DeviceSurfaceViewerState();
+}
+
+class _DeviceSurfaceViewerState extends State<_DeviceSurfaceViewer>
+    with SingleTickerProviderStateMixin, WidgetsBindingObserver {
+  final FocusNode _focus = FocusNode(debugLabel: 'device-surface');
+  late final DeviceSurfaceKeyboard _keyboard;
+  bool _keyboardVisible = false;
+  late final AnimationController _spring;
+  double _springZoom = 1;
+  Offset _springPan = Offset.zero, _springTargetPan = Offset.zero;
+  bool _trackpad = false, _touchDown = false;
+  bool _cursorInitialized = false;
+  double _zoom = 1, _gestureZoom = 1;
+  Offset _pan = Offset.zero,
+      _gesturePan = Offset.zero,
+      _gestureOrigin = Offset.zero,
+      _cursor = Offset.zero;
+  DeviceSurfaceGeometry? _geometry;
+  final Map<int, int> _buttons = {};
+  final Set<PhysicalKeyboardKey> _imeKeys = {};
+  final Map<int, Offset> _touches = {};
+  Offset _touchAnchor = Offset.zero;
+  Offset? _touchOrigin;
+  Offset? _heldOrigin;
+  DeviceSurfaceController get controller => widget.controller;
+
+  /// Owns the short elastic return independently of the native video stream.
+  @override
+  void initState() {
+    super.initState();
+    WidgetsBinding.instance.addObserver(this);
+    _keyboard = DeviceSurfaceKeyboard(controller);
+    _spring = AnimationController(
+      vsync: this,
+      duration: const Duration(milliseconds: 220),
+    )..addListener(_springTick);
+  }
+
+  /// Detaches the IME before another application can receive local keyboard input.
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state != AppLifecycleState.resumed) _keyboard.close();
+  }
+
+  /// Reads the owning view because Scaffold consumes keyboard insets from its body.
+  @override
+  void didChangeMetrics() {
+    if (!mounted) return;
+    final visible = View.of(context).viewInsets.bottom > 0;
+    if (visible != _keyboardVisible) {
+      setState(() => _keyboardVisible = visible);
+    }
+  }
+
+  /// Returns an undersized picture smoothly to its minimum viewing scale.
+  void _springTick() {
+    final progress = Curves.easeOutCubic.transform(_spring.value);
+    setState(() {
+      _zoom = _springZoom + (1 - _springZoom) * progress;
+      _pan = Offset.lerp(_springPan, _springTargetPan, progress)!;
+    });
+  }
+
+  /// Releases physical modifiers before keyboard focus moves back to local application UI.
+  void _focusChanged(bool focused) {
+    if (!focused) {
+      _keyboard.close();
+      _imeKeys.clear();
+      controller.releaseInput();
+      _buttons.clear();
+      _touchDown = false;
+      _touchOrigin = null;
+      _heldOrigin = null;
+    }
+  }
+
+  /// Maps modifiers physically, allowing the owning OS to apply its own keyboard layout.
+  KeyEventResult _key(FocusNode node, KeyEvent event) {
+    if (!controller.controlling) return KeyEventResult.ignored;
+    final usage = event.physicalKey.usbHidUsage;
+    if ((usage >> 16) != 7) return KeyEventResult.ignored;
+    if (event is KeyUpEvent && _imeKeys.remove(event.physicalKey)) {
+      return KeyEventResult.ignored;
+    }
+    final modifiers = HardwareKeyboard.instance;
+    if (_keyboard.attached &&
+        !modifiers.isControlPressed &&
+        !modifiers.isAltPressed &&
+        !modifiers.isMetaPressed &&
+        (_keyboard.composing ||
+            ((event.character?.isNotEmpty ?? false) &&
+                !const {40, 41, 42, 43, 76}.contains(usage & 0xffff)))) {
+      _imeKeys.add(event.physicalKey);
+      return KeyEventResult.ignored;
+    }
+    if (controller.capabilities?.physicalKeyboard != true) {
+      if (const {40, 42, 76, 79, 80}.contains(usage & 0xffff)) {
+        if (event is! KeyUpEvent) _keyboard.sendKey(usage & 0xffff);
+        return KeyEventResult.handled;
+      }
+      final action = switch (usage & 0xffff) {
+        41 => 'BACK',
+        74 => 'HOME',
+        _ => null,
+      };
+      if (action == null ||
+          !controller.capabilities!.systemKeys.contains(action)) {
+        return KeyEventResult.ignored;
+      }
+      if (event is! KeyUpEvent) _action('press_key', {'key_code': action});
+      return KeyEventResult.handled;
+    }
+    controller.send({
+      'type': 'key',
+      'usage': usage & 0xffff,
+      'down': event is! KeyUpEvent,
+    });
+    return KeyEventResult.handled;
+  }
+
+  /// Sends pointer coordinates only from the displayed image, excluding letterbox bars.
+  void _pointer(Offset local, String phase, int button, {bool clamp = false}) {
+    if (!controller.controlling) return;
+    final point = _geometry?.toSource(local, clamp: clamp);
+    if (point == null) return;
+    if (phase == 'down') _keyboard.reset();
+    if (_trackpad && _cursor != point) {
+      setState(() => _cursor = point);
+    } else {
+      _cursor = point;
+    }
+    controller.send({
+      'type': 'pointer',
+      'x': point.dx,
+      'y': point.dy,
+      'phase': phase,
+      'button': button,
+    });
+  }
+
+  /// Moves the trackpad cursor immediately, independently of touch gesture recognition.
+  void _moveCursor(Offset delta) {
+    final geometry = _geometry;
+    if (geometry == null || !controller.controlling) return;
+    setState(() {
+      _cursor = Offset(
+        (_cursor.dx + delta.dx * geometry.source.width / geometry.rect.width)
+            .clamp(0, geometry.source.width - 1),
+        (_cursor.dy + delta.dy * geometry.source.height / geometry.rect.height)
+            .clamp(0, geometry.source.height - 1),
+      );
+    });
+    controller.send({
+      'type': 'pointer',
+      'x': _cursor.dx,
+      'y': _cursor.dy,
+      'phase': 'move',
+      'button': 0,
+    });
+  }
+
+  /// Records the initial touch before recognizers decide between tapping and dragging.
+  void _pointerDown(PointerDownEvent event) {
+    if (event.kind == PointerDeviceKind.touch) {
+      _spring.stop();
+      final firstTouch = _touches.isEmpty;
+      _touches[event.pointer] = event.localPosition;
+      _touchAnchor =
+          _touches.values.reduce((a, b) => a + b) / _touches.length.toDouble();
+      _touchOrigin = firstTouch ? event.localPosition : null;
+      if (!firstTouch) {
+        _heldOrigin = null;
+        _endTouchDrag();
+      }
+      return;
+    }
+    if (!controller.checkInputReady()) return;
+    _focus.requestFocus();
+    final button = event.buttons & kSecondaryMouseButton != 0
+        ? 1
+        : event.buttons & kMiddleMouseButton != 0
+        ? 2
+        : 0;
+    if (_geometry?.toSource(event.localPosition) == null) return;
+    _buttons[event.pointer] = button;
+    _pointer(event.localPosition, 'down', button);
+  }
+
+  /// Clears touch tracking and releases mouse buttons even outside the picture.
+  void _pointerUp(PointerUpEvent event) {
+    _touches.remove(event.pointer);
+    if (_touches.isEmpty) {
+      scheduleMicrotask(_returnToMinimum);
+    } else {
+      _touchAnchor =
+          _touches.values.reduce((a, b) => a + b) / _touches.length.toDouble();
+    }
+    final button = _buttons.remove(event.pointer);
+    if (button != null) {
+      _pointer(event.localPosition, 'up', button, clamp: true);
+    }
+  }
+
+  /// Cancels a native press if the OS interrupts the corresponding gesture.
+  void _pointerCancel(PointerCancelEvent event) {
+    if (_touches.remove(event.pointer) != null) {
+      _touchOrigin = null;
+      _heldOrigin = null;
+      _endTouchDrag();
+      if (_touches.isEmpty) scheduleMicrotask(_returnToMinimum);
+    }
+    if (_buttons.remove(event.pointer) != null) controller.releaseInput();
+  }
+
+  /// Converts wheel signals in source pixels without changing the owner's viewport size.
+  void _wheel(PointerSignalEvent event) {
+    if (event is! PointerScrollEvent || !controller.controlling) return;
+    final point = _geometry?.toSource(event.localPosition);
+    if (point == null) return;
+    GestureBinding.instance.pointerSignalResolver.register(event, (_) {
+      controller.send({
+        'type': 'scroll',
+        'x': point.dx,
+        'y': point.dy,
+        'dx': event.scrollDelta.dx,
+        'dy': event.scrollDelta.dy,
+      });
+    });
+  }
+
+  /// Sends a gesture-level action through the same explicit native target as automation.
+  void _action(String operation, Map<String, Object?> parameters) =>
+      controller.send({
+        'type': 'action',
+        'action': {'operation': operation, 'parameters': parameters},
+      });
+
+  /// Uses direct touch for target coordinates and trackpad mode for relative cursor movement.
+  void _tap(Offset position, {bool long = false}) {
+    final origin = _touchOrigin;
+    if (origin == null || !controller.checkInputReady()) return;
+    _focus.requestFocus();
+    final geometry = _geometry;
+    if (!_trackpad && geometry?.toSource(origin) == null) return;
+    final point = _trackpad ? _cursor : geometry?.toSource(position);
+    if (point == null) return;
+    _keyboard.reset();
+    if (long) {
+      if (controller.capabilities?.physicalKeyboard == true) {
+        controller.send({
+          'type': 'pointer',
+          'x': point.dx,
+          'y': point.dy,
+          'phase': 'down',
+          'button': 1,
+        });
+        controller.send({
+          'type': 'pointer',
+          'x': point.dx,
+          'y': point.dy,
+          'phase': 'up',
+          'button': 1,
+        });
+      } else {
+        _action('long_press', {'x': point.dx, 'y': point.dy});
+      }
+      return;
+    }
+    controller.send({
+      'type': 'pointer',
+      'x': point.dx,
+      'y': point.dy,
+      'phase': 'down',
+      'button': 0,
+    });
+    controller.send({
+      'type': 'pointer',
+      'x': point.dx,
+      'y': point.dy,
+      'phase': 'up',
+      'button': 0,
+    });
+  }
+
+  /// Anchors a viewport gesture at the actual finger position.
+  void _scaleStart(ScaleStartDetails details) {
+    _gestureZoom = _zoom;
+    _gesturePan = _pan;
+    _gestureOrigin = _touchAnchor;
+  }
+
+  /// Pans with one finger and keeps the source pixel under the pinch centroid fixed.
+  void _scaleUpdate(ScaleUpdateDetails details) {
+    if (details.pointerCount >= 2) {
+      if (_trackpad &&
+          (details.scale - 1).abs() < 0.08 &&
+          controller.controlling) {
+        controller.send({
+          'type': 'scroll',
+          'x': _cursor.dx,
+          'y': _cursor.dy,
+          'dx': -details.focalPointDelta.dx,
+          'dy': -details.focalPointDelta.dy,
+        });
+      } else {
+        final geometry = _geometry;
+        if (geometry == null) return;
+        setState(() {
+          final startingZoom = _gestureZoom < 1
+              ? 1 - (1 - _gestureZoom) / .3
+              : _gestureZoom;
+          final requested = startingZoom * details.scale;
+          _zoom = requested < 1
+              ? 1 - (1 - requested).clamp(0, 1) * .3
+              : requested.clamp(1, 5);
+          final center = geometry.viewport.center(Offset.zero);
+          _pan =
+              details.localFocalPoint -
+              center -
+              (_gestureOrigin - center - _gesturePan) * (_zoom / _gestureZoom);
+        });
+      }
+    } else if (!_trackpad) {
+      setState(() {
+        _pan = _gesturePan + details.localFocalPoint - _gestureOrigin;
+      });
+    }
+  }
+
+  /// Releases remote input and springs back after the last finger leaves the picture.
+  void _scaleEnd(ScaleEndDetails details) {
+    _endTouchDrag();
+  }
+
+  /// Settles even when the final stationary finger does not emit a scale-end callback.
+  void _returnToMinimum() {
+    if (!mounted || _touches.isNotEmpty || _zoom >= 1 || _spring.isAnimating) {
+      return;
+    }
+    _springZoom = _zoom;
+    _springPan = _pan;
+    _springTargetPan = Offset.zero;
+    _spring.forward(from: 0);
+  }
+
+  /// Reserves a held finger for dragging remote content while ordinary swipes pan the view.
+  void _holdStart(LongPressStartDetails details) {
+    if (!controller.controlling || _touchOrigin == null) return;
+    final point = _trackpad
+        ? _cursor
+        : _geometry?.toSource(details.localPosition);
+    if (point == null) return;
+    _heldOrigin = point;
+    _focus.requestFocus();
+  }
+
+  /// Starts the native drag at the held position before forwarding its movement.
+  void _holdMove(LongPressMoveUpdateDetails details) {
+    final origin = _heldOrigin;
+    final geometry = _geometry;
+    if (origin == null || geometry == null || !controller.controlling) return;
+    if (!_touchDown) {
+      controller.send({
+        'type': 'pointer',
+        'phase': 'down',
+        'button': 0,
+        'x': origin.dx,
+        'y': origin.dy,
+      });
+      _touchDown = true;
+    }
+    if (_trackpad) {
+      _cursor = Offset(
+        (origin.dx +
+                details.offsetFromOrigin.dx *
+                    geometry.source.width /
+                    geometry.rect.width)
+            .clamp(0, geometry.source.width - 1),
+        (origin.dy +
+                details.offsetFromOrigin.dy *
+                    geometry.source.height /
+                    geometry.rect.height)
+            .clamp(0, geometry.source.height - 1),
+      );
+      controller.send({
+        'type': 'pointer',
+        'phase': 'move',
+        'button': 0,
+        'x': _cursor.dx,
+        'y': _cursor.dy,
+      });
+      setState(() {});
+    } else {
+      _pointer(details.localPosition, 'move', 0, clamp: true);
+    }
+  }
+
+  /// Completes a held drag or invokes a stationary long press on the remote target.
+  void _holdEnd(LongPressEndDetails details) {
+    if (_touchDown) {
+      _endTouchDrag();
+    } else if (_heldOrigin != null) {
+      _tap(details.localPosition, long: true);
+    }
+    _heldOrigin = null;
+  }
+
+  /// Returns the native mouse button before ending a drag or starting a pinch.
+  void _endTouchDrag() {
+    if (!_touchDown) return;
+    controller.send({
+      'type': 'pointer',
+      'x': _cursor.dx,
+      'y': _cursor.dy,
+      'phase': 'up',
+      'button': 0,
+    });
+    _touchDown = false;
+  }
+
+  /// Opens the system keyboard directly over the remote editing surface.
+  void _text() {
+    controller.releaseInput();
+    _focus.requestFocus();
+    _keyboard.show(
+      viewId: View.of(context).viewId,
+      brightness: Theme.of(context).brightness,
+    );
+  }
+
+  /// Updates the native encoder budget and renegotiates geometry when resolution changes.
+  Future<void> _settings() async {
+    controller.releaseInput();
+    final previousWidth = controller.maxWidth;
+    await showDialog<void>(
+      context: context,
+      builder: (context) => StatefulBuilder(
+        builder: (context, update) => AlertDialog(
+          title: const Text('画面与传输'),
+          content: SizedBox(
+            width: 340,
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Text('帧率上限 ${controller.maxFps} FPS'),
+                Slider(
+                  value: controller.maxFps.toDouble(),
+                  min: 1,
+                  max: 120,
+                  divisions: 119,
+                  onChanged: (v) => update(() => controller.maxFps = v.round()),
+                ),
+                Text('最大宽度 ${controller.maxWidth}'),
+                Slider(
+                  value: controller.maxWidth.toDouble(),
+                  min: 640,
+                  max: 2560,
+                  divisions: 12,
+                  onChanged: (v) =>
+                      update(() => controller.maxWidth = v.round()),
+                ),
+                Text('带宽预算 ${controller.bandwidthKbps} kbps'),
+                Slider(
+                  value: controller.bandwidthKbps.toDouble(),
+                  min: 500,
+                  max: 50000,
+                  divisions: 99,
+                  onChanged: (v) =>
+                      update(() => controller.bandwidthKbps = v.round()),
+                ),
+                const Text(
+                  '实际帧率受设备采集能力、网络和画面大小影响。',
+                  style: TextStyle(fontSize: 12),
+                ),
+              ],
+            ),
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(context),
+              child: const Text('完成'),
+            ),
+          ],
+        ),
+      ),
+    );
+    controller.applyVideoSettings(previousWidth: previousWidth);
+  }
+
+  /// Pins video and input to a window on this artifact's existing owner.
+  Future<void> _lockWindow() async {
+    final target = await showWorkspaceDeviceWindowPicker(
+      context,
+      nodeId: controller.nodeId,
+      windowId: controller.windowId,
+    );
+    if (target != null && mounted) {
+      await _switchTarget(target.windowId, target.title);
+    }
+  }
+
+  /// Clears local gesture state as the controller releases the old native target.
+  Future<void> _switchTarget(String? windowId, String title) async {
+    if (controller.windowId == windowId) return;
+    _keyboard.close();
+    _geometry = null;
+    _buttons.clear();
+    _touchDown = false;
+    _touchOrigin = null;
+    _cursorInitialized = false;
+    _resetZoom();
+    final onChanged = widget.onTargetChanged;
+    if (await controller.switchWindow(windowId)) onChanged(windowId, title);
+  }
+
+  /// Restores the full fitted picture after a local zoom or target change.
+  void _resetZoom() {
+    _spring.stop();
+    setState(() {
+      _zoom = 1;
+      _pan = Offset.zero;
+    });
+  }
+
+  /// Keeps repeated navigation and modifier shortcuts within thumb reach.
+  Future<void> _shortcuts() async {
+    _keyboard.close();
+    controller.releaseInput();
+    const names = {
+      'BACK': '返回',
+      'HOME': 'Home',
+      'RECENTS': '最近任务',
+      'ENTER': '回车',
+      'TAB': 'Tab',
+      'ESCAPE': 'Esc',
+      'BACKSPACE': '退格',
+      'DELETE': '删除',
+      'END': 'End',
+      'LEFT': '←',
+      'UP': '↑',
+      'RIGHT': '→',
+      'DOWN': '↓',
+      'NOTIFICATIONS': '通知',
+      'QUICK_SETTINGS': '快捷设置',
+    };
+    const chords = {
+      'Ctrl+C': [224, 6],
+      'Ctrl+V': [224, 25],
+      'Ctrl+X': [224, 27],
+      'Ctrl+A': [224, 4],
+      'Ctrl+Z': [224, 29],
+      'Alt+Tab': [226, 43],
+      'Cmd+C': [227, 6],
+      'Cmd+V': [227, 25],
+    };
+    await showModalBottomSheet<void>(
+      context: context,
+      isScrollControlled: true,
+      showDragHandle: true,
+      builder: (context) => SafeArea(
+        top: false,
+        child: Padding(
+          padding: const EdgeInsets.fromLTRB(16, 0, 16, 16),
+          child: SingleChildScrollView(
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                Row(
+                  children: [
+                    Expanded(
+                      child: Text(
+                        '快捷键',
+                        style: Theme.of(context).textTheme.titleMedium,
+                      ),
+                    ),
+                    IconButton(
+                      tooltip: '关闭',
+                      onPressed: () => Navigator.pop(context),
+                      icon: const Icon(Icons.close),
+                    ),
+                  ],
+                ),
+                Wrap(
+                  spacing: 8,
+                  runSpacing: 8,
+                  children: [
+                    for (final key
+                        in controller.capabilities?.systemKeys ?? <String>[])
+                      OutlinedButton(
+                        style: OutlinedButton.styleFrom(
+                          minimumSize: const Size(64, 48),
+                        ),
+                        onPressed: () =>
+                            _action('press_key', {'key_code': key}),
+                        child: Text(names[key] ?? key),
+                      ),
+                  ],
+                ),
+                if (controller.capabilities?.physicalKeyboard == true) ...[
+                  const Padding(
+                    padding: EdgeInsets.symmetric(vertical: 12),
+                    child: Divider(height: 1),
+                  ),
+                  Wrap(
+                    spacing: 8,
+                    runSpacing: 8,
+                    children: [
+                      for (final chord in chords.entries)
+                        OutlinedButton(
+                          style: OutlinedButton.styleFrom(
+                            minimumSize: const Size(88, 48),
+                          ),
+                          onPressed: () {
+                            controller.releaseInput();
+                            for (final key in chord.value) {
+                              controller.send({
+                                'type': 'key',
+                                'usage': key,
+                                'down': true,
+                              });
+                            }
+                            for (final key in chord.value.reversed) {
+                              controller.send({
+                                'type': 'key',
+                                'usage': key,
+                                'down': false,
+                              });
+                            }
+                          },
+                          child: Text(chord.key),
+                        ),
+                    ],
+                  ),
+                ],
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+
+  /// Dispatches menu commands and returns keyboard focus to the picture in control mode.
+  Future<void> _selectAction(_DeviceSurfaceAction action) async {
+    switch (action) {
+      case _DeviceSurfaceAction.control:
+        _keyboard.close();
+        if (controller.controlling || controller.connectingControl) {
+          _touchDown = false;
+          _touchOrigin = null;
+          _buttons.clear();
+          await controller.stopControl();
+        } else {
+          controller.startControl();
+        }
+      case _DeviceSurfaceAction.lockWindow:
+        await _lockWindow();
+      case _DeviceSurfaceAction.desktop:
+        await _switchTarget(null, '全屏幕');
+      case _DeviceSurfaceAction.trackpad:
+        controller.releaseInput();
+        _touchDown = false;
+        _touchOrigin = null;
+        setState(() => _trackpad = !_trackpad);
+      case _DeviceSurfaceAction.shortcuts:
+        await _shortcuts();
+      case _DeviceSurfaceAction.settings:
+        await _settings();
+      case _DeviceSurfaceAction.resetZoom:
+        _resetZoom();
+      case _DeviceSurfaceAction.openPage:
+        widget.onOpenPage?.call();
+    }
+    if (mounted && (controller.controlling || controller.connectingControl)) {
+      _focus.requestFocus();
+    }
+  }
+
+  /// Places remote content above a compact bar of frequently used controls.
+  @override
+  Widget build(BuildContext context) {
+    final content = Column(
+      children: [
+        Expanded(child: _buildPicture()),
+        _buildControls(),
+      ],
+    );
+    if (widget.onOpenPage != null) {
+      return content;
+    }
+    return Scaffold(
+      backgroundColor: const Color(0xff121212),
+      appBar: AppBar(
+        title: ValueListenableBuilder(
+          valueListenable: widget.title,
+          builder: (_, title, _) => Text(
+            '$title · ${widget.owner?.deviceName ?? '本设备'}',
+            overflow: TextOverflow.ellipsis,
+          ),
+        ),
+      ),
+      body: content,
+    );
+  }
+
+  /// Keeps frequent controls above the keyboard and inside the device safe area.
+  Widget _buildControls() => ListenableBuilder(
+    listenable: Listenable.merge([controller, _keyboard]),
+    builder: (context, _) {
+      final theme = Theme.of(context);
+      final keyboardVisible = _keyboard.attached && _keyboardVisible;
+      final controlLabel = switch (controller) {
+        _ when controller.connectingControl => '正在接管…',
+        _ when controller.releasingControl => '正在释放…',
+        _ when controller.controlling => '释放控制',
+        _ when controller.controlError != null => '重新接管',
+        _ => '接管',
+      };
+      final canControl =
+          !controller.switchingWindow &&
+          !controller.releasingControl &&
+          (controller.controlling ||
+              controller.connectingControl ||
+              (controller.presenter != null && controller.error == null));
+      return Material(
+        color: theme.colorScheme.surface,
+        child: SafeArea(
+          top: false,
+          child: Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+            child: Row(
+              children: [
+                Expanded(
+                  child: TextButton.icon(
+                    style: TextButton.styleFrom(minimumSize: const Size(0, 48)),
+                    onPressed: canControl
+                        ? () => _selectAction(_DeviceSurfaceAction.control)
+                        : null,
+                    icon: Icon(
+                      controller.controlling
+                          ? Icons.pause_circle_outline
+                          : Icons.control_camera,
+                      size: 20,
+                    ),
+                    label: Text(
+                      controlLabel,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                    ),
+                  ),
+                ),
+                Expanded(
+                  child: TextButton.icon(
+                    style: TextButton.styleFrom(minimumSize: const Size(0, 48)),
+                    onPressed: controller.controlling
+                        ? () {
+                            if (keyboardVisible) {
+                              _keyboard.close();
+                            } else {
+                              _text();
+                            }
+                          }
+                        : null,
+                    icon: Icon(
+                      keyboardVisible
+                          ? Icons.keyboard_hide
+                          : Icons.keyboard_outlined,
+                      size: 20,
+                    ),
+                    label: Text(keyboardVisible ? '收起' : '输入'),
+                  ),
+                ),
+                Expanded(
+                  child: TextButton.icon(
+                    style: TextButton.styleFrom(minimumSize: const Size(0, 48)),
+                    onPressed: controller.controlling
+                        ? () => _selectAction(_DeviceSurfaceAction.shortcuts)
+                        : null,
+                    icon: const Icon(Icons.space_bar, size: 20),
+                    label: const Text('快捷键'),
+                  ),
+                ),
+                _buildMenu(),
+              ],
+            ),
+          ),
+        ),
+      );
+    },
+  );
+
+  /// Groups viewing, target selection, and manual control in a single menu.
+  Widget _buildMenu() => ListenableBuilder(
+    listenable: controller,
+    builder: (context, _) => PopupMenuButton<_DeviceSurfaceAction>(
+      tooltip: controller.controlling ? '远控操作（控制中）' : '远控操作',
+      icon: Icon(
+        Icons.more_vert,
+        color: controller.controlling
+            ? Theme.of(context).colorScheme.primary
+            : null,
+      ),
+      enabled: !controller.switchingWindow,
+      onSelected: _selectAction,
+      position: PopupMenuPosition.over,
+      itemBuilder: (_) => [
+        PopupMenuItem(
+          value: _DeviceSurfaceAction.lockWindow,
+          child: Text(controller.windowId == null ? '锁定窗口' : '更换锁定窗口'),
+        ),
+        if (controller.windowId != null)
+          const PopupMenuItem(
+            value: _DeviceSurfaceAction.desktop,
+            child: Text('返回全屏幕'),
+          ),
+        if (widget.onOpenPage != null)
+          const PopupMenuItem(
+            value: _DeviceSurfaceAction.openPage,
+            child: Text('在独立页面打开'),
+          ),
+        const PopupMenuDivider(),
+        if (controller.controlling) ...[
+          PopupMenuItem(
+            value: _DeviceSurfaceAction.trackpad,
+            child: Text(_trackpad ? '切换为直接触控' : '切换为触控板'),
+          ),
+        ],
+        if (_zoom != 1 || _pan != Offset.zero)
+          const PopupMenuItem(
+            value: _DeviceSurfaceAction.resetZoom,
+            child: Text('重置缩放'),
+          ),
+        const PopupMenuItem(
+          value: _DeviceSurfaceAction.settings,
+          child: Text('画面与传输'),
+        ),
+      ],
+    ),
+  );
+
+  /// Lays out the native texture only when the geometry, viewer state or target changes.
+  Widget _buildPicture() => Focus(
+    focusNode: _focus,
+    onFocusChange: _focusChanged,
+    onKeyEvent: _key,
+    child: ListenableBuilder(
+      listenable: controller,
+      builder: (context, _) => LayoutBuilder(
+        builder: (context, constraints) {
+          if (controller.error != null && !controller.switchingWindow) {
+            _geometry = null;
+            return Center(
+              child: SingleChildScrollView(
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Padding(
+                      padding: const EdgeInsets.all(16),
+                      child: SelectableText(controller.error!),
+                    ),
+                    TextButton(
+                      onPressed: controller.retry,
+                      child: const Text('重试'),
+                    ),
+                  ],
+                ),
+              ),
+            );
+          }
+          final presenter = controller.presenter;
+          if (presenter == null || controller.switchingWindow) {
+            _geometry = null;
+            return Center(
+              child: Text(controller.switchingWindow ? '正在切换窗口…' : '正在连接画面…'),
+            );
+          }
+          final geometry = DeviceSurfaceGeometry(
+            viewport: constraints.biggest,
+            source: Size(
+              controller.sourceWidth.toDouble(),
+              controller.sourceHeight.toDouble(),
+            ),
+            zoom: _zoom,
+            pan: _pan,
+          );
+          _geometry = geometry;
+          if (!_cursorInitialized) {
+            _cursor = Offset(
+              controller.sourceWidth / 2,
+              controller.sourceHeight / 2,
+            );
+            _cursorInitialized = true;
+          }
+          return ClipRect(
+            child: Listener(
+              onPointerDown: _pointerDown,
+              onPointerHover: (e) {
+                if (e.kind != PointerDeviceKind.touch) {
+                  _pointer(e.localPosition, 'move', 0);
+                }
+              },
+              onPointerMove: (e) {
+                if (_touches.containsKey(e.pointer)) {
+                  _touches[e.pointer] = e.localPosition;
+                  if (_trackpad &&
+                      _touches.length == 1 &&
+                      _heldOrigin == null) {
+                    _moveCursor(e.localDelta);
+                  }
+                }
+                if (e.kind != PointerDeviceKind.touch &&
+                    _buttons.containsKey(e.pointer)) {
+                  _pointer(
+                    e.localPosition,
+                    'move',
+                    _buttons[e.pointer]!,
+                    clamp: true,
+                  );
+                }
+              },
+              onPointerUp: _pointerUp,
+              onPointerCancel: _pointerCancel,
+              onPointerSignal: _wheel,
+              child: GestureDetector(
+                behavior: HitTestBehavior.opaque,
+                supportedDevices: const {PointerDeviceKind.touch},
+                dragStartBehavior: DragStartBehavior.down,
+                onTapUp: (d) => _tap(d.localPosition),
+                onLongPressStart: _holdStart,
+                onLongPressMoveUpdate: _holdMove,
+                onLongPressEnd: _holdEnd,
+                onScaleStart: _scaleStart,
+                onScaleUpdate: _scaleUpdate,
+                onScaleEnd: _scaleEnd,
+                child: RepaintBoundary(
+                  child: SizedBox.fromSize(
+                    size: constraints.biggest,
+                    child: Stack(
+                      clipBehavior: Clip.hardEdge,
+                      children: [
+                        const Positioned.fill(
+                          child: ColoredBox(color: Color(0xff121212)),
+                        ),
+                        Positioned.fromRect(
+                          rect: geometry.rect,
+                          child: presenter.buildView(),
+                        ),
+                        Positioned.fill(
+                          child: IgnorePointer(
+                            child: CustomPaint(
+                              key: const ValueKey('device-pointer-overlay'),
+                              painter: _DeviceFramePainter(
+                                geometry,
+                                _trackpad ? _cursor : null,
+                              ),
+                            ),
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                ),
+              ),
+            ),
+          );
+        },
+      ),
+    ),
+  );
+
+  /// Returns held keys before the remote input surface loses its focus node.
+  @override
+  void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
+    controller.releaseInput();
+    _keyboard.dispose();
+    _spring.dispose();
+    _focus.dispose();
+    super.dispose();
+  }
+}
+
+class _DeviceFramePainter extends CustomPainter {
+  /// Overlays only the local trackpad cursor on the native video texture.
+  const _DeviceFramePainter(this.geometry, this.cursor);
+  final DeviceSurfaceGeometry geometry;
+  final Offset? cursor;
+
+  /// Paints source pixels in exactly the rectangle used for input coordinate conversion.
+  @override
+  void paint(Canvas canvas, Size size) {
+    if (cursor != null) {
+      final point = geometry.toViewer(cursor!);
+      canvas.drawCircle(point, 8, Paint()..color = Colors.black54);
+      canvas.drawCircle(point, 4, Paint()..color = Colors.white);
+    }
+  }
+
+  /// Repaints only for a new decoded frame, viewport transform or cursor position.
+  @override
+  bool shouldRepaint(covariant _DeviceFramePainter oldDelegate) =>
+      oldDelegate.geometry.rect != geometry.rect ||
+      oldDelegate.cursor != cursor;
+}

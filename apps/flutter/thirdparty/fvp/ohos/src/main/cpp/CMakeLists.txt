@@ -11,6 +11,7 @@ set(PLUGIN_NAME "fvp_plugin")
 add_library(${PLUGIN_NAME} SHARED
   "fvp_plugin.cpp"
   ../../../../lib/src/callbacks.cpp
+  ../../../../lib/src/live_decoder.cpp
 )
 
 set_target_properties(${PLUGIN_NAME} PROPERTIES
@@ -27,6 +28,9 @@ target_link_libraries(${PLUGIN_NAME} PRIVATE
   libace_ndk.z.so
   libnative_window.so
   librawfile.z.so
+  libnative_media_codecbase.so
+  libnative_media_vdec.so
+  libnative_media_core.so
 )
 
 include(../../../../cmake/deps.cmake)

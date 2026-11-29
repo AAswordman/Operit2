@@ -7,6 +7,7 @@ import 'package:operit2/core/proxy/generated/CoreProxyClients.g.dart';
 import 'package:operit2/core/proxy/generated/CoreProxyModels.g.dart';
 
 import 'WorkspaceArtifactOwner.dart';
+import 'WorkspaceArtifactPicker.dart';
 import 'terminal/WorkspaceTerminalSessions.dart';
 
 /// Describes a selection without conflating device ownership with session IDs.
@@ -85,66 +86,66 @@ class _DeviceSessionPickerState extends State<_DeviceSessionPicker> {
 
   /// Presents one device group with its own progress and route errors.
   @override
-  Widget build(BuildContext context) => AlertDialog(
-    title: Text(widget.terminal ? '设备空间终端' : '设备空间浏览器'),
-    content: SizedBox(
-      width: 560,
-      height: 440,
-      child: FutureBuilder<RuntimeDeviceSpaceTopology>(
-        future: _topology,
-        builder: (context, snapshot) {
-          if (snapshot.hasError) return SelectableText('${snapshot.error}');
-          final topology = snapshot.data;
-          if (topology == null) {
-            return const Center(child: CircularProgressIndicator());
-          }
-          final devices = topology.devices
-              .where(
-                (device) =>
-                    device.online ||
-                    device.deviceId == topology.currentDeviceId,
-              )
-              .toList();
-          devices.sort((a, b) {
-            if (a.deviceId == topology.currentDeviceId) return -1;
-            if (b.deviceId == topology.currentDeviceId) return 1;
-            return a.deviceName.compareTo(b.deviceName);
-          });
-          return SingleChildScrollView(
-            child: Column(
-              children: [
-                for (final device in devices)
-                  _DeviceSessions(
-                    key: ValueKey((_topology, device.deviceId)),
-                    owner: WorkspaceArtifactOwner.fromDevice(
-                      device,
-                      topology.currentDeviceId,
-                    ),
-                    terminal: widget.terminal,
-                    sessions: _sessionsFor(
-                      WorkspaceArtifactOwner.fromDevice(
-                        device,
-                        topology.currentDeviceId,
-                      ),
-                    ),
-                  ),
-              ],
-            ),
+  Widget build(BuildContext context) => WorkspaceArtifactPicker(
+    title: widget.terminal ? '添加终端' : '添加浏览器页面',
+    closeLabel: '关闭',
+    onRefresh: () => setState(_reload),
+    child: FutureBuilder<RuntimeDeviceSpaceTopology>(
+      key: ObjectKey(_topology),
+      future: _topology,
+      builder: (context, snapshot) {
+        if (snapshot.hasError) {
+          return WorkspaceArtifactPickerStatus(
+            '无法读取设备列表',
+            error: snapshot.error,
           );
-        },
-      ),
+        }
+        final topology = snapshot.data;
+        if (topology == null) {
+          return const WorkspaceArtifactPickerStatus('正在查找在线设备…');
+        }
+        final devices = topology.devices
+            .where(
+              (device) =>
+                  device.online || device.deviceId == topology.currentDeviceId,
+            )
+            .toList();
+        devices.sort((a, b) {
+          final currentId = topology.currentDeviceId;
+          final localOrder = (b.deviceId == currentId ? 1 : 0).compareTo(
+            a.deviceId == currentId ? 1 : 0,
+          );
+          return localOrder == 0
+              ? a.deviceName.compareTo(b.deviceName)
+              : localOrder;
+        });
+        if (devices.isEmpty) {
+          return const WorkspaceArtifactPickerStatus('设备空间暂无在线设备');
+        }
+        final owners = devices.map(
+          (device) => WorkspaceArtifactOwner.fromDevice(
+            device,
+            topology.currentDeviceId,
+          ),
+        );
+        return Column(
+          spacing: 6,
+          children: [
+            for (final owner in owners)
+              _DeviceSessions(
+                key: ValueKey(owner.nodeId),
+                owner: owner,
+                terminal: widget.terminal,
+                sessions: _sessionsFor(owner),
+              ),
+          ],
+        );
+      },
     ),
-    actions: [
-      TextButton(onPressed: () => setState(_reload), child: const Text('刷新')),
-      TextButton(
-        onPressed: () => Navigator.pop(context),
-        child: const Text('关闭'),
-      ),
-    ],
   );
 }
 
-class _DeviceSessions extends StatefulWidget {
+class _DeviceSessions extends StatelessWidget {
   /// Associates one device group with its generated routed session client.
   const _DeviceSessions({
     super.key,
@@ -157,62 +158,59 @@ class _DeviceSessions extends StatefulWidget {
   final bool terminal;
   final Future<List<Object>> sessions;
 
-  /// Creates one independent device query.
-  @override
-  State<_DeviceSessions> createState() => _DeviceSessionsState();
-}
-
-class _DeviceSessionsState extends State<_DeviceSessions> {
   /// Returns an action retaining the device identity alongside its session metadata.
-  void _select({Object? session, bool close = false}) => Navigator.pop(
-    context,
-    WorkspaceDeviceSessionSelection(
-      owner: widget.owner,
-      terminal: session is RuntimeTerminalSessionInfo ? session : null,
-      browser: session is RuntimeBrowserSessionInfo ? session : null,
-      close: close,
-    ),
-  );
+  void _select(BuildContext context, {Object? session, bool close = false}) =>
+      Navigator.pop(
+        context,
+        WorkspaceDeviceSessionSelection(
+          owner: owner,
+          terminal: session is RuntimeTerminalSessionInfo ? session : null,
+          browser: session is RuntimeBrowserSessionInfo ? session : null,
+          close: close,
+        ),
+      );
 
   /// Keeps failures visible for their originating device while other devices load.
   @override
-  Widget build(BuildContext context) => Column(
-    crossAxisAlignment: CrossAxisAlignment.start,
+  Widget build(BuildContext context) => WorkspaceArtifactDeviceGroup(
+    owner: owner,
     children: [
-      ListTile(
-        contentPadding: EdgeInsets.zero,
-        title: Text(widget.owner.label),
-        trailing: TextButton.icon(
-          onPressed: _select,
-          icon: const Icon(Icons.add, size: 18),
-          label: Text(widget.terminal ? '新建终端' : '新建页面'),
-        ),
+      WorkspaceArtifactPrimaryAction(
+        icon: Icons.add,
+        label: terminal ? '新建终端' : '新建页面',
+        onTap: () => _select(context),
       ),
       FutureBuilder<List<Object>>(
-        future: widget.sessions,
+        future: sessions,
         builder: (context, snapshot) {
-          if (snapshot.hasError) return SelectableText('${snapshot.error}');
-          final sessions = snapshot.data;
-          if (sessions == null) return const LinearProgressIndicator();
-          if (sessions.isEmpty) {
-            return const Padding(
-              padding: EdgeInsets.only(bottom: 12),
-              child: Text('暂无会话'),
+          if (snapshot.hasError) {
+            return WorkspaceArtifactPickerStatus(
+              '无法读取已有会话',
+              error: snapshot.error,
             );
           }
+          final available = snapshot.data;
+          if (available == null) {
+            return const WorkspaceArtifactPickerStatus('正在读取已有会话…');
+          }
           return Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
-              for (final session in sessions)
+              if (available.isNotEmpty)
+                const Divider(height: 1, indent: 12, endIndent: 12),
+              for (final session in available)
                 ListTile(
-                  leading: Icon(
-                    widget.terminal ? Icons.terminal : Icons.public,
+                  leading: Icon(terminal ? Icons.terminal : Icons.public),
+                  title: Text(
+                    switch (session) {
+                      RuntimeTerminalSessionInfo s => s.sessionName,
+                      RuntimeBrowserSessionInfo s =>
+                        s.title.isEmpty ? s.currentUrl : s.title,
+                      _ => throw StateError('Unknown session type'),
+                    },
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
                   ),
-                  title: Text(switch (session) {
-                    RuntimeTerminalSessionInfo s => s.sessionName,
-                    RuntimeBrowserSessionInfo s =>
-                      s.title.isEmpty ? s.currentUrl : s.title,
-                    _ => throw StateError('Unknown session type'),
-                  }),
                   subtitle: Text(
                     switch (session) {
                       RuntimeTerminalSessionInfo s =>
@@ -220,25 +218,33 @@ class _DeviceSessionsState extends State<_DeviceSessions> {
                       RuntimeBrowserSessionInfo s => s.currentUrl,
                       _ => throw StateError('Unknown session type'),
                     },
-                    maxLines: 2,
+                    maxLines: 1,
                     overflow: TextOverflow.ellipsis,
                   ),
-                  onTap: () => _select(session: session),
-                  trailing: IconButton(
-                    tooltip: widget.terminal ? '结束进程' : '关闭会话',
-                    icon: Icon(
-                      widget.terminal
-                          ? Icons.stop_circle_outlined
-                          : Icons.close,
+                  onTap: () => _select(context, session: session),
+                  trailing: PopupMenuButton<bool>(
+                    tooltip: '会话操作',
+                    child: const SizedBox.square(
+                      dimension: kMinInteractiveDimension,
+                      child: Align(
+                        alignment: AlignmentDirectional.centerEnd,
+                        child: Icon(Icons.more_horiz),
+                      ),
                     ),
-                    onPressed: () => _select(session: session, close: true),
+                    onSelected: (close) =>
+                        _select(context, session: session, close: close),
+                    itemBuilder: (context) => [
+                      PopupMenuItem(
+                        value: true,
+                        child: Text(terminal ? '结束进程' : '关闭页面'),
+                      ),
+                    ],
                   ),
                 ),
             ],
           );
         },
       ),
-      const Divider(),
     ],
   );
 }

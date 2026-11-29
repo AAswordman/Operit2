@@ -93,6 +93,11 @@ pub(super) struct InboundSide {
     session: CoreLinkSession<RoutedClient>,
 }
 impl InboundSide {
+    /// Identifies the authenticated peer for carrier lifecycle diagnostics.
+    pub(super) fn peerNodeId(&self) -> &str {
+        &self.peer
+    }
+
     /// Creates one dispatcher bound to the authenticated pairing direction.
     pub(super) fn new(service: HostRuntimePeerService, peer: String, sessionId: String, authorization: Authorization) -> Self {
         let session = CoreLinkSession::new(RoutedClient { router: service.state.router.clone(), peer: peer.clone() }, 32);

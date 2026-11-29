@@ -19,4 +19,17 @@ Markdown 的 `![说明](图片地址)` 支持位图与 SVG。SVG 使用矢量渲
 
 SVG 的具体图形特性由项目现有的 `flutter_svg` 渲染库支持范围决定。无效图片沿用图片加载失败提示。
 
+消息正文也支持直接输出 `<svg>...</svg>` 标签，使用原始 SVG 文档进行矢量渲染，保留 `viewBox`、命名空间、渐变、文字与分组等属性和元素。`currentColor` 使用消息文字颜色，根元素的 `<title>` 用于无障碍标签和预览标题。图形宽度受消息容器约束，最大高度为 360 逻辑像素，点击后可全屏缩放、拖动。
+
+流式输出会等到 SVG 文档完整后显示，避免把未闭合的路径或子标签交给矢量解码器。消息结束后仍不合法的 SVG 显示图片错误图标。代码围栏中的 SVG 仍作为代码显示。
+
+```xml
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 200 100">
+  <title>示例图</title>
+  <rect width="200" height="100" rx="8" fill="currentColor"/>
+</svg>
+```
+
 相关回归检查：`apps/flutter/app/test/markdown_image_rendering_test.dart`，覆盖 SVG 的相对路径、绝对 VFS、节点地址、网络地址、无扩展名响应、两种 data URI，以及预览缩放、布局变化与原有位图行为。
+
+内嵌 SVG 标签检查：`apps/flutter/app/test/markdown_svg_tag_rendering_test.dart`，覆盖 XML 渲染入口、流式闭合、布局约束、全屏预览和无效文档。

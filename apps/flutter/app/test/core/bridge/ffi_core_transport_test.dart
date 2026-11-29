@@ -398,7 +398,22 @@ void _submit(
         }
       case 3:
         connection.closedPushes.add(utf8.decode(bytes));
-        connection.reply(id, null);
+        if (connection.items.any((item) => item[2] == 'fail')) {
+          connection.send(
+            0,
+            id,
+            encodeCoreLink([
+              1,
+              'PUSH_NOT_FOUND',
+              'Push is not owned by this connection',
+              null,
+              null,
+              null,
+            ]),
+          );
+        } else {
+          connection.reply(id, null);
+        }
       case 4:
         connection.reply(id, [
           null,
@@ -699,7 +714,16 @@ void main() {
       await expectLater(push.add('fail'), throwsA(isA<CoreLinkError>()));
       final closing = push.close();
       expect(identical(closing, push.close()), isTrue);
-      await expectLater(closing, throwsA(isA<CoreLinkError>()));
+      await expectLater(
+        closing,
+        throwsA(
+          isA<CoreLinkError>().having(
+            (error) => error.code,
+            'code',
+            'SEND_FAILED',
+          ),
+        ),
+      );
       expect(host.items.map((item) => item[1]), [0, 1, 2]);
       expect(host.closedPushes, ['push-1']);
       expect(() => push.add('late'), throwsStateError);

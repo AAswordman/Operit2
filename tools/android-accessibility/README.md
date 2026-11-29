@@ -60,9 +60,9 @@ storage. The report screen runs in a separate process and offers a copy action.
 Android can block the report screen from opening after a background crash. Open
 the companion from the launcher to review and clear the saved report.
 
-## Protocol version 3
+## Protocol version 4
 
-`getProtocolVersion()` returns `3`. `execute(requestJson)` returns a
+`getProtocolVersion()` returns `4`. `execute(requestJson)` returns a
 `ParcelFileDescriptor`; read it to EOF as UTF-8 JSON:
 
 ```json
@@ -74,6 +74,11 @@ Success is `{"success":true,"data":{...}}`; failure is
 size is not constrained by Binder's transaction buffer. The response retains
 all exposed descendants and native state properties. Password contents are
 excluded. Android 11+ window discovery includes all displays.
+
+Companion 2.0.8 handles surface text as insertion at the focused field's current
+selection. Backspace, Delete, Enter and horizontal caret movement use that same
+field. The separate automation `set_input_text` operation still replaces the
+complete field. The AIDL and structured request envelopes remain protocol 4.
 
 Supported operations are `list_windows`, `focus_window`, `get_page_info`, `tap`,
 `long_press`, `swipe`, `set_input_text`, `press_key`, `get_window_frame` and

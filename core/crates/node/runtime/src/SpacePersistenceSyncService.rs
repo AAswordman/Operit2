@@ -1712,7 +1712,7 @@ mod page_budget_tests {
     /// Identical messages cannot turn application corruption into a connection retry.
     #[tokio::test]
     async fn retry_classification_uses_transport_codes() {
-        for (code, expected) in [("PEER_SEND_FAILED",true), ("PEER_RESPONSE_CLOSED",true),
+        for (code, expected) in [("PEER_SEND_FAILED",true), ("PEER_RESPONSE_CLOSED",true), ("PEER_CONNECTION_CLOSED",true),
             ("PEER_SYNC_NETWORK_FAILED",true), ("PEER_SECURITY",true), ("INTERNAL_ERROR",false), ("PEER_SYNC_CORRECTION_FAILED",false)] {
             let (_, network) = classifySync(async {
                 Err::<(),_>(syncLinkError(operit_link::CoreLinkError::new(code,"database is corrupt")))

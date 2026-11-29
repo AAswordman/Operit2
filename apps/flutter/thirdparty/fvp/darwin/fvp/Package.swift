@@ -25,6 +25,7 @@ let package = Package(
             sources: [
                 "Sources/fvp/FvpPlugin.mm",
                 "Sources/fvp/callbacks.cpp",
+                "Sources/fvp/live_decoder.cpp",
             ],
             resources: [
                 .process("Resources/PrivacyInfo.xcprivacy"),
@@ -41,6 +42,7 @@ let package = Package(
                 .linkedFramework("FlutterMacOS", .when(platforms: [.macOS])),
                 .linkedFramework("AVFoundation"),
                 .linkedFramework("CoreVideo"),
+                .linkedFramework("VideoToolbox"),
                 .linkedFramework("Metal"),
             ]
         ),

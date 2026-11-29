@@ -95,7 +95,9 @@ class OwnerSystemCapabilityChannel(
 
     private var cachedMediaProjectionCaptureManager: MediaProjectionCaptureManager? = null
     private val uiServer = AndroidUiServer(activity.applicationContext)
-    private val uiAutomation = AndroidUiAutomation(activity.applicationContext, uiServer) {
+    private val uiAutomation = AndroidUiAutomation(activity.applicationContext, uiServer, {
+        checkNotNull(ensureMediaProjectionCaptureManager()) { "Grant screen recording permission before opening remote video" }
+    }) {
         val file = File(captureScreenshotToFile())
         try { file.readBytes() } finally { file.delete() }
     }
@@ -368,7 +370,7 @@ class OwnerSystemCapabilityChannel(
             result.error("INVALID_ARGS", "ownerSystemOperation expects a map", null)
             return
         }
-        runtimeHost.runBackground {
+        val work = Runnable {
             try {
                 val operation =
                     payload["operation"] as? String
@@ -413,6 +415,14 @@ class OwnerSystemCapabilityChannel(
                     result.error("OWNER_SYSTEM_OPERATION_ERROR", "$operation failed: $causes", null)
                 }
             }
+        }
+        try {
+            val isVideoOutput = payload["operation"] == "ui_automation" &&
+                JSONObject(payload["paramsJson"] as String).getString("operation") == "next_surface_video"
+            if (isVideoOutput) HostTaskScheduler.executeServices(arrayOf(work))
+            else runtimeHost.runBackground { work.run() }
+        } catch (error: Throwable) {
+            result.error("OWNER_SYSTEM_OPERATION_ERROR", error.message, null)
         }
     }
 
@@ -2562,7 +2572,9 @@ class OwnerSystemCapabilityChannel(
                     } catch (_: Exception) {
                     }
                     cachedMediaProjection = projection
-                    MediaProjectionCaptureManager(activity.applicationContext, projection).also {
+                    MediaProjectionCaptureManager(activity.applicationContext, projection) {
+                        if (MediaProjectionHolder.mediaProjection === projection) MediaProjectionHolder.clear(activity.applicationContext)
+                    }.also {
                         cachedMediaProjectionCaptureManager = it
                     }
                 } else {

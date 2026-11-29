@@ -1,0 +1,190 @@
+package app.operit.core.tools.system
+
+import android.content.Context
+import android.graphics.Rect
+import android.media.MediaCodec
+import android.media.MediaCodecInfo
+import android.media.MediaCodecList
+import android.media.MediaFormat
+import android.os.Bundle
+import android.os.Handler
+import android.os.HandlerThread
+import android.os.PowerManager
+import android.os.SystemClock
+import android.util.Base64
+import android.view.Surface
+import org.json.JSONArray
+import org.json.JSONObject
+import java.util.ArrayDeque
+import java.util.UUID
+
+/** Encodes the projection GPU surface with a verified hardware AVC Surface encoder. */
+internal class ProjectionVideoEncoder(
+    context: Context,
+    private val gpu: ProjectionGpuSurface,
+    val bounds: Rect,
+    config: JSONObject,
+    private val onClosed: (String) -> Unit,
+) {
+    val id = UUID.randomUUID().toString()
+    private val power = context.getSystemService(PowerManager::class.java)
+    private val thread = HandlerThread("OperitHardwareVideo").apply { start() }
+    private val lock = Object()
+    private val packets = ArrayDeque<JSONObject>()
+    private val width = minOf(bounds.width(), config.getInt("maxWidth")) and -2
+    private val height = maxOf(2, (bounds.height().toLong() * width / bounds.width()).toInt() and -2)
+    private var fps = config.getInt("fps")
+    private var bitrate = config.getInt("bitrateKbps")
+    private val codec: MediaCodec
+    private val input: Surface
+    private var sequence = 0L
+    private var epoch = 1L
+    private var queuedBytes = 0
+    private var waitingForKey = true
+    private var parameters = ByteArray(0)
+    private var originPts: Long? = null
+    private var failure: String? = null
+    @Volatile private var closed = false
+    @Volatile private var lastRead = SystemClock.uptimeMillis()
+
+    /** Selects codec capabilities before allocation and never enables a software encoder. */
+    init {
+        check(android.os.Build.VERSION.SDK_INT >= 29) { "Hardware video requires Android 10 or later" }
+        val format = MediaFormat.createVideoFormat(MediaFormat.MIMETYPE_VIDEO_AVC, width, height).apply {
+            setInteger(MediaFormat.KEY_COLOR_FORMAT, MediaCodecInfo.CodecCapabilities.COLOR_FormatSurface)
+            setInteger(MediaFormat.KEY_BIT_RATE, bitrate * 1000)
+            setInteger(MediaFormat.KEY_FRAME_RATE, fps)
+            setInteger(MediaFormat.KEY_I_FRAME_INTERVAL, 2)
+            setInteger(MediaFormat.KEY_MAX_B_FRAMES, 0)
+            setInteger(MediaFormat.KEY_PRIORITY, 0)
+            setInteger(MediaFormat.KEY_BITRATE_MODE, MediaCodecInfo.EncoderCapabilities.BITRATE_MODE_VBR)
+        }
+        val selected = MediaCodecList(MediaCodecList.REGULAR_CODECS).codecInfos.firstOrNull { info ->
+            info.isEncoder && info.isHardwareAccelerated && info.supportedTypes.any { it == MediaFormat.MIMETYPE_VIDEO_AVC } &&
+                info.getCapabilitiesForType(MediaFormat.MIMETYPE_VIDEO_AVC).isFormatSupported(format)
+        } ?: error("No hardware AVC Surface encoder supports the selected dimensions and frame rate")
+        codec = MediaCodec.createByCodecName(selected.name)
+        try {
+            codec.setCallback(object : MediaCodec.Callback() {
+                /** Surface-input encoders never request ByteBuffer input. */
+                override fun onInputBufferAvailable(codec: MediaCodec, index: Int) = Unit
+
+                /** Copies compressed access units only and immediately releases the codec buffer. */
+                override fun onOutputBufferAvailable(codec: MediaCodec, index: Int, info: MediaCodec.BufferInfo) {
+                    try {
+                        if (closed || info.size == 0) return
+                        val buffer = checkNotNull(codec.getOutputBuffer(index))
+                        buffer.position(info.offset); buffer.limit(info.offset + info.size)
+                        val bytes = ByteArray(info.size); buffer.get(bytes)
+                        synchronized(lock) {
+                            if (info.flags and MediaCodec.BUFFER_FLAG_CODEC_CONFIG != 0) { parameters = bytes; return@synchronized }
+                            val key = info.flags and MediaCodec.BUFFER_FLAG_KEY_FRAME != 0
+                            if (packets.size >= 60 || queuedBytes + bytes.size > 8 * 1024 * 1024) {
+                                packets.clear(); queuedBytes = 0; waitingForKey = true; epoch++
+                                requestKeyFrame()
+                            }
+                            if (waitingForKey && !key) return@synchronized
+                            waitingForKey = false
+                            val data = if (key) parameters + bytes else bytes
+                            if (originPts == null) originPts = info.presentationTimeUs
+                            packets.add(JSONObject().put("dataBase64", Base64.encodeToString(data, Base64.NO_WRAP))
+                                .put("ptsUs", info.presentationTimeUs - originPts!!).put("sequence", ++sequence).put("keyFrame", key))
+                            queuedBytes += data.size; lock.notifyAll()
+                        }
+                    } catch (error: Exception) { synchronized(lock) { failure = error.toString(); lock.notifyAll() } }
+                    finally { codec.releaseOutputBuffer(index, false) }
+                }
+
+                /** Retains SPS/PPS for independently decodable key frames after congestion resets. */
+                override fun onOutputFormatChanged(codec: MediaCodec, format: MediaFormat) {
+                    synchronized(lock) {
+                        parameters = listOf("csd-0", "csd-1").filter { format.containsKey(it) }.flatMap { key ->
+                            val buffer = checkNotNull(format.getByteBuffer(key)).duplicate()
+                            val bytes = ByteArray(buffer.remaining()); buffer.get(bytes); bytes.toList()
+                        }.toByteArray()
+                    }
+                }
+
+                /** Ends the session on native encoder failures rather than restarting silently. */
+                override fun onError(codec: MediaCodec, error: MediaCodec.CodecException) {
+                    synchronized(lock) { failure = error.diagnosticInfo; lock.notifyAll() }
+                }
+            }, Handler(thread.looper))
+            codec.configure(format, null, null, MediaCodec.CONFIGURE_FLAG_ENCODE)
+            input = codec.createInputSurface()
+            gpu.attach(input, width, height, bounds, fps)
+            codec.start()
+            val handler = Handler(thread.looper)
+            val lease = object : Runnable {
+                /** Stops abandoned capture without retaining a phone encoder after disconnect. */
+                override fun run() {
+                    if (closed) return
+                    if (SystemClock.uptimeMillis() - lastRead > 15_000) close()
+                    else handler.postDelayed(this, 1000)
+                }
+            }
+            handler.postDelayed(lease, 1000)
+        } catch (error: Throwable) {
+            try { codec.release() } finally { thread.quitSafely() }
+            throw error
+        }
+    }
+
+    /** Reports the negotiated native codec and source coordinate space. */
+    fun description(): JSONObject = JSONObject().put("sessionId", id).put("codec", "h264").put("encoder", codec.name)
+        .put("width", width).put("height", height).put("sourceWidth", bounds.width()).put("sourceHeight", bounds.height())
+
+    /** Requests an IDR frame through the running hardware codec. */
+    private fun requestKeyFrame() = codec.setParameters(Bundle().apply { putInt(MediaCodec.PARAMETER_KEY_REQUEST_SYNC_FRAME, 0) })
+
+    /** Applies independent frame pacing, bitrate and key-frame feedback. */
+    fun update(feedback: JSONObject) {
+        check(!closed) { "Video session has ended" }; lastRead = SystemClock.uptimeMillis()
+        val rate = feedback.getInt("fps"); val budget = feedback.getInt("bitrateKbps")
+        gpu.setFrameRate(rate); fps = rate
+        if (budget != bitrate) {
+            codec.setParameters(Bundle().apply { putInt(MediaCodec.PARAMETER_KEY_VIDEO_BITRATE, budget * 1000) }); bitrate = budget
+        }
+        if (feedback.getBoolean("discardPending")) synchronized(lock) {
+            packets.clear(); queuedBytes = 0; epoch++; waitingForKey = true
+        }
+        if (feedback.getBoolean("requestKeyFrame")) requestKeyFrame()
+    }
+
+    /** Sleeps on encoder notifications without holding provider or feedback locks. */
+    fun next(): JSONObject = synchronized(lock) {
+            // Local idle heartbeat stays inside the owner capability's request deadline.
+            val deadline = SystemClock.uptimeMillis() + 30_000
+            while (packets.isEmpty() && failure == null && !closed) {
+                val remaining = deadline - SystemClock.uptimeMillis()
+                if (remaining <= 0) break
+                lock.wait(remaining)
+            }
+            check(!closed) { "Video session has ended" }
+            failure?.let { error(it) }
+            val batch = JSONArray(); while (packets.isNotEmpty()) batch.put(packets.removeFirst())
+            queuedBytes = 0
+            JSONObject().put("packets", batch).put("sourceWidth", bounds.width()).put("sourceHeight", bounds.height())
+                .put("epoch", epoch).put("thermalStatus", power.currentThermalStatus)
+    }
+
+    /** Detaches GPU output before releasing codec surfaces and callback ownership. */
+    fun close() {
+        synchronized(this) {
+            if (closed) return
+            closed = true
+        }
+        try { gpu.detach() }
+        finally {
+            try { codec.stop() }
+            finally {
+                try { codec.release() }
+                finally {
+                    input.release(); thread.quitSafely()
+                    synchronized(lock) { packets.clear(); lock.notifyAll() }
+                    onClosed(id)
+                }
+            }
+        }
+    }
+}

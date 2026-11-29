@@ -351,7 +351,8 @@ impl Channel {
             frame.extend_from_slice(chunk);
             let sequence = writer.cipher.next;
             writer.cipher.seal(&mut frame)?;
-            self.raw.send(sessionFrame(sequence, frame)).await.map_err(error)?;
+            self.raw.send(sessionFrame(sequence, frame)).await
+                .map_err(|message| CoreLinkError::new("PEER_SEND_FAILED", message))?;
             self.activityRevision.fetch_add(1, Ordering::Relaxed);
         }
         writer.incomplete = false;
@@ -380,8 +381,11 @@ impl Channel {
     /// Reassembles verified ordered fragments and exposes exactly one complete logical message.
     async fn readMessage(&self, reader: &mut SessionReader) -> Result<Option<EncodedMessage<PeerMessage>>, CoreLinkError> {
         loop {
-            let Some(message) = self.raw.receive().await.map_err(error)? else {
-                return if reader.partial.is_some() { Err(error("Session ended during a fragmented message")) } else { Ok(None) };
+            let Some(message) = self.raw.receive().await
+                .map_err(|message| CoreLinkError::new("PEER_CONNECTION_CLOSED", message))? else {
+                return if reader.partial.is_some() {
+                    Err(CoreLinkError::new("PEER_CONNECTION_CLOSED", "Session ended during a fragmented message"))
+                } else { Ok(None) };
             };
             let cipher = &mut reader.cipher;
             let PeerMessage::Request(CoreLinkRequest::Call(request)) = message else { return Err(error("Encrypted Call required")); };
@@ -433,6 +437,7 @@ impl Channel {
 
 /// Multiplexes correlated Call, Watch, and Push responses over one authenticated channel.
 pub(super) struct MultiplexedChannel {
+    peerNodeId: String,
     scheduler: Arc<dyn operit_host_api::HostRuntimeTaskSchedulerHost>,
     channel: Arc<Channel>,
     pending: StdMutex<
@@ -469,6 +474,7 @@ impl MultiplexedChannel {
             .map_err(|failure| error(failure.to_string()))?;
         let (sender, requests) = mpsc::unbounded_channel();
         let multiplexed = Arc::new(Self {
+            peerNodeId: inbound.peerNodeId().to_owned(),
             scheduler: scheduler.clone(),
             channel,
             pending: StdMutex::new(BTreeMap::new()),
@@ -520,7 +526,7 @@ impl MultiplexedChannel {
 
     /// Terminates the carrier and all of its logical streams together.
     pub(super) async fn close(&self) {
-        self.fail(error("Authenticated Link channel closed")).await;
+        self.fail(CoreLinkError::new("PEER_CONNECTION_CLOSED", "Authenticated Link channel closed locally")).await;
     }
 
     /// Sends one correlated Link request and waits for its matching response.
@@ -635,6 +641,9 @@ impl MultiplexedChannel {
             *failure = Some(error.clone());
         }
         *LAST_ERROR.lock().unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(error.message.clone());
+        operit_util::AppLogger::AppLogger::w("RuntimePeerService", &format!(
+            "peer_channel.closed peer={} generation={} transport={:?} code={} error={}",
+            self.peerNodeId, self.generation(), self.transport(), error.code, error.message));
         let drained = std::mem::take(&mut *self.pending.lock().unwrap_or_else(|poisoned| poisoned.into_inner()));
         for (_, sender) in drained {
             let _ = sender.send(Err(error.clone()));
@@ -703,7 +712,8 @@ impl MultiplexedChannel {
                 tokio::select! {
                     _ = self.shutdown.notified() => return Ok(()),
                     message = self.channel.receiveEncoded() => {
-                        let message = message?.ok_or_else(|| error("Authenticated channel closed"))?;
+                        let message = message?.ok_or_else(|| CoreLinkError::new(
+                            "PEER_CONNECTION_CLOSED", "Authenticated channel closed by peer"))?;
                         let now = self.scheduler.monotonicTimeMillis().map_err(|failure| error(failure.to_string()))?;
                         heartbeat.received(now);
                         let header = message.callHeader()?;

@@ -8,7 +8,7 @@ Future<List<MarkdownStreamEvent>> splitMarkdownEventFixture(
 ) async {
   final events = <MarkdownStreamEvent>[];
   final xmlBlocks = RegExp(
-    r'<(think|thinking|tool|tool_result|status)\b[^>]*>[\s\S]*?</\1>|<status\b[^>]*/>',
+    r'<(think|thinking|tool|tool_result|status|svg)\b[^>]*>[\s\S]*?</\1>|<status\b[^>]*/>',
   );
   var offset = 0;
   var blockId = 0;

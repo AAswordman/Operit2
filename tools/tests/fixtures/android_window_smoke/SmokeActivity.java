@@ -2,29 +2,24 @@ package app.operit.windowsmoke;
 
 import android.app.Activity;
 import android.content.BroadcastReceiver;
-import android.content.ComponentName;
 import android.content.Context;
 import android.content.Intent;
 import android.content.IntentFilter;
-import android.content.ServiceConnection;
 import android.os.Binder;
 import android.os.Bundle;
-import android.os.IBinder;
 import android.os.ParcelFileDescriptor;
 import android.util.Log;
 import android.widget.TextView;
 import app.operit.windowserver.IUiServer;
-import app.operit.accessibility.IUiAutomationProvider;
 import java.nio.charset.StandardCharsets;
 import java.util.concurrent.Executors;
 import java.util.concurrent.ExecutorService;
 
-/** Device-only owner exercising the production payload and accessibility Binder protocols. */
+/** Device-only owner exercising the production payload and shell automation Binder protocols. */
 public final class SmokeActivity extends Activity {
     private final ExecutorService worker = Executors.newSingleThreadExecutor();
     private final Binder owner = new Binder();
     private IUiServer server;
-    private IUiAutomationProvider accessibility;
     private TextView status;
     private final BroadcastReceiver ready = new BroadcastReceiver() {
         /** Attaches this live test owner to the uninstalled production window server. */
@@ -33,7 +28,7 @@ public final class SmokeActivity extends Activity {
             server = IUiServer.Stub.asInterface(intent.getBundleExtra("endpoint").getBinder("server"));
             worker.execute(() -> {
                 try {
-                    if (server.getProtocolVersion() != 2) throw new IllegalStateException("Wrong server protocol");
+                    if (server.getProtocolVersion() != 4) throw new IllegalStateException("Wrong server protocol");
                     android.os.IInterface session = (android.os.IInterface) Class.forName("android.view.WindowManagerGlobal")
                             .getMethod("getWindowSession").invoke(null);
                     server.attach(owner, session.asBinder());
@@ -45,16 +40,6 @@ public final class SmokeActivity extends Activity {
             });
         }
     };
-    private final ServiceConnection connection = new ServiceConnection() {
-        /** Connects the installed, signature-protected production accessibility companion. */
-        @Override public void onServiceConnected(ComponentName name, IBinder binder) {
-            accessibility = IUiAutomationProvider.Stub.asInterface(binder);
-            report("ACCESSIBILITY_READY", name.toString());
-        }
-        /** Makes companion loss visible to the device test. */
-        @Override public void onServiceDisconnected(ComponentName name) { accessibility = null; }
-    };
-
     /** Registers the same shell-permission-protected handoff as the Android Host. */
     @Override public void onCreate(Bundle state) {
         super.onCreate(state);
@@ -65,8 +50,6 @@ public final class SmokeActivity extends Activity {
         setContentView(status);
         registerReceiver(ready, new IntentFilter(getPackageName() + ".UI_SERVER_READY"),
                 android.Manifest.permission.DUMP, null, Context.RECEIVER_EXPORTED);
-        bindService(new Intent().setComponent(new ComponentName("app.operit.accessibility",
-                "app.operit.accessibility.UiAutomationBinderService")), connection, BIND_AUTO_CREATE);
         execute(getIntent());
     }
 
@@ -77,13 +60,13 @@ public final class SmokeActivity extends Activity {
     private void execute(Intent intent) {
         String request = intent.getStringExtra("request");
         if (request == null) return;
-        boolean tree = intent.getBooleanExtra("accessibility", false);
+        boolean tree = intent.getBooleanExtra("automation", false);
         String sequence = intent.getStringExtra("sequence");
         worker.execute(() -> {
             try {
                 String result;
                 if (tree) {
-                    ParcelFileDescriptor pipe = accessibility.execute(request);
+                    ParcelFileDescriptor pipe = server.executeAutomation(request);
                     try (ParcelFileDescriptor.AutoCloseInputStream stream = new ParcelFileDescriptor.AutoCloseInputStream(pipe)) {
                         result = new String(stream.readAllBytes(), StandardCharsets.UTF_8);
                     }
@@ -105,7 +88,6 @@ public final class SmokeActivity extends Activity {
     /** Releases the test owner's registrations and worker. */
     @Override public void onDestroy() {
         unregisterReceiver(ready);
-        unbindService(connection);
         worker.shutdown();
         super.onDestroy();
     }

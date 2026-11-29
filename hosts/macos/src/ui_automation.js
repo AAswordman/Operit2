@@ -1,6 +1,7 @@
 ObjC.import('Foundation');
 ObjC.import('ApplicationServices');
 ObjC.import('AppKit');
+ObjC.bindFunction('getchar', ['int', []]);
 var se = Application('System Events');
 var origin = [0, 0];
 var hostedProcessId = null;
@@ -152,10 +153,10 @@ function findElements(element, identifier, matches) {
 }
 
 /** Executes a structured request against the active macOS process. */
-function run() {
-    var data = $.NSFileHandle.fileHandleWithStandardInput.readDataToEndOfFile;
-    var request = JSON.parse(ObjC.unwrap($.NSString.alloc.initWithDataEncoding(data, $.NSUTF8StringEncoding)));
+function executeRequest(request) {
     var params = request.parameters;
+    hostedProcessId = null; hostedWindowId = null;
+    if (request.operation === 'interact_surface') return remoteSurface(request);
     previewProcessId = params.preview_process_id === undefined ? null : params.preview_process_id;
     previewSourceId = params.preview_window_id === undefined ? null : params.preview_window_id;
     var desktop = desktopFrame();
@@ -247,4 +248,120 @@ function run() {
         default: throw Error('Unknown UI operation: ' + request.operation);
     }
     return '{}';
+}
+
+var remoteEntry = null, remoteIdentity = null, remoteKeys = {}, remoteButtons = {}, remotePoint = [0, 0];
+var remoteClickAt = 0, remoteClickPoint = [0,0], remoteClickButton = -1, remoteClickCount = 0;
+
+/** Resolves an explicit window once and keeps its native identity across frames. */
+function remoteTarget(identity) {
+    if (identity === null || identity === undefined) return null;
+    if (identity !== remoteIdentity) {
+        var matches = windows().filter(function (entry) { return entry.id === identity; });
+        if (matches.length !== 1) throw Error('The requested window is unavailable');
+        remoteEntry = matches[0]; remoteIdentity = identity;
+    }
+    return remoteEntry;
+}
+
+/** Posts physical input to the same top-left coordinate space as ScreenCaptureKit and AX. */
+function remoteSurface(request) {
+    var params = request.parameters, entry = remoteTarget(params.target_window_id);
+    var frame = desktopFrame();
+    if (entry !== null) {
+        var position = attribute(entry.window, 'AXPosition'), size = attribute(entry.window, 'AXSize');
+        if (!position || !size || attribute(entry.window, 'AXMinimized')) throw Error('The requested window is unavailable or minimized');
+        frame = [Math.round(position[0]), Math.round(position[1]), Math.round(size[0]), Math.round(size[1])];
+    }
+    if (entry !== null && params.inputs.some(function (event) { return event.type !== 'release'; })) {
+        entry.process.frontmost = true;
+        entry.window.actions.byName('AXRaise').perform();
+        if (!describeWindow(entry).isActive) throw Error('macOS denied focus to the requested window');
+    }
+    var letters = [0,11,8,2,14,3,5,4,34,38,40,37,46,45,31,35,12,15,1,17,32,9,13,7,16,6];
+    var codes = {30:18,31:19,32:20,33:21,34:23,35:22,36:26,37:28,38:25,39:29,40:36,41:53,42:51,43:48,44:49,
+        45:27,46:24,47:33,48:30,49:42,51:41,52:39,53:50,54:43,55:47,56:44,57:57,
+        58:122,59:120,60:99,61:118,62:96,63:97,64:98,65:100,66:101,67:109,68:103,69:111,
+        73:114,74:115,75:116,76:117,77:119,78:121,79:124,80:123,81:125,82:126,
+        224:59,225:56,226:58,227:55,228:62,229:60,230:61,231:54};
+    letters.forEach(function (code,index) { codes[index+4]=code; });
+    /** Applies the current physical modifier set to each Quartz event. */
+    function post(event) {
+        if (!event) throw Error('Quartz could not create remote input');
+        var flags = (remoteKeys[225] || remoteKeys[229] ? 1<<17 : 0) | (remoteKeys[224] || remoteKeys[228] ? 1<<18 : 0) |
+            (remoteKeys[226] || remoteKeys[230] ? 1<<19 : 0) | (remoteKeys[227] || remoteKeys[231] ? 1<<20 : 0);
+        $.CGEventSetFlags(event, flags); $.CGEventPost(0,event); $.CFRelease(event);
+    }
+    /** Emits a physical key transition without interpreting its printable character. */
+    function key(usage,down) {
+        if (codes[usage] === undefined) throw Error('Unsupported physical USB keyboard usage');
+        if (down) remoteKeys[usage]=true; else delete remoteKeys[usage];
+        post($.CGEventCreateKeyboardEvent(null,codes[usage],down));
+    }
+    /** Emits pointer transitions in the same top-left coordinates as capture and AX. */
+    function pointer(x,y,phase,button) {
+        var kind = phase === 'move' ? (remoteButtons[0] ? 6 : remoteButtons[1] ? 7 : remoteButtons[2] ? 27 : 5) : [[1,2],[3,4],[25,26]][button][phase === 'down' ? 0 : 1];
+        if (phase==='down') {
+            var now=Date.now();
+            remoteClickCount=button===remoteClickButton && now-remoteClickAt<500 && Math.abs(x-remoteClickPoint[0])<5 && Math.abs(y-remoteClickPoint[1])<5 ? remoteClickCount+1 : 1;
+            remoteClickAt=now;remoteClickPoint=[x,y];remoteClickButton=button;
+        }
+        var event=$.CGEventCreateMouseEvent(null,kind,{x:x,y:y},button);
+        if (event && phase!=='move') $.CGEventSetIntegerValueField(event,1,remoteClickCount);
+        post(event);
+        remotePoint=[x,y];
+        if (phase==='down') remoteButtons[button]=true;
+        if (phase==='up') delete remoteButtons[button];
+    }
+    params.inputs.forEach(function (event) {
+        switch (event.type) {
+            case 'pointer':
+                if (event.x<0 || event.y<0 || event.x>=frame[2] || event.y>=frame[3]) throw Error('Pointer is outside the requested surface');
+                pointer(event.x+frame[0],event.y+frame[1],event.phase,event.button); break;
+            case 'key': key(event.usage,event.down); break;
+            case 'scroll': post($.CGEventCreateScrollWheelEvent(null,0,2,Math.round(-event.dy),Math.round(-event.dx))); break;
+            case 'text': se.keystroke(event.text); break;
+            case 'release':
+                Object.keys(remoteKeys).forEach(function (usage) { key(Number(usage),false); });
+                Object.keys(remoteButtons).forEach(function (button) { pointer(remotePoint[0],remotePoint[1],'up',Number(button)); }); break;
+            case 'action':
+                var action = event.action;
+                if (entry !== null) { action.parameters.window_id=params.target_window_id; action.parameters.hosted_window=true; }
+                executeRequest(action); break;
+            default: throw Error('Unknown device surface input');
+        }
+    });
+    return '{}';
+}
+
+/** Reads newline-delimited owner commands without waiting for the lifetime pipe to close. */
+function readOwnerLine() {
+    var bytes = '';
+    while (true) {
+        var value = $.getchar();
+        if (value === -1) return bytes.length ? decodeURIComponent(escape(bytes)) : null;
+        if (value === 10) return decodeURIComponent(escape(bytes));
+        bytes += String.fromCharCode(value);
+        if (bytes.length > 131072) throw Error('Owner command exceeds the size limit');
+    }
+}
+
+/** Owns the persistent provider until stdin closes, while ordinary tools remain one-shot. */
+function run() {
+    var line = readOwnerLine();
+    if (line === null) throw Error('No UI request');
+    var request = JSON.parse(line);
+    if (request.operation !== 'surface_worker') return executeRequest(request);
+    while ((line=readOwnerLine()) !== null) {
+        var result;
+        try { result=JSON.stringify({result:JSON.parse(executeRequest(JSON.parse(line)))}); }
+        catch (error) {
+            try { remoteSurface({operation:'interact_surface',parameters:{target_window_id:null,inputs:[{type:'release'}]}}); }
+            catch (cleanup) { $.NSFileHandle.fileHandleWithStandardError.writeData($(String(cleanup)+'\n').dataUsingEncoding($.NSUTF8StringEncoding)); }
+            result=JSON.stringify({error:String(error.message || error)});
+        }
+        $.NSFileHandle.fileHandleWithStandardOutput.writeData($(result+'\n').dataUsingEncoding($.NSUTF8StringEncoding));
+    }
+    if (Object.keys(remoteKeys).length || Object.keys(remoteButtons).length) remoteSurface({operation:'interact_surface',parameters:{target_window_id:null,inputs:[{type:'release'}]}});
+    return '';
 }

@@ -1,5 +1,9 @@
 # Workspace device sessions
 
+Device desktops and native windows use the same owner and target routing model.
+See [Workspace device surfaces](workspace-device-surfaces.md) for remote control,
+independent pages and native provider capabilities.
+
 Workspace terminals and browser pages belong to the device that executes them.
 The plus button creates the local device's default terminal or a local browser
 page. The adjacent dropdown reads device-space topology, groups sessions by
@@ -39,9 +43,14 @@ in the repository's peer compatibility ledger.
 
 ## Execution directories and failures
 
-Local terminals start in the current conversation's file directory. Terminals
-created on another device start at that device's `/operitapp/workspaces` VFS
-root. Existing terminals keep their owner's working directory.
+All new terminals receive the current conversation's file directory, regardless
+of which device executes them. The owning device resolves this VFS address
+through its own storage and terminal host. Unbound conversations use their
+persistent output directory; the executing runtime prepares it with the same
+`ChatOutputStore` policy initialization used locally, even when the conversation
+binding has not yet synchronized to that device. It does not allocate another
+output binding. Explicit workspace and mounted paths retain their existing
+validation and errors. Existing terminals keep their owner's working directory.
 
 Routing failures appear for the selected device. Device ownership stays fixed
 for the artifact's lifetime; an unavailable device does not cause its session

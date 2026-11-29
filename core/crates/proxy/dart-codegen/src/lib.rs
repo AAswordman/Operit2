@@ -1457,6 +1457,9 @@ fn reachable_serializable_types(
                     }
                     collect_reachable_type(&watch.item_type, serializable_types, &mut out);
                 }
+                MethodProtocol::ReverseStream(stream) => {
+                    collect_reachable_type(&stream.item_type, serializable_types, &mut out);
+                }
                 _ => {}
             }
         }
@@ -2132,6 +2135,20 @@ mod tests {
                 stream,
             }),
         }
+    }
+
+    /// Includes DTOs used exclusively by typed reverse input streams in generated Dart models.
+    #[test]
+    fn reverse_stream_item_models_are_reachable() {
+        let mut method = watch_method("String", WatchStreamProtocol::JsonStream);
+        method.protocol = MethodProtocol::ReverseStream(ReverseStreamProtocol {
+            argument_name: "feedback".into(), item_type: "Feedback".into(),
+        });
+        let object = SourceObject { object_id: "test".into(), schema_key: "test".into(), dispatch_name: "test".into(),
+            full_type: "Service".into(), access: ObjectAccess::DefaultConstruct, path_match: operit_rslink_codegen::ObjectPathMatch::Exact, methods: vec![method] };
+        let types = HashMap::from([("Feedback".into(), SerializableType { full_type: "Feedback".into(),
+            supports_serialize: true, supports_deserialize: true, kind: SerializableTypeKind::Struct { fields: vec![] } })]);
+        assert!(render_dart_models(&[object], &types).contains("class Feedback"));
     }
 
     #[test]

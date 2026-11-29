@@ -24,6 +24,7 @@
 #include <unordered_map>
 #include "mdk/RenderAPI.h"
 #include "mdk/Player.h"
+#include "../linux/live_decoder_vaapi.h"
 #undef Success // X.h
 
 using namespace std;
@@ -191,6 +192,11 @@ public:
   }
 
   int64_t textureId;
+  /// Makes the latest decoded GPU frame available to Flutter's raster thread.
+  void present(const mdk::VideoFrame& frame) {
+    enqueue(frame);
+    texture_registrar_->MarkTextureFrameAvailable(textureId);
+  }
 private:
   unique_ptr<FlutterDesktopEGLImage> fltImg_ = make_unique<FlutterDesktopEGLImage>();
   unique_ptr<flutter::TextureVariant> fltTex_;
@@ -218,6 +224,11 @@ class FvpPlugin final : public flutter::Plugin {
     : texture_registrar_(tr)
     {}
 
+  /// Stops codec workers before destroying their Flutter texture owners.
+  ~FvpPlugin() override {
+    for (const auto& item : live_players_) fvp::live::detach(item.second);
+  }
+
  private:
   // Called when a method is called on this plugin's channel from Dart.
   void HandleMethodCall(
@@ -227,6 +238,7 @@ class FvpPlugin final : public flutter::Plugin {
 
   flutter::TextureRegistrar* texture_registrar_ = nullptr;
   std::unordered_map<int64_t, std::shared_ptr<mdk::Player>> players_;
+  std::unordered_map<int64_t, int64_t> live_players_;
 };
 
 // static
@@ -256,11 +268,26 @@ void FvpPlugin::HandleMethodCall(
       const auto height = (int)args[flutter::EncodableValue("height")].LongValue();
       const auto handle = args[flutter::EncodableValue("player")].LongValue();
       auto player = make_shared<TexturePlayer>(handle, width, height, texture_registrar_);
+      if (fvp::live::exists(handle)) {
+          const auto weak = weak_ptr<TexturePlayer>(player);
+          auto decoder = make_unique<fvp::live::VaapiDecoder>(handle, [weak](const mdk::VideoFrame& frame) {
+              if (auto owner = weak.lock()) owner->present(frame);
+          });
+          if (!fvp::live::attach(handle, std::move(decoder))) {
+              result->Error("decoder", "Could not attach VAAPI decoding");
+              return;
+          }
+          live_players_[player->textureId] = handle;
+      }
       result->Success(flutter::EncodableValue(player->textureId));
       players_[player->textureId] = player;
   } else if (method_call.method_name() == "ReleaseRT") {
     auto args = std::get<flutter::EncodableMap>(*method_call.arguments());
     const auto texId = args[flutter::EncodableValue("texture")].LongValue();
+    if (auto it = live_players_.find(texId); it != live_players_.end()) {
+        fvp::live::detach(it->second);
+        live_players_.erase(it);
+    }
     if (auto it = players_.find(texId); it != players_.cend()) {
         players_.erase(it);
     }

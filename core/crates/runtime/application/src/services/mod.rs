@@ -21,6 +21,8 @@ pub mod ProviderQuotaService;
 pub mod ProviderRuntimeSupportService;
 #[path = "RuntimeBrowserService.rs"]
 pub mod RuntimeBrowserService;
+#[path = "RuntimeDeviceSurfaceService.rs"]
+pub mod RuntimeDeviceSurfaceService;
 #[path = "RuntimeEventIngressService.rs"]
 pub mod RuntimeEventIngressService;
 #[path = "RemoteAnnouncementService.rs"]

@@ -118,8 +118,8 @@ pub struct CoreReverseStreamSession {
 /// Accepts Link values for one typed reverse stream item channel.
 #[async_trait]
 trait CoreReverseStreamSender: Send {
-    /// Decodes and delivers one Link item to the typed stream consumer.
-    async fn send(&self, value: CoreValue) -> Result<(), CoreLinkError>;
+    /// Reports delivery separately from a consumer that has already completed.
+    async fn send(&self, value: CoreValue) -> Result<bool, CoreLinkError>;
 
     /// Completes the typed stream consumer input.
     fn close(&mut self);
@@ -137,14 +137,11 @@ where
     T: DeserializeOwned + Send + 'static,
 {
     /// Decodes one Link item and forwards it to the typed stream.
-    async fn send(&self, value: CoreValue) -> Result<(), CoreLinkError> {
+    async fn send(&self, value: CoreValue) -> Result<bool, CoreLinkError> {
         let value = (self.decode)(value).map_err(|error| {
             CoreLinkError::new("INVALID_REVERSE_STREAM_ITEM", error.to_string())
         })?;
-        self.sender
-            .send(value)
-            .await
-            .map_err(CoreLinkError::internal)
+        Ok(self.sender.send(value).await.is_ok())
     }
 
     /// Closes the typed sender after the Link input completes.
@@ -175,7 +172,14 @@ impl CoreReverseStreamSession {
 
     /// Delivers one ordered Link item into the reverse stream.
     pub async fn pushItem(&mut self, value: CoreValue) -> Result<(), CoreLinkError> {
-        self.sender.send(value).await
+        if self.sender.send(value).await? {
+            return Ok(());
+        }
+        self.close().await?;
+        Err(CoreLinkError::new(
+            "REVERSE_STREAM_CLOSED",
+            "The reverse stream consumer completed before accepting this item",
+        ))
     }
 
     /// Completes the reverse stream and waits for its runtime consumer.
@@ -1437,6 +1441,21 @@ mod tests {
         done.send(Ok(())).unwrap();
         session.close().await.unwrap();
         assert!(input.recv().await.is_none());
+    }
+
+    /// Preserves the service rejection when another item arrives after it ended input.
+    #[tokio::test]
+    async fn reverse_stream_send_reports_consumer_failure() {
+        let (sender, input) = core_reverse_stream_channel::<String>();
+        let (done, completion) = oneshot::channel();
+        let mut session = CoreReverseStreamSession::new(sender, completion);
+        drop(input);
+        done.send(Err(CoreLinkError::new("SERVICE_ERROR", "Input target unavailable")))
+            .unwrap();
+
+        let error = session.pushItem(CoreValue::String("input".into())).await.unwrap_err();
+        assert_eq!(error.code, "SERVICE_ERROR");
+        assert_eq!(error.message, "Input target unavailable");
     }
 
     #[test]

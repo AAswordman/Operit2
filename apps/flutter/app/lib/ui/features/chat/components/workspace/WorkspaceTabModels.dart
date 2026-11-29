@@ -12,6 +12,7 @@ enum WorkspaceTabKind {
   files,
   terminal,
   browser,
+  deviceSurface,
   webVisit,
   filePreview,
   plugin,
@@ -51,6 +52,7 @@ class WorkspaceTab {
     this.terminalType,
     this.terminalWorkingDir,
     this.browserSessionId,
+    this.deviceWindowId,
     this.pluginEntryId,
     this.pluginPackageName,
     this.pluginUiModuleId,
@@ -76,6 +78,7 @@ class WorkspaceTab {
   final String? terminalType;
   final String? terminalWorkingDir;
   final String? browserSessionId;
+  final String? deviceWindowId;
   final String? pluginEntryId;
   final String? pluginPackageName;
   final String? pluginUiModuleId;

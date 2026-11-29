@@ -13,6 +13,7 @@
 #include <mutex>
 #include <unordered_map>
 #include <iostream>
+#include "live_decoder_vt.h"
 
 using namespace mdk;
 using namespace std;
@@ -120,6 +121,7 @@ private:
 
 @interface FvpPlugin () {
     unordered_map<int64_t, shared_ptr<TexturePlayer>> players;
+    unordered_map<int64_t, int64_t> livePlayers;
 }
 @property(readonly, strong, nonatomic) NSObject<FlutterTextureRegistry>* texRegistry;
 @end
@@ -165,11 +167,28 @@ private:
         const auto handle = ((NSNumber*)call.arguments[@"player"]).longLongValue;
         const auto width = ((NSNumber*)call.arguments[@"width"]).intValue;
         const auto height = ((NSNumber*)call.arguments[@"height"]).intValue;
+        if (fvp::live::exists(handle)) {
+            auto texture = [[FvpLiveTexture alloc] init];
+            const auto textureId = [_texRegistry registerTexture:texture];
+            auto decoder = make_unique<fvp::live::VtDecoder>(handle, texture, _texRegistry, textureId);
+            if (!fvp::live::attach(handle, std::move(decoder))) {
+                [_texRegistry unregisterTexture:textureId];
+                result([FlutterError errorWithCode:@"decoder" message:@"Could not attach hardware decoding" details:nil]);
+                return;
+            }
+            livePlayers[textureId] = handle;
+            result(@(textureId));
+            return;
+        }
         auto player = make_shared<TexturePlayer>(handle, width, height, _texRegistry);
         players[player->textureId()] = player;
         result(@(player->textureId()));
     } else if ([call.method isEqualToString:@"ReleaseRT"]) {
         const auto texId = ((NSNumber*)call.arguments[@"texture"]).longLongValue;
+        if (auto it = livePlayers.find(texId); it != livePlayers.end()) {
+            fvp::live::detach(it->second);
+            livePlayers.erase(it);
+        }
         [_texRegistry unregisterTexture:texId];
         players.erase(texId);
         result(nil);
@@ -191,16 +210,22 @@ private:
 
 // ios only, optional. called first in dealloc(texture registry is still alive). plugin instance must be registered via publish
 - (void)detachFromEngineForRegistrar:(NSObject<FlutterPluginRegistrar> *)registrar {
+  for (const auto& item : livePlayers) fvp::live::detach(item.second);
+  livePlayers.clear();
   players.clear();
 }
 
 #if TARGET_OS_OSX
 #else
 - (void)applicationWillTerminate:(UIApplication *)application {
+  for (const auto& item : livePlayers) fvp::live::detach(item.second);
+  livePlayers.clear();
   players.clear();
 }
 
 - (void)sceneDidDisconnect:(UIScene*)scene API_AVAILABLE(ios(13.0)) {
+  for (const auto& item : livePlayers) fvp::live::detach(item.second);
+  livePlayers.clear();
   players.clear();
 }
 #endif

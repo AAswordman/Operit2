@@ -12,6 +12,7 @@ import '../../../../../../l10n/generated/app_localizations.dart';
 import '../../../../../common/components/M3LoadingIndicator.dart';
 import '../../../../../common/device/DeviceSphere.dart';
 import 'TopBarCapsuleModels.dart';
+import 'TopBarDynamicCapsule.dart' show paintRoutingFiberPulse;
 
 /// Unified decentralized node and curved optical-fiber routing topology panel.
 ///
@@ -95,7 +96,7 @@ class _DecentralizedFiberTopologyPanelState
     super.initState();
     _fiberController = AnimationController(
       vsync: this,
-      duration: const Duration(milliseconds: 1200),
+      duration: const Duration(milliseconds: 1600),
     );
     _syncAnimation();
     _syncTickerTimer();
@@ -297,9 +298,7 @@ class _DecentralizedFiberTopologyPanelState
       decoration: BoxDecoration(
         color: colors.onSurface.withValues(alpha: 0.035),
         borderRadius: BorderRadius.circular(11),
-        border: Border.all(
-          color: colors.outlineVariant.withValues(alpha: 0.5),
-        ),
+        border: Border.all(color: colors.outlineVariant.withValues(alpha: 0.5)),
       ),
       child: IntrinsicHeight(
         child: Row(
@@ -820,7 +819,13 @@ class _CurvedFiberBundlePainter extends CustomPainter {
         ..strokeCap = StrokeCap.round,
     );
     if (animated) {
-      _paintMovingPhoton(canvas, path, t, primary, radius: 2.3);
+      paintRoutingFiberPulse(
+        canvas,
+        path,
+        phase: t,
+        color: primary,
+        photonRadius: 2.3,
+      );
     }
   }
 
@@ -834,7 +839,14 @@ class _CurvedFiberBundlePainter extends CustomPainter {
   ) {
     final altPath = Path()
       ..moveTo(start.dx, start.dy)
-      ..cubicTo(c1.dx * 0.85, start.dy + 10, c2.dx, end.dy - 10, end.dx, end.dy);
+      ..cubicTo(
+        c1.dx * 0.85,
+        start.dy + 10,
+        c2.dx,
+        end.dy - 10,
+        end.dx,
+        end.dy,
+      );
 
     canvas.drawPath(
       mainPath,
@@ -859,15 +871,21 @@ class _CurvedFiberBundlePainter extends CustomPainter {
         ..strokeWidth = 1.2,
     );
 
-    _paintFiberPulseSegment(canvas, mainPath, t, primary, width: 2.3);
-    _paintFiberPulseSegment(
+    paintRoutingFiberPulse(
+      canvas,
+      mainPath,
+      phase: t,
+      color: primary,
+      strokeWidth: 2.3,
+      photonRadius: 2.6,
+    );
+    paintRoutingFiberPulse(
       canvas,
       altPath,
-      (t + 0.32) % 1.0,
-      secondary,
-      width: 1.5,
+      phase: (t + 0.32) % 1.0,
+      color: secondary,
+      strokeWidth: 1.5,
     );
-    _paintMovingPhoton(canvas, mainPath, t, primary, radius: 2.6);
   }
 
   void _paintBidirectionalCurves(
@@ -909,14 +927,14 @@ class _CurvedFiberBundlePainter extends CustomPainter {
           ..strokeWidth = 3.6
           ..strokeCap = StrokeCap.round,
       );
-      _paintFiberPulseSegment(
+      paintRoutingFiberPulse(
         canvas,
         entry.$1,
-        entry.$3,
-        entry.$2,
-        width: 1.7,
+        phase: entry.$3,
+        color: entry.$2,
+        strokeWidth: 1.7,
+        photonRadius: 2.1,
       );
-      _paintMovingPhoton(canvas, entry.$1, entry.$3, entry.$2, radius: 2.1);
     }
   }
 
@@ -924,7 +942,12 @@ class _CurvedFiberBundlePainter extends CustomPainter {
     final mid = Offset.lerp(start, end, 0.5)!;
     final left = Path()
       ..moveTo(start.dx, start.dy)
-      ..quadraticBezierTo(size.width * 0.24, start.dy + 6, mid.dx - 7, mid.dy + 5);
+      ..quadraticBezierTo(
+        size.width * 0.24,
+        start.dy + 6,
+        mid.dx - 7,
+        mid.dy + 5,
+      );
     final right = Path()
       ..moveTo(mid.dx + 7, mid.dy - 5)
       ..quadraticBezierTo(size.width * 0.76, end.dy - 6, end.dx, end.dy);
@@ -935,51 +958,16 @@ class _CurvedFiberBundlePainter extends CustomPainter {
       ..strokeCap = StrokeCap.round;
     canvas.drawPath(left, errPaint);
     canvas.drawPath(right, errPaint);
-    canvas.drawLine(mid + const Offset(-3.5, -3.5), mid + const Offset(3.5, 3.5), errPaint);
-    canvas.drawLine(mid + const Offset(3.5, -3.5), mid + const Offset(-3.5, 3.5), errPaint);
-  }
-
-  void _paintFiberPulseSegment(
-    Canvas canvas,
-    Path path,
-    double phase,
-    Color color, {
-    required double width,
-  }) {
-    final metrics = path.computeMetrics().toList(growable: false);
-    if (metrics.isEmpty || metrics.first.length <= 0) return;
-    final metric = metrics.first;
-    final head = metric.length * phase;
-    final tail = math.max(0.0, head - metric.length * 0.32);
-    final segment = metric.extractPath(tail, head);
-    canvas.drawPath(
-      segment,
-      Paint()
-        ..color = color
-        ..style = PaintingStyle.stroke
-        ..strokeWidth = width
-        ..strokeCap = StrokeCap.round,
+    canvas.drawLine(
+      mid + const Offset(-3.5, -3.5),
+      mid + const Offset(3.5, 3.5),
+      errPaint,
     );
-  }
-
-  void _paintMovingPhoton(
-    Canvas canvas,
-    Path path,
-    double phase,
-    Color color, {
-    required double radius,
-  }) {
-    final metrics = path.computeMetrics().toList(growable: false);
-    if (metrics.isEmpty || metrics.first.length <= 0) return;
-    final metric = metrics.first;
-    final tangent = metric.getTangentForOffset(metric.length * phase);
-    if (tangent == null) return;
-    canvas.drawCircle(
-      tangent.position,
-      radius * 1.8,
-      Paint()..color = color.withValues(alpha: 0.28),
+    canvas.drawLine(
+      mid + const Offset(3.5, -3.5),
+      mid + const Offset(-3.5, 3.5),
+      errPaint,
     );
-    canvas.drawCircle(tangent.position, radius, Paint()..color = color);
   }
 
   void _paintRelayDiamond(Canvas canvas, Offset center, {required bool lit}) {

@@ -25,6 +25,7 @@ import 'ChatActivityRowStyle.dart';
 import 'DetailsTagRenderer.dart';
 import 'DialogComponents.dart';
 import 'FontTagRenderer.dart';
+import 'SvgTagRenderer.dart';
 import 'ThinkingPreviewBuffer.dart';
 import 'ToolDisplayComponents.dart';
 import 'XmlCanvasBlockComponents.dart';
@@ -95,6 +96,13 @@ class CustomXmlRenderer extends StatelessWidget {
 
   /// Builds the built-in XML renderer when no ToolPkg hook handles the tag.
   Widget _buildDefaultXml(BuildContext context, _ParsedXml parsed) {
+    if (parsed.tagName == 'svg') {
+      return SvgTagRenderer(
+        xmlContent: xmlContent,
+        isStreaming: isStreaming,
+        textColor: textColor,
+      );
+    }
     if (!_isXmlFullyClosed(xmlContent) &&
         _builtInTags.contains(parsed.tagName) &&
         !const {
@@ -460,6 +468,7 @@ const _builtInTags = <String>{
   'status',
   'tool_result',
   'html',
+  'svg',
   'mood',
   'font',
   'details',

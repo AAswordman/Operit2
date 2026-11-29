@@ -33,7 +33,9 @@ import 'WorkspaceOverviewContributionCatalog.dart';
 import 'WorkspaceTabContent.dart';
 import 'WorkspaceTabModels.dart';
 import 'WorkspaceArtifactOwner.dart';
+import 'WorkspaceArtifactPicker.dart';
 import 'WorkspaceDeviceSessionPicker.dart';
+import 'device/WorkspaceDeviceSurfacePicker.dart';
 import 'WorkspaceSession.dart';
 import 'WorkspaceUnbindDialog.dart';
 import 'WorkspaceTabStrip.dart';
@@ -1201,6 +1203,99 @@ class _WorkspacePanelState extends State<WorkspacePanel> {
     }
   }
 
+  /// Opens an explicit native target while retaining its device owner in tab identity.
+  Future<void> _openDeviceSurface({
+    WorkspaceDeviceSurfaceSelection? selection,
+  }) async {
+    try {
+      if (selection == null) {
+        final topology = await _coreClients.server.runtimeRemoteLinkService
+            .deviceSpaceTopology();
+        final device = topology.devices.firstWhere(
+          (d) => d.deviceId == topology.currentDeviceId,
+        );
+        selection = WorkspaceDeviceSurfaceSelection.desktop(
+          WorkspaceArtifactOwner.fromDevice(device, topology.currentDeviceId),
+        );
+      }
+      if (!mounted) return;
+      final chosen = selection;
+      for (final tabs in [_session.tabs, _session.secondaryTabs]) {
+        final index = tabs.indexWhere(
+          (tab) =>
+              tab.kind == WorkspaceTabKind.deviceSurface &&
+              WorkspaceArtifactOwner.sameDevice(tab.owner, chosen.owner) &&
+              tab.deviceWindowId == chosen.surface.windowId,
+        );
+        if (index >= 0) {
+          setState(
+            () => _setSelectedIndexForPane(
+              identical(tabs, _session.tabs) ? 0 : 1,
+              index,
+            ),
+          );
+          return;
+        }
+      }
+      setState(() {
+        final identity = ++_session.tabIdentitySequence;
+        _session.tabs.add(
+          WorkspaceTab(
+            kind: WorkspaceTabKind.deviceSurface,
+            title: chosen.surface.windowId == null
+                ? '全屏幕'
+                : chosen.surface.title,
+            icon: Icons.desktop_windows,
+            owner: chosen.owner,
+            deviceWindowId: chosen.surface.windowId,
+            identityToken: 'device-$identity',
+          ),
+        );
+        _session.selectedIndex = _session.tabs.length - 1;
+      });
+    } catch (error) {
+      if (mounted) {
+        AppToastController.instance.show('打开设备界面失败: $error');
+      }
+    }
+  }
+
+  /// Updates the artifact target while preserving its tab and mounted connection.
+  void _updateDeviceSurfaceTarget(
+    WorkspaceTab tab,
+    String? windowId,
+    String title,
+  ) {
+    if (!mounted) return;
+    for (final tabs in [_session.tabs, _session.secondaryTabs]) {
+      final index = tabs.indexWhere(
+        (entry) =>
+            entry.kind == WorkspaceTabKind.deviceSurface &&
+            entry.identityToken == tab.identityToken,
+      );
+      if (index < 0) continue;
+      setState(
+        () => tabs[index] = WorkspaceTab(
+          kind: WorkspaceTabKind.deviceSurface,
+          title: title,
+          icon: tab.icon,
+          owner: tab.owner,
+          deviceWindowId: windowId,
+          identityToken: tab.identityToken,
+        ),
+      );
+      return;
+    }
+  }
+
+  /// Opens a desktop/window picker populated through each owner's existing route.
+  Future<void> _chooseDeviceSurface() async {
+    final selection = await showWorkspaceDeviceSurfacePicker(context);
+    if (selection != null && mounted) {
+      await _openDeviceSurface(selection: selection);
+    }
+  }
+
   /// Opens an observer tab for an existing runtime visit.
   void _openWebVisitTab(WebVisitRequest request) {
     final existing = [..._session.tabs, ..._session.secondaryTabs]
@@ -1287,6 +1382,23 @@ class _WorkspacePanelState extends State<WorkspacePanel> {
       filesListingRevision: _filesListingRevision,
       terminalSessionsListenable: _terminalSessionsNotifier,
       onOpenTerminal: _createAndOpenTerminalSession,
+      onOpenDeviceSurface: _openDeviceSurface,
+      onChooseDeviceSurface: _chooseDeviceSurface,
+      onDeviceSurfaceTargetChanged: (windowId, title) =>
+          _updateDeviceSurfaceTarget(tab, windowId, title),
+      deviceSurfaces: [
+        ..._session.tabs,
+        ..._session.secondaryTabs,
+      ].where((entry) => entry.kind == WorkspaceTabKind.deviceSurface).toList(),
+      onSelectDeviceSurface: (surface) {
+        final pane = _session.secondaryTabs.contains(surface) ? 1 : 0;
+        final index = _tabsForPane(pane).indexOf(surface);
+        if (index >= 0) setState(() => _setSelectedIndexForPane(pane, index));
+      },
+      onCloseDeviceSurface: (surface) => _closeWorkspaceTab(
+        surface,
+        paneIndex: _session.secondaryTabs.contains(surface) ? 1 : 0,
+      ),
       onChooseTerminal: _chooseAndOpenTerminalSession,
       onOpenTerminalSessions: _showTerminalSessionPicker,
       onOpenBrowserSessions: _showBrowserSessionPicker,
@@ -1420,14 +1532,11 @@ class _WorkspacePanelState extends State<WorkspacePanel> {
       terminal: terminal.terminal,
       terminalType: terminal.terminalType,
       launch: () async {
-        final workingDirectory = executionOwner.isLocal
-            ? _manualTerminalWorkingDirectory()
-            : '/operitapp/workspaces';
         final sessionId = await sessionsClient.startPtySession(
           sessionName: '${_nextManualTerminalSessionName()} · $name',
           terminal: terminal.terminal,
           terminalType: terminal.terminalType,
-          workingDirectory: workingDirectory,
+          workingDirectory: _manualTerminalWorkingDirectory(),
           rows: 24,
           columns: 80,
         );
@@ -1451,64 +1560,32 @@ class _WorkspacePanelState extends State<WorkspacePanel> {
     return showDialog<core_proxy.RuntimeTerminalTypeInfo>(
       context: context,
       builder: (context) {
-        final theme = Theme.of(context);
         final l10n = AppLocalizations.of(context)!;
-        final availableTypes = terminalInfo.types
-            .where((item) => item.available)
-            .toList(growable: false);
-        return AlertDialog(
-          title: Text(l10n.terminalProfileSelect),
-          content: SizedBox(
-            width: 460,
-            child: availableTypes.isEmpty
-                ? Text(
-                    l10n.terminalProfilesUnavailable,
-                    style: theme.textTheme.bodyMedium?.copyWith(
-                      color: theme.colorScheme.onSurfaceVariant,
-                    ),
-                  )
-                : RadioGroup<String>(
-                    groupValue:
-                        '${terminalInfo.terminal}\u0000${terminalInfo.terminalType}',
-                    onChanged: (value) {
-                      final selected = availableTypes.firstWhere(
-                        (item) =>
-                            '${item.terminal}\u0000${item.terminalType}' ==
-                            value,
-                      );
-                      Navigator.of(context).pop(selected);
-                    },
-                    child: ListView.separated(
-                      shrinkWrap: true,
-                      itemCount: terminalInfo.types.length,
-                      separatorBuilder: (context, index) =>
-                          const Divider(height: 1),
-                      itemBuilder: (context, index) {
-                        final item = terminalInfo.types[index];
-                        return ListTile(
-                          enabled: item.available,
-                          leading: Radio<String>(
-                            value: '${item.terminal}\u0000${item.terminalType}',
-                            enabled: item.available,
-                          ),
-                          title: Text(TerminalLabels.runtimeName(l10n, item)),
-                          subtitle: Text(
-                            TerminalLabels.interpreter(l10n, item.terminalType),
-                          ),
-                          onTap: item.available
-                              ? () => Navigator.of(context).pop(item)
-                              : null,
-                        );
-                      },
-                    ),
-                  ),
-          ),
-          actions: <Widget>[
-            TextButton(
-              onPressed: () => Navigator.of(context).pop(),
-              child: Text(l10n.cancel),
-            ),
-          ],
+        return WorkspaceArtifactPicker(
+          title: l10n.terminalProfileSelect,
+          closeLabel: l10n.cancel,
+          child: !terminalInfo.types.any((item) => item.available)
+              ? WorkspaceArtifactPickerStatus(l10n.terminalProfilesUnavailable)
+              : Column(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    for (final item in terminalInfo.types)
+                      ListTile(
+                        enabled: item.available,
+                        leading: const Icon(Icons.terminal),
+                        title: Text(TerminalLabels.runtimeName(l10n, item)),
+                        subtitle: Text(
+                          TerminalLabels.interpreter(l10n, item.terminalType),
+                        ),
+                        selected: item.available &&
+                            item.terminal == terminalInfo.terminal &&
+                            item.terminalType == terminalInfo.terminalType,
+                        onTap: item.available
+                            ? () => Navigator.pop(context, item)
+                            : null,
+                      ),
+                  ],
+                ),
         );
       },
     );
@@ -1986,6 +2063,8 @@ class _WorkspacePanelState extends State<WorkspacePanel> {
       case WorkspaceTabKind.browser:
         final sessionId = tab.browserSessionId;
         return 'browser-${tab.owner?.nodeId}:${sessionId != null && sessionId.isNotEmpty ? sessionId : tab.identityToken}';
+      case WorkspaceTabKind.deviceSurface:
+        return tab.identityToken;
       case WorkspaceTabKind.webVisit:
         final requestId = tab.webVisitRequest?.requestId;
         return 'webVisit-${requestId != null && requestId.isNotEmpty ? requestId : tab.identityToken}';

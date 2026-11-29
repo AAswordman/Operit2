@@ -4,6 +4,7 @@
 // Use of this source code is governed by a BSD-style license that can be
 // found in the LICENSE file.
 #include "include/fvp/fvp_plugin.h"
+#include "live_decoder_vaapi.h"
 
 #include <algorithm>
 #include <flutter_linux/flutter_linux.h>
@@ -108,6 +109,12 @@ public:
   int64_t textureId;
   int width;
   int height;
+  int64_t liveHandle = 0;
+  /// Publishes an already decoded GPU frame without entering MDK's playback queues.
+  void present(const mdk::VideoFrame& frame) {
+    enqueue(frame);
+    fl_texture_registrar_mark_texture_frame_available(texReg, FL_TEXTURE(flTex));
+  }
 private:
   FlTextureRegistrar* texReg;
   PlayerTexture* flTex; // hold ref
@@ -232,6 +239,18 @@ static void fvp_plugin_handle_method_call(
     const auto height = (int)fl_value_get_int(fl_value_lookup_string(args, "height"));
     auto tex = PLAYER_TEXTURE(g_object_new(player_texture_get_type(), nullptr));
     auto player = make_shared<TexturePlayer>(handle, tex, width, height, self->tex_registrar);
+    if (fvp::live::exists(handle)) {
+      const auto weak = weak_ptr<TexturePlayer>(player);
+      auto decoder = make_unique<fvp::live::VaapiDecoder>(handle, [weak](const mdk::VideoFrame& frame) {
+        if (auto owner = weak.lock()) owner->present(frame);
+      });
+      if (!fvp::live::attach(handle, std::move(decoder))) {
+        response = FL_METHOD_RESPONSE(fl_method_error_response_new("decoder", "Could not attach VAAPI decoding", nullptr));
+        fl_method_call_respond(method_call, response, nullptr);
+        return;
+      }
+      player->liveHandle = handle;
+    }
     self->players[player->textureId] = player;
     g_autoptr(FlValue) result = fl_value_new_int(player->textureId);
     response = FL_METHOD_RESPONSE(fl_method_success_response_new(result));
@@ -239,6 +258,7 @@ static void fvp_plugin_handle_method_call(
     const auto args = fl_method_call_get_args(method_call);
     const auto texId = fl_value_get_int(fl_value_lookup_string(args, "texture"));
     if (auto it = self->players.find(texId); it != self->players.cend()) {
+        if (it->second->liveHandle) fvp::live::detach(it->second->liveHandle);
         self->players.erase(it);
     }
     g_autoptr(FlValue) result = fl_value_new_null();
@@ -255,6 +275,8 @@ static void fvp_plugin_handle_method_call(
 
 static void fvp_plugin_dispose(GObject* object) { // seems never be invoked
   auto self = FVP_PLUGIN(object);
+  for (const auto& item : self->players)
+    if (item.second->liveHandle) fvp::live::detach(item.second->liveHandle);
   self->players.~PlayerMap();
   G_OBJECT_CLASS(fvp_plugin_parent_class)->dispose(object);
 }

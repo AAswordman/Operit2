@@ -193,7 +193,7 @@ fn render_object_path_predicate(object: &SourceObject) -> String {
     format!("object_id == {}", format!("{:?}", object.object_id))
 }
 
-/// Renders remote watches through typed decoding and the proxy's attachment sink.
+/// Routes event watches directly and adopts embedded sources for asynchronous StateFlow watches.
 fn render_routed_watch_dispatch(objects: &[SourceObject], snapshot: bool) -> String {
     let mut output = String::from("    if let Some(runtime) = operit_link::coreRouteRuntime() {\n        if runtime.shouldRouteWatch(&request.propertyName, &request.args)? {\n            match (request.target.as_str(), request.propertyName.as_str()) {\n");
     for object in objects {
@@ -216,7 +216,12 @@ fn render_routed_watch_dispatch(objects: &[SourceObject], snapshot: bool) -> Str
             output.push_str("                }\n");
         }
     }
-    output.push_str("                _ => return Err(operit_link::CoreLinkError::watchNotFound(&request.registryKey())),\n            }\n        }\n    }\n");
+    if snapshot {
+        output.push_str("                _ => return Err(operit_link::CoreLinkError::watchNotFound(&request.registryKey())),\n");
+    } else {
+        output.push_str("                _ => return runtime.watch(operit_link::CoreWatchRequest { target: operit_link::CORE_INTERNAL_TARGET.to_string(), ..request }).await,\n");
+    }
+    output.push_str("            }\n        }\n    }\n");
     output
 }
 
@@ -1363,6 +1368,10 @@ fn await_suffix(method: &SourceMethod) -> &'static str {
 #[cfg(test)]
 #[path = "owned_dispatch_tests.rs"]
 mod owned_dispatch_tests;
+
+#[cfg(test)]
+#[path = "routed_watch_tests.rs"]
+mod routed_watch_tests;
 
 #[cfg(test)]
 mod owned_json_response_tests {

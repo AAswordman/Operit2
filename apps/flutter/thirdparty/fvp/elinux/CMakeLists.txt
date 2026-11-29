@@ -11,6 +11,7 @@ set(PLUGIN_NAME "fvp_plugin")
 add_library(${PLUGIN_NAME} SHARED
   "fvp_plugin.cc"
   ../lib/src/callbacks.cpp
+  ../lib/src/live_decoder.cpp
 )
 apply_standard_settings(${PLUGIN_NAME})
 set_target_properties(${PLUGIN_NAME} PROPERTIES
@@ -39,6 +40,9 @@ target_link_libraries(${PLUGIN_NAME} PRIVATE -Wl,--gc-sections)
 include(../cmake/deps.cmake)
 fvp_setup_deps()
 target_link_libraries(${PLUGIN_NAME} PRIVATE mdk)
+find_package(PkgConfig REQUIRED)
+pkg_check_modules(FVP_LIVE_CODEC REQUIRED IMPORTED_TARGET libavcodec libavutil libva)
+target_link_libraries(${PLUGIN_NAME} PRIVATE PkgConfig::FVP_LIVE_CODEC)
 # List of absolute paths to libraries that should be bundled with the plugin
 # This list could contain prebuilt libraries, or libraries created by an
 # external build triggered from this build file.

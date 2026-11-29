@@ -16,8 +16,9 @@ import java.io.File
 internal class AndroidAccessibilitySetup(private val activity: Activity) : AccessibilitySetupFlow.Actions {
     private val flow = AccessibilitySetupFlow(this)
 
-    /** Reports the companion service's accessibility authorization state. */
+    /** Reports the selected UI capability without launching a privilege authorization prompt. */
     fun status(): String {
+        if (hasPrivilegedAutomation()) return "Satisfied"
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return "Unavailable"
         if (!hasCurrentCompanion()) return "Missing"
         val manager = activity.getSystemService(AccessibilityManager::class.java)
@@ -31,9 +32,14 @@ internal class AndroidAccessibilitySetup(private val activity: Activity) : Acces
 
     /** Begins the install-and-authorize sequence after an explicit grant action. */
     fun request(complete: (Throwable?) -> Unit) {
+        if (hasPrivilegedAutomation()) { complete(null); return }
         check(Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) { "UI 自动化需要 Android 8.0 或更新版本。" }
         flow.request(complete)
     }
+
+    /** Recognizes existing shell authorization for the Android 11+ UI server. */
+    private fun hasPrivilegedAutomation(): Boolean = Build.VERSION.SDK_INT >= 30 &&
+        (AndroidPrivilegeAuthorization.isShizukuAuthorized() || AndroidPrivilegeAuthorization.hasRootConsent(activity))
 
     /** Resumes the matching installation or settings stage. */
     fun onActivityResult(requestCode: Int): Boolean = flow.onActivityResult(requestCode)

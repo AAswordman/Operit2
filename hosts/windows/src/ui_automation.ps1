@@ -27,6 +27,7 @@ public static class OperitUiInput {
     [DllImport("user32.dll")] private static extern int GetWindowTextLength(IntPtr window);
     [DllImport("user32.dll")] public static extern uint GetWindowThreadProcessId(IntPtr window, out uint process);
     [DllImport("user32.dll")] private static extern bool GetWindowRect(IntPtr window, out RECT rect);
+    [DllImport("dwmapi.dll")] private static extern int DwmGetWindowAttribute(IntPtr window, uint attribute, out RECT rect, uint size);
     [DllImport("user32.dll")] public static extern bool PrintWindow(IntPtr window, IntPtr device, uint flags);
     [DllImport("user32.dll", CharSet = CharSet.Unicode)] public static extern IntPtr GetProp(IntPtr window, string name);
     [DllImport("user32.dll", CharSet = CharSet.Unicode)] public static extern bool SetProp(IntPtr window, string name, IntPtr value);
@@ -36,9 +37,12 @@ public static class OperitUiInput {
     [DllImport("user32.dll")] private static extern IntPtr GetWindow(IntPtr parent, uint command);
     [DllImport("user32.dll")] private static extern bool IsWindowEnabled(IntPtr window);
     [DllImport("user32.dll")] private static extern bool IsChild(IntPtr parent, IntPtr child);
-    [DllImport("user32.dll")] private static extern bool PostMessage(IntPtr window, uint message, IntPtr wparam, IntPtr lparam);
+    [DllImport("user32.dll", CharSet = CharSet.Unicode, SetLastError = true)] private static extern bool PostMessage(IntPtr window, uint message, IntPtr wparam, IntPtr lparam);
+    [DllImport("user32.dll", CharSet = CharSet.Unicode, SetLastError = true)] private static extern IntPtr SendMessageTimeout(IntPtr window, uint message, IntPtr wparam, IntPtr lparam, uint flags, uint timeout, out UIntPtr result);
     [DllImport("user32.dll")] private static extern bool GetGUIThreadInfo(uint thread, ref GUIINFO info);
     [DllImport("user32.dll")] private static extern uint MapVirtualKey(uint code, uint type);
+    [DllImport("user32.dll")] private static extern IntPtr GetKeyboardLayout(uint thread);
+    [DllImport("user32.dll")] private static extern uint MapVirtualKeyEx(uint code, uint type, IntPtr layout);
     [DllImport("user32.dll")] private static extern bool GetClientRect(IntPtr window, out RECT rect);
     [StructLayout(LayoutKind.Sequential)] public struct POINT { public int x, y; }
     [StructLayout(LayoutKind.Sequential)] private struct GUIINFO {
@@ -70,6 +74,13 @@ public static class OperitUiInput {
         if (!GetWindowRect(window, out rect)) throw new InvalidOperationException("Window bounds are unavailable");
         return new[] { rect.left, rect.top, rect.right - rect.left, rect.bottom - rect.top };
     }
+    /// Uses the exact visible DWM frame captured by Windows Graphics Capture, excluding invisible resize borders.
+    public static int[] VideoFrame(IntPtr window) {
+        RECT rect;
+        int status = DwmGetWindowAttribute(window, 9, out rect, (uint)Marshal.SizeOf(typeof(RECT)));
+        if (status != 0) Marshal.ThrowExceptionForHR(status);
+        return new[] { rect.left, rect.top, rect.right - rect.left, rect.bottom - rect.top };
+    }
     /// Locates the rendered preview content for indicators while keeping automation source-local.
     public static string VisualBounds(IntPtr window) {
         var preview = GetProp(window, "Operit.Automation.Hosted");
@@ -98,54 +109,84 @@ public static class OperitUiInput {
         if (!GetGUIThreadInfo(thread, ref info)) throw new InvalidOperationException("Target input focus is unavailable");
         return info.focus != IntPtr.Zero && (info.focus == window || IsChild(window, info.focus)) ? info.focus : window;
     }
-    private static IntPtr pointerTarget;
     /// Resolves the native child at a source-local point without hit-testing the user's desktop.
     public static IntPtr WindowTarget(IntPtr window, int x, int y) {
-        var frame = Frame(window);
-        if (x < 0 || y < 0 || x >= frame[2] || y >= frame[3]) throw new InvalidOperationException("Input coordinate is outside the selected window");
-        var screen = new POINT { x = frame[0] + x, y = frame[1] + y };
+        var target = ClientWindowAt(window, SurfacePoint(Frame(window), x, y));
+        if (target == IntPtr.Zero) throw new InvalidOperationException("Use the preview's native title bar for window controls");
+        return target;
+    }
+    /// Searches enabled, visible child windows within the selected client area.
+    private static IntPtr ClientWindowAt(IntPtr window, POINT screen) {
+        if (!ContainsClientPoint(window, screen)) return IntPtr.Zero;
         var target = window;
         while (true) {
-            var point = screen;
-            if (!ScreenToClient(target, ref point)) throw new InvalidOperationException("Target input coordinates are unavailable");
-            RECT client;
-            if (!GetClientRect(target, out client) || point.x < 0 || point.y < 0 || point.x >= client.right || point.y >= client.bottom)
-                throw new InvalidOperationException("Use the preview's native title bar for window controls");
             var child = GetWindow(target, 5);
             while (child != IntPtr.Zero) {
-                RECT rect;
-                if (IsWindowVisible(child) && IsWindowEnabled(child) && GetWindowRect(child, out rect) &&
-                    screen.x >= rect.left && screen.x < rect.right && screen.y >= rect.top && screen.y < rect.bottom) break;
+                if (IsWindowVisible(child) && IsWindowEnabled(child) && ContainsClientPoint(child, screen)) break;
                 child = GetWindow(child, 2);
             }
-            if (child == IntPtr.Zero) break;
+            if (child == IntPtr.Zero) return target;
             target = child;
         }
-        return target;
+    }
+    /// Checks a client rectangle in its own DPI and coordinate space.
+    private static bool ContainsClientPoint(IntPtr window, POINT point) {
+        RECT client;
+        return ScreenToClient(window, ref point) && GetClientRect(window, out client) &&
+            point.x >= 0 && point.y >= 0 && point.x < client.right && point.y < client.bottom;
+    }
+    /// Converts a coordinate in a capture frame to a physical desktop point.
+    private static POINT SurfacePoint(int[] frame, int x, int y) {
+        if (x < 0 || y < 0 || x >= frame[2] || y >= frame[3])
+            throw new InvalidOperationException("Input coordinate is outside the selected surface");
+        return new POINT { x = frame[0] + x, y = frame[1] + y };
+    }
+    /// Encodes signed coordinates in the format used by Windows mouse messages.
+    private static int MessagePoint(POINT point) {
+        if (point.x < short.MinValue || point.x > short.MaxValue || point.y < short.MinValue || point.y > short.MaxValue)
+            throw new InvalidOperationException("Target input coordinates exceed Windows message limits");
+        return (point.y & 0xffff) << 16 | (point.x & 0xffff);
+    }
+    /// Queues input on the selected native window and reports OS rejection.
+    private static void PostWindowInput(IntPtr target, uint message, int argument, int data) {
+        if (PostMessage(target, message, new IntPtr(argument), new IntPtr(data))) return;
+        RejectWindowInput(target, message, Marshal.GetLastWin32Error());
+    }
+    /// Preserves the native target and error code when a window rejects input.
+    private static void RejectWindowInput(IntPtr target, uint message, int error) {
+        Console.Error.WriteLine("Window input rejected: hwnd={0}, message=0x{1:x}, win32={2}", target, message, error);
+        string reason;
+        switch (error) {
+            case 5: reason = "\u76ee\u6807\u7a97\u53e3\u7684\u6743\u9650\u9ad8\u4e8e Operit\uff0c\u8bf7\u5728\u7535\u8111\u7aef\u4ee5\u7ba1\u7406\u5458\u8eab\u4efd\u91cd\u542f Operit \u540e\u91cd\u65b0\u63a5\u7ba1\u3002"; break;
+            case 1400: reason = "\u76ee\u6807\u7a97\u53e3\u5df2\u5173\u95ed\u6216\u91cd\u5efa\uff0c\u8bf7\u91cd\u65b0\u9009\u62e9\u7a97\u53e3\u3002"; break;
+            case 1816: reason = "\u76ee\u6807\u7a97\u53e3\u7684\u8f93\u5165\u961f\u5217\u5df2\u6ee1\uff0c\u8bf7\u7b49\u5f85\u8be5\u5e94\u7528\u6062\u590d\u54cd\u5e94\u540e\u91cd\u65b0\u63a5\u7ba1\u3002"; break;
+            default: reason = "Windows \u62d2\u7edd\u4e86\u7a97\u53e3\u8f93\u5165\uff08\u9519\u8bef " + error + "\uff09\uff1a" + new System.ComponentModel.Win32Exception(error).Message; break;
+        }
+        throw new InvalidOperationException(reason + " [hwnd=" + target + ", win32=" + error + "]");
+    }
+    private static IntPtr validatedSurfaceWindow;
+    /// Checks the locked window's responsiveness and input privilege before accepting its batch.
+    public static void ValidateSurfaceWindow(IntPtr window) {
+        if (window == IntPtr.Zero || window == validatedSurfaceWindow) return;
+        UIntPtr result;
+        if (SendMessageTimeout(window, 0, IntPtr.Zero, IntPtr.Zero, 0x22, 500, out result) == IntPtr.Zero) {
+            int error = Marshal.GetLastWin32Error();
+            if (error == 0 || error == 1460)
+                throw new InvalidOperationException("\u76ee\u6807\u7a97\u53e3\u672a\u54cd\u5e94\uff0c\u8bf7\u7b49\u5f85\u8be5\u5e94\u7528\u6062\u590d\u540e\u91cd\u65b0\u63a5\u7ba1\u3002 [hwnd=" + window + "]");
+            RejectWindowInput(window, 0, error);
+        }
+        validatedSurfaceWindow = window;
     }
     /// Posts pointer events to the exact source HWND hierarchy without moving the user's cursor.
     public static void WindowMouse(IntPtr window, int x, int y, uint flags) {
-        var frame = Frame(window);
-        var screen = new POINT { x = frame[0] + x, y = frame[1] + y };
-        var target = pointerTarget != IntPtr.Zero && IsWindow(pointerTarget) ? pointerTarget : WindowTarget(window, x, y);
-        var local = screen;
-        if (!ScreenToClient(target, ref local)) throw new InvalidOperationException("Target input coordinates are unavailable");
-        if (local.x < short.MinValue || local.x > short.MaxValue || local.y < short.MinValue || local.y > short.MaxValue)
-            throw new InvalidOperationException("Target input coordinates exceed Windows message limits");
-        var position = new IntPtr((local.y & 0xffff) << 16 | (local.x & 0xffff));
-        uint message = flags == 2 ? 0x0201u : flags == 4 ? 0x0202u : 0x0200u;
-        if (flags == 2) pointerTarget = target;
-        if (!PostMessage(target, message, new IntPtr(flags == 4 ? 0 : pointerTarget == IntPtr.Zero ? 0 : 1), position))
-            throw new InvalidOperationException("Windows rejected input for the hosted source");
-        if (flags == 4) pointerTarget = IntPtr.Zero;
+        WindowPointer(window, SurfacePoint(Frame(window), x, y), flags == 2 ? "down" : flags == 4 ? "up" : "move", 0);
     }
     /// Posts a named key to the source thread's focused control while leaving user focus unchanged.
     public static void WindowKey(IntPtr window, ushort key) {
         var target = FocusedWindow(window);
-        int scan = (int)MapVirtualKey(key, 0) << 16;
-        if (!PostMessage(target, 0x0100, new IntPtr(key), new IntPtr(scan | 1)) ||
-            !PostMessage(target, 0x0101, new IntPtr(key), new IntPtr(unchecked((int)0xc0000001) | scan)))
-            throw new InvalidOperationException("Windows rejected the hosted key event");
+        int scan = (int)MapVirtualKey(key, 0);
+        PostWindowKey(target, key, scan, true, false);
+        PostWindowKey(target, key, scan, false, true);
     }
     /// Positions the pointer using the calling thread's desktop coordinate space.
     [DllImport("user32.dll", SetLastError = true)] public static extern bool SetCursorPos(int x, int y);
@@ -179,6 +220,194 @@ public static class OperitUiInput {
             new INPUT { type = 1, data = new INPUTDATA { keyboard = new KEYBDINPUT { key = key } } },
             new INPUT { type = 1, data = new INPUTDATA { keyboard = new KEYBDINPUT { key = key, flags = 2 } } }
         });
+    }
+    private static readonly HashSet<int> desktopKeys = new HashSet<int>();
+    private static readonly HashSet<int> desktopButtons = new HashSet<int>();
+    private struct HeldKey { public IntPtr root, target; public int key, scan; }
+    private static readonly Dictionary<int, HeldKey> windowKeys = new Dictionary<int, HeldKey>();
+    private static readonly uint[] mouseDown = { 0x0201, 0x0204, 0x0207 };
+    private static readonly uint[] mouseUp = { 0x0202, 0x0205, 0x0208 };
+    private static readonly int[] mouseMasks = { 1, 2, 16 };
+    private static readonly uint[] desktopDown = { 2, 8, 32 };
+    private static readonly uint[] desktopUp = { 4, 16, 64 };
+    private static IntPtr dragRoot, dragTarget;
+    private static int dragButtons, dragPosition;
+
+    /// Verifies that a message still belongs to the requested window hierarchy.
+    private static bool IsWindowTarget(IntPtr root, IntPtr target) {
+        return IsWindow(root) && IsWindow(target) && (root == target || IsChild(root, target));
+    }
+    /// Adds the held modifiers that Windows accepts on mouse messages.
+    private static int WindowModifiers(IntPtr window) {
+        int flags = 0;
+        foreach (var held in windowKeys) {
+            if (held.Value.root != window) continue;
+            if (held.Key == 225 || held.Key == 229) flags |= 4;
+            if (held.Key == 224 || held.Key == 228) flags |= 8;
+        }
+        return flags;
+    }
+    /// Keeps a drag on the child that received the button press.
+    private static void WindowPointer(IntPtr window, POINT screen, string phase, int button) {
+        bool dragging = dragButtons != 0;
+        if (dragging && (dragRoot != window || !IsWindowTarget(window, dragTarget)))
+            throw new InvalidOperationException("The window receiving the drag is unavailable");
+        if (phase == "up" && (dragButtons & mouseMasks[button]) == 0) return;
+        var target = dragging ? dragTarget : ClientWindowAt(window, screen);
+        if (target == IntPtr.Zero && phase == "move") return;
+        if (target == IntPtr.Zero)
+            throw new InvalidOperationException("\u5f53\u524d\u7a97\u53e3\u8f93\u5165\u4ec5\u652f\u6301\u5185\u5bb9\u533a\uff0c\u8be5\u4f4d\u7f6e\u4e0d\u5728\u53ef\u64cd\u4f5c\u7684\u5185\u5bb9\u533a\u5185\u3002 [hwnd=" + window + "]");
+        if (!ScreenToClient(target, ref screen)) throw new InvalidOperationException("Target input coordinates are unavailable");
+        int buttons = dragButtons;
+        uint message = 0x0200;
+        if (phase == "down") { buttons |= mouseMasks[button]; message = mouseDown[button]; }
+        if (phase == "up") { buttons &= ~mouseMasks[button]; message = mouseUp[button]; }
+        int position = MessagePoint(screen);
+        PostWindowInput(target, message, buttons | WindowModifiers(window), position);
+        dragRoot = buttons == 0 ? IntPtr.Zero : window;
+        dragTarget = buttons == 0 ? IntPtr.Zero : target;
+        dragPosition = position;
+        dragButtons = buttons;
+    }
+    /// Encodes scan, repeat and release bits for target-local keyboard messages.
+    private static void PostWindowKey(IntPtr target, int key, int scan, bool down, bool repeated) {
+        int data = 1 | (scan << 16);
+        if (repeated) data |= 1 << 30;
+        if (!down) data |= unchecked((int)0x80000000);
+        PostWindowInput(target, down ? 0x0100u : 0x0101u, key, data);
+    }
+    /// Maps physical USB keyboard usages independently of the viewer keyboard layout.
+    public static ushort SurfaceKeyCode(int usage) {
+        ushort[] letters = {0x1E,0x30,0x2E,0x20,0x12,0x21,0x22,0x23,0x17,0x24,0x25,0x26,0x32,0x31,0x18,0x19,0x10,0x13,0x1F,0x14,0x16,0x2F,0x11,0x2D,0x15,0x2C};
+        if (usage >= 4 && usage <= 29) return letters[usage - 4];
+        if (usage >= 30 && usage <= 38) return (ushort)(0x02 + usage - 30);
+        if (usage >= 58 && usage <= 67) return (ushort)(0x3B + usage - 58);
+        var codes = new Dictionary<int, ushort> { {39,0x0B},{40,0x1C},{41,0x01},{42,0x0E},{43,0x0F},{44,0x39},
+            {45,0x0C},{46,0x0D},{47,0x1A},{48,0x1B},{49,0x2B},{51,0x27},{52,0x28},{53,0x29},{54,0x33},{55,0x34},{56,0x35},{57,0x3A},
+            {68,0x57},{69,0x58},{70,0x137},{71,0x46},{72,0x45},
+            {73,0x152},{74,0x147},{75,0x149},{76,0x153},{77,0x14F},{78,0x151},{79,0x14D},{80,0x14B},{81,0x150},{82,0x148},
+            {83,0x45},{84,0x135},{85,0x37},{86,0x4A},{87,0x4E},{88,0x11C},{89,0x4F},{90,0x50},{91,0x51},{92,0x4B},{93,0x4C},{94,0x4D},{95,0x47},{96,0x48},{97,0x49},{98,0x52},{99,0x53},{100,0x56},
+            {224,0x1D},{225,0x2A},{226,0x38},{227,0x15B},{228,0x11D},{229,0x36},{230,0x138},{231,0x15C} };
+        ushort code;
+        if (!codes.TryGetValue(usage, out code)) throw new InvalidOperationException("Unsupported USB keyboard usage: " + usage);
+        return code;
+    }
+    /// Sends a key to the locked hierarchy or to the full desktop's physical input queue.
+    public static void SurfaceKey(IntPtr window, int usage, bool down) {
+        if (window != IntPtr.Zero) {
+            HeldKey held;
+            bool repeated = windowKeys.TryGetValue(usage, out held);
+            if (!repeated) {
+                if (!down) return;
+                var target = FocusedWindow(window);
+                uint process;
+                uint thread = GetWindowThreadProcessId(target, out process);
+                if (thread == 0 || !IsWindowTarget(window, target)) throw new InvalidOperationException("Target input focus is unavailable");
+                var scan = SurfaceKeyCode(usage);
+                uint nativeScan = (uint)(scan & 0xff) | ((scan & 0x100) != 0 ? 0xe000u : 0u);
+                int virtualKey = usage == 72 ? 0x13 : (int)MapVirtualKeyEx(nativeScan, 3, GetKeyboardLayout(thread));
+                if (virtualKey == 0) throw new InvalidOperationException("The keyboard layout has no mapping for this key");
+                held = new HeldKey { root = window, target = target, key = virtualKey, scan = scan };
+            }
+            if (held.root != window || !IsWindowTarget(window, held.target))
+                throw new InvalidOperationException("The window receiving the key is unavailable");
+            PostWindowKey(held.target, held.key, held.scan, down, repeated);
+            if (down) windowKeys[usage] = held; else windowKeys.Remove(usage);
+            return;
+        }
+        var key = SurfaceKeyCode(usage);
+        bool extended = (key & 0x100) != 0;
+        Send(new[] { new INPUT { type = 1, data = new INPUTDATA { keyboard = new KEYBDINPUT {
+            key = usage == 72 ? (ushort)0x13 : (ushort)0, scan = usage == 72 ? (ushort)0 : (ushort)(key & 0xFF),
+            flags = (usage == 72 ? 0u : 8u) | (down ? 0u : 2u) | (extended ? 1u : 0u) } } } });
+        if (down) desktopKeys.Add(usage); else desktopKeys.Remove(usage);
+    }
+    /// Delivers pointer transitions to the source HWND or the complete virtual desktop.
+    public static void SurfacePointer(IntPtr window, int x, int y, string phase, int button) {
+        if (window != IntPtr.Zero) {
+            WindowPointer(window, SurfacePoint(VideoFrame(window), x, y), phase, button);
+            return;
+        }
+        var desktop = SystemInformation.VirtualScreen;
+        var point = SurfacePoint(new[] { desktop.Left, desktop.Top, desktop.Width, desktop.Height }, x, y);
+        if (!SetCursorPos(point.x, point.y)) throw new InvalidOperationException("SetCursorPos failed");
+        if (phase == "down") { Mouse(desktopDown[button]); desktopButtons.Add(button); }
+        if (phase == "up") { Mouse(desktopUp[button]); desktopButtons.Remove(button); }
+    }
+    /// Delivers pixel-based wheel deltas with native wheel units.
+    public static void SurfaceScroll(IntPtr window, int x, int y, int dx, int dy) {
+        if (window != IntPtr.Zero) {
+            var screen = SurfacePoint(VideoFrame(window), x, y);
+            var target = ClientWindowAt(window, screen);
+            if (target == IntPtr.Zero) return;
+            int position = MessagePoint(screen);
+            int flags = WindowModifiers(window) | dragButtons;
+            if (dy != 0) PostWindowInput(target, 0x020a, (Math.Max(-32768, Math.Min(32767, -dy)) << 16) | flags, position);
+            if (dx != 0) PostWindowInput(target, 0x020e, (Math.Max(-32768, Math.Min(32767, dx)) << 16) | flags, position);
+            return;
+        }
+        SurfacePointer(window, x, y, "move", 0);
+        if (dy != 0) Send(new[] { new INPUT { type = 0, data = new INPUTDATA { mouse = new MOUSEINPUT { flags = 0x0800, mouseData = unchecked((uint)-dy) } } } });
+        if (dx != 0) Send(new[] { new INPUT { type = 0, data = new INPUTDATA { mouse = new MOUSEINPUT { flags = 0x1000, mouseData = unchecked((uint)dx) } } } });
+    }
+    /// Injects Unicode text without interpreting it as commands or shortcut syntax.
+    public static void SurfaceText(IntPtr window, string text) {
+        if (window != IntPtr.Zero) {
+            var target = FocusedWindow(window);
+            foreach (char value in text) PostWindowInput(target, 0x0102, value, 1);
+            return;
+        }
+        foreach (char value in text) {
+            Send(new[] {
+                new INPUT { type = 1, data = new INPUTDATA { keyboard = new KEYBDINPUT { scan = value, flags = 4 } } },
+                new INPUT { type = 1, data = new INPUTDATA { keyboard = new KEYBDINPUT { scan = value, flags = 6 } } }
+            });
+        }
+    }
+    /// Releases only keys and buttons that this provider pressed.
+    public static void ReleaseSurfaceInput() {
+        validatedSurfaceWindow = IntPtr.Zero;
+        foreach (var key in new List<int>(desktopKeys)) SurfaceKey(IntPtr.Zero, key, false);
+        foreach (var button in new List<int>(desktopButtons)) { Mouse(desktopUp[button]); desktopButtons.Remove(button); }
+        foreach (var usage in new List<int>(windowKeys.Keys)) {
+            var held = windowKeys[usage];
+            if (IsWindowTarget(held.root, held.target)) PostWindowKey(held.target, held.key, held.scan, false, true);
+            windowKeys.Remove(usage);
+        }
+        if (dragButtons != 0 && IsWindowTarget(dragRoot, dragTarget)) {
+            for (int i = 0; i < mouseMasks.Length; i++) {
+                if ((dragButtons & mouseMasks[i]) == 0) continue;
+                int remaining = dragButtons & ~mouseMasks[i];
+                PostWindowInput(dragTarget, mouseUp[i], remaining, dragPosition);
+                dragButtons = remaining;
+            }
+        }
+        dragButtons = 0;
+        dragRoot = dragTarget = IntPtr.Zero;
+    }
+    /// Captures directly into native JPEG encoding without a PNG encode/decode round trip.
+    public static string SurfaceFrame(IntPtr window, int maxWidth, long quality) {
+        var desktop = SystemInformation.VirtualScreen;
+        var frame = window == IntPtr.Zero ? new[] {desktop.Left,desktop.Top,desktop.Width,desktop.Height} : Frame(window);
+        if (frame[2] <= 0 || frame[3] <= 0) throw new InvalidOperationException("The surface has no drawable pixels");
+        using (var source = new Bitmap(frame[2], frame[3], PixelFormat.Format24bppRgb)) {
+            using (var graphics = Graphics.FromImage(source)) {
+                if (window == IntPtr.Zero) graphics.CopyFromScreen(frame[0], frame[1], 0, 0, source.Size);
+                else { var dc = graphics.GetHdc(); try { if (!PrintWindow(window, dc, 2)) throw new InvalidOperationException("Windows could not capture the requested window"); } finally { graphics.ReleaseHdc(dc); } }
+            }
+            int width = Math.Min(maxWidth, source.Width), height = Math.Max(1, (int)((long)source.Height * width / source.Width));
+            using (var scaled = new Bitmap(width, height, PixelFormat.Format24bppRgb))
+            using (var graphics = Graphics.FromImage(scaled))
+            using (var output = new System.IO.MemoryStream())
+            using (var parameters = new EncoderParameters(1)) {
+                graphics.DrawImage(source, 0, 0, width, height);
+                parameters.Param[0] = new EncoderParameter(System.Drawing.Imaging.Encoder.Quality, quality);
+                ImageCodecInfo codec = null; foreach (var item in ImageCodecInfo.GetImageEncoders()) if (item.MimeType == "image/jpeg") codec = item;
+                if (codec == null) throw new InvalidOperationException("Windows has no JPEG encoder");
+                scaled.Save(output, codec, parameters);
+                return "{\"width\":"+width+",\"height\":"+height+",\"sourceWidth\":"+frame[2]+",\"sourceHeight\":"+frame[3]+",\"jpegBase64\":\""+Convert.ToBase64String(output.ToArray())+"\"}";
+            }
+        }
     }
 }
 
@@ -491,8 +720,35 @@ public sealed class OperitPreviewShadow : Form {
 if ([OperitUiInput]::SetThreadDpiAwarenessContext([IntPtr](-4)) -eq [IntPtr]::Zero) {
     throw 'Windows could not enable physical desktop coordinates for UI automation'
 }
-$request = [Console]::In.ReadLine() | ConvertFrom-Json
+
+# Executes one explicit request without terminating a persistent provider.
+function Invoke-UiRequest($request) {
 $params = $request.parameters
+if ($request.operation -eq 'surface_capabilities') {
+    return '{"maxFps":120,"physicalKeyboard":true,"systemKeys":["ENTER","TAB","ESCAPE","BACKSPACE","DELETE","HOME","END","LEFT","UP","RIGHT","DOWN"],"textMode":"insert"}'
+}
+if ($request.operation -eq 'capture_surface' -or $request.operation -eq 'interact_surface') {
+    $target = if ($null -eq $params.target_window_id) { [IntPtr]::Zero } else { [IntPtr]([long]::Parse([string]$params.target_window_id)) }
+    if ($target -ne [IntPtr]::Zero -and (![OperitUiInput]::IsWindow($target) -or [OperitUiInput]::IsIconic($target))) { throw 'The requested window is unavailable or minimized' }
+    if ($request.operation -eq 'capture_surface') { return [OperitUiInput]::SurfaceFrame($target, $params.max_width, $params.quality) }
+    [OperitUiInput]::ValidateSurfaceWindow($target)
+    foreach ($event in $params.inputs) {
+        switch ($event.type) {
+            'pointer' { [OperitUiInput]::SurfacePointer($target, $event.x, $event.y, $event.phase, $event.button) }
+            'key' { [OperitUiInput]::SurfaceKey($target, $event.usage, $event.down) }
+            'scroll' { [OperitUiInput]::SurfaceScroll($target, $event.x, $event.y, $event.dx, $event.dy) }
+            'text' { [OperitUiInput]::SurfaceText($target, $event.text) }
+            'release' { [OperitUiInput]::ReleaseSurfaceInput() }
+            'action' {
+                $actionParams = $event.action.parameters
+                if ($target -ne [IntPtr]::Zero) { $actionParams | Add-Member window_id ([string]$params.target_window_id); $actionParams | Add-Member hosted_window $true }
+                $null = Invoke-UiRequest ([pscustomobject]@{operation=$event.action.operation;parameters=$actionParams})
+            }
+            default { throw 'Unknown device surface input' }
+        }
+    }
+    return '{}'
+}
 
 # Describes a native window without collecting its accessibility subtree.
 function Read-Window([IntPtr]$handle) {
@@ -511,7 +767,7 @@ function Read-Window([IntPtr]$handle) {
 if ($request.operation -eq 'list_windows') {
     $windows = @([OperitUiInput]::Windows() | Where-Object { [OperitUiInput]::GetProp($_, 'Operit.Automation.Preview') -eq [IntPtr]::Zero } | ForEach-Object { Read-Window $_ })
     ConvertTo-Json -InputObject $windows -Depth 5 -Compress
-    exit
+    return
 }
 $selected = $null -ne $params.window_id
 $desktop = [System.Windows.Forms.SystemInformation]::VirtualScreen
@@ -524,25 +780,25 @@ if ($request.operation -eq 'capture_screenshot' -and !$selected) {
         $bitmap.Save($stream, [System.Drawing.Imaging.ImageFormat]::Png)
         @{ pngBase64 = [Convert]::ToBase64String($stream.ToArray()) } | ConvertTo-Json -Compress
     } finally { $stream.Dispose(); $graphics.Dispose(); $bitmap.Dispose() }
-    exit
+    return
 }
 $handle = if ($null -ne $params.window_id) { [IntPtr]([long]::Parse([string]$params.window_id)) } else { [OperitUiInput]::GetForegroundWindow() }
 if ($handle -eq [IntPtr]::Zero -or ![OperitUiInput]::IsWindow($handle)) { throw 'The selected window no longer exists' }
 if ($request.operation -eq 'preview_window') {
     [Windows.Forms.Application]::Run([OperitWindowPreview]::new($handle))
-    exit
+    return
 }
 if ($request.operation -eq 'focus_window') {
     if ($params.hosted_window) {
         if ([OperitUiInput]::IsIconic($handle)) { $null = [OperitUiInput]::ShowWindow($handle, 4) }
         '{}'
-        exit
+        return
     }
     if ([OperitUiInput]::IsIconic($handle)) { $null = [OperitUiInput]::ShowWindow($handle, 9) }
     $null = [OperitUiInput]::SetForegroundWindow($handle)
     if ([OperitUiInput]::GetForegroundWindow() -ne $handle) { throw 'Windows denied foreground activation of the selected window' }
     '{}'
-    exit
+    return
 }
 if ($selected -and [OperitUiInput]::IsIconic($handle)) { throw 'Focus the minimized window before inspecting or operating it' }
 $frame = [OperitUiInput]::Frame($handle)
@@ -561,7 +817,7 @@ if ($request.operation -eq 'capture_screenshot') {
         $bitmap.Save($stream, [System.Drawing.Imaging.ImageFormat]::Png)
         @{ pngBase64 = [Convert]::ToBase64String($stream.ToArray()) } | ConvertTo-Json -Compress
     } finally { $stream.Dispose(); $graphics.Dispose(); $bitmap.Dispose() }
-    exit
+    return
 }
 $root = [System.Windows.Automation.AutomationElement]::FromHandle($handle)
 if ($null -eq $root) { throw 'The selected window has no accessible root' }
@@ -641,7 +897,7 @@ switch ($request.operation) {
         $process = Get-Process -Id $root.Current.ProcessId
         $page = @{ windowId = $handle.ToInt64().ToString(); packageName = $process.ProcessName; activityName = $root.Current.Name; scope = $(if ($selected) { 'window' } else { 'desktop' }); truncated = $false } | ConvertTo-Json -Compress
         $page.Substring(0, $page.Length - 1) + ',"uiElements":' + $node + '}'
-        exit
+        return
     }
     'tap' {
         if ($params.hosted_window) { Invoke-WindowTap $params.x $params.y }
@@ -679,3 +935,23 @@ switch ($request.operation) {
     default { throw "Unknown UI operation: $($request.operation)" }
 }
 '{}'
+
+}
+
+# Keeps native libraries loaded while each frame and input batch retains an explicit target.
+$request = [Console]::In.ReadLine() | ConvertFrom-Json
+if ($request.operation -eq 'surface_worker') {
+    while ($null -ne ($line = [Console]::In.ReadLine())) {
+        try {
+            $result = Invoke-UiRequest ($line | ConvertFrom-Json)
+            $value = if ($result -is [string]) { $result | ConvertFrom-Json } else { $result }
+            @{ result = $value } | ConvertTo-Json -Depth 12 -Compress
+        } catch {
+            $failure = $_.Exception.GetBaseException().Message
+            [OperitUiInput]::ReleaseSurfaceInput()
+            @{ error = $failure } | ConvertTo-Json -Compress
+        }
+        [Console]::Out.Flush()
+    }
+    [OperitUiInput]::ReleaseSurfaceInput()
+} else { Invoke-UiRequest $request }

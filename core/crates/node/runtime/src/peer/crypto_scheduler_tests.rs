@@ -44,7 +44,7 @@ impl HostRuntimeTaskSchedulerHost for RecordingScheduler {
         unreachable!()
     }
     fn waitForHostRuntimeDelay(&self, _: u64) -> HostRuntimeTurnFuture {
-        unreachable!()
+        Box::pin(std::future::pending())
     }
 }
 
@@ -252,6 +252,73 @@ async fn interrupted_fragmented_send_cannot_be_reused() {
     let failure = sender.sendEncodedBatch(vec![vec![7]]).await.unwrap_err();
     assert!(failure.message.contains("write was interrupted"));
     assert_eq!(raw.sent.lock().unwrap().len(), 1);
+}
+
+/// Exposes transport failures independently of authenticated envelope validation.
+struct FailedPeer {
+    endpoint: PeerEndpoint,
+    readFailure: bool,
+}
+
+#[async_trait::async_trait]
+impl PeerConnection for FailedPeer {
+    /// Supplies the fixture's authenticated endpoint.
+    fn source(&self) -> &PeerEndpoint { &self.endpoint }
+    /// Supplies the fixture's authenticated destination.
+    fn target(&self) -> &PeerEndpoint { &self.endpoint }
+    /// Exercises the common session layer above a TCP carrier.
+    fn transport(&self) -> PeerTransport { PeerTransport::Tcp }
+    /// Reports an I/O failure without accepting any ciphertext.
+    async fn send(&self, _: PeerMessage) -> Result<(), String> { Err("socket write failed".into()) }
+    /// Distinguishes a carrier read failure from a clean remote EOF.
+    async fn receive(&self) -> Result<Option<PeerMessage>, String> {
+        if self.readFailure { Err("socket read failed".into()) } else { Ok(None) }
+    }
+    /// Releases the fixture's carrier without additional asynchronous work.
+    async fn close(&self) {}
+}
+
+/// Transport shutdown releases pending operations and watches with a connection error.
+#[tokio::test]
+async fn carrier_shutdown_is_not_an_authentication_failure() {
+    for readFailure in [false, true] {
+        let raw = Arc::new(FailedPeer {
+            endpoint: PeerEndpoint { nodeId: "peer".into(), address: "memory".into() }, readFailure,
+        });
+        let encrypted = Channel::new(raw, &[7; 32], b"shutdown", true,
+            operit_peer_link::DEFAULT_MAX_PEER_MESSAGE_BYTES).unwrap();
+        let side = super::super::dispatch::InboundSide::new(
+            super::super::single_channel_tests::service(), "peer".into(), "pairing".into(),
+            super::super::dispatch::Authorization::Inbound);
+        let scheduler = Arc::new(RecordingScheduler::default());
+        let channel = MultiplexedChannel::start(encrypted, scheduler.clone(), side, || {}).unwrap();
+        let (pending, response) = oneshot::channel();
+        channel.pending.lock().unwrap().insert("call:waiting".into(), pending);
+        let (watch, mut events) = mpsc::unbounded_channel();
+        channel.watches.lock().unwrap().insert("watch:waiting".into(), watch);
+        channel.clone().readLoop(100).await;
+        let failure = response.await.unwrap().err().unwrap();
+        assert_eq!(failure.code, "PEER_CONNECTION_CLOSED");
+        assert_eq!(failure.message, if readFailure { "socket read failed" } else { "Authenticated channel closed by peer" });
+        assert!(channel.isFailed());
+        assert!(channel.pending.lock().unwrap().is_empty());
+        assert!(matches!(events.try_recv(), Err(mpsc::error::TryRecvError::Disconnected)));
+        assert!(channel.inboundRequests.lock().unwrap().is_none());
+        scheduler.tasks.lock().unwrap().clear();
+    }
+}
+
+/// A failed ciphertext write retains its I/O cause and never reports bad credentials.
+#[tokio::test]
+async fn carrier_write_failure_preserves_transport_provenance() {
+    let raw = Arc::new(FailedPeer {
+        endpoint: PeerEndpoint { nodeId: "peer".into(), address: "memory".into() }, readFailure: false,
+    });
+    let channel = Channel::new(raw, &[7; 32], b"write-failure", true,
+        operit_peer_link::DEFAULT_MAX_PEER_MESSAGE_BYTES).unwrap();
+    let failure = channel.send(MultiplexedChannel::control("probe".into(), "ping")).await.unwrap_err();
+    assert_eq!(failure.code, "PEER_SEND_FAILED");
+    assert_eq!(failure.message, "socket write failed");
 }
 
 /// Compact responses retain standard wire encoding and transfer their byte allocation.

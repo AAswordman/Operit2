@@ -15,6 +15,39 @@ use operit_store::{
 
 use std::sync::Arc;
 
+/// Prepares the same conversation directory on another device before its binding arrives.
+#[test]
+fn remote_output_preparation_preserves_directory_and_existing_files() {
+    let root = std::env::temp_dir().join(format!("operit-remote-outputs-{}", uuid::Uuid::new_v4()));
+    let source = Arc::new(NativeRuntimeStorageHost::new(
+        root.join("source/runtime"), root.join("source/workspaces"),
+    ));
+    let target = Arc::new(NativeRuntimeStorageHost::new(
+        root.join("target/runtime"), root.join("target/workspaces"),
+    ));
+    let outputs = ChatOutputStore::new(source);
+    let directory = outputs.bind("remote-terminal", 1793740800123, None).unwrap();
+    outputs.prepare("remote-terminal").unwrap();
+    let remote = ChatOutputStore::new(target.clone());
+    let storage = ChatOutputStore::storagePath(&directory).unwrap();
+    assert!(!target.exists(&storage).unwrap());
+
+    remote.prepareDirectory(&directory).unwrap();
+    assert!(target.exists(&format!("{storage}/.operit/sync.json")).unwrap());
+    assert!(remote.directory("remote-terminal").unwrap().is_none());
+    target.writeBytes(&format!("{storage}/report.txt"), b"keep output").unwrap();
+    let policy = br#"{"version":1,"exclude":["private/"]}"#;
+    target.writeBytes(&format!("{storage}/.operit/sync.json"), policy).unwrap();
+    remote.prepareDirectory(&directory).unwrap();
+    assert_eq!(target.readBytes(&format!("{storage}/report.txt")).unwrap(), b"keep output");
+    assert_eq!(target.readBytes(&format!("{storage}/.operit/sync.json")).unwrap(), policy);
+    assert!(!root.join("target/workspaces").exists());
+    for invalid in ["/operitapp/workspaces", "/operitapp/outputs/", "/operitapp/outputs/../other"] {
+        assert!(remote.prepareDirectory(invalid).is_err());
+    }
+    std::fs::remove_dir_all(root).unwrap();
+}
+
 fn draft(
     manager: &ChatHistoryManager,
     title: &str,

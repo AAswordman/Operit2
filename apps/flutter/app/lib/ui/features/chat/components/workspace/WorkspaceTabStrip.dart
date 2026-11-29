@@ -595,6 +595,8 @@ String _tabTitle(AppLocalizations l10n, WorkspaceTab tab) {
       return l10n.terminal;
     case WorkspaceTabKind.browser:
       return l10n.browser;
+    case WorkspaceTabKind.deviceSurface:
+      return '设备界面';
     case WorkspaceTabKind.webVisit:
       return 'visit_web';
     case WorkspaceTabKind.filePreview:

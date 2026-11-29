@@ -10,6 +10,8 @@ import android.os.ParcelFileDescriptor
 import android.os.SystemClock
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
+import android.graphics.Rect
+import app.operit.core.tools.system.MediaProjectionCaptureManager
 import android.util.Base64
 import java.io.ByteArrayOutputStream
 import app.operit.accessibility.IUiAutomationProvider
@@ -18,10 +20,11 @@ import java.util.concurrent.TimeUnit
 import org.json.JSONArray
 import org.json.JSONObject
 
-/** Adapts the in-repository accessibility companion to the platform-neutral UI Host. */
+/** Selects the authorized Android UI provider behind the platform-neutral Host. */
 internal class AndroidUiAutomation(
     private val context: Context,
     private val uiServer: AndroidUiServer,
+    private val projection: () -> MediaProjectionCaptureManager,
     private val capturePrimary: () -> ByteArray,
 ) {
     private val lock = Any()
@@ -29,15 +32,19 @@ internal class AndroidUiAutomation(
     private var connection: ProviderConnection? = null
     private var released = false
     private var selectedWindowId: String? = null
+    private var manualControl: String? = null
+    @Volatile private var manualPrivileged: Boolean? = null
+    private val videoLock = Any()
+    private var videoProjection: MediaProjectionCaptureManager? = null
+    private var displayVideo: AndroidDisplayVideo? = null
 
     /** Confirms that Android exposed the launched application on the exact hosted display. */
     fun launch(component: String) = synchronized(operationLock) {
-        val provider = requireProvider()
         val window = uiServer.launch(component)
         val deadline = SystemClock.uptimeMillis() + 6000
         try {
             while (true) {
-                val windows = readResponse(provider, JSONObject().put("operation", "list_windows").put("parameters", JSONObject()))
+                val windows = readProviderResponse(JSONObject().put("operation", "list_windows").put("parameters", JSONObject()))
                     .getJSONArray("windows").objects()
                 if (windows.any { it.getInt("displayId") == window.getInt("displayId") &&
                         it.getString("packageName") == window.getString("packageName") }) return@synchronized
@@ -92,7 +99,7 @@ internal class AndroidUiAutomation(
             return synchronized(lock) {
                 check(!released && connection === binding) { "UI automation owner has been released" }
                 val service = binding.service ?: error("Operit2 Accessibility rejected the connection")
-                check(service.protocolVersion == 3) { "Update Operit2 Accessibility through the UI automation grant action" }
+                check(service.protocolVersion == 4) { "Update Operit2 Accessibility through the UI automation grant action" }
                 service
             }
         } catch (error: Exception) {
@@ -104,21 +111,106 @@ internal class AndroidUiAutomation(
     }
 
     /** Reads the full streamed response and preserves native provider failures. */
-    fun execute(request: JSONObject): JSONObject = synchronized(operationLock) {
+    fun execute(request: JSONObject): JSONObject {
+        if (request.getString("operation") == "next_surface_video") {
+            val id = request.getJSONObject("parameters").getString("session_id")
+            val owners = synchronized(videoLock) { Pair(displayVideo, videoProjection) }
+            return owners.first?.next(id) ?: checkNotNull(owners.second) { "Video session has ended" }.nextVideo(id)
+        }
+        if (request.getString("operation") in setOf("open_surface_video", "update_surface_video", "close_surface_video")) {
+            return executeVideo(request)
+        }
+        if (request.getString("operation") == "capture_surface") return executeSurfaceRequest(request)
+        return executeOperation(request)
+    }
+
+    /** Routes native video work independently from accessibility input and AI selection locks. */
+    private fun executeVideo(request: JSONObject): JSONObject = synchronized(videoLock) {
+        val params = request.getJSONObject("parameters")
+        when (request.getString("operation")) {
+            "open_surface_video" -> {
+                check(videoProjection?.hasActiveVideo() != true && displayVideo?.active != true) { "Another page streams this Android device" }
+                displayVideo = null
+                val target = if (params.isNull("target_window_id")) null else params.getString("target_window_id")
+                val hosted = target?.let { id -> uiServer.windows().objects().singleOrNull { it.getString("windowId") == id } }
+                if (hosted != null) {
+                    val video = AndroidDisplayVideo(context, uiServer, hosted, params.getJSONObject("config"))
+                    displayVideo = video
+                    video.description()
+                } else {
+                    val bounds = target?.let { id ->
+                        val frame = readProviderResponse(JSONObject().put("operation", "get_window_frame")
+                            .put("parameters", JSONObject().put("window_id", id)))
+                        Rect(frame.getInt("left"), frame.getInt("top"), frame.getInt("left") + frame.getInt("width"),
+                            frame.getInt("top") + frame.getInt("height"))
+                    }
+                    val manager = projection()
+                    val session = manager.openVideo(bounds, params.getJSONObject("config"))
+                    videoProjection = manager
+                    session
+                }
+            }
+            "update_surface_video" -> {
+                val id = params.getString("session_id"); val feedback = params.getJSONObject("feedback")
+                val display = displayVideo
+                if (display != null) display.update(id, feedback)
+                else checkNotNull(videoProjection) { "Video session has ended" }.updateVideo(id, feedback)
+                JSONObject()
+            }
+            "close_surface_video" -> {
+                val id = params.getString("session_id")
+                if (displayVideo != null) {
+                    if (displayVideo?.id == id) { displayVideo?.close(); displayVideo = null }
+                } else { videoProjection?.closeVideo(id); videoProjection = null }
+                JSONObject()
+            }
+            else -> error("Unknown native video operation")
+        }
+    }
+
+    /** Serializes selection, control acquisition and input without holding capture behind input. */
+    private fun executeOperation(request: JSONObject): JSONObject = synchronized(operationLock) {
         val operation = request.getString("operation")
         val parameters = JSONObject(request.getJSONObject("parameters").toString())
+        if (operation == "surface_capabilities") {
+            check(Build.VERSION.SDK_INT >= 30) { "Remote device capture requires Android 11 or later" }
+            return@synchronized JSONObject().put("maxFps", 60).put("physicalKeyboard", uiServer.isAuthorized())
+                .put("systemKeys", JSONArray(listOf("BACK", "HOME", "RECENTS", "ENTER", "BACKSPACE", "DELETE", "LEFT", "RIGHT", "NOTIFICATIONS", "QUICK_SETTINGS"))).put("textMode", "insert")
+        }
+        if (operation == "begin_surface_control") {
+            check(manualControl == null) { "Another page already controls this device" }
+            val privileged = uiServer.isAuthorized()
+            readSelectedProvider(JSONObject().put("operation", "release_surface_input").put("parameters", JSONObject()), privileged)
+            manualPrivileged = privileged
+            manualControl = java.util.UUID.randomUUID().toString()
+            return@synchronized JSONObject().put("controlId", manualControl)
+        }
+        if (operation == "end_surface_control") {
+            if (manualControl != parameters.getString("control_id")) return@synchronized JSONObject()
+            try { readProviderResponse(JSONObject().put("operation", "release_surface_input").put("parameters", JSONObject())) }
+            finally { manualControl = null; manualPrivileged = null }
+            return@synchronized JSONObject()
+        }
+        if (operation == "capture_surface" || operation == "interact_surface") {
+            if (operation == "interact_surface") {
+                check(manualControl != null && manualControl == parameters.getString("control_id")) { "This manual control lease has ended" }
+            }
+            return@synchronized executeSurfaceRequest(request)
+        }
+        if (manualControl != null && operation !in setOf("list_windows", "get_page_info", "capture_screenshot")) {
+            error("A user is controlling this device; release manual control before UI automation continues")
+        }
         if (operation == "focus_window" && !parameters.has("window_id")) {
             if (parameters.optBoolean("close_windows", false)) uiServer.closeWindows()
             selectedWindowId = null
             return@synchronized JSONObject()
         }
-        if (operation == "capture_screenshot" && selectedWindowId == null) {
+        if (operation == "capture_screenshot" && selectedWindowId == null && !uiServer.isAuthorized()) {
             return@synchronized JSONObject().put("pngBase64", Base64.encodeToString(capturePrimary(), Base64.NO_WRAP))
         }
-        val provider = requireProvider()
         val hosted = uiServer.windows().objects().associateBy { it.getInt("displayId") }
         if (operation == "list_windows") {
-            val result = readResponse(provider, request)
+            val result = readProviderResponse(request)
             val native = result.getJSONArray("windows").objects()
             val windows = JSONArray()
             val chromeIds = hosted.values.map { it.getString("chromeWindowId") }.toSet()
@@ -141,7 +233,7 @@ internal class AndroidUiAutomation(
         }
         val targetId = parameters.optString("window_id").takeIf { it.isNotEmpty() }
         if (operation == "capture_screenshot" && Build.VERSION.SDK_INT < 30) {
-            val frame = readResponse(provider, JSONObject().put("operation", "get_window_frame").put("parameters", parameters))
+            val frame = readProviderResponse(JSONObject().put("operation", "get_window_frame").put("parameters", parameters))
             val bytes = capturePrimary()
             val bitmap = checkNotNull(BitmapFactory.decodeByteArray(bytes, 0, bytes.size)) { "Android returned an invalid primary screenshot" }
             try {
@@ -156,11 +248,10 @@ internal class AndroidUiAutomation(
         val virtual = hosted.values.singleOrNull { it.getString("windowId") == targetId }
         if (virtual != null) {
             val displayId = virtual.getInt("displayId")
-            if (operation == "press_key") return@synchronized uiServer.control("key", virtual.getString("windowId"), parameters.getString("key_code"))
             parameters.remove("window_id")
             parameters.put("display_id", displayId)
         }
-        val result = readResponse(provider, JSONObject().put("operation", operation).put("parameters", parameters))
+        val result = readProviderResponse(JSONObject().put("operation", operation).put("parameters", parameters))
         if (operation == "focus_window") selectedWindowId = checkNotNull(targetId)
         if (virtual != null && operation == "get_page_info") result.put("windowId", targetId)
         if (operation == "get_page_info" && targetId != null) selectedWindowId = targetId
@@ -168,8 +259,31 @@ internal class AndroidUiAutomation(
         result
     }
 
+    /** Resolves explicit native/virtual targets without reading or mutating the AI selection. */
+    private fun executeSurfaceRequest(request: JSONObject): JSONObject {
+        val parameters = request.getJSONObject("parameters")
+        val target = if (parameters.isNull("target_window_id")) null else parameters.getString("target_window_id")
+        val mapped = JSONObject(parameters.toString()).apply {
+            remove("target_window_id")
+            if (target != null) {
+                val hosted = uiServer.windows().objects().singleOrNull { it.getString("windowId") == target }
+                if (hosted != null) put("display_id", hosted.getInt("displayId")) else put("window_id", target)
+            }
+        }
+        return readProviderResponse(JSONObject().put("operation", request.getString("operation")).put("parameters", mapped))
+    }
+
     /** Iterates Android's JSON arrays without leaking platform metadata into shared contracts. */
     private fun JSONArray.objects(): List<JSONObject> = List(length()) { getJSONObject(it) }
+
+    /** Selects one authorized provider before dispatch; a failed privileged call stays an error. */
+    private fun readProviderResponse(request: JSONObject): JSONObject =
+        readSelectedProvider(request, manualPrivileged ?: uiServer.isAuthorized())
+
+    /** Keeps one manual lease on its selected backend and propagates its failures. */
+    private fun readSelectedProvider(request: JSONObject, privileged: Boolean): JSONObject =
+        if (privileged) uiServer.executeAutomation(request)
+        else readResponse(requireProvider(), request)
 
     /** Reads a response from a specific binding without reconnecting mid-operation. */
     private fun readResponse(provider: IUiAutomationProvider, request: JSONObject): JSONObject {
@@ -182,9 +296,15 @@ internal class AndroidUiAutomation(
     }
 
     /** Releases only the binding owned by this adapter. */
-    fun release() = synchronized(lock) {
-        released = true
-        connection?.let { context.unbindService(it); it.service = null; it.ready.countDown() }
-        connection = null
+    fun release() {
+        synchronized(videoLock) {
+            try { displayVideo?.close() }
+            finally { displayVideo = null; videoProjection?.release(); videoProjection = null }
+        }
+        synchronized(lock) {
+            released = true
+            connection?.let { context.unbindService(it); it.service = null; it.ready.countDown() }
+            connection = null
+        }
     }
 }

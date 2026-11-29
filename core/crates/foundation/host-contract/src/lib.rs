@@ -909,7 +909,7 @@ fn androidOnboardingRequirements() -> Vec<HostOnboardingRequirement> {
         HostOnboardingRequirement {
             id: "android.accessibility".to_string(),
             title: "UI 自动化".to_string(),
-            description: "可选。点击授予以安装内置的 UI 自动化配套包，再到系统无障碍设置中启用 Operit2 Accessibility。"
+            description: "可选。Android 11 及以上可使用已授权的 Shizuku 或 Root UI server，无需启用无障碍服务。使用无障碍方式时，点击授予安装配套包并在系统设置中启用。"
                 .to_string(),
             capabilityIds: vec![],
             isRequired: false,

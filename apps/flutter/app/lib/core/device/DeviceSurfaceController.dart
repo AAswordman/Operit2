@@ -1,0 +1,538 @@
+// ignore_for_file: file_names
+import 'dart:async';
+import 'dart:collection';
+import 'dart:convert';
+import 'package:flutter/foundation.dart';
+import 'package:fvp/fvp.dart';
+import '../bridge/ProxyCoreRuntimeBridge.dart';
+import '../link/CoreLinkProtocol.dart';
+import '../logging/ClientLogger.dart';
+import '../proxy/generated/CoreProxyClients.g.dart';
+import '../proxy/generated/CoreProxyModels.g.dart';
+
+/// Owns the video and manual input for one explicit target at a time.
+class DeviceSurfaceController extends ChangeNotifier {
+  /// Binds calls to the artifact owner and starts with the chosen desktop or window.
+  DeviceSurfaceController({
+    required this.nodeId,
+    required String? windowId,
+    GeneratedCoreProxyClients clients = const GeneratedCoreProxyClients(
+      ProxyCoreRuntimeBridge(),
+    ),
+    FvpLiveVideo Function()? createPresenter,
+  }) : _windowId = windowId,
+       _service = clients.servicesRuntimeDeviceSurfaceService,
+       _createPresenter = createPresenter ?? FvpLiveVideo.new;
+
+  final String? nodeId;
+  String? _windowId;
+  String? get windowId => _windowId;
+  final GeneratedServicesRuntimeDeviceSurfaceServiceCoreProxy _service;
+  final FvpLiveVideo Function() _createPresenter;
+  FvpLiveVideo? presenter;
+  RuntimeDeviceSurfaceCapabilities? capabilities;
+  int sourceWidth = 0, sourceHeight = 0;
+  int maxWidth = 1600, maxFps = 30, bandwidthKbps = 4000;
+  int _effectiveFps = 30, _effectiveBitrateKbps = 4000;
+  String? error;
+  String? controlError;
+  bool _interactive = true,
+      switchingWindow = false,
+      _paused = true,
+      _disposed = false,
+      _capturing = false;
+  Timer? _inputTimer;
+  StreamIterator<RuntimeDeviceVideoEvent>? _video;
+  VoidCallback? _sendVideoFeedback;
+  int _generation = 0;
+  StreamController<String>? _input;
+  Future<void>? _controlCompletion;
+  int _inputBatch = 0;
+  final Stopwatch _motionLog = Stopwatch();
+  String? _rejectedInputReason;
+
+  /// Identifies the owner and capture target consistently in input diagnostics.
+  String get _inputTarget =>
+      'node=${nodeId ?? "local"} window=${windowId ?? "desktop"}';
+
+  /// Indicates that the generated input channel is listening for this target.
+  bool get controlling => _input?.hasListener == true;
+
+  /// Indicates that the viewer is waiting for the input channel to open.
+  bool get connectingControl => _input != null && !controlling;
+
+  /// Prevents another takeover until the previous reverse stream has completed cleanup.
+  bool get releasingControl => _input == null && _controlCompletion != null;
+  final Queue<Map<String, Object?>> _ordered = Queue();
+  Map<String, Object?>? _move;
+
+  /// Allows short focus changes to release pressed input without restarting video.
+  void setInteractive(bool interactive) {
+    if (_disposed || _interactive == interactive) return;
+    _interactive = interactive;
+    if (!interactive) releaseInput();
+  }
+
+  /// Changes the window only after the old target has returned its input lease.
+  Future<bool> switchWindow(String? windowId) async {
+    if (_disposed || switchingWindow || _windowId == windowId) return false;
+    switchingWindow = true;
+    ++_generation;
+    _cancelVideo();
+    presenter = null;
+    notifyListeners();
+    await stopControl();
+    if (_disposed) return false;
+    _windowId = windowId;
+    error = null;
+    controlError = null;
+    switchingWindow = false;
+    unawaited(_capture());
+    notifyListeners();
+    return true;
+  }
+
+  /// Stops invisible capture and returns manual input ownership to automation.
+  void setActive(bool active) {
+    if (_disposed || _paused == !active) return;
+    _paused = !active;
+    ++_generation;
+    _cancelVideo();
+    if (_paused) {
+      unawaited(stopControl());
+    } else if (error == null) {
+      unawaited(_capture());
+    }
+    notifyListeners();
+  }
+
+  /// Restarts only after an explicit retry following a route or provider failure.
+  void retry() {
+    error = null;
+    ++_generation;
+    _cancelVideo();
+    if (!_paused) unawaited(_capture());
+    notifyListeners();
+  }
+
+  /// Reopens the negotiated resolution while applying rate changes to the running encoder.
+  void applyVideoSettings({required int previousWidth}) {
+    if (maxWidth != previousWidth) {
+      ++_generation;
+      _cancelVideo();
+      if (!_paused) unawaited(_capture());
+    }
+    _effectiveFps = maxFps;
+    _effectiveBitrateKbps = bandwidthKbps;
+    _sendVideoFeedback?.call();
+    notifyListeners();
+  }
+
+  /// Propagates asynchronous hardware decoder failures and releases manual input ownership.
+  void _decoderChanged() {
+    if (_disposed) return;
+    if (presenter?.error != null) {
+      error = presenter!.error;
+      _cancelVideo();
+      unawaited(stopControl());
+    }
+    notifyListeners();
+  }
+
+  /// Cancels a static or stalled Watch immediately, without waiting for another frame.
+  void _cancelVideo() {
+    final video = _video;
+    _video = null;
+    if (video != null) unawaited(video.cancel());
+  }
+
+  /// Collects continuously pushed access units with independent, coalesced decoder feedback.
+  Future<void> _capture() async {
+    if (_disposed || _paused || switchingWindow || _capturing || error != null)
+      return;
+    _capturing = true;
+    final generation = _generation;
+    FvpLiveVideo? renderer;
+    StreamIterator<RuntimeDeviceVideoEvent>? video;
+    StreamController<RuntimeDeviceVideoFeedback>? feedback;
+    Future<void>? feedbackCompletion;
+    Timer? feedbackTimer;
+    final pending = Queue<({int sequence, int ticket})>();
+    var submitted = 0, retired = 0;
+    int? epoch;
+    var waitingForKey = true;
+    bool active() =>
+        !_disposed && !_paused && generation == _generation && error == null;
+    try {
+      capabilities ??= await _service.deviceSurfaceCapabilities(
+        targetNodeId: nodeId,
+      );
+      if (!active()) return;
+      _effectiveFps = maxFps;
+      _effectiveBitrateKbps = bandwidthKbps;
+      video = StreamIterator(
+        _service.watchDeviceVideo(
+          windowId: windowId,
+          maxWidth: maxWidth,
+          fps: _effectiveFps,
+          bitrateKbps: _effectiveBitrateKbps,
+          targetNodeId: nodeId,
+        ),
+      );
+      _video = video;
+      while (active() && await video.moveNext()) {
+        if (!active()) break;
+        final event = video.current;
+        switch (event.kind) {
+          case 'opened':
+            if (renderer != null)
+              throw StateError('Duplicate video open notification');
+            final session = event.session!;
+            final native = _createPresenter();
+            renderer = native;
+            native.addListener(_decoderChanged);
+            await native.open(
+              codec: session.codec,
+              width: session.width,
+              height: session.height,
+            );
+            if (native.error != null) throw StateError(native.error!);
+            if (!active()) break;
+            sourceWidth = session.sourceWidth;
+            sourceHeight = session.sourceHeight;
+            presenter = native;
+            final clock = Stopwatch()..start();
+            var lastSent = -1000,
+                lastRetired = -1,
+                lastKey = false,
+                lastFps = 0,
+                lastBitrate = 0;
+            final updates = StreamController<RuntimeDeviceVideoFeedback>();
+            feedback = updates;
+
+            /// Emits only the latest progress while the reverse-stream writer has capacity.
+            void sendFeedback() {
+              if (!active() ||
+                  updates.isClosed ||
+                  !updates.hasListener ||
+                  updates.isPaused)
+                return;
+              final int consumed;
+              try {
+                consumed = native.retiredPackets;
+              } catch (failure) {
+                error = '$failure';
+                _cancelVideo();
+                unawaited(stopControl());
+                notifyListeners();
+                return;
+              }
+              while (pending.isNotEmpty &&
+                  (pending.first.ticket == 0 ||
+                      pending.first.ticket <= consumed)) {
+                retired = pending.removeFirst().sequence;
+              }
+              final needsKey = waitingForKey || native.needsKeyFrame;
+              if (retired == lastRetired &&
+                  needsKey == lastKey &&
+                  _effectiveFps == lastFps &&
+                  _effectiveBitrateKbps == lastBitrate &&
+                  clock.elapsedMilliseconds - lastSent < 1000)
+                return;
+              lastRetired = retired;
+              lastKey = needsKey;
+              lastFps = _effectiveFps;
+              lastBitrate = _effectiveBitrateKbps;
+              lastSent = clock.elapsedMilliseconds;
+              updates.add(
+                RuntimeDeviceVideoFeedback(
+                  ready: true,
+                  retiredSequence: retired,
+                  requestKeyFrame: needsKey,
+                  fps: lastFps,
+                  bitrateKbps: lastBitrate,
+                ),
+              );
+            }
+            updates.onListen = () => scheduleMicrotask(sendFeedback);
+            updates.onResume = () => scheduleMicrotask(sendFeedback);
+            _sendVideoFeedback = sendFeedback;
+            feedbackCompletion = _service
+                .submitDeviceVideoFeedback(
+                  sessionId: session.sessionId,
+                  feedbackToken: event.feedbackToken!,
+                  feedback: updates.stream,
+                  targetNodeId: nodeId,
+                )
+                .catchError((Object failure, StackTrace stack) {
+                  if (active()) {
+                    error = '$failure';
+                    _cancelVideo();
+                    unawaited(stopControl());
+                  }
+                });
+            feedbackTimer = Timer.periodic(
+              const Duration(milliseconds: 33),
+              (_) => sendFeedback(),
+            );
+            notifyListeners();
+          case 'packet':
+            final native = renderer;
+            if (native == null || feedback == null)
+              throw StateError('Video arrived before decoder readiness');
+            if (epoch != event.epoch) {
+              if (epoch != null) native.reset();
+              epoch = event.epoch;
+              waitingForKey = true;
+            }
+            final packet = event.packet!;
+            if (waitingForKey && !packet.keyFrame) {
+              pending.add((sequence: packet.sequence, ticket: 0));
+            } else {
+              native.append(
+                packet.data,
+                ptsUs: packet.ptsUs,
+                keyFrame: packet.keyFrame,
+              );
+              pending.add((sequence: packet.sequence, ticket: ++submitted));
+              waitingForKey = false;
+              if (sourceWidth != event.sourceWidth ||
+                  sourceHeight != event.sourceHeight) {
+                sourceWidth = event.sourceWidth;
+                sourceHeight = event.sourceHeight;
+                notifyListeners();
+              }
+            }
+            _effectiveFps = maxFps.clamp(
+              1,
+              event.thermalStatus >= 4
+                  ? 8
+                  : event.thermalStatus >= 3
+                  ? 15
+                  : maxFps,
+            );
+          case 'failed':
+            throw StateError(event.error ?? 'Device video failed');
+          default:
+            throw StateError('Unknown video notification: ${event.kind}');
+        }
+      }
+      if (active()) throw StateError('Device video subscription ended');
+    } catch (failure) {
+      if (active()) error = '$failure';
+      if (!_disposed && generation == _generation && error != null) {
+        unawaited(stopControl());
+        notifyListeners();
+      }
+    } finally {
+      feedbackTimer?.cancel();
+      _sendVideoFeedback = null;
+      if (identical(_video, video)) {
+        _video = null;
+        await video?.cancel();
+      }
+      if (feedback != null) unawaited(feedback.close());
+      if (identical(presenter, renderer)) presenter = null;
+      if (renderer != null) {
+        renderer.removeListener(_decoderChanged);
+        try {
+          await renderer.close();
+        } catch (failure) {
+          if (!_disposed) error = '释放视频解码器失败：$failure';
+        } finally {
+          renderer.dispose();
+        }
+      }
+      _capturing = false;
+      if (!_disposed && !_paused && !switchingWindow && error == null)
+        unawaited(_capture());
+      if (!_disposed) notifyListeners();
+      // A draining feedback writer must not hold the local decoder or prevent a new target.
+      await feedbackCompletion;
+    }
+  }
+
+  /// Opens one ordered input stream; the owner Host grants exclusive manual control.
+  void startControl() {
+    if (_disposed ||
+        !_interactive ||
+        switchingWindow ||
+        _controlCompletion != null ||
+        _paused ||
+        error != null) {
+      ClientLogger.w(
+        'Takeover ignored $_inputTarget interactive=$_interactive paused=$_paused '
+        'switching=$switchingWindow pending=${_controlCompletion != null} error=$error',
+        tag: 'DeviceSurface',
+      );
+      return;
+    }
+    ClientLogger.i('Opening input $_inputTarget', tag: 'DeviceSurface');
+    _inputBatch = 0;
+    _motionLog.reset();
+    _rejectedInputReason = null;
+    late final StreamController<String> input;
+    input = StreamController<String>(
+      onListen: () => scheduleMicrotask(() {
+        if (_disposed || !identical(_input, input)) return;
+        ClientLogger.i(
+          'Input channel listening $_inputTarget',
+          tag: 'DeviceSurface',
+        );
+        notifyListeners();
+      }),
+      onResume: _flush,
+    );
+    _input = input;
+    controlError = null;
+    _controlCompletion = _service
+        .submitDeviceInputs(
+          windowId: windowId,
+          batches: input.stream,
+          targetNodeId: nodeId,
+        )
+        .catchError((Object failure, StackTrace stack) {
+          if (!_disposed) {
+            ClientLogger.e(
+              'Device input stream failed $_inputTarget batch=$_inputBatch',
+              tag: 'DeviceSurface',
+              error: failure,
+              stackTrace: stack,
+            );
+            controlError = failure is CoreLinkError
+                ? failure.message
+                : '$failure';
+          }
+        })
+        .whenComplete(() {
+          ClientLogger.i(
+            'Input channel closed $_inputTarget batch=$_inputBatch',
+            tag: 'DeviceSurface',
+          );
+          _controlCompletion = null;
+          _detachInput();
+          if (!_disposed) notifyListeners();
+        });
+    notifyListeners();
+  }
+
+  /// Closes the caller-owned stream and waits for the owner to release held input.
+  Future<void> stopControl() async {
+    if (_detachInput() && !_disposed) notifyListeners();
+    await _controlCompletion;
+  }
+
+  /// Clears the pending inputs and closes the stream exactly once.
+  bool _detachInput() {
+    final input = _input;
+    if (input == null) return false;
+    _input = null;
+    _inputTimer?.cancel();
+    _inputTimer = null;
+    _ordered.clear();
+    _move = null;
+    unawaited(input.close());
+    return true;
+  }
+
+  /// Explains an attempted interaction that cannot enter the input channel.
+  bool checkInputReady() {
+    if (_disposed) return false;
+    if (controlling && _interactive) {
+      _rejectedInputReason = null;
+      return true;
+    }
+    final reason = !_interactive
+        ? '远控页面当前未激活，请返回画面后操作。'
+        : connectingControl
+        ? '正在连接控制，请稍候。'
+        : releasingControl
+        ? '正在释放上一次控制，请稍候重新接管。'
+        : controlError ?? '当前仅查看，请在远控菜单中接管控制。';
+    if (_rejectedInputReason != reason) {
+      _rejectedInputReason = reason;
+      ClientLogger.w(
+        'Input ignored $_inputTarget reason=$reason',
+        tag: 'DeviceSurface',
+      );
+    }
+    return false;
+  }
+
+  /// Coalesces motion while preserving every button and key transition in order.
+  void send(Map<String, Object?> event) {
+    if (!controlling || (!_interactive && event['type'] != 'release')) {
+      if (event['type'] != 'release') checkInputReady();
+      return;
+    }
+    if (event['type'] == 'pointer' && event['phase'] == 'move') {
+      _move = event;
+    } else {
+      if (_move != null) {
+        _ordered.add(_move!);
+        _move = null;
+      }
+      _ordered.add(event);
+    }
+    if (_ordered.length > 120) {
+      controlError = '输入通道阻塞，已释放控制。';
+      unawaited(stopControl());
+      return;
+    }
+    _inputTimer ??= Timer(const Duration(milliseconds: 8), () {
+      _inputTimer = null;
+      _flush();
+    });
+  }
+
+  /// Sends bounded batches only while the generated reverse stream accepts input.
+  void _flush() {
+    final input = _input;
+    if (input == null ||
+        input.isPaused ||
+        input.isClosed ||
+        !input.hasListener) {
+      return;
+    }
+    final events = <Map<String, Object?>>[];
+    while (_ordered.isNotEmpty && events.length < 120) {
+      events.add(_ordered.removeFirst());
+    }
+    if (_move != null) {
+      events.add(_move!);
+      _move = null;
+    }
+    if (events.isNotEmpty) {
+      ++_inputBatch;
+      final transitions = events.any(
+        (event) => event['type'] != 'pointer' || event['phase'] != 'move',
+      );
+      if (transitions ||
+          !_motionLog.isRunning ||
+          _motionLog.elapsedMilliseconds >= 1000) {
+        ClientLogger.i(
+          'Sending input $_inputTarget batch=$_inputBatch events=${events.length} '
+          'kinds=${events.map((event) => event['type'] == 'pointer' ? 'pointer:${event['phase']}' : event['type']).join(",")}',
+          tag: 'DeviceSurface',
+        );
+        _motionLog
+          ..reset()
+          ..start();
+      }
+      input.add(jsonEncode(events));
+    }
+  }
+
+  /// Releases held local modifiers when focus leaves the remote surface.
+  void releaseInput() => send({'type': 'release'});
+
+  /// Disposes only this viewer connection, leaving source windows and applications running.
+  @override
+  void dispose() {
+    _disposed = true;
+    ++_generation;
+    _cancelVideo();
+    unawaited(stopControl());
+    super.dispose();
+  }
+}

@@ -48,7 +48,7 @@ final class DisplayInput {
     }
 
     /** Rejects failed injection instead of redirecting events onto another display. */
-    private void send(InputEvent event, int displayId) throws Exception {
+    void send(InputEvent event, int displayId) throws Exception {
         setDisplay.invoke(event, displayId);
         if (!Boolean.TRUE.equals(inject.invoke(manager, event, 0))) {
             throw new IllegalStateException("Android rejected input for display " + displayId);

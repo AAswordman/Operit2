@@ -10,6 +10,7 @@
 #include <mdk/Player.h>
 #include <iostream>
 #include <unordered_map>
+#include "live_decoder_oh.h"
 
 using namespace std;
 
@@ -22,6 +23,7 @@ public:
     int width = 0;
     int height = 0;
     OHNativeWindow* window = nullptr;
+    int64_t liveHandle = 0;
 };
 
 static unordered_map<int64_t, shared_ptr<TexturePlayer>> players;
@@ -49,6 +51,7 @@ static napi_value NativeSetSurface(napi_env env, napi_callback_info info)
     if (!playerHandle || !surfaceId) {
         if (auto it = players.find(texId); it != players.end()) {
             auto& player = it->second;
+            if (player->liveHandle) fvp::live::detach(player->liveHandle);
             player->updateNativeSurface(nullptr);
             if (player->window) {
                 OH_NativeWindow_DestroyNativeWindow(player->window);
@@ -73,7 +76,17 @@ static napi_value NativeSetSurface(napi_env env, napi_callback_info info)
     }
 
     player->window = window;
-    player->updateNativeSurface(window, w, h);
+    if (fvp::live::exists(playerHandle)) {
+        auto decoder = make_unique<fvp::live::OhDecoder>(playerHandle, window, w, h);
+        if (!fvp::live::attach(playerHandle, std::move(decoder))) {
+            OH_NativeWindow_DestroyNativeWindow(window);
+            napi_throw_error(env, "decoder", "Could not attach the direct hardware decoder");
+            return nullptr;
+        }
+        player->liveHandle = playerHandle;
+    } else {
+        player->updateNativeSurface(window, w, h);
+    }
     players[texId] = player;
 
     return nullptr;

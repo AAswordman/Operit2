@@ -14,6 +14,26 @@ final _reviewFixture =
 
 /// Exercises the native overview layout and its existing workspace callbacks.
 void main() {
+  for (final width in <double>[280, 400]) {
+    testWidgets('device surface actions fit a narrow home at $width', (
+      tester,
+    ) async {
+      final fixture = _HomeFixture();
+      addTearDown(fixture.dispose);
+      tester.view.physicalSize = Size(width, 1000);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+      await tester.pumpWidget(fixture.app(deviceSurface: true, scale: 1.5));
+      await tester.pumpAndSettle();
+      await tester.scrollUntilVisible(find.byTooltip('打开本设备'), 100);
+      await tester.tap(find.byTooltip('打开本设备'));
+      expect(fixture.calls.last, 'device');
+      await tester.tap(find.byTooltip('设备空间界面'));
+      expect(fixture.calls.last, 'choose-device');
+      expect(tester.takeException(), isNull);
+    });
+  }
   testWidgets(
     'terminal plus creates locally and the arrow opens device sessions',
     (tester) async {
@@ -378,6 +398,7 @@ class _HomeFixture {
     Brightness brightness = Brightness.light,
     double scale = 1,
     bool bound = true,
+    bool deviceSurface = false,
     List<WorkspaceMountedFolder> folders = const <WorkspaceMountedFolder>[
       folder,
     ],
@@ -428,6 +449,10 @@ class _HomeFixture {
           onUnbindWorkspace: () => calls.add('unbind'),
           onOpenTerminal: () => calls.add('terminal'),
           onChooseTerminal: () => calls.add('choose-terminal'),
+          onOpenDeviceSurface: deviceSurface ? () => calls.add('device') : null,
+          onChooseDeviceSurface: deviceSurface
+              ? () => calls.add('choose-device')
+              : null,
           onOpenTerminalSessions: () => calls.add('terminals'),
           onOpenBrowserSessions: () => calls.add('browsers'),
           onOpenBrowser: () => calls.add('browser'),

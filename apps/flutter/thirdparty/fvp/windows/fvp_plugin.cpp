@@ -6,6 +6,7 @@
 // found in the LICENSE file.
 #include "fvp_plugin.h"
 #include "../lib/src/callbacks.h"
+#include "live_decoder_mf.h"
 #include <flutter/standard_method_codec.h>
 
 #pragma comment(lib, "dxgi.lib")
@@ -34,6 +35,7 @@ public:
         : Player(reinterpret_cast<mdkPlayerAPI*>(handle))
         , rt(d3d11tex)
     {
+        directVideo = fvp::live::exists(handle);
         ComPtr<ID3D11Device> dev;
         rt->GetDevice(&dev);
         dev->GetImmediateContext(&ctx);
@@ -41,7 +43,8 @@ public:
         D3D11_TEXTURE2D_DESC desc;
         rt->GetDesc(&desc);
         desc.MiscFlags |= D3D11_RESOURCE_MISC_SHARED;
-        MS_ENSURE(dev->CreateTexture2D(&desc, nullptr, &tex));
+        if (directVideo) tex = rt;
+        else MS_ENSURE(dev->CreateTexture2D(&desc, nullptr, &tex));
 
         ComPtr<IDXGIResource> res;
         MS_ENSURE(tex.As(&res));
@@ -58,17 +61,26 @@ public:
         flt_tex = make_unique<flutter::TextureVariant>(flutter::GpuSurfaceTexture(
             kFlutterDesktopGpuSurfaceTypeDxgiSharedHandle
             //kFlutterDesktopGpuSurfaceTypeD3d11Texture2D
-            , [pflt_surface_desc = flt_surface_desc.get(), this](size_t width, size_t height) {
+            , [pflt_surface_desc = flt_surface_desc.get(), this, handle](size_t width, size_t height) {
                 //printf("ObtainDescriptorCallback %llux%llu. shared_handle_ %p\n", width, height, shared_handle_); fflush(nullptr);
                 //player.renderVideo(); // stutter
                 scoped_lock lock(mtx);
-                ctx->CopyResource(tex.Get(), rt.Get());
+                if (directVideo) {
+                    if (latestSample && !convertSample(latestSample.Get())) {
+                        fvp::live::failed(handle);
+                        return static_cast<const FlutterDesktopGpuSurfaceDescriptor*>(nullptr);
+                    }
+                    latestSample.Reset();
+                } else {
+                    ctx->CopyResource(tex.Get(), rt.Get());
+                }
                 ctx->Flush();
-                return pflt_surface_desc;
+                return static_cast<const FlutterDesktopGpuSurfaceDescriptor*>(pflt_surface_desc);
             }));
         textureId = texRegistrar->RegisterTexture(flt_tex.get());
 
 
+        if (directVideo) return;
         D3D11RenderAPI ra{};
         ra.rtv = rt.Get();
         setRenderAPI(&ra);
@@ -88,13 +100,88 @@ public:
 
     int64_t textureId;
 
+    /// Keeps the newest decoded surface until Flutter requests its next raster frame.
+    bool present(IMFSample* sample, flutter::TextureRegistrar* registrar) {
+        scoped_lock lock(mtx);
+        latestSample = sample;
+        registrar->MarkTextureFrameAvailable(textureId);
+        return true;
+    }
+
+    /// Converts the latest DXGI sample directly into the shared texture during raster acquisition.
+    bool convertSample(IMFSample* sample) {
+        ComPtr<IMFMediaBuffer> buffer;
+        ComPtr<IMFDXGIBuffer> dxgi;
+        ComPtr<ID3D11Texture2D> source;
+        UINT slice = 0;
+        if (FAILED(sample->GetBufferByIndex(0, &buffer)) || FAILED(buffer.As(&dxgi)) ||
+            FAILED(dxgi->GetResource(IID_PPV_ARGS(&source))) || FAILED(dxgi->GetSubresourceIndex(&slice))) return false;
+        ComPtr<ID3D11Device> device;
+        rt->GetDevice(&device);
+        ComPtr<ID3D11VideoDevice> videoDevice;
+        ComPtr<ID3D11VideoContext> videoContext;
+        if (FAILED(device.As(&videoDevice)) || FAILED(ctx.As(&videoContext))) return false;
+        D3D11_TEXTURE2D_DESC input{}, target{};
+        source->GetDesc(&input);
+        rt->GetDesc(&target);
+        if (!processor || input.Width != inputWidth || input.Height != inputHeight) {
+            processor.Reset();
+            enumerator.Reset();
+            outputView.Reset();
+            D3D11_VIDEO_PROCESSOR_CONTENT_DESC content{};
+            content.InputFrameFormat = D3D11_VIDEO_FRAME_FORMAT_PROGRESSIVE;
+            content.InputWidth = input.Width;
+            content.InputHeight = input.Height;
+            content.OutputWidth = target.Width;
+            content.OutputHeight = target.Height;
+            content.InputFrameRate = content.OutputFrameRate = {120, 1};
+            content.Usage = D3D11_VIDEO_USAGE_PLAYBACK_NORMAL;
+            if (FAILED(videoDevice->CreateVideoProcessorEnumerator(&content, &enumerator)) ||
+                FAILED(videoDevice->CreateVideoProcessor(enumerator.Get(), 0, &processor))) return false;
+            D3D11_VIDEO_PROCESSOR_OUTPUT_VIEW_DESC view{};
+            view.ViewDimension = D3D11_VPOV_DIMENSION_TEXTURE2D;
+            if (FAILED(videoDevice->CreateVideoProcessorOutputView(tex.Get(), enumerator.Get(), &view, &outputView))) return false;
+            inputWidth = input.Width;
+            inputHeight = input.Height;
+            videoContext->VideoProcessorSetStreamAutoProcessingMode(processor.Get(), 0, FALSE);
+            D3D11_VIDEO_PROCESSOR_COLOR_SPACE color{};
+            color.YCbCr_Matrix = 1; // BT.709, matching the desktop encoder.
+            color.Nominal_Range = 1;
+            videoContext->VideoProcessorSetStreamColorSpace(processor.Get(), 0, &color);
+            color.RGB_Range = 0;
+            color.Nominal_Range = 2;
+            videoContext->VideoProcessorSetOutputColorSpace(processor.Get(), &color);
+        }
+        ComPtr<ID3D11VideoProcessorInputView> inputView;
+        D3D11_VIDEO_PROCESSOR_INPUT_VIEW_DESC view{};
+        view.ViewDimension = D3D11_VPIV_DIMENSION_TEXTURE2D;
+        view.Texture2D.ArraySlice = slice;
+        if (FAILED(videoDevice->CreateVideoProcessorInputView(source.Get(), enumerator.Get(), &view, &inputView))) return false;
+        RECT destination{0, 0, LONG(target.Width), LONG(target.Height)};
+        videoContext->VideoProcessorSetOutputTargetRect(processor.Get(), TRUE, &destination);
+        videoContext->VideoProcessorSetStreamDestRect(processor.Get(), 0, TRUE, &destination);
+        // The negotiated dimensions exclude decoder surface alignment padding.
+        videoContext->VideoProcessorSetStreamSourceRect(processor.Get(), 0, TRUE, &destination);
+        D3D11_VIDEO_PROCESSOR_STREAM stream{};
+        stream.Enable = TRUE;
+        stream.pInputSurface = inputView.Get();
+        if (FAILED(videoContext->VideoProcessorBlt(processor.Get(), outputView.Get(), 0, 1, &stream))) return false;
+        return true;
+    }
+
 private:
     unique_ptr<flutter::TextureVariant> flt_tex;
     unique_ptr<FlutterDesktopGpuSurfaceDescriptor> flt_surface_desc = make_unique<FlutterDesktopGpuSurfaceDescriptor>();
     ComPtr<ID3D11Texture2D> tex;
     ComPtr<ID3D11Texture2D> rt;
     ComPtr<ID3D11DeviceContext> ctx;
+    ComPtr<IMFSample> latestSample;
     mutex mtx;
+    ComPtr<ID3D11VideoProcessorEnumerator> enumerator;
+    ComPtr<ID3D11VideoProcessor> processor;
+    ComPtr<ID3D11VideoProcessorOutputView> outputView;
+    UINT inputWidth = 0, inputHeight = 0;
+    bool directVideo = false;
 };
 
 template<typename T>
@@ -154,6 +241,7 @@ FvpPlugin::FvpPlugin(flutter::TextureRegistrar* tr, IDXGIAdapter* adapter)
 }
 
 FvpPlugin::~FvpPlugin() {
+  for (const auto& item : live_players_) fvp::live::detach(item.second);
   MdkCallbacksShutdown();
 }
 
@@ -165,13 +253,13 @@ void FvpPlugin::HandleMethodCall(
       const auto width = (UINT)args[flutter::EncodableValue("width")].LongValue();
       const auto height = (UINT)args[flutter::EncodableValue("height")].LongValue();
 
-      MS_WARN(D3D11CreateDevice(adapter_.Get(), adapter_ ? D3D_DRIVER_TYPE_UNKNOWN : D3D_DRIVER_TYPE_HARDWARE, nullptr, 0, nullptr, 0, D3D11_SDK_VERSION, &dev_, nullptr, &ctx_));
+      MS_WARN(D3D11CreateDevice(adapter_.Get(), adapter_ ? D3D_DRIVER_TYPE_UNKNOWN : D3D_DRIVER_TYPE_HARDWARE, nullptr, D3D11_CREATE_DEVICE_VIDEO_SUPPORT | D3D11_CREATE_DEVICE_BGRA_SUPPORT, nullptr, 0, D3D11_SDK_VERSION, &dev_, nullptr, &ctx_));
       if (!dev_) {
           result->Error("device", "create device failed");
           return;
       }
       ComPtr<ID3D10Multithread> mt;
-      if (SUCCEEDED(dev_.As(&mt)))
+      if (SUCCEEDED(ctx_.As(&mt)))
           mt->SetMultithreadProtected(TRUE);
       D3D11_TEXTURE2D_DESC desc{
         .Width = width,
@@ -196,11 +284,29 @@ void FvpPlugin::HandleMethodCall(
 
       const auto handle = args[flutter::EncodableValue("player")].LongValue();
       auto player = make_shared<TexturePlayer>(handle, tex, texture_registrar_);
+      if (fvp::live::exists(handle)) {
+          const auto weak = weak_ptr<TexturePlayer>(player);
+          auto decoder = make_unique<fvp::live::MfDecoder>(handle, dev_.Get(), width, height,
+              [weak, registrar = texture_registrar_](IMFSample* sample) {
+                  const auto player = weak.lock();
+                  return player && player->present(sample, registrar);
+              });
+          if (!fvp::live::attach(handle, std::move(decoder))) {
+              texture_registrar_->UnregisterTexture(player->textureId, [player] {});
+              result->Error("decoder", "Could not attach the direct hardware decoder");
+              return;
+          }
+          live_players_[player->textureId] = handle;
+      }
       result->Success(flutter::EncodableValue(player->textureId));
       players_[player->textureId] = player;
   } else if (method_call.method_name() == "ReleaseRT") {
     auto args = std::get<flutter::EncodableMap>(*method_call.arguments());
     const auto texId = args[flutter::EncodableValue("texture")].LongValue();
+    if (auto it = live_players_.find(texId); it != live_players_.end()) {
+        fvp::live::detach(it->second);
+        live_players_.erase(it);
+    }
     // Dart waits for this result before deleting the underlying MDK player.
     // Keep the wrapper alive until Flutter no longer uses its texture callback.
     auto release_result =

@@ -147,6 +147,22 @@ test("thinking and structured tool output cannot become ordinary Waifu sentences
   assert.deepEqual(plain(delta.bubbles.map(bubble => bubble.parts[0].content)), ["你好。"]);
 });
 
+test("native response bubbles pass arbitrary XML unchanged to the host plugin render pipeline", async () => {
+  const r = runtime(), mode = await r.enable();
+  await r.enable({ settings: { ...mode.settings, removePunctuation: true, enableEmoticons: true } });
+  await r.handlers.response(response("started"));
+  const custom = '<custom_widget title="a > b！"><emotion>插件自己的内容</emotion>\n  **保持原样。**\n</custom_widget>';
+  const voice = '<voice src="/storage/emulated/0/Download/voice_bar_voices/48f5a039.wav" dur="5.0" text="你好。" hash="48f5a039">';
+  const first = await r.handlers.response(response("snapshot", `前文。${custom}${voice}`));
+  assert.deepEqual(plain(first.bubbles.map(bubble => bubble.parts[0].content)), ['前文', custom]);
+  assert.equal(first.bubbles[1].delayMs, 0);
+  const final = await r.handlers.response(response("finished", `前文。${custom}${voice}`));
+  assert.deepEqual(plain(final.bubbles.map(bubble => bubble.parts[0].content)), [voice]);
+  assert.equal(final.bubbles[0].parts[0].kind, 'markdown');
+  assert.equal(final.bubbles[0].delayMs, 0);
+  await r.handlers.response(response("closed"));
+});
+
 test("dependency consumers keep their own profiles and do not enter the native presentation queue", async () => {
   const r = runtime(); await r.enable();
   const session = await r.apis["session.open"]({ callerPackage: "qqbot", payload: { chatId: "alice", profile: "default" } });

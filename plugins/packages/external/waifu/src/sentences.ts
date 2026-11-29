@@ -2,7 +2,7 @@ import type { Segment, Settings } from "./api.js";
 
 const ADDRESS = /^(?:https?:\/\/|www\.)[^\s<>。！？；，、]+|^[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}|^(?:[A-Za-z0-9-]+\.)+[A-Za-z]{2,}(?:\/[^\s<>。！？；，、]*)?/;
 
-export type RawSegment = Segment | { kind: "emotion"; category: string };
+export type RawSegment = Segment | { kind: "emotion"; category: string } | { kind: "markup"; content: string };
 
 /** Removes presentation markers while preserving literal URLs, link targets and inline code. */
 function clean(value: string, removePunctuation: boolean): string {
@@ -64,6 +64,26 @@ function markdownState(source: string, start: number): "literal" | "pending" | "
   return source[index] === "(" ? "unclosed-link" : "literal";
 }
 
+/** Finds only opaque XML boundaries; tag semantics and rendering belong to the host and registered plugins. */
+function markupEnd(source: string, start: number, final: boolean): number | null {
+  const tokens = /<!--[\s\S]*?-->|<!\[CDATA\[[\s\S]*?\]\]>|<\/?([A-Za-z_][\w:.-]*)(?=[\s/>])(?:[^"'<>]|"[^"]*"|'[^']*')*>/y;
+  tokens.lastIndex = start;
+  const opening = tokens.exec(source);
+  if (opening === null || opening.index !== start) return final ? source.length : null;
+  if (opening[1] === undefined || /^<\//.test(opening[0]) || /\/\s*>$/.test(opening[0])) return tokens.lastIndex;
+  let depth = 1;
+  for (let index = source.indexOf("<", tokens.lastIndex); index !== -1; index = source.indexOf("<", tokens.lastIndex)) {
+    tokens.lastIndex = index;
+    const token = tokens.exec(source);
+    if (token === null) return final ? source.length : null;
+    if (token[1] !== opening[1]) continue;
+    if (/^<\//.test(token[0])) depth--;
+    else if (!/\/\s*>$/.test(token[0])) depth++;
+    if (depth === 0) return tokens.lastIndex;
+  }
+  return final ? source.length : null;
+}
+
 /** Parses stable sentence boundaries and atomic media without splitting protected Markdown entities. */
 export function splitSnapshot(source: string, final: boolean, settings: Settings): RawSegment[] {
   const result: RawSegment[] = [];
@@ -122,8 +142,13 @@ export function splitSnapshot(source: string, final: boolean, settings: Settings
         if (final) throw new Error("Unclosed emotion or markup tag in waifu output");
         return result;
       }
-      const tag = /^<\/?[A-Za-z_][^>]*>/.exec(rest);
-      if (tag !== null) throw new Error(`Unsupported markup in waifu output: ${tag[0]}`);
+      if (/^<\/?[A-Za-z_][\w:.-]*(?:[\s/>]|$)|^<!--|^<!\[CDATA\[/.test(rest)) {
+        const end = markupEnd(source, index, final);
+        if (end === null) return result;
+        flush(index);
+        result.push({ kind: "markup", content: source.slice(index, end) });
+        index = end; start = index; continue;
+      }
       if (/^<\/?[A-Za-z_]*$/.test(rest) || rest.startsWith("<emotion>")) {
         if (final) throw new Error("Unclosed emotion or markup tag in waifu output");
         return result;

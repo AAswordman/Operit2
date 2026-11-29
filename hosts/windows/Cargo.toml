@@ -36,3 +36,6 @@ zip = { version = "2", default-features = false, features = ["deflate"] }
 
 [dev-dependencies]
 operit-util = { path = "../../core/crates/foundation/util" }
+
+[build-dependencies]
+cc = "1"

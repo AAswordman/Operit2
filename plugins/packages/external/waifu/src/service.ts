@@ -59,7 +59,8 @@ export async function sessionFeed(event: ToolPkg.PublicApiEvent<FeedRequest>): P
   }
   const raw = state.processor.feed(request.snapshot, request.final), result: Segment[] = [];
   state.snapshot = request.snapshot; state.finalized = request.final;
-  for (const segment of raw) result.push(segment.kind === "emotion" ? await resolveEmotion(segment.category, session.settings) : segment);
+  for (const segment of raw) result.push(segment.kind === "emotion" ? await resolveEmotion(segment.category, session.settings)
+    : segment.kind === "markup" ? { kind: "text", text: segment.content } : segment);
   return result;
 }
 

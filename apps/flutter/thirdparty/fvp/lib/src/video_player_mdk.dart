@@ -5,6 +5,7 @@
 
 import 'dart:async';
 import 'dart:io';
+import 'dart:ffi';
 
 import 'package:flutter/foundation.dart';
 import 'package:flutter/gestures.dart';
@@ -23,10 +24,141 @@ import 'extensions.dart';
 import 'lib.dart';
 import 'media_info.dart';
 import 'media_source.dart';
+import 'live_video.dart';
 
 import '../mdk.dart' as mdk;
 
 final _log = Logger('fvp');
+
+/// Submits complete access units to the platform codec, independent of MDK playback.
+class _AccessUnitLiveVideo extends FvpLiveVideo {
+  /// Allocates no native resources until the owner has negotiated a video format.
+  _AccessUnitLiveVideo() : super.platform();
+  mdk.Player? _player;
+  int? _texture;
+  String? _decoder;
+  bool _closed = false;
+  Future<void>? _opening, _closing;
+  @override
+  int? get textureId => _texture;
+  @override
+  String? get error => null;
+  @override
+  String? get decoder => _decoder;
+
+  /// Selects a native hardware decoder and binds its output to a reusable native texture.
+  @override
+  Future<void> open(
+      {required String codec, required int width, required int height}) {
+    if (_opening != null)
+      throw StateError('Video presenter is already opening');
+    return _opening = _open(codec: codec, width: width, height: height);
+  }
+
+  /// Owns initialization until close can safely release the completed native allocation.
+  Future<void> _open(
+      {required String codec, required int width, required int height}) async {
+    if (_player != null || _closed)
+      throw StateError('Video presenter is already opened or closed');
+    if (codec != 'h264')
+      throw UnsupportedError('The live presenter requires H.264');
+    final player = mdk.Player();
+    _player = player;
+    // MDK owns only the existing rendering handle on platforms that import GPU surfaces.
+    // No media URL, demuxer, playback clock or MDK decoder is started.
+    if (!Libfvp.liveCreate(player.nativeHandle))
+      throw StateError('Could not allocate the access-unit receiver');
+    // The negotiated size is already known; waiting for decoded pixels would deadlock feeding.
+    _texture = await FvpPlatform.instance
+        .createTexture(player.nativeHandle, width, height, Platform.isAndroid);
+    if (_closed) {
+      return;
+    }
+    _decoder =
+        Libfvp.liveBackend(player.nativeHandle).cast<Utf8>().toDartString();
+    notifyListeners();
+  }
+
+  /// Feeds only compressed video bytes; decoding and pixel ownership stay native.
+  @override
+  void append(Uint8List bytes, {required int ptsUs, required bool keyFrame}) {
+    if (_closed || _player == null)
+      throw StateError('Video presenter is closed');
+    if (bytes.isEmpty) return;
+    // Transfer one compressed allocation to the worker; native code frees it on every path.
+    final packet = Libfvp.liveAllocate(bytes.length);
+    if (packet == nullptr)
+      throw StateError('Could not allocate the compressed video packet');
+    packet.asTypedList(bytes.length).setAll(0, bytes);
+    if (Libfvp.livePush(
+            _player!.nativeHandle, packet, bytes.length, ptsUs, keyFrame) <
+        0) throw StateError('Native video input rejected the encoded packet');
+  }
+
+  /// Invalidates hardware references after a sender epoch or geometry discontinuity.
+  @override
+  void reset() {
+    final player = _player;
+    if (!_closed && player != null) Libfvp.liveReset(player.nativeHandle);
+  }
+
+  /// Requests a replacement key frame after native input overload.
+  @override
+  bool get needsKeyFrame =>
+      !_closed && _player != null && Libfvp.liveNeedsKey(_player!.nativeHandle);
+
+  /// Returns native input retirement rather than treating append as a displayed frame.
+  @override
+  int get retiredPackets {
+    if (_closed || _player == null) return 0;
+    if (Libfvp.liveQueued(_player!.nativeHandle) < 0) {
+      throw StateError('Native hardware video decoder failed');
+    }
+    return Libfvp.liveRetired(_player!.nativeHandle);
+  }
+
+  /// Exposes decoder backlog without reading back a rendered image.
+  @override
+  int get queuedMilliseconds {
+    if (_closed || _player == null) return 0;
+    final queued = Libfvp.liveQueued(_player!.nativeHandle);
+    if (queued < 0) throw StateError('Native hardware video decoder failed');
+    return queued;
+  }
+
+  /// Uses the platform texture directly; no ui.Image allocation or image codec is involved.
+  @override
+  Widget buildView() => _texture == null
+      ? const SizedBox.shrink()
+      : Texture(textureId: _texture!);
+
+  /// Stops the native decoder before unregistering its output texture.
+  @override
+  Future<void> close() => _closing ??= _close();
+
+  /// Serializes resource teardown with any pending native texture creation.
+  Future<void> _close() async {
+    _closed = true;
+    try {
+      await _opening;
+    } catch (_) {/* Release partially initialized resources below. */}
+    final player = _player;
+    if (player != null) Libfvp.liveClose(player.nativeHandle);
+    if (player != null && _texture != null) {
+      await FvpPlatform.instance.releaseTexture(player.nativeHandle, _texture!);
+      _texture = null;
+    }
+    await player?.disposeAsync();
+    _player = null;
+  }
+
+  /// Starts native resource release when Flutter disposes the presentation owner.
+  @override
+  void dispose() {
+    unawaited(close());
+    super.dispose();
+  }
+}
 
 // Default MDK_KEY bundled with this plugin. Users can override it by passing
 // {'global': {'MDK_KEY': '<key>'}} to registerWith().
@@ -142,6 +274,8 @@ class MdkVideoPlayer extends mdk.Player {
 }
 
 class MdkVideoPlayerPlatform extends VideoPlayerPlatform {
+  /// Creates an externally fed native video decoder without a URL or network side channel.
+  static FvpLiveVideo createLiveVideo() => _AccessUnitLiveVideo();
   static final _players = <int, MdkVideoPlayer>{};
   static final _failedEvents = <int, Stream<VideoEvent>>{};
   static int _nextFailureId = -0x100000000;

@@ -5,7 +5,7 @@
 //! permissions. Its client must already represent the authorized execution scope.
 #![allow(non_snake_case)]
 
-use std::{collections::BTreeMap, future::poll_fn, ops::Bound, task::Poll};
+use std::{collections::BTreeMap, future::{poll_fn, Future}, ops::Bound, task::Poll};
 use crate::{CoreEventStream, CoreLinkClient, CoreLinkError, CoreLinkPushRequestMessage,
     CoreLinkPushResponse, CoreLinkPushSession, CoreLinkRequest, CoreLinkResponse,
     CoreLinkWatchRequest, CoreLinkWatchResponse, CoreRequestId};
@@ -141,31 +141,26 @@ impl<C: CoreLinkClient> CoreLinkSession<C> {
 
     pub fn hasWatches(&self) -> bool { !self.watches.is_empty() }
 
-    /// Drains each ready stream's queued prefix in order, including its terminal notification.
+    /// Bounds each writer turn by event count and encoded bytes while retaining round-robin fairness.
     pub async fn nextWatchBatch(&mut self) -> Option<Vec<CoreLinkResponse>> {
-        use tokio::sync::mpsc::error::TryRecvError;
-        let mut batch = vec![self.nextWatchEvent().await?];
-        self.watches.retain(|requestId, stream| {
-            for _ in 0..=stream.pendingCount() {
-                let received = crate::isolation::polling(&format!("Link watch {requestId:?} event"), || stream.try_recv());
-                let result = match received {
-                    Err(error) => {
-                        batch.push(CoreLinkResponse::Watch { requestId: requestId.clone(), result: Err(error) });
-                        return false;
-                    },
-                    Ok(result) => result,
-                };
-                let result = match result {
-                    Ok(event) => CoreLinkWatchResponse::Event(event),
-                    Err(TryRecvError::Empty) => return true,
-                    Err(TryRecvError::Disconnected) => CoreLinkWatchResponse::Closed,
-                };
-                let closed = matches!(result, CoreLinkWatchResponse::Closed);
-                batch.push(CoreLinkResponse::Watch { requestId: requestId.clone(), result: Ok(result) });
-                if closed { return false; }
-            }
-            true
-        });
+        let first = self.nextWatchEvent().await?;
+        let mut bytes = crate::codec::encodedLinkSize(&first).expect("Link response must encode");
+        let mut batch = vec![first];
+        while batch.len() < 32 && bytes < 256 * 1024 {
+            // Poll once: an idle stream must not hold an already prepared writer turn open.
+            let next = poll_fn(|cx| {
+                // This loop already has a strict turn budget; do not consume Tokio's
+                // cooperative receive budget while probing the immediately ready prefix.
+                let mut next = std::pin::pin!(tokio::task::unconstrained(self.nextWatchEvent()));
+                Poll::Ready(match next.as_mut().poll(cx) {
+                    Poll::Ready(event) => event,
+                    Poll::Pending => None,
+                })
+            }).await;
+            let Some(next) = next else { break };
+            bytes += crate::codec::encodedLinkSize(&next).expect("Link response must encode");
+            batch.push(next);
+        }
         Some(batch)
     }
 

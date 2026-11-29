@@ -26,6 +26,7 @@ dependencies: # TODO: limit max version?
   video_player_platform_interface: '>=6.3.0'
   path_provider: any
   http: any
+  web: ^1.1.1
 
 dev_dependencies:
   flutter_test:

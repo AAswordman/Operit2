@@ -15,7 +15,7 @@ impl RuntimeSessionPublishingTerminalHost {
 
     /// Publishes the current terminal session snapshot through RuntimeTerminalService.
     fn publish_sessions(&self) -> operit_host_api::HostResult<()> {
-        crate::services::publish_terminal_sessions_for_host(self)
+        crate::services::publish_terminal_sessions_for_host(self.inner.as_ref())
             .map(|_| ())
             .map_err(operit_host_api::HostError::new)
     }
@@ -171,9 +171,13 @@ impl operit_host_api::TerminalHost for RuntimeSessionPublishingTerminalHost {
         self.inner.resizePtySession(sessionId, rows, cols)
     }
 
-    /// Polls one PTY session exit state from the wrapped host.
+    /// Publishes observed process exits even when a command has no workspace output subscriber.
     fn pollPtyExitCode(&self, sessionId: &str) -> operit_host_api::HostResult<Option<i32>> {
-        self.inner.pollPtyExitCode(sessionId)
+        let exitCode = self.inner.pollPtyExitCode(sessionId)?;
+        if exitCode.is_some() {
+            self.publish_sessions()?;
+        }
+        Ok(exitCode)
     }
 
     /// Closes a PTY session and publishes the updated session list.

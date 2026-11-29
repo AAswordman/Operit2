@@ -1,5 +1,8 @@
 //! Bounded subprocess transport for platform-owned accessibility providers.
-use operit_host_api::UiAutomation::{UiAction, UiAutomationHost, UiPage, UiWindow};
+use operit_host_api::UiAutomation::{UiAction, UiAutomationHost, UiPage, UiWindow, UiSurfaceFrame, UiSurfaceInput, decode_surface_frame, UiVideoConfig, UiVideoSession, UiVideoFeedback, UiVideoBatch};
+#[path = "device_video.rs"]
+mod device_video;
+use device_video::VideoWorker;
 use operit_host_api::{HostError, HostResult};
 use std::io::{BufRead, BufReader, Read, Write};
 use std::process::{Child, Command, Stdio};
@@ -11,12 +14,30 @@ struct NativeWindowPreview {
     window_id: String,
 }
 
+/// Reuses initialized native capture/input libraries for the lifetime of the Host.
+struct SurfaceWorker {
+    child: Child,
+    input: std::process::ChildStdin,
+    responses: std::sync::mpsc::Receiver<std::io::Result<String>>,
+}
+
+impl Drop for SurfaceWorker {
+    /// Stops a provider before its owning Host releases capture and pressed input state.
+    fn drop(&mut self) { let _ = self.child.kill(); let _ = self.child.wait(); }
+}
+
 /// Runs one fixed provider script with structured input on stdin.
 pub struct ScriptUiAutomationHost {
     provider_command: std::sync::Arc<dyn Fn() -> HostResult<Command> + Send + Sync>,
+    capture_command: std::sync::Arc<dyn Fn() -> HostResult<Command> + Send + Sync>,
     selection: std::sync::Mutex<Option<String>>,
     preview_command: Option<std::sync::Arc<dyn Fn() -> HostResult<Command> + Send + Sync>>,
     preview: std::sync::Mutex<Option<NativeWindowPreview>>,
+    surface_capture: std::sync::Mutex<Option<SurfaceWorker>>,
+    surface_input: std::sync::Mutex<Option<SurfaceWorker>>,
+    manual_control: std::sync::Mutex<Option<String>>,
+    video_command: Option<std::sync::Arc<dyn Fn() -> HostResult<Command> + Send + Sync>>,
+    videos: std::sync::Mutex<std::collections::HashMap<String, std::sync::Arc<std::sync::Mutex<VideoWorker>>>>,
 }
 
 impl ScriptUiAutomationHost {
@@ -32,11 +53,29 @@ impl ScriptUiAutomationHost {
     /// Creates a provider whose native assets are materialized by its owning host.
     pub fn from_command(command: std::sync::Arc<dyn Fn() -> HostResult<Command> + Send + Sync>) -> Self {
         Self {
+            capture_command: command.clone(),
             provider_command: command,
             selection: std::sync::Mutex::new(None),
             preview_command: None,
             preview: std::sync::Mutex::new(None),
+            surface_capture: std::sync::Mutex::new(None),
+            surface_input: std::sync::Mutex::new(None),
+            manual_control: std::sync::Mutex::new(None),
+            video_command: None,
+            videos: std::sync::Mutex::new(std::collections::HashMap::new()),
         }
+    }
+
+    /// Assigns the owning platform's continuous capture/encoder helper.
+    pub fn with_surface_video(mut self, command: std::sync::Arc<dyn Fn() -> HostResult<Command> + Send + Sync>) -> Self {
+        self.video_command = Some(command);
+        self
+    }
+
+    /// Selects the platform's native streaming capture process independently of input automation.
+    pub fn with_surface_capture(mut self, command: std::sync::Arc<dyn Fn() -> HostResult<Command> + Send + Sync>) -> Self {
+        self.capture_command = command;
+        self
     }
 
     /// Enables a native preview process whose stdin lifetime owns its capture resources.
@@ -211,6 +250,85 @@ impl ScriptUiAutomationHost {
 }
 
 impl UiAutomationHost for ScriptUiAutomationHost {
+    /// Opens an independent native hardware encoder and retains its exact lifetime pipe.
+    fn open_surface_video(&self, window_id: Option<&str>, config: &UiVideoConfig) -> HostResult<UiVideoSession> {
+        let mut sessions = self.videos.lock().map_err(|_| HostError::new("Video registry is poisoned"))?;
+        sessions.retain(|_, slot| slot.lock().ok().is_some_and(|mut worker| worker.is_running()));
+        if sessions.len() >= 4 {
+            return Err(HostError::new("This device already has four live video viewers"));
+        }
+        drop(sessions);
+        let command = self.video_command.as_ref().ok_or_else(|| HostError::new("This provider has no native hardware video encoder"))?;
+        let mut worker = VideoWorker::spawn(command()?)?;
+        let result = worker.control("open_surface_video", serde_json::json!({"target_window_id": window_id, "config": config}))?;
+        let session: UiVideoSession = serde_json::from_value(result).map_err(|e| HostError::new(e.to_string()))?;
+        let slot = std::sync::Arc::new(std::sync::Mutex::new(worker));
+        self.videos.lock().map_err(|_| HostError::new("Video registry is poisoned"))?.insert(session.session_id.clone(), slot);
+        Ok(session)
+    }
+    /// Attaches one bounded output consumer while leaving the command pipe independently usable.
+    fn start_surface_video(&self, session_id: &str, sink: operit_host_api::UiAutomation::UiVideoSink) -> HostResult<()> {
+        let slot = self.videos.lock().map_err(|_| HostError::new("Video registry is poisoned"))?.get(session_id).cloned()
+            .ok_or_else(|| HostError::new("This video session has ended"))?;
+        let result = slot.lock().map_err(|_| HostError::new("Video worker lock is poisoned"))?.start(session_id, sink);
+        result
+    }
+    /// Applies feedback without waiting for output or acquiring a video-consumer lock.
+    fn update_surface_video(&self, session_id: &str, feedback: &UiVideoFeedback) -> HostResult<()> {
+        let slot = self.videos.lock().map_err(|_| HostError::new("Video registry is poisoned"))?.get(session_id).cloned()
+            .ok_or_else(|| HostError::new("This video session has ended"))?;
+        let result = slot.lock().map_err(|_| HostError::new("Video worker lock is poisoned"))?.update(session_id, feedback);
+        result
+    }
+    /// Drops the exact helper lifetime pipe, including when output is blocked by backpressure.
+    fn close_surface_video(&self, session_id: &str) -> HostResult<()> {
+        self.videos.lock().map_err(|_| HostError::new("Video registry is poisoned"))?.remove(session_id);
+        Ok(())
+    }
+    /// Reads provider capabilities through the persistent native transport.
+    fn surface_capabilities(&self) -> HostResult<operit_host_api::UiAutomation::UiSurfaceCapabilities> {
+        serde_json::from_value(self.invoke_surface(&self.surface_capture, &self.capture_command, "surface_capabilities", serde_json::json!({}))?)
+            .map_err(|e| HostError::new(e.to_string()))
+    }
+    /// Serializes takeover against automation commands before granting exclusive manual input.
+    fn begin_surface_control(&self) -> HostResult<String> {
+        let _selection = self.selection.lock().map_err(|_| HostError::new("UI selection lock is poisoned"))?;
+        let mut control = self.manual_control.lock().map_err(|_| HostError::new("Manual control lock is poisoned"))?;
+        if control.is_some() { return Err(HostError::new("Another page already controls this device")); }
+        static NEXT_CONTROL: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+        let id = NEXT_CONTROL.fetch_add(1, std::sync::atomic::Ordering::Relaxed).to_string();
+        self.invoke_surface(&self.surface_input, &self.provider_command, "interact_surface", serde_json::json!({
+            "target_window_id": null, "inputs": [UiSurfaceInput::Release],
+        }))?;
+        *control = Some(id.clone());
+        Ok(id)
+    }
+
+    /// Releases held input before automation is allowed to resume.
+    fn end_surface_control(&self, control_id: &str) -> HostResult<()> {
+        let mut control = self.manual_control.lock().map_err(|_| HostError::new("Manual control lock is poisoned"))?;
+        if control.as_deref() != Some(control_id) { return Ok(()); }
+        let result = self.invoke_surface(&self.surface_input, &self.provider_command, "interact_surface", serde_json::json!({
+            "target_window_id": null, "inputs": [UiSurfaceInput::Release],
+        })).map(|_| ());
+        *control = None;
+        result
+    }
+    /// Captures compressed native pixels independently of automation selection and preview.
+    fn capture_surface(&self, window_id: Option<&str>, max_width: u32, quality: u8) -> HostResult<UiSurfaceFrame> {
+        decode_surface_frame(&self.invoke_surface(&self.surface_capture, &self.capture_command, "capture_surface", serde_json::json!({
+            "target_window_id": window_id, "max_width": max_width, "quality": quality,
+        }))?)
+    }
+
+    /// Sends explicit-target input on a separate channel so capture never queues input behind it.
+    fn interact_surface(&self, control_id: &str, window_id: Option<&str>, inputs: &[UiSurfaceInput]) -> HostResult<()> {
+        let control = self.manual_control.lock().map_err(|_| HostError::new("Manual control lock is poisoned"))?;
+        if control.as_deref() != Some(control_id) { return Err(HostError::new("This manual control lease has ended")); }
+        self.invoke_surface(&self.surface_input, &self.provider_command, "interact_surface", serde_json::json!({
+            "target_window_id": window_id, "inputs": inputs,
+        })).map(|_| ())
+    }
     /// Lists native windows without changing foreground focus.
     fn list_windows(&self) -> HostResult<Vec<UiWindow>> {
         let _selection = self.selection.lock().map_err(|_| HostError::new("UI selection lock is poisoned"))?;
@@ -246,6 +364,9 @@ impl UiAutomationHost for ScriptUiAutomationHost {
     /// Sends one input command to the same platform provider.
     fn perform_action(&self, action: &UiAction) -> HostResult<()> {
         let mut selection = self.selection.lock().map_err(|_| HostError::new("UI selection lock is poisoned"))?;
+        if self.manual_control.lock().map_err(|_| HostError::new("Manual control lock is poisoned"))?.is_some() {
+            return Err(HostError::new("A user is controlling this device; release manual control before UI automation continues"));
+        }
         if matches!(action, UiAction::FocusWindow { window_id: None, .. }) {
             self.stop_preview()?;
             *selection = None;
@@ -270,9 +391,60 @@ impl UiAutomationHost for ScriptUiAutomationHost {
     }
 }
 
+impl ScriptUiAutomationHost {
+    /// Exchanges bounded lines with one persistent native provider; failures end this worker.
+    fn invoke_surface(&self, slot: &std::sync::Mutex<Option<SurfaceWorker>>, command: &std::sync::Arc<dyn Fn() -> HostResult<Command> + Send + Sync>, operation: &str, parameters: serde_json::Value) -> HostResult<serde_json::Value> {
+        let mut slot = slot.lock().map_err(|_| HostError::new("Surface worker lock is poisoned"))?;
+        if slot.is_none() {
+            let mut command = command()?;
+            command.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::inherit());
+            #[cfg(target_os = "windows")]
+            { use std::os::windows::process::CommandExt; command.creation_flags(0x08000000); }
+            let mut child = command.spawn().map_err(|e| HostError::new(e.to_string()))?;
+            let mut input = child.stdin.take().expect("piped surface input");
+            let output = child.stdout.take().expect("piped surface output");
+            writeln!(input, "{{\"operation\":\"surface_worker\",\"parameters\":{{}}}}")
+                .map_err(|e| HostError::new(e.to_string()))?;
+            let (send, responses) = std::sync::mpsc::sync_channel(1);
+            std::thread::spawn(move || {
+                let mut reader = BufReader::new(output);
+                loop {
+                    let mut line = String::new();
+                    let result = (&mut reader).take(24 * 1024 * 1024).read_line(&mut line);
+                    match result {
+                        Ok(0) => break,
+                        Ok(_) if line.ends_with('\n') => { if send.send(Ok(line)).is_err() { break; } }
+                        Ok(_) => { let _ = send.send(Err(std::io::Error::other("Surface response exceeds limit"))); break; }
+                        Err(error) => { let _ = send.send(Err(error)); break; }
+                    }
+                }
+            });
+            *slot = Some(SurfaceWorker { child, input, responses });
+        }
+        let result = (|| {
+            let worker = slot.as_mut().expect("initialized surface worker");
+            writeln!(worker.input, "{}", serde_json::json!({"operation": operation, "parameters": parameters}))
+                .map_err(|e| HostError::new(e.to_string()))?;
+            worker.input.flush().map_err(|e| HostError::new(e.to_string()))?;
+            let line = worker.responses.recv_timeout(Duration::from_secs(20))
+                .map_err(|e| HostError::new(format!("Surface provider stopped responding: {e}")))?
+                .map_err(|e| HostError::new(e.to_string()))?;
+            let response: serde_json::Value = serde_json::from_str(&line).map_err(|e| HostError::new(e.to_string()))?;
+            if let Some(error) = response["error"].as_str() { return Err(HostError::new(error)); }
+            Ok(response["result"].clone())
+        })();
+        if result.is_err() { *slot = None; }
+        result
+    }
+}
+
 impl Drop for ScriptUiAutomationHost {
     /// Releases the lifetime pipe and waits for capture resource cleanup on owner destruction.
     fn drop(&mut self) {
+        let control_id = self.manual_control.lock().ok().and_then(|control| control.clone());
+        if let Some(control_id) = control_id {
+            if let Err(error) = self.end_surface_control(&control_id) { eprintln!("Could not release manual input: {error}"); }
+        }
         if let Err(error) = self.stop_preview() { eprintln!("Could not close native window preview: {error}"); }
     }
 }

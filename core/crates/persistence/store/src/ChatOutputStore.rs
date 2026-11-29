@@ -80,12 +80,17 @@ impl ChatOutputStore {
             .writeBytes(&Self::bindingPath(chatId)?, &bytes)?;
         Ok(directory)
     }
+    /// Prepares a chat's bound output directory on this storage host.
     pub fn prepare(&self, chatId: &str) -> Result<Option<String>, String> {
         let directory = self.directory(chatId)?;
         if let Some(directory) = &directory {
-            FileSyncPolicy::ensure(self.host.as_ref(), &Self::storagePath(directory)?)?;
+            self.prepareDirectory(directory)?;
         }
         Ok(directory)
+    }
+    /// Prepares an explicit output directory on its executing device without allocating a binding.
+    pub fn prepareDirectory(&self, directory: &str) -> Result<(), String> {
+        FileSyncPolicy::ensure(self.host.as_ref(), &Self::storagePath(directory)?)
     }
     pub fn storagePath(directory: &str) -> Result<String, String> {
         let name = directory

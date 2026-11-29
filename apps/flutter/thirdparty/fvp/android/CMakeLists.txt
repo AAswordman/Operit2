@@ -20,6 +20,7 @@ set(PLUGIN_NAME "fvp_plugin")
 add_library(${PLUGIN_NAME} SHARED
   "fvp_plugin.cpp"
   ../lib/src/callbacks.cpp
+  ../lib/src/live_decoder.cpp
 )
 
 # Apply a standard set of build settings that are configured in the
@@ -55,7 +56,7 @@ endif()
 include(../cmake/deps.cmake)
 fvp_setup_deps()
 target_link_libraries(${PLUGIN_NAME} PRIVATE mdk
-        android log)
+        android log mediandk)
 
 # List of absolute paths to libraries that should be bundled with the plugin.
 # This list could contain prebuilt libraries, or libraries created by an
