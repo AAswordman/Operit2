@@ -902,6 +902,58 @@ pub(super) fn wrap_approx_lines(text: &str, width: usize) -> Vec<String> {
     lines
 }
 
+/// Wraps a popup key-hint line into rows that fit `width`, preferring to
+/// break at the ` · ` separators between key hints so a key never separates
+/// from its action; an item wider than a whole row falls back to
+/// character-level breaks. Returns the exact rows to render so a popup can
+/// allocate as many rows as the hint needs instead of clipping it into one
+/// fixed row.
+pub(super) fn wrap_hint_rows(text: &str, width: usize) -> Vec<String> {
+    if width == 0 {
+        return vec![text.to_string()];
+    }
+    let mut rows: Vec<String> = Vec::new();
+    for raw in text.split('\n') {
+        let mut current = String::new();
+        for item in raw.split(" · ") {
+            if display_width(item) > width {
+                // The item cannot share a row with anything: flush what is
+                // pending, then break the item character-wise.
+                if !current.is_empty() {
+                    rows.push(std::mem::take(&mut current));
+                }
+                let mut piece = String::new();
+                let mut piece_width = 0usize;
+                for ch in item.chars() {
+                    let char_width = char_display_width(ch);
+                    if piece_width > 0 && piece_width + char_width > width {
+                        rows.push(std::mem::take(&mut piece));
+                        piece_width = 0;
+                    }
+                    piece.push(ch);
+                    piece_width += char_width;
+                }
+                current = piece;
+                continue;
+            }
+            let candidate_width = if current.is_empty() {
+                display_width(item)
+            } else {
+                display_width(&current) + 3 + display_width(item)
+            };
+            if !current.is_empty() && candidate_width > width {
+                rows.push(std::mem::take(&mut current));
+            }
+            if !current.is_empty() {
+                current.push_str(" · ");
+            }
+            current.push_str(item);
+        }
+        rows.push(current);
+    }
+    rows
+}
+
 pub(super) fn split_command_line(input: &str) -> Result<Vec<String>, String> {
     let mut parts = Vec::new();
     let mut current = String::new();
@@ -1348,6 +1400,20 @@ mod tests {
         assert_eq!(resolve_transcript_scroll(true, 3, 40), (40, true));
         assert_eq!(resolve_transcript_scroll(false, 90, 40), (40, true));
         assert_eq!(resolve_transcript_scroll(true, 0, 0), (0, true));
+    }
+
+    /// Hint rows must break at the ` · ` separators between key hints and
+    /// pack flush to the width; an item wider than a whole row falls back to
+    /// character-level breaks, and CJK cells count double.
+    #[test]
+    fn hint_rows_wrap_at_separators_and_pack_flush() {
+        assert_eq!(wrap_hint_rows("a · b · c", 6), vec!["a · b", "c"]);
+        assert_eq!(wrap_hint_rows("a · b", 20), vec!["a · b"]);
+        assert_eq!(
+            wrap_hint_rows("上/下 选择 · p 配对", 10),
+            vec!["上/下 选择", "p 配对"]
+        );
+        assert_eq!(wrap_hint_rows("abc · defg", 3), vec!["abc", "def", "g"]);
     }
 
     /// A wide glyph rooted on the cell left of a popup border (its right half

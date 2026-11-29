@@ -26,7 +26,7 @@ use super::app::{
 use crate::cli::network_control_ui::{network_device_label_by_id, network_role_summary};
 use super::helpers::{
     centered_rect, clear_popup_area, display_width, resolve_transcript_scroll,
-    transcript_max_scroll, wrap_approx_lines,
+    transcript_max_scroll, wrap_approx_lines, wrap_hint_rows,
 };
 use super::pending_queue::{
     pending_queue_preview_text, pending_queue_visible_items, pending_queue_visible_range,
@@ -1635,13 +1635,17 @@ impl OperitTui {
         let modal_block = theme::popup_block().title(format!(" {} ", text.network_hub_title()));
         let inner = modal_block.inner(popup);
         frame.render_widget(modal_block, popup);
+        // The key hints grow into as many rows as the popup width needs
+        // instead of clipping off the tail of the line.
+        let hint_rows = wrap_hint_rows(text.network_hub_hint(), inner.width as usize);
+        let hint_height = hint_rows.len().max(1) as u16;
         let chunks = Layout::default()
             .direction(Direction::Vertical)
             .constraints([
                 Constraint::Length(4),
                 Constraint::Min(4),
                 Constraint::Min(5),
-                Constraint::Length(1),
+                Constraint::Length(hint_height),
             ])
             .split(inner);
 
@@ -1820,10 +1824,14 @@ impl OperitTui {
         }
         frame.render_stateful_widget(list, chunks[2], &mut state);
         frame.render_widget(
-            Paragraph::new(Line::from(Span::styled(
-                text.network_hub_hint(),
-                Style::default().fg(theme::TEXT_SUBTLE),
-            ))),
+            Paragraph::new(
+                hint_rows
+                    .into_iter()
+                    .map(|row| {
+                        Line::from(Span::styled(row, Style::default().fg(theme::TEXT_SUBTLE)))
+                    })
+                    .collect::<Vec<_>>(),
+            ),
             chunks[3],
         );
         self.popup_selection_rect = Some(inner);
@@ -2084,12 +2092,16 @@ impl OperitTui {
             theme::popup_block().title(format!(" {} ", text.network_listener_title()));
         let inner = modal_block.inner(popup);
         frame.render_widget(modal_block, popup);
+        // The key hints grow into as many rows as the popup width needs
+        // instead of clipping off the tail of the line.
+        let hint_rows = wrap_hint_rows(text.network_listener_hint(), inner.width as usize);
+        let hint_height = hint_rows.len().max(1) as u16;
         let chunks = Layout::default()
             .direction(Direction::Vertical)
             .constraints([
                 Constraint::Min(0),
                 Constraint::Length(1),
-                Constraint::Length(1),
+                Constraint::Length(hint_height),
             ])
             .split(inner);
 
@@ -2214,10 +2226,14 @@ impl OperitTui {
         ];
         frame.render_widget(Paragraph::new(lines), chunks[0]);
         frame.render_widget(
-            Paragraph::new(Line::from(Span::styled(
-                text.network_listener_hint(),
-                Style::default().fg(theme::TEXT_SUBTLE),
-            ))),
+            Paragraph::new(
+                hint_rows
+                    .into_iter()
+                    .map(|row| {
+                        Line::from(Span::styled(row, Style::default().fg(theme::TEXT_SUBTLE)))
+                    })
+                    .collect::<Vec<_>>(),
+            ),
             chunks[2],
         );
         if let Some(error) = &modal.error {
