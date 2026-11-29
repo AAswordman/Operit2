@@ -37,7 +37,8 @@ use crate::create_cli_core_application_configured;
 use crate::host::daemon::{self as GatewayHost, ControlListener};
 use operit_host_native_common::GatewayControlClient::{
     ControlRequest, ControlResponse, GatewayConnector, GatewayStatus, ProxyPushFrame,
-    ProxyWatchFrame, CONTROL_CONNECT_TIMEOUT, CONTROL_READ_TIMEOUT, write_control_frame,
+    ProxyWatchFrame, CONTROL_CONNECT_TIMEOUT, CONTROL_READ_TIMEOUT, decode_payload,
+    encode_payload, write_control_frame,
 };
 pub(crate) use operit_host_native_common::GatewayControlClient::GatewayCoreLinkClient;
 
@@ -499,7 +500,7 @@ async fn handle_request(
                 Err(error) => ControlResponse::error(error.to_string()),
             }
         }
-        "protocol" => ControlResponse::typed(serde_json::json!({ "controlProtocol": 2 })),
+        "protocol" => ControlResponse::typed(serde_json::json!({ "controlProtocol": 3 })),
         "proxy-call" => {
             commands.fetch_add(1, Ordering::Relaxed);
             let request: CoreCallRequest = match parse_proxy_payload(&request) {
@@ -507,7 +508,10 @@ async fn handle_request(
                 Err(response) => return response,
             };
             let mut shared = SharedLocalCore(client);
-            ControlResponse::typed(shared.call(request).await)
+            ControlResponse::typed(
+                encode_payload(&shared.call(request).await)
+                    .unwrap_or(serde_json::Value::Null),
+            )
         }
         "proxy-watch-snapshot" => {
             commands.fetch_add(1, Ordering::Relaxed);
@@ -517,7 +521,9 @@ async fn handle_request(
             };
             let mut shared = SharedLocalCore(client);
             match shared.watchSnapshot(request).await {
-                Ok(event) => ControlResponse::typed(event),
+                Ok(event) => ControlResponse::typed(
+                    encode_payload(&event).unwrap_or(serde_json::Value::Null),
+                ),
                 Err(error) => ControlResponse::error(error.to_string()),
             }
         }
@@ -529,7 +535,7 @@ async fn handle_request(
 fn parse_proxy_payload<T: serde::de::DeserializeOwned>(
     request: &ControlRequest,
 ) -> Result<T, ControlResponse> {
-    serde_json::from_value(request.payload.clone().unwrap_or(serde_json::Value::Null)).map_err(
+    decode_payload(&request.payload.clone().unwrap_or(serde_json::Value::Null)).map_err(
         |error| {
             ControlResponse::error(format!(
                 "invalid {} payload: {error}",
@@ -595,7 +601,16 @@ async fn serve_proxy_watch(
             }
             event = events.recv() => match event {
                 Some(event) => {
-                    let frame = ControlResponse::typed(ProxyWatchFrame::item(event));
+                    // carries its encode outcome: serializing the Result wraps
+                    // every event in {"Ok": ...} and clients reject it.
+                    let frame = match ProxyWatchFrame::item(&event) {
+                        Ok(frame) => ControlResponse::typed(
+                            serde_json::to_value(frame).unwrap_or(serde_json::Value::Null),
+                        ),
+                        Err(error) => ControlResponse::typed(serde_json::json!({
+                            "kind": "error", "error": error,
+                        })),
+                    };
                     if write_control_frame(&mut write_half, &frame).await.is_err() {
                         return;
                     }
@@ -659,6 +674,19 @@ async fn serve_proxy_push(
         line.clear();
         let frame = match parsed {
             Ok(ProxyPushFrame { item: Some(value), .. }) => {
+                let decoded: Result<CoreValue, ControlResponse> =
+                    decode_payload(&value).map_err(|error| {
+                        ControlResponse::error(format!("invalid push item payload: {error}"))
+                    });
+                let value = match decoded {
+                    Ok(value) => value,
+                    Err(response) => {
+                        if write_control_frame(&mut write_half, &response).await.is_err() {
+                            return;
+                        }
+                        continue;
+                    }
+                };
                 match session.send(value).await {
                     Ok(()) => ControlResponse::typed(serde_json::json!({
                         "kind": "item-ack", "ok": true,

@@ -3291,6 +3291,7 @@ name = "operit-host-native-common"
 version = "0.1.0"
 dependencies = [
  "async-trait",
+ "base64 0.22.1",
  "bytes",
  "flate2",
  "flume",
@@ -3305,6 +3306,7 @@ dependencies = [
  "operit-host-native-storage",
  "operit-host-native-terminal",
  "operit-link",
+ "rmp-serde",
  "serde",
  "serde_json",
  "serial2",

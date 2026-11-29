@@ -11,6 +11,7 @@ use operit_link::{
     CoreLinkPushSession, CoreLinkSharedClient, CoreWatchRequest, CorePushRequest, CoreValue,
 };
 use serde::{Deserialize, Serialize};
+use serde::de::DeserializeOwned;
 use std::future::Future;
 use std::path::{Path, PathBuf};
 use std::pin::Pin;
@@ -148,15 +149,16 @@ pub struct GatewayStatus {
 pub struct ProxyWatchFrame {
     pub kind: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub event: Option<CoreEvent>,
+    pub event: Option<serde_json::Value>,
 }
 
 impl ProxyWatchFrame {
-    pub fn item(event: CoreEvent) -> Self {
-        Self {
+    /// Wraps one event with its MessagePack payload envelope.
+    pub fn item(event: &CoreEvent) -> Result<Self, String> {
+        Ok(Self {
             kind: "item".to_string(),
-            event: Some(event),
-        }
+            event: Some(encode_payload(event)?),
+        })
     }
 }
 
@@ -164,9 +166,36 @@ impl ProxyWatchFrame {
 #[derive(Serialize, Deserialize)]
 pub struct ProxyPushFrame {
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub item: Option<CoreValue>,
+    pub item: Option<serde_json::Value>,
     #[serde(default)]
     pub close: bool,
+}
+
+/// Encodes one proxy payload as MessagePack wrapped in the JSON envelope so
+/// binary variants (`CoreValue::Bytes`) survive the line framing: plain JSON
+/// turns byte fields into number arrays and the receiving MessagePack reader
+/// then rejects the mutated shape.
+pub fn encode_payload<T: Serialize>(payload: &T) -> Result<serde_json::Value, String> {
+    let bytes = rmp_serde::to_vec_named(payload)
+        .map_err(|error| format!("proxy payload encode failed: {error}"))?;
+    use base64::Engine as _;
+    Ok(serde_json::json!({
+        "mp": base64::engine::general_purpose::STANDARD.encode(bytes),
+    }))
+}
+
+/// Decodes one proxy payload encoded by [`encode_payload`], accepting plain
+/// JSON payloads from owners that predate the MessagePack envelope.
+pub fn decode_payload<T: DeserializeOwned>(payload: &serde_json::Value) -> Result<T, String> {
+    if let Some(encoded) = payload.get("mp").and_then(|value| value.as_str()) {
+        use base64::Engine as _;
+        let bytes = base64::engine::general_purpose::STANDARD
+            .decode(encoded)
+            .map_err(|error| format!("proxy payload base64 decode failed: {error}"))?;
+        return rmp_serde::from_slice(&bytes)
+            .map_err(|error| format!("proxy payload decode failed: {error}"));
+    }
+    serde_json::from_value(payload.clone()).map_err(|error| format!("proxy payload decode failed: {error}"))
 }
 
 /// Writes one response frame terminated by a newline.
@@ -237,7 +266,7 @@ impl GatewayCoreLinkClient {
         let mut request = serde_json::to_string(&ControlRequest {
             op: op.to_string(),
             argv: Vec::new(),
-            payload: Some(serde_json::to_value(payload).map_err(|error| error.to_string())?),
+            payload: Some(encode_payload(payload)?),
         })
         .map_err(|error| error.to_string())?;
         request.push('\n');
@@ -265,7 +294,7 @@ impl GatewayCoreLinkClient {
                 .error
                 .unwrap_or_else(|| "gateway control command failed".to_string()));
         }
-        serde_json::from_value(response.payload.unwrap_or(serde_json::Value::Null))
+        decode_payload(&response.payload.unwrap_or(serde_json::Value::Null))
             .map_err(|error| format!("invalid gateway control payload: {error}"))
     }
 
@@ -298,8 +327,8 @@ impl GatewayCoreLinkClient {
         let mut request = serde_json::to_string(&ControlRequest {
             op: op.to_string(),
             argv: Vec::new(),
-            payload: Some(serde_json::to_value(payload).map_err(|error| {
-                CoreLinkError::new("GATEWAY_TRANSPORT", error.to_string())
+            payload: Some(encode_payload(payload).map_err(|error| {
+                CoreLinkError::new("GATEWAY_TRANSPORT", error)
             })?),
         })
         .map_err(|error| CoreLinkError::new("GATEWAY_TRANSPORT", error.to_string()))?;
@@ -412,7 +441,12 @@ async fn pump_gateway_watch(
                         Ok(response) => match serde_json::from_value::<ProxyWatchFrame>(
                             response.payload.unwrap_or(serde_json::Value::Null),
                         ) {
-                            Ok(ProxyWatchFrame { event: Some(event), .. }) => Some(event),
+                            Ok(ProxyWatchFrame { event: Some(event), .. }) => {
+                                match decode_payload(&event) {
+                                    Ok(event) => Some(event),
+                                    Err(_) => None,
+                                }
+                            }
                             _ => None,
                         },
                         Err(_) => None,
@@ -456,7 +490,9 @@ fn push_ack_result(payload: serde_json::Value) -> Result<(), CoreLinkError> {
 impl CoreLinkPushSession for GatewayPushSession {
     async fn send(&mut self, value: CoreValue) -> Result<(), CoreLinkError> {
         let frame = serde_json::to_string(&ProxyPushFrame {
-            item: Some(value),
+            item: Some(encode_payload(&value).map_err(|error| {
+                CoreLinkError::new("GATEWAY_TRANSPORT", error)
+            })?),
             close: false,
         })
         .map_err(|error| CoreLinkError::new("GATEWAY_TRANSPORT", error.to_string()))?;
