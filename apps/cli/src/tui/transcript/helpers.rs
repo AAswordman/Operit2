@@ -824,7 +824,14 @@ pub(super) fn cell_column_to_char_index(text: &str, cell_column: usize) -> usize
     text.chars().count()
 }
 
-fn char_display_width(ch: char) -> usize {
+/// Converts a char index within `text` to the terminal cell column where
+/// that char starts — the inverse of `cell_column_to_char_index`, CJK
+/// double-width cells included.
+pub(super) fn char_index_to_cell_column(text: &str, char_index: usize) -> usize {
+    text.chars().take(char_index).map(char_display_width).sum()
+}
+
+pub(super) fn char_display_width(ch: char) -> usize {
     if ch == '\0' || ch.is_control() {
         0
     } else if is_wide_char(ch) {
@@ -1503,7 +1510,7 @@ mod tests {
                 !copy.content().contains('│'),
                 "the rule must never be copied"
             );
-            joined.push_str(copy.content());
+            joined.push_str(&copy.content());
         }
         // Message-level padding survives the copy; the prose itself must
         // reassemble contiguously once whitespace is ignored.
