@@ -54,7 +54,7 @@ use crate::browser_callback::CliOAuthCallback;
 use crate::chat_runtime::{
     run_chat_shell_command_with_core, run_shell_command,
 };
-use crate::core_proxy::local_cli_core;
+use crate::core_proxy::{cli_core_attached_to_gateway, local_cli_core};
 pub(crate) use host_ops::install_downloaded_cli_update;
 use host_ops::{schedule_cli_uninstall, schedule_cli_update};
 #[cfg(test)]
@@ -154,8 +154,23 @@ async fn run_cli_local_command(args: &[String]) -> Result<(), String> {
     }
 
     let localArgs = scope_cli_storage_command_args(args)?;
-    if let Some(result) = crate::daemon::try_run_cli_command(&cli_core_command_args(&localArgs)?, cli_json_mode()).await {
+    if let Some(result) = crate::gateway::try_run_cli_command(&cli_core_command_args(&localArgs)?, cli_json_mode()).await {
         return result;
+    }
+    // Interactive shells attach to the running gateway when one exists so their
+    // chat state lives in the identity's single Core; everything else keeps the
+    // in-process runtime for local filesystem, OAuth and listener needs.
+    if localArgs[0].as_str() == "shell"
+        || (localArgs[0].as_str() == "chat"
+            && localArgs.get(1).map(String::as_str) == Some("shell"))
+    {
+        let (mut core, _) = cli_core_attached_to_gateway().await?;
+        let _ = read_cli_plugin_commands(&mut core).await?;
+        let result = match localArgs[0].as_str() {
+            "chat" => run_chat_shell_command_with_core(&mut core, &args[2..]).await,
+            _ => run_shell_command(&mut core, &args[1..]).await,
+        };
+        return result.map_err(rewrite_cli_usage_message);
     }
     let mut core = local_cli_core().await?;
     let pluginCommands = read_cli_plugin_commands(&mut core).await?;
@@ -175,14 +190,10 @@ async fn run_cli_local_command(args: &[String]) -> Result<(), String> {
         "export" => run_export_command(&mut core, &args[1..]).await,
         "import" => run_import_command(&mut core, &args[1..]).await,
         "backup" => run_backup_command(&mut core, &args[1..]).await,
-        "chat" if args.get(1).map(String::as_str) == Some("shell") => {
-            run_chat_shell_command_with_core(&mut core, &args[2..]).await
-        }
         "chat" => run_core_command_and_print(&mut core, &args).await,
         "workspace" => run_core_command_and_print(&mut core, &args).await,
         "storage" => run_local_core_command_and_print(&mut core, &localArgs).await,
         "sync" => run_core_command_and_print(&mut core, &args).await,
-        "shell" => run_shell_command(&mut core, &args[1..]).await,
         "approval" => run_core_command_and_print(&mut core, &args).await,
         "tool" => run_core_command_and_print(&mut core, &args).await,
         "market" => run_market_cli_command(&mut core, &args).await,
@@ -1212,7 +1223,7 @@ fn rewrite_cli_usage_message(message: String) -> String {
     }
 }
 
-/// Carries the caller's current directory across local and daemon command dispatch.
+/// Carries the caller's current directory across local and gateway command dispatch.
 fn cli_core_command_args(args: &[String]) -> Result<Vec<String>, String> {
     let directory = std::env::current_dir().map_err(|error| error.to_string())?;
     let directory = operit_vfs::VfsPath::nativePathToVfs(&directory.to_string_lossy())?;
@@ -1561,14 +1572,14 @@ fn print_local_version() {
 pub(crate) fn print_root_usage() {
     if cli_json_mode() {
         emit_cli_json(
-            serde_json::json!({ "usage": "operit2 [tui|cli|daemon|install|uninstall]" }),
+            serde_json::json!({ "usage": "operit2 [tui|cli|gateway|install|uninstall]" }),
         );
         return;
     }
     println!("operit2                       Start the interactive TUI");
     println!("operit2 tui [options]         Start the TUI ('operit2 tui --help' for options)");
     println!("operit2 cli <command> [args]  Run a CLI command");
-    println!("operit2 daemon <command>      Run or control the headless Core daemon");
+    println!("operit2 gateway <command>     Run or control the headless Core gateway");
     println!("operit2 rescue <command>      Export, inspect, import, or resume data rescue");
     println!("operit2 install [--source <path>]");
     println!("operit2 uninstall");

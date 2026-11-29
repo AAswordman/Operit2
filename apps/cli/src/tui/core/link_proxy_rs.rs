@@ -2,7 +2,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::ops::{Deref, DerefMut};
 use std::sync::Arc;
 
-use crate::core_proxy::SharedLocalCore;
+use crate::core_proxy::{CliCoreBackend, SharedLocalCore};
+use operit_host_api::HostManager::HostManager;
 use operit_link::{
     CoreEvent, CoreEventKind, CoreLinkClient, CoreLinkError, CoreRequestId, CoreStreamDescriptor,
     CoreValue, CoreWatchRequest,
@@ -13,7 +14,10 @@ use operit_util::AppLogger::AppLogger;
 use serde::de::DeserializeOwned;
 
 pub(super) struct TuiCore {
-    proxy: GeneratedCoreProxy<SharedLocalCore>,
+    proxy: GeneratedCoreProxy<CliCoreBackend>,
+    /// Present only when this process booted an in-process Core; attached
+    /// mode has no local host context.
+    localHostManager: Option<HostManager>,
     eventSender: tokio::sync::mpsc::UnboundedSender<CoreEvent>,
     eventReceiver: tokio::sync::mpsc::UnboundedReceiver<CoreEvent>,
     stateFlowValues: TuiStateFlowValues,
@@ -37,6 +41,11 @@ struct TuiStateFlowValues {
     values: BTreeMap<TuiStateFlowKey, CoreValue>,
 }
 
+/// Error prefix produced when one StateFlow delta arrives without its
+/// retained complete base. `apply_pushed_events` treats it as recoverable by
+/// re-subscribing the affected watch instead of ending the terminal loop.
+pub(super) const STATE_FLOW_BASE_MISSING_PREFIX: &str = "TUI StateFlow delta has no complete base";
+
 impl TuiStateFlowValues {
     /// Applies one ordered StateFlow event before decoding its complete typed value.
     fn decode<T: DeserializeOwned>(&mut self, event: &CoreEvent) -> Result<Option<T>, String> {
@@ -54,12 +63,14 @@ impl TuiStateFlowValues {
         );
         let value = match event.kind {
             CoreEventKind::Snapshot | CoreEventKind::Changed => event.value.clone(),
-            CoreEventKind::Delta => self
-                .values
-                .get(&key)
-                .ok_or_else(|| format!("TUI StateFlow delta has no complete base: {context}"))?
-                .applyIncrementalDelta(&event.value)
-                .map_err(|error| format!("TUI StateFlow delta failed: {context}: {error}"))?,
+            CoreEventKind::Delta => match self.values.get(&key) {
+                Some(base) => base
+                    .applyIncrementalDelta(&event.value)
+                    .map_err(|error| format!("TUI StateFlow delta failed: {context}: {error}"))?,
+                None => {
+                    return Err(format!("{STATE_FLOW_BASE_MISSING_PREFIX}: {context}"));
+                }
+            },
             CoreEventKind::Completed => {
                 self.values.remove(&key);
                 return Ok(None);
@@ -92,10 +103,14 @@ struct TuiContentStreamWatch {
 }
 
 /// Creates a TUI proxy wrapper with an internal event queue.
-pub(super) fn tui_core(client: Arc<LocalCoreProxy>) -> TuiCore {
+pub(super) fn tui_core(
+    backend: CliCoreBackend,
+    localHostManager: Option<HostManager>,
+) -> TuiCore {
     let (eventSender, eventReceiver) = tokio::sync::mpsc::unbounded_channel();
     TuiCore {
-        proxy: GeneratedCoreProxy::new(SharedLocalCore(client)),
+        proxy: GeneratedCoreProxy::new(backend),
+        localHostManager,
         eventSender,
         eventReceiver,
         stateFlowValues: TuiStateFlowValues::default(),
@@ -113,10 +128,17 @@ pub(super) fn tui_core(client: Arc<LocalCoreProxy>) -> TuiCore {
 }
 
 impl TuiCore {
+    /// Returns the in-process host context; attached mode reports explicitly.
+    pub(super) fn local_host_manager(&self) -> Result<HostManager, String> {
+        self.localHostManager
+            .clone()
+            .ok_or_else(|| "this TUI action requires the in-process core (stop the gateway to use it)".to_string())
+    }
+
     /// Gives a persistent session command future its own generated proxy over the same local Core.
-    pub(super) fn composeCommandProxy(&mut self) -> GeneratedCoreProxy<SharedLocalCore> {
-        let client = self.proxy.application().generatedClientMut().0.clone();
-        GeneratedCoreProxy::new(SharedLocalCore(client))
+    pub(super) fn composeCommandProxy(&mut self) -> GeneratedCoreProxy<CliCoreBackend> {
+        let client = self.proxy.application().generatedClientMut().clone();
+        GeneratedCoreProxy::new(client)
     }
 
     /// Decodes an ordered StateFlow event without treating embedded stream events as state.
@@ -143,7 +165,15 @@ impl TuiCore {
         &mut self,
         chatId: String,
     ) -> Result<(), CoreLinkError> {
-        if self.messageWatchChatId.as_ref() == Some(&chatId) {
+        // A finished pump means the stream ended (for example a gateway-side
+        // cancellation); re-subscribe even for the same chat so the snapshot
+        // base is rebuilt instead of silently going stale.
+        if self.messageWatchChatId.as_ref() == Some(&chatId)
+            && self
+                .messageWatchTask
+                .as_ref()
+                .is_some_and(|task| !task.is_finished())
+        {
             return Ok(());
         }
         self.clearMainChatMessagesWatch();
@@ -152,6 +182,10 @@ impl TuiCore {
             "tui-main-chat-messages-{}",
             self.messageWatchGeneration
         ));
+        // Reserve the subscription identity before the control-channel
+        // handshake so an overlapping refresh cannot double-open the watch.
+        self.messageWatchChatId = Some(chatId.clone());
+        self.messageWatchRequestId = Some(requestId.clone());
         AppLogger::trace(
             "TuiStreamTrace",
             &format!(
@@ -176,12 +210,16 @@ impl TuiCore {
                 "chatMessagesFlow",
                 CoreValue::Map(args),
             ))
-            .await?;
+            .await
+            .map_err(|error| {
+                // The reserved identity must not survive a failed handshake.
+                self.messageWatchChatId = None;
+                self.messageWatchRequestId = None;
+                error
+            })?;
         let sender = self.eventSender.clone();
         let eventRequestId = requestId.clone();
         let eventChatId = chatId.clone();
-        self.messageWatchChatId = Some(chatId);
-        self.messageWatchRequestId = Some(requestId);
         self.messageWatchTask = Some(tokio::spawn(async move {
             let mut eventCount = 0_u64;
             while let Some(mut event) = stream.recv().await {
@@ -354,13 +392,25 @@ impl TuiCore {
         &mut self,
         chatId: String,
     ) -> Result<(), CoreLinkError> {
-        if self.stateWatchChatId.as_ref() == Some(&chatId) {
+        // A finished pump means the stream ended (for example a gateway-side
+        // cancellation); re-subscribe even for the same chat so the snapshot
+        // base is rebuilt instead of silently going stale.
+        if self.stateWatchChatId.as_ref() == Some(&chatId)
+            && self
+                .stateWatchTask
+                .as_ref()
+                .is_some_and(|task| !task.is_finished())
+        {
             return Ok(());
         }
         self.clearMainChatStateWatch();
         self.stateWatchGeneration += 1;
         let requestId =
             CoreRequestId::new(format!("tui-main-chat-state-{}", self.stateWatchGeneration));
+        // Reserve the subscription identity before the control-channel
+        // handshake so an overlapping refresh cannot double-open the watch.
+        self.stateWatchChatId = Some(chatId.clone());
+        self.stateWatchRequestId = Some(requestId.clone());
         AppLogger::trace(
             "TuiStreamTrace",
             &format!(
@@ -385,12 +435,16 @@ impl TuiCore {
                 "chatStateFlow",
                 CoreValue::Map(args),
             ))
-            .await?;
+            .await
+            .map_err(|error| {
+                // The reserved identity must not survive a failed handshake.
+                self.stateWatchChatId = None;
+                self.stateWatchRequestId = None;
+                error
+            })?;
         let sender = self.eventSender.clone();
         let eventRequestId = requestId.clone();
         let eventChatId = chatId.clone();
-        self.stateWatchChatId = Some(chatId);
-        self.stateWatchRequestId = Some(requestId);
         self.stateWatchTask = Some(tokio::spawn(async move {
             let mut eventCount = 0_u64;
             while let Some(mut event) = stream.recv().await {
@@ -543,8 +597,43 @@ impl TuiCore {
     }
 }
 
+/// Reports whether the attached gateway connection dropped: the persistent
+/// main-chat watch pump only ends when the control channel does.
+impl TuiCore {
+    /// Reports whether the attached gateway connection dropped (watch pump ended).
+    pub(super) fn connection_lost(&self) -> bool {
+        self.messageWatchTask
+            .as_ref()
+            .is_some_and(|task| task.is_finished())
+    }
+
+    /// Swaps the proxy backend after the gateway (re)started.
+    pub(super) fn rebind_backend(&mut self, backend: CliCoreBackend) {
+        self.proxy = GeneratedCoreProxy::new(backend);
+    }
+
+    /// Closes and reopens every main-chat subscription after a reconnect.
+    /// The clear helpers reset the chat-id trackers, so the watch methods
+    /// re-subscribe even for the same chat.
+    pub(super) async fn reopen_main_chat_watches(
+        &mut self,
+        chatId: Option<String>,
+    ) -> Result<(), CoreLinkError> {
+        self.clearMainChatStateWatch();
+        self.clearMainChatMessagesWatch();
+        self.clearMainChatContentStreams();
+        self.stateFlowValues = TuiStateFlowValues::default();
+        self.watchMainChatGeneratedStateFlows().await?;
+        if let Some(chatId) = chatId {
+            self.watchMainChatStateFlow(chatId.clone()).await?;
+            self.watchMainChatMessagesFlow(chatId).await?;
+        }
+        Ok(())
+    }
+}
+
 impl Deref for TuiCore {
-    type Target = GeneratedCoreProxy<SharedLocalCore>;
+    type Target = GeneratedCoreProxy<CliCoreBackend>;
 
     fn deref(&self) -> &Self::Target {
         &self.proxy
@@ -1226,7 +1315,10 @@ mod tests {
     /// Verifies TUI opens ChatMessage.contentStream through the embedded Link protocol.
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn tui_core_opens_embedded_content_stream_from_message_flow() {
-        let mut tui = tui_core(test_local_proxy());
+        let mut tui = tui_core(
+            CliCoreBackend::Local(SharedLocalCore(test_local_proxy())),
+            None,
+        );
         let target_route = LocalCoreProxy::generatedTargetForSchema("chatRuntimeHolderMain")
             .expect("chat runtime object id must be generated");
         let chat_id = "tui-embedded-route-probe".to_string();

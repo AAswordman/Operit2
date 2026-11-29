@@ -157,7 +157,7 @@ operit2 cli terminal cancel <install-id>
 下载能完成。使用常驻 Core 时，可从另一个命令查询或取消同一个任务。发行版 ID 使用
 目录中的实际值。每次安装创建独立实例，只有 Alpine 随软件内置。
 
-会话跨命令使用时，先启动常驻 Core（`operit2 daemon start`）：
+会话跨命令使用时，先启动常驻 Core（`operit2 gateway start`）：
 
 ```sh
 operit2 cli terminal open "开发终端" /operitapp/workspaces/demo wsl-ubuntu

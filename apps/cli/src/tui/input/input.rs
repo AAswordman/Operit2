@@ -447,7 +447,7 @@ impl OperitTui {
             currentTimeMillis(),
             self.paste_attachment_counter
         );
-        let host = self.core.application().generatedClientMut().0.hostManager().clone();
+        let host = self.core.local_host_manager()?;
         let transfer = AttachmentTransferManager::getInstance(&host)?;
         let policy: FileSyncPolicy = serde_json::from_str(&transfer.selectedAttachmentPolicy(chat_id.clone())?)
             .map_err(|error| error.to_string())?;

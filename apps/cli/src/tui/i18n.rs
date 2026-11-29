@@ -26,6 +26,20 @@ impl TuiLanguage {
         Ok(Self::from_language_code(&language_code).unwrap_or(Self::English))
     }
 
+    /// Resolves the language without an in-process Core (gateway-attached mode):
+    /// the process locale, then English. Reading the saved preference requires
+    /// a local storage host, which attached mode deliberately does not have.
+    pub(super) fn from_environment() -> Self {
+        let language_code = std::env::var("LC_ALL")
+            .or_else(|_| std::env::var("LANG"))
+            .unwrap_or_default()
+            .split('.')
+            .next()
+            .unwrap_or_default()
+            .replace('_', "-");
+        Self::from_language_code(&language_code).unwrap_or(Self::English)
+    }
+
     pub(super) fn from_language_code(language_code: &str) -> Result<Self, String> {
         let resolved = LocaleUtils::resolve_supported_language_code(language_code);
         match resolved.as_str() {

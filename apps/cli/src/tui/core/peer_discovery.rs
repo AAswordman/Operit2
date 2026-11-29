@@ -4,7 +4,7 @@
 
 use std::sync::mpsc;
 
-use operit_node_runtime::RuntimeRemoteLinkService::RuntimeRemoteLinkService;
+use super::network_control::TuiNetworkControl;
 
 use crate::tui::NetworkUiEvent;
 
@@ -16,7 +16,7 @@ pub(super) const PEER_DISCOVERY_TIMEOUT_MS: u64 = 3000;
 /// `NetworkUiEvent::DiscoveryFinished`. The task dies with the local executor,
 /// so an in-flight scan can never outlive the Core it queries.
 pub(super) fn spawn_peer_discovery(
-    network: RuntimeRemoteLinkService,
+    network: TuiNetworkControl,
     events: mpsc::Sender<NetworkUiEvent>,
 ) {
     tokio::task::spawn_local(async move {

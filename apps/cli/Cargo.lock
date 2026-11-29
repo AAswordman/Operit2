@@ -2490,6 +2490,7 @@ dependencies = [
  "operit-host-local-inference",
  "operit-host-macos-native",
  "operit-host-native-common",
+ "operit-host-native-scheduler",
  "operit-host-windows-native",
  "operit-link",
  "operit-model",

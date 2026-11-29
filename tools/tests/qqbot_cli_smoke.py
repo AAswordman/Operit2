@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Exercise QQBot and the native WebSocket tool through an isolated real CLI daemon."""
+"""Exercise QQBot and the native WebSocket tool through an isolated real CLI gateway."""
 from __future__ import annotations
 
 import argparse
@@ -198,7 +198,7 @@ def main():
         pack_socket_fixture(fixture)
         run("cli", "plugin", "import", str(fixture))
         run("cli", "plugin", "enable", "com.operit.qqbot_cli_socket_test")
-        run("daemon", "start", "--no-listen", json_output=False)
+        run("gateway", "start", "--no-listen", json_output=False)
         started = True
         status = tool("qqbot:qqbot_status")["status"]
         assert status["configured"] is False
@@ -234,9 +234,7 @@ def main():
         assert echoed == {"success": True, "text": "echo:QQBOT_CLI_原生文本"}
         assert server.close_received.wait(5), "Native Host did not transmit a WebSocket close frame"
         print("PASS real Host WebSocket open/read/text-send/receive/close", flush=True)
-        run("daemon", "stop")
-        started = False
-        run("daemon", "start", "--no-listen", json_output=False)
+        run("gateway", "restart", "--no-listen", json_output=False)
         started = True
         restored = tool("qqbot:qqbot_status")["status"]
         assert restored["appId"] == "cli-test-app"
@@ -244,11 +242,11 @@ def main():
         assert restored["autoReply"]["config"]["chatGroup"] == "QQBot CLI smoke"
         assert restored["service"]["status"] == "stopped"
         tool("qqbot:qqbot_configure", {"app_id": "", "app_secret": "", "use_sandbox": False})
-        print("PASS QQBot configuration survives daemon restart", flush=True)
+        print("PASS QQBot configuration survives gateway restart", flush=True)
         print("PASS CLI smoke complete; live Tencent authentication and messaging require real credentials", flush=True)
     finally:
         if started:
-            run("daemon", "stop")
+            run("gateway", "stop")
         if server is not None:
             server.shutdown()
             server.server_close()

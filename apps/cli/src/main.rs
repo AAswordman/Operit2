@@ -12,7 +12,7 @@ mod cli;
 mod client_paths;
 mod core_proxy;
 mod command_output;
-mod daemon;
+mod gateway;
 mod error;
 mod host;
 mod mdns;
@@ -67,7 +67,12 @@ async fn run() -> Result<(), CliError> {
             Ok(())
         }
         "cli" => Box::pin(cli::run_cli_root(&args[1..])).await.map_err(CliError::user),
-        "daemon" => Box::pin(daemon::run(&args[1..])).await.map_err(CliError::user),
+        "gateway" => Box::pin(gateway::run(&args[1..])).await.map_err(CliError::user),
+        "daemon" => {
+            Box::pin(gateway::run_deprecated(&args[1..]))
+                .await
+                .map_err(CliError::user)
+        }
         "tui" => Box::pin(tui::run_tui_command(&args[1..])).await.map_err(map_tui_error),
         "install" | "uninstall" => Box::pin(cli::run_cli_root(&args)).await.map_err(CliError::user),
         value if value.starts_with('-') => {

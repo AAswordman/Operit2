@@ -35,9 +35,11 @@ use operit_node_runtime::NodeServices::{
 use operit_node_runtime::PeerStateStore::{PeerHostConfig, PeerHostPortMode};
 use operit_node_runtime::RuntimeRemoteLinkService::{
     RuntimeDeviceSpaceDevice, RuntimeDeviceSpaceTopology, RuntimePairedDevice,
-    RuntimePairedDeviceStatus, RuntimeRemoteLinkService, SpaceJoinRequest, SpaceJoinStatus,
+    RuntimePairedDeviceStatus, SpaceJoinRequest, SpaceJoinStatus,
 };
 use operit_node_runtime::SpaceDoctor::{diagnose as space_diagnose, SpaceHealthReport};
+use super::network_control::TuiNetworkControl;
+use crate::core_proxy::CliCoreBackend;
 use operit_runtime::services::ChatServiceCore::ChatState;
 use operit_runtime::services::RuntimeHostInteractionService::RuntimeHostInteractionToolPermissionRequest;
 use operit_tools::tools::ToolPermissionSystem::AiPermissionMode;
@@ -86,12 +88,22 @@ const RUNTIME_STATUS_REFRESH_INTERVAL: Duration = Duration::from_millis(250);
 /// enough to notice a member joining, leaving, or being removed.
 const SPACE_MEMBERSHIP_REFRESH_INTERVAL: Duration = Duration::from_secs(2);
 const TRANSIENT_STATUS_DURATION: Duration = Duration::from_secs(3);
+/// Delay between gateway reconnect attempts while the connection is lost.
+const GATEWAY_RECONNECT_INTERVAL: Duration = Duration::from_secs(2);
 const MAX_PENDING_TERMINAL_EVENTS_PER_FRAME: usize = 64;
 
 pub(super) struct OperitTui {
     pub(super) compose: super::compose::ComposeHost,
     pub(super) core: TuiCore,
-    networkControl: RuntimeRemoteLinkService,
+    networkControl: TuiNetworkControl,
+    /// Set while the attached gateway connection is known lost and being
+    /// re-established; drives the reconnect notice and throttled retries.
+    gateway_reconnecting: bool,
+    gateway_reconnect_next: Option<Instant>,
+    /// Set when a StateFlow delta arrived without its complete base; the next
+    /// apply pass re-subscribes the watches so a fresh snapshot rebuilds the
+    /// bases instead of ending the terminal loop.
+    state_flow_resync_needed: bool,
     pub(super) initial_shell_args: ShellArgs,
     pub(super) current_chat_id_cache: Option<String>,
     pub(super) current_messages_cache: Vec<ChatMessage>,
@@ -1206,7 +1218,7 @@ impl OperitTui {
 
     pub(super) async fn new(
         mut core: TuiCore,
-        networkControl: RuntimeRemoteLinkService,
+        networkControl: TuiNetworkControl,
         initial_shell_args: ShellArgs,
         initial_chat_id: String,
         language: TuiLanguage,
@@ -1313,6 +1325,9 @@ impl OperitTui {
             .map_err(|error| error.to_string())?;
         let plugin_commands = load_plugin_command_specs(&mut core).await?;
         Ok(Self {
+            gateway_reconnecting: false,
+            gateway_reconnect_next: None,
+            state_flow_resync_needed: false,
             compose: super::compose::ComposeHost::default(),
             core,
             networkControl,
@@ -1500,15 +1515,79 @@ impl OperitTui {
         error.strip_prefix("ROUTE_PERMISSION_DENIED:").is_some()
     }
 
+    /// Returns whether an error is a gateway transport failure — the attached
+    /// connection dropped; the connection supervisor reconnects instead of
+    /// letting the terminal loop exit.
+    fn is_gateway_transport_error(error: &str) -> bool {
+        error.contains("GATEWAY_TRANSPORT")
+    }
+
+    /// Detects a dropped gateway connection, notifies, and reconnects with
+    /// reopened chat subscriptions. An interrupted execution lives in the old
+    /// gateway process and is not resumed; queued messages deliver after the
+    /// reconnect (they are plain client-side text).
+    async fn ensure_gateway_connection(&mut self) {
+        if !self.core.connection_lost() {
+            if self.gateway_reconnecting {
+                self.gateway_reconnecting = false;
+                self.gateway_reconnect_next = None;
+            }
+            return;
+        }
+        if !self.gateway_reconnecting {
+            self.gateway_reconnecting = true;
+            self.gateway_reconnect_next = None;
+            self.set_status_message(
+                "gateway 连接已断开 — 正在自动重连… (gateway connection lost, reconnecting)"
+                    .to_string(),
+            );
+        }
+        let now = Instant::now();
+        if self.gateway_reconnect_next.is_some_and(|next| now < next) {
+            return;
+        }
+        self.gateway_reconnect_next = Some(now + GATEWAY_RECONNECT_INTERVAL);
+        let Some(client) = crate::gateway::GatewayCoreLinkClient::attach().await else {
+            // The gateway process is gone: bring it back with its saved config.
+            self.set_status_message(
+                "gateway 未运行 — 正在重新拉起… (restarting gateway)".to_string(),
+            );
+            if let Err(error) = crate::gateway::ensure_started(&[]).await {
+                self.set_status_message(format!("gateway 重连失败: {error}"));
+            }
+            return; // ready; the next loop tick attaches and reopens watches.
+        };
+        self.core
+            .rebind_backend(CliCoreBackend::Remote(client.clone()));
+        if let Err(error) = self
+            .core
+            .reopen_main_chat_watches(self.current_chat_id_cache.clone())
+            .await
+        {
+            self.set_status_message(format!("gateway 重连失败: {error}"));
+            return;
+        }
+        self.set_status_message(
+            "gateway 已重连 — 中断中的执行已随旧进程结束,需手动重新触发".to_string(),
+        );
+        self.gateway_reconnecting = false;
+        self.gateway_reconnect_next = None;
+    }
+
     async fn run_loop(
         &mut self,
         terminal: &mut Terminal<CrosstermBackend<Stdout>>,
     ) -> Result<(), String> {
         while !self.should_quit {
+            self.ensure_gateway_connection().await;
             self.ensure_pending_queue_chat_id();
             if let Err(error) = self.apply_pushed_events().await {
                 if Self::is_route_permission_error_message(&error) {
                     self.apply_route_permission_error(error);
+                } else if Self::is_gateway_transport_error(&error) {
+                    self.set_status_message(format!(
+                        "gateway 连接已断开 — 正在自动重连… ({error})"
+                    ));
                 } else {
                     return Err(error);
                 }
@@ -1518,6 +1597,10 @@ impl OperitTui {
             if let Err(error) = self.sync_compose_surfaces().await {
                 if Self::is_route_permission_error_message(&error) {
                     self.apply_route_permission_error(error);
+                } else if Self::is_gateway_transport_error(&error) {
+                    self.set_status_message(format!(
+                        "gateway 连接已断开 — 正在自动重连… ({error})"
+                    ));
                 } else {
                     self.status_message = error;
                 }
@@ -1527,6 +1610,10 @@ impl OperitTui {
             if let Err(error) = self.advance_pending_message_queue().await {
                 if Self::is_route_permission_error_message(&error) {
                     self.apply_route_permission_error(error);
+                } else if Self::is_gateway_transport_error(&error) {
+                    self.set_status_message(format!(
+                        "gateway 连接已断开 — 正在自动重连… ({error})"
+                    ));
                 } else {
                     return Err(error);
                 }
@@ -1539,6 +1626,10 @@ impl OperitTui {
             if let Err(error) = self.handle_terminal_events(EVENT_POLL_INTERVAL).await {
                 if Self::is_route_permission_error_message(&error) {
                     self.apply_route_permission_error(error);
+                } else if Self::is_gateway_transport_error(&error) {
+                    self.set_status_message(format!(
+                        "gateway 连接已断开 — 正在自动重连… ({error})"
+                    ));
                 } else {
                     return Err(error);
                 }
@@ -1618,7 +1709,7 @@ impl OperitTui {
     }
 
     async fn refresh_network_snapshots(&mut self) {
-        let prompts = self.networkControl.pairingPrompts().unwrap_or_default();
+        let prompts = self.networkControl.pairingPrompts().await.unwrap_or_default();
         let requests = self.networkControl.incomingDeviceSpaceJoins().await.ok();
         self.apply_network_snapshots(prompts, requests);
     }
@@ -2501,13 +2592,7 @@ impl OperitTui {
     /// Downloads through shared Host streaming and keeps the completed package as a VFS path.
     fn start_full_update_download(&mut self) -> Result<(), String> {
         let text = self.text();
-        let context = self
-            .core
-            .application()
-            .generatedClientMut()
-            .0
-            .hostManager()
-            .clone();
+        let context = self.core.local_host_manager()?;
         let Some(prompt) = self.startup_update_prompt.as_mut() else {
             return Ok(());
         };
@@ -2903,8 +2988,8 @@ impl OperitTui {
                 self.open_network_hub().await;
             }
             Some("show") if args.len() == 1 => {
-                let state = self.networkControl.deviceSpaceControl()?;
-                let topology = self.networkControl.deviceSpaceTopology()?;
+                let state = self.networkControl.deviceSpaceControl().await?;
+                let topology = self.networkControl.deviceSpaceTopology().await?;
                 // Read-only views share the list popup so output persists
                 // until Esc instead of competing for the status line.
                 let items = vec![
@@ -2923,7 +3008,7 @@ impl OperitTui {
                 self.open_list_popup("Network".to_string(), items);
             }
             Some("bootstrap") if args.len() == 1 => {
-                self.networkControl.bootstrapDeviceSpaceControl()?;
+                self.networkControl.bootstrapDeviceSpaceControl().await?;
                 self.status_message = "network control initialized".to_string();
             }
             Some("audit") if args.len() == 1 => {
@@ -2939,18 +3024,18 @@ impl OperitTui {
                 self.open_control_panel(ControlPanelTab::Identities).await;
             }
             Some("name") if args.len() == 2 => {
-                self.rename_local_device(&args[1])?;
+                self.rename_local_device(&args[1]).await?;
                 self.status_message = format!("device renamed: {}", args[1]);
             }
             Some("listen") if args.len() == 1 => {
                 self.open_listener_settings(false).await;
             }
             Some("listen") if args.len() == 2 && args[1] == "show" => {
-                self.network_listener_popup()?;
+                self.network_listener_popup().await?;
             }
             Some("endpoint") if (2..=3).contains(&args.len()) => {
                 let (device_id, label) = self.resolve_paired_device_argument(&args[1]).await?;
-                self.require_endpoint_pairing(&device_id, &label)?;
+                self.require_endpoint_pairing(&device_id, &label).await?;
                 if args.len() == 3 {
                     self.networkControl
                         .updatePairedDeviceEndpoint(device_id, args[2].clone(), None)
@@ -2972,12 +3057,12 @@ impl OperitTui {
                             roleId: role_id,
                             displayName: args[2].clone(),
                             capabilities: network_capabilities(&args[3..])?,
-                        })?;
+                        }).await?;
                     self.status_message = format!("network identity defined: {}", args[2]);
                     return Ok(());
                 }
                 if args[1] == "update" && args.len() >= 3 {
-                    let state = self.networkControl.deviceSpaceControl()?;
+                    let state = self.networkControl.deviceSpaceControl().await?;
                     let role_id = network_role_id(&state, &args[2])?;
                     let display_name = args
                         .get(3)
@@ -2988,14 +3073,14 @@ impl OperitTui {
                             roleId: role_id,
                             displayName: display_name,
                             capabilities: network_capabilities(args.get(4..).unwrap_or(&[]))?,
-                        })?;
+                        }).await?;
                     self.status_message = format!("network identity updated: {}", args[2]);
                     return Ok(());
                 }
                 if args[1] == "delete" && args.len() == 3 {
-                    let state = self.networkControl.deviceSpaceControl()?;
+                    let state = self.networkControl.deviceSpaceControl().await?;
                     let role_id = network_role_id(&state, &args[2])?;
-                    self.networkControl.removeDeviceSpaceRole(role_id)?;
+                    self.networkControl.removeDeviceSpaceRole(role_id).await?;
                     self.status_message = format!("network identity deleted: {}", args[2]);
                     return Ok(());
                 }
@@ -3019,15 +3104,15 @@ impl OperitTui {
                 self.status_message = self.network_disconnect_device(&args[1]).await?;
             }
             Some("policy") if args.len() == 2 && args[1] == "list" => {
-                self.network_policy_popup()?;
+                self.network_policy_popup().await?;
             }
             Some("policy") if args.len() == 4 && args[1] == "set" => {
                 self.networkControl
-                    .updateDeviceSpacePolicy(args[2].clone(), args[3].clone())?;
+                    .updateDeviceSpacePolicy(args[2].clone(), args[3].clone()).await?;
                 self.status_message = format!("network policy updated: {}", args[2]);
             }
             Some("prompts") if args.len() == 1 => {
-                let prompts = self.networkControl.pairingPrompts()?;
+                let prompts = self.networkControl.pairingPrompts().await?;
                 if prompts.is_empty() {
                     self.status_message = self.text().network_prompts_none().to_string();
                 } else {
@@ -3107,15 +3192,15 @@ impl OperitTui {
     /// device reference, performs exactly one control operation, and returns
     /// the status text so both entry points cannot drift apart.
     async fn network_admit_device(&mut self, device: &str) -> Result<String, String> {
-        let topology = self.networkControl.deviceSpaceTopology()?;
+        let topology = self.networkControl.deviceSpaceTopology().await?;
         let device_id = network_device_id(&topology, device)?;
         let device_label = network_device_label_by_id(&topology, &device_id)?;
-        self.networkControl.admitDeviceSpaceMember(device_id)?;
+        self.networkControl.admitDeviceSpaceMember(device_id).await?;
         Ok(format!("network member admitted: {device_label}"))
     }
 
     async fn network_remove_device(&mut self, device: &str) -> Result<String, String> {
-        let topology = self.networkControl.deviceSpaceTopology()?;
+        let topology = self.networkControl.deviceSpaceTopology().await?;
         let device_id = network_device_id(&topology, device)?;
         let device_label = network_device_label_by_id(&topology, &device_id)?;
         self.networkControl
@@ -3125,7 +3210,7 @@ impl OperitTui {
     }
 
     async fn network_disconnect_device(&mut self, device: &str) -> Result<String, String> {
-        let topology = self.networkControl.deviceSpaceTopology()?;
+        let topology = self.networkControl.deviceSpaceTopology().await?;
         let device_id = network_device_id(&topology, device)?;
         let device_label = network_device_label_by_id(&topology, &device_id)?;
         self.networkControl
@@ -3139,8 +3224,8 @@ impl OperitTui {
         device: &str,
         identity: &str,
     ) -> Result<String, String> {
-        let state = self.networkControl.deviceSpaceControl()?;
-        let topology = self.networkControl.deviceSpaceTopology()?;
+        let state = self.networkControl.deviceSpaceControl().await?;
+        let topology = self.networkControl.deviceSpaceTopology().await?;
         let device_id = network_device_id(&topology, device)?;
         let device_label = network_device_label_by_id(&topology, &device_id)?;
         let identity_id = network_role_id(&state, identity)?;
@@ -3153,16 +3238,16 @@ impl OperitTui {
             .setDeviceSpaceIdentity(NetworkControlIdentityAssignment {
                 nodeId: device_id,
                 roleId: identity_id,
-            })?;
+            }).await?;
         Ok(format!(
             "network identity set: {device_label} · {identity_label}"
         ))
     }
 
     async fn network_clear_device_identity(&mut self, device: &str) -> Result<String, String> {
-        let topology = self.networkControl.deviceSpaceTopology()?;
+        let topology = self.networkControl.deviceSpaceTopology().await?;
         let device_id = network_device_id(&topology, device)?;
-        self.networkControl.clearDeviceSpaceIdentity(device_id)?;
+        self.networkControl.clearDeviceSpaceIdentity(device_id).await?;
         Ok(format!("network identity reset to default: {device}"))
     }
 
@@ -3211,7 +3296,7 @@ impl OperitTui {
             .retain(|pending| pending.pairingId != pairing_id);
         // An admitted member needs only the direct link: the join submission
         // would be rejected as a duplicate membership, so pairing ends here.
-        if self.network_peer_is_member(&peer.nodeId) {
+        if self.network_peer_is_member(&peer.nodeId).await {
             return Ok(self
                 .text()
                 .network_direct_link_established(&paired_peer_label(&peer)));
@@ -3259,7 +3344,7 @@ impl OperitTui {
     /// Lists paired devices with their authorization directions. The node id
     /// is required input for `/network unpair` and `/network join`.
     async fn network_peers(&mut self) -> Result<(), String> {
-        let peers = self.networkControl.pairedDevicesSnapshot()?;
+        let peers = self.networkControl.pairedDevicesSnapshot().await?;
         if peers.is_empty() {
             self.set_transient_status_message(self.text().network_peers_none().to_string());
             return Ok(());
@@ -3287,18 +3372,18 @@ impl OperitTui {
     /// the Host capability declaration so unsupported transports cannot be
     /// selected and the current bind address can be edited in place.
     async fn open_listener_settings(&mut self, return_to_hub: bool) {
-        match self.build_listener_settings(return_to_hub) {
+        match self.build_listener_settings(return_to_hub).await {
             Ok(()) => self.network_hub = None,
             Err(error) => self.status_message = error,
         }
     }
 
-    fn build_listener_settings(&mut self, return_to_hub: bool) -> Result<(), String> {
+    async fn build_listener_settings(&mut self, return_to_hub: bool) -> Result<(), String> {
         let config = self
             .networkControl
-            .localHostConfig()?
+            .localHostConfig().await?
             .ok_or_else(|| self.text().network_listener_unavailable().to_string())?;
-        let capabilities = self.networkControl.listenerCapabilities()?;
+        let capabilities = self.networkControl.listenerCapabilities().await?;
         let (bindHost, bindPort) = split_bind_address(&config.bindAddress);
         self.listener_settings = Some(ListenerSettingsModal {
             bindHost,
@@ -3322,9 +3407,9 @@ impl OperitTui {
 
     /// Lists the persisted listener configuration without opening the form;
     /// useful from a scripted session where the form is not wanted.
-    fn network_listener_popup(&mut self) -> Result<(), String> {
+    async fn network_listener_popup(&mut self) -> Result<(), String> {
         let text = self.text();
-        let Some(config) = self.networkControl.localHostConfig()? else {
+        let Some(config) = self.networkControl.localHostConfig().await? else {
             self.set_transient_status_message(text.network_listener_show_none().to_string());
             return Ok(());
         };
@@ -3559,7 +3644,7 @@ impl OperitTui {
         let return_to_hub = modal.returnToHub;
         let transports = plan.transports.clone();
         let config = PeerHostConfig {
-            discovery: match self.networkControl.localHostConfig() {
+            discovery: match self.networkControl.localHostConfig().await {
                 Ok(config) => config.and_then(|config| config.discovery),
                 Err(error) => { self.set_listener_error(error); return; }
             },
@@ -3573,7 +3658,7 @@ impl OperitTui {
             self.set_listener_error(error);
             return;
         }
-        if let Err(error) = self.networkControl.saveLocalHostConfig(config.clone()) {
+        if let Err(error) = self.networkControl.saveLocalHostConfig(config.clone()).await {
             self.set_listener_error(error);
             return;
         }
@@ -3586,7 +3671,7 @@ impl OperitTui {
         // Automatic mode may replace the requested port with the bound one.
         let address = self
             .networkControl
-            .localHostConfig()
+            .localHostConfig().await
             .ok()
             .flatten()
             .map(|config| config.bindAddress)
@@ -3603,8 +3688,8 @@ impl OperitTui {
     }
 
     /// Requires a local outbound pairing before offering a dial-address edit.
-    fn require_endpoint_pairing(&self, device_id: &str, label: &str) -> Result<(), String> {
-        if self.networkControl.pairedDevicesSnapshot()?.get(device_id).is_some_and(|peer| peer.outbound) {
+    async fn require_endpoint_pairing(&self, device_id: &str, label: &str) -> Result<(), String> {
+        if self.networkControl.pairedDevicesSnapshot().await?.get(device_id).is_some_and(|peer| peer.outbound) {
             Ok(())
         } else {
             Err(self.text().network_endpoint_no_outbound_pairing(label))
@@ -3614,8 +3699,8 @@ impl OperitTui {
     /// Opens the direct-address editor for one outbound paired device. The address is
     /// deliberately empty: the runtime stores the dial record but does not
     /// expose it, so the operator types the replacement (same as desktop).
-    fn open_endpoint_edit(&mut self, device_id: String, label: String, return_to_hub: bool) {
-        if let Err(error) = self.require_endpoint_pairing(&device_id, &label) {
+    async fn open_endpoint_edit(&mut self, device_id: String, label: String, return_to_hub: bool) {
+        if let Err(error) = self.require_endpoint_pairing(&device_id, &label).await {
             self.status_message = error;
             return;
         }
@@ -3734,7 +3819,7 @@ impl OperitTui {
         device_id: &str,
         label: &str,
     ) -> Result<String, String> {
-        let peers = self.networkControl.pairedDevicesSnapshot()?;
+        let peers = self.networkControl.pairedDevicesSnapshot().await?;
         if !peers.contains_key(device_id) {
             return Err(format!("no paired device matches {device_id}"));
         }
@@ -3756,7 +3841,7 @@ impl OperitTui {
 
     /// Lists this device's outgoing join requests with their live status.
     async fn network_joins(&mut self) -> Result<(), String> {
-        let requests = self.networkControl.outgoingDeviceSpaceJoins()?;
+        let requests = self.networkControl.outgoingDeviceSpaceJoins().await?;
         if requests.is_empty() {
             self.set_transient_status_message(self.text().network_joins_none().to_string());
             return Ok(());
@@ -3780,7 +3865,7 @@ impl OperitTui {
 
     /// Withdraws an outgoing join request by id or by its target device.
     async fn network_join_cancel(&mut self, value: &str) -> Result<String, String> {
-        let requests = self.networkControl.outgoingDeviceSpaceJoins()?;
+        let requests = self.networkControl.outgoingDeviceSpaceJoins().await?;
         let request_id = if requests.iter().any(|request| request.requestId == value) {
             value.to_string()
         } else {
@@ -3814,7 +3899,7 @@ impl OperitTui {
     /// quick way out of tangled connection state. The leave itself only runs
     /// on confirmation, and the popup quotes the space being exited.
     async fn network_leave(&mut self) -> Result<(), String> {
-        let space = self.networkControl.deviceSpace()?;
+        let space = self.networkControl.deviceSpace().await?;
         let text = self.text();
         let items = vec![
             format!("{}: {}", text.network_leave_space_label(), space.spaceName),
@@ -3836,7 +3921,7 @@ impl OperitTui {
         &self,
         value: &str,
     ) -> Result<(String, String), String> {
-        let peers = self.networkControl.pairedDevicesSnapshot()?;
+        let peers = self.networkControl.pairedDevicesSnapshot().await?;
         let (device_id, peer) = match peers.get(value) {
             Some(peer) => (value.to_string(), peer.clone()),
             None => {
@@ -3899,7 +3984,8 @@ impl OperitTui {
             Some(value) => {
                 let language = TuiLanguage::from_language_code(value)
                     .map_err(|_| self.text().unsupported_language(value))?;
-                language.save()?;
+                // Attached mode has no local storage host: the language applies
+                // for this session and is not persisted to preferences.
                 self.language = language;
                 self.transcript_render_cache.clear();
                 self.status_message = self.text().language_updated(language);
@@ -4036,7 +4122,7 @@ impl OperitTui {
     /// transcript underneath.
     /// Lists accepted and rejected Space authorization commands.
     async fn network_audit_popup(&mut self) -> Result<(), String> {
-        let audit = self.networkControl.deviceSpaceControlAudit()?;
+        let audit = self.networkControl.deviceSpaceControlAudit().await?;
         let items = audit
             .into_iter()
             .map(|record| {
@@ -4056,10 +4142,10 @@ impl OperitTui {
     }
 
     /// Lists the current Space policy settings.
-    fn network_policy_popup(&mut self) -> Result<(), String> {
+    async fn network_policy_popup(&mut self) -> Result<(), String> {
         let items = self
             .networkControl
-            .deviceSpaceControl()?
+            .deviceSpaceControl().await?
             .policies
             .into_iter()
             .map(|(policyId, value)| format!("{policyId}={value}"))
@@ -4072,12 +4158,13 @@ impl OperitTui {
     /// the reconciliation counters. Repair stays a CLI action
     /// (`operit2 cli link doctor --repair`); the TUI only observes health.
     fn network_doctor_popup(&mut self) -> Result<(), String> {
-        let report = space_diagnose(&self.networkControl, false)
-            .map_err(|error| format!("space diagnosis failed: {error}"))?;
-        let items = space_health_report_lines(self.text(), &report);
-        let title = self.text().network_doctor_title().to_string();
-        self.open_list_popup(title, items);
-        Ok(())
+        // Space diagnosis reads the local stores directly; the attached TUI
+        // has no local core, so the popup reports the limitation explicitly.
+        // Run `operit2 cli link doctor` against the gateway instead.
+        Err(format!(
+            "{}: unavailable while attached to the gateway; run 'operit2 cli link doctor' instead",
+            self.text().network_doctor_title()
+        ))
     }
 
     /// Opens the network hub: the persistent `/network` panel answering
@@ -4102,7 +4189,7 @@ impl OperitTui {
     }
 
     /// Re-pulls every hub snapshot, keeping the selection on the same row.
-    fn refresh_network_hub(&mut self) {
+    async fn refresh_network_hub(&mut self) {
         let selected_id = self
             .network_hub
             .as_ref()
@@ -4112,19 +4199,19 @@ impl OperitTui {
                     .map(|row| row.id().to_string())
             })
             .flatten();
-        let Ok(state) = self.networkControl.deviceSpaceControl() else {
+        let Ok(state) = self.networkControl.deviceSpaceControl().await else {
             return;
         };
-        let Ok(topology) = self.networkControl.deviceSpaceTopology() else {
+        let Ok(topology) = self.networkControl.deviceSpaceTopology().await else {
             return;
         };
         let space_name = self
             .networkControl
-            .deviceSpace()
+            .deviceSpace().await
             .map(|space| space.spaceName);
         let listening = self
             .networkControl
-            .localHostConfig()
+            .localHostConfig().await
             .ok()
             .flatten()
             // An empty transport list means the operator stopped listening;
@@ -4142,13 +4229,13 @@ impl OperitTui {
                         .join(", ")
                 )
             });
-        let Ok(paired) = self.networkControl.pairedDevicesSnapshot() else {
+        let Ok(paired) = self.networkControl.pairedDevicesSnapshot().await else {
             return;
         };
-        let prompts = self.networkControl.pairingPrompts().unwrap_or_default();
+        let prompts = self.networkControl.pairingPrompts().await.unwrap_or_default();
         let outgoing_joins = self
             .networkControl
-            .outgoingDeviceSpaceJoins()
+            .outgoingDeviceSpaceJoins().await
             .unwrap_or_default();
         let Some(hub) = self.network_hub.as_mut() else {
             return;
@@ -4248,9 +4335,9 @@ impl OperitTui {
             KeyCode::Char('e') | KeyCode::Char('E') => match selected_row {
                 Some(NetworkHubRow::Peer {
                     deviceId, label, ..
-                }) => self.open_endpoint_edit(deviceId, label, true),
+                }) => self.open_endpoint_edit(deviceId, label, true).await,
                 Some(NetworkHubRow::Member(device)) => {
-                    self.open_endpoint_edit(device.deviceId, device.deviceName, true);
+                    self.open_endpoint_edit(device.deviceId, device.deviceName, true).await;
                 }
                 None => {}
             },
@@ -4258,7 +4345,7 @@ impl OperitTui {
                 self.open_pair_wizard(String::new(), 0, false, None);
             }
             KeyCode::Char('P') => {
-                if let Err(error) = self.network_policy_popup() {
+                if let Err(error) = self.network_policy_popup().await {
                     self.status_message = error;
                 }
             }
@@ -4391,7 +4478,7 @@ impl OperitTui {
                     .retain(|pending| pending.pairingId != pairing_id);
                 // An admitted member needs only the direct link: the join
                 // submission would be rejected as a duplicate membership.
-                if self.network_peer_is_member(&peer.nodeId) {
+                if self.network_peer_is_member(&peer.nodeId).await {
                     self.pair_wizard = None;
                     self.set_transient_status_message(
                         self.text()
@@ -4586,14 +4673,14 @@ impl OperitTui {
     }
 
     async fn open_device_manager(&mut self) {
-        let state = match self.networkControl.deviceSpaceControl() {
+        let state = match self.networkControl.deviceSpaceControl().await {
             Ok(state) => state,
             Err(error) => {
                 self.status_message = error;
                 return;
             }
         };
-        let topology = match self.networkControl.deviceSpaceTopology() {
+        let topology = match self.networkControl.deviceSpaceTopology().await {
             Ok(topology) => topology,
             Err(error) => {
                 self.status_message = error;
@@ -4609,7 +4696,7 @@ impl OperitTui {
             initialized: state.initialized,
             topology,
             blocked: state.disconnectedNodeIds,
-            paired: self.networkControl.pairedDevicesSnapshot().unwrap_or_default(),
+            paired: self.networkControl.pairedDevicesSnapshot().await.unwrap_or_default(),
             requests: requests
                 .into_iter()
                 .filter(|request| request.canApprove)
@@ -4624,14 +4711,14 @@ impl OperitTui {
 
     /// Persists a human-friendly device model so headless servers appear as a
     /// recognizable name in Space instead of the CLI transport label.
-    fn rename_local_device(&self, name: &str) -> Result<(), String> {
+    async fn rename_local_device(&self, name: &str) -> Result<(), String> {
         let name = name.trim();
         if name.is_empty() {
             return Err("device name must not be empty".to_string());
         }
         let platform = self
             .networkControl
-            .deviceSpaceTopology()
+            .deviceSpaceTopology().await
             .ok()
             .and_then(|topology| {
                 topology
@@ -4646,7 +4733,7 @@ impl OperitTui {
             platform,
             model: name.to_string(),
             pairingIncarnation: None,
-        })?;
+        }).await?;
         Ok(())
     }
 
@@ -4655,9 +4742,9 @@ impl OperitTui {
     /// Membership is the join contract's own criterion: a request from an
     /// admitted device is rejected as a duplicate, so the pairing flows must
     /// not offer that join step.
-    fn network_peer_is_member(&self, device_id: &str) -> bool {
+    async fn network_peer_is_member(&self, device_id: &str) -> bool {
         self.networkControl
-            .deviceSpace()
+            .deviceSpace().await
             .map(|space| space.members.iter().any(|member| member == device_id))
             .unwrap_or(false)
     }
@@ -4668,7 +4755,7 @@ impl OperitTui {
     /// the expected node id binds the handshake, and an admitted device needs
     /// no join afterwards.
     async fn network_pair_device(&mut self, device: &str) -> Result<String, String> {
-        let topology = self.networkControl.deviceSpaceTopology()?;
+        let topology = self.networkControl.deviceSpaceTopology().await?;
         let device_id = network_device_id(&topology, device)?;
         let device_label = network_device_label_by_id(&topology, &device_id)?;
         self.open_pair_wizard(
@@ -4693,19 +4780,19 @@ impl OperitTui {
         self.apply_device_manager_snapshot(requests);
     }
 
-    fn apply_device_manager_snapshot(&mut self, requests: Vec<SpaceJoinRequest>) {
+    async fn apply_device_manager_snapshot(&mut self, requests: Vec<SpaceJoinRequest>) {
         let selected_id = self
             .device_manager
             .as_ref()
             .and_then(|modal| modal.selected_row())
             .map(|row| row.id().to_string());
-        let Ok(state) = self.networkControl.deviceSpaceControl() else {
+        let Ok(state) = self.networkControl.deviceSpaceControl().await else {
             return;
         };
-        let Ok(topology) = self.networkControl.deviceSpaceTopology() else {
+        let Ok(topology) = self.networkControl.deviceSpaceTopology().await else {
             return;
         };
-        let paired = self.networkControl.pairedDevicesSnapshot().unwrap_or_default();
+        let paired = self.networkControl.pairedDevicesSnapshot().await.unwrap_or_default();
         let Some(modal) = self.device_manager.as_mut() else {
             return;
         };
@@ -4783,7 +4870,7 @@ impl OperitTui {
                     .as_ref()
                     .is_some_and(|modal| modal.initialized);
                 if !initialized {
-                    match self.networkControl.bootstrapDeviceSpaceControl() {
+                    match self.networkControl.bootstrapDeviceSpaceControl().await {
                         Ok(_) => self.refresh_device_manager_snapshot().await,
                         Err(error) => self.status_message = error,
                     }
@@ -5275,7 +5362,7 @@ impl OperitTui {
             KeyCode::Char('y') | KeyCode::Char('Y') => {
                 self.leave_confirm_pending = false;
                 self.close_list_popup();
-                match self.networkControl.leaveDeviceSpace() {
+                match self.networkControl.leaveDeviceSpace().await {
                     Ok(space) => {
                         self.set_transient_status_message(
                             self.text().network_leave_done(&space.spaceName),
@@ -5675,7 +5762,9 @@ impl OperitTui {
         for event in drainedEvents {
             match event.propertyName.as_str() {
                 "currentChatIdFlow" => {
-                    if let Some(value) = self.core.decodeStateFlowEvent::<Option<String>>(&event)? {
+                    if let Some(value) =
+                        self.decode_state_flow_resilient::<Option<String>>(&event).await?
+                    {
                         if self.current_chat_id_cache != value {
                             self.current_chat_id_cache = value;
                             should_refresh_messages = true;
@@ -5685,7 +5774,7 @@ impl OperitTui {
                 "chatMessagesFlow" => {
                     if self.core.isActiveMainChatMessagesEvent(&event) {
                         if let Some(value) =
-                            self.core.decodeStateFlowEvent::<Vec<ChatMessage>>(&event)?
+                            self.decode_state_flow_resilient::<Vec<ChatMessage>>(&event).await?
                         {
                             let streamIds = value
                                 .iter()
@@ -5728,14 +5817,16 @@ impl OperitTui {
                 }
                 "chatStateFlow" => {
                     if self.core.isActiveMainChatStateEvent(&event) {
-                        if let Some(value) = self.core.decodeStateFlowEvent::<ChatState>(&event)? {
+                        if let Some(value) =
+                            self.decode_state_flow_resilient::<ChatState>(&event).await?
+                        {
                             self.apply_chat_state(value);
                         }
                     }
                 }
                 "chatHistoriesFlow" => {
                     if let Some(value) =
-                        self.core.decodeStateFlowEvent::<Vec<ChatHistory>>(&event)?
+                        self.decode_state_flow_resilient::<Vec<ChatHistory>>(&event).await?
                     {
                         self.chats = chat_histories_to_list(value);
                         if let Some(chat_id) = self.current_chat_id_cache.clone() {
@@ -5744,7 +5835,9 @@ impl OperitTui {
                     }
                 }
                 "currentWindowSizeFlow" => {
-                    if let Some(value) = self.core.decodeStateFlowEvent::<i64>(&event)? {
+                    if let Some(value) =
+                        self.decode_state_flow_resilient::<i64>(&event).await?
+                    {
                         self.current_window_size_cache = value;
                     }
                 }
@@ -5755,6 +5848,22 @@ impl OperitTui {
                 }
             }
         }
+        if self.state_flow_resync_needed {
+            self.state_flow_resync_needed = false;
+            AppLogger::w(
+                "TuiStreamTrace",
+                "state_flow base missing; re-subscribing main chat watches",
+            );
+            if let Err(error) = self
+                .core
+                .reopen_main_chat_watches(self.current_chat_id_cache.clone())
+                .await
+            {
+                // The next reconnect tick retries through ensure_gateway_connection.
+                self.state_flow_resync_needed = true;
+                return Err(error.to_string());
+            }
+        }
         if should_refresh_messages {
             self.refresh_current_messages_for_cached_chat().await?;
             should_sync_content_streams = false;
@@ -5763,6 +5872,27 @@ impl OperitTui {
             self.sync_content_stream_watches().await?;
         }
         Ok(())
+    }
+
+    /// Decodes one StateFlow event, tolerating a delta whose complete base was
+    /// lost (for example after a gateway-side stream interruption): the event
+    /// is skipped and the watches are re-subscribed for a fresh snapshot
+    /// instead of surfacing a fatal error to the terminal loop.
+    async fn decode_state_flow_resilient<T: serde::de::DeserializeOwned>(
+        &mut self,
+        event: &operit_link::CoreEvent,
+    ) -> Result<Option<T>, String> {
+        match self.core.decodeStateFlowEvent::<T>(event) {
+            Ok(value) => Ok(value),
+            Err(error) => {
+                if error.starts_with(super::link_proxy_rs::STATE_FLOW_BASE_MISSING_PREFIX) {
+                    self.state_flow_resync_needed = true;
+                    Ok(None)
+                } else {
+                    Err(error)
+                }
+            }
+        }
     }
 
     /// Synchronizes active embedded content streams with the current TUI message cache.
@@ -6095,8 +6225,8 @@ impl OperitTui {
     /// removed) on the status line. A Space identity change re-seeds silently:
     /// leaving and joining already report themselves, and the member set
     /// changes wholesale with them.
-    fn check_space_membership_changes(&mut self) {
-        let Ok(space) = self.networkControl.deviceSpace() else {
+    async fn check_space_membership_changes(&mut self) {
+        let Ok(space) = self.networkControl.deviceSpace().await else {
             return;
         };
         let members = space.members.iter().cloned().collect::<BTreeSet<_>>();
@@ -6113,7 +6243,7 @@ impl OperitTui {
         }
         let name_for = self
             .networkControl
-            .deviceSpaceTopology()
+            .deviceSpaceTopology().await
             .map(|topology| {
                 topology
                     .devices
@@ -6302,7 +6432,7 @@ impl OperitTui {
             ControlPanelTab::Plugins => self.load_plugin_panel().await,
             ControlPanelTab::Skills => self.load_skill_panel().await,
             ControlPanelTab::Mcp => self.load_mcp_panel().await,
-            ControlPanelTab::Identities => self.load_identity_panel(),
+            ControlPanelTab::Identities => self.load_identity_panel().await,
         }
     }
 
@@ -6316,7 +6446,7 @@ impl OperitTui {
         lines.push(
             text.control_status_version(env!("CARGO_PKG_VERSION"), operit_runtime::CORE_VERSION),
         );
-        if let Ok(topology) = self.networkControl.deviceSpaceTopology() {
+        if let Ok(topology) = self.networkControl.deviceSpaceTopology().await {
             lines.push(text.control_status_node(&topology.currentDeviceId));
             if let Some(device) = topology
                 .devices
@@ -6330,12 +6460,12 @@ impl OperitTui {
                 ));
             }
         }
-        if let Ok(space) = self.networkControl.deviceSpace() {
+        if let Ok(space) = self.networkControl.deviceSpace().await {
             lines.push(text.control_status_space(space.members.len(), &space.spaceName));
         }
         let listener = self
             .networkControl
-            .localHostConfig()
+            .localHostConfig().await
             .ok()
             .flatten()
             .map(|config| {
@@ -6367,7 +6497,7 @@ impl OperitTui {
         lines.push(text.control_status_approval(&mode));
         let prompts = self
             .networkControl
-            .pairingPrompts()
+            .pairingPrompts().await
             .unwrap_or_default()
             .len();
         let joins = self
@@ -6696,8 +6826,8 @@ impl OperitTui {
         })
     }
 
-    fn load_identity_panel(&self) -> Result<ControlPanelData, String> {
-        let state = self.networkControl.deviceSpaceControl()?;
+    async fn load_identity_panel(&self) -> Result<ControlPanelData, String> {
+        let state = self.networkControl.deviceSpaceControl().await?;
         let mut roles = state.roles.values().collect::<Vec<_>>();
         roles.sort_by(|left, right| left.displayName.cmp(&right.displayName));
         let mut rows = Vec::new();
@@ -7048,7 +7178,7 @@ impl OperitTui {
             }
             ControlPanelPending::DeleteIdentity => {
                 if let Some(row) = row {
-                    match self.networkControl.removeDeviceSpaceRole(row.id.clone()) {
+                    match self.networkControl.removeDeviceSpaceRole(row.id.clone()).await {
                         Ok(()) => {
                             self.refresh_control_panel().await;
                             if let Some(panel) = self.control_panel.as_mut() {
@@ -7143,8 +7273,8 @@ impl OperitTui {
         }
     }
 
-    fn begin_control_identity_edit(&mut self, row: &ControlPanelRow) {
-        let Ok(state) = self.networkControl.deviceSpaceControl() else {
+    async fn begin_control_identity_edit(&mut self, row: &ControlPanelRow) {
+        let Ok(state) = self.networkControl.deviceSpaceControl().await else {
             return;
         };
         let Some(role) = state.roles.get(&row.id) else {
@@ -7217,8 +7347,8 @@ impl OperitTui {
             capabilities,
         };
         let result = match role_id {
-            Some(_) => self.networkControl.updateDeviceSpaceRole(role),
-            None => self.networkControl.defineDeviceSpaceRole(role),
+            Some(_) => self.networkControl.updateDeviceSpaceRole(role).await,
+            None => self.networkControl.defineDeviceSpaceRole(role).await,
         };
         match result {
             Ok(()) => {
@@ -7317,7 +7447,7 @@ impl OperitTui {
         let mut title = row.label.clone();
         let mut lines = Vec::new();
         if tab == ControlPanelTab::Identities {
-            if let Ok(state) = self.networkControl.deviceSpaceControl() {
+            if let Ok(state) = self.networkControl.deviceSpaceControl().await {
                 if let Some(role) = state.roles.get(&row.id) {
                     title = role.displayName.clone();
                     lines.push(format!("role: {}", role.roleId));
@@ -8184,7 +8314,19 @@ mod tests {
             .contains(&DeviceManagerAction::Pair));
 
         let mut paired = device_manager_fixture();
-        paired.paired = ["phone".to_string()].into_iter().collect();
+        paired.paired.insert(
+            "phone".to_string(),
+            RuntimePairedDevice {
+                deviceId: "phone".to_string(),
+                deviceInfo: operit_link::protocol::LinkDeviceInfo {
+                    platform: String::new(),
+                    model: "phone".to_string(),
+                    pairingIncarnation: None,
+                },
+                inbound: true,
+                outbound: false,
+            },
+        );
         assert!(!paired
             .menu_actions("phone")
             .contains(&DeviceManagerAction::Pair));
