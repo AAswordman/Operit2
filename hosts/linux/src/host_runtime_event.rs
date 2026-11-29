@@ -30,13 +30,19 @@ const BLUEZ_ADAPTER_INTERFACE: &str = "org.bluez.Adapter1";
 const BLUEZ_DEVICE_INTERFACE: &str = "org.bluez.Device1";
 
 #[derive(Clone, Debug, Default)]
-pub struct LinuxHostRuntimeEventHost;
+pub struct LinuxHostRuntimeEventHost { headless: bool }
 
 impl LinuxHostRuntimeEventHost {
     pub fn new() -> Self {
-        Self
+        Self::default()
     }
+
+    /// Creates a host for CLI runtimes that can operate without D-Bus events.
+    pub fn headless() -> Self { Self { headless: true } }
 }
+
+struct UnavailableRuntimeEvents;
+impl HostRuntimeEventRegistration for UnavailableRuntimeEvents {}
 
 pub struct LinuxHostRuntimeEventRegistration {
     running: Arc<AtomicBool>,
@@ -84,10 +90,22 @@ impl HostRuntimeEventHost for LinuxHostRuntimeEventHost {
         let sessionSink = sink.clone();
         let (systemSender, systemReceiver) = mpsc::channel::<Result<Connection, String>>();
         let (sessionSender, sessionReceiver) = mpsc::channel::<Result<Connection, String>>();
-        let systemConnection = Connection::system()
-            .map_err(|error| HostError::new(format!("connect system dbus failed: {error}")))?;
-        let sessionConnection = Connection::session()
-            .map_err(|error| HostError::new(format!("connect session dbus failed: {error}")))?;
+        let connect = || -> HostResult<(Connection, Connection)> {
+            let system = Connection::system()
+                .map_err(|error| HostError::new(format!("connect system dbus failed: {error}")))?;
+            let session = Connection::session()
+                .map_err(|error| HostError::new(format!("connect session dbus failed: {error}")))?;
+            Ok((system, session))
+        };
+        let (systemConnection, sessionConnection) = match connect() {
+            Ok(connections) => connections,
+            Err(error) if self.headless => {
+                static WARNING: std::sync::Once = std::sync::Once::new();
+                WARNING.call_once(|| eprintln!("Runtime events unavailable: {}", error.message));
+                return Ok(Box::new(UnavailableRuntimeEvents));
+            }
+            Err(error) => return Err(error),
+        };
         let systemReader = systemConnection.clone();
         let sessionReader = sessionConnection.clone();
         let workers = scheduleNativeServiceTasks(

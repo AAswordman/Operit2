@@ -188,7 +188,10 @@ fn create_cli_host_manager_with_toast_host(toastHost: Arc<dyn ToastHost>) -> Hos
         context = context.withAudioPlaybackHost(Arc::new(NativeAudioPlaybackHost::new()));
         context = context.withBluetoothHost(Arc::new(NativeBluetoothHost::new()));
     }
-    context = context.withHostRuntimeEventHost(Arc::new(NativeHostRuntimeEventHost::new()));
+    #[cfg(target_os = "linux")]
+    { context = context.withHostRuntimeEventHost(Arc::new(NativeHostRuntimeEventHost::headless())); }
+    #[cfg(not(target_os = "linux"))]
+    { context = context.withHostRuntimeEventHost(Arc::new(NativeHostRuntimeEventHost::new())); }
     context = context
         .withHostRuntimeEventSchedulerHost(Arc::new(NativeHostRuntimeEventSchedulerHost::new()));
     context = context

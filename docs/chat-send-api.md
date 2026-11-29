@@ -361,3 +361,7 @@ CLI's `command_output.rs` and daemon tests. They cover invocation isolation,
 rollback snapshots, bounded progress under a stalled consumer, disconnects,
 terminal ordering, fragmented daemon frames, premature EOF, and startup errors.
 The source checker does not execute those Rust tests or a provider request.
+
+## Headless Linux runtime events
+
+CLI hosts use a headless runtime-event registration. If system or session D-Bus cannot connect, the Host logs the failure once and returns an inactive event registration so ordinary CLI commands can run. Desktop runtime-event hosts retain their required D-Bus connections. This does not synthesize network, power or Bluetooth events.
