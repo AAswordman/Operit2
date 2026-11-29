@@ -1089,49 +1089,13 @@ class _ControlsTabPane extends StatelessWidget {
                       crossAxisAlignment: CrossAxisAlignment.start,
                       mainAxisSize: MainAxisSize.min,
                       children: <Widget>[
-                        Row(
-                          children: <Widget>[
-                            Text(
-                              '流式输出',
-                              style: textTheme.bodySmall?.copyWith(
-                                fontSize: 11.5,
-                                color: colorScheme.onSurface,
-                                fontWeight: FontWeight.w600,
-                              ),
-                            ),
-                            const SizedBox(width: 5),
-                            AnimatedSwitcher(
-                              duration: const Duration(milliseconds: 160),
-                              child: Container(
-                                key: ValueKey<bool>(isStreaming),
-                                padding: const EdgeInsets.symmetric(
-                                  horizontal: 4.5,
-                                  vertical: 0.5,
-                                ),
-                                decoration: BoxDecoration(
-                                  color: isStreaming
-                                      ? colorScheme.primary.withValues(
-                                          alpha: 0.14,
-                                        )
-                                      : colorScheme.onSurface.withValues(
-                                          alpha: 0.06,
-                                        ),
-                                  borderRadius: BorderRadius.circular(999),
-                                ),
-                                child: Text(
-                                  isStreaming ? '流式' : '非流式',
-                                  style: textTheme.labelSmall?.copyWith(
-                                    fontSize: 9.5,
-                                    height: 1.1,
-                                    color: isStreaming
-                                        ? colorScheme.primary
-                                        : colorScheme.onSurfaceVariant,
-                                    fontWeight: FontWeight.w600,
-                                  ),
-                                ),
-                              ),
-                            ),
-                          ],
+                        Text(
+                          '流式输出',
+                          style: textTheme.bodySmall?.copyWith(
+                            fontSize: 11.5,
+                            color: colorScheme.onSurface,
+                            fontWeight: FontWeight.w600,
+                          ),
                         ),
                         const SizedBox(height: 1),
                         AnimatedSwitcher(
