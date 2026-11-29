@@ -443,24 +443,75 @@ async fn pump_gateway_watch(
                 return;
             }
             read = reader.read_line(&mut line) => match read {
-                Ok(0) | Err(_) => return,
+                Ok(0) => {
+                    operit_util::AppLogger::AppLogger::w(
+                        "GatewayWatchPump",
+                        "gateway watch stream reached EOF",
+                    );
+                    return;
+                }
+                Err(error) => {
+                    operit_util::AppLogger::AppLogger::w(
+                        "GatewayWatchPump",
+                        &format!("gateway watch stream read failed: {error}"),
+                    );
+                    return;
+                }
                 Ok(_) => {
                     let parsed: Result<ControlResponse, _> = serde_json::from_str(line.trim());
                     line.clear();
                     let event = match parsed {
-                        Ok(response) if !response.ok => return,
-                        Ok(response) => match serde_json::from_value::<ProxyWatchFrame>(
-                            response.payload.unwrap_or(serde_json::Value::Null),
-                        ) {
-                            Ok(ProxyWatchFrame { event: Some(event), .. }) => {
-                                match decode_payload(&event) {
-                                    Ok(event) => Some(event),
-                                    Err(_) => None,
+                        Ok(response) if !response.ok => {
+                            operit_util::AppLogger::AppLogger::e(
+                                "GatewayWatchPump",
+                                &format!("gateway watch frame reported an error: {:?}", response.error),
+                            );
+                            return;
+                        }
+                        Ok(response) => {
+                            let raw = response.payload.unwrap_or(serde_json::Value::Null);
+                            match serde_json::from_value::<ProxyWatchFrame>(raw.clone()) {
+                                Ok(ProxyWatchFrame { event: Some(event), .. }) => {
+                                    match decode_payload(&event) {
+                                        Ok(event) => Some(event),
+                                        Err(error) => {
+                                            operit_util::AppLogger::AppLogger::e(
+                                                "GatewayWatchPump",
+                                                &format!(
+                                                    "gateway watch event decode failed: {error} rawPrefix={}",
+                                                    raw.to_string().chars().take(160).collect::<String>()
+                                                ),
+                                            );
+                                            None
+                                        }
+                                    }
+                                }
+                                Ok(_) => {
+                                    operit_util::AppLogger::AppLogger::i(
+                                        "GatewayWatchPump",
+                                        "gateway watch frame carried no event; closing",
+                                    );
+                                    None
+                                }
+                                Err(error) => {
+                                    operit_util::AppLogger::AppLogger::e(
+                                        "GatewayWatchPump",
+                                        &format!(
+                                            "gateway watch frame parse failed: {error} rawPrefix={}",
+                                            raw.to_string().chars().take(160).collect::<String>()
+                                        ),
+                                    );
+                                    None
                                 }
                             }
-                            _ => None,
-                        },
-                        Err(_) => None,
+                        }
+                        Err(error) => {
+                            operit_util::AppLogger::AppLogger::e(
+                                "GatewayWatchPump",
+                                &format!("gateway watch line parse failed: {error}"),
+                            );
+                            None
+                        }
                     };
                     match event {
                         Some(event) => {

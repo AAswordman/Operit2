@@ -570,10 +570,21 @@ async fn serve_proxy_watch(
             return;
         }
     };
+    operit_util::AppLogger::AppLogger::i(
+        "GatewayProxyWatch",
+        &format!(
+            "open requestId={} target={} property={} args={}",
+            watch.requestId.0, watch.target, watch.propertyName, serde_json::to_string(&watch.args).unwrap_or_default()
+        ),
+    );
     let mut shared = SharedLocalCore(client);
     let mut events = match shared.watch(watch).await {
         Ok(events) => events,
         Err(error) => {
+            operit_util::AppLogger::AppLogger::e(
+                "GatewayProxyWatch",
+                &format!("open failed error={error}"),
+            );
             let _ = write_control_frame(&mut stream, &ControlResponse::error(error.to_string()))
                 .await;
             return;
@@ -601,6 +612,14 @@ async fn serve_proxy_watch(
             }
             event = events.recv() => match event {
                 Some(event) => {
+                    operit_util::AppLogger::AppLogger::v_with_level(
+                        "GatewayProxyWatch",
+                        &format!(
+                            "frame kind={:?} target={} property={}",
+                            event.kind, event.target, event.propertyName
+                        ),
+                        5,
+                    );
                     // carries its encode outcome: serializing the Result wraps
                     // every event in {"Ok": ...} and clients reject it.
                     let frame = match ProxyWatchFrame::item(&event) {
@@ -616,6 +635,10 @@ async fn serve_proxy_watch(
                     }
                 }
                 None => {
+                    operit_util::AppLogger::AppLogger::i(
+                        "GatewayProxyWatch",
+                        "source stream completed",
+                    );
                     let frame =
                         ControlResponse::typed(serde_json::json!({ "kind": "closed" }));
                     let _ = write_control_frame(&mut write_half, &frame).await;
