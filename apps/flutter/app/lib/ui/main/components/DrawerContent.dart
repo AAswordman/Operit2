@@ -930,6 +930,7 @@ class _DrawerContentState extends State<DrawerContent> {
             ),
           ),
     workspaceStyle: true,
+    reorderable: !recent,
     onClick: () => unawaited(_switchConversation(history)),
     onSearchMessages: () => unawaited(_openMessageLookup(history)),
     onViewFavorites: () =>

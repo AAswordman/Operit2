@@ -428,6 +428,7 @@ class ConversationDrawerItem extends StatefulWidget {
     required this.canDetach,
     required this.onDetach,
     this.onSearchMessages,
+    this.reorderable = false,
     this.onViewFavorites,
     this.childToggle,
     this.nested = false,
@@ -458,6 +459,9 @@ class ConversationDrawerItem extends StatefulWidget {
   final Widget? childToggle;
   final bool nested;
   final bool workspaceStyle;
+
+  /// Shows the tail drag handle that reorders conversations without the action sheet.
+  final bool reorderable;
 
   @override
   State<ConversationDrawerItem> createState() => _ConversationDrawerItemState();
@@ -608,21 +612,34 @@ class _ConversationDrawerItemState extends State<ConversationDrawerItem>
                 ),
               ),
             ),
-            action: _ConversationMoreMenuButton(
-              history: history,
-              selected: selected,
-              appearance: appearance,
-              compact: workspaceStyle,
-              onSearchMessages: widget.onSearchMessages,
-              onViewFavorites: widget.onViewFavorites,
-              onRename: widget.onRename,
-              onBindWorkspace: widget.onBindWorkspace,
-              onTogglePinned: widget.onTogglePinned,
-              onToggleLocked: widget.onToggleLocked,
-              onDelete: widget.onDelete,
-              onMenuOpenChanged: (open) {
-                if (mounted) setState(() => _menuOpen = open);
-              },
+            action: Row(
+              mainAxisSize: MainAxisSize.min,
+              children: <Widget>[
+                if (widget.reorderable)
+                  _ConversationReorderHandle(
+                    history: history,
+                    title: widget.title,
+                    selected: selected,
+                    appearance: appearance,
+                    compact: workspaceStyle,
+                  ),
+                _ConversationMoreMenuButton(
+                  history: history,
+                  selected: selected,
+                  appearance: appearance,
+                  compact: workspaceStyle,
+                  onSearchMessages: widget.onSearchMessages,
+                  onViewFavorites: widget.onViewFavorites,
+                  onRename: widget.onRename,
+                  onBindWorkspace: widget.onBindWorkspace,
+                  onTogglePinned: widget.onTogglePinned,
+                  onToggleLocked: widget.onToggleLocked,
+                  onDelete: widget.onDelete,
+                  onMenuOpenChanged: (open) {
+                    if (mounted) setState(() => _menuOpen = open);
+                  },
+                ),
+              ],
             ),
           ),
         );
@@ -854,6 +871,57 @@ class BottomSidebarAction extends StatelessWidget {
       appearance: appearance,
       onClick: onClick,
       selected: selected,
+    );
+  }
+}
+
+/// Drag source that reorders a conversation row without opening the action sheet.
+class _ConversationReorderHandle extends StatelessWidget {
+  const _ConversationReorderHandle({
+    required this.history,
+    required this.title,
+    required this.selected,
+    required this.appearance,
+    this.compact = false,
+  });
+
+  final core_proxy.ChatHistoryListItem history;
+  final String title;
+  final bool selected;
+  final NavigationDrawerAppearance appearance;
+  final bool compact;
+
+  @override
+  Widget build(BuildContext context) {
+    final color =
+        (selected ? appearance.selectedContentColor : appearance.itemColor)
+            .withValues(alpha: 0.62);
+    final icon = Icon(Icons.drag_handle, size: compact ? 15 : 16, color: color);
+    return LongPressDraggable<core_proxy.ChatHistoryListItem>(
+      data: history,
+      delay: const Duration(milliseconds: 250),
+      dragAnchorStrategy: pointerDragAnchorStrategy,
+      feedback: Material(
+        color: Colors.transparent,
+        child: ConstrainedBox(
+          constraints: const BoxConstraints(maxWidth: 280),
+          child: _DraggingConversationItem(
+            history: history,
+            title: title,
+            appearance: appearance,
+          ),
+        ),
+      ),
+      childWhenDragging: Opacity(opacity: 0.35, child: icon),
+      child: Semantics(
+        label: '按住拖动排序',
+        button: true,
+        child: SizedBox(
+          width: compact ? 20 : 22,
+          height: compact ? 20 : 22,
+          child: Center(child: icon),
+        ),
+      ),
     );
   }
 }
