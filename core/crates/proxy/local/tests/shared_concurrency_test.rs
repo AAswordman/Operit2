@@ -1234,7 +1234,7 @@ async fn owned_core_command_releases_application_while_registry_is_loading() {
         toCoreValue(json!({"args": ["--json"]})).unwrap());
     let mut pending = Box::pin(CoreLinkSharedClient::call(&proxy, request));
     assert!(tokio::time::timeout(Duration::from_millis(100), &mut pending).await.is_err());
-    let scheduler = HostManager::defaultHostRuntimeTaskSchedulerHost();
+    let scheduler = operit_host_api::HostManager::defaultHostRuntimeTaskSchedulerHost();
     let stream_request = CoreWatchRequest::new("owned-command-stream", app_target,
         "runCoreCommandStream", toCoreValue(json!({"args": ["--json"]})).unwrap());
     let mut command_stream = tokio::select! {
