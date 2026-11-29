@@ -1,5 +1,11 @@
 # CLI token usage
 
+`operit2 cli --json usage requests [--chat <chat-id>] [--limit <N>]` lists
+captured provider request records across all chats or for one chat. The optional
+positive limit selects the newest N records; results are returned in ascending
+creation-time and ID order. Requests without a chat ID are included in the
+unfiltered query. This query loads the matching records before applying the limit.
+
 Use `usage summary --chat <chat-id>` and `usage records --chat <chat-id>` to
 attribute captured provider requests to one conversation, including when a
 database contains multiple chats or the daemon stays running across trials.

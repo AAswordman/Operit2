@@ -125,6 +125,17 @@ and owner. JSON help retains `usage` and adds `builtinCommands` and
 Alias processing occurs only after the root is resolved to its inherent Core
 handler and passes the original extension kind and scope arguments unchanged.
 Other inherent Core command families retain their handlers and argument slices.
+`usage summary --chat <chat-id>` aggregates captured requests for one chat;
+`usage records --chat <chat-id>` returns its request details with chat identity,
+source, and status. Unscoped commands retain their global token ledger fields.
+Both summaries include recorded request cost estimates by currency and a count
+of requests without pricing. `usage models` reads current resolved model pricing,
+labels unpriced models, and identifies OP1-imported pricing as historical rows.
+`usage clear` atomically clears the local ledger and this device's captured
+request details through `clearUsageStatistics(LOCAL_ONLY)`, retaining synced
+peer requests and pricing configuration.
+See [CLI token usage](../../../../docs/cli-usage.md) for accounting and JSON contracts.
+
 
 Plugin subcommand arguments, including empty values, and JSON mode are forwarded
 unchanged to the selected handler. Text stdout/stderr are preserved. JSON mode

@@ -61,6 +61,7 @@ pub fn run_usage_command(
     match args.first().map(String::as_str) {
         Some("summary") => print_summary(parse_chat_filter(&args[1..])?, output),
         Some("records") => print_records(parse_chat_filter(&args[1..])?, output),
+        Some("requests") => print_requests(&args[1..], output),
         Some("models") if args.len() == 1 => print_models(output),
         Some("clear") if args.len() == 1 => clear_records(output),
         Some("models" | "clear") => Err("usage models/clear accepts no arguments".to_string()),
@@ -69,6 +70,41 @@ pub fn run_usage_command(
             Ok(())
         }
     }
+}
+
+/// Prints captured request details, optionally scoped to a chat and limited to the newest rows.
+fn print_requests(args: &[String], output: &mut CoreCommandOutput) -> Result<(), String> {
+    let mut chat_id = None;
+    let mut limit = None;
+    let mut index = 0;
+    while index < args.len() {
+        let value = args.get(index + 1).ok_or("usage: operit2 usage requests [--chat <chat-id>] [--limit <positive-number>]")?;
+        match args[index].as_str() {
+            "--chat" if chat_id.is_none() && !value.trim().is_empty() && !value.starts_with('-') => chat_id = Some(value.as_str()),
+            "--limit" if limit.is_none() => {
+                let parsed = value.parse::<usize>().map_err(|_| "limit must be a positive number")?;
+                if parsed == 0 { return Err("limit must be a positive number".into()); }
+                limit = Some(parsed);
+            }
+            _ => return Err("usage: operit2 usage requests [--chat <chat-id>] [--limit <positive-number>]".into()),
+        }
+        index += 2;
+    }
+    let store = UsageStatisticsStore::new();
+    let mut records = match chat_id {
+        Some(id) => store.getRequestRecordsByChat(id)?,
+        None => store.getAllRequestRecords()?,
+    };
+    if let Some(limit) = limit {
+        let remove = records.len().saturating_sub(limit);
+        records.drain(..remove);
+    }
+    output.push_stdout_line(format!("Usage request records: {}", records.len()));
+    for record in &records {
+        output.push_stdout_line(serde_json::to_string(record).map_err(|error| error.to_string())?);
+    }
+    output.setJsonStdout(serde_json::to_value(&records).map_err(|error| error.to_string())?);
+    Ok(())
 }
 
 /// Parses the optional chat scope without silently ignoring invalid arguments.
@@ -388,6 +424,7 @@ fn print_usage_usage(output: &mut CoreCommandOutput) {
     let lines = vec![
         "operit2 usage summary [--chat <chat-id>]",
         "operit2 usage records [--chat <chat-id>]",
+        "operit2 usage requests [--chat <chat-id>] [--limit <positive-number>]",
         "operit2 usage models",
         "operit2 usage clear",
     ];
