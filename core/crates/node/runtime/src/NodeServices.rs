@@ -1,6 +1,6 @@
 //! 节点服务的共享注入容器；不重复声明 RuntimePeerService 的业务接口。
 use super::RuntimePeerService::RuntimePeerService;
-pub use operit_peer_link::{PeerEndpoint, PeerTransport};
+pub use operit_peer_link::{PeerEndpoint, PeerListenerCapabilities, PeerTransport};
 use serde::{Deserialize, Serialize};
 use std::sync::Arc;
 

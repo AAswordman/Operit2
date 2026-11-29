@@ -19,7 +19,7 @@ writeFileSync(join(config, 'storage.json'), JSON.stringify({
 const env = { ...process.env, OPERIT_CLI_CONFIG_DIR: config };
 const sessions = new Set(), checks = [];
 
-/** Invokes the actual CLI against its isolated persistent daemon and retains diagnostic output. */
+/** Invokes the actual CLI against its isolated persistent gateway and retains diagnostic output. */
 function invoke(args) {
   const result = spawnSync(binary, args, { env, encoding: 'utf8', windowsHide: true, timeout: 180000 });
   if (result.error || result.status !== 0) throw new Error(`${args.slice(0, 4).join(' ')}: ${result.error ?? result.status}\n${result.stdout}\n${result.stderr}`);
@@ -58,15 +58,15 @@ function pass(name, details) {
 }
 
 console.log('Isolated profile:', profile);
-const daemon = spawn(binary, ['daemon', 'run', '--no-listen'], { env, windowsHide: true, stdio: 'ignore' });
+const gateway = spawn(binary, ['gateway', 'run', '--no-listen'], { env, windowsHide: true, stdio: 'ignore' });
 try {
   let ready = false;
   for (let attempt = 0; attempt < 60; attempt++) {
-    const status = cli('daemon', 'status');
+    const status = cli('gateway', 'status');
     if (status.running && status.status.state === 'ready') { ready = true; break; }
     await delay(250);
   }
-  assert.equal(ready, true, 'The isolated CLI daemon must be ready before terminal acceptance');
+  assert.equal(ready, true, 'The isolated CLI gateway must be ready before terminal acceptance');
   const first = run('powershell-normal', 'powershell', "$env:OPERIT_TERMINAL_TEST = 'kept'; Write-Output $PSVersionTable.PSVersion.Major; Write-Output $PSVersionTable.PSEdition; Write-Output 'NORMAL_中文' && Write-Output 'CHAIN_OK'");
   assert.equal(first.timedOut, false);
   assert.equal(first.exitCode, 0);
@@ -143,7 +143,7 @@ try {
     try { tool('close_terminal_session', { session_id }); }
     catch (error) { console.error('Session cleanup:', String(error)); }
   }
-  invoke(['daemon', 'stop']);
-  daemon.unref();
+  invoke(['gateway', 'stop']);
+  gateway.unref();
   console.log('Evidence:', join(profile, 'report.json'));
 }

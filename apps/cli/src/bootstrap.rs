@@ -94,7 +94,7 @@ fn console_clipboard(text: &str) -> HostResult<String> {
 }
 
 /// Isolates explicit CLI profiles across all native IPC carriers, and gives
-/// short-lived Cores their own instance so they can run next to the daemon/TUI
+/// short-lived Cores their own instance so they can run next to the gateway/TUI
 /// without fighting over the same D-Bus service name.
 fn create_cli_plugin_sdk_ipc_host(
     runtimeRoot: &std::path::Path,
@@ -113,7 +113,7 @@ fn create_cli_plugin_sdk_ipc_host(
         } else {
             String::new()
         };
-    let instance = cli_plugin_sdk_instance_name(&stableInstance, crate::daemon::process_is_owner());
+    let instance = cli_plugin_sdk_instance_name(&stableInstance, crate::gateway::process_is_owner());
     Arc::new(NativePluginSdkIpcHost::withInstance(&instance))
 }
 
@@ -245,9 +245,9 @@ pub(crate) async fn create_cli_core_application(
         create_cli_host_manager(),
         cliDeviceInfo(deviceName),
     );
-    // A short-lived CLI Core running next to the daemon/TUI must not claim
+    // A short-lived CLI Core running next to the gateway/TUI must not claim
     // the persistent Space sync worker as well.
-    if !crate::daemon::process_is_owner() && crate::daemon::owner_is_running() {
+    if !crate::gateway::process_is_owner() && crate::gateway::owner_is_running() {
         config = config.withSpaceSync(false);
     }
     CoreApplication::start(config).await

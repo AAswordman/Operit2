@@ -1,6 +1,8 @@
 use ratatui::layout::{Constraint, Direction, Layout, Rect};
 use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
+use ratatui::widgets::Clear;
+use ratatui::Frame;
 use std::collections::{HashMap, HashSet};
 
 use operit_model::ChatMessage::ChatMessage;
@@ -664,37 +666,77 @@ fn wrap_folded_lines(block: FoldedLines, width: usize) -> FoldedLines {
     }
 }
 
+/// Recognizes the fold-body gutter span emitted by `indent_lines`
+/// (markdown.rs): leading spaces, the vertical rule, and a trailing space.
+pub(super) fn is_fold_gutter_span(span: &Span<'_>) -> bool {
+    let content = span.content.as_ref();
+    match content.strip_suffix("│ ") {
+        Some(prefix) => prefix.chars().all(|ch| ch == ' '),
+        None => false,
+    }
+}
+
+/// Splits a leading fold gutter off so every wrapped row can carry the rule.
+fn split_leading_fold_gutter(
+    spans: Vec<Span<'static>>,
+) -> (Option<Span<'static>>, Vec<Span<'static>>) {
+    match spans.first() {
+        Some(span) if is_fold_gutter_span(span) => {
+            let mut iter = spans.into_iter();
+            let gutter = iter.next().expect("first span checked");
+            (Some(gutter), iter.collect())
+        }
+        _ => (None, spans),
+    }
+}
+
 fn wrap_message_lines(lines: Vec<Line<'static>>, width: usize) -> Vec<Line<'static>> {
     let width = width.max(1);
     let mut wrapped = Vec::new();
     for line in lines {
+        let (gutter, body_spans) = split_leading_fold_gutter(line.spans);
+        // The gutter is re-attached to every wrapped row, so the body wraps
+        // at the width that remains next to the rule and continuation rows
+        // stay aligned under the first row's text.
+        let body_width = width
+            .saturating_sub(
+                gutter
+                    .as_ref()
+                    .map(|span| display_width(span.content.as_ref()))
+                    .unwrap_or(0),
+            )
+            .max(1);
         let mut current = Vec::new();
         let mut current_width = 0usize;
         let mut emitted_count = 0usize;
-        for span in line.spans {
+        for span in body_spans {
             let style = span.style;
             let mut text = String::new();
             for ch in span.content.chars() {
                 let ch_width = char_display_width(ch);
-                if current_width > 0 && current_width + ch_width > width {
+                if current_width > 0 && current_width + ch_width > body_width {
                     push_wrapped_span(&mut current, &mut text, style);
-                    push_wrapped_line(&mut wrapped, &mut current, &mut emitted_count);
+                    push_wrapped_line(&mut wrapped, &mut current, &mut emitted_count, &gutter);
                     current_width = 0;
                 }
                 text.push(ch);
                 current_width += ch_width;
-                if current_width >= width {
+                if current_width >= body_width {
                     push_wrapped_span(&mut current, &mut text, style);
-                    push_wrapped_line(&mut wrapped, &mut current, &mut emitted_count);
+                    push_wrapped_line(&mut wrapped, &mut current, &mut emitted_count, &gutter);
                     current_width = 0;
                 }
             }
             push_wrapped_span(&mut current, &mut text, style);
         }
         if !current.is_empty() {
-            push_wrapped_line(&mut wrapped, &mut current, &mut emitted_count);
+            push_wrapped_line(&mut wrapped, &mut current, &mut emitted_count, &gutter);
         } else if emitted_count == 0 {
-            wrapped.push(Line::from(""));
+            let mut line = Line::from("");
+            if let Some(gutter) = &gutter {
+                line.spans.insert(0, gutter.clone());
+            }
+            wrapped.push(line);
         }
     }
     wrapped
@@ -704,8 +746,12 @@ fn push_wrapped_line(
     wrapped: &mut Vec<Line<'static>>,
     current: &mut Vec<Span<'static>>,
     emitted_count: &mut usize,
+    gutter: &Option<Span<'static>>,
 ) {
     let mut line = Line::from(std::mem::take(current));
+    if let Some(gutter) = gutter {
+        line.spans.insert(0, gutter.clone());
+    }
     if *emitted_count > 0 {
         mark_soft_wrap_continuation(&mut line);
     }
@@ -778,7 +824,14 @@ pub(super) fn cell_column_to_char_index(text: &str, cell_column: usize) -> usize
     text.chars().count()
 }
 
-fn char_display_width(ch: char) -> usize {
+/// Converts a char index within `text` to the terminal cell column where
+/// that char starts — the inverse of `cell_column_to_char_index`, CJK
+/// double-width cells included.
+pub(super) fn char_index_to_cell_column(text: &str, char_index: usize) -> usize {
+    text.chars().take(char_index).map(char_display_width).sum()
+}
+
+pub(super) fn char_display_width(ch: char) -> usize {
     if ch == '\0' || ch.is_control() {
         0
     } else if is_wide_char(ch) {
@@ -829,6 +882,32 @@ pub(super) fn centered_rect(percent_x: u16, percent_y: u16, area: Rect) -> Rect 
         .split(popup_layout[1])[1]
 }
 
+/// Clears a floating popup area and drops any wide glyph rooted on the cell
+/// left of its left border. The transcript paints CJK glyphs across the full
+/// terminal width and the frame diff only resends changed cells, so a glyph
+/// whose right half falls on the border column would otherwise survive on
+/// screen and swallow the resent border cell: a terminal cannot repaint half
+/// of a wide glyph (ASCII is replaced cleanly, which is why only Chinese
+/// broke the border). Dropping the straddling character — its right half is
+/// behind the popup anyway — keeps that cell changing so the terminal tears
+/// the glyph down, and because the drop is conditional the underlying text
+/// still runs flush against the border everywhere else. Glyphs rooted
+/// further left keep their right half outside the popup and render untouched.
+pub(super) fn clear_popup_area(frame: &mut Frame, popup: Rect) {
+    frame.render_widget(Clear, popup);
+    if popup.x == 0 {
+        return;
+    }
+    let buffer = frame.buffer_mut();
+    for y in popup.top()..popup.bottom() {
+        let cell = &mut buffer[(popup.x - 1, y)];
+        if display_width(cell.symbol()) > 1 {
+            cell.set_symbol(" ");
+            cell.set_style(Style::default());
+        }
+    }
+}
+
 pub(super) fn char_to_byte_index(value: &str, char_index: usize) -> usize {
     match value.char_indices().nth(char_index) {
         Some((index, _)) => index,
@@ -872,6 +951,102 @@ pub(super) fn wrap_approx_lines(text: &str, width: usize) -> Vec<String> {
         lines.push(String::new());
     }
     lines
+}
+
+/// Visual rows of `text` at `width` as `(char_start, char_end)` ranges into
+/// the buffer, mirroring `wrap_approx_lines` row-for-row (including its
+/// trailing row on an exact-width flush) so cursor row math matches the
+/// rendered rows. An empty text yields one empty row.
+pub(super) fn wrap_visual_ranges(text: &str, width: usize) -> Vec<(usize, usize)> {
+    let mut rows: Vec<(usize, usize)> = Vec::new();
+    let raw_lines = text.split('\n').collect::<Vec<_>>();
+    let last_raw_index = raw_lines.len().saturating_sub(1);
+    let mut offset = 0usize;
+    for (raw_index, raw_line) in raw_lines.iter().enumerate() {
+        let line_chars = raw_line.chars().count();
+        if line_chars == 0 {
+            rows.push((offset, offset));
+        } else {
+            let mut segment_start = 0usize;
+            let mut width_count = 0usize;
+            for (index, ch) in raw_line.chars().enumerate() {
+                let char_width = char_display_width(ch);
+                if width_count > 0 && width_count + char_width > width {
+                    rows.push((offset + segment_start, offset + index));
+                    segment_start = index;
+                    width_count = 0;
+                }
+                width_count += char_width;
+                if width_count >= width {
+                    rows.push((offset + segment_start, offset + index + 1));
+                    segment_start = index + 1;
+                    width_count = 0;
+                }
+            }
+            if segment_start < line_chars {
+                rows.push((offset + segment_start, offset + line_chars));
+            } else if raw_index == last_raw_index {
+                rows.push((offset + line_chars, offset + line_chars));
+            }
+        }
+        offset += line_chars + 1;
+    }
+    if rows.is_empty() {
+        rows.push((0, 0));
+    }
+    rows
+}
+
+/// Wraps a popup key-hint line into rows that fit `width`, preferring to
+/// break at the ` · ` separators between key hints so a key never separates
+/// from its action; an item wider than a whole row falls back to
+/// character-level breaks. Returns the exact rows to render so a popup can
+/// allocate as many rows as the hint needs instead of clipping it into one
+/// fixed row.
+pub(super) fn wrap_hint_rows(text: &str, width: usize) -> Vec<String> {
+    if width == 0 {
+        return vec![text.to_string()];
+    }
+    let mut rows: Vec<String> = Vec::new();
+    for raw in text.split('\n') {
+        let mut current = String::new();
+        for item in raw.split(" · ") {
+            if display_width(item) > width {
+                // The item cannot share a row with anything: flush what is
+                // pending, then break the item character-wise.
+                if !current.is_empty() {
+                    rows.push(std::mem::take(&mut current));
+                }
+                let mut piece = String::new();
+                let mut piece_width = 0usize;
+                for ch in item.chars() {
+                    let char_width = char_display_width(ch);
+                    if piece_width > 0 && piece_width + char_width > width {
+                        rows.push(std::mem::take(&mut piece));
+                        piece_width = 0;
+                    }
+                    piece.push(ch);
+                    piece_width += char_width;
+                }
+                current = piece;
+                continue;
+            }
+            let candidate_width = if current.is_empty() {
+                display_width(item)
+            } else {
+                display_width(&current) + 3 + display_width(item)
+            };
+            if !current.is_empty() && candidate_width > width {
+                rows.push(std::mem::take(&mut current));
+            }
+            if !current.is_empty() {
+                current.push_str(" · ");
+            }
+            current.push_str(item);
+        }
+        rows.push(current);
+    }
+    rows
 }
 
 pub(super) fn split_command_line(input: &str) -> Result<Vec<String>, String> {
@@ -1320,5 +1495,229 @@ mod tests {
         assert_eq!(resolve_transcript_scroll(true, 3, 40), (40, true));
         assert_eq!(resolve_transcript_scroll(false, 90, 40), (40, true));
         assert_eq!(resolve_transcript_scroll(true, 0, 0), (0, true));
+    }
+
+    /// Hint rows must break at the ` · ` separators between key hints and
+    /// pack flush to the width; an item wider than a whole row falls back to
+    /// character-level breaks, and CJK cells count double.
+    #[test]
+    fn hint_rows_wrap_at_separators_and_pack_flush() {
+        assert_eq!(wrap_hint_rows("a · b · c", 6), vec!["a · b", "c"]);
+        assert_eq!(wrap_hint_rows("a · b", 20), vec!["a · b"]);
+        assert_eq!(
+            wrap_hint_rows("上/下 选择 · p 配对", 10),
+            vec!["上/下 选择", "p 配对"]
+        );
+        assert_eq!(wrap_hint_rows("abc · defg", 3), vec!["abc", "def", "g"]);
+    }
+
+    /// The cursor-movement row ranges must mirror `wrap_approx_lines`
+    /// row-for-row — same count, same text — across ASCII, CJK, real and
+    /// soft newlines, exact-width flushes, and empty texts.
+    #[test]
+    fn visual_ranges_mirror_wrap_approx_lines() {
+        let corpus = [
+            "",
+            "abcd",
+            "abcde",
+            "ab\ncd",
+            "a\n\nb",
+            "ab\n",
+            "中文中文中",
+            "中文abc中文",
+            "one two three four five six",
+        ];
+        for text in corpus {
+            for width in [1usize, 2, 3, 4, 7, 12] {
+                let rows = wrap_visual_ranges(text, width);
+                let expected = wrap_approx_lines(text, width);
+                assert_eq!(
+                    rows.len(),
+                    expected.len(),
+                    "row count differs for {text:?} at width {width}"
+                );
+                for ((start, end), row) in rows.iter().zip(&expected) {
+                    let sliced = text
+                        .chars()
+                        .skip(*start)
+                        .take(end.saturating_sub(*start))
+                        .collect::<String>();
+                    assert_eq!(
+                        &sliced, row,
+                        "row text differs for {text:?} at width {width}"
+                    );
+                }
+            }
+        }
+    }
+
+    /// A thinking body line longer than the width wraps into rows that all
+    /// carry the fold rule — the left gutter stays continuous across soft
+    /// wraps — and copying the rows never emits the rule as content.
+    #[test]
+    fn wrapped_thinking_rows_keep_the_fold_gutter() {
+        let prose = "abcdefghij".repeat(10);
+        let message = ChatMessage::new_with_markdown_timestamp(
+            "ai".to_string(),
+            format!("<thinking>{prose}</thinking>"),
+            1,
+        );
+        let mut fold_state = TranscriptFoldState::default();
+        fold_state.set_user_expanded(1, "think-0", true);
+        let mut typewriter_state = TypewriterState::default();
+        let lines = render_transcript_message_lines_with_cache(
+            &message,
+            0,
+            1,
+            48,
+            false,
+            &Line::from("Thinking Process"),
+            &mut typewriter_state,
+            &fold_state,
+            TuiLanguage::English.text(),
+        )
+        .lines;
+
+        let prose_rows: Vec<&Line<'static>> = lines
+            .iter()
+            .filter(|line| line.spans.iter().any(|span| span.content.contains("abcdef")))
+            .collect();
+        assert!(prose_rows.len() >= 2, "the body line must wrap");
+        let mut joined = String::new();
+        for row in &prose_rows {
+            assert!(
+                row.spans.iter().any(|span| is_fold_gutter_span(span)),
+                "every wrapped row must carry the fold rule"
+            );
+            let copy = super::super::selection::transcript_copy_line(row);
+            assert!(
+                !copy.content().contains('│'),
+                "the rule must never be copied"
+            );
+            joined.push_str(&copy.content());
+        }
+        // Message-level padding survives the copy; the prose itself must
+        // reassemble contiguously once whitespace is ignored.
+        assert_eq!(joined.split_whitespace().collect::<String>(), prose);
+    }
+
+    /// A wide glyph rooted on the cell left of a popup border (its right half
+    /// falls on the border column) must be dropped by the popup frame so the
+    /// diff includes that cell and the terminal tears the glyph down. The
+    /// drop is conditional: a wide glyph rooted further left and a narrow
+    /// glyph on the neighbor cell both survive, so text still runs flush
+    /// against the border.
+    #[test]
+    fn popup_clear_resends_the_cell_left_of_the_border() {
+        use ratatui::backend::TestBackend;
+        use ratatui::buffer::Buffer;
+        use ratatui::widgets::{Block, Borders, Paragraph};
+        use ratatui::Terminal;
+
+        let mut terminal = Terminal::new(TestBackend::new(40, 8)).unwrap();
+        // The leading space shifts glyphs so "七" roots exactly on column 13
+        // with its continuation on the border column 14, and "六" roots on
+        // column 11 entirely left of the popup. The ASCII line pins that
+        // narrow glyphs on the neighbor cell are never dropped. The
+        // transcript renders in both frames, matching the live render loop.
+        let render_transcript = |frame: &mut ratatui::Frame| {
+            frame.render_widget(
+                Paragraph::new(vec![
+                    Line::from(" 一二三四五六七八九十".repeat(3)),
+                    Line::from("abcdefghijklmnopqrstuvwxyz0123456789"),
+                ]),
+                Rect {
+                    y: 2,
+                    ..frame.area()
+                },
+            );
+        };
+        terminal.draw(render_transcript).unwrap();
+        let before = terminal.backend().buffer().clone();
+        assert_eq!(before[(13, 2)].symbol(), "七");
+
+        let popup = Rect {
+            x: 14,
+            y: 2,
+            width: 20,
+            height: 4,
+        };
+        terminal
+            .draw(|frame| {
+                render_transcript(frame);
+                clear_popup_area(frame, popup);
+                frame.render_widget(Block::default().borders(Borders::ALL), popup);
+            })
+            .unwrap();
+        let after = terminal.backend().buffer();
+
+        // The straddling glyph is dropped whole instead of being left to
+        // cover the border with its right half…
+        assert_eq!(after[(13, 2)].symbol(), " ");
+        // …glyphs rooted further left keep rendering,…
+        assert_eq!(after[(11, 2)].symbol(), "六");
+        // …narrow glyphs on the neighbor cell are never dropped,…
+        assert_eq!(after[(13, 3)].symbol(), "n");
+        // …the border column renders untouched,…
+        assert_eq!(after[(14, 3)].symbol(), "│");
+        // …and the frame diff reaches the dropped glyph's cell so the
+        // terminal can tear it down before the border draws.
+        let diff = Buffer::diff(&before, after);
+        assert!(
+            diff.iter().any(|(x, y, _)| *x == 13 && *y == 2),
+            "frame diff must include the cell left of the popup border"
+        );
+    }
+
+    /// The input box renders its pre-wrapped rows one row per line. This is
+    /// the invariant `input_window` and `cursor_position` are built on, and
+    /// it is why `render_input` must not hand the Paragraph to
+    /// `Paragraph::wrap`: ratatui's WordWrapper emits an extra empty row for
+    /// a whitespace-only line (which every empty input row is — prompt
+    /// indent, no text), so text after an empty line shifted out of the box
+    /// while the cursor math still counted one row per line.
+    #[test]
+    fn prewrapped_input_rows_render_one_row_per_line() {
+        use ratatui::backend::TestBackend;
+        use ratatui::widgets::Paragraph;
+        use ratatui::Terminal;
+
+        // The same rows render_input builds for the buffer "a\n\nbcd":
+        // prompt-prefixed first row, prompt-indented rows after.
+        let rows = wrap_approx_lines("a\n\nbcd", 116);
+        let rendered_lines = rows
+            .iter()
+            .enumerate()
+            .map(|(index, line)| {
+                if index == 0 {
+                    Line::from(format!("> {line}"))
+                } else {
+                    Line::from(format!("  {line}"))
+                }
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(rows.len(), 3, "an empty line occupies one row");
+
+        let mut terminal = Terminal::new(TestBackend::new(120, 5)).unwrap();
+        terminal
+            .draw(|frame| {
+                frame.render_widget(
+                    Paragraph::new(ratatui::text::Text::from(rendered_lines)),
+                    frame.area(),
+                );
+            })
+            .unwrap();
+        let buffer = terminal.backend().buffer();
+
+        let row_text = |y: u16| -> String {
+            (0..120)
+                .map(|x| buffer[(x, y)].symbol())
+                .collect::<String>()
+                .trim_end()
+                .to_string()
+        };
+        assert_eq!(row_text(0), "> a");
+        assert_eq!(row_text(1), "", "the empty line renders exactly one blank row");
+        assert_eq!(row_text(2), "  bcd", "content after the empty line stays in place");
     }
 }

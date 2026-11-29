@@ -4,7 +4,9 @@ use ratatui::layout::Rect;
 use ratatui::style::{Modifier, Style};
 use ratatui::text::{Line, Span};
 
-use super::helpers::cell_column_to_char_index;
+use super::helpers::{
+    cell_column_to_char_index, char_index_to_cell_column, is_fold_gutter_span,
+};
 use super::scrollbar::split_transcript_inner;
 use super::theme;
 
@@ -23,9 +25,16 @@ pub(super) struct TranscriptPosition {
 
 #[derive(Clone, Debug, Default)]
 pub(super) struct TranscriptCopyLine {
+    /// Mirrors the rendered row cell-for-cell so pointer columns map onto
+    /// it exactly, including screen furniture like message padding.
     text: String,
     soft_wrap_continuation: bool,
     copy_start_column: usize,
+    /// Char bounds of the selectable content: leading screen furniture
+    /// (message padding, fold rules) and trailing furniture (block padding,
+    /// card fill) are excluded, and pointer positions snap past them.
+    content_start: usize,
+    content_end: usize,
 }
 
 impl TranscriptSelectionState {
@@ -111,18 +120,42 @@ pub(super) fn transcript_copy_line(line: &Line<'static>) -> TranscriptCopyLine {
     let mut text = String::new();
     let mut soft_wrap_continuation = false;
     let mut copy_start_column = 0usize;
+    // Leading whitespace spans (message padding) may precede the fold rule;
+    // both are screen furniture whose char extent is remembered so pointer
+    // positions snap past them while the mapping stays column-exact.
+    let mut content_start = 0usize;
+    let mut at_line_start = true;
     for span in &line.spans {
         if is_soft_wrap_marker(span) {
             soft_wrap_continuation = true;
             copy_start_column = text.chars().count();
-        } else {
+        } else if at_line_start
+            && (is_fold_gutter_span(span) || span.content.chars().all(|ch| ch == ' '))
+        {
             text.push_str(span.content.as_ref());
+            content_start = text.chars().count();
+        } else {
+            at_line_start = false;
+            text.push_str(span.content.as_ref());
+        }
+    }
+    // Trailing furniture — block padding and card fill rendered as pure
+    // whitespace spans — is likewise excluded from the selectable content.
+    let mut content_end = text.chars().count();
+    for span in line.spans.iter().rev() {
+        let content = span.content.as_ref();
+        if content.chars().all(|ch| ch == ' ') {
+            content_end -= content.chars().count();
+        } else {
+            break;
         }
     }
     TranscriptCopyLine {
         text,
         soft_wrap_continuation,
         copy_start_column,
+        content_start,
+        content_end,
     }
 }
 
@@ -138,6 +171,12 @@ fn is_soft_wrap_marker(span: &Span<'static>) -> bool {
 }
 
 impl TranscriptCopyLine {
+    /// The row's copyable text: the rendered row minus its leading screen
+    /// furniture (message padding, fold rules).
+    pub(super) fn content(&self) -> String {
+        self.selection_text(0, self.text.chars().count())
+    }
+
     fn selection_text(&self, start_column: usize, end_column: usize) -> String {
         let start_column = if self.soft_wrap_continuation {
             start_column.max(self.copy_start_column)
@@ -149,6 +188,12 @@ impl TranscriptCopyLine {
         } else {
             end_column
         };
+        // The selection may reach into the leading furniture; skip it there,
+        // and return nothing when it is confined to the furniture (a
+        // selection covering only the fold rule copies empty). Trailing
+        // furniture is dropped the same way.
+        let start_column = start_column.max(self.content_start);
+        let end_column = end_column.min(self.content_end).max(self.content_start);
         slice_columns(&self.text, start_column, end_column)
     }
 }
@@ -176,11 +221,11 @@ pub(super) fn mouse_transcript_position(
     }
     let visible_row = mouse.row.saturating_sub(inner.y).min(inner.height - 1);
     let line = transcript_scroll as usize + visible_row as usize;
-    let text = &lines.get(line)?.text;
+    let copy_line = lines.get(line)?;
     let cell_column = mouse.column.saturating_sub(inner.x) as usize;
     Some(TranscriptPosition {
         line,
-        column: cell_column_to_char_index(text, cell_column),
+        column: content_column_at(copy_line, cell_column),
     })
 }
 
@@ -198,12 +243,30 @@ pub(super) fn mouse_drag_transcript_position(
     let max_y = inner.y.saturating_add(inner.height).saturating_sub(1);
     let visible_row = mouse.row.clamp(inner.y, max_y).saturating_sub(inner.y);
     let line = transcript_scroll as usize + visible_row as usize;
-    let text = &lines.get(line)?.text;
+    let copy_line = lines.get(line)?;
     let cell_column = mouse.column.clamp(inner.x, max_x).saturating_sub(inner.x) as usize;
     Some(TranscriptPosition {
         line,
-        column: cell_column_to_char_index(text, cell_column),
+        column: content_column_at(copy_line, cell_column),
     })
+}
+
+/// Maps a pointer cell column onto a row's char index, snapping out of the
+/// unselectable furniture: a pointer on the message padding or a fold rule
+/// lands on the first content char, and one past the content (card fill,
+/// trailing padding) lands on the content end. CJK double-width cells are
+/// accounted through the cell/char conversions.
+fn content_column_at(line: &TranscriptCopyLine, cell_column: usize) -> usize {
+    let content_start_cell = char_index_to_cell_column(&line.text, line.content_start);
+    let content_end_cell = char_index_to_cell_column(&line.text, line.content_end);
+    let cell_column = if content_start_cell >= content_end_cell {
+        // A blank row is one unselectable extent; any pointer lands at its
+        // single content position.
+        content_start_cell
+    } else {
+        cell_column.clamp(content_start_cell, content_end_cell)
+    };
+    cell_column_to_char_index(&line.text, cell_column)
 }
 
 pub(super) fn apply_transcript_selection(
@@ -437,6 +500,92 @@ pub(super) fn mouse_popup_drag_position(
 mod tests {
     use super::*;
     use crossterm::event::{KeyModifiers, MouseButton, MouseEvent, MouseEventKind};
+    use ratatui::style::Stylize;
+
+    /// Pointer columns map onto a gutter row cell-for-cell: selecting the
+    /// visible prose copies exactly those characters, a selection confined
+    /// to the rule (and its trailing space) copies nothing, and trailing
+    /// block padding is dropped from full-row copies.
+    #[test]
+    fn gutter_row_selection_maps_screen_columns() {
+        let line = Line::from(vec![
+            Span::raw("  "),
+            Span::styled("│ ", theme::TEXT_SUBTLE),
+            Span::raw("The user is saying"),
+            Span::raw("    "),
+        ]);
+        let copy = transcript_copy_line(&line);
+        assert_eq!(copy.text.chars().take(8).collect::<String>(), "  │ The ");
+
+        let start = cell_column_to_char_index(&copy.text, 4);
+        let end = cell_column_to_char_index(&copy.text, 12);
+        assert_eq!(copy.selection_text(start, end), "The user");
+
+        let rule_start = cell_column_to_char_index(&copy.text, 2);
+        let rule_end = cell_column_to_char_index(&copy.text, 4);
+        assert_eq!(copy.selection_text(rule_start, rule_end), "");
+
+        // A full-row copy drops the furniture on both sides.
+        assert_eq!(copy.content(), "The user is saying");
+    }
+
+    /// Pointer columns snap out of the unselectable furniture on both sides,
+    /// with CJK double-width cells converting correctly in both directions.
+    #[test]
+    fn pointer_columns_snap_out_of_furniture() {
+        let line = Line::from(vec![
+            Span::raw("  "),
+            Span::styled("│ ", theme::TEXT_SUBTLE),
+            Span::raw("中文选段"),
+            Span::raw("      "),
+        ]);
+        let lines = vec![transcript_copy_line(&line)];
+        let area = Rect {
+            x: 2,
+            y: 3,
+            width: 30,
+            height: 4,
+        };
+        let inner = split_transcript_inner(area).content;
+        let position_at = |cell: i32| {
+            let cell = cell.max(0) as u16;
+            mouse_transcript_position(left_click_at(inner.x + cell, inner.y), area, 0, &lines)
+        };
+
+        // Text layout: cells 0-1 padding, 2 rule, 3 space, 4-11 中文选段
+        // (two cells each), 12+ trailing fill.
+        // A pointer on the padding or the rule snaps to the first content
+        // char, so a drag started over the rule selects from the prose.
+        assert_eq!(
+            position_at(0),
+            Some(TranscriptPosition { line: 0, column: 4 })
+        );
+        assert_eq!(
+            position_at(2),
+            Some(TranscriptPosition { line: 0, column: 4 })
+        );
+        // A pointer past the content end snaps back onto it.
+        assert_eq!(
+            position_at(25),
+            Some(TranscriptPosition { line: 0, column: 8 })
+        );
+        // Inside the content, cells map through the wide characters: cell 5
+        // is the second cell of 中, rounding down onto it (char 4).
+        assert_eq!(
+            position_at(5),
+            Some(TranscriptPosition { line: 0, column: 4 })
+        );
+        assert_eq!(
+            position_at(6),
+            Some(TranscriptPosition { line: 0, column: 5 })
+        );
+
+        // Selections respect the same bounds: over the rule → empty, over
+        // the prose → exactly those chars.
+        let copy = &lines[0];
+        assert_eq!(copy.selection_text(0, 4), "");
+        assert_eq!(copy.selection_text(4, 6), "中文");
+    }
 
     fn left_click_at(column: u16, row: u16) -> MouseEvent {
         MouseEvent {

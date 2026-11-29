@@ -3,11 +3,11 @@
 CLI 与 Flutter 共用 `CoreApplication`、`RuntimeRemoteLinkService` 和同一套权限检查。
 配对只授予设备通信授权，加入 Space 必须另行申请并由分配到的审批人明确批准。
 
-同一 CLI 身份的 Core 由独占锁保护，`daemon`、TUI、`link listen`、`link session` 和持续运行的
+同一 CLI 身份的 Core 由独占锁保护，`gateway`、TUI、`link listen`、`link session` 和持续运行的
 `link qr` 都持有该锁并提供本机控制通道。另一个终端执行空间申请、审批、配对或解除配对等
 管理命令时，命令在这个常驻 Core 中执行，共享同一份实时状态；不会另开 Core 读取过期的
 偏好缓存。常驻进程尚未就绪或控制通道不可用时，命令明确报错。没有常驻 Core 的独立管理
-命令也必须在创建 Core 前取得独占锁。监听期间可使用 `operit2 daemon stop` 正常关闭。
+命令也必须在创建 Core 前取得独占锁。监听期间可使用 `operit2 gateway stop` 正常关闭。
 
 ## TUI 启动时的监听
 

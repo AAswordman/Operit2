@@ -16,15 +16,8 @@ use operit_model::PromptTurn::PromptTurn;
 use operit_providers::chat::enhance::ConversationService::ConversationService;
 use operit_providers::chat::EnhancedAIService::EnhancedAIService;
 use operit_runtime::core::chat::ChatRuntimeSlot::ChatRuntimeSlot;
-use operit_runtime::services::RuntimeHostInteractionService::{
-    requestChatToolPermissionAsync, RuntimeHostInteractionToolPermissionTool,
-    RuntimeHostInteractionToolPermissionToolParameter,
-};
 use operit_store::CoreNodeBindingStore::CoreNodeBindingStore;
 use operit_store::NetworkControlStore::{NetworkControlIdentityAssignment, NetworkControlRole};
-use operit_tools::tools::AIToolHandler::AIToolHandler;
-use operit_tools::tools::ToolPermissionSystem::PermissionRequestResult;
-use operit_tools::ToolExecutionManager::AITool;
 use operit_util::MarkdownRenderStream::MarkdownStreamEvent;
 use std::io::{self, IsTerminal, Write};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -129,7 +122,7 @@ pub(crate) async fn run_link_command(args: &[String]) -> Result<(), String> {
     }
     if args.first().map(String::as_str) == Some("pair") { return Box::pin(run_link_pair(&args[1..])).await; }
     if !matches!(args.first().map(String::as_str), Some("listen" | "session" | "qr" | "pair")) {
-        if let Some(result) = crate::daemon::owner_link_command(args, cli_json_mode()).await {
+        if let Some(result) = crate::gateway::owner_link_command(args, cli_json_mode()).await {
             let output = result?;
             ::std::print!("{output}");
             return Ok(());
@@ -138,7 +131,7 @@ pub(crate) async fn run_link_command(args: &[String]) -> Result<(), String> {
     let _owner = if matches!(args.first().map(String::as_str), Some("listen" | "session" | "qr")) {
         None
     } else {
-        Some(crate::daemon::OwnerGuard::acquire("cli")?)
+        Some(crate::gateway::OwnerGuard::acquire("cli")?)
     };
     match args.first().map(String::as_str) {
         Some("unpair" | "peers" | "prompts" | "listen") => {
@@ -228,7 +221,7 @@ async fn run_link_pair(args: &[String]) -> Result<(), String> {
         else { "pair-start" };
     let mut command = vec![operation.to_string()];
     command.extend_from_slice(args);
-    if let Some(result) = crate::daemon::owner_link_command(&command, true).await {
+    if let Some(result) = crate::gateway::owner_link_command(&command, true).await {
         let mut output = result?;
         if operation == "pair-code" {
             let peer: operit_node_runtime::NodeServices::PairedPeer = serde_json::from_str(&output).map_err(|error| error.to_string())?;
@@ -246,24 +239,24 @@ async fn run_link_pair(args: &[String]) -> Result<(), String> {
             } else { None };
             let index = select_link_choice(&choices, selection.as_deref(), "device")?;
             let command = vec!["pair-start".into(), peers[index].nodeId.clone(), peers[index].address.clone()];
-            output = crate::daemon::owner_link_command(&command, true).await.ok_or("The pairing owner stopped")??;
+            output = crate::gateway::owner_link_command(&command, true).await.ok_or("The pairing owner stopped")??;
         }
         let pending: operit_node_runtime::NodeServices::PendingPairing = serde_json::from_str(&output).map_err(|error| error.to_string())?;
         eprintln!("Pairing with {}. Read the six-digit code on the receiving device.", pending.displayName);
         let confirmation = async {
             let code = read_link_input("Pairing code (empty to cancel): ").await?;
             let command = vec!["pair-finish".into(), pending.pairingId.clone(), code];
-            let output = crate::daemon::owner_link_command(&command, true).await.ok_or("The pairing owner stopped")??;
+            let output = crate::gateway::owner_link_command(&command, true).await.ok_or("The pairing owner stopped")??;
             let peer: operit_node_runtime::NodeServices::PairedPeer = serde_json::from_str(&output).map_err(|error| error.to_string())?;
             println!("Paired with {}. Use link space join to request membership.", peer.displayName);
             Ok(())
         }.await;
         if confirmation.is_err() {
-            let _ = crate::daemon::owner_link_command(&["pair-cancel".into(), pending.pairingId], true).await;
+            let _ = crate::gateway::owner_link_command(&["pair-cancel".into(), pending.pairingId], true).await;
         }
         return confirmation;
     }
-    let _owner = crate::daemon::OwnerGuard::acquire("cli")?;
+    let _owner = crate::gateway::OwnerGuard::acquire("cli")?;
     let application = create_cli_core_application_without_space_sync("client").await?;
     let result = async {
         let service = application.accessServices();
@@ -296,7 +289,7 @@ async fn run_link_pair(args: &[String]) -> Result<(), String> {
 
 /// Reuses the current owner, or keeps an explicitly created listener alive until Ctrl-C.
 async fn run_link_qr(args: &[String]) -> Result<(), String> {
-    if let Some(code) = crate::daemon::owner_peer_connection_code().await {
+    if let Some(code) = crate::gateway::owner_peer_connection_code().await {
         if !args.is_empty() {
             return Err("A Core is already running. Use 'link qr' without listener options to display its live code.".into());
         }
@@ -343,12 +336,12 @@ async fn run_link_qr_inner(application: &LinkCommandContext, args: &[String]) ->
 
 /// Owns one identity for the whole listener lifetime and publishes its management endpoint.
 async fn run_link_owner(mode: &str, args: &[String]) -> Result<(), String> {
-    let mut owner = crate::daemon::OwnerGuard::acquire(mode)?;
+    let mut owner = crate::gateway::OwnerGuard::acquire(mode)?;
     let deviceName = if mode == "session" { "session" } else { "server" };
     let application = Box::pin(create_cli_core_application_configured(deviceName, configure_link_core)).await?;
     let result = async {
         owner.refresh_log_path()?;
-        let server = crate::daemon::ControlServer::bind(&mut owner, &application)?;
+        let server = crate::gateway::ControlServer::bind(&mut owner, &application)?;
         let shutdown = server.shutdown_token();
         let mut stopped = shutdown.subscribe();
         let context = LinkCommandContext::new(&application);
@@ -738,53 +731,9 @@ fn configure_link_core(core: &mut operit_proxy_local::LocalCoreProxy) -> Result<
             .map_err(|_| "Chat runtime holder is busy".to_string())?;
         holder.getCore(ChatRuntimeSlot::MAIN).enhancedAiService = Some(enhanced_ai_service);
     }
-    install_link_permission_requester(core);
+    // Link server tool calls share the gateway's chat-scoped approval flow.
+    crate::gateway::install_chat_permission_requester(core);
     Ok(())
-}
-
-/// Installs the owner permission requester used by Link server tool calls.
-pub(crate) fn install_link_permission_requester(core: &mut operit_proxy_local::LocalCoreProxy) {
-    let handler = core.localApplicationMut().toolHandler.clone();
-    handler
-        .getToolPermissionSystem()
-        .setAsyncPermissionRequester(move |tool, description, chatId| async move {
-            let Some(chatId) = chatId else {
-                return PermissionRequestResult::ERROR("Tool approval requires a chat context.".into());
-            };
-            let response = requestChatToolPermissionAsync(
-                chatId,
-                tool_to_permission_payload(&tool),
-                description,
-                Duration::from_secs(60),
-            )
-            .await;
-            let response = match response {
-                Ok(response) => response,
-                Err(error) => return PermissionRequestResult::ERROR(error),
-            };
-            match response.as_str() {
-                "allow" => PermissionRequestResult::ALLOW,
-                "allow_session" => PermissionRequestResult::ALLOW_SESSION,
-                "deny" => PermissionRequestResult::DENY,
-                other => PermissionRequestResult::ERROR(format!("Unknown tool permission response result: {other}")),
-            }
-        });
-}
-
-fn tool_to_permission_payload(tool: &AITool) -> RuntimeHostInteractionToolPermissionTool {
-    RuntimeHostInteractionToolPermissionTool {
-        name: tool.name.clone(),
-        parameters: tool
-            .parameters
-            .iter()
-            .map(
-                |parameter| RuntimeHostInteractionToolPermissionToolParameter {
-                    name: parameter.name.clone(),
-                    value: parameter.value.clone(),
-                },
-            )
-            .collect(),
-    }
 }
 
 /// Discovers devices through the shared node service for code-confirmed pairing.
@@ -1510,7 +1459,7 @@ pub(crate) fn print_link_usage() {
     }
     println!("operit2 cli link pair [device-name|connection-code]  # discover, choose device, enter six-digit code");
     println!("operit2 cli link discover [--timeout-ms <ms>]");
-    println!("operit2 cli link qr [http|ws|tcp] [--bind <host:port>] [--no-discovery]  # terminal QR; reuses daemon/TUI when running");
+    println!("operit2 cli link qr [http|ws|tcp] [--bind <host:port>] [--no-discovery]  # terminal QR; reuses gateway/TUI when running");
     println!("  In a live link session: qr | pair [device-name|connection-code] | confirm <six-digit-code> | pair-cancel");
     println!("operit2 cli link doctor [--repair]  # shared-Space health diagnosis and repair");
     println!("operit2 cli link unpair [device-name|number] | peers | prompts");

@@ -1,3 +1,7 @@
+// The core command executor's async block exceeds the default 128-step trait
+// resolution depth when compiled in release mode.
+#![recursion_limit = "256"]
+
 use std::env;
 use std::process::ExitCode;
 
@@ -12,11 +16,13 @@ mod cli;
 mod client_paths;
 mod core_proxy;
 mod command_output;
-mod daemon;
+mod gateway;
 mod error;
 mod host;
 mod mdns;
 mod rescue;
+#[cfg(test)]
+mod gateway_bench;
 #[cfg(test)]
 mod profile_migration_acceptance_tests;
 mod tui;
@@ -67,7 +73,12 @@ async fn run() -> Result<(), CliError> {
             Ok(())
         }
         "cli" => Box::pin(cli::run_cli_root(&args[1..])).await.map_err(CliError::user),
-        "daemon" => Box::pin(daemon::run(&args[1..])).await.map_err(CliError::user),
+        "gateway" => Box::pin(gateway::run(&args[1..])).await.map_err(CliError::user),
+        "daemon" => {
+            Box::pin(gateway::run_deprecated(&args[1..]))
+                .await
+                .map_err(CliError::user)
+        }
         "tui" => Box::pin(tui::run_tui_command(&args[1..])).await.map_err(map_tui_error),
         "install" | "uninstall" => Box::pin(cli::run_cli_root(&args)).await.map_err(CliError::user),
         value if value.starts_with('-') => {

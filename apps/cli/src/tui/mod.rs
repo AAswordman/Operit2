@@ -22,6 +22,8 @@ mod i18n;
 mod input;
 #[path = "core/link_proxy_rs.rs"]
 mod link_proxy_rs;
+#[path = "core/network_control.rs"]
+mod network_control;
 #[path = "transcript/markdown.rs"]
 mod markdown;
 #[path = "core/outgoing_joins.rs"]
@@ -49,33 +51,20 @@ use app::{
 };
 use i18n::TuiLanguage;
 use link_proxy_rs::tui_core;
+use network_control::TuiNetworkControl;
 use operit_node_runtime::NodeServices::{DiscoveredPeer, PairingPrompt, PeerTransport};
 use operit_node_runtime::RuntimeRemoteLinkService::{RuntimeRemoteLinkService, SpaceJoinRequest};
 use operit_node_runtime::RuntimePeerService::RuntimePeerService;
 use operit_core_application::CoreApplication;
-use operit_providers::chat::enhance::ConversationService::ConversationService;
-use operit_providers::chat::EnhancedAIService::EnhancedAIService;
-use operit_runtime::core::chat::ChatRuntimeSlot::ChatRuntimeSlot;
-use operit_runtime::data::preferences::ApiPreferences::ApiPreferences;
-use operit_runtime::services::RuntimeHostInteractionService::{
-    requestChatToolPermissionAsync, RuntimeHostInteractionToolPermissionTool,
-    RuntimeHostInteractionToolPermissionToolParameter,
-};
-use operit_tools::tools::AIToolHandler::AIToolHandler;
-use operit_tools::tools::ToolPermissionSystem::PermissionRequestResult;
-use operit_tools::ToolExecutionManager::AITool;
 use operit_util::AppLogger::AppLogger;
 use operit_util::GithubReleaseUtil::{FullUpdateStatus, GithubReleaseUtil};
 use std::fs;
 use std::io::{self, Write};
 use std::path::PathBuf;
-use std::sync::{mpsc, Arc, Mutex as StdMutex};
-use std::time::Duration;
+use std::sync::{mpsc, Arc};
 
-use crate::{
-    create_cli_core_application_configured_with_toast_host,
-    parse_shell_args, ShellArgs,
-};
+use crate::core_proxy::CliCoreBackend;
+use crate::{parse_shell_args, ShellArgs};
 
 #[derive(Clone, Debug, Default)]
 struct TuiLinkStartupArgs {
@@ -88,6 +77,17 @@ struct TuiLinkStartupArgs {
     joinNodes: Vec<String>,
 }
 
+/// Returns the control-channel spelling for one peer transport.
+fn transport_spelling(transport: &PeerTransport) -> &'static str {
+    match transport {
+        PeerTransport::Http => "http",
+        PeerTransport::WebSocket => "ws",
+        PeerTransport::Tcp => "tcp",
+        PeerTransport::Serial => "serial",
+        PeerTransport::Bluetooth => "bluetooth",
+    }
+}
+
 /// Runs the local TUI directly against the local Core after completing setup.
 pub(crate) async fn run_tui_command(args: &[String]) -> Result<(), String> {
     if args.iter().any(|arg| arg == "--help" || arg == "-h") {
@@ -95,43 +95,45 @@ pub(crate) async fn run_tui_command(args: &[String]) -> Result<(), String> {
         return Ok(());
     }
     let (shell_args, link_args) = parse_tui_startup_args(args)?;
-    // Exactly one process owns an identity's sync worker and listener state.
-    let mut owner = crate::daemon::OwnerGuard::acquire("tui")?;
-    let language_cell = Arc::new(StdMutex::new(None::<TuiLanguage>));
+    // The generated client layer schedules its pumps through the default
+    // scheduler static; attached mode has no HostManager, so install the
+    // native scheduler directly (the same host the transport fixture uses).
+    operit_host_api::HostManager::setDefaultHostRuntimeTaskSchedulerHost(Arc::new(
+        operit_host_native_scheduler::NativeHostRuntimeTaskSchedulerHost::new(),
+    ));
+    // cli/tui 与 core 彻底分离：TUI 是 identity gateway 的客户端。gateway 未
+    // 运行时先自动拉起（继承监听与 join 参数）；退出只断开附着，从不停止它。
+    let mut gateway_args: Vec<String> = Vec::new();
+    if link_args.noListen {
+        gateway_args.push("--no-listen".to_string());
+    } else if !link_args.listen.is_empty() {
+        gateway_args.push("--link-listen".to_string());
+        gateway_args.push(
+            link_args
+                .listen
+                .iter()
+                .map(transport_spelling)
+                .collect::<Vec<_>>()
+                .join(","),
+        );
+    }
+    for nodeId in &link_args.joinNodes {
+        gateway_args.push("--link-join".to_string());
+        gateway_args.push(nodeId.clone());
+    }
+    crate::gateway::ensure_started(&gateway_args).await?;
+    let Some(client) = crate::gateway::GatewayCoreLinkClient::attach().await else {
+        return Err("gateway did not become ready; run 'operit2 gateway status'".to_string());
+    };
+    let gateway_pid = crate::gateway::GatewayCoreLinkClient::attached_owner_pid()
+        .await
+        .map(|pid| pid.to_string())
+        .unwrap_or_else(|| "?".to_string());
+    println!("core: attached to gateway (pid {gateway_pid})");
+    let language = TuiLanguage::from_environment();
     let (toast_sender, toast_receiver) = mpsc::channel::<String>();
-    let toast_host = tui_toast_host(toast_sender.clone());
     let (network_event_sender, network_event_receiver) = mpsc::channel::<NetworkUiEvent>();
-    let language_for_core = language_cell.clone();
-    let core_application = create_cli_core_application_configured_with_toast_host(
-        "client",
-        toast_host,
-        move |local_core| {
-            let language = {
-                let application = local_core.localApplicationMut();
-                TuiLanguage::from_context(&application.hostManager)?
-            };
-            let application = local_core.localApplicationMut();
-            let service = EnhancedAIService::new(application.toolHandler.clone(), application.providerRuntimeContext.clone());
-            application.chatRuntimeHolder.try_lock().map_err(|error| error.to_string())?
-                .getCore(ChatRuntimeSlot::MAIN).enhancedAiService = Some(service);
-            install_local_permission_requester(local_core);
-            *language_for_core
-                .lock()
-                .expect("TUI language cell lock must not be poisoned") = Some(language);
-            Ok(())
-        },
-    )
-    .await?;
-    start_tui_listeners(&core_application, &link_args, &toast_sender).await?;
-    join_tui_paired_nodes(&core_application, &link_args).await?;
-    let language = language_cell
-        .lock()
-        .expect("TUI language cell lock must not be poisoned")
-        .take()
-        .expect("TUI language must be initialized by CoreApplication startup");
-    let network_peers = core_application.nodeServices()?.peers();
-    // Await plugin lifecycle initialization only after Core startup has scheduled registry loading.
-    let mut core = tui_core(core_application.localClient());
+    let mut core = tui_core(CliCoreBackend::Remote(client.clone()), None);
     let existing_chat_id = if let Some(chat_id) = &shell_args.chatId { Some(chat_id.clone()) }
         else if shell_args.resume {
             let chats = core.chat_runtime_holder_main().chatHistoriesFlowSnapshot().await.map_err(|error| error.to_string())?;
@@ -147,8 +149,14 @@ pub(crate) async fn run_tui_command(args: &[String]) -> Result<(), String> {
     let initial_chat_id = result.get("chatId").and_then(serde_json::Value::as_str)
         .ok_or_else(|| "chat initialization did not return a chatId".to_string())?.to_string();
     let startup_install_prompt = build_startup_install_prompt()?;
-    let startup_update_prompt =
-        build_startup_update_prompt(shell_args.updateCurrentVersion.as_deref()).await?;
+    // 应用内更新走本地宿主网络栈；附着模式显式跳过（更新仍由本地进程负责，
+    // 停止 gateway 后执行 `operit2 cli update`）。
+    let startup_update_prompt = if shell_args.updateCurrentVersion.is_some() {
+        println!("update prompt skipped in gateway-attached mode");
+        None
+    } else {
+        None
+    };
     let startup_workspace_prompt_path = if shell_args.chatId.is_none() && !shell_args.resume {
         Some(
             std::env::current_dir()
@@ -159,9 +167,10 @@ pub(crate) async fn run_tui_command(args: &[String]) -> Result<(), String> {
     } else {
         None
     };
+    let network_control = TuiNetworkControl::new(client);
     let mut tui = OperitTui::new(
         core,
-        core_application.accessServices(),
+        network_control,
         shell_args,
         initial_chat_id,
         language,
@@ -173,40 +182,20 @@ pub(crate) async fn run_tui_command(args: &[String]) -> Result<(), String> {
         network_event_sender.clone(),
     )
     .await?;
-    let access_services = core_application.accessServices();
-    // The host control channel lets `operit2 cli ...` reuse this Core instead of
-    // booting a second owner for the same identity.
-    owner.refresh_log_path()?;
-    let control_server =
-        crate::daemon::ControlServer::bind(&mut owner, &core_application)?;
-    // Runtime peer/proxy futures are not Send. Keep the monitor and the
-    // control server on the local executor, independently of the terminal
-    // loop, and drop their in-flight operations before shutting down the Core.
+    // Attached mode crosses the gateway control channel, so no in-process
+    // monitors or LocalSet are needed here; the terminal loop runs directly.
+    // The network hub still fetches on demand through the remote surface;
+    // live peer-change push events are not part of the attached slice yet.
+    // Attached clients return !Send proxy futures; keep the terminal loop on
+    // a LocalSet so in-flight spawns (e.g. peer discovery) stay on one thread.
     let result = tokio::task::LocalSet::new()
         .run_until(async move {
-            let control_task = control_server.spawn_local();
-            let network_event_task = spawn_network_ui_events(
-                network_peers,
-                access_services.clone(),
-                network_event_sender.clone(),
-            );
-            let outgoing_join_task = outgoing_joins::spawn_outgoing_join_monitor(
-                access_services,
-                network_event_sender,
-            );
             let result = tui.run().await;
-            control_task.abort();
-            outgoing_join_task.abort();
-            network_event_task.abort();
-            let _ = control_task.await;
-            let _ = outgoing_join_task.await;
-            let _ = network_event_task.await;
             drop(tui);
             result
         })
         .await;
-    core_application.shutdown().await;
-    drop(owner);
+    // Exiting the TUI never stops the gateway; it keeps serving the identity.
     result
 }
 
@@ -435,63 +424,6 @@ async fn build_startup_update_prompt(
             progress_rx: None,
         })),
         FullUpdateStatus::UpToDate => Ok(None),
-    }
-}
-
-/// Installs the chat-scoped permission requester so tool approvals become
-/// chat state that every reader of the chat can see and answer, matching the
-/// Flutter bridge and the headless CLI.
-fn install_local_permission_requester(core: &mut operit_proxy_local::LocalCoreProxy) {
-    let handler = core.localApplicationMut().toolHandler.clone();
-    handler
-        .getToolPermissionSystem()
-        .setAsyncPermissionRequester(move |tool, description, chatId| async move {
-            let Some(chatId) = chatId else {
-                return PermissionRequestResult::ERROR("Tool approval requires a chat context.".into());
-            };
-            let response = match requestChatToolPermissionAsync(
-                chatId,
-                tool_to_permission_payload(&tool),
-                description,
-                std::time::Duration::from_secs(60),
-            )
-            .await
-            {
-                Ok(response) => response,
-                Err(error) => {
-                    AppLogger::e(
-                        "TuiApproval",
-                        &format!("permission request failed: {error}"),
-                    );
-                    return PermissionRequestResult::ERROR(error);
-                }
-            };
-            match response.as_str() {
-                "allow" => PermissionRequestResult::ALLOW,
-                "allow_session" => PermissionRequestResult::ALLOW_SESSION,
-                "deny" => PermissionRequestResult::DENY,
-                other => {
-                    AppLogger::e("TuiApproval", &format!("unknown permission result: {other}"));
-                    PermissionRequestResult::ERROR(format!("Unknown tool permission response result: {other}"))
-                }
-            }
-        });
-}
-
-/// Converts a typed tool into the chat permission request schema.
-fn tool_to_permission_payload(tool: &AITool) -> RuntimeHostInteractionToolPermissionTool {
-    RuntimeHostInteractionToolPermissionTool {
-        name: tool.name.clone(),
-        parameters: tool
-            .parameters
-            .iter()
-            .map(
-                |parameter| RuntimeHostInteractionToolPermissionToolParameter {
-                    name: parameter.name.clone(),
-                    value: parameter.value.clone(),
-                },
-            )
-            .collect(),
     }
 }
 

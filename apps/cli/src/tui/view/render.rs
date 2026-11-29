@@ -15,7 +15,8 @@ use operit_node_runtime::RuntimeRemoteLinkService::{
 use operit_util::GithubReleaseUtil::FullUpdateStage;
 
 use super::app::{
-    hub_member_status_label, join_status_label, network_hub_rows, peer_transport_label,
+    approval_settings_mode, hub_member_status_label, join_status_label, network_hub_rows,
+    peer_transport_label,
     space_join_is_active,
     ControlPanelMode, ControlPanelTab, DeviceManagerAction, DeviceManagerMode, DeviceManagerModal,
     DeviceManagerRow, FocusArea, FullUpdateDownloadState, ListenerField, NetworkHubModal,
@@ -24,8 +25,8 @@ use super::app::{
 };
 use crate::cli::network_control_ui::{network_device_label_by_id, network_role_summary};
 use super::helpers::{
-    centered_rect, display_width, resolve_transcript_scroll, transcript_max_scroll,
-    wrap_approx_lines,
+    centered_rect, clear_popup_area, display_width, resolve_transcript_scroll,
+    transcript_max_scroll, wrap_approx_lines, wrap_hint_rows,
 };
 use super::pending_queue::{
     pending_queue_preview_text, pending_queue_visible_items, pending_queue_visible_range,
@@ -82,6 +83,13 @@ impl OperitTui {
             self.render_overlay(frame, kind);
         }
 
+        // The gateway reconnect notice sits above every overlay but is purely
+        // informational: it routes no keys, so typing and queueing keep
+        // working while the supervisor restarts the gateway.
+        if self.gateway_reconnecting {
+            self.render_gateway_reconnect_popup(frame);
+        }
+
         self.finish_popup_selection(frame.buffer_mut());
     }
 
@@ -94,7 +102,7 @@ impl OperitTui {
                     return;
                 };
                 let area = centered_rect(80, 25, frame.area());
-                frame.render_widget(Clear, area);
+                clear_popup_area(frame, area);
                 frame.render_widget(
                     Paragraph::new(editor.value.as_str())
                         .wrap(Wrap { trim: false })
@@ -122,6 +130,7 @@ impl OperitTui {
                 }
             }
             OverlayKind::ControlPanel => self.render_control_panel(frame),
+            OverlayKind::ApprovalSettings => self.render_approval_settings_modal(frame),
             OverlayKind::Config => {
                 self.config_ui.render(frame, self.text());
                 self.popup_selection_rect = self.config_ui.selection_rect;
@@ -281,7 +290,7 @@ impl OperitTui {
         frame.render_stateful_widget(scrollbar, area, &mut scrollbar_state);
     }
 
-    fn render_input(&self, frame: &mut Frame, area: Rect) {
+    fn render_input(&mut self, frame: &mut Frame, area: Rect) {
         let border_style = match self.focus {
             FocusArea::Input => Style::default().fg(theme::ACCENT),
             FocusArea::Queue => Style::default().fg(theme::SELECTION_BG),
@@ -300,6 +309,19 @@ impl OperitTui {
         let queue_lines = self.pending_queue_lines(inner.width as usize);
         let queue_height = queue_lines.len() as u16;
         let input_height = inner.height.saturating_sub(queue_height).max(1) as usize;
+        // The scrollbar strip takes the last inner column when the content
+        // overflows the visible window; wrapping must account for it.
+        let scrollbar_fit = self
+            .input_scrollbar(text_width.saturating_sub(1), input_height)
+            .is_some();
+        let text_width = if scrollbar_fit {
+            text_width.saturating_sub(1)
+        } else {
+            text_width
+        };
+        // Cursor movement wraps through the same width, scrollbar strip
+        // included, so Up/Down land where the rendered rows are.
+        self.input_wrap_width = text_width;
         let visible_text = self.input_view_text(text_width, input_height);
         let prompt_indent = " ".repeat(prompt_width);
         let ghost_hint = if queue_lines.is_empty() && !visible_text.contains('\n') {
@@ -323,10 +345,38 @@ impl OperitTui {
                 ));
             }
         }
-        let input = Paragraph::new(Text::from(rendered_lines))
-            .block(input_block)
-            .wrap(Wrap { trim: false });
+        // No Paragraph::wrap here: the rows are already pre-wrapped by
+        // wrap_approx_lines at exactly this width, and ratatui's WordWrapper
+        // emits an extra empty row for a whitespace-only line — which every
+        // empty input row is (prompt indent, no text). Each empty row then
+        // pushed all following rows one line down out of the box while
+        // cursor_position still counted one row per line, so text typed
+        // after an empty line stayed invisible until an edit on the empty
+        // line moved everything back. One rendered row per pre-wrapped line
+        // is the invariant input_window and cursor_position are built on.
+        let input = Paragraph::new(Text::from(rendered_lines)).block(input_block);
         frame.render_widget(input, area);
+
+        if scrollbar_fit {
+            let (total_lines, start_line) = self
+                .input_scrollbar(text_width, input_height)
+                .expect("scrollbar checked above");
+            let strip = Rect::new(
+                inner.x + inner.width.saturating_sub(1),
+                inner.y + queue_height,
+                1,
+                input_height as u16,
+            );
+            let scrollbar = Scrollbar::new(ScrollbarOrientation::VerticalRight)
+                .begin_symbol(None)
+                .end_symbol(None)
+                .track_symbol(Some(TRACK_SYMBOL))
+                .thumb_symbol(THUMB_SYMBOL)
+                .track_style(Style::default().fg(theme::TEXT_SUBTLE))
+                .thumb_style(Style::default().fg(theme::ACCENT));
+            let mut scrollbar_state = ScrollbarState::new(total_lines).position(start_line);
+            frame.render_stateful_widget(scrollbar, strip, &mut scrollbar_state);
+        }
 
         if self.focus == FocusArea::Input && !self.show_help {
             let (cursor_x, cursor_y) = self.cursor_position(text_width, input_height);
@@ -412,7 +462,7 @@ impl OperitTui {
         let max_content_lines = area_height
             .saturating_sub(2)
             .saturating_sub(queue_lines)
-            .min(8)
+            .min(4)
             .max(1);
         let content_lines = wrap_approx_lines(&self.input, text_width).len() as u16;
         content_lines.min(max_content_lines).max(1) + queue_lines + 2
@@ -487,11 +537,12 @@ impl OperitTui {
                 theme::popup_block().title(format!(" {} ", self.text().commands_title())),
             )
             .highlight_symbol("");
-        frame.render_widget(Clear, area);
+        clear_popup_area(frame, area);
         frame.render_widget(popup, area);
     }
 
-    fn render_footer(&self, frame: &mut Frame, area: Rect) {
+    fn render_footer(&mut self, frame: &mut Frame, area: Rect) {
+        self.footer_area = area;
         let status_text = if self.status_message.is_empty() {
             self.text().ready().to_string()
         } else {
@@ -547,7 +598,7 @@ impl OperitTui {
 
     fn render_model_chooser(&mut self, frame: &mut Frame) {
         let popup = centered_rect(84, 70, frame.area());
-        frame.render_widget(Clear, popup);
+        clear_popup_area(frame, popup);
 
         let block = theme::popup_block().title(if self.model_list_mode {
             format!(" {} ", self.text().model_list_title())
@@ -662,7 +713,7 @@ impl OperitTui {
             return;
         };
         let popup = centered_rect(90, 85, frame.area());
-        frame.render_widget(Clear, popup);
+        clear_popup_area(frame, popup);
         let title = match tab {
             ControlPanelTab::Status => self.text().control_status_title(),
             ControlPanelTab::Packages => self.text().control_packages_title(),
@@ -860,7 +911,7 @@ impl OperitTui {
                     })
                     .unwrap_or_default();
                 let confirm = centered_rect(50, 20, frame.area());
-                frame.render_widget(Clear, confirm);
+                clear_popup_area(frame, confirm);
                 frame.render_widget(
                     Paragraph::new(vec![
                         Line::from(Span::styled(label, Style::default().add_modifier(Modifier::BOLD))),
@@ -884,7 +935,7 @@ impl OperitTui {
                     .map(|panel| (panel.input_label.clone(), panel.input.clone()))
                     .unwrap_or_default();
                 let input_popup = centered_rect(60, 20, frame.area());
-                frame.render_widget(Clear, input_popup);
+                clear_popup_area(frame, input_popup);
                 frame.render_widget(
                     Paragraph::new(vec![
                         Line::from(Span::styled(label, Style::default().add_modifier(Modifier::BOLD))),
@@ -903,7 +954,7 @@ impl OperitTui {
 
     fn render_list_popup(&mut self, frame: &mut Frame) {
         let popup = centered_rect(60, 70, frame.area());
-        frame.render_widget(Clear, popup);
+        clear_popup_area(frame, popup);
 
         let block = theme::popup_block().title(format!(" {} ", self.list_popup_title));
         let inner = block.inner(popup);
@@ -972,7 +1023,7 @@ impl OperitTui {
 
     fn render_help_modal(&mut self, frame: &mut Frame) {
         let popup = centered_rect(72, 60, frame.area());
-        frame.render_widget(Clear, popup);
+        clear_popup_area(frame, popup);
         self.popup_selection_rect = Some(Block::default().borders(Borders::ALL).inner(popup));
         let lines = self
             .text()
@@ -1004,7 +1055,7 @@ impl OperitTui {
         };
         let text = self.text();
         let popup = centered_rect(82, 52, frame.area());
-        frame.render_widget(Clear, popup);
+        clear_popup_area(frame, popup);
         self.popup_selection_rect = Some(Block::default().borders(Borders::ALL).inner(popup));
         let lines = match &prompt.state {
             StartupInstallState::Ready => {
@@ -1090,7 +1141,7 @@ impl OperitTui {
         };
         let text = self.text();
         let popup = centered_rect(74, 40, frame.area());
-        frame.render_widget(Clear, popup);
+        clear_popup_area(frame, popup);
         let yes_style = if prompt.accept_selected {
             Style::default()
                 .fg(theme::TEXT_INVERTED)
@@ -1139,7 +1190,7 @@ impl OperitTui {
         };
         let text = self.text();
         let popup = centered_rect(78, 42, frame.area());
-        frame.render_widget(Clear, popup);
+        clear_popup_area(frame, popup);
         let download_style = if prompt.download_selected {
             Style::default()
                 .fg(theme::TEXT_INVERTED)
@@ -1322,6 +1373,90 @@ impl OperitTui {
         frame.render_widget(modal, popup);
     }
 
+    /// Small informational notice while the reconnect supervisor restarts a
+    /// lost gateway. Replaces the previous raw multi-line status dumps that
+    /// used to push the input layout around.
+    /// Tool approval level picker, mirroring the Flutter tool settings
+    /// panel: three modes with their descriptions, current mode marked.
+    fn render_approval_settings_modal(&mut self, frame: &mut Frame) {
+        let text = self.text();
+        let popup = centered_rect(64, 30, frame.area());
+        clear_popup_area(frame, popup);
+        let block = theme::popup_block().title(format!(" {} ", text.approval_settings_title()));
+        let inner = block.inner(popup);
+        frame.render_widget(block, popup);
+
+        let modes = [
+            (text.approval_mode_read_only(), 0usize),
+            (text.approval_mode_workspace_write(), 1),
+            (text.approval_mode_full(), 2),
+        ];
+        let mut lines: Vec<Line> = Vec::new();
+        for (description, index) in modes {
+            let selected = self.approval_settings_selected == index;
+            let current = self
+                .approval_settings_current
+                .as_ref()
+                .is_some_and(|mode| *mode == approval_settings_mode(index));
+            let marker = if selected { "> " } else { "  " };
+            let mut spans = Vec::new();
+            spans.push(Span::styled(
+                format!("{marker}"),
+                Style::default().fg(theme::ACCENT),
+            ));
+            spans.push(Span::styled(
+                description.to_string(),
+                if selected {
+                    Style::default().fg(theme::ACCENT).add_modifier(Modifier::BOLD)
+                } else {
+                    Style::default()
+                },
+            ));
+            if current {
+                spans.push(Span::styled(
+                    format!(" {}", text.approval_status_current_marker()),
+                    Style::default().fg(theme::TEXT_SUBTLE),
+                ));
+            }
+            lines.push(Line::from(spans));
+            lines.push(Line::from(""));
+        }
+        lines.push(Line::from(Span::styled(
+            text.approval_settings_hint().to_string(),
+            Style::default().fg(theme::TEXT_SUBTLE),
+        )));
+        let modal = Paragraph::new(Text::from(lines)).wrap(Wrap { trim: false });
+        frame.render_widget(modal, inner);
+    }
+
+    fn render_gateway_reconnect_popup(&mut self, frame: &mut Frame) {
+        let popup = centered_rect(46, 22, frame.area());
+        clear_popup_area(frame, popup);
+        let block = theme::popup_block().title(" Gateway ");
+        let inner = block.inner(popup);
+        frame.render_widget(block, popup);
+        let mut lines = vec![
+            Line::from("gateway 已退出 — 正在自动重启…"),
+            Line::from(Span::styled(
+                "gateway connection lost — restarting automatically",
+                Style::default().fg(theme::TEXT_SUBTLE),
+            )),
+            Line::from(""),
+            Line::from(format!(
+                "第 {} 次尝试… (attempt {})",
+                self.gateway_reconnect_attempts, self.gateway_reconnect_attempts
+            )),
+        ];
+        if !self.gateway_reconnect_note.is_empty() {
+            lines.push(Line::from(Span::styled(
+                self.gateway_reconnect_note.clone(),
+                Style::default().fg(theme::TEXT_SUBTLE),
+            )));
+        }
+        let modal = Paragraph::new(Text::from(lines)).wrap(Wrap { trim: false });
+        frame.render_widget(modal, inner);
+    }
+
     fn render_approval_modal(&mut self, frame: &mut Frame) {
         let pending_count = self.current_tool_permission_requests.len();
         let Some(request) = self.current_tool_permission_requests.first().cloned() else {
@@ -1329,7 +1464,7 @@ impl OperitTui {
         };
         let text = self.text();
         let popup = centered_rect(82, 78, frame.area());
-        frame.render_widget(Clear, popup);
+        clear_popup_area(frame, popup);
         let now_millis = SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .map(|duration| duration.as_millis() as i64)
@@ -1445,7 +1580,7 @@ impl OperitTui {
         };
         let text = self.text();
         let popup = centered_rect(70, 42, frame.area());
-        frame.render_widget(Clear, popup);
+        clear_popup_area(frame, popup);
         let modal_block =
             theme::popup_block().title(format!(" {} ", text.network_join_decision_title()));
         let inner = modal_block.inner(popup);
@@ -1507,17 +1642,21 @@ impl OperitTui {
         };
         let text = self.text();
         let popup = centered_rect(78, 78, frame.area());
-        frame.render_widget(Clear, popup);
+        clear_popup_area(frame, popup);
         let modal_block = theme::popup_block().title(format!(" {} ", text.network_hub_title()));
         let inner = modal_block.inner(popup);
         frame.render_widget(modal_block, popup);
+        // The key hints grow into as many rows as the popup width needs
+        // instead of clipping off the tail of the line.
+        let hint_rows = wrap_hint_rows(text.network_hub_hint(), inner.width as usize);
+        let hint_height = hint_rows.len().max(1) as u16;
         let chunks = Layout::default()
             .direction(Direction::Vertical)
             .constraints([
                 Constraint::Length(4),
                 Constraint::Min(4),
                 Constraint::Min(5),
-                Constraint::Length(1),
+                Constraint::Length(hint_height),
             ])
             .split(inner);
 
@@ -1696,10 +1835,14 @@ impl OperitTui {
         }
         frame.render_stateful_widget(list, chunks[2], &mut state);
         frame.render_widget(
-            Paragraph::new(Line::from(Span::styled(
-                text.network_hub_hint(),
-                Style::default().fg(theme::TEXT_SUBTLE),
-            ))),
+            Paragraph::new(
+                hint_rows
+                    .into_iter()
+                    .map(|row| {
+                        Line::from(Span::styled(row, Style::default().fg(theme::TEXT_SUBTLE)))
+                    })
+                    .collect::<Vec<_>>(),
+            ),
             chunks[3],
         );
         self.popup_selection_rect = Some(inner);
@@ -1776,7 +1919,7 @@ impl OperitTui {
             PairStage::Address => (centered_rect(58, 34, frame.area()), wizard.stage),
             PairStage::Code | PairStage::JoinOffer => (centered_rect(50, 30, frame.area()), wizard.stage),
         };
-        frame.render_widget(Clear, popup);
+        clear_popup_area(frame, popup);
         let modal_block =
             theme::popup_block().title(format!(" {} ", text.network_pair_wizard_title()));
         let inner = modal_block.inner(popup);
@@ -1955,17 +2098,21 @@ impl OperitTui {
         };
         let text = self.text();
         let popup = centered_rect(74, 64, frame.area());
-        frame.render_widget(Clear, popup);
+        clear_popup_area(frame, popup);
         let modal_block =
             theme::popup_block().title(format!(" {} ", text.network_listener_title()));
         let inner = modal_block.inner(popup);
         frame.render_widget(modal_block, popup);
+        // The key hints grow into as many rows as the popup width needs
+        // instead of clipping off the tail of the line.
+        let hint_rows = wrap_hint_rows(text.network_listener_hint(), inner.width as usize);
+        let hint_height = hint_rows.len().max(1) as u16;
         let chunks = Layout::default()
             .direction(Direction::Vertical)
             .constraints([
                 Constraint::Min(0),
                 Constraint::Length(1),
-                Constraint::Length(1),
+                Constraint::Length(hint_height),
             ])
             .split(inner);
 
@@ -2090,10 +2237,14 @@ impl OperitTui {
         ];
         frame.render_widget(Paragraph::new(lines), chunks[0]);
         frame.render_widget(
-            Paragraph::new(Line::from(Span::styled(
-                text.network_listener_hint(),
-                Style::default().fg(theme::TEXT_SUBTLE),
-            ))),
+            Paragraph::new(
+                hint_rows
+                    .into_iter()
+                    .map(|row| {
+                        Line::from(Span::styled(row, Style::default().fg(theme::TEXT_SUBTLE)))
+                    })
+                    .collect::<Vec<_>>(),
+            ),
             chunks[2],
         );
         if let Some(error) = &modal.error {
@@ -2123,7 +2274,7 @@ impl OperitTui {
         };
         let text = self.text();
         let popup = centered_rect(64, 36, frame.area());
-        frame.render_widget(Clear, popup);
+        clear_popup_area(frame, popup);
         let modal_block =
             theme::popup_block().title(format!(" {} ", text.network_endpoint_title()));
         let inner = modal_block.inner(popup);
@@ -2201,7 +2352,7 @@ impl OperitTui {
         };
         let text = self.text();
         let popup = centered_rect(72, 60, frame.area());
-        frame.render_widget(Clear, popup);
+        clear_popup_area(frame, popup);
         let modal_block =
             theme::popup_block().title(format!(" {} ", text.network_devices_title()));
         let inner = modal_block.inner(popup);

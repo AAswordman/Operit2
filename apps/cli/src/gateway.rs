@@ -1,5 +1,5 @@
-//! Headless Core owner: single-instance lock, daemon lifecycle, and the
-//! local control channel shared by the daemon, TUI and Link listeners.
+//! Headless Core gateway: single-instance lock, gateway lifecycle, and the
+//! local control channel shared by the gateway, TUI and Link listeners.
 
 use std::fs::{self, File, OpenOptions};
 use std::io::Write;
@@ -9,10 +9,21 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
+use async_trait::async_trait;
 use fs2::FileExt;
 use operit_host_native_common::DaemonHost::ControlStream;
+use operit_link::{
+    CoreCallRequest, CoreCallResponse, CoreEvent, CoreEventStream, CoreLinkClient, CoreLinkError,
+    CoreLinkPushSession, CorePushRequest, CoreRequestId, CoreValue, CoreWatchRequest,
+};
 use operit_node_runtime::NodeServices::PeerTransport;
 use operit_proxy_local::{GeneratedCoreProxy, LocalCoreProxy};
+use operit_runtime::services::RuntimeHostInteractionService::{
+    requestChatToolPermissionAsync, RuntimeHostInteractionToolPermissionTool,
+    RuntimeHostInteractionToolPermissionToolParameter,
+};
+use operit_tools::ToolExecutionManager::AITool;
+use operit_tools::tools::ToolPermissionSystem::PermissionRequestResult;
 use operit_util::AppLogger::AppLogger;
 use operit_command_core::progress::CoreCommandEvent;
 use serde::{Deserialize, Serialize};
@@ -23,19 +34,19 @@ use tokio::task::{JoinHandle, JoinSet};
 
 use crate::bootstrap::{active_cli_identity, CliIdentity};
 use crate::core_proxy::SharedLocalCore;
-use crate::create_cli_core_application;
-use crate::host::daemon::{self as DaemonHost, ControlListener};
+use crate::create_cli_core_application_configured;
+use crate::host::daemon::{self as GatewayHost, ControlListener};
 
 /// One control request or response; a command line must stay below this cap.
 const MAX_CONTROL_BYTES: usize = 16 * 1024 * 1024;
-/// Size cap for the detached daemon output file.
-const DAEMON_OUT_MAX_BYTES: u64 = 4 * 1024 * 1024;
-/// Newest bytes kept when the detached daemon output file is trimmed.
-const DAEMON_OUT_KEEP_BYTES: usize = 1024 * 1024;
+/// Size cap for the detached gateway output file.
+const GATEWAY_OUT_MAX_BYTES: u64 = 4 * 1024 * 1024;
+/// Newest bytes kept when the detached gateway output file is trimmed.
+const GATEWAY_OUT_KEEP_BYTES: usize = 1024 * 1024;
 /// A routed command may wait for a model response for a long time.
 const CONTROL_READ_TIMEOUT: Duration = Duration::from_secs(3600);
 const CONTROL_CONNECT_TIMEOUT: Duration = Duration::from_secs(2);
-const DAEMON_READY_TIMEOUT: Duration = Duration::from_secs(60);
+const GATEWAY_READY_TIMEOUT: Duration = Duration::from_secs(60);
 
 /// Whether this process owns the identity's Core. Short-lived CLI Cores must
 /// use a different plugin SDK IPC instance so they do not fight the owner for
@@ -50,7 +61,7 @@ pub(crate) fn process_is_owner() -> bool {
 /// Reports whether another process (or this one) currently holds the owner
 /// lock. Used to keep short-lived CLI Cores from claiming the sync worker.
 pub(crate) fn owner_is_running() -> bool {
-    let Ok(paths) = DaemonPaths::for_active_identity() else {
+    let Ok(paths) = GatewayPaths::for_active_identity() else {
         return false;
     };
     owner_lock_held(&paths)
@@ -60,9 +71,9 @@ pub(crate) fn owner_is_running() -> bool {
 /// TUI status line.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
-pub(crate) struct DaemonStatus {
+pub(crate) struct GatewayStatus {
     pub pid: u32,
-    /// `daemon`, `tui`, `listen`, `session`, `qr`, or a short-lived `cli` owner.
+    /// `gateway`, `tui`, `listen`, `session`, `qr`, or a short-lived `cli` owner.
     pub mode: String,
     /// `starting` until Core startup and socket binding complete, then `ready`.
     pub state: String,
@@ -78,10 +89,12 @@ pub(crate) struct DaemonStatus {
     pub commands: u64,
 }
 
-/// Identity-scoped daemon paths. The socket lives outside the identity
+/// Identity-scoped gateway paths. The socket lives outside the identity
 /// directory because Unix socket paths have a short length limit.
+/// On-disk names keep the historical `daemon` prefix for compatibility with
+/// a still-running pre-rename owner during the deprecation window.
 #[derive(Clone, Debug)]
-pub(crate) struct DaemonPaths {
+pub(crate) struct GatewayPaths {
     pub identity_id: String,
     pub identity_name: String,
     pub daemon_dir: PathBuf,
@@ -89,10 +102,14 @@ pub(crate) struct DaemonPaths {
     pub status_path: PathBuf,
     pub socket_path: PathBuf,
     pub output_log_path: PathBuf,
+    /// Manual-stop intent marker: written by `gateway stop`, cleared whenever
+    /// a gateway becomes owner. Attached TUIs check it so an explicit stop is
+    /// not undone by their auto-restart supervisor.
+    pub stop_marker_path: PathBuf,
 }
 
-impl DaemonPaths {
-    /// Resolves daemon paths for the selected CLI identity.
+impl GatewayPaths {
+    /// Resolves gateway paths for the selected CLI identity.
     pub(crate) fn for_active_identity() -> Result<Self, String> {
         let (identity, runtime_root, _) = active_cli_identity();
         Ok(Self::at(&runtime_root, &identity))
@@ -115,35 +132,55 @@ impl DaemonPaths {
             identity_name: identity.name.clone(),
             lock_path: daemon_dir.join("owner.lock"),
             status_path: daemon_dir.join("status.json"),
-            socket_path: DaemonHost::control_endpoint(&socket_dir, &hex),
+            socket_path: GatewayHost::control_endpoint(&socket_dir, &hex),
             output_log_path: identity_root.join("logs").join("daemon.out"),
+            stop_marker_path: daemon_dir.join("stop-requested"),
             daemon_dir,
         }
     }
 }
 
-/// Holds the exclusive owner lock for one identity. The daemon and the TUI
+/// Records the manual-stop intent so attached TUIs pause their auto-restart
+/// supervisor until a gateway becomes owner again.
+fn write_manual_stop_marker(paths: &GatewayPaths) {
+    let _ = fs::write(&paths.stop_marker_path, std::process::id().to_string());
+}
+
+/// Clears the manual-stop intent; called when a gateway becomes owner.
+fn clear_manual_stop_marker(paths: &GatewayPaths) {
+    let _ = fs::remove_file(&paths.stop_marker_path);
+}
+
+/// Returns whether the user manually stopped the gateway and no gateway has
+/// become owner since (any owner start clears the marker).
+pub(crate) fn manual_stop_requested() -> bool {
+    GatewayPaths::for_active_identity()
+        .map(|paths| paths.stop_marker_path.exists())
+        .unwrap_or(false)
+}
+
+/// Holds the exclusive owner lock for one identity. The gateway and the TUI
 /// must not run at the same time: both would own the same sync worker and
 /// listener state.
 pub(crate) struct OwnerGuard {
-    paths: DaemonPaths,
+    paths: GatewayPaths,
     _lock: File,
-    status: DaemonStatus,
+    status: GatewayStatus,
 }
 
 impl OwnerGuard {
     /// Acquires exclusive Core ownership for the active identity.
     pub(crate) fn acquire(mode: &str) -> Result<Self, String> {
-        Self::acquire_at(DaemonPaths::for_active_identity()?, mode)
+        Self::acquire_at(GatewayPaths::for_active_identity()?, mode)
     }
 
     /// Locks one identity before publishing its initial owner status.
-    fn acquire_at(paths: DaemonPaths, mode: &str) -> Result<Self, String> {
+    fn acquire_at(paths: GatewayPaths, mode: &str) -> Result<Self, String> {
         ensure_private_dir(&paths.daemon_dir)?;
         if let Some(parent) = paths.output_log_path.parent() {
             ensure_private_dir(parent)?;
         }
-        let mut options = DaemonHost::private_open_options();
+        let mut options = GatewayHost::private_open_options();
         options.read(true).write(true).create(true);
         let lock = options
             .open(&paths.lock_path)
@@ -161,7 +198,7 @@ impl OwnerGuard {
                     .unwrap_or_default();
                 return Err(format!(
                     "another Core owner is already running for identity '{}'{detail}; \
-                     stop it with 'operit2 daemon stop' or close its terminal interface",
+                     stop it with 'operit2 gateway stop' or close its terminal interface",
                     paths.identity_name
                 ));
             }
@@ -172,7 +209,7 @@ impl OwnerGuard {
                 ))
             }
         }
-        let status = DaemonStatus {
+        let status = GatewayStatus {
             pid: std::process::id(),
             mode: mode.to_string(),
             state: "starting".to_string(),
@@ -195,12 +232,12 @@ impl OwnerGuard {
     }
 
     /// Returns the paths protected by this owner lock.
-    pub(crate) fn paths(&self) -> &DaemonPaths {
+    pub(crate) fn paths(&self) -> &GatewayPaths {
         &self.paths
     }
 
     /// Returns the latest persisted owner status.
-    pub(crate) fn status(&self) -> &DaemonStatus {
+    pub(crate) fn status(&self) -> &GatewayStatus {
         &self.status
     }
 
@@ -222,7 +259,7 @@ impl Drop for OwnerGuard {
     /// Removes owner metadata before releasing the identity lock.
     fn drop(&mut self) {
         OWNER_PROCESS.store(false, Ordering::Relaxed);
-        let _ = DaemonHost::cleanup_endpoint(&self.paths.socket_path);
+        let _ = GatewayHost::cleanup_endpoint(&self.paths.socket_path);
         let _ = fs::remove_file(&self.paths.status_path);
     }
 }
@@ -232,6 +269,9 @@ struct ControlRequest {
     op: String,
     #[serde(default)]
     argv: Vec<String>,
+    /// Typed Link payload for `proxy-*` operations (call/watch/push arguments).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    payload: Option<serde_json::Value>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -243,9 +283,12 @@ struct ControlResponse {
     #[serde(skip_serializing_if = "Option::is_none")]
     stderr: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    status: Option<DaemonStatus>,
+    status: Option<GatewayStatus>,
     #[serde(skip_serializing_if = "Option::is_none")]
     error: Option<String>,
+    /// Typed Link payload for `proxy-*` operations (responses and acks).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    payload: Option<serde_json::Value>,
 }
 
 impl ControlResponse {
@@ -257,6 +300,7 @@ impl ControlResponse {
             stderr: None,
             status: None,
             error: None,
+            payload: None,
         }
     }
 
@@ -268,17 +312,31 @@ impl ControlResponse {
             stderr: Some(stderr),
             status: None,
             error: None,
+            payload: None,
+        }
+    }
+
+    /// Builds a response carrying one typed Link payload.
+    fn typed(payload: serde_json::Value) -> Self {
+        Self {
+            ok: true,
+            stdout: None,
+            stderr: None,
+            status: None,
+            error: None,
+            payload: Some(payload),
         }
     }
 
     /// Builds a response containing the live owner status.
-    fn status(status: DaemonStatus) -> Self {
+    fn status(status: GatewayStatus) -> Self {
         Self {
             ok: true,
             stdout: None,
             stderr: None,
             status: Some(status),
             error: None,
+            payload: None,
         }
     }
 
@@ -290,6 +348,7 @@ impl ControlResponse {
             stderr: None,
             status: None,
             error: Some(error.into()),
+            payload: None,
         }
     }
 }
@@ -300,7 +359,7 @@ pub(crate) struct ControlServer {
     listener: ControlListener,
     client: Arc<LocalCoreProxy>,
     link: crate::cli::link::LinkCommandContext,
-    status: Arc<DaemonStatus>,
+    status: Arc<GatewayStatus>,
     commands: Arc<AtomicU64>,
     shutdown: watch::Sender<bool>,
 }
@@ -369,7 +428,7 @@ impl ControlServer {
                         }
                         Err(error) => {
                             AppLogger::e(
-                                "DaemonControl",
+                                "GatewayControl",
                                 &format!("control channel accept failed: {error}"),
                             );
                             break;
@@ -391,50 +450,66 @@ impl ControlServer {
 
 /// Handles one framed request over the host control stream.
 async fn handle_connection(
-    stream: ControlStream,
+    mut stream: ControlStream,
     client: Arc<LocalCoreProxy>,
     link: crate::cli::link::LinkCommandContext,
-    status: Arc<DaemonStatus>,
+    status: Arc<GatewayStatus>,
     commands: Arc<AtomicU64>,
     shutdown: watch::Sender<bool>,
 ) {
-    let (read_half, mut write_half) = tokio::io::split(stream);
-    let mut reader = BufReader::new(read_half);
     let mut line = String::new();
-    let response = match tokio::time::timeout(Duration::from_secs(10), reader.read_line(&mut line))
-        .await
-    {
-        Ok(Ok(0)) => ControlResponse::error("control request was empty"),
-        Ok(Ok(_)) if line.len() > MAX_CONTROL_BYTES => {
-            ControlResponse::error("control request is too large")
-        }
+    let read_result = {
+        let mut reader = BufReader::new(&mut stream);
+        tokio::time::timeout(Duration::from_secs(10), reader.read_line(&mut line)).await
+    };
+    match read_result {
+        Ok(Ok(0)) | Ok(Err(_)) | Err(_) => return,
+        Ok(Ok(_)) if line.len() > MAX_CONTROL_BYTES => return,
         Ok(Ok(_)) => match serde_json::from_str::<ControlRequest>(&line) {
             Ok(request) if request.op == "run-stream" => {
-                if let Err(error) = serve_command_stream(&mut write_half, client, commands, request.argv).await {
-                    AppLogger::e("DaemonControl", &format!("command observation disconnected: {error}"));
+                // Streamed command observation owns the connection; the
+                // stream is split here because the proxy stream arms below
+                // still need the raw socket.
+                let (read_half, mut write_half) = tokio::io::split(stream);
+                let _reader = BufReader::new(read_half);
+                if let Err(error) =
+                    serve_command_stream(&mut write_half, client, commands, request.argv).await
+                {
+                    AppLogger::e(
+                        "GatewayControl",
+                        &format!("command observation disconnected: {error}"),
+                    );
                 }
                 return;
             }
-            Ok(request) => Box::pin(handle_request(request, client, link, status, commands, shutdown)).await,
-            Err(error) => ControlResponse::error(format!("invalid control request: {error}")),
+            Ok(request) if request.op == "proxy-watch-open" || request.op == "proxy-push-open" => {
+                // Stream operations own the connection: frames flow after the ack.
+                return Box::pin(handle_proxy_stream_connection(stream, request, client)).await;
+            }
+            Ok(request) => {
+                let (read_half, mut write_half) = tokio::io::split(stream);
+                let _reader = BufReader::new(read_half);
+                let response =
+                    Box::pin(handle_request(request, client, link, status, commands, shutdown))
+                        .await;
+                let text = serde_json::to_string(&response).unwrap_or_else(|_| {
+                    "{\"ok\":false,\"error\":\"response serialization failed\"}".to_string()
+                });
+                let text = if text.len() <= MAX_CONTROL_BYTES {
+                    text
+                } else {
+                    serde_json::to_string(&ControlResponse::error(
+                        "command output is too large to return over the control channel",
+                    ))
+                    .expect("error response must serialize")
+                };
+                let _ = write_half.write_all(text.as_bytes()).await;
+                let _ = write_half.write_all(b"\n").await;
+                let _ = write_half.flush().await;
+            }
+            Err(_) => return,
         },
-        Ok(Err(error)) => ControlResponse::error(format!("control request read failed: {error}")),
-        Err(_) => ControlResponse::error("control request timed out"),
-    };
-    let text = serde_json::to_string(&response).unwrap_or_else(|_| {
-        "{\"ok\":false,\"error\":\"response serialization failed\"}".to_string()
-    });
-    let text = if text.len() <= MAX_CONTROL_BYTES {
-        text
-    } else {
-        serde_json::to_string(&ControlResponse::error(
-            "command output is too large to return over the control channel",
-        ))
-        .expect("error response must serialize")
-    };
-    let _ = write_half.write_all(text.as_bytes()).await;
-    let _ = write_half.write_all(b"\n").await;
-    let _ = write_half.flush().await;
+    }
 }
 
 /// Relays the same generic command events used by in-process CLI callers.
@@ -487,7 +562,7 @@ async fn handle_request(
     request: ControlRequest,
     client: Arc<LocalCoreProxy>,
     link: crate::cli::link::LinkCommandContext,
-    status: Arc<DaemonStatus>,
+    status: Arc<GatewayStatus>,
     commands: Arc<AtomicU64>,
     shutdown: watch::Sender<bool>,
 ) -> ControlResponse {
@@ -534,13 +609,588 @@ async fn handle_request(
                 Err(error) => ControlResponse::error(error.to_string()),
             }
         }
+        "protocol" => ControlResponse::typed(serde_json::json!({ "controlProtocol": 2 })),
+        "proxy-call" => {
+            commands.fetch_add(1, Ordering::Relaxed);
+            let request: CoreCallRequest = match parse_proxy_payload(&request) {
+                Ok(request) => request,
+                Err(response) => return response,
+            };
+            let mut shared = SharedLocalCore(client);
+            ControlResponse::typed(
+                serde_json::to_value(shared.call(request).await).unwrap_or(serde_json::Value::Null),
+            )
+        }
+        "proxy-watch-snapshot" => {
+            commands.fetch_add(1, Ordering::Relaxed);
+            let request: CoreWatchRequest = match parse_proxy_payload(&request) {
+                Ok(request) => request,
+                Err(response) => return response,
+            };
+            let mut shared = SharedLocalCore(client);
+            match shared.watchSnapshot(request).await {
+                Ok(event) => ControlResponse::typed(
+                    serde_json::to_value(event).unwrap_or(serde_json::Value::Null),
+                ),
+                Err(error) => ControlResponse::error(error.to_string()),
+            }
+        }
         other => ControlResponse::error(format!("unknown control operation: {other}")),
+    }
+}
+
+/// Parses one typed Link payload from a control request.
+fn parse_proxy_payload<T: serde::de::DeserializeOwned>(
+    request: &ControlRequest,
+) -> Result<T, ControlResponse> {
+    serde_json::from_value(request.payload.clone().unwrap_or(serde_json::Value::Null)).map_err(
+        |error| {
+            ControlResponse::error(format!(
+                "invalid {} payload: {error}",
+                request.op
+            ))
+        },
+    )
+}
+
+/// Writes one control response frame; stream handlers keep the connection open afterwards.
+async fn write_control_frame<W>(write_half: &mut W, response: &ControlResponse) -> Result<(), String>
+where
+    W: tokio::io::AsyncWrite + Unpin,
+{
+    let mut text = serde_json::to_string(response)
+        .map_err(|error| format!("control response serialization failed: {error}"))?;
+    text.push('\n');
+    write_half
+        .write_all(text.as_bytes())
+        .await
+        .map_err(|error| format!("control response write failed: {error}"))?;
+    write_half
+        .flush()
+        .await
+        .map_err(|error| format!("control response flush failed: {error}"))
+}
+
+/// Serves one long-lived `proxy-watch-open` or `proxy-push-open` connection.
+async fn handle_proxy_stream_connection(
+    stream: ControlStream,
+    request: ControlRequest,
+    client: Arc<LocalCoreProxy>,
+) {
+    match request.op.as_str() {
+        "proxy-push-open" => serve_proxy_push(stream, request, client).await,
+        _ => serve_proxy_watch(stream, request, client).await,
+    }
+}
+
+/// Streams one local watch to the attached client until it completes or is cancelled.
+async fn serve_proxy_watch(
+    mut stream: ControlStream,
+    request: ControlRequest,
+    client: Arc<LocalCoreProxy>,
+) {
+    let watch: CoreWatchRequest = match parse_proxy_payload(&request) {
+        Ok(watch) => watch,
+        Err(response) => {
+            let _ = write_control_frame(&mut stream, &response).await;
+            return;
+        }
+    };
+    let mut shared = SharedLocalCore(client);
+    let mut events = match shared.watch(watch).await {
+        Ok(events) => events,
+        Err(error) => {
+            let _ = write_control_frame(&mut stream, &ControlResponse::error(error.to_string()))
+                .await;
+            return;
+        }
+    };
+    let (read_half, mut write_half) = tokio::io::split(stream);
+    let mut reader = BufReader::new(read_half);
+    if write_control_frame(
+        &mut write_half,
+        &ControlResponse::typed(serde_json::json!({ "kind": "open" })),
+    )
+    .await
+    .is_err()
+    {
+        return;
+    }
+    let mut line = String::new();
+    loop {
+        tokio::select! {
+            biased;
+            cancelled = reader.read_line(&mut line) => {
+                // Any client frame, half-close or EOF cancels the watch.
+                let _ = cancelled;
+                return;
+            }
+            event = events.recv() => match event {
+                Some(event) => {
+                    let frame = ControlResponse::typed(
+                        serde_json::to_value(ProxyWatchFrame::item(event))
+                            .unwrap_or(serde_json::Value::Null),
+                    );
+                    if write_control_frame(&mut write_half, &frame).await.is_err() {
+                        return;
+                    }
+                }
+                None => {
+                    let frame =
+                        ControlResponse::typed(serde_json::json!({ "kind": "closed" }));
+                    let _ = write_control_frame(&mut write_half, &frame).await;
+                    return;
+                }
+            }
+        }
+    }
+}
+
+/// Feeds one client-owned input stream into the local push session.
+async fn serve_proxy_push(
+    mut stream: ControlStream,
+    request: ControlRequest,
+    client: Arc<LocalCoreProxy>,
+) {
+    let push: CorePushRequest = match parse_proxy_payload(&request) {
+        Ok(push) => push,
+        Err(response) => {
+            let _ = write_control_frame(&mut stream, &response).await;
+            return;
+        }
+    };
+    let mut shared = SharedLocalCore(client);
+    let mut session = match shared.openPush(push).await {
+        Ok(session) => session,
+        Err(error) => {
+            let _ = write_control_frame(&mut stream, &ControlResponse::error(error.to_string()))
+                .await;
+            return;
+        }
+    };
+    let (mut read_half, mut write_half) = tokio::io::split(stream);
+    if write_control_frame(
+        &mut write_half,
+        &ControlResponse::typed(serde_json::json!({ "kind": "open" })),
+    )
+    .await
+    .is_err()
+    {
+        return;
+    }
+    let mut reader = BufReader::new(read_half);
+    let mut line = String::new();
+    loop {
+        let read = match reader.read_line(&mut line).await {
+            Ok(count) => count,
+            Err(_) => return,
+        };
+        if read == 0 {
+            // Client vanished: close the input stream so the target method finishes.
+            let _ = session.close().await;
+            return;
+        }
+        let parsed: Result<ProxyPushFrame, _> = serde_json::from_str(line.trim());
+        line.clear();
+        let frame = match parsed {
+            Ok(ProxyPushFrame { item: Some(value), .. }) => {
+                match session.send(value).await {
+                    Ok(()) => ControlResponse::typed(serde_json::json!({
+                        "kind": "item-ack", "ok": true,
+                    })),
+                    Err(error) => ControlResponse::typed(serde_json::json!({
+                        "kind": "item-ack", "ok": false, "error": error.to_string(),
+                    })),
+                }
+            }
+            Ok(ProxyPushFrame { close: true, .. }) => {
+                let result = session.close().await;
+                let frame = match result {
+                    Ok(()) => ControlResponse::typed(serde_json::json!({ "kind": "closed", "ok": true })),
+                    Err(error) => ControlResponse::typed(serde_json::json!({
+                        "kind": "closed", "ok": false, "error": error.to_string(),
+                    })),
+                };
+                let _ = write_control_frame(&mut write_half, &frame).await;
+                return;
+            }
+            Ok(_) => ControlResponse::error("push frame carried neither item nor close"),
+            Err(error) => ControlResponse::error(format!("invalid push frame: {error}")),
+        };
+        if write_control_frame(&mut write_half, &frame).await.is_err() {
+            return;
+        }
+    }
+}
+
+/// One watch event frame pushed from the gateway to an attached client.
+#[derive(Serialize, Deserialize)]
+struct ProxyWatchFrame {
+    kind: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    event: Option<CoreEvent>,
+}
+
+impl ProxyWatchFrame {
+    fn item(event: CoreEvent) -> Self {
+        Self {
+            kind: "item".to_string(),
+            event: Some(event),
+        }
+    }
+}
+
+/// One input frame sent from an attached client into the gateway's push session.
+#[derive(Serialize, Deserialize)]
+struct ProxyPushFrame {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    item: Option<CoreValue>,
+    #[serde(default)]
+    close: bool,
+}
+
+/// Typed Link client that executes calls, watches and pushes against the identity's gateway.
+#[derive(Clone)]
+pub(crate) struct GatewayCoreLinkClient {
+    socket_path: PathBuf,
+}
+
+impl GatewayCoreLinkClient {
+    /// Attaches to the running gateway when it speaks the proxy protocol.
+    pub(crate) async fn attach() -> Option<Self> {
+        let paths = GatewayPaths::for_active_identity().ok()?;
+        if !owner_lock_held(&paths) {
+            return None;
+        }
+        let client = Self {
+            socket_path: paths.socket_path,
+        };
+        if client.protocol_version().await.unwrap_or(0) >= 2 {
+            Some(client)
+        } else {
+            None
+        }
+    }
+
+    /// Returns the running owner's pid for attach diagnostics.
+    pub(crate) async fn attached_owner_pid() -> Option<u32> {
+        let paths = GatewayPaths::for_active_identity().ok()?;
+        query_status_at(&paths).await.ok()?.map(|status| status.pid)
+    }
+
+    /// Reads the owner's supported control protocol version.
+    async fn protocol_version(&self) -> Result<u32, String> {
+        let payload: serde_json::Value = self
+            .exchange_payload("protocol", &serde_json::Value::Null)
+            .await?;
+        serde_json::from_value(payload["controlProtocol"].clone())
+            .map_err(|error| format!("invalid protocol payload: {error}"))
+    }
+
+    /// Exchanges one typed request/response over a fresh control connection.
+    async fn exchange_payload<P: serde::Serialize, T: serde::de::DeserializeOwned>(
+        &self,
+        op: &str,
+        payload: &P,
+    ) -> Result<T, String> {
+        let mut stream = GatewayHost::connect(&self.socket_path)
+            .await
+            .map_err(|error| format!("gateway control connect failed: {error}"))?;
+        let mut request = serde_json::to_string(&ControlRequest {
+            op: op.to_string(),
+            argv: Vec::new(),
+            payload: Some(serde_json::to_value(payload).map_err(|error| error.to_string())?),
+        })
+        .map_err(|error| error.to_string())?;
+        request.push('\n');
+        stream
+            .write_all(request.as_bytes())
+            .await
+            .map_err(|error| format!("gateway control write failed: {error}"))?;
+        stream
+            .flush()
+            .await
+            .map_err(|error| format!("gateway control flush failed: {error}"))?;
+        let mut reader = BufReader::new(stream);
+        let mut line = String::new();
+        let read = tokio::time::timeout(CONTROL_READ_TIMEOUT, reader.read_line(&mut line))
+            .await
+            .map_err(|_| "gateway control response timed out".to_string())?
+            .map_err(|error| format!("gateway control read failed: {error}"))?;
+        if read == 0 {
+            return Err("gateway control channel closed without a response".to_string());
+        }
+        let response: ControlResponse = serde_json::from_str(line.trim())
+            .map_err(|error| format!("invalid gateway control response: {error}"))?;
+        if !response.ok {
+            return Err(response
+                .error
+                .unwrap_or_else(|| "gateway control command failed".to_string()));
+        }
+        serde_json::from_value(response.payload.unwrap_or(serde_json::Value::Null))
+            .map_err(|error| format!("invalid gateway control payload: {error}"))
+    }
+
+    /// Opens one watch stream connection and waits for its open acknowledgement.
+    async fn connect_watch(&self, watch: &CoreWatchRequest) -> Result<ControlStream, CoreLinkError> {
+        Self::open_stream(&self.socket_path, "proxy-watch-open", watch).await
+    }
+
+    /// Opens one push stream connection and waits for its open acknowledgement.
+    async fn connect_push(&self, push: &CorePushRequest) -> Result<ControlStream, CoreLinkError> {
+        Self::open_stream(&self.socket_path, "proxy-push-open", push).await
+    }
+
+    /// Sends one stream-open request and reads its open acknowledgement.
+    async fn open_stream(
+        socket_path: &Path,
+        op: &str,
+        payload: &impl serde::Serialize,
+    ) -> Result<ControlStream, CoreLinkError> {
+        let mut stream = GatewayHost::connect(socket_path)
+            .await
+            .map_err(|error| CoreLinkError::new("GATEWAY_TRANSPORT", error.to_string()))?;
+        let mut request = serde_json::to_string(&ControlRequest {
+            op: op.to_string(),
+            argv: Vec::new(),
+            payload: Some(serde_json::to_value(payload).map_err(|error| {
+                CoreLinkError::new("GATEWAY_TRANSPORT", error.to_string())
+            })?),
+        })
+        .map_err(|error| CoreLinkError::new("GATEWAY_TRANSPORT", error.to_string()))?;
+        request.push('\n');
+        let write = async {
+            stream.write_all(request.as_bytes()).await?;
+            stream.flush().await?;
+            Ok::<(), std::io::Error>(())
+        };
+        if let Err(error) = write.await {
+            return Err(CoreLinkError::new("GATEWAY_TRANSPORT", error.to_string()));
+        }
+        let mut reader = BufReader::new(&mut stream);
+        let mut line = String::new();
+        let read = tokio::time::timeout(Duration::from_secs(30), reader.read_line(&mut line))
+            .await
+            .map_err(|_| CoreLinkError::new("GATEWAY_TRANSPORT", "stream open timed out"))?
+            .map_err(|error| CoreLinkError::new("GATEWAY_TRANSPORT", error.to_string()))?;
+        if read == 0 {
+            return Err(CoreLinkError::new(
+                "GATEWAY_TRANSPORT",
+                "stream connection closed without an acknowledgement",
+            ));
+        }
+        let response: ControlResponse = serde_json::from_str(line.trim())
+            .map_err(|error| CoreLinkError::new("GATEWAY_TRANSPORT", format!("invalid open ack: {error}")))?;
+        if !response.ok {
+            return Err(CoreLinkError::new(
+                "GATEWAY_TRANSPORT",
+                response
+                    .error
+                    .unwrap_or_else(|| "stream was refused".to_string()),
+            ));
+        }
+        Ok(stream)
+    }
+}
+
+#[async_trait(?Send)]
+impl CoreLinkClient for GatewayCoreLinkClient {
+    async fn call(&mut self, request: CoreCallRequest) -> CoreCallResponse {
+        match self.exchange_payload("proxy-call", &request).await {
+            Ok(response) => response,
+            Err(error) => CoreCallResponse::err(
+                request.requestId,
+                CoreLinkError::new("GATEWAY_TRANSPORT", error),
+            ),
+        }
+    }
+
+    #[allow(non_snake_case)]
+    async fn watchSnapshot(
+        &mut self,
+        request: CoreWatchRequest,
+    ) -> Result<CoreEvent, CoreLinkError> {
+        self.exchange_payload("proxy-watch-snapshot", &request)
+            .await
+            .map_err(|error| CoreLinkError::new("GATEWAY_TRANSPORT", error))
+    }
+
+    async fn watch(&mut self, request: CoreWatchRequest) -> Result<CoreEventStream, CoreLinkError> {
+        let stream = self.connect_watch(&request).await?;
+        let (sender, receiver) = tokio::sync::mpsc::unbounded_channel::<CoreEvent>();
+        let (cancel_sender, cancel_receiver) = tokio::sync::watch::channel(false);
+        tokio::task::spawn(pump_gateway_watch(stream, sender, cancel_receiver));
+        Ok(CoreEventStream::new(receiver).withOnClose(move || {
+            let _ = cancel_sender.send(true);
+        }))
+    }
+
+    #[allow(non_snake_case)]
+    async fn openPush(
+        &mut self,
+        request: CorePushRequest,
+    ) -> Result<Box<dyn CoreLinkPushSession>, CoreLinkError> {
+        let stream = self.connect_push(&request).await?;
+        let (read_half, write_half) = tokio::io::split(stream);
+        Ok(Box::new(GatewayPushSession {
+            read_half: BufReader::new(read_half),
+            write_half,
+        }))
+    }
+}
+
+/// Pumps watch frames from the gateway into the consumer's event stream.
+async fn pump_gateway_watch(
+    stream: ControlStream,
+    sender: tokio::sync::mpsc::UnboundedSender<CoreEvent>,
+    mut cancel_receiver: tokio::sync::watch::Receiver<bool>,
+) {
+    let (read_half, mut write_half) = tokio::io::split(stream);
+    let mut reader = BufReader::new(read_half);
+    let mut line = String::new();
+    loop {
+        tokio::select! {
+            biased;
+            _ = cancel_receiver.changed() => {
+                let close = "{\"op\":\"proxy-watch-close\"}\n";
+                let _ = write_half.write_all(close.as_bytes()).await;
+                let _ = write_half.flush().await;
+                return;
+            }
+            read = reader.read_line(&mut line) => match read {
+                Ok(0) | Err(_) => return,
+                Ok(_) => {
+                    let parsed: Result<ControlResponse, _> = serde_json::from_str(line.trim());
+                    line.clear();
+                    let event = match parsed {
+                        Ok(response) if !response.ok => return,
+                        Ok(response) => match serde_json::from_value::<ProxyWatchFrame>(
+                            response.payload.unwrap_or(serde_json::Value::Null),
+                        ) {
+                            Ok(ProxyWatchFrame { event: Some(event), .. }) => Some(event),
+                            _ => None,
+                        },
+                        Err(_) => None,
+                    };
+                    match event {
+                        Some(event) => {
+                            if sender.send(event).is_err() {
+                                return;
+                            }
+                        }
+                        None => return,
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// One client-owned push session carried by a dedicated gateway connection.
+struct GatewayPushSession {
+    read_half: BufReader<tokio::io::ReadHalf<ControlStream>>,
+    write_half: tokio::io::WriteHalf<ControlStream>,
+}
+
+/// Maps a push acknowledgement payload into a link result.
+fn push_ack_result(payload: serde_json::Value) -> Result<(), CoreLinkError> {
+    if payload["ok"].as_bool().unwrap_or(false) {
+        Ok(())
+    } else {
+        Err(CoreLinkError::new(
+            "GATEWAY_TRANSPORT",
+            payload["error"]
+                .as_str()
+                .unwrap_or("push operation failed")
+                .to_string(),
+        ))
+    }
+}
+
+#[async_trait]
+impl CoreLinkPushSession for GatewayPushSession {
+    async fn send(&mut self, value: CoreValue) -> Result<(), CoreLinkError> {
+        let frame = serde_json::to_string(&ProxyPushFrame {
+            item: Some(value),
+            close: false,
+        })
+        .map_err(|error| CoreLinkError::new("GATEWAY_TRANSPORT", error.to_string()))?;
+        let mut text = frame;
+        text.push('\n');
+        self.write_half
+            .write_all(text.as_bytes())
+            .await
+            .map_err(|error| CoreLinkError::new("GATEWAY_TRANSPORT", error.to_string()))?;
+        self.write_half
+            .flush()
+            .await
+            .map_err(|error| CoreLinkError::new("GATEWAY_TRANSPORT", error.to_string()))?;
+        let mut line = String::new();
+        let read = self
+            .read_half
+            .read_line(&mut line)
+            .await
+            .map_err(|error| CoreLinkError::new("GATEWAY_TRANSPORT", error.to_string()))?;
+        if read == 0 {
+            return Err(CoreLinkError::new(
+                "GATEWAY_TRANSPORT",
+                "push connection closed before acknowledgement",
+            ));
+        }
+        let response: ControlResponse = serde_json::from_str(line.trim())
+            .map_err(|error| CoreLinkError::new("GATEWAY_TRANSPORT", format!("invalid ack: {error}")))?;
+        if !response.ok {
+            return Err(CoreLinkError::new(
+                "GATEWAY_TRANSPORT",
+                response.error.unwrap_or_else(|| "push send failed".to_string()),
+            ));
+        }
+        push_ack_result(response.payload.unwrap_or(serde_json::Value::Null))
+    }
+
+    async fn close(self: Box<Self>) -> Result<(), CoreLinkError> {
+        let mut session = *self;
+        let frame = serde_json::to_string(&ProxyPushFrame {
+            item: None,
+            close: true,
+        })
+        .map_err(|error| CoreLinkError::new("GATEWAY_TRANSPORT", error.to_string()))?;
+        let mut text = frame;
+        text.push('\n');
+        session
+            .write_half
+            .write_all(text.as_bytes())
+            .await
+            .map_err(|error| CoreLinkError::new("GATEWAY_TRANSPORT", error.to_string()))?;
+        session
+            .write_half
+            .flush()
+            .await
+            .map_err(|error| CoreLinkError::new("GATEWAY_TRANSPORT", error.to_string()))?;
+        let mut line = String::new();
+        let read = session
+            .read_half
+            .read_line(&mut line)
+            .await
+            .map_err(|error| CoreLinkError::new("GATEWAY_TRANSPORT", error.to_string()))?;
+        if read == 0 {
+            return Ok(());
+        }
+        let response: ControlResponse = serde_json::from_str(line.trim())
+            .map_err(|error| CoreLinkError::new("GATEWAY_TRANSPORT", format!("invalid close: {error}")))?;
+        if !response.ok {
+            return Err(CoreLinkError::new(
+                "GATEWAY_TRANSPORT",
+                response.error.unwrap_or_else(|| "push close failed".to_string()),
+            ));
+        }
+        push_ack_result(response.payload.unwrap_or(serde_json::Value::Null))
     }
 }
 
 /// Sends management to the sole Core owner; an unavailable owner never opens a second Core.
 pub(crate) async fn owner_link_command(args: &[String], json: bool) -> Option<Result<String, String>> {
-    let paths = match DaemonPaths::for_active_identity() {
+    let paths = match GatewayPaths::for_active_identity() {
         Ok(paths) => paths,
         Err(error) => return Some(Err(error)),
     };
@@ -549,7 +1199,7 @@ pub(crate) async fn owner_link_command(args: &[String], json: bool) -> Option<Re
         let stream = connect_with_retry(&paths).await.ok_or("The Core owner is unavailable; retry after it is ready")?;
         let mut argv = args.to_vec();
         if json { argv.push("--json".into()); }
-        let response = exchange(stream, &ControlRequest { op: "link".into(), argv }).await?;
+        let response = exchange(stream, &ControlRequest { op: "link".into(), argv, payload: None }).await?;
         if !response.ok { return Err(response.error.unwrap_or_else(|| "Owner link command failed".into())); }
         Ok(response.stdout.unwrap_or_default())
     }.await)
@@ -557,14 +1207,14 @@ pub(crate) async fn owner_link_command(args: &[String], json: bool) -> Option<Re
 
 /// Reads the live owner's listener coordinates. A failed owner is never replaced by a second Core.
 pub(crate) async fn owner_peer_connection_code() -> Option<Result<String, String>> {
-    let paths = match DaemonPaths::for_active_identity() {
+    let paths = match GatewayPaths::for_active_identity() {
         Ok(paths) => paths,
         Err(error) => return Some(Err(error)),
     };
     if !owner_lock_held(&paths) { return None; }
     Some(async {
         let response = request_at_with_timeout(&paths.socket_path, &ControlRequest {
-            op: "peer-connection-code".into(), argv: Vec::new(),
+            op: "peer-connection-code".into(), argv: Vec::new(), payload: None,
         }, Duration::from_secs(8)).await?;
         if !response.ok { return Err(response.error.unwrap_or_else(|| "Core could not share a connection code".into())); }
         response.stdout.filter(|code| !code.is_empty()).ok_or_else(|| "Core returned no connection code".into())
@@ -578,7 +1228,7 @@ pub(crate) async fn try_run_cli_command(args: &[String], json: bool) -> Option<R
     if !route_supported(args) {
         return None;
     }
-    let paths = match DaemonPaths::for_active_identity() {
+    let paths = match GatewayPaths::for_active_identity() {
         Ok(paths) => paths,
         Err(error) => return Some(Err(error)),
     };
@@ -589,6 +1239,7 @@ pub(crate) async fn try_run_cli_command(args: &[String], json: bool) -> Option<R
     let request = ControlRequest {
         op: "run-stream".to_string(),
         argv,
+        payload: None,
     };
     let stream = match connect_with_retry(&paths).await {
         Some(stream) => stream,
@@ -596,7 +1247,7 @@ pub(crate) async fn try_run_cli_command(args: &[String], json: bool) -> Option<R
             if owner_lock_held(&paths) {
                 return Some(Err(format!(
                     "a Core owner is starting or unresponsive for identity '{}'; retry shortly \
-                     or run 'operit2 daemon status'",
+                     or run 'operit2 gateway status'",
                     paths.identity_name
                 )));
             }
@@ -679,14 +1330,14 @@ fn route_supported(args: &[String]) -> bool {
 }
 
 /// Waits for the locked owner to finish binding its control endpoint.
-async fn connect_with_retry(paths: &DaemonPaths) -> Option<ControlStream> {
+async fn connect_with_retry(paths: &GatewayPaths) -> Option<ControlStream> {
     for _ in 0..20 {
         if !owner_lock_held(paths) {
             return None;
         }
         if let Ok(Ok(stream)) = tokio::time::timeout(
             CONTROL_CONNECT_TIMEOUT,
-            DaemonHost::connect(&paths.socket_path),
+            GatewayHost::connect(&paths.socket_path),
         )
         .await
         {
@@ -703,7 +1354,7 @@ async fn request_at_with_timeout(
     request: &ControlRequest,
     read_timeout: Duration,
 ) -> Result<ControlResponse, String> {
-    let stream = tokio::time::timeout(CONTROL_CONNECT_TIMEOUT, DaemonHost::connect(path))
+    let stream = tokio::time::timeout(CONTROL_CONNECT_TIMEOUT, GatewayHost::connect(path))
         .await
         .map_err(|_| "control channel connect timed out".to_string())?
         .map_err(|error| error.to_string())?;
@@ -717,6 +1368,7 @@ async fn status_request(path: &Path) -> Result<ControlResponse, String> {
         &ControlRequest {
             op: "status".to_string(),
             argv: Vec::new(),
+            payload: None,
         },
         Duration::from_secs(2),
     )
@@ -787,7 +1439,7 @@ fn print_response(response: ControlResponse, json: bool) -> Result<(), String> {
 }
 
 /// Checks whether an existing owner holds the identity lock.
-fn owner_lock_held(paths: &DaemonPaths) -> bool {
+fn owner_lock_held(paths: &GatewayPaths) -> bool {
     let Ok(file) = OpenOptions::new()
         .read(true)
         .write(true)
@@ -805,7 +1457,7 @@ fn owner_lock_held(paths: &DaemonPaths) -> bool {
 }
 
 /// Distinguishes stopped, starting, and responsive ready owners.
-async fn query_status_at(paths: &DaemonPaths) -> Result<Option<DaemonStatus>, String> {
+async fn query_status_at(paths: &GatewayPaths) -> Result<Option<GatewayStatus>, String> {
     if !owner_lock_held(paths) {
         return Ok(None);
     }
@@ -814,7 +1466,7 @@ async fn query_status_at(paths: &DaemonPaths) -> Result<Option<DaemonStatus>, St
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
         Err(error) => return Err(format!("cannot read owner status: {error}")),
     };
-    let status: DaemonStatus =
+    let status: GatewayStatus =
         serde_json::from_slice(&bytes).map_err(|error| format!("invalid owner status: {error}"))?;
     if status.state == "starting" {
         return Ok(Some(status));
@@ -834,11 +1486,14 @@ async fn query_status_at(paths: &DaemonPaths) -> Result<Option<DaemonStatus>, St
     }
 }
 
-/// Root entry point for `operit2 daemon ...`.
+/// Root entry point for `operit2 gateway ...`.
 pub(crate) async fn run(args: &[String]) -> Result<(), String> {
     match args.first().map(String::as_str) {
         Some("run") => run_foreground(&args[1..]).await,
-        Some("start") => start_background(&args[1..]).await,
+        Some("start") => start_background(&args[1..], true).await,
+        Some("restart") => {
+            restart_command(&args[1..], args.iter().any(|arg| arg == "--json")).await
+        }
         Some("status") => status_command(args.iter().any(|arg| arg == "--json")).await,
         Some("stop") => stop_command(args.iter().any(|arg| arg == "--json")).await,
         Some("help" | "-h" | "--help") | None => {
@@ -846,30 +1501,63 @@ pub(crate) async fn run(args: &[String]) -> Result<(), String> {
             Ok(())
         }
         Some(other) => Err(format!(
-            "unknown daemon command: {other}; run 'operit2 daemon help'"
+            "unknown gateway command: {other}; run 'operit2 gateway help'"
         )),
     }
 }
 
-/// Prints the supported daemon commands.
+/// Deprecated `operit2 daemon ...` alias; forwards to the gateway verbs.
+pub(crate) async fn run_deprecated(args: &[String]) -> Result<(), String> {
+    let verb = args.first().map(String::as_str).unwrap_or("help");
+    eprintln!("warning: 'operit2 daemon {verb}' is deprecated; use 'operit2 gateway {verb}'");
+    run(args).await
+}
+
+/// Prints the supported gateway commands.
 fn print_usage() {
-    println!("operit2 daemon run [--no-listen] [--link-listen <transport>[,<transport>...]]");
-    println!("operit2 daemon start [--no-listen] [--link-listen <transport>[,<transport>...]]");
-    println!("operit2 daemon status [--json]");
-    println!("operit2 daemon stop [--json]");
+    println!("operit2 gateway run [--no-listen] [--link-listen <transport>[,<transport>...]] [--link-join <node-id>]");
+    println!("operit2 gateway start [--no-listen] [--link-listen <transport>[,<transport>...]] [--link-join <node-id>]");
+    println!("operit2 gateway restart [--no-listen] [--link-listen <transport>[,<transport>...]] [--link-join <node-id>]");
+    println!("operit2 gateway status [--json]");
+    println!("operit2 gateway stop [--json]");
     println!();
     println!("run      Run in the foreground (use this under systemd).");
-    println!("start    Spawn a detached daemon and wait until it is ready.");
-    println!("status   Show the current Core owner (daemon or TUI).");
-    println!("stop     Ask a running daemon to shut down.");
+    println!("start    Spawn a detached gateway and wait until it is ready.");
+    println!("restart  Stop the running gateway (if any) and start a new one.");
+    println!("status   Show the current Core owner (gateway or TUI).");
+    println!("stop     Ask a running gateway to shut down.");
     println!();
     println!("Routed `operit2 cli ...` commands use the owner's control channel.");
+    println!("'operit2 daemon ...' is a deprecated alias for 'operit2 gateway ...'.");
+}
+
+/// Stops the running owner (if any) and starts a fresh detached gateway.
+async fn restart_command(args: &[String], json: bool) -> Result<(), String> {
+    // Validate listener options before touching the running owner.
+    RunOptions::parse(args)?;
+    let paths = GatewayPaths::for_active_identity()?;
+    if let Some(status) = query_status_at(&paths).await? {
+        if status.mode == "tui" {
+            return Err(format!(
+                "the TUI owns identity '{}' (pid {}); quit it before restarting the gateway",
+                paths.identity_name, status.pid
+            ));
+        }
+        stop_command(json).await?;
+    } else if owner_lock_held(&paths) {
+        return Err(format!(
+            "a Core owner is already starting for identity '{}'; retry shortly",
+            paths.identity_name
+        ));
+    }
+    start_background(args, true).await
 }
 
 #[derive(Default)]
 struct RunOptions {
     no_listen: bool,
     listen: Vec<PeerTransport>,
+    join_nodes: Vec<String>,
 }
 
 impl RunOptions {
@@ -883,9 +1571,17 @@ impl RunOptions {
                     options.no_listen = true;
                     index += 1;
                 }
+                "--link-join" => {
+                    index += 1;
+                    let node = args.get(index).ok_or_else(|| {
+                        "usage: operit2 gateway run --link-join <node-id>".to_string()
+                    })?;
+                    options.join_nodes.push(node.clone());
+                    index += 1;
+                }
                 "--link-listen" => {
                     let value = args.get(index + 1).ok_or_else(|| {
-                        "usage: operit2 daemon run [--no-listen] --link-listen <http|ws|tcp|serial|bluetooth>[,<transport>...]".to_string()
+                        "usage: operit2 gateway run [--no-listen] --link-listen <http|ws|tcp|serial|bluetooth>[,<transport>...]".to_string()
                     })?;
                     for spelling in value.split(',') {
                         let transport = parse_transport(spelling.trim())?;
@@ -895,7 +1591,7 @@ impl RunOptions {
                     }
                     index += 2;
                 }
-                other => return Err(format!("unknown daemon option: {other}")),
+                other => return Err(format!("unknown gateway option: {other}")),
             }
         }
         Ok(options)
@@ -916,27 +1612,97 @@ fn parse_transport(value: &str) -> Result<PeerTransport, String> {
     }
 }
 
+/// Installs the chat-scoped permission requester so tool approvals become
+/// chat state that every reader of the chat can see and answer, matching the
+/// Flutter bridge and the Link server. The gateway hosts the identity's Core,
+/// so the requester must live in this process; attached TUIs answer through
+/// the chat route.
+pub(crate) fn install_chat_permission_requester(core: &mut LocalCoreProxy) {
+    let handler = core.localApplicationMut().toolHandler.clone();
+    handler
+        .getToolPermissionSystem()
+        .setAsyncPermissionRequester(move |tool, description, chatId| async move {
+            let Some(chatId) = chatId else {
+                return PermissionRequestResult::ERROR("Tool approval requires a chat context.".into());
+            };
+            let response = match requestChatToolPermissionAsync(
+                chatId,
+                tool_to_permission_payload(&tool),
+                description,
+                Duration::from_secs(60),
+            )
+            .await
+            {
+                Ok(response) => response,
+                Err(error) => {
+                    AppLogger::e(
+                        "GatewayApproval",
+                        &format!("permission request failed: {error}"),
+                    );
+                    return PermissionRequestResult::ERROR(error);
+                }
+            };
+            match response.as_str() {
+                "allow" => PermissionRequestResult::ALLOW,
+                "allow_session" => PermissionRequestResult::ALLOW_SESSION,
+                "deny" => PermissionRequestResult::DENY,
+                other => {
+                    AppLogger::e("GatewayApproval", &format!("unknown permission result: {other}"));
+                    PermissionRequestResult::ERROR(format!("Unknown tool permission response result: {other}"))
+                }
+            }
+        });
+}
+
+/// Converts a typed tool into the chat permission request schema.
+fn tool_to_permission_payload(tool: &AITool) -> RuntimeHostInteractionToolPermissionTool {
+    RuntimeHostInteractionToolPermissionTool {
+        name: tool.name.clone(),
+        parameters: tool
+            .parameters
+            .iter()
+            .map(
+                |parameter| RuntimeHostInteractionToolPermissionToolParameter {
+                    name: parameter.name.clone(),
+                    value: parameter.value.clone(),
+                },
+            )
+            .collect(),
+    }
+}
+
 /// Owns a Core until a control or host shutdown request arrives.
 async fn run_foreground(args: &[String]) -> Result<(), String> {
     let options = RunOptions::parse(args)?;
-    let mut owner = OwnerGuard::acquire("daemon")?;
+    let mut owner = OwnerGuard::acquire("gateway")?;
+    // Becoming the owner revokes any earlier manual-stop intent: attached
+    // TUIs may resume their auto-restart supervisor from here on.
+    clear_manual_stop_marker(owner.paths());
     // Keep the historical "client" role so the default device label stays
-    // stable when the same identity switches between TUI and daemon.
-    let core_application = create_cli_core_application("client").await?;
+    // stable when the same identity switches between TUI and gateway.
+    let core_application = create_cli_core_application_configured(
+        "client",
+        |local_core| {
+            install_chat_permission_requester(local_core);
+            Ok(())
+        },
+    )
+    .await?;
     let result = async {
         start_listeners(&core_application, &options).await?;
+        join_gateway_paired_nodes(&core_application, &options.join_nodes).await;
         owner.refresh_log_path()?;
         let server = ControlServer::bind(&mut owner, &core_application)?;
         AppLogger::i(
-            "Daemon",
+            "Gateway",
             &format!(
-                "daemon ready pid={} socket={}",
+                "gateway ready pid={} socket={}",
                 std::process::id(),
                 owner.paths().socket_path.display()
             ),
         );
         println!(
-            "daemon ready (pid {}, socket {})",
+            "gateway ready (pid {}, socket {})",
             std::process::id(),
             owner.paths().socket_path.display()
         );
@@ -951,11 +1717,11 @@ async fn run_foreground(args: &[String]) -> Result<(), String> {
                     biased;
                     _ = stopped.wait_for(|value| *value) => Ok(()),
                     signal = tokio::signal::ctrl_c() => signal.map_err(|error| error.to_string()),
-                    signal = DaemonHost::termination_signal() => signal.map_err(|error| error.to_string()),
+                    signal = GatewayHost::termination_signal() => signal.map_err(|error| error.to_string()),
                     result = &mut server_task => {
                         return match result {
-                            Ok(()) => Err("daemon control server stopped unexpectedly".to_string()),
-                            Err(error) => Err(format!("daemon control server failed: {error}")),
+                            Ok(()) => Err("gateway control server stopped unexpectedly".to_string()),
+                            Err(error) => Err(format!("gateway control server failed: {error}")),
                         };
                     }
                 };
@@ -969,9 +1735,49 @@ async fn run_foreground(args: &[String]) -> Result<(), String> {
     .await;
 
     core_application.shutdown().await;
-    AppLogger::i("Daemon", "daemon stopped");
+    AppLogger::i("Gateway", "gateway stopped");
     drop(owner);
     result
+}
+
+/// Joins configured paired device spaces after the gateway core is up.
+/// Join failures degrade to warnings: a bad node id must never block the
+/// gateway from serving the identity.
+async fn join_gateway_paired_nodes(
+    core_application: &operit_core_application::CoreApplication,
+    join_nodes: &[String],
+) {
+    let service = core_application.accessServices();
+    for nodeId in join_nodes {
+        match service.joinPairedDeviceSpace(nodeId.clone()).await {
+            Ok(space) => println!(
+                "gateway link joined node={nodeId} space={} members={}",
+                space.spaceName,
+                space.members.len()
+            ),
+            Err(error) => {
+                AppLogger::w(
+                    "GatewayJoin",
+                    &format!("automatic join failed for node {nodeId}: {error}"),
+                );
+                println!("gateway link join failed node={nodeId}: {error}");
+            }
+        }
+    }
+}
+
+/// Ensures the identity's gateway runs, starting it when necessary with the
+/// given run arguments (`--no-listen`, `--link-listen`, `--link-join`).
+/// An already-running gateway is left untouched with its own listeners.
+pub(crate) async fn ensure_started(extra_args: &[String]) -> Result<(), String> {
+    start_background(extra_args, true).await
+}
+
+/// Same startup without terminal announcements. The attached TUI restarts the
+/// gateway from inside its alternate screen, where raw prints would corrupt
+/// the layout; it surfaces progress through its own UI instead.
+pub(crate) async fn ensure_started_quiet(extra_args: &[String]) -> Result<(), String> {
+    start_background(extra_args, false).await
 }
 
 /// Starts the listeners selected by explicit or saved configuration.
@@ -1003,7 +1809,11 @@ async fn start_listeners(
         }
         transports
     };
-    if transports.is_empty() && services.localHostConfig()?.is_none_or(|config| config.discovery.is_none()) && services.relayServer()?.is_empty() {
+    if transports.is_empty()
+        && services
+            .localHostConfig()?
+            .is_none_or(|config| config.discovery.is_none())
+    {
         return Ok(());
     }
     match services.startListening(transports).await {
@@ -1011,7 +1821,7 @@ async fn start_listeners(
         Err(error) if explicit => Err(error),
         Err(error) => {
             AppLogger::w(
-                "DaemonListener",
+                "GatewayListener",
                 &format!("automatic listener start failed: {error}"),
             );
             Ok(())
@@ -1020,20 +1830,22 @@ async fn start_listeners(
 }
 
 /// Starts a detached Core owner and waits for its ready status.
-async fn start_background(args: &[String]) -> Result<(), String> {
+async fn start_background(args: &[String], announce: bool) -> Result<(), String> {
     RunOptions::parse(args)?;
-    let paths = DaemonPaths::for_active_identity()?;
+    let paths = GatewayPaths::for_active_identity()?;
     if let Some(status) = query_status_at(&paths).await? {
         if status.mode == "tui" {
             return Err(format!(
-                "the TUI owns identity '{}' (pid {}); quit it before starting the daemon",
+                "the TUI owns identity '{}' (pid {}); quit it before starting the gateway",
                 paths.identity_name, status.pid
             ));
         }
-        println!(
-            "daemon already running (pid {}, state {})",
-            status.pid, status.state
-        );
+        if announce {
+            println!(
+                "gateway already running (pid {}, state {})",
+                status.pid, status.state
+            );
+        }
         return Ok(());
     }
     if owner_lock_held(&paths) {
@@ -1047,20 +1859,22 @@ async fn start_background(args: &[String]) -> Result<(), String> {
     loop {
         if let Some(status) = query_status_at(&paths).await? {
             if status.state == "ready" {
-                print_status_human(&status);
+                if announce {
+                    print_status_human(&status);
+                }
                 return Ok(());
             }
         }
-        if started.elapsed() >= DAEMON_READY_TIMEOUT {
+        if started.elapsed() >= GATEWAY_READY_TIMEOUT {
             return Err(format!(
-                "daemon did not become ready within {}s; see {}",
-                DAEMON_READY_TIMEOUT.as_secs(),
+                "gateway did not become ready within {}s; see {}",
+                GATEWAY_READY_TIMEOUT.as_secs(),
                 paths.output_log_path.display()
             ));
         }
         if !paths.status_path.exists() && started.elapsed() > Duration::from_secs(5) {
             return Err(format!(
-                "daemon exited during startup; see {}",
+                "gateway exited during startup; see {}",
                 paths.output_log_path.display()
             ));
         }
@@ -1068,14 +1882,14 @@ async fn start_background(args: &[String]) -> Result<(), String> {
     }
 }
 
-/// Keeps the detached daemon output bounded by dropping its oldest records
-/// before the new daemon reopens the file. Best effort: a failed trim must
-/// never block daemon startup.
-fn trim_daemon_output(path: &Path) {
+/// Keeps the detached gateway output bounded by dropping its oldest records
+/// before the new gateway reopens the file. Best effort: a failed trim must
+/// never block gateway startup.
+fn trim_gateway_output(path: &Path) {
     let Ok(metadata) = fs::metadata(path) else {
         return;
     };
-    if !metadata.is_file() || metadata.len() <= DAEMON_OUT_MAX_BYTES {
+    if !metadata.is_file() || metadata.len() <= GATEWAY_OUT_MAX_BYTES {
         return;
     }
     let Ok(content) = fs::read(path) else {
@@ -1083,7 +1897,7 @@ fn trim_daemon_output(path: &Path) {
     };
     // Raw process output may not be UTF-8: cut on byte boundaries only,
     // resuming at the next line start so every kept record stays whole.
-    let mut cut = content.len().saturating_sub(DAEMON_OUT_KEEP_BYTES);
+    let mut cut = content.len().saturating_sub(GATEWAY_OUT_KEEP_BYTES);
     while cut < content.len() && (content[cut] & 0xC0) == 0x80 {
         cut += 1;
     }
@@ -1095,24 +1909,24 @@ fn trim_daemon_output(path: &Path) {
     } else {
         &content[content.len()..]
     };
-    let mut trimmed = b"daemon output trimmed; oldest records evicted\n".to_vec();
+    let mut trimmed = b"gateway output trimmed; oldest records evicted\n".to_vec();
     trimmed.extend_from_slice(kept);
     let _ = fs::write(path, &trimmed);
 }
 
-/// Redirects daemon output and delegates process creation to the host.
-fn spawn_detached(args: &[String], paths: &DaemonPaths) -> Result<u32, String> {
+/// Redirects gateway output and delegates process creation to the host.
+fn spawn_detached(args: &[String], paths: &GatewayPaths) -> Result<u32, String> {
     if let Some(parent) = paths.output_log_path.parent() {
         ensure_private_dir(parent)?;
     }
-    trim_daemon_output(&paths.output_log_path);
+    trim_gateway_output(&paths.output_log_path);
     let executable =
         std::env::current_exe().map_err(|error| format!("cannot resolve operit2: {error}"))?;
-    let mut options = DaemonHost::private_open_options();
+    let mut options = GatewayHost::private_open_options();
     options.create(true).append(true);
     let log = options.open(&paths.output_log_path).map_err(|error| {
         format!(
-            "cannot open daemon output {}: {error}",
+            "cannot open gateway output {}: {error}",
             paths.output_log_path.display()
         )
     })?;
@@ -1121,20 +1935,20 @@ fn spawn_detached(args: &[String], paths: &DaemonPaths) -> Result<u32, String> {
         .map_err(|error| format!("cannot clone daemon output handle: {error}"))?;
     let mut command = Command::new(executable);
     command
-        .arg("daemon")
+        .arg("gateway")
         .arg("run")
         .args(args)
         .stdin(Stdio::null())
         .stdout(Stdio::from(log))
         .stderr(Stdio::from(stderr));
-    let child = DaemonHost::spawn_detached(&mut command)
-        .map_err(|error| format!("cannot start daemon: {error}"))?;
+    let child = GatewayHost::spawn_detached(&mut command)
+        .map_err(|error| format!("cannot start gateway: {error}"))?;
     Ok(child.id())
 }
 
 /// Prints the current identity owner status.
 async fn status_command(json: bool) -> Result<(), String> {
-    let paths = DaemonPaths::for_active_identity()?;
+    let paths = GatewayPaths::for_active_identity()?;
     let status = query_status_at(&paths).await?;
     if json {
         println!(
@@ -1153,14 +1967,14 @@ async fn status_command(json: bool) -> Result<(), String> {
             if owner_lock_held(&paths) {
                 if let Ok(status) = read_status(&paths.status_path) {
                     println!(
-                        "daemon: starting (pid {}, mode {}, state {})",
+                        "gateway: starting (pid {}, mode {}, state {})",
                         status.pid, status.mode, status.state
                     );
                     println!("socket: {} (not ready)", status.socket);
                     return Ok(());
                 }
             }
-            println!("daemon: not running");
+            println!("gateway: not running");
             if let Ok(stale) = read_status(&paths.status_path) {
                 println!(
                     "stale status: pid {} ({}), socket {}",
@@ -1174,12 +1988,12 @@ async fn status_command(json: bool) -> Result<(), String> {
 
 /// Requests orderly shutdown and waits for the owner lock to release.
 async fn stop_command(json: bool) -> Result<(), String> {
-    let paths = DaemonPaths::for_active_identity()?;
+    let paths = GatewayPaths::for_active_identity()?;
     let Some(status) = query_status_at(&paths).await? else {
         if json {
             println!("{}", serde_json::json!({"running": false}));
         } else {
-            println!("daemon: not running");
+            println!("gateway: not running");
         }
         return Ok(());
     };
@@ -1191,6 +2005,7 @@ async fn stop_command(json: bool) -> Result<(), String> {
         &ControlRequest {
             op: "shutdown".to_string(),
             argv: Vec::new(),
+            payload: None,
         },
         Duration::from_secs(10),
     )
@@ -1200,11 +2015,24 @@ async fn stop_command(json: bool) -> Result<(), String> {
             .error
             .unwrap_or_else(|| "shutdown request failed".to_string()));
     }
+    // The shutdown was accepted: record the manual-stop intent so attached
+    // TUIs stand down instead of resurrecting the gateway mid-wait.
+    write_manual_stop_marker(&paths);
     let deadline = Instant::now() + Duration::from_secs(20);
     while owner_lock_held(&paths) {
+        if let Ok(Some(new_status)) = query_status_at(&paths).await {
+            if new_status.pid != status.pid {
+                return Err(format!(
+                    "gateway (pid {}) stopped, but a new instance (pid {}) is already running; \
+                     an attached TUI restarted it before seeing the stop marker — run \
+                     'gateway stop' again",
+                    status.pid, new_status.pid
+                ));
+            }
+        }
         if Instant::now() >= deadline {
             return Err(
-                "shutdown was requested but the daemon is still running; check its log".to_string(),
+                "shutdown was requested but the gateway is still running; check its log".to_string(),
             );
         }
         tokio::time::sleep(Duration::from_millis(100)).await;
@@ -1215,17 +2043,20 @@ async fn stop_command(json: bool) -> Result<(), String> {
             serde_json::json!({"running": false, "pid": status.pid})
         );
     } else {
-        println!("daemon stopped (pid {})", status.pid);
+        println!("gateway stopped (pid {})", status.pid);
+        println!(
+            "attached TUIs pause auto-restart; run 'gateway start' or reopen the TUI to start it again"
+        );
     }
     Ok(())
 }
 
 /// Prints the human-readable owner diagnostics.
-fn print_status_human(status: &DaemonStatus) {
+fn print_status_human(status: &GatewayStatus) {
     let label = if status.mode == "tui" {
         "owner"
     } else {
-        "daemon"
+        "gateway"
     };
     println!(
         "{label}: running (pid {}, mode {}, state {})",
@@ -1237,7 +2068,7 @@ fn print_status_human(status: &DaemonStatus) {
     );
     println!("socket: {}", status.socket);
     println!("log: {}", status.log_path);
-    if status.mode == "daemon" {
+    if status.mode == "gateway" {
         println!("stdout: {}", status.output_log);
     }
     if status.commands > 0 {
@@ -1246,9 +2077,9 @@ fn print_status_human(status: &DaemonStatus) {
     println!("version: {}", status.version);
 }
 
-/// Creates a daemon directory using its host's permission model.
+/// Creates a gateway directory using its host's permission model.
 fn ensure_private_dir(path: &Path) -> Result<(), String> {
-    DaemonHost::ensure_private_dir(path).map_err(|error| {
+    GatewayHost::ensure_private_dir(path).map_err(|error| {
         format!(
             "cannot create private directory {}: {error}",
             path.display()
@@ -1257,10 +2088,10 @@ fn ensure_private_dir(path: &Path) -> Result<(), String> {
 }
 
 /// Atomically publishes the complete status file with host permissions.
-fn write_status(path: &Path, status: &DaemonStatus) -> Result<(), String> {
+fn write_status(path: &Path, status: &GatewayStatus) -> Result<(), String> {
     let temporary = path.with_extension("json.tmp");
     let bytes = serde_json::to_vec_pretty(status).map_err(|error| error.to_string())?;
-    let mut options = DaemonHost::private_open_options();
+    let mut options = GatewayHost::private_open_options();
     options.write(true).create(true).truncate(true);
     let mut file = options
         .open(&temporary)
@@ -1275,7 +2106,7 @@ fn write_status(path: &Path, status: &DaemonStatus) -> Result<(), String> {
 }
 
 /// Reads one persisted owner status without altering it.
-fn read_status(path: &Path) -> Result<DaemonStatus, String> {
+fn read_status(path: &Path) -> Result<GatewayStatus, String> {
     let bytes = fs::read(path).map_err(|error| error.to_string())?;
     serde_json::from_slice(&bytes).map_err(|error| error.to_string())
 }
@@ -1382,7 +2213,7 @@ mod tests {
             .map(|duration| duration.as_nanos())
             .unwrap_or_default();
         let root = std::env::temp_dir().join(format!(
-            "operit-daemon-test-{}-{unique}",
+            "operit-gateway-test-{}-{unique}",
             std::process::id()
         ));
         let identity = CliIdentity {
@@ -1390,7 +2221,7 @@ mod tests {
             name: "Test".to_string(),
             createdAt: 0,
         };
-        let paths = DaemonPaths::at(&root, &identity);
+        let paths = GatewayPaths::at(&root, &identity);
         let first = OwnerGuard::acquire_at(paths.clone(), "test").expect("first owner");
         assert!(OwnerGuard::acquire_at(paths.clone(), "test").is_err());
         drop(first);
@@ -1406,23 +2237,23 @@ mod tests {
             .map(|duration| duration.as_nanos())
             .unwrap_or_default();
         let root = std::env::temp_dir().join(format!(
-            "operit-daemon-trim-{}-{unique}",
+            "operit-gateway-trim-{}-{unique}",
             std::process::id()
         ));
         fs::create_dir_all(&root).unwrap();
-        let path = root.join("daemon.out");
+        let path = root.join("gateway.out");
         let line = format!("{}x\n", "y".repeat(4096));
-        let records = (DAEMON_OUT_MAX_BYTES / 4096 as u64 + 64) as usize;
+        let records = (GATEWAY_OUT_MAX_BYTES / 4096 as u64 + 64) as usize;
         let body: String = (0..records).map(|index| format!("record-{index} {line}")).collect();
         fs::write(&path, &body).unwrap();
 
-        trim_daemon_output(&path);
+        trim_gateway_output(&path);
         let trimmed = fs::read(&path).unwrap();
         assert!(
-            (trimmed.len() as u64) <= DAEMON_OUT_MAX_BYTES,
+            (trimmed.len() as u64) <= GATEWAY_OUT_MAX_BYTES,
             "trimmed output must stay under the cap"
         );
-        assert!(trimmed.starts_with(b"daemon output trimmed; oldest records evicted\n"));
+        assert!(trimmed.starts_with(b"gateway output trimmed; oldest records evicted\n"));
         let text = String::from_utf8_lossy(&trimmed);
         assert!(!text.contains("record-0 "), "oldest records must be evicted");
         assert!(
@@ -1431,7 +2262,7 @@ mod tests {
         );
 
         let before = fs::read(&path).unwrap();
-        trim_daemon_output(&path);
+        trim_gateway_output(&path);
         assert_eq!(fs::read(&path).unwrap(), before, "must be a no-op under the cap");
         let _ = fs::remove_dir_all(root);
     }

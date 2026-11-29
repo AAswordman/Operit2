@@ -8,6 +8,7 @@ use ratatui::{
 use std::fs;
 use std::process::Command;
 
+use super::helpers::clear_popup_area;
 use super::theme;
 
 const ADD_BG: Color = theme::DIFF_ADD_BG;
@@ -437,7 +438,7 @@ fn highlighted_text(
 
 pub fn render_diff_viewer_modal(modal: &DiffViewerModal, frame: &mut Frame) {
     let area = centered_rect(92, 88, frame.area());
-    frame.render_widget(Clear, area);
+    clear_popup_area(frame, area);
     let mode = match modal.view_mode {
         DiffViewMode::Unified => "Unified",
         DiffViewMode::SideBySide => "Split",
