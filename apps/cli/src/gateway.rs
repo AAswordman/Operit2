@@ -36,6 +36,11 @@ use crate::bootstrap::{active_cli_identity, CliIdentity};
 use crate::core_proxy::SharedLocalCore;
 use crate::create_cli_core_application_configured;
 use crate::host::daemon::{self as GatewayHost, ControlListener};
+use operit_host_native_common::GatewayControlClient::{
+    ControlRequest, ControlResponse, GatewayConnector, GatewayStatus, ProxyPushFrame,
+    ProxyWatchFrame, CONTROL_CONNECT_TIMEOUT, CONTROL_READ_TIMEOUT, write_control_frame,
+};
+pub(crate) use operit_host_native_common::GatewayControlClient::GatewayCoreLinkClient;
 
 /// One control request or response; a command line must stay below this cap.
 const MAX_CONTROL_BYTES: usize = 16 * 1024 * 1024;
@@ -43,9 +48,6 @@ const MAX_CONTROL_BYTES: usize = 16 * 1024 * 1024;
 const GATEWAY_OUT_MAX_BYTES: u64 = 4 * 1024 * 1024;
 /// Newest bytes kept when the detached gateway output file is trimmed.
 const GATEWAY_OUT_KEEP_BYTES: usize = 1024 * 1024;
-/// A routed command may wait for a model response for a long time.
-const CONTROL_READ_TIMEOUT: Duration = Duration::from_secs(3600);
-const CONTROL_CONNECT_TIMEOUT: Duration = Duration::from_secs(2);
 const GATEWAY_READY_TIMEOUT: Duration = Duration::from_secs(60);
 
 /// Whether this process owns the identity's Core. Short-lived CLI Cores must
@@ -65,28 +67,6 @@ pub(crate) fn owner_is_running() -> bool {
         return false;
     };
     owner_lock_held(&paths)
-}
-
-/// Runtime state shared by the status command, the control channel, and the
-/// TUI status line.
-#[derive(Clone, Debug, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub(crate) struct GatewayStatus {
-    pub pid: u32,
-    /// `gateway`, `tui`, `listen`, `session`, `qr`, or a short-lived `cli` owner.
-    pub mode: String,
-    /// `starting` until Core startup and socket binding complete, then `ready`.
-    pub state: String,
-    pub identity_id: String,
-    pub identity_name: String,
-    pub started_at: u64,
-    pub socket: String,
-    pub log_path: String,
-    pub output_log: String,
-    pub version: String,
-    /// Runtime-only counter for commands routed through the control channel.
-    #[serde(default)]
-    pub commands: u64,
 }
 
 /// Identity-scoped gateway paths. The socket lives outside the identity
@@ -262,91 +242,6 @@ impl Drop for OwnerGuard {
         OWNER_PROCESS.store(false, Ordering::Relaxed);
         let _ = GatewayHost::cleanup_endpoint(&self.paths.socket_path);
         let _ = fs::remove_file(&self.paths.status_path);
-    }
-}
-
-#[derive(Serialize, Deserialize)]
-struct ControlRequest {
-    op: String,
-    #[serde(default)]
-    argv: Vec<String>,
-    /// Typed Link payload for `proxy-*` operations (call/watch/push arguments).
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    payload: Option<serde_json::Value>,
-}
-
-#[derive(Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct ControlResponse {
-    ok: bool,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    stdout: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    stderr: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    status: Option<GatewayStatus>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    error: Option<String>,
-    /// Typed Link payload for `proxy-*` operations (responses and acks).
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    payload: Option<serde_json::Value>,
-}
-
-impl ControlResponse {
-    /// Builds a successful response without an output payload.
-    fn ok() -> Self {
-        Self {
-            ok: true,
-            stdout: None,
-            stderr: None,
-            status: None,
-            error: None,
-            payload: None,
-        }
-    }
-
-    /// Builds a response containing the command output.
-    fn output(stdout: String, stderr: String) -> Self {
-        Self {
-            ok: true,
-            stdout: Some(stdout),
-            stderr: Some(stderr),
-            status: None,
-            error: None,
-            payload: None,
-        }
-    }
-
-    /// Builds a response carrying one typed Link payload.
-    fn typed(payload: impl serde::Serialize) -> Self {
-        match serde_json::to_value(payload) {
-            Ok(payload) => Self { payload: Some(payload), ..Self::ok() },
-            Err(error) => Self::error(format!("control payload serialization failed: {error}")),
-        }
-    }
-
-    /// Builds a response containing the live owner status.
-    fn status(status: GatewayStatus) -> Self {
-        Self {
-            ok: true,
-            stdout: None,
-            stderr: None,
-            status: Some(status),
-            error: None,
-            payload: None,
-        }
-    }
-
-    /// Builds a failed response with its original error.
-    fn error(error: impl Into<String>) -> Self {
-        Self {
-            ok: false,
-            stdout: None,
-            stderr: None,
-            status: None,
-            error: Some(error.into()),
-            payload: None,
-        }
     }
 }
 
@@ -649,24 +544,6 @@ fn parse_proxy_payload<T: serde::de::DeserializeOwned>(
     )
 }
 
-/// Writes one control response frame; stream handlers keep the connection open afterwards.
-async fn write_control_frame<W>(write_half: &mut W, response: &ControlResponse) -> Result<(), String>
-where
-    W: tokio::io::AsyncWrite + Unpin,
-{
-    let mut text = serde_json::to_string(response)
-        .map_err(|error| format!("control response serialization failed: {error}"))?;
-    text.push('\n');
-    write_half
-        .write_all(text.as_bytes())
-        .await
-        .map_err(|error| format!("control response write failed: {error}"))?;
-    write_half
-        .flush()
-        .await
-        .map_err(|error| format!("control response flush failed: {error}"))
-}
-
 /// Serves one long-lived `proxy-watch-open` or `proxy-push-open` connection.
 async fn handle_proxy_stream_connection(
     stream: ControlStream,
@@ -816,335 +693,32 @@ async fn serve_proxy_push(
     }
 }
 
-/// One watch event frame pushed from the gateway to an attached client.
-#[derive(Serialize, Deserialize)]
-struct ProxyWatchFrame {
-    kind: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    event: Option<CoreEvent>,
-}
-
-impl ProxyWatchFrame {
-    fn item(event: CoreEvent) -> Self {
-        Self {
-            kind: "item".to_string(),
-            event: Some(event),
-        }
+/// Attaches to the running gateway when it speaks the proxy protocol.
+pub(crate) async fn attach_gateway_client() -> Option<GatewayCoreLinkClient> {
+    let paths = GatewayPaths::for_active_identity().ok()?;
+    if !owner_lock_held(&paths) {
+        return None;
     }
-}
-
-/// One input frame sent from an attached client into the gateway's push session.
-#[derive(Serialize, Deserialize)]
-struct ProxyPushFrame {
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    item: Option<CoreValue>,
-    #[serde(default)]
-    close: bool,
-}
-
-/// Typed Link client that executes calls, watches and pushes against the identity's gateway.
-#[derive(Clone)]
-pub(crate) struct GatewayCoreLinkClient {
-    socket_path: PathBuf,
-}
-
-impl GatewayCoreLinkClient {
-    /// Attaches to the running gateway when it speaks the proxy protocol.
-    pub(crate) async fn attach() -> Option<Self> {
-        let paths = GatewayPaths::for_active_identity().ok()?;
-        if !owner_lock_held(&paths) {
-            return None;
-        }
-        let client = Self {
-            socket_path: paths.socket_path,
-        };
-        if client.protocol_version().await.unwrap_or(0) >= 2 {
-            Some(client)
-        } else {
-            None
-        }
-    }
-
-    /// Returns the running owner's pid for attach diagnostics.
-    pub(crate) async fn attached_owner_pid() -> Option<u32> {
-        let paths = GatewayPaths::for_active_identity().ok()?;
-        query_status_at(&paths).await.ok()?.map(|status| status.pid)
-    }
-
-    /// Reads the owner's supported control protocol version.
-    async fn protocol_version(&self) -> Result<u32, String> {
-        let payload: serde_json::Value = self
-            .exchange_payload("protocol", &serde_json::Value::Null)
-            .await?;
-        serde_json::from_value(payload["controlProtocol"].clone())
-            .map_err(|error| format!("invalid protocol payload: {error}"))
-    }
-
-    /// Exchanges one typed request/response over a fresh control connection.
-    async fn exchange_payload<P: serde::Serialize, T: serde::de::DeserializeOwned>(
-        &self,
-        op: &str,
-        payload: &P,
-    ) -> Result<T, String> {
-        let mut stream = GatewayHost::connect(&self.socket_path)
-            .await
-            .map_err(|error| format!("gateway control connect failed: {error}"))?;
-        let mut request = serde_json::to_string(&ControlRequest {
-            op: op.to_string(),
-            argv: Vec::new(),
-            payload: Some(serde_json::to_value(payload).map_err(|error| error.to_string())?),
-        })
-        .map_err(|error| error.to_string())?;
-        request.push('\n');
-        stream
-            .write_all(request.as_bytes())
-            .await
-            .map_err(|error| format!("gateway control write failed: {error}"))?;
-        stream
-            .flush()
-            .await
-            .map_err(|error| format!("gateway control flush failed: {error}"))?;
-        let mut reader = BufReader::new(stream);
-        let mut line = String::new();
-        let read = tokio::time::timeout(CONTROL_READ_TIMEOUT, reader.read_line(&mut line))
-            .await
-            .map_err(|_| "gateway control response timed out".to_string())?
-            .map_err(|error| format!("gateway control read failed: {error}"))?;
-        if read == 0 {
-            return Err("gateway control channel closed without a response".to_string());
-        }
-        let response: ControlResponse = serde_json::from_str(line.trim())
-            .map_err(|error| format!("invalid gateway control response: {error}"))?;
-        if !response.ok {
-            return Err(response
-                .error
-                .unwrap_or_else(|| "gateway control command failed".to_string()));
-        }
-        serde_json::from_value(response.payload.unwrap_or(serde_json::Value::Null))
-            .map_err(|error| format!("invalid gateway control payload: {error}"))
-    }
-
-    /// Opens one watch stream connection and waits for its open acknowledgement.
-    async fn connect_watch(&self, watch: &CoreWatchRequest) -> Result<BufReader<ControlStream>, CoreLinkError> {
-        Self::open_stream(&self.socket_path, "proxy-watch-open", watch).await
-    }
-
-    /// Opens one push stream connection and waits for its open acknowledgement.
-    async fn connect_push(&self, push: &CorePushRequest) -> Result<BufReader<ControlStream>, CoreLinkError> {
-        Self::open_stream(&self.socket_path, "proxy-push-open", push).await
-    }
-
-    /// Sends one stream-open request and reads its open acknowledgement.
-    async fn open_stream(
-        socket_path: &Path,
-        op: &str,
-        payload: &impl serde::Serialize,
-    ) -> Result<BufReader<ControlStream>, CoreLinkError> {
-        let mut stream = GatewayHost::connect(socket_path)
-            .await
-            .map_err(|error| CoreLinkError::new("GATEWAY_TRANSPORT", error.to_string()))?;
-        let mut request = serde_json::to_string(&ControlRequest {
-            op: op.to_string(),
-            argv: Vec::new(),
-            payload: Some(serde_json::to_value(payload).map_err(|error| {
-                CoreLinkError::new("GATEWAY_TRANSPORT", error.to_string())
-            })?),
-        })
-        .map_err(|error| CoreLinkError::new("GATEWAY_TRANSPORT", error.to_string()))?;
-        request.push('\n');
-        let write = async {
-            stream.write_all(request.as_bytes()).await?;
-            stream.flush().await?;
-            Ok::<(), std::io::Error>(())
-        };
-        if let Err(error) = write.await {
-            return Err(CoreLinkError::new("GATEWAY_TRANSPORT", error.to_string()));
-        }
-        read_stream_open(BufReader::new(stream)).await
-    }
-}
-
-/// Retains bytes read beyond the acknowledgement for the following watch or push frames.
-async fn read_stream_open<S: tokio::io::AsyncRead + Unpin>(
-    mut reader: BufReader<S>,
-) -> Result<BufReader<S>, CoreLinkError> {
-    let response = tokio::time::timeout(Duration::from_secs(30), read_control_response(&mut reader))
-        .await
-        .map_err(|_| CoreLinkError::new("GATEWAY_TRANSPORT", "stream open timed out"))?
-        .map_err(|error| CoreLinkError::new("GATEWAY_TRANSPORT", error))?;
-    if !response.ok {
-        return Err(CoreLinkError::new(
-            "GATEWAY_TRANSPORT",
-            response.error.unwrap_or_else(|| "stream was refused".to_string()),
-        ));
-    }
-    if response.payload != Some(serde_json::json!({ "kind": "open" })) {
-        return Err(CoreLinkError::new("GATEWAY_TRANSPORT", "invalid stream open acknowledgement"));
-    }
-    Ok(reader)
-}
-
-/// Reads one complete, bounded control response without discarding subsequent frames.
-async fn read_control_response(
-    reader: &mut (impl tokio::io::AsyncBufRead + Unpin),
-) -> Result<ControlResponse, String> {
-    let bytes = read_command_frame(reader).await?;
-    serde_json::from_slice(&bytes).map_err(|error| format!("invalid control response: {error}"))
-}
-
-#[async_trait(?Send)]
-impl CoreLinkClient for GatewayCoreLinkClient {
-    async fn call(&mut self, request: CoreCallRequest) -> CoreCallResponse {
-        match self.exchange_payload("proxy-call", &request).await {
-            Ok(response) => response,
-            Err(error) => CoreCallResponse::err(
-                request.requestId,
-                CoreLinkError::new("GATEWAY_TRANSPORT", error),
-            ),
-        }
-    }
-
-    #[allow(non_snake_case)]
-    async fn watchSnapshot(
-        &mut self,
-        request: CoreWatchRequest,
-    ) -> Result<CoreEvent, CoreLinkError> {
-        self.exchange_payload("proxy-watch-snapshot", &request)
-            .await
-            .map_err(|error| CoreLinkError::new("GATEWAY_TRANSPORT", error))
-    }
-
-    async fn watch(&mut self, request: CoreWatchRequest) -> Result<CoreEventStream, CoreLinkError> {
-        let stream = self.connect_watch(&request).await?;
-        let (sender, receiver) = tokio::sync::mpsc::unbounded_channel::<CoreEvent>();
-        let (cancel_sender, cancel_receiver) = tokio::sync::watch::channel(false);
-        tokio::task::spawn(pump_gateway_watch(stream, sender, cancel_receiver));
-        Ok(CoreEventStream::new(receiver).withOnClose(move || {
-            let _ = cancel_sender.send(true);
-        }))
-    }
-
-    #[allow(non_snake_case)]
-    async fn openPush(
-        &mut self,
-        request: CorePushRequest,
-    ) -> Result<Box<dyn CoreLinkPushSession>, CoreLinkError> {
-        Ok(Box::new(GatewayPushSession { stream: self.connect_push(&request).await? }))
-    }
-}
-
-/// Pumps watch frames from the gateway into the consumer's event stream.
-async fn pump_gateway_watch<S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin>(
-    mut reader: BufReader<S>,
-    sender: tokio::sync::mpsc::UnboundedSender<CoreEvent>,
-    mut cancel_receiver: tokio::sync::watch::Receiver<bool>,
-) {
-    loop {
-        tokio::select! {
-            biased;
-            _ = cancel_receiver.changed() => {
-                let close = "{\"op\":\"proxy-watch-close\"}\n";
-                let _ = reader.get_mut().write_all(close.as_bytes()).await;
-                let _ = reader.get_mut().flush().await;
-                return;
-            }
-            response = read_control_response(&mut reader) => {
-                let event = match response {
-                    Ok(response) if !response.ok => return,
-                    Ok(response) => match serde_json::from_value::<ProxyWatchFrame>(
-                        response.payload.unwrap_or(serde_json::Value::Null),
-                    ) {
-                        Ok(ProxyWatchFrame { event: Some(event), .. }) => event,
-                        _ => return,
-                    },
-                    Err(_) => return,
-                };
-                if sender.send(event).is_err() {
-                    return;
-                }
-            }
-        }
-    }
-}
-
-/// One client-owned push session carried by a dedicated gateway connection.
-struct GatewayPushSession {
-    stream: BufReader<ControlStream>,
-}
-
-/// Maps a push acknowledgement payload into a link result.
-fn push_ack_result(payload: serde_json::Value) -> Result<(), CoreLinkError> {
-    if payload["ok"].as_bool().unwrap_or(false) {
-        Ok(())
+    let client =
+        GatewayCoreLinkClient::with_connector(paths.socket_path, platform_gateway_connector());
+    if client.protocol_version().await.unwrap_or(0) >= 2 {
+        Some(client)
     } else {
-        Err(CoreLinkError::new(
-            "GATEWAY_TRANSPORT",
-            payload["error"]
-                .as_str()
-                .unwrap_or("push operation failed")
-                .to_string(),
-        ))
+        None
     }
 }
 
-#[async_trait]
-impl CoreLinkPushSession for GatewayPushSession {
-    async fn send(&mut self, value: CoreValue) -> Result<(), CoreLinkError> {
-        let frame = serde_json::to_string(&ProxyPushFrame {
-            item: Some(value),
-            close: false,
-        })
-        .map_err(|error| CoreLinkError::new("GATEWAY_TRANSPORT", error.to_string()))?;
-        let mut text = frame;
-        text.push('\n');
-        self.stream.get_mut()
-            .write_all(text.as_bytes())
-            .await
-            .map_err(|error| CoreLinkError::new("GATEWAY_TRANSPORT", error.to_string()))?;
-        self.stream.get_mut()
-            .flush()
-            .await
-            .map_err(|error| CoreLinkError::new("GATEWAY_TRANSPORT", error.to_string()))?;
-        let response = read_control_response(&mut self.stream).await
-            .map_err(|error| CoreLinkError::new("GATEWAY_TRANSPORT", error))?;
-        if !response.ok {
-            return Err(CoreLinkError::new(
-                "GATEWAY_TRANSPORT",
-                response.error.unwrap_or_else(|| "push send failed".to_string()),
-            ));
-        }
-        push_ack_result(response.payload.unwrap_or(serde_json::Value::Null))
-    }
+/// Returns the running owner's pid for attach diagnostics.
+pub(crate) async fn attached_gateway_owner_pid() -> Option<u32> {
+    let paths = GatewayPaths::for_active_identity().ok()?;
+    query_status_at(&paths).await.ok()?.map(|status| status.pid)
+}
 
-    async fn close(self: Box<Self>) -> Result<(), CoreLinkError> {
-        let mut session = *self;
-        let frame = serde_json::to_string(&ProxyPushFrame {
-            item: None,
-            close: true,
-        })
-        .map_err(|error| CoreLinkError::new("GATEWAY_TRANSPORT", error.to_string()))?;
-        let mut text = frame;
-        text.push('\n');
-        session
-            .stream.get_mut()
-            .write_all(text.as_bytes())
-            .await
-            .map_err(|error| CoreLinkError::new("GATEWAY_TRANSPORT", error.to_string()))?;
-        session
-            .stream.get_mut()
-            .flush()
-            .await
-            .map_err(|error| CoreLinkError::new("GATEWAY_TRANSPORT", error.to_string()))?;
-        let response = read_control_response(&mut session.stream).await
-            .map_err(|error| CoreLinkError::new("GATEWAY_TRANSPORT", error))?;
-        if !response.ok {
-            return Err(CoreLinkError::new(
-                "GATEWAY_TRANSPORT",
-                response.error.unwrap_or_else(|| "push close failed".to_string()),
-            ));
-        }
-        push_ack_result(response.payload.unwrap_or(serde_json::Value::Null))
-    }
+/// Builds the platform control-channel connector for the shared client.
+fn platform_gateway_connector() -> GatewayConnector {
+    std::sync::Arc::new(move |path| {
+        Box::pin(async move { GatewayHost::connect(&path).await })
+    })
 }
 
 /// Sends management to the sole Core owner; an unavailable owner never opens a second Core.

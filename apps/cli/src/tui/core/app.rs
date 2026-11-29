@@ -1670,7 +1670,7 @@ impl OperitTui {
         }
         self.gateway_reconnect_next = Some(now + GATEWAY_RECONNECT_INTERVAL);
         self.gateway_reconnect_attempts += 1;
-        let Some(client) = crate::gateway::GatewayCoreLinkClient::attach().await else {
+        let Some(client) = crate::gateway::attach_gateway_client().await else {
             // The gateway process is gone: bring it back with its saved config.
             // Progress goes to the reconnect popup; keep the status line
             // single-line so it cannot push the input layout around.

@@ -111,7 +111,7 @@ pub(crate) async fn local_cli_core() -> Result<CliCore, String> {
 pub(crate) async fn cli_core_attached_to_gateway() -> Result<CliCore, String> {
     crate::bootstrap::install_cli_client_scheduler();
     crate::gateway::ensure_started(&[]).await?;
-    let remote = GatewayCoreLinkClient::attach().await
+    let remote = crate::gateway::attach_gateway_client().await
         .ok_or("Cannot attach to the gateway; run 'operit2 gateway status'")?;
     Ok(CliCore {
         proxy: GeneratedCoreProxy::new(CliCoreBackend::Remote(remote)),

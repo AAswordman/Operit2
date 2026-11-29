@@ -11,6 +11,8 @@ pub mod SharedBuffer;
 
 #[cfg(feature = "daemon")]
 pub mod DaemonHost;
+#[cfg(feature = "gateway-client")]
+pub mod GatewayControlClient;
 
 #[cfg(all(
     feature = "serial",

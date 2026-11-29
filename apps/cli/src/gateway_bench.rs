@@ -249,7 +249,7 @@ impl BenchGateway {
                 );
                 return None;
             }
-            match GatewayCoreLinkClient::attach().await {
+            match crate::gateway::attach_gateway_client().await {
                 Some(client) => {
                     eprintln!("attach succeeded after {attach_attempts} attempts");
                     break client;
