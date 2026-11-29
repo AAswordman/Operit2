@@ -115,6 +115,7 @@ async fn exercise_settings() {
         execute(&mut app, &["prefs", "show"]).await.unwrap()["language"],
         "zh-CN"
     );
+    exercise_usage_clear(&mut app).await;
     exercise_model_options(&mut app, &root).await;
 
     let mut snapshot: Value = serde_json::from_str(include_str!(
@@ -234,6 +235,136 @@ async fn exercise_settings() {
         "audio"
     );
     assert!(execute(&mut app, &["terminal", "profiles"]).await.is_err());
+}
+
+/// Exercises local usage reset, rollback, scope isolation, and subsequent recording through the CLI.
+async fn exercise_usage_clear(app: &mut OperitApplication) {
+    use operit_model::FunctionType::FunctionType;
+    use operit_store::db::AppDatabase::AppDatabase;
+    use operit_store::repository::UsageStatisticsStore::{
+        UsageRequestSource, UsageStatisticsStore,
+    };
+    use operit_store::sqliteParams;
+    use operit_store::CoreNodeIdentityStore::CoreNodeIdentityStore;
+
+    let local_node = CoreNodeIdentityStore::native().initialize().unwrap().nodeId;
+    let db = AppDatabase::default().unwrap();
+    let store = UsageStatisticsStore::new();
+    for (id, origin) in [
+        ("clear-local", local_node.as_str()),
+        ("clear-legacy", ""),
+        ("clear-peer", "peer-node"),
+    ] {
+        db.store().execute(
+            "INSERT INTO usage_request_records (id, createdAtMs, providerModel, provider, modelName, functionType, source, chatId, inputTokens, outputTokens, cachedInputTokens, originNodeId) VALUES (?1, 10, 'OPENAI:test', 'OPENAI', 'test', 'CHAT', 'CHAT_RESPONSE', 'clear-chat', 100, 20, 40, ?2)",
+            sqliteParams![id, origin],
+        ).unwrap();
+    }
+    // Imported rows without timestamps must be cleared along with live local usage.
+    store
+        .recordTokenUsage(
+            Some("clear-import".into()),
+            None,
+            "clear-config".into(),
+            "OPENAI".into(),
+            "test".into(),
+            1,
+            Some(60),
+            Some(40),
+            Some(0),
+            Some(100),
+            Some(20),
+        )
+        .unwrap();
+    store.upsertTokenStatsModel(serde_json::from_value(json!({
+        "configId": "clear-config", "provider": "OPENAI", "model": "test", "currency": "USD",
+    })).unwrap()).unwrap();
+    let requests_before = store.getAllRequestRecords().unwrap();
+    let ledger_before = store.getAllTokenUsageRecords().unwrap();
+    let pricing_before = store.getAllTokenStatsModels().unwrap();
+    let watermark_before = db
+        .store()
+        .queryRows("SELECT * FROM usage_reset_watermark", sqliteParams![])
+        .unwrap();
+    assert_eq!(requests_before.len(), 3);
+    assert_eq!(ledger_before.len(), 1);
+    assert!(execute(app, &["usage", "clear", "--chat", "clear-chat"])
+        .await
+        .is_err());
+    assert_eq!(store.getAllRequestRecords().unwrap(), requests_before);
+    assert_eq!(store.getAllTokenUsageRecords().unwrap(), ledger_before);
+
+    db.store().executeBatch(
+        "CREATE TRIGGER reject_usage_clear BEFORE DELETE ON token_usage_records BEGIN SELECT RAISE(ABORT, 'injected clear failure'); END;",
+    ).unwrap();
+    assert!(execute(app, &["usage", "clear"])
+        .await
+        .unwrap_err()
+        .contains("injected clear failure"));
+    assert_eq!(store.getAllRequestRecords().unwrap(), requests_before);
+    assert_eq!(store.getAllTokenUsageRecords().unwrap(), ledger_before);
+    db.store()
+        .executeBatch("DROP TRIGGER reject_usage_clear;")
+        .unwrap();
+
+    let result = execute(app, &["usage", "clear"]).await.unwrap();
+    assert_eq!(
+        result,
+        json!({
+            "clearedTokenUsageRecords": true, "clearedRequestRecords": true, "scope": "LOCAL_ONLY",
+        })
+    );
+    assert!(store.getAllTokenUsageRecords().unwrap().is_empty());
+    let remaining = store.getAllRequestRecords().unwrap();
+    assert_eq!(remaining.len(), 1);
+    assert_eq!(remaining[0].id, "clear-peer");
+    assert_eq!(store.getAllTokenStatsModels().unwrap(), pricing_before);
+    assert_eq!(
+        db.store()
+            .queryRows("SELECT * FROM usage_reset_watermark", sqliteParams![])
+            .unwrap(),
+        watermark_before
+    );
+    assert_eq!(
+        execute(app, &["usage", "records"]).await.unwrap(),
+        json!([])
+    );
+    assert_eq!(
+        execute(app, &["usage", "summary"]).await.unwrap()["requests"],
+        0
+    );
+    let scoped = execute(app, &["usage", "records", "--chat", "clear-chat"])
+        .await
+        .unwrap();
+    assert_eq!(scoped.as_array().unwrap().len(), 1);
+    assert_eq!(scoped[0]["id"], "clear-peer");
+
+    store
+        .recordProviderModelRequest(
+            "clear-config".into(),
+            "OPENAI:test".into(),
+            FunctionType::CHAT,
+            UsageRequestSource::CHAT_RESPONSE,
+            Some("after-clear".into()),
+            50,
+            10,
+            0,
+        )
+        .unwrap();
+    assert_eq!(
+        execute(app, &["usage", "summary"]).await.unwrap()["requests"],
+        1
+    );
+    assert_eq!(
+        execute(app, &["usage", "summary", "--chat", "after-clear"])
+            .await
+            .unwrap()["requests"],
+        1
+    );
+    assert_eq!(execute(app, &["usage", "clear"]).await.unwrap(), result);
+    assert_eq!(execute(app, &["usage", "clear"]).await.unwrap(), result);
+    assert!(store.getAllTokenUsageRecords().unwrap().is_empty());
+    assert_eq!(store.getAllRequestRecords().unwrap(), remaining);
 }
 
 /// Checks single-option edits, inheritance, VFS input and rejected writes through the public router.

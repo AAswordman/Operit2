@@ -1,4 +1,5 @@
 use crate::output::CoreCommandOutput;
+use operit_model::ProviderQuota::UsageResetScope;
 use operit_runtime::core::application::OperitApplication::OperitApplication;
 use operit_store::repository::UsageStatisticsStore::{
     TokenStatsModel, TokenUsageRecord, UsageRequestRecord, UsageStatisticsStore,
@@ -193,13 +194,15 @@ fn print_models(output: &mut CoreCommandOutput) -> Result<(), String> {
     Ok(())
 }
 
-/// Clears token usage records.
+/// Clears this device's token ledger and captured requests through the shared reset owner.
 fn clear_records(output: &mut CoreCommandOutput) -> Result<(), String> {
-    UsageStatisticsStore::new()
-        .clearAllTokenUsageRecords()
-        .map_err(|e| e.to_string())?;
-    output.push_stdout_line("Token usage records cleared.");
-    output.setJsonStdout(serde_json::json!({"clearedTokenUsageRecords": true}));
+    UsageStatisticsStore::new().clearUsageStatistics(UsageResetScope::LOCAL_ONLY)?;
+    output.push_stdout_line("Local token usage records and captured request records cleared.");
+    output.setJsonStdout(serde_json::json!({
+        "clearedTokenUsageRecords": true,
+        "clearedRequestRecords": true,
+        "scope": "LOCAL_ONLY",
+    }));
     Ok(())
 }
 

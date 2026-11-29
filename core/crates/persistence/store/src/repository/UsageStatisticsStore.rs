@@ -215,23 +215,21 @@ impl UsageStatisticsStore {
         let database = AppDatabase::default().map_err(|error| error.to_string())?;
         match scope {
             UsageResetScope::LOCAL_ONLY => {
-                if let Some(localNodeId) = CoreNodeIdentityStore::localNodeId() {
-                    database
-                        .store()
-                        .execute(
-                            "DELETE FROM usage_request_records WHERE originNodeId = '' OR originNodeId = ?1",
-                            sqliteParams![localNodeId],
-                        )
-                        .map_err(|error| error.to_string())?;
-                } else {
-                    database
-                        .store()
-                        .execute("DELETE FROM usage_request_records", sqliteParams![])
-                        .map_err(|error| error.to_string())?;
-                }
+                let localNodeId = CoreNodeIdentityStore::localNodeId();
                 database
                     .store()
-                    .execute("DELETE FROM token_usage_records", sqliteParams![])
+                    .transaction(|transaction| {
+                        if let Some(localNodeId) = localNodeId {
+                            transaction.execute(
+                                "DELETE FROM usage_request_records WHERE originNodeId = '' OR originNodeId = ?1",
+                                sqliteParams![localNodeId],
+                            )?;
+                        } else {
+                            transaction.execute("DELETE FROM usage_request_records", sqliteParams![])?;
+                        }
+                        transaction.execute("DELETE FROM token_usage_records", sqliteParams![])?;
+                        Ok(())
+                    })
                     .map_err(|error| error.to_string())?;
             }
             UsageResetScope::ALL_DEVICES_IN_SPACE => {
@@ -285,17 +283,6 @@ impl UsageStatisticsStore {
             .into_iter()
             .map(|row| mapTokenStatsModel(&row).map_err(|error| error.to_string()))
             .collect()
-    }
-
-    #[allow(non_snake_case)]
-    /// Removes token ledger entries while retaining configured pricing identities.
-    pub fn clearAllTokenUsageRecords(&self) -> Result<(), String> {
-        let database = AppDatabase::default().map_err(|error| error.to_string())?;
-        database
-            .store()
-            .execute("DELETE FROM token_usage_records", sqliteParams![])
-            .map_err(|error| error.to_string())?;
-        Ok(())
     }
 
     #[allow(non_snake_case)]

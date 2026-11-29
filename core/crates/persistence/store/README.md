@@ -84,6 +84,15 @@ their original configuration IDs. Existing live ledger rows with empty IDs
 remain unchanged: the ledger has no request ID linking those rows to telemetry,
 so configuration attribution cannot be reconstructed reliably.
 
+## Usage Reset
+
+`clearUsageStatistics(scope)` owns usage resets for the CLI and runtime callers.
+`LOCAL_ONLY` deletes the token ledger and locally attributed request details in
+one transaction, retaining peer telemetry and pricing. With no initialized node
+identity, it clears all local request details. `ALL_DEVICES_IN_SPACE` applies and
+publishes the shared reset watermark. Callers must select the reset scope rather
+than clear the two accounting tables independently.
+
 ## Host Boundary
 
 Runtime business logic uses relative storage paths. The installed
