@@ -45,7 +45,7 @@ pub async fn run_core_command(
     output.setJsonMode(jsonMode);
     if let Some(directory) = directory {
         use operit_tools::ToolExecutionManager::{
-            ToolExecutionManager, ToolExposureMode, ToolRuntimeContext,
+            ToolExecutionManager, ToolRuntimeContext,
         };
         let mut context =
             ToolExecutionManager::currentToolRuntimeContext().unwrap_or(ToolRuntimeContext {
@@ -54,7 +54,7 @@ pub async fn run_core_command(
                 callerParticipantId: None,
                 workspacePath: None,
                 workspaceFolders: Vec::new(),
-                toolExposureMode: ToolExposureMode::CLI,
+
                 extensionOwner: "core:cli".into(),
                 executionData: serde_json::Map::new(),
             });

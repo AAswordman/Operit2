@@ -484,7 +484,7 @@ mod tests {
     use super::ImageSaveTarget;
     use super::MCPToolExecutor;
     use crate::tools::mcp::MCPManager::MCPManager;
-    use crate::ToolExecutionManager::{ToolExposureMode, ToolRuntimeContext};
+    use crate::ToolExecutionManager::{ToolRuntimeContext};
     use base64::{engine::general_purpose::STANDARD, Engine as _};
     use operit_host_api::HostManager::HostManager;
     use operit_tools::tools::ToolExecutionLimits::ToolExecutionLimits;
@@ -534,7 +534,7 @@ mod tests {
                 callerParticipantId: None,
                 workspacePath: Some("/operitapp/workspaces/ws1".to_string()),
                 workspaceFolders: Vec::new(),
-                toolExposureMode: ToolExposureMode::FULL,
+
                 extensionOwner: "test-owner".to_string(),
                 executionData: serde_json::Map::new(),
             }

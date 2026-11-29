@@ -7,7 +7,6 @@ use operit_model::ToolPrompt::ToolPrompt;
 use operit_util::ChatMarkupRegex::{attr_value, tag_ranges, ChatMarkupRegex};
 
 const PACKAGE_PROXY_TOOL_NAME: &str = "package_proxy";
-const CLI_PROXY_TOOL_NAME: &str = "proxy";
 const PROXY_TARGET_TOOL_NAME_PARAM: &str = "tool_name";
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -55,7 +54,7 @@ impl StructuredToolCallBridge {
             .unwrap_or("")
             .trim()
             .to_string();
-        if name != PACKAGE_PROXY_TOOL_NAME && name != CLI_PROXY_TOOL_NAME {
+        if name != PACKAGE_PROXY_TOOL_NAME {
             return name;
         }
         Self::proxyTargetToolName(function)
@@ -993,7 +992,7 @@ impl StructuredToolCallBridge {
                     .trim()
                     .to_string();
                 // Rebuild the object schema when replaying proxy calls from stored XML.
-                let value = if matches!(toolMatch.name.as_str(), PACKAGE_PROXY_TOOL_NAME | CLI_PROXY_TOOL_NAME)
+                let value = if matches!(toolMatch.name.as_str(), PACKAGE_PROXY_TOOL_NAME)
                     && paramName == "params" {
                     serde_json::from_str::<Map<String, Value>>(&paramValue)
                         .map(Value::Object)
@@ -1344,7 +1343,7 @@ mod tests {
             "enabled": true,
             "nested": {"items": [1, null, "0012"]},
         });
-        for name in ["package_proxy", "proxy"] {
+        for name in ["package_proxy"] {
             let calls = vec![serde_json::json!({"function": {
                 "name": name,
                 "arguments": serde_json::json!({"tool_name": "files:write", "params": parameters}).to_string(),
@@ -1430,12 +1429,6 @@ mod tests {
                 r#"<param name="tool_name">character_memory:create_memory</param><param name="params">{}</param>"#,
                 "character_memory:create_memory",
                 "package_proxy",
-            ),
-            (
-                "proxy",
-                r#"<param name="tool_name">character_memory:create_memory</param><param name="params">{}</param>"#,
-                "character_memory:create_memory",
-                "proxy",
             ),
             (
                 "character_memory:create_memory",

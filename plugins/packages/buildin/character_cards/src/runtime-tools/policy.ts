@@ -46,17 +46,17 @@ function executionToolPolicy(context: ExecutionContext): CharacterRecord["toolAc
   return marker.profile.toolAccess;
 }
 /** Checks current tool rules using declared tool syntax and exact source identities. */
-export function toolAllowed(config: CharacterRecord["toolAccessConfig"], name: string, activationSource?: string): boolean {
+export function toolAllowed(config: CharacterRecord["toolAccessConfig"], name: string, packageName?: string): boolean {
   if (!config.enabled) return true;
   const sources = new Set([...config.allowedPackages, ...config.allowedSkills, ...config.allowedMcpServers]);
-  if (name === "search" || name === "package_wait") return true;
-  if (name === "proxy" || name === "package_proxy") return sources.size !== 0 || config.allowedBuiltinTools.length !== 0;
+  if (name === "package_wait") return true;
+  if (name === "package_proxy") return sources.size !== 0 || config.allowedBuiltinTools.length !== 0;
   if (name === "use_package") {
-    if (activationSource === undefined) throw new Error("use_package requires its actual package_name");
+    if (packageName === undefined) throw new Error("use_package requires its actual package_name");
     return config.allowedBuiltinTools.some(
       /** Matches the explicit builtin activation permission. */
       tool => tool === "use_package",
-    ) && sources.has(activationSource);
+    ) && sources.has(packageName);
   }
   const separator = name.indexOf(":");
   if (separator !== -1) {
@@ -96,12 +96,12 @@ export async function toolPromptPolicy(event: ToolPkg.ToolPromptComposeHookEvent
   if (!Array.isArray(payload.availableTools)) throw new Error("Tool-prompt availableTools must be the actual host catalog");
   return { availableTools: payload.availableTools.filter(
     /** Preserves host descriptors exactly while selecting the visible registered identities. */
-    tool => tool.name === "use_package" && tool.activationSource === undefined
+    tool => tool.name === "use_package"
       ? !policy.enabled || (policy.allowedBuiltinTools.some(
         /** Keeps the generic activation entry only when at least one explicit source can be activated. */
         name => name === "use_package",
       ) && policy.allowedPackages.length + policy.allowedSkills.length + policy.allowedMcpServers.length > 0)
-      : toolAllowed(policy, tool.name, tool.activationSource),
+      : toolAllowed(policy, tool.name),
   ) };
 }
 /** Registers only the existing concrete execution and model-prompt extension points. */

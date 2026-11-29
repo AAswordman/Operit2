@@ -6,7 +6,7 @@ use operit_host_api::{
     TerminalSessionListEntry, TerminalTypeInfo,
 };
 use operit_tools::ToolExecutionManager::{
-    ToolCall, ToolExecutionManager, ToolExecutionPolicy, ToolExposureMode, ToolRuntimeContext,
+    ToolCall, ToolExecutionManager, ToolExecutionPolicy, ToolRuntimeContext,
 };
 
 #[derive(Default)]
@@ -220,7 +220,7 @@ async fn super_admin_sdk_keeps_chat_directory_across_javascript_scheduling() {
                     callerName: None,
                     callerChatId: Some("terminal-chat".into()), callerParticipantId: None,
                     workspacePath: workspace.map(str::to_string), workspaceFolders: Vec::new(),
-                    toolExposureMode: ToolExposureMode::FULL, extensionOwner: "test-owner".into(), executionData: Default::default(),
+                     extensionOwner: "test-owner".into(), executionData: Default::default(),
                 };
                 let request = ToolCall { name: "package_proxy".into(), parameters: [
                     ("tool_name".into(), json!(format!("super_admin:{kind}"))),
@@ -245,7 +245,7 @@ async fn super_admin_sdk_keeps_chat_directory_across_javascript_scheduling() {
                     callerName: None,
                     callerChatId: Some(chat_id.into()), callerParticipantId: None,
                     workspacePath: workspace.map(str::to_string), workspaceFolders: Vec::new(),
-                    toolExposureMode: ToolExposureMode::FULL, extensionOwner: "test-owner".into(), executionData: Default::default(),
+                     extensionOwner: "test-owner".into(), executionData: Default::default(),
                 };
                 let request = ToolCall { name: "package_proxy".into(), parameters: [
                     ("tool_name".into(), json!(format!("super_admin:{kind}"))),

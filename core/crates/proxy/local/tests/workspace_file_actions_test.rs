@@ -244,7 +244,7 @@ async fn workspace_file_actions_worker() {
                 callerName: None,
                 callerChatId: Some(chat_id.clone()), callerParticipantId: None,
                 workspacePath: Some(remote_address.clone()), workspaceFolders: vec![remote_address.clone()],
-                toolExposureMode: operit_tools::ToolExecutionManager::ToolExposureMode::FULL,
+
                 extensionOwner: "test-owner".into(), executionData: Default::default(),
             },
             handler.clone().executeTool(operit_tools::ToolExecutionManager::AITool {

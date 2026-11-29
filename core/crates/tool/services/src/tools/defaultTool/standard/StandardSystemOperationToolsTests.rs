@@ -2,7 +2,7 @@ use super::*;
 use crate::files::RemoteFileGateway::RemoteFileGateway;
 use crate::runtime_support::{RuntimeCoreNodeRouteState, RuntimeCoreNodeStatus};
 use crate::ToolExecutionManager::{
-    ToolExecutionManager, ToolExposureMode, ToolParameter, ToolRuntimeContext,
+    ToolExecutionManager, ToolParameter, ToolRuntimeContext,
 };
 use operit_host_api::{AppInstallState, AppInstallTiming, AppOperationData, HostError, HostResult};
 use operit_host_native_filesystem::PosixFileSystemHost;
@@ -131,7 +131,7 @@ fn directoryContext(path: &str) -> ToolRuntimeContext {
         callerParticipantId: None,
         workspacePath: Some(path.into()),
         workspaceFolders: vec![path.into()],
-        toolExposureMode: ToolExposureMode::FULL,
+
         extensionOwner: "main".into(),
         executionData: Default::default(),
     }

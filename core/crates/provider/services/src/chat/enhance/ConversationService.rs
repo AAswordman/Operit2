@@ -61,14 +61,6 @@ impl SummaryTriggerContext {
     }
 }
 
-/// Controls how much tool metadata is exposed in prompt history.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub enum ToolExposureMode {
-    /// Exposes the full native tool surface.
-    Full,
-    /// Exposes the command-line oriented tool surface.
-    Cli,
-}
 
 /// Inputs required to build model-ready prompt history for one chat request.
 #[derive(Clone, Debug, PartialEq)]
@@ -88,7 +80,6 @@ pub struct PrepareConversationHistoryRequest {
     pub chat_model_has_direct_video: bool,
     pub use_tool_call_api: bool,
     pub chat_model_has_direct_image: bool,
-    pub tool_exposure_mode: ToolExposureMode,
     pub prompt_metadata: BTreeMap<String, String>,
     pub user_preferences_text: String,
     pub intro_prompt: String,
@@ -585,7 +576,6 @@ impl ConversationService {
         }
         let mut summaryContent = ChatMarkupRegex::remove_meta_tags(&removeThinkingContent(content.trim()));
         let (usage, cacheWriteTokens, reasoningTokens, reportedUsage) = {
-                service.reported_token_usage(),
             let service = summaryService.lock().await;
             (
                 TokenCounts {
@@ -595,6 +585,7 @@ impl ConversationService {
                 },
                 service.cache_write_input_token_count(),
                 service.reasoning_token_count(),
+                service.reported_token_usage(),
             )
         };
         operit_util::AppLogger::AppLogger::i("ConversationService", &format!(
@@ -644,7 +635,6 @@ impl ConversationService {
                 reported.cachedInputTokens.unwrap_or(0),
             ).map_err(AiServiceError::RequestFailed)?;
         }
-                reportedUsage,
         let (estimatedCost, currency) = match summaryConfig.pricing.as_ref().and_then(|pricing| {
             reportedUsage.as_ref().and_then(|usage| usage.estimated_cost(pricing))
                 .map(|cost| (cost, operit_model::ProviderQuota::pricing_currency_code(&pricing.currency).to_string()))
@@ -654,6 +644,7 @@ impl ConversationService {
         };
         UsageStatisticsStore::new()
             .recordProviderModelRequestDetailed(UsageRequestCapture {
+                reportedUsage,
                 providerModel,
                 functionType: FunctionType::SUMMARY,
                 source: UsageRequestSource::SUMMARY_GENERATION,
@@ -742,7 +733,6 @@ impl ConversationService {
         })
         .await?;
         let completedAtMs = currentTimeMillis();
-                service.reported_token_usage(),
         let title = sanitizeConversationTitle(&removeThinkingContent(&title_content));
         let (input_tokens, cached_input_tokens, cache_write_tokens, reasoning_tokens, output_tokens, reportedUsage) = {
             let service = title_service.lock().await;
@@ -752,6 +742,7 @@ impl ConversationService {
                 service.cache_write_input_token_count(),
                 service.reasoning_token_count(),
                 service.output_token_count(),
+                service.reported_token_usage(),
             )
         };
         if let Some(reported) = &reportedUsage {
@@ -769,7 +760,6 @@ impl ConversationService {
         let outputDurationMs = firstOutputAtMs
             .map(|first| (completedAtMs - first).max(0))
             .unwrap_or(0);
-                reportedUsage,
         let (estimatedCost, currency) = match titleConfig.pricing.as_ref().and_then(|pricing| {
             reportedUsage.as_ref().and_then(|usage| usage.estimated_cost(pricing))
                 .map(|cost| (cost, operit_model::ProviderQuota::pricing_currency_code(&pricing.currency).to_string()))
@@ -779,6 +769,7 @@ impl ConversationService {
         };
         UsageStatisticsStore::new()
             .recordProviderModelRequestDetailed(UsageRequestCapture {
+                reportedUsage,
                 providerModel: provider_model,
                 functionType: FunctionType::TITLE_GENERATION,
                 source: UsageRequestSource::TITLE_GENERATION,
@@ -948,10 +939,6 @@ fn build_prepare_history_metadata(
     metadata.insert(
         "chatModelHasDirectImage".to_string(),
         request.chat_model_has_direct_image.to_string(),
-    );
-    metadata.insert(
-        "toolExposureMode".to_string(),
-        format!("{:?}", request.tool_exposure_mode),
     );
     metadata
 }

@@ -1,4 +1,4 @@
-use std::collections::{BTreeSet, HashMap};
+use std::collections::HashMap;
 use std::future::Future;
 use std::pin::Pin;
 use std::sync::Arc;
@@ -76,25 +76,6 @@ pub struct RuntimeBundledExternalSkillAsset {
     pub skillName: &'static str,
     pub path: &'static str,
     pub bytes: &'static [u8],
-}
-
-/// Cached MCP tool metadata exposed by the runtime crate.
-#[derive(Clone, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
-pub struct CachedMcpToolInfo {
-    pub name: String,
-    #[serde(default)]
-    pub description: String,
-    #[serde(rename = "inputSchema", default)]
-    pub inputSchema: String,
-    #[serde(rename = "cachedAt", default)]
-    pub cachedAt: i64,
-}
-
-/// Skill metadata needed by hidden tool catalog search.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub struct RuntimeSkillCatalogEntry {
-    pub name: String,
-    pub description: String,
 }
 
 /// Operation supported by the structured file edit interface.
@@ -480,24 +461,6 @@ pub trait ToolRuntimeSupport: Send + Sync {
     /// Selects only the exact existing canonical speech ID and propagates validation or persistence errors.
     #[allow(non_snake_case)]
     fn setCurrentTtsConfigId(&self, id: String) -> Result<String, String>;
-    /// Filters the hidden model-facing catalog using actual registered tool-prompt hooks and execution context.
-    #[allow(non_snake_case)]
-    fn filterToolCatalog<'a>(
-        &'a self,
-        entries: Vec<crate::tools::climode::CliToolModeSupport::HiddenToolCatalogEntry>,
-        context: crate::ToolExecutionManager::ToolRuntimeContext,
-    ) -> Pin<
-        Box<
-            dyn Future<
-                    Output = Result<
-                        Vec<crate::tools::climode::CliToolModeSupport::HiddenToolCatalogEntry>,
-                        String,
-                    >,
-                > + Send
-                + 'a,
-        >,
-    >;
-
     /// Reads actual tool source registries after the one initial registry load has completed.
     #[allow(non_snake_case)]
     fn readToolSourceCatalog<'a>(
@@ -526,29 +489,13 @@ pub trait ToolRuntimeSupport: Send + Sync {
     #[allow(non_snake_case)]
     fn removeEnvironmentVariable(&self, packageName: &str, key: &str) -> Result<(), String>;
 
-    /// Returns built-in and internal tool prompt categories for hidden catalog search.
+    /// Returns built-in and internal tool prompt categories for SDK discovery.
     #[allow(non_snake_case)]
     fn buildBuiltinAndInternalCategories(
         &self,
         useEnglish: bool,
         hostEnvironment: &HostEnvironmentDescriptor,
     ) -> Vec<SystemToolPromptCategory>;
-
-    /// Returns AI-visible built-in tool names for hidden catalog source labeling.
-    #[allow(non_snake_case)]
-    fn buildBuiltinToolNameSet(
-        &self,
-        useEnglish: bool,
-        hostEnvironment: &HostEnvironmentDescriptor,
-    ) -> BTreeSet<String>;
-
-    /// Returns AI-visible skill package metadata.
-    #[allow(non_snake_case)]
-    fn aiVisibleSkillPackages(&self) -> Vec<RuntimeSkillCatalogEntry>;
-
-    /// Returns cached MCP tool descriptions for a server.
-    #[allow(non_snake_case)]
-    fn cachedMcpTools(&self, serverName: &str) -> Vec<CachedMcpToolInfo>;
 
     /// Returns built-in package assets owned by the runtime.
     #[allow(non_snake_case)]

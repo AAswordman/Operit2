@@ -617,7 +617,7 @@ impl AIToolHandler {
             return;
         };
         let name = attributes.get("name").map(String::as_str);
-        let target = if matches!(name, Some("proxy" | "package_proxy")) {
+        let target = if matches!(name, Some("package_proxy")) {
             xml.children
                 .iter()
                 .find(|child| {
@@ -968,15 +968,15 @@ impl AIToolHandler {
         policy: ToolExecutionPolicy,
     ) -> Result<Vec<ToolResult>, String> {
         let context = ToolInvocationContext::capture(self.clone());
-        if matches!(policy, ToolExecutionPolicy::Ai { .. }) {
-            if let Ok(target) = request.resolveTarget(&context) {
+        if matches!(policy, ToolExecutionPolicy::Ai) {
+            if let Ok(target) = request.resolveTarget() {
                 if target.name.split_once(':').is_some() {
                     return self.executePackageInBackground(request, policy, context, target.name).await;
                 }
             }
         }
-        let batchTurn = if matches!(policy, ToolExecutionPolicy::Ai { .. })
-            && request.resolveTarget(&context).is_ok_and(|target| target.name != "package_wait") {
+        let batchTurn = if matches!(policy, ToolExecutionPolicy::Ai)
+            && request.resolveTarget().is_ok_and(|target| target.name != "package_wait") {
             ToolExecutionManager::reserveBatchTurn()
         } else { None };
         if let Some(turn) = &batchTurn { turn.wait().await; }
@@ -1000,7 +1000,7 @@ impl AIToolHandler {
     ) -> Result<Vec<ToolResult>, String> {
         use crate::PackageExecution::{waitBudget, PACKAGE_CALL_WAIT_MS};
 
-        let waitMs = if matches!(request.name.as_str(), "package_proxy" | "proxy") {
+        let waitMs = if matches!(request.name.as_str(), "package_proxy") {
             match waitBudget(request.parameters.get("timeout_ms"), PACKAGE_CALL_WAIT_MS) {
                 Ok(value) => value,
                 Err(error) => return Ok(vec![Self::failedInvocation(&request.toLegacyTool(), error)]),
@@ -1032,13 +1032,12 @@ impl AIToolHandler {
 
     /// Executes under the native caller context and dispatches lifecycle hooks only for AI requests.
     async fn executeInvocationInContext(&mut self, request: &ToolCall, policy: ToolExecutionPolicy, context: &ToolInvocationContext) -> Result<Vec<ToolResult>, String> {
-        let entryRequest = request;
-        let resolved = match request.resolveTarget(context) {
+        let resolved = match request.resolveTarget() {
             Ok(resolved) => resolved,
             Err(error) => {
                 let tool = request.toLegacyTool();
                 let result = Self::failedInvocation(&tool, format!("Invalid tool invocation: {error}"));
-                if matches!(policy, ToolExecutionPolicy::Ai { .. }) {
+                if matches!(policy, ToolExecutionPolicy::Ai) {
                     let _lifecycle = ToolInvocationLifecycle {
                         context: context.clone(),
                         tool: tool.clone(),
@@ -1052,7 +1051,7 @@ impl AIToolHandler {
         let request = &resolved;
         let legacyTool = std::sync::OnceLock::new();
         let tool = || legacyTool.get_or_init(|| request.toLegacyTool());
-        let isAiInvocation = matches!(policy, ToolExecutionPolicy::Ai { .. });
+        let isAiInvocation = matches!(policy, ToolExecutionPolicy::Ai);
         let logExecution = if isAiInvocation {
             ChainLogger::info
         } else {
@@ -1076,11 +1075,6 @@ impl AIToolHandler {
             operit_util::AppLogger::VERBOSE_LEVEL_3,
         );
         let execution = async {
-            if let ToolExecutionPolicy::Ai { exposure } = &policy {
-                if let Some(denied) = ToolExecutionManager::buildToolExposureDeniedResult(&entryRequest.toLegacyTool(), exposure.clone()) {
-                    return Ok(vec![denied]);
-                }
-            }
             // Reading admitted executions must not queue behind the package hooks being observed.
             if isAiInvocation && request.name != "package_wait" {
                 let interception = self.checkToolInterception(tool()).await?;
@@ -1941,7 +1935,7 @@ mod tests {
     use super::*;
     use operit_host_api::BundledAssetSource::BundledAssetSource;
     use crate::runtime_support::*;
-    use crate::ToolExecutionManager::{PreparedToolInvocation, ToolExposureMode, ToolRuntimeContext};
+    use crate::ToolExecutionManager::{PreparedToolInvocation, ToolRuntimeContext};
     use operit_model::ToolPrompt::SystemToolPromptCategory;
     use std::future::Future;
     use std::pin::Pin;
@@ -2009,22 +2003,6 @@ mod tests {
         /// Rejects unexpected application service access in execution pipeline tests.
     fn setCurrentTtsConfigId(&self, id: String) -> Result<String, String> { panic!("Unexpected runtime service: setCurrentTtsConfigId") }
         /// Rejects unexpected application service access in execution pipeline tests.
-    fn filterToolCatalog<'a>(
-        &'a self,
-        entries: Vec<crate::tools::climode::CliToolModeSupport::HiddenToolCatalogEntry>,
-        context: crate::ToolExecutionManager::ToolRuntimeContext,
-    ) -> Pin<
-        Box<
-            dyn Future<
-                    Output = Result<
-                        Vec<crate::tools::climode::CliToolModeSupport::HiddenToolCatalogEntry>,
-                        String,
-                    >,
-                > + Send
-                + 'a,
-        >,
-    > { panic!("Unexpected runtime service: filterToolCatalog") }
-        /// Rejects unexpected application service access in execution pipeline tests.
     fn readToolSourceCatalog<'a>(
         &'a self,
     ) -> Pin<
@@ -2050,16 +2028,6 @@ mod tests {
         useEnglish: bool,
         hostEnvironment: &HostEnvironmentDescriptor,
     ) -> Vec<SystemToolPromptCategory> { panic!("Unexpected runtime service: buildBuiltinAndInternalCategories") }
-        /// Rejects unexpected application service access in execution pipeline tests.
-    fn buildBuiltinToolNameSet(
-        &self,
-        useEnglish: bool,
-        hostEnvironment: &HostEnvironmentDescriptor,
-    ) -> BTreeSet<String> { panic!("Unexpected runtime service: buildBuiltinToolNameSet") }
-        /// Rejects unexpected application service access in execution pipeline tests.
-    fn aiVisibleSkillPackages(&self) -> Vec<RuntimeSkillCatalogEntry> { panic!("Unexpected runtime service: aiVisibleSkillPackages") }
-        /// Rejects unexpected application service access in execution pipeline tests.
-    fn cachedMcpTools(&self, serverName: &str) -> Vec<CachedMcpToolInfo> { panic!("Unexpected runtime service: cachedMcpTools") }
         /// Rejects unexpected application service access in execution pipeline tests.
     fn builtinPluginAssets(&self) -> &'static [RuntimePluginAsset] {
         self.package_assets.expect("Unexpected runtime service: builtinPluginAssets")
@@ -2681,7 +2649,7 @@ mod tests {
             callerName: None,
             callerChatId: Some("transfer-chat".into()), callerParticipantId: None,
             workspacePath: None, workspaceFolders: Vec::new(),
-            toolExposureMode: ToolExposureMode::FULL, extensionOwner: "main".into(),
+             extensionOwner: "main".into(),
             executionData: Default::default(),
         };
         assert_eq!(ToolExecutionManager::scopeToolRuntimeContext(context.clone(), async {
@@ -2702,7 +2670,7 @@ mod tests {
         let fixture = PipelineFixture::new();
         for (markup, expected) in [
             (r#"<tool name="read_file" display="forged"><param name="path">/remote/a</param></tool>"#, BuiltinToolName::ReadFile.display()),
-            (r#"<tool name="proxy"><param name="tool_name">read_file</param><param name="params">{}</param></tool>"#, BuiltinToolName::ReadFile.display()),
+
             (r#"<tool name="custom_read_file" display="forged"></tool>"#, None),
         ] {
             let mut events = MarkdownRenderEventStream::fromContent(markup.to_string());
@@ -2784,7 +2752,7 @@ mod tests {
                 &ToolCall { name: "use_package".into(), parameters: BTreeMap::from_iter([
                     ("package_name".into(), serde_json::json!("clock_probe")),
                 ]) },
-                ToolExecutionPolicy::Ai { exposure: ToolExposureMode::FULL },
+                ToolExecutionPolicy::Ai,
             ).await.unwrap();
             assert!(result[0].success, "{:?}", result[0].error);
             assert_eq!(approvals.load(Ordering::SeqCst), 0);
@@ -2817,12 +2785,12 @@ mod tests {
             for (index, request) in requests.iter().enumerate() {
                 let turn = ToolRuntimeContext {
                     callerName: None, callerChatId: Some("approval-chat".into()), callerParticipantId: None,
-                    workspacePath: None, workspaceFolders: Vec::new(), toolExposureMode: ToolExposureMode::FULL,
+                    workspacePath: None, workspaceFolders: Vec::new(),
                     extensionOwner: "config-owner".into(), executionData: Default::default(),
                 };
                 let result = ToolExecutionManager::scopeToolRuntimeContext(turn, fixture.handler.executeToolInvocation(
                     request,
-                    ToolExecutionPolicy::Ai { exposure: ToolExposureMode::FULL },
+                    ToolExecutionPolicy::Ai,
                 )).await.unwrap();
                 assert!(!result[0].success, "{}", request.name);
                 assert_eq!(result[0].error.as_deref(), Some("User denied the tool execution."));
@@ -3156,7 +3124,7 @@ mod tests {
             "integer":{"kind":"integer","value":"9223372036854775807"},"blob":{"kind":"blob","value":[0,255]}});
         let request = probeRequest(payload.clone());
         let denied = fixture.handler.executeToolInvocation(&ToolCall { name: request.qualified_tool_name(), parameters: request.parameters.clone() },
-            ToolExecutionPolicy::Ai { exposure: ToolExposureMode::FULL }).await.unwrap();
+            ToolExecutionPolicy::Ai).await.unwrap();
         assert!(!denied[0].success);
         assert_eq!(probe.calls.load(Ordering::SeqCst), 0);
         assert_eq!(approvals.load(Ordering::SeqCst), 1);
@@ -3173,7 +3141,7 @@ mod tests {
         let request = probeRequest(payload);
         let allowed = fixture.handler.executeToolInvocation(
             &ToolCall { name: request.qualified_tool_name(), parameters: request.parameters },
-            ToolExecutionPolicy::Ai { exposure: ToolExposureMode::FULL },
+            ToolExecutionPolicy::Ai,
         ).await.unwrap();
         assert!(allowed[0].success);
         assert_eq!(hooks.take(), ["requested", "intercept", "started", "result", "finished"]);
@@ -3189,7 +3157,7 @@ mod tests {
         let turn = ToolRuntimeContext {
             callerName: None,
             callerChatId: Some("summary-chat".into()), callerParticipantId: Some("opaque-participant".into()),
-            workspacePath: None, workspaceFolders: Vec::new(), toolExposureMode: ToolExposureMode::CLI,
+            workspacePath: None, workspaceFolders: Vec::new(),
             extensionOwner: "independent.configuration.provider".into(),
             executionData: serde_json::from_value(json!({"private":"provider-only"})).unwrap(),
         };
@@ -3218,7 +3186,7 @@ mod tests {
         let turn = ToolRuntimeContext {
             callerName: None,
             callerChatId: Some("direct-in-ai-turn".into()), callerParticipantId: None,
-            workspacePath: None, workspaceFolders: Vec::new(), toolExposureMode: ToolExposureMode::CLI,
+            workspacePath: None, workspaceFolders: Vec::new(),
             extensionOwner: "configuration-owner".into(), executionData: Default::default(),
         };
         let host = ToolExecutionManager::scopeToolRuntimeContext(turn.clone(), async {
@@ -3347,7 +3315,7 @@ mod tests {
             async move {
                 let turn = ToolRuntimeContext { callerName: None, callerChatId: Some(format!("chat-{index}")),
                     callerParticipantId: None, workspacePath: None, workspaceFolders: Vec::new(),
-                    toolExposureMode: ToolExposureMode::FULL, extensionOwner: format!("owner-{index}"),
+                     extensionOwner: format!("owner-{index}"),
                     executionData: Default::default() };
                 let mut request = probeRequest(json!({"index": index}));
                 if index % 3 == 0 { request.tool_name = "pipeline_other".into(); }
@@ -3484,7 +3452,7 @@ mod tests {
         }).collect::<Vec<_>>();
         let mut batch = Box::pin(ToolExecutionManager::executeInvocations(
             &invocations, &mut fixture.handler, None, Some("chat".into()), None,
-            None, Vec::new(), ToolExposureMode::FULL, "configuration-owner".into(), Default::default(),
+            None, Vec::new(), "configuration-owner".into(), Default::default(),
         ));
         for index in 0..3 {
             assert!(futures_util::poll!(&mut batch).is_pending());
@@ -3547,16 +3515,14 @@ mod tests {
         };
         let first = hostTimeout(5_000, ToolExecutionManager::executeInvocations(
             &[invocation("a0", "0"), invocation("a1", "0"), observe], &fixture.handler,
-            None, Some("shared-chat".into()), None, None, Vec::new(), ToolExposureMode::FULL,
-            "configuration-owner".into(), Default::default(),
+            None, Some("shared-chat".into()), None, None, Vec::new(), "configuration-owner".into(), Default::default(),
         )).await.expect("Foreground receipts and observations must not wait for queued work").unwrap();
         let queued: Value = serde_json::from_str(&first.results[1].result.toString()).unwrap();
         assert_eq!(queued["status"], "running");
         hostTimeout(5_000, started.notified()).await.unwrap();
         let second = hostTimeout(5_000, ToolExecutionManager::executeInvocations(
             &[invocation("b0", "20000")], &fixture.handler,
-            None, Some("shared-chat".into()), None, None, Vec::new(), ToolExposureMode::FULL,
-            "configuration-owner".into(), Default::default(),
+            None, Some("shared-chat".into()), None, None, Vec::new(), "configuration-owner".into(), Default::default(),
         )).await.unwrap().unwrap();
         assert_eq!(second.results[0].result.toString(), "b0");
         assert_eq!(*events.lock().unwrap(), ["start:a0", "start:b0", "finish:b0"]);
@@ -3568,8 +3534,7 @@ mod tests {
         };
         let finalBatch = hostTimeout(5_000, ToolExecutionManager::executeInvocations(
             &[wait], &fixture.handler,
-            None, Some("shared-chat".into()), None, None, Vec::new(), ToolExposureMode::FULL,
-            "configuration-owner".into(), Default::default(),
+            None, Some("shared-chat".into()), None, None, Vec::new(), "configuration-owner".into(), Default::default(),
         )).await.unwrap().unwrap();
         let finalReceipt: Value = serde_json::from_str(&finalBatch.results[0].result.toString()).unwrap();
         assert_eq!(finalReceipt["status"], "completed");
@@ -3687,11 +3652,9 @@ mod tests {
         let second = invocations("b");
         let batches = hostTimeout(10_000, futures_util::future::try_join(
             ToolExecutionManager::executeInvocations(&first, &fixture.handler,
-                None, Some("shared-chat".into()), None, None, Vec::new(), ToolExposureMode::FULL,
-                "configuration-owner".into(), Default::default()),
+                None, Some("shared-chat".into()), None, None, Vec::new(), "configuration-owner".into(), Default::default()),
             ToolExecutionManager::executeInvocations(&second, &fixture.handler,
-                None, Some("shared-chat".into()), None, None, Vec::new(), ToolExposureMode::FULL,
-                "configuration-owner".into(), Default::default()),
+                None, Some("shared-chat".into()), None, None, Vec::new(), "configuration-owner".into(), Default::default()),
         )).await.expect("Different batches must enter the same JS realm concurrently").unwrap();
         let mut orders = Vec::new();
         for (batch, labels) in [(batches.0, ["a0", "a1"]), (batches.1, ["b0", "b1"])] {
@@ -3720,7 +3683,7 @@ mod tests {
         fixture.handler.addToolHook(hooks.clone());
         fixture.handler.registerSharedTool("pipeline_probe".into(), Arc::new(SharedProbe::default()), ToolRegistrationVisibility::INTERNAL);
         let turn = ToolRuntimeContext { callerName: None, callerChatId: Some("chat-A".into()), callerParticipantId:None,
-            workspacePath:None,workspaceFolders:Vec::new(),toolExposureMode:ToolExposureMode::FULL,
+            workspacePath:None,workspaceFolders:Vec::new(),
             extensionOwner:"configuration-owner".into(), executionData: Default::default() };
         let a = ToolExecutionManager::scopeToolRuntimeContext(turn.clone(), async {
             ToolInvocationContext::capture(fixture.handler.clone()).withHook("outer-hook")
@@ -3774,7 +3737,7 @@ mod tests {
         }
         fixture.handler.registerSharedTool("typed_probe".into(), Arc::new(TypedProbe), ToolRegistrationVisibility::INTERNAL);
         let request = ToolCall { name:"typed_probe".into(),parameters:BTreeMap::from([("value".into(),Value::Null)]) };
-        let denied = fixture.handler.executeToolInvocation(&request, ToolExecutionPolicy::Ai { exposure:ToolExposureMode::FULL }).await.unwrap();
+        let denied = fixture.handler.executeToolInvocation(&request, ToolExecutionPolicy::Ai).await.unwrap();
         assert!(!denied[0].success);
         assert_eq!(DECODED.load(Ordering::SeqCst),1);
         assert_eq!(EXECUTED.load(Ordering::SeqCst),0);
@@ -3785,7 +3748,7 @@ mod tests {
             permissions.saveAiPermissionMode(mode).unwrap();
             permissions.clearAsyncPermissionRequester();
             let unavailable = fixture.handler.executeToolInvocation(&request,
-                ToolExecutionPolicy::Ai { exposure:ToolExposureMode::FULL }).await.unwrap();
+                ToolExecutionPolicy::Ai).await.unwrap();
             decoded += 1;
             assert!(!unavailable[0].success);
             assert_eq!(unavailable[0].error.as_deref(), Some(
@@ -3800,7 +3763,7 @@ mod tests {
                     crate::tools::ToolPermissionSystem::PermissionRequestResult::ERROR(reason.into())
                 });
                 let failed = fixture.handler.executeToolInvocation(&request,
-                    ToolExecutionPolicy::Ai { exposure:ToolExposureMode::FULL }).await.unwrap();
+                    ToolExecutionPolicy::Ai).await.unwrap();
                 decoded += 1;
                 assert!(!failed[0].success);
                 assert_eq!(failed[0].error, Some(format!("Tool approval failed: {reason}")));
@@ -3900,13 +3863,13 @@ mod tests {
         let turn = ToolRuntimeContext {
             callerName: None, callerChatId: Some("background-chat".into()), callerParticipantId: None,
             workspacePath: Some("/operitapp/workspaces/example".into()), workspaceFolders: Vec::new(),
-            toolExposureMode: ToolExposureMode::FULL, extensionOwner: "config-owner".into(), executionData: Default::default(),
+             extensionOwner: "config-owner".into(), executionData: Default::default(),
         };
         let request = ToolCall { name: "package_proxy".into(), parameters: BTreeMap::from([
             ("tool_name".into(), json!("fixture:slow")), ("params".into(), json!({})), ("timeout_ms".into(), json!(0)),
         ]) };
         let results = ToolExecutionManager::scopeToolRuntimeContext(turn.clone(), fixture.handler.executeToolInvocation(
-            &request, ToolExecutionPolicy::Ai { exposure: ToolExposureMode::FULL })).await.unwrap();
+            &request, ToolExecutionPolicy::Ai)).await.unwrap();
         let first: Value = serde_json::from_str(&results[0].result.toString()).unwrap();
         assert_eq!(first["status"], "running");
         let id = first["execution_id"].as_str().unwrap().to_string();
@@ -3915,7 +3878,7 @@ mod tests {
             ("execution_id".into(), json!(id)), ("timeout_ms".into(), json!(0)),
         ]) };
         let results = ToolExecutionManager::scopeToolRuntimeContext(turn.clone(), fixture.handler.executeToolInvocation(
-            &wait, ToolExecutionPolicy::Ai { exposure: ToolExposureMode::FULL })).await.unwrap();
+            &wait, ToolExecutionPolicy::Ai)).await.unwrap();
         let progress: Value = serde_json::from_str(&results[0].result.toString()).unwrap();
         let output = first["output"].as_array().into_iter().flatten()
             .chain(progress["output"].as_array().into_iter().flatten()).collect::<Vec<_>>();
@@ -3926,7 +3889,7 @@ mod tests {
         let completed = hostTimeout(2_000, async {
             loop {
                 let results = ToolExecutionManager::scopeToolRuntimeContext(turn.clone(), fixture.handler.executeToolInvocation(
-                    &wait, ToolExecutionPolicy::Ai { exposure: ToolExposureMode::FULL })).await.unwrap();
+                    &wait, ToolExecutionPolicy::Ai)).await.unwrap();
                 let value: Value = serde_json::from_str(&results[0].result.toString()).unwrap();
                 if value["status"] == "completed" { break value; }
             }
@@ -3952,7 +3915,7 @@ mod tests {
             ("tool_name".into(), json!("fixture:slow")), ("params".into(), json!({})),
         ]), ..request };
         let mut foreground = Box::pin(ToolExecutionManager::scopeToolRuntimeContext(turn.clone(),
-            fixture.handler.executeToolInvocation(&request, ToolExecutionPolicy::Ai { exposure: ToolExposureMode::FULL })));
+            fixture.handler.executeToolInvocation(&request, ToolExecutionPolicy::Ai)));
         tokio::select! {
             result = &mut foreground => panic!("Foreground completed before its gated task: {}", result.is_ok()),
             _ = started.notified() => {},
@@ -3963,7 +3926,7 @@ mod tests {
         let completed = hostTimeout(2_000, async {
             loop {
                 let results = ToolExecutionManager::scopeToolRuntimeContext(turn.clone(), fixture.handler.executeToolInvocation(
-                    &implicit, ToolExecutionPolicy::Ai { exposure: ToolExposureMode::FULL })).await.unwrap();
+                    &implicit, ToolExecutionPolicy::Ai)).await.unwrap();
                 let value: Value = serde_json::from_str(&results[0].result.toString()).unwrap();
                 if value["status"] == "completed" { break value; }
             }
@@ -4027,14 +3990,14 @@ mod tests {
         }));
         let turn = ToolRuntimeContext {
             callerName: None, callerChatId: Some("javascript-output-chat".into()), callerParticipantId: None,
-            workspacePath: None, workspaceFolders: Vec::new(), toolExposureMode: ToolExposureMode::FULL,
+            workspacePath: None, workspaceFolders: Vec::new(),
             extensionOwner: "config-owner".into(), executionData: Default::default(),
         };
         let proxy = ToolCall { name: "package_proxy".into(), parameters: BTreeMap::from([
             ("tool_name".into(), json!("execution_probe:run")), ("params".into(), json!({})), ("timeout_ms".into(), json!(0)),
         ]) };
         let result = ToolExecutionManager::scopeToolRuntimeContext(turn.clone(), fixture.handler.executeToolInvocation(
-            &proxy, ToolExecutionPolicy::Ai { exposure: ToolExposureMode::FULL })).await.unwrap();
+            &proxy, ToolExecutionPolicy::Ai)).await.unwrap();
         let first: Value = serde_json::from_str(&result[0].result.toString()).unwrap();
         assert_eq!(first["status"], "running");
         let id = first["execution_id"].clone();
@@ -4043,7 +4006,7 @@ mod tests {
             ("execution_id".into(), id), ("timeout_ms".into(), json!(0)),
         ]) };
         let result = ToolExecutionManager::scopeToolRuntimeContext(turn.clone(), fixture.handler.executeToolInvocation(
-            &wait, ToolExecutionPolicy::Ai { exposure: ToolExposureMode::FULL })).await.unwrap();
+            &wait, ToolExecutionPolicy::Ai)).await.unwrap();
         let progress: Value = serde_json::from_str(&result[0].result.toString()).unwrap();
         let output = first["output"].as_array().into_iter().flatten()
             .chain(progress["output"].as_array().into_iter().flatten()).collect::<Vec<_>>();
@@ -4057,7 +4020,7 @@ mod tests {
         let completed = hostTimeout(5_000, async {
             loop {
                 let result = ToolExecutionManager::scopeToolRuntimeContext(turn.clone(), fixture.handler.executeToolInvocation(
-                    &wait, ToolExecutionPolicy::Ai { exposure: ToolExposureMode::FULL })).await.unwrap();
+                    &wait, ToolExecutionPolicy::Ai)).await.unwrap();
                 let value: Value = serde_json::from_str(&result[0].result.toString()).unwrap();
                 later.extend(value["output"].as_array().into_iter().flatten().cloned());
                 if value["status"] != "running" { break value; }
@@ -4069,17 +4032,17 @@ mod tests {
         assert_eq!(serde_json::from_str::<Value>(later[0]["value"].as_str().unwrap()).unwrap(), json!({"phase":"last"}));
     }
 
-    /// Both proxy entry points preserve typed JSON objects and legacy JSON text.
+    /// Package proxy calls preserve typed JSON objects and legacy JSON text.
     #[tokio::test]
     async fn proxy_json_objects_and_legacy_text_resolve_to_identical_parameters() {
         let fixture = PipelineFixture::new();
         let expected = json!({"content": "print(\"\\d+\")\n\n", "enabled": true, "nested": {"items": [1, null]}});
-        for name in ["package_proxy", "proxy"] {
+        for name in ["package_proxy"] {
             let turn = ToolRuntimeContext {
                 callerName: None,
                 callerChatId: Some("chat".into()), callerParticipantId: None,
                 workspacePath: None, workspaceFolders: Vec::new(),
-                toolExposureMode: if name == "proxy" { ToolExposureMode::CLI } else { ToolExposureMode::FULL },
+
                 extensionOwner: "config-owner".into(), executionData: Default::default(),
             };
             for payload in [expected.clone(), Value::String(expected.to_string())] {
@@ -4087,7 +4050,7 @@ mod tests {
                     ("tool_name".into(), json!("files:write")), ("params".into(), payload),
                 ]) };
                 let resolved = ToolExecutionManager::scopeToolRuntimeContext(turn.clone(), async {
-                    request.resolveTarget(&ToolInvocationContext::capture(fixture.handler.clone()))
+                    request.resolveTarget()
                 }).await.unwrap();
                 assert_eq!(resolved.name, "files:write");
                 assert_eq!(serde_json::to_value(resolved.parameters).unwrap(), expected);
@@ -4120,18 +4083,17 @@ mod tests {
             (json!({"tool_name": "fixture:probe", "params": "command: [unfinished"}), "expected value"),
             (json!({"tool_name": "fixture:probe", "params": "[]"}), "invalid type: sequence"),
             (json!({"tool_name": "fixture:probe", "params": null}), "Proxy params must be a JSON object or its legacy text encoding"),
-            (json!({"tool_name": "proxy", "params": "{}"}), "Proxy cannot target another proxy"),
+            (json!({"tool_name": "package_proxy", "params": "{}"}), "Proxy cannot target another proxy"),
         ];
-        for name in ["package_proxy", "proxy"] {
-            let exposure = if name == "proxy" { ToolExposureMode::CLI } else { ToolExposureMode::FULL };
+        for name in ["package_proxy"] {
             let turn = ToolRuntimeContext {
                 callerName: None,
                 callerChatId: Some("chat".into()), callerParticipantId: None,
                 workspacePath: None, workspaceFolders: Vec::new(),
-                toolExposureMode: exposure.clone(), extensionOwner: "config-owner".into(),
+                extensionOwner: "config-owner".into(),
                 executionData: Default::default(),
             };
-            for policy in [ToolExecutionPolicy::Ai { exposure }, ToolExecutionPolicy::Direct] {
+            for policy in [ToolExecutionPolicy::Ai, ToolExecutionPolicy::Direct] {
                 for (parameters, expectedError) in &invalid {
                     let request = ToolCall {
                         name: name.into(),
@@ -4149,7 +4111,7 @@ mod tests {
                     assert!(error.contains(expectedError), "{error}");
                     assert_eq!(probe.calls.load(Ordering::SeqCst), calls);
                     assert_eq!(probe.accessCalls.load(Ordering::SeqCst), accessCalls);
-                    if matches!(policy, ToolExecutionPolicy::Ai { .. }) {
+                    if matches!(policy, ToolExecutionPolicy::Ai) {
                         assert_eq!(hooks.take(), ["requested", "result", "finished"]);
                     } else {
                         assert!(hooks.take().is_empty());
@@ -4167,7 +4129,7 @@ mod tests {
                     let ToolResultData::JsonResultData(data) = &results[0].result else { panic!("Expected probe result") };
                     assert_eq!(data.value["parameters"], json!({"command": "git status", "timeoutMs": "120000"}));
                     assert_eq!(probe.calls.load(Ordering::SeqCst), calls + 1);
-                    if matches!(policy, ToolExecutionPolicy::Ai { .. }) {
+                    if matches!(policy, ToolExecutionPolicy::Ai) {
                         assert_eq!(hooks.take(), ["requested", "intercept", "started", "result", "finished"]);
                     } else {
                         assert!(hooks.take().is_empty());
@@ -4189,10 +4151,7 @@ mod tests {
         let command = "python3 - <<'PY'\nimport json\nprint(json.dumps({}))\nPY";
         let malformed = format!("command: |-\n  {}", command);
         let corrected = json!({"command": command}).to_string();
-        for (name, exposure) in [
-            ("package_proxy", ToolExposureMode::FULL),
-            ("proxy", ToolExposureMode::CLI),
-        ] {
+        for name in ["package_proxy"] {
             let mut fixture = PipelineFixture::new();
             let probe = Arc::new(SharedProbe::default());
             fixture.handler.registerSharedTool(
@@ -4220,7 +4179,7 @@ mod tests {
             }).collect::<Vec<_>>();
             let batch = ToolExecutionManager::executeInvocations(
                 &invocations, &mut fixture.handler,
-                None, Some("chat".into()), None, None, Vec::new(), exposure,
+                None, Some("chat".into()), None, None, Vec::new(),
                 "config-owner".into(), Default::default(),
             ).await.expect("Malformed model parameters must not terminate the chat round");
 
@@ -4238,36 +4197,6 @@ mod tests {
             assert_eq!(probe.calls.load(Ordering::SeqCst), 1);
             assert_eq!(probe.accessCalls.load(Ordering::SeqCst), 1);
         }
-    }
-
-    /// Proves CLI aliases resolve once, with hooks and permission admission restricted to AI calls.
-    #[tokio::test]
-    async fn proxy_resolution_does_not_execute_a_second_lifecycle() {
-        let mut fixture = PipelineFixture::new();
-        let hooks = Arc::new(LifecycleProbe::default());
-        let probe = Arc::new(SharedProbe::default());
-        fixture.handler.addToolHook(hooks.clone());
-        fixture.handler.registerSharedTool("pipeline_probe".into(),probe.clone(),ToolRegistrationVisibility::PUBLIC);
-        fixture.handler.getToolPermissionSystem().setAsyncPermissionRequester(|_, _, _| async {
-            crate::tools::ToolPermissionSystem::PermissionRequestResult::DENY
-        });
-        let turn = ToolRuntimeContext { callerName: None, callerChatId:Some("chat".into()),callerParticipantId:None,
-            workspacePath:None,workspaceFolders:Vec::new(),toolExposureMode:ToolExposureMode::CLI,
-            extensionOwner:"config-owner".into(), executionData: Default::default() };
-        let request = ToolCall { name:"proxy".into(),parameters:BTreeMap::from([
-            ("tool_name".into(),Value::String("pipeline_probe".into())),("params".into(),json!({"nullable":null}))
-        ]) };
-        let denied = ToolExecutionManager::scopeToolRuntimeContext(turn.clone(), fixture.handler.executeToolInvocation(
-            &request,ToolExecutionPolicy::Ai { exposure:ToolExposureMode::CLI })).await.unwrap();
-        assert!(!denied[0].success);
-        assert_eq!(denied[0].toolName,"pipeline_probe");
-        assert_eq!(hooks.take(),["requested","intercept","permission","result","finished"]);
-        assert_eq!(probe.calls.load(Ordering::SeqCst),0);
-        let allowed = ToolExecutionManager::scopeToolRuntimeContext(turn, fixture.handler.executeToolInvocation(&request,ToolExecutionPolicy::Direct)).await.unwrap();
-        assert!(allowed[0].success);
-        assert!(hooks.take().is_empty());
-        assert_eq!(probe.calls.load(Ordering::SeqCst),1);
-        assert_eq!(probe.accessCalls.load(Ordering::SeqCst),1);
     }
 
     /// Builds a file-path access declaration for workspace boundary tests.

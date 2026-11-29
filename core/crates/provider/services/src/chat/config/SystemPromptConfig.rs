@@ -10,7 +10,6 @@ use serde_json::{json, Value};
 
 use crate::chat::config::SystemToolPrompts::SystemToolPrompts;
 use crate::chat::hooks::PromptHookRegistry::{PromptHookContext, PromptHookRegistry};
-use operit_tools::tools::climode::CliToolModeSupport::CliToolModeSupport;
 
 const TOOL_USAGE_GUIDELINES_EN: &str = r#"When calling a tool, the user will see your response, and then will automatically send the tool results back to you in a follow-up message.
 
@@ -119,11 +118,6 @@ ACTIVE_PACKAGES_SECTION
 
 AVAILABLE_TOOLS_SECTION"#;
 
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub enum ToolExposureMode {
-    FULL,
-    CLI,
-}
 
 #[derive(Clone, Debug, Default)]
 pub struct PackageInfo {
@@ -165,7 +159,6 @@ pub struct SystemPromptOptions {
     pub chat_model_has_direct_audio: bool,
     pub chat_model_has_direct_video: bool,
     pub use_tool_call_api: bool,
-    pub tool_exposure_mode: ToolExposureMode,
     pub tool_visibility: HashMap<String, bool>,
     pub enabled_packages: Vec<PackageInfo>,
     pub mcp_servers: Vec<PackageInfo>,
@@ -196,7 +189,7 @@ impl Default for SystemPromptOptions {
             chat_model_has_direct_audio: false,
             chat_model_has_direct_video: false,
             use_tool_call_api: false,
-            tool_exposure_mode: ToolExposureMode::FULL,
+
             tool_visibility: HashMap::new(),
             enabled_packages: Vec::new(),
             mcp_servers: Vec::new(),
@@ -227,8 +220,7 @@ impl SystemPromptConfig {
     #[allow(non_snake_case)]
     /// Stops prompt construction on a registered tool-policy failure.
     pub async fn getSystemPrompt(options: SystemPromptOptions) -> Result<String, String> {
-        let package_system_visible = options.tool_exposure_mode == ToolExposureMode::FULL
-            && options.enable_tools
+        let package_system_visible = options.enable_tools
             && options
                 .tool_visibility
                 .get("use_package")
@@ -292,7 +284,7 @@ impl SystemPromptConfig {
             .replace("WORKSPACE_GUIDELINES_SECTION", &workspace_guidelines);
 
         let available_tools =
-            if options.use_tool_call_api || options.tool_exposure_mode == ToolExposureMode::CLI {
+            if options.use_tool_call_api {
                 String::new()
             } else if options.use_english {
                 SystemToolPrompts::generateToolsPromptEnForHost(
@@ -327,16 +319,7 @@ impl SystemPromptConfig {
             };
 
         if options.enable_tools {
-            if options.tool_exposure_mode == ToolExposureMode::CLI {
-                prompt = prompt
-                    .replace(
-                        "TOOL_USAGE_GUIDELINES_SECTION",
-                        &build_cli_mode_prompt(options.use_english),
-                    )
-                    .replace("PACKAGE_SYSTEM_GUIDELINES_SECTION", "")
-                    .replace("ACTIVE_PACKAGES_SECTION", "")
-                    .replace("AVAILABLE_TOOLS_SECTION", "");
-            } else if options.use_tool_call_api {
+            if options.use_tool_call_api {
                 let package_guidelines = if options.use_english {
                     PACKAGE_SYSTEM_GUIDELINES_TOOL_CALL_EN
                 } else {
@@ -462,10 +445,6 @@ impl SystemPromptConfig {
             (
                 "useToolCallApi".to_string(),
                 json!(options.base.use_tool_call_api),
-            ),
-            (
-                "toolExposureMode".to_string(),
-                json!(format!("{:?}", options.base.tool_exposure_mode)),
             ),
             (
                 "toolVisibility".to_string(),
@@ -662,9 +641,6 @@ fn buildWorkspaceTerminalPathSection(
     format!("{header} (Host):\n{paths}\n- {guidance}")
 }
 
-fn build_cli_mode_prompt(use_english: bool) -> String {
-    CliToolModeSupport::buildCliModePrompt(use_english)
-}
 
 fn collapse_blank_lines(input: &str) -> String {
     let mut output = String::new();
@@ -706,17 +682,12 @@ mod tests {
     async fn builtInPromptsIncludeCharacterInstructions() {
         let intro = "You are the selected character. Reply in this character's voice.";
         for use_english in [false, true] {
-            for (use_tool_call_api, tool_exposure_mode) in [
-                (false, super::ToolExposureMode::FULL),
-                (true, super::ToolExposureMode::FULL),
-                (false, super::ToolExposureMode::CLI),
-            ] {
+            for use_tool_call_api in [false, true] {
                 let prompt = SystemPromptConfig::getSystemPromptWithCustomPrompts(
                     super::SystemPromptWithCustomOptions {
                         base: SystemPromptOptions {
                             use_english,
                             use_tool_call_api,
-                            tool_exposure_mode,
                             ..SystemPromptOptions::default()
                         },
                         custom_intro_prompt: intro.into(),
@@ -887,25 +858,23 @@ mod tests {
         }
     }
 
+    /// Retains terminal mappings across languages and tool-call protocols.
     #[tokio::test(flavor = "current_thread")]
-    async fn workspacePromptIncludesTerminalMappingsInBothLanguagesAndToolModes() {
+    async fn workspacePromptIncludesTerminalMappingsInBothLanguagesAndProtocols() {
         for use_english in [false, true] {
-            for mode in [super::ToolExposureMode::FULL, super::ToolExposureMode::CLI] {
-                for use_tool_call_api in [false, true] {
-                    let mut options = workspacePromptOptions(use_english);
-                    options.tool_exposure_mode = mode.clone();
-                    options.use_tool_call_api = use_tool_call_api;
-                    let prompt = SystemPromptConfig::getSystemPrompt(options).await.expect("Tool-prompt policies must succeed in this test");
-                    assert!(prompt.contains("`native/shell`: `.`"));
-                    assert_eq!(prompt.matches("`native/shell`: `.`").count(), 1);
-                    assert!(!prompt.contains("WORKSPACE_GUIDELINES_SECTION"));
-                    assert!(prompt.contains("/Users/test/My Projects/library"));
-                    assert!(prompt.contains(if use_english {
-                        "Each selected Host starts its sessions at `.`"
-                    } else {
-                        "所选 Host 从 `.` 启动终端"
-                    }));
-                }
+            for use_tool_call_api in [false, true] {
+                let mut options = workspacePromptOptions(use_english);
+                options.use_tool_call_api = use_tool_call_api;
+                let prompt = SystemPromptConfig::getSystemPrompt(options).await.expect("Tool-prompt policies must succeed in this test");
+                assert!(prompt.contains("`native/shell`: `.`"));
+                assert_eq!(prompt.matches("`native/shell`: `.`").count(), 1);
+                assert!(!prompt.contains("WORKSPACE_GUIDELINES_SECTION"));
+                assert!(prompt.contains("/Users/test/My Projects/library"));
+                assert!(prompt.contains(if use_english {
+                    "Each selected Host starts its sessions at `.`"
+                } else {
+                    "所选 Host 从 `.` 启动终端"
+                }));
             }
         }
     }
@@ -932,17 +901,12 @@ mod tests {
     async fn chat_file_prompt_uses_the_same_relative_base_without_attachment_searches() {
         for use_english in [false, true] {
             for workspace_path in [None, Some("/operitapp/workspaces/project".to_string())] {
-                for (use_tool_call_api, tool_exposure_mode) in [
-                    (false, super::ToolExposureMode::FULL),
-                    (true, super::ToolExposureMode::FULL),
-                    (false, super::ToolExposureMode::CLI),
-                ] {
+                for use_tool_call_api in [false, true] {
                     let prompt = SystemPromptConfig::getSystemPrompt(SystemPromptOptions {
                         use_english,
                         workspace_path: workspace_path.clone(),
                         output_path: Some("/operitapp/outputs/family".into()),
                         use_tool_call_api,
-                        tool_exposure_mode: tool_exposure_mode.clone(),
                         ..SystemPromptOptions::default()
                     }).await.expect("Tool-prompt policies must succeed in this test");
                     assert!(prompt.contains(if use_english {

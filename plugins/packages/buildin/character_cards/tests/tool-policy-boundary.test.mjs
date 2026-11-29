@@ -74,10 +74,6 @@ function violations(input) {
   if (!/scopeToolRuntimeContext\(\s*toolRuntimeContext,/.test(input.enhanced)
     || !/executionData:\s*configuration\.executionData\.clone\(\)/.test(input.enhanced)
     || !/extensionOwner:\s*configuration\.extensionOwner\.clone\(\)/.test(input.enhanced)) failures.push("scheduled turn captures resolved configuration");
-  const catalog = region(input.lifecycle, "pub async fn filterToolCatalog(", "/// Accepts only a unique subset");
-  if (!/decode_tool_prompt_policy_result\(raw\)\?/.test(catalog)
-    || !/validate_catalog_descriptors\(&descriptors,\s*&available\)\?/.test(catalog)
-    || !/if descriptor\s*!=\s*original/.test(input.lifecycle)) failures.push("hidden catalog strict immutable descriptor policy");
   return failures;
 }
 

@@ -1,5 +1,4 @@
 use operit_plugin_sdk::js_sdk::tool_types::BuiltinToolName;
-use operit_tools::tools::climode::CliToolModeSupport::{PROXY_TOOL_NAME, SEARCH_TOOL_NAME};
 use operit_util::streamnative::NativeMarkdownSplitter::{
     MarkdownNodeStable, MarkdownProcessorType,
 };
@@ -1100,7 +1099,7 @@ pub(super) fn render_tool_call_part(
     params: &[(String, String)],
     content_width: usize,
 ) -> Vec<Line<'static>> {
-    let is_strict_proxy = name == "package_proxy" || name == "proxy";
+    let is_strict_proxy = name == "package_proxy";
     let (display_name, display_params) = normalize_tool_display_for_strict_proxy(name, params);
     let display_name = display_name.trim().to_string();
     let summary = render_tool_param_summary(&display_params, if is_strict_proxy { "" } else { "" });
@@ -1200,15 +1199,14 @@ fn render_media_link_xml(content: &str, lines: &mut Vec<Line<'static>>) {
     ]));
 }
 
-/// Classifies the canonical built-in catalog exhaustively, plus CLI and historical tools.
+/// Classifies the canonical built-in catalog exhaustively, plus historical tools.
 fn tool_leading_symbol(tool_name: &str) -> &'static str {
     if tool_name.split_once(':').is_some() {
         return "→";
     }
     match tool_name {
-        SEARCH_TOOL_NAME | "search_tools" => return "⌕",
-        PROXY_TOOL_NAME
-        | "get_memory_by_title"
+        "search_tools" => return "⌕",
+        "get_memory_by_title"
         | "create_memory"
         | "update_memory"
         | "delete_memory"
@@ -1462,7 +1460,7 @@ fn normalize_tool_display_for_strict_proxy(
     tool_name: &str,
     params: &[(String, String)],
 ) -> (String, Vec<(String, String)>) {
-    if tool_name != "package_proxy" && tool_name != "proxy" {
+    if tool_name != "package_proxy" {
         return (tool_name.to_string(), params.to_vec());
     }
 
@@ -1971,12 +1969,12 @@ mod tests {
     use crate::tui::fold::TranscriptFoldState;
     use operit_util::streamnative::NativeMarkdownStreamOperators::NativeMarkdownStreamOperators;
 
-    /// JSON scripts preserve quotes, backslashes, entities, and final newlines in both proxies.
+    /// Package proxy scripts preserve quotes, backslashes, entities, and final newlines.
     #[test]
     fn proxy_json_parameters_preserve_script_text() {
         let content = "print(\"&lt;tag&gt; \\\"quoted\\\"\")  \n\n";
         let payload = serde_json::json!({"path": "/tmp/demo.py", "content": content}).to_string();
-        for name in ["package_proxy", "proxy"] {
+        for name in ["package_proxy"] {
             let escaped = payload.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;");
             let markup = format!("<param name=\"tool_name\">files:write</param><param name=\"params\">{escaped}</param>");
             let (target, params) = normalize_tool_display_for_strict_proxy(name, &extract_param_pairs(&markup));
@@ -1987,22 +1985,13 @@ mod tests {
         }
     }
 
-    /// Covers direct and proxied wait calls in both pending and completed transcript rows.
+    /// Covers wait calls in both pending and completed transcript rows.
     #[test]
     fn renders_package_wait_in_all_tool_rows() {
         let wait_params = vec![("execution_id".to_string(), "execution-test".to_string())];
-        let proxy_params = vec![
-            ("tool_name".to_string(), "package_wait".to_string()),
-            (
-                "params".to_string(),
-                serde_json::json!({"execution_id": "execution-test"}).to_string(),
-            ),
-        ];
         for (name, params) in [
             ("package_wait", &wait_params),
             ("\n package_wait \r\n", &wait_params),
-            ("proxy", &proxy_params),
-            ("package_proxy", &proxy_params),
         ] {
             let lines = render_tool_call_part(name, params, 120);
             assert_eq!(lines.len(), 1);
@@ -2019,30 +2008,17 @@ mod tests {
         }
     }
 
-    /// Ensures every canonical built-in and both CLI public tools can render tool rows.
+    /// Ensures every canonical built-in can render tool rows.
     #[test]
-    fn renders_complete_builtin_and_cli_tool_catalogs() {
-        use operit_tools::tools::climode::CliToolModeSupport::CliToolModeSupport;
-
-        let mut names = BuiltinToolName::ALL
-            .iter()
-            .map(|tool| tool.as_str().to_string())
-            .collect::<Vec<_>>();
-        for english in [true, false] {
-            names.extend(
-                CliToolModeSupport::buildCliPublicToolPrompts(english)
-                    .into_iter()
-                    .map(|tool| tool.name),
-            );
-        }
-        for name in names {
-            let lines = render_tool_call_part(&name, &[], 120);
+    fn renders_complete_builtin_tool_catalog() {
+        for tool in BuiltinToolName::ALL {
+            let name = tool.as_str();
+            let lines = render_tool_call_part(name, &[], 120);
             assert_eq!(lines.len(), 1, "{name}");
-            assert!(lines[0].to_string().contains(&name), "{name}");
-            let completed = render_merged_tool_call_result_line(&name, &[], true, 120);
+            assert!(lines[0].to_string().contains(name), "{name}");
+            let completed = render_merged_tool_call_result_line(name, &[], true, 120);
             assert!(completed.to_string().ends_with('✓'), "{name}");
         }
-        assert_eq!(tool_leading_symbol(SEARCH_TOOL_NAME), "⌕");
     }
 
     /// Verifies that a generated switch_core tool card renders successfully.

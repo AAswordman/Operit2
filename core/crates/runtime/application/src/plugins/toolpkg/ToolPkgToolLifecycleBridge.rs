@@ -6,7 +6,6 @@ use crate::plugins::toolpkg::ToolPkgHookBridgeSupport::ToolPkgBridgeRuntime;
 use operit_plugin_sdk::toolpkg::ToolPkgCommonPluginConstants::TOOLPKG_EVENT_TOOL_LIFECYCLE;
 use operit_plugin_sdk::toolpkg::ToolPkgHooks::ToolPkgToolLifecycleHookRegistration;
 use operit_plugin_sdk::toolpkg::ToolPkgParser::ToolPkgContainerRuntime;
-use operit_tools::tools::climode::CliToolModeSupport::HiddenToolCatalogEntry;
 use operit_tools::tools::packTool::RuntimePackageManager::RuntimePackageManager;
 use operit_tools::tools::AIToolHook::{AIToolHook, AIToolHookDecision};
 use operit_tools::ConversationMarkupManager::ToolResult;
@@ -360,120 +359,9 @@ fn decode_intercept_result(raw: Option<String>) -> Result<AIToolHookDecision, St
     }
 }
 
-impl ToolPkgToolLifecycleBridge {
-    /// Filters the immutable hidden catalog using the same actual registered tool-prompt compose handlers.
-    /// Filters an immutable catalog through the actual enabled tool-prompt registrations.
-    #[allow(non_snake_case)]
-    pub async fn filterToolCatalog(
-        manager: &RuntimePackageManager,
-        entries: Vec<HiddenToolCatalogEntry>,
-        context: &ToolRuntimeContext,
-    ) -> Result<Vec<HiddenToolCatalogEntry>, String> {
-        use operit_plugin_sdk::toolpkg::ToolPkgCommonPluginConstants::TOOLPKG_EVENT_TOOL_PROMPT_COMPOSE;
-        let mut available = Vec::new();
-        for (index, entry) in entries.iter().enumerate() {
-            let activation = match &entry.suggested_params_json {
-                Some(raw) => {
-                    let value: Value =
-                        serde_json::from_str(raw).map_err(|error| error.to_string())?;
-                    match value.get("package_name") {
-                        Some(Value::String(name)) => Some(name.clone()),
-                        None => None,
-                        _ => {
-                            return Err(
-                                "Catalog activation package_name must be a string".to_string()
-                            )
-                        }
-                    }
-                }
-                None => None,
-            };
-            available.push(serde_json::json!({ "catalogEntryId": index.to_string(), "name": entry.target_tool_name, "categoryName": "Hidden tool catalog", "description": entry.description, "parameters": entry.parameter_hints.join("\n"), "activationSource": activation }));
-        }
-        Self::validateExecutionContext(manager, Some(context))?;
-        let originalDescriptors = available.clone();
-        let budget = super::ToolPkgPreHookTimeout::ToolPkgPreHookTimeout::fromPreferences()?;
-        for container in manager.getEnabledToolPkgContainerRuntimes() {
-            let ownerContext =
-                Self::executionContextForOwner(manager, Some(context), &container.packageName)?;
-            for hook in container.toolPromptComposeHooks {
-                let payload = serde_json::json!({ "stage": "filter_tool_call_tools", "chatId": context.callerChatId, "availableTools": available, "metadata": { "executionContext": ownerContext } });
-                let raw = super::ToolPkgPreHookTimeout::ToolPkgPreHookTimeout::runHook(
-                    Some(&budget), manager, &container.packageName, &hook.function,
-                    TOOLPKG_EVENT_TOOL_PROMPT_COMPOSE, "filter_tool_call_tools", &hook.id,
-                    hook.functionSource.as_deref(), payload,
-                ).await?;
-                if let Some(mutation) =
-                    super::ToolPkgPromptHookBridge::decode_tool_prompt_policy_result(raw)?
-                {
-                    if let Some(items) = mutation.available_tools {
-                        let descriptors = items.into_iter().map(serde_json::to_value)
-                            .collect::<Result<Vec<Value>, _>>().map_err(|error| error.to_string())?;
-                        validate_catalog_descriptors(&descriptors, &available)?;
-                        available = descriptors;
-                    }
-                }
-            }
-        }
-        validate_catalog_descriptors(&available, &originalDescriptors)?;
-        let mut seen = std::collections::HashSet::new();
-        let mut selected = Vec::new();
-        for entry in available {
-            let id = entry
-                .get("catalogEntryId")
-                .and_then(Value::as_str)
-                .ok_or_else(|| {
-                    "Filtered tool catalog entry requires its original catalogEntryId".to_string()
-                })?;
-            let index = id.parse::<usize>().map_err(|error| error.to_string())?;
-            if index.to_string() != id || !seen.insert(index) {
-                return Err(format!("Duplicate or invalid catalogEntryId: {id}"));
-            }
-            let original = entries
-                .get(index)
-                .ok_or_else(|| format!("Unknown catalogEntryId: {id}"))?;
-            selected.push(original.clone());
-        }
-        Ok(selected)
-    }
-}
-
-/// Accepts only a unique subset of the exact descriptors passed to this policy invocation.
-fn validate_catalog_descriptors(selected: &[Value], supplied: &[Value]) -> Result<(), String> {
-    let mut seen = std::collections::HashSet::new();
-    for descriptor in selected {
-        let id = descriptor.get("catalogEntryId").and_then(Value::as_str)
-            .ok_or_else(|| "Filtered tool catalog entry requires its original catalogEntryId".to_string())?;
-        if !seen.insert(id) {
-            return Err(format!("Duplicate catalogEntryId: {id}"));
-        }
-        let original = supplied.iter().find(|entry| entry.get("catalogEntryId").and_then(Value::as_str) == Some(id))
-            .ok_or_else(|| format!("Unknown or removed catalogEntryId: {id}"))?;
-        if descriptor != original {
-            return Err(format!("Filtered catalog entry changed its registered descriptor: {id}"));
-        }
-    }
-    Ok(())
-}
-
 #[cfg(test)]
 mod interception_tests {
     use super::*;
-    /// Rejects tool descriptor mutation, duplication, and reintroducing entries removed by an earlier policy.
-    #[test]
-    fn catalog_policies_only_select_exact_supplied_descriptors() {
-        let first = serde_json::json!({"catalogEntryId":"0", "name":"read_file", "description":" exact description "});
-        let second = serde_json::json!({"catalogEntryId":"1", "name":"delete_file", "description":" exact removal "});
-        let supplied = vec![first.clone(), second.clone()];
-        assert!(validate_catalog_descriptors(&[first.clone()], &supplied).is_ok());
-        assert!(validate_catalog_descriptors(&[], &supplied).is_ok());
-        assert!(validate_catalog_descriptors(&[first.clone(), first.clone()], &supplied).is_err());
-        let mut changed = first.clone();
-        changed["description"] = Value::String("mutated".to_string());
-        assert!(validate_catalog_descriptors(&[changed], &supplied).is_err());
-        assert!(validate_catalog_descriptors(&[second], &[first]).is_err());
-    }
-
     /// Accepts the actual native void encoding without treating malformed decisions as success.
     #[test]
     fn permits_native_void_interception_results() {

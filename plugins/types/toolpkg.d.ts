@@ -1082,14 +1082,6 @@ export namespace ToolPkg {
    */
   export interface ToolPromptItem extends JsonObject {
     /**
-     * Preserves an opaque identity when filtering a host-owned hidden catalog.
-     */
-    catalogEntryId?: string;
-    /**
-     * Identifies the exact registered source selected by an activation entry.
-     */
-    activationSource?: string;
-    /**
      * Groups this tool under a model-facing category.
      */
     categoryName: string;

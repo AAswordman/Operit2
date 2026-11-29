@@ -624,13 +624,6 @@ impl ToolRuntimeSupport for TestPackageRuntimeSupport {
     fn applyThemeConfig(&self, id: String) -> Result<operit_plugin_sdk::js_sdk::theme::ThemeConfig, String> { panic!("Unexpected runtime service: applyThemeConfig") }
     fn getCurrentTtsConfigId(&self) -> Result<String, String> { panic!("Unexpected runtime service: getCurrentTtsConfigId") }
     fn setCurrentTtsConfigId(&self, id: String) -> Result<String, String> { panic!("Unexpected runtime service: setCurrentTtsConfigId") }
-    fn filterToolCatalog<'a>(
-        &'a self,
-        _entries: Vec<crate::tools::climode::CliToolModeSupport::HiddenToolCatalogEntry>,
-        _context: crate::ToolExecutionManager::ToolRuntimeContext,
-    ) -> Pin<Box<dyn Future<Output = Result<Vec<crate::tools::climode::CliToolModeSupport::HiddenToolCatalogEntry>, String>> + Send + 'a>> {
-        panic!("Unexpected runtime service: filterToolCatalog")
-    }
     fn readToolSourceCatalog<'a>(&'a self)
         -> Pin<Box<dyn Future<Output = Result<operit_plugin_sdk::js_sdk::catalog::CatalogToolSources, String>> + Send + 'a>> {
         panic!("Unexpected runtime service: readToolSourceCatalog")
@@ -639,9 +632,6 @@ impl ToolRuntimeSupport for TestPackageRuntimeSupport {
     fn writeEnvironmentVariable(&self, packageName: &str, key: &str, value: &str) -> Result<(), String> { panic!("Unexpected runtime service: writeEnvironmentVariable") }
     fn removeEnvironmentVariable(&self, packageName: &str, key: &str) -> Result<(), String> { panic!("Unexpected runtime service: removeEnvironmentVariable") }
     fn buildBuiltinAndInternalCategories(&self, useEnglish: bool, hostEnvironment: &HostEnvironmentDescriptor) -> Vec<SystemToolPromptCategory> { Vec::new() }
-    fn buildBuiltinToolNameSet(&self, useEnglish: bool, hostEnvironment: &HostEnvironmentDescriptor) -> BTreeSet<String> { BTreeSet::new() }
-    fn aiVisibleSkillPackages(&self) -> Vec<RuntimeSkillCatalogEntry> { Vec::new() }
-    fn cachedMcpTools(&self, serverName: &str) -> Vec<crate::runtime_support::CachedMcpToolInfo> { Vec::new() }
     fn builtinPluginAssets(&self) -> &'static [RuntimePluginAsset] { self.builtin }
     fn bundledExternalPluginAssets(&self) -> &'static [RuntimePluginAsset] { self.bundled }
     fn builtinSkillNames(&self) -> &'static [&'static str] { &[] }

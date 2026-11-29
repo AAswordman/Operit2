@@ -998,10 +998,6 @@ pub struct ToolPkgToolPromptParameter {
 }
 /// Describes one tool entry made available to the model.
 pub struct ToolPkgToolPromptItem {
-    /// Preserves an opaque identity when filtering a host-owned hidden catalog.
-    pub catalogEntryId: Option<String>,
-    /// Identifies the exact registered source selected by an activation entry.
-    pub activationSource: Option<String>,
     /// Preserves additional JSON properties supplied with this tool prompt item.
     pub base_json_object: ToolPkgJsonObject,
     /// Groups this tool under a model-facing category.

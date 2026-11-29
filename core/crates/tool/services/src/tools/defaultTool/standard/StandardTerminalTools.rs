@@ -861,7 +861,7 @@ mod tests {
         use operit_host_api::RuntimeStorageHost;
         use operit_host_native_storage::NativeRuntimeStorageHost;
         use operit_host_native_terminal::NativePtyTerminalHost;
-        use operit_tools::ToolExecutionManager::{ToolExposureMode, ToolParameter, ToolRuntimeContext};
+        use operit_tools::ToolExecutionManager::{ToolParameter, ToolRuntimeContext};
         let root = std::env::temp_dir().join(format!(
             "operit-terminal-directory-{}",
             uuid::Uuid::new_v4()
@@ -906,7 +906,7 @@ mod tests {
                 callerParticipantId: None,
                 workspacePath: workspace.map(str::to_string),
                 workspaceFolders: Vec::new(),
-                toolExposureMode: ToolExposureMode::FULL,
+
                 extensionOwner: "test".into(),
                 executionData: Default::default(),
             };

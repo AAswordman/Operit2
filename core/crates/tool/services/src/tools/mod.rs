@@ -27,7 +27,6 @@ pub mod ToolResultDataClasses;
 
 pub mod a2a;
 
-pub mod climode;
 
 #[path = "condition/mod.rs"]
 pub mod condition;

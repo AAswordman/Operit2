@@ -187,13 +187,13 @@ async fn device_tools_direct_calls_skip_ai_policy_and_preserve_transport_semanti
         async { operit_tools::tools::ToolPermissionSystem::PermissionRequestResult::DENY }
     });
     // The identical executors must still obey AI interception and permission policy.
-    use operit_tools::ToolExecutionManager::{ToolCall, ToolExecutionPolicy, ToolExposureMode};
+    use operit_tools::ToolExecutionManager::{ToolCall, ToolExecutionPolicy};
     let ai = |name: &str| ToolCall { name: name.into(), parameters: Default::default() };
     let blocked = handler.executeToolInvocation(&ai("blocked_probe"),
-        ToolExecutionPolicy::Ai { exposure: ToolExposureMode::FULL }).await.unwrap();
+        ToolExecutionPolicy::Ai).await.unwrap();
     assert!(blocked[0].error.as_deref().unwrap().contains("Blocked by AI hook"));
     let denied = handler.executeToolInvocation(&ai("binary_probe"),
-        ToolExecutionPolicy::Ai { exposure: ToolExposureMode::FULL }).await.unwrap();
+        ToolExecutionPolicy::Ai).await.unwrap();
     assert!(!denied[0].success);
     assert_eq!(approvals.load(Ordering::SeqCst), 1);
     assert!(hooks.calls.swap(0, Ordering::SeqCst) > 0);

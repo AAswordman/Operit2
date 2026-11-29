@@ -570,7 +570,7 @@ pub(super) fn details_summary_and_body(content: &str) -> (String, String) {
 }
 
 fn resolve_proxy_target_tool_name(tool_name: &str, content: &str) -> Option<String> {
-    if tool_name != "proxy" && tool_name != "package_proxy" {
+    if tool_name != "package_proxy" {
         return Some(tool_name.to_string());
     }
     for (name, value) in extract_param_pairs(xml_inner_body(content)) {

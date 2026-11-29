@@ -582,7 +582,7 @@ async fn run_workspace_shortcut(
     let workspace = get_workspace(application, workspaceId)?;
     let workspacePath = local_workspace_path(&workspace.primaryFolder().path)?;
     use operit_tools::ToolExecutionManager::{
-        ToolExecutionManager, ToolExposureMode, ToolRuntimeContext,
+        ToolExecutionManager, ToolRuntimeContext,
     };
     let context = ToolRuntimeContext {
         callerName: None,
@@ -590,7 +590,7 @@ async fn run_workspace_shortcut(
         callerParticipantId: None,
         workspacePath: Some(workspacePath.clone()),
         workspaceFolders: workspace.folderPaths(),
-        toolExposureMode: ToolExposureMode::CLI,
+
         extensionOwner: "core:cli".into(),
         executionData: serde_json::Map::new(),
     };
