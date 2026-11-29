@@ -30,6 +30,7 @@ export default function Workspace(ctx: ComposeDslContext): ComposeNode {
   const [messages] = ctx.useState<ReviewMessage[]>('messages', []);
   const [workspace] = ctx.useState<string | null>('workspacePath', null);
   const [locale] = ctx.useState('locale', 'zh');
+  const en = locale.startsWith('en');
   const dark = ctx.Theme.getCurrent().brightness === 'dark';
   const lastTurn = ctx.useMemo('turn-files', () => {
     if (input.files !== undefined) return input.files;
@@ -76,7 +77,7 @@ export default function Workspace(ctx: ComposeDslContext): ComposeNode {
   const previewRequest = ctx.useRef('preview-request', 0);
   const [opener, setOpener] = ctx.useState('opener', 1);
   const [refresh, setRefresh] = ctx.useState('refresh', 0);
-  const sourceNames = ['Git 变更', '分支变更', '上一轮变更'];
+  const sourceNames = en ? ['Git Changes', 'Branch Changes', 'Last Turn Changes'] : ['Git 变更', '分支变更', '上一轮变更'];
   const sources: Source[] = ['git', 'branch', 'lastTurn'];
   const green = '#FF3FB950', red = '#FFF85149';
   const divider = dark ? '#FF262626' : c.outlineVariant.copy({ alpha: 0.35 });
@@ -198,9 +199,9 @@ export default function Workspace(ctx: ComposeDslContext): ComposeNode {
     const sourceAnchor = UI.Box({ modifier: M.height(24).background(c.surface.copy({ alpha: 0.8 }), { cornerRadius: 5 }).border(1, c.outlineVariant.copy({ alpha: 0.3 }), { cornerRadius: 5 }).padding(8, 1), contentAlignment: 'center' },
       UI.Row({ verticalAlignment: 'center' }, [text({ text: sourceNames[sources.indexOf(source)], style: 'labelSmall', fontSize: 11.5, letterSpacing: 0.5, fontWeight: '600' }), UI.Spacer({ width: 2 }), UI.Icon({ name: 'arrow_drop_down', size: 15, tint: c.onSurfaceVariant })]));
     return UI.Box({ height: 32, modifier: M.padding(8, 0), contentAlignment: 'start' }, UI.ScrollArea({ axis: 'horizontal', height: 32 }, UI.Row({ modifier: M.widthIn(Math.max(0, sidebarWidth - 16)), verticalAlignment: 'center', horizontalArrangement: 'spaceBetween' }, [UI.Row({ verticalAlignment: 'center' }, [
-      UI.Tooltip({ message: pane === 'tree' ? '切换至变更文件列表' : '切换至项目工作树' }, UI.InkWell({ shape: { cornerRadius: 5 }, onClick: () => setPane(pane === 'tree' ? 'changes' : 'tree') },
+      UI.Tooltip({ message: pane === 'tree' ? (en ? 'Switch to the changed files list' : '切换至变更文件列表') : (en ? 'Switch to the project tree' : '切换至项目工作树') }, UI.InkWell({ shape: { cornerRadius: 5 }, onClick: () => setPane(pane === 'tree' ? 'changes' : 'tree') },
         UI.Box({ modifier: M.width(25).height(25).background(pane === 'tree' ? c.primary.copy({ alpha: 0.18 }) : c.surface.copy({ alpha: 0.8 }), { cornerRadius: 5 }).border(1, pane === 'tree' ? c.primary.copy({ alpha: 0.5 }) : c.outlineVariant.copy({ alpha: 0.3 }), { cornerRadius: 5 }).padding(5.5) }, UI.Svg({ source: svgTreeHierarchy, tint: pane === 'tree' ? c.primary : c.onSurfaceVariant })))), UI.Spacer({ width: 6 }),
-      menu(sourceAnchor, sourceNames, sources.indexOf(source), index => setSource(sources[index]), '切换变更对比源')]), UI.Spacer({ width: 6 }), UI.Row({ verticalAlignment: 'center' }, [stat(totals.additions, true), UI.Spacer({ width: 5 }), stat(totals.deletions, false)])
+      menu(sourceAnchor, sourceNames, sources.indexOf(source), index => setSource(sources[index]), en ? 'Switch comparison source' : '切换变更对比源')]), UI.Spacer({ width: 6 }), UI.Row({ verticalAlignment: 'center' }, [stat(totals.additions, true), UI.Spacer({ width: 5 }), stat(totals.deletions, false)])
     ])));
   }
 
@@ -273,7 +274,7 @@ export default function Workspace(ctx: ComposeDslContext): ComposeNode {
     const path = preview?.path ?? (current === null ? workspace : await filePath(current));
     if (!path) return;
     const resolved = await resolvePath(path);
-    if (index === 3) { await Tools.System.setClipboardText(resolved.nativePath); ctx.showToast(`已复制路径: ${resolved.nativePath}`); }
+    if (index === 3) { await Tools.System.setClipboardText(resolved.nativePath); ctx.showToast(en ? `Copied path: ${resolved.nativePath}` : `已复制路径: ${resolved.nativePath}`); }
     else if (index === 0) await openPath(path, 'reveal');
     else if (index === 1) await openPath(path, 'program', ['code', '-g']);
     else if (index === 2) await openPath(path, 'terminal');
@@ -294,22 +295,22 @@ export default function Workspace(ctx: ComposeDslContext): ComposeNode {
     function openerIcon(index: number, size = 14): ComposeNode {
       return index === 0 ? UI.Icon({ name: 'folder', size, tint: '#FFFFA000' }) : index === 3 ? UI.Icon({ name: 'copy', size }) : UI.Svg({ source: index === 1 ? svgVsCode : svgTerminal, width: size, height: size });
     }
-    const labels = ['文件资源管理器', 'Visual Studio Code', '终端 (Terminal)', '复制路径'];
-    const openerMenu = UI.MenuAnchor({ tooltip: '选择打开方式', itemHeight: 32,
+    const labels = en ? ['File Explorer', 'Visual Studio Code', 'Terminal', 'Copy Path'] : ['文件资源管理器', 'Visual Studio Code', '终端 (Terminal)', '复制路径'];
+    const openerMenu = UI.MenuAnchor({ tooltip: en ? 'Choose how to open' : '选择打开方式', itemHeight: 32,
       items: [{ enabled: false, height: 26 }, {}, {}, {}, { divider: true, height: 6 }, { height: 30 }],
       onSelect: index => { const chosen = index === 5 ? 3 : index - 1; if (chosen !== 3) setOpener(chosen); openTarget(chosen).catch(ctx.reportError); },
       anchor: UI.Box({ modifier: M.height(22).background(c.surface.copy({ alpha: 0.6 }), { cornerRadius: 4 }).border(1, c.outlineVariant.copy({ alpha: 0.3 }), { cornerRadius: 4 }).padding(7, 1), contentAlignment: 'center' }, UI.Row({ verticalAlignment: 'center' }, [openerIcon(opener), UI.Spacer({ width: 4 }), UI.Icon({ name: 'arrow_drop_down', size: 14, tint: c.onSurfaceVariant })])),
-    }, [text({ text: '打开方式', fontSize: 10.5, fontWeight: '700', color: '#FF9E9E9E' }), ...[0, 1, 2].map(index => UI.Row({ verticalAlignment: 'center' }, [openerIcon(index, 15), UI.Spacer({ width: 8 }), text({ text: labels[index], fontSize: 12 }), ...(opener === index ? [UI.Box({ weight: 1 }), UI.Icon({ name: 'check', size: 14 })] : [])])), UI.Spacer({ height: 0 }), UI.Row({ verticalAlignment: 'center' }, [openerIcon(3), UI.Spacer({ width: 8 }), text({ text: labels[3], fontSize: 12 })])]);
-    const layout = UI.Box({ modifier: M.height(22).background(c.surface.copy({ alpha: 0.6 }), { cornerRadius: 4 }).border(1, c.outlineVariant.copy({ alpha: 0.25 }), { cornerRadius: 4 }).padding(2.5), contentAlignment: 'center' }, UI.Row({ verticalAlignment: 'center' }, [false, true].map(value => UI.Tooltip({ message: value ? '分栏视图 (Split)' : '统一视图 (Unified)' }, UI.InkWell({ onClick: () => setSplit(value) }, UI.Box({ modifier: M.background(split === value ? c.primary.copy({ alpha: 0.15 }) : 'transparent', { cornerRadius: 3 }).padding(5, 0), contentAlignment: 'center' }, UI.Icon({ name: value ? 'vertical_split_outlined' : 'table_rows_outlined', size: 14, tint: split === value ? c.primary : c.outline })))))));
+    }, [text({ text: en ? 'Open with' : '打开方式', fontSize: 10.5, fontWeight: '700', color: '#FF9E9E9E' }), ...[0, 1, 2].map(index => UI.Row({ verticalAlignment: 'center' }, [openerIcon(index, 15), UI.Spacer({ width: 8 }), text({ text: labels[index], fontSize: 12 }), ...(opener === index ? [UI.Box({ weight: 1 }), UI.Icon({ name: 'check', size: 14 })] : [])])), UI.Spacer({ height: 0 }), UI.Row({ verticalAlignment: 'center' }, [openerIcon(3), UI.Spacer({ width: 8 }), text({ text: labels[3], fontSize: 12 })])]);
+    const layout = UI.Box({ modifier: M.height(22).background(c.surface.copy({ alpha: 0.6 }), { cornerRadius: 4 }).border(1, c.outlineVariant.copy({ alpha: 0.25 }), { cornerRadius: 4 }).padding(2.5), contentAlignment: 'center' }, UI.Row({ verticalAlignment: 'center' }, [false, true].map(value => UI.Tooltip({ message: value ? (en ? 'Split view' : '分栏视图 (Split)') : (en ? 'Unified view' : '统一视图 (Unified)') }, UI.InkWell({ onClick: () => setSplit(value) }, UI.Box({ modifier: M.background(split === value ? c.primary.copy({ alpha: 0.15 }) : 'transparent', { cornerRadius: 3 }).padding(5, 0), contentAlignment: 'center' }, UI.Icon({ name: value ? 'vertical_split_outlined' : 'table_rows_outlined', size: 14, tint: split === value ? c.primary : c.outline })))))));
     return UI.Box({ height: 30, modifier: M.background(c.surfaceContainerHighest.copy({ alpha: 0.25 })).padding(6, 0) },
       UI.ScrollArea({ axis: 'horizontal' }, UI.Row({ height: 30, width: Math.max(410, mainWidth - 12), verticalAlignment: 'center', horizontalArrangement: 'spaceBetween' }, [UI.Row({ verticalAlignment: 'center' }, [
-        navigation('view_sidebar_outlined', pane === 'closed' ? '展开文件区' : '收起文件区', () => { if (pane === 'closed') setPane(previousPane.current); else { previousPane.current = pane; setPane('closed'); } }, true, pane === 'closed' ? c.primary : c.onSurfaceVariant),
+        navigation('view_sidebar_outlined', pane === 'closed' ? (en ? 'Show file pane' : '展开文件区') : (en ? 'Hide file pane' : '收起文件区'), () => { if (pane === 'closed') setPane(previousPane.current); else { previousPane.current = pane; setPane('closed'); } }, true, pane === 'closed' ? c.primary : c.onSurfaceVariant),
         UI.VerticalDivider({ width: 8, height: 14 }),
-        navigation('arrow_back', '上一个改动 (P)', () => select(key(rows[Math.max(0, currentIndex - 1)])), rows.length > 0),
-        navigation('arrow_forward', '下一个改动 (N)', () => select(key(rows[Math.min(rows.length - 1, currentIndex + 1)])), rows.length > 0),
+        navigation('arrow_back', en ? 'Previous change (P)' : '上一个改动 (P)', () => select(key(rows[Math.max(0, currentIndex - 1)])), rows.length > 0),
+        navigation('arrow_forward', en ? 'Next change (N)' : '下一个改动 (N)', () => select(key(rows[Math.min(rows.length - 1, currentIndex + 1)])), rows.length > 0),
         UI.VerticalDivider({ width: 8, height: 14 }), openerMenu]), UI.Spacer({ width: 8 }), layout, UI.Spacer({ width: 6 }),
-        toggle(full ? 'unfold_more_outlined' : 'compress_outlined', current === null ? '请选择文件后再切换完整视图' : full ? '仅显示改动附近的行 (收起未更改区域)' : '完整展示整个文件 (展开未更改区域)', () => { setError(''); setFull(!full); }, full, current !== null), UI.Spacer({ width: 6 }),
-        toggle('wrap_text_outlined', wrap ? '关闭换行 (不换行)' : '开启换行 (自动换行)', () => setWrap(!wrap), wrap),
+        toggle(full ? 'unfold_more_outlined' : 'compress_outlined', current === null ? (en ? 'Select a file before switching to full view' : '请选择文件后再切换完整视图') : full ? (en ? 'Show only lines near changes (collapse unchanged regions)' : '仅显示改动附近的行 (收起未更改区域)') : (en ? 'Show the entire file (expand unchanged regions)' : '完整展示整个文件 (展开未更改区域)'), () => { setError(''); setFull(!full); }, full, current !== null), UI.Spacer({ width: 6 }),
+        toggle('wrap_text_outlined', wrap ? (en ? 'Disable word wrap (no wrapping)' : '关闭换行 (不换行)') : (en ? 'Enable word wrap (automatic wrapping)' : '开启换行 (自动换行)'), () => setWrap(!wrap), wrap),
       ])));
   }
 
@@ -317,7 +318,7 @@ export default function Workspace(ctx: ComposeDslContext): ComposeNode {
   function empty(message: string, failed = false): ComposeNode {
     return UI.Box({ fillMaxSize: true, contentAlignment: 'center' }, UI.Column({ horizontalAlignment: 'center' }, [
       UI.Box({ width: 32, height: 32, contentAlignment: 'center', modifier: M.border(1.2, c.outline.copy({ alpha: dark ? 0.35 : 0.5 }), { cornerRadius: 6 }) }, UI.Icon({ name: 'add', size: 16, tint: c.outline.copy({ alpha: dark ? 0.65 : 0.8 }) })),
-      UI.Spacer({ height: 12 }), text({ text: failed ? '无法加载文件变更' : '尚无文件变更', fontSize: 13, fontWeight: '600', color: c.onSurface.copy({ alpha: dark ? 0.88 : 0.92 }) }),
+      UI.Spacer({ height: 12 }), text({ text: failed ? (en ? 'Unable to load file changes' : '无法加载文件变更') : (en ? 'No file changes yet' : '尚无文件变更'), fontSize: 13, fontWeight: '600', color: c.onSurface.copy({ alpha: dark ? 0.88 : 0.92 }) }),
       UI.Spacer({ height: 4 }), text({ text: message, fontSize: 11.5, color: c.outline.copy({ alpha: dark ? 0.65 : 0.8 }) }),
     ]));
   }
@@ -368,7 +369,7 @@ export default function Workspace(ctx: ComposeDslContext): ComposeNode {
   function diffBody(file: ReviewFile): ComposeNode {
     const document = ctx.useMemo('document', () => parseDiff(file.diffContent, source === 'lastTurn'), [file.diffContent, source]);
     const items = ctx.useMemo('items', () => diffItems(document, split, fileLines, full ? null : new Set(gaps)), [document, split, fileLines, full, gaps]);
-    if (items.length === 0) return empty('没有可显示的行级变更');
+    if (items.length === 0) return empty(en ? 'No line-level changes to display' : '没有可显示的行级变更');
     const ratio = Math.min(0.85, Math.max(0.15, splitRatio));
     const columnText = ctx.useMemo('column-text', () => split ? [
       items.flatMap(entry => entry.type === 'pair' && entry.left ? [entry.left.text] : []).join('\n'),
@@ -385,7 +386,7 @@ export default function Workspace(ctx: ComposeDslContext): ComposeNode {
       return UI.InkWell({ onClick: entry.expandable ? () => expandGap(entry.newStartLine) : undefined }, UI.Row({ fillMaxWidth: true, modifier: M.padding(0, 6), verticalAlignment: 'center' }, [
         UI.Box({ weight: 1 }, line(c.outlineVariant.copy({ alpha: 0.4 }))), UI.Spacer({ width: 10 }),
         UI.Box({ modifier: M.background(c.surfaceContainerHighest.copy({ alpha: 0.7 }), { cornerRadius: 20 }).border(1, c.outlineVariant.copy({ alpha: 0.4 }), { cornerRadius: 20 }).padding(11, 4) },
-          UI.Row({ verticalAlignment: 'center' }, [UI.Icon({ name: entry.expandable ? 'unfold_more' : 'unfold_less', size: 12, tint: entry.expandable ? c.primary : c.outline }), UI.Spacer({ width: 5 }), text({ text: `${entry.count} 行未更改`, fontSize: 10.5, color: entry.expandable ? c.primary : c.outline })])),
+          UI.Row({ verticalAlignment: 'center' }, [UI.Icon({ name: entry.expandable ? 'unfold_more' : 'unfold_less', size: 12, tint: entry.expandable ? c.primary : c.outline }), UI.Spacer({ width: 5 }), text({ text: en ? `${entry.count} unchanged ${entry.count === 1 ? 'line' : 'lines'}` : `${entry.count} 行未更改`, fontSize: 10.5, color: entry.expandable ? c.primary : c.outline })])),
         UI.Spacer({ width: 10 }), UI.Box({ weight: 1 }, line(c.outlineVariant.copy({ alpha: 0.4 }))),
       ]));
     }
@@ -416,16 +417,16 @@ export default function Workspace(ctx: ComposeDslContext): ComposeNode {
     ]);
   }
 
-  const noChanges = error || (!workspace ? '项目变更将显示在此处' : source === 'git' ? '当前分支工作区无未提交的 Git 改动'
-    : source === 'branch' ? '当前分支与基准分支无差异或未检测到上游基准' : '项目变更将显示在此处');
+  const noChanges = error || (!workspace ? (en ? 'Project changes will appear here' : '项目变更将显示在此处') : source === 'git' ? (en ? 'No uncommitted Git changes in the current branch workspace' : '当前分支工作区无未提交的 Git 改动')
+    : source === 'branch' ? (en ? 'No differences from the base branch, or no upstream base was detected' : '当前分支与基准分支无差异或未检测到上游基准') : (en ? 'Project changes will appear here' : '项目变更将显示在此处'));
   const body = preview !== null ? filePreview() : effective === null ? empty(noChanges, error !== '')
     : loadingDiff ? UI.Box({ fillMaxSize: true, contentAlignment: 'center' }, UI.CircularProgressIndicator({ width: 22, height: 22, strokeWidth: 2 }))
     : error !== '' ? empty(error, true) : diffBody(effective);
   const sidebar = pane === 'tree' ? treeError !== '' ? UI.Box({ modifier: M.padding(12) }, text({ text: treeError }))
     : treeLoading ? UI.Box({ fillMaxSize: true, contentAlignment: 'center' }, UI.CircularProgressIndicator({ width: 18, height: 18, strokeWidth: 2 }))
-    : workspace === null || (tree[workspace] ?? []).length === 0 ? empty('工作区暂无目录或文件')
+    : workspace === null || (tree[workspace] ?? []).length === 0 ? empty(en ? 'No directories or files in this workspace' : '工作区暂无目录或文件')
     : UI.LazyColumn({ contentPadding: { vertical: 4 } }, treeRows(workspace))
-    : rows.length === 0 ? empty(error || ('没有匹配的改动文件'), error !== '') : UI.ScrollArea({ axis: 'horizontal', thumbVisibility: true }, UI.LazyColumn({
+    : rows.length === 0 ? empty(error || (en ? 'No matching changed files' : '没有匹配的改动文件'), error !== '') : UI.ScrollArea({ axis: 'horizontal', thumbVisibility: true }, UI.LazyColumn({
       width: visibleChanges.reduce((width, { node, depth }) => Math.max(width, 70 + depth * 14 + node.name.length * 12 + (node.kind === 'file' ? 24 + String(node.file.additions).length * 7 + String(node.file.deletions).length * 7 : 0)), sidebarWidth),
       height: Math.max(1, size.height - 80), contentPadding: { vertical: 2 },
     }, visibleChanges.map(changeRow)));
@@ -434,7 +435,7 @@ export default function Workspace(ctx: ComposeDslContext): ComposeNode {
       sidebarHeader(), line(),
       UI.Box({ modifier: M.padding(8, 6) }, UI.Box({ modifier: M.height(27).background(c.surfaceContainerHighest.copy({ alpha: 0.35 }), { cornerRadius: 4 }).border(1, c.outlineVariant.copy({ alpha: 0.28 }), { cornerRadius: 4 }).padding(1) }, UI.Row({ verticalAlignment: 'center' }, [
         UI.Box({ modifier: M.padding(7, 0, 5, 0) }, UI.Icon({ name: 'search', size: 13, tint: c.outline.copy({ alpha: 0.7 }) })),
-        UI.TextField({ weight: 1, value: query, onValueChange: setQuery, singleLine: true, cursorWidth: 1.2, cursorHeight: 13, placeholder: '筛选文件...', style: { inheritStyle: true, fontSize: 11.5, color: c.onSurface }, decoration: { isDense: true, borderless: true, contentPadding: { vertical: 5 }, hintStyle: { inheritStyle: true, fontSize: 11.5, color: c.outline.copy({ alpha: 0.5 }) } } }),
+        UI.TextField({ weight: 1, value: query, onValueChange: setQuery, singleLine: true, cursorWidth: 1.2, cursorHeight: 13, placeholder: en ? 'Filter files...' : '筛选文件...', style: { inheritStyle: true, fontSize: 11.5, color: c.onSurface }, decoration: { isDense: true, borderless: true, contentPadding: { vertical: 5 }, hintStyle: { inheritStyle: true, fontSize: 11.5, color: c.outline.copy({ alpha: 0.5 }) } } }),
         ...(query === '' ? [] : [UI.InkWell({ onClick: () => setQuery(''), shape: { cornerRadius: 3 } }, UI.Box({ modifier: M.padding(6, 4) }, UI.Icon({ name: 'close', size: 12, tint: c.outline.copy({ alpha: 0.7 }) })))]),
       ]))), line(),
       UI.Box({ weight: 1, fillMaxWidth: true }, sidebar),
