@@ -22,6 +22,8 @@ mod host;
 mod mdns;
 mod rescue;
 #[cfg(test)]
+mod gateway_bench;
+#[cfg(test)]
 mod profile_migration_acceptance_tests;
 mod tui;
 
