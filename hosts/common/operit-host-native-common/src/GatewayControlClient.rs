@@ -8,15 +8,16 @@
 
 use operit_link::{
     CoreCallRequest, CoreCallResponse, CoreEvent, CoreEventStream, CoreLinkClient, CoreLinkError,
-    CoreLinkPushSession, CoreWatchRequest, CorePushRequest, CoreValue,
+    CoreLinkPushSession, CoreLinkSharedClient, CoreWatchRequest, CorePushRequest, CoreValue,
 };
 use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
 use std::future::Future;
 use std::path::{Path, PathBuf};
 use std::pin::Pin;
 use std::sync::Arc;
 use std::time::Duration;
-use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
+use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 
 pub use super::DaemonHost::ControlStream;
 
@@ -529,4 +530,65 @@ impl CoreLinkPushSession for GatewayPushSession {
         }
         push_ack_result(response.payload.unwrap_or(serde_json::Value::Null))
     }
+}
+
+#[async_trait::async_trait(?Send)]
+impl CoreLinkSharedClient for GatewayCoreLinkClient {
+    async fn call(&self, request: CoreCallRequest) -> CoreCallResponse {
+        match self.exchange_payload("proxy-call", &request).await {
+            Ok(response) => response,
+            Err(error) => CoreCallResponse::err(
+                request.requestId,
+                CoreLinkError::new("GATEWAY_TRANSPORT", error),
+            ),
+        }
+    }
+
+    #[allow(non_snake_case)]
+    async fn watchSnapshot(
+        &self,
+        request: CoreWatchRequest,
+    ) -> Result<CoreEvent, CoreLinkError> {
+        self.exchange_payload("proxy-watch-snapshot", &request)
+            .await
+            .map_err(|error| CoreLinkError::new("GATEWAY_TRANSPORT", error))
+    }
+
+    async fn watch(&self, request: CoreWatchRequest) -> Result<CoreEventStream, CoreLinkError> {
+        let stream = self.connect_watch(&request).await?;
+        let (sender, receiver) = tokio::sync::mpsc::unbounded_channel::<CoreEvent>();
+        let (cancel_sender, cancel_receiver) = tokio::sync::watch::channel(false);
+        tokio::task::spawn(pump_gateway_watch(stream, sender, cancel_receiver));
+        Ok(CoreEventStream::new(receiver).withOnClose(move || {
+            let _ = cancel_sender.send(true);
+        }))
+    }
+
+    #[allow(non_snake_case)]
+    async fn openPush(
+        &self,
+        request: CorePushRequest,
+    ) -> Result<Box<dyn CoreLinkPushSession>, CoreLinkError> {
+        let stream = self.connect_push(&request).await?;
+        let (read_half, write_half) = tokio::io::split(stream);
+        Ok(Box::new(GatewayPushSession {
+            read_half: BufReader::new(read_half),
+            write_half,
+        }))
+    }
+}
+
+/// Derives the control endpoint for one runtime root, matching the gateway
+/// owner's path scheme (`$XDG_RUNTIME_DIR/operit2-<hash8>/control.sock`).
+pub fn gateway_control_socket_path(runtime_root: &Path) -> PathBuf {
+    let hex = format!(
+        "{:x}",
+        Sha256::digest(runtime_root.as_os_str().as_encoded_bytes())
+    );
+    std::env::var_os("XDG_RUNTIME_DIR")
+        .map(PathBuf::from)
+        .filter(|path| path.is_dir())
+        .unwrap_or_else(std::env::temp_dir)
+        .join(format!("operit2-{}", &hex[..8]))
+        .join("control.sock")
 }
