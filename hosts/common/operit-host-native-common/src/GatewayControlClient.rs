@@ -592,3 +592,37 @@ pub fn gateway_control_socket_path(runtime_root: &Path) -> PathBuf {
         .join(format!("operit2-{}", &hex[..8]))
         .join("control.sock")
 }
+
+/// Probes one control endpoint synchronously for a speaking gateway owner.
+///
+/// Used by process owners that must decide their transport before any async
+/// runtime exists. Only the protocol version exchange is performed.
+#[cfg(unix)]
+pub fn gateway_control_probe(socket_path: &Path) -> bool {
+    let probe = || -> Option<bool> {
+        use std::io::{BufRead as _, Write as _};
+
+        let mut stream = std::os::unix::net::UnixStream::connect(socket_path).ok()?;
+        stream.set_read_timeout(Some(Duration::from_secs(2))).ok()?;
+        let request = serde_json::to_string(&ControlRequest {
+            op: "protocol".to_string(),
+            argv: Vec::new(),
+            payload: None,
+        })
+        .ok()?;
+        let _ = stream.write_all(format!("{request}\n").as_bytes());
+        let mut line = String::new();
+        std::io::BufReader::new(stream).read_line(&mut line).ok()?;
+        let response: ControlResponse = serde_json::from_str(line.trim()).ok()?;
+        Some(
+            response.ok
+                && response
+                    .payload
+                    .as_ref()
+                    .and_then(|payload| payload["controlProtocol"].as_u64())
+                    .unwrap_or(0)
+                    >= 2,
+        )
+    };
+    probe().unwrap_or(false)
+}

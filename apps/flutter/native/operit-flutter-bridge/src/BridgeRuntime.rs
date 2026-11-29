@@ -19,7 +19,12 @@ use crate::PlatformRuntimeFactory::PlatformBridgeState;
 
 /// Owns one Core tree independently of the frontend's transport or operating system.
 pub struct OperitFlutterBridge {
-    pub(crate) localCore: Arc<LocalCoreProxy>,
+    /// The Core client every frontend transport dispatches against: the
+    /// in-process proxy or the identity gateway's control client.
+    pub(crate) localCore: Arc<dyn CoreLinkSharedClient + Send + Sync>,
+    /// The concrete in-process proxy when this process hosts the Core tree;
+    /// none when the bridge is a gateway client.
+    pub(crate) localCoreProxy: Option<Arc<LocalCoreProxy>>,
     pub(crate) runtimeStorageHost: Arc<dyn RuntimeStorageHost>,
     pub(crate) coreApplication: Mutex<Option<CoreApplication>>,
     pub(crate) platform: PlatformBridgeState,
@@ -28,7 +33,7 @@ pub struct OperitFlutterBridge {
 
 /// Carries an owned local call across the host scheduler boundary.
 pub(crate) struct CoreCallTask {
-    core: Arc<LocalCoreProxy>,
+    core: Arc<dyn CoreLinkSharedClient + Send + Sync>,
     request: CoreCallRequest,
 }
 
@@ -69,9 +74,38 @@ impl OperitFlutterBridge {
             ),
         );
         Ok(Self {
+            localCoreProxy: Some(localCore.clone()),
             localCore,
             runtimeStorageHost,
             coreApplication: Mutex::new(Some(coreApplication)),
+            platform: PlatformBridgeState::new(),
+            taskScheduler,
+        })
+    }
+
+    /// Starts the bridge as a client of the identity's gateway process; the
+    /// Core tree, its storage and its listeners live in the gateway only.
+    pub(crate) fn start_gateway_client(
+        client: operit_host_native_common::GatewayControlClient::GatewayCoreLinkClient,
+        context: operit_host_api::HostManager::HostManager,
+    ) -> Result<Self, String> {
+        let taskScheduler = context
+            .hostRuntimeTaskSchedulerHost
+            .clone()
+            .ok_or_else(|| "Flutter bridge requires its runtime's task scheduler host".to_string())?;
+        let runtimeStorageHost = context
+            .runtimeStorageHost
+            .clone()
+            .ok_or_else(|| "Flutter bridge requires its runtime storage host".to_string())?;
+        operit_util::AppLogger::AppLogger::i(
+            "OperitFlutterBridge",
+            "attached to the identity gateway as a control client",
+        );
+        Ok(Self {
+            localCore: Arc::new(client),
+            localCoreProxy: None,
+            runtimeStorageHost,
+            coreApplication: Mutex::new(None),
             platform: PlatformBridgeState::new(),
             taskScheduler,
         })

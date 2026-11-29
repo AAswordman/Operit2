@@ -70,6 +70,27 @@ pub(crate) fn startBridge(startup: BridgeStartup) -> Result<OperitFlutterBridge,
         .withClipboardHost(Arc::new(
             crate::FlutterOwnerCapabilities::setFlutterClipboardText,
         ));
+    // Desktop gateway attachment: when the identity's gateway owns the Core,
+    // this bridge becomes its control client instead of hosting a second Core
+    // over the same storage roots. Without a ready gateway the bridge keeps
+    // hosting in-process, preserving standalone operation.
+    #[cfg(all(
+        unix,
+        not(any(target_os = "android", target_os = "ios", target_env = "ohos"))
+    ))]
+    {
+        let socket_path =
+            operit_host_native_common::GatewayControlClient::gateway_control_socket_path(
+                &startup.runtimeRoot,
+            );
+        if operit_host_native_common::GatewayControlClient::gateway_control_probe(&socket_path) {
+            let client =
+                operit_host_native_common::GatewayControlClient::GatewayCoreLinkClient::new(
+                    socket_path,
+                );
+            return OperitFlutterBridge::start_gateway_client(client, context);
+        }
+    }
     let deviceInfo = platform::startup_device_info(&context, &startup.metadata)?;
     OperitFlutterBridge::start(
         LocalCoreProxy::new(OperitApplication::newWithContext(context)),
