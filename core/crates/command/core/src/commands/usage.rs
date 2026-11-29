@@ -1,9 +1,31 @@
 use crate::output::CoreCommandOutput;
-use operit_model::ProviderQuota::UsageResetScope;
+use operit_model::BillingMode::BillingMode;
+use operit_model::ModelConfigData::ProviderModelSummary;
+use operit_model::ProviderQuota::{pricing_currency_code, UsageResetScope};
 use operit_runtime::core::application::OperitApplication::OperitApplication;
+use operit_runtime::data::preferences::ModelConfigManager::ModelConfigManager;
 use operit_store::repository::UsageStatisticsStore::{
     TokenStatsModel, TokenUsageRecord, UsageRequestRecord, UsageStatisticsStore,
 };
+use std::collections::BTreeMap;
+
+#[derive(serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+struct UsagePricingModel {
+    #[serde(flatten)]
+    model: TokenStatsModel,
+    source: &'static str,
+    pricing_configured: bool,
+}
+
+#[derive(Default, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+struct RequestCosts {
+    requests: usize,
+    priced_requests: usize,
+    unpriced_requests: usize,
+    totals_by_currency: BTreeMap<String, f64>,
+}
 
 #[derive(serde::Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -65,9 +87,18 @@ fn parse_chat_filter(args: &[String]) -> Result<Option<&str>, String> {
 /// Prints aggregate token usage.
 fn print_summary(chat_id: Option<&str>, output: &mut CoreCommandOutput) -> Result<(), String> {
     let store = UsageStatisticsStore::new();
-    let summary = match chat_id {
-        Some(chat_id) => summarize_requests(chat_id, &store.getRequestRecordsByChat(chat_id)?),
-        None => summarize_token_records(&store.getAllTokenUsageRecords()?),
+    let (summary, costs) = match chat_id {
+        Some(chat_id) => {
+            let requests = store.getRequestRecordsByChat(chat_id)?;
+            (
+                summarize_requests(chat_id, &requests),
+                summarize_request_costs(&requests),
+            )
+        }
+        None => (
+            summarize_token_records(&store.getAllTokenUsageRecords()?),
+            summarize_request_costs(&store.getAllRequestRecords()?),
+        ),
     };
     if let Some(chat_id) = &summary.chat_id {
         output.push_stdout_line(format!("Chat: {chat_id}"));
@@ -97,8 +128,35 @@ fn print_summary(chat_id: Option<&str>, output: &mut CoreCommandOutput) -> Resul
             coverage.reported_requests, coverage.unreported_requests, coverage.incomplete_requests,
         ));
     }
-    output.setJsonStdout(serde_json::to_value(summary).map_err(|error| error.to_string())?);
+    output.push_stdout_line(format!(
+        "Recorded request costs: {} requests priced, {} without pricing",
+        costs.priced_requests, costs.unpriced_requests
+    ));
+    for (currency, cost) in &costs.totals_by_currency {
+        output.push_stdout_line(format!("Estimated cost ({currency}): {cost}"));
+    }
+    let mut value = serde_json::to_value(summary).map_err(|error| error.to_string())?;
+    value["requestCosts"] = serde_json::to_value(costs).map_err(|error| error.to_string())?;
+    output.setJsonStdout(value);
     Ok(())
+}
+
+/// Sums recorded cost snapshots by currency without repricing history or treating unknown costs as free.
+fn summarize_request_costs(records: &[UsageRequestRecord]) -> RequestCosts {
+    let mut costs = RequestCosts {
+        requests: records.len(),
+        ..RequestCosts::default()
+    };
+    for record in records {
+        let currency = record.currency.trim().to_ascii_uppercase();
+        if currency.is_empty() {
+            costs.unpriced_requests += 1;
+        } else {
+            costs.priced_requests += 1;
+            *costs.totals_by_currency.entry(currency).or_default() += record.estimatedCost;
+        }
+    }
+    costs
 }
 
 /// Aggregates the existing global ledger while retaining its nullable token semantics.
@@ -176,21 +234,85 @@ fn print_records(chat_id: Option<&str>, output: &mut CoreCommandOutput) -> Resul
     Ok(())
 }
 
-/// Prints token pricing models.
+/// Prints current resolved model pricing and separately identified imported ledger pricing.
 fn print_models(output: &mut CoreCommandOutput) -> Result<(), String> {
-    let models = UsageStatisticsStore::new()
-        .getAllTokenStatsModels()
-        .map_err(|e| e.to_string())?;
-    let values = models
+    let mut models = ModelConfigManager::default()
+        .getAllModelSummaries()
+        .map_err(|error| error.to_string())?
         .iter()
-        .map(serde_json::to_value)
-        .collect::<Result<Vec<_>, _>>()
-        .map_err(|e| e.to_string())?;
-    output.push_stdout_line(format!("Token pricing models: {}", models.len()));
-    for model in &models {
-        print_stats_model(model, output);
+        .map(configured_pricing_model)
+        .collect::<Vec<_>>();
+    for model in UsageStatisticsStore::new().getAllTokenStatsModels()? {
+        let pricing_configured = imported_pricing_configured(&model);
+        models.push(UsagePricingModel {
+            model,
+            source: "IMPORTED_LEDGER",
+            pricing_configured,
+        });
     }
-    output.setJsonStdout(serde_json::Value::Array(values));
+    print_pricing_models(&models, output)
+}
+
+/// Projects the same resolved pricing used by request settlement into the CLI ledger schema.
+fn configured_pricing_model(summary: &ProviderModelSummary) -> UsagePricingModel {
+    let pricing = summary.pricing.as_ref();
+    UsagePricingModel {
+        source: "CONFIGURED_MODEL",
+        pricing_configured: pricing.is_some(),
+        model: TokenStatsModel {
+            configId: summary.providerId.clone(),
+            provider: summary.providerTypeId.clone(),
+            model: summary.modelId.clone(),
+            billingMode: pricing.map(|p| match p.billingMode {
+                BillingMode::TOKEN => "TOKEN".to_string(),
+                BillingMode::COUNT => "COUNT".to_string(),
+            }),
+            currency: pricing.map(|p| pricing_currency_code(&p.currency).to_string()),
+            inputPricePerMillion: pricing.map(|p| p.inputPricePerMillion),
+            cachedInputPricePerMillion: pricing.and_then(|p| p.cachedInputPricePerMillion),
+            cacheWritePricePerMillion: pricing.and_then(|p| p.cacheWritePricePerMillion),
+            outputPricePerMillion: pricing.map(|p| p.outputPricePerMillion),
+            pricePerRequest: pricing.map(|p| p.pricePerRequest),
+        },
+    }
+}
+
+/// Requires a currency and the rates needed by the imported row's explicit billing mode.
+fn imported_pricing_configured(model: &TokenStatsModel) -> bool {
+    model
+        .currency
+        .as_ref()
+        .is_some_and(|currency| !currency.trim().is_empty())
+        && match model.billingMode.as_deref() {
+            Some("TOKEN") => {
+                model.inputPricePerMillion.is_some() && model.outputPricePerMillion.is_some()
+            }
+            Some("COUNT") => model.pricePerRequest.is_some(),
+            _ => false,
+        }
+}
+
+/// Emits additive pricing metadata and actionable text for missing pricing, including an empty catalog.
+fn print_pricing_models(
+    models: &[UsagePricingModel],
+    output: &mut CoreCommandOutput,
+) -> Result<(), String> {
+    output.push_stdout_line(format!("Token pricing models: {}", models.len()));
+    if models.is_empty() {
+        output.push_stdout_line("No pricing configured. Add a provider model and set model profile-set <provider-id> <model-id> pricing <json|@vfs-file>.");
+    }
+    for model in models {
+        output.push_stdout_line(format!("Source: {}", model.source));
+        if model.pricing_configured {
+            print_stats_model(&model.model, output);
+        } else {
+            output.push_stdout_line(format!(
+                "{} / {} — config: {} — pricing not configured; set model profile-set <provider-id> <model-id> pricing <json|@vfs-file>",
+                model.model.provider, model.model.model, model.model.configId
+            ));
+        }
+    }
+    output.setJsonStdout(serde_json::to_value(models).map_err(|error| error.to_string())?);
     Ok(())
 }
 
@@ -278,6 +400,142 @@ fn print_usage_usage(output: &mut CoreCommandOutput) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use operit_model::ModelConfigData::{
+        ModelCapabilities, ModelContextSpec, ModelPricing, PricingCurrency,
+    };
+    use operit_model::ModelThinking::ModelThinkingSpec;
+
+    /// Builds two independent provider identities for testing resolved pricing projections.
+    fn model_summary(provider_id: &str, pricing: Option<ModelPricing>) -> ProviderModelSummary {
+        ProviderModelSummary {
+            providerId: provider_id.into(),
+            providerName: "Gateway".into(),
+            providerTypeId: "OPENAI".into(),
+            endpoint: "https://example.test".into(),
+            modelId: "group/deepseek-flash".into(),
+            pricing,
+            capabilities: ModelCapabilities::default(),
+            context: ModelContextSpec::default(),
+            thinking: ModelThinkingSpec::default(),
+        }
+    }
+
+    /// Keeps token rates, cache rates, currency, and provider identity aligned with resolved configuration.
+    #[test]
+    fn configured_pricing_projects_resolved_rates_without_an_import() {
+        let mut pricing = ModelPricing::token(2.0, Some(0.5), 4.0, PricingCurrency::USD);
+        pricing.cacheWritePricePerMillion = Some(3.0);
+        let first = configured_pricing_model(&model_summary("gateway-a", Some(pricing.clone())));
+        pricing.inputPricePerMillion = 9.0;
+        let second = configured_pricing_model(&model_summary("gateway-b", Some(pricing)));
+        let value = serde_json::to_value(first).unwrap();
+        assert_eq!(value["source"], "CONFIGURED_MODEL");
+        assert_eq!(value["pricingConfigured"], true);
+        assert_eq!(value["configId"], "gateway-a");
+        assert_eq!(value["provider"], "OPENAI");
+        assert_eq!(value["model"], "group/deepseek-flash");
+        assert_eq!(value["billingMode"], "TOKEN");
+        assert_eq!(value["currency"], "USD");
+        assert_eq!(value["inputPricePerMillion"], 2.0);
+        assert_eq!(value["cachedInputPricePerMillion"], 0.5);
+        assert_eq!(value["cacheWritePricePerMillion"], 3.0);
+        assert_eq!(value["outputPricePerMillion"], 4.0);
+        assert_eq!(second.model.configId, "gateway-b");
+        assert_eq!(second.model.inputPricePerMillion, Some(9.0));
+    }
+
+    /// Distinguishes explicit zero-cost per-request pricing from a model with no pricing.
+    #[test]
+    fn zero_price_count_billing_and_missing_pricing_remain_distinct() {
+        let mut pricing = ModelPricing::token(0.0, None, 0.0, PricingCurrency::CNY);
+        pricing.billingMode = BillingMode::COUNT;
+        let priced = configured_pricing_model(&model_summary("gateway-a", Some(pricing)));
+        assert!(priced.pricing_configured);
+        assert_eq!(priced.model.billingMode.as_deref(), Some("COUNT"));
+        assert_eq!(priced.model.pricePerRequest, Some(0.0));
+        assert_eq!(priced.model.currency.as_deref(), Some("CNY"));
+
+        let missing = configured_pricing_model(&model_summary("gateway-b", None));
+        let mut output = CoreCommandOutput::new();
+        print_pricing_models(&[missing], &mut output).unwrap();
+        assert!(output.stdout.contains("pricing not configured"));
+        output.setJsonMode(true);
+        output.finalizeJson().unwrap();
+        let values: serde_json::Value = serde_json::from_str(&output.stdout).unwrap();
+        assert_eq!(values[0]["pricingConfigured"], false);
+        assert!(values[0]["billingMode"].is_null());
+        assert!(values[0]["currency"].is_null());
+        assert!(values[0]["inputPricePerMillion"].is_null());
+    }
+
+    /// Gives empty installations an actionable human-readable hint while retaining the JSON array contract.
+    #[test]
+    fn empty_model_list_explains_missing_pricing() {
+        let mut output = CoreCommandOutput::new();
+        print_pricing_models(&[], &mut output).unwrap();
+        assert!(output.stdout.contains("No pricing configured"));
+        assert!(output.stdout.contains("profile-set"));
+        output.setJsonMode(true);
+        output.finalizeJson().unwrap();
+        assert_eq!(output.stdout, "[]");
+    }
+
+    /// Keeps currencies separate, includes captured partial costs, and reports unknown estimates explicitly.
+    #[test]
+    fn cost_summary_separates_currencies_and_unpriced_requests() {
+        let mut usd = request(100, 40, 20, "CHAT_RESPONSE", "COMPLETED");
+        usd.currency = "USD".into();
+        usd.estimatedCost = 0.25;
+        let mut partial = request(30, 5, 4, "TOOL_RESULT_RESPONSE", "CANCELLED");
+        partial.currency = "usd".into();
+        partial.estimatedCost = 0.125;
+        let mut cny = usd.clone();
+        cny.currency = "CNY".into();
+        cny.estimatedCost = 2.0;
+        let mut free = usd.clone();
+        free.estimatedCost = 0.0;
+        let unknown = request(50, 0, 10, "CHAT_RESPONSE", "COMPLETED");
+        let costs = summarize_request_costs(&[usd, partial, cny, free, unknown]);
+        assert_eq!(
+            serde_json::to_value(costs).unwrap(),
+            serde_json::json!({
+                "requests": 5, "pricedRequests": 4, "unpricedRequests": 1,
+                "totalsByCurrency": {"USD": 0.375, "CNY": 2.0},
+            })
+        );
+        assert_eq!(
+            serde_json::to_value(summarize_request_costs(&[])).unwrap(),
+            serde_json::json!({
+                "requests": 0, "pricedRequests": 0, "unpricedRequests": 0,
+                "totalsByCurrency": {},
+            })
+        );
+    }
+
+    /// Retains imported historical identities and marks incomplete rates as unconfigured.
+    #[test]
+    fn imported_prices_keep_their_provenance() {
+        let mut model = configured_pricing_model(&model_summary("imported", None)).model;
+        model.billingMode = Some("COUNT".into());
+        model.currency = Some("USD".into());
+        assert!(!imported_pricing_configured(&model));
+        model.pricePerRequest = Some(0.0);
+        assert!(imported_pricing_configured(&model));
+        let imported = UsagePricingModel {
+            model,
+            source: "IMPORTED_LEDGER",
+            pricing_configured: true,
+        };
+        let mut output = CoreCommandOutput::new();
+        output.setJsonMode(true);
+        print_pricing_models(&[imported], &mut output).unwrap();
+        output.finalizeJson().unwrap();
+        let values: serde_json::Value = serde_json::from_str(&output.stdout).unwrap();
+        assert_eq!(values[0]["source"], "IMPORTED_LEDGER");
+        assert_eq!(values[0]["configId"], "imported");
+        assert_eq!(values[0]["pricePerRequest"], 0.0);
+    }
+
     /// Builds captured request fixtures with explicit chat, source, status, and token accounting.
     fn request(
         input: i64,

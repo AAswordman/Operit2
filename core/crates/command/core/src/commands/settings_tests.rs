@@ -698,6 +698,82 @@ async fn exercise_model_options(app: &mut OperitApplication, root: &std::path::P
             .unwrap()["pricing"]["inputPricePerMillion"],
         1.0
     );
+    let prices = execute(app, &["usage", "models"]).await.unwrap();
+    let configured = prices
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|entry| {
+            entry["source"] == "CONFIGURED_MODEL"
+                && entry["configId"] == provider
+                && entry["model"] == model
+        })
+        .unwrap();
+    assert_eq!(configured["pricingConfigured"], true);
+    assert_eq!(configured["inputPricePerMillion"], 1.0);
+    assert_eq!(configured["outputPricePerMillion"], 2.0);
+    assert_eq!(configured["currency"], "USD");
+    let mut updated_pricing = pricing.clone();
+    updated_pricing["inputPricePerMillion"] = json!(7.0);
+    execute(
+        app,
+        &[
+            "model",
+            "profile-set",
+            provider,
+            model,
+            "pricing",
+            &updated_pricing.to_string(),
+        ],
+    )
+    .await
+    .unwrap();
+    let prices = execute(app, &["usage", "models"]).await.unwrap();
+    let configured = prices
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|entry| {
+            entry["source"] == "CONFIGURED_MODEL"
+                && entry["configId"] == provider
+                && entry["model"] == model
+        })
+        .unwrap();
+    assert_eq!(configured["inputPricePerMillion"], 7.0);
+    let resolved =
+        operit_runtime::data::preferences::ModelConfigManager::ModelConfigManager::default()
+            .getResolvedModelConfig(provider, model)
+            .unwrap();
+    let rate = resolved.pricing.as_ref().unwrap();
+    let cost = operit_model::ProviderQuota::calculate_model_cost(rate, 1_000_000, 0, 0, 1_000_000);
+    operit_store::repository::UsageStatisticsStore::UsageStatisticsStore::new()
+        .recordProviderModelRequestDetailed(
+            serde_json::from_value(json!({
+                "providerModel": resolved.providerModelLabel(), "providerId": provider,
+                "functionType": "CHAT", "source": "CHAT_RESPONSE", "chatId": "cli-pricing-regression",
+                "inputTokens": 1_000_000, "outputTokens": 1_000_000,
+                "reportedUsage": {
+                    "uncachedInputTokens": 1_000_000, "cachedInputTokens": 0,
+                    "totalInputTokens": 1_000_000, "outputTokens": 1_000_000,
+                    "reasoningIncludedInOutput": true,
+                },
+                "estimatedCost": cost, "currency": operit_model::ProviderQuota::pricing_currency_code(&rate.currency),
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+    let summary = execute(
+        app,
+        &["usage", "summary", "--chat", "cli-pricing-regression"],
+    )
+    .await
+    .unwrap();
+    assert_eq!(summary["requestCosts"]["requests"], 1);
+    assert_eq!(summary["requestCosts"]["pricedRequests"], 1);
+    assert_eq!(summary["requestCosts"]["totalsByCurrency"]["USD"], 9.0);
+    assert_eq!(summary["totalInputTokens"], 1_000_000);
+    let global = execute(app, &["usage", "summary"]).await.unwrap();
+    assert_eq!(global["requestCosts"]["totalsByCurrency"]["USD"], 9.0);
     execute(
         app,
         &["model", "profile-set", provider, model, "pricing", "null"],
@@ -708,6 +784,15 @@ async fn exercise_model_options(app: &mut OperitApplication, root: &std::path::P
         .await
         .unwrap()["pricingOverride"]
         .is_null());
+    assert_eq!(
+        execute(
+            app,
+            &["usage", "summary", "--chat", "cli-pricing-regression"]
+        )
+        .await
+        .unwrap()["requestCosts"],
+        summary["requestCosts"]
+    );
 
     for (field, value) in [
         ("name", "CLI renamed"),
