@@ -280,6 +280,9 @@ pub(super) struct OperitTui {
     clipboard: Option<arboard::Clipboard>,
     /// Rendered status row; a click there copies the full status message.
     pub(super) footer_area: Rect,
+    /// Effective wrap width the renderer last used for the input text
+    /// (scrollbar strip included), so cursor movement wraps identically.
+    pub(super) input_wrap_width: usize,
     pub(super) scrollbar_hovered: bool,
     pub(super) scrollbar_pressed: bool,
     pub(super) scrollbar_dragging: bool,
@@ -1494,6 +1497,7 @@ impl OperitTui {
             popup_copy_rows: Vec::new(),
             clipboard: None,
             footer_area: Rect::ZERO,
+            input_wrap_width: 0,
             scrollbar_hovered: false,
             scrollbar_pressed: false,
             scrollbar_dragging: false,
@@ -2118,7 +2122,13 @@ impl OperitTui {
                         area,
                         &self.popup_copy_rows,
                     ) {
-                        Some(position) => self.popup_selection.end(position),
+                        Some(position) => {
+                            self.popup_selection.end(position);
+                            // A finished drag is a copy gesture: release
+                            // copies without a key chord, and the highlight
+                            // stays until the next click.
+                            self.copy_popup_selection();
+                        }
                         None => self.popup_selection.clear(),
                     }
                     return Ok(());
@@ -2247,6 +2257,10 @@ impl OperitTui {
                         return Ok(());
                     }
                     self.transcript_selection.end(position);
+                    // A finished drag is a copy gesture: release copies
+                    // without a key chord (plain Ctrl+C now clears the input
+                    // / quits). Clicks and fold toggles skip this.
+                    self.copy_transcript_selection();
                 }
             }
             MouseEventKind::Moved => self.update_scrollbar_hover(mouse.column, mouse.row),
@@ -2400,9 +2414,12 @@ impl OperitTui {
             return Ok(());
         }
 
-        // Popup selection copies win over popup key routing.
+        // Ctrl+Shift-C copies the active selection (popup first, then the
+        // transcript when no overlay is up); plain Ctrl+C is reserved for
+        // clear-input / quit below.
         if matches!(key.code, KeyCode::Char('c'))
             && key.modifiers.contains(KeyModifiers::CONTROL)
+            && key.modifiers.contains(KeyModifiers::SHIFT)
             && self.copy_popup_selection()
         {
             return Ok(());
@@ -2416,17 +2433,27 @@ impl OperitTui {
 
         if matches!(key.code, KeyCode::Char('c'))
             && key.modifiers.contains(KeyModifiers::CONTROL)
+            && key.modifiers.contains(KeyModifiers::SHIFT)
             && self.copy_transcript_selection()
         {
             return Ok(());
         }
 
+        // Plain Ctrl+C clears the input box and arms quit; a second press
+        // before any other key exits. Copying happens on selection release
+        // (and Ctrl+Shift-C), so the muscle memory never kills the session
+        // while a selection is on screen.
         if matches!(key.code, KeyCode::Char('c')) && key.modifiers == KeyModifiers::CONTROL {
             if self.ctrl_c_pending {
                 self.should_quit = true;
             } else {
                 self.ctrl_c_pending = true;
-                self.status_message = self.text().ctrl_c_again_to_quit().to_string();
+                if !self.input.is_empty() {
+                    self.clear_input_buffer();
+                    self.status_message = self.text().ctrl_c_input_cleared().to_string();
+                } else {
+                    self.status_message = self.text().ctrl_c_again_to_quit().to_string();
+                }
             }
             return Ok(());
         }

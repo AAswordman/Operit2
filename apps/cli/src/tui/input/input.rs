@@ -13,7 +13,9 @@ use super::commands::{
     complete_command_input, ghost_hint, matching_command_specs, value_suggestions,
     ValueContext, TuiCommandSuggestion,
 };
-use super::helpers::{char_to_byte_index, display_width, wrap_approx_lines};
+use super::helpers::{
+    char_display_width, char_to_byte_index, display_width, wrap_approx_lines, wrap_visual_ranges,
+};
 
 const PASTE_ATTACHMENT_CHAR_THRESHOLD: usize = 2_048;
 const PASTE_ATTACHMENT_LINE_THRESHOLD: usize = 8;
@@ -120,9 +122,17 @@ impl OperitTui {
             (KeyCode::Tab, _) if self.has_command_suggestions() => {
                 self.complete_selected_command();
             }
-            // A recall in progress keeps the arrow keys on history: a recalled
-            // slash command opens the suggestion list, and stepping through
-            // history must not be swallowed by it.
+            // History recall lives on Shift+Up/Down so the plain arrows stay
+            // cursor keys, matching every GUI editor's input box.
+            (KeyCode::Up, modifiers) if modifiers.contains(KeyModifiers::SHIFT) => {
+                self.recall_previous_input();
+            }
+            (KeyCode::Down, modifiers) if modifiers.contains(KeyModifiers::SHIFT) => {
+                self.recall_next_input();
+            }
+            // A recall in progress keeps the plain arrows off the suggestion
+            // list: a recalled slash command opens the list, but the user
+            // asked for those keys to move the cursor, not re-select it.
             (KeyCode::Up, _)
                 if self.has_command_suggestions() && !self.input_history.is_browsing() =>
             {
@@ -133,8 +143,8 @@ impl OperitTui {
             {
                 self.move_command_selection_down();
             }
-            (KeyCode::Up, _) => self.recall_previous_input(),
-            (KeyCode::Down, _) => self.recall_next_input(),
+            (KeyCode::Up, _) => self.move_cursor_up(),
+            (KeyCode::Down, _) => self.move_cursor_down(),
             (KeyCode::Enter, KeyModifiers::NONE) => {
                 // Enter is reserved for submission; completion belongs to
                 // Tab (with Up/Down selecting the candidate).
@@ -144,7 +154,16 @@ impl OperitTui {
             // it terminals cannot distinguish the combo from plain Enter.
             (KeyCode::Enter, KeyModifiers::SHIFT) => self.insert_char('\n'),
             (KeyCode::Char('j'), KeyModifiers::CONTROL) => self.insert_char('\n'),
-            (KeyCode::Char('v'), KeyModifiers::CONTROL) => {
+            // Text paste is the terminal's own bracketed paste (Ctrl+Shift-V
+            // in common emulators). Plain Ctrl+V deliberately does nothing:
+            // over SSH it always failed with a clipboard error, and the
+            // muscle memory expects Ctrl+Shift-V anyway. The clipboard image
+            // attach moves to Ctrl+Shift+V, which keyboards that forward the
+            // combo (kitty protocol, extended keys) still deliver.
+            (KeyCode::Char('v'), modifiers)
+                if modifiers.contains(KeyModifiers::CONTROL)
+                    && modifiers.contains(KeyModifiers::SHIFT) =>
+            {
                 self.attach_clipboard_image().await?;
             }
             (KeyCode::Backspace, _) => self.delete_before_cursor(),
@@ -404,6 +423,36 @@ impl OperitTui {
         }
     }
 
+    /// Moves the input cursor one visual row up, keeping the display column;
+    /// soft wraps count as rows. The first row is sticky.
+    fn move_cursor_up(&mut self) {
+        self.input_cursor = move_cursor_vertical_index(
+            &self.input,
+            self.input_cursor,
+            self.input_wrap_width,
+            false,
+        );
+    }
+
+    /// Moves the input cursor one visual row down, keeping the display
+    /// column; soft wraps count as rows. The last row is sticky.
+    fn move_cursor_down(&mut self) {
+        self.input_cursor = move_cursor_vertical_index(
+            &self.input,
+            self.input_cursor,
+            self.input_wrap_width,
+            true,
+        );
+    }
+
+    /// Clears the input box: text, cursor and command-completion state
+    /// reset; the submitted-input history stays untouched.
+    pub(super) fn clear_input_buffer(&mut self) {
+        self.input.clear();
+        self.input_cursor = 0;
+        self.autocomplete_index = 0;
+    }
+
     /// Moves the input cursor to the start of the buffer.
     fn move_cursor_home(&mut self) {
         self.input_cursor = 0;
@@ -659,6 +708,51 @@ struct AttachmentTokenRange {
     kind: QueuedAttachmentTokenKind,
 }
 
+/// Moves `cursor` one visual row up or down through `text` wrapped at
+/// `width` cells (soft wraps count as rows), keeping the display column; a
+/// wide char straddling the column takes the cursor onto it. The top and
+/// bottom rows are sticky. Uses the same wrap helpers as the renderer so
+/// movement and rendering agree on what a row is.
+fn move_cursor_vertical_index(text: &str, cursor: usize, width: usize, down: bool) -> usize {
+    let width = width.max(1);
+    let rows = wrap_visual_ranges(text, width);
+    let prefix = text.chars().take(cursor).collect::<String>();
+    let prefix_rows = wrap_approx_lines(&prefix, width);
+    let row = prefix_rows.len().saturating_sub(1);
+    let column = prefix_rows
+        .last()
+        .map(|line| display_width(line))
+        .unwrap_or(0);
+    let target = if down {
+        row + 1
+    } else {
+        match row.checked_sub(1) {
+            Some(target) => target,
+            None => return cursor,
+        }
+    };
+    let Some(&(start, end)) = rows.get(target) else {
+        return cursor;
+    };
+    char_index_for_column(text, start, end, column)
+}
+
+/// Finds the char index within the visual row `[start, end)` carrying
+/// `column` display cells — the first char whose cell span covers the
+/// column, so the cursor boundary lands exactly there; past the row end
+/// resolves to the row end.
+fn char_index_for_column(text: &str, start: usize, end: usize, column: usize) -> usize {
+    let mut width = 0usize;
+    for (offset, ch) in text.chars().skip(start).take(end - start).enumerate() {
+        let char_width = char_display_width(ch);
+        if width + char_width > column {
+            return start + offset;
+        }
+        width += char_width;
+    }
+    end
+}
+
 /// Returns whether pasted text should become a virtual text attachment.
 fn is_large_paste(text: &str) -> bool {
     text.chars().count() >= PASTE_ATTACHMENT_CHAR_THRESHOLD
@@ -790,5 +884,46 @@ mod tests {
         assert_eq!(history.previous("draft"), Some("two".to_string()));
         history.record("two");
         assert!(!history.is_browsing());
+    }
+
+    /// Vertical arrows cross real newlines keeping the display column, and
+    /// the top and bottom rows are sticky.
+    #[test]
+    fn vertical_arrows_cross_real_lines_keeping_the_column() {
+        //        0123 456789
+        let text = "ab\ncd中文";
+        let end = text.chars().count();
+        // Up from the second row lands on the first row's boundary at the
+        // same column (clamped to that row's width); the clamped column is
+        // what a following Down keeps.
+        assert_eq!(move_cursor_vertical_index(text, end, 20, false), 2);
+        assert_eq!(move_cursor_vertical_index(text, 2, 20, false), 2, "top row");
+        assert_eq!(move_cursor_vertical_index(text, 2, 20, true), 5);
+        assert_eq!(
+            move_cursor_vertical_index(text, end, 20, true),
+            end,
+            "bottom row"
+        );
+    }
+
+    /// Soft wraps count as rows: moving up/down crosses wrapped halves of
+    /// one physical line and preserves the display column.
+    #[test]
+    fn vertical_arrows_follow_soft_wraps() {
+        let text = "abcdefgh";
+        // Wrapped at width 4: rows "abcd" and "efgh".
+        assert_eq!(move_cursor_vertical_index(text, 6, 4, false), 2);
+        assert_eq!(move_cursor_vertical_index(text, 2, 4, true), 6);
+    }
+
+    /// CJK columns map through double-width cells: a column that lands
+    /// between a wide char and its neighbor keeps the cursor boundary there.
+    #[test]
+    fn vertical_arrows_keep_cjk_columns() {
+        let text = "中文\nab";
+        let end = text.chars().count();
+        // Column 2 on the "ab" row is the boundary between 中 and 文.
+        assert_eq!(move_cursor_vertical_index(text, end, 10, false), 1);
+        assert_eq!(move_cursor_vertical_index(text, 1, 10, true), end);
     }
 }

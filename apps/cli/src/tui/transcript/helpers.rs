@@ -953,6 +953,50 @@ pub(super) fn wrap_approx_lines(text: &str, width: usize) -> Vec<String> {
     lines
 }
 
+/// Visual rows of `text` at `width` as `(char_start, char_end)` ranges into
+/// the buffer, mirroring `wrap_approx_lines` row-for-row (including its
+/// trailing row on an exact-width flush) so cursor row math matches the
+/// rendered rows. An empty text yields one empty row.
+pub(super) fn wrap_visual_ranges(text: &str, width: usize) -> Vec<(usize, usize)> {
+    let mut rows: Vec<(usize, usize)> = Vec::new();
+    let raw_lines = text.split('\n').collect::<Vec<_>>();
+    let last_raw_index = raw_lines.len().saturating_sub(1);
+    let mut offset = 0usize;
+    for (raw_index, raw_line) in raw_lines.iter().enumerate() {
+        let line_chars = raw_line.chars().count();
+        if line_chars == 0 {
+            rows.push((offset, offset));
+        } else {
+            let mut segment_start = 0usize;
+            let mut width_count = 0usize;
+            for (index, ch) in raw_line.chars().enumerate() {
+                let char_width = char_display_width(ch);
+                if width_count > 0 && width_count + char_width > width {
+                    rows.push((offset + segment_start, offset + index));
+                    segment_start = index;
+                    width_count = 0;
+                }
+                width_count += char_width;
+                if width_count >= width {
+                    rows.push((offset + segment_start, offset + index + 1));
+                    segment_start = index + 1;
+                    width_count = 0;
+                }
+            }
+            if segment_start < line_chars {
+                rows.push((offset + segment_start, offset + line_chars));
+            } else if raw_index == last_raw_index {
+                rows.push((offset + line_chars, offset + line_chars));
+            }
+        }
+        offset += line_chars + 1;
+    }
+    if rows.is_empty() {
+        rows.push((0, 0));
+    }
+    rows
+}
+
 /// Wraps a popup key-hint line into rows that fit `width`, preferring to
 /// break at the ` · ` separators between key hints so a key never separates
 /// from its action; an item wider than a whole row falls back to
@@ -1465,6 +1509,46 @@ mod tests {
             vec!["上/下 选择", "p 配对"]
         );
         assert_eq!(wrap_hint_rows("abc · defg", 3), vec!["abc", "def", "g"]);
+    }
+
+    /// The cursor-movement row ranges must mirror `wrap_approx_lines`
+    /// row-for-row — same count, same text — across ASCII, CJK, real and
+    /// soft newlines, exact-width flushes, and empty texts.
+    #[test]
+    fn visual_ranges_mirror_wrap_approx_lines() {
+        let corpus = [
+            "",
+            "abcd",
+            "abcde",
+            "ab\ncd",
+            "a\n\nb",
+            "ab\n",
+            "中文中文中",
+            "中文abc中文",
+            "one two three four five six",
+        ];
+        for text in corpus {
+            for width in [1usize, 2, 3, 4, 7, 12] {
+                let rows = wrap_visual_ranges(text, width);
+                let expected = wrap_approx_lines(text, width);
+                assert_eq!(
+                    rows.len(),
+                    expected.len(),
+                    "row count differs for {text:?} at width {width}"
+                );
+                for ((start, end), row) in rows.iter().zip(&expected) {
+                    let sliced = text
+                        .chars()
+                        .skip(*start)
+                        .take(end.saturating_sub(*start))
+                        .collect::<String>();
+                    assert_eq!(
+                        &sliced, row,
+                        "row text differs for {text:?} at width {width}"
+                    );
+                }
+            }
+        }
     }
 
     /// A thinking body line longer than the width wraps into rows that all

@@ -290,7 +290,7 @@ impl OperitTui {
         frame.render_stateful_widget(scrollbar, area, &mut scrollbar_state);
     }
 
-    fn render_input(&self, frame: &mut Frame, area: Rect) {
+    fn render_input(&mut self, frame: &mut Frame, area: Rect) {
         let border_style = match self.focus {
             FocusArea::Input => Style::default().fg(theme::ACCENT),
             FocusArea::Queue => Style::default().fg(theme::SELECTION_BG),
@@ -319,6 +319,9 @@ impl OperitTui {
         } else {
             text_width
         };
+        // Cursor movement wraps through the same width, scrollbar strip
+        // included, so Up/Down land where the rendered rows are.
+        self.input_wrap_width = text_width;
         let visible_text = self.input_view_text(text_width, input_height);
         let prompt_indent = " ".repeat(prompt_width);
         let ghost_hint = if queue_lines.is_empty() && !visible_text.contains('\n') {
