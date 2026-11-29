@@ -1534,6 +1534,20 @@ impl OperitTui {
     /// reopened chat subscriptions. An interrupted execution lives in the old
     /// gateway process and is not resumed; queued messages deliver after the
     /// reconnect (they are plain client-side text).
+    /// Whether a modal whose state lived in the (possibly dead) core's
+    /// brokers is currently open: tool approvals and space join decisions.
+    fn stale_core_modals_open(&self) -> bool {
+        !self.current_tool_permission_requests.is_empty() || self.join_decision.is_some()
+    }
+
+    /// Clears core-broker-owned modal state. Used when the gateway connection
+    /// is lost: the requests died with the old core and can no longer be
+    /// answered by anyone, so keeping the modal up would only swallow keys.
+    fn clear_dead_core_modal_state(&mut self) {
+        self.current_tool_permission_requests.clear();
+        self.join_decision = None;
+    }
+
     async fn ensure_gateway_connection(&mut self) {
         if !self.core.connection_lost() {
             if self.gateway_reconnecting {
@@ -1544,6 +1558,9 @@ impl OperitTui {
             }
             return;
         }
+        // Modal state held by the old core's brokers died with it; drop it so
+        // it cannot keep blocking the keyboard during the reconnect.
+        self.clear_dead_core_modal_state();
         if !self.gateway_reconnecting {
             // An explicit 'gateway stop' must win over auto-restart: stand
             // down until a gateway becomes owner again (any start clears the
@@ -2208,6 +2225,20 @@ impl OperitTui {
 
     async fn handle_key_event(&mut self, key: KeyEvent) -> Result<(), String> {
         if !matches!(key.kind, KeyEventKind::Press | KeyEventKind::Repeat) {
+            return Ok(());
+        }
+
+        // Unified disconnect handling: the TUI captures every key and decides
+        // what still applies. A stale core-broker modal (tool approval, join
+        // decision) cannot be answered anymore, so any key resolves it
+        // locally instead of firing doomed remote calls; the next keys flow
+        // normally while the supervisor restores the gateway.
+        if self.core.connection_lost() && self.stale_core_modals_open() {
+            self.clear_dead_core_modal_state();
+            self.set_status_message(
+                "gateway 已断开 — 该请求已随旧 core 失效 (the request died with the old core)"
+                    .to_string(),
+            );
             return Ok(());
         }
 
