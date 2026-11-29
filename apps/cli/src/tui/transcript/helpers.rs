@@ -1,6 +1,8 @@
 use ratatui::layout::{Constraint, Direction, Layout, Rect};
 use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
+use ratatui::widgets::Clear;
+use ratatui::Frame;
 use std::collections::{HashMap, HashSet};
 
 use operit_model::ChatMessage::ChatMessage;
@@ -829,6 +831,32 @@ pub(super) fn centered_rect(percent_x: u16, percent_y: u16, area: Rect) -> Rect 
         .split(popup_layout[1])[1]
 }
 
+/// Clears a floating popup area and drops any wide glyph rooted on the cell
+/// left of its left border. The transcript paints CJK glyphs across the full
+/// terminal width and the frame diff only resends changed cells, so a glyph
+/// whose right half falls on the border column would otherwise survive on
+/// screen and swallow the resent border cell: a terminal cannot repaint half
+/// of a wide glyph (ASCII is replaced cleanly, which is why only Chinese
+/// broke the border). Dropping the straddling character — its right half is
+/// behind the popup anyway — keeps that cell changing so the terminal tears
+/// the glyph down, and because the drop is conditional the underlying text
+/// still runs flush against the border everywhere else. Glyphs rooted
+/// further left keep their right half outside the popup and render untouched.
+pub(super) fn clear_popup_area(frame: &mut Frame, popup: Rect) {
+    frame.render_widget(Clear, popup);
+    if popup.x == 0 {
+        return;
+    }
+    let buffer = frame.buffer_mut();
+    for y in popup.top()..popup.bottom() {
+        let cell = &mut buffer[(popup.x - 1, y)];
+        if display_width(cell.symbol()) > 1 {
+            cell.set_symbol(" ");
+            cell.set_style(Style::default());
+        }
+    }
+}
+
 pub(super) fn char_to_byte_index(value: &str, char_index: usize) -> usize {
     match value.char_indices().nth(char_index) {
         Some((index, _)) => index,
@@ -1320,5 +1348,73 @@ mod tests {
         assert_eq!(resolve_transcript_scroll(true, 3, 40), (40, true));
         assert_eq!(resolve_transcript_scroll(false, 90, 40), (40, true));
         assert_eq!(resolve_transcript_scroll(true, 0, 0), (0, true));
+    }
+
+    /// A wide glyph rooted on the cell left of a popup border (its right half
+    /// falls on the border column) must be dropped by the popup frame so the
+    /// diff includes that cell and the terminal tears the glyph down. The
+    /// drop is conditional: a wide glyph rooted further left and a narrow
+    /// glyph on the neighbor cell both survive, so text still runs flush
+    /// against the border.
+    #[test]
+    fn popup_clear_resends_the_cell_left_of_the_border() {
+        use ratatui::backend::TestBackend;
+        use ratatui::buffer::Buffer;
+        use ratatui::widgets::{Block, Borders, Paragraph};
+        use ratatui::Terminal;
+
+        let mut terminal = Terminal::new(TestBackend::new(40, 8)).unwrap();
+        // The leading space shifts glyphs so "七" roots exactly on column 13
+        // with its continuation on the border column 14, and "六" roots on
+        // column 11 entirely left of the popup. The ASCII line pins that
+        // narrow glyphs on the neighbor cell are never dropped. The
+        // transcript renders in both frames, matching the live render loop.
+        let render_transcript = |frame: &mut ratatui::Frame| {
+            frame.render_widget(
+                Paragraph::new(vec![
+                    Line::from(" 一二三四五六七八九十".repeat(3)),
+                    Line::from("abcdefghijklmnopqrstuvwxyz0123456789"),
+                ]),
+                Rect {
+                    y: 2,
+                    ..frame.area()
+                },
+            );
+        };
+        terminal.draw(render_transcript).unwrap();
+        let before = terminal.backend().buffer().clone();
+        assert_eq!(before[(13, 2)].symbol(), "七");
+
+        let popup = Rect {
+            x: 14,
+            y: 2,
+            width: 20,
+            height: 4,
+        };
+        terminal
+            .draw(|frame| {
+                render_transcript(frame);
+                clear_popup_area(frame, popup);
+                frame.render_widget(Block::default().borders(Borders::ALL), popup);
+            })
+            .unwrap();
+        let after = terminal.backend().buffer();
+
+        // The straddling glyph is dropped whole instead of being left to
+        // cover the border with its right half…
+        assert_eq!(after[(13, 2)].symbol(), " ");
+        // …glyphs rooted further left keep rendering,…
+        assert_eq!(after[(11, 2)].symbol(), "六");
+        // …narrow glyphs on the neighbor cell are never dropped,…
+        assert_eq!(after[(13, 3)].symbol(), "n");
+        // …the border column renders untouched,…
+        assert_eq!(after[(14, 3)].symbol(), "│");
+        // …and the frame diff reaches the dropped glyph's cell so the
+        // terminal can tear it down before the border draws.
+        let diff = Buffer::diff(&before, after);
+        assert!(
+            diff.iter().any(|(x, y, _)| *x == 13 && *y == 2),
+            "frame diff must include the cell left of the popup border"
+        );
     }
 }

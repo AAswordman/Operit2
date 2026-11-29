@@ -14,7 +14,7 @@ use operit_model::ModelConfigData::{
 };
 
 
-use super::helpers::centered_rect;
+use super::helpers::{centered_rect, clear_popup_area};
 use super::i18n::{TuiLanguage, TuiText};
 use super::link_proxy_rs::TuiCore;
 use super::theme;
@@ -216,7 +216,7 @@ impl ConfigUi {
 
     pub(crate) fn render(&mut self, frame: &mut Frame, text: TuiText) {
         let popup = centered_rect(72, 70, frame.area());
-        frame.render_widget(Clear, popup);
+        clear_popup_area(frame, popup);
 
         let title = self.state.title(text);
         let block = theme::popup_block().title(title);
@@ -532,7 +532,7 @@ impl ConfigUi {
             width: w,
             height: h,
         };
-        frame.render_widget(Clear, popup);
+        clear_popup_area(frame, popup);
         let block = theme::popup_block().title(format!(" {} ", self.confirm_title));
         let inner = block.inner(popup);
         self.selection_rect = Some(inner);
@@ -559,7 +559,7 @@ impl ConfigUi {
             width: w,
             height: h,
         };
-        frame.render_widget(Clear, popup);
+        clear_popup_area(frame, popup);
         let block = theme::popup_block().title(format!(
             " {} ",
             text.config_add_model_title()

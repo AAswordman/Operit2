@@ -25,8 +25,8 @@ use super::app::{
 };
 use crate::cli::network_control_ui::{network_device_label_by_id, network_role_summary};
 use super::helpers::{
-    centered_rect, display_width, resolve_transcript_scroll, transcript_max_scroll,
-    wrap_approx_lines,
+    centered_rect, clear_popup_area, display_width, resolve_transcript_scroll,
+    transcript_max_scroll, wrap_approx_lines,
 };
 use super::pending_queue::{
     pending_queue_preview_text, pending_queue_visible_items, pending_queue_visible_range,
@@ -102,7 +102,7 @@ impl OperitTui {
                     return;
                 };
                 let area = centered_rect(80, 25, frame.area());
-                frame.render_widget(Clear, area);
+                clear_popup_area(frame, area);
                 frame.render_widget(
                     Paragraph::new(editor.value.as_str())
                         .wrap(Wrap { trim: false })
@@ -527,7 +527,7 @@ impl OperitTui {
                 theme::popup_block().title(format!(" {} ", self.text().commands_title())),
             )
             .highlight_symbol("");
-        frame.render_widget(Clear, area);
+        clear_popup_area(frame, area);
         frame.render_widget(popup, area);
     }
 
@@ -587,7 +587,7 @@ impl OperitTui {
 
     fn render_model_chooser(&mut self, frame: &mut Frame) {
         let popup = centered_rect(84, 70, frame.area());
-        frame.render_widget(Clear, popup);
+        clear_popup_area(frame, popup);
 
         let block = theme::popup_block().title(if self.model_list_mode {
             format!(" {} ", self.text().model_list_title())
@@ -702,7 +702,7 @@ impl OperitTui {
             return;
         };
         let popup = centered_rect(90, 85, frame.area());
-        frame.render_widget(Clear, popup);
+        clear_popup_area(frame, popup);
         let title = match tab {
             ControlPanelTab::Status => self.text().control_status_title(),
             ControlPanelTab::Packages => self.text().control_packages_title(),
@@ -900,7 +900,7 @@ impl OperitTui {
                     })
                     .unwrap_or_default();
                 let confirm = centered_rect(50, 20, frame.area());
-                frame.render_widget(Clear, confirm);
+                clear_popup_area(frame, confirm);
                 frame.render_widget(
                     Paragraph::new(vec![
                         Line::from(Span::styled(label, Style::default().add_modifier(Modifier::BOLD))),
@@ -924,7 +924,7 @@ impl OperitTui {
                     .map(|panel| (panel.input_label.clone(), panel.input.clone()))
                     .unwrap_or_default();
                 let input_popup = centered_rect(60, 20, frame.area());
-                frame.render_widget(Clear, input_popup);
+                clear_popup_area(frame, input_popup);
                 frame.render_widget(
                     Paragraph::new(vec![
                         Line::from(Span::styled(label, Style::default().add_modifier(Modifier::BOLD))),
@@ -943,7 +943,7 @@ impl OperitTui {
 
     fn render_list_popup(&mut self, frame: &mut Frame) {
         let popup = centered_rect(60, 70, frame.area());
-        frame.render_widget(Clear, popup);
+        clear_popup_area(frame, popup);
 
         let block = theme::popup_block().title(format!(" {} ", self.list_popup_title));
         let inner = block.inner(popup);
@@ -1012,7 +1012,7 @@ impl OperitTui {
 
     fn render_help_modal(&mut self, frame: &mut Frame) {
         let popup = centered_rect(72, 60, frame.area());
-        frame.render_widget(Clear, popup);
+        clear_popup_area(frame, popup);
         self.popup_selection_rect = Some(Block::default().borders(Borders::ALL).inner(popup));
         let lines = self
             .text()
@@ -1044,7 +1044,7 @@ impl OperitTui {
         };
         let text = self.text();
         let popup = centered_rect(82, 52, frame.area());
-        frame.render_widget(Clear, popup);
+        clear_popup_area(frame, popup);
         self.popup_selection_rect = Some(Block::default().borders(Borders::ALL).inner(popup));
         let lines = match &prompt.state {
             StartupInstallState::Ready => {
@@ -1130,7 +1130,7 @@ impl OperitTui {
         };
         let text = self.text();
         let popup = centered_rect(74, 40, frame.area());
-        frame.render_widget(Clear, popup);
+        clear_popup_area(frame, popup);
         let yes_style = if prompt.accept_selected {
             Style::default()
                 .fg(theme::TEXT_INVERTED)
@@ -1179,7 +1179,7 @@ impl OperitTui {
         };
         let text = self.text();
         let popup = centered_rect(78, 42, frame.area());
-        frame.render_widget(Clear, popup);
+        clear_popup_area(frame, popup);
         let download_style = if prompt.download_selected {
             Style::default()
                 .fg(theme::TEXT_INVERTED)
@@ -1370,7 +1370,7 @@ impl OperitTui {
     fn render_approval_settings_modal(&mut self, frame: &mut Frame) {
         let text = self.text();
         let popup = centered_rect(64, 30, frame.area());
-        frame.render_widget(Clear, popup);
+        clear_popup_area(frame, popup);
         let block = theme::popup_block().title(format!(" {} ", text.approval_settings_title()));
         let inner = block.inner(popup);
         frame.render_widget(block, popup);
@@ -1420,7 +1420,7 @@ impl OperitTui {
 
     fn render_gateway_reconnect_popup(&mut self, frame: &mut Frame) {
         let popup = centered_rect(46, 22, frame.area());
-        frame.render_widget(Clear, popup);
+        clear_popup_area(frame, popup);
         let block = theme::popup_block().title(" Gateway ");
         let inner = block.inner(popup);
         frame.render_widget(block, popup);
@@ -1453,7 +1453,7 @@ impl OperitTui {
         };
         let text = self.text();
         let popup = centered_rect(82, 78, frame.area());
-        frame.render_widget(Clear, popup);
+        clear_popup_area(frame, popup);
         let now_millis = SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .map(|duration| duration.as_millis() as i64)
@@ -1569,7 +1569,7 @@ impl OperitTui {
         };
         let text = self.text();
         let popup = centered_rect(70, 42, frame.area());
-        frame.render_widget(Clear, popup);
+        clear_popup_area(frame, popup);
         let modal_block =
             theme::popup_block().title(format!(" {} ", text.network_join_decision_title()));
         let inner = modal_block.inner(popup);
@@ -1631,7 +1631,7 @@ impl OperitTui {
         };
         let text = self.text();
         let popup = centered_rect(78, 78, frame.area());
-        frame.render_widget(Clear, popup);
+        clear_popup_area(frame, popup);
         let modal_block = theme::popup_block().title(format!(" {} ", text.network_hub_title()));
         let inner = modal_block.inner(popup);
         frame.render_widget(modal_block, popup);
@@ -1900,7 +1900,7 @@ impl OperitTui {
             PairStage::Address => (centered_rect(58, 34, frame.area()), wizard.stage),
             PairStage::Code | PairStage::JoinOffer => (centered_rect(50, 30, frame.area()), wizard.stage),
         };
-        frame.render_widget(Clear, popup);
+        clear_popup_area(frame, popup);
         let modal_block =
             theme::popup_block().title(format!(" {} ", text.network_pair_wizard_title()));
         let inner = modal_block.inner(popup);
@@ -2079,7 +2079,7 @@ impl OperitTui {
         };
         let text = self.text();
         let popup = centered_rect(74, 64, frame.area());
-        frame.render_widget(Clear, popup);
+        clear_popup_area(frame, popup);
         let modal_block =
             theme::popup_block().title(format!(" {} ", text.network_listener_title()));
         let inner = modal_block.inner(popup);
@@ -2247,7 +2247,7 @@ impl OperitTui {
         };
         let text = self.text();
         let popup = centered_rect(64, 36, frame.area());
-        frame.render_widget(Clear, popup);
+        clear_popup_area(frame, popup);
         let modal_block =
             theme::popup_block().title(format!(" {} ", text.network_endpoint_title()));
         let inner = modal_block.inner(popup);
@@ -2325,7 +2325,7 @@ impl OperitTui {
         };
         let text = self.text();
         let popup = centered_rect(72, 60, frame.area());
-        frame.render_widget(Clear, popup);
+        clear_popup_area(frame, popup);
         let modal_block =
             theme::popup_block().title(format!(" {} ", text.network_devices_title()));
         let inner = modal_block.inner(popup);
