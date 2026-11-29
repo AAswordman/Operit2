@@ -1576,6 +1576,13 @@ impl OperitTui {
             self.gateway_reconnect_next = None;
             self.gateway_reconnect_attempts = 0;
             self.gateway_reconnect_note.clear();
+            // Taking over the status line is part of ownership: everything
+            // else is suppressed while the connection is lost, so the stale
+            // pre-loss text (e.g. "executing tool …") must be replaced here.
+            self.set_status_message(
+                "gateway 连接已断开 — 正在自动重连… (gateway connection lost, reconnecting)"
+                    .to_string(),
+            );
         }
         let now = Instant::now();
         if self.gateway_reconnect_next.is_some_and(|next| now < next) {
@@ -1616,6 +1623,19 @@ impl OperitTui {
         self.gateway_reconnect_note.clear();
     }
 
+    /// Consumes a gateway-transport error from the loop bodies. The reconnect
+    /// supervisor owns the status line while the connection is lost; these
+    /// per-tick rewrites only run when the loss has not been detected yet,
+    /// so the notice cannot flicker against supervisor messages.
+    fn note_gateway_transport_error(&mut self, error: String) {
+        if self.core.connection_lost() {
+            return;
+        }
+        self.set_status_message(format!(
+            "gateway 连接已断开 — 正在自动重连… ({error})"
+        ));
+    }
+
     async fn run_loop(
         &mut self,
         terminal: &mut Terminal<CrosstermBackend<Stdout>>,
@@ -1627,9 +1647,7 @@ impl OperitTui {
                 if Self::is_route_permission_error_message(&error) {
                     self.apply_route_permission_error(error);
                 } else if Self::is_gateway_transport_error(&error) {
-                    self.set_status_message(format!(
-                        "gateway 连接已断开 — 正在自动重连… ({error})"
-                    ));
+                    self.note_gateway_transport_error(error);
                 } else {
                     return Err(error);
                 }
@@ -1640,9 +1658,7 @@ impl OperitTui {
                 if Self::is_route_permission_error_message(&error) {
                     self.apply_route_permission_error(error);
                 } else if Self::is_gateway_transport_error(&error) {
-                    self.set_status_message(format!(
-                        "gateway 连接已断开 — 正在自动重连… ({error})"
-                    ));
+                    self.note_gateway_transport_error(error);
                 } else {
                     self.status_message = error;
                 }
@@ -1653,9 +1669,7 @@ impl OperitTui {
                 if Self::is_route_permission_error_message(&error) {
                     self.apply_route_permission_error(error);
                 } else if Self::is_gateway_transport_error(&error) {
-                    self.set_status_message(format!(
-                        "gateway 连接已断开 — 正在自动重连… ({error})"
-                    ));
+                    self.note_gateway_transport_error(error);
                 } else {
                     return Err(error);
                 }
@@ -1669,9 +1683,7 @@ impl OperitTui {
                 if Self::is_route_permission_error_message(&error) {
                     self.apply_route_permission_error(error);
                 } else if Self::is_gateway_transport_error(&error) {
-                    self.set_status_message(format!(
-                        "gateway 连接已断开 — 正在自动重连… ({error})"
-                    ));
+                    self.note_gateway_transport_error(error);
                 } else {
                     return Err(error);
                 }
@@ -6315,6 +6327,12 @@ impl OperitTui {
     }
 
     async fn refresh_runtime_status(&mut self) {
+        // While the gateway connection is lost the reconnect supervisor owns
+        // the status line; the stale cached chat state (still "executing
+        // tool …" from the dead core) must not fight it back every 250ms.
+        if self.core.connection_lost() {
+            return;
+        }
         if let Some(error) = self.route_permission_error.clone() {
             self.set_status_message(error);
             return;
@@ -6388,6 +6406,10 @@ impl OperitTui {
         _state: &InputProcessingState,
         _is_loading: bool,
     ) {
+        // Core-derived activity statuses never override reconnect ownership.
+        if self.core.connection_lost() {
+            return;
+        }
         self.status_message = message;
     }
 
