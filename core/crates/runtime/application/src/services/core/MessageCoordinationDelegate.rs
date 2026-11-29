@@ -938,9 +938,21 @@ impl MessageCoordinationDelegate {
             chatId: Some(chatId.clone()), executionParticipantId: Some(participantId),
             ..SendMessageOptions::new()
         }).await.map_err(|error| error.to_string())?;
-        let window = self.refreshStableContextWindow(
-            service, Some(chatId.clone()), None, Some(PromptFunctionType::CHAT), None, None,
-        ).await.ok_or_else(|| format!("Failed to refresh context after reply: {chatId}"))?;
+        // For a single participant, use the same persisted window as before-send.
+        // Rebuilding the stable window can include tools absent from the completed request.
+        // In a group, a single persisted window cannot represent all participants.
+        let window = if configuration.participants.len() == 1 {
+            self.chatHistoryDelegate
+                .chatHistoryManager
+                .loadChatHistory(chatId.clone())
+                .map_err(|error| error.to_string())?
+                .ok_or_else(|| format!("Chat does not exist: {chatId}"))?
+                .currentWindowSize
+        } else {
+            self.refreshStableContextWindow(
+                service, Some(chatId.clone()), None, Some(PromptFunctionType::CHAT), None, None,
+            ).await.ok_or_else(|| format!("Failed to refresh context after reply: {chatId}"))?
+        };
         let messages = self.chatHistoryDelegate.getRuntimeChatHistory(chatId.clone());
         for participant in &configuration.participants {
             let settings = self.messageProcessingDelegate.modelConfigManager.getResolvedModelConfig(

@@ -302,11 +302,14 @@ starts at the latest summary and does not infer historical authors from renamed
 cards, duplicate display names or the current group roster. Missing required author
 or display identity is an error.
 
-After the final reply, Core refreshes the conversation window across its current
-participants and checks each configured model's enabled summary threshold. An
-exceeded threshold schedules one existing canonical summary task with
-`autoContinue: false`; persistence, cancellation and post-summary context refresh
-use the shared runtime lifecycle. This API contains no role-card group concepts.
+After the final reply, Core checks the configured summary threshold. With one
+participant it uses the persisted chat window, as in the before-send check.
+With multiple participants it still refreshes the conversation window across the
+current participants and checks each configured model's threshold. A threshold
+crossing schedules the canonical summary task with `autoContinue: false`. The
+pre-execution threshold recheck, persistence, cancellation and post-summary
+context refresh still use the shared runtime lifecycle. This API contains no
+role-card group concepts.
 
 
 The native storage host uses standard-library `File::lock` and `File::try_lock`
