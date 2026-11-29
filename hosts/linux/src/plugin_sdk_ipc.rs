@@ -16,11 +16,96 @@ struct Endpoint {
     callbacks: PluginSdkIpcSessionCallbacks,
 }
 
+/// Listener lifecycle helpers shared by the trait and the startup path.
+impl LinuxPluginSdkIpcHost {
+    /// Builds the session-bus connection exporting one service name.
+    fn buildListener(
+        &self,
+        bus_name: &str,
+        endpoint: PluginSdkIpcEndpoint,
+        callbacks: PluginSdkIpcSessionCallbacks,
+    ) -> HostResult<Connection> {
+        Ok(Builder::session()
+            .map_err(|e| HostError::new(e.to_string()))?
+            .serve_at(
+                OBJECT_PATH,
+                Endpoint {
+                    sessions: self.sessions.clone(),
+                    callbacks,
+                },
+            )
+            .map_err(|e| HostError::new(e.to_string()))?
+            .name(bus_name)
+            .map_err(|e| HostError::new(e.to_string()))?
+            .build()
+            .map_err(|e| HostError::new(e.to_string()))?)
+    }
+
+    /// Reports whether another process already owns this D-Bus service name.
+    fn busNameIsOwned(bus_name: &str) -> bool {
+        let Ok(connection) = Connection::session() else {
+            return false;
+        };
+        let Ok(proxy) = zbus::blocking::fdo::DBusProxy::new(&connection) else {
+            return false;
+        };
+        let Ok(name) = bus_name.try_into() else {
+            return false;
+        };
+        proxy.name_has_owner(name).unwrap_or(false)
+    }
+
+    /// Builds a process-unique instance name for a yielding host.
+    fn fallbackBusName(bus_name: &str) -> String {
+        operit_host_native_plugin_sdk_ipc::pluginSdkIpcInstanceName(
+            bus_name,
+            &format!("pid-{}", std::process::id()),
+        )
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use std::sync::{mpsc, Arc};
     use std::time::Duration;
+
+    /// Builds distinct, valid fallback names so a yielding host keeps a
+    /// claimable service identity of its own.
+    #[test]
+    fn fallback_bus_name_is_unique_per_instance() {
+        let base = "org.operit.PluginSdk";
+        let fallback = LinuxPluginSdkIpcHost::fallbackBusName(base);
+        assert_ne!(fallback, base);
+        assert!(fallback.starts_with(base));
+        let nested = LinuxPluginSdkIpcHost::fallbackBusName(&fallback);
+        assert_ne!(nested, fallback);
+        assert!(nested.starts_with(&fallback));
+    }
+
+    /// A second host claiming an already-owned service name yields to a
+    /// process-unique instance instead of failing to start.
+    #[test]
+    fn listener_yields_when_service_name_is_owned() {
+        let instance = format!("yield-{}", std::process::id());
+        let callbacks = || {
+            PluginSdkIpcSessionCallbacks::new(
+                Arc::new(|_| {}),
+                Arc::new(|_, _| {}),
+                Arc::new(|_| {}),
+            )
+        };
+        let first = LinuxPluginSdkIpcHost::withInstance(&instance);
+        first
+            .startListener(PluginSdkIpcEndpoint::standard(), callbacks())
+            .unwrap();
+        let second = LinuxPluginSdkIpcHost::withInstance(&instance);
+        second
+            .startListener(PluginSdkIpcEndpoint::standard(), callbacks())
+            .expect("a yielding host must start under a unique instance name");
+        second.stopListener().unwrap();
+        first.stopListener().unwrap();
+    }
 
     /// Exercises D-Bus descriptor transfer, large frame delivery, and EOF on listener shutdown.
     #[test]
@@ -111,7 +196,7 @@ impl Endpoint {
 /// Uses D-Bus activation and descriptor passing without an application socket listener.
 pub struct LinuxPluginSdkIpcHost {
     busName: String,
-    listener: Mutex<Option<Connection>>,
+    listener: Mutex<Option<(String, Connection)>>,
     sessions: PluginSdkPipeSessions,
 }
 
@@ -203,23 +288,49 @@ impl PluginSdkIpcHost for LinuxPluginSdkIpcHost {
         if listener.is_some() {
             return Err(HostError::new("Plugin SDK listener already started"));
         }
-        let connection = Builder::session()
-            .map_err(|e| HostError::new(e.to_string()))?
-            .serve_at(
-                OBJECT_PATH,
-                Endpoint {
-                    sessions: self.sessions.clone(),
-                    callbacks,
-                },
-            )
-            .map_err(|e| HostError::new(e.to_string()))?
-            .name(self.busName.as_str())
-            .map_err(|e| HostError::new(e.to_string()))?
-            .build()
-            .map_err(|e| HostError::new(e.to_string()))?;
-        *listener = Some(connection);
+        // The canonical service name is machine-global while core ownership is
+        // per identity: a second core host on this machine (another identity's
+        // gateway, or the app's in-process core) must yield to the running
+        // owner with a process-unique instance name instead of failing.
+        let mut bus_name = self.busName.clone();
+        if Self::busNameIsOwned(&bus_name) {
+            bus_name = Self::fallbackBusName(&bus_name);
+        }
+        let mut pending_endpoint = Some(endpoint);
+        let mut pending_callbacks = Some(callbacks);
+        let connection =
+            match self.buildListener(
+                &bus_name,
+                pending_endpoint
+                    .take()
+                    .ok_or_else(|| HostError::new("listener endpoint consumed"))?,
+                pending_callbacks
+                    .take()
+                    .ok_or_else(|| HostError::new("listener callbacks consumed"))?,
+            ) {
+                Ok(connection) => connection,
+                Err(error) => {
+                    if !Self::busNameIsOwned(&bus_name) {
+                        return Err(error);
+                    }
+                    // Lost a concurrent claim for the name; retry once under a
+                    // process-unique instance so both hosts stay usable.
+                    bus_name = Self::fallbackBusName(&bus_name);
+                    self.buildListener(
+                        &bus_name,
+                        pending_endpoint
+                            .take()
+                            .ok_or_else(|| HostError::new("listener endpoint consumed"))?,
+                        pending_callbacks
+                            .take()
+                            .ok_or_else(|| HostError::new("listener callbacks consumed"))?,
+                    )?
+                }
+            };
+        *listener = Some((bus_name, connection));
         Ok(())
     }
+
 
     /// Opens a pipe session; D-Bus activates the service and queues this call until ready.
     fn connect(
@@ -262,14 +373,14 @@ impl PluginSdkIpcHost for LinuxPluginSdkIpcHost {
 
     /// Releases the service name and all accepted sessions.
     fn stopListener(&self) -> HostResult<()> {
-        let connection = self
+        let (claimed_name, connection) = self
             .listener
             .lock()
             .map_err(|e| HostError::new(e.to_string()))?
             .take()
             .ok_or_else(|| HostError::new("Plugin SDK listener is not started"))?;
         connection
-            .release_name(self.busName.as_str())
+            .release_name(claimed_name.as_str())
             .map_err(|e| HostError::new(e.to_string()))?;
         self.sessions.closeAll()
     }
