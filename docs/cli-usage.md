@@ -1,5 +1,8 @@
 # CLI token usage
 
+For the CLI's browser-independent `visit_web` behavior and browser automation
+requirements, see [CLI web visits](cli-web-visit.md).
+
 `operit2 cli --json usage requests [--chat <chat-id>] [--limit <N>]` lists
 captured provider request records across all chats or for one chat. The optional
 positive limit selects the newest N records; results are returned in ascending

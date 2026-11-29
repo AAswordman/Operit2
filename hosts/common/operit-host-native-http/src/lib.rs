@@ -1,4 +1,8 @@
 pub mod server;
+#[cfg(feature = "web-visit")]
+mod web_visit;
+#[cfg(feature = "web-visit")]
+pub use web_visit::NativeHttpWebVisitHost;
 mod connector;
 use futures_util::{SinkExt, StreamExt};
 use operit_host_native_scheduler::NativeHostRuntimeTaskSchedulerHost;
