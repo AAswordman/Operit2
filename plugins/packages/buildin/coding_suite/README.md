@@ -17,8 +17,11 @@ enable/disable background memory, inspect failures, or retry failed summaries.
 The prompt is independent of character-card fields.
 
 The editable default prompt introduces the Operit agent and guides it to inspect
-existing code, solve the task's root cause, and preserve user edits. Implementation
-and verification share the user's requested scope: choose the smallest check that
+existing code, solve the task's root cause, and preserve user edits. It groups
+known sequential steps into one terminal script where practical; if a result
+determines the next action, it tells the agent to inspect that result first. It
+keeps large output in files and returns only relevant details and file paths.
+Implementation and verification share the user's requested scope: choose the smallest check that
 directly establishes the required behavior, use existing relevant tests, and stop
 when those checks pass. A failed scratch test is diagnosed before changing product
 behavior. Hypothetical scenarios do not justify new compatibility promises, larger
