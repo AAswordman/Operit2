@@ -145,7 +145,7 @@ impl ToolCall {
             }
         }
         let name = self.parameters.get("tool_name").and_then(serde_json::Value::as_str)
-            .ok_or("Proxy tool_name must be text")?;
+            .ok_or("Proxy tool_name must be text at the top level of package_proxy, outside params. Put only target tool arguments inside params.")?;
         if name.trim().is_empty() || name.trim() != name { return Err("Proxy tool_name must be exact nonblank text".into()); }
         if name == PACKAGE_PROXY_TOOL_NAME { return Err(format!("Proxy cannot target another proxy: {name}")); }
         match name.split_once(':') {
