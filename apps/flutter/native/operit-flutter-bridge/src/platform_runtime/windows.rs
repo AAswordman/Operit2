@@ -59,14 +59,14 @@ pub(crate) fn create_host_context(startup: &BridgeStartup) -> Result<HostManager
     Ok(context)
 }
 
-/// Reads the startup model without coupling Core availability to WMI hardware inventory.
+/// Uses the Windows computer name as the startup device label.
 pub(crate) fn startup_device_info(
     context: &HostManager,
     _metadata: &StartupMetadata,
 ) -> Result<LinkDeviceInfo, String> {
     Ok(LinkDeviceInfo {
         platform: context.hostEnvironment.id.clone(),
-        model: WindowsSystemOperationHost::deviceModel().map_err(|error| error.to_string())?,
+        model: WindowsSystemOperationHost::deviceName().map_err(|error| error.to_string())?,
         pairingIncarnation: None,
     })
 }
