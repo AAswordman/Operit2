@@ -98,8 +98,8 @@ impl PackageExecutionManager {
         &self, executions: &[Arc<PackageExecution>], scheduler: &dyn HostRuntimeTaskSchedulerHost,
         waitMs: u64, forWait: bool,
     ) -> Result<ToolResult, String> {
-        let deadline = scheduler.monotonicTimeMillis().map_err(|error| error.to_string())?
-            .checked_add(waitMs).ok_or("Package wait deadline overflow")?;
+        let started = scheduler.monotonicTimeMillis().map_err(|error| error.to_string())?;
+        let deadline = started.checked_add(waitMs).ok_or("Package wait deadline overflow")?;
         loop {
             let completed = self.completed.notified();
             tokio::pin!(completed);
@@ -125,6 +125,9 @@ impl PackageExecutionManager {
                 if pending > usize::from(currentPending) {
                     addPendingExecutionCount(&mut result.result, pending);
                 }
+                if forWait {
+                    addWaitDuration(&mut result.result, now.saturating_sub(started));
+                }
                 return Ok(result);
             }
             tokio::select! {
@@ -132,6 +135,18 @@ impl PackageExecutionManager {
                 result = scheduler.waitForHostRuntimeDelay(deadline - now) => { result.map_err(|error| error.to_string())?; },
             }
         }
+    }
+}
+
+/// Records the duration of this wait in each receipt projection.
+fn addWaitDuration(result: &mut ToolResultData, waitedMs: u64) {
+    match result {
+        ToolResultData::PresentedResultData(data) => {
+            addWaitDuration(&mut data.display, waitedMs);
+            addWaitDuration(&mut data.model, waitedMs);
+        }
+        ToolResultData::JsonResultData(data) => data.value["waited_ms"] = json!(waitedMs),
+        _ => unreachable!("Package wait receipts contain JSON objects"),
     }
 }
 
@@ -381,7 +396,9 @@ mod tests {
         let result = manager.wait(&[], &scheduler, 20_000, true).await.unwrap();
         assert_eq!(result.toolName, "package_wait");
         assert!(result.success);
-        assert_eq!(payload(result), json!({"status":"idle"}));
+        let result = payload(result);
+        assert_eq!(result["status"], "idle");
+        assert!(result["waited_ms"].is_u64());
     }
 }
 
