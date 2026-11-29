@@ -124,6 +124,7 @@ impl ControlResponse {
 
 /// One snapshot of the gateway owner, shared by status queries and responses.
 #[derive(Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct GatewayStatus {
     pub pid: u32,
     /// `gateway`, `tui`, `listen`, `session`, `qr`, or a short-lived `cli` owner.
