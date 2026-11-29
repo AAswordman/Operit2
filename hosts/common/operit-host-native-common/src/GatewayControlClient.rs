@@ -17,7 +17,7 @@ use std::path::{Path, PathBuf};
 use std::pin::Pin;
 use std::sync::Arc;
 use std::time::Duration;
-use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 
 pub use super::DaemonHost::ControlStream;
 
@@ -341,12 +341,23 @@ impl GatewayCoreLinkClient {
         if let Err(error) = write.await {
             return Err(CoreLinkError::new("GATEWAY_TRANSPORT", error.to_string()));
         }
-        let mut reader = BufReader::new(&mut stream);
+        // Read only the acknowledgement line, one byte at a time: a BufReader
+        // here would also pull the first stream frame into its buffer and the
+        // frame is lost when the reader is dropped, leaving a watch that emits
+        // its snapshot right after the ack with zero events on this side.
         let mut line = String::new();
-        let read = tokio::time::timeout(Duration::from_secs(30), reader.read_line(&mut line))
-            .await
-            .map_err(|_| CoreLinkError::new("GATEWAY_TRANSPORT", "stream open timed out"))?
-            .map_err(|error| CoreLinkError::new("GATEWAY_TRANSPORT", error.to_string()))?;
+        let read = tokio::time::timeout(Duration::from_secs(30), async {
+            loop {
+                let byte = stream.read_u8().await?;
+                if byte == b'\n' {
+                    break Ok::<usize, std::io::Error>(line.len() + 1);
+                }
+                line.push(byte as char);
+            }
+        })
+        .await
+        .map_err(|_| CoreLinkError::new("GATEWAY_TRANSPORT", "stream open timed out"))?
+        .map_err(|error| CoreLinkError::new("GATEWAY_TRANSPORT", error.to_string()))?;
         if read == 0 {
             return Err(CoreLinkError::new(
                 "GATEWAY_TRANSPORT",
@@ -659,4 +670,33 @@ pub fn gateway_control_probe(socket_path: &Path) -> bool {
         )
     };
     probe().unwrap_or(false)
+}
+
+#[cfg(all(test, feature = "gateway-client", unix))]
+mod payload_codec_tests {
+    use super::*;
+    use operit_link::{CoreEvent, CoreEventKind, CoreRequestId};
+
+    /// A compose/chat event with binary, map and list fields must survive the
+    /// MessagePack payload envelope unchanged.
+    #[test]
+    fn payload_envelope_round_trips_binary_events() {
+        let event = CoreEvent {
+            requestId: Some(CoreRequestId("req-1".to_string())),
+            target: "$core.internal".to_string(),
+            propertyName: "chatMessagesFlow".to_string(),
+            kind: CoreEventKind::Snapshot,
+            value: operit_link::CoreValue::Map([
+                ("messages".to_string(), operit_link::CoreValue::List(vec![
+                    operit_link::CoreValue::Bytes(bytes::Bytes::from_static(&[0u8, 1, 2, 200, 201, 202])),
+                ])),
+                ("body".to_string(), operit_link::CoreValue::Bytes(
+                    bytes::Bytes::from((0..40).collect::<Vec<u8>>()))),
+                ("title".to_string(), operit_link::CoreValue::String("标题".to_string())),
+            ].into_iter().collect()),
+        };
+        let envelope = encode_payload(&event).expect("encode");
+        let decoded: CoreEvent = decode_payload(&envelope).expect("decode");
+        assert_eq!(decoded, event);
+    }
 }
