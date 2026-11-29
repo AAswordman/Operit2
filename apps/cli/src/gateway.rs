@@ -102,6 +102,10 @@ pub(crate) struct GatewayPaths {
     pub status_path: PathBuf,
     pub socket_path: PathBuf,
     pub output_log_path: PathBuf,
+    /// Manual-stop intent marker: written by `gateway stop`, cleared whenever
+    /// a gateway becomes owner. Attached TUIs check it so an explicit stop is
+    /// not undone by their auto-restart supervisor.
+    pub stop_marker_path: PathBuf,
 }
 
 impl GatewayPaths {
@@ -130,9 +134,29 @@ impl GatewayPaths {
             status_path: daemon_dir.join("status.json"),
             socket_path: GatewayHost::control_endpoint(&socket_dir, &hex),
             output_log_path: identity_root.join("logs").join("daemon.out"),
+            stop_marker_path: daemon_dir.join("stop-requested"),
             daemon_dir,
         }
     }
+}
+
+/// Records the manual-stop intent so attached TUIs pause their auto-restart
+/// supervisor until a gateway becomes owner again.
+fn write_manual_stop_marker(paths: &GatewayPaths) {
+    let _ = fs::write(&paths.stop_marker_path, std::process::id().to_string());
+}
+
+/// Clears the manual-stop intent; called when a gateway becomes owner.
+fn clear_manual_stop_marker(paths: &GatewayPaths) {
+    let _ = fs::remove_file(&paths.stop_marker_path);
+}
+
+/// Returns whether the user manually stopped the gateway and no gateway has
+/// become owner since (any owner start clears the marker).
+pub(crate) fn manual_stop_requested() -> bool {
+    GatewayPaths::for_active_identity()
+        .map(|paths| paths.stop_marker_path.exists())
+        .unwrap_or(false)
 }
 
 /// Holds the exclusive owner lock for one identity. The gateway and the TUI
@@ -1651,6 +1675,9 @@ fn tool_to_permission_payload(tool: &AITool) -> RuntimeHostInteractionToolPermis
 async fn run_foreground(args: &[String]) -> Result<(), String> {
     let options = RunOptions::parse(args)?;
     let mut owner = OwnerGuard::acquire("gateway")?;
+    // Becoming the owner revokes any earlier manual-stop intent: attached
+    // TUIs may resume their auto-restart supervisor from here on.
+    clear_manual_stop_marker(owner.paths());
     // Keep the historical "client" role so the default device label stays
     // stable when the same identity switches between TUI and gateway.
     let core_application = create_cli_core_application_configured(
@@ -1988,8 +2015,21 @@ async fn stop_command(json: bool) -> Result<(), String> {
             .error
             .unwrap_or_else(|| "shutdown request failed".to_string()));
     }
+    // The shutdown was accepted: record the manual-stop intent so attached
+    // TUIs stand down instead of resurrecting the gateway mid-wait.
+    write_manual_stop_marker(&paths);
     let deadline = Instant::now() + Duration::from_secs(20);
     while owner_lock_held(&paths) {
+        if let Ok(Some(new_status)) = query_status_at(&paths).await {
+            if new_status.pid != status.pid {
+                return Err(format!(
+                    "gateway (pid {}) stopped, but a new instance (pid {}) is already running; \
+                     an attached TUI restarted it before seeing the stop marker — run \
+                     'gateway stop' again",
+                    status.pid, new_status.pid
+                ));
+            }
+        }
         if Instant::now() >= deadline {
             return Err(
                 "shutdown was requested but the gateway is still running; check its log".to_string(),
@@ -2004,6 +2044,9 @@ async fn stop_command(json: bool) -> Result<(), String> {
         );
     } else {
         println!("gateway stopped (pid {})", status.pid);
+        println!(
+            "attached TUIs pause auto-restart; run 'gateway start' or reopen the TUI to start it again"
+        );
     }
     Ok(())
 }

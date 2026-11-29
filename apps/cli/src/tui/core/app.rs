@@ -1545,6 +1545,16 @@ impl OperitTui {
             return;
         }
         if !self.gateway_reconnecting {
+            // An explicit 'gateway stop' must win over auto-restart: stand
+            // down until a gateway becomes owner again (any start clears the
+            // marker, after which the next tick reattaches on its own).
+            if crate::gateway::manual_stop_requested() {
+                self.set_status_message(
+                    "gateway 已手动停止 — 自动重启已暂停 (运行 'gateway start' 或重开 TUI 恢复)"
+                        .to_string(),
+                );
+                return;
+            }
             self.gateway_reconnecting = true;
             self.gateway_reconnect_next = None;
             self.gateway_reconnect_attempts = 0;
