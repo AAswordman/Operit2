@@ -215,6 +215,18 @@ test('restart resumes a saved summary without another model call; complete appen
   assert.equal(lostCheckpoint.writes.length, 0);
 });
 
+test('default coding prompt batches known sequential work and keeps large output in files', async () => {
+  const f = fixture();
+  const result = await f.main.onCodingPrompt(event());
+  assert.match(result.preparedHistory[1].content, /一次终端调用运行简短脚本/);
+  assert.match(result.preparedHistory[1].content, /先检查结果再决定/);
+  assert.match(result.preparedHistory[1].content, /大输出保存在工作区或输出目录/);
+
+  await f.main.settingsRequest({ action: 'save', prompt: 'My own coding prompt', memoryEnabled: false });
+  const customized = await f.main.onCodingPrompt(event());
+  assert.equal(customized.preparedHistory[1].content, 'My own coding prompt');
+});
+
 test('empty prompt and disabled memory remove stale coding context and queue no work', async () => {
   const f = fixture();
   const first = await f.main.onCodingPrompt(event());
