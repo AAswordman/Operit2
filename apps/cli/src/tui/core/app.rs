@@ -119,6 +119,18 @@ fn osc52_payload(text: &str) -> String {
 /// the tty itself, so it works over SSH and inside tmux where a local
 /// X11/Wayland clipboard is unreachable; terminals without OSC 52 support
 /// ignore it silently.
+/// Bracketed paste hands clipboard bytes through verbatim, and text copied
+/// from other applications often carries CRLF endings. A raw CR would land
+/// in the input buffer, render as a carriage return mid-row, and corrupt
+/// the input box layout; treat every CR as a line break instead.
+fn normalize_paste_line_breaks(text: String) -> String {
+    if text.contains('\r') {
+        text.replace("\r\n", "\n").replace('\r', "\n")
+    } else {
+        text
+    }
+}
+
 fn write_osc52_clipboard(text: &str) -> Result<(), String> {
     let payload = osc52_payload(text);
     if payload.len() > OSC52_MAX_BASE64_PAYLOAD {
@@ -2025,6 +2037,7 @@ impl OperitTui {
             Event::Key(key) => self.handle_key_event(key).await,
             Event::Mouse(mouse) => self.handle_mouse_event(mouse).await,
             Event::Paste(text) => {
+                let text = normalize_paste_line_breaks(text);
                 if self.show_config_popup {
                     self.config_ui.handle_paste(&text);
                     return Ok(());
@@ -8506,6 +8519,25 @@ mod tests {
     fn osc52_payload_is_standard_base64() {
         assert_eq!(osc52_payload("abc"), "YWJj");
         assert_eq!(osc52_payload("已复制"), "5bey5aSN5Yi2");
+    }
+
+    /// Pasted CRLF endings become plain newlines and stray CR characters
+    /// become line breaks, so a multi-line paste never inserts a raw
+    /// carriage return into the input buffer.
+    #[test]
+    fn paste_normalizes_crlf_and_stray_cr() {
+        assert_eq!(
+            normalize_paste_line_breaks("1231\r\n123\r\n123123".to_string()),
+            "1231\n123\n123123"
+        );
+        assert_eq!(
+            normalize_paste_line_breaks("a\rb\r\nc".to_string()),
+            "a\nb\nc"
+        );
+        assert_eq!(
+            normalize_paste_line_breaks("unchanged\nlines".to_string()),
+            "unchanged\nlines"
+        );
     }
 
     /// Builds a device window fixture: self plus two foreign devices, one
