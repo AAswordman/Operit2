@@ -18,6 +18,14 @@ reserved cancellation before its execution lease and busy state are released.
 Repeated cancellation cannot settle the receipt early, and a removed or replaced
 runtime cannot receive an old cancellation's partial response.
 
+Token settlement caches the captured counters once per physical request, including
+when completion races cancellation. Cumulative token updates and detailed usage
+records are telemetry: each write is attempted independently, and a write failure
+logs a warning with the provider/model and storage error. It cannot fail a completed
+reply, replace a provider error, or fail cancellation. Repeated settlement returns
+the captured counters without repeating writes or counting the request twice;
+failed telemetry writes are not retried implicitly.
+
 Cancellation and periodic streaming persistence parse partial-response snapshots
 without requiring tool names, parameter names, result status, or call IDs. A
 closing tag does not make those attributes mandatory in a partial snapshot.

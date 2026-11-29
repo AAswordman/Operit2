@@ -2240,7 +2240,7 @@ impl EnhancedAIService {
                 } else {
                     UsageRequestStatus::FAILED
                 });
-                turnUsage.finishRequest(&tokenRequest, runtimeSupport.as_ref()).await?;
+                turnUsage.finishRequest(&tokenRequest, runtimeSupport.as_ref()).await;
                 self.invalidateExecutionContext(
                     &mut execContext,
                     "sendMessage.provider.error".to_string(),
@@ -2347,7 +2347,7 @@ impl EnhancedAIService {
         } else if provider_stream.terminal_failure().is_some() {
             tokenRequest.markStatus(UsageRequestStatus::FAILED);
         }
-        let tokens = turnUsage.finishRequest(&tokenRequest, runtimeSupport.as_ref()).await?;
+        let tokens = turnUsage.finishRequest(&tokenRequest, runtimeSupport.as_ref()).await;
         if !self.isExecutionContextActive(&execContext) {
             self.unregisterExecutionContext(&execContext);
             return Ok(());
@@ -2797,7 +2797,7 @@ impl EnhancedAIService {
                 } else {
                     UsageRequestStatus::FAILED
                 });
-                turnUsage.finishRequest(&tokenRequest, self.provider_runtime_context.support()).await?;
+                turnUsage.finishRequest(&tokenRequest, self.provider_runtime_context.support()).await;
                 return Err(error);
             }
         };
@@ -2809,7 +2809,7 @@ impl EnhancedAIService {
 
         if !self.isExecutionContextActive(context) {
             tokenRequest.markStatus(UsageRequestStatus::CANCELLED);
-            turnUsage.finishRequest(&tokenRequest, self.provider_runtime_context.support()).await?;
+            turnUsage.finishRequest(&tokenRequest, self.provider_runtime_context.support()).await;
             return Ok(false);
         }
 
@@ -2821,7 +2821,7 @@ impl EnhancedAIService {
 
         if !self.isExecutionContextActive(context) {
             tokenRequest.markStatus(UsageRequestStatus::CANCELLED);
-            turnUsage.finishRequest(&tokenRequest, self.provider_runtime_context.support()).await?;
+            turnUsage.finishRequest(&tokenRequest, self.provider_runtime_context.support()).await;
             return Ok(false);
         }
 
@@ -2879,7 +2879,7 @@ impl EnhancedAIService {
         } else if response.terminal_failure().is_some() {
             tokenRequest.markStatus(UsageRequestStatus::FAILED);
         }
-        let tokens = turnUsage.finishRequest(&tokenRequest, self.provider_runtime_context.support()).await?;
+        let tokens = turnUsage.finishRequest(&tokenRequest, self.provider_runtime_context.support()).await;
         if !self.isExecutionContextActive(context) {
             return Ok(false);
         }
@@ -3387,7 +3387,7 @@ impl EnhancedAIService {
         let turnUsage = self.turnTokenUsage();
         self.invalidateAllExecutionContexts("cancelConversation".to_string());
         self.multi_service_manager.cancelAllStreaming().await;
-        let usageResult = turnUsage
+        turnUsage
             .finishCurrentRequest(self.provider_runtime_context.support()).await;
         self.input_processing_state
             .set_value(InputProcessingState::Idle);
@@ -3399,7 +3399,7 @@ impl EnhancedAIService {
             shared.current_complete_callback_registered = false;
         }
         AppLogger::v_with_level(TAG, "Conversation cancellation complete", operit_util::AppLogger::VERBOSE_LEVEL_2);
-        usageResult
+        Ok(())
     }
 
     pub fn cancelAllToolExecutions(&mut self) {

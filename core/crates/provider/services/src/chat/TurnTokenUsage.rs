@@ -1,7 +1,7 @@
 use std::sync::{Arc, Mutex};
 
 use super::enhance::MultiServiceManager::SharedAIServiceHandle;
-use super::llmprovider::AIService::{AiServiceError, ExtendedTokenCounts, TokenCounts};
+use super::llmprovider::AIService::{ExtendedTokenCounts, TokenCounts};
 use crate::runtime_support::ProviderRuntimeSupport;
 use operit_host_api::TimeUtils::currentTimeMillis;
 use operit_model::FunctionType::FunctionType;
@@ -11,6 +11,9 @@ use operit_model::ProviderQuota::{
 use operit_store::repository::UsageStatisticsStore::{
     UsageRequestCapture, UsageRequestSource, UsageStatisticsStore,
 };
+use operit_util::AppLogger::AppLogger;
+
+const TAG: &str = "TurnTokenUsage";
 
 /// Token totals owned by one logical turn, including requests interrupted by cancellation.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -48,7 +51,7 @@ pub(super) struct RequestTokenUsage {
     source: UsageRequestSource,
     chatId: Option<String>,
     telemetry: Mutex<RequestExecutionTelemetry>,
-    result: tokio::sync::Mutex<Option<Result<TokenCounts, AiServiceError>>>,
+    result: tokio::sync::Mutex<Option<TokenCounts>>,
 }
 
 impl RequestTokenUsage {
@@ -162,10 +165,7 @@ impl TurnTokenUsage {
     }
 
     /// Settles the current request before cancellation hands its totals to persistence.
-    pub(super) async fn finishCurrentRequest(
-        &self,
-        runtime: &dyn ProviderRuntimeSupport,
-    ) -> Result<(), AiServiceError> {
+    pub(super) async fn finishCurrentRequest(&self, runtime: &dyn ProviderRuntimeSupport) {
         let request = self
             .0
             .lock()
@@ -173,9 +173,8 @@ impl TurnTokenUsage {
             .request
             .clone();
         if let Some(request) = request {
-            self.finishRequest(&request, runtime).await?;
+            self.finishRequest(&request, runtime).await;
         }
-        Ok(())
     }
 
     /// Records one physical request once, even when cancellation races its collector.
@@ -183,16 +182,21 @@ impl TurnTokenUsage {
         &self,
         request: &RequestTokenUsage,
         runtime: &dyn ProviderRuntimeSupport,
-    ) -> Result<TokenCounts, AiServiceError> {
+    ) -> TokenCounts {
         self.finishRequestWithExtended(request, |providerModel, tokens, extended| {
-            runtime
-                .updateTokensForProviderModel(
-                    providerModel,
-                    tokens.input,
-                    tokens.output,
-                    tokens.cached_input,
-                )
-                .map_err(AiServiceError::RequestFailed)?;
+            if let Err(error) = runtime.updateTokensForProviderModel(
+                providerModel,
+                tokens.input,
+                tokens.output,
+                tokens.cached_input,
+            ) {
+                AppLogger::w(
+                    TAG,
+                    &format!(
+                        "Failed to update cumulative token usage for {providerModel}: {error}"
+                    ),
+                );
+            }
             let completedAtMs = currentTimeMillis();
             let telemetry = request
                 .telemetry
@@ -207,13 +211,23 @@ impl TurnTokenUsage {
                 .firstOutputAtMs
                 .map(|first| (completedAtMs - first).max(0))
                 .unwrap_or(0);
-            let pricing = providerModel.split_once(':')
-                .and_then(|(_, modelId)| runtime.resolvedModelConfig(&telemetry.providerId, modelId).ok())
+            let pricing = providerModel
+                .split_once(':')
+                .and_then(|(_, modelId)| {
+                    runtime
+                        .resolvedModelConfig(&telemetry.providerId, modelId)
+                        .ok()
+                })
                 .and_then(|config| config.pricing);
             let (estimatedCost, currency) = match pricing.as_ref() {
                 Some(pricing) => (
-                    calculate_model_cost(pricing, tokens.input, tokens.cached_input,
-                        extended.cache_write_input, tokens.output),
+                    calculate_model_cost(
+                        pricing,
+                        tokens.input,
+                        tokens.cached_input,
+                        extended.cache_write_input,
+                        tokens.output,
+                    ),
                     pricing_currency_code(&pricing.currency).to_string(),
                 ),
                 None => (0.0, String::new()),
@@ -242,28 +256,29 @@ impl TurnTokenUsage {
                     stream: telemetry.stream,
                 })
                 .map(|_| ())
-                .map_err(AiServiceError::RequestFailed)
         })
         .await
     }
 
-    /// Captures provider counters and caches both successful and failed settlement results.
+    /// Supplies a simple recorder for token settlement tests.
+    #[cfg(test)]
     async fn finishRequestWith(
         &self,
         request: &RequestTokenUsage,
-        record: impl FnOnce(&str, &TokenCounts) -> Result<(), AiServiceError>,
-    ) -> Result<TokenCounts, AiServiceError> {
+        record: impl FnOnce(&str, &TokenCounts) -> Result<(), String>,
+    ) -> TokenCounts {
         self.finishRequestWithExtended(request, |providerModel, tokens, _| {
             record(providerModel, tokens)
         })
         .await
     }
 
+    /// Settles counters once; telemetry write failures never change the request outcome.
     async fn finishRequestWithExtended(
         &self,
         request: &RequestTokenUsage,
-        record: impl FnOnce(&str, &TokenCounts, &ExtendedTokenCounts) -> Result<(), AiServiceError>,
-    ) -> Result<TokenCounts, AiServiceError> {
+        record: impl FnOnce(&str, &TokenCounts, &ExtendedTokenCounts) -> Result<(), String>,
+    ) -> TokenCounts {
         let mut result = request.result.lock().await;
         if let Some(result) = result.as_ref() {
             return result.clone();
@@ -287,9 +302,14 @@ impl TurnTokenUsage {
             state.snapshot.cachedInputTokens += tokens.cached_input;
             state.lastRequestTokens = Some((tokens.input, tokens.output));
         }
-        let settled = record(&providerModel, &tokens, &extended).map(|()| tokens);
-        *result = Some(settled.clone());
-        settled
+        if let Err(error) = record(&providerModel, &tokens, &extended) {
+            AppLogger::w(
+                TAG,
+                &format!("Failed to record request usage for {providerModel}: {error}"),
+            );
+        }
+        *result = Some(tokens.clone());
+        tokens
     }
 }
 
@@ -367,7 +387,7 @@ mod tests {
                 drop(providerLock);
             },
         );
-        assert_eq!(cancelled.unwrap(), completed.unwrap());
+        assert_eq!(cancelled, completed);
         assert_eq!(writes.load(Ordering::SeqCst), 1);
         assert_eq!(
             usage.snapshot(),
@@ -390,10 +410,7 @@ mod tests {
             UsageRequestSource::CHAT_RESPONSE,
             None,
         );
-        usage
-            .finishRequestWith(&first, |_, _| Ok(()))
-            .await
-            .unwrap();
+        usage.finishRequestWith(&first, |_, _| Ok(())).await;
         *counters.lock().unwrap() = TokenCounts {
             input: 150,
             output: 12,
@@ -405,22 +422,17 @@ mod tests {
             UsageRequestSource::TOOL_RESULT_RESPONSE,
             None,
         );
-        usage
-            .finishRequestWith(&second, |_, _| Ok(()))
-            .await
-            .unwrap();
+        usage.finishRequestWith(&second, |_, _| Ok(())).await;
         usage
             .finishRequestWith(&first, |_, _| {
                 panic!("settled request must not be recorded again")
             })
-            .await
-            .unwrap();
+            .await;
         usage
             .finishRequestWith(&second, |_, _| {
                 panic!("pausing during tools must not recount the last request")
             })
-            .await
-            .unwrap();
+            .await;
         assert_eq!(
             usage.snapshot(),
             TurnTokenSnapshot {
@@ -444,7 +456,7 @@ mod tests {
             UsageRequestSource::CHAT_RESPONSE,
             None,
         );
-        old.finishRequestWith(&first, |_, _| Ok(())).await.unwrap();
+        old.finishRequestWith(&first, |_, _| Ok(())).await;
         *counters.lock().unwrap() = TokenCounts {
             input: 200,
             output: 50,
@@ -456,19 +468,60 @@ mod tests {
             UsageRequestSource::CHAT_RESPONSE,
             None,
         );
-        new.finishRequestWith(&second, |_, _| Ok(())).await.unwrap();
+        new.finishRequestWith(&second, |_, _| Ok(())).await;
         old.finishRequestWith(&first, |_, _| {
             panic!("late finalizer must use the recorded result")
         })
-        .await
-        .unwrap();
+        .await;
         assert_eq!(old.snapshot().inputTokens, 10);
         assert_eq!(new.snapshot().inputTokens, 200);
     }
 
-    /// Surfaces storage failure while retaining actual message usage and avoiding repeated side effects.
+    /// Returns actual usage after storage failure without repeating writes or reading newer counters.
     #[tokio::test]
-    async fn failed_persistence_is_reported_without_recounting() {
+    async fn failed_persistence_returns_tokens_without_recounting() {
+        let usage = TurnTokenUsage::default();
+        let (service, counters) = counterService(20, 7, 3);
+        let request = usage.beginRequest(
+            service,
+            FunctionType::CHAT,
+            UsageRequestSource::CHAT_RESPONSE,
+            None,
+        );
+        let tokens = usage
+            .finishRequestWith(&request, |_, _| Err("storage unavailable".into()))
+            .await;
+        assert_eq!(
+            (tokens.input, tokens.output, tokens.cached_input),
+            (20, 7, 3)
+        );
+        *counters.lock().unwrap() = TokenCounts {
+            input: 100,
+            output: 50,
+            cached_input: 10,
+        };
+        assert_eq!(
+            usage
+                .finishRequestWith(&request, |_, _| panic!(
+                    "a failed write must not be retried implicitly"
+                ))
+                .await,
+            tokens
+        );
+        assert_eq!(
+            usage.snapshot(),
+            TurnTokenSnapshot {
+                inputTokens: 20,
+                outputTokens: 7,
+                cachedInputTokens: 3,
+            }
+        );
+        assert_eq!(usage.perRequestTokens(), Some((20, 7)));
+    }
+
+    /// Shares successful settlement between cancellation and completion even when recording fails.
+    #[tokio::test]
+    async fn failed_persistence_racing_completion_settles_once() {
         let usage = TurnTokenUsage::default();
         let (service, _) = counterService(20, 7, 3);
         let request = usage.beginRequest(
@@ -477,24 +530,68 @@ mod tests {
             UsageRequestSource::CHAT_RESPONSE,
             None,
         );
-        let error = AiServiceError::RequestFailed("storage unavailable".into());
+        let writes = AtomicUsize::new(0);
+        let providerLock = request.service.lock().await;
+        let record = |_: &str, _: &TokenCounts| {
+            writes.fetch_add(1, Ordering::SeqCst);
+            Err("database locked".into())
+        };
+        let (cancelled, completed, _) = tokio::join!(
+            usage.finishRequestWith(&request, record),
+            usage.finishRequestWith(&request, record),
+            async {
+                tokio::task::yield_now().await;
+                drop(providerLock);
+            },
+        );
+        assert_eq!(cancelled, completed);
         assert_eq!(
-            usage
-                .finishRequestWith(&request, |_, _| Err(error.clone()))
-                .await
-                .unwrap_err(),
-            error
+            (completed.input, completed.output, completed.cached_input),
+            (20, 7, 3)
+        );
+        assert_eq!(writes.load(Ordering::SeqCst), 1);
+        assert_eq!(usage.snapshot().inputTokens, 20);
+    }
+
+    /// Continues accounting later tool rounds after an earlier telemetry write failed.
+    #[tokio::test]
+    async fn failed_persistence_does_not_block_the_next_request() {
+        let usage = TurnTokenUsage::default();
+        let (service, counters) = counterService(20, 7, 3);
+        let first = usage.beginRequest(
+            service.clone(),
+            FunctionType::CHAT,
+            UsageRequestSource::CHAT_RESPONSE,
+            None,
+        );
+        usage
+            .finishRequestWith(&first, |_, _| Err("storage unavailable".into()))
+            .await;
+        *counters.lock().unwrap() = TokenCounts {
+            input: 100,
+            output: 50,
+            cached_input: 10,
+        };
+        let second = usage.beginRequest(
+            service,
+            FunctionType::CHAT,
+            UsageRequestSource::TOOL_RESULT_RESPONSE,
+            None,
+        );
+        let tokens = usage.finishRequestWith(&second, |_, _| Ok(())).await;
+        assert_eq!(
+            (tokens.input, tokens.output, tokens.cached_input),
+            (100, 50, 10)
         );
         assert_eq!(
-            usage
-                .finishRequestWith(&request, |_, _| panic!(
-                    "a failed write must not be retried implicitly"
-                ))
-                .await
-                .unwrap_err(),
-            error
+            usage.snapshot(),
+            TurnTokenSnapshot {
+                inputTokens: 120,
+                outputTokens: 57,
+                cachedInputTokens: 13,
+            }
         );
-        assert_eq!(usage.snapshot().outputTokens, 7);
+        assert_eq!(usage.perRequestTokens(), Some((100, 50)));
     }
 
     /// Starts an unsent turn at zero without inheriting another turn's counters.
