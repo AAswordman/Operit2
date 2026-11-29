@@ -338,6 +338,8 @@ mod tests {
                 received.push_str(output["value"].as_str().unwrap());
             }
             if page["has_more_output"] != true { break; }
+            assert_eq!(page["execution_id"], "large");
+            assert_eq!(page["hint"], "More output is available. Call package_wait with {\"execution_id\":\"large\",\"timeout_ms\":0} to read the next page without rerunning the tool.");
             assert_eq!(manager.selectOwned(&owner("chat"), None).unwrap().len(), 1);
         }
         assert_eq!(received, original);
@@ -511,7 +513,10 @@ impl PackageExecution {
         };
         let mut value = json!({"execution_id": self.id, "tool_name": self.toolName, "status": status});
         if !output.is_empty() { value["output"] = json!(output); }
-        if hasMore { value["has_more_output"] = json!(true); }
+        if hasMore {
+            value["has_more_output"] = json!(true);
+            value["hint"] = json!(format!("More output is available. Call package_wait with {{\"execution_id\":\"{}\",\"timeout_ms\":0}} to read the next page without rerunning the tool.", self.id));
+        }
         let mut modelValue = value.clone();
         for (value, forModel) in [(&mut value, false), (&mut modelValue, true)] {
             match &state.result {
