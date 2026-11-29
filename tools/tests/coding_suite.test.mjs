@@ -215,6 +215,27 @@ test('restart resumes a saved summary without another model call; complete appen
   assert.equal(lostCheckpoint.writes.length, 0);
 });
 
+test('memory model failure retains a retryable job and does not reject reply or clock hooks', async () => {
+  const f = fixture();
+  await f.main.onCodingPrompt(event());
+  f.state.summaryError = true;
+  await reply(f);
+  assert.equal(f.calls.length, 0, 'the persisted reply does not wait for the memory model');
+  await f.main.onCodingClock();
+  assert.equal(f.calls.length, 1);
+  assert.equal(f.writes.length, 0);
+  assert.match(f.state.settings.jobs[0].error, /model unavailable/);
+  assert.equal(f.state.settings.jobs[0].turns.length, 2);
+  assert.match(f.state.toasts[0], /model unavailable/);
+  await f.main.onCodingClock();
+  assert.equal(f.calls.length, 1, 'failed jobs require explicit retry');
+  f.state.summaryError = false;
+  await f.main.settingsRequest({ action: 'retry' });
+  await f.main.onCodingClock();
+  assert.equal(f.writes.length, 1);
+  assert.equal(f.state.settings.jobs.length, 0);
+});
+
 test('empty prompt and disabled memory remove stale coding context and queue no work', async () => {
   const f = fixture();
   const first = await f.main.onCodingPrompt(event());

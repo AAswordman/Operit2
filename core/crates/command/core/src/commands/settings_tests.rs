@@ -386,7 +386,7 @@ async fn exercise_model_options(app: &mut OperitApplication, root: &std::path::P
         app,
         &[
             "model",
-            "provider-model-create",
+            "provider-model-add",
             provider,
             "cli-settings-model",
         ],
@@ -394,6 +394,9 @@ async fn exercise_model_options(app: &mut OperitApplication, root: &std::path::P
     .await
     .unwrap();
     let model = "cli-settings-model";
+    let configured = execute(app, &["model", "provider-show", provider]).await.unwrap();
+    assert_eq!(configured["models"][0]["id"], model);
+    assert_eq!(configured["models"][0]["custom"], true);
     execute(
         app,
         &["model", "provider-set-key", provider, "preserved-secret"],

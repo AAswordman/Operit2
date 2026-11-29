@@ -1136,7 +1136,7 @@ async fn finalizeAdmittedChatSend(
                     );
                     (coordinator, service)
                 };
-                coordinator.checkSummaryAfterReply(&mut service, admitted.handle.chatId.clone(), participantId.to_string()).await?;
+                coordinator.checkSummaryAfterReply(&mut service, admitted.handle.chatId.clone(), participantId.to_string()).await;
             }
             Ok(result)
         },

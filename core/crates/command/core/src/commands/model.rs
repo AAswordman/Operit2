@@ -327,20 +327,8 @@ pub async fn run_model_command(
                 2,
                 "usage: operit2 model provider-model-add <provider-id> <model-id>",
             )?;
-            let manager = command.modelManager();
-            let available = manager
-                .getAvailableProviderModels(providerId)
-                .await
-                .map_err(|error| error.to_string())?
-                .into_iter()
-                .find(|model| model.modelId == modelId)
-                .ok_or_else(|| {
-                    format!(
-                        "{providerId} does not list {modelId}; use provider-model-create to add it by id"
-                    )
-                })?;
-            let modelId = manager
-                .addProviderModelFromAvailable(providerId, available)
+            let modelId = command.modelManager()
+                .createProviderModel(providerId, modelId.to_string())
                 .map_err(|error| error.to_string())?;
             output.push_stdout_line(format!("Added provider model {modelId}"));
             output.setJsonStdout(json!({

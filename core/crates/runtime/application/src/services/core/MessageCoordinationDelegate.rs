@@ -927,8 +927,17 @@ impl MessageCoordinationDelegate {
         Ok((maxTokens, policy.tokenUsageThreshold))
     }
 
-    /// Checks the completed conversation against every current participant's configured summary threshold.
+    /// Reports optional post-reply compaction errors without changing the completed turn's outcome.
     pub(crate) async fn checkSummaryAfterReply(
+        &mut self, service: &mut EnhancedAIService, chatId: String, participantId: String,
+    ) {
+        if let Err(error) = self.summarizeAfterReply(service, chatId, participantId).await {
+            Self::reportSummaryFailure(&mut self.messageProcessingDelegate, &error);
+        }
+    }
+
+    /// Checks the completed conversation against every current participant's configured summary threshold.
+    async fn summarizeAfterReply(
         &mut self, service: &mut EnhancedAIService, chatId: String, participantId: String,
     ) -> Result<(), String> {
         if let Some(task) = self.messageProcessingDelegate.summaryTaskForChat(&chatId) {
@@ -1440,6 +1449,54 @@ mod summary_send_policy_tests {
 #[cfg(test)]
 mod automatic_summary_tests {
     use super::*;
+
+    /// Keeps a completed reply successful when its optional summary provider fails.
+    #[test]
+    fn post_reply_summary_failure_is_a_warning_and_keeps_completed_state() {
+        std::thread::Builder::new().stack_size(16 * 1024 * 1024).spawn(|| {
+            tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap().block_on(async {
+                use crate::core::application::OperitApplication::OperitApplication;
+                use crate::core::chat::ChatRuntimeSlot::ChatRuntimeSlot;
+                use crate::services::core::MessageProcessingDelegate::{ChatExecutionState, ChatSummaryTask};
+                use operit_host_api::HostManager::HostManager;
+                let root = std::env::temp_dir().join(format!("operit-post-reply-{}", uuid::Uuid::new_v4()));
+                let storage = Arc::new(operit_host_native_storage::NativeRuntimeStorageHost::new(
+                    root.join("runtime"), root.join("workspaces"),
+                ));
+                let mut host = HostManager::withFileSystemHost(Arc::new(operit_host_native_filesystem::PosixFileSystemHost::new()))
+                    .withRuntimeStorageHost(storage.clone());
+                host.runtimeSqliteHost = Some(storage);
+                host.hostJavaScriptRuntimeHost = Some(Arc::new(operit_host_native_scheduler::NativeHostJavaScriptRuntimeHost::new()));
+                host.hostRuntimeTaskSchedulerHost = Some(Arc::new(operit_host_native_scheduler::NativeHostRuntimeTaskSchedulerHost::new()));
+                let app = OperitApplication::newWithContext(host);
+                let mut service = EnhancedAIService::new(app.toolHandler.clone(), app.providerRuntimeContext.clone());
+                let mut holder = app.chatRuntimeHolder.lock().await;
+                let core = holder.getCore(ChatRuntimeSlot::MAIN);
+                let mut processing = core.messageProcessingDelegate.clone_for_core();
+                processing.setChatExecutionStateForTest("chat".into(), ChatExecutionState {
+                    taskTitle: None, currentRound: 1, isLoading: false,
+                    inputProcessingState: InputProcessingState::Completed,
+                });
+                let (abortHandle, _) = AbortHandle::new_pair();
+                processing.registerSummaryTask("chat".into(), ChatSummaryTask {
+                    taskId: Arc::new(()), abortHandle,
+                    completion: futures_util::future::ready(Err("summary provider unavailable".into())).boxed().shared(),
+                }).unwrap();
+                let mut coordinator = MessageCoordinationDelegate::forBackgroundWork(
+                    core.chatHistoryDelegate.clone_for_core(), processing,
+                );
+                drop(holder);
+                // The completed-reply boundary returns unit; mandatory continuation errors remain Results.
+                coordinator.checkSummaryAfterReply(&mut service, "chat".into(), "model:chat".into()).await;
+                assert_eq!(coordinator.messageProcessingDelegate.toastEventFlow.value().as_deref(),
+                    Some("上下文压缩失败：summary provider unavailable"));
+                let states = coordinator.messageProcessingDelegate.executionStateByChatIdFlow().value();
+                let state = &states["chat"];
+                assert!(!state.isProcessing());
+                assert!(matches!(state.inputProcessingState, InputProcessingState::Completed));
+            });
+        }).unwrap().join().unwrap();
+    }
 
     /// Changed history is reconsidered; a new turn alone preserves the captured boundary.
     #[test]

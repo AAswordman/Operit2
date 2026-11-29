@@ -37,3 +37,30 @@ commands, save the `sessionId` in the start event and call `super_admin:close`
 when abandoning work. A wait timeout alone does not stop the process. Running
 commands remain protected from idle cleanup, so unattended commands must be
 closed explicitly before a benchmark hands its environment to a verifier.
+
+## Explicit model setup
+
+`model provider-model-add <provider-id> <model-id>` and `provider-model-create`
+register the supplied model ID locally. Neither command fetches a model list;
+the configured model is marked custom so a later inventory sync preserves it.
+Use `provider-model-available-list` for discovery and `provider-model-sync` for
+an explicit inventory refresh. A provider's listing endpoint is independent of
+its inference endpoint, so discovery is not a prerequisite for configuring a
+known model ID. Setup scripts should check each command's exit status before
+starting `chat send`.
+
+## Completion and auxiliary work
+
+Coding-memory extraction runs from its durable background queue. A failed model
+call retains the job and its source turns for an explicit retry from Coding Suite
+settings, and reports a warning. It does not reject the persisted reply hook.
+Optional context compaction after a completed reply also reports failures as
+warnings and preserves the completed turn's result. Compaction required to
+continue an unfinished tool loop still propagates failures to that turn.
+
+Unknown package tool parameters report the declaration's allowed parameter names.
+An undeclared `timeout_ms` explains that the wait budget belongs at the top level
+of `package_proxy`, outside `params`. Unknown `package_wait` execution IDs list
+exact IDs owned by the current conversation and configuration, including completed
+executions that can still be read explicitly. Omitting `execution_id` selects
+pending results in that same scope.

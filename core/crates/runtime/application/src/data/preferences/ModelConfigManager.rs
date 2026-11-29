@@ -1923,7 +1923,7 @@ impl ModelConfigManager {
 
 #[cfg(test)]
 mod tests {
-    use super::{ModelConfigError, ModelConfigManager};
+    use super::{FunctionalConfigManager, ModelConfigError, ModelConfigManager};
     use operit_host_api::{HostError, HostResult, RuntimeStorageEntry, RuntimeStorageHost};
     use operit_model::ModelConfigData::{ApiProviderType, ModelConfigDefaults};
     use operit_store::RuntimeStorageHost::setDefaultRuntimeStorageHost;

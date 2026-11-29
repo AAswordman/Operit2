@@ -201,6 +201,7 @@ impl JsToolManager {
         Ok(runtimeParams)
     }
 
+    /// Validates declared parameters before adding private runtime arguments.
     #[allow(non_snake_case)]
     fn convertToolParameters(
         &self,
@@ -236,10 +237,16 @@ impl JsToolManager {
             {
                 Some(parameter) => parameter.parameter_type.as_str(),
                 None => {
+                    let allowed = definition.parameters.iter().map(|parameter| parameter.name.as_str())
+                        .collect::<Vec<_>>();
+                    let hint = if parameterName == "timeout_ms" {
+                        " timeout_ms controls the package_proxy wait budget; pass it at the top level of package_proxy and remove it from params."
+                    } else { "" };
                     return Err(ToolParameterConversionException {
                         message: format!(
-                            "Unknown tool parameter: {}:{parameterName}",
-                            request.tool_name
+                            "Unknown tool parameter: {}:{parameterName}. Allowed parameters: {}.{hint}",
+                            request.tool_name,
+                            if allowed.is_empty() { "(none)".to_string() } else { allowed.join(", ") }
                         ),
                     })
                 }
@@ -1400,6 +1407,42 @@ mod tests {
             Arc::new(TestExecutionEngineFactory),
         );
         (manager, package_runtime)
+    }
+
+    /// Reports the registered schema and proxy wait placement before running an invalid tool call.
+    #[test]
+    fn unknown_parameter_lists_allowed_names_and_proxy_timeout_location() {
+        use operit_plugin_sdk::javascript::JsPackageToolCallRequest;
+        use operit_plugin_sdk::package::PackageToolParameter;
+        let (manager, _) = toolpkg_manager("return 'unused';");
+        let mut selection = JsPackageToolSelection {
+            api_version: "2.0".into(), active_state_id: None, toolpkg_runtime: None,
+            definition: PackageTool {
+                name: "terminal".into(),
+                parameters: vec![PackageToolParameter {
+                    name: "command".into(), required: true, parameter_type: "string".into(),
+                    ..Default::default()
+                }], ..Default::default()
+            },
+        };
+        for parameter in ["timeout_ms", "typo"] {
+            let request = JsPackageToolCallRequest {
+                tool_name: "super_admin:terminal".into(),
+                parameters: BTreeMap::from([("command".into(), "echo ok".into()), (parameter.into(), "20".into())]),
+            };
+            let error = manager.convertToolParameters(&request, "super_admin", &selection).unwrap_err().message;
+            assert!(error.contains("Allowed parameters: command."), "{error}");
+            assert_eq!(error.contains("remove it from params"), parameter == "timeout_ms");
+        }
+        // A tool that actually declares timeout_ms owns that parameter itself.
+        selection.definition.parameters.push(PackageToolParameter {
+            name: "timeout_ms".into(), parameter_type: "integer".into(), ..Default::default()
+        });
+        let request = JsPackageToolCallRequest {
+            tool_name: "super_admin:terminal".into(),
+            parameters: BTreeMap::from([("command".into(), "echo ok".into()), ("timeout_ms".into(), "20".into())]),
+        };
+        assert_eq!(manager.convertToolParameters(&request, "super_admin", &selection).unwrap()["timeout_ms"], 20);
     }
 
     /// Registers many owners through one pooled engine and clears captures after failure.
