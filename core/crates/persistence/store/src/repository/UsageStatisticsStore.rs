@@ -414,9 +414,10 @@ impl UsageStatisticsStore {
     }
 
     #[allow(non_snake_case)]
-    /// Records token usage for one provider model request.
+    /// Records token usage for one provider model request attributed to its provider configuration.
     pub fn recordProviderModelRequest(
         &self,
+        providerId: String,
         providerModel: String,
         functionType: FunctionType,
         source: UsageRequestSource,
@@ -448,7 +449,7 @@ impl UsageStatisticsStore {
             totalDurationMs: 0,
             status: UsageRequestStatus::COMPLETED,
             originNodeId: String::new(),
-            providerId: String::new(),
+            providerId,
             keyId: String::new(),
             keyFingerprint: String::new(),
             estimatedCost: 0.0,
@@ -575,8 +576,8 @@ fn insertOrReplaceRequestRecord(
         )?;
         if let Some(usage) = record.reportedUsage.as_ref().filter(|usage| includeLedger && usage.has_known_fields()) {
             transaction.execute(
-                "INSERT INTO token_usage_records (occurredAtMs, configId, provider, model, requestCount, uncachedInputTokens, cachedInputTokens, cacheWriteTokens, totalInputTokens, outputTokens) VALUES (?1, '', ?2, ?3, 1, ?4, ?5, ?6, ?7, ?8)",
-                sqliteParams![record.createdAtMs, record.provider.clone(), record.modelName.clone(),
+                "INSERT INTO token_usage_records (occurredAtMs, configId, provider, model, requestCount, uncachedInputTokens, cachedInputTokens, cacheWriteTokens, totalInputTokens, outputTokens) VALUES (?1, ?2, ?3, ?4, 1, ?5, ?6, ?7, ?8, ?9)",
+                sqliteParams![record.createdAtMs, record.providerId.clone(), record.provider.clone(), record.modelName.clone(),
                     usage.uncachedInputTokens, usage.cachedInputTokens,
                     usage.billed_cache_write_tokens(), usage.totalInputTokens, usage.billed_output_tokens()],
             )?;
@@ -693,7 +694,6 @@ pub fn applySyncedUsageOperation(operation: &SyncOperation) -> Result<(), String
         )),
     }
 }
-
 
 #[allow(non_snake_case)]
 /// Maps one database row into a usage request record.
@@ -884,6 +884,73 @@ mod tests {
     use super::*;
     use crate::sync::SqlChatSyncStore::tests::{openTestStore, DATABASE_MUTEX};
 
+    /// Keeps requests for the same model joinable to each provider configuration's pricing.
+    #[test]
+    fn live_token_ledger_joins_pricing_by_provider_configuration() {
+        let _guard = DATABASE_MUTEX.lock().unwrap_or_else(|e| e.into_inner());
+        let (_paths, db, _sync) = openTestStore("usage-ledger-config-id");
+        let store = UsageStatisticsStore::new();
+        for (provider_id, price) in [("config-a", 1.5), ("config-b'quoted", 3.0)] {
+            store
+                .upsertTokenStatsModel(TokenStatsModel {
+                    configId: provider_id.to_string(),
+                    provider: "OPENAI".to_string(),
+                    model: "shared-model".to_string(),
+                    billingMode: Some("TOKEN".to_string()),
+                    currency: Some("USD".to_string()),
+                    inputPricePerMillion: Some(price),
+                    cachedInputPricePerMillion: None,
+                    cacheWritePricePerMillion: None,
+                    outputPricePerMillion: None,
+                    pricePerRequest: None,
+                })
+                .unwrap();
+            let record = store
+                .recordProviderModelRequest(
+                    provider_id.to_string(),
+                    "OPENAI:shared-model".to_string(),
+                    FunctionType::CHAT,
+                    UsageRequestSource::CHAT_RESPONSE,
+                    None,
+                    120,
+                    30,
+                    40,
+                )
+                .unwrap();
+            assert_eq!(record.providerId, provider_id);
+        }
+        let ledger = store.getAllTokenUsageRecords().unwrap();
+        assert_eq!(ledger.len(), 2);
+        for row in &ledger {
+            assert_eq!(row.requestCount, 1);
+            assert_eq!(row.uncachedInputTokens, Some(80));
+            assert_eq!(row.cachedInputTokens, Some(40));
+            assert_eq!(row.totalInputTokens, Some(120));
+            assert_eq!(row.outputTokens, Some(30));
+        }
+        let joined = db
+            .store()
+            .queryRows(
+                r#"
+                SELECT usage.configId, pricing.inputPricePerMillion
+                FROM token_usage_records AS usage
+                JOIN token_stats_models AS pricing
+                  ON usage.configId = pricing.configId
+                 AND usage.provider = pricing.provider
+                 AND usage.model = pricing.model
+                ORDER BY usage.configId
+                "#,
+                sqliteParams![],
+            )
+            .unwrap();
+        assert_eq!(joined.len(), 2);
+        assert_eq!(joined[0].get::<_, String>("configId").unwrap(), "config-a");
+        assert_eq!(joined[0].get::<_, f64>("inputPricePerMillion").unwrap(), 1.5);
+        assert_eq!(joined[1].get::<_, String>("configId").unwrap(), "config-b'quoted");
+        assert_eq!(joined[1].get::<_, f64>("inputPricePerMillion").unwrap(), 3.0);
+        AppDatabase::closeDatabase();
+    }
+
     /// Never converts live estimates into ledger entries and preserves missing server fields as NULL.
     #[test]
     fn measured_ledger_keeps_unknown_fields_and_ignores_estimated_counters() {
@@ -915,7 +982,6 @@ mod tests {
             .find(|record| record.id == reported.id).unwrap();
         assert_eq!(restored.reportedUsage, reported.reportedUsage);
     }
-
 
     #[test]
     fn detailed_usage_record_roundtrips_and_sync_watermark_clears() {
@@ -958,7 +1024,12 @@ mod tests {
         assert_eq!(all[0].outputDurationMs, 2000);
         assert_eq!(all[0].originNodeId, "node-alpha");
         assert!(all[0].stream);
-        assert_eq!(store.getAllTokenUsageRecords().unwrap()[0].cacheWriteTokens, Some(40));
+        let ledger = store.getAllTokenUsageRecords().unwrap();
+        assert_eq!(ledger.len(), 1);
+        assert_eq!(ledger[0].configId, "prov-ds");
+        assert_eq!(ledger[0].provider, "DEEPSEEK");
+        assert_eq!(ledger[0].model, "deepseek-reasoner");
+        assert_eq!(ledger[0].cacheWriteTokens, Some(40));
 
         let peerRecord = UsageRequestRecord {
             reportedUsage: None,
@@ -982,6 +1053,7 @@ mod tests {
         })
         .unwrap();
         assert_eq!(store.getAllRequestRecords().unwrap().len(), 2);
+        assert_eq!(store.getAllTokenUsageRecords().unwrap(), ledger);
 
         applySyncedUsageOperation(&SyncOperation {
             opId: "op-reset".to_string(),

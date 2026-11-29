@@ -70,6 +70,20 @@ snapshot directly; nonblank queries use the existing lexical relevance ranking.
 This keeps reads separate from content edits and prevents searches from emitting
 stale full-record sync states. Synchronization conflict resolution is unchanged.
 
+## Usage Ledger Attribution
+
+Local request accounting writes `UsageRequestRecord.providerId` (the provider
+configuration ID) to `token_usage_records.configId`. Both
+`recordProviderModelRequest` and `recordProviderModelRequestDetailed` accept this
+identity, so requests using the same provider type and model through different
+configurations can join `token_stats_models` on `(configId, provider, model)`.
+The short recording method requires `providerId` as its first argument.
+
+Synced request telemetry does not create local ledger entries. OP1 imports keep
+their original configuration IDs. Existing live ledger rows with empty IDs
+remain unchanged: the ledger has no request ID linking those rows to telemetry,
+so configuration attribution cannot be reconstructed reliably.
+
 ## Host Boundary
 
 Runtime business logic uses relative storage paths. The installed
