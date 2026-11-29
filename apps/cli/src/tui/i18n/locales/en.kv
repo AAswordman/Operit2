@@ -53,7 +53,7 @@ config_test_failed=Connection test failed: {error}
 config_provider_created=Provider created: {id}
 config_provider_updated=Provider updated
 config_error=Error: {error}
-initial_status=F3 chats | Enter send | Esc cancel | Ctrl+J newline | Ctrl+N new chat | Ctrl+Q quit | ? help
+initial_status=F3 chats | Enter send | Esc cancel | Shift+Enter/Ctrl+J newline | Ctrl+N new chat | Ctrl+Q quit | ? help
 selection_copied=selection copied
 copy_failed=copy failed: {error}
 ctrl_c_again_to_quit=press Ctrl+C again to quit
@@ -82,7 +82,7 @@ approval_master=approval master={level}
 approval_cleared=approval cleared: {tool}
 approval_tool_level=approval {tool}={level}
 approval_overrides_none=approval overrides=none
-approval_help=usage: /approval | /approval list|allow|ask|forbid
+approval_help=usage: /approval · tool approval level panel | /approval status|allow|ask|forbid
 unknown_approval_command=unknown /approval command: {command}
 model_help=usage: /model current | /model list | /model choose | /model use <provider-id> <model-id>
 unknown_model_command=unknown /model command: {command}
@@ -107,6 +107,12 @@ context_usage_raw=context {current} / {max_tokens}
 context_usage=context {percent}% ({current}/{max_tokens})
 executing_tool=executing tool: {tool}
 awaiting_tool_approval=waiting for tool approval…
+approval_settings_title=Tool approval level
+approval_mode_read_only=Read-only — AI can read the workspace; write tools require per-use approval.
+approval_mode_workspace_write=Read-write — AI can read and write the workspace; the in-app sandbox stays on.
+approval_mode_full=Full access — AI can read and write the workspace and turns the in-app sandbox off.
+approval_settings_hint=Up/Down select   Enter apply   Esc close
+approval_status_current_marker=current
 processing_tool_result=processing tool result: {tool}
 enhanced_processing_input=processing input...
 enhanced_processing_message=processing message...
@@ -530,4 +536,4 @@ package_title=Packages
 plugin_title=Plugins
 mcp_title=MCP Servers
 tag_title=Tags
-help_lines=Operit2 TUI\n\nTab: complete command / switch focus\nEnter: send message / activate selected chat\nF3 or /switch: toggle chat list\n/resume: resume previous chat\nUp/Down: recall the previous/next submitted input; select chat when the chat list is focused\nCtrl+Up/Ctrl+Down: scroll the conversation by line\nCtrl+J: insert newline in input\nCtrl+N: create new chat\nCtrl+C: press twice to quit\nCtrl+Q: quit\nPageUp/PageDown: scroll conversation by page\nCtrl+U/Ctrl+D: scroll conversation by half page\nCtrl+Home/Ctrl+End: top / bottom conversation\nClick fold arrows in the conversation to expand or collapse thinking and tool calls\nQueue focus: Up/Down select | Enter/s send | e edit | Delete remove\nEsc: cancel request / close help / clear status\n\nLocal commands:\n/help\n/new [character <name>] [group-card <id>] [group <name>]\n/switch\n/resume\n/language [en|zh-CN]\n/network · the network hub: devices, waiting items, pair (p), discover (d), join, leave (l)\n/network identity set <device-name> <identity-name>\n/model current | /model list | /model choose\n/model use <provider-id> <model-id>\n/approval | /approval list|allow|ask|forbid\n/queue | /queue clear|delete|edit|send\n/attach <path>\n/attachments\n/clear-attachments\n/quit\n/character | /character choose\n/group | /group choose\n/status · headless status panel\n/log · runtime log panel\n/skill · skill manager panel\n/package · package manager panel (e: enable/disable, d: delete, i: import)\n/plugin · plugin manager panel\n/mcp · MCP manager panel (s: start, k: kill)\n/network identities · identity manager panel\n/network name <name> · rename this device\n/network listen · edit the interconnect listener address and port\n/network endpoint <device> [address] · update a paired direct address\n/tag\n/update
+help_lines=Operit2 TUI\n\nTab: complete command / switch focus\nEnter: send message / activate selected chat\nF3 or /switch: toggle chat list\n/resume: resume previous chat\nUp/Down: recall the previous/next submitted input; select chat when the chat list is focused\nCtrl+Up/Ctrl+Down: scroll the conversation by line\nShift+Enter or Ctrl+J: insert newline in input\nCtrl+N: create new chat\nCtrl+C: press twice to quit\nCtrl+Q: quit\nPageUp/PageDown: scroll conversation by page\nCtrl+U/Ctrl+D: scroll conversation by half page\nCtrl+Home/Ctrl+End: top / bottom conversation\nClick fold arrows in the conversation to expand or collapse thinking and tool calls\nQueue focus: Up/Down select | Enter/s send | e edit | Delete remove\nEsc: cancel request / close help / clear status\n\nLocal commands:\n/help\n/new [character <name>] [group-card <id>] [group <name>]\n/switch\n/resume\n/language [en|zh-CN]\n/network · the network hub: devices, waiting items, pair (p), discover (d), join, leave (l)\n/network identity set <device-name> <identity-name>\n/model current | /model list | /model choose\n/model use <provider-id> <model-id>\n/approval · tool approval level panel | /approval status|allow|ask|forbid\n/queue | /queue clear|delete|edit|send\n/attach <path>\n/attachments\n/clear-attachments\n/quit\n/character | /character choose\n/group | /group choose\n/status · headless status panel\n/log · runtime log panel\n/skill · skill manager panel\n/package · package manager panel (e: enable/disable, d: delete, i: import)\n/plugin · plugin manager panel\n/mcp · MCP manager panel (s: start, k: kill)\n/network identities · identity manager panel\n/network name <name> · rename this device\n/network listen · edit the interconnect listener address and port\n/network endpoint <device> [address] · update a paired direct address\n/tag\n/update

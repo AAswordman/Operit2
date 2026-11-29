@@ -15,7 +15,8 @@ use operit_node_runtime::RuntimeRemoteLinkService::{
 use operit_util::GithubReleaseUtil::FullUpdateStage;
 
 use super::app::{
-    hub_member_status_label, join_status_label, network_hub_rows, peer_transport_label,
+    approval_settings_mode, hub_member_status_label, join_status_label, network_hub_rows,
+    peer_transport_label,
     space_join_is_active,
     ControlPanelMode, ControlPanelTab, DeviceManagerAction, DeviceManagerMode, DeviceManagerModal,
     DeviceManagerRow, FocusArea, FullUpdateDownloadState, ListenerField, NetworkHubModal,
@@ -129,6 +130,7 @@ impl OperitTui {
                 }
             }
             OverlayKind::ControlPanel => self.render_control_panel(frame),
+            OverlayKind::ApprovalSettings => self.render_approval_settings_modal(frame),
             OverlayKind::Config => {
                 self.config_ui.render(frame, self.text());
                 self.popup_selection_rect = self.config_ui.selection_rect;
@@ -307,6 +309,16 @@ impl OperitTui {
         let queue_lines = self.pending_queue_lines(inner.width as usize);
         let queue_height = queue_lines.len() as u16;
         let input_height = inner.height.saturating_sub(queue_height).max(1) as usize;
+        // The scrollbar strip takes the last inner column when the content
+        // overflows the visible window; wrapping must account for it.
+        let scrollbar_fit = self
+            .input_scrollbar(text_width.saturating_sub(1), input_height)
+            .is_some();
+        let text_width = if scrollbar_fit {
+            text_width.saturating_sub(1)
+        } else {
+            text_width
+        };
         let visible_text = self.input_view_text(text_width, input_height);
         let prompt_indent = " ".repeat(prompt_width);
         let ghost_hint = if queue_lines.is_empty() && !visible_text.contains('\n') {
@@ -334,6 +346,27 @@ impl OperitTui {
             .block(input_block)
             .wrap(Wrap { trim: false });
         frame.render_widget(input, area);
+
+        if scrollbar_fit {
+            let (total_lines, start_line) = self
+                .input_scrollbar(text_width, input_height)
+                .expect("scrollbar checked above");
+            let strip = Rect::new(
+                inner.x + inner.width.saturating_sub(1),
+                inner.y + queue_height,
+                1,
+                input_height as u16,
+            );
+            let scrollbar = Scrollbar::new(ScrollbarOrientation::VerticalRight)
+                .begin_symbol(None)
+                .end_symbol(None)
+                .track_symbol(Some(TRACK_SYMBOL))
+                .thumb_symbol(THUMB_SYMBOL)
+                .track_style(Style::default().fg(theme::TEXT_SUBTLE))
+                .thumb_style(Style::default().fg(theme::ACCENT));
+            let mut scrollbar_state = ScrollbarState::new(total_lines).position(start_line);
+            frame.render_stateful_widget(scrollbar, strip, &mut scrollbar_state);
+        }
 
         if self.focus == FocusArea::Input && !self.show_help {
             let (cursor_x, cursor_y) = self.cursor_position(text_width, input_height);
@@ -419,7 +452,7 @@ impl OperitTui {
         let max_content_lines = area_height
             .saturating_sub(2)
             .saturating_sub(queue_lines)
-            .min(8)
+            .min(4)
             .max(1);
         let content_lines = wrap_approx_lines(&self.input, text_width).len() as u16;
         content_lines.min(max_content_lines).max(1) + queue_lines + 2
@@ -1332,6 +1365,59 @@ impl OperitTui {
     /// Small informational notice while the reconnect supervisor restarts a
     /// lost gateway. Replaces the previous raw multi-line status dumps that
     /// used to push the input layout around.
+    /// Tool approval level picker, mirroring the Flutter tool settings
+    /// panel: three modes with their descriptions, current mode marked.
+    fn render_approval_settings_modal(&mut self, frame: &mut Frame) {
+        let text = self.text();
+        let popup = centered_rect(64, 30, frame.area());
+        frame.render_widget(Clear, popup);
+        let block = theme::popup_block().title(format!(" {} ", text.approval_settings_title()));
+        let inner = block.inner(popup);
+        frame.render_widget(block, popup);
+
+        let modes = [
+            (text.approval_mode_read_only(), 0usize),
+            (text.approval_mode_workspace_write(), 1),
+            (text.approval_mode_full(), 2),
+        ];
+        let mut lines: Vec<Line> = Vec::new();
+        for (description, index) in modes {
+            let selected = self.approval_settings_selected == index;
+            let current = self
+                .approval_settings_current
+                .as_ref()
+                .is_some_and(|mode| *mode == approval_settings_mode(index));
+            let marker = if selected { "> " } else { "  " };
+            let mut spans = Vec::new();
+            spans.push(Span::styled(
+                format!("{marker}"),
+                Style::default().fg(theme::ACCENT),
+            ));
+            spans.push(Span::styled(
+                description.to_string(),
+                if selected {
+                    Style::default().fg(theme::ACCENT).add_modifier(Modifier::BOLD)
+                } else {
+                    Style::default()
+                },
+            ));
+            if current {
+                spans.push(Span::styled(
+                    format!(" {}", text.approval_status_current_marker()),
+                    Style::default().fg(theme::TEXT_SUBTLE),
+                ));
+            }
+            lines.push(Line::from(spans));
+            lines.push(Line::from(""));
+        }
+        lines.push(Line::from(Span::styled(
+            text.approval_settings_hint().to_string(),
+            Style::default().fg(theme::TEXT_SUBTLE),
+        )));
+        let modal = Paragraph::new(Text::from(lines)).wrap(Wrap { trim: false });
+        frame.render_widget(modal, inner);
+    }
+
     fn render_gateway_reconnect_popup(&mut self, frame: &mut Frame) {
         let popup = centered_rect(46, 22, frame.area());
         frame.render_widget(Clear, popup);

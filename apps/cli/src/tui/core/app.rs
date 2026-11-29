@@ -7,7 +7,8 @@ use std::time::{Duration, Instant};
 
 use crossterm::event::{
     self, DisableBracketedPaste, DisableMouseCapture, EnableBracketedPaste, EnableMouseCapture,
-    Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers, MouseButton, MouseEvent, MouseEventKind,
+    Event, KeyCode, KeyEvent, KeyEventKind, KeyboardEnhancementFlags, KeyModifiers, MouseButton,
+    MouseEvent, MouseEventKind, PopKeyboardEnhancementFlags, PushKeyboardEnhancementFlags,
 };
 use crossterm::execute;
 use crossterm::terminal::{
@@ -141,6 +142,12 @@ pub(super) struct OperitTui {
     pub(super) list_popup_search: String,
     pub(super) list_popup_filtered_indices: Vec<usize>,
     pub(super) list_popup_selected_index: usize,
+    /// Tool approval level picker (mirrors the Flutter tool settings panel):
+    /// open via `/approval` without arguments.
+    pub(super) approval_settings_open: bool,
+    pub(super) approval_settings_selected: usize,
+    /// Mode the picker was opened with, so the highlight reflects reality.
+    pub(super) approval_settings_current: Option<AiPermissionMode>,
     pub(super) focus: FocusArea,
     pub(super) input: String,
     pub(super) input_cursor: usize,
@@ -1093,6 +1100,8 @@ pub(super) enum OverlayKind {
     EndpointEdit,
     DiffViewer,
     ControlPanel,
+    /// Tool approval level picker (mirrors the Flutter tool settings panel).
+    ApprovalSettings,
     /// Forced security prompt; renders and receives keys above everything.
     Approval,
 }
@@ -1150,6 +1159,9 @@ impl OperitTui {
         }
         if self.control_panel.is_some() {
             stack.push(OverlayKind::ControlPanel);
+        }
+        if self.approval_settings_open {
+            stack.push(OverlayKind::ApprovalSettings);
         }
         if !self.current_tool_permission_requests.is_empty() {
             stack.push(OverlayKind::Approval);
@@ -1225,6 +1237,7 @@ impl OperitTui {
             OverlayKind::EndpointEdit => self.handle_endpoint_edit_key(key).await,
             OverlayKind::DiffViewer => self.handle_diff_viewer_key(key),
             OverlayKind::ControlPanel => self.handle_control_panel_key(key).await,
+            OverlayKind::ApprovalSettings => self.handle_approval_settings_key(key).await,
             OverlayKind::Approval => {
                 self.handle_approval_key(key).await;
                 Ok(())
@@ -1372,6 +1385,9 @@ impl OperitTui {
             list_popup_search: String::new(),
             list_popup_filtered_indices: Vec::new(),
             list_popup_selected_index: 0,
+            approval_settings_open: false,
+            approval_settings_selected: 0,
+            approval_settings_current: None,
             focus: FocusArea::Input,
             input: String::new(),
             input_cursor: 0,
@@ -1502,8 +1518,23 @@ impl OperitTui {
                 return Err(error);
             }
         };
+        // Report Shift+Enter (and other modifier combos) as distinct keys via
+        // the kitty keyboard protocol. Terminals without support ignore the
+        // push and keep the legacy behavior.
+        let keyboard_enhancement_pushed = execute!(
+            terminal.backend_mut(),
+            PushKeyboardEnhancementFlags(KeyboardEnhancementFlags::DISAMBIGUATE_ESCAPE_CODES)
+        )
+        .is_ok();
         let result = self.run_loop(&mut terminal).await;
         let compose_cleanup = self.compose.clear(&mut self.core).await;
+        let pop_result = if keyboard_enhancement_pushed {
+            execute!(terminal.backend_mut(), PopKeyboardEnhancementFlags).map_err(|error| {
+                error.to_string()
+            })
+        } else {
+            Ok(())
+        };
         let screen_result = execute!(
             terminal.backend_mut(),
             DisableMouseCapture,
@@ -1513,7 +1544,7 @@ impl OperitTui {
         .map_err(|error| error.to_string());
         let raw_mode_result = disable_raw_mode().map_err(|error| error.to_string());
         let cursor_result = terminal.show_cursor().map_err(|error| error.to_string());
-        let cleanup_result = screen_result.and(raw_mode_result).and(cursor_result);
+        let cleanup_result = pop_result.and(screen_result).and(raw_mode_result).and(cursor_result);
         AppLogger::set_enable_console_logging(previous_console_logging);
         result.and(cleanup_result).and(compose_cleanup)
     }
@@ -1991,6 +2022,7 @@ impl OperitTui {
             || self.startup_install_prompt.is_some()
             || self.startup_update_prompt.is_some()
             || self.startup_workspace_prompt.is_some()
+            || self.approval_settings_open
             || !self.current_tool_permission_requests.is_empty()
             || self.join_decision.is_some()
             || self.device_manager.is_some()
@@ -5266,9 +5298,61 @@ impl OperitTui {
         self.refresh_device_manager_snapshot().await;
     }
 
+    /// Opens the tool approval level picker (mirrors the Flutter tool
+    /// settings panel) with the current mode highlighted.
+    async fn open_approval_settings(&mut self) {
+        let current = self
+            .core
+            .permissions_tool_permission_system()
+            .getAiPermissionMode()
+            .await
+            .ok();
+        self.approval_settings_selected = match &current {
+            Some(AiPermissionMode::ReadOnly) => 0,
+            Some(AiPermissionMode::WorkspaceWrite) => 1,
+            Some(AiPermissionMode::Full) => 2,
+            None => 1,
+        };
+        self.approval_settings_current = current;
+        self.approval_settings_open = true;
+    }
+
+    /// Keys for the approval level picker: Up/Down move, Enter applies the
+    /// selected mode through the gateway, Esc closes without changes.
+    async fn handle_approval_settings_key(&mut self, key: KeyEvent) -> Result<(), String> {
+        match key.code {
+            KeyCode::Up => {
+                self.approval_settings_selected =
+                    self.approval_settings_selected.saturating_sub(1);
+            }
+            KeyCode::Down => {
+                self.approval_settings_selected =
+                    (self.approval_settings_selected + 1).min(APPROVAL_SETTINGS_MODES.len() - 1);
+            }
+            KeyCode::Esc => {
+                self.approval_settings_open = false;
+            }
+            KeyCode::Enter => {
+                let mode = approval_settings_mode(self.approval_settings_selected);
+                self.core
+                    .permissions_tool_permission_system()
+                    .saveAiPermissionMode(mode.clone())
+                    .await
+                    .map_err(|error| error.to_string())?;
+                self.approval_settings_current = Some(mode.clone());
+                self.approval_settings_open = false;
+                self.status_message = self.text().approval_master(mode.name());
+            }
+            _ => {}
+        }
+        Ok(())
+    }
+
     async fn handle_approval_command(&mut self, args: &[String]) -> Result<(), String> {
         match args.first().map(String::as_str) {
-            None | Some("status") => {
+            // No arguments opens the interactive level picker.
+            None => self.open_approval_settings().await,
+            Some("status") => {
                 let mode = self
                     .core
                     .permissions_tool_permission_system()
@@ -7865,6 +7949,18 @@ fn is_content_stream_boundary_event(eventType: &str) -> bool {
 fn tui_sync_trace_enabled() -> bool {
     static ENABLED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *ENABLED.get_or_init(|| std::env::var("OPERIT_TUI_SYNC_TRACE").as_deref() == Ok("1"))
+}
+
+/// The approval levels the picker offers, mirroring the Flutter tool
+/// settings panel ordering (read-only, workspace write, full).
+const APPROVAL_SETTINGS_MODES: [AiPermissionMode; 3] = [
+    AiPermissionMode::ReadOnly,
+    AiPermissionMode::WorkspaceWrite,
+    AiPermissionMode::Full,
+];
+
+pub(super) fn approval_settings_mode(index: usize) -> AiPermissionMode {
+    APPROVAL_SETTINGS_MODES[index % APPROVAL_SETTINGS_MODES.len()].clone()
 }
 
 fn parse_permission_level(value: Option<&str>) -> Result<AiPermissionMode, String> {

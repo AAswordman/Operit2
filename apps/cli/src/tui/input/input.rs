@@ -140,6 +140,9 @@ impl OperitTui {
                 // Tab (with Up/Down selecting the candidate).
                 self.submit_input().await?;
             }
+            // Kitty keyboard protocol reports Shift+Enter distinctly; without
+            // it terminals cannot distinguish the combo from plain Enter.
+            (KeyCode::Enter, KeyModifiers::SHIFT) => self.insert_char('\n'),
             (KeyCode::Char('j'), KeyModifiers::CONTROL) => self.insert_char('\n'),
             (KeyCode::Char('v'), KeyModifiers::CONTROL) => {
                 self.attach_clipboard_image().await?;
@@ -205,31 +208,59 @@ impl OperitTui {
         }
     }
 
+    /// Computes the visible input window: cursor-anchored (the cursor line is
+    /// always inside) while clamped to the tail of the content. Returns
+    /// `(start_line, total_lines, visible_lines)`.
+    pub(super) fn input_window(&self, width: usize, height: usize) -> (usize, usize, usize) {
+        let total = wrap_approx_lines(&self.input, width.max(1)).len();
+        let visible = height.max(1);
+        let prefix = self
+            .input
+            .chars()
+            .take(self.input_cursor)
+            .collect::<String>();
+        let cursor_line = wrap_approx_lines(&prefix, width.max(1)).len().saturating_sub(1);
+        let start = cursor_line
+            .saturating_sub(visible.saturating_sub(1))
+            .min(total.saturating_sub(visible));
+        (start, total, visible)
+    }
+
     /// Returns the visible input text window for the given terminal dimensions.
     pub(super) fn input_view_text(&self, width: usize, height: usize) -> String {
+        let (start, total, visible) = self.input_window(width, height);
         let lines = wrap_approx_lines(&self.input, width.max(1));
-        let visible_height = height.max(1);
-        let start = lines.len().saturating_sub(visible_height);
+        let start = start.min(total.saturating_sub(visible));
         lines[start..].join("\n")
     }
 
     /// Returns the cursor position within the visible input window.
     pub(super) fn cursor_position(&self, width: usize, height: usize) -> (usize, usize) {
+        let (start, _total, visible) = self.input_window(width, height);
         let prefix = self
             .input
             .chars()
             .take(self.input_cursor)
             .collect::<String>();
         let lines = wrap_approx_lines(&prefix, width.max(1));
-        let visible_height = height.max(1);
         let line_index = lines.len().saturating_sub(1);
-        let start = lines.len().saturating_sub(visible_height);
         let visible_line = line_index.saturating_sub(start);
         let col = lines.last().map(|line| display_width(line)).unwrap_or(0);
         (
             col.min(width.saturating_sub(1)),
             visible_line.min(height.saturating_sub(1)),
         )
+    }
+
+    /// Scrollbar geometry for the input: `Some((total_lines, start_line))`
+    /// only when the content overflows the visible window.
+    pub(super) fn input_scrollbar(&self, width: usize, height: usize) -> Option<(usize, usize)> {
+        let (start, total, visible) = self.input_window(width, height);
+        if total > visible {
+            Some((total, start))
+        } else {
+            None
+        }
     }
 
     /// Returns human-readable labels for queued input attachments.

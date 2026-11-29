@@ -53,7 +53,7 @@ config_test_failed=连接测试失败：{error}
 config_provider_created=Provider 已创建：{id}
 config_provider_updated=Provider 已更新
 config_error=错误：{error}
-initial_status=F3 会话 | Enter 发送 | Esc 取消 | Ctrl+J 换行 | Ctrl+N 新建会话 | Ctrl+Q 退出 | ? 帮助
+initial_status=F3 会话 | Enter 发送 | Esc 取消 | Shift+Enter/Ctrl+J 换行 | Ctrl+N 新建会话 | Ctrl+Q 退出 | ? 帮助
 selection_copied=已复制选区
 copy_failed=复制失败：{error}
 ctrl_c_again_to_quit=再次按 Ctrl+C 退出
@@ -82,7 +82,7 @@ approval_master=工具审批 master={level}
 approval_cleared=已清除工具审批：{tool}
 approval_tool_level=工具审批 {tool}={level}
 approval_overrides_none=工具审批规则=无
-approval_help=用法：/approval | /approval list|allow|ask|forbid
+approval_help=用法：/approval · 工具审批等级面板 | /approval status|allow|ask|forbid
 unknown_approval_command=未知 /approval 命令：{command}
 model_help=用法：/model current | /model list | /model choose | /model use <provider-id> <model-id>
 unknown_model_command=未知 /model 命令：{command}
@@ -107,6 +107,12 @@ context_usage_raw=上下文 {current} / {max_tokens}
 context_usage=上下文 {percent}% ({current}/{max_tokens})
 executing_tool=正在执行工具: {tool}
 awaiting_tool_approval=等待工具审批…
+approval_settings_title=工具审批等级
+approval_mode_read_only=只读 — AI 可以读取当前工作区，不能启动写入工具。
+approval_mode_workspace_write=读写 — AI 可以读写当前工作区，应用内沙盒保持开启。
+approval_mode_full=完整权限 — AI 可以读写当前工作区，并关闭应用内沙盒。
+approval_settings_hint=↑/↓ 选择   Enter 应用   Esc 关闭
+approval_status_current_marker=当前
 processing_tool_result=正在处理工具结果: {tool}
 enhanced_processing_input=正在处理输入...
 enhanced_processing_message=正在处理消息...
@@ -530,4 +536,4 @@ package_title=包
 plugin_title=插件
 mcp_title=MCP 服务器
 tag_title=标签
-help_lines=Operit2 TUI\n\nTab：补全命令 / 切换焦点\nEnter：发送消息 / 激活选中会话\nF3 或 /switch：切换会话列表\n/resume：恢复上一会话\n上/下：输入框里翻阅上一条/下一条输入；会话列表聚焦时选择会话\nCtrl+上/下：按行滚动对话\nCtrl+J：在输入框插入换行\nCtrl+N：新建会话\nCtrl+C：连续按两次退出\nCtrl+Q：退出\nPageUp/PageDown：按页滚动对话\nCtrl+U/Ctrl+D：按半页滚动对话\nCtrl+Home/Ctrl+End：跳到对话顶部 / 底部\n点击对话中的折叠箭头可展开或收起思考与工具调用\n队列焦点：上/下选择 | Enter/s 发送 | e 编辑 | Delete 删除\nEsc：取消请求 / 关闭帮助 / 清空状态\n\n本地命令：\n/help\n/new [character <name>] [group-card <id>] [group <name>]\n/switch\n/resume\n/language [en|zh-CN]\n/network · 网络面板：设备、待办、配对 (p)、发现 (d)、加入、退出 (l)\n/network identity set <device-name> <identity-name>\n/model current | /model list | /model choose\n/model use <provider-id> <model-id>\n/approval | /approval list|allow|ask|forbid\n/queue | /queue clear|delete|edit|send\n/attach <path>\n/attachments\n/clear-attachments\n/quit\n/character | /character choose\n/group | /group choose\n/status · 无头状态面板\n/log · 运行日志面板\n/skill · 技能管理面板\n/package · 工具包管理面板（e：启停，d：删除，i：导入）\n/plugin · 插件管理面板\n/mcp · MCP 管理面板（s：启动，k：停止）\n/network identities · 身份管理面板\n/network name <name> · 修改本机设备名\n/network listen · 修改互联服务监听地址与端口\n/network endpoint <设备> [地址] · 更新已配对设备的直连地址\n/tag\n/update
+help_lines=Operit2 TUI\n\nTab：补全命令 / 切换焦点\nEnter：发送消息 / 激活选中会话\nF3 或 /switch：切换会话列表\n/resume：恢复上一会话\n上/下：输入框里翻阅上一条/下一条输入；会话列表聚焦时选择会话\nCtrl+上/下：按行滚动对话\nShift+Enter 或 Ctrl+J：在输入框插入换行\nCtrl+N：新建会话\nCtrl+C：连续按两次退出\nCtrl+Q：退出\nPageUp/PageDown：按页滚动对话\nCtrl+U/Ctrl+D：按半页滚动对话\nCtrl+Home/Ctrl+End：跳到对话顶部 / 底部\n点击对话中的折叠箭头可展开或收起思考与工具调用\n队列焦点：上/下选择 | Enter/s 发送 | e 编辑 | Delete 删除\nEsc：取消请求 / 关闭帮助 / 清空状态\n\n本地命令：\n/help\n/new [character <name>] [group-card <id>] [group <name>]\n/switch\n/resume\n/language [en|zh-CN]\n/network · 网络面板：设备、待办、配对 (p)、发现 (d)、加入、退出 (l)\n/network identity set <device-name> <identity-name>\n/model current | /model list | /model choose\n/model use <provider-id> <model-id>\n/approval · 工具审批等级面板 | /approval status|allow|ask|forbid\n/queue | /queue clear|delete|edit|send\n/attach <path>\n/attachments\n/clear-attachments\n/quit\n/character | /character choose\n/group | /group choose\n/status · 无头状态面板\n/log · 运行日志面板\n/skill · 技能管理面板\n/package · 工具包管理面板（e：启停，d：删除，i：导入）\n/plugin · 插件管理面板\n/mcp · MCP 管理面板（s：启动，k：停止）\n/network identities · 身份管理面板\n/network name <name> · 修改本机设备名\n/network listen · 修改互联服务监听地址与端口\n/network endpoint <设备> [地址] · 更新已配对设备的直连地址\n/tag\n/update
