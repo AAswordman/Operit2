@@ -55,6 +55,8 @@ pub struct PromptHookMutation {
     pub system_prompt: Option<String>,
     pub tool_prompt: Option<String>,
     pub available_tools: Option<Vec<HashMap<String, Value>>>,
+    /// Replaces the serialized request parameters carried by the prompt context.
+    pub model_parameters: Option<Vec<HashMap<String, Value>>>,
     pub metadata: HashMap<String, Value>,
 }
 
@@ -497,6 +499,9 @@ fn apply_mutation(
     }
     if let Some(available_tools) = mutation.available_tools {
         current.available_tools = available_tools;
+    }
+    if let Some(model_parameters) = mutation.model_parameters {
+        current.model_parameters = model_parameters;
     }
     if !mutation.metadata.is_empty() {
         current.metadata.extend(mutation.metadata);

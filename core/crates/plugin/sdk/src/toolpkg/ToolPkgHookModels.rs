@@ -74,6 +74,8 @@ pub struct ToolPkgPromptHookObjectResult {
     pub toolPrompt: Option<String>,
     #[serde(rename = "availableTools", default)]
     pub availableTools: Option<Vec<HashMap<String, Value>>>,
+    #[serde(rename = "modelParams", default)]
+    pub modelParams: Option<Vec<HashMap<String, Value>>>,
     #[serde(default)]
     pub metadata: HashMap<String, Value>,
 }

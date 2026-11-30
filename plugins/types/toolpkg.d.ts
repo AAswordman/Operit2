@@ -1162,6 +1162,12 @@ export namespace ToolPkg {
      */
     availableTools?: ToolPromptItem[];
     /**
+     * Replaces the sampling and request parameters for this send. Copy the
+     * entries from the event's modelParameters and edit their values; only
+     * before_finalize_prompt and before_send_to_model results apply it.
+     */
+    modelParams?: JsonObject[];
+    /**
      * Carries structured context for later hook stages.
      */
     metadata?: HookMetadata;

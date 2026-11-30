@@ -1061,6 +1061,10 @@ pub struct ToolPkgPromptHookObjectResult {
     pub toolPrompt: Option<String>,
     /// Lists the tools currently available for model invocation.
     pub availableTools: Option<Vec<ToolPkgToolPromptItem>>,
+    /// Replaces the sampling and request parameters for this send. Copy the
+    /// entries from the event's modelParameters and edit their values; only
+    /// before_finalize_prompt and before_send_to_model results apply it.
+    pub modelParams: Option<Vec<ToolPkgJsonObject>>,
     /// Carries structured context for later hook stages.
     pub metadata: Option<ToolPkgHookMetadata>,
 }
