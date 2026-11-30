@@ -343,13 +343,19 @@ still land beside Cargo's bridge artifacts for the existing packaging tasks.
 
 rusty_v8 publishes no prebuilt static libraries for Android targets, so the
 crate's default GitHub download fails with a 404. The Android Gradle build
-therefore runs `prepare_android_v8.py` before compiling Rust. Like the iOS
-helper, it builds the V8 version pinned in the bridge's `Cargo.lock` from
-source and writes `RUSTY_V8_ARCHIVE`, `RUSTY_V8_ARCHIVE_SHA256` and
+therefore runs `prepare_android_v8.py` before compiling Rust. It downloads the
+matching bundle pinned in `v8_prebuilts.json` from
+[OperitNativePrebuilts](https://github.com/AAswordman/OperitNativePrebuilts/releases)
+and writes `RUSTY_V8_ARCHIVE`, `RUSTY_V8_ARCHIVE_SHA256` and
 `RUSTY_V8_SRC_BINDING_PATH` into an env file; the Cargo compile tasks apply it.
 Library, bindings and GN arguments are verified against a configuration
 manifest and SHA-256 hashes before reuse under
 `tools/release/work/android-v8/<v8-version>/<rust-target>/`.
+The compressed bundle is also checked against its pinned size and SHA-256.
+An unpublished configuration or a failed download is an error. Source compilation
+requires an explicit `--from-source`; ordinary app builds never start it implicitly.
+The first published configuration targets Android arm64, API 24 and NDK
+28.2.13676358. Other target/toolchain configurations require their own pinned bundle.
 
 Unlike iOS, Android keeps the JIT with WebAssembly enabled. The sandbox,
 pointer compression and cppgc caged heap stay disabled to keep both mobile
@@ -367,7 +373,7 @@ On Linux, the helper falls back to downloading the NDK that rusty_v8's build
 script pins. The detected NDK is exposed inside the crate source where both the
 build script's guard and the GN `android_ndk_root` default expect it, so no
 extra download happens even when the crate would fetch a Linux-only archive.
-Linux needs libclang 21.1+ and `ld.lld` (`apt install llvm-21-dev lld`); the
+For explicit source builds, Linux needs libclang 21.1+ and `ld.lld` (`apt install llvm-21-dev lld`); the
 host compiler itself is downloaded from Chromium's pinned build so the
 compiler-runtime layout matches. macOS uses Homebrew LLVM (`brew install
 llvm@23 lld@23`); on Windows, set `OPERIT_LIBCLANG_DIR`
@@ -389,6 +395,24 @@ python3 tools/build_scripts/prepare_android_v8.py \
   --target aarch64-linux-android \
   --env-file tools/release/work/android-v8/aarch64-linux-android.env
 ```
+
+Maintainers append `--from-source` to compile an unpublished configuration. Package
+the verified cache with its upstream license notices before uploading a new,
+immutable release asset:
+
+```bash
+python3 tools/build_scripts/package_v8_prebuilt.py \
+  --cache tools/release/work/android-v8/152.2.0/aarch64-linux-android \
+  --notices /path/to/pinned-upstream-notices \
+  --output tools/release/work/v8-prebuilt-dist
+```
+
+Commit the resulting URL, complete configuration, size and SHA-256 to
+`v8_prebuilts.json`. The V8 version, target, Android API level, NDK version and GN
+options identify the artifact independently of the application release version.
+Keep previous release assets available so older checkouts continue to build.
+iOS retains its existing explicit source/cache preparation until its matching
+jitless bundles are published.
 
 ## Local CLI development and macOS Keychain authorization
 

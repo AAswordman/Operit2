@@ -357,9 +357,8 @@ val operitLibclangDir = when {
 // Converts a file path into the clang-compatible slash format.
 fun File.clangPath(): String = absolutePath.replace('\\', '/')
 
-// Android has no prebuilt rusty_v8 artifacts; the crate's default GitHub
-// download 404s for every Android target. Prepare a source-built V8 library,
-// snapshot and bindings instead, and feed them to Cargo via RUSTY_V8_* values.
+// Upstream has no Android rusty_v8 artifacts. Prepare Operit's pinned library,
+// snapshot and matching bindings, and feed them to Cargo via RUSTY_V8_* values.
 val operitV8PrepareScript = operitRepoRoot
     .resolve("tools/build_scripts/prepare_android_v8.py")
 val operitV8BridgeLock = operitBridgeCrate.resolve("Cargo.lock")
@@ -384,10 +383,14 @@ fun parseOperitV8EnvFile(file: File): Map<String, String> = file.readLines()
 val prepareOperitAndroidV8Tasks = selectedOperitRustTargets.associateWith { target ->
     val abiTaskSuffix = target.abi.replace("-", "").replace("_", "")
     tasks.register<Exec>("prepareOperitAndroidV8$abiTaskSuffix") {
-        description = "Builds the source-built V8 library and bindings required by the Rust bridge"
+        description = "Prepares the verified V8 prebuilt and bindings required by the Rust bridge"
         group = "operit"
         val envFile = operitV8EnvFile(target.rustTarget)
-        inputs.files(operitV8PrepareScript, operitV8BridgeLock)
+        inputs.files(
+            operitV8PrepareScript, operitV8BridgeLock,
+            operitRepoRoot.resolve("tools/build_scripts/v8_prebuilt.py"),
+            operitRepoRoot.resolve("tools/build_scripts/v8_prebuilts.json"),
+        )
         inputs.property("androidNdkDirectory", android.ndkDirectory.absolutePath)
         outputs.file(envFile)
         workingDir = operitRepoRoot
@@ -478,7 +481,7 @@ androidComponents {
                 environment("LIBCLANG_PATH", operitLibclangDir.absolutePath)
                 environment("BINDGEN_EXTRA_CLANG_ARGS_$ccEnvTarget", bindgenClangArgs)
                 environment("RUSTFLAGS", "-Awarnings")
-                // Applies the source-built V8 library and bindings prepared by
+                // Applies the verified V8 library and bindings prepared by
                 // prepareOperitAndroidV8; upstream publishes no Android artifacts.
                 doFirst {
                     parseOperitV8EnvFile(operitV8EnvFile(target.rustTarget)).forEach { (name, value) ->

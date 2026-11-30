@@ -1,12 +1,13 @@
 #!/usr/bin/env python3
-"""Build and cache a matching V8 library, snapshot and Rust bindings for Android.
+"""Prepare a matching V8 library, snapshot and Rust bindings for Android.
 
 rusty_v8 publishes no prebuilt static libraries for Android targets, so the
 Android build cannot use the default crate download: it 404s on GitHub with
 "no downloader (deno, python, curl) could fetch the URL". Instead this helper
-builds the V8 version pinned in the bridge's Cargo.lock from source and
-supplies the resulting static library and generated Rust bindings together.
+downloads the verified prebuilt pinned for the bridge's Cargo.lock and
+supplies its static library and generated Rust bindings together.
 The embedded startup snapshot comes from that same build.
+Maintainers can explicitly rebuild with --from-source.
 """
 from __future__ import annotations
 
@@ -26,6 +27,8 @@ import sys
 import tomllib
 import urllib.request
 import zipfile
+
+from v8_prebuilt import install_prebuilt
 
 try:
     import fcntl
@@ -533,7 +536,8 @@ def build(cache, config, ndk):
     return (cache / "build").resolve() / config["target"] / "release/gn_out"
 
 
-def prepare(target, env_file, cache_root=CACHE_ROOT):
+def prepare(target, env_file, cache_root=CACHE_ROOT, from_source=False):
+    """Reuse a verified cache or prepare the explicitly selected artifact source."""
     cache = cache_root / version_from_lock()
     cache.mkdir(parents=True, exist_ok=True)
     # Protect shared source downloads/toolchain placements as well as each output set.
@@ -544,9 +548,12 @@ def prepare(target, env_file, cache_root=CACHE_ROOT):
         config = configuration(version_from_lock(), target, ndk)
         directory = cache / target
         if not cache_valid(directory, config):
-            print(f"Building V8 {config['version']} for {target} (first build takes time)",
-                  file=sys.stderr, flush=True)
-            store_artifacts(build(cache, config, ndk), directory, config)
+            if from_source:
+                print(f"Building V8 {config['version']} for {target} (first build takes time)",
+                      file=sys.stderr, flush=True)
+                store_artifacts(build(cache, config, ndk), directory, config)
+            else:
+                install_prebuilt(directory, config, cache_valid)
         else:
             print(f"Using verified V8 cache: {directory}", file=sys.stderr, flush=True)
         values = {"RUSTY_V8_ARCHIVE": str(directory / "librusty_v8.a"),
@@ -561,8 +568,9 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--target", choices=TARGETS, required=True)
     parser.add_argument("--env-file", type=Path, required=True)
+    parser.add_argument("--from-source", action="store_true", help="Explicitly rebuild V8 instead of downloading the pinned bundle")
     args = parser.parse_args()
-    prepare(args.target, args.env_file)
+    prepare(args.target, args.env_file, from_source=args.from_source)
 
 
 if __name__ == "__main__":

@@ -93,7 +93,7 @@ class AndroidV8BuildTests(unittest.TestCase):
              patch.object(v8, "find_ndk", return_value=None), \
              patch.object(v8, "build", side_effect=RuntimeError("source build failed")):
             with self.assertRaisesRegex(RuntimeError, "source build failed"):
-                v8.prepare(self.config["target"], env_file, self.cache)
+                v8.prepare(self.config["target"], env_file, self.cache, from_source=True)
         self.assertFalse(env_file.exists())
 
     def test_gradle_passes_its_selected_ndk_to_v8_preparation(self):
