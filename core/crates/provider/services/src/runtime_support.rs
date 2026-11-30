@@ -405,12 +405,21 @@ pub trait ProviderRuntimeSupport: Send + Sync {
 #[derive(Clone)]
 pub struct ProviderRuntimeContext {
     support: Arc<dyn ProviderRuntimeSupport>,
+    prompt_hooks: Arc<crate::chat::hooks::PromptHookRegistry::PromptHookRegistry>,
 }
 
 impl ProviderRuntimeContext {
     /// Creates a provider context from a caller-owned support implementation.
+    ///
+    /// The context owns a private prompt hook registry; every runtime assembled with this
+    /// context dispatches only the bridges registered into it.
     pub fn new(support: Arc<dyn ProviderRuntimeSupport>) -> Self {
-        Self { support }
+        Self {
+            support,
+            prompt_hooks: Arc::new(
+                crate::chat::hooks::PromptHookRegistry::PromptHookRegistry::new(),
+            ),
+        }
     }
 
     /// Returns the runtime support implementation for this context.
@@ -421,6 +430,13 @@ impl ProviderRuntimeContext {
     /// Clones the shared runtime support implementation.
     pub fn shared_support(&self) -> Arc<dyn ProviderRuntimeSupport> {
         self.support.clone()
+    }
+
+    /// Returns this runtime's prompt hook registry.
+    pub fn prompt_hooks(
+        &self,
+    ) -> Arc<crate::chat::hooks::PromptHookRegistry::PromptHookRegistry> {
+        self.prompt_hooks.clone()
     }
 }
 

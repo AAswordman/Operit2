@@ -680,13 +680,17 @@ pub enum PromptPreparationPurpose {
 
 pub struct RuntimePromptHistoryHooks {
     purpose: PromptPreparationPurpose,
+    prompt_hooks: Arc<PromptHookRegistry>,
 }
 
 /// Finalizes an independent estimate through its own handlers in send-stage order.
-async fn finalize_estimate_prompt(mut context: PromptHookContext) -> Result<PromptHookContext, String> {
+async fn finalize_estimate_prompt(
+    mut context: PromptHookContext,
+    prompt_hooks: &PromptHookRegistry,
+) -> Result<PromptHookContext, String> {
     for stage in ["before_finalize_prompt", "before_send_to_model"] {
         context.stage = stage.into();
-        context = PromptHookRegistry::dispatchPromptEstimateFinalizeHooks(context).await?;
+        context = prompt_hooks.dispatchPromptEstimateFinalizeHooks(context).await?;
     }
     Ok(context)
 }
@@ -716,8 +720,8 @@ impl PromptHistoryHookDispatcher for RuntimePromptHistoryHooks {
                 metadata: btree_to_value_map(&context.metadata),
             };
             let dispatched = match self.purpose {
-                PromptPreparationPurpose::Send => PromptHookRegistry::dispatchPromptHistoryHooks(context).await?,
-                PromptPreparationPurpose::Estimate => PromptHookRegistry::dispatchPromptEstimateHistoryHooks(context).await?,
+                PromptPreparationPurpose::Send => self.prompt_hooks.dispatchPromptHistoryHooks(context).await?,
+                PromptPreparationPurpose::Estimate => self.prompt_hooks.dispatchPromptEstimateHistoryHooks(context).await?,
             };
 
             Ok(HistoryHookContext {
@@ -824,7 +828,8 @@ impl SystemPromptComposer for RuntimeSystemPromptComposer {
                 "executionContext".to_string(),
                 self.executionContext.clone(),
             );
-            SystemPromptConfig::getSystemPromptWithCustomPrompts(SystemPromptWithCustomOptions {
+            let prompt_hooks = self.provider_runtime_context.prompt_hooks();
+            SystemPromptConfig::getSystemPromptWithCustomPrompts(prompt_hooks, SystemPromptWithCustomOptions {
                 base: SystemPromptOptions {
                     chat_id: request.chat_id.clone(),
                     workspace_path,
@@ -1003,16 +1008,12 @@ impl EnhancedAIService {
     }
 
     /// Applies final prompt hooks and preserves execution failures for the caller.
-    pub async fn applyPromptFinalizeHooks<F, Fut>(
+    pub async fn applyPromptFinalizeHooks(
         &self,
         initialContext: PromptHookContext,
-        dispatchHooks: F,
-    ) -> Result<PromptHookContext, String>
-    where
-        F: FnOnce(PromptHookContext) -> Fut,
-        Fut: std::future::Future<Output = Result<PromptHookContext, String>>,
-    {
-        dispatchHooks(initialContext).await
+        prompt_hooks: &PromptHookRegistry,
+    ) -> Result<PromptHookContext, String> {
+        prompt_hooks.dispatchPromptFinalizeHooks(initialContext).await
     }
 
     /// Correlates final prompt hooks with the same resolved execution participant used by tools.
@@ -1088,7 +1089,10 @@ impl EnhancedAIService {
         let chatModelHasDirectAudio = config.capabilities.directAudio;
         let chatModelHasDirectVideo = config.capabilities.directVideo;
 
-        let history_hooks = RuntimePromptHistoryHooks { purpose };
+        let history_hooks = RuntimePromptHistoryHooks {
+            purpose,
+            prompt_hooks: self.provider_runtime_context.prompt_hooks(),
+        };
         let system_prompt_composer = RuntimeSystemPromptComposer {
             tool_handler: self.tool_handler.clone(),
             provider_runtime_context: self.provider_runtime_context.clone(),
@@ -1162,6 +1166,7 @@ impl EnhancedAIService {
         configuration: ChatConfigurationResult,
     ) -> Result<operit_model::ChatMessage::ChatMessage, AiServiceError> {
         options.message = crate::chat::enhance::InputProcessor::InputProcessor::process_user_input(
+            self.provider_runtime_context.prompt_hooks(),
             crate::chat::enhance::InputProcessor::ProcessUserInputRequest {
                 input: options.message, chat_id: options.chatId.clone(),
                 participant_id: Some(configuration.profile.id.clone()),
@@ -1262,8 +1267,9 @@ impl EnhancedAIService {
             sendOptions.chatId, sendOptions.executionParticipantId, options.workspacePath.clone(),
             true, true, false,
         )?);
+        let prompt_hooks = self.provider_runtime_context.prompt_hooks();
         let finalized = self.applyPromptFinalizeHooks(PromptHookContext {
-            stage: "before_finalize_prompt".into(), chat_id: Some(chatId.to_string()),
+            stage: "before_send_to_model".into(),
             function_type: Some(function_type_name(&FunctionType::CHAT).into()),
             prompt_function_type: Some(prompt_function_type_name(&options.promptFunctionType).into()),
             raw_input: Some(String::new()), processed_input: Some(String::new()),
@@ -1271,10 +1277,10 @@ impl EnhancedAIService {
             model_parameters: serializePromptHookModelParameters(&runtime.modelParameters),
             available_tools: serializePromptHookToolPrompts(&tools), metadata,
             ..PromptHookContext::default()
-        }, PromptHookRegistry::dispatchPromptFinalizeHooks).await.map_err(AiServiceError::RequestFailed)?;
+        }, &prompt_hooks).await.map_err(AiServiceError::RequestFailed)?;
         let finalized = self.applyPromptFinalizeHooks(PromptHookContext {
             stage: "before_send_to_model".into(), ..finalized
-        }, PromptHookRegistry::dispatchPromptFinalizeHooks).await.map_err(AiServiceError::RequestFailed)?;
+        }, &prompt_hooks).await.map_err(AiServiceError::RequestFailed)?;
         let processed = finalized.processed_input.ok_or_else(||
             AiServiceError::RequestFailed("Summary preparation removed processed input".into()))?;
         Ok(Self::conversationContext(
@@ -1400,8 +1406,9 @@ impl EnhancedAIService {
             functionType.clone(), chatId.clone(), Some(promptFunctionType.clone()),
             Some(runtime.chatConfiguration.profile.id.clone()), None, None, runtime,
         );
+        let prompt_hooks = self.provider_runtime_context.prompt_hooks();
         applyToolPromptComposeHooksToAvailableTools(
-            tools, chatId, functionType, Some(promptFunctionType), runtime.useEnglish,
+            &prompt_hooks, tools, chatId, functionType, Some(promptFunctionType), runtime.useEnglish,
             &runtime.chatConfiguration, workspacePath, workspaceFolders,
         ).await
     }
@@ -1515,8 +1522,11 @@ impl EnhancedAIService {
             metadata,
             ..PromptHookContext::default()
         };
-        let finalized = finalize_estimate_prompt(context)
-            .await.map_err(AiServiceError::RequestFailed)?;
+        let finalized = {
+            let prompt_hooks = self.provider_runtime_context.prompt_hooks();
+            finalize_estimate_prompt(context, &prompt_hooks)
+                .await.map_err(AiServiceError::RequestFailed)?
+        };
         let processedInput = finalized.processed_input
             .ok_or_else(|| AiServiceError::RequestFailed("Estimate hooks removed processed input".into()))?;
         let preparedHistory = self.applyFinalizedCurrentUserTurn(
@@ -2076,6 +2086,7 @@ impl EnhancedAIService {
             stream,
             isSubTask,
         )?);
+        let prompt_hooks = self.provider_runtime_context.prompt_hooks();
         let beforeFinalizeContext = self
             .applyPromptFinalizeHooks(
                 PromptHookContext {
@@ -2093,7 +2104,7 @@ impl EnhancedAIService {
                     metadata: finalizeMetadata,
                     ..PromptHookContext::default()
                 },
-                PromptHookRegistry::dispatchPromptFinalizeHooks,
+                &prompt_hooks,
             )
             .await
             .map_err(AiServiceError::RequestFailed)?;
@@ -2111,7 +2122,7 @@ impl EnhancedAIService {
                     prepared_history: finalPreparedHistory.clone(),
                     ..beforeFinalizeContext
                 },
-                PromptHookRegistry::dispatchPromptFinalizeHooks,
+                &prompt_hooks,
             )
             .await
             .map_err(AiServiceError::RequestFailed)?;
@@ -3779,6 +3790,7 @@ fn deserializePromptHookToolPrompts(
 
 /// Filters actual model tools through existing hooks with the same resolved execution descriptor.
 async fn applyToolPromptComposeHooksToAvailableTools(
+    prompt_hooks: &PromptHookRegistry,
     availableTools: Vec<ToolPrompt>,
     chatId: Option<String>,
     functionType: FunctionType,
@@ -3792,7 +3804,7 @@ async fn applyToolPromptComposeHooksToAvailableTools(
         configuration, chatId.clone(), workspacePath, workspaceFolders,
     )?;
     let hookContext = ToolExecutionManager::scopeToolRuntimeContext(toolContext,
-        PromptHookRegistry::dispatchToolPromptComposeHooks(PromptHookContext {
+        prompt_hooks.dispatchToolPromptComposeHooks(PromptHookContext {
         stage: "filter_tool_call_tools".to_string(),
         chat_id: chatId.clone(),
         function_type: Some(function_type_name(&functionType).to_string()),
@@ -4181,11 +4193,15 @@ mod estimate_hook_tests {
     async fn independent_estimates_run_only_their_own_hook_families() {
         let events = Arc::new(Mutex::new(Vec::new()));
         let probe = Arc::new(Probe { events: events.clone() });
-        PromptHookRegistry::registerPromptHistoryHook(probe.clone());
-        PromptHookRegistry::registerPromptEstimateHistoryHook(probe.clone());
-        PromptHookRegistry::registerPromptFinalizeHook(probe.clone());
-        PromptHookRegistry::registerPromptEstimateFinalizeHook(probe);
-        let dispatcher = RuntimePromptHistoryHooks { purpose: PromptPreparationPurpose::Estimate };
+        let prompt_hooks = Arc::new(PromptHookRegistry::new());
+        prompt_hooks.registerPromptHistoryHook(probe.clone());
+        prompt_hooks.registerPromptEstimateHistoryHook(probe.clone());
+        prompt_hooks.registerPromptFinalizeHook(probe.clone());
+        prompt_hooks.registerPromptEstimateFinalizeHook(probe);
+        let dispatcher = RuntimePromptHistoryHooks {
+            purpose: PromptPreparationPurpose::Estimate,
+            prompt_hooks: prompt_hooks.clone(),
+        };
         let mut history = HistoryHookContext {
             stage: "before_prepare_history".into(), chat_id: Some("estimate-routing-test".into()),
             prompt_function_type: "CHAT".into(), processed_input: "question".into(),
@@ -4199,7 +4215,7 @@ mod estimate_hook_tests {
             chat_id: history.chat_id, prepared_history: history.prepared_history,
             processed_input: Some(history.processed_input), ..Default::default()
         };
-        let finalized = finalize_estimate_prompt(context.clone()).await.unwrap();
+        let finalized = finalize_estimate_prompt(context.clone(), &prompt_hooks).await.unwrap();
         assert_eq!(finalized.prepared_history.len(), 4);
         assert_eq!(*events.lock().unwrap(), [
             "estimate-history:before_prepare_history", "estimate-history:after_prepare_history",
@@ -4207,11 +4223,7 @@ mod estimate_hook_tests {
         ]);
         let mut failing = context;
         failing.metadata.insert("fail".into(), json!(true));
-        assert_eq!(finalize_estimate_prompt(failing).await.err().as_deref(), Some("estimate hook failed"));
-        PromptHookRegistry::unregisterPromptHistoryHook("estimate-routing-test-send-history");
-        PromptHookRegistry::unregisterPromptEstimateHistoryHook("estimate-routing-test-estimate-history");
-        PromptHookRegistry::unregisterPromptFinalizeHook("estimate-routing-test-send-finalize");
-        PromptHookRegistry::unregisterPromptEstimateFinalizeHook("estimate-routing-test-estimate-finalize");
+        assert_eq!(finalize_estimate_prompt(failing, &prompt_hooks).await.err().as_deref(), Some("estimate hook failed"));
     }
 
     /// Lets explicit clearing replace an existing current turn without adding a blank synthetic turn.
@@ -4274,7 +4286,8 @@ mod workspace_path_tests {
             path: files.file(&mapping.vfsPath).unwrap().nativePath().map_err(|error| error.to_string()),
         }).collect();
         for use_english in [false, true] {
-            let prompt = SystemPromptConfig::getSystemPrompt(SystemPromptOptions {
+            let promptHooks = std::sync::Arc::new(crate::chat::hooks::PromptHookRegistry::PromptHookRegistry::new());
+            let prompt = SystemPromptConfig::getSystemPrompt(&promptHooks, SystemPromptOptions {
                 workspace_path: primary.clone(), workspace_folders: folders.clone(),
                 workspace_path_mappings: mappings.clone(), terminal_path_mappings: terminal_path_mappings.clone(),
                 use_english, ..Default::default()
