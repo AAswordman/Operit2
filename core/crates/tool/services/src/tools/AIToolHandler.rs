@@ -66,9 +66,14 @@ pub(crate) struct CoreRoutePush {
 }
 
 /// Serializes a decorated invocation with an engine-authenticated package owner.
-fn toolPkgRouteArguments(owner: Option<String>, method: String, args: Value) -> Result<operit_link::CoreValue, String> {
+fn toolPkgRouteArguments(
+    storageHost: std::sync::Arc<dyn operit_host_api::RuntimeStorageHost>,
+    owner: Option<String>,
+    method: String,
+    args: Value,
+) -> Result<operit_link::CoreValue, String> {
     let owner = owner.ok_or("Plugin routes require an authenticated engine")?;
-    crate::tools::packTool::ToolPkgRouteRuntime::requireSpacePackage(&owner)?;
+    crate::tools::packTool::ToolPkgRouteRuntime::requireSpacePackageForStorage(storageHost, &owner)?;
     let mut args = args.as_object().cloned().ok_or("Plugin route arguments must be an object")?;
     if args.contains_key("packageName") || args.contains_key("methodName") { return Err("Plugin route envelope cannot override authenticated identity".into()); }
     args.insert("packageName".into(), Value::String(owner));
@@ -116,6 +121,24 @@ pub struct AIToolHandlerState {
 }
 
 impl AIToolHandler {
+    /// Returns this handler's runtime storage host.
+    fn extensionStoreHost(&self) -> std::sync::Arc<dyn operit_host_api::RuntimeStorageHost> {
+        self.getContext()
+            .runtimeStorageHost
+            .clone()
+            .expect("Tool handler requires the runtime storage host")
+    }
+
+    /// Opens the extension store through this handler's own runtime storage host.
+    fn extensionStore(&self) -> operit_store::ExtensionStore::ExtensionStore {
+        operit_store::ExtensionStore::ExtensionStore::new(
+            self.getContext()
+                .runtimeStorageHost
+                .clone()
+                .expect("Tool handler requires the runtime storage host"),
+        )
+    }
+
     /// Creates one scope-owned directory through the filesystem Host without package manager locks.
     fn createPackageConfigDirectory(
         &self,
@@ -1383,7 +1406,7 @@ impl JsExecutionHost for AIToolHandler {
         owner: &JsEnvironmentOwner,
         declared_names: &[String],
     ) -> Result<(), String> {
-        let store = operit_store::ExtensionStore::ExtensionStore::default();
+        let store = self.extensionStore();
         match owner {
             JsEnvironmentOwner::Package(id) => {
                 store.initializePackageEnvironment(id, declared_names)
@@ -1400,7 +1423,7 @@ impl JsExecutionHost for AIToolHandler {
         owner: &JsEnvironmentOwner,
         key: &str,
     ) -> Result<Option<String>, String> {
-        let store = operit_store::ExtensionStore::ExtensionStore::default();
+        let store = self.extensionStore();
         let variables = match owner {
             JsEnvironmentOwner::Package(id) => {
                 return self
@@ -1426,7 +1449,7 @@ impl JsExecutionHost for AIToolHandler {
             key.to_string(),
             (!value.is_empty()).then(|| value.to_string()),
         )]);
-        let store = operit_store::ExtensionStore::ExtensionStore::default();
+        let store = self.extensionStore();
         match owner {
             JsEnvironmentOwner::Package(id) => self
                 .runtimeDependencies()
@@ -1454,7 +1477,7 @@ impl JsExecutionHost for AIToolHandler {
     /// Resolves the executing package owner while keeping arbitrary configuration aliases supported.
     fn scoped_plugin_config_dir(&self, owner_id: &str, plugin_id: &str) -> Result<String, String> {
         // Host callbacks must not acquire the package manager lock held by script callers.
-        let store = operit_store::ExtensionStore::ExtensionStore::default();
+        let store = self.extensionStore();
         let owner = store.packageOwner(owner_id)?;
         self.createPackageConfigDirectory(&owner.id, plugin_id, &owner.scope)
     }
@@ -1471,7 +1494,7 @@ impl JsExecutionHost for AIToolHandler {
 
     /// Resolves the current package container for its persistent device-local data directory.
     fn plugin_local_data_dir(&self, owner_id: &str) -> Result<String, String> {
-        let owner = operit_store::ExtensionStore::ExtensionStore::default().packageOwner(owner_id)?;
+        let owner = self.extensionStore().packageOwner(owner_id)?;
         self.createPackageDataDirectory(&owner.id, "device")
     }
 
@@ -1482,7 +1505,7 @@ impl JsExecutionHost for AIToolHandler {
 
     /// Resolves the current package's shared data without changing its installation scope.
     fn plugin_space_data_dir(&self, owner_id: &str) -> Result<String, String> {
-        let owner = operit_store::ExtensionStore::ExtensionStore::default().packageOwner(owner_id)?;
+        let owner = self.extensionStore().packageOwner(owner_id)?;
         self.createPackageDataDirectory(&owner.id, "space")
     }
 
@@ -1716,7 +1739,7 @@ impl JsExecutionHost for AIToolHandler {
     /// Resolves the package installation and delegates the Binding decision to the Rust route runtime.
     fn should_route_toolpkg(&self, binding: String, streaming: bool) -> Result<bool, String> {
         let owner = self.authenticatedExtensionOwner.as_ref().ok_or("Plugin routes require an authenticated engine")?;
-        let record = operit_store::ExtensionStore::ExtensionStore::default().record("package", owner)?;
+        let record = self.extensionStore().record("package", owner)?;
         if record.scope == "device" { return Ok(false); }
         let args = operit_link::toCoreValue(serde_json::json!({ "bindingKey": binding })).map_err(|error| error.to_string())?;
         let runtime = operit_link::coreRouteRuntime().ok_or("Core route runtime is not installed")?;
@@ -1731,9 +1754,10 @@ impl JsExecutionHost for AIToolHandler {
     fn call_core_route(&self, target: String, method: String, args: Value)
         -> operit_plugin_sdk::javascript::JsExecutionFuture<Result<Value, String>> {
         let owner = self.authenticatedExtensionOwner.clone();
+        let storageHost = self.extensionStoreHost();
         Box::pin(async move {
             if target != "callToolPkgRoute" { return Err("Invalid plugin Call entry point".into()); }
-            let args = toolPkgRouteArguments(owner, method, args)?;
+            let args = toolPkgRouteArguments(storageHost, owner, method, args)?;
             let runtime = operit_link::coreRouteRuntime().ok_or("Core route runtime is not installed")?;
             let request = CoreCallRequest::new(operit_link::nextCoreRouteRequestId(&target), operit_link::CORE_INTERNAL_TARGET, target, args);
             let value = runtime.call(request).await.result.map_err(|error| error.message)?;
@@ -1746,9 +1770,10 @@ impl JsExecutionHost for AIToolHandler {
         -> operit_plugin_sdk::javascript::JsExecutionFuture<Result<Value, String>> {
         let owner = self.authenticatedExtensionOwner.clone();
         let watches = self.coreRouteWatches.clone();
+        let storageHost = self.extensionStoreHost();
         Box::pin(async move {
             if target != "watchToolPkgRoute" { return Err("Invalid plugin Watch entry point".into()); }
-            let args = toolPkgRouteArguments(owner, method, args)?;
+            let args = toolPkgRouteArguments(storageHost, owner, method, args)?;
             let runtime = operit_link::coreRouteRuntime().ok_or("Core route runtime is not installed")?;
             let value = runtime.call(CoreCallRequest::new(operit_link::nextCoreRouteRequestId(&target), operit_link::CORE_INTERNAL_TARGET, target.clone(), args.clone())).await.result.map_err(|error| error.message)?;
             let descriptor = operit_link::fromCoreValue::<operit_link::CoreStream<Value>>(value).map_err(|error| error.to_string())?.descriptor;
@@ -1770,8 +1795,9 @@ impl JsExecutionHost for AIToolHandler {
         -> operit_plugin_sdk::javascript::JsExecutionFuture<Result<Value, String>> {
         let owner = self.authenticatedExtensionOwner.clone();
         let pushes = self.coreRoutePushes.clone();
+        let storageHost = self.extensionStoreHost();
         Box::pin(async move {
-            let args = toolPkgRouteArguments(owner, method, args)?;
+            let args = toolPkgRouteArguments(storageHost, owner, method, args)?;
             let runtime = operit_link::coreRouteRuntime().ok_or("Core route runtime is not installed")?;
             let request = operit_link::CorePushRequest::new(operit_link::nextCoreRouteRequestId("plugin-push"), operit_link::CORE_INTERNAL_TARGET, "pushToolPkgRoute").withArgs(args);
             let session = runtime.openPush(request).await.map_err(|error| error.message)?;

@@ -13,9 +13,24 @@ use crate::tools::packTool::RuntimePackageManager::RuntimePackageManager;
 use crate::tools::AIToolHandler::AIToolHandler;
 
 /// Requires an enabled package installation owned by the current device space.
-pub fn requireSpacePackage(package: &str) -> Result<(), String> {
-    let record =
-        operit_store::ExtensionStore::ExtensionStore::default().record("package", package)?;
+pub fn requireSpacePackage(handler: &AIToolHandler, package: &str) -> Result<(), String> {
+    requireSpacePackageForStorage(
+        handler
+            .getContext()
+            .runtimeStorageHost
+            .clone()
+            .expect("Plugin routes require the runtime storage host"),
+        package,
+    )
+}
+
+/// Requires a Space-owned package installation using an explicit runtime storage host.
+pub fn requireSpacePackageForStorage(
+    storageHost: std::sync::Arc<dyn operit_host_api::RuntimeStorageHost>,
+    package: &str,
+) -> Result<(), String> {
+    let store = operit_store::ExtensionStore::ExtensionStore::new(storageHost);
+    let record = store.record("package", package)?;
     if record.scope != "space" {
         return Err("Device-installed plugin methods cannot be routed".into());
     }
@@ -46,7 +61,7 @@ pub async fn dispatch(
     args: CoreValue,
 ) -> Result<CoreValue, operit_link::CoreLinkError> {
     let args = decode(args)?;
-    requireSpacePackage(&args.package_name).map_err(operit_link::CoreLinkError::internal)?;
+    requireSpacePackage(&handler, &args.package_name).map_err(operit_link::CoreLinkError::internal)?;
     match method {
         "callToolPkgRoute" => {
             let value = invoke(handler, args.package_name, json!({ "op": "call", "bindingKey": args.binding_key, "methodName": args.method_name, "arguments": args.arguments })).await.map_err(operit_link::CoreLinkError::internal)?;
@@ -75,7 +90,7 @@ pub fn invoke(
     payload: Value,
 ) -> Pin<Box<dyn Future<Output = Result<Value, String>> + Send>> {
     let (mut sender, receiver) = tokio::sync::oneshot::channel();
-    if let Err(error) = requireSpacePackage(&package) {
+    if let Err(error) = requireSpacePackage(&handler, &package) {
         return Box::pin(async move { Err(error) });
     }
     let scheduled = defaultHostRuntimeTaskSchedulerHost().scheduleHostRuntimeAsyncTask(

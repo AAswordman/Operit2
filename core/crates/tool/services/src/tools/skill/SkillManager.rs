@@ -28,6 +28,11 @@ pub struct BundledExternalSkillCandidate {
 }
 
 impl SkillManager {
+    /// Opens the skill extension store through this manager's own runtime storage host.
+    fn extensionStore(&self) -> ExtensionStore {
+        ExtensionStore::new(self.storageHost.clone())
+    }
+
     /// Creates a skill manager using the default runtime store paths.
     #[allow(non_snake_case)]
     pub fn fromDefaultPaths(
@@ -62,7 +67,7 @@ impl SkillManager {
     pub fn refreshAvailableSkills(&self) -> (BTreeMap<String, SkillPackage>, BTreeMap<String, String>) {
         let mut skills = BTreeMap::<String, SkillPackage>::new();
         let mut errors = BTreeMap::new();
-        let store = ExtensionStore::default();
+        let store = self.extensionStore();
         let scanned = (|| -> Result<(), String> {
             store.recoverFailedSkillImports()?;
             let selection = store.selection("skill")?;
@@ -313,7 +318,7 @@ impl SkillManager {
             return Err(error.clone());
         }
         let existing = installed.get(skillName);
-        let store = ExtensionStore::default();
+        let store = self.extensionStore();
         let record = existing
             .map(|_| store.record("skill", skillName))
             .transpose()?;
@@ -481,7 +486,7 @@ impl SkillManager {
         let Some(skill) = skills.get(skillName) else {
             return false;
         };
-        ExtensionStore::default()
+        self.extensionStore()
             .delete("skill", &skill.name)
             .is_ok()
     }
@@ -570,7 +575,7 @@ impl SkillManager {
 
         let mut installedNames = self.getAvailableSkills().into_keys().collect::<BTreeSet<_>>();
         // A registered but unloadable installation still owns its identity.
-        match ExtensionStore::default().activeRecords("skill") {
+        match self.extensionStore().activeRecords("skill") {
             Ok(records) => installedNames.extend(records.into_iter().map(|record| record.id)),
             Err(error) => return format!("Failed to import skill: {error}"),
         }
@@ -668,7 +673,7 @@ impl SkillManager {
         self.filesystem
             .moveFile(&hostPath(selectedSkillDir), &finalDirPath)
             .map_err(|error| format!("Failed to import skill: {error}"))?;
-        if let Err(error) = ExtensionStore::default().registerDevice(
+        if let Err(error) = self.extensionStore().registerDevice(
             "skill",
             &finalDirName,
             &finalDirName,
