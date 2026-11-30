@@ -27,7 +27,7 @@ general distribution archive or a replacement for the normal CLI release.
 
 ```sh
 python3 tools/benchmarks/harbor/package_linux.py \
-  apps/cli/target/release/operit2 ~/prog/operit-benchmark/package-dbus
+  apps/cli/target/release/operit2-cli ~/prog/operit-benchmark/package-dbus
 ```
 
 Place the pinned dataset and package under a dedicated local benchmark root.

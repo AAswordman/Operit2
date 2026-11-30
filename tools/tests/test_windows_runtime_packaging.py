@@ -56,14 +56,15 @@ class WindowsRuntimePackagingTests(unittest.TestCase):
         for arch, default_target in (("x86_64", True), ("x86_64", False), ("aarch64", False)):
             with self.subTest(arch=arch, default_target=default_target):
                 target = cli_common.cli_target("windows", arch)
-                binary = (self.root / "apps/cli/target/release/operit2.exe"
+                binary_name = cli_common.cli_binary_name("windows")
+                binary = (self.root / "apps/cli/target/release" / binary_name
                           if default_target else cli_common.cli_target_binary_path(target))
                 binary.parent.mkdir(parents=True, exist_ok=True)
                 binary.write_bytes(b"cli executable")
                 binary.with_name("operit_local_llm.dll").write_bytes(b"native inference runtime")
                 archive_path = cli_common.build_cli_target(target, use_default_target=default_target)
                 with ZipFile(archive_path) as archive:
-                    self.assertEqual(archive.read("operit2.exe"), b"cli executable")
+                    self.assertEqual(archive.read(binary_name), b"cli executable")
                     self.assertEqual(archive.read("operit_local_llm.dll"), b"native inference runtime")
                     self.assertIn("install.bat", archive.namelist())
                     for relative in BASH_REQUIRED_FILES:

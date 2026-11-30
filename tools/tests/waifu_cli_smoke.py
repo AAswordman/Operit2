@@ -28,7 +28,7 @@ def tool(binary: Path, name: str, params: dict) -> dict:
 # Exercises dependency loading, real model output, structured segmentation and native resource extraction.
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('--binary', type=Path, default=Path(os.environ['LOCALAPPDATA']) / 'Programs/Operit2/bin/operit2.exe')
+    parser.add_argument('--binary', type=Path, default=Path(os.environ['LOCALAPPDATA']) / 'Programs/Operit2/bin/operit2-cli.exe')
     parser.add_argument('--chat', required=True, help='Explicit existing conversation used to persist the preview turn')
     parser.add_argument('--profile', default='default')
     args = parser.parse_args()

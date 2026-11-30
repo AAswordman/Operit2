@@ -14,10 +14,10 @@ node plugins/packages/external/project_maintenance/scripts/build.mjs
 使用你希望承载工单的 Operit 身份和空间，导入并启用子代理与项目维护插件。以下命令使用 CLI 当前配置的身份；如果 GUI 使用不同身份或空间，工单不会自动出现在那个 GUI 中。
 
 ```sh
-apps/cli/target/debug/operit2 cli plugin import plugins/packages/external/subagents/dist/subagents.toolpkg
-apps/cli/target/debug/operit2 cli plugin enable com.operit.subagents
-apps/cli/target/debug/operit2 cli plugin import plugins/packages/external/project_maintenance/dist/project_maintenance.toolpkg
-apps/cli/target/debug/operit2 cli plugin enable com.operit.project_maintenance
+apps/cli/target/debug/operit2-cli cli plugin import plugins/packages/external/subagents/dist/subagents.toolpkg
+apps/cli/target/debug/operit2-cli cli plugin enable com.operit.subagents
+apps/cli/target/debug/operit2-cli cli plugin import plugins/packages/external/project_maintenance/dist/project_maintenance.toolpkg
+apps/cli/target/debug/operit2-cli cli plugin enable com.operit.project_maintenance
 ```
 
 如子代理属于应用内置包，按宿主提示从插件列表加载，而不是覆盖内置包。插件是否可用可用 `cli plugin list` 检查；侧边栏入口叫“维护中控”。首次使用还需要为父聊天配置可用模型、工具权限和运行节点。不要把 API 密钥放进命令、仓库或工单。
