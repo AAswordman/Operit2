@@ -54,12 +54,6 @@ pub(crate) fn startBridge(startup: BridgeStartup) -> Result<OperitFlutterBridge,
     if startup.runtimeRoot.as_os_str().is_empty() || startup.workspaceRoot.as_os_str().is_empty() {
         return Err("Runtime and workspace storage roots must be explicit".to_string());
     }
-    eprintln!(
-        "[gateway-attach] startBridge entered runtimeRoot={} workspaceRoot={} ohosEnv={}",
-        startup.runtimeRoot.display(),
-        startup.workspaceRoot.display(),
-        cfg!(target_env = "ohos"),
-    );
     let mut context = platform::create_host_context(&startup)?;
     let composeDslHost =
         FlutterComposeDslWebViewBridge::new(&context).map_err(|error| error.to_string())?;
@@ -85,13 +79,7 @@ pub(crate) fn startBridge(startup: BridgeStartup) -> Result<OperitFlutterBridge,
         not(any(target_os = "android", target_os = "ios", target_env = "ohos"))
     ))]
     {
-        eprintln!(
-            "[gateway-attach] runtimeRoot={} probeStart",
-            startup.runtimeRoot.display()
-        );
-        let probed = gateway_client_for_running_gateway();
-        eprintln!("[gateway-attach] probed attached={} ", probed.is_some());
-        if let Some(client) = probed {
+        if let Some(client) = gateway_client_for_running_gateway() {
             return OperitFlutterBridge::start_gateway_client(client, context);
         }
     }
@@ -181,9 +169,10 @@ pub(crate) fn rescue_secret_store(
     platform::rescue_secret_store(root)
 }
 
-/// Builds a gateway control client when the runtime root — which Dart passes
-/// as the active identity directory — has a ready gateway owner. The endpoint
-/// scheme hashes the identity directory, exactly like the CLI gateway owner.
+/// Builds a gateway control client when this device has a ready gateway owner.
+/// The endpoint is device-level (`$XDG_RUNTIME_DIR/operit2/control.sock`), so
+/// the probe matches whatever frontend started the owner, in any build
+/// variant. Without a ready owner the bridge keeps hosting the Core in-process.
 #[cfg(all(
     unix,
     not(any(target_os = "android", target_os = "ios", target_env = "ohos"))
