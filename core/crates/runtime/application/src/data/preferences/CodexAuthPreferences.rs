@@ -25,8 +25,13 @@ impl CodexAuthPreferences {
         }
     }
 
+    /// Wraps an already opened Codex secret store.
+    pub(crate) fn fromStore(dataStore: CoreNodeSecretStore) -> Self {
+        Self { dataStore }
+    }
+
     /// Opens the Codex-owned encrypted preference store for one runtime storage host.
-    fn store(storage: std::sync::Arc<dyn RuntimeStorageHost>) -> CoreNodeSecretStore {
+    pub(crate) fn store(storage: std::sync::Arc<dyn RuntimeStorageHost>) -> CoreNodeSecretStore {
         CoreNodeSecretStore::newWithStorage(storage, OperitPaths::CODEX_AUTH_PREFERENCES_PATH)
             .withSchema(2, |version, preferences| match version {
                 0 => Ok(()),

@@ -61,14 +61,14 @@ pub async fn run_model_command(
             output.setJsonStdout(value);
         }
         "codex-status" if args.len() == 1 => {
-            let status = CodexOAuthService::getInstance().sessionStatus()?;
+            let status = CodexOAuthService::getInstance(&context).sessionStatus()?;
             output.push_stdout_line(
                 serde_json::to_string_pretty(&status).map_err(|error| error.to_string())?,
             );
             output.setJsonStdout(json!(status));
         }
         "codex-logout" if args.len() == 1 => {
-            CodexOAuthService::getInstance().logout()?;
+            CodexOAuthService::getInstance(&context).logout()?;
             output.push_stdout_line("Signed out of ChatGPT Codex");
             output.setJsonStdout(json!({"signedOut": true}));
         }

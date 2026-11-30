@@ -21,21 +21,38 @@ use crate::data::preferences::ModelConfigManager::ModelConfigManager;
 use crate::data::preferences::ProviderQuotaPreferences::ProviderQuotaPreferences;
 use crate::services::CodexOAuthService::CodexOAuthService;
 
-/// Manages provider balance/quota probing, local spending budgets, and usage reset operations.
-pub struct ProviderQuotaService;
+/// Manages provider balance/quant probing, local spending budgets, and usage reset operations.
+pub struct ProviderQuotaService {
+    storageHost: std::sync::Arc<dyn operit_host_api::RuntimeStorageHost>,
+}
 
 impl ProviderQuotaService {
-    /// Returns the runtime-managed ProviderQuotaService singleton.
-    pub fn getInstance() -> Self {
-        Self
+    /// Returns the quota service bound to the requesting runtime's storage host.
+    pub fn getInstance(context: &operit_host_api::HostManager::HostManager) -> Self {
+        Self {
+            storageHost: context
+                .runtimeStorageHost
+                .clone()
+                .expect("Provider quota requires the runtime storage host"),
+        }
+    }
+
+    /// Opens provider quota preferences through this service's own storage host.
+    fn preferences(&self) -> ProviderQuotaPreferences {
+        ProviderQuotaPreferences::withStorage(self.storageHost.clone())
+    }
+
+    /// Opens model configuration through this service's own storage host.
+    fn modelConfig(&self) -> ModelConfigManager {
+        ModelConfigManager::withStorage(self.storageHost.clone())
     }
 
     /// Reads the combined Space-synced snapshots, budgets, and probe configurations.
     pub fn getQuotaCenterState(&self) -> Result<ProviderQuotaCenterState, String> {
-        let profiles = ModelConfigManager::default()
+        let profiles = self.modelConfig()
             .getProviderProfiles()
             .map_err(|error| error.to_string())?;
-        let prefs = ProviderQuotaPreferences::default();
+        let prefs = self.preferences();
         let stored_snapshots: BTreeMap<String, ProviderQuotaSnapshot> = prefs
             .listSnapshots()?
             .into_iter()
@@ -92,25 +109,28 @@ impl ProviderQuotaService {
     #[operit_route_macros::operit_core_route(target = targetNodeId, permission = "target:runtime.execute")]
     pub fn probeProviderQuota(&self, providerId: String, targetNodeId: Option<String>)
         -> impl std::future::Future<Output = Result<ProviderQuotaSnapshot, String>> + 'static {
+        let probe = ProviderQuotaService {
+            storageHost: self.storageHost.clone(),
+        };
         async move {
             let _ = targetNodeId;
-            Self::getInstance().probeLocalProviderQuota(providerId).await
+            probe.probeLocalProviderQuota(providerId).await
         }
     }
 
     /// Refreshes the selected node and retains its returned snapshot for this UI.
     pub async fn refreshProviderQuota(&self, providerId: String, targetNodeId: Option<String>) -> Result<ProviderQuotaSnapshot, String> {
         let snapshot = self.probeProviderQuota(providerId, targetNodeId).await?;
-        ProviderQuotaPreferences::default().saveSnapshot(&snapshot)?;
+        self.preferences().saveSnapshot(&snapshot)?;
         Ok(snapshot)
     }
 
     /// Queries credentials owned by this node after route authorization.
     async fn probeLocalProviderQuota(&self, providerId: String) -> Result<ProviderQuotaSnapshot, String> {
-        let profile = ModelConfigManager::default()
+        let profile = self.modelConfig()
             .getProviderProfile(&providerId)
             .map_err(|error| error.to_string())?;
-        let prefs = ProviderQuotaPreferences::default();
+        let prefs = self.preferences();
         let cfg = prefs
             .listProbeConfigs()?
             .into_iter()
@@ -131,9 +151,12 @@ impl ProviderQuotaService {
         }
 
         if effective_protocol == ProviderBalanceProtocol::CODEX_WHAM_USAGE {
-            let codex_outcome = match CodexOAuthService::getInstance().accessForRequest().await {
+            let codex_outcome = match CodexOAuthService::withStorage(self.storageHost.clone())
+                .accessForRequest()
+                .await
+            {
                 Ok((accessToken, accountId)) => {
-                    let email = CodexAuthPreferences::getInstance()
+                    let email = CodexAuthPreferences::withStorage(self.storageHost.clone())
                         .load()
                         .ok()
                         .flatten()
@@ -260,7 +283,7 @@ impl ProviderQuotaService {
 
     /// Probes all configured providers sequentially/concisely and returns updated snapshots.
     pub async fn probeAllProviders(&self) -> Result<Vec<ProviderQuotaSnapshot>, String> {
-        let profiles = ModelConfigManager::default()
+        let profiles = self.modelConfig()
             .getProviderProfiles()
             .map_err(|error| error.to_string())?;
         let mut futures = Vec::with_capacity(profiles.len());
@@ -294,13 +317,13 @@ impl ProviderQuotaService {
             budget.currency = "USD".to_string();
         }
         budget.updatedAtMs = currentTimeMillis();
-        ProviderQuotaPreferences::default().saveBudget(&budget)?;
+        self.preferences().saveBudget(&budget)?;
         Ok(budget)
     }
 
     /// Deletes a provider's local budget configuration.
     pub fn deleteProviderLocalBudget(&self, providerId: String) -> Result<(), String> {
-        ProviderQuotaPreferences::default().deleteBudget(&providerId)
+        self.preferences().deleteBudget(&providerId)
     }
 
     /// Saves a provider's explicit quota protocol override or custom HTTP probe settings.
@@ -311,7 +334,7 @@ impl ProviderQuotaService {
         if config.providerId.trim().is_empty() {
             return Err("providerId must not be empty".to_string());
         }
-        ProviderQuotaPreferences::default().saveProbeConfig(&config)?;
+        self.preferences().saveProbeConfig(&config)?;
         Ok(config)
     }
 
