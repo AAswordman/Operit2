@@ -127,6 +127,8 @@ impl ChatRuntimeCoreFactory {
                 runtimeDependencies.toolHandler.clone(),
                 runtimeDependencies.providerRuntimeContext.clone(),
             ));
+            core.messageProcessingDelegate.promptHooks =
+                runtimeDependencies.providerRuntimeContext.prompt_hooks();
             let context = runtimeDependencies.toolHandler.getContext();
             core = core.withStorageHost(
                 context.runtimeStorageHost.clone(),

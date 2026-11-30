@@ -61,6 +61,10 @@ pub struct BuildUserMessageContentRequest {
     pub enableDirectVideoProcessing: bool,
     pub chatId: Option<String>,
     pub participantId: Option<String>,
+    /// The owning runtime's prompt hook registry; hooks registered here and only here run.
+    pub promptHooks: std::sync::Arc<
+        operit_providers::chat::hooks::PromptHookRegistry::PromptHookRegistry,
+    >,
 }
 
 pub struct SendMessageRequest<'a> {
@@ -221,11 +225,14 @@ impl AIMessageManager {
     ) -> Result<String, AiServiceError> {
         let promptInputStartTime = messageTimingNow();
         let originalMessageLength = request.messageText.len();
-        let processedMessageText = InputProcessor::process_user_input(ProcessUserInputRequest {
-            input: request.messageText,
-            chat_id: request.chatId.clone(),
-            participant_id: request.participantId.clone(),
-        })
+        let processedMessageText = InputProcessor::process_user_input(
+            request.promptHooks,
+            ProcessUserInputRequest {
+                input: request.messageText,
+                chat_id: request.chatId.clone(),
+                participant_id: request.participantId.clone(),
+            },
+        )
         .await
         .map_err(AiServiceError::RequestFailed)?;
         logMessageTiming(

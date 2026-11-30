@@ -1,4 +1,4 @@
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::{Arc, Mutex};
 
 use serde_json::Value;
 
@@ -24,67 +24,79 @@ use operit_tools::ToolExecutionManager::ToolExecutionManager;
 use operit_tools::tools::packTool::RuntimePackageManager::RuntimePackageManager;
 use operit_util::ChainLogger::{self, PLUGIN_CHAIN};
 
-static PROMPT_INPUT_HOOKS: OnceLock<Mutex<Vec<ToolPkgPromptHookRegistration>>> = OnceLock::new();
-static PROMPT_HISTORY_HOOKS: OnceLock<Mutex<Vec<ToolPkgPromptHookRegistration>>> = OnceLock::new();
-static PROMPT_ESTIMATE_HISTORY_HOOKS: OnceLock<Mutex<Vec<ToolPkgPromptHookRegistration>>> =
-    OnceLock::new();
-static SYSTEM_PROMPT_COMPOSE_HOOKS: OnceLock<Mutex<Vec<ToolPkgPromptHookRegistration>>> =
-    OnceLock::new();
-static TOOL_PROMPT_COMPOSE_HOOKS: OnceLock<Mutex<Vec<ToolPkgPromptHookRegistration>>> =
-    OnceLock::new();
-static PROMPT_FINALIZE_HOOKS: OnceLock<Mutex<Vec<ToolPkgPromptHookRegistration>>> = OnceLock::new();
-static PROMPT_ESTIMATE_FINALIZE_HOOKS: OnceLock<Mutex<Vec<ToolPkgPromptHookRegistration>>> =
-    OnceLock::new();
+/// Shared hook lists owned by one application runtime's prompt bridge.
+///
+/// Each assembled runtime carries its own lists, so a second runtime in the same process
+/// syncs and dispatches only its own committed package catalog.
+#[derive(Clone, Default)]
+pub struct ToolPkgPromptHookLists {
+    promptInput: Arc<Mutex<Vec<ToolPkgPromptHookRegistration>>>,
+    promptHistory: Arc<Mutex<Vec<ToolPkgPromptHookRegistration>>>,
+    promptEstimateHistory: Arc<Mutex<Vec<ToolPkgPromptHookRegistration>>>,
+    systemPromptCompose: Arc<Mutex<Vec<ToolPkgPromptHookRegistration>>>,
+    toolPromptCompose: Arc<Mutex<Vec<ToolPkgPromptHookRegistration>>>,
+    promptFinalize: Arc<Mutex<Vec<ToolPkgPromptHookRegistration>>>,
+    promptEstimateFinalize: Arc<Mutex<Vec<ToolPkgPromptHookRegistration>>>,
+}
+
+/// One application runtime's bridge across all ToolPkg prompt hook families.
+#[derive(Clone)]
+struct PromptHookBridge {
+    runtime: ToolPkgBridgeRuntime,
+    lists: ToolPkgPromptHookLists,
+}
 
 pub struct ToolPkgPromptHookBridge;
 
 impl ToolPkgPromptHookBridge {
-    /// Registers prompt hooks for one application runtime.
-    pub fn register(runtime: ToolPkgBridgeRuntime) {
-        PromptHookRegistry::registerPromptInputHook(Arc::new(PromptInputBridge {
-            runtime: runtime.clone(),
-        }));
-        PromptHookRegistry::registerPromptHistoryHook(Arc::new(PromptHistoryBridge {
-            runtime: runtime.clone(),
-        }));
-        PromptHookRegistry::registerPromptEstimateHistoryHook(Arc::new(
-            PromptEstimateHistoryBridge {
-                runtime: runtime.clone(),
-            },
-        ));
-        PromptHookRegistry::registerSystemPromptComposeHook(Arc::new(SystemPromptComposeBridge {
-            runtime: runtime.clone(),
-        }));
-        PromptHookRegistry::registerToolPromptComposeHook(Arc::new(ToolPromptComposeBridge {
-            runtime: runtime.clone(),
-        }));
-        PromptHookRegistry::registerPromptFinalizeHook(Arc::new(PromptFinalizeBridge {
-            runtime: runtime.clone(),
-        }));
-        PromptHookRegistry::registerPromptEstimateFinalizeHook(Arc::new(
-            PromptEstimateFinalizeBridge { runtime },
-        ));
+    /// Registers prompt hooks for one application runtime into its own hook registry.
+    ///
+    /// Returns the shared lists that the runtime's package catalog listener keeps fresh.
+    pub fn register(
+        promptHooks: &Arc<PromptHookRegistry>,
+        runtime: ToolPkgBridgeRuntime,
+    ) -> ToolPkgPromptHookLists {
+        let lists = ToolPkgPromptHookLists::default();
+        let bridge = PromptHookBridge {
+            runtime,
+            lists: lists.clone(),
+        };
+        promptHooks.registerPromptInputHook(Arc::new(BridgeInput(bridge.clone())));
+        promptHooks.registerPromptHistoryHook(Arc::new(BridgeHistory(bridge.clone())));
+        promptHooks.registerPromptEstimateHistoryHook(Arc::new(BridgeEstimateHistory(
+            bridge.clone(),
+        )));
+        promptHooks.registerSystemPromptComposeHook(Arc::new(BridgeSystemCompose(
+            bridge.clone(),
+        )));
+        promptHooks.registerToolPromptComposeHook(Arc::new(BridgeToolCompose(bridge.clone())));
+        promptHooks.registerPromptFinalizeHook(Arc::new(BridgeFinalize(bridge.clone())));
+        promptHooks.registerPromptEstimateFinalizeHook(Arc::new(BridgeEstimateFinalize(bridge)));
+        lists
     }
 
-    /// Synchronizes this bridge from the committed active package catalog.
+    /// Synchronizes one application's bridge lists from its committed package catalog.
     #[allow(non_snake_case)]
-    pub fn syncToolPkgRegistrations(activeContainers: &[ToolPkgContainerRuntime]) {
+    pub fn syncToolPkgRegistrations(
+        lists: &ToolPkgPromptHookLists,
+        activeContainers: &[ToolPkgContainerRuntime],
+    ) {
         replace_hooks(
-            PROMPT_INPUT_HOOKS.get_or_init(|| Mutex::new(Vec::new())),
+            &lists.promptInput,
             activeContainers
                 .iter()
                 .flat_map(|container| registrations(container, &container.promptInputHooks))
                 .collect(),
         );
         replace_hooks(
-            PROMPT_HISTORY_HOOKS.get_or_init(|| Mutex::new(Vec::new())),
+            &lists.promptHistory,
             activeContainers
                 .iter()
                 .flat_map(|container| registrations(container, &container.promptHistoryHooks))
                 .collect(),
         );
         replace_hooks(
-            PROMPT_ESTIMATE_HISTORY_HOOKS.get_or_init(|| Mutex::new(Vec::new())),
+            &lists.promptEstimateHistory,
             activeContainers
                 .iter()
                 .flat_map(|container| {
@@ -93,28 +105,28 @@ impl ToolPkgPromptHookBridge {
                 .collect(),
         );
         replace_hooks(
-            SYSTEM_PROMPT_COMPOSE_HOOKS.get_or_init(|| Mutex::new(Vec::new())),
+            &lists.systemPromptCompose,
             activeContainers
                 .iter()
                 .flat_map(|container| registrations(container, &container.systemPromptComposeHooks))
                 .collect(),
         );
         replace_hooks(
-            TOOL_PROMPT_COMPOSE_HOOKS.get_or_init(|| Mutex::new(Vec::new())),
+            &lists.toolPromptCompose,
             activeContainers
                 .iter()
                 .flat_map(|container| registrations(container, &container.toolPromptComposeHooks))
                 .collect(),
         );
         replace_hooks(
-            PROMPT_FINALIZE_HOOKS.get_or_init(|| Mutex::new(Vec::new())),
+            &lists.promptFinalize,
             activeContainers
                 .iter()
                 .flat_map(|container| registrations(container, &container.promptFinalizeHooks))
                 .collect(),
         );
         replace_hooks(
-            PROMPT_ESTIMATE_FINALIZE_HOOKS.get_or_init(|| Mutex::new(Vec::new())),
+            &lists.promptEstimateFinalize,
             activeContainers
                 .iter()
                 .flat_map(|container| {
@@ -123,6 +135,21 @@ impl ToolPkgPromptHookBridge {
                 .collect(),
         );
     }
+}
+
+/// Binds one application runtime's prompt bridge to its own registry and package catalog.
+///
+/// Every `OperitApplication` calls this once, so each runtime syncs its committed catalog
+/// into its own lists and dispatches through its own registry only.
+pub fn bindApplicationPromptHookBridge(
+    runtime: ToolPkgBridgeRuntime,
+    promptHooks: Arc<PromptHookRegistry>,
+) {
+    let lists = ToolPkgPromptHookBridge::register(&promptHooks, runtime.clone());
+    let manager = runtime.package_manager();
+    manager.addToolPkgRuntimeChangeListener(Arc::new(move |activeContainers| {
+        ToolPkgPromptHookBridge::syncToolPkgRegistrations(&lists, &activeContainers);
+    }));
 }
 
 /// Stores prompt hooks in the committed scope and user order.
@@ -149,31 +176,11 @@ fn registrations(
         .collect()
 }
 
-struct PromptInputBridge {
-    runtime: ToolPkgBridgeRuntime,
-}
-struct PromptHistoryBridge {
-    runtime: ToolPkgBridgeRuntime,
-}
-struct PromptEstimateHistoryBridge {
-    runtime: ToolPkgBridgeRuntime,
-}
-struct SystemPromptComposeBridge {
-    runtime: ToolPkgBridgeRuntime,
-}
-struct ToolPromptComposeBridge {
-    runtime: ToolPkgBridgeRuntime,
-}
-struct PromptFinalizeBridge {
-    runtime: ToolPkgBridgeRuntime,
-}
-struct PromptEstimateFinalizeBridge {
-    runtime: ToolPkgBridgeRuntime,
-}
+macro_rules! prompt_bridge_family {
+    ($family:ident, $trait_name:ident, $id:literal, $list:ident, $event:expr) => {
+        struct $family(PromptHookBridge);
 
-macro_rules! prompt_bridge {
-    ($bridge:ident, $trait_name:ident, $id:literal, $hooks:ident, $event:expr) => {
-        impl $trait_name for $bridge {
+        impl $trait_name for $family {
             fn id(&self) -> &str {
                 $id
             }
@@ -181,8 +188,8 @@ macro_rules! prompt_bridge {
             /// Awaits the ToolPkg mutation on the Host-owned execution boundary.
             fn on_event_async<'a>(&'a self, context: &'a PromptHookContext) -> operit_providers::chat::hooks::PromptHookRegistry::PromptHookFuture<'a> {
                 Box::pin(async move { dispatch_prompt_hooks(
-                    &self.runtime,
-                    $hooks.get_or_init(|| Mutex::new(Vec::new())),
+                    &self.0.runtime,
+                    &self.0.lists.$list,
                     $event,
                     context,
                 ).await })
@@ -191,35 +198,52 @@ macro_rules! prompt_bridge {
     };
 }
 
-prompt_bridge!(
-    PromptInputBridge,
+prompt_bridge_family!(
+    BridgeInput,
     PromptInputHook,
     "builtin.toolpkg.prompt-input-bridge",
-    PROMPT_INPUT_HOOKS,
+    promptInput,
     TOOLPKG_EVENT_PROMPT_INPUT
 );
-prompt_bridge!(
-    PromptHistoryBridge,
+prompt_bridge_family!(
+    BridgeHistory,
     PromptHistoryHook,
     "builtin.toolpkg.prompt-history-bridge",
-    PROMPT_HISTORY_HOOKS,
+    promptHistory,
     TOOLPKG_EVENT_PROMPT_HISTORY
 );
-prompt_bridge!(
-    PromptEstimateHistoryBridge,
+prompt_bridge_family!(
+    BridgeEstimateHistory,
     PromptEstimateHistoryHook,
     "builtin.toolpkg.prompt-estimate-history-bridge",
-    PROMPT_ESTIMATE_HISTORY_HOOKS,
+    promptEstimateHistory,
     TOOLPKG_EVENT_PROMPT_ESTIMATE_HISTORY
 );
-prompt_bridge!(
-    SystemPromptComposeBridge,
+prompt_bridge_family!(
+    BridgeSystemCompose,
     SystemPromptComposeHook,
     "builtin.toolpkg.system-prompt-compose-bridge",
-    SYSTEM_PROMPT_COMPOSE_HOOKS,
+    systemPromptCompose,
     TOOLPKG_EVENT_SYSTEM_PROMPT_COMPOSE
 );
-impl ToolPromptComposeHook for ToolPromptComposeBridge {
+prompt_bridge_family!(
+    BridgeFinalize,
+    PromptFinalizeHook,
+    "builtin.toolpkg.prompt-finalize-bridge",
+    promptFinalize,
+    TOOLPKG_EVENT_PROMPT_FINALIZE
+);
+prompt_bridge_family!(
+    BridgeEstimateFinalize,
+    PromptEstimateFinalizeHook,
+    "builtin.toolpkg.prompt-estimate-finalize-bridge",
+    promptEstimateFinalize,
+    TOOLPKG_EVENT_PROMPT_ESTIMATE_FINALIZE
+);
+
+struct BridgeToolCompose(PromptHookBridge);
+
+impl ToolPromptComposeHook for BridgeToolCompose {
     /// Identifies the existing ToolPkg bridge for the real tool-prompt policy dispatcher.
     fn id(&self) -> &str {
         "builtin.toolpkg.tool-prompt-compose-bridge"
@@ -230,7 +254,7 @@ impl ToolPromptComposeHook for ToolPromptComposeBridge {
         let executionContext = ToolExecutionManager::currentToolRuntimeContext();
         Box::pin(async move {
             let manager = RuntimePackageManager::readySnapshot(
-                self.runtime.tool_handler().getOrCreatePackageManager(),
+                self.0.runtime.tool_handler().getOrCreatePackageManager(),
             )
             .await?;
             ToolPkgToolLifecycleBridge::validateExecutionContext(
@@ -315,20 +339,6 @@ pub(super) fn decode_tool_prompt_policy_result(raw: Option<String>) -> Result<Op
         _ => Err("Tool-prompt policy result must be a string, object, explicit null or void".to_string()),
     }
 }
-prompt_bridge!(
-    PromptFinalizeBridge,
-    PromptFinalizeHook,
-    "builtin.toolpkg.prompt-finalize-bridge",
-    PROMPT_FINALIZE_HOOKS,
-    TOOLPKG_EVENT_PROMPT_FINALIZE
-);
-prompt_bridge!(
-    PromptEstimateFinalizeBridge,
-    PromptEstimateFinalizeHook,
-    "builtin.toolpkg.prompt-estimate-finalize-bridge",
-    PROMPT_ESTIMATE_FINALIZE_HOOKS,
-    TOOLPKG_EVENT_PROMPT_ESTIMATE_FINALIZE
-);
 
 /// Runs prompt handlers under their declared stage policy and propagates failures.
 async fn dispatch_prompt_hooks(

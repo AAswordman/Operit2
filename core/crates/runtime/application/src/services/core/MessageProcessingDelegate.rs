@@ -676,6 +676,10 @@ pub struct MessageProcessingDelegate {
     pub pendingAsyncSummaryUiByChatId: Arc<Mutex<HashMap<String, bool>>>,
     summaryTasksByChatId: ChatSummaryTasks,
     pub speakMessageHandler: Option<fn(String, bool)>,
+    /// The owning runtime's prompt hook registry; bound when the core receives its services.
+    pub promptHooks: std::sync::Arc<
+        operit_providers::chat::hooks::PromptHookRegistry::PromptHookRegistry,
+    >,
 }
 
 /// Bridges enhanced AI callbacks back into processing delegate state flows.
@@ -721,6 +725,9 @@ impl MessageProcessingDelegate {
             pendingAsyncSummaryUiByChatId: Arc::new(Mutex::new(HashMap::new())),
             summaryTasksByChatId: ChatSummaryTasks::default(),
             speakMessageHandler: None,
+            promptHooks: Arc::new(
+                operit_providers::chat::hooks::PromptHookRegistry::PromptHookRegistry::new(),
+            ),
         }
     }
 
@@ -751,6 +758,7 @@ impl MessageProcessingDelegate {
             pendingAsyncSummaryUiByChatId: self.pendingAsyncSummaryUiByChatId.clone(),
             summaryTasksByChatId: self.summaryTasksByChatId.clone(),
             speakMessageHandler: self.speakMessageHandler,
+            promptHooks: self.promptHooks.clone(),
         }
     }
 
@@ -1511,6 +1519,7 @@ impl MessageProcessingDelegate {
                 enableDirectVideoProcessing,
                 chatId: Some(request.chatId.clone()),
                 participantId: Some(request.participantId),
+                promptHooks: self.promptHooks.clone(),
             })
             .await?;
         logMessageTiming(
