@@ -1748,54 +1748,6 @@ fn now_millis() -> u64 {
 mod tests {
     use super::*;
 
-    /// A coalesced acknowledgement, snapshot and delta all reach the watch consumer in order.
-    #[tokio::test]
-    async fn gateway_watch_preserves_frames_buffered_with_open_ack() {
-        let snapshot = CoreEvent {
-            requestId: Some(CoreRequestId::new("watch")),
-            target: "chat".into(),
-            propertyName: "chatStateFlow".into(),
-            kind: operit_link::CoreEventKind::Snapshot,
-            value: CoreValue::String("initial".into()),
-        };
-        let mut delta = snapshot.clone();
-        delta.kind = operit_link::CoreEventKind::Delta;
-        delta.value = CoreValue::String("changed".into());
-        let mut packet = Vec::new();
-        write_control_frame(&mut packet, &ControlResponse::typed(serde_json::json!({"kind": "open"})))
-            .await.unwrap();
-        for event in [&snapshot, &delta] {
-            write_control_frame(&mut packet, &ControlResponse::typed(
-                serde_json::to_value(ProxyWatchFrame::item(event.clone())).unwrap(),
-            )).await.unwrap();
-        }
-        let (mut server, client) = tokio::io::duplex(packet.len() * 2);
-        server.write_all(&packet).await.unwrap();
-        let reader = read_stream_open(BufReader::new(client)).await.unwrap();
-        assert!(!reader.buffer().is_empty(), "the ack read must also buffer the following frames");
-        let (sender, mut receiver) = tokio::sync::mpsc::unbounded_channel();
-        let (cancel, cancelled) = watch::channel(false);
-        let pump = tokio::spawn(pump_gateway_watch(reader, sender, cancelled));
-        for expected in [snapshot, delta] {
-            let event = tokio::time::timeout(Duration::from_secs(1), receiver.recv()).await.unwrap();
-            assert_eq!(event, Some(expected));
-        }
-        cancel.send(true).unwrap();
-        pump.await.unwrap();
-        assert!(receiver.recv().await.is_none());
-        let mut close = String::new();
-        BufReader::new(server).read_line(&mut close).await.unwrap();
-        assert_eq!(close, "{\"op\":\"proxy-watch-close\"}\n");
-    }
-
-    /// A successful control response is not a stream-open acknowledgement by itself.
-    #[tokio::test]
-    async fn gateway_stream_open_rejects_missing_or_invalid_ack() {
-        for bytes in [b"{\"ok\":true}\n".as_slice(), b"{\"ok\":true,\"payload\":{\"kind\":\"closed\"}}\n", b""] {
-            assert!(read_stream_open(BufReader::new(bytes)).await.is_err());
-        }
-    }
-
     /// Streams a real progress frame before the final output becomes available.
     #[tokio::test]
     async fn command_frames_arrive_before_terminal_output() {
