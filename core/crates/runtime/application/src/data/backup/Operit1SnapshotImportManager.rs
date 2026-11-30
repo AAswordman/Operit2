@@ -622,7 +622,7 @@ impl Operit1SnapshotImportManager {
                         operit_util::RuntimeStorageLayout::CURRENT_CHAT_ID_PREFERENCES_PATH,
                     )).clone()
                 }
-                _ => PreferencesDataStore::new(filePath),
+                _ => PreferencesDataStore::newWithStoragePath(self.storageHost.clone(), filePath),
             };
             for (key, value) in preferences
                 .iter()

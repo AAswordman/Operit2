@@ -29,6 +29,20 @@ impl WorkspacePreferenceStore {
         }
     }
 
+    /// Creates a workspace preference store over the explicitly supplied runtime storage host.
+    pub fn newWithStorage(
+        storage: std::sync::Arc<dyn operit_host_api::RuntimeStorageHost>,
+        paths: RuntimeStorePaths,
+    ) -> Self {
+        Self {
+            dataStore: PreferencesDataStore::newWithStorage(
+                storage,
+                operit_util::RuntimeStorageLayout::WORKSPACES_PREFERENCES_PATH,
+            )
+            .withMigration(Self::PREFERENCES_VERSION, Self::migration),
+        }
+    }
+
     /// Creates a workspace preference store from the default runtime paths.
     pub fn getInstance() -> Self {
         Self::new(RuntimeStorePaths::default())

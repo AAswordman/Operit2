@@ -2955,6 +2955,16 @@ impl PreferencesDataStore {
         Self::newSpaceWithResolvedPath(storageHost, path, storagePath, false)
     }
 
+    /// Creates a preferences store over the explicitly supplied runtime storage
+    /// host at one physical runtime path.
+    pub fn newWithStoragePath(
+        storageHost: Arc<dyn RuntimeStorageHost>,
+        path: PathBuf,
+    ) -> Self {
+        let storagePath = runtimeStoragePath(&path);
+        Self::newSpaceWithResolvedPath(storageHost, path, storagePath, false)
+    }
+
     #[allow(non_snake_case)]
     /// Creates an encrypted Space preferences store backed by the default runtime storage host.
     pub fn newEncrypted(path: PathBuf) -> Self {

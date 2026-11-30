@@ -76,7 +76,10 @@ impl WorkspaceService {
             .expect("RuntimeStorageHost must be configured for WorkspaceService");
         Self {
             chatDao: database.chatDao(),
-            workspaceStore: WorkspacePreferenceStore::getInstance(),
+            workspaceStore: WorkspacePreferenceStore::newWithStorage(
+                runtimeStorageHost.clone(),
+                RuntimeStorePaths::default(),
+            ),
             toolHandler,
             runtimeStorageHost: runtimeStorageHost.clone(),
             taskSchedulerHost: context.hostRuntimeTaskSchedulerHost.clone(),
