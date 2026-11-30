@@ -13,11 +13,9 @@ pub struct ProviderUsageSnapshot {
     pub reasoningTokens: Option<i64>,
     pub reasoningIncludedInOutput: bool,
     pub cacheWriteSeparateBilling: bool,
-    /// Provider retry-loop attempts; absent for records without retry tracking.
-    #[serde(skip_serializing_if = "Option::is_none")]
+    /// Provider retry-loop attempts; None for records without retry tracking.
     pub attemptCount: Option<u32>,
     /// Attempts with no server usage; their charges are not included in these counters.
-    #[serde(skip_serializing_if = "Option::is_none")]
     pub unreportedAttemptCount: Option<u32>,
 }
 
