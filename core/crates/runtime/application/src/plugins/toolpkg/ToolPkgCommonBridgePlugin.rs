@@ -6,18 +6,11 @@ use operit_plugin_sdk::toolpkg::ToolPkgParser::ToolPkgContainerRuntime;
 use super::ToolPkgAiProviderRegistry::ToolPkgAiProviderRegistry;
 use super::ToolPkgAppLifecycleHookBridge::ToolPkgAppLifecycleHookBridge;
 use super::ToolPkgChatComposerSlotBridge::ToolPkgChatComposerSlotBridge;
-use super::ToolPkgChatInputHookBridge::ToolPkgChatInputHookBridge;
-use super::ToolPkgChatMessageHookBridge::ToolPkgChatMessageHookBridge;
-use super::ToolPkgChatRuntimeHookBridge::ToolPkgChatRuntimeHookBridge;
-use super::ToolPkgChatViewHookBridge::ToolPkgChatViewHookBridge;
 use super::ToolPkgHookBridgeSupport::ToolPkgBridgeRuntime;
 use super::ToolPkgHostEventHookBridge::ToolPkgHostEventHookBridge;
 use super::ToolPkgInputMenuToggleBridge::ToolPkgInputMenuToggleBridge;
 use super::ToolPkgManifestExtensionBridge::ToolPkgManifestExtensionBridge;
 use super::ToolPkgMessageProcessingBridge::ToolPkgMessageProcessingBridge;
-use super::ToolPkgPromptHookBridge::ToolPkgPromptHookBridge;
-use super::ToolPkgSummaryHookBridge::ToolPkgSummaryHookBridge;
-use super::ToolPkgToolLifecycleBridge::ToolPkgToolLifecycleBridge;
 use super::ToolPkgXmlRenderBridge::ToolPkgXmlRenderBridge;
 use crate::plugins::PluginRegistry::OperitPlugin;
 
@@ -41,10 +34,10 @@ impl OperitPlugin for ToolPkgCommonBridgePlugin {
 
     /// Registers bridge entry points before subscribing to the active package catalog.
     ///
-    /// The prompt, summary, tool-lifecycle, chat message/runtime/response/input, and message
-    /// transform families are not part of this legacy pass: they are bound per application
-    /// runtime through `bindApplicationChatHookBridges`, so a second runtime in the same
-    /// process dispatches only its own committed catalog.
+    /// The prompt, summary, tool-lifecycle, chat message/runtime/response/input, message
+    /// transform, and chat view families are not part of this legacy pass: they are bound
+    /// per application runtime through `bindApplicationChatHookBridges`, so a second
+    /// runtime in the same process dispatches only its own committed catalog.
     fn register(&self) {
         static INSTALLED: AtomicBool = AtomicBool::new(false);
         if INSTALLED.swap(true, Ordering::SeqCst) {
@@ -53,7 +46,6 @@ impl OperitPlugin for ToolPkgCommonBridgePlugin {
         ToolPkgMessageProcessingBridge::register(self.runtime.clone());
         ToolPkgXmlRenderBridge::register(self.runtime.clone());
         super::ToolPkgToolPermissionBridge::ToolPkgToolPermissionBridge::register(self.runtime.clone());
-        ToolPkgChatViewHookBridge::register(self.runtime.clone());
         ToolPkgInputMenuToggleBridge::register(self.runtime.clone());
         let manager = self.runtime.package_manager();
         let runtime = self.runtime.clone();
@@ -74,7 +66,6 @@ fn syncToolPkgRegistrations(
     ToolPkgMessageProcessingBridge::syncToolPkgRegistrations(activeContainers);
     ToolPkgXmlRenderBridge::syncToolPkgRegistrations(activeContainers);
     super::ToolPkgToolPermissionBridge::ToolPkgToolPermissionBridge::sync(activeContainers);
-    ToolPkgChatViewHookBridge::syncAndReplayToolPkgRegistrations(runtime, activeContainers);
     ToolPkgInputMenuToggleBridge::syncToolPkgRegistrations(activeContainers);
     ToolPkgChatComposerSlotBridge::syncToolPkgRegistrations(activeContainers);
     ToolPkgAiProviderRegistry::syncToolPkgRegistrations(activeContainers);

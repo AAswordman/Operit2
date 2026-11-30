@@ -596,10 +596,13 @@ impl ChatHistoryDelegate {
 
     #[allow(non_snake_case)]
     fn dispatchChatViewEvent(&self, event: ChatViewEvent, chatId: &str) {
-        ToolPkgChatViewHookBridge::dispatchRegisteredChatViewEvent(
-            event,
-            self.buildChatViewHookParams(chatId),
-        );
+        if let Some(handler) = &self.toolPkgHandler {
+            ToolPkgChatViewHookBridge::dispatchRegisteredChatViewEvent(
+                handler,
+                event,
+                self.buildChatViewHookParams(chatId),
+            );
+        }
     }
 
     #[allow(non_snake_case)]
