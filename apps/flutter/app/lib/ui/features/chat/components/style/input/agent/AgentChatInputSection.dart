@@ -13,6 +13,7 @@ import '../../../../../../common/contributions/ToolPkgChatUiCatalog.dart';
 import '../../../../../../main/navigation/ToolPkgCatalogChangeBus.dart';
 import '../../../../../../../core/proxy/generated/CoreProxyModels.g.dart'
     as core_proxy;
+import '../../../../../../../core/proxy/generated/CoreProxyClients.g.dart';
 import '../../../../../../../l10n/generated/app_localizations.dart';
 import '../../../../../../common/layout/OverlayGeometry.dart';
 import '../../../../../../theme/OperitTheme.dart';
@@ -158,6 +159,7 @@ class _AgentChatInputSectionState extends State<AgentChatInputSection>
   bool _inputExpanded = false;
   String _modelLabel = '';
   String _modelProviderTypeId = '';
+  String? _modelProviderPluginPackageName;
   String _modelProviderName = '';
 
   /// Starts input listeners and observes viewport metric changes.
@@ -521,11 +523,15 @@ class _AgentChatInputSectionState extends State<AgentChatInputSection>
       _modelLabel = '加载中...';
       _modelProviderTypeId = '';
       _modelProviderName = '';
+      _modelProviderPluginPackageName = null;
     });
     try {
+      final clients = widget.viewModel.clients;
       final selection = await ToolPkgChatUiCatalog(
-        clients: widget.viewModel.clients,
+        clients: clients,
       ).loadModelSelection(chatId: widget.currentChatId);
+      final catalogEntries = await clients.application
+          .getProviderCatalogEntries();
       if (!mounted || generation != _modelLabelGeneration) return;
       final binding = selection.singleBinding;
       core_proxy.ProviderProfile? boundProvider;
@@ -540,6 +546,10 @@ class _AgentChatInputSectionState extends State<AgentChatInputSection>
         _modelLabel = selection.label;
         _modelProviderTypeId = boundProvider?.providerTypeId ?? '';
         _modelProviderName = boundProvider?.name ?? '';
+        _modelProviderPluginPackageName = ProviderLogo.pluginPackageOf(
+          catalogEntries,
+          _modelProviderTypeId,
+        );
       });
     } catch (error, stackTrace) {
       if (!mounted || generation != _modelLabelGeneration) return;
@@ -547,6 +557,7 @@ class _AgentChatInputSectionState extends State<AgentChatInputSection>
         _modelLabel = '模型配置不可用';
         _modelProviderTypeId = '';
         _modelProviderName = '';
+        _modelProviderPluginPackageName = null;
       });
       _logModelLabelError(error, stackTrace);
     }
@@ -779,8 +790,11 @@ class _AgentChatInputSectionState extends State<AgentChatInputSection>
                       focusNode: widget.focusNode,
                       inputState: widget.inputState,
                       modelLabel: _modelLabel,
+                      clients: widget.viewModel.clients,
                       modelProviderTypeId: _modelProviderTypeId,
                       modelProviderName: _modelProviderName,
+                      modelProviderPluginPackageName:
+                          _modelProviderPluginPackageName,
                       modelSelectorOpen: _modelPopupEntry != null,
                       inputMenuOpen:
                           _inputMenuPopupEntry != null && !_inputMenuClosing,
@@ -836,6 +850,8 @@ class _ModelSelectorIdentity extends StatelessWidget {
     required this.style,
     required this.providerTypeId,
     required this.fallbackName,
+    required this.clients,
+    required this.pluginPackageName,
     required this.chevronColor,
     required this.expanded,
   });
@@ -844,6 +860,11 @@ class _ModelSelectorIdentity extends StatelessWidget {
   final TextStyle style;
   final String providerTypeId;
   final String fallbackName;
+
+  /// The Core connection a plugin package's logo is read through, and the package
+  /// behind the provider when a plugin registers it.
+  final GeneratedCoreProxyClients clients;
+  final String? pluginPackageName;
   final Color chevronColor;
   final bool expanded;
   @override
@@ -858,6 +879,8 @@ class _ModelSelectorIdentity extends StatelessWidget {
             fallbackName: fallbackName,
             size: size,
             showBackdrop: false,
+            clients: clients,
+            pluginPackageName: pluginPackageName,
           )
         : null,
   );
@@ -869,9 +892,11 @@ class _InputBody extends StatelessWidget {
     required this.controller,
     required this.focusNode,
     required this.inputState,
+    required this.clients,
     required this.modelLabel,
     required this.modelProviderTypeId,
     required this.modelProviderName,
+    required this.modelProviderPluginPackageName,
     required this.modelSelectorOpen,
     required this.inputMenuOpen,
     required this.modelSelectorLink,
@@ -911,9 +936,11 @@ class _InputBody extends StatelessWidget {
   final TextEditingController controller;
   final FocusNode focusNode;
   final core_proxy.InputProcessingState inputState;
+  final GeneratedCoreProxyClients clients;
   final String modelLabel;
   final String modelProviderTypeId;
   final String modelProviderName;
+  final String? modelProviderPluginPackageName;
 
   final bool modelSelectorOpen;
   final bool inputMenuOpen;
@@ -1018,6 +1045,8 @@ class _InputBody extends StatelessWidget {
             fallbackName: modelProviderName.isNotEmpty
                 ? modelProviderName
                 : modelLabel,
+            clients: clients,
+            pluginPackageName: modelProviderPluginPackageName,
             chevronColor: colorScheme.onSurfaceVariant,
             expanded: modelSelectorOpen,
           ),

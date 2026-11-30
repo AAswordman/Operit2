@@ -212,6 +212,8 @@ class _AgentModelSelectorPopupState extends State<AgentModelSelectorPopup> {
                       ),
                     if (data.selection.canSelectGlobal)
                       _ModelSelectorItem(
+                        clients: _clients,
+                        catalogEntries: data.catalogEntries,
                         popupContainerColor: popupContainerColor,
                         providers: data.providers,
                         summaries: data.summaries,
@@ -450,6 +452,8 @@ class _AgentModelMenuSectionState extends State<AgentModelMenuSection> {
                       mainAxisSize: MainAxisSize.min,
                       children: <Widget>[
                         _ModelSelectorItem(
+                          clients: _clients,
+                          catalogEntries: data.catalogEntries,
                           popupContainerColor: embeddedPanelColor,
                           headerIcon: Icons.tune_outlined,
                           headerTitle: '选择模型',
@@ -957,10 +961,14 @@ class _AgentModelSelectorData {
     required this.summaries,
     required this.thinkingSettings,
     required this.selection,
+    required this.catalogEntries,
   });
 
   final ChatModelSelection selection;
   final List<core_proxy.ProviderProfile> providers;
+
+  /// The provider catalog, which says which package stands behind a plugin provider.
+  final List<core_proxy.ProviderCatalogEntry> catalogEntries;
 
   /// Settings each configured model runs with, catalog values included.
   final List<core_proxy.ProviderModelSummary> summaries;
@@ -1093,6 +1101,8 @@ Future<core_proxy.ModelThinkingSettings?> _setChatThinkingLevel(
 
 class _ModelSelectorItem extends StatelessWidget {
   const _ModelSelectorItem({
+    required this.clients,
+    required this.catalogEntries,
     required this.popupContainerColor,
     this.headerIcon = Icons.data_object_outlined,
     this.headerTitle = '模型:',
@@ -1113,6 +1123,10 @@ class _ModelSelectorItem extends StatelessWidget {
     this.manageInHeader = false,
   });
 
+  final GeneratedCoreProxyClients clients;
+
+  /// The provider catalog, which says which package stands behind a plugin provider.
+  final List<core_proxy.ProviderCatalogEntry> catalogEntries;
   final Color popupContainerColor;
   final IconData headerIcon;
   final String headerTitle;
@@ -1187,6 +1201,11 @@ class _ModelSelectorItem extends StatelessWidget {
                 for (final provider in providers)
                   AgentModelProviderRow(
                     provider: provider,
+                    clients: clients,
+                    pluginPackageName: ProviderLogo.pluginPackageOf(
+                      catalogEntries,
+                      provider.providerTypeId,
+                    ),
                     summaries: summaries,
                     selected:
                         provider.id == currentBinding.providerId &&
@@ -1243,6 +1262,8 @@ class AgentModelProviderRow extends StatelessWidget {
   const AgentModelProviderRow({
     super.key,
     required this.provider,
+    required this.clients,
+    required this.pluginPackageName,
     required this.summaries,
     required this.selected,
     required this.selectedProviderId,
@@ -1255,6 +1276,11 @@ class AgentModelProviderRow extends StatelessWidget {
   });
 
   final core_proxy.ProviderProfile provider;
+
+  /// The Core connection a plugin package's logo is read through, and the package
+  /// behind this provider when a plugin registers it.
+  final GeneratedCoreProxyClients clients;
+  final String? pluginPackageName;
 
   /// Settings each configured model runs with, catalog values included.
   final List<core_proxy.ProviderModelSummary> summaries;
@@ -1311,6 +1337,8 @@ class AgentModelProviderRow extends StatelessWidget {
                     providerTypeId: provider.providerTypeId,
                     fallbackName: provider.name,
                     size: 16,
+                    clients: clients,
+                    pluginPackageName: pluginPackageName,
                   ),
                   const SizedBox(width: 7),
                   Expanded(
@@ -1945,11 +1973,13 @@ Future<_AgentModelSelectorData> _loadAgentModelSelectorData(
           modelId: binding.modelId,
         )
       : null;
+  final catalogEntries = await clients.application.getProviderCatalogEntries();
   return _AgentModelSelectorData(
     providers: providers,
     summaries: summaries,
     thinkingSettings: thinkingSettings,
     selection: selection,
+    catalogEntries: catalogEntries,
   );
 }
 
