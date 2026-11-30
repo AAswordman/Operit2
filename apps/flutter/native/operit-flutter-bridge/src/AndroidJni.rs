@@ -469,7 +469,7 @@ pub unsafe extern "system" fn Java_app_operit_OperitRuntimeNative_stopBackground
         let context = bridge
             .localCoreProxy
             .as_ref()
-            .expect("the Android bridge always hosts its Core in-process")
+            .ok_or_else(|| "Background work requires the in-process Core owner".to_string())?
             .hostManager()
             .clone();
         bridge.runHostRuntimeAsyncTask("stop-background-work", move || async move {
