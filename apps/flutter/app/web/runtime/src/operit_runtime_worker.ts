@@ -882,9 +882,7 @@ class RuntimeWorkerStorage {
     if (!Number.isSafeInteger(offset) || !Number.isSafeInteger(length) || offset < 0 || length < 0) {
       throw new Error("runtime OPFS storage range is invalid");
     }
-    if (offset > record.byteLength) {
-      throw new Error("runtime OPFS storage range starts after the file");
-    }
+    if (offset >= record.byteLength) { return new Uint8Array(); }
     const byteLength = Math.min(length, record.byteLength - offset);
     return readRecord(this.data, { offset: record.offset + offset, byteLength });
   }

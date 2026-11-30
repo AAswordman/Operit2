@@ -68,13 +68,17 @@ synchronization checks the same protocol on its final target before operation ex
 ## Scheduling and retention
 
 Checks run after onboarding, on foreground resume, and every five minutes while
-the main application is active. Both lifecycle checks and the settings backup
-button enforce one backup per local calendar date for the current identity in the
-selected folder. Existing filenames, including older `manual-` files, count toward
-that date without reading database contents. Restarting the process does not reset
-the limit. When no backup exists for today, the service copies the database once.
+the main application is active. Lifecycle checks enforce one automatic backup per
+local calendar date for the current identity in the selected folder. Existing
+filenames, including older `manual-` files, count toward that date without reading
+database contents. Restarting the process does not reset the limit. When no backup
+exists for today, the service copies the database once. The settings backup button
+always creates a new copy, even when today's backup already exists. Manual copies
+use the same filename format and retention policy, and the latest copy's timestamp
+remains visible after reopening settings or restarting the process. A manual request
+waits for an active backup check before creating its own copy.
 
-Every successful daily check retains the latest ten files for the current identity,
+Every successful backup or daily check retains the latest ten files for the current identity,
 ordered by their filename date and numeric timestamp, including older `manual-`
 files. Cleanup also runs when today's backup already exists, so an excess or a
 previously failed deletion is handled on the next check. A failed new copy does

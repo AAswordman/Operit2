@@ -3536,7 +3536,12 @@ class _PermissionTile extends StatelessWidget {
         ),
         subtitle: Text(requirement.description),
         trailing: TextButton(
-          onPressed: granted || requesting || !canRequest ? null : onTap,
+          onPressed:
+              requesting ||
+                  !canRequest ||
+                  (granted && requirement.action != 'OpenSystemSettings')
+              ? null
+              : onTap,
           child: Text(_requirementButtonLabel(requirement, l10n)),
         ),
       ),
@@ -3648,6 +3653,9 @@ String _requirementButtonLabel(
   _OnboardingRequirement requirement,
   AppLocalizations l10n,
 ) {
+  if (requirement.action == 'OpenSystemSettings') {
+    return l10n.settingsToolsOpenSettings;
+  }
   if (requirement.status == 'Satisfied') {
     return l10n.onboardingPermissionGranted;
   }

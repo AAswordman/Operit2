@@ -35,8 +35,16 @@ await channel.invokeMethod<void>('hostOnboardingRequestPermission', {
 });
 ```
 
-这提供原生配置入口，尚未新增 Flutter 模式选择/自定义命令的设置界面。
+在首次引导或「设置 → 工具 → 系统授权 → Root」点击「打开设置」，会显示 Android Host
+Material 3 配置窗口，与内嵌 Shizuku 共用主题、动态配色和 Material 对话框组件。
+界面只编辑 su 可执行文件路径，默认为 `su`，无需引号；带空格或引号的路径按一个字面参数编码。
+界面保存使用自动模式，自定义路径按直接执行处理，不暴露传输模式或命令参数。
+点击「保存并授权」后验证新配置；取消不会修改配置或触发授权。授权成功后仍可再次打开设置。
+不传上述两个可选字段的请求会打开该窗口；显式传入配置的调用直接保存并请求授权。
 自定义 su 按参数列表解析，支持带空格的路径、引号、转义；不会作为 shell 表达式执行。
+填写可执行文件及其固定参数即可，Host 会追加 `-c` 和待执行的命令。
+自动模式使用自定义 su 时只走直接执行，授权失败不会改用标准 libsu。
+libsu 模式只接受标准 `su`，自定义命令会被明确拒绝，避免配置被忽略。
 修改模式或命令会清除旧的用户同意标志，必须通过本次授权探测确认新配置。
 强制模式不会自动切换到另一种执行方式。自定义 su 不会悄悄替换成其他安装路径。
 默认 `su` 在 PATH 不可执行时还会尝试存在的常见 su 绝对路径。
@@ -117,7 +125,8 @@ JAVA_HOME=/path/to/java KOTLINC=/path/to/kotlinc \
   python3 tools/tests/test_android_root_commands.py
 ```
 
-覆盖自动选择、KernelSU/APatch、强制模式、权限撤销/重试、自定义 su、拒绝普通 UID、
+覆盖自动选择、KernelSU/APatch、强制模式、权限撤销/重试、自定义 su 的自动模式授权与执行、
+自定义 su 被拒绝时不转用标准 libsu、拒绝普通 UID、
 终端直接 su argv 探测、中断、共享 deadline、不重复执行、双管道大量输出、stdin EOF、
 二进制输出、超时清理。
 没有 Kotlin 编译器时 Python 测试显式报告 skipped，不将其视为行为验证通过。

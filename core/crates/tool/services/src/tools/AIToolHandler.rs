@@ -4011,7 +4011,7 @@ mod tests {
         let output = first["output"].as_array().into_iter().flatten()
             .chain(progress["output"].as_array().into_iter().flatten()).collect::<Vec<_>>();
         assert_eq!(output.len(), 1);
-        assert_eq!(serde_json::from_str::<Value>(output[0]["value"].as_str().unwrap()).unwrap(), json!({"phase":"first"}));
+        assert_eq!(serde_json::from_str::<Value>(output[0].as_str().unwrap()).unwrap(), json!({"phase":"first"}));
         let wait = ToolCall { parameters: BTreeMap::from([
             ("execution_id".into(), first["execution_id"].clone()),
         ]), ..wait };
@@ -4029,7 +4029,7 @@ mod tests {
         assert_eq!(completed["status"], "completed", "{completed}");
         assert_eq!(completed["result"], "finished");
         assert_eq!(later.len(), 1);
-        assert_eq!(serde_json::from_str::<Value>(later[0]["value"].as_str().unwrap()).unwrap(), json!({"phase":"last"}));
+        assert_eq!(serde_json::from_str::<Value>(later[0].as_str().unwrap()).unwrap(), json!({"phase":"last"}));
     }
 
     /// Package proxy calls preserve typed JSON objects and legacy JSON text.

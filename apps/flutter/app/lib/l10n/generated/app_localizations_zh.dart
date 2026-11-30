@@ -124,7 +124,49 @@ class AppLocalizationsZh extends AppLocalizations {
 
   @override
   String get terminalProfileDeleteDescription =>
-      '删除后不能再用此配置新建终端。已经运行的会话会继续保留。默认配置需要先切换到其他配置才能删除。';
+      '仅删除启动配置，保留 Linux 系统及其中的文件，不会释放系统占用的空间。已经运行的会话会继续保留。默认配置需要先切换到其他配置才能删除。';
+
+  @override
+  String get terminalDistributionStorageTitle => '已安装的 Linux 发行版';
+
+  @override
+  String get terminalDistributionStorageDescription =>
+      '管理当前设备下载的 Linux 系统。删除终端配置后保留的系统也会显示在这里。';
+
+  @override
+  String get terminalDistributionStorageEmpty => '没有已下载的 Linux 系统。';
+
+  @override
+  String get terminalDistributionOrphan => '未关联终端配置的 Linux 系统';
+
+  @override
+  String get terminalDistributionOpenDirectory => '打开系统目录';
+
+  @override
+  String get terminalDistributionUninstall => '卸载并释放空间';
+
+  @override
+  String get terminalDistributionUninstallDescription =>
+      '将永久删除这个 Linux 系统及其中的用户文件，并移除所有关联的终端配置。卸载前请关闭所有终端会话。';
+
+  @override
+  String terminalDistributionLinkedProfiles(String names) {
+    return '关联的终端配置：$names';
+  }
+
+  @override
+  String get terminalDistributionChangeDefault =>
+      '这个系统正在用作默认终端。请先选择其他默认配置，再卸载。';
+
+  @override
+  String get terminalDistributionDownloadCache => '下载缓存';
+
+  @override
+  String get terminalDistributionClearCache => '清理缓存';
+
+  @override
+  String get terminalDistributionClearCacheDescription =>
+      '删除失败或取消后保留的下载文件，已安装的系统不受影响。再次安装时需要重新下载。正在安装时无法清理缓存。';
 
   @override
   String get terminalProfileName => '配置名称';
@@ -4003,7 +4045,7 @@ class AppLocalizationsZh extends AppLocalizations {
 
   @override
   String get settingsDataDatabaseBackupDescription =>
-      '每天保存一份数据库文件，保留最近 10 份自动备份。附件和工作区文件单独存放。';
+      '每天自动保存一份数据库文件，也可随时手动备份，保留最近 10 份备份。附件和工作区文件单独存放。';
 
   @override
   String get settingsDataBackupScheduled => '每日备份已开启';

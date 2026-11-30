@@ -66,6 +66,14 @@ fun main() {
         println("PASS $name")
     }
     val auto = AndroidRootExecutionSettings()
+    test("su path editor encodes exactly one executable without requiring shell quoting") {
+        for (path in listOf("su", "/data/adb/ksu/bin/su", "/custom path/su", "/custom'path/su", "/custom\"path/su")) {
+            check(AndroidRootExecutionSettings.forSuPath(path).suArguments() == listOf(path))
+        }
+        for (path in listOf("", "  ", "/su\n-c", "/su\u0000")) {
+            fails<IllegalArgumentException> { AndroidRootExecutionSettings.forSuPath(path) }
+        }
+    }
     test("argv supports custom paths, quotes and escaped whitespace without shell expansion") {
         check(AndroidRootExecutionSettings(suCommand = " '/path with spaces/su' --flag \"quoted arg\" one\\ two").suArguments() ==
             listOf("/path with spaces/su", "--flag", "quoted arg", "one two"))
@@ -143,6 +151,38 @@ fun main() {
         val settings = AndroidRootExecutionSettings(AndroidRootExecutionMode.ForceExec, "'/custom path/su' --flag")
         check(router.checkAccess(settings, 1_000).target == AndroidPrivilegedCommandTarget.RootExec)
         check(backend.processArguments.last() == listOf("/custom path/su", "--flag", "-c", "id -u"))
+    }
+    test("custom su in Auto owns authorization and execution even when standard libsu grants Root") {
+        val backend = FakeRootBackend()
+        val router = AndroidRootCommandRouter(backend)
+        check(router.checkAccess(auto, 1_000).target == AndroidPrivilegedCommandTarget.RootLibsu)
+        backend.calls.clear()
+        backend.processArguments.clear()
+        val settings = AndroidRootExecutionSettings(suCommand = "'/custom path/su' --flag")
+        router.execute(AndroidPrivilegedCommandTarget.RootAuto, "echo custom", 1_000, settings)
+        check(backend.calls.size == 2 && backend.calls.none { it.startsWith("libsu:") })
+        check(backend.processArguments.all { it.take(3) == listOf("/custom path/su", "--flag", "-c") })
+        check(backend.processArguments.first().last() == "id -u")
+        check(backend.processArguments.last().last().endsWith("\necho custom"))
+        check(backend.userCommands == 1)
+    }
+    test("custom su denial cannot authorize or execute through standard libsu") {
+        val backend = FakeRootBackend().apply { execGranted = false }
+        val settings = AndroidRootExecutionSettings(suCommand = "/custom/su")
+        val router = AndroidRootCommandRouter(backend)
+        check(!router.checkAccess(settings, 1_000).granted)
+        fails<IllegalStateException> { router.execute(AndroidPrivilegedCommandTarget.RootAuto, "echo custom", 1_000, settings) }
+        check(backend.calls.none { it.startsWith("libsu:") } && backend.userCommands == 0)
+        check(backend.processArguments.all { it == listOf("/custom/su", "-c", "id -u") })
+    }
+    test("libsu rejects a custom executable instead of ignoring it") {
+        val backend = FakeRootBackend()
+        val settings = AndroidRootExecutionSettings(suCommand = "/custom/su")
+        fails<IllegalArgumentException> { settings.copy(mode = AndroidRootExecutionMode.ForceLibsu).suArguments() }
+        fails<IllegalArgumentException> {
+            AndroidRootCommandRouter(backend).execute(AndroidPrivilegedCommandTarget.RootLibsu, "echo custom", 1_000, settings)
+        }
+        check(backend.calls.isEmpty())
     }
     test("failed user command is never retried through another Root transport") {
         val backend = FakeRootBackend().apply { userCommandError = TimeoutException("may already have side effects") }

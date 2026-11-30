@@ -55,22 +55,31 @@ class ChatBackupService extends ChangeNotifier {
     );
   }
 
-  /// Serializes checks so lifecycle changes cannot create duplicate backups or picker routes.
-  Future<void> checkAndBackup() {
+  /// Checks the daily backup without creating another copy for the same date.
+  Future<void> checkAndBackup() => _runBackup(manual: false);
+
+  /// Creates a fresh copy even when the selected folder already has today's backup.
+  Future<void> backupNow() => _runBackup(manual: true);
+
+  /// Serializes daily checks and preserves explicit requests during an active check.
+  Future<void> _runBackup({required bool manual}) {
     if (_selecting || _restoring) return Future<void>.value();
     final current = _active;
-    if (current != null) return current;
-    final future = Future<void>.microtask(_checkAndBackup).whenComplete(() {
-      _active = null;
-      notifyListeners();
-    });
+    if (current != null) {
+      return manual ? current.then((_) => _runBackup(manual: true)) : current;
+    }
+    final future = Future<void>.microtask(() => _checkAndBackup(manual: manual))
+        .whenComplete(() {
+          _active = null;
+          notifyListeners();
+        });
     _active = future;
     notifyListeners();
     return future;
   }
 
-  /// Checks daily filenames and copies the database once when today's backup is absent.
-  Future<void> _checkAndBackup() async {
+  /// Copies on manual requests or missing daily backups, then updates status and retention.
+  Future<void> _checkAndBackup({required bool manual}) async {
     final PersistentDirectory? selected;
     try {
       selected = configuredDirectory;
@@ -116,7 +125,7 @@ class ChatBackupService extends ChangeNotifier {
           timestamp: int.parse(match.group(2)!),
         ));
       }
-      if (!backups.any((backup) => backup.day == day)) {
+      if (manual || !backups.any((backup) => backup.day == day)) {
         final name = '$prefix$day-${now.millisecondsSinceEpoch}.sqlite';
         final snapshot = await _storage.create(selected, name);
         backups.add((name: name, day: day, timestamp: snapshot.createdAt));

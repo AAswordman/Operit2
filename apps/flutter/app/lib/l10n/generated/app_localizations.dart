@@ -319,8 +319,80 @@ abstract class AppLocalizations {
   /// No description provided for @terminalProfileDeleteDescription.
   ///
   /// In en, this message translates to:
-  /// **'This profile will no longer be available for new terminals. Running sessions stay open. Select another default before deleting the default profile.'**
+  /// **'Only the launch profile will be removed. The Linux system and its files are kept, so this does not free their disk space. Running sessions stay open. Select another default before deleting the default profile.'**
   String get terminalProfileDeleteDescription;
+
+  /// No description provided for @terminalDistributionStorageTitle.
+  ///
+  /// In en, this message translates to:
+  /// **'Installed Linux distributions'**
+  String get terminalDistributionStorageTitle;
+
+  /// No description provided for @terminalDistributionStorageDescription.
+  ///
+  /// In en, this message translates to:
+  /// **'Manage Linux systems downloaded on this device, including systems kept after their terminal profiles were deleted.'**
+  String get terminalDistributionStorageDescription;
+
+  /// No description provided for @terminalDistributionStorageEmpty.
+  ///
+  /// In en, this message translates to:
+  /// **'No downloaded Linux systems.'**
+  String get terminalDistributionStorageEmpty;
+
+  /// No description provided for @terminalDistributionOrphan.
+  ///
+  /// In en, this message translates to:
+  /// **'Linux system without a terminal profile'**
+  String get terminalDistributionOrphan;
+
+  /// No description provided for @terminalDistributionOpenDirectory.
+  ///
+  /// In en, this message translates to:
+  /// **'Open system directory'**
+  String get terminalDistributionOpenDirectory;
+
+  /// No description provided for @terminalDistributionUninstall.
+  ///
+  /// In en, this message translates to:
+  /// **'Uninstall and free space'**
+  String get terminalDistributionUninstall;
+
+  /// No description provided for @terminalDistributionUninstallDescription.
+  ///
+  /// In en, this message translates to:
+  /// **'Permanently delete this Linux system and its user files, and remove all linked terminal profiles. Close all terminal sessions before uninstalling.'**
+  String get terminalDistributionUninstallDescription;
+
+  /// No description provided for @terminalDistributionLinkedProfiles.
+  ///
+  /// In en, this message translates to:
+  /// **'Linked terminal profiles: {names}'**
+  String terminalDistributionLinkedProfiles(String names);
+
+  /// No description provided for @terminalDistributionChangeDefault.
+  ///
+  /// In en, this message translates to:
+  /// **'This system is the default terminal. Select another default profile before uninstalling.'**
+  String get terminalDistributionChangeDefault;
+
+  /// No description provided for @terminalDistributionDownloadCache.
+  ///
+  /// In en, this message translates to:
+  /// **'Download cache'**
+  String get terminalDistributionDownloadCache;
+
+  /// No description provided for @terminalDistributionClearCache.
+  ///
+  /// In en, this message translates to:
+  /// **'Clear cache'**
+  String get terminalDistributionClearCache;
+
+  /// No description provided for @terminalDistributionClearCacheDescription.
+  ///
+  /// In en, this message translates to:
+  /// **'Delete download files retained after a failed or cancelled installation. Installed systems are kept. A new installation will download them again. The cache cannot be cleared during installation.'**
+  String get terminalDistributionClearCacheDescription;
 
   /// No description provided for @terminalProfileName.
   ///
@@ -7462,7 +7534,7 @@ abstract class AppLocalizations {
   /// No description provided for @settingsDataDatabaseBackupDescription.
   ///
   /// In en, this message translates to:
-  /// **'Save a copy of the database daily and keep the 10 most recent automatic backups. Attachments and workspace files are stored separately.'**
+  /// **'Save a copy of the database automatically each day or manually at any time, keeping the 10 most recent backups. Attachments and workspace files are stored separately.'**
   String get settingsDataDatabaseBackupDescription;
 
   /// No description provided for @settingsDataBackupScheduled.

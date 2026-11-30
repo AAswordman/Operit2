@@ -127,7 +127,51 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String get terminalProfileDeleteDescription =>
-      'This profile will no longer be available for new terminals. Running sessions stay open. Select another default before deleting the default profile.';
+      'Only the launch profile will be removed. The Linux system and its files are kept, so this does not free their disk space. Running sessions stay open. Select another default before deleting the default profile.';
+
+  @override
+  String get terminalDistributionStorageTitle =>
+      'Installed Linux distributions';
+
+  @override
+  String get terminalDistributionStorageDescription =>
+      'Manage Linux systems downloaded on this device, including systems kept after their terminal profiles were deleted.';
+
+  @override
+  String get terminalDistributionStorageEmpty => 'No downloaded Linux systems.';
+
+  @override
+  String get terminalDistributionOrphan =>
+      'Linux system without a terminal profile';
+
+  @override
+  String get terminalDistributionOpenDirectory => 'Open system directory';
+
+  @override
+  String get terminalDistributionUninstall => 'Uninstall and free space';
+
+  @override
+  String get terminalDistributionUninstallDescription =>
+      'Permanently delete this Linux system and its user files, and remove all linked terminal profiles. Close all terminal sessions before uninstalling.';
+
+  @override
+  String terminalDistributionLinkedProfiles(String names) {
+    return 'Linked terminal profiles: $names';
+  }
+
+  @override
+  String get terminalDistributionChangeDefault =>
+      'This system is the default terminal. Select another default profile before uninstalling.';
+
+  @override
+  String get terminalDistributionDownloadCache => 'Download cache';
+
+  @override
+  String get terminalDistributionClearCache => 'Clear cache';
+
+  @override
+  String get terminalDistributionClearCacheDescription =>
+      'Delete download files retained after a failed or cancelled installation. Installed systems are kept. A new installation will download them again. The cache cannot be cleared during installation.';
 
   @override
   String get terminalProfileName => 'Profile name';
@@ -4170,7 +4214,7 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String get settingsDataDatabaseBackupDescription =>
-      'Save a copy of the database daily and keep the 10 most recent automatic backups. Attachments and workspace files are stored separately.';
+      'Save a copy of the database automatically each day or manually at any time, keeping the 10 most recent backups. Attachments and workspace files are stored separately.';
 
   @override
   String get settingsDataBackupScheduled => 'Daily backup is on';

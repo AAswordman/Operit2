@@ -60,6 +60,26 @@ impl operit_host_api::TerminalHost for RuntimeSessionPublishingTerminalHost {
     ) -> operit_host_api::HostResult<Vec<operit_host_api::TerminalDistribution>> {
         self.inner.terminalDistributions()
     }
+    /// Exposes managed storage from the registry's owning host.
+    fn terminalDistributionStorage(&self) -> HostResult<Option<operit_host_api::TerminalDistributionStorage>> {
+        self.inner.terminalDistributionStorage()
+    }
+    /// Preserves profile and session checks before deleting installed files.
+    fn removeTerminalDistribution(&self, instanceId: &str) -> HostResult<()> {
+        self.inner.removeTerminalDistribution(instanceId)
+    }
+    /// Resolves references through the native host rather than client path comparisons.
+    fn terminalDistributionProfileIds(&self, instanceId: &str, profiles: &[operit_host_api::TerminalProfile]) -> HostResult<Vec<String>> {
+        self.inner.terminalDistributionProfileIds(instanceId, profiles)
+    }
+    /// Clears only the download cache protected by installation locks.
+    fn clearTerminalDistributionCache(&self) -> HostResult<()> {
+        self.inner.clearTerminalDistributionCache()
+    }
+    /// Opens the selected instance on the Core device.
+    fn openTerminalDistributionDirectory(&self, instanceId: &str) -> HostResult<()> {
+        self.inner.openTerminalDistributionDirectory(instanceId)
+    }
     /// Preserves the host's installation rollback boundary.
     fn discardTerminalDistribution(&self, instanceId: &str) -> HostResult<()> {
         self.inner.discardTerminalDistribution(instanceId)

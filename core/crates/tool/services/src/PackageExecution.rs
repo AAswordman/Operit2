@@ -130,9 +130,6 @@ impl PackageExecutionManager {
                 if pending > usize::from(currentPending) {
                     addPendingExecutionCount(&mut result.result, pending);
                 }
-                if forWait {
-                    addWaitDuration(&mut result.result, now.saturating_sub(started));
-                }
                 return Ok(result);
             }
             tokio::select! {
@@ -140,18 +137,6 @@ impl PackageExecutionManager {
                 result = scheduler.waitForHostRuntimeDelay(deadline - now) => { result.map_err(|error| error.to_string())?; },
             }
         }
-    }
-}
-
-/// Records the duration of this wait in each receipt projection.
-fn addWaitDuration(result: &mut ToolResultData, waitedMs: u64) {
-    match result {
-        ToolResultData::PresentedResultData(data) => {
-            addWaitDuration(&mut data.display, waitedMs);
-            addWaitDuration(&mut data.model, waitedMs);
-        }
-        ToolResultData::JsonResultData(data) => data.value["waited_ms"] = json!(waitedMs),
-        _ => unreachable!("Package wait receipts contain JSON objects"),
     }
 }
 
@@ -233,14 +218,14 @@ mod tests {
         assert!(futures_util::poll!(&mut observing).is_pending());
         let snapshot = payload(manager.wait(&selected, &scheduler, 0, true).await.unwrap());
         assert_eq!(snapshot["status"], "running");
-        assert_eq!(snapshot["output"][0]["value"], "first");
+        assert_eq!(snapshot["output"], json!(["first"]));
         emit("last".into());
         assert!(futures_util::poll!(&mut observing).is_pending());
         execution.finish(result());
         let completed = payload(observing.await.unwrap());
         assert_eq!(completed["status"], "completed");
         assert_eq!(completed["result"], "done");
-        assert_eq!(completed["output"][0]["value"], "last");
+        assert_eq!(completed["output"], json!(["last"]));
         assert!(manager.selectOwned(&owner("chat"), None).unwrap().is_empty());
         assert_eq!(manager.selectOwned(&owner("chat"), Some("one")).unwrap().len(), 1);
     }
@@ -339,7 +324,7 @@ mod tests {
             }
             if page["has_more_output"] != true { break; }
             assert_eq!(page["execution_id"], "large");
-            assert_eq!(page["hint"], "More output is available. Call package_wait with {\"execution_id\":\"large\",\"timeout_ms\":0} to read the next page without rerunning the tool.");
+            assert!(page.get("hint").is_none());
             assert_eq!(manager.selectOwned(&owner("chat"), None).unwrap().len(), 1);
         }
         assert_eq!(received, original);
@@ -427,8 +412,7 @@ mod tests {
         assert_eq!(result.toolName, "package_wait");
         assert!(result.success);
         let result = payload(result);
-        assert_eq!(result["status"], "idle");
-        assert!(result["waited_ms"].is_u64());
+        assert_eq!(result, json!({"status":"idle"}));
     }
 }
 
@@ -476,8 +460,12 @@ impl PackageExecution {
             let length = outputFragmentLength(remaining, budget - 256);
             if length == 0 && !remaining.is_empty() { break; }
             let complete = length == remaining.len();
-            let entry = json!({"sequence": state.delivered + 1, "offset": state.outputOffset,
-                "value": &remaining[..length], "complete": complete});
+            let entry = if state.outputOffset == 0 && complete {
+                json!(&remaining[..length])
+            } else {
+                json!({"sequence": state.delivered + 1, "offset": state.outputOffset,
+                    "value": &remaining[..length], "complete": complete})
+            };
             budget -= serde_json::to_vec(&entry).expect("Output fragment must serialize").len() + 1;
             output.push(entry);
             if complete {
@@ -515,7 +503,6 @@ impl PackageExecution {
         if !output.is_empty() { value["output"] = json!(output); }
         if hasMore {
             value["has_more_output"] = json!(true);
-            value["hint"] = json!(format!("More output is available. Call package_wait with {{\"execution_id\":\"{}\",\"timeout_ms\":0}} to read the next page without rerunning the tool.", self.id));
         }
         let mut modelValue = value.clone();
         for (value, forModel) in [(&mut value, false), (&mut modelValue, true)] {

@@ -1,4 +1,3 @@
-use std::collections::BTreeMap;
 use std::io::{Seek, Write};
 use std::sync::Arc;
 
@@ -6,80 +5,19 @@ use operit_data_rescue::secrets::{PortableSecrets, SYSTEM_SECRETS};
 use operit_data_rescue::{archive, secrets, RescueFile, RescueManifest};
 
 use operit_host_api::{HostSecretStore, RuntimeStorageHost, RuntimeStorageWriteHost};
-use operit_store::PreferencesExport::{
-    exportPreferences, isPreferencesPath, readPreferencesExportBytes, readPreferencesExportKey,
-};
-use operit_store::SyncOperationStore::SyncOperationStore;
-use operit_store::WorkspaceFileSyncStore::WorkspaceFileSyncStore;
 use operit_util::RuntimeStorageLayout;
-use operit_util::RuntimeStorageLayout::RUNTIME_SYNC_DIR_PATH;
 use serde::{Deserialize, Serialize};
 use zip::ZipArchive;
 
 use crate::data::archive::ArchiveSource::{ArchiveSource, ArchiveSourceReader};
 
 const SNAPSHOT_LAYOUT: &str = "operit.runtime.v1";
-const EXPORT_STAGING_ROOT: &str = "runtime/temp/clean_on_exit/raw_snapshot_export";
 const LIVE_ONLY_PATHS: [&str; 4] = [
     "runtime/logs",
     "runtime/sync.rollback",
     "runtime/sync/transactions.sqlite-shm",
-    EXPORT_STAGING_ROOT,
+    "runtime/temp/clean_on_exit/raw_snapshot_export",
 ];
-
-/// Owns only this export's private copies, including on an early failure.
-struct SnapshotStaging<'a> {
-    host: &'a dyn RuntimeStorageHost,
-    root: String,
-    files: BTreeMap<String, Option<(String, u64)>>,
-}
-
-impl SnapshotStaging<'_> {
-    fn capture(&mut self, writers: &dyn RuntimeStorageWriteHost, path: &str) -> Result<(), String> {
-        if !self.host.exists(path).map_err(|error| error.to_string())? {
-            self.files.insert(path.into(), None);
-            return Ok(());
-        }
-        let target = format!("{}/{}", self.root, self.files.len());
-        let mut writer = writers
-            .createWriteSession(&target)
-            .map_err(|error| error.to_string())?;
-        let result = (|| {
-            let mut offset = 0;
-            loop {
-                let bytes = self
-                    .host
-                    .readBytesRange(path, offset, operit_data_rescue::CHUNK_BYTES)
-                    .map_err(|error| error.to_string())?;
-                if bytes.is_empty() {
-                    return Ok(offset);
-                }
-                writer
-                    .writeChunk(&bytes)
-                    .map_err(|error| error.to_string())?;
-                offset += bytes.len() as u64;
-            }
-        })();
-        let length = match result {
-            Ok(length) => length,
-            Err(error) => {
-                let _ = writer.discard();
-                return Err(error);
-            }
-        };
-        writer.commitFast().map_err(|error| error.to_string())?;
-        self.files.insert(path.into(), Some((target, length)));
-        Ok(())
-    }
-}
-
-impl Drop for SnapshotStaging<'_> {
-    fn drop(&mut self) {
-        if let Err(error) = self.host.delete(&self.root, true) {
-            operit_host_api::logHostError("SnapshotExport", &error.to_string());
-        }
-    }
-}
 
 /// Describes the contents and format version of a raw runtime snapshot archive.
 #[derive(Clone, Debug, Deserialize, PartialEq, Eq, Serialize)]
@@ -111,31 +49,13 @@ impl RawSnapshotBackupManager {
         }
     }
 
-    /// Writes a ZIP snapshot directly into a host-backed seekable output.
+    /// Copies runtime files unchanged into a ZIP, applying only path exclusions.
     #[allow(non_snake_case)]
     pub(crate) fn exportSnapshot<W: Write + Seek>(&self, output: W) -> Result<(), String> {
         let secretBytes = serde_json::to_vec(&secrets::read_secrets(self.secretStore.as_deref())?)
             .map_err(|error| error.to_string())?;
-        let mut staging = SnapshotStaging {
-            host: self.storageHost.as_ref(),
-            root: format!("{EXPORT_STAGING_ROOT}/{}", uuid::Uuid::new_v4()),
-            files: BTreeMap::new(),
-        };
-        let mut capture = |path: &str| staging.capture(self.storageWriteHost.as_ref(), path);
-        WorkspaceFileSyncStore::new(self.storageHost.clone(), RUNTIME_SYNC_DIR_PATH)
-            .captureSnapshotInventory(&mut capture)?;
-        SyncOperationStore::new(self.storageHost.clone(), RUNTIME_SYNC_DIR_PATH)
-            .captureSnapshotFiles(capture)?;
         let mut files =
-            self.collectFileEntries(RuntimeStorageLayout::RUNTIME_ROOT_DIR_PATH, &staging)?;
-        files.extend(staging.files.iter().filter_map(|(path, staged)| {
-            let (_, length) = staged.as_ref()?;
-            Some(RescueFile {
-                path: path.clone(),
-                byte_length: *length,
-                sha256: String::new(),
-            })
-        }));
+            self.collectFileEntries(RuntimeStorageLayout::RUNTIME_ROOT_DIR_PATH)?;
         files.push(RescueFile {
             path: SYSTEM_SECRETS.into(),
             byte_length: secretBytes.len() as u64,
@@ -154,16 +74,11 @@ impl RawSnapshotBackupManager {
                     let end = start.saturating_add(length).min(secretBytes.len());
                     return Ok(secretBytes[start..end].to_vec());
                 }
-                let source = staging
-                    .files
-                    .get(path)
-                    .and_then(Option::as_ref)
-                    .map_or(path, |(staged, _)| staged.as_str());
                 self.storageHost
-                    .readBytesRange(source, offset, length)
+                    .readBytesRange(path, offset, length)
                     .map_err(|error| error.to_string())
             },
-            |file| self.exportPreferences(&file.path, file.byte_length),
+            |_| Ok(None),
             |_| {},
         )?;
         Ok(())
@@ -263,11 +178,7 @@ impl RawSnapshotBackupManager {
 
     /// Lists runtime payloads for the shared archive writer to sort and hash.
     #[allow(non_snake_case)]
-    fn collectFileEntries(
-        &self,
-        prefix: &str,
-        staging: &SnapshotStaging<'_>,
-    ) -> Result<Vec<RescueFile>, String> {
+    fn collectFileEntries(&self, prefix: &str) -> Result<Vec<RescueFile>, String> {
         let mut files = Vec::new();
         for entry in self
             .storageHost
@@ -275,20 +186,16 @@ impl RawSnapshotBackupManager {
             .map_err(|error| error.to_string())?
         {
             if self.storageHost.isSnapshotExcludedPath(&entry.path)
-                || staging.files.contains_key(&entry.path)
                 || LIVE_ONLY_PATHS.iter().any(|path| *path == entry.path)
             {
                 continue;
             }
             if entry.isDirectory {
-                files.extend(self.collectFileEntries(&entry.path, staging)?);
+                files.extend(self.collectFileEntries(&entry.path)?);
             } else {
-                let byteLength = u64::try_from(entry.size).map_err(|_| {
-                    format!("runtime storage file has invalid size: {}", entry.path)
-                })?;
                 files.push(RescueFile {
                     path: entry.path,
-                    byte_length: byteLength,
+                    byte_length: 0,
                     sha256: String::new(),
                 });
             }
@@ -310,18 +217,6 @@ impl RawSnapshotBackupManager {
         }
         Ok(retained)
     }
-
-    /// Uses the common plaintext preference contract without changing the source storage.
-    fn exportPreferences(&self, path: &str, byteLength: u64) -> Result<Option<Vec<u8>>, String> {
-        if isPreferencesPath(path) {
-            let bytes = readPreferencesExportBytes(self.storageHost.as_ref(), path, byteLength)?;
-            let plaintext = exportPreferences(path, bytes, || {
-                readPreferencesExportKey(self.secretStore.as_deref())
-            })?;
-            return Ok(Some(plaintext));
-        }
-        Ok(None)
-    }
 }
 
 #[cfg(test)]
@@ -331,7 +226,9 @@ mod tests {
     use operit_host_native_storage::{NativeFileSecretStore, NativeRuntimeStorageHost};
     use operit_store::PreferencesDataStore::{stringPreferencesKey, PreferencesDataStore};
     use operit_store::PreferencesEncryption::PreferencesEncryption;
-    use operit_store::SyncOperationStore::SyncClock;
+    use operit_store::SyncOperationStore::{SyncClock, SyncOperationStore};
+    use operit_store::WorkspaceFileSyncStore::WorkspaceFileSyncStore;
+    use operit_util::RuntimeStorageLayout::RUNTIME_SYNC_DIR_PATH;
     use serde_json::json;
     use std::io::{Cursor, Read, SeekFrom};
     use zip::{write::SimpleFileOptions, ZipWriter};
@@ -545,25 +442,28 @@ mod tests {
         assert!(!target.host.exists("runtime/terminal/rootfs/source").unwrap());
     }
 
-    /// Keeps live logs out of exports and captures sync state before compression starts.
+    /// Copies changing files and opaque configuration bytes without synchronizing writers.
     #[test]
-    fn snapshot_excludes_live_logs_and_captures_sync_files_before_compression() {
+    fn snapshot_copies_live_files_with_path_exclusions() {
         struct MutatingOutput<'a> {
             output: Cursor<Vec<u8>>,
             mutate: Option<Box<dyn FnOnce() + 'a>>,
         }
         impl Write for MutatingOutput<'_> {
+            /// Changes source files after enumeration and before payload copying.
             fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
                 if let Some(mutate) = self.mutate.take() {
                     mutate();
                 }
                 self.output.write(bytes)
             }
+            /// Flushes the in-memory archive output.
             fn flush(&mut self) -> std::io::Result<()> {
                 self.output.flush()
             }
         }
         impl Seek for MutatingOutput<'_> {
+            /// Supports ZIP header updates in the test output.
             fn seek(&mut self, position: SeekFrom) -> std::io::Result<u64> {
                 self.output.seek(position)
             }
@@ -584,40 +484,39 @@ mod tests {
             .host
             .writeBytes("runtime/logs-extra/keep", b"user data")
             .unwrap();
-        let workspace = WorkspaceFileSyncStore::new(source.host.clone(), RUNTIME_SYNC_DIR_PATH);
-        let journal = SyncOperationStore::new(source.host.clone(), RUNTIME_SYNC_DIR_PATH);
         let versions = "runtime/sync/entity_versions.jsonl";
-        source
-            .host
-            .writeBytes("workspaces/test/before", b"user file")
-            .unwrap();
-        assert_eq!(workspace.scan().unwrap(), 1);
-        let capturedVersions = source.host.readBytes(versions).unwrap();
-        let expected = journal
-            .operationsSince(&SyncClock::empty(), &[], 100)
-            .unwrap();
+        let database = "runtime/data/database/operit2.sqlite";
+        let preferences = RuntimeStorageLayout::MODEL_CONFIGS_PREFERENCES_PATH;
+        let staging = "runtime/temp/clean_on_exit/raw_snapshot_export";
+        for (path, bytes) in [
+            (versions, b"original versions".as_slice()),
+            (database, b"before".as_slice()),
+            ("runtime/data/database/operit2.sqlite-wal", b"live WAL".as_slice()),
+            (preferences, b"opaque, non-JSON preferences".as_slice()),
+            ("runtime/sync/transactions.sqlite", b"opaque sync database".as_slice()),
+            ("runtime/sync/transactions.sqlite-shm", b"excluded sidecar".as_slice()),
+        ] {
+            source.host.writeBytes(path, bytes).unwrap();
+        }
+        source.host.writeBytes(&format!("{staging}/old"), b"old staging").unwrap();
 
         let mut output = MutatingOutput {
             output: Cursor::new(Vec::new()),
             mutate: Some(Box::new(|| {
                 source.host.appendBytes(log, b"after").unwrap();
-                source
-                    .host
-                    .writeBytes("workspaces/test/while-exporting", b"second user file")
-                    .unwrap();
-                assert_eq!(workspace.scan().unwrap(), 1);
-                assert!(source.host.readBytes(versions).unwrap().len() > capturedVersions.len());
+                source.host.appendBytes(database, b"after").unwrap();
+                source.host.writeBytes(versions, b"short").unwrap();
             })),
         };
         source.manager().exportSnapshot(&mut output).unwrap();
-        assert!(source.host.list(EXPORT_STAGING_ROOT).unwrap().is_empty());
+        assert_eq!(source.host.list(staging).unwrap().len(), 1);
         let archive = Arc::new(BytesSource(output.output.into_inner()));
         let destination = Fixture::new();
         destination
             .manager()
             .restoreSnapshotSource(archive)
             .unwrap();
-        for path in ["runtime/logs", "runtime/sync.rollback", EXPORT_STAGING_ROOT] {
+        for path in ["runtime/logs", "runtime/sync.rollback", staging, "runtime/sync/transactions.sqlite-shm"] {
             assert!(
                 !destination.host.exists(path).unwrap(),
                 "unexpected restore: {path}"
@@ -632,15 +531,12 @@ mod tests {
         );
         assert_eq!(
             destination.host.readBytes(versions).unwrap(),
-            capturedVersions
+            b"short"
         );
-        let restored = SyncOperationStore::new(destination.host.clone(), RUNTIME_SYNC_DIR_PATH);
-        assert_eq!(
-            restored
-                .operationsSince(&SyncClock::empty(), &[], 100)
-                .unwrap(),
-            expected
-        );
+        assert_eq!(destination.host.readBytes(database).unwrap(), b"beforeafter");
+        assert_eq!(destination.host.readBytes(preferences).unwrap(), b"opaque, non-JSON preferences");
+        assert_eq!(destination.host.readBytes("runtime/data/database/operit2.sqlite-wal").unwrap(), b"live WAL");
+        assert_eq!(destination.host.readBytes("runtime/sync/transactions.sqlite").unwrap(), b"opaque sync database");
     }
 
     /// Restores a fresh installation, reads encrypted journal history, and writes another entry.
@@ -659,10 +555,6 @@ mod tests {
             .edit(|values| values.set(&stringPreferencesKey("api_key"), "portable-snapshot-token"))
             .unwrap();
         let ciphertext = source.host.readBytes(path).unwrap();
-        let plaintext = PreferencesEncryption::decodeKeyBytes(&key)
-            .unwrap()
-            .decrypt(path, &ciphertext)
-            .unwrap();
         source
             .host
             .writeBytes("runtime/data/large.bin", &vec![23; 140_000])
@@ -684,7 +576,7 @@ mod tests {
             .unwrap()
             .read_to_end(&mut actual)
             .unwrap();
-        assert_eq!(actual, plaintext);
+        assert_eq!(actual, ciphertext);
         assert_eq!(source.host.readBytes(path).unwrap(), ciphertext);
         source
             .secrets

@@ -9,6 +9,13 @@ mean the application is connected or the original feature has been fully extract
 
 ## First installation
 
+Version 0.2.14 publishes the `before_history_truncate` lifecycle handler used by
+rollback and edit/resend. It waits for retained group work to stop before Core
+changes history; ordinary conversations require no group work or storage access.
+Installations using an imported copy of 0.2.13 need the bundled plugin update:
+that version also shipped before this handler existed, and equal versions are
+not offered as updates.
+
 Before writing business records, initialization saves its versioned payload in
 `meta.preferences.json` under `initialization`. The plan fixes the card UUID,
 template content and initial memory settings; interrupted attempts reuse those

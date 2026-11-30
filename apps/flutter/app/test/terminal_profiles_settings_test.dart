@@ -39,6 +39,10 @@ class _TerminalBridge extends OperitRuntimeBridge {
   bool advertiseWsl = false;
   bool advertiseChroot = false;
   bool rejectSave = false;
+  Map<String, Object?>? storage;
+  final removedInstances = <String>[];
+  final openedInstances = <String>[];
+  bool rejectRemoval = false;
 
   /// Answers only the terminal-management protocol exercised by these widget tests.
   @override
@@ -96,6 +100,37 @@ class _TerminalBridge extends OperitRuntimeBridge {
             : [];
       case 'terminalDistributionInstalls':
         value = installs;
+      case 'terminalDistributionStorage':
+        value = storage;
+      case 'removeTerminalDistribution':
+        if (rejectRemoval) {
+          throw const CoreLinkError(
+            code: 'IN_USE',
+            message: 'Close all terminal sessions',
+          );
+        }
+        final id = args['instanceId']! as String;
+        removedInstances.add(id);
+        final instances = storage!['instances']! as List;
+        final instance = instances.cast<Map>().firstWhere(
+          (entry) => entry['instanceId'] == id,
+        );
+        final ids = instance['profileIds']! as List;
+        settings = {
+          ...settings,
+          'revision': (settings['revision']! as int) + 1,
+          'profiles': (settings['profiles']! as List)
+              .where((profile) => !ids.contains((profile as Map)['id']))
+              .toList(),
+        };
+        instances.remove(instance);
+        value = null;
+      case 'clearTerminalDistributionCache':
+        storage!['cacheBytes'] = 0;
+        value = null;
+      case 'openTerminalDistributionDirectory':
+        openedInstances.add(args['instanceId']! as String);
+        value = null;
       case 'saveTerminalProfileSettings':
         if (rejectSave) {
           throw const CoreLinkError(
@@ -170,6 +205,108 @@ Future<void> _render(
 
 /// Exercises default selection, multiple instances, validation, and asynchronous installation.
 void main() {
+  testWidgets(
+    'managed storage reuses settings rows and supports orphan removal on a narrow screen',
+    (tester) async {
+      final bridge = _TerminalBridge()
+        ..storage = {
+          'directory': '/private/files/android-runtime/distributions',
+          'cacheBytes': 2 * 1048576,
+          'canOpenDirectory': true,
+          'instances': [
+            {
+              'instanceId': 'rootfs_orphan',
+              'rootfsPath':
+                  '/private/files/android-runtime/distributions/rootfs_orphan',
+              'sizeBytes': 3 * 1048576,
+              'profileIds': <String>[],
+            },
+          ],
+        };
+      await _render(tester, bridge, locale: const Locale('zh'), width: 360);
+      expect(find.text('已安装的 Linux 发行版'), findsOneWidget);
+      expect(find.text('未关联终端配置的 Linux 系统'), findsOneWidget);
+      expect(find.text('3.0 MiB'), findsOneWidget);
+      expect(find.text('2.0 MiB'), findsOneWidget);
+      await tester.ensureVisible(find.byTooltip('打开系统目录'));
+      await tester.tap(find.byTooltip('打开系统目录'));
+      await tester.pumpAndSettle();
+      expect(bridge.openedInstances, ['rootfs_orphan']);
+      await tester.tap(find.byTooltip('卸载并释放空间'));
+      await tester.pumpAndSettle();
+      expect(find.textContaining('永久删除'), findsOneWidget);
+      await tester.tap(find.widgetWithText(TextButton, '卸载并释放空间'));
+      await tester.pumpAndSettle();
+      expect(bridge.removedInstances, ['rootfs_orphan']);
+      expect(find.text('没有已下载的 Linux 系统。'), findsOneWidget);
+      await tester.ensureVisible(find.text('清理缓存'));
+      await tester.tap(find.text('清理缓存'));
+      await tester.pumpAndSettle();
+      expect(find.textContaining('再次安装时需要重新下载'), findsOneWidget);
+      await tester.tap(find.widgetWithText(TextButton, '清理缓存').last);
+      await tester.pumpAndSettle();
+      expect(find.text('0.0 MiB'), findsOneWidget);
+      expect(tester.takeException(), isNull);
+    },
+  );
+
+  testWidgets(
+    'managed default cannot be uninstalled and host rejection preserves the visible instance',
+    (tester) async {
+      final bridge = _TerminalBridge()
+        ..storage = {
+          'directory': '/private/distributions',
+          'cacheBytes': 0,
+          'canOpenDirectory': false,
+          'instances': [
+            {
+              'instanceId': 'rootfs_default',
+              'rootfsPath': '/private/distributions/rootfs_default',
+              'sizeBytes': 10,
+              'profileIds': ['ps5'],
+            },
+          ],
+        };
+      await _render(tester, bridge, width: 360);
+      await tester.ensureVisible(find.byTooltip('Uninstall and free space'));
+      await tester.tap(find.byTooltip('Uninstall and free space'));
+      await tester.pumpAndSettle();
+      final confirm = find.widgetWithText(
+        TextButton,
+        'Uninstall and free space',
+      );
+      expect(tester.widget<TextButton>(confirm).onPressed, isNull);
+      expect(
+        find.textContaining('Select another default profile'),
+        findsOneWidget,
+      );
+      await tester.tap(find.text('Cancel'));
+      await tester.pumpAndSettle();
+      bridge.rejectRemoval = true;
+      (bridge.storage!['instances']! as List).cast<Map>().single['profileIds'] =
+          <String>[];
+      await tester.ensureVisible(find.text('Refresh'));
+      await tester.tap(find.text('Refresh'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.byTooltip('Uninstall and free space'));
+      await tester.pumpAndSettle();
+      await tester.tap(
+        find.widgetWithText(TextButton, 'Uninstall and free space'),
+      );
+      await tester.pumpAndSettle();
+      expect(
+        find.textContaining('Close all terminal sessions'),
+        findsOneWidget,
+      );
+      expect(
+        find.byKey(const ValueKey('terminal-instance-rootfs_default')),
+        findsOneWidget,
+      );
+      expect(bridge.removedInstances, isEmpty);
+      expect(tester.takeException(), isNull);
+    },
+  );
+
   testWidgets('localized built-in names remain host-owned until renamed', (
     tester,
   ) async {

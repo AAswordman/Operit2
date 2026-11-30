@@ -128,7 +128,54 @@ class AppLocalizationsFr extends AppLocalizations {
 
   @override
   String get terminalProfileDeleteDescription =>
-      'Ce profil ne sera plus disponible pour les nouveaux terminaux. Les sessions en cours restent ouvertes. Sélectionnez un autre profil par défaut avant de supprimer celui-ci.';
+      'Seul le profil de lancement sera supprimé. Le système Linux et ses fichiers seront conservés ; leur espace disque ne sera pas libéré. Les sessions en cours restent ouvertes. Sélectionnez un autre profil par défaut avant de supprimer celui-ci.';
+
+  @override
+  String get terminalDistributionStorageTitle =>
+      'Distributions Linux installées';
+
+  @override
+  String get terminalDistributionStorageDescription =>
+      'Gérez les systèmes Linux téléchargés sur cet appareil, y compris ceux conservés après la suppression de leur profil de terminal.';
+
+  @override
+  String get terminalDistributionStorageEmpty =>
+      'Aucun système Linux téléchargé.';
+
+  @override
+  String get terminalDistributionOrphan =>
+      'Système Linux sans profil de terminal';
+
+  @override
+  String get terminalDistributionOpenDirectory =>
+      'Ouvrir le dossier du système';
+
+  @override
+  String get terminalDistributionUninstall =>
+      'Désinstaller et libérer de l’espace';
+
+  @override
+  String get terminalDistributionUninstallDescription =>
+      'Supprimer définitivement ce système Linux, ses fichiers utilisateur et tous les profils de terminal associés. Fermez toutes les sessions de terminal avant de désinstaller.';
+
+  @override
+  String terminalDistributionLinkedProfiles(String names) {
+    return 'Profils de terminal associés : $names';
+  }
+
+  @override
+  String get terminalDistributionChangeDefault =>
+      'Ce système est le terminal par défaut. Sélectionnez un autre profil par défaut avant de désinstaller.';
+
+  @override
+  String get terminalDistributionDownloadCache => 'Cache de téléchargement';
+
+  @override
+  String get terminalDistributionClearCache => 'Vider le cache';
+
+  @override
+  String get terminalDistributionClearCacheDescription =>
+      'Supprime les fichiers de téléchargement conservés après un échec ou une annulation. Les systèmes installés sont conservés. Une nouvelle installation les téléchargera à nouveau. Le cache ne peut pas être vidé pendant une installation.';
 
   @override
   String get terminalProfileName => 'Nom du profil';
@@ -4263,7 +4310,7 @@ class AppLocalizationsFr extends AppLocalizations {
 
   @override
   String get settingsDataDatabaseBackupDescription =>
-      'Enregistre chaque jour une copie de la base de données et conserve les 10 sauvegardes automatiques les plus récentes. Les pièces jointes et les fichiers de l\'espace de travail sont stockés séparément.';
+      'Enregistre automatiquement une copie de la base de données chaque jour ou manuellement à tout moment, en conservant les 10 sauvegardes les plus récentes. Les pièces jointes et les fichiers de l\'espace de travail sont stockés séparément.';
 
   @override
   String get settingsDataBackupScheduled => 'Sauvegarde quotidienne activée';

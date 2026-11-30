@@ -4,6 +4,7 @@ import 'dart:async';
 import 'dart:convert';
 
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 
 import '../../../../core/proxy/generated/CoreProxyClients.g.dart';
 import '../../../../core/proxy/generated/CoreProxyModels.g.dart';
@@ -43,12 +44,165 @@ class _TerminalProfilesSettingsState extends State<TerminalProfilesSettings> {
   Object? _error;
   bool _saving = false;
   bool _openingEditor = false;
+  TerminalDistributionStorage? _storage;
+  Object? _storageError;
+  bool _storageLoading = false;
+  bool _storageBusy = false;
+
+  /// Disables conflicting profile and storage edits while a mutation is pending.
+  bool get _busy => _saving || _storageBusy;
 
   /// Loads the saved profiles and host-registered editing capabilities together.
   @override
   void initState() {
     super.initState();
     unawaited(_load());
+    unawaited(_loadStorage());
+  }
+
+  /// Refreshes disk usage separately so a filesystem error never hides the profile editor.
+  Future<void> _loadStorage() async {
+    if (!mounted || _storageLoading) return;
+    setState(() => _storageLoading = true);
+    try {
+      final storage = await widget.clients.servicesRuntimeTerminalService
+          .terminalDistributionStorage();
+      if (mounted) {
+        setState(() {
+          _storage = storage;
+          _storageError = null;
+        });
+      }
+    } catch (error) {
+      if (mounted) setState(() => _storageError = error);
+    } finally {
+      if (mounted) setState(() => _storageLoading = false);
+    }
+  }
+
+  /// Runs one host-owned action and reloads both references and remaining files even after partial failure.
+  Future<void> _manageStorage(Future<void> Function() action) async {
+    if (_busy) return;
+    setState(() => _storageBusy = true);
+    Object? failure;
+    try {
+      await action();
+    } catch (error) {
+      failure = error;
+    }
+    await _load();
+    await _loadStorage();
+    if (mounted) {
+      setState(() {
+        _storageBusy = false;
+        if (failure != null) _storageError = failure;
+      });
+    }
+  }
+
+  /// Names every saved launch profile referencing the same installed filesystem.
+  List<TerminalProfile> _instanceProfiles(
+    TerminalDistributionInstance instance,
+  ) =>
+      _settings?.profiles
+          .where((profile) => instance.profileIds.contains(profile.id))
+          .toList() ??
+      [];
+
+  /// Explains permanent file removal and requires another default before uninstalling its filesystem.
+  Future<void> _uninstall(TerminalDistributionInstance instance) async {
+    final l10n = AppLocalizations.of(context)!;
+    final profiles = _instanceProfiles(instance);
+    final isDefault = instance.profileIds.contains(_settings?.defaultProfileId);
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (context) => AlertDialog(
+        title: Text(l10n.terminalDistributionUninstall),
+        scrollable: true,
+        content: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Text(l10n.terminalDistributionUninstallDescription),
+            const SizedBox(height: 12),
+            SelectableText(instance.rootfsPath),
+            if (profiles.isNotEmpty) ...[
+              const SizedBox(height: 12),
+              Text(
+                l10n.terminalDistributionLinkedProfiles(
+                  profiles
+                      .map(
+                        (profile) => TerminalLabels.profileName(l10n, profile),
+                      )
+                      .join(', '),
+                ),
+              ),
+            ],
+            if (isDefault) ...[
+              const SizedBox(height: 12),
+              Text(l10n.terminalDistributionChangeDefault),
+            ],
+          ],
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(context, false),
+            child: Text(l10n.cancel),
+          ),
+          TextButton(
+            onPressed: isDefault ? null : () => Navigator.pop(context, true),
+            style: TextButton.styleFrom(
+              foregroundColor: Theme.of(context).colorScheme.error,
+            ),
+            child: Text(l10n.terminalDistributionUninstall),
+          ),
+        ],
+      ),
+    );
+    if (!mounted || confirmed != true) return;
+    await _manageStorage(
+      () => widget.clients.servicesRuntimeTerminalService
+          .removeTerminalDistribution(instanceId: instance.instanceId),
+    );
+  }
+
+  /// Clears resumable download files only after explaining that future downloads start again.
+  Future<void> _clearCache() async {
+    final l10n = AppLocalizations.of(context)!;
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (context) => AlertDialog(
+        title: Text(l10n.terminalDistributionClearCache),
+        content: Text(l10n.terminalDistributionClearCacheDescription),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(context, false),
+            child: Text(l10n.cancel),
+          ),
+          TextButton(
+            onPressed: () => Navigator.pop(context, true),
+            child: Text(l10n.terminalDistributionClearCache),
+          ),
+        ],
+      ),
+    );
+    if (!mounted || confirmed != true) return;
+    await _manageStorage(
+      widget
+          .clients
+          .servicesRuntimeTerminalService
+          .clearTerminalDistributionCache,
+    );
+  }
+
+  /// Opens a directory through the Core host and retains launch errors in the storage section.
+  Future<void> _openInstance(TerminalDistributionInstance instance) async {
+    try {
+      await widget.clients.servicesRuntimeTerminalService
+          .openTerminalDistributionDirectory(instanceId: instance.instanceId);
+    } catch (error) {
+      if (mounted) setState(() => _storageError = error);
+    }
   }
 
   /// Replaces the visible snapshot only after both Core reads complete.
@@ -116,6 +270,13 @@ class _TerminalProfilesSettingsState extends State<TerminalProfilesSettings> {
             (previous?.installId != entry.value.installId ||
                 previous?.state != 'completed');
       });
+      final settled = latest.entries.any((entry) {
+        final previous = observed[entry.key];
+        return _finished(entry.value) &&
+            (previous?.installId != entry.value.installId ||
+                previous == null ||
+                !_finished(previous));
+      });
       final settings = completed ? await api.terminalProfileSettings() : null;
       if (!mounted) return;
       setState(() {
@@ -135,6 +296,7 @@ class _TerminalProfilesSettingsState extends State<TerminalProfilesSettings> {
         _progressError = null;
       });
       _schedulePoll();
+      if (settled) unawaited(_loadStorage());
     } catch (error) {
       if (mounted) setState(() => _progressError = error);
     } finally {
@@ -202,7 +364,7 @@ class _TerminalProfilesSettingsState extends State<TerminalProfilesSettings> {
 
   /// Starts an attempt and retains its name so retry needs no dialog.
   Future<void> _startInstall(String distributionId, String name) async {
-    if (_startingInstalls.contains(distributionId)) return;
+    if (_busy || _startingInstalls.contains(distributionId)) return;
     setState(() {
       _installNames[distributionId] = name;
       _installErrors.remove(distributionId);
@@ -241,11 +403,12 @@ class _TerminalProfilesSettingsState extends State<TerminalProfilesSettings> {
           .cancelTerminalDistributionInstall(installId: job.installId);
       await _pollInstalls();
     } catch (error) {
-      if (mounted)
+      if (mounted) {
         setState(() {
           _cancellingInstalls.remove(job.installId);
           _progressError = error;
         });
+      }
     }
   }
 
@@ -274,6 +437,7 @@ class _TerminalProfilesSettingsState extends State<TerminalProfilesSettings> {
           _error = null;
         });
       }
+      unawaited(_loadStorage());
     } catch (error) {
       if (mounted) setState(() => _error = error);
     } finally {
@@ -354,7 +518,7 @@ class _TerminalProfilesSettingsState extends State<TerminalProfilesSettings> {
 
   /// Saves a different default without modifying any launch profiles.
   void _selectDefault(TerminalProfileSettings settings, String? id) {
-    if (id == null || id == settings.defaultProfileId || _saving) return;
+    if (id == null || id == settings.defaultProfileId || _busy) return;
     unawaited(
       _save(
         TerminalProfileSettings(
@@ -416,7 +580,7 @@ class _TerminalProfilesSettingsState extends State<TerminalProfilesSettings> {
                         horizontalTitleGap: 0,
                         leading: Radio<String>(
                           value: profile.id,
-                          enabled: !_saving,
+                          enabled: !_busy,
                         ),
                         title: Text(TerminalLabels.profileName(l10n, profile)),
                         subtitle: Text(_profileDescription(l10n, profile)),
@@ -426,14 +590,14 @@ class _TerminalProfilesSettingsState extends State<TerminalProfilesSettings> {
                             IconButton(
                               style: SettingsControlStyles.entityIconButton(),
                               tooltip: l10n.edit,
-                              onPressed: _saving ? null : () => _edit(profile),
+                              onPressed: _busy ? null : () => _edit(profile),
                               icon: const Icon(Icons.edit_outlined),
                             ),
                             IconButton(
                               style: SettingsControlStyles.entityIconButton(),
                               tooltip: l10n.delete,
                               onPressed:
-                                  _saving ||
+                                  _busy ||
                                       settings.defaultProfileId == profile.id
                                   ? null
                                   : () => _delete(profile),
@@ -441,7 +605,7 @@ class _TerminalProfilesSettingsState extends State<TerminalProfilesSettings> {
                             ),
                           ],
                         ),
-                        onTap: _saving
+                        onTap: _busy
                             ? null
                             : () => _selectDefault(settings, profile.id),
                       ),
@@ -454,7 +618,7 @@ class _TerminalProfilesSettingsState extends State<TerminalProfilesSettings> {
                 alignment: AlignmentDirectional.centerStart,
                 child: FilledButton.tonalIcon(
                   style: SettingsControlStyles.sectionFilledButton(),
-                  onPressed: _saving || _support.isEmpty ? null : _edit,
+                  onPressed: _busy || _support.isEmpty ? null : _edit,
                   icon: const Icon(Icons.add, size: 18),
                   label: Text(l10n.terminalProfileAdd),
                 ),
@@ -462,6 +626,7 @@ class _TerminalProfilesSettingsState extends State<TerminalProfilesSettings> {
             ],
           ],
         ),
+        if (_storage != null || _storageError != null) _storageSection(l10n),
         if (_distributions.isNotEmpty)
           WorkspaceSettingsSection(
             title: l10n.terminalDistributionsTitle,
@@ -483,6 +648,145 @@ class _TerminalProfilesSettingsState extends State<TerminalProfilesSettings> {
             ],
           ),
       ],
+    );
+  }
+
+  /// Uses the existing workspace section, inset rows, and settings controls for filesystem management.
+  Widget _storageSection(AppLocalizations l10n) {
+    final storage = _storage;
+    final theme = Theme.of(context);
+    return WorkspaceSettingsSection(
+      title: l10n.terminalDistributionStorageTitle,
+      description: l10n.terminalDistributionStorageDescription,
+      children: [
+        if (_storageError != null)
+          Padding(
+            padding: const EdgeInsets.only(bottom: 8),
+            child: SelectableText(
+              '$_storageError',
+              style: TextStyle(color: theme.colorScheme.error),
+            ),
+          ),
+        if (storage != null) ...[
+          SelectableText(storage.directory, style: theme.textTheme.bodySmall),
+          const SizedBox(height: 10),
+          _TerminalSettingsRows(
+            rows: [
+              for (final instance in storage.instances)
+                _installedRow(l10n, storage, instance),
+              if (storage.instances.isEmpty)
+                ListTile(title: Text(l10n.terminalDistributionStorageEmpty)),
+              ListTile(
+                leading: const Icon(Icons.downloading_outlined),
+                title: Text(l10n.terminalDistributionDownloadCache),
+                subtitle: Text('${_formatMiB(storage.cacheBytes)} MiB'),
+                trailing: TextButton(
+                  style: SettingsControlStyles.sectionTextButton(),
+                  onPressed: _busy || _storageLoading || storage.cacheBytes == 0
+                      ? null
+                      : _clearCache,
+                  child: Text(l10n.terminalDistributionClearCache),
+                ),
+              ),
+            ],
+          ),
+        ],
+        if (_storageBusy || _storageLoading) ...[
+          const SizedBox(height: 8),
+          const LinearProgressIndicator(),
+        ],
+        Align(
+          alignment: AlignmentDirectional.centerStart,
+          child: TextButton.icon(
+            style: SettingsControlStyles.sectionTextButton(),
+            onPressed: _busy || _storageLoading ? null : _loadStorage,
+            icon: const Icon(Icons.refresh, size: 18),
+            label: Text(l10n.settingsWorkspaceRefresh),
+          ),
+        ),
+      ],
+    );
+  }
+
+  /// Shows installed and orphaned instances with the same compact row treatment as terminal profiles.
+  Widget _installedRow(
+    AppLocalizations l10n,
+    TerminalDistributionStorage storage,
+    TerminalDistributionInstance instance,
+  ) {
+    final theme = Theme.of(context);
+    final profiles = _instanceProfiles(instance);
+    final name = profiles.isEmpty
+        ? l10n.terminalDistributionOrphan
+        : profiles
+              .map((profile) => TerminalLabels.profileName(l10n, profile))
+              .join(', ');
+    return Padding(
+      key: ValueKey('terminal-instance-${instance.instanceId}'),
+      padding: const EdgeInsets.fromLTRB(14, 12, 12, 12),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            children: [
+              Icon(
+                Icons.terminal_rounded,
+                color: theme.colorScheme.onSurfaceVariant,
+              ),
+              const SizedBox(width: 12),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(name, style: theme.textTheme.titleSmall),
+                    Text(
+                      '${_formatMiB(instance.sizeBytes)} MiB',
+                      style: theme.textTheme.bodySmall,
+                    ),
+                  ],
+                ),
+              ),
+              IconButton(
+                style: SettingsControlStyles.entityIconButton(),
+                tooltip: storage.canOpenDirectory
+                    ? l10n.terminalDistributionOpenDirectory
+                    : l10n.workspaceFileCopy,
+                onPressed: _busy || _storageLoading
+                    ? null
+                    : () async {
+                        if (storage.canOpenDirectory) {
+                          await _openInstance(instance);
+                        } else {
+                          await Clipboard.setData(
+                            ClipboardData(text: instance.rootfsPath),
+                          );
+                        }
+                      },
+                icon: Icon(
+                  storage.canOpenDirectory
+                      ? Icons.folder_open_outlined
+                      : Icons.copy_outlined,
+                ),
+              ),
+              IconButton(
+                style: SettingsControlStyles.entityIconButton(),
+                tooltip: l10n.terminalDistributionUninstall,
+                onPressed: _busy || _storageLoading || _settings == null
+                    ? null
+                    : () => _uninstall(instance),
+                icon: const Icon(Icons.delete_outline),
+              ),
+            ],
+          ),
+          const SizedBox(height: 6),
+          SelectableText(
+            instance.rootfsPath,
+            style: theme.textTheme.bodySmall?.copyWith(
+              color: theme.colorScheme.onSurfaceVariant,
+            ),
+          ),
+        ],
+      ),
     );
   }
 
@@ -561,7 +865,9 @@ class _TerminalProfilesSettingsState extends State<TerminalProfilesSettings> {
               else if (canRetry && instanceName != null)
                 FilledButton.tonal(
                   style: SettingsControlStyles.sectionFilledButton(),
-                  onPressed: () => _startInstall(id, instanceName),
+                  onPressed: _busy
+                      ? null
+                      : () => _startInstall(id, instanceName),
                   child: Text(l10n.retry),
                 )
               else
@@ -571,7 +877,7 @@ class _TerminalProfilesSettingsState extends State<TerminalProfilesSettings> {
                     alignment: AlignmentDirectional.centerEnd,
                     child: TextButton(
                       style: SettingsControlStyles.sectionTextButton(),
-                      onPressed: () => _download(distribution),
+                      onPressed: _busy ? null : () => _download(distribution),
                       child: Text(
                         job?.state == 'completed'
                             ? l10n.terminalDistributionInstallAnother
@@ -954,7 +1260,8 @@ class _TerminalProfileDialogState extends State<_TerminalProfileDialog> {
                           value: mode,
                           child: Text(switch (mode) {
                             'home' => l10n.terminalProfileDirectoryHome,
-                            'workspace' => l10n.terminalProfileDirectoryWorkspace,
+                            'workspace' =>
+                              l10n.terminalProfileDirectoryWorkspace,
                             _ => mode,
                           }),
                         ),

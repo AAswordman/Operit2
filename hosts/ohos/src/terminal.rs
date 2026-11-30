@@ -247,6 +247,14 @@ pub struct OhosTerminalHost {
 }
 
 impl OhosTerminalHost {
+    /// Resolves downloaded systems through the platform's declared storage layout.
+    fn distributionDirectory(&self) -> HostResult<PathBuf> {
+        let relative = operit_host_api::RuntimeStorageLayout::TERMINAL_ROOTFS_DIR_PATH
+            .strip_prefix("runtime/")
+            .ok_or_else(|| HostError::new("Invalid terminal storage definition"))?;
+        Ok(self.vrootRuntime.runtimeRoot.join(relative))
+    }
+
     /// Creates the OpenHarmony terminal host for explicit app runtime and workspace roots.
     pub fn new(runtimeRoot: PathBuf, workspaceRoot: PathBuf, bundleName: &str) -> HostResult<Self> {
         let valid_bundle_name = bundleName.split('.').all(|part| {
@@ -356,6 +364,28 @@ impl TerminalHost for OhosTerminalHost {
         Ok(operit_host_native_common::TerminalRootfs::distributions())
     }
 
+    /// Lists managed systems at the platform's declared runtime storage location.
+    fn terminalDistributionStorage(&self) -> HostResult<Option<operit_host_api::TerminalDistributionStorage>> {
+        Ok(Some(operit_host_native_common::TerminalRootfs::storage(
+            &self.distributionDirectory()?, false,
+        )?))
+    }
+
+    /// Removes only a selected managed system without touching the bundled Alpine runtime.
+    fn removeTerminalDistribution(&self, instanceId: &str) -> HostResult<()> {
+        operit_host_native_common::TerminalRootfs::remove(&self.distributionDirectory()?, instanceId)
+    }
+
+    /// Resolves all saved launch aliases before uninstalling a managed filesystem.
+    fn terminalDistributionProfileIds(&self, instanceId: &str, profiles: &[operit_host_api::TerminalProfile]) -> HostResult<Vec<String>> {
+        operit_host_native_common::TerminalRootfs::profileIds(&self.distributionDirectory()?, instanceId, profiles)
+    }
+
+    /// Serializes archive cleanup with all platform-supported distribution installers.
+    fn clearTerminalDistributionCache(&self) -> HostResult<()> {
+        operit_host_native_common::TerminalRootfs::clearCache(&self.distributionDirectory()?)
+    }
+
     /// Installs independent rootfs instances without changing the bundled Alpine runtime.
     fn installTerminalDistribution(
         &self,
@@ -365,11 +395,8 @@ impl TerminalHost for OhosTerminalHost {
         control: operit_host_api::HttpDownloadControl,
         progress: operit_host_api::TerminalInstallProgressCallback,
     ) -> HostResult<operit_host_api::TerminalProfile> {
-        let relative = operit_host_api::RuntimeStorageLayout::TERMINAL_ROOTFS_DIR_PATH
-            .strip_prefix("runtime/")
-            .ok_or_else(|| HostError::new("Invalid terminal storage definition"))?;
         operit_host_native_common::TerminalRootfs::install(
-            &self.vrootRuntime.runtimeRoot.join(relative),
+            &self.distributionDirectory()?,
             distributionId,
             instanceId,
             name,
@@ -382,11 +409,7 @@ impl TerminalHost for OhosTerminalHost {
 
     /// Removes only a fresh host-owned instance when durable profile registration fails.
     fn discardTerminalDistribution(&self, instanceId: &str) -> HostResult<()> {
-        let runtime = self.vrootRuntime.runtimeRoot.clone();
-        let relative = operit_host_api::RuntimeStorageLayout::TERMINAL_ROOTFS_DIR_PATH
-            .strip_prefix("runtime/")
-            .ok_or_else(|| HostError::new("Invalid terminal storage definition"))?;
-        operit_host_native_common::TerminalRootfs::discard(&runtime.join(relative), instanceId)
+        operit_host_native_common::TerminalRootfs::discard(&self.distributionDirectory()?, instanceId)
     }
 
     /// Registers a separate root filesystem for the QEMU-vroot implementation.

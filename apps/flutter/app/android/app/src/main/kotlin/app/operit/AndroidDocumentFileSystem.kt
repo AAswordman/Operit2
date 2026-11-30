@@ -18,9 +18,11 @@ class AndroidDocumentFileSystem(
     private val documents: DocumentTreeAccess,
     private val fileSharer: ((File?, String?, String?, String) -> Unit)? = null,
     private val fileOpener: ((File?, String?, String?) -> Unit)? = null,
+    private val terminalDirectoryOpener: ((String) -> Unit)? = null,
 ) {
     constructor(context: Context) : this(
         ContentResolverDocumentTreeAccess(context), AndroidFileOpener(context)::share, AndroidFileOpener(context)::open,
+        { path -> OperitDocumentManagement.openDirectory(context, File(path)) },
     )
     private val prefix = "operit-resource:"
     private class Missing(message: String) : FileNotFoundException(message)
@@ -28,6 +30,12 @@ class AndroidDocumentFileSystem(
     fun execute(encoded: String): String = try {
         val request = JSONObject(encoded)
         val value: Any? = when (request.getString("operation")) {
+            "openTerminalDirectory" -> {
+                val opener = terminalDirectoryOpener
+                    ?: throw UnsupportedOperationException("Terminal directory opener is not installed")
+                opener(request.getString("path"))
+                JSONObject.NULL
+            }
             "resolveNativeDirectory" -> node(request.getString("path")).nativeDirectory()
             "listFiles" -> JSONArray(node(request.getString("path")).children().map { it.entry() })
             "readFileBytes", "readFileWithLimit" -> {

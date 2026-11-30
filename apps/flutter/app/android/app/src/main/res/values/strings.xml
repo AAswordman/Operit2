@@ -1,4 +1,10 @@
 <resources>
+    <string name="root_setup_title">Root authorization</string>
+    <string name="root_setup_description">Choose the su executable on your device. Saving verifies Root access with this path.</string>
+    <string name="root_su_path">su path</string>
+    <string name="root_su_path_hint">Default: su. Enter a path without quotes.</string>
+    <string name="root_su_path_error">Enter a valid su path without line breaks.</string>
+    <string name="root_save_authorize">Save and authorize</string>
     <string name="operit_shared_storage">Internal storage</string>
     <string name="operit_documents_private">Operit2 App Data</string>
     <string name="operit_documents_runtime">Operit2 Runtime Data</string>
