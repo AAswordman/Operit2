@@ -85,6 +85,8 @@ impl OperitFlutterBridge {
 
     /// Starts the bridge as a client of the identity's gateway process; the
     /// Core tree, its storage and its listeners live in the gateway only.
+    /// Web builds have no host gateway to attach to, so this exists natively.
+    #[cfg(not(target_arch = "wasm32"))]
     pub(crate) fn start_gateway_client(
         client: operit_host_native_common::GatewayControlClient::GatewayCoreLinkClient,
         context: operit_host_api::HostManager::HostManager,
