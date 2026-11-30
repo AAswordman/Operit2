@@ -358,7 +358,7 @@ public:
     JsonObject open(JsonObject const& parameters) {
         auto config = parameters.GetNamedObject(L"config");
         fps = number(config, L"fps"); bitrate = number(config, L"bitrateKbps");
-        GUID id{}; check_hresult(CoCreateGuid(&id)); wchar_t identity[40]{}; StringFromGUID2(id, identity, 40); sessionId = identity;
+        GUID id{}; check_hresult(CoCreateGuid(&id)); wchar_t sessionIdentity[40]{}; StringFromGUID2(id, sessionIdentity, 40); sessionId = sessionIdentity;
         UINT flags = D3D11_CREATE_DEVICE_BGRA_SUPPORT | D3D11_CREATE_DEVICE_VIDEO_SUPPORT;
         check_hresult(D3D11CreateDevice(nullptr, D3D_DRIVER_TYPE_HARDWARE, nullptr, flags, nullptr, 0, D3D11_SDK_VERSION, device.put(), nullptr, context.put()));
         auto multithread = context.as<ID3D10Multithread>(); multithread->SetMultithreadProtected(TRUE);
