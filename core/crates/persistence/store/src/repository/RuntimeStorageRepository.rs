@@ -17,6 +17,8 @@ pub struct RuntimeStorageRepository;
 
 impl RuntimeStorageRepository {
     /// Creates a repository that reads and writes through the runtime storage host.
+    ///
+    /// Process-default entry: resolves the ambient runtime storage host installed by `OperitApplication::newWithContext`. Callers that hold an explicit host must use the explicit constructor.
     pub fn new() -> Self {
         Self
     }

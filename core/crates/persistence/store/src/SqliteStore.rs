@@ -31,7 +31,7 @@ pub enum SqliteStoreError {
 #[derive(Clone)]
 /// Shared SQLite connection wrapper backed by the registered runtime host.
 pub struct SqliteStore {
-    path: PathBuf,
+    pub(crate) path: PathBuf,
     storagePath: String,
     pub(crate) storage: Option<Arc<dyn operit_host_api::RuntimeStorageHost>>,
     sqliteHost: Arc<dyn operit_host_api::RuntimeSqliteHost>,
@@ -70,6 +70,8 @@ impl SqliteStore {
     }
 
     /// Opens a runtime-hosted SQLite database and enables foreign keys.
+    ///
+    /// Process-default entry: resolves the ambient runtime storage host installed by `OperitApplication::newWithContext`. Callers that hold an explicit host must use the explicit constructor.
     pub fn open(path: PathBuf) -> Result<Self, SqliteStoreError> {
         let storagePath = runtimeStoragePath(&path);
         let mut store = Self::openWithHost(defaultRuntimeSqliteHost(), &storagePath)?;

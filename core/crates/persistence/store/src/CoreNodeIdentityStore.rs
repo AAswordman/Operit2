@@ -49,6 +49,8 @@ impl CoreNodeIdentityStore {
     }
 
     /// Creates an identity store over the process-wide runtime storage host.
+    ///
+    /// Process-default entry: resolves the ambient runtime storage host installed by `OperitApplication::newWithContext`. Callers that hold an explicit host must use the explicit constructor.
     pub fn native() -> Self {
         Self::new(defaultRuntimeStorageHost())
     }
