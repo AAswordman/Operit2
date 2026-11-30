@@ -91,6 +91,16 @@ pub struct RuntimeToolSupport {
 }
 
 impl RuntimeToolSupport {
+    /// Opens package environments through this runtime's own storage host.
+    fn envPreferences(&self) -> EnvPreferences {
+        EnvPreferences::withStorage(
+            self.hostManager
+                .runtimeStorageHost
+                .clone()
+                .expect("Package environments require the runtime storage host"),
+        )
+    }
+
     /// Starts one host-owned delivery worker. It survives plugin unload and restores persisted plans.
     pub fn startScheduledChatDelivery(self: &Arc<Self>) -> Result<(), String> {
         if self.hostManager.runtimeStorageHost.is_none() { return Ok(()); }
@@ -508,21 +518,21 @@ impl ToolRuntimeSupport for RuntimeToolSupport {
     /// Reads one stored environment variable.
     #[allow(non_snake_case)]
     fn readEnvironmentVariable(&self, packageName: &str, key: &str) -> Result<Option<String>, String> {
-        EnvPreferences::getInstance()
+        self.envPreferences()
             .getEnv(packageName, key)
     }
 
     /// Writes one stored environment variable.
     #[allow(non_snake_case)]
     fn writeEnvironmentVariable(&self, packageName: &str, key: &str, value: &str) -> Result<(), String> {
-        EnvPreferences::getInstance()
+        self.envPreferences()
             .setEnv(packageName, key, value)
     }
 
     /// Removes one stored environment variable.
     #[allow(non_snake_case)]
     fn removeEnvironmentVariable(&self, packageName: &str, key: &str) -> Result<(), String> {
-        EnvPreferences::getInstance()
+        self.envPreferences()
             .removeEnv(packageName, key)
     }
 

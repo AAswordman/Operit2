@@ -644,13 +644,21 @@ impl OperitApplication {
                 .setPackageScope(&id, &scope),
             "skill" => {
                 self.skillRepository().getAvailableSkillPackages();
-                operit_store::ExtensionStore::ExtensionStore::default()
-                    .moveScope(&kind, &id, &scope)
+                self.extensionStore().moveScope(&kind, &id, &scope)
             }
-            "mcp" | "a2a" => operit_store::ExtensionStore::ExtensionStore::default()
-                .moveScope(&kind, &id, &scope),
+            "mcp" | "a2a" => self.extensionStore().moveScope(&kind, &id, &scope),
             _ => Err(format!("Unknown extension kind: {kind}")),
         }
+    }
+
+    /// Opens the extension store through this application's own runtime storage host.
+    fn extensionStore(&self) -> operit_store::ExtensionStore::ExtensionStore {
+        operit_store::ExtensionStore::ExtensionStore::new(
+            self.hostManager
+                .runtimeStorageHost
+                .clone()
+                .expect("Extension scopes require the runtime storage host"),
+        )
     }
 
     /// Creates an input menu bridge backed by this application's tool package runtime.

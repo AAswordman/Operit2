@@ -127,12 +127,11 @@ impl ChatRuntimeCoreFactory {
                 runtimeDependencies.toolHandler.clone(),
                 runtimeDependencies.providerRuntimeContext.clone(),
             ));
-            let storageHost = runtimeDependencies
-                .toolHandler
-                .getContext()
-                .runtimeStorageHost
-                .clone();
-            core = core.withStorageHost(storageHost);
+            let context = runtimeDependencies.toolHandler.getContext();
+            core = core.withStorageHost(
+                context.runtimeStorageHost.clone(),
+                context.runtimeSqliteHost.clone(),
+            );
         }
         core
     }

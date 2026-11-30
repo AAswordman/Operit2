@@ -165,9 +165,47 @@ pub struct ChatHistoryDelegate {
 
 impl ChatHistoryDelegate {
     /// Creates a chat history delegate for the requested selection mode.
+    ///
+    /// Process-default entry: opens the shared manager through the ambient runtime hosts
+    /// installed by `OperitApplication`. Runtimes that own explicit hosts rebind through
+    /// [`Self::rebindStorage`].
     pub fn new(selectionMode: ChatSelectionMode) -> Self {
-        let chatHistoryManager = ChatHistoryManager::default()
-            .expect("ChatHistoryManager must initialize for ChatHistoryDelegate");
+        Self::withManager(selectionMode, ChatHistoryManager::default()
+            .expect("ChatHistoryManager must initialize for ChatHistoryDelegate"))
+    }
+
+    /// Rebuilds this delegate's history manager and derived flows for explicit hosts.
+    pub fn rebindStorage(
+        &mut self,
+        storageHost: Arc<dyn operit_host_api::RuntimeStorageHost>,
+        sqliteHost: Arc<dyn operit_host_api::RuntimeSqliteHost>,
+    ) -> Result<(), String> {
+        let manager = ChatHistoryManager::getInstanceWithStorage(
+            storageHost.clone(),
+            sqliteHost,
+            operit_store::RuntimeStorePaths::RuntimeStorePaths::default(),
+        )
+        .map_err(|error| error.to_string())?;
+        self.chatHistoryManager = manager;
+        self.chatHistoriesFlow = self
+            .chatHistoryManager
+            .chatHistoriesFlow()
+            .map_err(|error| error.to_string())?;
+        self.chatHistoryListItemsFlow = self.chatHistoriesFlow.map(|histories| {
+            histories
+                .iter()
+                .map(ChatHistoryListItem::fromChatHistory)
+                .collect::<Vec<_>>()
+        });
+        self.storageHost = Some(storageHost);
+        Ok(())
+    }
+
+    /// Creates a chat history delegate around one already opened manager.
+    fn withManager(
+        selectionMode: ChatSelectionMode,
+        chatHistoryManager: ChatHistoryManager,
+    ) -> Self {
         let chatHistoriesFlow = chatHistoryManager
             .chatHistoriesFlow()
             .expect("ChatHistoryManager.chatHistoriesFlow must succeed");

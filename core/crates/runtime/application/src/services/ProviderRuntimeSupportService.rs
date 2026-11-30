@@ -445,11 +445,25 @@ struct RuntimeProviderSupport {
 impl RuntimeProviderSupport {
     /// Returns the runtime storage host used for Codex credential storage.
     fn codexStorageHost(&self) -> std::sync::Arc<dyn operit_host_api::RuntimeStorageHost> {
+        self.chatStorageHost()
+    }
+
+    /// Returns the runtime storage host of the Core this support service serves.
+    fn chatStorageHost(&self) -> std::sync::Arc<dyn operit_host_api::RuntimeStorageHost> {
         self.tool_handler
             .getContext()
             .runtimeStorageHost
             .clone()
-            .expect("Codex credentials require the runtime storage host")
+            .expect("Provider runtime support requires the runtime storage host")
+    }
+
+    /// Returns the runtime SQLite host of the Core this support service serves.
+    fn chatSqliteHost(&self) -> std::sync::Arc<dyn operit_host_api::RuntimeSqliteHost> {
+        self.tool_handler
+            .getContext()
+            .runtimeSqliteHost
+            .clone()
+            .expect("Provider runtime support requires the runtime SQLite host")
     }
 }
 
@@ -614,10 +628,14 @@ impl ProviderRuntimeSupport for RuntimeProviderSupport {
     ) -> Result<ProviderFunctionModelBinding, String> {
         if functionType == FunctionType::CHAT {
             if let Some(chatId) = chatId {
-                let history = ChatHistoryManager::default()
-                    .map_err(|error| error.to_string())?;
+                let history = ChatHistoryManager::getInstanceWithStorage(
+                    self.chatStorageHost(),
+                    self.chatSqliteHost(),
+                    operit_store::RuntimeStorePaths::RuntimeStorePaths::default(),
+                )
+                .map_err(|error| error.to_string())?;
                 if let Some(binding) = ChatModelBindingService::read(
-                    &history, &ModelConfigManager::default(), chatId,
+                    &history, &ModelConfigManager::withStorage(self.chatStorageHost()), chatId,
                 )? {
                     return Ok(ProviderFunctionModelBinding {
                         providerId: binding.providerId,

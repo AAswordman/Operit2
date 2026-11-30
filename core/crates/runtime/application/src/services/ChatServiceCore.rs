@@ -250,6 +250,8 @@ pub struct ChatServiceCore {
     filesystem: Arc<VisualFileSystem>,
     /// Runtime storage host for preference reads; `None` keeps the process-default host.
     storageHost: Option<std::sync::Arc<dyn operit_host_api::RuntimeStorageHost>>,
+    /// Runtime SQLite host paired with `storageHost`; `None` keeps the process-default host.
+    sqliteHost: Option<std::sync::Arc<dyn operit_host_api::RuntimeSqliteHost>>,
     pub selectionMode: ChatSelectionMode,
     /// Carries the factory-authored slot supported by the current plugin send contract.
     pub(crate) chatInputRuntime: Option<operit_plugin_sdk::js_sdk::chat::ChatRuntime>,
@@ -397,6 +399,7 @@ impl ChatServiceCore {
         let mut core = Self {
             filesystem,
             storageHost: None,
+            sqliteHost: None,
             selectionMode: selectionMode.clone(),
             chatInputRuntime,
             enhancedAiService: None,
@@ -420,10 +423,24 @@ impl ChatServiceCore {
     pub(crate) fn withStorageHost(
         mut self,
         storageHost: Option<std::sync::Arc<dyn operit_host_api::RuntimeStorageHost>>,
+        sqliteHost: Option<std::sync::Arc<dyn operit_host_api::RuntimeSqliteHost>>,
     ) -> Self {
         self.storageHost = storageHost.clone();
-        self.chatHistoryDelegate.storageHost = storageHost;
+        self.sqliteHost = sqliteHost.clone();
+        self.chatHistoryDelegate.storageHost = storageHost.clone();
+        if let (Some(storage), Some(sqlite)) = (storageHost, sqliteHost) {
+            self.chatHistoryDelegate
+                .rebindStorage(storage, sqlite)
+                .expect("Chat history delegate must rebind to its runtime hosts");
+        }
         self
+    }
+
+    /// Resolves this core's SQLite host, falling back to the process default.
+    fn sqliteHostOrDefault(&self) -> std::sync::Arc<dyn operit_host_api::RuntimeSqliteHost> {
+        self.sqliteHost
+            .clone()
+            .unwrap_or_else(operit_store::RuntimeStorageHost::defaultRuntimeSqliteHost)
     }
 
     /// Resolves this core's runtime storage host, falling back to the process default.
@@ -502,7 +519,10 @@ impl ChatServiceCore {
     #[operit_route_macros::operit_core_route(binding = bindingKey)]
     #[operit_route_macros::operit_core_internal]
     pub fn watchToolPkgRoute(&self, bindingKey: String, packageName: String, methodName: String, arguments: Vec<serde_json::Value>) -> Result<operit_link::CoreStream<serde_json::Value>, String> {
-        operit_tools::tools::packTool::ToolPkgRouteRuntime::requireSpacePackage(&packageName)?;
+        operit_tools::tools::packTool::ToolPkgRouteRuntime::requireSpacePackage(
+            &self.runtimeToolHandler(),
+            &packageName,
+        )?;
         Ok(operit_tools::tools::packTool::ToolPkgRouteRuntime::stream(self.runtimeToolHandler(), packageName, bindingKey, methodName, arguments))
     }
 
@@ -2669,7 +2689,14 @@ impl ChatServiceCore {
                 "Uploaded attachment is missing or has an unexpected byte length".to_string(),
             );
         }
-        if !super::AttachmentTransferManager::isSelectedAttachment(&attachment, &chatId)? {
+        let attachmentStorage = self.storageHostOrDefault();
+        let attachmentSqlite = self.sqliteHostOrDefault();
+        if !super::AttachmentTransferManager::isSelectedAttachment(
+            &attachmentStorage,
+            &attachmentSqlite,
+            &attachment,
+            &chatId,
+        )? {
             return Err("Attachment must be imported into the current chat file directory before registration".into());
         }
         let resolved = self.vfsForWorkspace()?.resolveResourcePath(None, &attachment.fileToolPath())?;

@@ -61,6 +61,7 @@ pub struct WorkspaceService {
     workspaceStore: WorkspacePreferenceStore,
     toolHandler: AIToolHandler,
     runtimeStorageHost: Arc<dyn operit_host_api::RuntimeStorageHost>,
+    runtimeSqliteHost: Arc<dyn operit_host_api::RuntimeSqliteHost>,
     taskSchedulerHost: Option<Arc<dyn operit_host_api::HostRuntimeTaskSchedulerHost>>,
 }
 
@@ -68,12 +69,17 @@ impl WorkspaceService {
     /// Creates a workspace service from the configured application context.
     #[allow(non_snake_case)]
     pub fn new(context: &HostManager, toolHandler: AIToolHandler) -> Self {
-        let database = AppDatabase::getDatabase(RuntimeStorePaths::default())
-            .expect("AppDatabase must initialize for WorkspaceService");
         let runtimeStorageHost = context
             .runtimeStorageHost
-            .as_ref()
+            .clone()
             .expect("RuntimeStorageHost must be configured for WorkspaceService");
+        let runtimeSqliteHost = context
+            .runtimeSqliteHost
+            .clone()
+            .expect("RuntimeSqliteHost must be configured for WorkspaceService");
+        let database =
+            AppDatabase::getDatabaseWithStorage(runtimeSqliteHost.clone(), RuntimeStorePaths::default())
+                .expect("AppDatabase must initialize for WorkspaceService");
         Self {
             chatDao: database.chatDao(),
             workspaceStore: WorkspacePreferenceStore::newWithStorage(
@@ -81,7 +87,8 @@ impl WorkspaceService {
                 RuntimeStorePaths::default(),
             ),
             toolHandler,
-            runtimeStorageHost: runtimeStorageHost.clone(),
+            runtimeStorageHost,
+            runtimeSqliteHost,
             taskSchedulerHost: context.hostRuntimeTaskSchedulerHost.clone(),
         }
     }
@@ -488,7 +495,12 @@ impl WorkspaceService {
         if let Some(workspace) = self.boundWorkspace(chatId)? {
             return resolveWorkspaceRelativePath(&workspace, relativePath);
         }
-        let manager = operit_store::repository::ChatHistoryManager::ChatHistoryManager::default()
+        let manager =
+            operit_store::repository::ChatHistoryManager::ChatHistoryManager::getInstanceWithStorage(
+                self.runtimeStorageHost.clone(),
+                self.runtimeSqliteHost.clone(),
+                RuntimeStorePaths::default(),
+            )
             .map_err(|error| error.to_string())?;
         let directory = manager.fileDirectoryForChat(chatId).map_err(|error| error.to_string())?;
         VfsPath::joinVfsPath(&directory, relativePath)
