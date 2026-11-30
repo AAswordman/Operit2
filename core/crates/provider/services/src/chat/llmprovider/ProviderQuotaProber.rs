@@ -626,6 +626,10 @@ pub fn parse_deepseek_balance(
         }
         if let Some(total_val) = total {
             windows.push(QuotaWindow {
+                aside: false,
+                runsOutAtMs: None,
+                runsOut: None,
+                balance: None,
                 name: format!("{currency} Balance"),
                 kind: QuotaWindowKind::BALANCE,
                 display: format_currency_amount(&currency, total_val),
@@ -718,6 +722,10 @@ pub fn parse_openrouter_key(
                 _ => QuotaWindowKind::TOTAL,
             };
             windows.push(QuotaWindow {
+                aside: false,
+                runsOutAtMs: None,
+                runsOut: None,
+                balance: None,
                 name: match limit_reset.as_deref() {
                     Some(cadence) => format!("Key Limit ({cadence})"),
                     None => "Key Spending Limit".to_string(),
@@ -829,6 +837,10 @@ pub fn parse_openrouter_credits(
             isFreeTier: false,
         }),
         windows: vec![QuotaWindow {
+            aside: false,
+            runsOutAtMs: None,
+            runsOut: None,
+            balance: None,
             name: "Account Credits".to_string(),
             kind: QuotaWindowKind::BALANCE,
             display: format!(
@@ -948,6 +960,10 @@ pub fn parse_zhipu_coding_plan(
                 )
             };
             windows.push(QuotaWindow {
+                aside: false,
+                runsOutAtMs: None,
+                runsOut: None,
+                balance: None,
                 name,
                 kind,
                 display: format!(
@@ -997,6 +1013,10 @@ pub fn parse_zhipu_coding_plan(
                     QuotaWindowKind::CUSTOM
                 };
                 windows.push(QuotaWindow {
+                    aside: false,
+                    runsOutAtMs: None,
+                    runsOut: None,
+                    balance: None,
                     name: format!("GLM Coding ({raw_type})"),
                     kind,
                     display: format!(
@@ -1096,6 +1116,10 @@ pub fn parse_zhipu_account_report(
             isFreeTier: false,
         }),
         windows: vec![QuotaWindow {
+            aside: false,
+            runsOutAtMs: None,
+            runsOut: None,
+            balance: None,
             name: "CNY Balance".to_string(),
             kind: QuotaWindowKind::BALANCE,
             display: format_currency_amount("CNY", amount),
@@ -1211,6 +1235,10 @@ pub fn parse_minimax_token_plan(
                     let used = (total - remaining).max(0.0);
                     let pct = ((used / total) * 100.0).clamp(0.0, 100.0);
                     windows.push(QuotaWindow {
+                        aside: false,
+                        runsOutAtMs: None,
+                        runsOut: None,
+                        balance: None,
                         name: model_name
                             .as_ref()
                             .map(|m| format!("5h Window ({m})"))
@@ -1243,6 +1271,10 @@ pub fn parse_minimax_token_plan(
                     let w_used = (w_total - w_remaining).max(0.0);
                     let w_pct = ((w_used / w_total) * 100.0).clamp(0.0, 100.0);
                     windows.push(QuotaWindow {
+                        aside: false,
+                        runsOutAtMs: None,
+                        runsOut: None,
+                        balance: None,
                         name: model_name
                             .as_ref()
                             .map(|m| format!("Weekly Window ({m})"))
@@ -1276,6 +1308,10 @@ pub fn parse_minimax_token_plan(
         {
             let rem = rem_5h.clamp(0.0, 100.0);
             windows.push(QuotaWindow {
+                aside: false,
+                runsOutAtMs: None,
+                runsOut: None,
+                balance: None,
                 name: "5h Window".to_string(),
                 kind: QuotaWindowKind::HOUR_5,
                 display: format!("{rem:.0}% left"),
@@ -1297,6 +1333,10 @@ pub fn parse_minimax_token_plan(
         {
             let rem = rem_week.clamp(0.0, 100.0);
             windows.push(QuotaWindow {
+                aside: false,
+                runsOutAtMs: None,
+                runsOut: None,
+                balance: None,
                 name: "Weekly Window".to_string(),
                 kind: QuotaWindowKind::DAY_7,
                 display: format!("{rem:.0}% left"),
@@ -1355,6 +1395,10 @@ pub fn parse_moonshot_balance(
     let mut windows = Vec::new();
     if let Some(total) = available {
         windows.push(QuotaWindow {
+            aside: false,
+            runsOutAtMs: None,
+            runsOut: None,
+            balance: None,
             name: "Available Balance".to_string(),
             kind: QuotaWindowKind::BALANCE,
             display: format_currency_amount("CNY", total),
@@ -1452,6 +1496,10 @@ pub fn parse_kimi_coding_usages(
                 QuotaWindowKind::CUSTOM
             };
             windows.push(QuotaWindow {
+                aside: false,
+                runsOutAtMs: None,
+                runsOut: None,
+                balance: None,
                 name: format!("Kimi Code ({win_type})"),
                 kind,
                 display: format!(
@@ -1521,6 +1569,10 @@ pub fn parse_siliconflow_user_info(
     let mut windows = Vec::new();
     if let Some(amount) = effective_total {
         windows.push(QuotaWindow {
+            aside: false,
+            runsOutAtMs: None,
+            runsOut: None,
+            balance: None,
             name: "Total Balance".to_string(),
             kind: QuotaWindowKind::BALANCE,
             display: format_currency_amount("CNY", amount),
@@ -1670,6 +1722,10 @@ fn parse_codex_window(name: &str, kind: QuotaWindowKind, obj: &Value, now_ms: i6
         }
     });
     QuotaWindow {
+        aside: false,
+        runsOutAtMs: None,
+        runsOut: None,
+        balance: None,
         name: name.to_string(),
         kind,
         display: format!("{remaining_pct:.0}% left"),
@@ -1768,6 +1824,10 @@ pub fn parse_new_api_token(
             isFreeTier: false,
         }),
         windows: vec![QuotaWindow {
+            aside: false,
+            runsOutAtMs: None,
+            runsOut: None,
+            balance: None,
             name: "Relay Token Quota".to_string(),
             kind: QuotaWindowKind::TOTAL,
             display: if unlimited {
@@ -1868,6 +1928,10 @@ pub fn parse_openai_legacy_billing(
             isFreeTier: false,
         }),
         windows: vec![QuotaWindow {
+            aside: false,
+            runsOutAtMs: None,
+            runsOut: None,
+            balance: None,
             name: "Billing Grant".to_string(),
             kind: QuotaWindowKind::TOTAL,
             display: format!(
@@ -1951,6 +2015,10 @@ pub fn parse_custom_http_json(
             isFreeTier: false,
         }),
         windows: vec![QuotaWindow {
+            aside: false,
+            runsOutAtMs: None,
+            runsOut: None,
+            balance: None,
             name: "Custom Balance".to_string(),
             kind: QuotaWindowKind::BALANCE,
             display: format_currency_amount(&currency, amount),

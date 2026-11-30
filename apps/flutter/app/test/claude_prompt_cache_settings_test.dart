@@ -221,6 +221,8 @@ class _ClaudeSettingsBridge extends OperitRuntimeBridge {
         result = binding.toJson();
       case 'getProviderProfiles':
         result = [provider.toJson()];
+      case 'getProviderCatalogEntries':
+        result = <Object?>[];
       case 'getAllModelSummaries':
         result = [
           core.ProviderModelSummary(

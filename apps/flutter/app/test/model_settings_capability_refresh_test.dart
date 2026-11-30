@@ -1265,6 +1265,8 @@ class _ModelSettingsBridge extends OperitRuntimeBridge {
         result = null;
       case 'getProviderProfiles':
         result = [provider.toJson()];
+      case 'getProviderCatalogEntries':
+        result = <Object?>[];
       case 'getAllModelSummaries':
         result = [
           for (final item in provider.models)

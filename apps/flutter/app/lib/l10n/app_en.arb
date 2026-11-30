@@ -4110,6 +4110,11 @@
       "count": {}
     }
   },
+  "settingsQuotaRunsOut": "{amount} expire {when}",
+  "settingsQuotaLeftAmount": "{amount} left",
+  "settingsQuotaAside": "Held apart from the plan: using it up doesn't stop the account",
+  "@settingsQuotaRunsOut": {"placeholders": {"amount": {"type": "String"}, "when": {"type": "String"}}},
+  "@settingsQuotaLeftAmount": {"placeholders": {"amount": {"type": "String"}}},
   "settingsQuotaCheckin": "Check in",
   "settingsQuotaCheckinAuto": "Auto check-in",
   "settingsQuotaCheckinNever": "Not checked in yet",

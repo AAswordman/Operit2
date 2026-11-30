@@ -4,6 +4,10 @@ import 'package:flutter/material.dart';
 import 'package:flutter_svg/flutter_svg.dart';
 import 'package:operit_ui/operit_ui.dart';
 
+import '../../../../core/proxy/generated/CoreProxyClients.g.dart';
+import '../../../../core/proxy/generated/CoreProxyModels.g.dart' as core_proxy;
+import '../../packages/components/ExtensionAvatar.dart';
+
 /// Maps provider type IDs to their bundled brand logo assets.
 const Map<String, String> providerLogoAssets = <String, String>{
   'ALIBABA_TOKEN_PLAN': 'assets/model_logos/ALIYUN.svg',
@@ -60,6 +64,9 @@ const Set<String> _coloredLogoProviderTypeIds = <String>{
 };
 
 /// Renders a provider logo with an optional circular container and initial fallback.
+///
+/// A provider the app bundles no brand asset for (one a plugin registers) shows its
+/// package's manifest logo when [clients] and [pluginPackageName] are given.
 class ProviderLogo extends StatelessWidget {
   const ProviderLogo({
     super.key,
@@ -68,6 +75,8 @@ class ProviderLogo extends StatelessWidget {
     this.size = 42,
     this.contentScale = 0.62,
     this.showBackdrop = true,
+    this.clients,
+    this.pluginPackageName,
   });
 
   final String providerTypeId;
@@ -76,17 +85,55 @@ class ProviderLogo extends StatelessWidget {
   final double contentScale;
   final bool showBackdrop;
 
+  /// The Core connection a plugin package's logo is read through.
+  final GeneratedCoreProxyClients? clients;
+
+  /// The package that registers this provider, as the catalog entry says.
+  final String? pluginPackageName;
+
+  /// The package behind a plugin provider, as the catalog says of its type; null for
+  /// the app's own providers.
+  static String? pluginPackageOf(
+    Iterable<core_proxy.ProviderCatalogEntry>? entries,
+    String? providerTypeId,
+  ) {
+    if (providerTypeId == null || providerTypeId.isEmpty) {
+      return null;
+    }
+    for (final entry in entries ?? const <core_proxy.ProviderCatalogEntry>[]) {
+      if (entry.providerTypeId == providerTypeId) {
+        final name = entry.pluginPackageName;
+        return (name == null || name.isEmpty) ? null : name;
+      }
+    }
+    return null;
+  }
+
   @override
   Widget build(BuildContext context) {
     final colorScheme = Theme.of(context).colorScheme;
     final asset = providerLogoAssets[providerTypeId];
     final glyphSize = showBackdrop ? size * contentScale : size;
-    final child = ProviderBrandLogo(
+    final packageName = pluginPackageName;
+    final clients = this.clients;
+    final brand = ProviderBrandLogo(
       asset: asset,
       colored: _coloredLogoProviderTypeIds.contains(providerTypeId),
       name: fallbackName,
       size: glyphSize,
     );
+    final child =
+        asset == null &&
+            clients != null &&
+            packageName != null &&
+            packageName.isNotEmpty
+        ? _PluginPackageLogo(
+            clients: clients,
+            packageName: packageName,
+            size: glyphSize,
+            fallback: brand,
+          )
+        : brand;
     if (!showBackdrop) {
       return SizedBox(
         width: size,
@@ -192,6 +239,46 @@ class ProviderBrandLogo extends StatelessWidget {
     return monochromeTint == null
         ? image
         : ColorFiltered(colorFilter: monochromeTint, child: image);
+  }
+}
+
+/// A plugin package's logo, read once per Core connection; the brand fallback
+/// (the initial) shows until it is in and whenever it can't be read.
+class _PluginPackageLogo extends StatelessWidget {
+  const _PluginPackageLogo({
+    required this.clients,
+    required this.packageName,
+    required this.size,
+    required this.fallback,
+  });
+
+  final GeneratedCoreProxyClients clients;
+  final String packageName;
+  final double size;
+  final Widget fallback;
+
+  @override
+  Widget build(BuildContext context) {
+    return FutureBuilder<core_proxy.ToolPkgLogoBytes?>(
+      future: ExtensionLogoCache.load(
+        clients,
+        packageName: packageName,
+        resourceKey: 'logo',
+        version: '',
+      ),
+      builder: (context, snapshot) {
+        final logo = snapshot.data;
+        if (snapshot.connectionState != ConnectionState.done ||
+            snapshot.hasError ||
+            logo == null) {
+          return fallback;
+        }
+        return SizedBox.square(
+          dimension: size,
+          child: ExtensionLogoImage(logo: logo),
+        );
+      },
+    );
   }
 }
 

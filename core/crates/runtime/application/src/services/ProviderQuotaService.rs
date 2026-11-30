@@ -536,6 +536,10 @@ fn build_local_compute_snapshot(
         accountLabel: Some(format!("{req_count} requests")),
         balance: None,
         windows: vec![QuotaWindow {
+            aside: false,
+            runsOutAtMs: None,
+            runsOut: None,
+            balance: None,
             name: "Local Tokens Processed".to_string(),
             kind: QuotaWindowKind::TOTAL,
             display: format!("{total_tokens} tok"),

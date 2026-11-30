@@ -53,6 +53,25 @@ Codex、本地模型和使用浏览器/设备码登录的插件供应商只有�
 
 `listModels` 返回的每个模型除 `id`、`name` 外可以声明厂商列表给出的事实：`contextTokens`、`outputTokens`、`capabilities`（`imageInput`、`toolCall`）、`efforts`（`minimal`…`max`，可含 `none`）、`canDisableThinking`、`creditRate`（套餐积分倍率，`0` 表示套餐内免费；数字可以是 `"x0.03"` 这样的字符串）。这些保存在 profile 的 `listed` 里，在 models.dev 不认识该模型时作为上下文窗口、能力、思考档位的来源（思考来源记为 `Listed`）；同步模型时列表里的免费模型显示「免费」徽标，其余按倍率显示「0.03×」。
 
+`usage` 返回 `plan`、`accountLabel`、`status`（`ok` / `unauthorized` / `unsupported` / `error`）、`error`、
+`consoleUrl` 和 `windows[]`。每个窗口是插件对一项额度的事实陈述，用量页按同一套规则画所有插件的所有窗口，
+插件不描述 UI：
+
+- `name`、`display`、`unit`：名称、插件给的计数文本（如 `"1044.45 / 6000"`）和单位（`credits`、`USD`）。
+- `used` / `limit` / `usedPercent`：按数量计时给前两项，Core 算出百分比；只有百分比时直接给 `usedPercent`。
+  都没有就是一行文字，不画进度条。
+- `balance`：没有总额、只能说剩多少的钱包（预付余额），页面显示「剩余 N」。
+- `resetsAtMs` / `resetSecs`：窗口何时重置、周期多长。
+- `aside: true`：用完不会停用账号（套餐外积分、按量付费），进度条用中性色。
+- `runsOutAtMs` / `runsOut`：重置之前就会失效的一笔积分（各自有到期日的积分包），页面显示
+  「N 将于…过期」。
+- `kind`（`HOUR_5` / `DAY_1` / `DAY_7` / `MONTH` / `BALANCE` / `TOTAL` / `CUSTOM`）、`model`、
+  `spanLabel`、`unlimited`：重置节律与按模型计的窗口。
+
+`checkin` 返回 `outcome`（`claimed` / `done` / `ineligible` / `inactive` / `captcha` / `own_app` / `failed`）、
+`credit`、`streak`、`message` 和可选的 `until`（epoch 毫秒）：这个答案到什么时候有效。不给时按北京日
+（UTC+8）一天问一次；像 Qoder 那样上午 10 点才开门的活动，插件给 `until` 即可，Core 到点再问。
+
 模型列表、连接检测和对话经 ToolPkg 已注册 handler 执行，不按目录中的 HTTP 操作调用内置协议适配器。handler 配置使用 `config.modelId`、`apiEndpoint` 与 Core 注入的 `apiKey`；API Key 方法沿用 profile 的密钥/key pool，`none` 注入空密钥，OAuth/device-code 在请求时取得 access token 并由 Core 按需刷新。
 
 流式 provider 可通过 `OkHttp3` 请求的 `onIntermediateResult` 接收真实响应头与网络 chunk，并按 OpenAI-compatible SSE 自行解析。provider service 将文本、usage、结构化 tool-call delta 转为 Operit 流；取消执行会关闭对应的 HTTP response stream。这个流式入口只接受 Core provider runtime；普通插件 `toolCall` 的中间结果约束仍然有效。

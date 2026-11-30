@@ -7432,6 +7432,19 @@ class AppLocalizationsZh extends AppLocalizations {
   }
 
   @override
+  String settingsQuotaRunsOut(String amount, String when) {
+    return '$amount 将于 $when 过期';
+  }
+
+  @override
+  String settingsQuotaLeftAmount(String amount) {
+    return '剩余 $amount';
+  }
+
+  @override
+  String get settingsQuotaAside => '套餐外积分：用完不会停用账号';
+
+  @override
   String get settingsQuotaCheckin => '签到';
 
   @override

@@ -7986,6 +7986,20 @@ class AppLocalizationsFr extends AppLocalizations {
   }
 
   @override
+  String settingsQuotaRunsOut(String amount, String when) {
+    return '$amount expirent $when';
+  }
+
+  @override
+  String settingsQuotaLeftAmount(String amount) {
+    return '$amount restants';
+  }
+
+  @override
+  String get settingsQuotaAside =>
+      'À part du forfait : l\'épuiser n\'arrête pas le compte';
+
+  @override
   String get settingsQuotaCheckin => 'Pointer';
 
   @override

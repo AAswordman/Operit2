@@ -199,6 +199,10 @@ fn parseWindow(value: &Value) -> Result<QuotaWindow, String> {
         spanLabel: optionalText(object, "spanLabel"),
         model: optionalText(object, "model"),
         unit: optionalText(object, "unit"),
+        aside: object.get("aside").and_then(Value::as_bool).unwrap_or(false),
+        runsOutAtMs: optionalMillis(object, "runsOutAtMs")?,
+        runsOut: optionalNumber(object, "runsOut")?,
+        balance: optionalNumber(object, "balance")?,
     };
     if window.usedPercent.is_none() {
         if let (Some(used), Some(limit)) = (window.used, window.limit) {
@@ -297,6 +301,26 @@ mod tests {
         assert_eq!(window.usedPercent, Some(100.0));
         assert_eq!(window.display, "560 / 560");
         assert_eq!(window.unit.as_deref(), Some("credits"));
+    }
+
+    /// A plan's credits, the extra ones set aside, and a prepaid wallet with no total
+    /// each keep what the plugin said of them.
+    #[test]
+    fn usageWindowsKeepAsideRunsOutAndWalletBalances() {
+        let outcome = parseUsageOutcome(json!({"windows": [
+            {"name": "Credits", "aside": true, "used": 455.55, "limit": 6000, "unit": "credits",
+             "runsOutAtMs": "1799000000000", "runsOut": "77.23"},
+            {"name": "Prepaid credits", "balance": "37.83", "unit": "credits"}
+        ]}))
+        .expect("outcome");
+        let credits = &outcome.windows[0];
+        assert!(credits.aside);
+        assert_eq!(credits.runsOutAtMs, Some(1_799_000_000_000));
+        assert_eq!(credits.runsOut, Some(77.23));
+        assert_eq!(credits.display, "455.55 / 6000");
+        let wallet = &outcome.windows[1];
+        assert_eq!(wallet.balance, Some(37.83));
+        assert_eq!((wallet.used, wallet.usedPercent, wallet.display.as_str()), (None, None, ""));
     }
 
     #[test]

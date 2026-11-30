@@ -100,6 +100,8 @@ class ModelSettingsPanelState extends State<ModelSettingsPanel> {
       unavailableProviderTypeId: unavailableProviderTypeId,
       providerAuthMethodUnavailable: providerAuthMethodUnavailable,
       functionBindings: await functionManager.functionModelBindingFlow().first,
+      catalogEntries: await widget.clients.application
+          .getProviderCatalogEntries(),
       maxImageHistoryUserTurns: await apiPreferences
           .maxImageHistoryUserTurnsFlow()
           .first,
@@ -145,6 +147,8 @@ class ModelSettingsPanelState extends State<ModelSettingsPanel> {
     final l10n = AppLocalizations.of(context)!;
     final selected = await _FunctionModelSelectorDialog.show(
       context: context,
+      clients: widget.clients,
+      catalogEntries: data.catalogEntries,
       functionType: functionType,
       summaries: data.summaries,
       currentBinding: _resolveFunctionBinding(data, functionType),
@@ -653,6 +657,8 @@ class ModelSettingsPanelState extends State<ModelSettingsPanel> {
                   providers: data.providers,
                   summaries: data.summaries,
                   chatBinding: data.chatBinding,
+                  catalogEntries: data.catalogEntries,
+                  clients: widget.clients,
                   onOpenProvider: _openProviderDetail,
                 ),
               ],
@@ -672,6 +678,7 @@ class ModelSettingsPanelState extends State<ModelSettingsPanel> {
               children: <Widget>[
                 _FunctionMappingGroups(
                   data: data,
+                  clients: widget.clients,
                   onSelectFunction: _selectFunctionModel,
                   onFollowAll: _setAllFunctionsFollowChat,
                 ),
@@ -694,6 +701,7 @@ class ModelSettingsData {
     this.unavailableProviderTypeId,
     this.providerAuthMethodUnavailable = false,
     required this.functionBindings,
+    required this.catalogEntries,
     required this.maxImageHistoryUserTurns,
     required this.maxMediaHistoryUserTurns,
   });
@@ -706,6 +714,9 @@ class ModelSettingsData {
   final bool providerAuthMethodUnavailable;
   final Map<core_proxy.FunctionType, core_proxy.FunctionModelBinding>
   functionBindings;
+
+  /// The provider catalog, which says which package stands behind a plugin provider.
+  final List<core_proxy.ProviderCatalogEntry> catalogEntries;
   final int maxImageHistoryUserTurns;
   final int maxMediaHistoryUserTurns;
 
@@ -3026,12 +3037,16 @@ class _ProviderCardList extends StatelessWidget {
     required this.providers,
     required this.summaries,
     required this.chatBinding,
+    required this.catalogEntries,
+    required this.clients,
     required this.onOpenProvider,
   });
 
   final List<core_proxy.ProviderProfile> providers;
   final List<core_proxy.ProviderModelSummary> summaries;
   final core_proxy.FunctionModelBinding chatBinding;
+  final List<core_proxy.ProviderCatalogEntry> catalogEntries;
+  final GeneratedCoreProxyClients clients;
   final void Function(core_proxy.ProviderProfile provider) onOpenProvider;
 
   @override
@@ -3048,6 +3063,11 @@ class _ProviderCardList extends StatelessWidget {
             provider: providers[index],
             summaries: summaries,
             chatBinding: chatBinding,
+            clients: clients,
+            pluginPackageName: ProviderLogo.pluginPackageOf(
+              catalogEntries,
+              providers[index].providerTypeId,
+            ),
             onOpen: () => onOpenProvider(providers[index]),
           ),
         ],
@@ -3061,12 +3081,16 @@ class _ProviderCard extends StatelessWidget {
     required this.provider,
     required this.summaries,
     required this.chatBinding,
+    required this.clients,
+    required this.pluginPackageName,
     required this.onOpen,
   });
 
   final core_proxy.ProviderProfile provider;
   final List<core_proxy.ProviderModelSummary> summaries;
   final core_proxy.FunctionModelBinding chatBinding;
+  final GeneratedCoreProxyClients clients;
+  final String? pluginPackageName;
   final VoidCallback onOpen;
 
   @override
@@ -3109,6 +3133,8 @@ class _ProviderCard extends StatelessWidget {
                 providerTypeId: provider.providerTypeId,
                 fallbackName: provider.name,
                 size: 30,
+                clients: clients,
+                pluginPackageName: pluginPackageName,
               ),
               const SizedBox(width: 12),
               Expanded(
@@ -3199,10 +3225,14 @@ class _ProviderHeaderCapsule extends StatelessWidget {
   const _ProviderHeaderCapsule({
     required this.provider,
     required this.modelCountLabel,
+    required this.clients,
+    required this.pluginPackageName,
   });
 
   final core_proxy.ProviderProfile provider;
   final String modelCountLabel;
+  final GeneratedCoreProxyClients clients;
+  final String? pluginPackageName;
 
   @override
   Widget build(BuildContext context) {
@@ -3227,6 +3257,8 @@ class _ProviderHeaderCapsule extends StatelessWidget {
             fallbackName: provider.name,
             size: 22,
             contentScale: 0.66,
+            clients: clients,
+            pluginPackageName: pluginPackageName,
           ),
           const SizedBox(width: 8),
           Flexible(
@@ -4063,6 +4095,11 @@ class _ProviderDetailScreenState extends State<_ProviderDetailScreen> {
                                 .settingsModelProviderModelCount(
                                   provider.models.length,
                                 ),
+                            clients: widget.clients,
+                            pluginPackageName: ProviderLogo.pluginPackageOf(
+                              _data.catalogEntries,
+                              provider.providerTypeId,
+                            ),
                           ),
                         ),
                       ),
@@ -7687,11 +7724,13 @@ class _CapabilityCapsule extends StatelessWidget {
 class _FunctionMappingGroups extends StatefulWidget {
   const _FunctionMappingGroups({
     required this.data,
+    required this.clients,
     required this.onSelectFunction,
     required this.onFollowAll,
   });
 
   final ModelSettingsData data;
+  final GeneratedCoreProxyClients clients;
   final Future<void> Function(
     core_proxy.FunctionType functionType,
     ModelSettingsData data,
@@ -7777,6 +7816,15 @@ class _FunctionMappingGroupsState extends State<_FunctionMappingGroups> {
         for (final functionType in _coreTypes)
           _FunctionMappingRow(
             functionType: functionType,
+            clients: widget.clients,
+            pluginPackageName: ProviderLogo.pluginPackageOf(
+              widget.data.catalogEntries,
+              widget.data
+                  .summaryForBinding(
+                    _resolveFunctionBinding(widget.data, functionType),
+                  )
+                  ?.providerTypeId,
+            ),
             displayBinding: _resolveFunctionBinding(widget.data, functionType),
             followsChat:
                 functionType != core_proxy.FunctionType.chat &&
@@ -7847,6 +7895,15 @@ class _FunctionMappingGroupsState extends State<_FunctionMappingGroups> {
           for (final functionType in _advancedTypes)
             _FunctionMappingRow(
               functionType: functionType,
+              clients: widget.clients,
+              pluginPackageName: ProviderLogo.pluginPackageOf(
+                widget.data.catalogEntries,
+                widget.data
+                    .summaryForBinding(
+                      _resolveFunctionBinding(widget.data, functionType),
+                    )
+                    ?.providerTypeId,
+              ),
               displayBinding: _resolveFunctionBinding(
                 widget.data,
                 functionType,
@@ -7869,6 +7926,8 @@ class _FunctionMappingGroupsState extends State<_FunctionMappingGroups> {
 class _FunctionMappingRow extends StatelessWidget {
   const _FunctionMappingRow({
     required this.functionType,
+    required this.clients,
+    required this.pluginPackageName,
     required this.displayBinding,
     required this.followsChat,
     required this.summary,
@@ -7876,6 +7935,8 @@ class _FunctionMappingRow extends StatelessWidget {
   });
 
   final core_proxy.FunctionType functionType;
+  final GeneratedCoreProxyClients clients;
+  final String? pluginPackageName;
   final core_proxy.FunctionModelBinding displayBinding;
   final bool followsChat;
   final core_proxy.ProviderModelSummary? summary;
@@ -7941,6 +8002,8 @@ class _FunctionMappingRow extends StatelessWidget {
                                 displayBinding.providerId,
                             size: 16,
                             contentScale: 0.72,
+                            clients: clients,
+                            pluginPackageName: pluginPackageName,
                           ),
                           const SizedBox(width: 6),
                           Flexible(
@@ -8071,6 +8134,8 @@ class _ProviderModelGroupEntry {
 
 class _FunctionModelSelectorDialog extends StatefulWidget {
   const _FunctionModelSelectorDialog({
+    required this.clients,
+    required this.catalogEntries,
     required this.functionType,
     required this.summaries,
     required this.currentBinding,
@@ -8078,6 +8143,8 @@ class _FunctionModelSelectorDialog extends StatefulWidget {
     required this.followsChat,
   });
 
+  final GeneratedCoreProxyClients clients;
+  final List<core_proxy.ProviderCatalogEntry> catalogEntries;
   final core_proxy.FunctionType functionType;
   final List<core_proxy.ProviderModelSummary> summaries;
   final core_proxy.FunctionModelBinding currentBinding;
@@ -8086,6 +8153,8 @@ class _FunctionModelSelectorDialog extends StatefulWidget {
 
   static Future<_FunctionModelSelectionResult?> show({
     required BuildContext context,
+    required GeneratedCoreProxyClients clients,
+    required List<core_proxy.ProviderCatalogEntry> catalogEntries,
     required core_proxy.FunctionType functionType,
     required List<core_proxy.ProviderModelSummary> summaries,
     required core_proxy.FunctionModelBinding currentBinding,
@@ -8095,6 +8164,8 @@ class _FunctionModelSelectorDialog extends StatefulWidget {
     return showDialog<_FunctionModelSelectionResult>(
       context: context,
       builder: (context) => _FunctionModelSelectorDialog(
+        clients: clients,
+        catalogEntries: catalogEntries,
         functionType: functionType,
         summaries: summaries,
         currentBinding: currentBinding,
@@ -8208,6 +8279,11 @@ class _FunctionModelSelectorDialogState
                           _FunctionModelGroupHeader(
                             providerName: group.providerName,
                             providerTypeId: group.providerTypeId,
+                            pluginPackageName: ProviderLogo.pluginPackageOf(
+                              widget.catalogEntries,
+                              group.providerTypeId,
+                            ),
+                            clients: widget.clients,
                             count: group.models.length,
                           ),
                           for (final summary in group.models)
@@ -8304,11 +8380,15 @@ class _FunctionModelGroupHeader extends StatelessWidget {
   const _FunctionModelGroupHeader({
     required this.providerName,
     required this.providerTypeId,
+    required this.pluginPackageName,
+    required this.clients,
     required this.count,
   });
 
   final String providerName;
   final String providerTypeId;
+  final String? pluginPackageName;
+  final GeneratedCoreProxyClients clients;
   final int count;
 
   @override
@@ -8323,6 +8403,8 @@ class _FunctionModelGroupHeader extends StatelessWidget {
             fallbackName: providerName,
             size: 20,
             contentScale: 0.72,
+            clients: clients,
+            pluginPackageName: pluginPackageName,
           ),
           const SizedBox(width: 7),
           Expanded(

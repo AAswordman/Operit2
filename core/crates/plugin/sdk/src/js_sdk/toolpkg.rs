@@ -2192,6 +2192,17 @@ pub struct ToolPkgAiProviderQuotaWindow {
     pub spanLabel: Option<String>,
     pub model: Option<String>,
     pub unit: Option<String>,
+    /// Using the window up doesn't stop the account: credits held apart from the plan
+    /// (a vendor's extra credits, on-demand spending past the allowance).
+    pub aside: Option<bool>,
+    /// Epoch milliseconds when the soonest credits left in the window are lost, apart
+    /// from its reset (packages that end on their own day).
+    pub runsOutAtMs: Option<f64>,
+    /// How many, in `unit`, are lost then.
+    pub runsOut: Option<f64>,
+    /// What is left, in `unit`, of a wallet with no total to take a share of (a prepaid
+    /// balance). Sent without `used`, the window is a text row saying what is left.
+    pub balance: Option<f64>,
 }
 /// Identifies the rolling reset cadence of one quota window.
 #[derive(Clone, Copy, Debug, Serialize, Deserialize)]

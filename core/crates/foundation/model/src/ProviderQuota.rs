@@ -207,6 +207,21 @@ pub struct QuotaWindow {
     pub model: Option<String>,
     #[serde(default)]
     pub unit: Option<String>,
+    /// Using the window up doesn't stop the account: credits held apart from the plan
+    /// (a vendor's extra credits, on-demand spending past the allowance).
+    #[serde(default)]
+    pub aside: bool,
+    /// When the soonest credits left in the window are lost, apart from its reset
+    /// (packages that end on their own day).
+    #[serde(default)]
+    pub runsOutAtMs: Option<i64>,
+    /// How many, in `unit`, are lost then.
+    #[serde(default)]
+    pub runsOut: Option<f64>,
+    /// What is left, in `unit`, of a wallet with no total to take a share of (a prepaid
+    /// balance): no share is told, and a window with it and no count is a text row.
+    #[serde(default)]
+    pub balance: Option<f64>,
 }
 
 /// Represents normalized currency or credit balance fields returned by pay-as-you-go providers.

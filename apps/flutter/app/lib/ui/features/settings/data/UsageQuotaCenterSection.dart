@@ -45,6 +45,23 @@ class _UsageQuotaCenterSectionState extends State<UsageQuotaCenterSection> {
   final Set<String> _expandedKeyPools = <String>{};
   final Set<String> _checkingIds = <String>{};
   bool _checkingAll = false;
+  List<core.ProviderCatalogEntry> _catalogEntries = const [];
+
+  @override
+  void initState() {
+    super.initState();
+    _loadCatalog();
+  }
+
+  /// The provider catalog, which says which package stands behind a plugin provider;
+  /// its cards show that package's logo.
+  Future<void> _loadCatalog() async {
+    final entries = await widget.clients.application
+        .getProviderCatalogEntries();
+    if (mounted) {
+      setState(() => _catalogEntries = entries);
+    }
+  }
 
   Future<void> _checkinOne(String providerId) async {
     if (_checkingIds.contains(providerId)) return;
@@ -631,6 +648,11 @@ class _UsageQuotaCenterSectionState extends State<UsageQuotaCenterSection> {
                 fallbackName: snapshot.providerName,
                 size: 28,
                 contentScale: 0.62,
+                clients: widget.clients,
+                pluginPackageName: ProviderLogo.pluginPackageOf(
+                  _catalogEntries,
+                  snapshot.providerTypeId,
+                ),
               ),
               const SizedBox(width: 8),
               Expanded(
@@ -977,13 +999,38 @@ class _UsageQuotaCenterSectionState extends State<UsageQuotaCenterSection> {
     TextTheme text,
     core.QuotaWindow window,
   ) {
+    final l10n = AppLocalizations.of(context)!;
     final pctUsed = (window.usedPercent ?? 0.0).clamp(0.0, 100.0);
-    final barColor = pctUsed >= 85
+    // A window set aside doesn't stop the account when it's used up, so its bar
+    // stays neutral however full it is.
+    final barColor = window.aside
+        ? colors.secondary
+        : pctUsed >= 85
         ? colors.error
         : pctUsed >= 60
         ? Colors.amber.shade600
         : const Color(0xFF10B981);
     final resetText = formatCountdownFromWindow(window);
+    // With a share told the bar is drawn; a wallet with only a figure left is
+    // said as that; anything else is the plugin's own text, with no bar.
+    final hasShare = !window.unlimited && window.usedPercent != null;
+    final figure = window.balance != null
+        ? l10n.settingsQuotaLeftAmount(
+            formatQuotaAmount(window.balance!, window.unit),
+          )
+        : window.display;
+    final runsOutAtMs = window.runsOutAtMs ?? 0;
+    final runsOut = window.runsOut ?? 0;
+    final runsOutText =
+        runsOut > 0 && runsOutAtMs > DateTime.now().millisecondsSinceEpoch
+        ? l10n.settingsQuotaRunsOut(
+            formatQuotaAmount(runsOut, window.unit),
+            formatShortTimestamp(runsOutAtMs),
+          )
+        : null;
+    final captionStyle = tabularTextStyle(
+      text.labelSmall?.copyWith(color: colors.onSurfaceVariant),
+    );
 
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
@@ -992,29 +1039,36 @@ class _UsageQuotaCenterSectionState extends State<UsageQuotaCenterSection> {
           spacing: 8,
           runSpacing: 4,
           children: [
-            Text(
-              window.name,
-              style: text.bodySmall?.copyWith(fontWeight: FontWeight.w600),
+            Expanded(
+              child: Tooltip(
+                message: window.aside ? l10n.settingsQuotaAside : '',
+                child: Text(
+                  window.name,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: text.bodySmall?.copyWith(fontWeight: FontWeight.w600),
+                ),
+              ),
             ),
-            if (resetText.isNotEmpty)
+            if (resetText.isNotEmpty) ...[
+              Text(resetText, style: captionStyle),
+              const SizedBox(width: 8),
+            ],
+            if (figure.isNotEmpty)
               Text(
-                resetText,
+                figure,
                 style: tabularTextStyle(
-                  text.labelSmall?.copyWith(color: colors.onSurfaceVariant),
+                  text.labelSmall?.copyWith(
+                    color: hasShare || window.unlimited
+                        ? barColor
+                        : colors.onSurfaceVariant,
+                    fontWeight: FontWeight.w700,
+                  ),
                 ),
               ),
-            Text(
-              window.display,
-              style: tabularTextStyle(
-                text.labelSmall?.copyWith(
-                  color: barColor,
-                  fontWeight: FontWeight.w700,
-                ),
-              ),
-            ),
           ],
         ),
-        if (!window.unlimited && window.usedPercent != null) ...[
+        if (hasShare) ...[
           const SizedBox(height: 4),
           BentoAnimatedProgressBar(
             value: (pctUsed / 100.0).clamp(0.0, 1.0),
@@ -1022,6 +1076,11 @@ class _UsageQuotaCenterSectionState extends State<UsageQuotaCenterSection> {
             height: 5,
           ),
         ],
+        if (runsOutText != null)
+          Padding(
+            padding: const EdgeInsets.only(top: 3),
+            child: Text(runsOutText, style: captionStyle),
+          ),
       ],
     );
   }

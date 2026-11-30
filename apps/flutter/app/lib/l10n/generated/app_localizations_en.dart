@@ -7803,6 +7803,20 @@ class AppLocalizationsEn extends AppLocalizations {
   }
 
   @override
+  String settingsQuotaRunsOut(String amount, String when) {
+    return '$amount expire $when';
+  }
+
+  @override
+  String settingsQuotaLeftAmount(String amount) {
+    return '$amount left';
+  }
+
+  @override
+  String get settingsQuotaAside =>
+      'Held apart from the plan: using it up doesn\'t stop the account';
+
+  @override
   String get settingsQuotaCheckin => 'Check in';
 
   @override

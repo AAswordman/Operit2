@@ -2816,6 +2816,25 @@ export namespace ToolPkg {
     spanLabel?: string;
     model?: string;
     unit?: string;
+    /**
+     * Using the window up doesn't stop the account: credits held apart from the plan
+     * (a vendor's extra credits, on-demand spending past the allowance).
+     */
+    aside?: boolean;
+    /**
+     * Epoch milliseconds when the soonest credits left in the window are lost, apart
+     * from its reset (packages that end on their own day).
+     */
+    runsOutAtMs?: number;
+    /**
+     * How many, in `unit`, are lost then.
+     */
+    runsOut?: number;
+    /**
+     * What is left, in `unit`, of a wallet with no total to take a share of (a prepaid
+     * balance). Sent without `used`, the window is a text row saying what is left.
+     */
+    balance?: number;
   }
 
   /**

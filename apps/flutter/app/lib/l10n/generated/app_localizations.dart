@@ -13626,6 +13626,24 @@ abstract class AppLocalizations {
   /// **'Pressed the check-in of {count} provider(s)'**
   String settingsQuotaCheckinAllDone(Object count);
 
+  /// No description provided for @settingsQuotaRunsOut.
+  ///
+  /// In en, this message translates to:
+  /// **'{amount} expire {when}'**
+  String settingsQuotaRunsOut(String amount, String when);
+
+  /// No description provided for @settingsQuotaLeftAmount.
+  ///
+  /// In en, this message translates to:
+  /// **'{amount} left'**
+  String settingsQuotaLeftAmount(String amount);
+
+  /// No description provided for @settingsQuotaAside.
+  ///
+  /// In en, this message translates to:
+  /// **'Held apart from the plan: using it up doesn\'t stop the account'**
+  String get settingsQuotaAside;
+
   /// No description provided for @settingsQuotaCheckin.
   ///
   /// In en, this message translates to:
