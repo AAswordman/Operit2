@@ -162,6 +162,9 @@ pub fn bindApplicationChatHookBridges(
     super::ToolPkgXmlRenderBridge::ToolPkgXmlRenderBridge::register(runtime.clone());
     super::ToolPkgMessageProcessingBridge::ToolPkgMessageProcessingBridge::register(runtime.clone());
     super::ToolPkgAiProviderRegistry::ToolPkgAiProviderRegistry::register(runtime.clone());
+    super::ToolPkgAppLifecycleHookBridge::ToolPkgAppLifecycleHookBridge::register(runtime.clone());
+    super::ToolPkgHostEventHookBridge::ToolPkgHostEventHookBridge::register(runtime.clone());
+    super::ToolPkgManifestExtensionBridge::ToolPkgManifestExtensionBridge::register(runtime.clone());
     let handler = runtime.tool_handler();
     let manager = runtime.package_manager();
     let syncRuntime = runtime.clone();
