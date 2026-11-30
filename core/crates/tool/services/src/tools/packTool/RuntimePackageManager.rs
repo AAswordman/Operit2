@@ -26,7 +26,6 @@ use crate::tools::packTool::ToolPkgComposeDslSession::ToolPkgComposeDslSession;
 use crate::tools::packTool::ToolPkgDesktopWidgetService::ToolPkgDesktopWidgetSnapshot;
 use operit_store::ExtensionStore::{ExtensionRecord, ExtensionStore};
 use operit_store::PreferencesDataStore::CoreNodeStateStore;
-use operit_store::RuntimeStorageHost::defaultRuntimeStorageHost;
 use operit_store::RuntimeFileSyncStore::RuntimeFileSyncStore;
 use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};
@@ -51,7 +50,7 @@ use crate::tools::ToolJsRuntime::{JsExecutionEngine, JsExecutionProvider};
 use crate::tools::ToolResultDataClasses::stringResultData;
 use crate::ConversationMarkupManager::ToolResult;
 use operit_host_api::{
-    HostEnvironmentDescriptor, HostManager::HostManager, HostPlatform,
+    HostEnvironmentDescriptor, HostManager::HostManager, HostPlatform, RuntimeStorageHost,
     TimeUtils::{currentLocalDateTime, currentTimeMillis},
 };
 use operit_plugin_sdk::javascript::{
@@ -405,6 +404,7 @@ pub struct RuntimePackageManager {
     context: Arc<HostManager>,
     toolHandler: crate::tools::AIToolHandler::AIToolHandler,
     mcpManager: MCPManager,
+    storageHost: Arc<dyn RuntimeStorageHost>,
 }
 
 impl RuntimePackageManager {
@@ -421,6 +421,10 @@ impl RuntimePackageManager {
                 jsExecutionProvider: runtimeDependencies.shared_js_execution_provider(),
             });
         let filesystem = Arc::new(context.vfs().expect("RuntimePackageManager requires VFS"));
+        let storageHost = context
+            .runtimeStorageHost
+            .clone()
+            .expect("RuntimePackageManager requires the runtime storage host");
         let mut manager = Self {
             pluginPackageManager: PluginPackageManager::new(
                 toolPkgExecutionEngineFactory.clone(),
@@ -447,7 +451,7 @@ impl RuntimePackageManager {
             toolPkgExecutionEngineFactory,
             composeDslSessions: Arc::new(Mutex::new(BTreeMap::new())),
             dataStore: CoreNodeStateStore::newWithStorage(
-                defaultRuntimeStorageHost(),
+                storageHost.clone(),
                 "runtime/extensions/device/manager.preferences.json",
             )
             .withSchema(3, |version, preferences| match version {
@@ -463,6 +467,7 @@ impl RuntimePackageManager {
             mcpManager: MCPManager::getInstance(context.clone()),
             context: Arc::new(context),
             toolHandler,
+            storageHost,
         };
         manager
     }
@@ -1085,7 +1090,8 @@ impl RuntimePackageManager {
             return self.generatePackageSystemPrompt(&selectedPackage);
         }
 
-        let skillManager = SkillManager::fromDefaultPaths(self.filesystem());
+        let skillManager =
+            SkillManager::fromDefaultPaths(self.filesystem(), self.storageHost.clone());
         if skillManager
             .getAvailableSkills()
             .contains_key(&normalizedPackageName)
@@ -1137,7 +1143,8 @@ impl RuntimePackageManager {
             };
         }
 
-        let skillManager = SkillManager::fromDefaultPaths(self.filesystem());
+        let skillManager =
+            SkillManager::fromDefaultPaths(self.filesystem(), self.storageHost.clone());
         if skillManager
             .getAvailableSkills()
             .contains_key(&normalizedPackageName)
@@ -3802,7 +3809,7 @@ impl RuntimePackageManager {
         bytes: &[u8],
     ) -> Result<(), String> {
         if target.scope == ToolPkgConfigScope::Space {
-            RuntimeFileSyncStore::new(defaultRuntimeStorageHost(), RUNTIME_SYNC_DIR_PATH)
+            RuntimeFileSyncStore::new(self.storageHost.clone(), RUNTIME_SYNC_DIR_PATH)
                 .writeBytes(&self.storePaths.runtime_storage_key(&target.archive)?, bytes)
         } else {
             self.filesystem.writeFileBytes(&vfsPathString(&target.archive), bytes)
@@ -3887,7 +3894,7 @@ impl RuntimePackageManager {
         if let Err(error) = self.writeLocalToolPkgArchive(target, archive) {
             errors.push(format!("restoring archive failed: {error}"));
         }
-        let storage = defaultRuntimeStorageHost();
+        let storage = self.storageHost.clone();
         let restored = if target.scope == ToolPkgConfigScope::Space {
             RuntimeFileSyncStore::new(storage.clone(), RUNTIME_SYNC_DIR_PATH)
                 .writeBytes(descriptorKey, descriptor)
@@ -3934,7 +3941,7 @@ impl RuntimePackageManager {
         target: LocalToolPkgUpdateTarget,
         prepared: &PreparedToolPkgImport,
     ) -> Result<ExternalPackageImportResult, String> {
-        let storage = defaultRuntimeStorageHost();
+        let storage = self.storageHost.clone();
         let descriptorKey = operit_store::ExtensionStore::recordPath(
             "package", &target.record.id, &target.record.scope,
         )?;

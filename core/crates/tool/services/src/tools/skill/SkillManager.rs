@@ -18,6 +18,7 @@ const QUICK_PLUGIN_CREATOR_SKILL_NAME: &str = "PackageBuilder";
 pub struct SkillManager {
     paths: RuntimeStorePaths,
     filesystem: Arc<VisualFileSystem>,
+    storageHost: Arc<dyn operit_host_api::RuntimeStorageHost>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -29,15 +30,23 @@ pub struct BundledExternalSkillCandidate {
 impl SkillManager {
     /// Creates a skill manager using the default runtime store paths.
     #[allow(non_snake_case)]
-    pub fn fromDefaultPaths(filesystem: Arc<VisualFileSystem>) -> Self {
-        Self::new(RuntimeStorePaths::default(), filesystem)
+    pub fn fromDefaultPaths(
+        filesystem: Arc<VisualFileSystem>,
+        storageHost: Arc<dyn operit_host_api::RuntimeStorageHost>,
+    ) -> Self {
+        Self::new(RuntimeStorePaths::default(), filesystem, storageHost)
     }
 
     /// Creates a skill manager rooted at explicit runtime store paths.
-    pub fn new(paths: RuntimeStorePaths, filesystem: Arc<VisualFileSystem>) -> Self {
+    pub fn new(
+        paths: RuntimeStorePaths,
+        filesystem: Arc<VisualFileSystem>,
+        storageHost: Arc<dyn operit_host_api::RuntimeStorageHost>,
+    ) -> Self {
         Self {
             paths,
             filesystem,
+            storageHost,
         }
     }
 
@@ -390,7 +399,7 @@ impl SkillManager {
             .is_some_and(|record| record.scope == "space")
         {
             operit_store::RuntimeFileSyncStore::RuntimeFileSyncStore::new(
-                operit_store::RuntimeStorageHost::defaultRuntimeStorageHost(),
+                self.storageHost.clone(),
                 operit_util::RuntimeStorageLayout::RUNTIME_SYNC_DIR_PATH,
             )
             .trackChanges(&[self.paths.runtime_storage_key(&skillRoot)?], install)

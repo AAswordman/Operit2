@@ -32,10 +32,11 @@ impl Fixture {
         setDefaultRuntimeSqliteHost(storage.clone());
         let context = HostManager {
             fileSystemHost: Some(Arc::new(PosixFileSystemHost::new())),
-            runtimeStorageHost: Some(storage),
+            runtimeStorageHost: Some(storage.clone()),
             ..Default::default()
         };
-        let manager = SkillManager::fromDefaultPaths(Arc::new(context.vfs().unwrap()));
+        let manager =
+            SkillManager::fromDefaultPaths(Arc::new(context.vfs().unwrap()), storage);
         Self {
             manager,
             root,
