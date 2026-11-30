@@ -52,8 +52,8 @@ fn parse_ai_permission_mode_arg(value: Option<&str>) -> Result<AiPermissionMode,
 /// Prints approval command usage.
 fn print_approval_usage(output: &mut CoreCommandOutput) {
     let lines = vec![
-        "operit2-cli approval status",
-        "operit2-cli approval <read-only|workspace-write|full>",
+        "operit2 approval status",
+        "operit2 approval <read-only|workspace-write|full>",
     ];
     for line in &lines {
         output.push_stdout_line(line);

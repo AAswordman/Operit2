@@ -20,6 +20,21 @@ include hashes in the existing build manifest.
 
 ## Entry points
 
+The standalone CLI executable and installed command remain `operit2` (`operit`
+is also installed). Linux and Windows App bundles include a small native console
+launcher named `operit2-cli`. It loads the existing Flutter bridge library's
+`operit_desktop_cli_main` export; it does not link another Core or start Flutter.
+Desktop runners forward headless subcommands to this launcher. CMake builds the
+bridge with `desktop-cli`, which links the shared CLI library without embedding
+another copy of plugin assets. The CLI uses `data/flutter_assets` in the App.
+
+`operit2 cli install` from the desktop distribution installs the small launcher
+as `operit2` and `operit`, with a matching `.runtime` file binding each command to
+the App directory. No Core DLL or resource tree is copied. These commands depend
+on that App installation; update it through the desktop settings. Moving the App
+requires reinstalling the command bindings. Standalone CLI archives remain
+self-contained, keep the `operit2` name, and retain their own update mechanism.
+
 - `build_flutter_<platform>.py`: Flutter builds for Android, iOS, Linux, macOS,
   OpenHarmony, and Windows.
 - `build_cli_<platform>.py`: CLI builds for Linux, macOS, and Windows.

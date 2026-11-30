@@ -175,7 +175,7 @@ impl OwnerGuard {
                     .unwrap_or_default();
                 return Err(format!(
                     "another Core owner is already running for identity '{}'{detail}; \
-                     stop it with 'operit2-cli gateway stop' or close its terminal interface",
+                     stop it with 'operit2 gateway stop' or close its terminal interface",
                     paths.identity_name
                 ));
             }
@@ -871,7 +871,7 @@ pub(crate) async fn try_run_cli_command(args: &[String], json: bool) -> Option<R
             if owner_lock_held(&paths) {
                 return Some(Err(format!(
                     "a Core owner is starting or unresponsive for identity '{}'; retry shortly \
-                     or run 'operit2-cli gateway status'",
+                     or run 'operit2 gateway status'",
                     paths.identity_name
                 )));
             }
@@ -1111,7 +1111,7 @@ async fn query_status_at(paths: &GatewayPaths) -> Result<Option<GatewayStatus>, 
     }
 }
 
-/// Root entry point for `operit2-cli gateway ...`.
+/// Root entry point for `operit2 gateway ...`.
 pub(crate) async fn run(args: &[String]) -> Result<(), String> {
     match args.first().map(String::as_str) {
         Some("run") => run_foreground(&args[1..]).await,
@@ -1126,25 +1126,25 @@ pub(crate) async fn run(args: &[String]) -> Result<(), String> {
             Ok(())
         }
         Some(other) => Err(format!(
-            "unknown gateway command: {other}; run 'operit2-cli gateway help'"
+            "unknown gateway command: {other}; run 'operit2 gateway help'"
         )),
     }
 }
 
-/// Deprecated `operit2-cli daemon ...` alias; forwards to the gateway verbs.
+/// Deprecated `operit2 daemon ...` alias; forwards to the gateway verbs.
 pub(crate) async fn run_deprecated(args: &[String]) -> Result<(), String> {
     let verb = args.first().map(String::as_str).unwrap_or("help");
-    eprintln!("warning: 'operit2-cli daemon {verb}' is deprecated; use 'operit2-cli gateway {verb}'");
+    eprintln!("warning: 'operit2 daemon {verb}' is deprecated; use 'operit2 gateway {verb}'");
     run(args).await
 }
 
 /// Prints the supported gateway commands.
 fn print_usage() {
-    println!("operit2-cli gateway run [--no-listen] [--link-listen <transport>[,<transport>...]] [--link-join <node-id>]");
-    println!("operit2-cli gateway start [--no-listen] [--link-listen <transport>[,<transport>...]] [--link-join <node-id>]");
-    println!("operit2-cli gateway restart [--no-listen] [--link-listen <transport>[,<transport>...]] [--link-join <node-id>]");
-    println!("operit2-cli gateway status [--json]");
-    println!("operit2-cli gateway stop [--json]");
+    println!("operit2 gateway run [--no-listen] [--link-listen <transport>[,<transport>...]] [--link-join <node-id>]");
+    println!("operit2 gateway start [--no-listen] [--link-listen <transport>[,<transport>...]] [--link-join <node-id>]");
+    println!("operit2 gateway restart [--no-listen] [--link-listen <transport>[,<transport>...]] [--link-join <node-id>]");
+    println!("operit2 gateway status [--json]");
+    println!("operit2 gateway stop [--json]");
     println!();
     println!("run      Run in the foreground (use this under systemd).");
     println!("start    Spawn a detached gateway and wait until it is ready.");
@@ -1152,8 +1152,8 @@ fn print_usage() {
     println!("status   Show the current Core owner (gateway or TUI).");
     println!("stop     Ask a running gateway to shut down.");
     println!();
-    println!("Routed `operit2-cli cli ...` commands use the owner's control channel.");
-    println!("'operit2-cli daemon ...' is a deprecated alias for 'operit2-cli gateway ...'.");
+    println!("Routed `operit2 cli ...` commands use the owner's control channel.");
+    println!("'operit2 daemon ...' is a deprecated alias for 'operit2 gateway ...'.");
 }
 
 /// Stops the running owner (if any) and starts a fresh detached gateway.
@@ -1199,14 +1199,14 @@ impl RunOptions {
                 "--link-join" => {
                     index += 1;
                     let node = args.get(index).ok_or_else(|| {
-                        "usage: operit2-cli gateway run --link-join <node-id>".to_string()
+                        "usage: operit2 gateway run --link-join <node-id>".to_string()
                     })?;
                     options.join_nodes.push(node.clone());
                     index += 1;
                 }
                 "--link-listen" => {
                     let value = args.get(index + 1).ok_or_else(|| {
-                        "usage: operit2-cli gateway run [--no-listen] --link-listen <http|ws|tcp|serial|bluetooth>[,<transport>...]".to_string()
+                        "usage: operit2 gateway run [--no-listen] --link-listen <http|ws|tcp|serial|bluetooth>[,<transport>...]".to_string()
                     })?;
                     for spelling in value.split(',') {
                         let transport = parse_transport(spelling.trim())?;

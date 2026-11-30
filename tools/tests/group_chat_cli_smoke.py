@@ -104,7 +104,7 @@ class GroupModelFixture:
 def main():
     """Run multiple submissions in one actual CLI process and preserve all verification artifacts."""
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--binary", type=Path, default=Path(__file__).resolve().parents[2] / "apps/cli/target/debug/operit2-cli.exe")
+    parser.add_argument("--binary", type=Path, default=Path(__file__).resolve().parents[2] / "apps/cli/target/debug/operit2.exe")
     parser.add_argument("--submissions", type=int, default=3)
     parser.add_argument("--rounds", type=int, choices=range(1, 6), default=2)
     parser.add_argument("--diff-lines", type=int, default=25000)

@@ -49,6 +49,10 @@ target_link_libraries(${BINARY_NAME} PRIVATE "gdiplus.lib" "dbghelp.lib")
 target_include_directories(${BINARY_NAME} PRIVATE "${CMAKE_SOURCE_DIR}")
 
 set(OPERIT_REPO_ROOT "${CMAKE_CURRENT_SOURCE_DIR}/../../../../../")
+add_subdirectory("${OPERIT_REPO_ROOT}/hosts/desktop-cli-launcher"
+  "${CMAKE_CURRENT_BINARY_DIR}/desktop-cli-launcher")
+set_target_properties(operit2-cli PROPERTIES
+  RUNTIME_OUTPUT_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/$<CONFIG>")
 set(OPERIT_PLUGIN_SYNC_PYTHON "${OPERIT_REPO_ROOT}/.venv/Scripts/python.exe")
 set(OPERIT_PLUGIN_SYNC_SCRIPT "${OPERIT_REPO_ROOT}/plugins/tools/sync_plugin_packages.py")
 set(OPERIT_FLUTTER_BRIDGE_CRATE "${CMAKE_CURRENT_SOURCE_DIR}/../../../native/operit-flutter-bridge")
@@ -127,14 +131,19 @@ add_custom_target(sync_operit_plugins DEPENDS "${OPERIT_PLUGIN_SYNC_STAMP}")
 # inputs and the copied DLL instead, so Dart-only edits skip this whole step.
 set(OPERIT_NATIVE_SOURCE_ROOTS
   "${OPERIT_FLUTTER_BRIDGE_CRATE}/src"
+  "${OPERIT_REPO_ROOT}/apps/cli/src"
   "${OPERIT_REPO_ROOT}/core/crates"
   "${OPERIT_REPO_ROOT}/core/vendor"
   "${OPERIT_REPO_ROOT}/hosts"
 )
 set(OPERIT_NATIVE_INPUTS)
+list(APPEND OPERIT_NATIVE_INPUTS
+  "${OPERIT_REPO_ROOT}/apps/cli/Cargo.toml"
+  "${OPERIT_REPO_ROOT}/apps/cli/build.rs")
 foreach(OPERIT_NATIVE_SOURCE_ROOT IN LISTS OPERIT_NATIVE_SOURCE_ROOTS)
   file(GLOB_RECURSE OPERIT_NATIVE_SOURCE_FILES CONFIGURE_DEPENDS
     "${OPERIT_NATIVE_SOURCE_ROOT}/*.rs"
+    "${OPERIT_NATIVE_SOURCE_ROOT}/*.kv"
     "${OPERIT_NATIVE_SOURCE_ROOT}/*.toml"
     "${OPERIT_NATIVE_SOURCE_ROOT}/*.lock"
     "${OPERIT_NATIVE_SOURCE_ROOT}/*.c"
@@ -207,6 +216,7 @@ add_custom_target(operit_flutter_bridge
 )
 add_dependencies(operit_flutter_bridge sync_operit_plugins)
 add_dependencies(${BINARY_NAME} operit_flutter_bridge)
+add_dependencies(operit2-cli operit_flutter_bridge)
 
 # Run the Flutter tool portions of the build. This must not be removed.
 # Rust's build script generates the Dart proxy contract consumed by assembly.

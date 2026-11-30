@@ -19,22 +19,22 @@ pub async fn run_tool_command(
         "list" => {
             let scope = args
                 .get(1)
-                .ok_or_else(|| "usage: operit2-cli tool list <public|internal|all>".to_string())?;
+                .ok_or_else(|| "usage: operit2 tool list <public|internal|all>".to_string())?;
             list_tools(&application.toolHandler, scope, output)
         }
         "show" => {
             let tool_name = args
                 .get(1)
-                .ok_or_else(|| "usage: operit2-cli tool show <tool-name>".to_string())?;
+                .ok_or_else(|| "usage: operit2 tool show <tool-name>".to_string())?;
             show_tool(&application.toolHandler, tool_name, output)
         }
         "exec" => {
             let tool_name = args
                 .get(1)
-                .ok_or_else(|| "usage: operit2-cli tool exec <tool-name> <params-json>".to_string())?;
+                .ok_or_else(|| "usage: operit2 tool exec <tool-name> <params-json>".to_string())?;
             let params_json = args
                 .get(2)
-                .ok_or_else(|| "usage: operit2-cli tool exec <tool-name> <params-json>".to_string())?;
+                .ok_or_else(|| "usage: operit2 tool exec <tool-name> <params-json>".to_string())?;
             exec_tool(
                 application.toolHandler.clone(),
                 tool_name,
@@ -59,7 +59,7 @@ fn list_tools(
         "public" => handler.getPublicToolNames(),
         "internal" => handler.getInternalToolNames(),
         "all" => handler.getAllToolNames(),
-        _ => return Err("usage: operit2-cli tool list <public|internal|all>".to_string()),
+        _ => return Err("usage: operit2 tool list <public|internal|all>".to_string()),
     };
     let mut items = Vec::new();
     output.push_stdout_line(format!("Tools ({scope}): {}", names.len()));
@@ -145,9 +145,9 @@ fn print_tool_execution_result(
 /// Prints tool command usage.
 fn print_tool_usage(output: &mut CoreCommandOutput) {
     let lines = vec![
-        "operit2-cli tool list <public|internal|all>",
-        "operit2-cli tool show <tool-name>",
-        "operit2-cli tool exec <tool-name> <params-json>",
+        "operit2 tool list <public|internal|all>",
+        "operit2 tool show <tool-name>",
+        "operit2 tool exec <tool-name> <params-json>",
     ];
     for line in &lines {
         output.push_stdout_line(line);

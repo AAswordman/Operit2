@@ -176,7 +176,7 @@ pub async fn run_model_command(
         }
         "provider-show" => {
             let providerId =
-                requiredArg(args, 1, "usage: operit2-cli model provider-show <provider-id>")?;
+                requiredArg(args, 1, "usage: operit2 model provider-show <provider-id>")?;
             let provider = command
                 .modelManager()
                 .getProviderProfile(providerId)
@@ -188,19 +188,19 @@ pub async fn run_model_command(
             let name = requiredArg(
                 args,
                 1,
-                "usage: operit2-cli model provider-create <name> <provider-type-id> <endpoint>",
+                "usage: operit2 model provider-create <name> <provider-type-id> <endpoint>",
             )?
             .to_string();
             let providerTypeId = requiredArg(
                 args,
                 2,
-                "usage: operit2-cli model provider-create <name> <provider-type-id> <endpoint>",
+                "usage: operit2 model provider-create <name> <provider-type-id> <endpoint>",
             )?
             .to_string();
             let endpoint = requiredArg(
                 args,
                 3,
-                "usage: operit2-cli model provider-create <name> <provider-type-id> <endpoint>",
+                "usage: operit2 model provider-create <name> <provider-type-id> <endpoint>",
             )?
             .to_string();
             let providerId = command
@@ -219,12 +219,12 @@ pub async fn run_model_command(
             let providerId = requiredArg(
                 args,
                 1,
-                "usage: operit2-cli model provider-set-key <provider-id> <api-key>",
+                "usage: operit2 model provider-set-key <provider-id> <api-key>",
             )?;
             let apiKey = requiredArg(
                 args,
                 2,
-                "usage: operit2-cli model provider-set-key <provider-id> <api-key>",
+                "usage: operit2 model provider-set-key <provider-id> <api-key>",
             )?
             .to_string();
             let apiKeyLength = apiKey.len();
@@ -248,12 +248,12 @@ pub async fn run_model_command(
             let providerId = requiredArg(
                 args,
                 1,
-                "usage: operit2-cli model provider-set-endpoint <provider-id> <endpoint>",
+                "usage: operit2 model provider-set-endpoint <provider-id> <endpoint>",
             )?;
             let endpoint = requiredArg(
                 args,
                 2,
-                "usage: operit2-cli model provider-set-endpoint <provider-id> <endpoint>",
+                "usage: operit2 model provider-set-endpoint <provider-id> <endpoint>",
             )?
             .to_string();
             let manager = command.modelManager();
@@ -274,7 +274,7 @@ pub async fn run_model_command(
         }
         "provider-model-available-list" => {
             let usage =
-                "usage: operit2-cli model provider-model-available-list <provider-id> [fetched|all]";
+                "usage: operit2 model provider-model-available-list <provider-id> [fetched|all]";
             let providerId = requiredArg(args, 1, usage)?;
             let includeHistory = match args.get(2).map(String::as_str) {
                 None | Some("fetched") => false,
@@ -320,12 +320,12 @@ pub async fn run_model_command(
             let providerId = requiredArg(
                 args,
                 1,
-                "usage: operit2-cli model provider-model-add <provider-id> <model-id>",
+                "usage: operit2 model provider-model-add <provider-id> <model-id>",
             )?;
             let modelId = requiredArg(
                 args,
                 2,
-                "usage: operit2-cli model provider-model-add <provider-id> <model-id>",
+                "usage: operit2 model provider-model-add <provider-id> <model-id>",
             )?;
             let modelId = command.modelManager()
                 .createProviderModel(providerId, modelId.to_string())
@@ -341,12 +341,12 @@ pub async fn run_model_command(
             let providerId = requiredArg(
                 args,
                 1,
-                "usage: operit2-cli model provider-model-create <provider-id> <model-id>",
+                "usage: operit2 model provider-model-create <provider-id> <model-id>",
             )?;
             let modelId = requiredArg(
                 args,
                 2,
-                "usage: operit2-cli model provider-model-create <provider-id> <model-id>",
+                "usage: operit2 model provider-model-create <provider-id> <model-id>",
             )?
             .to_string();
             let modelId = command
@@ -364,7 +364,7 @@ pub async fn run_model_command(
             let providerId = requiredArg(
                 args,
                 1,
-                "usage: operit2-cli model provider-model-sync <provider-id>",
+                "usage: operit2 model provider-model-sync <provider-id>",
             )?;
             let result = command
                 .modelManager()
@@ -445,10 +445,10 @@ pub async fn run_model_command(
         }
         "use" => {
             let providerId =
-                requiredArg(args, 1, "usage: operit2-cli model use <provider-id> <model-id>")?
+                requiredArg(args, 1, "usage: operit2 model use <provider-id> <model-id>")?
                     .to_string();
             let modelId =
-                requiredArg(args, 2, "usage: operit2-cli model use <provider-id> <model-id>")?
+                requiredArg(args, 2, "usage: operit2 model use <provider-id> <model-id>")?
                     .to_string();
             command
                 .functionalManager()
@@ -488,17 +488,17 @@ pub async fn run_model_command(
             let providerId = requiredArg(
                 args,
                 1,
-                "usage: operit2-cli model parameters <provider-id> <model-id> <parameters-json>",
+                "usage: operit2 model parameters <provider-id> <model-id> <parameters-json>",
             )?;
             let modelId = requiredArg(
                 args,
                 2,
-                "usage: operit2-cli model parameters <provider-id> <model-id> <parameters-json>",
+                "usage: operit2 model parameters <provider-id> <model-id> <parameters-json>",
             )?;
             let parametersJson = requiredArg(
                 args,
                 3,
-                "usage: operit2-cli model parameters <provider-id> <model-id> <parameters-json>",
+                "usage: operit2 model parameters <provider-id> <model-id> <parameters-json>",
             )?;
             let parameters = serde_json::from_str::<Vec<ModelParameter<serde_json::Value>>>(
                 &crate::commands::util::read_content_arg(&context, parametersJson)?,
@@ -520,17 +520,17 @@ pub async fn run_model_command(
             let providerId = requiredArg(
                 args,
                 1,
-                "usage: operit2-cli model builtin-tools <provider-id> <model-id> <builtin-tools-json>",
+                "usage: operit2 model builtin-tools <provider-id> <model-id> <builtin-tools-json>",
             )?;
             let modelId = requiredArg(
                 args,
                 2,
-                "usage: operit2-cli model builtin-tools <provider-id> <model-id> <builtin-tools-json>",
+                "usage: operit2 model builtin-tools <provider-id> <model-id> <builtin-tools-json>",
             )?;
             let builtinToolsJson = requiredArg(
                 args,
                 3,
-                "usage: operit2-cli model builtin-tools <provider-id> <model-id> <builtin-tools-json>",
+                "usage: operit2 model builtin-tools <provider-id> <model-id> <builtin-tools-json>",
             )?;
             let builtinTools = serde_json::from_str::<Vec<ModelBuiltinTool>>(
                 &crate::commands::util::read_content_arg(&context, builtinToolsJson)?,
@@ -572,16 +572,16 @@ pub async fn run_model_command(
             let providerId = requiredArg(
                 args,
                 1,
-                "usage: operit2-cli model context-set <provider-id> <model-id> <max-context-length>",
+                "usage: operit2 model context-set <provider-id> <model-id> <max-context-length>",
             )?;
             let modelId = requiredArg(
                 args,
                 2,
-                "usage: operit2-cli model context-set <provider-id> <model-id> <max-context-length>",
+                "usage: operit2 model context-set <provider-id> <model-id> <max-context-length>",
             )?;
             let maxContextKiloTokens = parse_f32_arg(
                 args.get(3),
-                "usage: operit2-cli model context-set <provider-id> <model-id> <max-context-length>",
+                "usage: operit2 model context-set <provider-id> <model-id> <max-context-length>",
             )?;
             let context = ModelContextSpec {
                 maxContextTokens: ModelContextSpec::from_kilo_tokens(f64::from(
@@ -624,12 +624,12 @@ pub async fn run_model_command(
         }
         "summary-set" => {
             if args.len() != 5 {
-                return Err("usage: operit2-cli model summary-set <provider-id> <model-id> <enable-summary> <summary-token-threshold>".to_string());
+                return Err("usage: operit2 model summary-set <provider-id> <model-id> <enable-summary> <summary-token-threshold>".to_string());
             }
-            let providerId = requiredArg(args, 1, "usage: operit2-cli model summary-set <provider-id> <model-id> <enable-summary> <summary-token-threshold>")?;
-            let modelId = requiredArg(args, 2, "usage: operit2-cli model summary-set <provider-id> <model-id> <enable-summary> <summary-token-threshold>")?;
-            let enableSummary = parse_bool_arg(args.get(3), "usage: operit2-cli model summary-set <provider-id> <model-id> <enable-summary> <summary-token-threshold>")?;
-            let summaryTokenThreshold = parse_f32_arg(args.get(4), "usage: operit2-cli model summary-set <provider-id> <model-id> <enable-summary> <summary-token-threshold>")?;
+            let providerId = requiredArg(args, 1, "usage: operit2 model summary-set <provider-id> <model-id> <enable-summary> <summary-token-threshold>")?;
+            let modelId = requiredArg(args, 2, "usage: operit2 model summary-set <provider-id> <model-id> <enable-summary> <summary-token-threshold>")?;
+            let enableSummary = parse_bool_arg(args.get(3), "usage: operit2 model summary-set <provider-id> <model-id> <enable-summary> <summary-token-threshold>")?;
+            let summaryTokenThreshold = parse_f32_arg(args.get(4), "usage: operit2 model summary-set <provider-id> <model-id> <enable-summary> <summary-token-threshold>")?;
             let summary = ModelSummarySettings {
                 enableSummary,
                 summaryTokenThreshold,
@@ -649,7 +649,7 @@ pub async fn run_model_command(
             }));
         }
         "thinking" => {
-            let usage = "usage: operit2-cli model thinking <provider-id> <model-id> [off|enabled|minimal|low|medium|high|xhigh|max]";
+            let usage = "usage: operit2 model thinking <provider-id> <model-id> [off|enabled|minimal|low|medium|high|xhigh|max]";
             let providerId = requiredArg(args, 1, usage)?;
             let modelId = requiredArg(args, 2, usage)?;
             let manager = command.modelManager();
@@ -705,7 +705,7 @@ pub async fn run_model_command(
             let functionType = parseFunctionType(requiredArg(
                 args,
                 1,
-                "usage: operit2-cli model function-show <function-type>",
+                "usage: operit2 model function-show <function-type>",
             )?)?;
             let binding = command
                 .functionalManager()
@@ -723,18 +723,18 @@ pub async fn run_model_command(
             let functionType = parseFunctionType(requiredArg(
                 args,
                 1,
-                "usage: operit2-cli model function-set <function-type> <provider-id> <model-id>",
+                "usage: operit2 model function-set <function-type> <provider-id> <model-id>",
             )?)?;
             let providerId = requiredArg(
                 args,
                 2,
-                "usage: operit2-cli model function-set <function-type> <provider-id> <model-id>",
+                "usage: operit2 model function-set <function-type> <provider-id> <model-id>",
             )?
             .to_string();
             let modelId = requiredArg(
                 args,
                 3,
-                "usage: operit2-cli model function-set <function-type> <provider-id> <model-id>",
+                "usage: operit2 model function-set <function-type> <provider-id> <model-id>",
             )?
             .to_string();
             command
@@ -760,14 +760,14 @@ pub async fn run_model_command(
                     .functionalManager()
                     .setFunctionFollowChat(parseFunctionType(function)?),
                 [] => command.functionalManager().setAllFunctionsFollowChat(),
-                _ => return Err("usage: operit2-cli model function-follow-chat [function-type]".into()),
+                _ => return Err("usage: operit2 model function-follow-chat [function-type]".into()),
             }
             .map_err(|error| error.to_string())?;
             output.push_stdout_line("Function bindings now follow the chat model");
             output.setJsonStdout(json!({"followsChat": true, "functionType": args.get(1)}));
         }
         "spec-reset" | "provider-key-failures-clear" | "thinking-spec" | "profile-save" => {
-            let usage = "usage: operit2-cli model <spec-reset <provider> <model>|provider-key-failures-clear <provider>|thinking-spec <provider> <model> <json|null>|profile-save <provider> <profile-json|@vfs-file>>";
+            let usage = "usage: operit2 model <spec-reset <provider> <model>|provider-key-failures-clear <provider>|thinking-spec <provider> <model> <json|null>|profile-save <provider> <profile-json|@vfs-file>>";
             let provider = requiredArg(args, 1, usage)?;
             let manager = command.modelManager();
             let value = match args[0].as_str() {
@@ -1144,58 +1144,58 @@ fn function_binding_json(functionType: &FunctionType, binding: &FunctionModelBin
 /// Prints model command usage.
 fn print_model_usage(output: &mut CoreCommandOutput) {
     let lines = [
-        "operit2-cli model codex-login <browser|device>",
-        "operit2-cli model provider-type-list",
-        "operit2-cli model provider-list",
-        "operit2-cli model provider-show <provider-id>",
-        "operit2-cli model test <provider-id> <model-id>",
-        "operit2-cli model provider-test-key <provider-id> <key-id>",
-        "operit2-cli model codex-status",
-        "operit2-cli model codex-logout",
-        "operit2-cli model provider-create <name> <provider-type-id> <endpoint>",
-        "operit2-cli model provider-set-key <provider-id> <api-key>",
-        "operit2-cli model provider-save <provider-json|@vfs-file>",
-        "operit2-cli model provider-delete <provider-id>",
-        "operit2-cli model providers-export",
-        "operit2-cli model providers-import <providers-json|@vfs-file>",
-        "operit2-cli model delete <provider-id> <model-id>",
-        "operit2-cli model provider-set-endpoint <provider-id> <endpoint>",
-        "operit2-cli model provider-set <provider-id> <name|endpoint|api-key|custom-headers|multiple-api-keys|api-key-pool|request-limit|max-concurrent> <value|@vfs-file>",
-        "operit2-cli model provider-model-available-list <provider-id> [fetched|all]",
-        "operit2-cli model provider-model-add <provider-id> <provider-model-id>",
-        "operit2-cli model provider-model-create <provider-id> <provider-model-id>",
-        "operit2-cli model provider-model-sync <provider-id>",
-        "operit2-cli model catalog-status",
-        "operit2-cli model catalog-refresh",
-        "operit2-cli model list",
-        "operit2-cli model show [provider-id] [model-id]",
-        "operit2-cli model profile-show <provider-id> <model-id>",
-        "operit2-cli model profile-set <provider-id> <model-id> <pricing|context|capabilities|builtin-tools|request|thinking-spec|thinking-level|parameters|summary|local-runtime> <json|@vfs-file>",
-        "operit2-cli model capabilities-show <provider-id> <model-id>",
-        "operit2-cli model capabilities-set <provider-id> <model-id> <tool-call|direct-image|direct-audio|direct-video> <true|false|auto>",
-        "operit2-cli model request-show <provider-id> <model-id>",
-        "operit2-cli model request-set <provider-id> <model-id> <structured-tools|claude-1h-prompt-cache> <true|false|auto>",
-        "operit2-cli model use <provider-id> <model-id>",
-        "operit2-cli model params [provider-id] [model-id]",
-        "operit2-cli model parameters <provider-id> <model-id> <parameters-json>",
-        "operit2-cli model param-set <provider-id> <model-id> <parameter-id> <true|false> [value-json|@vfs-file]",
-        "operit2-cli model builtin-tools-show <provider-id> <model-id>",
-        "operit2-cli model builtin-tool-set <provider-id> <model-id> <WebSearch|CodeExecution|UrlContext> <true|false>",
-        "operit2-cli model builtin-tools <provider-id> <model-id> <builtin-tools-json>",
-        "operit2-cli model context-show [provider-id] [model-id]",
-        "operit2-cli model context-set <provider-id> <model-id> <max-context-length>",
-        "operit2-cli model summary-show [provider-id] [model-id]",
-        "operit2-cli model summary-set <provider-id> <model-id> <enable-summary> <summary-token-threshold>",
-        "operit2-cli model thinking <provider-id> <model-id> [off|enabled|minimal|low|medium|high|xhigh|max]",
-        "operit2-cli model function-list",
-        "operit2-cli model function-show <function-type>",
-        "operit2-cli model function-set <function-type> <provider-id> <model-id>",
-        "operit2-cli model function-reset [function-type]",
-        "operit2-cli model function-follow-chat [function-type]",
-        "operit2-cli model spec-reset <provider-id> <model-id>",
-        "operit2-cli model provider-key-failures-clear <provider-id>",
-        "operit2-cli model thinking-spec <provider-id> <model-id> <json|null|@vfs-file>",
-        "operit2-cli model profile-save <provider-id> <profile-json|@vfs-file>",
+        "operit2 model codex-login <browser|device>",
+        "operit2 model provider-type-list",
+        "operit2 model provider-list",
+        "operit2 model provider-show <provider-id>",
+        "operit2 model test <provider-id> <model-id>",
+        "operit2 model provider-test-key <provider-id> <key-id>",
+        "operit2 model codex-status",
+        "operit2 model codex-logout",
+        "operit2 model provider-create <name> <provider-type-id> <endpoint>",
+        "operit2 model provider-set-key <provider-id> <api-key>",
+        "operit2 model provider-save <provider-json|@vfs-file>",
+        "operit2 model provider-delete <provider-id>",
+        "operit2 model providers-export",
+        "operit2 model providers-import <providers-json|@vfs-file>",
+        "operit2 model delete <provider-id> <model-id>",
+        "operit2 model provider-set-endpoint <provider-id> <endpoint>",
+        "operit2 model provider-set <provider-id> <name|endpoint|api-key|custom-headers|multiple-api-keys|api-key-pool|request-limit|max-concurrent> <value|@vfs-file>",
+        "operit2 model provider-model-available-list <provider-id> [fetched|all]",
+        "operit2 model provider-model-add <provider-id> <provider-model-id>",
+        "operit2 model provider-model-create <provider-id> <provider-model-id>",
+        "operit2 model provider-model-sync <provider-id>",
+        "operit2 model catalog-status",
+        "operit2 model catalog-refresh",
+        "operit2 model list",
+        "operit2 model show [provider-id] [model-id]",
+        "operit2 model profile-show <provider-id> <model-id>",
+        "operit2 model profile-set <provider-id> <model-id> <pricing|context|capabilities|builtin-tools|request|thinking-spec|thinking-level|parameters|summary|local-runtime> <json|@vfs-file>",
+        "operit2 model capabilities-show <provider-id> <model-id>",
+        "operit2 model capabilities-set <provider-id> <model-id> <tool-call|direct-image|direct-audio|direct-video> <true|false|auto>",
+        "operit2 model request-show <provider-id> <model-id>",
+        "operit2 model request-set <provider-id> <model-id> <structured-tools|claude-1h-prompt-cache> <true|false|auto>",
+        "operit2 model use <provider-id> <model-id>",
+        "operit2 model params [provider-id] [model-id]",
+        "operit2 model parameters <provider-id> <model-id> <parameters-json>",
+        "operit2 model param-set <provider-id> <model-id> <parameter-id> <true|false> [value-json|@vfs-file]",
+        "operit2 model builtin-tools-show <provider-id> <model-id>",
+        "operit2 model builtin-tool-set <provider-id> <model-id> <WebSearch|CodeExecution|UrlContext> <true|false>",
+        "operit2 model builtin-tools <provider-id> <model-id> <builtin-tools-json>",
+        "operit2 model context-show [provider-id] [model-id]",
+        "operit2 model context-set <provider-id> <model-id> <max-context-length>",
+        "operit2 model summary-show [provider-id] [model-id]",
+        "operit2 model summary-set <provider-id> <model-id> <enable-summary> <summary-token-threshold>",
+        "operit2 model thinking <provider-id> <model-id> [off|enabled|minimal|low|medium|high|xhigh|max]",
+        "operit2 model function-list",
+        "operit2 model function-show <function-type>",
+        "operit2 model function-set <function-type> <provider-id> <model-id>",
+        "operit2 model function-reset [function-type]",
+        "operit2 model function-follow-chat [function-type]",
+        "operit2 model spec-reset <provider-id> <model-id>",
+        "operit2 model provider-key-failures-clear <provider-id>",
+        "operit2 model thinking-spec <provider-id> <model-id> <json|null|@vfs-file>",
+        "operit2 model profile-save <provider-id> <profile-json|@vfs-file>",
     ];
     for line in lines {
         output.push_stdout_line(line);

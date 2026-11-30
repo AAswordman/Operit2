@@ -167,17 +167,17 @@ Rust Core、平台 Host、节点连接、持久化同步和插件运行时已经
 
 ```powershell
 cargo check --manifest-path apps/cli/Cargo.toml
-cargo run --manifest-path apps/cli/Cargo.toml --bin operit2-cli -- --help
-cargo run --manifest-path apps/cli/Cargo.toml --bin operit2-cli -- cli version
-cargo run --manifest-path apps/cli/Cargo.toml --bin operit2-cli -- tui
+cargo run --manifest-path apps/cli/Cargo.toml --bin operit2 -- --help
+cargo run --manifest-path apps/cli/Cargo.toml --bin operit2 -- cli version
+cargo run --manifest-path apps/cli/Cargo.toml --bin operit2 -- tui
 ```
 
-没有参数时，`operit2-cli` 默认进入 TUI。更多入口可以通过以下命令查看：
+没有参数时，`operit2` 默认进入 TUI。更多入口可以通过以下命令查看：
 
 ```powershell
-cargo run --manifest-path apps/cli/Cargo.toml --bin operit2-cli -- cli
-cargo run --manifest-path apps/cli/Cargo.toml --bin operit2-cli -- cli link
-cargo run --manifest-path apps/cli/Cargo.toml --bin operit2-cli -- cli web open
+cargo run --manifest-path apps/cli/Cargo.toml --bin operit2 -- cli
+cargo run --manifest-path apps/cli/Cargo.toml --bin operit2 -- cli link
+cargo run --manifest-path apps/cli/Cargo.toml --bin operit2 -- cli web open
 ```
 
 ### Flutter App

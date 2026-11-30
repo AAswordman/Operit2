@@ -6,10 +6,11 @@ license = "MIT"
 publish = false
 
 [features]
-default = []
+default = ["embedded-plugin-assets"]
+embedded-plugin-assets = ["operit-runtime/embedded-plugin-assets"]
 
 [[bin]]
-name = "operit2-cli"
+name = "operit2"
 path = "src/main.rs"
 
 [dependencies]
@@ -39,7 +40,7 @@ operit-host-native-common = { path = "../../hosts/common/operit-host-native-comm
 operit-link = { path = "../../core/crates/foundation/link" }
 operit-model = { path = "../../core/crates/foundation/model" }
 operit-providers = { path = "../../core/crates/provider/services" }
-operit-runtime = { path = "../../core/crates/runtime/application", features = ["embedded-plugin-assets"] }
+operit-runtime = { path = "../../core/crates/runtime/application" }
 operit-store = { path = "../../core/crates/persistence/store" }
 operit-tools = { path = "../../core/crates/tool/services" }
 operit-util = { path = "../../core/crates/foundation/util" }

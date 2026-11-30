@@ -74,7 +74,7 @@ cargo build --manifest-path apps/cli/Cargo.toml
 python3 apps/cli/tests/workspace_sync_session.py --transport tcp
 python3 apps/cli/tests/workspace_sync_session.py --transport http
 python3 apps/cli/tests/workspace_sync_session.py --transport ws
-python3 apps/cli/tests/network_control_session.py --binary apps/cli/target/debug/operit2-cli --transport tcp
+python3 apps/cli/tests/network_control_session.py --binary apps/cli/target/debug/operit2 --transport tcp
 ```
 
 CLI 测试使用两套独立身份目录、真实进程与连接，检查首次加入时两端已有文件、配对隔离、二进制/空文件/中文路径、双向修改、重命名/删除、循环链接、双端退出后的修改及重启补同步。

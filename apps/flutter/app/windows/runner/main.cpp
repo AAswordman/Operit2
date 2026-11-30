@@ -230,7 +230,7 @@ bool ForwardHeadlessSubcommandToOperitCli(
     return false;
   }
   bool headless = false;
-  for (const char* subcommand : {"gateway", "tui", "cli", "daemon", "rescue"}) {
+  for (const char* subcommand : {"gateway", "tui", "cli", "daemon", "rescue", "install", "uninstall"}) {
     if (command_line_arguments.front() == subcommand) {
       headless = true;
       break;
@@ -244,21 +244,27 @@ bool ForwardHeadlessSubcommandToOperitCli(
       nullptr, executable_path.data(),
       static_cast<DWORD>(executable_path.size()));
   if (path_length == 0 || path_length == executable_path.size()) {
-    return false;
+    std::fprintf(stderr, "Cannot resolve the desktop CLI launcher path\n");
+    *exit_code = 1;
+    return true;
   }
   const std::filesystem::path cli_path =
       std::filesystem::path(executable_path.data()).parent_path() /
       L"operit2-cli.exe";
   std::wstring command_line = L"\"" + cli_path.wstring() + L"\"";
-  for (size_t index = 1; index < command_line_arguments.size(); ++index) {
+  for (size_t index = 0; index < command_line_arguments.size(); ++index) {
     command_line +=
         L" " + QuoteWindowsArgument(WideFromUtf8(command_line_arguments[index]));
   }
   STARTUPINFOW startup_info{};
   startup_info.cb = sizeof(startup_info);
+  startup_info.dwFlags = STARTF_USESTDHANDLES;
+  startup_info.hStdInput = ::GetStdHandle(STD_INPUT_HANDLE);
+  startup_info.hStdOutput = ::GetStdHandle(STD_OUTPUT_HANDLE);
+  startup_info.hStdError = ::GetStdHandle(STD_ERROR_HANDLE);
   PROCESS_INFORMATION process_information{};
   if (!::CreateProcessW(cli_path.c_str(), command_line.data(), nullptr, nullptr,
-                        FALSE, 0, nullptr, nullptr, &startup_info,
+                        TRUE, 0, nullptr, nullptr, &startup_info,
                         &process_information)) {
     std::fprintf(stderr, "operit2-cli.exe not found next to the Operit app\n");
     *exit_code = 127;

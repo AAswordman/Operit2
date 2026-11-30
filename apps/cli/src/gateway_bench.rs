@@ -188,7 +188,7 @@ impl BenchGateway {
             .ok()?
             .ancestors()
             .nth(2)
-            .map(|dir| dir.join("operit2-cli"))
+            .map(|dir| dir.join("operit2"))
             .filter(|path| path.is_file())?;
         let root = std::env::temp_dir().join(format!("operit-bench-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);

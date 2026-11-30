@@ -212,7 +212,7 @@ async fn read_link_input(prompt: &str) -> Result<String, String> {
 
 /// One terminal flow from device selection to six-digit confirmation.
 async fn run_link_pair(args: &[String]) -> Result<(), String> {
-    if args.len() > 1 { return Err("usage: operit2-cli cli link pair [device-name|connection-code]".into()); }
+    if args.len() > 1 { return Err("usage: operit2 cli link pair [device-name|connection-code]".into()); }
     if cli_json_mode() || !io::stdin().is_terminal() {
         return Err("link pair needs an interactive terminal; scripts can use link session with pair and confirm".into());
     }
@@ -274,7 +274,7 @@ async fn run_link_pair(args: &[String]) -> Result<(), String> {
         match confirmation {
             Ok(peer) => {
                 println!("Paired with {}", peer.displayName);
-                println!("To request Space membership: operit2-cli cli link space join \"{}\"", peer.displayName);
+                println!("To request Space membership: operit2 cli link space join \"{}\"", peer.displayName);
                 Ok(())
             }
             Err(error) => {
@@ -676,7 +676,7 @@ async fn run_link_edge_call_command(args: &[String]) -> Result<(), String> {
 }
 
 async fn execute_link_edge_call_command(coreApplication: &LinkCommandContext, args: &[String]) -> Result<(), String> {
-    const USAGE: &str = "usage: operit2-cli cli link edge-call <device> <edge-target> <method> [json-args]";
+    const USAGE: &str = "usage: operit2 cli link edge-call <device> <edge-target> <method> [json-args]";
     if !(3..=4).contains(&args.len()) || !args[1].starts_with("edge.") || args[1] == "edge.plugins"
         || args[1].chars().any(char::is_whitespace) || args[2].is_empty() || args[2].chars().any(char::is_whitespace) {
         return Err(USAGE.into());
@@ -750,7 +750,7 @@ async fn run_link_doctor_command(args: &[String]) -> Result<(), String> {
 fn execute_link_doctor_command(context: &LinkCommandContext, args: &[String]) -> Result<(), String> {
     let repair = args.iter().any(|arg| arg == "--repair");
     if args.iter().any(|arg| arg != "--repair") || args.len() > 1 {
-        return Err("usage: operit2-cli cli link doctor [--repair]".into());
+        return Err("usage: operit2 cli link doctor [--repair]".into());
     }
     let service = context.accessServices();
     let diagnosis = operit_node_runtime::SpaceDoctor::diagnose(&service, repair);
@@ -829,13 +829,13 @@ async fn execute_link_discover_command(context: &LinkCommandContext, args: &[Str
                 timeout_ms = args
                     .get(index)
                     .ok_or_else(|| {
-                        "usage: operit2-cli cli link discover [--timeout-ms <ms>]".to_string()
+                        "usage: operit2 cli link discover [--timeout-ms <ms>]".to_string()
                     })?
                     .parse::<u64>()
                     .map_err(|error| error.to_string())?;
             }
             _ => {
-                return Err("usage: operit2-cli cli link discover [--timeout-ms <ms>]".to_string());
+                return Err("usage: operit2 cli link discover [--timeout-ms <ms>]".to_string());
             }
         }
         index += 1;
@@ -1019,7 +1019,7 @@ async fn execute_link_space_command(coreApplication: &LinkCommandContext, args: 
             else { println!("Left device space; current space: {}", space.spaceName); }
             Ok(())
         }
-        _ => Err("usage: operit2-cli cli link space <show|topology|status <device-name>|rename <name>|join [device-name]|requests <incoming|outgoing>|refresh [space-name|number]|approve [device-name|number]|reject [device-name|number]|cancel [space-name|number]|preferences <node-id>|preference-set <node-id> <key> <JSON>|preference-delete <node-id> <key>|sync|disconnect <device-name>|admit <device-name>|remove <device-name>|leave>".to_string()),
+        _ => Err("usage: operit2 cli link space <show|topology|status <device-name>|rename <name>|join [device-name]|requests <incoming|outgoing>|refresh [space-name|number]|approve [device-name|number]|reject [device-name|number]|cancel [space-name|number]|preferences <node-id>|preference-set <node-id> <key> <JSON>|preference-delete <node-id> <key>|sync|disconnect <device-name>|admit <device-name>|remove <device-name>|leave>".to_string()),
     }
 }
 
@@ -1052,7 +1052,7 @@ async fn run_link_control_command(args: &[String]) -> Result<(), String> {
 
 /// Executes policy management on the owner's shared services.
 async fn execute_link_control_command(coreApplication: &LinkCommandContext, args: &[String]) -> Result<(), String> {
-    const USAGE: &str = "usage: operit2-cli cli link control <show|bootstrap|audit|identity|device|policy>";
+    const USAGE: &str = "usage: operit2 cli link control <show|bootstrap|audit|identity|device|policy>";
     let service = coreApplication.accessServices();
     match args.first().map(String::as_str) {
         Some("show") if args.len() == 1 => {
@@ -1116,7 +1116,7 @@ fn run_link_control_identity_command(
     coreApplication: &LinkCommandContext,
     args: &[String],
 ) -> Result<(), String> {
-    const USAGE: &str = "usage: operit2-cli cli link control identity <list|define <name> <all|audit|relay|storage|execute|view|manage-identities|assign-identity|approve|join>...|set <device-name> <identity-name>|clear <device-name>>";
+    const USAGE: &str = "usage: operit2 cli link control identity <list|define <name> <all|audit|relay|storage|execute|view|manage-identities|assign-identity|approve|join>...|set <device-name> <identity-name>|clear <device-name>>";
     match args {
         [command] if command == "list" => {
             let state = service.deviceSpaceControl()?;
@@ -1195,7 +1195,7 @@ async fn run_link_control_device_command(
     service: &operit_node_runtime::RuntimeRemoteLinkService::RuntimeRemoteLinkService,
     args: &[String],
 ) -> Result<(), String> {
-    const USAGE: &str = "usage: operit2-cli cli link control device <list|admit <device-name>|remove <device-name>|disconnect <device-name>>";
+    const USAGE: &str = "usage: operit2 cli link control device <list|admit <device-name>|remove <device-name>|disconnect <device-name>>";
     match args {
         [command] if command == "list" => {
             let topology = service.deviceSpaceTopology()?;
@@ -1235,7 +1235,7 @@ fn run_link_control_policy_command(
     service: &operit_node_runtime::RuntimeRemoteLinkService::RuntimeRemoteLinkService,
     args: &[String],
 ) -> Result<(), String> {
-    const USAGE: &str = "usage: operit2-cli cli link control policy <list|set <policy-name> <value>>";
+    const USAGE: &str = "usage: operit2 cli link control policy <list|set <policy-name> <value>>";
     match args {
         [command] if command == "list" => {
             let policies = service.deviceSpaceControl()?.policies;
@@ -1274,7 +1274,7 @@ async fn execute_link_stream_probe_command(coreApplication: &LinkCommandContext,
     let json_mode = cli_json_mode();
     let name = args
         .get(0)
-        .ok_or_else(|| "usage: operit2-cli cli link stream-probe <node-id>".to_string())?;
+        .ok_or_else(|| "usage: operit2 cli link stream-probe <node-id>".to_string())?;
     let peerNodeId = name.clone();
     let service = coreApplication.accessServices();
     let space = service.joinPairedDeviceSpace(name.clone()).await?;
@@ -1453,28 +1453,28 @@ fn find_core_stream_descriptor(value: &CoreValue) -> Option<CoreStreamDescriptor
 pub(crate) fn print_link_usage() {
     if cli_json_mode() {
         emit_cli_json(
-            serde_json::json!({ "usage": "operit2-cli cli link <discover|qr|pair|unpair|peers|prompts|listen|session|space|doctor|control|stream-probe|edge-call>" }),
+            serde_json::json!({ "usage": "operit2 cli link <discover|qr|pair|unpair|peers|prompts|listen|session|space|doctor|control|stream-probe|edge-call>" }),
         );
         return;
     }
-    println!("operit2-cli cli link pair [device-name|connection-code]  # discover, choose device, enter six-digit code");
-    println!("operit2-cli cli link discover [--timeout-ms <ms>]");
-    println!("operit2-cli cli link qr [http|ws|tcp] [--bind <host:port>] [--no-discovery]  # terminal QR; reuses gateway/TUI when running");
+    println!("operit2 cli link pair [device-name|connection-code]  # discover, choose device, enter six-digit code");
+    println!("operit2 cli link discover [--timeout-ms <ms>]");
+    println!("operit2 cli link qr [http|ws|tcp] [--bind <host:port>] [--no-discovery]  # terminal QR; reuses gateway/TUI when running");
     println!("  In a live link session: qr | pair [device-name|connection-code] | confirm <six-digit-code> | pair-cancel");
-    println!("operit2-cli cli link doctor [--repair]  # shared-Space health diagnosis and repair");
-    println!("operit2-cli cli link unpair [device-name|number] | peers | prompts");
-    println!("operit2-cli cli link listen <http|ws|tcp|serial|bluetooth> [--automatic-port|--fixed-port] [--bind <host:port>]");
-    println!("operit2-cli cli link space <show|topology|status <device-name>|rename <name>|join [device-name|number]|disconnect <device-name>|admit <device-name>|remove <device-name>|leave>");
-    println!("operit2-cli cli link space user-name <name>  # publish the current device's user name");
-    println!("operit2-cli cli link space requests <incoming|outgoing> | refresh [space-name|number] | cancel [space-name|number]");
-    println!("operit2-cli cli link space approve|reject [device-name|number] | sync  # a single pending request is selected automatically");
-    println!("operit2-cli cli link space preferences <node-id> | preference-set <node-id> <key> <JSON> | preference-delete <node-id> <key>");
-    println!("operit2-cli cli link session <http|ws|tcp> [--automatic-port|--fixed-port] [--bind <host:port>] [--no-discovery]  # live interactive management");
-    println!("operit2-cli cli link control <show|bootstrap|audit|identity|device|policy>");
+    println!("operit2 cli link doctor [--repair]  # shared-Space health diagnosis and repair");
+    println!("operit2 cli link unpair [device-name|number] | peers | prompts");
+    println!("operit2 cli link listen <http|ws|tcp|serial|bluetooth> [--automatic-port|--fixed-port] [--bind <host:port>]");
+    println!("operit2 cli link space <show|topology|status <device-name>|rename <name>|join [device-name|number]|disconnect <device-name>|admit <device-name>|remove <device-name>|leave>");
+    println!("operit2 cli link space user-name <name>  # publish the current device's user name");
+    println!("operit2 cli link space requests <incoming|outgoing> | refresh [space-name|number] | cancel [space-name|number]");
+    println!("operit2 cli link space approve|reject [device-name|number] | sync  # a single pending request is selected automatically");
+    println!("operit2 cli link space preferences <node-id> | preference-set <node-id> <key> <JSON> | preference-delete <node-id> <key>");
+    println!("operit2 cli link session <http|ws|tcp> [--automatic-port|--fixed-port] [--bind <host:port>] [--no-discovery]  # live interactive management");
+    println!("operit2 cli link control <show|bootstrap|audit|identity|device|policy>");
     println!("  identity list|define <name> <all|audit|relay|storage|execute|view|manage-identities|assign-identity|approve|join>...|set <device-name> <identity-name>|clear <device-name>");
     println!("  device list|admit <device-name>|remove <device-name>|disconnect <device-name>");
-    println!("operit2-cli cli link stream-probe <node-id>");
-    println!("operit2-cli cli link edge-call <device> <edge-target> <method> [json-args]");
+    println!("operit2 cli link stream-probe <node-id>");
+    println!("operit2 cli link edge-call <device> <edge-target> <method> [json-args]");
 }
 
 #[cfg(test)]

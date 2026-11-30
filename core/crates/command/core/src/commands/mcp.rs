@@ -27,7 +27,7 @@ pub async fn run_mcp_command(
         Some("list") => list_mcp_servers(context, output),
         Some("show") => show_mcp_server(
             context,
-            required_arg(args, 1, "operit2-cli mcp show <id>")?,
+            required_arg(args, 1, "operit2 mcp show <id>")?,
             output,
         ),
         Some("import") => import_mcp_config(context, args, output),
@@ -163,7 +163,7 @@ fn import_mcp_config(
     args: &[String],
     output: &mut CoreCommandOutput,
 ) -> Result<(), String> {
-    let configArg = required_arg(args, 1, "operit2-cli mcp import <json-or-@file>")?;
+    let configArg = required_arg(args, 1, "operit2 mcp import <json-or-@file>")?;
     let configJson = read_content_arg(&context, configArg)?;
     let count = mcp_local_server(&context).mergeConfigFromJson(&configJson)?;
     output.push_stdout_line(format!("MCP servers imported: {count}"));
@@ -187,7 +187,7 @@ fn remove_mcp_server(
     args: &[String],
     output: &mut CoreCommandOutput,
 ) -> Result<(), String> {
-    let id = required_arg(args, 1, "operit2-cli mcp remove <id>")?;
+    let id = required_arg(args, 1, "operit2 mcp remove <id>")?;
     mcp_local_server(&context).removeMCPServer(id)?;
     output.push_stdout_line(format!("MCP server removed: {id}"));
     output.setJsonStdout(serde_json::json!({"id": id, "removed": true}));
@@ -202,9 +202,9 @@ fn set_mcp_enabled(
     output: &mut CoreCommandOutput,
 ) -> Result<(), String> {
     let usage = if enabled {
-        "operit2-cli mcp enable <id>"
+        "operit2 mcp enable <id>"
     } else {
-        "operit2-cli mcp disable <id>"
+        "operit2 mcp disable <id>"
     };
     let id = required_arg(args, 1, usage)?;
     mcp_local_server(&context).setServerEnabled(id, enabled)?;
@@ -220,7 +220,7 @@ async fn start_mcp_server(
     output: &mut CoreCommandOutput,
 ) -> Result<(), String> {
     let context = application.hostManager.clone();
-    let id = required_arg(args, 1, "operit2-cli mcp start <id>")?;
+    let id = required_arg(args, 1, "operit2 mcp start <id>")?;
     require_mcp_server(&context, id)?;
     let timeoutSeconds = ApiPreferences::getInstance()
         .getMcpStartupTimeoutSeconds()
@@ -275,7 +275,7 @@ fn kill_mcp_server(
     output: &mut CoreCommandOutput,
 ) -> Result<(), String> {
     let context = application.hostManager.clone();
-    let id = required_arg(args, 1, "operit2-cli mcp kill <id>")?;
+    let id = required_arg(args, 1, "operit2 mcp kill <id>")?;
     require_mcp_server(&context, id)?;
 
     let bridgeResult = MCPBridge::getInstance(&context).unregisterMcpService(id);
@@ -310,7 +310,7 @@ fn print_mcp_tools(
     args: &[String],
     output: &mut CoreCommandOutput,
 ) -> Result<(), String> {
-    let id = required_arg(args, 1, "operit2-cli mcp tools <id>")?;
+    let id = required_arg(args, 1, "operit2 mcp tools <id>")?;
     let tools = mcp_local_server(&context)
         .getCachedTools(id)
         .ok_or_else(|| format!("MCP tools not cached: {id}"))?;
@@ -334,7 +334,7 @@ fn print_mcp_config(
     args: &[String],
     output: &mut CoreCommandOutput,
 ) -> Result<(), String> {
-    let id = required_arg(args, 1, "operit2-cli mcp config <id>")?;
+    let id = required_arg(args, 1, "operit2 mcp config <id>")?;
     require_mcp_server(&context, id)?;
     let config = mcp_local_server(&context).getPluginConfig(id);
     output.push_stdout_line(config.clone());
@@ -351,8 +351,8 @@ fn save_mcp_config(
     args: &[String],
     output: &mut CoreCommandOutput,
 ) -> Result<(), String> {
-    let id = required_arg(args, 1, "operit2-cli mcp config-set <id> <json-or-@file>")?;
-    let configArg = required_arg(args, 2, "operit2-cli mcp config-set <id> <json-or-@file>")?;
+    let id = required_arg(args, 1, "operit2 mcp config-set <id> <json-or-@file>")?;
+    let configArg = required_arg(args, 2, "operit2 mcp config-set <id> <json-or-@file>")?;
     let configJson = read_content_arg(&context, configArg)?;
     let saved = mcp_local_server(&context).savePluginConfig(id, &configJson)?;
     if !saved {
@@ -369,7 +369,7 @@ fn save_local_mcp_server(
     args: &[String],
     output: &mut CoreCommandOutput,
 ) -> Result<(), String> {
-    let usage = "operit2-cli mcp local-set <id> [--disabled true|false] [--env KEY=VALUE] [--approve TOOL] -- <command> [args...]";
+    let usage = "operit2 mcp local-set <id> [--disabled true|false] [--env KEY=VALUE] [--approve TOOL] -- <command> [args...]";
     let id = required_arg(args, 1, usage)?;
     let parsed = parse_local_set_args(&args[2..], usage)?;
     let command = parsed.command.clone();
@@ -406,7 +406,7 @@ fn install_mcp_from_github(
     output: &mut CoreCommandOutput,
 ) -> Result<(), String> {
     let context = application.hostManager.clone();
-    let usage = "operit2-cli mcp install-github <id> <repo-url> <name> <description-or-@file> <author> <version> [config-or-@file]";
+    let usage = "operit2 mcp install-github <id> <repo-url> <name> <description-or-@file> <author> <version> [config-or-@file]";
     let id = required_arg(args, 1, usage)?.to_string();
     let repoUrl = required_arg(args, 2, usage)?.to_string();
     let metadata = metadata_from_install_args(&context, args, usage)?;
@@ -444,7 +444,7 @@ fn install_mcp_from_zip(
     output: &mut CoreCommandOutput,
 ) -> Result<(), String> {
     let context = application.hostManager.clone();
-    let usage = "operit2-cli mcp install-zip <id> <zip-path> <name> <description-or-@file> <author> <version> [config-or-@file]";
+    let usage = "operit2 mcp install-zip <id> <zip-path> <name> <description-or-@file> <author> <version> [config-or-@file]";
     let id = required_arg(args, 1, usage)?.to_string();
     let zipPath = required_arg(args, 2, usage)?.to_string();
     let metadata = metadata_from_install_args(&context, args, usage)?;
@@ -481,7 +481,7 @@ fn print_mcp_metadata(
     args: &[String],
     output: &mut CoreCommandOutput,
 ) -> Result<(), String> {
-    let id = required_arg(args, 1, "operit2-cli mcp meta <id>")?;
+    let id = required_arg(args, 1, "operit2 mcp meta <id>")?;
     let metadata = mcp_local_server(&context)
         .getPluginMetadata(id)
         .ok_or_else(|| format!("MCP metadata not found: {id}"))?;
@@ -500,7 +500,7 @@ fn save_mcp_metadata(
     args: &[String],
     output: &mut CoreCommandOutput,
 ) -> Result<(), String> {
-    let usage = "operit2-cli mcp meta-set <id> <name> <description-or-@file> <author> <version>";
+    let usage = "operit2 mcp meta-set <id> <name> <description-or-@file> <author> <version>";
     let id = required_arg(args, 1, usage)?;
     require_mcp_server(&context, id)?;
     let name = required_arg(args, 2, usage)?.to_string();
@@ -527,7 +527,7 @@ async fn generate_mcp_description(
     output: &mut CoreCommandOutput,
 ) -> Result<(), String> {
     let context = application.hostManager.clone();
-    let id = required_arg(args, 1, "operit2-cli mcp describe <id>")?;
+    let id = required_arg(args, 1, "operit2 mcp describe <id>")?;
     let metadata = mcp_local_server(&context)
         .getPluginMetadata(id)
         .ok_or_else(|| format!("MCP metadata not found: {id}"))?;
@@ -760,25 +760,25 @@ fn mcp_local_server(context: &HostManager) -> MCPLocalServer {
 /// Prints MCP command usage.
 fn print_mcp_usage(output: &mut CoreCommandOutput) {
     let lines = vec![
-        "operit2-cli mcp dir",
-        "operit2-cli mcp list",
-        "operit2-cli mcp show <id>",
-        "operit2-cli mcp import <json-or-@file>",
-        "operit2-cli mcp export",
-        "operit2-cli mcp remove <id>",
-        "operit2-cli mcp enable <id>",
-        "operit2-cli mcp disable <id>",
-        "operit2-cli mcp start <id>",
-        "operit2-cli mcp kill <id>",
-        "operit2-cli mcp tools <id>",
-        "operit2-cli mcp config <id>",
-        "operit2-cli mcp config-set <id> <json-or-@file>",
-        "operit2-cli mcp local-set <id> [--disabled true|false] [--env KEY=VALUE] [--approve TOOL] -- <command> [args...]",
-        "operit2-cli mcp install-github <id> <repo-url> <name> <description-or-@file> <author> <version> [config-or-@file]",
-        "operit2-cli mcp install-zip <id> <zip-path> <name> <description-or-@file> <author> <version> [config-or-@file]",
-        "operit2-cli mcp meta <id>",
-        "operit2-cli mcp meta-set <id> <name> <description-or-@file> <author> <version>",
-        "operit2-cli mcp describe <id>",
+        "operit2 mcp dir",
+        "operit2 mcp list",
+        "operit2 mcp show <id>",
+        "operit2 mcp import <json-or-@file>",
+        "operit2 mcp export",
+        "operit2 mcp remove <id>",
+        "operit2 mcp enable <id>",
+        "operit2 mcp disable <id>",
+        "operit2 mcp start <id>",
+        "operit2 mcp kill <id>",
+        "operit2 mcp tools <id>",
+        "operit2 mcp config <id>",
+        "operit2 mcp config-set <id> <json-or-@file>",
+        "operit2 mcp local-set <id> [--disabled true|false] [--env KEY=VALUE] [--approve TOOL] -- <command> [args...]",
+        "operit2 mcp install-github <id> <repo-url> <name> <description-or-@file> <author> <version> [config-or-@file]",
+        "operit2 mcp install-zip <id> <zip-path> <name> <description-or-@file> <author> <version> [config-or-@file]",
+        "operit2 mcp meta <id>",
+        "operit2 mcp meta-set <id> <name> <description-or-@file> <author> <version>",
+        "operit2 mcp describe <id>",
     ];
     for line in &lines {
         output.push_stdout_line(line);

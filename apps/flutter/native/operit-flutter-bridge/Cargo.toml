@@ -10,6 +10,10 @@ crate-type = ["cdylib", "rlib"]
 
 [features]
 android-module-app = []
+desktop-cli = ["dep:operit-cli"]
+
+[target.'cfg(any(windows, all(target_os = "linux", not(target_env = "ohos"))))'.dependencies]
+operit-cli = { path = "../../../cli", default-features = false, optional = true }
 
 [dependencies]
 operit-vfs = { version = "0.1.0", path = "../../../../core/crates/foundation/vfs" }

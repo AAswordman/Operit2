@@ -43,7 +43,7 @@ pub fn run_host_command(
 /// exposed through core commands (see `run_host_command` and
 /// `core/CRATE_BOUNDARIES.md`).
 fn print_host_usage(output: &mut CoreCommandOutput) {
-    let lines = vec!["operit2-cli host show"];
+    let lines = vec!["operit2 host show"];
     for line in &lines {
         output.push_stdout_line(line);
     }

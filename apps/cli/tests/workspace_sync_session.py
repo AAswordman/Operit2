@@ -87,7 +87,7 @@ def exercise(a, b, transport):
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument('--transport', choices=['tcp', 'http', 'ws'], default='tcp')
-    parser.add_argument('--binary', type=Path, default=Path(__file__).resolve().parents[1] / 'target/debug/operit2-cli')
+    parser.add_argument('--binary', type=Path, default=Path(__file__).resolve().parents[1] / 'target/debug/operit2')
     args = parser.parse_args()
     root = Path(tempfile.mkdtemp(prefix=f'operit-workspace-{args.transport}-'))
     home = root / 'home'; home.mkdir()

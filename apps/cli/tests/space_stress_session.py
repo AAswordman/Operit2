@@ -1043,7 +1043,7 @@ print(json.dumps(result))
 
 def main():
     parser=argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('--binary',type=Path,default=REPO/'apps/cli/target/debug/operit2-cli')
+    parser.add_argument('--binary',type=Path,default=REPO/'apps/cli/target/debug/operit2')
     parser.add_argument('--transport',choices=['tcp','http','ws','mixed'],default='tcp')
     parser.add_argument('--topology',choices=['groups','chain'],default='groups')
     parser.add_argument('--focus',choices=['all','migration','lifecycle','directed','directed-ring','departure','silent-removal','directed-pair'],default='all')

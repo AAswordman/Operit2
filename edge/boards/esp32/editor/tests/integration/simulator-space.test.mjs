@@ -24,7 +24,7 @@ const simulatorConnectionCode = (node, address) => 'operit://connect/v1/' + Buff
 
 async function buildCli() {
   if (process.env.OPERIT_SIM_TEST_CLI) return path.resolve(process.env.OPERIT_SIM_TEST_CLI);
-  const child = spawn('cargo', ['build', '--locked', '--manifest-path', 'apps/cli/Cargo.toml', '--bin', 'operit2-cli', '--target-dir', path.join(root, 'apps/cli/target')],
+  const child = spawn('cargo', ['build', '--locked', '--manifest-path', 'apps/cli/Cargo.toml', '--bin', 'operit2', '--target-dir', path.join(root, 'apps/cli/target')],
     {cwd: root, windowsHide: true});
   let output = '';
   for (const stream of [child.stdout, child.stderr]) stream.on('data', chunk => { output = (output + chunk).slice(-12000); });
@@ -32,7 +32,7 @@ async function buildCli() {
     child.once('error', reject);
     child.once('exit', code => code === 0 ? resolve() : reject(Error(`Core CLI build failed: ${output}`)));
   });
-  return path.join(root, 'apps/cli/target/debug/operit2-cli' + (process.platform === 'win32' ? '.exe' : ''));
+  return path.join(root, 'apps/cli/target/debug/operit2' + (process.platform === 'win32' ? '.exe' : ''));
 }
 
 class CoreSession {

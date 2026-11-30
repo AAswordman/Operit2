@@ -206,7 +206,7 @@ async fn run_cli_local_command(args: &[String]) -> Result<(), String> {
         command if pluginCommands.iter().any(|entry| entry.name == command) => {
             run_core_command_and_print(&mut core, &localArgs).await
         }
-        command => Err(format!("Unknown command: {command}; run 'operit2-cli cli help' to list commands.")),
+        command => Err(format!("Unknown command: {command}; run 'operit2 cli help' to list commands.")),
     };
     result.map_err(rewrite_cli_usage_message)
 }
@@ -356,7 +356,7 @@ async fn run_update_cli_command(
 
 /// Builds the usage string for one update subcommand.
 fn cli_update_usage(command: &str) -> String {
-    format!("usage: operit2-cli cli update {command} <current-version>")
+    format!("usage: operit2 cli update {command} <current-version>")
 }
 
 /// Prints the current update target in the selected output format.
@@ -641,18 +641,12 @@ pub(crate) fn cli_is_installed() -> Result<bool, String> {
     Ok(current_cli_install_state()? == CliInstallState::Installed)
 }
 
-/// Primary command name installed for the CLI binary. The name keeps the
-/// packaged CLI separate from the Operit2 GUI executable of the same app.
-const CLI_PRIMARY_COMMAND: &str = "operit2-cli";
-/// Compatibility command names installed alongside the primary command.
-const CLI_ALIAS_COMMANDS: &[&str] = &["operit"];
-/// Every command name removed by uninstall, including the legacy `operit2`
-/// name so installations from older releases clean up completely.
-const CLI_UNINSTALL_COMMANDS: &[&str] = &["operit2-cli", "operit", "operit2"];
+/// Public command names installed, updated, and removed together for the CLI.
+const CLI_COMMAND_NAMES: &[&str] = &["operit2", "operit"];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum CliInstallProgress {
-    CopyOperitCli,
+    CopyOperit2,
     CopyOperit,
     UpdatePath,
     Complete,
@@ -673,8 +667,8 @@ fn install_cli_from_source(
     }
 
     let install_dir = cli_install_dir()?;
-    let install_targets: Vec<PathBuf> = std::iter::once(CLI_PRIMARY_COMMAND)
-        .chain(CLI_ALIAS_COMMANDS.iter().copied())
+    let install_targets: Vec<PathBuf> = CLI_COMMAND_NAMES
+        .iter()
         .map(|name| cli_command_path(&install_dir, name))
         .collect();
     fs::create_dir_all(&install_dir).map_err(|error| error.to_string())?;
@@ -685,17 +679,33 @@ fn install_cli_from_source(
         return Ok(());
     }
 
-    for library in host_ops::cli_runtime_libraries() {
-        copy_cli_binary(&source.with_file_name(library), &install_dir.join(library))?;
+    let current = env::current_exe().map_err(|error| error.to_string())?;
+    let desktop_root = if existing_paths_equal(source, &current)? {
+        crate::desktop_app_root()
+    } else {
+        None
+    };
+    if desktop_root.is_none() {
+        for library in host_ops::cli_runtime_libraries() {
+            copy_cli_binary(&source.with_file_name(library), &install_dir.join(library))?;
+        }
+        for directory in host_ops::cli_runtime_directories() {
+            copy_cli_runtime_directory(&source.with_file_name(directory), &install_dir.join(directory))?;
+        }
     }
-    for directory in host_ops::cli_runtime_directories() {
-        copy_cli_runtime_directory(&source.with_file_name(directory), &install_dir.join(directory))?;
-    }
-    on_progress(CliInstallProgress::CopyOperitCli);
+    on_progress(CliInstallProgress::CopyOperit2);
     copy_cli_binary(source, &install_targets[0])?;
     on_progress(CliInstallProgress::CopyOperit);
     for target in &install_targets[1..] {
         copy_cli_binary(source, target)?;
+    }
+    for target in &install_targets {
+        let binding = target.with_extension("runtime");
+        match desktop_root {
+            Some(root) => fs::write(&binding, root.to_str().ok_or("Desktop App path must be UTF-8")?)
+                .map_err(|error| error.to_string())?,
+            None => remove_file_if_exists(&binding)?,
+        }
     }
     on_progress(CliInstallProgress::UpdatePath);
     add_cli_install_dir_to_path(&install_dir)?;
@@ -714,11 +724,11 @@ fn print_install_installed(install_dir: &Path, output: InstallOutput) {
         emit_cli_json(serde_json::json!({
             "installStatus": "installed",
             "installDir": install_dir,
-            "commands": ["operit2-cli", "operit"],
+            "commands": ["operit2", "operit"],
         }));
     } else {
         println!("Installed to {}", install_dir.display());
-        println!("Commands: operit2-cli, operit");
+        println!("Commands: operit2, operit");
     }
 }
 
@@ -752,7 +762,7 @@ fn print_install_scheduled(install_dir: &Path, output: InstallOutput) {
 /// Uninstalls the CLI and reports the exact resulting state.
 fn uninstall_cli() -> Result<(), String> {
     let install_dir = cli_install_dir()?;
-    let uninstall_targets: Vec<PathBuf> = CLI_UNINSTALL_COMMANDS
+    let uninstall_targets: Vec<PathBuf> = CLI_COMMAND_NAMES
         .iter()
         .map(|name| cli_command_path(&install_dir, name))
         .collect();
@@ -774,6 +784,7 @@ fn uninstall_cli() -> Result<(), String> {
 
     for target in &uninstall_targets {
         remove_file_if_exists(target)?;
+        remove_file_if_exists(&target.with_extension("runtime"))?;
     }
     for library in host_ops::cli_runtime_libraries() {
         remove_file_if_exists(&install_dir.join(library))?;
@@ -806,7 +817,7 @@ fn uninstall_cli() -> Result<(), String> {
 
 fn current_cli_install_state() -> Result<CliInstallState, String> {
     let install_dir = cli_install_dir()?;
-    for name in CLI_UNINSTALL_COMMANDS {
+    for name in CLI_COMMAND_NAMES {
         if path_is_file(&cli_command_path(&install_dir, name))? {
             return Ok(CliInstallState::Installed);
         }
@@ -817,7 +828,7 @@ fn current_cli_install_state() -> Result<CliInstallState, String> {
 fn current_exe_is_installed_cli() -> Result<bool, String> {
     let current = normalize_existing_path(&env::current_exe().map_err(|error| error.to_string())?)?;
     let install_dir = cli_install_dir()?;
-    for name in CLI_UNINSTALL_COMMANDS {
+    for name in CLI_COMMAND_NAMES {
         if existing_paths_equal(&current, &cli_command_path(&install_dir, name))? {
             return Ok(true);
         }
@@ -828,7 +839,7 @@ fn current_exe_is_installed_cli() -> Result<bool, String> {
 /// Reports the current CLI installation state.
 fn print_cli_install_status() -> Result<(), String> {
     let install_dir = cli_install_dir()?;
-    let commands: Vec<(&str, PathBuf, bool)> = CLI_UNINSTALL_COMMANDS
+    let commands: Vec<(&str, PathBuf, bool)> = CLI_COMMAND_NAMES
         .iter()
         .map(|name| {
             let path = cli_command_path(&install_dir, name);
@@ -1234,8 +1245,8 @@ fn run_powershell_script(script: &str) -> Result<(), String> {
 }
 
 fn rewrite_cli_usage_message(message: String) -> String {
-    const ROOT_USAGE_PREFIX: &str = "usage: operit2-cli ";
-    const CLI_USAGE_PREFIX: &str = "usage: operit2-cli cli ";
+    const ROOT_USAGE_PREFIX: &str = "usage: operit2 ";
+    const CLI_USAGE_PREFIX: &str = "usage: operit2 cli ";
     if message.starts_with(CLI_USAGE_PREFIX) {
         return message;
     }
@@ -1292,7 +1303,7 @@ async fn run_codex_login_command(
     match args.first().map(String::as_str) {
         Some("browser") => run_codex_browser_login(core).await,
         Some("device") => run_codex_device_login(core).await,
-        _ => Err("usage: operit2-cli cli model codex-login <browser|device>".to_string()),
+        _ => Err("usage: operit2 cli model codex-login <browser|device>".to_string()),
     }
 }
 
@@ -1551,8 +1562,8 @@ pub(crate) fn rewrite_core_command_usage_message(message: String) -> String {
 }
 
 fn rewrite_core_command_usage_line(line: &str) -> String {
-    const ROOT_COMMAND_PREFIX: &str = "operit2-cli ";
-    const CLI_COMMAND_PREFIX: &str = "operit2-cli cli ";
+    const ROOT_COMMAND_PREFIX: &str = "operit2 ";
+    const CLI_COMMAND_PREFIX: &str = "operit2 cli ";
     if line.starts_with(CLI_COMMAND_PREFIX) {
         return line.to_string();
     }
@@ -1594,22 +1605,22 @@ fn print_local_version() {
 pub(crate) fn print_root_usage() {
     if cli_json_mode() {
         emit_cli_json(
-            serde_json::json!({ "usage": "operit2-cli [tui|cli|gateway|install|uninstall]" }),
+            serde_json::json!({ "usage": "operit2 [tui|cli|gateway|install|uninstall]" }),
         );
         return;
     }
-    println!("operit2-cli                       Start the interactive TUI");
-    println!("operit2-cli tui [options]         Start the TUI ('operit2-cli tui --help' for options)");
-    println!("operit2-cli cli <command> [args]  Run a CLI command");
-    println!("operit2-cli gateway <command>     Run or control the headless Core gateway");
-    println!("operit2-cli rescue <command>      Export, inspect, import, or resume data rescue");
-    println!("operit2-cli install [--source <path>]");
-    println!("operit2-cli uninstall");
+    println!("operit2                       Start the interactive TUI");
+    println!("operit2 tui [options]         Start the TUI ('operit2 tui --help' for options)");
+    println!("operit2 cli <command> [args]  Run a CLI command");
+    println!("operit2 gateway <command>     Run or control the headless Core gateway");
+    println!("operit2 rescue <command>      Export, inspect, import, or resume data rescue");
+    println!("operit2 install [--source <path>]");
+    println!("operit2 uninstall");
     println!();
-    println!("Run 'operit2-cli cli help' to list CLI commands.");
+    println!("Run 'operit2 cli help' to list CLI commands.");
 }
 
-/// One CLI command family with the short description shown by `operit2-cli cli help`.
+/// One CLI command family with the short description shown by `operit2 cli help`.
 /// Inherent CLI families live here; plugin families come from the enabled Core catalog.
 const CLI_COMMANDS: &[(&str, &str)] = &[
     ("version", "Show CLI, core, and link versions"),
@@ -1647,7 +1658,7 @@ const CLI_COMMANDS: &[(&str, &str)] = &[
     ("uninstall", "Uninstall CLI integration"),
 ];
 
-/// Prints the compact level-1 command list shown by `operit2-cli cli [help]`.
+/// Prints the compact level-1 command list shown by `operit2 cli [help]`.
 async fn print_cli_usage() -> Result<(), String> {
     let mut core = local_cli_core().await?;
     let pluginCommands = read_cli_plugin_commands(&mut core).await?;
@@ -1683,7 +1694,7 @@ async fn read_cli_plugin_commands(
 /// Formats inherent CLI commands together with the actual enabled plugin descriptions.
 fn cli_usage_lines(pluginCommands: &[ToolPkgCoreCommandInfo]) -> Vec<String> {
     let mut lines = vec![
-        "operit2-cli cli <command> [arguments...]".to_string(),
+        "operit2 cli <command> [arguments...]".to_string(),
         String::new(),
         "Global options:".to_string(),
         "  --json              Emit machine-readable JSON output".to_string(),
@@ -1698,7 +1709,7 @@ fn cli_usage_lines(pluginCommands: &[ToolPkgCoreCommandInfo]) -> Vec<String> {
         lines.push(format!("  {:<15}  {}", command.name, command.description));
     }
     lines.push(String::new());
-    lines.push("Run 'operit2-cli cli help <command>' for details on one command.".to_string());
+    lines.push("Run 'operit2 cli help <command>' for details on one command.".to_string());
     lines
 }
 
@@ -1732,9 +1743,9 @@ async fn print_cli_help(command: Option<&str>) -> Result<(), String> {
         }
         "web" => {
             if cli_json_mode() {
-                emit_cli_json(serde_json::json!({ "usage": "operit2-cli cli web open" }));
+                emit_cli_json(serde_json::json!({ "usage": "operit2 cli web open" }));
             } else {
-                println!("operit2-cli cli web open");
+                println!("operit2 cli web open");
             }
             Ok(())
         }
@@ -1746,7 +1757,7 @@ async fn print_cli_help(command: Option<&str>) -> Result<(), String> {
             let mut core = local_cli_core().await?;
             let pluginCommands = read_cli_plugin_commands(&mut core).await?;
             if !pluginCommands.iter().any(|entry| entry.name == command) {
-                return Err(format!("Unknown command: {command}; run 'operit2-cli cli help' to list commands."));
+                return Err(format!("Unknown command: {command}; run 'operit2 cli help' to list commands."));
             }
             run_core_command_and_print(&mut core, &[command.to_string()]).await
         }
@@ -1757,54 +1768,54 @@ async fn print_cli_help(command: Option<&str>) -> Result<(), String> {
 fn print_identity_usage() {
     if cli_json_mode() {
         emit_cli_json(
-            serde_json::json!({ "usage": "operit2-cli cli identity <list|current|create|use|rename>" }),
+            serde_json::json!({ "usage": "operit2 cli identity <list|current|create|use|rename>" }),
         );
         return;
     }
-    println!("operit2-cli cli identity list");
-    println!("operit2-cli cli identity current");
-    println!("operit2-cli cli identity create <name>");
-    println!("operit2-cli cli identity use <id>");
-    println!("operit2-cli cli identity rename <id> <name>");
+    println!("operit2 cli identity list");
+    println!("operit2 cli identity current");
+    println!("operit2 cli identity create <name>");
+    println!("operit2 cli identity use <id>");
+    println!("operit2 cli identity rename <id> <name>");
 }
 
 /// Prints update command usage in the selected output format.
 fn print_update_usage() {
     if cli_json_mode() {
         emit_cli_json(
-            serde_json::json!({ "usage": "operit2-cli cli update [check|target|run|download]" }),
+            serde_json::json!({ "usage": "operit2 cli update [check|target|run|download]" }),
         );
         return;
     }
-    println!("operit2-cli cli update");
-    println!("operit2-cli cli update check");
-    println!("operit2-cli cli update target");
-    println!("operit2-cli cli update run <current-version>");
-    println!("operit2-cli cli update download <current-version>");
-    println!("operit2-cli cli update check <current-version>");
+    println!("operit2 cli update");
+    println!("operit2 cli update check");
+    println!("operit2 cli update target");
+    println!("operit2 cli update run <current-version>");
+    println!("operit2 cli update download <current-version>");
+    println!("operit2 cli update check <current-version>");
 }
 
 /// Prints install command usage in the selected output format.
 fn print_install_usage() {
     if cli_json_mode() {
         emit_cli_json(
-            serde_json::json!({ "usage": "operit2-cli cli install [--source <path>] | status" }),
+            serde_json::json!({ "usage": "operit2 cli install [--source <path>] | status" }),
         );
         return;
     }
-    println!("operit2-cli install [--source <path>]");
-    println!("operit2-cli cli install [--source <path>]");
-    println!("operit2-cli cli install status");
+    println!("operit2 install [--source <path>]");
+    println!("operit2 cli install [--source <path>]");
+    println!("operit2 cli install status");
 }
 
 /// Prints uninstall command usage in the selected output format.
 fn print_uninstall_usage() {
     if cli_json_mode() {
-        emit_cli_json(serde_json::json!({ "usage": "operit2-cli cli uninstall" }));
+        emit_cli_json(serde_json::json!({ "usage": "operit2 cli uninstall" }));
         return;
     }
-    println!("operit2-cli uninstall");
-    println!("operit2-cli cli uninstall");
+    println!("operit2 uninstall");
+    println!("operit2 cli uninstall");
 }
 
 /// Prints one chat history header for a human reader.
@@ -2028,7 +2039,7 @@ mod tests {
     fn windows_cli_package_extracts_its_native_runtime() {
         let (package, extract_dir) = windows_cli_package_fixture("operit2.exe", true);
         let binary = extract_cli_binary_from_zip(&package, &extract_dir).unwrap();
-        assert_eq!(binary, extract_dir.join("operit2-cli.exe"));
+        assert_eq!(binary, extract_dir.join("operit2.exe"));
         assert_eq!(fs::read(binary).unwrap(), b"cli executable");
         for name in host_ops::WINDOWS_CLI_RUNTIME_LIBRARIES {
             assert_eq!(
@@ -2040,16 +2051,6 @@ mod tests {
             fs::read(extract_dir.join("bash/bin/bash.exe")).unwrap(),
             b"bundled Bash runtime"
         );
-        fs::remove_dir_all(package.parent().unwrap()).unwrap();
-    }
-
-    /// Extracts current-name packages onto the current executable name.
-    #[test]
-    fn windows_cli_package_extracts_current_executable_name() {
-        let (package, extract_dir) = windows_cli_package_fixture("operit2-cli.exe", true);
-        let binary = extract_cli_binary_from_zip(&package, &extract_dir).unwrap();
-        assert_eq!(binary, extract_dir.join("operit2-cli.exe"));
-        assert_eq!(fs::read(binary).unwrap(), b"cli executable");
         fs::remove_dir_all(package.parent().unwrap()).unwrap();
     }
 
