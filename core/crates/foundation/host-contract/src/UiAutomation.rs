@@ -102,7 +102,7 @@ pub enum UiAction {
 
 /// Owns accessibility collection and input within the platform boundary.
 pub trait UiAutomationHost: Send + Sync {
-    /// Opens a continuous native hardware video session for an explicit surface.
+    /// Opens native video for an explicit window, or only the primary screen when absent.
     fn open_surface_video(&self, _window_id: Option<&str>, _config: &UiVideoConfig) -> HostResult<UiVideoSession> {
         Err(crate::HostError::new("This host does not provide hardware device video"))
     }
@@ -126,11 +126,11 @@ pub trait UiAutomationHost: Send + Sync {
     fn capture_screenshot(&self) -> HostResult<Vec<u8>>;
     /// Executes one validated input operation using the platform provider.
     fn perform_action(&self, action: &UiAction) -> HostResult<()>;
-    /// Captures an explicit desktop/window independently of the automation selection.
+    /// Captures an explicit window or the primary screen independently of automation selection.
     fn capture_surface(&self, _window_id: Option<&str>, _max_width: u32, _quality: u8) -> HostResult<UiSurfaceFrame> {
         Err(crate::HostError::new("This host does not provide remote device surfaces"))
     }
-    /// Delivers ordered input to an explicit desktop/window without changing selection.
+    /// Delivers ordered input relative to the explicit window or primary screen without changing selection.
     fn interact_surface(&self, _control_id: &str, _window_id: Option<&str>, _inputs: &[UiSurfaceInput]) -> HostResult<()> {
         Err(crate::HostError::new("This host does not provide remote device input"))
     }

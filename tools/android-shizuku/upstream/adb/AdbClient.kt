@@ -40,11 +40,11 @@ class AdbClient(private val host: String, private val port: Int, private val key
     private val inputStream get() = if (useTls) tlsInputStream else plainInputStream
     private val outputStream get() = if (useTls) tlsOutputStream else plainOutputStream
 
+    /** Connects to the discovered ADB endpoint without a Socket receiver shadowing its port. */
     fun connect() {
-        socket = Socket().apply {
-            connect(java.net.InetSocketAddress(host, port), 10000)
-            soTimeout = 15000
-        }
+        socket = Socket()
+        socket.connect(java.net.InetSocketAddress(host, port), 10000)
+        socket.soTimeout = 15000
         socket.tcpNoDelay = true
         plainInputStream = DataInputStream(socket.getInputStream())
         plainOutputStream = DataOutputStream(socket.getOutputStream())

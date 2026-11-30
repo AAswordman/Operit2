@@ -14,6 +14,11 @@
     *;
 }
 
+# Root-backed Shizuku launches this class directly through app_process without a UserService.
+-keep class app.operit.AndroidShellCommand {
+    *;
+}
+
 # Sherpa ONNX JNI resolves binding classes, constructors, fields, and methods by exact JVM names.
 -keep class com.k2fsa.sherpa.onnx.** {
     *;

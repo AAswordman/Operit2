@@ -461,7 +461,7 @@ private final class DeviceHardwareVideo {
         try check(VTSessionSetProperty(session!, key: name, value: value))
     }
 
-    /// Composes desktop displays or one exact window into an encoder-owned GPU pixel buffer.
+    /// Renders one primary display or exact window into an encoder-owned GPU pixel buffer.
     private func encode() {
         lock.lock()
         if stopped || failure != nil || pending >= 2 { lock.unlock(); return }
@@ -606,14 +606,21 @@ private final class DeviceHardwareVideo {
             let (output, size) = try await source(identity, display: nil, content: content)
             frame = CGRect(origin: .zero, size: size); targets.append((output, frame))
         } else {
-            for display in content.displays {
-                let (output, _) = try await source(nil, display: display, content: content)
-                frame = frame.union(display.frame); targets.append((output, display.frame))
-            }
+            let display = try primaryDisplay(content)
+            let (output, _) = try await source(nil, display: display, content: content)
+            frame = display.frame; targets.append((output, frame))
         }
         guard !targets.isEmpty else { throw NSError(domain: "DeviceVideo", code: 6, userInfo: [NSLocalizedDescriptionKey: "No authorized desktop display is available"]) }
         let encoder = try DeviceHardwareVideo(sources: targets, frame: frame, config: config)
         video = encoder; videoOwner = true; return encoder.description()
+    }
+
+    /// Selects the system primary display without joining other display surfaces.
+    private func primaryDisplay(_ content: SCShareableContent) throws -> SCDisplay {
+        guard let display = content.displays.first(where: { $0.displayID == CGMainDisplayID() }) else {
+            throw NSError(domain: "DeviceSurface", code: 10, userInfo: [NSLocalizedDescriptionKey: "The primary display is unavailable"])
+        }
+        return display
     }
 
     /// Resolves the exact AX window identity without matching a window title.
@@ -669,14 +676,15 @@ private final class DeviceHardwareVideo {
         return (output, size)
     }
 
-    /// Composes all native displays in top-left desktop coordinates and encodes one bounded JPEG.
+    /// Captures one primary display or explicit window and encodes one bounded JPEG.
     func capture(_ parameters: [String: Any]) async throws -> [String: Any] {
         guard CGPreflightScreenCaptureAccess() else { throw NSError(domain: "DeviceSurface", code: 6, userInfo: [NSLocalizedDescriptionKey: "Grant Screen Recording permission to Operit"]) }
         let identity = parameters["target_window_id"] as? String
         let content = try await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: false)
         var sources: [(DeviceFrameOutput, CGRect)] = []
         var frame = CGRect.null
-        let wanted: Set<String> = identity.map { Set([$0]) } ?? Set(content.displays.map { "display-\($0.displayID)" })
+        let display: SCDisplay? = try (identity == nil ? primaryDisplay(content) : nil)
+        let wanted: Set<String> = identity.map { Set([$0]) } ?? Set(["display-\(display!.displayID)"])
         for key in Array(streams.keys) where !wanted.contains(key) {
             if let removed = streams.removeValue(forKey: key) { try await removed.0.stopCapture() }
         }
@@ -684,10 +692,8 @@ private final class DeviceHardwareVideo {
             let (output,size) = try await source(identity, display: nil, content: content)
             frame = CGRect(origin: .zero, size: size); sources.append((output,frame))
         } else {
-            for display in content.displays {
-                let (output,_) = try await source(nil, display: display, content: content)
-                frame = frame.union(display.frame); sources.append((output,display.frame))
-            }
+            let (output,_) = try await source(nil, display: display!, content: content)
+            frame = display!.frame; sources.append((output,frame))
         }
         guard !sources.isEmpty, frame.width > 0, frame.height > 0,
               let maxWidth = parameters["max_width"] as? Int, let quality = parameters["quality"] as? Int else {

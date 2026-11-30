@@ -133,8 +133,14 @@ internal class AndroidUiAutomation(
                 displayVideo = null
                 val target = if (params.isNull("target_window_id")) null else params.getString("target_window_id")
                 val hosted = target?.let { id -> uiServer.windows().objects().singleOrNull { it.getString("windowId") == id } }
-                if (hosted != null) {
-                    val video = AndroidDisplayVideo(context, uiServer, hosted, params.getJSONObject("config"))
+                if (hosted != null || uiServer.isAuthorized()) {
+                    val source = hosted ?: uiServer.prepareVideo(target)
+                    val video = try { AndroidDisplayVideo(context, uiServer, source, params.getJSONObject("config")) }
+                    catch (error: Throwable) {
+                        try { uiServer.detachVideoSurface(source.getString("windowId")) }
+                        catch (cleanup: Throwable) { error.addSuppressed(cleanup) }
+                        throw error
+                    }
                     displayVideo = video
                     video.description()
                 } else {

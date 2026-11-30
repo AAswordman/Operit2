@@ -168,10 +168,11 @@ def remote_surface(request):
         _surface_connection = X11()
     connection = _surface_connection
     window = None
-    rect = None
     if target is not None:
         _, app, window = selected_surface(target)
         rect = window.queryComponent().getExtents(pyatspi.DESKTOP_COORDS)
+    else:
+        rect = connection.primary_frame()
     if request["operation"] == "capture_surface":
         if _surface_capture_id != target:
             if _surface_capture is not None:
@@ -181,8 +182,8 @@ def remote_surface(request):
                 _surface_capture = WindowSurface(connection, window.get_process_id(), (rect.x, rect.y, rect.width, rect.height))
             _surface_capture_id = target
         if _surface_capture is None:
-            _, _, width, height = connection.geometry(connection.root)
-            image = connection.image(connection.root, width, height, connection.root)
+            width, height = rect.width, rect.height
+            image = connection.image(connection.root, width, height, connection.root, rect.x, rect.y)
         else:
             image = _surface_capture.frame()
             width, height = image.get_width(), image.get_height()
@@ -217,10 +218,9 @@ def remote_surface(request):
         kind = event["type"]
         if kind in ("pointer", "scroll"):
             x, y = event["x"], event["y"]
-            if rect is not None:
-                if not 0 <= x < rect.width or not 0 <= y < rect.height:
-                    raise ValueError("Input coordinate is outside the requested window")
-                x, y = x + rect.x, y + rect.y
+            if not 0 <= x < rect.width or not 0 <= y < rect.height:
+                raise ValueError("Input coordinate is outside the requested surface")
+            x, y = x + rect.x, y + rect.y
             if not xtest.XTestFakeMotionEvent(connection.display, -1, int(x), int(y), 0):
                 raise RuntimeError("XTest rejected pointer input")
         if kind == "pointer" and event["phase"] != "move":

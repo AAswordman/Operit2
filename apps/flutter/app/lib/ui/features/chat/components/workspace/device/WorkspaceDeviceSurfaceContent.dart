@@ -841,7 +841,7 @@ class _DeviceSurfaceViewerState extends State<_DeviceSurfaceViewer>
       case _DeviceSurfaceAction.lockWindow:
         await _lockWindow();
       case _DeviceSurfaceAction.desktop:
-        await _switchTarget(null, '全屏幕');
+        await _switchTarget(null, '主屏幕');
       case _DeviceSurfaceAction.trackpad:
         controller.releaseInput();
         _touchDown = false;
@@ -996,7 +996,7 @@ class _DeviceSurfaceViewerState extends State<_DeviceSurfaceViewer>
         if (controller.windowId != null)
           const PopupMenuItem(
             value: _DeviceSurfaceAction.desktop,
-            child: Text('返回全屏幕'),
+            child: Text('返回主屏幕'),
           ),
         if (widget.onOpenPage != null)
           const PopupMenuItem(

@@ -322,13 +322,13 @@ public static class OperitUiInput {
             flags = (usage == 72 ? 0u : 8u) | (down ? 0u : 2u) | (extended ? 1u : 0u) } } } });
         if (down) desktopKeys.Add(usage); else desktopKeys.Remove(usage);
     }
-    /// Delivers pointer transitions to the source HWND or the complete virtual desktop.
+    /// Delivers pointer transitions to the source HWND or the primary monitor.
     public static void SurfacePointer(IntPtr window, int x, int y, string phase, int button) {
         if (window != IntPtr.Zero) {
             WindowPointer(window, SurfacePoint(VideoFrame(window), x, y), phase, button);
             return;
         }
-        var desktop = SystemInformation.VirtualScreen;
+        var desktop = Screen.PrimaryScreen.Bounds;
         var point = SurfacePoint(new[] { desktop.Left, desktop.Top, desktop.Width, desktop.Height }, x, y);
         if (!SetCursorPos(point.x, point.y)) throw new InvalidOperationException("SetCursorPos failed");
         if (phase == "down") { Mouse(desktopDown[button]); desktopButtons.Add(button); }
@@ -387,7 +387,7 @@ public static class OperitUiInput {
     }
     /// Captures directly into native JPEG encoding without a PNG encode/decode round trip.
     public static string SurfaceFrame(IntPtr window, int maxWidth, long quality) {
-        var desktop = SystemInformation.VirtualScreen;
+        var desktop = Screen.PrimaryScreen.Bounds;
         var frame = window == IntPtr.Zero ? new[] {desktop.Left,desktop.Top,desktop.Width,desktop.Height} : Frame(window);
         if (frame[2] <= 0 || frame[3] <= 0) throw new InvalidOperationException("The surface has no drawable pixels");
         using (var source = new Bitmap(frame[2], frame[3], PixelFormat.Format24bppRgb)) {

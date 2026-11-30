@@ -31,7 +31,8 @@ class DeviceVideo:
             self.surface = WindowSurface(self.connection, window.get_process_id(), (rect.x, rect.y, rect.width, rect.height))
             _, _, self.source_width, self.source_height = self.connection.geometry(self.surface.window)
         else:
-            _, _, self.source_width, self.source_height = self.connection.geometry(self.connection.root)
+            self.desktop = self.connection.primary_frame()
+            self.source_width, self.source_height = self.desktop.width, self.desktop.height
         config = parameters["config"]
         self.width = min(self.source_width, config["maxWidth"]) & ~1
         self.height = max(2, int(self.source_height * self.width / self.source_width) & ~1)
@@ -121,7 +122,8 @@ class DeviceVideo:
                 if self.surface is not None:
                     image = self.surface.frame()
                 else:
-                    image = self.connection.image(self.connection.root, self.source_width, self.source_height, self.connection.root)
+                    image = self.connection.image(self.connection.root, self.source_width, self.source_height,
+                                                  self.connection.root, self.desktop.x, self.desktop.y)
                 if image.get_width() != self.source_width or image.get_height() != self.source_height:
                     raise RuntimeError("Surface geometry changed; reopen the video session")
                 image.flush()

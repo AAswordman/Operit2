@@ -13,11 +13,11 @@ class WorkspaceDeviceSurfaceSelection {
   /// Describes an existing desktop/window without taking ownership of its lifetime.
   const WorkspaceDeviceSurfaceSelection(this.owner, this.surface);
 
-  /// Selects the device's desktop independently of native window discovery.
+  /// Selects the device's primary screen independently of native window discovery.
   const WorkspaceDeviceSurfaceSelection.desktop(this.owner)
     : surface = const RuntimeDeviceSurface(
         windowId: null,
-        title: '全屏幕',
+        title: '主屏幕',
         packageName: '',
         active: false,
       );

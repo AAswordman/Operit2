@@ -70,6 +70,19 @@ internal class AndroidUiServer(private val context: Context) {
         checkNotNull(server) { "Android window server has not started" }.attachVideoSurface(windowId, surface)
     }
 
+    /** Resolves privileged full-display or window capture without requesting MediaProjection. */
+    fun prepareVideo(windowId: String?): JSONObject {
+        val parameters = JSONObject()
+        if (windowId != null) parameters.put("window_id", windowId)
+        return executeAutomation(JSONObject().put("operation", "prepare_surface_video").put("parameters", parameters))
+    }
+
+    /** Validates a pinned shell capture source on the UI server's semantic worker. */
+    fun checkVideo(sourceId: String) {
+        executeAutomation(JSONObject().put("operation", "check_surface_video")
+            .put("parameters", JSONObject().put("source_id", sourceId)))
+    }
+
     /** Releases a display's video mirror without disturbing its existing native window. */
     @Synchronized fun detachVideoSurface(windowId: String) {
         check(!released) { "Android window owner has been released" }
@@ -125,6 +138,7 @@ internal class AndroidUiServer(private val context: Context) {
         val nonce = UUID.randomUUID().toString()
         val directory = "/data/local/tmp/operit-ui-$nonce"
         val ready = CompletableFuture<IUiServer>()
+        var directoryCreated = false
         var launched = false
         val action = context.packageName + ".UI_SERVER_READY"
         val receiver = object : BroadcastReceiver() {
@@ -143,6 +157,7 @@ internal class AndroidUiServer(private val context: Context) {
         }
         try {
             command(target, "mkdir -m 700 ${quote(directory)}")
+            directoryCreated = true
             val archive = context.assets.open("companions/operit-ui-server.jar").use { it.readBytes() }
             val encoded = Base64.encodeToString(archive, Base64.NO_WRAP)
             for (chunk in encoded.chunked(24000)) {
@@ -174,7 +189,7 @@ internal class AndroidUiServer(private val context: Context) {
                 try { diagnostic = command(target, "cat ${quote("$directory/server.log")}").trim() }
                 catch (diagnosticError: Exception) { error.addSuppressed(diagnosticError) }
             }
-            try {
+            if (directoryCreated) try {
                 command(target, "rm -f ${quote("$directory/server.jar")} ${quote("$directory/server.b64")} ${quote("$directory/server.log")} && rmdir ${quote(directory)}")
             } catch (cleanupError: Exception) { error.addSuppressed(cleanupError) }
             throw IllegalStateException("Android window server startup failed: $error\n$diagnostic".trim(), error)

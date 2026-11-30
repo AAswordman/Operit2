@@ -21,6 +21,7 @@ import rikka.shizuku.Shizuku
 import java.util.concurrent.CompletableFuture
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.TimeoutException
 import java.util.concurrent.atomic.AtomicInteger
 
 /** Bridges only Android authorization and Binder mechanics; Rust chooses the transport. */
@@ -72,18 +73,21 @@ class AndroidTerminalPrivileges private constructor(private val context: Context
         val args = Shizuku.UserServiceArgs(ComponentName(context, AndroidTerminalUserService::class.java))
             .daemon(false).processNameSuffix("terminal").version(1).tag("operit-terminal-${nextBinding.getAndIncrement()}")
         val ready = CompletableFuture<IBinder>()
+        var boundBinder: IBinder? = null
         val connection = object : ServiceConnection {
-            private var boundBinder: IBinder? = null
 
             /** Publishes the privileged Binder on the Android callback thread. */
             override fun onServiceConnected(name: ComponentName, binder: IBinder) {
-                if (Shizuku.getBinder() !== server) {
-                    ready.completeExceptionally(IllegalStateException("Shizuku backend changed while binding"))
-                    return
+                synchronized(ready) {
+                    if (ready.isDone) return
+                    if (Shizuku.getBinder() !== server) {
+                        ready.completeExceptionally(IllegalStateException("Shizuku backend changed while binding"))
+                        return
+                    }
+                    boundBinder = binder
+                    service = RemoteService(server, binder)
+                    ready.complete(binder)
                 }
-                boundBinder = binder
-                service = RemoteService(server, binder)
-                ready.complete(binder)
             }
             /** Invalidates the connection without replacing any live terminal session. */
             override fun onServiceDisconnected(name: ComponentName) {
@@ -100,6 +104,10 @@ class AndroidTerminalPrivileges private constructor(private val context: Context
         try {
             return ready.get(10, TimeUnit.SECONDS)
         } catch (error: Exception) {
+            synchronized(ready) {
+                ready.cancel(false)
+                if (service?.binder === boundBinder) service = null
+            }
             mainHandler.post {
                 try {
                     if (Shizuku.getBinder() === server) Shizuku.unbindUserService(args, connection, false)
@@ -107,6 +115,9 @@ class AndroidTerminalPrivileges private constructor(private val context: Context
                     Log.w("OperitTerminal", "Failed to unbind terminal service after binding failed", cleanupError)
                 }
             }
+            if (error is TimeoutException) throw IllegalStateException(
+                "Shizuku UserService did not return its Binder within 10 seconds; UI server deployment has not started. " +
+                    "Check ShizukuServiceStarter and UserServiceManager logs for the service startup or manager Provider failure.", error)
             throw error
         }
     }
@@ -162,45 +173,50 @@ class AndroidTerminalPrivileges private constructor(private val context: Context
         }
     }
 
-    /** Preserves Android's runtime environment for commands through the identity-enforcing service. */
+    /** Runs noninteractive commands directly on Shizuku without binding a UserService. */
+    @Suppress("DEPRECATION")
     fun executePiped(command: String, timeoutMillis: Long): AndroidPrivilegedCommandResult {
         val deadline = AndroidCommandDeadline(timeoutMillis)
-        val request = JSONObject()
-            .put("operation", "exec")
-            .put("argv", JSONArray(listOf("/system/bin/sh", "-c", command)))
-            .put("env", JSONArray((System.getenv() + mapOf("HOME" to "/sdcard", "TMPDIR" to "/data/local/tmp"))
-                .map { (key, value) -> "$key=$value" }))
-            .put("cwd", "/")
-        val response = remoteOperation(request)
-        if (response.has("error")) throw IllegalStateException(response.getString("error"))
-        val handle = response.getInt("pid")
-        val stdout = ParcelFileDescriptor.adoptFd(response.getInt("stdoutFd"))
-        val stderr = ParcelFileDescriptor.adoptFd(response.getInt("stderrFd"))
+        check(AndroidPrivilegeAuthorization.isShizukuAuthorized()) { "Shizuku authorization is not granted" }
+        val environment = (System.getenv() + mapOf("HOME" to "/sdcard", "TMPDIR" to "/data/local/tmp")).toMutableMap()
+        val arguments = when (val uid = Shizuku.getUid()) {
+            2000 -> arrayOf("/system/bin/sh", "-c", command)
+            0 -> {
+                val info = context.applicationInfo
+                environment["CLASSPATH"] = info.sourceDir
+                environment["LD_LIBRARY_PATH"] = info.nativeLibraryDir
+                arrayOf(if (android.os.Process.is64Bit()) "/system/bin/app_process64" else "/system/bin/app_process32",
+                    "/", "app.operit.AndroidShellCommand", "${info.nativeLibraryDir}/liboperit_flutter_bridge.so", command)
+            }
+            else -> throw SecurityException("Unsupported Shizuku identity: $uid")
+        }
+        val process = Shizuku.newProcess(arguments, environment.map { (key, value) -> "$key=$value" }.toTypedArray(), "/")
         try {
+            process.outputStream.close()
             return AndroidCommandProcessRunner.collect(
-                stdout = ParcelFileDescriptor.AutoCloseInputStream(stdout),
-                stderr = ParcelFileDescriptor.AutoCloseInputStream(stderr),
-                awaitExit = { awaitExit(handle, deadline) },
-                destroy = { closeRemote(handle) },
+                stdout = process.inputStream,
+                stderr = process.errorStream,
+                awaitExit = { process.waitFor() },
+                destroy = { process.destroy() },
                 timeoutMillis = deadline.remainingMillis(),
             )
         } finally {
-            closeRemote(handle)
+            process.destroy()
         }
     }
+}
 
-    /** Polls the privileged service until the child exits or the shared budget expires. */
-    private fun awaitExit(handle: Int, deadline: AndroidCommandDeadline): Int {
-        while (true) {
-            val response = remoteOperation(JSONObject().put("operation", "poll").put("pid", handle))
-            if (response.has("error")) throw IllegalStateException(response.getString("error"))
-            if (!response.isNull("exitCode")) return response.getInt("exitCode")
-            deadline.remainingMillis()
-            Thread.sleep(20)
-        }
+/** Drops a Root-backed Shizuku command to the same shell identity as interactive terminals. */
+internal object AndroidShellCommand {
+    /** Executes the system shell only after the existing native identity boundary succeeds. */
+    @JvmStatic fun main(arguments: Array<String>) {
+        require(arguments.size == 2) { "Expected native library and shell command" }
+        check(android.os.Process.myUid() == 0) { "Shell identity transition requires a Root parent" }
+        System.load(arguments[0])
+        execAsShell(arrayOf("/system/bin/sh", "-c", arguments[1]))
+        error("Shell command exec unexpectedly returned")
     }
 
-    private fun closeRemote(handle: Int) {
-        runCatching { remoteOperation(JSONObject().put("operation", "close").put("pid", handle)) }
-    }
+    /** Reuses the Host's UID, GID and supplementary-group transition before exec. */
+    @JvmStatic private external fun execAsShell(arguments: Array<String>)
 }

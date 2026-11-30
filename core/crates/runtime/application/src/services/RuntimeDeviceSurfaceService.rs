@@ -11,7 +11,7 @@ use std::sync::{Arc, Mutex, OnceLock, Weak, atomic::{AtomicBool, Ordering}};
 use std::collections::{HashMap, VecDeque};
 use operit_util::stream::Stream::{CollectFuture, Stream};
 
-/// Identifies a native window; an absent window ID denotes the complete desktop.
+/// Identifies a native window; an absent window ID denotes the primary screen.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct RuntimeDeviceSurface {
     pub windowId: Option<String>,
@@ -449,7 +449,7 @@ impl RuntimeDeviceSurfaceService {
                     let windows = host.list_windows().map_err(|e| e.message)?;
                     let mut result = vec![RuntimeDeviceSurface {
                         windowId: None,
-                        title: "Desktop".into(),
+                        title: "Primary screen".into(),
                         packageName: String::new(),
                         active: false,
                     }];

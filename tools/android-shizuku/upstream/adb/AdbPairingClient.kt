@@ -201,11 +201,11 @@ class AdbPairingClient(private val host: String, private val port: Int, private 
         return true
     }
 
+    /** Connects to the discovered pairing endpoint before negotiating TLS and the pairing code. */
     private fun setupTlsConnection() {
-        socket = Socket().apply {
-            connect(java.net.InetSocketAddress(host, port), 10000)
-            soTimeout = 15000
-        }
+        socket = Socket()
+        socket.connect(java.net.InetSocketAddress(host, port), 10000)
+        socket.soTimeout = 15000
         socket.tcpNoDelay = true
 
         val sslContext = key.sslContext

@@ -28,7 +28,11 @@ Android 17 的 `IPackageManager.getInstalledPackages(long,int)` 返回
 `app.operit.shizuku` 集中管理首页、配对、Binder Provider 和恢复生命周期。
 `tools/android-shizuku` 是 OP2 的 Android 库模块，只参与 OP2 APK 构建；
 没有独立应用入口、独立 APK 或发布配置。已移除 rish 客户端及其原生库，
-命令继续通过 OP2 现有 UserService/JNI 终端实现执行。
+交互式 PTY 终端通过 OP2 现有 UserService/JNI 实现执行；非交互式命令直接使用
+Shizuku `newProcess`，包括 UI server 部署、系统查询和恢复权限准备，避免依赖管理器
+Provider 的 UserService 接入。命令执行关闭标准输入、并行读取标准输出与错误输出，
+在同一超时预算内等待退出并清理进程。外部 Root Shizuku 的普通 shell 命令通过现有
+Host 原生身份边界转为 UID/GID 2000 后执行。
 
 首页卡片、主题、图标、配对引导和通知 RemoteInput 来自原版源码。
 配对时进入系统无线调试页面，在 OP2 通知中输入六位配对码；
@@ -40,6 +44,14 @@ Android 17 的 `IPackageManager.getInstalledPackages(long,int)` 返回
 连接失败通知可展开查看原始异常（含系统连接错误），日志同时记录目标端口，
 不记录配对码。`无法连接至无线调试服务` 对应 TCP 连接异常，不能单凭这句话
 确定是失效端口、系统网络限制还是其他连接故障；需结合原始异常判断。
+配对和激活的 Socket 连接在普通作用域中明确使用发现端口，避免 Kotlin Socket
+接收者的 `port` 属性遮蔽目标端口，导致实际连接 `127.0.0.1:0`。
+
+已有 shell/Root 授权时，手机全屏与普通窗口的视频通过 UI server 的系统显示镜像
+直接写入 GPU Surface，再复用硬件 AVC 编码器和已有码率、帧率反馈。窗口视频按目标
+显示的坐标裁切；全屏无需创建语义连接。Android 12+ 使用 DisplayManager 指定源显示，
+Android 11 使用 SurfaceControl 的显示 layer stack。缺少特权授权时，在开始视频前选择
+MediaProjection；已选择的特权采集失败直接报错，不改用录屏授权。owner 断开时释放镜像。
 
 首页不设右上角菜单。外部 Shizuku/Sui 直接在独立大卡片中连接与授权，
 不再拆成选择后端和请求授权两步。内置服务启动时自动配置开机恢复，

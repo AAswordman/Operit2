@@ -27,9 +27,9 @@ void main() {
     });
 
     expect(_panelSize(tester).width, lessThan(340));
-    expect(find.text('全屏幕'), findsNWidgets(2));
+    expect(find.text('主屏幕'), findsNWidgets(2));
     expect(bridge.queries, isEmpty);
-    final desktop = _tileFor('全屏幕').last;
+    final desktop = _tileFor('主屏幕').last;
     final remoteWindows = _tileFor('选择窗口').last;
     final target = tester.getRect(remoteWindows);
     final desktopBounds = tester.getRect(desktop);
@@ -69,7 +69,7 @@ void main() {
     expect(selection?.surface.windowId, 'window-0');
   });
 
-  testWidgets('the full desktop row stays clickable while windows load', (
+  testWidgets('the primary screen row stays clickable while windows load', (
     tester,
   ) async {
     final bridge = _SurfaceBridge();
@@ -84,7 +84,7 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.text('正在读取窗口…'), findsOneWidget);
 
-    final desktop = tester.getRect(_tileFor('全屏幕').first);
+    final desktop = tester.getRect(_tileFor('主屏幕').first);
     expect(desktop.height, greaterThanOrEqualTo(kMinInteractiveDimension));
     final closeButton = tester.getSize(find.byTooltip('关闭'));
     expect(
@@ -114,7 +114,7 @@ void main() {
     expect(bridge.queries.keys, ['remote']);
     bridge.respond('remote', windows: 2);
     await tester.pumpAndSettle();
-    expect(find.text('全屏幕'), findsNothing);
+    expect(find.text('主屏幕'), findsNothing);
     final current = tester.widget<ListTile>(
       find.ancestor(
         of: find.text('remote window 1'),

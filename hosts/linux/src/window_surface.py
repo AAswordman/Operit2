@@ -213,7 +213,28 @@ class X11:
             raise RuntimeError("The exact AT-SPI window cannot be matched to one X11 drawable; refresh list_windows")
         return matches.pop()
 
-    def image(self, drawable, width, height, visual_window):
+    def primary_frame(self):
+        """Resolve only the system primary monitor in physical X11 root coordinates."""
+        import gi
+        gi.require_version("Gdk", "3.0")
+        from gi.repository import Gdk
+        Gdk.init([])
+        display = Gdk.Display.get_default()
+        if display is None:
+            raise RuntimeError("The native display is unavailable")
+        monitor = display.get_primary_monitor()
+        if monitor is None:
+            raise RuntimeError("The primary monitor is unavailable")
+        frame, scale = monitor.get_geometry(), monitor.get_scale_factor()
+        frame.x *= scale
+        frame.y *= scale
+        frame.width *= scale
+        frame.height *= scale
+        if frame.width <= 0 or frame.height <= 0:
+            raise RuntimeError("The primary monitor has no drawable frame")
+        return frame
+
+    def image(self, drawable, width, height, visual_window, x=0, y=0):
         """Read native pixels directly without a desktop screenshot or per-frame PNG encoding."""
         import cairo
         attributes = WindowAttributes()
@@ -222,7 +243,7 @@ class X11:
         if not status or not attributes.visual or attributes.map_state != 2:
             raise RuntimeError("The selected native window is no longer viewable")
         visual = attributes.visual.contents
-        pointer = self.lib.XGetImage(self.display, drawable, 0, 0, width, height, C.c_ulong(-1).value, 2)
+        pointer = self.lib.XGetImage(self.display, drawable, x, y, width, height, C.c_ulong(-1).value, 2)
         try:
             self.sync()
             if not pointer:
