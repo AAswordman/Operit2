@@ -65,7 +65,6 @@ fn syncToolPkgRegistrations(
     ToolPkgMessageProcessingBridge::syncToolPkgRegistrations(activeContainers);
     ToolPkgXmlRenderBridge::syncToolPkgRegistrations(activeContainers);
     super::ToolPkgToolPermissionBridge::ToolPkgToolPermissionBridge::sync(activeContainers);
-    ToolPkgChatComposerSlotBridge::syncToolPkgRegistrations(activeContainers);
     ToolPkgAiProviderRegistry::syncToolPkgRegistrations(activeContainers);
     ToolPkgHostEventHookBridge::syncToolPkgRegistrations(runtime, activeContainers);
 }

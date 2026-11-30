@@ -158,6 +158,7 @@ pub fn bindApplicationChatHookBridges(
     super::ToolPkgMessageTransformBridge::ToolPkgMessageTransformBridge::register(runtime.clone());
     super::ToolPkgChatViewHookBridge::ToolPkgChatViewHookBridge::register(runtime.clone());
     super::ToolPkgInputMenuToggleBridge::ToolPkgInputMenuToggleBridge::register(runtime.clone());
+    super::ToolPkgChatComposerSlotBridge::ToolPkgChatComposerSlotBridge::register(runtime.clone());
     let handler = runtime.tool_handler();
     let manager = runtime.package_manager();
     let syncRuntime = runtime.clone();
@@ -184,6 +185,10 @@ pub fn bindApplicationChatHookBridges(
             &activeContainers,
         );
         super::ToolPkgInputMenuToggleBridge::ToolPkgInputMenuToggleBridge::syncToolPkgRegistrations(
+            &handler,
+            &activeContainers,
+        );
+        super::ToolPkgChatComposerSlotBridge::ToolPkgChatComposerSlotBridge::syncToolPkgRegistrations(
             &handler,
             &activeContainers,
         );
