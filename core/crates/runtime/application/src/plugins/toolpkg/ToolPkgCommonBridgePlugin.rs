@@ -8,7 +8,6 @@ use super::ToolPkgAppLifecycleHookBridge::ToolPkgAppLifecycleHookBridge;
 use super::ToolPkgHookBridgeSupport::ToolPkgBridgeRuntime;
 use super::ToolPkgHostEventHookBridge::ToolPkgHostEventHookBridge;
 use super::ToolPkgManifestExtensionBridge::ToolPkgManifestExtensionBridge;
-use super::ToolPkgXmlRenderBridge::ToolPkgXmlRenderBridge;
 use crate::plugins::PluginRegistry::OperitPlugin;
 
 /// Owns bridge entry points and the single listener for active package registrations.
@@ -31,10 +30,10 @@ impl OperitPlugin for ToolPkgCommonBridgePlugin {
 
     /// Registers bridge entry points before subscribing to the active package catalog.
     ///
-    /// The prompt, summary, tool-lifecycle, chat message/runtime/response/input, message
-    /// transform, and chat view families are not part of this legacy pass: they are bound
-    /// per application runtime through `bindApplicationChatHookBridges`, so a second
-    /// runtime in the same process dispatches only its own committed catalog.
+    /// Only the app lifecycle, manifest extension, tool permission, and host event families
+    /// remain in this legacy pass; every chat-facing family is bound per application runtime
+    /// through `bindApplicationChatHookBridges`, so a second runtime in the same process
+    /// dispatches only its own committed catalog.
     fn register(&self) {
         static INSTALLED: AtomicBool = AtomicBool::new(false);
         if INSTALLED.swap(true, Ordering::SeqCst) {
@@ -58,6 +57,5 @@ fn syncToolPkgRegistrations(
     ToolPkgAppLifecycleHookBridge::syncAndReplayToolPkgRegistrations(runtime, activeContainers);
     ToolPkgManifestExtensionBridge::syncAndDispatch(runtime, activeContainers);
     super::ToolPkgToolPermissionBridge::ToolPkgToolPermissionBridge::sync(activeContainers);
-    ToolPkgAiProviderRegistry::syncToolPkgRegistrations(activeContainers);
     ToolPkgHostEventHookBridge::syncToolPkgRegistrations(runtime, activeContainers);
 }

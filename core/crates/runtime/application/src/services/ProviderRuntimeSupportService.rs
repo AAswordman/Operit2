@@ -714,12 +714,12 @@ impl ProviderRuntimeSupport for RuntimeProviderSupport {
 
     /// Returns whether a ToolPkg AI provider is registered.
     fn hasToolPkgAiProvider(&self, providerId: &str) -> bool {
-        ToolPkgAiProviderRegistry::get(providerId).is_some()
+        ToolPkgAiProviderRegistry::get(&self.tool_handler, providerId).is_some()
     }
 
     /// Returns a ToolPkg AI provider registration.
     fn toolPkgAiProvider(&self, providerId: &str) -> Option<ProviderToolPkgAiProviderRegistration> {
-        ToolPkgAiProviderRegistry::get(providerId).map(providerRegistrationToProvider)
+        ToolPkgAiProviderRegistry::get(&self.tool_handler, providerId).map(providerRegistrationToProvider)
     }
 
     /// Invokes a ToolPkg AI provider hook.
