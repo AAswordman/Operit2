@@ -25,10 +25,12 @@ function desktopFrame() {
     return [left, upper, right - left, bottom - upper];
 }
 
-/** Reads the primary display in the same top-left coordinate space as native capture. */
-function primaryDisplayFrame() {
-    var frame = $.CGDisplayBounds($.CGMainDisplayID());
-    if (frame.size.width <= 0 || frame.size.height <= 0) throw Error('macOS has no primary display');
+/** Reads one exact display in the same top-left coordinate space as native capture. */
+function selectedDisplayFrame(identity) {
+    var display = identity === null || identity === undefined ? $.CGMainDisplayID() : Number(identity.slice(8));
+    if (!Number.isInteger(display) || display < 0 || !$.CGDisplayIsActive(display)) throw Error('The selected display has disconnected; refresh the screen list');
+    var frame = $.CGDisplayBounds(display);
+    if (frame.size.width <= 0 || frame.size.height <= 0) throw Error('The selected display has no drawable frame');
     return [Math.round(frame.origin.x), Math.round(frame.origin.y), Math.round(frame.size.width), Math.round(frame.size.height)];
 }
 
@@ -273,8 +275,10 @@ function remoteTarget(identity) {
 
 /** Posts physical input to the same top-left coordinate space as ScreenCaptureKit and AX. */
 function remoteSurface(request) {
-    var params = request.parameters, entry = remoteTarget(params.target_window_id);
-    var frame = primaryDisplayFrame();
+    var params = request.parameters;
+    var isDisplay = typeof params.target_window_id === 'string' && params.target_window_id.indexOf('display:') === 0;
+    var entry = isDisplay ? null : remoteTarget(params.target_window_id);
+    var frame = selectedDisplayFrame(isDisplay ? params.target_window_id : null);
     if (entry !== null) {
         var position = attribute(entry.window, 'AXPosition'), size = attribute(entry.window, 'AXSize');
         if (!position || !size || attribute(entry.window, 'AXMinimized')) throw Error('The requested window is unavailable or minimized');

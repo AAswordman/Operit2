@@ -168,11 +168,12 @@ def remote_surface(request):
         _surface_connection = X11()
     connection = _surface_connection
     window = None
-    if target is not None:
+    is_display = target is not None and target.startswith("display:")
+    if target is not None and not is_display:
         _, app, window = selected_surface(target)
         rect = window.queryComponent().getExtents(pyatspi.DESKTOP_COORDS)
     else:
-        rect = connection.primary_frame()
+        rect = connection.display_frame(None if target is None else target[8:])
     if request["operation"] == "capture_surface":
         if _surface_capture_id != target:
             if _surface_capture is not None:
@@ -251,11 +252,11 @@ def remote_surface(request):
             _surface_buttons.clear()
         elif kind == "text":
             connection.sync()
-            insert_surface_text(target, event["text"])
+            insert_surface_text(None if is_display else target, event["text"])
         elif kind == "action":
             action = event["action"]
             action["parameters"] = dict(action["parameters"])
-            if target is not None: action["parameters"]["window_id"] = target
+            if target is not None and not is_display: action["parameters"]["window_id"] = target
             execute(action)
     connection.lib.XFlush(connection.display)
     return {}
@@ -264,6 +265,13 @@ def remote_surface(request):
 def execute(request):
     """Execute a single structured request without interpreting shell source."""
     operation, params = request["operation"], dict(request["parameters"])
+    if operation == "list_displays":
+        from window_surface import X11
+        connection = X11()
+        try:
+            return {"displays": connection.displays()}
+        finally:
+            connection.close()
     if operation == "surface_capabilities":
         return {"maxFps": 30, "physicalKeyboard": True, "systemKeys": ["ENTER", "TAB", "ESCAPE", "BACKSPACE", "DELETE", "HOME", "END", "LEFT", "UP", "RIGHT", "DOWN"], "textMode": "insert"}
     if operation in ("capture_surface", "interact_surface"):

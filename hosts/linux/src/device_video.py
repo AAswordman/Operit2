@@ -24,14 +24,14 @@ class DeviceVideo:
         self.connection = X11()
         self.surface = None
         target = parameters.get("target_window_id")
-        if target is not None:
+        if target is not None and not target.startswith("display:"):
             from ui_automation import selected_surface
             _, _, window = selected_surface(target)
             rect = window.queryComponent().getExtents(0)
             self.surface = WindowSurface(self.connection, window.get_process_id(), (rect.x, rect.y, rect.width, rect.height))
             _, _, self.source_width, self.source_height = self.connection.geometry(self.surface.window)
         else:
-            self.desktop = self.connection.primary_frame()
+            self.desktop = self.connection.display_frame(None if target is None else target[8:])
             self.source_width, self.source_height = self.desktop.width, self.desktop.height
         config = parameters["config"]
         self.width = min(self.source_width, config["maxWidth"]) & ~1

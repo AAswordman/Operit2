@@ -15,6 +15,7 @@ import app.operit.core.tools.system.AndroidCommandDeadline
 import app.operit.core.tools.system.AndroidCommandProcessRunner
 import app.operit.core.tools.system.AndroidPrivilegedCommandResult
 import app.operit.core.tools.system.AndroidRootShell
+import moe.shizuku.server.IShizukuService
 import org.json.JSONArray
 import org.json.JSONObject
 import rikka.shizuku.Shizuku
@@ -174,7 +175,6 @@ class AndroidTerminalPrivileges private constructor(private val context: Context
     }
 
     /** Runs noninteractive commands directly on Shizuku without binding a UserService. */
-    @Suppress("DEPRECATION")
     fun executePiped(command: String, timeoutMillis: Long): AndroidPrivilegedCommandResult {
         val deadline = AndroidCommandDeadline(timeoutMillis)
         check(AndroidPrivilegeAuthorization.isShizukuAuthorized()) { "Shizuku authorization is not granted" }
@@ -190,16 +190,23 @@ class AndroidTerminalPrivileges private constructor(private val context: Context
             }
             else -> throw SecurityException("Unsupported Shizuku identity: $uid")
         }
-        val process = Shizuku.newProcess(arguments, environment.map { (key, value) -> "$key=$value" }.toTypedArray(), "/")
+        val server = checkNotNull(Shizuku.getBinder()) { "Shizuku disconnected" }
+        val process = IShizukuService.Stub.asInterface(server).newProcess(
+            arguments, environment.map { (key, value) -> "$key=$value" }.toTypedArray(), "/",
+        )
         try {
             process.outputStream.close()
-            return AndroidCommandProcessRunner.collect(
-                stdout = process.inputStream,
-                stderr = process.errorStream,
-                awaitExit = { process.waitFor() },
-                destroy = { process.destroy() },
-                timeoutMillis = deadline.remainingMillis(),
-            )
+            ParcelFileDescriptor.AutoCloseInputStream(process.inputStream).use { stdout ->
+                ParcelFileDescriptor.AutoCloseInputStream(process.errorStream).use { stderr ->
+                    return AndroidCommandProcessRunner.collect(
+                        stdout = stdout,
+                        stderr = stderr,
+                        awaitExit = { process.waitFor() },
+                        destroy = { process.destroy() },
+                        timeoutMillis = deadline.remainingMillis(),
+                    )
+                }
+            }
         } finally {
             process.destroy()
         }

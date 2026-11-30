@@ -97,6 +97,7 @@ final class ShellUiAutomation implements AutoCloseable {
         JSONObject parameters = request.getJSONObject("parameters");
         if (operation.equals("check_surface_video")) { checkVideoSurface(parameters.getString("source_id")); return new JSONObject(); }
         if (operation.equals("release_surface_input")) { releaseInput(); return new JSONObject(); }
+        if (operation.equals("list_displays")) return listDisplays();
         if (operation.equals("interact_surface")) {
             JSONArray events = parameters.getJSONArray("inputs");
             // A release-only preflight must not create a semantic connection.
@@ -176,6 +177,23 @@ final class ShellUiAutomation implements AutoCloseable {
             default: throw new IllegalArgumentException("Unknown UI operation: " + operation);
         }
         return new JSONObject();
+    }
+
+    /** Enumerates attached source displays while excluding this session's output-only mirror. */
+    private synchronized JSONObject listDisplays() throws Exception {
+        JSONArray result = new JSONArray();
+        for (Display display : context.getSystemService(DisplayManager.class).getDisplays()) {
+            boolean mirror = false;
+            for (VideoSource source : videoSources.values()) {
+                if (source.mirror != null && source.mirror.outputDisplayId() == display.getDisplayId()) { mirror = true; break; }
+            }
+            if (mirror) continue;
+            DisplayMetrics metrics = new DisplayMetrics(); display.getRealMetrics(metrics);
+            result.put(new JSONObject().put("displayId", Integer.toString(display.getDisplayId())).put("title", display.getName())
+                .put("width", metrics.widthPixels).put("height", metrics.heightPixels)
+                .put("isPrimary", display.getDisplayId() == Display.DEFAULT_DISPLAY));
+        }
+        return new JSONObject().put("displays", result);
     }
 
     /** Retains the exact display geometry separately from the GPU mirror lifecycle. */

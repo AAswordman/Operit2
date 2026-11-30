@@ -329,6 +329,11 @@ impl UiAutomationHost for ScriptUiAutomationHost {
             "target_window_id": window_id, "inputs": inputs,
         })).map(|_| ())
     }
+    /// Lists attached displays through the native capture provider.
+    fn list_displays(&self) -> HostResult<Vec<operit_host_api::UiAutomation::UiDisplay>> {
+        serde_json::from_value(self.invoke_surface(&self.surface_capture, &self.capture_command, "list_displays", serde_json::json!({}))?["displays"].clone())
+            .map_err(|e| HostError::new(format!("Invalid display list: {e}")))
+    }
     /// Lists native windows without changing foreground focus.
     fn list_windows(&self) -> HostResult<Vec<UiWindow>> {
         let _selection = self.selection.lock().map_err(|_| HostError::new("UI selection lock is poisoned"))?;

@@ -31,6 +31,8 @@
 #include <memory>
 #include <thread>
 #include <vector>
+#include <string>
+#include <utility>
 
 using namespace winrt;
 using namespace winrt::Windows::Data::Json;
@@ -38,6 +40,15 @@ using namespace winrt::Windows::Graphics::Capture;
 using namespace winrt::Windows::Graphics::DirectX;
 using namespace winrt::Windows::Graphics::DirectX::Direct3D11;
 using namespace std::chrono_literals;
+
+/// Resolves the exact display device name returned by the Host inventory.
+static BOOL CALLBACK findDisplay(HMONITOR monitor, HDC, LPRECT, LPARAM value) {
+    auto& selection = *reinterpret_cast<std::pair<std::wstring, HMONITOR>*>(value);
+    MONITORINFOEXW info{}; info.cbSize = sizeof(info);
+    if (!GetMonitorInfoW(monitor, reinterpret_cast<MONITORINFO*>(&info))) return TRUE;
+    if (selection.first == info.szDevice) { selection.second = monitor; return FALSE; }
+    return TRUE;
+}
 
 /// Reads an explicitly required unsigned JSON field.
 static uint32_t number(JsonObject const& object, wchar_t const* name) {
@@ -355,9 +366,16 @@ public:
         UINT token = 0; check_hresult(MFCreateDXGIDeviceManager(&token, manager.put())); check_hresult(manager->ResetDevice(device.get(), token));
         auto factory = get_activation_factory<GraphicsCaptureItem, IGraphicsCaptureItemInterop>();
         auto target = parameters.GetNamedValue(L"target_window_id");
-        if (target.ValueType() == JsonValueType::Null) {
-            const auto monitor = MonitorFromPoint(POINT{0, 0}, MONITOR_DEFAULTTONULL);
-            if (!monitor) throw hresult_error(E_FAIL, L"No primary monitor is available");
+        const auto identity = target.ValueType() == JsonValueType::Null ? std::wstring{} : std::wstring(target.GetString());
+        if (target.ValueType() == JsonValueType::Null || identity.starts_with(L"display:")) {
+            HMONITOR monitor = nullptr;
+            if (target.ValueType() == JsonValueType::Null) monitor = MonitorFromPoint(POINT{0, 0}, MONITOR_DEFAULTTONULL);
+            else {
+                std::pair<std::wstring, HMONITOR> selection{identity.substr(8), nullptr};
+                EnumDisplayMonitors(nullptr, nullptr, findDisplay, reinterpret_cast<LPARAM>(&selection));
+                monitor = selection.second;
+            }
+            if (!monitor) throw hresult_error(E_INVALIDARG, L"The selected monitor is unavailable; refresh the screen list");
             check_hresult(factory->CreateForMonitor(monitor, guid_of<GraphicsCaptureItem>(), put_abi(item)));
         } else {
             HWND window = reinterpret_cast<HWND>(std::stoull(to_string(target.GetString())));

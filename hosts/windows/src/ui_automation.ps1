@@ -322,20 +322,26 @@ public static class OperitUiInput {
             flags = (usage == 72 ? 0u : 8u) | (down ? 0u : 2u) | (extended ? 1u : 0u) } } } });
         if (down) desktopKeys.Add(usage); else desktopKeys.Remove(usage);
     }
-    /// Delivers pointer transitions to the source HWND or the primary monitor.
-    public static void SurfacePointer(IntPtr window, int x, int y, string phase, int button) {
+    /// Resolves an explicit display identity without switching to another attached monitor.
+    public static Rectangle DisplayFrame(string identity) {
+        if (String.IsNullOrEmpty(identity)) return Screen.PrimaryScreen.Bounds;
+        foreach (var screen in Screen.AllScreens) if (screen.DeviceName == identity) return screen.Bounds;
+        throw new InvalidOperationException("The selected display has disconnected; refresh the screen list");
+    }
+    /// Delivers pointer transitions to the source HWND or the selected monitor.
+    public static void SurfacePointer(IntPtr window, int x, int y, string phase, int button, string displayId) {
         if (window != IntPtr.Zero) {
             WindowPointer(window, SurfacePoint(VideoFrame(window), x, y), phase, button);
             return;
         }
-        var desktop = Screen.PrimaryScreen.Bounds;
+        var desktop = DisplayFrame(displayId);
         var point = SurfacePoint(new[] { desktop.Left, desktop.Top, desktop.Width, desktop.Height }, x, y);
         if (!SetCursorPos(point.x, point.y)) throw new InvalidOperationException("SetCursorPos failed");
         if (phase == "down") { Mouse(desktopDown[button]); desktopButtons.Add(button); }
         if (phase == "up") { Mouse(desktopUp[button]); desktopButtons.Remove(button); }
     }
     /// Delivers pixel-based wheel deltas with native wheel units.
-    public static void SurfaceScroll(IntPtr window, int x, int y, int dx, int dy) {
+    public static void SurfaceScroll(IntPtr window, int x, int y, int dx, int dy, string displayId) {
         if (window != IntPtr.Zero) {
             var screen = SurfacePoint(VideoFrame(window), x, y);
             var target = ClientWindowAt(window, screen);
@@ -346,7 +352,7 @@ public static class OperitUiInput {
             if (dx != 0) PostWindowInput(target, 0x020e, (Math.Max(-32768, Math.Min(32767, dx)) << 16) | flags, position);
             return;
         }
-        SurfacePointer(window, x, y, "move", 0);
+        SurfacePointer(window, x, y, "move", 0, displayId);
         if (dy != 0) Send(new[] { new INPUT { type = 0, data = new INPUTDATA { mouse = new MOUSEINPUT { flags = 0x0800, mouseData = unchecked((uint)-dy) } } } });
         if (dx != 0) Send(new[] { new INPUT { type = 0, data = new INPUTDATA { mouse = new MOUSEINPUT { flags = 0x1000, mouseData = unchecked((uint)dx) } } } });
     }
@@ -386,8 +392,8 @@ public static class OperitUiInput {
         dragRoot = dragTarget = IntPtr.Zero;
     }
     /// Captures directly into native JPEG encoding without a PNG encode/decode round trip.
-    public static string SurfaceFrame(IntPtr window, int maxWidth, long quality) {
-        var desktop = Screen.PrimaryScreen.Bounds;
+    public static string SurfaceFrame(IntPtr window, int maxWidth, long quality, string displayId) {
+        var desktop = DisplayFrame(displayId);
         var frame = window == IntPtr.Zero ? new[] {desktop.Left,desktop.Top,desktop.Width,desktop.Height} : Frame(window);
         if (frame[2] <= 0 || frame[3] <= 0) throw new InvalidOperationException("The surface has no drawable pixels");
         using (var source = new Bitmap(frame[2], frame[3], PixelFormat.Format24bppRgb)) {
@@ -724,19 +730,28 @@ if ([OperitUiInput]::SetThreadDpiAwarenessContext([IntPtr](-4)) -eq [IntPtr]::Ze
 # Executes one explicit request without terminating a persistent provider.
 function Invoke-UiRequest($request) {
 $params = $request.parameters
+if ($request.operation -eq 'list_displays') {
+    $displays = @([System.Windows.Forms.Screen]::AllScreens | ForEach-Object { @{
+        displayId = $_.DeviceName; title = $_.DeviceName; width = $_.Bounds.Width; height = $_.Bounds.Height; isPrimary = $_.Primary
+    } })
+    return (ConvertTo-Json -InputObject @{ displays = $displays } -Depth 4 -Compress)
+}
 if ($request.operation -eq 'surface_capabilities') {
     return '{"maxFps":120,"physicalKeyboard":true,"systemKeys":["ENTER","TAB","ESCAPE","BACKSPACE","DELETE","HOME","END","LEFT","UP","RIGHT","DOWN"],"textMode":"insert"}'
 }
 if ($request.operation -eq 'capture_surface' -or $request.operation -eq 'interact_surface') {
-    $target = if ($null -eq $params.target_window_id) { [IntPtr]::Zero } else { [IntPtr]([long]::Parse([string]$params.target_window_id)) }
+    $identity = $params.target_window_id
+    $displayId = if ($null -ne $identity -and ([string]$identity).StartsWith('display:', [StringComparison]::Ordinal)) { ([string]$identity).Substring(8) } else { $null }
+    $target = if ($null -eq $identity -or $null -ne $displayId) { [IntPtr]::Zero } else { [IntPtr]([long]::Parse([string]$identity)) }
+    if ($null -ne $displayId) { $null = [OperitUiInput]::DisplayFrame($displayId) }
     if ($target -ne [IntPtr]::Zero -and (![OperitUiInput]::IsWindow($target) -or [OperitUiInput]::IsIconic($target))) { throw 'The requested window is unavailable or minimized' }
-    if ($request.operation -eq 'capture_surface') { return [OperitUiInput]::SurfaceFrame($target, $params.max_width, $params.quality) }
+    if ($request.operation -eq 'capture_surface') { return [OperitUiInput]::SurfaceFrame($target, $params.max_width, $params.quality, $displayId) }
     [OperitUiInput]::ValidateSurfaceWindow($target)
     foreach ($event in $params.inputs) {
         switch ($event.type) {
-            'pointer' { [OperitUiInput]::SurfacePointer($target, $event.x, $event.y, $event.phase, $event.button) }
+            'pointer' { [OperitUiInput]::SurfacePointer($target, $event.x, $event.y, $event.phase, $event.button, $displayId) }
             'key' { [OperitUiInput]::SurfaceKey($target, $event.usage, $event.down) }
-            'scroll' { [OperitUiInput]::SurfaceScroll($target, $event.x, $event.y, $event.dx, $event.dy) }
+            'scroll' { [OperitUiInput]::SurfaceScroll($target, $event.x, $event.y, $event.dx, $event.dy, $displayId) }
             'text' { [OperitUiInput]::SurfaceText($target, $event.text) }
             'release' { [OperitUiInput]::ReleaseSurfaceInput() }
             'action' {

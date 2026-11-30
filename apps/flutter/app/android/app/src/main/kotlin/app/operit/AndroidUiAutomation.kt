@@ -11,6 +11,9 @@ import android.os.SystemClock
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.graphics.Rect
+import android.hardware.display.DisplayManager
+import android.util.DisplayMetrics
+import android.view.Display
 import app.operit.core.tools.system.MediaProjectionCaptureManager
 import android.util.Base64
 import java.io.ByteArrayOutputStream
@@ -112,6 +115,18 @@ internal class AndroidUiAutomation(
 
     /** Reads the full streamed response and preserves native provider failures. */
     fun execute(request: JSONObject): JSONObject {
+        if (request.getString("operation") == "list_displays") {
+            if (uiServer.isAuthorized()) return uiServer.executeAutomation(request)
+            val displays = JSONArray()
+            for (display in context.getSystemService(DisplayManager::class.java).displays) {
+                if (display.displayId != Display.DEFAULT_DISPLAY) continue
+                val metrics = DisplayMetrics().also { display.getRealMetrics(it) }
+                displays.put(JSONObject().put("displayId", display.displayId.toString()).put("title", display.name)
+                    .put("width", metrics.widthPixels).put("height", metrics.heightPixels)
+                    .put("isPrimary", true))
+            }
+            return JSONObject().put("displays", displays)
+        }
         if (request.getString("operation") == "next_surface_video") {
             val id = request.getJSONObject("parameters").getString("session_id")
             val owners = synchronized(videoLock) { Pair(displayVideo, videoProjection) }
@@ -132,6 +147,7 @@ internal class AndroidUiAutomation(
                 check(videoProjection?.hasActiveVideo() != true && displayVideo?.active != true) { "Another page streams this Android device" }
                 displayVideo = null
                 val target = if (params.isNull("target_window_id")) null else params.getString("target_window_id")
+                val explicitDisplay = target?.startsWith("display:") == true
                 val hosted = target?.let { id -> uiServer.windows().objects().singleOrNull { it.getString("windowId") == id } }
                 if (hosted != null || uiServer.isAuthorized()) {
                     val source = hosted ?: uiServer.prepareVideo(target)
@@ -144,6 +160,7 @@ internal class AndroidUiAutomation(
                     displayVideo = video
                     video.description()
                 } else {
+                    check(!explicitDisplay) { "Remote secondary display capture requires authorized shell or Root access" }
                     val bounds = target?.let { id ->
                         val frame = readProviderResponse(JSONObject().put("operation", "get_window_frame")
                             .put("parameters", JSONObject().put("window_id", id)))
@@ -273,7 +290,10 @@ internal class AndroidUiAutomation(
             remove("target_window_id")
             if (target != null) {
                 val hosted = uiServer.windows().objects().singleOrNull { it.getString("windowId") == target }
-                if (hosted != null) put("display_id", hosted.getInt("displayId")) else put("window_id", target)
+                if (target.startsWith("display:")) {
+                    check(uiServer.isAuthorized()) { "Remote secondary display access requires authorized shell or Root access" }
+                    put("display_id", target.substring(8).toInt())
+                } else if (hosted != null) put("display_id", hosted.getInt("displayId")) else put("window_id", target)
             }
         }
         return readProviderResponse(JSONObject().put("operation", request.getString("operation")).put("parameters", mapped))

@@ -11,14 +11,25 @@ the artifact page and native Flutter texture. See
 implementation findings and remaining acceptance criteria.
 
 Device interfaces are workspace artifacts alongside terminals and browser pages.
-The main action opens the local primary screen; the dropdown discovers primary screens and
+The main action opens the local primary screen; the dropdown discovers all attached screens and
 native windows on online members of the device space. Each artifact retains its
 execution owner and an explicit window ID. An absent window ID means only the
 system primary screen, independently of the UI automation Host's selected window.
+Explicit screens use `display:<native display ID>` in the existing target field;
+window identities retain their native format. The Host enumerates screens through
+`list_displays`, and `listDeviceSurfaces` returns these alongside the native windows.
+The picker offers “选择屏幕” with one entry per screen, its name and dimensions,
+while the viewer's “切换屏幕” menu reuses that inventory on the current owner.
+Selecting another screen releases the old input and video lifetimes before
+binding capture and input to the new screen. A disconnected selected screen
+reports an error and requires a new selection.
 The picker, workspace tab and return action label this target as “主屏幕”.
-Windows captures a single primary-monitor WGC item; macOS selects the
-ScreenCaptureKit display matching `CGMainDisplayID()`; Linux/X11 reads only the
-primary monitor rectangle in physical pixels. Android uses its default display.
+Windows resolves a display device name to one WGC monitor; macOS resolves one
+ScreenCaptureKit display ID; Linux/X11 uses native XRandR 1.5 monitor identities
+and physical rectangles. The absent target selects each system's primary screen.
+Android uses `DisplayManager` IDs; secondary displays require the existing
+authorized shell/Root capability, and output-only video mirror displays are
+excluded from discovery.
 Video, on-demand surface snapshots and pointer coordinates use that same
 single-screen geometry. Additional monitors are not joined into the video or
 included in its resolution and bitrate budget.
@@ -29,7 +40,7 @@ another capture task. Closing a page detaches its viewer; closing an artifact
 does not close the captured application, window, virtual display or desktop.
 Navigation state follows the existing process-local workspace session store.
 The viewer menu can lock both video and input to another window on the same
-owner or return to the primary screen. Changing the target ends the old input
+owner, switch to another attached screen, or return to the primary screen. Changing the target ends the old input
 lease before opening the new target.
 
 ## Architecture

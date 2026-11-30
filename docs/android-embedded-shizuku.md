@@ -29,10 +29,12 @@ Android 17 的 `IPackageManager.getInstalledPackages(long,int)` 返回
 `tools/android-shizuku` 是 OP2 的 Android 库模块，只参与 OP2 APK 构建；
 没有独立应用入口、独立 APK 或发布配置。已移除 rish 客户端及其原生库，
 交互式 PTY 终端通过 OP2 现有 UserService/JNI 实现执行；非交互式命令直接使用
-Shizuku `newProcess`，包括 UI server 部署、系统查询和恢复权限准备，避免依赖管理器
+Shizuku Binder 的 `IShizukuService.newProcess`，包括 UI server 部署、系统查询和恢复权限准备，避免依赖管理器
 Provider 的 UserService 接入。命令执行关闭标准输入、并行读取标准输出与错误输出，
 在同一超时预算内等待退出并清理进程。外部 Root Shizuku 的普通 shell 命令通过现有
 Host 原生身份边界转为 UID/GID 2000 后执行。
+SDK 13.1.5 的 `Shizuku.newProcess` 为私有方法，直接进程调用使用现有 AIDL 接口，
+并将返回的标准输出与错误输出描述符包装为自动关闭的输入流。
 
 首页卡片、主题、图标、配对引导和通知 RemoteInput 来自原版源码。
 配对时进入系统无线调试页面，在 OP2 通知中输入六位配对码；

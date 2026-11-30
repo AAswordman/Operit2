@@ -73,7 +73,8 @@ internal class AndroidUiServer(private val context: Context) {
     /** Resolves privileged full-display or window capture without requesting MediaProjection. */
     fun prepareVideo(windowId: String?): JSONObject {
         val parameters = JSONObject()
-        if (windowId != null) parameters.put("window_id", windowId)
+        if (windowId?.startsWith("display:") == true) parameters.put("display_id", windowId.substring(8).toInt())
+        else if (windowId != null) parameters.put("window_id", windowId)
         return executeAutomation(JSONObject().put("operation", "prepare_surface_video").put("parameters", parameters))
     }
 

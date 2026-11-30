@@ -61,6 +61,9 @@ final class ShellDisplayMirror implements AutoCloseable {
         }
     }
 
+    /** Identifies the output-only mirror so display discovery never offers it as an input. */
+    int outputDisplayId() { return virtualDisplay == null ? Display.INVALID_DISPLAY : virtualDisplay.getDisplay().getDisplayId(); }
+
     /** Releases compositor resources before releasing the transferred consumer Surface. */
     @Override public void close() throws Exception {
         try {

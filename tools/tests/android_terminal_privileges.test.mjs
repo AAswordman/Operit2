@@ -89,7 +89,11 @@ test('one-shot Shizuku commands use direct processes while PTYs retain their Use
   assert.match(client, /fun executePiped\(command: String, timeoutMillis: Long\): AndroidPrivilegedCommandResult/);
   assert.match(client, /AndroidCommandProcessRunner\.collect/);
   const commands = client.slice(client.indexOf('fun executePiped('), client.indexOf('/** Drops a Root-backed'));
-  assert.match(commands, /Shizuku\.newProcess\(arguments,/);
+  assert.doesNotMatch(commands, /Shizuku\.newProcess\(/);
+  assert.match(commands, /checkNotNull\(Shizuku\.getBinder\(\)\)/);
+  assert.match(commands, /IShizukuService\.Stub\.asInterface\(server\)\.newProcess\(/);
+  assert.match(commands, /ParcelFileDescriptor\.AutoCloseInputStream\(process\.inputStream\)\.use/);
+  assert.match(commands, /ParcelFileDescriptor\.AutoCloseInputStream\(process\.errorStream\)\.use/);
   assert.doesNotMatch(commands, /remoteOperation\(|bindService\(|Thread\.sleep|"operation", "exec"/);
   assert.match(commands, /process\.outputStream\.close\(\)/);
   assert.match(commands, /awaitExit = \{ process\.waitFor\(\) \}/);

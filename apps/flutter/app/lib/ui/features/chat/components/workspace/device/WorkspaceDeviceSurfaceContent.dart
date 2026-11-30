@@ -155,6 +155,7 @@ class _WorkspaceDeviceSurfaceContentState
 
 enum _DeviceSurfaceAction {
   control,
+  screen,
   lockWindow,
   desktop,
   trackpad,
@@ -671,6 +672,18 @@ class _DeviceSurfaceViewerState extends State<_DeviceSurfaceViewer>
     controller.applyVideoSettings(previousWidth: previousWidth);
   }
 
+  /// Switches video and input together to one attached screen on the same owner.
+  Future<void> _selectScreen() async {
+    final target = await showWorkspaceDeviceScreenPicker(
+      context,
+      nodeId: controller.nodeId,
+      windowId: controller.windowId,
+    );
+    if (target != null && mounted) {
+      await _switchTarget(target.windowId, target.title);
+    }
+  }
+
   /// Pins video and input to a window on this artifact's existing owner.
   Future<void> _lockWindow() async {
     final target = await showWorkspaceDeviceWindowPicker(
@@ -838,6 +851,8 @@ class _DeviceSurfaceViewerState extends State<_DeviceSurfaceViewer>
         } else {
           controller.startControl();
         }
+      case _DeviceSurfaceAction.screen:
+        await _selectScreen();
       case _DeviceSurfaceAction.lockWindow:
         await _lockWindow();
       case _DeviceSurfaceAction.desktop:
@@ -989,9 +1004,18 @@ class _DeviceSurfaceViewerState extends State<_DeviceSurfaceViewer>
       onSelected: _selectAction,
       position: PopupMenuPosition.over,
       itemBuilder: (_) => [
+        const PopupMenuItem(
+          value: _DeviceSurfaceAction.screen,
+          child: Text('切换屏幕'),
+        ),
         PopupMenuItem(
           value: _DeviceSurfaceAction.lockWindow,
-          child: Text(controller.windowId == null ? '锁定窗口' : '更换锁定窗口'),
+          child: Text(
+            controller.windowId == null ||
+                    controller.windowId!.startsWith('display:')
+                ? '锁定窗口'
+                : '更换锁定窗口',
+          ),
         ),
         if (controller.windowId != null)
           const PopupMenuItem(
