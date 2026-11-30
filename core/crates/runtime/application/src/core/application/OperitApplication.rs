@@ -46,8 +46,8 @@ use operit_store::RuntimeFileSyncStore::{
 };
 use operit_plugin_theme::ThemeValidationReceipt;
 use operit_store::RuntimeStorageHost::{
-    defaultRuntimeStorageHost, setDefaultHostSecretStore, setDefaultRuntimeSqliteHost,
-    setDefaultRuntimeStorageHost,
+    defaultRuntimeStorageHost, installDefaultHostSecretStoreIfAbsent,
+    installDefaultRuntimeSqliteHostIfAbsent, installDefaultRuntimeStorageHostIfAbsent,
 };
 use operit_store::RuntimeStorePaths::RuntimeStorePaths;
 use operit_store::SyncOperationStore::{
@@ -155,13 +155,29 @@ impl OperitApplication {
                 filesystem,
                 "/operitapp/data/logs/operit.log".into(),
                 "/operitapp/data/logs/toolpkg.log".into(),
-            ).expect("Runtime VFS log files must be writable");            setDefaultRuntimeStorageHost(runtimeStorageHost);
+            ).expect("Runtime VFS log files must be writable");
+            if !installDefaultRuntimeStorageHostIfAbsent(runtimeStorageHost) {
+                AppLogger::w(
+                    "OperitApplication",
+                    "another application already owns the process-default runtime storage host; this instance relies on its own explicit hosts",
+                );
+            }
         }
         if let Some(runtimeSqliteHost) = hostManager.runtimeSqliteHost.clone() {
-            setDefaultRuntimeSqliteHost(runtimeSqliteHost);
+            if !installDefaultRuntimeSqliteHostIfAbsent(runtimeSqliteHost) {
+                AppLogger::w(
+                    "OperitApplication",
+                    "another application already owns the process-default runtime sqlite host; this instance relies on its own explicit hosts",
+                );
+            }
         }
         if let Some(hostSecretStore) = hostManager.hostSecretStore.clone() {
-            setDefaultHostSecretStore(hostSecretStore);
+            if !installDefaultHostSecretStoreIfAbsent(hostSecretStore) {
+                AppLogger::w(
+                    "OperitApplication",
+                    "another application already owns the process-default host secret store; this instance relies on its own explicit hosts",
+                );
+            }
         }
         if let Some(httpHost) = hostManager.httpHost.clone() {
             setDefaultHttpHost(httpHost);
@@ -319,8 +335,14 @@ impl OperitApplication {
         self.initializeJsonSerializer();
         self.initializeAppLanguage();
         self.initAndroidPermissionPreferences();
-        operit_store::db::AppDatabase::AppDatabase::getDatabase(RuntimeStorePaths::default())
-            .map_err(|error| error.to_string())?;
+        operit_store::db::AppDatabase::AppDatabase::getDatabaseWithStorage(
+            self.hostManager
+                .runtimeSqliteHost
+                .clone()
+                .unwrap_or_else(operit_store::RuntimeStorageHost::defaultRuntimeSqliteHost),
+            RuntimeStorePaths::default(),
+        )
+        .map_err(|error| error.to_string())?;
         crate::data::preferences::ThemeAppearanceMigration::migrate(
             self.hostManager.runtimeStorageHost.clone().unwrap_or_else(
                 operit_store::RuntimeStorageHost::defaultRuntimeStorageHost,
@@ -1333,12 +1355,23 @@ impl OperitApplication {
 }
 
 /// Stores the host manager for code paths that need process-wide access.
+///
+/// First registration wins: a later `onCreate` in the same process never replaces the
+/// registered manager, matching the process-default storage registration semantics.
 #[allow(non_snake_case)]
 fn setHostManager(hostManager: HostManager) {
-    *HOST_MANAGER
+    let mut registered = HOST_MANAGER
         .get_or_init(|| Mutex::new(None))
         .lock()
-        .expect("HostManager context mutex poisoned") = Some(hostManager);
+        .expect("HostManager context mutex poisoned");
+    if registered.is_some() {
+        AppLogger::w(
+            "OperitApplication",
+            "another application already owns the process default HostManager; keeping the first registration",
+        );
+        return;
+    }
+    *registered = Some(hostManager);
 }
 
 /// Resolves each owner's declared durable commit boundary for ordered failure isolation.

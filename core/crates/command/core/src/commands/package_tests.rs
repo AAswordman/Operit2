@@ -54,6 +54,10 @@ async fn exercise_package_commands() {
     hosts.hostJavaScriptRuntimeHost = Some(Arc::new(NativeHostJavaScriptRuntimeHost::new()));
     hosts.hostRuntimeTaskSchedulerHost = Some(Arc::new(NativeHostRuntimeTaskSchedulerHost::new()));
     hosts.systemOperationHost = Some(Arc::new(LanguageHost));
+    // Process-default registration is first-writer-wins, so this fixture claims the slot
+    // explicitly instead of relying on assembly to overwrite it.
+    operit_store::RuntimeStorageHost::setDefaultRuntimeStorageHost(storage.clone());
+    operit_store::RuntimeStorageHost::setDefaultRuntimeSqliteHost(storage.clone());
     let mut app = OperitApplication::newWithContext(hosts);
     let package_manager = app.packageManager();
     package_manager.lock().unwrap().claimInitialPackageRegistryLoad().unwrap();
