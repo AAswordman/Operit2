@@ -70,8 +70,8 @@ node plugins/packages/external/subagents/scripts/pack.mjs
 仓库根目录使用已有 CLI 和项目 venv 运行：
 
 ```powershell
-.venv/Scripts/python.exe tools/tests/subagents_goal_cli_smoke.py --binary apps/cli/target/debug/operit2.exe --scenario wait
-.venv/Scripts/python.exe tools/tests/subagents_goal_cli_smoke.py --binary apps/cli/target/debug/operit2.exe --scenario lifecycle
+.venv/Scripts/python.exe tools/tests/subagents_goal_cli_smoke.py --binary apps/cli/target/debug/operit2-cli.exe --scenario wait
+.venv/Scripts/python.exe tools/tests/subagents_goal_cli_smoke.py --binary apps/cli/target/debug/operit2-cli.exe --scenario lifecycle
 ```
 
 脚本创建独立身份、配置、运行目录和工作区，启动真正的 CLI `link session`，通过实际插件导入和模型工具调用执行测试。模型请求只发送到测试进程的 loopback HTTP/SSE 服务；插件、工具、持久化、子聊天和原生完成回执都由真实 Core 执行。脚本不调用 Rust 或 Flutter 构建；验证宿主改动时需要先更新被测 CLI。模型使用 loopback 协议夹具，不访问真实外部模型服务。

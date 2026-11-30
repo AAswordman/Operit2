@@ -209,7 +209,7 @@ def verify_glibc_version(binary_path: Path) -> str:
 
 def package_target(arch: str) -> Path:
     rust_target = RUST_TARGETS[arch]
-    binary_path = DEB12_WORK_DIR / "target" / rust_target / "release" / "operit2"
+    binary_path = DEB12_WORK_DIR / "target" / rust_target / "release" / "operit2-cli"
     if not binary_path.is_file():
         raise RuntimeError(f"Expected container build output not found: {binary_path}")
     verify_cli_plugin_assets(binary_path)
@@ -217,9 +217,9 @@ def package_target(arch: str) -> Path:
 
     package_dir = DEB12_WORK_DIR / "package" / f"cli-linux-{arch}"
     reset_dir(package_dir)
-    copy_required_file(binary_path, package_dir / "operit2")
+    copy_required_file(binary_path, package_dir / "operit2-cli")
     write_cli_installer_files(package_dir, "linux")
-    os.chmod(package_dir / "operit2", 0o755)
+    os.chmod(package_dir / "operit2-cli", 0o755)
     for name in ("install.sh", "uninstall.sh"):
         os.chmod(package_dir / name, 0o755)
     package_path = DIST_DIR / release_asset_name("cli", "linux", arch, "tar.gz")

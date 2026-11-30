@@ -312,21 +312,21 @@ Run from the repository root.
 
 ```powershell
 cargo check --manifest-path apps/cli/Cargo.toml
-cargo run --manifest-path apps/cli/Cargo.toml --bin operit2 -- cli version
+cargo run --manifest-path apps/cli/Cargo.toml --bin operit2-cli -- cli version
 ```
 
 Run the TUI:
 
 ```powershell
-cargo run --manifest-path apps/cli/Cargo.toml --bin operit2 -- tui
+cargo run --manifest-path apps/cli/Cargo.toml --bin operit2-cli -- tui
 ```
 
 Run update checks:
 
 ```powershell
-cargo run --manifest-path apps/cli/Cargo.toml --bin operit2 -- cli update target
-cargo run --manifest-path apps/cli/Cargo.toml --bin operit2 -- cli update check 0.0.0-preview.0
-cargo run --manifest-path apps/cli/Cargo.toml --bin operit2 -- tui --update-current-version 0.0.0-preview.0
+cargo run --manifest-path apps/cli/Cargo.toml --bin operit2-cli -- cli update target
+cargo run --manifest-path apps/cli/Cargo.toml --bin operit2-cli -- cli update check 0.0.0-preview.0
+cargo run --manifest-path apps/cli/Cargo.toml --bin operit2-cli -- tui --update-current-version 0.0.0-preview.0
 ```
 
 ## Build Release Script

@@ -70,6 +70,19 @@ pub(crate) fn startBridge(startup: BridgeStartup) -> Result<OperitFlutterBridge,
         .withClipboardHost(Arc::new(
             crate::FlutterOwnerCapabilities::setFlutterClipboardText,
         ));
+    // Desktop gateway attachment: when the identity's gateway owns the Core,
+    // this bridge becomes its control client instead of hosting a second Core
+    // over the same storage roots. Without a ready gateway the bridge keeps
+    // hosting in-process, preserving standalone operation.
+    #[cfg(all(
+        unix,
+        not(any(target_os = "android", target_os = "ios", target_env = "ohos"))
+    ))]
+    {
+        if let Some(client) = gateway_client_for_running_gateway(&startup.runtimeRoot) {
+            return OperitFlutterBridge::start_gateway_client(client, context);
+        }
+    }
     let deviceInfo = platform::startup_device_info(&context, &startup.metadata)?;
     OperitFlutterBridge::start(
         LocalCoreProxy::new(OperitApplication::newWithContext(context)),
@@ -155,3 +168,35 @@ pub(crate) fn rescue_secret_store(
 ) -> Result<Option<std::sync::Arc<dyn operit_host_api::HostSecretStore>>, String> {
     platform::rescue_secret_store(root)
 }
+
+/// Builds a gateway control client when this identity has a ready gateway
+/// owner. Dart passes the identity's runtime root (`...
+/// /identities/<identityId>`), which names the per-identity control endpoint;
+/// a gateway started for another identity is never attached.
+#[cfg(all(
+    unix,
+    not(any(target_os = "android", target_os = "ios", target_env = "ohos"))
+))]
+fn gateway_client_for_running_gateway(
+    identity_runtime_root: &std::path::Path,
+) -> Option<operit_host_native_common::GatewayControlClient::GatewayCoreLinkClient> {
+    use operit_host_native_common::GatewayControlClient::{
+        gateway_control_probe, gateway_control_socket_path,
+    };
+
+    let identity_id = identity_runtime_root
+        .file_name()
+        .map(|name| name.to_string_lossy().into_owned())?;
+    if identity_id.is_empty() {
+        return None;
+    }
+    let socket_path = gateway_control_socket_path(identity_runtime_root);
+    if !gateway_control_probe(&socket_path, &identity_id) {
+        return None;
+    }
+    Some(operit_host_native_common::GatewayControlClient::GatewayCoreLinkClient::new(
+        socket_path,
+        identity_id,
+    ))
+}
+

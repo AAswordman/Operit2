@@ -10,6 +10,7 @@
 
 #include <array>
 #include <algorithm>
+#include <cstdio>
 #include <exception>
 #include <filesystem>
 #include <optional>
@@ -177,6 +178,101 @@ std::optional<std::string> NotificationActivationArgument(
   return std::nullopt;
 }
 
+/// Converts one UTF-8 command line argument back to wide characters.
+std::wstring WideFromUtf8(const std::string& text) {
+  if (text.empty()) {
+    return std::wstring();
+  }
+  const int size = ::MultiByteToWideChar(CP_UTF8, 0, text.c_str(),
+                                         static_cast<int>(text.size()),
+                                         nullptr, 0);
+  std::wstring wide(static_cast<size_t>(size), L'\0');
+  ::MultiByteToWideChar(CP_UTF8, 0, text.c_str(), static_cast<int>(text.size()),
+                        wide.data(), size);
+  return wide;
+}
+
+/// Quotes one argument using the standard Windows command line rules.
+std::wstring QuoteWindowsArgument(const std::wstring& argument) {
+  if (argument.empty()) {
+    return L"\"\"";
+  }
+  if (argument.find_first_of(L" \t\"") == std::wstring::npos) {
+    return argument;
+  }
+  std::wstring quoted = L"\"";
+  size_t backslashes = 0;
+  for (const wchar_t character : argument) {
+    if (character == L'\\') {
+      ++backslashes;
+      continue;
+    }
+    if (character == L'"') {
+      quoted.append(backslashes * 2 + 1, L'\\');
+      quoted += L'"';
+    } else {
+      quoted.append(backslashes, L'\\');
+      quoted += character;
+    }
+    backslashes = 0;
+  }
+  quoted.append(backslashes * 2, L'\\');
+  quoted += L'"';
+  return quoted;
+}
+
+/// Runs the sibling operit2-cli executable for headless subcommands (gateway,
+/// tui, cli, daemon, rescue) so one app installation serves the window, the
+/// TUI, and the gateway. Returns true and fills |exit_code| when forwarded.
+bool ForwardHeadlessSubcommandToOperitCli(
+    const std::vector<std::string>& command_line_arguments, int* exit_code) {
+  if (command_line_arguments.empty()) {
+    return false;
+  }
+  bool headless = false;
+  for (const char* subcommand : {"gateway", "tui", "cli", "daemon", "rescue"}) {
+    if (command_line_arguments.front() == subcommand) {
+      headless = true;
+      break;
+    }
+  }
+  if (!headless) {
+    return false;
+  }
+  std::array<wchar_t, 32768> executable_path{};
+  const DWORD path_length = ::GetModuleFileNameW(
+      nullptr, executable_path.data(),
+      static_cast<DWORD>(executable_path.size()));
+  if (path_length == 0 || path_length == executable_path.size()) {
+    return false;
+  }
+  const std::filesystem::path cli_path =
+      std::filesystem::path(executable_path.data()).parent_path() /
+      L"operit2-cli.exe";
+  std::wstring command_line = L"\"" + cli_path.wstring() + L"\"";
+  for (size_t index = 1; index < command_line_arguments.size(); ++index) {
+    command_line +=
+        L" " + QuoteWindowsArgument(WideFromUtf8(command_line_arguments[index]));
+  }
+  STARTUPINFOW startup_info{};
+  startup_info.cb = sizeof(startup_info);
+  PROCESS_INFORMATION process_information{};
+  if (!::CreateProcessW(cli_path.c_str(), command_line.data(), nullptr, nullptr,
+                        FALSE, 0, nullptr, nullptr, &startup_info,
+                        &process_information)) {
+    std::fprintf(stderr, "operit2-cli.exe not found next to the Operit app\n");
+    *exit_code = 127;
+    return true;
+  }
+  ::WaitForSingleObject(process_information.hProcess, INFINITE);
+  DWORD child_exit_code = 0;
+  ::GetExitCodeProcess(process_information.hProcess, &child_exit_code);
+  ::CloseHandle(process_information.hThread);
+  ::CloseHandle(process_information.hProcess);
+  *exit_code = static_cast<int>(child_exit_code);
+  return true;
+}
+
 /// Transfers one notification protocol URI to the existing main Operit window.
 bool ForwardNotificationActivationToExistingWindow(const std::string& uri) {
   HWND window = ::FindWindowW(L"FLUTTER_RUNNER_WIN32_WINDOW", kOperitAppName);
@@ -223,6 +319,11 @@ int APIENTRY wWinMain(_In_ HINSTANCE instance, _In_opt_ HINSTANCE prev,
 
     std::vector<std::string> command_line_arguments =
         GetCommandLineArguments();
+    int cli_exit_code = 0;
+    if (ForwardHeadlessSubcommandToOperitCli(command_line_arguments,
+                                             &cli_exit_code)) {
+      return cli_exit_code;
+    }
     if (!CompleteOperitAdministratorRestart(&command_line_arguments)) {
       return EXIT_FAILURE;
     }

@@ -37,7 +37,7 @@ async fn list_chats_with_core(core: &mut CliCore) -> Result<(), String> {
 async fn show_chat_with_core(core: &mut CliCore, args: &[String]) -> Result<(), String> {
     let chatId = args
         .get(0)
-        .ok_or_else(|| "usage: operit2 chat show <chat-id> [--runtime]".to_string())?;
+        .ok_or_else(|| "usage: operit2-cli chat show <chat-id> [--runtime]".to_string())?;
     core.chat_runtime_holder_main()
         .switchChat(chatId.clone())
         .await
@@ -65,7 +65,7 @@ async fn show_chat_with_core(core: &mut CliCore, args: &[String]) -> Result<(), 
 async fn delete_chat_with_core(core: &mut CliCore, args: &[String]) -> Result<(), String> {
     let chatId = args
         .get(0)
-        .ok_or_else(|| "usage: operit2 chat delete <chat-id>".to_string())?
+        .ok_or_else(|| "usage: operit2-cli chat delete <chat-id>".to_string())?
         .clone();
     core.chat_runtime_holder_main()
         .deleteChatHistory(chatId.clone())
@@ -123,7 +123,7 @@ async fn current_chat_id_with_core(core: &mut CliCore) -> Result<String, String>
 
 /// Parses the message timestamp used by a CLI message command.
 fn parse_message_timestamp_arg(args: &[String], command: &str) -> Result<i64, String> {
-    let usage = format!("usage: operit2 chat {command} <message-timestamp>");
+    let usage = format!("usage: operit2-cli chat {command} <message-timestamp>");
     args.get(0)
         .ok_or_else(|| usage.clone())?
         .parse::<i64>()
@@ -154,7 +154,7 @@ async fn list_chat_branches_with_core(core: &mut CliCore, args: &[String]) -> Re
             .currentChatIdFlowSnapshot()
             .await
             .map_err(|error| error.to_string())?
-            .ok_or_else(|| "usage: operit2 chat branches [parent-chat-id]".to_string())?,
+            .ok_or_else(|| "usage: operit2-cli chat branches [parent-chat-id]".to_string())?,
     };
     for chat in core
         .chat_runtime_holder_main()
@@ -206,7 +206,7 @@ async fn show_current_chat_with_core(core: &mut CliCore) -> Result<(), String> {
 async fn switch_chat_command_with_core(core: &mut CliCore, args: &[String]) -> Result<(), String> {
     let chatId = args
         .get(0)
-        .ok_or_else(|| "usage: operit2 chat switch <chat-id>".to_string())?
+        .ok_or_else(|| "usage: operit2-cli chat switch <chat-id>".to_string())?
         .clone();
     core.chat_runtime_holder_main()
         .switchChat(chatId.clone())
@@ -217,7 +217,7 @@ async fn switch_chat_command_with_core(core: &mut CliCore, args: &[String]) -> R
 }
 
 fn parse_branch_args(args: &[String]) -> Result<Option<i64>, String> {
-    let usage = "usage: operit2 chat branch [--up-to <message-timestamp>]";
+    let usage = "usage: operit2-cli chat branch [--up-to <message-timestamp>]";
     let mut upToMessageTimestamp = None;
     let mut index = 0;
     while index < args.len() {
@@ -236,7 +236,7 @@ fn parse_branch_args(args: &[String]) -> Result<Option<i64>, String> {
 }
 
 fn parse_chat_bool_update_args(args: &[String], command: &str) -> Result<(String, bool), String> {
-    let usage = format!("usage: operit2 chat {command} <chat-id> <true|false>");
+    let usage = format!("usage: operit2-cli chat {command} <chat-id> <true|false>");
     let chatId = args.get(0).ok_or_else(|| usage.clone())?.clone();
     let value = args.get(1).ok_or_else(|| usage.clone())?;
     let parsed = parse_bool_arg(value).ok_or(usage)?;
@@ -275,9 +275,9 @@ pub(crate) enum ShellLoopControl {
 
 fn parse_chat_send_args(args: &[String]) -> Result<ChatSendArgs, String> {
     if args.is_empty() {
-        return Err("usage: operit2 chat send [--chat <chat-id>] [--attachment <path>] [--reply-to <timestamp>] <message>".to_string());
+        return Err("usage: operit2-cli chat send [--chat <chat-id>] [--attachment <path>] [--reply-to <timestamp>] <message>".to_string());
     }
-    let usage = "usage: operit2 chat send [--chat <chat-id>] [--attachment <path>] [--reply-to <timestamp>] <message>";
+    let usage = "usage: operit2-cli chat send [--chat <chat-id>] [--attachment <path>] [--reply-to <timestamp>] <message>";
     let mut chatId = None;
     let mut attachmentPaths = Vec::new();
     let mut replyToTimestamp = None;
@@ -319,7 +319,7 @@ fn parse_chat_send_args(args: &[String]) -> Result<ChatSendArgs, String> {
 
 /// Parses only generic chat creation input; plugin identity remains opaque to the frontend.
 pub(crate) fn parse_shell_args(args: &[String]) -> Result<ShellArgs, String> {
-    let usage = "usage: operit2 [--chat <chat-id> | --resume | --source <chat-id> --input <json-object>] [--update-current-version <version>]";
+    let usage = "usage: operit2-cli [--chat <chat-id> | --resume | --source <chat-id> --input <json-object>] [--update-current-version <version>]";
     let mut shellArgs = ShellArgs {
         chatId: None,
         resume: false,
@@ -399,7 +399,7 @@ async fn run_shell_command_with_core(core: &mut CliCore, args: &[String]) -> Res
     println!("type /help for commands");
     loop {
         let currentChatId = current_shell_chat_id_with_core(core).await?;
-        print!("operit2[{}]> ", short_chat_label(&currentChatId));
+        print!("operit2-cli[{}]> ", short_chat_label(&currentChatId));
         io::stdout().flush().map_err(|error| error.to_string())?;
         let mut line = String::new();
         let readBytes = io::stdin()

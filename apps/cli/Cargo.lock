@@ -3291,6 +3291,7 @@ name = "operit-host-native-common"
 version = "0.1.0"
 dependencies = [
  "async-trait",
+ "base64 0.22.1",
  "bytes",
  "flate2",
  "flume",
@@ -3304,6 +3305,11 @@ dependencies = [
  "operit-host-native-scheduler",
  "operit-host-native-storage",
  "operit-host-native-terminal",
+ "operit-link",
+ "operit-util",
+ "rmp-serde",
+ "serde",
+ "serde_json",
  "serial2",
  "tar",
  "tokio",
@@ -3404,6 +3410,7 @@ name = "operit-host-windows-native"
 version = "0.1.0"
 dependencies = [
  "base64 0.22.1",
+ "cc",
  "globset",
  "ignore",
  "image",

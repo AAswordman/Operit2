@@ -14,7 +14,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--binary", type=Path, default=Path(__file__).resolve().parents[2] / "apps/cli/target/debug/operit2")
+    parser.add_argument("--binary", type=Path, default=Path(__file__).resolve().parents[2] / "apps/cli/target/debug/operit2-cli")
     parser.add_argument("--mock-ai", action="store_true", help="Verify the real send pipeline against a local HTTP protocol fixture, not a live provider")
     args = parser.parse_args()
     binary = args.binary.resolve()

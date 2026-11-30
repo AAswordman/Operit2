@@ -116,7 +116,7 @@ pub async fn run_market_command(
                 output.setJsonStdout(json!({"signedOut": true}));
                 Ok(())
             }
-            _ => Err("usage: operit2 cli market auth <login|status|logout>".into()),
+            _ => Err("usage: operit2-cli cli market auth <login|status|logout>".into()),
         },
         "rank" => {
             let sort = normalize_sort(args.get(1).map(String::as_str).unwrap_or("updated"))?;
@@ -132,7 +132,7 @@ pub async fn run_market_command(
         }
         "search" => {
             let query = args.get(1).ok_or_else(|| {
-                "usage: operit2 market search <query> [sort] [type|-] [category|-]".to_string()
+                "usage: operit2-cli market search <query> [sort] [type|-] [category|-]".to_string()
             })?;
             let sort = normalize_sort(args.get(2).map(String::as_str).unwrap_or("updated"))?;
             let type_filter = args.get(3).map(String::as_str);
@@ -142,13 +142,13 @@ pub async fn run_market_command(
         "show" => {
             let entry_id = args
                 .get(1)
-                .ok_or_else(|| "usage: operit2 market show <entryId>".to_string())?;
+                .ok_or_else(|| "usage: operit2-cli market show <entryId>".to_string())?;
             print_entry(core, entry_id, output)
         }
         "comments" => {
             let entry_id = args
                 .get(1)
-                .ok_or_else(|| "usage: operit2 market comments <entryId> [page]".to_string())?;
+                .ok_or_else(|| "usage: operit2-cli market comments <entryId> [page]".to_string())?;
             let page = parse_i32_opt(args.get(2), 1)?;
             print_comments(core, entry_id, page, output)
         }
@@ -156,7 +156,7 @@ pub async fn run_market_command(
         "like" => {
             let entry_id = args
                 .get(1)
-                .ok_or_else(|| "usage: operit2 market like <entryId>".to_string())?;
+                .ok_or_else(|| "usage: operit2-cli market like <entryId>".to_string())?;
             require_login(core)?;
             core.api().create_entry_reaction(entry_id)?;
             output.push_stdout_line(format!("Liked market entry: {entry_id}"));
@@ -176,14 +176,14 @@ pub async fn run_market_command(
         "install" => {
             let entry_id = args
                 .get(1)
-                .ok_or_else(|| "usage: operit2 market install <entryId> [versionId]".to_string())?;
+                .ok_or_else(|| "usage: operit2-cli market install <entryId> [versionId]".to_string())?;
             let version_id = args.get(2).map(String::as_str);
             install_entry(core, entry_id, version_id, output).await
         }
         "download" => {
             let asset_id = args
                 .get(1)
-                .ok_or_else(|| "usage: operit2 market download <assetId>".to_string())?;
+                .ok_or_else(|| "usage: operit2-cli market download <assetId>".to_string())?;
             let bytes = core.api().download_asset(asset_id)?;
             output.push_stdout_line(format!(
                 "Downloaded market asset: {asset_id} ({} bytes)",
@@ -205,21 +205,21 @@ pub async fn run_market_command(
 /// Prints marketplace command usage in text and JSON form.
 fn print_usage(output: &mut CoreCommandOutput) {
     let lines = vec![
-        "usage: operit2 market <rank|list|search|show|comments|comment|like|notifications|my|publish|install|download>",
+        "usage: operit2-cli market <rank|list|search|show|comments|comment|like|notifications|my|publish|install|download>",
         "sort: updated|likes|downloads",
-        "account: operit2 cli market auth <login|status|logout>",
-        "list: operit2 market list [sort] [type|-] [category|-] [page]",
-        "search: operit2 market search <exact-query> [sort] [type|-] [category|-]",
-        "comment: operit2 market comment <entryId> <body-or-@file>",
-        "comment edit: operit2 market comment edit <commentId> <body-or-@file>",
-        "comment delete: operit2 market comment delete <commentId>",
-        "publish artifact: operit2 market publish artifact <type> <title> <description-or-@file> <detail-or-@file> <categoryId> <allowPublicUpdates> <version> <formatVer> <changelog-or-> <projectId> <runtimePackageId> <assetKind> <assetUrl> <ghOwner> <ghRepo> <ghReleaseTag> <assetName> <sha256> [apiVersion-or-]",
-        "publish repo: operit2 market publish repo <type> <title> <description-or-@file> <detail-or-@file> <categoryId> <allowPublicUpdates> <sourceUrl> <refType> <refName> <installConfig-or-@file> <version> <formatVer> <changelog-or->",
-        "publish version artifact: operit2 market publish version artifact <entryId> <version> <formatVer> <changelog-or-> <projectId> <runtimePackageId> <assetKind> <assetUrl> <ghOwner> <ghRepo> <ghReleaseTag> <assetName> <sha256> [entryTitle|-] [entryDescription-or-] [entryDetail-or-] [entryCategoryId|-] [entryAllowPublicUpdates|-] [apiVersion-or-]",
-        "publish version repo: operit2 market publish version repo <entryId> <version> <formatVer> <changelog-or-> <refType> <refName> <installConfig-or-@file> [entryTitle|-] [entryDescription-or-] [entryDetail-or-] [entryCategoryId|-] [entryAllowPublicUpdates|-]",
-        "publish update-entry: operit2 market publish update-entry <entryId> <title-or-> <description-or-@file-or-> <detail-or-@file-or-> <categoryId-or-> <allowPublicUpdates-or->",
-        "install: operit2 market install <entryId> [versionId]",
-        "download: operit2 market download <assetId>",
+        "account: operit2-cli cli market auth <login|status|logout>",
+        "list: operit2-cli market list [sort] [type|-] [category|-] [page]",
+        "search: operit2-cli market search <exact-query> [sort] [type|-] [category|-]",
+        "comment: operit2-cli market comment <entryId> <body-or-@file>",
+        "comment edit: operit2-cli market comment edit <commentId> <body-or-@file>",
+        "comment delete: operit2-cli market comment delete <commentId>",
+        "publish artifact: operit2-cli market publish artifact <type> <title> <description-or-@file> <detail-or-@file> <categoryId> <allowPublicUpdates> <version> <formatVer> <changelog-or-> <projectId> <runtimePackageId> <assetKind> <assetUrl> <ghOwner> <ghRepo> <ghReleaseTag> <assetName> <sha256> [apiVersion-or-]",
+        "publish repo: operit2-cli market publish repo <type> <title> <description-or-@file> <detail-or-@file> <categoryId> <allowPublicUpdates> <sourceUrl> <refType> <refName> <installConfig-or-@file> <version> <formatVer> <changelog-or->",
+        "publish version artifact: operit2-cli market publish version artifact <entryId> <version> <formatVer> <changelog-or-> <projectId> <runtimePackageId> <assetKind> <assetUrl> <ghOwner> <ghRepo> <ghReleaseTag> <assetName> <sha256> [entryTitle|-] [entryDescription-or-] [entryDetail-or-] [entryCategoryId|-] [entryAllowPublicUpdates|-] [apiVersion-or-]",
+        "publish version repo: operit2-cli market publish version repo <entryId> <version> <formatVer> <changelog-or-> <refType> <refName> <installConfig-or-@file> [entryTitle|-] [entryDescription-or-] [entryDetail-or-] [entryCategoryId|-] [entryAllowPublicUpdates|-]",
+        "publish update-entry: operit2-cli market publish update-entry <entryId> <title-or-> <description-or-@file-or-> <detail-or-@file-or-> <categoryId-or-> <allowPublicUpdates-or->",
+        "install: operit2-cli market install <entryId> [versionId]",
+        "download: operit2-cli market download <assetId>",
     ];
     for line in &lines {
         output.push_stdout_line(line);
@@ -582,8 +582,8 @@ fn run_comment(
 ) -> Result<(), String> {
     match args.first().map(String::as_str) {
         Some("edit") => {
-            let comment_id = args.get(1).ok_or_else(|| "usage: operit2 market comment edit <commentId> <body-or-@file>".to_string())?;
-            let body_arg = args.get(2).ok_or_else(|| "usage: operit2 market comment edit <commentId> <body-or-@file>".to_string())?;
+            let comment_id = args.get(1).ok_or_else(|| "usage: operit2-cli market comment edit <commentId> <body-or-@file>".to_string())?;
+            let body_arg = args.get(2).ok_or_else(|| "usage: operit2-cli market comment edit <commentId> <body-or-@file>".to_string())?;
             require_login(core)?;
             let body = read_content_arg(&core.context, body_arg)?;
             core.api().edit_entry_comment(comment_id, &body)?;
@@ -595,7 +595,7 @@ fn run_comment(
             Ok(())
         }
         Some("delete") => {
-            let comment_id = args.get(1).ok_or_else(|| "usage: operit2 market comment delete <commentId>".to_string())?;
+            let comment_id = args.get(1).ok_or_else(|| "usage: operit2-cli market comment delete <commentId>".to_string())?;
             require_login(core)?;
             core.api().delete_entry_comment(comment_id)?;
             output.push_stdout_line(format!("Deleted market comment: {comment_id}"));
@@ -606,7 +606,7 @@ fn run_comment(
             Ok(())
         }
         Some(entry_id) => {
-            let body_arg = args.get(1).ok_or_else(|| "usage: operit2 market comment <entryId> <body-or-@file>".to_string())?;
+            let body_arg = args.get(1).ok_or_else(|| "usage: operit2-cli market comment <entryId> <body-or-@file>".to_string())?;
             require_login(core)?;
             let body = read_content_arg(&core.context, body_arg)?;
             let comment_id = core.api().create_entry_comment(entry_id, &body)?;
@@ -618,7 +618,7 @@ fn run_comment(
             }));
             Ok(())
         }
-        None => Err("usage: operit2 market comment <entryId> <body-or-@file> | comment edit <commentId> <body-or-@file> | comment delete <commentId>".to_string()),
+        None => Err("usage: operit2-cli market comment <entryId> <body-or-@file> | comment edit <commentId> <body-or-@file> | comment delete <commentId>".to_string()),
     }
 }
 
@@ -636,7 +636,7 @@ fn run_publish(
         Some("version") => publish_version_cli(core, &args[1..], output),
         Some("update-entry") => update_entry_cli(core, &args[1..], output),
         _ => Err(
-            "usage: operit2 market publish <artifact|repo|version|update-entry> ...".to_string(),
+            "usage: operit2-cli market publish <artifact|repo|version|update-entry> ...".to_string(),
         ),
     }
 }
@@ -648,7 +648,7 @@ fn publish_artifact_cli(
     output: &mut CoreCommandOutput,
 ) -> Result<(), String> {
     if args.len() < 18 {
-        return Err("usage: operit2 market publish artifact <type> <title> <description-or-@file> <detail-or-@file> <categoryId> <allowPublicUpdates> <version> <formatVer> <changelog-or-> <projectId> <runtimePackageId> <assetKind> <assetUrl> <ghOwner> <ghRepo> <ghReleaseTag> <assetName> <sha256> [apiVersion-or-]".to_string());
+        return Err("usage: operit2-cli market publish artifact <type> <title> <description-or-@file> <detail-or-@file> <categoryId> <allowPublicUpdates> <version> <formatVer> <changelog-or-> <projectId> <runtimePackageId> <assetKind> <assetUrl> <ghOwner> <ghRepo> <ghReleaseTag> <assetName> <sha256> [apiVersion-or-]".to_string());
     }
     require_login(core)?;
     let description = read_content_arg(&core.context, &args[2])?;
@@ -688,7 +688,7 @@ fn publish_repo_cli(
     output: &mut CoreCommandOutput,
 ) -> Result<(), String> {
     if args.len() < 12 {
-        return Err("usage: operit2 market publish repo <type> <title> <description-or-@file> <detail-or-@file> <categoryId> <allowPublicUpdates> <sourceUrl> <refType> <refName> <installConfig-or-@file> <version> <formatVer> <changelog-or->".to_string());
+        return Err("usage: operit2-cli market publish repo <type> <title> <description-or-@file> <detail-or-@file> <categoryId> <allowPublicUpdates> <sourceUrl> <refType> <refName> <installConfig-or-@file> <version> <formatVer> <changelog-or->".to_string());
     }
     require_login(core)?;
     let description = read_content_arg(&core.context, &args[2])?;
@@ -727,7 +727,7 @@ fn publish_version_cli(
     match args.first().map(String::as_str) {
         Some("artifact") => publish_artifact_version_cli(core, &args[1..], output),
         Some("repo") => publish_repo_version_cli(core, &args[1..], output),
-        _ => Err("usage: operit2 market publish version <artifact|repo> ...".to_string()),
+        _ => Err("usage: operit2-cli market publish version <artifact|repo> ...".to_string()),
     }
 }
 
@@ -738,7 +738,7 @@ fn publish_artifact_version_cli(
     output: &mut CoreCommandOutput,
 ) -> Result<(), String> {
     if args.len() < 13 {
-        return Err("usage: operit2 market publish version artifact <entryId> <version> <formatVer> <changelog-or-> <projectId> <runtimePackageId> <assetKind> <assetUrl> <ghOwner> <ghRepo> <ghReleaseTag> <assetName> <sha256> [entryTitle|-] [entryDescription-or-] [entryDetail-or-] [entryCategoryId|-] [entryAllowPublicUpdates|-] [apiVersion-or-]".to_string());
+        return Err("usage: operit2-cli market publish version artifact <entryId> <version> <formatVer> <changelog-or-> <projectId> <runtimePackageId> <assetKind> <assetUrl> <ghOwner> <ghRepo> <ghReleaseTag> <assetName> <sha256> [entryTitle|-] [entryDescription-or-] [entryDetail-or-] [entryCategoryId|-] [entryAllowPublicUpdates|-] [apiVersion-or-]".to_string());
     }
     require_login(core)?;
     let resp = core.api().publish_artifact_version(
@@ -781,7 +781,7 @@ fn publish_repo_version_cli(
     output: &mut CoreCommandOutput,
 ) -> Result<(), String> {
     if args.len() < 7 {
-        return Err("usage: operit2 market publish version repo <entryId> <version> <formatVer> <changelog-or-> <refType> <refName> <installConfig-or-@file> [entryTitle|-] [entryDescription-or-] [entryDetail-or-] [entryCategoryId|-] [entryAllowPublicUpdates|-]".to_string());
+        return Err("usage: operit2-cli market publish version repo <entryId> <version> <formatVer> <changelog-or-> <refType> <refName> <installConfig-or-@file> [entryTitle|-] [entryDescription-or-] [entryDetail-or-] [entryCategoryId|-] [entryAllowPublicUpdates|-]".to_string());
     }
     require_login(core)?;
     let install_config = read_content_arg(&core.context, &args[6])?;
@@ -818,7 +818,7 @@ fn update_entry_cli(
     output: &mut CoreCommandOutput,
 ) -> Result<(), String> {
     if args.len() < 6 {
-        return Err("usage: operit2 market publish update-entry <entryId> <title-or-> <description-or-@file-or-> <detail-or-@file-or-> <categoryId-or-> <allowPublicUpdates-or->".to_string());
+        return Err("usage: operit2-cli market publish update-entry <entryId> <title-or-> <description-or-@file-or-> <detail-or-@file-or-> <categoryId-or-> <allowPublicUpdates-or->".to_string());
     }
     require_login(core)?;
     let resp = core.api().update_entry(

@@ -111,7 +111,7 @@ where
             "plugin command /{name} collides with builtin Core command: {name}"
         )),
         (None, None) => Err(format!(
-            "unknown root command: {name}; use 'operit2 plugin commands' to discover registered commands"
+            "unknown root command: {name}; use 'operit2-cli plugin commands' to discover registered commands"
         )),
     }
 }
@@ -246,7 +246,7 @@ mod tests {
     fn unknown_root_is_an_error() {
         assert_eq!(
             resolve_fixture("unregistered-root-391", &[], &Cell::new(0)),
-            Err("unknown root command: unregistered-root-391; use 'operit2 plugin commands' to discover registered commands".to_string())
+            Err("unknown root command: unregistered-root-391; use 'operit2-cli plugin commands' to discover registered commands".to_string())
         );
     }
 

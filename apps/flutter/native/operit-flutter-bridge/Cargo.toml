@@ -32,7 +32,7 @@ base64 = "0.22"
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
 operit-host-local-inference = { path = "../../../../hosts/common/operit-host-local-inference" }
 operit-host-data-rescue = { path = "../../../../hosts/common/operit-host-data-rescue" }
-operit-host-native-common = { path = "../../../../hosts/common/operit-host-native-common" }
+operit-host-native-common = { path = "../../../../hosts/common/operit-host-native-common", features = ["gateway-client"] }
 operit-host-native-filesystem = { path = "../../../../hosts/common/operit-host-native-filesystem" }
 axum = { version = "0.7", features = ["ws"] }
 futures-util = "0.3"

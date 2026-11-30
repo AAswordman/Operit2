@@ -551,10 +551,10 @@ def write_windows_cli_installer_files(package_dir):
         r'''@echo off
 setlocal
 
-set "SOURCE=%~dp0operit2.exe"
+set "SOURCE=%~dp0operit2-cli.exe"
 
 if not exist "%SOURCE%" (
-  echo operit2.exe not found next to install.bat 1>&2
+  echo operit2-cli.exe not found next to install.bat 1>&2
   exit /b 1
 )
 
@@ -567,10 +567,10 @@ exit /b %ERRORLEVEL%
         r'''@echo off
 setlocal
 
-set "SOURCE=%~dp0operit2.exe"
+set "SOURCE=%~dp0operit2-cli.exe"
 
 if not exist "%SOURCE%" (
-  echo operit2.exe not found next to uninstall.bat 1>&2
+  echo operit2-cli.exe not found next to uninstall.bat 1>&2
   exit /b 1
 )
 
@@ -589,8 +589,8 @@ Uninstall:
   uninstall.bat
 
 Command after install:
+  operit2-cli
   operit
-  operit2
 """,
     )
 
@@ -602,7 +602,7 @@ def write_unix_cli_installer_files(package_dir):
 set -eu
 
 script_dir=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
-source_file="$script_dir/operit2"
+source_file="$script_dir/operit2-cli"
 
 test -f "$source_file"
 chmod +x "$source_file"
@@ -615,7 +615,7 @@ chmod +x "$source_file"
 set -eu
 
 script_dir=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
-source_file="$script_dir/operit2"
+source_file="$script_dir/operit2-cli"
 
 test -f "$source_file"
 chmod +x "$source_file"
@@ -635,8 +635,8 @@ Uninstall:
   ./uninstall.sh
 
 Command after install:
+  operit2-cli
   operit
-  operit2
 """,
     )
 
@@ -680,7 +680,7 @@ def cli_build_targets_for_platform(target_platform):
 
 
 def cli_binary_name(target_platform):
-    return "operit2.exe" if target_platform == HostPlatform.WINDOWS else "operit2"
+    return "operit2-cli.exe" if target_platform == HostPlatform.WINDOWS else "operit2-cli"
 
 
 def cli_archive_extension(target_platform):
@@ -899,7 +899,7 @@ cat > {work}/install.sh <<'WEOF'
 set -eu
 
 script_dir=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
-source_file="$script_dir/operit2"
+source_file="$script_dir/operit2-cli"
 
 test -f "$source_file"
 chmod +x "$source_file"
@@ -910,7 +910,7 @@ cat > {work}/uninstall.sh <<'WEOF'
 set -eu
 
 script_dir=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
-source_file="$script_dir/operit2"
+source_file="$script_dir/operit2-cli"
 
 test -f "$source_file"
 chmod +x "$source_file"
@@ -928,8 +928,8 @@ Uninstall:
   ./uninstall.sh
 
 Command after install:
+  operit2-cli
   operit
-  operit2
 WEOF
 chmod +x {work}/{binary_name} {work}/install.sh {work}/uninstall.sh
 rm -f {package}

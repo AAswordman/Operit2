@@ -71,7 +71,7 @@ operit2 gateway stop [--json]
 - `shell`、`chat shell` 与 `operit2 tui` 自动启动并附着到 gateway，连接失败会明确报错。TUI 退出只断开客户端；gateway 继续服务。意外断线后，TUI 用原始监听和入网参数重新连接；手动 `gateway stop` 会暂停自动重启，直到再次启动 gateway。订阅使用同一个缓冲读取器处理确认帧、首个快照和后续增量，空闲订阅不会被定时重开。
 - TUI 的语言偏好、聊天与图片附件通过生成代理读取和写入 gateway；配对提示和空间申请由后台监视器更新，重连时重新订阅。空间诊断在 owner 内执行。TUI 本机 Host 只负责前端能力，包括系统语言和应用更新下载。
 - 需要当前进程宿主的命令（例如 `model codex-login`、`export/import/backup`、`market`、`update`）仍使用显式本地 Core；`web`、`identity` 等本机命令直接执行。短命 Core 使用按进程隔离的 plugin SDK IPC 实例，且不接管持久化同步 worker。
-- 状态文件在 `<runtime identity>/daemon/status.json`，分离运行的 stdout/stderr 在 `<runtime identity>/logs/daemon.out`（路径沿用历史 `daemon` 命名，保证与仍在运行的旧版实例互通）。Windows 控制通道为 `\\.\pipe\operit2-<identity hash>-control`，仅允许当前运行用户访问，并拒绝远程连接。Unix 控制通道为运行时目录下的 `operit2-<hash>/control.sock`，目录和 socket 仅允许当前用户访问。
+- 状态文件在 `<runtime identity>/daemon/status.json`，分离运行的 stdout/stderr 在 `<runtime identity>/logs/daemon.out`（路径沿用历史 `daemon` 命名，保证与仍在运行的旧版实例互通）。控制通道按身份隔离：Windows 为 `\\.\pipe\operit2-<identityId>-control`，Unix 为 `$XDG_RUNTIME_DIR/operit2/identities/<identityId>/control.sock`；目录和 socket 仅允许当前运行用户访问。客户端请求必须携带自身 identityId，owner 会拒绝缺失或不匹配的请求。
 - `operit2 gateway stop` 可停止 gateway 或 Link 常驻监听；gateway 在关闭订阅前先保存手动停止标记，附着的 TUI 随后暂停自动重启。
 
 Windows PowerShell 示例（`operit2.exe` 所在目录）：

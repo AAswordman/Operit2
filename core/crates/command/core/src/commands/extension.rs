@@ -3,7 +3,7 @@ use operit_runtime::core::application::OperitApplication::OperitApplication;
 use operit_store::ExtensionStore::{ExtensionRecord, ExtensionStore};
 use serde_json::{json, Value};
 
-const USAGE: &str = "usage: operit2 extension <list [package|plugin|skill|mcp] [--scope device|space|builtin]|show <kind> <id>|move <kind> <id> <device|space> --yes>";
+const USAGE: &str = "usage: operit2-cli extension <list [package|plugin|skill|mcp] [--scope device|space|builtin]|show <kind> <id>|move <kind> <id> <device|space> --yes>";
 
 #[derive(Debug, PartialEq)]
 enum Command {
@@ -96,7 +96,7 @@ pub fn run_extension_command(
 ) -> Result<(), String> {
     let command = parse(args)?;
     if command == Command::Help {
-        let lines = [USAGE, "plugin is an alias for package (ToolPkg containers and their subpackages share one scope).", "Moving to space shares content, settings and secrets with the device space.", "Moving to device removes the shared installation from the other devices.", "Changes require --yes; use --json for machine-readable output.", "Aliases: operit2 <plugin|package|skill|mcp> scope <id> [device|space --yes]"];
+        let lines = [USAGE, "plugin is an alias for package (ToolPkg containers and their subpackages share one scope).", "Moving to space shares content, settings and secrets with the device space.", "Moving to device removes the shared installation from the other devices.", "Changes require --yes; use --json for machine-readable output.", "Aliases: operit2-cli <plugin|package|skill|mcp> scope <id> [device|space --yes]"];
         for line in lines {
             output.push_stdout_line(line);
         }
@@ -269,7 +269,7 @@ pub fn run_scope_command(
         2 | 3 => vec!["move".into(), family.into()],
         _ => {
             return Err(format!(
-                "usage: operit2 {family} scope <id> [device|space --yes]"
+                "usage: operit2-cli {family} scope <id> [device|space --yes]"
             ))
         }
     };

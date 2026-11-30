@@ -5,7 +5,7 @@ import { mkdtemp, mkdir, readFile, writeFile, copyFile, stat } from 'node:fs/pro
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 
-const binary = resolve(process.argv[2] ?? 'apps/cli/target/debug/operit2.exe');
+const binary = resolve(process.argv[2] ?? 'apps/cli/target/debug/operit2-cli.exe');
 const root = await mkdtemp(join(tmpdir(), 'operit-vfs-cli-'));
 const cwd = join(root, '中文 input space');
 await mkdir(cwd, { recursive: true });

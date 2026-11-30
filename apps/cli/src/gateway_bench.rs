@@ -119,6 +119,7 @@ async fn spawn_echo_persistent(socket: &Path) -> tokio::task::JoinHandle<()> {
 /// Sends one newline-framed JSON control request and reads one response line.
 async fn raw_request(
     socket: &Path,
+    identity_id: &str,
     op: &str,
     argv: Vec<String>,
     payload: serde_json::Value,
@@ -126,7 +127,13 @@ async fn raw_request(
     let mut stream = UnixStream::connect(socket)
         .await
         .map_err(|error| format!("bench connect failed: {error}"))?;
-    let request = serde_json::json!({ "op": op, "argv": argv, "payload": payload }).to_string()
+    let request = serde_json::json!({
+        "op": op,
+        "argv": argv,
+        "identityId": identity_id,
+        "payload": payload,
+    })
+    .to_string()
         + "\n";
     stream
         .write_all(request.as_bytes())
@@ -168,6 +175,7 @@ where
 struct BenchGateway {
     child: Child,
     control_socket: PathBuf,
+    identity_id: String,
     client: GatewayCoreLinkClient,
     dbus_pid: Option<u32>,
     root: PathBuf,
@@ -180,7 +188,7 @@ impl BenchGateway {
             .ok()?
             .ancestors()
             .nth(2)
-            .map(|dir| dir.join("operit2"))
+            .map(|dir| dir.join("operit2-cli"))
             .filter(|path| path.is_file())?;
         let root = std::env::temp_dir().join(format!("operit-bench-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
@@ -249,7 +257,7 @@ impl BenchGateway {
                 );
                 return None;
             }
-            match GatewayCoreLinkClient::attach().await {
+            match crate::gateway::attach_gateway_client().await {
                 Some(client) => {
                     eprintln!("attach succeeded after {attach_attempts} attempts");
                     break client;
@@ -261,9 +269,10 @@ impl BenchGateway {
             }
         };
         // Resolve the control endpoint exactly the way attached clients do.
-        let control_socket = crate::gateway::GatewayPaths::for_active_identity()
-            .expect("bench gateway paths")
-            .socket_path;
+        let gateway_paths = crate::gateway::GatewayPaths::for_active_identity()
+            .expect("bench gateway paths");
+        let control_socket = gateway_paths.socket_path;
+        let identity_id = gateway_paths.identity_id;
         let socket_deadline = Instant::now() + Duration::from_secs(10);
         while !control_socket.exists() {
             if Instant::now() > socket_deadline {
@@ -276,6 +285,7 @@ impl BenchGateway {
         Some(BenchGateway {
             child,
             control_socket,
+            identity_id,
             client,
             dbus_pid,
             root,
@@ -286,6 +296,7 @@ impl BenchGateway {
     async fn shutdown(mut self) {
         let _ = raw_request(
             &self.control_socket,
+            &self.identity_id,
             "shutdown",
             Vec::new(),
             serde_json::Value::Null,
@@ -365,6 +376,7 @@ async fn measure_push_latency(
         let started = Instant::now();
         let response = raw_request(
             &gateway.control_socket,
+            &gateway.identity_id,
             "run",
             vec!["chat".to_string(), "new".to_string(), "--json".to_string()],
             serde_json::Value::Null,
@@ -433,7 +445,10 @@ async fn gateway_roundtrip_latency_bench() {
 
     // 3: full transport via the `ping` control op (no Core work).
     let socket = gateway.control_socket.clone();
-    let samples = measure(1000, || raw_request(&socket, "ping", Vec::new(), serde_json::Value::Null))
+    let identity_id = gateway.identity_id.clone();
+    let samples = measure(1000, || {
+        raw_request(&socket, &identity_id, "ping", Vec::new(), serde_json::Value::Null)
+    })
         .await;
     print_stats("gateway ping (fresh conn each)", samples);
 

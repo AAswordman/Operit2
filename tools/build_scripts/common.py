@@ -93,21 +93,35 @@ def copy_required_file(source: Path, destination: Path) -> None:
 def compress_zip(source_dir: Path, destination: Path) -> None:
     if not source_dir.exists():
         raise RuntimeError(f"Expected build directory not found: {source_dir}")
-    if destination.exists():
-        destination.unlink()
     destination.parent.mkdir(parents=True, exist_ok=True)
-    shutil.make_archive(str(destination.with_suffix("")), "zip", source_dir)
+    # Stage the archive beside its destination and rename it into place so a
+    # concurrent extraction never reads a half-written file. make_archive
+    # always appends ".zip", so it reports the file it actually created.
+    staging_base = destination.with_name(f"{destination.stem}.{os.getpid()}.partial")
+    created = None
+    try:
+        created = shutil.make_archive(str(staging_base), "zip", source_dir)
+        os.replace(created, destination)
+        created = None
+    finally:
+        if created is not None:
+            Path(created).unlink(missing_ok=True)
 
 
 def compress_tar_gz(source_dir: Path, destination: Path) -> None:
     if not source_dir.exists():
         raise RuntimeError(f"Expected build directory not found: {source_dir}")
-    if destination.exists():
-        destination.unlink()
     destination.parent.mkdir(parents=True, exist_ok=True)
-    with tarfile.open(destination, "w:gz") as archive:
-        for child in sorted(source_dir.iterdir(), key=lambda path: path.name):
-            archive.add(child, arcname=child.name)
+    # Stage the archive beside its destination and rename it into place so a
+    # concurrent extraction never reads a half-written file.
+    staging = destination.with_name(f"{destination.name}.{os.getpid()}.partial")
+    try:
+        with tarfile.open(staging, "w:gz") as archive:
+            for child in sorted(source_dir.iterdir(), key=lambda path: path.name):
+                archive.add(child, arcname=child.name)
+        os.replace(staging, destination)
+    finally:
+        staging.unlink(missing_ok=True)
 
 
 def host_platform() -> str:

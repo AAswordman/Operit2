@@ -476,7 +476,12 @@ pub unsafe extern "system" fn Java_app_operit_OperitRuntimeNative_stopBackground
             env.get_string(&work_id)
                 .map_err(|error| error.to_string())?,
         );
-        let context = bridge.localCore.hostManager().clone();
+        let context = bridge
+            .localCoreProxy
+            .as_ref()
+            .ok_or_else(|| "Background work requires the in-process Core owner".to_string())?
+            .hostManager()
+            .clone();
         bridge.runHostRuntimeAsyncTask("stop-background-work", move || async move {
             operit_runtime::services::WorkActivityService::WorkActivityService::getInstance(
                 &context,

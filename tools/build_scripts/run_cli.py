@@ -17,7 +17,7 @@ def main() -> int:
     parser.add_argument("--release", action="store_true")
     parser.add_argument("--no-build", action="store_true", help="Sign and run an existing artifact")
     parser.add_argument("--identity", help="Use this real macOS signing identity instead of local settings")
-    parser.add_argument("cli_args", nargs=argparse.REMAINDER, help="Arguments to operit2, after --")
+    parser.add_argument("cli_args", nargs=argparse.REMAINDER, help="Arguments to operit2-cli, after --")
     args = parser.parse_args()
     cli = REPO_ROOT / "apps" / "cli"
     if not args.no_build:
@@ -29,7 +29,7 @@ def main() -> int:
     target = Path(os.environ.get("CARGO_TARGET_DIR", cli / "target"))
     if not target.is_absolute():
         target = REPO_ROOT / target
-    binary = target / profile / ("operit2.exe" if os.name == "nt" else "operit2")
+    binary = target / profile / ("operit2-cli.exe" if os.name == "nt" else "operit2-cli")
     sign_cli_macos(binary, args.identity)
     command_args = args.cli_args[1:] if args.cli_args[:1] == ["--"] else args.cli_args
     if command_args:

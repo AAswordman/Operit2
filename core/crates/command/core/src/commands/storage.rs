@@ -159,10 +159,10 @@ fn parse_migrate_args(args: &[String]) -> Result<StorageMigrationPlan, String> {
     }
     Ok(StorageMigrationPlan {
         runtime_root: runtime_root.ok_or_else(|| {
-            "usage: operit2 storage migrate --runtime <path> --workspace <path>".to_string()
+            "usage: operit2-cli storage migrate --runtime <path> --workspace <path>".to_string()
         })?,
         workspace_root: workspace_root.ok_or_else(|| {
-            "usage: operit2 storage migrate --runtime <path> --workspace <path>".to_string()
+            "usage: operit2-cli storage migrate --runtime <path> --workspace <path>".to_string()
         })?,
     })
 }
@@ -231,11 +231,11 @@ fn migrate_named_root(
 /// Prints storage command usage.
 fn print_storage_usage(output: &mut CoreCommandOutput) {
     let lines = vec![
-        "operit2 storage paths",
-        "operit2 storage mounts list",
-        "operit2 storage mounts add <namespace> <backend> <root> <name>",
-        "operit2 storage mounts remove <vfs-path>",
-        "operit2 storage migrate --runtime <path> --workspace <path>",
+        "operit2-cli storage paths",
+        "operit2-cli storage mounts list",
+        "operit2-cli storage mounts add <namespace> <backend> <root> <name>",
+        "operit2-cli storage mounts remove <vfs-path>",
+        "operit2-cli storage migrate --runtime <path> --workspace <path>",
     ];
     for line in &lines {
         output.push_stdout_line(line);
