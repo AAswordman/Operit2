@@ -41,9 +41,9 @@ impl OperitPlugin for ToolPkgCommonBridgePlugin {
 
     /// Registers bridge entry points before subscribing to the active package catalog.
     ///
-    /// The prompt-hook family is not part of this legacy pass: it is bound per application
-    /// runtime through `ToolPkgPromptHookBridge::bindApplicationPromptHookBridge`, so a
-    /// second runtime in the same process dispatches only its own committed catalog.
+    /// The prompt, summary, and tool-lifecycle families are not part of this legacy pass:
+    /// they are bound per application runtime through `bindApplicationChatHookBridges`, so
+    /// a second runtime in the same process dispatches only its own committed catalog.
     fn register(&self) {
         static INSTALLED: AtomicBool = AtomicBool::new(false);
         if INSTALLED.swap(true, Ordering::SeqCst) {
@@ -51,8 +51,6 @@ impl OperitPlugin for ToolPkgCommonBridgePlugin {
         }
         ToolPkgMessageProcessingBridge::register(self.runtime.clone());
         ToolPkgXmlRenderBridge::register(self.runtime.clone());
-        ToolPkgSummaryHookBridge::register(self.runtime.clone());
-        ToolPkgToolLifecycleBridge::register(self.runtime.clone());
         super::ToolPkgToolPermissionBridge::ToolPkgToolPermissionBridge::register(self.runtime.clone());
         ToolPkgChatInputHookBridge::register(self.runtime.clone());
         ToolPkgChatViewHookBridge::register(self.runtime.clone());
@@ -79,8 +77,6 @@ fn syncToolPkgRegistrations(
     ToolPkgManifestExtensionBridge::syncAndDispatch(runtime, activeContainers);
     ToolPkgMessageProcessingBridge::syncToolPkgRegistrations(activeContainers);
     ToolPkgXmlRenderBridge::syncToolPkgRegistrations(activeContainers);
-    ToolPkgSummaryHookBridge::syncToolPkgRegistrations(activeContainers);
-    ToolPkgToolLifecycleBridge::syncToolPkgRegistrations(activeContainers);
     super::ToolPkgToolPermissionBridge::ToolPkgToolPermissionBridge::sync(activeContainers);
     ToolPkgChatViewHookBridge::syncAndReplayToolPkgRegistrations(runtime, activeContainers);
     ToolPkgChatMessageHookBridge::syncToolPkgRegistrations(activeContainers);

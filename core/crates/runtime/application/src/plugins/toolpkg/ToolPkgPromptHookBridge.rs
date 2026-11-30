@@ -137,18 +137,27 @@ impl ToolPkgPromptHookBridge {
     }
 }
 
-/// Binds one application runtime's prompt bridge to its own registry and package catalog.
+/// Binds one application runtime's chat hook bridges to its own registries and package catalog.
 ///
 /// Every `OperitApplication` calls this once, so each runtime syncs its committed catalog
-/// into its own lists and dispatches through its own registry only.
-pub fn bindApplicationPromptHookBridge(
+/// into its own lists and dispatches through its own registries only.
+pub fn bindApplicationChatHookBridges(
     runtime: ToolPkgBridgeRuntime,
-    promptHooks: Arc<PromptHookRegistry>,
+    runtimeContext: &operit_providers::runtime_support::ProviderRuntimeContext,
 ) {
-    let lists = ToolPkgPromptHookBridge::register(&promptHooks, runtime.clone());
+    let lists = ToolPkgPromptHookBridge::register(&runtimeContext.prompt_hooks(), runtime.clone());
+    let summaryHooks = super::ToolPkgSummaryHookBridge::ToolPkgSummaryHookBridge::register(
+        &runtimeContext.summary_hooks(),
+        runtime.clone(),
+    );
+    super::ToolPkgToolLifecycleBridge::ToolPkgToolLifecycleBridge::register(runtime.clone());
     let manager = runtime.package_manager();
     manager.addToolPkgRuntimeChangeListener(Arc::new(move |activeContainers| {
         ToolPkgPromptHookBridge::syncToolPkgRegistrations(&lists, &activeContainers);
+        super::ToolPkgSummaryHookBridge::ToolPkgSummaryHookBridge::syncToolPkgRegistrations(
+            &summaryHooks,
+            &activeContainers,
+        );
     }));
 }
 

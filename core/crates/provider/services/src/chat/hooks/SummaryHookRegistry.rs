@@ -1,5 +1,5 @@
 use std::collections::HashMap;
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::{Arc, Mutex};
 
 use serde::Deserialize;
 use serde_json::Value;
@@ -51,26 +51,30 @@ pub trait SummaryGenerateHook: Send + Sync {
     }
 }
 
-type SummaryGenerateHookList = Mutex<Vec<Arc<dyn SummaryGenerateHook>>>;
-static SUMMARY_GENERATE_HOOKS: OnceLock<SummaryGenerateHookList> = OnceLock::new();
-
-pub struct SummaryHookRegistry;
+/// Registry for the summary pipeline hooks of one application runtime.
+///
+/// Every `OperitApplication` owns one registry (reached through `ProviderRuntimeContext`),
+/// so a second runtime assembled in the same process dispatches only its own bridges.
+#[derive(Default)]
+pub struct SummaryHookRegistry {
+    summary_generate_hooks: Mutex<Vec<Arc<dyn SummaryGenerateHook>>>,
+}
 
 impl SummaryHookRegistry {
-    #[allow(non_snake_case)]
-    pub fn registerSummaryGenerateHook(hook: Arc<dyn SummaryGenerateHook>) {
-        Self::unregisterSummaryGenerateHook(hook.id());
-        SUMMARY_GENERATE_HOOKS
-            .get_or_init(|| Mutex::new(Vec::new()))
-            .lock()
-            .unwrap()
-            .push(hook);
+    /// Creates an empty summary hook registry for one runtime.
+    pub fn new() -> Self {
+        Self::default()
     }
 
     #[allow(non_snake_case)]
-    pub fn unregisterSummaryGenerateHook(hook_id: &str) {
-        SUMMARY_GENERATE_HOOKS
-            .get_or_init(|| Mutex::new(Vec::new()))
+    pub fn registerSummaryGenerateHook(&self, hook: Arc<dyn SummaryGenerateHook>) {
+        self.unregisterSummaryGenerateHook(hook.id());
+        self.summary_generate_hooks.lock().unwrap().push(hook);
+    }
+
+    #[allow(non_snake_case)]
+    pub fn unregisterSummaryGenerateHook(&self, hook_id: &str) {
+        self.summary_generate_hooks
             .lock()
             .unwrap()
             .retain(|hook| hook.id() != hook_id);
@@ -79,13 +83,10 @@ impl SummaryHookRegistry {
     #[allow(non_snake_case)]
     /// Applies summary mutations in order and returns the first execution failure.
     pub async fn dispatchSummaryGenerateHooks(
+        &self,
         initial_context: SummaryHookContext,
     ) -> Result<SummaryHookContext, String> {
-        let snapshot = SUMMARY_GENERATE_HOOKS
-            .get_or_init(|| Mutex::new(Vec::new()))
-            .lock()
-            .unwrap()
-            .clone();
+        let snapshot = self.summary_generate_hooks.lock().unwrap().clone();
         let mut current = initial_context;
         for hook in snapshot {
             if let Some(mutation) = hook.on_event_async(&current).await? {

@@ -371,9 +371,9 @@ impl OperitApplication {
         let pluginInitializationStartedAt = currentTimeMillis();
         AppLogger::v("OperitApplication", "built-in plugin initialization start");
         PluginRegistry::initializeBuiltins(self.toolPkgBridgeRuntime.clone());
-        crate::plugins::toolpkg::ToolPkgPromptHookBridge::bindApplicationPromptHookBridge(
+        crate::plugins::toolpkg::ToolPkgPromptHookBridge::bindApplicationChatHookBridges(
             self.toolPkgBridgeRuntime.clone(),
-            self.providerRuntimeContext.prompt_hooks(),
+            &self.providerRuntimeContext,
         );
         crate::plugins::toolpkg::ToolPkgChatLifecycleHookBridge::ToolPkgChatLifecycleHookBridge::register(self.toolPkgBridgeRuntime.clone())?;
         self.dispatchPluginLoading()?;
