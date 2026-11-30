@@ -44,7 +44,12 @@ impl MarketCommand {
 
     /// Returns the GitHub auth preference service used by market writes.
     fn github_auth(&self) -> GitHubAuthPreferences {
-        GitHubAuthPreferences::getInstance()
+        GitHubAuthPreferences::withStorage(
+            self.context
+                .runtimeStorageHost
+                .clone()
+                .expect("Market commands require the runtime storage host"),
+        )
     }
 
     /// Returns the skill repository bound to the active host context.

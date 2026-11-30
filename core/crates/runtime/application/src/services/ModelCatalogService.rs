@@ -49,6 +49,10 @@ static DOWNLOAD: Mutex<()> = Mutex::new(());
 static KEEPING_FRESH: AtomicBool = AtomicBool::new(false);
 
 /// Returns the process-wide catalog state.
+///
+/// The catalog cache is deliberately process-scoped device state: its refresh chain runs from
+/// scheduler callbacks that carry no storage context. Owner-keying this cache is part of the
+/// stateful-OnceLock registry pass, not the storage-explicitness pass.
 fn state() -> &'static Mutex<CatalogState> {
     STATE.get_or_init(|| Mutex::new(CatalogState::default()))
 }

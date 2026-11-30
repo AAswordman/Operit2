@@ -358,7 +358,15 @@ impl AIMessageManager {
             None => Self::getMemoryFromMessages(request.chatHistory.clone(), &request.chatConfiguration)?,
         };
 
-        let apiPreferences = ApiPreferences::getInstance();
+        let apiPreferences = ApiPreferences::withStorage(
+            request
+                .enhancedAiService
+                .tool_handler
+                .getContext()
+                .runtimeStorageHost
+                .clone()
+                .expect("Message send requires the runtime storage host"),
+        );
         let memoryAfterImageLimit =
             Self::limitImageLinksInChatHistory(memory, i32::MAX);
         let memoryForRequest =

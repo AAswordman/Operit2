@@ -19,6 +19,7 @@ use uuid::Uuid;
 pub struct SttConfigManager {
     paths: RuntimeStorePaths,
     dataStore: PreferencesDataStore,
+    storage: std::sync::Arc<dyn operit_host_api::RuntimeStorageHost>,
 }
 
 impl SttConfigManager {
@@ -33,13 +34,28 @@ impl SttConfigManager {
 
     const PREFERENCES_VERSION: u32 = 2;
     /// Creates an STT configuration manager backed by explicit runtime paths.
+    ///
+    /// Process-default entry: reads the ambient runtime storage host registered by
+    /// `OperitApplication`. Production callers that hold a host pass it to [`Self::newWithStorage`].
     pub fn new(paths: RuntimeStorePaths) -> Self {
+        Self::newWithStorage(
+            paths,
+            operit_store::RuntimeStorageHost::defaultRuntimeStorageHost(),
+        )
+    }
+
+    /// Creates an STT configuration manager backed by an explicit runtime storage host.
+    pub fn newWithStorage(
+        paths: RuntimeStorePaths,
+        storage: std::sync::Arc<dyn operit_host_api::RuntimeStorageHost>,
+    ) -> Self {
         Self {
             dataStore: Self::preferenceStore(
-                operit_store::RuntimeStorageHost::defaultRuntimeStorageHost(),
+                storage.clone(),
                 operit_store::RuntimeStorageHost::runtimeStoragePath(&paths.stt_configs_preferences_path()),
             ),
             paths,
+            storage,
         }
     }
 
@@ -243,11 +259,9 @@ impl SttConfigManager {
     /// Returns installed local speech-to-text models as provider model entries.
     fn getInstalledLocalSttModels(&self) -> Result<Vec<AvailableSttModel>, String> {
         let platform = LocalPlatformTarget::current()?.platform;
-        let registry = LocalModelRegistryStore::forRuntimeStorage(
-            operit_store::RuntimeStorageHost::defaultRuntimeStorageHost(),
-        )
-        .read()
-        .map_err(|error| error.to_string())?;
+        let registry = LocalModelRegistryStore::forRuntimeStorage(self.storage.clone())
+            .read()
+            .map_err(|error| error.to_string())?;
         let mut models = registry
             .installedModels
             .into_iter()

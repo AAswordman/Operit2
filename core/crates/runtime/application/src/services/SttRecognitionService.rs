@@ -52,8 +52,12 @@ impl SttRecognitionService {
     /// Creates an STT recognition service with explicit runtime paths and host context.
     pub fn newWithContext(paths: RuntimeStorePaths, context: HostManager) -> Self {
         let temporaryAudioDirectory = paths.runtime_storage_path(RUNTIME_CLEAN_ON_EXIT_DIR_PATH);
+        let storageHost = context
+            .runtimeStorageHost
+            .clone()
+            .expect("STT recognition requires the runtime storage host");
         Self {
-            configManager: SttConfigManager::new(paths),
+            configManager: SttConfigManager::newWithStorage(paths, storageHost),
             context,
             temporaryAudioDirectory,
         }

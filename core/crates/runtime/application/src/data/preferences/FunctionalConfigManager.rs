@@ -80,10 +80,18 @@ impl FunctionalConfigManager {
     }
 
     /// Opens function bindings in the owning runtime storage namespace.
+    ///
+    /// Process-default entry: reads the ambient runtime storage host registered by
+    /// `OperitApplication`. Production callers that hold a host pass it to [`Self::withStorage`].
     pub fn default() -> Self {
+        Self::withStorage(operit_store::RuntimeStorageHost::defaultRuntimeStorageHost())
+    }
+
+    /// Opens function bindings backed by an explicit runtime storage host.
+    pub fn withStorage(storage: std::sync::Arc<dyn operit_host_api::RuntimeStorageHost>) -> Self {
         Self {
-            functionalConfigDataStore: Self::preferenceStore(operit_store::RuntimeStorageHost::defaultRuntimeStorageHost(), operit_util::RuntimeStorageLayout::FUNCTIONAL_CONFIGS_PREFERENCES_PATH),
-            modelConfigManager: ModelConfigManager::default(),
+            functionalConfigDataStore: Self::preferenceStore(storage.clone(), operit_util::RuntimeStorageLayout::FUNCTIONAL_CONFIGS_PREFERENCES_PATH),
+            modelConfigManager: ModelConfigManager::withStorage(storage),
         }
     }
 

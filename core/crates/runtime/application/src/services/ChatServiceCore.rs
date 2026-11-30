@@ -248,6 +248,8 @@ impl PendingChatQueueStore {
 
 pub struct ChatServiceCore {
     filesystem: Arc<VisualFileSystem>,
+    /// Runtime storage host for preference reads; `None` keeps the process-default host.
+    storageHost: Option<std::sync::Arc<dyn operit_host_api::RuntimeStorageHost>>,
     pub selectionMode: ChatSelectionMode,
     /// Carries the factory-authored slot supported by the current plugin send contract.
     pub(crate) chatInputRuntime: Option<operit_plugin_sdk::js_sdk::chat::ChatRuntime>,
@@ -394,6 +396,7 @@ impl ChatServiceCore {
     ) -> Self {
         let mut core = Self {
             filesystem,
+            storageHost: None,
             selectionMode: selectionMode.clone(),
             chatInputRuntime,
             enhancedAiService: None,
@@ -411,6 +414,39 @@ impl ChatServiceCore {
         };
         core.initializeDelegates();
         core
+    }
+
+    /// Binds this core and its history delegate to an explicit runtime storage host.
+    pub(crate) fn withStorageHost(
+        mut self,
+        storageHost: Option<std::sync::Arc<dyn operit_host_api::RuntimeStorageHost>>,
+    ) -> Self {
+        self.storageHost = storageHost.clone();
+        self.chatHistoryDelegate.storageHost = storageHost;
+        self
+    }
+
+    /// Resolves this core's runtime storage host, falling back to the process default.
+    fn storageHostOrDefault(&self) -> std::sync::Arc<dyn operit_host_api::RuntimeStorageHost> {
+        self.storageHost
+            .clone()
+            .unwrap_or_else(operit_store::RuntimeStorageHost::defaultRuntimeStorageHost)
+    }
+
+    /// Opens function bindings through this core's storage host when present.
+    fn functionalConfigManager(&self) -> FunctionalConfigManager {
+        match self.storageHost.clone() {
+            Some(storage) => FunctionalConfigManager::withStorage(storage),
+            None => FunctionalConfigManager::default(),
+        }
+    }
+
+    /// Opens API preferences through this core's storage host when present.
+    fn apiPreferences(&self) -> ApiPreferences {
+        match self.storageHost.clone() {
+            Some(storage) => ApiPreferences::withStorage(storage),
+            None => ApiPreferences::getInstance(),
+        }
     }
 
     /// Returns the tool handler bound to this chat runtime core.
@@ -1256,7 +1292,7 @@ impl ChatServiceCore {
         )? {
             return Ok(binding);
         }
-        FunctionalConfigManager::default()
+        self.functionalConfigManager()
             .getModelBindingForFunction(FunctionType::CHAT)
             .map_err(|error| error.to_string())
     }
@@ -1269,7 +1305,7 @@ impl ChatServiceCore {
         binding: Option<FunctionModelBinding>,
     ) -> Result<(), String> {
         self.chatHistoryDelegate.requireChatExists(&chatId)?;
-        let global = FunctionalConfigManager::default()
+        let global = self.functionalConfigManager()
             .getModelBindingForFunction(FunctionType::CHAT)
             .map_err(|error| error.to_string())?;
         let binding = binding.filter(|binding| {
@@ -1886,7 +1922,7 @@ impl ChatServiceCore {
         chatId: String,
         projectType: Option<String>,
     ) -> String {
-        WorkspaceUtils::createAndGetDefaultWorkspace(chatId, projectType)
+        WorkspaceUtils::createAndGetDefaultWorkspace(self.storageHostOrDefault(), chatId, projectType)
             .expect("WorkspaceUtils.createAndGetDefaultWorkspace must succeed")
     }
 
@@ -1899,7 +1935,11 @@ impl ChatServiceCore {
     ) -> Result<String, String> {
         VfsPath::workspacePath(&name)?;
         let workspacePath =
-            WorkspaceUtils::createAndGetDefaultWorkspace(name.clone(), Some("blank".to_string()))?;
+            WorkspaceUtils::createAndGetDefaultWorkspace(
+                self.storageHostOrDefault(),
+                name.clone(),
+                Some("blank".to_string()),
+            )?;
         let folderName = operit_model::Workspace::Workspace::folderNameFromPath(&workspacePath)?;
         let workspace = self
             .chatHistoryDelegate
@@ -1940,7 +1980,7 @@ impl ChatServiceCore {
                 .into_iter()
                 .filter(|other| other.id != workspaceId)
                 .collect::<Vec<_>>();
-            WorkspaceUtils::deleteWorkspaceFiles(&workspace, &others)?;
+            WorkspaceUtils::deleteWorkspaceFiles(self.storageHostOrDefault(), &workspace, &others)?;
         } else if chats.is_empty() {
             return Err(format!("workspace does not exist: {workspaceId}"));
         }
@@ -3068,7 +3108,7 @@ impl ChatServiceCore {
         &self,
         chatId: Option<String>,
     ) -> Result<ChatInputMenuSettings, String> {
-        let preferences = ApiPreferences::getInstance();
+        let preferences = self.apiPreferences();
         let bridge = self.inputMenuBridge();
         Ok(ChatInputMenuSettings {
             permissionMode: ToolPermissionSystem::getInstance()
@@ -3101,7 +3141,7 @@ impl ChatServiceCore {
         disableUserPreferenceDescription: Option<bool>,
     ) -> Result<(), String> {
         let _ = chatId;
-        let preferences = ApiPreferences::getInstance();
+        let preferences = self.apiPreferences();
         if let Some(value) = permissionMode {
             ToolPermissionSystem::getInstance()
                 .saveAiPermissionMode(value)
@@ -3138,7 +3178,7 @@ impl ChatServiceCore {
     ) -> impl std::future::Future<Output = Result<ChatInputMenuSummary, String>> + 'static {
         let binding = match &chatId {
             Some(id) => self.chatModelBinding(id.clone()),
-            None => FunctionalConfigManager::default()
+            None => self.functionalConfigManager()
                 .getModelBindingForFunction(FunctionType::CHAT)
                 .map_err(|error| error.to_string()),
         };

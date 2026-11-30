@@ -222,7 +222,11 @@ async fn start_mcp_server(
     let context = application.hostManager.clone();
     let id = required_arg(args, 1, "operit2-cli mcp start <id>")?;
     require_mcp_server(&context, id)?;
-    let timeoutSeconds = ApiPreferences::getInstance()
+    let storage = context
+        .runtimeStorageHost
+        .clone()
+        .ok_or("MCP commands require runtime storage")?;
+    let timeoutSeconds = ApiPreferences::withStorage(storage)
         .getMcpStartupTimeoutSeconds()
         .map_err(|error| error.to_string())?;
     let timeoutMs = timeoutSeconds.max(1) as u64 * 1000;

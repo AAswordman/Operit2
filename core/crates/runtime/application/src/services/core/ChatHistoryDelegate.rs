@@ -159,6 +159,8 @@ pub struct ChatHistoryDelegate {
     pub beforeDestructiveHistoryMutation: Option<Arc<dyn Fn(String) + Send + Sync>>,
     pub afterDestructiveHistoryMutation: Option<fn(String)>,
     pub pendingPersistChatOrderJob: Option<String>,
+    /// Runtime storage host for VFS mounts; `None` keeps the process-default host.
+    pub storageHost: Option<std::sync::Arc<dyn operit_host_api::RuntimeStorageHost>>,
 }
 
 impl ChatHistoryDelegate {
@@ -199,6 +201,7 @@ impl ChatHistoryDelegate {
             beforeDestructiveHistoryMutation: None,
             afterDestructiveHistoryMutation: None,
             pendingPersistChatOrderJob: None,
+            storageHost: None,
         };
 
         delegate
@@ -227,6 +230,7 @@ impl ChatHistoryDelegate {
             beforeDestructiveHistoryMutation: self.beforeDestructiveHistoryMutation.clone(),
             afterDestructiveHistoryMutation: self.afterDestructiveHistoryMutation,
             pendingPersistChatOrderJob: self.pendingPersistChatOrderJob.clone(),
+            storageHost: self.storageHost.clone(),
         }
     }
 
@@ -1887,7 +1891,10 @@ impl ChatHistoryDelegate {
         };
         let (folderPath, mountedName) = match source {
             Some(source) => {
-                let host = operit_store::RuntimeStorageHost::defaultRuntimeStorageHost();
+                let host = self
+                    .storageHost
+                    .clone()
+                    .unwrap_or_else(operit_store::RuntimeStorageHost::defaultRuntimeStorageHost);
                 let mount = operit_vfs::MountRegistry::MountRegistry::withStorage(host)
                     .register(
                         &source.namespace,

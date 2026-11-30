@@ -17,17 +17,19 @@ use operit_runtime::data::preferences::ModelConfigManager::ModelConfigManager;
 use operit_runtime::services::CodexOAuthService::CodexOAuthService;
 use serde_json::{json, Value};
 
-struct ModelCommand;
+struct ModelCommand {
+    storage: std::sync::Arc<dyn operit_host_api::RuntimeStorageHost>,
+}
 
 impl ModelCommand {
     /// Returns the model configuration manager.
     fn modelManager(&mut self) -> ModelConfigManager {
-        ModelConfigManager::default()
+        ModelConfigManager::withStorage(self.storage.clone())
     }
 
     /// Returns the functional model binding manager.
     fn functionalManager(&mut self) -> FunctionalConfigManager {
-        FunctionalConfigManager::default()
+        FunctionalConfigManager::withStorage(self.storage.clone())
     }
 }
 
@@ -38,7 +40,11 @@ pub async fn run_model_command(
     output: &mut CoreCommandOutput,
 ) -> Result<(), String> {
     let context = application.hostManager.clone();
-    let mut command = ModelCommand;
+    let storage = context
+        .runtimeStorageHost
+        .clone()
+        .ok_or("Model commands require runtime storage")?;
+    let mut command = ModelCommand { storage };
     if args.is_empty() {
         print_model_usage(output);
         return Ok(());

@@ -442,6 +442,17 @@ struct RuntimeProviderSupport {
     tool_handler: AIToolHandler,
 }
 
+impl RuntimeProviderSupport {
+    /// Returns the runtime storage host used for Codex credential storage.
+    fn codexStorageHost(&self) -> std::sync::Arc<dyn operit_host_api::RuntimeStorageHost> {
+        self.tool_handler
+            .getContext()
+            .runtimeStorageHost
+            .clone()
+            .expect("Codex credentials require the runtime storage host")
+    }
+}
+
 impl ProviderRuntimeSupport for RuntimeProviderSupport {
     fn generateLocalLlm(
         &self,
@@ -524,7 +535,15 @@ impl ProviderRuntimeSupport for RuntimeProviderSupport {
 
     /// Returns the deliberate application-default speech configuration.
     fn defaultTtsConfigId(&self) -> Result<String, String> {
-        TtsConfigManager::new(RuntimeStorePaths::default()).getCurrentTtsConfigId()
+        TtsConfigManager::newWithStorage(
+            RuntimeStorePaths::default(),
+            self.tool_handler
+                .getContext()
+                .runtimeStorageHost
+                .clone()
+                .expect("TTS defaults require the runtime storage host"),
+        )
+        .getCurrentTtsConfigId()
     }
 
     /// Resolves a persisted chat context using authenticated calls on one ready registration snapshot.
@@ -636,8 +655,10 @@ impl ProviderRuntimeSupport for RuntimeProviderSupport {
     fn loadCodexTokens(
         &self,
     ) -> Result<operit_providers::chat::llmprovider::CodexOAuth::CodexOAuthTokens, String> {
-        crate::data::preferences::CodexAuthPreferences::CodexAuthPreferences::getInstance()
-            .load()?
+        crate::data::preferences::CodexAuthPreferences::CodexAuthPreferences::withStorage(
+            self.codexStorageHost(),
+        )
+        .load()?
             .ok_or_else(|| "Codex authorization is required".to_string())
     }
 
@@ -646,8 +667,10 @@ impl ProviderRuntimeSupport for RuntimeProviderSupport {
         &self,
         tokens: operit_providers::chat::llmprovider::CodexOAuth::CodexOAuthTokens,
     ) -> Result<(), String> {
-        crate::data::preferences::CodexAuthPreferences::CodexAuthPreferences::getInstance()
-            .save(&tokens)
+        crate::data::preferences::CodexAuthPreferences::CodexAuthPreferences::withStorage(
+            self.codexStorageHost(),
+        )
+        .save(&tokens)
     }
 
     /// Returns a provider profile by id.

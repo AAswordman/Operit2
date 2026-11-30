@@ -105,6 +105,10 @@ use operit_util::OperitPaths;
 static HOST_MANAGER: OnceLock<Mutex<Option<HostManager>>> = OnceLock::new();
 
 /// Gives marketplace clients the access token of the saved GitHub login.
+///
+/// Installed as the process-wide token source; it reads through the ambient runtime storage
+/// host registered by `OperitApplication::newWithContext`. Owner-keying this global is part
+/// of the stateful-singleton registry pass.
 struct GitHubLoginTokenSource;
 
 impl GitHubTokenSource for GitHubLoginTokenSource {
@@ -474,8 +478,12 @@ impl OperitApplication {
                 AppLogger::trace("PluginStartup", &format!(
                     "event=registry_ready generation={loadingGeneration}",
                 ));
+                let mcpStorage = hostManager
+                    .runtimeStorageHost
+                    .clone()
+                    .expect("Plugin startup requires the runtime storage host");
                 let starter = MCPStarter::new(hostManager);
-                let timeoutSeconds = ApiPreferences::getInstance()
+                let timeoutSeconds = ApiPreferences::withStorage(mcpStorage)
                     .getMcpStartupTimeoutSeconds()
                     .expect("api preferences must provide mcp startup timeout seconds");
                 AppLogger::trace("PluginStartup", &format!(
@@ -715,8 +723,13 @@ impl OperitApplication {
     ) -> impl std::future::Future<Output = Result<ModelConnectionTestReport, String>> + 'static
     {
         let runtime = self.providerRuntimeContext.clone();
+        let storage = self
+            .hostManager
+            .runtimeStorageHost
+            .clone()
+            .expect("Model connection tests require the runtime storage host");
         async move {
-            ModelConfigManager::default()
+            ModelConfigManager::withStorage(storage)
                 .testModelConnection(&provider_id, &model_id, runtime)
                 .await
                 .map_err(|error| error.to_string())
@@ -730,8 +743,14 @@ impl OperitApplication {
         key_id: String,
     ) -> impl std::future::Future<Output = Result<operit_model::ApiKeyInfo::ApiKeyInfo, String>> + 'static {
         let runtime = self.providerRuntimeContext.clone();
+        let storage = self
+            .hostManager
+            .runtimeStorageHost
+            .clone()
+            .expect("Model connection tests require the runtime storage host");
         async move {
-            ModelConfigManager::default().testProviderApiKey(provider, &key_id, runtime)
+            ModelConfigManager::withStorage(storage)
+                .testProviderApiKey(provider, &key_id, runtime)
                 .await.map_err(|error| error.to_string())
         }
     }

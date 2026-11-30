@@ -76,7 +76,7 @@ impl SummaryGenerateHook for SummaryGenerateBridge {
             let mut current = context.clone();
             let mut changed = false;
             let manager = self.runtime.package_manager();
-            let budget = ToolPkgPreHookTimeout::forStage(&context.stage)?;
+            let budget = ToolPkgPreHookTimeout::forStage(&context.stage, &manager)?;
             for hook in snapshot {
                 ChainLogger::verbose_with_level(
                     PLUGIN_CHAIN,

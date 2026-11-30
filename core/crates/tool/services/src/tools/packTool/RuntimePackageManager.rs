@@ -408,6 +408,11 @@ pub struct RuntimePackageManager {
 }
 
 impl RuntimePackageManager {
+    /// Exposes the runtime storage host this package manager was built with.
+    pub fn storageHost(&self) -> std::sync::Arc<dyn RuntimeStorageHost> {
+        self.storageHost.clone()
+    }
+
     /// Creates a package manager bound to one tool handler instance.
     pub fn new(
         paths: RuntimeStorePaths,

@@ -36,9 +36,17 @@ impl ApiPreferences {
     }
 
     /// Creates preferences using the default runtime data directory.
+    ///
+    /// Process-default entry: reads the ambient runtime storage host registered by
+    /// `OperitApplication`. Production callers that hold a host pass it to [`Self::withStorage`].
     pub fn getInstance() -> Self {
+        Self::withStorage(defaultRuntimeStorageHost())
+    }
+
+    /// Creates preferences backed by an explicit runtime storage host.
+    pub fn withStorage(storage: std::sync::Arc<dyn RuntimeStorageHost>) -> Self {
         Self {
-            apiDataStore: Self::store(defaultRuntimeStorageHost()),
+            apiDataStore: Self::store(storage),
         }
     }
 

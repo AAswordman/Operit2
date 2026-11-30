@@ -39,7 +39,7 @@ pub fn run_theme_command(
         .runtimeStorageHost
         .clone()
         .ok_or("Theme settings require runtime storage")?;
-    let manager = ThemeConfigManager::new(storage);
+    let manager = ThemeConfigManager::new(storage.clone());
     let value = match args {
         [command] if command == "list" => {
             json!(manager.list().map_err(|error| error.to_string())?)
@@ -68,7 +68,7 @@ pub fn run_theme_command(
         [command, id] if command == "apply" => json!(manager
             .apply(id.clone())
             .map_err(|error| error.to_string())?),
-        [command] if command == "appearance" => json!(PreferenceStorageManager::getInstance()
+        [command] if command == "appearance" => json!(PreferenceStorageManager::withStorage(storage.clone())
             .preferencesFlow("user_preferences.preferences.json")
             .map_err(|error| error.to_string())?
             .first()

@@ -28,10 +28,14 @@ impl TtsPlaybackService {
     /// Creates a playback service from application host context.
     pub fn getInstance(context: &HostManager) -> Result<Self, String> {
         let paths = RuntimeStorePaths::default();
+        let storageHost = context
+            .runtimeStorageHost
+            .clone()
+            .ok_or_else(|| "TTS playback requires the runtime storage host".to_string())?;
         Ok(Self {
             filesystem: context.vfs()?,
             ttsPlaybackHost: context.ttsPlaybackHost.clone(),
-            ttsConfigManager: TtsConfigManager::new(paths),
+            ttsConfigManager: TtsConfigManager::newWithStorage(paths, storageHost),
         })
     }
 

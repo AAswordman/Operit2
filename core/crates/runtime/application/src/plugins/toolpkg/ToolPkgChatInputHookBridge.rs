@@ -81,7 +81,7 @@ impl ToolPkgChatInputHookBridge {
         }
         let budget = match context.eventName.as_str() {
             CHAT_INPUT_EVENT_SUBMIT_REQUESTED => {
-                let seconds = ApiPreferences::getInstance()
+                let seconds = ApiPreferences::withStorage(manager.storageHost())
                     .getToolPkgPreHookTimeoutSeconds()
                     .map_err(|error| {
                         format!("Chat input timeout preference read failed: {error}")

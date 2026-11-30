@@ -9,7 +9,7 @@ use std::collections::BTreeMap;
 
 /// Runs preference display and update commands.
 pub fn run_prefs_command(
-    _context: HostManager,
+    context: HostManager,
     args: &[String],
     output: &mut CoreCommandOutput,
 ) -> Result<(), String> {
@@ -18,12 +18,16 @@ pub fn run_prefs_command(
         return Ok(());
     }
 
-    let preferences = ApiPreferences::getInstance();
-    if let Some(result) = run_extended_preferences(&preferences, args, output) {
+    let storage = context
+        .runtimeStorageHost
+        .clone()
+        .ok_or("Preference commands require runtime storage")?;
+    let preferences = ApiPreferences::withStorage(storage.clone());
+    if let Some(result) = run_extended_preferences(&preferences, args, output, storage.clone()) {
         return result;
     }
     match args[0].as_str() {
-        "show" => print_api_preferences(&preferences, output),
+        "show" => print_api_preferences(&preferences, storage.clone(), output),
         "stream" => {
             let enabled = parse_on_off_arg(args.get(1), "usage: operit2-cli prefs stream <on|off>")?;
             preferences
@@ -83,6 +87,7 @@ pub fn run_prefs_command(
 /// Prints all API preference values.
 fn print_api_preferences(
     preferences: &ApiPreferences,
+    storage: std::sync::Arc<dyn operit_host_api::RuntimeStorageHost>,
     output: &mut CoreCommandOutput,
 ) -> Result<(), String> {
     let disableStreamOutput = preferences
@@ -120,7 +125,7 @@ fn print_api_preferences(
         "disableUserPreferenceDescription": preferences.disableUserPreferenceDescriptionFlow().first().map_err(|error| error.to_string())?,
         "featureToggles": preferences.featureTogglesFlow().first().map_err(|error| error.to_string())?,
         "toolPromptVisibility": preferences.getToolPromptVisibilityMap().map_err(|error| error.to_string())?,
-        "language": UserPreferencesManager::getInstance().getCurrentLanguage().map_err(|error| error.to_string())?,
+        "language": UserPreferencesManager::withStorage(storage).getCurrentLanguage().map_err(|error| error.to_string())?,
     }));
     Ok(())
 }
@@ -160,6 +165,7 @@ fn run_extended_preferences(
     preferences: &ApiPreferences,
     args: &[String],
     output: &mut CoreCommandOutput,
+    storage: std::sync::Arc<dyn operit_host_api::RuntimeStorageHost>,
 ) -> Option<Result<(), String>> {
     if !matches!(
         args[0].as_str(),
@@ -174,7 +180,7 @@ fn run_extended_preferences(
         return None;
     }
     Some((|| {
-        let store = PreferenceStorageManager::getInstance();
+        let store = PreferenceStorageManager::withStorage(storage.clone());
         let user_file = "user_preferences.preferences.json";
         let value = match args {
             [command, seconds] if command == "pre-hook-timeout" => {
@@ -213,7 +219,7 @@ fn run_extended_preferences(
                 json!({"key": key, "enabled": enabled})
             }
             [command] if command == "language" => {
-                json!({"language": UserPreferencesManager::getInstance().getCurrentLanguage().map_err(|error| error.to_string())?})
+                json!({"language": UserPreferencesManager::withStorage(storage.clone()).getCurrentLanguage().map_err(|error| error.to_string())?})
             }
             [command, language] if command == "language" => {
                 if !operit_util::LocaleUtils::LocaleUtils::get_supported_languages()
@@ -222,7 +228,7 @@ fn run_extended_preferences(
                 {
                     return Err("Unknown language code; use 'operit2-cli prefs'".into());
                 }
-                UserPreferencesManager::getInstance()
+                UserPreferencesManager::withStorage(storage.clone())
                     .saveAppLanguage(language.clone())
                     .map_err(|error| error.to_string())?;
                 json!({"language": language})
