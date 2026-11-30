@@ -41,9 +41,10 @@ impl OperitPlugin for ToolPkgCommonBridgePlugin {
 
     /// Registers bridge entry points before subscribing to the active package catalog.
     ///
-    /// The prompt, summary, and tool-lifecycle families are not part of this legacy pass:
-    /// they are bound per application runtime through `bindApplicationChatHookBridges`, so
-    /// a second runtime in the same process dispatches only its own committed catalog.
+    /// The prompt, summary, tool-lifecycle, chat message/runtime/response/input, and message
+    /// transform families are not part of this legacy pass: they are bound per application
+    /// runtime through `bindApplicationChatHookBridges`, so a second runtime in the same
+    /// process dispatches only its own committed catalog.
     fn register(&self) {
         static INSTALLED: AtomicBool = AtomicBool::new(false);
         if INSTALLED.swap(true, Ordering::SeqCst) {
@@ -53,7 +54,6 @@ impl OperitPlugin for ToolPkgCommonBridgePlugin {
         ToolPkgXmlRenderBridge::register(self.runtime.clone());
         super::ToolPkgToolPermissionBridge::ToolPkgToolPermissionBridge::register(self.runtime.clone());
         ToolPkgChatViewHookBridge::register(self.runtime.clone());
-        super::ToolPkgMessageTransformBridge::ToolPkgMessageTransformBridge::register(self.runtime.clone());
         ToolPkgInputMenuToggleBridge::register(self.runtime.clone());
         let manager = self.runtime.package_manager();
         let runtime = self.runtime.clone();
@@ -75,7 +75,6 @@ fn syncToolPkgRegistrations(
     ToolPkgXmlRenderBridge::syncToolPkgRegistrations(activeContainers);
     super::ToolPkgToolPermissionBridge::ToolPkgToolPermissionBridge::sync(activeContainers);
     ToolPkgChatViewHookBridge::syncAndReplayToolPkgRegistrations(runtime, activeContainers);
-    super::ToolPkgMessageTransformBridge::ToolPkgMessageTransformBridge::syncToolPkgRegistrations(activeContainers);
     ToolPkgInputMenuToggleBridge::syncToolPkgRegistrations(activeContainers);
     ToolPkgChatComposerSlotBridge::syncToolPkgRegistrations(activeContainers);
     ToolPkgAiProviderRegistry::syncToolPkgRegistrations(activeContainers);

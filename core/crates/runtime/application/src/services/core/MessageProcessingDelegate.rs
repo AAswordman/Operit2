@@ -2034,7 +2034,7 @@ impl MessageProcessingDelegate {
             })?;
         AIMessageManager::applyConfigurationIdentity(&mut userMessage, &configuration);
         userMessage = ToolPkgMessageTransformBridge::transform(
-            &chatId, userMessage, "before_persist", 0, false,
+            &request.enhancedAiService.tool_handler, &chatId, userMessage, "before_persist", 0, false,
         ).await.map_err(operit_providers::chat::llmprovider::AIService::AiServiceError::RequestFailed)?;
         finalMessageContent = userMessage.displayText();
         }
@@ -2151,7 +2151,9 @@ impl MessageProcessingDelegate {
             f64::MAX
         };
         let (completionStream, displayProgram) = match async {
-            let displayProgram = ToolPkgMessageTransformBridge::prepareDisplay(&chatId, &aiMessage, 0, false).await
+            let displayProgram = ToolPkgMessageTransformBridge::prepareDisplay(
+                &request.enhancedAiService.tool_handler, &chatId, &aiMessage, 0, false,
+            ).await
                 .map_err(operit_providers::chat::llmprovider::AIService::AiServiceError::RequestFailed)?;
             let stream = AIMessageManager::sendMessage(AIMessageSendRequest {
             cancellationToken,
@@ -2542,19 +2544,24 @@ impl MessageProcessingDelegate {
                             )
                         };
                         if workerTurnOptions.persistTurn {
-                            finalMessage = match ToolPkgMessageTransformBridge::transform(
-                                &completionChatId, finalMessage, "before_persist", 0, false,
-                            ).await {
-                                Ok(message) => message,
-                                Err(error) => {
-                                    let mut delegate = completionMessageProcessingDelegate.lock()
-                                        .expect("worker message processing delegate mutex poisoned");
-                                    delegate.cleanupRuntimeAfterTurn(completionChatId.clone(), completionTurnId);
-                                    delegate.finishChatExecutionForTurn(completionChatId.clone(), completionTurnId,
-                                        InputProcessingState::Error { message: error });
-                                    return;
-                                }
-                            };
+                            let transformHandler = completionMessageProcessingDelegate.lock()
+                                .expect("worker message processing delegate mutex poisoned")
+                                .toolPkgHandler.clone();
+                            if let Some(handler) = &transformHandler {
+                                finalMessage = match ToolPkgMessageTransformBridge::transform(
+                                    handler, &completionChatId, finalMessage, "before_persist", 0, false,
+                                ).await {
+                                    Ok(message) => message,
+                                    Err(error) => {
+                                        let mut delegate = completionMessageProcessingDelegate.lock()
+                                            .expect("worker message processing delegate mutex poisoned");
+                                        delegate.cleanupRuntimeAfterTurn(completionChatId.clone(), completionTurnId);
+                                        delegate.finishChatExecutionForTurn(completionChatId.clone(), completionTurnId,
+                                            InputProcessingState::Error { message: error });
+                                        return;
+                                    }
+                                };
+                            }
                         }
                         if let Some(mut error) = completionResponseStream.terminal_failure().or(presentationError) {
                             ChainLogger::error(

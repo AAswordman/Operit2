@@ -1229,7 +1229,8 @@ impl ChatServiceCore {
 
     /// Observes enabled transform handlers and their explicitly invalidated settings.
     pub fn messageTransformRevisionFlow(&self) -> StateFlow<i64> {
-        ToolPkgMessageTransformBridge::revisionFlow()
+        let handler = self.runtimeToolHandler();
+        ToolPkgMessageTransformBridge::revisionFlow(&handler)
     }
 
     /// Projects a client-owned display snapshot and releases the receiver before invoking presentation plugins.
@@ -1245,11 +1246,12 @@ impl ChatServiceCore {
         &self, chatId: String, mut messages: Vec<ChatMessage>,
     ) -> impl std::future::Future<Output = Result<Vec<ChatMessage>, String>> + 'static {
         for message in &mut messages { message.contentStream = None; }
-        let depths = if !messages.is_empty() && ToolPkgMessageTransformBridge::hasDisplayHooks() { self.chatHistoryDelegate.chatHistoryManager
+        let handler = self.runtimeToolHandler();
+        let depths = if !messages.is_empty() && ToolPkgMessageTransformBridge::hasDisplayHooks(&handler) { self.chatHistoryDelegate.chatHistoryManager
             .loadChatMessageDepths(&chatId, &messages.iter().map(|message| message.timestamp).collect::<Vec<_>>())
             .map_err(|error| error.to_string()) } else { Ok(vec![0; messages.len()]) };
         async move {
-            ToolPkgMessageTransformBridge::transformDisplayBatch(&chatId, messages, depths?).await
+            ToolPkgMessageTransformBridge::transformDisplayBatch(&handler, &chatId, messages, depths?).await
         }
     }
 
@@ -1602,8 +1604,9 @@ impl ChatServiceCore {
         let depth = self.chatHistoryDelegate.chatHistoryManager
             .loadChatMessageDepths(&chatId, &[messageTimestamp])
             .expect("message depth query must succeed")[0];
+        let transformHandler = self.runtimeToolHandler();
         let editedMessage = match ToolPkgMessageTransformBridge::transform(
-            &chatId, editedMessage, "before_persist", depth, true,
+            &transformHandler, &chatId, editedMessage, "before_persist", depth, true,
         ).await {
             Ok(message) => message,
             Err(error) => { AppLogger::e("ChatServiceCore", &error); return false; }
