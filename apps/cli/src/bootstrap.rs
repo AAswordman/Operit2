@@ -185,9 +185,18 @@ fn create_cli_host_manager_with_toast_host(toastHost: Arc<dyn ToastHost>) -> Hos
     .withServiceDiscoveryHost(Arc::new(
         NativeServiceDiscoveryHost::default(),
     ));
-    #[cfg(any(target_os = "linux", target_os = "macos", windows))]
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
     {
         context = context.withTerminalHost(Arc::new(NativeTerminalHost::new()));
+    }
+    #[cfg(windows)]
+    {
+        let terminal = if crate::desktop_app_root().is_some() {
+            NativeTerminalHost::with_on_demand_powershell(&runtimeRoot)
+        } else {
+            NativeTerminalHost::new()
+        };
+        context = context.withTerminalHost(Arc::new(terminal));
     }
     #[cfg(any(target_os = "linux", windows))]
     {
