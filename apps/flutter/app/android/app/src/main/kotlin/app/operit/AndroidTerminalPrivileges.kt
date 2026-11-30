@@ -1,13 +1,10 @@
 package app.operit
 
-import android.content.ComponentName
 import android.content.Context
-import android.content.ServiceConnection
 import android.os.Binder
+import android.os.Bundle
 import android.os.DeadObjectException
-import android.os.Handler
 import android.os.IBinder
-import android.os.Looper
 import android.os.Parcel
 import android.os.ParcelFileDescriptor
 import android.util.Log
@@ -15,12 +12,14 @@ import app.operit.core.tools.system.AndroidCommandDeadline
 import app.operit.core.tools.system.AndroidCommandProcessRunner
 import app.operit.core.tools.system.AndroidPrivilegedCommandResult
 import app.operit.core.tools.system.AndroidRootShell
+import moe.shizuku.server.IRemoteProcess
 import moe.shizuku.server.IShizukuService
 import org.json.JSONArray
 import org.json.JSONObject
 import rikka.shizuku.Shizuku
 import java.util.concurrent.CompletableFuture
 import java.util.concurrent.ConcurrentHashMap
+import java.util.UUID
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.TimeoutException
 import java.util.concurrent.atomic.AtomicInteger
@@ -30,20 +29,32 @@ class AndroidTerminalPrivileges private constructor(private val context: Context
     companion object {
         @Volatile private var shared: AndroidTerminalPrivileges? = null
 
-        /** One client per process: the privileged service accepts a single owner token. */
+        private data class Pending(val server: IBinder, val uid: Int, val ready: CompletableFuture<IBinder>)
+        private val pending = ConcurrentHashMap<String, Pending>()
+
+        /** Accepts only the expected privileged identity and an unconsumed launch nonce. */
+        fun receiveProcess(extras: Bundle): Bundle {
+            val nonce = checkNotNull(extras.getString("nonce")) { "Terminal launch nonce is missing" }
+            val launch = checkNotNull(pending[nonce]) { "Terminal launch is no longer pending" }
+            check(Binder.getCallingUid() == launch.uid) { "Invalid terminal process publisher" }
+            check(Shizuku.getBinder() === launch.server) { "Shizuku backend changed during terminal launch" }
+            val binder = checkNotNull(extras.getBinder("terminal")) { "Terminal endpoint is missing" }
+            check(launch.ready.complete(binder)) { "Terminal launch was already completed" }
+            return Bundle().apply { putBinder("owner", checkNotNull(shared).owner) }
+        }
+
+        /** One client per process owns the direct terminal process and session handles. */
         fun shared(context: Context): AndroidTerminalPrivileges =
             shared ?: synchronized(this) {
                 shared ?: AndroidTerminalPrivileges(context.applicationContext).also { shared = it }
             }
     }
 
-    private val mainHandler = Handler(Looper.getMainLooper())
     private val owner = Binder()
     private data class RemoteSession(val binder: IBinder, val pid: Int)
-    private data class RemoteService(val server: IBinder, val binder: IBinder)
+    private data class RemoteService(val server: IBinder, val binder: IBinder, val child: IRemoteProcess)
     private val sessions = ConcurrentHashMap<Int, RemoteSession>()
     private val nextSession = AtomicInteger(1)
-    private val nextBinding = AtomicInteger(1)
     @Volatile private var service: RemoteService? = null
 
     /** Executes one native terminal bridge request without requesting new permissions. */
@@ -65,62 +76,80 @@ class AndroidTerminalPrivileges private constructor(private val context: Context
         JSONObject().put("error", error.message ?: error.javaClass.simpleName).toString()
     }
 
-    /** Obtains one service connection; an existing session never reconnects to a new process. */
+    /** Launches directly through Shizuku and receives its endpoint from this app's own provider. */
     @Synchronized
-    private fun bindService(): IBinder {
+    private fun terminalBinder(): IBinder {
         check(AndroidPrivilegeAuthorization.isShizukuAuthorized()) { "Shizuku authorization is not granted" }
         val server = checkNotNull(Shizuku.getBinder()) { "Shizuku disconnected" }
-        service?.let { if (it.server === server && it.binder.isBinderAlive) return it.binder }
-        val args = Shizuku.UserServiceArgs(ComponentName(context, AndroidTerminalUserService::class.java))
-            .daemon(false).processNameSuffix("terminal").version(1).tag("operit-terminal-${nextBinding.getAndIncrement()}")
+        service?.let {
+            if (it.server === server && it.binder.isBinderAlive) return it.binder
+            stopProcess(it.binder)
+            service = null
+        }
+        val uid = Shizuku.getUid()
+        check(uid == 0 || uid == 2000) { "Unsupported Shizuku identity: $uid" }
         val ready = CompletableFuture<IBinder>()
-        var boundBinder: IBinder? = null
-        val connection = object : ServiceConnection {
-
-            /** Publishes the privileged Binder on the Android callback thread. */
-            override fun onServiceConnected(name: ComponentName, binder: IBinder) {
-                synchronized(ready) {
-                    if (ready.isDone) return
-                    if (Shizuku.getBinder() !== server) {
-                        ready.completeExceptionally(IllegalStateException("Shizuku backend changed while binding"))
-                        return
-                    }
-                    boundBinder = binder
-                    service = RemoteService(server, binder)
-                    ready.complete(binder)
-                }
-            }
-            /** Invalidates the connection without replacing any live terminal session. */
-            override fun onServiceDisconnected(name: ComponentName) {
-                if (service?.binder === boundBinder) service = null
-            }
-        }
-        mainHandler.post {
-            try {
-                check(Shizuku.getBinder() === server) { "Shizuku backend changed before binding" }
-                Shizuku.bindUserService(args, connection)
-            }
-            catch (error: Exception) { ready.completeExceptionally(error) }
-        }
+        val nonce = UUID.randomUUID().toString()
+        val info = context.applicationInfo
+        val arguments = arrayOf(
+            if (android.os.Process.is64Bit()) "/system/bin/app_process64" else "/system/bin/app_process32",
+            "/", "app.operit.AndroidTerminalProcess", info.uid.toString(), context.packageName, nonce,
+            "${info.nativeLibraryDir}/liboperit_flutter_bridge.so",
+        )
+        val environment = System.getenv() + mapOf(
+            "CLASSPATH" to info.sourceDir, "LD_LIBRARY_PATH" to info.nativeLibraryDir,
+            "HOME" to "/sdcard", "TMPDIR" to "/data/local/tmp",
+        )
+        pending[nonce] = Pending(server, uid, ready)
+        var child: IRemoteProcess? = null
+        val diagnostics = mutableListOf<java.io.Closeable>()
         try {
-            return ready.get(10, TimeUnit.SECONDS)
+            val process = IShizukuService.Stub.asInterface(server).newProcess(
+                arguments, environment.map { (key, value) -> "$key=$value" }.toTypedArray(), "/",
+            )
+            child = process
+            process.outputStream.close()
+            val stdout = ParcelFileDescriptor.AutoCloseInputStream(process.inputStream)
+            diagnostics.add(stdout)
+            val stderr = ParcelFileDescriptor.AutoCloseInputStream(process.errorStream)
+            diagnostics.add(stderr)
+            HostTaskScheduler.executeServices(arrayOf(
+                Runnable { drainDiagnostics(stdout) }, Runnable { drainDiagnostics(stderr) },
+            ))
+            val binder = ready.get(10, TimeUnit.SECONDS)
+            check(Shizuku.getBinder() === server) { "Shizuku backend changed during terminal launch" }
+            service = RemoteService(server, binder, process)
+            return binder
         } catch (error: Exception) {
-            synchronized(ready) {
-                ready.cancel(false)
-                if (service?.binder === boundBinder) service = null
+            ready.cancel(false)
+            // A late handoff must not leave a process waiting after its launch failed.
+            if (ready.isDone && !ready.isCompletedExceptionally && !ready.isCancelled) {
+                ready.getNow(null)?.let { stopProcess(it) }
             }
-            mainHandler.post {
-                try {
-                    if (Shizuku.getBinder() === server) Shizuku.unbindUserService(args, connection, false)
-                } catch (cleanupError: Exception) {
-                    Log.w("OperitTerminal", "Failed to unbind terminal service after binding failed", cleanupError)
-                }
-            }
+            runCatching { child?.destroy() }
+            diagnostics.forEach { runCatching { it.close() } }
             if (error is TimeoutException) throw IllegalStateException(
-                "Shizuku UserService did not return its Binder within 10 seconds; UI server deployment has not started. " +
-                    "Check ShizukuServiceStarter and UserServiceManager logs for the service startup or manager Provider failure.", error)
+                "Direct Shizuku terminal process did not publish its Binder; see OperitTerminal diagnostics", error)
             throw error
+        } finally {
+            pending.remove(nonce)
         }
+    }
+
+    /** Drains child diagnostics independently so startup failures remain visible and cannot fill a pipe. */
+    private fun drainDiagnostics(input: java.io.InputStream) {
+        try { input.bufferedReader().useLines { lines -> lines.forEach { Log.w("OperitTerminal", it) } } }
+        catch (_: java.io.IOException) { /* Process teardown closes its diagnostics pipe. */ }
+    }
+
+    /** Asks the exact process to reclaim its PTYs without invoking any Shizuku service lifecycle API. */
+    private fun stopProcess(binder: IBinder) {
+        val data = Parcel.obtain()
+        try {
+            data.writeInterfaceToken(AndroidTerminalProcess.DESCRIPTOR)
+            binder.transact(2, data, null, IBinder.FLAG_ONEWAY)
+        } catch (_: DeadObjectException) { /* The process has already released its kernel resources. */ }
+        finally { data.recycle() }
     }
 
     /** Transfers ordinary pipes while keeping the PTY and child owned by Shizuku. */
@@ -131,13 +160,13 @@ class AndroidTerminalPrivileges private constructor(private val context: Context
         val handle = if (starting) nextSession.getAndIncrement() else request.getInt("pid")
         check(handle > 0) { "Shizuku terminal handle exhausted" }
         val session = if (starting) null else checkNotNull(sessions[handle]) { "Shizuku terminal session does not exist" }
-        val binder = session?.binder ?: bindService()
+        val binder = session?.binder ?: terminalBinder()
         // A restarted Shizuku service must never receive an old session's recycled PID.
         session?.let { request.put("pid", it.pid) }
         val data = Parcel.obtain()
         val reply = Parcel.obtain()
         try {
-            data.writeInterfaceToken(AndroidTerminalUserService.DESCRIPTOR)
+            data.writeInterfaceToken(AndroidTerminalProcess.DESCRIPTOR)
             data.writeString(request.toString())
             data.writeStrongBinder(owner)
             check(binder.transact(1, data, reply, 0)) { "Shizuku terminal transaction rejected" }
@@ -174,7 +203,7 @@ class AndroidTerminalPrivileges private constructor(private val context: Context
         }
     }
 
-    /** Runs noninteractive commands directly on Shizuku without binding a UserService. */
+    /** Runs noninteractive commands directly through the authorized Shizuku process API. */
     fun executePiped(command: String, timeoutMillis: Long): AndroidPrivilegedCommandResult {
         val deadline = AndroidCommandDeadline(timeoutMillis)
         check(AndroidPrivilegeAuthorization.isShizukuAuthorized()) { "Shizuku authorization is not granted" }

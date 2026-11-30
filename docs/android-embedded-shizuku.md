@@ -1,11 +1,12 @@
 # Android 内置系统服务
 
-OP2 内置 owner-only Shizuku 分支，沿用 API 13、Binder 与 UserService 协议，
+OP2 内置 owner-only Shizuku 分支，沿用 API 13 与 Binder 协议，库中保留 UserService 实现但应用不调用，
 只服务本应用。工具与权限中的 Shizuku 设置入口可管理 Root 启动、无线调试配对、
 自动发现、电脑 ADB 激活及外部 Shizuku/Sui 选择。
 入口在已授权和未连接时均可打开；状态仍来自真实 Binder 授权检查。
-新终端连接按服务端 Binder 区分后端，并使用独立的 UserService 连接标签；
-已经建立的终端仍持有原 Binder，不将旧会话 PID 发给另一个服务端。
+新终端通过 `IShizukuService.newProcess` 直接启动专用 `app_process`，使用一次性 nonce
+向本应用所在用户的 Provider 发布 Binder。已经建立的终端仍持有原进程 Binder，
+不将旧会话 PID 发给另一个进程。无需外部管理器的 Provider、UserService 注册与类加载。
 
 ## 许可与来源
 
@@ -20,7 +21,7 @@ OP2 内置 owner-only Shizuku 分支，沿用 API 13、Binder 与 UserService �
 Android 17 的 `IPackageManager.getInstalledPackages(long,int)` 返回
 `PackageInfoList`，旧兼容库的返回类型为 `ParceledListSlice`；用户列表也变更了签名。
 内置服务只连接 OP2，因此已删除独立管理器的应用列表、第三方授权配置与全量包扫描。
-启动发布和 UserService 仍需要枚举用户，统一由 `SystemUsers` 调用实际系统签名，
+内置服务启动发布仍需要枚举用户，统一由 `SystemUsers` 调用实际系统签名，
 错误保留原始原因。
 
 ## 内置结构与界面
@@ -28,9 +29,10 @@ Android 17 的 `IPackageManager.getInstalledPackages(long,int)` 返回
 `app.operit.shizuku` 集中管理首页、配对、Binder Provider 和恢复生命周期。
 `tools/android-shizuku` 是 OP2 的 Android 库模块，只参与 OP2 APK 构建；
 没有独立应用入口、独立 APK 或发布配置。已移除 rish 客户端及其原生库，
-交互式 PTY 终端通过 OP2 现有 UserService/JNI 实现执行；非交互式命令直接使用
-Shizuku Binder 的 `IShizukuService.newProcess`，包括 UI server 部署、系统查询和恢复权限准备，避免依赖管理器
-Provider 的 UserService 接入。命令执行关闭标准输入、并行读取标准输出与错误输出，
+交互式 PTY 终端和非交互式命令均使用 Shizuku Binder 的 `IShizukuService.newProcess`。
+交互终端在独立进程中执行 JNI PTY 操作，普通管道 FD 通过自己的 Binder 交给应用，
+保留尺寸调整、退出码和 owner 死亡清理。非交互式命令包括 UI server 部署、系统查询
+和恢复权限准备，直接读取进程管道。两条链路都不依赖管理器 Provider 的 UserService 接入。命令执行关闭标准输入、并行读取标准输出与错误输出，
 在同一超时预算内等待退出并清理进程。外部 Root Shizuku 的普通 shell 命令通过现有
 Host 原生身份边界转为 UID/GID 2000 后执行。
 SDK 13.1.5 的 `Shizuku.newProcess` 为私有方法，直接进程调用使用现有 AIDL 接口，
@@ -62,7 +64,7 @@ MediaProjection；已选择的特权采集失败直接报错，不改用录屏�
 
 Root 激活时由原生启动器先离开应用内存 cgroup，再一次性设置 shell 附加组、
 GID/UID 2000 和 SELinux shell 域，然后才创建守护进程与 ART 服务。
-转换失败即拒绝启动。服务及其 UserService/命令子进程继承该身份，
+转换失败即拒绝启动。服务及其直接启动的终端和命令子进程继承该身份，
 内置链路不依赖每条命令启动时检查 UID 0 再降权。
 外部 Root Shizuku 仍可能运行在 UID 0，因此现有外部传输的身份约束继续保留；
 显式 Root 命令和 Root 模块本身仍执行用户授权的 Root 操作。
@@ -118,3 +120,37 @@ Root 恢复使用原先授权的 Root 通道；ADB 恢复使用保存的配对�
   内置服务退出、恢复状态关闭，外部卡片显示“已授权”；重新激活内置服务后恢复再次启用。
 - 修正同步 `exit()` 在服务退出早于 Binder 回复时误报失败、阻断外部切换的问题。
 - 此轮没有重启手机；开机恢复的实际成功率仍不以界面状态作为验证结论。
+
+
+## 2026-11-30：停用应用侧 UserService 与冻结调查
+
+手机 `V2055A` 的只读现场记录：
+
+- 外部 `shizuku_server` PID 28135 已启动 UserService 子进程 PID 10743，日志出现
+  `starting service app.operit.debug/app.operit.AndroidTerminalUserService...`。
+- 紧接着 `ShizukuServiceStarter` 报
+  `provider is null moe.shizuku.privileged.api.shizuku 0`，之后服务端记录 30000 ms 启动超时。
+  应用原来只等 10 秒，因此先报 Binder 未返回。该次启动失败定位到管理器 Provider 回传阶段。
+- 同次调查时外部管理器 `moe.shizuku.privileged.api` PID 1104 的 `/proc/1104/cgroup`
+  为 `4:freezer:/frozen`，对应 `/dev/freezer/frozen/freezer.state` 是 `FROZEN`。
+  `/proc/1104/status` 显示 `D (disk sleep)`；仅看 D 状态不足以判定冻结，此处有 freezer 状态证据。
+- `shizuku_server` 和已存在的 `com.android.shell:operit-ui` 均位于 `4:freezer:/`，
+  未与管理器一起进入上述冻结组。失败的 UserService 子进程已退出，未取得它的 cgroup 快照。
+
+这确认了管理器当前被冻结，以及失败启动依赖其 Provider；没有超时当时的完整冻结事件，
+因此不能把两者写成已经证实的时序因果，也不能认定 UserService 子进程自身被冻结。
+
+保留实现的 `UserServiceManager` 通过服务端 `Runtime.exec("sh")` 派生子进程，
+没有单独迁移 cgroup。`daemon(false)` 只决定客户端回调全失联后的销毁行为，不授予
+冻结豁免或前台进程优先级。`ServiceStarter` 发布 Binder 还需要访问管理器 Provider，
+所以管理器冻结或 Provider 获取失败也会表现为“终端没响应”。Android 的 cached-app
+freezer 会操作 Binder 冻结与进程冻结；厂商还可使用独立 freezer cgroup。
+本次设备使用的 `/dev/freezer/frozen` 属于实机状态证据，未定位具体厂商策略触发者。
+
+应用侧已删除 `bindUserService`、连接标签与 `AndroidTerminalUserService`；使用
+`AndroidTerminalProcess` 直接启动并向本应用 Provider 发布 nonce 绑定的端点。
+发布方 UID 必须与授权 Shizuku 的 UID 一致，接收方按 owner UID 校验每次终端操作。
+服务端内置 UserService 源码和兼容 Provider 分支保持保留，应用不再使用。
+普通应用直连 shell Unix socket 需要额外 SELinux 权限，因此仍用 Binder 传普通管道 FD。
+
+按用户要求，本轮只读日志和源码审查，没有运行测试、编译、打包或安装新版本。

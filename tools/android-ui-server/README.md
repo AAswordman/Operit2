@@ -5,7 +5,7 @@ embedded as `companions/operit-ui-server.jar` by the main Android build. It has
 no installed services, activities or providers. Do not install this APK.
 
 The Android owner reuses `AndroidPrivilegedCommandExecutor`, including saved Root
-execution settings and the existing Shizuku UserService. It uploads the archive
+execution settings and the direct Shizuku process API. It uploads the archive
 in bounded chunks directly into a unique `/data/local/tmp/operit-ui-<nonce>`
 directory. No external-storage staging or storage permission is needed. The
 archive is read-only before app_process opens it. Root deployments transfer

@@ -49,7 +49,7 @@ pub unsafe extern "system" fn Java_app_operit_uiserver_UiServerMain_restartAsShe
     }
 }
 
-/// Runs process primitives in the privileged service without creating a Core runtime.
+/// Runs process primitives in the directly launched terminal process without creating a Core runtime.
 #[no_mangle]
 pub unsafe extern "system" fn Java_app_operit_OperitRuntimeNative_privilegedPtyOperation(
     mut env: JNIEnv,

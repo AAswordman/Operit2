@@ -1863,7 +1863,7 @@ fn resizeAndroidPtyProcess(
     }
 }
 
-/// A root-started Shizuku (e.g. KernelSU) leaks uid 0 into its UserService
+/// A root-started Shizuku (e.g. KernelSU) passes uid 0 to directly launched processes
 /// children; the terminal promises shell identity, so drop before exec or die.
 /// Mirrors Operit1's shell_identity_launcher: groups → gid → uid → setcon.
 #[cfg(target_os = "android")]

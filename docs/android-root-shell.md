@@ -57,11 +57,11 @@ Linux/proot 的 bash 启动链路保持不变。
 - Root：已有用户同意后，重新用 `id -u` 验证直接 su argv，再通过该 argv 启动
   持久 PTY。遵循保存的自定义 su 路径和参数；不借用 libsu 的逐行命令会话。
   su 内再次验证 UID 为 0，防止以普通身份执行原本选定的 Root 会话。
-- Shizuku：Root 当前不可用且已有 Shizuku 授权时，绑定专用 UserService。
-  特权进程持有真实 PTY，双向普通管道通过 Binder 传给应用，避免跨身份直接访问
+- Shizuku：Root 当前不可用且已有 Shizuku 授权时，通过 `IShizukuService.newProcess` 直接启动终端进程。
+  特权进程持有真实 PTY，双向普通管道通过本应用 nonce 绑定的 Binder 传给应用，避免跨身份直接访问
   devpts；调整窗口、查询退出码和结束子进程仍由特权服务处理。
   Shizuku 服务本身以 root 启动时（如 KernelSU 授权启动，Shizuku 不降级为
-  shell），UserService 在 fork PTY 子进程后、exec 前检测 euid=0 并按 Operit1
+  shell），终端进程在 fork PTY 子进程后、exec 前检测 euid=0 并按 Operit1
   `shell_identity_launcher` 的顺序降权：setgroups(shell 补充组) →
   setgid(2000) → setuid(2000) → 尽力 setcon(`u:r:shell:s0`)。
   setgroups/setgid/setuid 失败或最终 uid/gid 不是 2000 时以 126 退出拒绝启动，
@@ -77,14 +77,16 @@ Linux/proot 的 bash 启动链路保持不变。
 应用退出或服务销毁时回收子进程和管道，管道 EOF 会停止应用侧读取任务。
 
 一次性特权命令（`execute_privileged_command` 的 `shizuku` target、Shizuku 截屏、
-`am force-stop` 等）不再使用 `Shizuku.newProcess`——该 API 在 Shizuku 服务端进程内
-fork+exec，应用没有降权插入点，root 启动的 Shizuku 下会静默以 uid 0 执行。改为绑定
-与终端同一个 UserService，走新增的 `exec` 操作：Rust `forkPipeExecve` 以独立
-stdout/stderr 管道 fork（非 PTY，保证 screencap 等二进制输出不被终端加工），子进程
-stdin 接 `/dev/null`，并复用与 PTY 相同的 `dropRootToShellIdentity` 降权与 fail-closed
-校验。客户端 `AndroidTerminalPrivileges` 为进程级单例（UserService 只接受一个 owner
-token），终端会话与一次性命令共享同一连接与会话表；退出码轮询、超时预算和销毁沿用
-`AndroidCommandProcessRunner.collect`。
+`am force-stop` 等）直接调用 `IShizukuService.newProcess`。shell UID 的 Shizuku
+直接执行命令；root UID 的外部 Shizuku 通过 `AndroidShellCommand` 复用 Host 原生
+降权入口，然后 exec 系统 shell。标准输入关闭，stdout/stderr 分开读取，保留二进制输出，
+退出、超时与销毁由 `AndroidCommandProcessRunner.collect` 处理。
+
+客户端 `AndroidTerminalPrivileges` 为进程级单例；交互终端的 owner 死亡会回收该进程
+持有的所有 PTY。内置 Shizuku 库保留 UserService 实现，应用不再调用其绑定和接入 API。
+启动过程直接传入应用 APK 和 native library 路径，不再经管理器创建应用 Context 或加载
+服务类。UserService 冻结和 Provider 超时的现场证据见
+[内置系统服务调查](android-embedded-shizuku.md#2026-11-30停用应用侧-userservice-与冻结调查)。
 
 内置 `AndroidUtils`（`Android`、`PackageManager`、`ContentProvider`、`SystemManager`、
 `DeviceController`）同样显式创建 `shell` 会话，每次调用独立拥有并关闭该会话。

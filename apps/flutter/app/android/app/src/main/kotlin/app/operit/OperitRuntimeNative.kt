@@ -1,7 +1,7 @@
 package app.operit
 
 object OperitRuntimeNative {
-    /** Runs PTY primitives inside the Shizuku user service's security context. */
+    /** Runs PTY primitives inside the directly launched privileged terminal process. */
     @JvmStatic external fun privilegedPtyOperation(request: String): String
     /** Submits synchronous Java work to the native Host blocking scheduler. */
     @JvmStatic external fun scheduleRuntimeTask(task: Runnable)

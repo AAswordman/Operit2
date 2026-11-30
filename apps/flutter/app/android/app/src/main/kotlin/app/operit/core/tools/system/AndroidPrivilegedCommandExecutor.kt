@@ -26,7 +26,7 @@ object AndroidPrivilegedCommandExecutor {
         }
     }
 
-    /** Runs one-shot commands through Shizuku's direct process API rather than its UserService. */
+    /** Runs one-shot commands through Shizuku's authorized direct process API. */
     private fun executeWithShizuku(context: Context, command: String, timeoutMillis: Long): AndroidPrivilegedCommandResult {
         val deadline = AndroidCommandDeadline(timeoutMillis)
         check(Shizuku.pingBinder()) { "Shizuku service is not running" }

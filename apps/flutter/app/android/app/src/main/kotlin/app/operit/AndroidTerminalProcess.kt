@@ -1,22 +1,48 @@
 package app.operit
 
-import android.content.Context
 import android.os.Binder
 import android.os.IBinder
+import android.os.Looper
 import android.os.Parcel
 import android.os.ParcelFileDescriptor
 import android.util.Log
+import app.operit.embeddedshizuku.DirectProcessBinder
 import org.json.JSONObject
 import java.io.Closeable
 import java.io.IOException
 
-/** Owns real PTYs under Shizuku's UID instead of emulating sessions with one-shot jobs. */
-class AndroidTerminalUserService(context: Context) : Binder() {
+/** Owns real PTYs in a directly launched process without the Shizuku manager lifecycle. */
+internal class AndroidTerminalProcess(private val ownerUid: Int) : Binder() {
     companion object {
-        const val DESCRIPTOR = "app.operit.AndroidTerminalUserService"
+        const val DESCRIPTOR = "app.operit.AndroidTerminalProcess"
+
+        /** Loads only the native Host, publishes to the owning app and runs the Binder endpoint. */
+        @JvmStatic fun main(arguments: Array<String>) {
+            require(arguments.size == 4) { "Expected owner UID, package, nonce and native library" }
+            val uid = android.os.Process.myUid()
+            check(uid == 0 || uid == 2000) { "Terminal process requires a privileged identity" }
+            System.load(arguments[3])
+            Looper.prepareMainLooper()
+            val process = AndroidTerminalProcess(arguments[0].toInt())
+            Runtime.getRuntime().addShutdownHook(Thread({ synchronized(process) { process.closeAll() } }, "terminal-cleanup"))
+            var exitCode = 0
+            try {
+                val owner = DirectProcessBinder.publish(arguments[1], arguments[0].toInt(), arguments[2], process)
+                synchronized(process) {
+                    owner.linkToDeath({ process.shutdown() }, 0)
+                    process.owner = owner
+                }
+                Looper.loop()
+            } catch (error: Throwable) {
+                error.printStackTrace(System.err)
+                exitCode = 1
+            } finally {
+                synchronized(process) { process.closeAll() }
+                kotlin.system.exitProcess(exitCode)
+            }
+        }
     }
 
-    private val ownerUid = context.applicationInfo.uid
     private var owner: IBinder? = null
     private val sessions = mutableMapOf<Int, Session>()
     private data class Session(
@@ -25,17 +51,16 @@ class AndroidTerminalUserService(context: Context) : Binder() {
         var exitCode: Int? = null,
     )
 
-    /** Dispatches only the owning app's requests and Shizuku's reserved destroy call. */
+    /** Dispatches only the owning app's requests for this exact process. */
     @Synchronized
     override fun onTransact(code: Int, data: Parcel, reply: Parcel?, flags: Int): Boolean {
-        if (code == 16777115) {
-            check(getCallingUid() == 0 || getCallingUid() == 2000) { "Invalid Shizuku destroy caller" }
-            closeAll()
-            kotlin.system.exitProcess(0)
-        }
-        if (code != 1) return super.onTransact(code, data, reply, flags)
+        if (code != 1 && code != 2) return super.onTransact(code, data, reply, flags)
         check(getCallingUid() == ownerUid) { "Invalid terminal service caller" }
         data.enforceInterface(DESCRIPTOR)
+        if (code == 2) {
+            shutdown()
+            return true
+        }
         val response: JSONObject
         var descriptors: List<ParcelFileDescriptor> = emptyList()
         var startedPid: Int? = null
@@ -43,7 +68,7 @@ class AndroidTerminalUserService(context: Context) : Binder() {
             val request = JSONObject(checkNotNull(data.readString()))
             val token = checkNotNull(data.readStrongBinder())
             if (owner == null) {
-                token.linkToDeath({ synchronized(this) { closeAll() } }, 0)
+                token.linkToDeath({ shutdown() }, 0)
                 owner = token
             }
             check(owner == token) { "Terminal owner changed" }
@@ -165,7 +190,15 @@ class AndroidTerminalUserService(context: Context) : Binder() {
         }
     }
 
-    /** Reclaims all children and descriptors when the app dies or Shizuku stops the service. */
+    /** Stops accepting work and exits after reclaiming children on the main process thread. */
+    private fun shutdown() {
+        android.os.Handler(Looper.getMainLooper()).post {
+            synchronized(this) { closeAll() }
+            kotlin.system.exitProcess(0)
+        }
+    }
+
+    /** Reclaims all children and descriptors when the app dies or closes the direct process. */
     private fun closeAll() {
         sessions.forEach { (pid, session) ->
             runCatching { closeSession(pid, session) }
