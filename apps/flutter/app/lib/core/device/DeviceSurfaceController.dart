@@ -505,7 +505,9 @@ class DeviceSurfaceController extends ChangeNotifier {
     if (events.isNotEmpty) {
       ++_inputBatch;
       final transitions = events.any(
-        (event) => event['type'] != 'pointer' || event['phase'] != 'move',
+        (event) =>
+            event['type'] != 'scroll' &&
+            (event['type'] != 'pointer' || event['phase'] != 'move'),
       );
       if (transitions ||
           !_motionLog.isRunning ||
