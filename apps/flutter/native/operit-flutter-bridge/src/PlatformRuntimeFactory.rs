@@ -79,7 +79,7 @@ pub(crate) fn startBridge(startup: BridgeStartup) -> Result<OperitFlutterBridge,
         not(any(target_os = "android", target_os = "ios", target_env = "ohos"))
     ))]
     {
-        if let Some(client) = gateway_client_for_running_gateway() {
+        if let Some(client) = gateway_client_for_running_gateway(&startup.runtimeRoot) {
             return OperitFlutterBridge::start_gateway_client(client, context);
         }
     }
@@ -169,21 +169,28 @@ pub(crate) fn rescue_secret_store(
     platform::rescue_secret_store(root)
 }
 
-/// Builds a gateway control client when this device has a ready gateway owner.
-/// The endpoint is device-level (`$XDG_RUNTIME_DIR/operit2/control.sock`), so
-/// the probe matches whatever frontend started the owner, in any build
-/// variant. Without a ready owner the bridge keeps hosting the Core in-process.
+/// Builds a gateway control client when this identity has a ready gateway
+/// owner. Dart passes the identity's runtime root (`...
+/// /identities/<identityId>`), which names the per-identity control endpoint;
+/// a gateway started for another identity is never attached.
 #[cfg(all(
     unix,
     not(any(target_os = "android", target_os = "ios", target_env = "ohos"))
 ))]
 fn gateway_client_for_running_gateway(
+    identity_runtime_root: &std::path::Path,
 ) -> Option<operit_host_native_common::GatewayControlClient::GatewayCoreLinkClient> {
     use operit_host_native_common::GatewayControlClient::{
         gateway_control_probe, gateway_control_socket_path,
     };
 
-    let socket_path = gateway_control_socket_path();
+    let identity_id = identity_runtime_root
+        .file_name()
+        .map(|name| name.to_string_lossy().into_owned())?;
+    if identity_id.is_empty() {
+        return None;
+    }
+    let socket_path = gateway_control_socket_path(identity_runtime_root);
     if !gateway_control_probe(&socket_path) {
         return None;
     }

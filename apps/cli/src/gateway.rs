@@ -69,10 +69,12 @@ pub(crate) fn owner_is_running() -> bool {
     owner_lock_held(&paths)
 }
 
-/// Identity-scoped gateway paths. The socket lives outside the identity
-/// directory because Unix socket paths have a short length limit.
-/// On-disk names keep the historical `daemon` prefix for compatibility with
-/// a still-running pre-rename owner during the deprecation window.
+/// Identity-scoped gateway paths. The control socket lives outside the
+/// identity directory (Unix socket paths have a short length limit) but is
+/// namespaced per identity, so parallel identities on one device never share
+/// an endpoint. On-disk names keep the historical `daemon` prefix for
+/// compatibility with a still-running pre-rename owner during the
+/// deprecation window.
 #[derive(Clone, Debug)]
 pub(crate) struct GatewayPaths {
     pub identity_id: String,
@@ -98,17 +100,15 @@ impl GatewayPaths {
     /// Builds persistent paths and the host-owned endpoint for one identity.
     fn at(identity_root: &Path, identity: &CliIdentity) -> Self {
         let daemon_dir = identity_root.join("daemon");
-        let socket_dir = std::env::var_os("XDG_RUNTIME_DIR")
-            .map(PathBuf::from)
-            .filter(|path| path.is_dir())
-            .unwrap_or_else(std::env::temp_dir)
-            .join("operit2");
+        // The control endpoint is scoped per identity so parallel identities
+        // on one device never bind or probe each other's Core.
+        let socket_dir = operit_host_native_common::GatewayControlClient::gateway_control_socket_dir(&identity.id);
         Self {
             identity_id: identity.id.clone(),
             identity_name: identity.name.clone(),
             lock_path: daemon_dir.join("owner.lock"),
             status_path: daemon_dir.join("status.json"),
-            socket_path: GatewayHost::control_endpoint(&socket_dir, ""),
+            socket_path: GatewayHost::control_endpoint(&socket_dir, &identity.id),
             output_log_path: identity_root.join("logs").join("daemon.out"),
             stop_marker_path: daemon_dir.join("stop-requested"),
             daemon_dir,

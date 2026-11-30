@@ -676,17 +676,27 @@ impl CoreLinkSharedClient for GatewayCoreLinkClient {
     }
 }
 
-/// The device-level gateway control endpoint. One gateway serves the whole
-/// machine (`$XDG_RUNTIME_DIR/operit2/control.sock`), so every frontend —
-/// CLI, TUI, or the Flutter bridge regardless of build variant — finds it at
-/// the same well-known path.
-pub fn gateway_control_socket_path() -> PathBuf {
+/// Runtime directory shared by every identity's control endpoint. Each
+/// identity owns its own socket so parallel identities on one device never
+/// bind, probe, or serve each other's Core.
+pub fn gateway_control_socket_dir(identity_id: &str) -> PathBuf {
     std::env::var_os("XDG_RUNTIME_DIR")
         .map(PathBuf::from)
         .filter(|path| path.is_dir())
         .unwrap_or_else(std::env::temp_dir)
         .join("operit2")
-        .join("control.sock")
+        .join("identities")
+        .join(identity_id)
+}
+
+/// The identity's gateway control endpoint, derived from its runtime root
+/// (which Dart passes as `.../identities/<identityId>`).
+pub fn gateway_control_socket_path(identity_runtime_root: &Path) -> PathBuf {
+    let identity_id = identity_runtime_root
+        .file_name()
+        .map(|name| name.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    gateway_control_socket_dir(&identity_id).join("control.sock")
 }
 
 /// Probes one control endpoint synchronously for a speaking gateway owner.
