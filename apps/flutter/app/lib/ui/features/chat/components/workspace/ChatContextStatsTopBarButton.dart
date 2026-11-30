@@ -6,6 +6,7 @@ import 'dart:math' as math;
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 
+import '../../../../../core/application/AppVisibilityService.dart';
 import '../../../../../core/proxy/generated/CoreProxyModels.g.dart'
     as core_proxy;
 import '../../../../../l10n/generated/app_localizations.dart';
@@ -81,6 +82,9 @@ class _ChatContextStatsTopBarButtonState
     _bindRouteStatus();
     unawaited(_loadAllData());
     _refreshTimer = Timer.periodic(const Duration(seconds: 4), (_) {
+      if (AppVisibilityService.instance.value == AppVisibility.hidden) {
+        return;
+      }
       unawaited(_loadAllData());
     });
   }
