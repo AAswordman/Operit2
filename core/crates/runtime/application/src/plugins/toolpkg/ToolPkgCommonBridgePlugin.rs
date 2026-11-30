@@ -1,9 +1,7 @@
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 
 use operit_plugin_sdk::toolpkg::ToolPkgParser::ToolPkgContainerRuntime;
 
-use super::ToolPkgAiProviderRegistry::ToolPkgAiProviderRegistry;
 use super::ToolPkgAppLifecycleHookBridge::ToolPkgAppLifecycleHookBridge;
 use super::ToolPkgHookBridgeSupport::ToolPkgBridgeRuntime;
 use super::ToolPkgHostEventHookBridge::ToolPkgHostEventHookBridge;
@@ -35,10 +33,6 @@ impl OperitPlugin for ToolPkgCommonBridgePlugin {
     /// through `bindApplicationChatHookBridges`, so a second runtime in the same process
     /// dispatches only its own committed catalog.
     fn register(&self) {
-        static INSTALLED: AtomicBool = AtomicBool::new(false);
-        if INSTALLED.swap(true, Ordering::SeqCst) {
-            return;
-        }
         super::ToolPkgToolPermissionBridge::ToolPkgToolPermissionBridge::register(self.runtime.clone());
         let manager = self.runtime.package_manager();
         let runtime = self.runtime.clone();

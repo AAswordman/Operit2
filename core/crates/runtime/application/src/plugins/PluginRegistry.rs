@@ -1,4 +1,4 @@
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashMap};
 use std::sync::{Arc, Mutex, OnceLock};
 
 use crate::plugins::toolpkg::ToolPkgHookBridgeSupport::ToolPkgBridgeRuntime;
@@ -12,22 +12,46 @@ pub trait OperitPlugin: Send + Sync {
     fn register(&self);
 }
 
-type PluginList = Mutex<Vec<Arc<dyn OperitPlugin>>>;
-type PluginIdSet = Mutex<BTreeSet<String>>;
+/// One plugin registry per assembled application runtime, keyed by its tool handler.
+struct PluginRegistryState {
+    plugins: Mutex<Vec<Arc<dyn OperitPlugin>>>,
+    installedIds: Mutex<BTreeSet<String>>,
+    builtinsInitialized: Mutex<bool>,
+}
 
-static PLUGINS: OnceLock<PluginList> = OnceLock::new();
-static INSTALLED_PLUGIN_IDS: OnceLock<PluginIdSet> = OnceLock::new();
-static BUILTINS_INITIALIZED: OnceLock<Mutex<bool>> = OnceLock::new();
+static PLUGIN_REGISTRY_STATES: OnceLock<Mutex<HashMap<usize, Arc<PluginRegistryState>>>> =
+    OnceLock::new();
 
-/// Global registry for built-in runtime plugins.
+/// Returns the registry state for this runtime's tool handler, creating it when absent.
+#[allow(non_snake_case)]
+fn stateForHandler(handler: &operit_tools::tools::AIToolHandler::AIToolHandler) -> Arc<PluginRegistryState> {
+    let states = PLUGIN_REGISTRY_STATES.get_or_init(|| Mutex::new(HashMap::new()));
+    let key = handler.registryKey();
+    let mut states = states.lock().expect("plugin registry states mutex poisoned");
+    states.entry(key).or_insert_with(|| {
+        Arc::new(PluginRegistryState {
+            plugins: Mutex::new(Vec::new()),
+            installedIds: Mutex::new(BTreeSet::new()),
+            builtinsInitialized: Mutex::new(false),
+        })
+    }).clone()
+}
+
+/// Per-runtime registry for built-in runtime plugins.
 pub struct PluginRegistry;
 
 impl PluginRegistry {
-    /// Registers or replaces a plugin by id.
-    pub fn register(plugin: Arc<dyn OperitPlugin>) {
+    /// Returns the registry state for this runtime.
+    #[allow(non_snake_case)]
+    fn stateFor(runtime: &ToolPkgBridgeRuntime) -> Arc<PluginRegistryState> {
+        stateForHandler(&runtime.tool_handler())
+    }
+
+    /// Registers or replaces a plugin by id within one runtime's registry.
+    pub fn register(runtime: &ToolPkgBridgeRuntime, plugin: Arc<dyn OperitPlugin>) {
+        let state = Self::stateFor(runtime);
         let pluginId = plugin.id().to_string();
-        let plugins = PLUGINS.get_or_init(|| Mutex::new(Vec::new()));
-        let mut guard = plugins.lock().expect("plugin registry mutex poisoned");
+        let mut guard = state.plugins.lock().expect("plugin registry mutex poisoned");
         guard.retain(|registered| registered.id() != plugin.id());
         guard.push(plugin);
         ChainLogger::verbose_with_level(
@@ -39,11 +63,12 @@ impl PluginRegistry {
     }
 
     #[allow(non_snake_case)]
-    /// Registers and installs all built-in plugins exactly once.
+    /// Registers and installs all built-in plugins exactly once per runtime.
     pub fn initializeBuiltins(toolpkg_runtime: ToolPkgBridgeRuntime) {
-        let initialized = BUILTINS_INITIALIZED.get_or_init(|| Mutex::new(false));
+        let state = Self::stateFor(&toolpkg_runtime);
         {
-            let mut guard = initialized
+            let mut guard = state
+                .builtinsInitialized
                 .lock()
                 .expect("plugin registry initialized mutex poisoned");
             if *guard {
@@ -52,22 +77,23 @@ impl PluginRegistry {
             *guard = true;
         }
 
-        Self::register(Arc::new(
+        Self::register(&toolpkg_runtime, Arc::new(
             crate::plugins::toolbox::ToolboxPlugin::ToolboxPlugin,
         ));
-        Self::register(Arc::new(
+        Self::register(&toolpkg_runtime, Arc::new(
             crate::plugins::toolpkg::ToolPkgCommonBridgePlugin::ToolPkgCommonBridgePlugin::new(
-                toolpkg_runtime,
+                toolpkg_runtime.clone(),
             ),
         ));
-        Self::installAll();
+        Self::installAll(&toolpkg_runtime);
     }
 
     #[allow(non_snake_case)]
-    /// Installs all registered plugins that have not yet been installed.
-    pub fn installAll() {
-        let plugins = PLUGINS
-            .get_or_init(|| Mutex::new(Vec::new()))
+    /// Installs all registered plugins that have not yet been installed in this runtime.
+    pub fn installAll(toolpkg_runtime: &ToolPkgBridgeRuntime) {
+        let state = Self::stateFor(toolpkg_runtime);
+        let plugins = state
+            .plugins
             .lock()
             .expect("plugin registry mutex poisoned")
             .clone();
@@ -77,9 +103,9 @@ impl PluginRegistry {
             &[("pluginCount", plugins.len().to_string())],
             operit_util::AppLogger::VERBOSE_LEVEL_4,
         );
-        let installedPluginIds = INSTALLED_PLUGIN_IDS.get_or_init(|| Mutex::new(BTreeSet::new()));
         for plugin in plugins {
-            let mut installed = installedPluginIds
+            let mut installed = state
+                .installedIds
                 .lock()
                 .expect("plugin registry installed ids mutex poisoned");
             if installed.insert(plugin.id().to_string()) {
