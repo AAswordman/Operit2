@@ -1021,15 +1021,13 @@ class _UsageQuotaCenterSectionState extends State<UsageQuotaCenterSection> {
           spacing: 8,
           runSpacing: 4,
           children: [
-            Expanded(
-              child: Tooltip(
-                message: window.aside ? l10n.settingsQuotaAside : '',
-                child: Text(
-                  window.name,
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                  style: text.bodySmall?.copyWith(fontWeight: FontWeight.w600),
-                ),
+            Tooltip(
+              message: window.aside ? l10n.settingsQuotaAside : '',
+              child: Text(
+                window.name,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: text.bodySmall?.copyWith(fontWeight: FontWeight.w600),
               ),
             ),
             if (resetText.isNotEmpty) ...[
