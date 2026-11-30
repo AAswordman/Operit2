@@ -52,11 +52,8 @@ impl OperitPlugin for ToolPkgCommonBridgePlugin {
         ToolPkgMessageProcessingBridge::register(self.runtime.clone());
         ToolPkgXmlRenderBridge::register(self.runtime.clone());
         super::ToolPkgToolPermissionBridge::ToolPkgToolPermissionBridge::register(self.runtime.clone());
-        ToolPkgChatInputHookBridge::register(self.runtime.clone());
         ToolPkgChatViewHookBridge::register(self.runtime.clone());
         super::ToolPkgMessageTransformBridge::ToolPkgMessageTransformBridge::register(self.runtime.clone());
-        ToolPkgChatRuntimeHookBridge::register(self.runtime.clone());
-        super::ToolPkgChatResponseHookBridge::ToolPkgChatResponseHookBridge::register(self.runtime.clone());
         ToolPkgInputMenuToggleBridge::register(self.runtime.clone());
         let manager = self.runtime.package_manager();
         let runtime = self.runtime.clone();
@@ -79,7 +76,6 @@ fn syncToolPkgRegistrations(
     super::ToolPkgToolPermissionBridge::ToolPkgToolPermissionBridge::sync(activeContainers);
     ToolPkgChatViewHookBridge::syncAndReplayToolPkgRegistrations(runtime, activeContainers);
     super::ToolPkgMessageTransformBridge::ToolPkgMessageTransformBridge::syncToolPkgRegistrations(activeContainers);
-    ToolPkgChatRuntimeHookBridge::syncToolPkgRegistrations(activeContainers);
     ToolPkgInputMenuToggleBridge::syncToolPkgRegistrations(activeContainers);
     ToolPkgChatComposerSlotBridge::syncToolPkgRegistrations(activeContainers);
     ToolPkgAiProviderRegistry::syncToolPkgRegistrations(activeContainers);

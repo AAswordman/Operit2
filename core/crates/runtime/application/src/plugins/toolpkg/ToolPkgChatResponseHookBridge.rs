@@ -16,7 +16,10 @@ use super::ToolPkgHookBridgeSupport::ToolPkgBridgeRuntime;
 pub use operit_model::ChatMessagePresentation::{
     ChatMessagePresentation as Presentation, PRESENTATION_EXTENSION,
 };
-static RUNTIME: OnceLock<ToolPkgBridgeRuntime> = OnceLock::new();
+use std::collections::HashMap;
+
+/// Owner-keyed runtimes so a second runtime in one process presents only its own hooks.
+static RUNTIMES: OnceLock<Mutex<HashMap<usize, ToolPkgBridgeRuntime>>> = OnceLock::new();
 
 /// Connects generic response presentation hooks to the application's chat pipeline.
 pub struct ToolPkgChatResponseHookBridge;
@@ -68,20 +71,30 @@ impl ResponsePresentationSession {
 }
 
 impl ToolPkgChatResponseHookBridge {
-    /// Attaches the existing runtime and its Host capabilities to response presentation.
+    /// Attaches this runtime and its Host capabilities to response presentation.
     pub fn register(runtime: ToolPkgBridgeRuntime) {
-        RUNTIME.get_or_init(|| runtime);
+        let key = runtime.tool_handler().registryKey();
+        RUNTIMES
+            .get_or_init(|| Mutex::new(HashMap::new()))
+            .lock()
+            .expect("chat response runtime mutex poisoned")
+            .insert(key, runtime);
     }
 
     /// Selects an explicitly activated presenter before publishing the assistant placeholder.
     pub async fn start(
+        handler: &operit_tools::tools::AIToolHandler::AIToolHandler,
         chat_id: String,
         message: Arc<Mutex<ChatMessage>>,
         is_active: Arc<dyn Fn() -> bool + Send + Sync>,
         publish: Arc<dyn Fn(ChatMessage) -> Result<(), String> + Send + Sync>,
     ) -> Result<Option<ResponsePresentationSession>, String> {
-        let runtime = RUNTIME
-            .get()
+        let runtime = RUNTIMES
+            .get_or_init(|| Mutex::new(HashMap::new()))
+            .lock()
+            .expect("chat response runtime mutex poisoned")
+            .get(&handler.registryKey())
+            .cloned()
             .ok_or("Chat response hook runtime is not registered")?;
         let manager = RuntimePackageManager::readySnapshot(
             runtime.tool_handler().getOrCreatePackageManager(),

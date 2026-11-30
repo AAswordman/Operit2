@@ -280,6 +280,17 @@ struct ChatUserMessageStarter {
 }
 
 impl ChatUserMessageStarter {
+    /// Returns this runtime's tool handler for owner-scoped plugin hook dispatch.
+    #[allow(non_snake_case)]
+    fn toolPkgHandlerForPluginHooks(
+        &self,
+    ) -> Result<operit_tools::tools::AIToolHandler::AIToolHandler, String> {
+        self.service.as_ref().map(|service| service.tool_handler.clone())
+            .ok_or_else(|| "Chat input hook runtime is not registered".to_string())
+    }
+}
+
+impl ChatUserMessageStarter {
     /// Builds input callbacks against the captured originating conversation and its shared execution state.
     fn inputContext(&self, chatId: &str, text: &str, attachments: &[AttachmentInfo],
         replyToMessageTimestamp: Option<i64>, eventName: &str) -> ChatInputHookContext {
@@ -321,7 +332,7 @@ impl ChatUserMessageStarter {
                 replyToMessage.as_ref().map(|message| message.timestamp), CHAT_INPUT_EVENT_SUBMIT_REQUESTED,
             );
             context.notifyReply = turnOptions.notifyReply != Some(false);
-            let submitDecision = ToolPkgChatInputHookBridge::dispatchRegisteredChatInputHooks(context)
+            let submitDecision = ToolPkgChatInputHookBridge::dispatchRegisteredChatInputHooks(&self.toolPkgHandlerForPluginHooks()?, context)
             .await;
             let submitDecision = submitDecision?;
             if let Some(decision) = submitDecision {
@@ -356,7 +367,7 @@ impl ChatUserMessageStarter {
             let mut context = self.inputContext(&hookChatId, &messageText, &attachments,
                 replyToMessage.as_ref().map(|message| message.timestamp), CHAT_INPUT_EVENT_SUBMITTED);
             context.notifyReply = turnOptions.notifyReply != Some(false);
-            ToolPkgChatInputHookBridge::dispatchRegisteredChatInputHooks(context).await?;
+            ToolPkgChatInputHookBridge::dispatchRegisteredChatInputHooks(&self.toolPkgHandlerForPluginHooks()?, context).await?;
         }
         ToolPkgInputMenuToggleBridge::invalidateToggleDefinitions();
         if self.service.is_some() && self.coordinationAvailable {
@@ -681,12 +692,17 @@ impl ChatServiceCore {
         let context = self.inputChatId(chatIdOverride).map(|chatId|
             self.buildChatInputHookContext(&chatId, &messageText, selectionStart, selectionEnd,
                 attachmentCount, None, None, CHAT_INPUT_EVENT_INPUT_CHANGED));
+        let handler = self.toolPkgHandlerForPluginHooks();
         async move {
+            let handler = match handler {
+                Ok(handler) => handler,
+                Err(error) => { AppLogger::e("ChatInputHook", &error); return; }
+            };
             let context = match context {
                 Ok(context) => context,
                 Err(error) => { AppLogger::e("ChatInputHook", &error); return; }
             };
-            if let Err(error) = ToolPkgChatInputHookBridge::dispatchRegisteredChatInputHooks(context).await {
+            if let Err(error) = ToolPkgChatInputHookBridge::dispatchRegisteredChatInputHooks(&handler, context).await {
                 AppLogger::e("ChatInputHook", &error);
             }
         }
@@ -704,6 +720,15 @@ impl ChatServiceCore {
         Ok(self.buildChatInputHookContextAtEnd(&chatId, &text, &attachments, replyToMessageTimestamp, CHAT_INPUT_EVENT_SUBMIT_REQUESTED))
     }
 
+    /// Returns this runtime's tool handler for owner-scoped plugin hook dispatch.
+    #[allow(non_snake_case)]
+    pub(crate) fn toolPkgHandlerForPluginHooks(
+        &self,
+    ) -> Result<operit_tools::tools::AIToolHandler::AIToolHandler, String> {
+        self.messageProcessingDelegate.toolPkgHandler.clone()
+            .ok_or_else(|| "Chat input hook runtime is not registered".to_string())
+    }
+
     /// Captures validated input under Holder and dispatches hooks after releasing it so plugins can send.
     #[allow(non_snake_case)]
     pub fn dispatchChatInputSubmitRequested(
@@ -716,8 +741,10 @@ impl ChatServiceCore {
             context.selectionEnd = selectionEnd;
             Ok(context)
         });
+        let handler = self.toolPkgHandlerForPluginHooks();
         async move {
-            let decision = ToolPkgChatInputHookBridge::dispatchRegisteredChatInputHooks(context?).await?;
+            let handler = handler?;
+            let decision = ToolPkgChatInputHookBridge::dispatchRegisteredChatInputHooks(&handler, context?).await?;
             Ok(serializeChatInputHookResult(decision))
         }
     }

@@ -129,6 +129,8 @@ impl ChatRuntimeCoreFactory {
             ));
             core.messageProcessingDelegate.promptHooks =
                 runtimeDependencies.providerRuntimeContext.prompt_hooks();
+            core.messageProcessingDelegate.toolPkgHandler =
+                Some(runtimeDependencies.toolHandler.clone());
             core.chatHistoryDelegate.toolPkgHandler = Some(runtimeDependencies.toolHandler.clone());
             let context = runtimeDependencies.toolHandler.getContext();
             core = core.withStorageHost(

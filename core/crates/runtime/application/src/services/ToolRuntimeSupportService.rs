@@ -901,7 +901,7 @@ impl ToolRuntimeSupport for RuntimeToolSupport {
                 CHAT_INPUT_SUBMIT_ACTION_BLOCK, CHAT_INPUT_SUBMIT_ACTION_CONSUME, CHAT_INPUT_SUBMIT_ACTION_ALLOW, CHAT_INPUT_SUBMIT_ACTION_REPLACE};
             use operit_plugin_sdk::js_sdk::results::{JsOptional, MessageSendOutcome, MessageSendResultData};
             let slot = runtimeChatSlotToRuntimeSlot(request.slot);
-            let mut context = {
+            let (mut context, chatInputHandler) = {
                 let mut holder = self.chatRuntimeHolder.lock().await;
                 let core = holder.getCore(slot.clone());
                 let chatId = match request.chatId.clone() {
@@ -909,13 +909,15 @@ impl ToolRuntimeSupport for RuntimeToolSupport {
                     None => core.chatHistoryDelegate.currentChatIdFlow.value()
                         .ok_or_else(|| "Chat send has no selected conversation".to_string())?,
                 };
-                core.prepareChatInputSubmit(chatId, request.message.clone(), request.attachments.clone(), request.replyToMessageTimestamp)?
+                let chatInputHandler = core.toolPkgHandlerForPluginHooks()?;
+                let context = core.prepareChatInputSubmit(chatId, request.message.clone(), request.attachments.clone(), request.replyToMessageTimestamp)?;
+                (context, chatInputHandler)
             };
             context.source = "Tool".to_string();
             context.notifyReply = request.turnOptions.notifyReply != Some(false);
             request.chatId = Some(context.chatId.clone());
             if request.turnOptions.continuation.is_none() {
-                if let Some(decision) = ToolPkgChatInputHookBridge::dispatchRegisteredChatInputHooks(context.clone()).await? {
+                if let Some(decision) = ToolPkgChatInputHookBridge::dispatchRegisteredChatInputHooks(&chatInputHandler, context.clone()).await? {
                     match decision.action.as_str() {
                         CHAT_INPUT_SUBMIT_ACTION_BLOCK | CHAT_INPUT_SUBMIT_ACTION_CONSUME => {
                             let outcome = if decision.action == CHAT_INPUT_SUBMIT_ACTION_CONSUME {
@@ -935,7 +937,7 @@ impl ToolRuntimeSupport for RuntimeToolSupport {
                 context.text = request.message.clone();
                 context.selectionStart = context.text.chars().count() as i32;
                 context.selectionEnd = context.selectionStart;
-                ToolPkgChatInputHookBridge::dispatchRegisteredChatInputHooks(context.clone()).await?;
+                ToolPkgChatInputHookBridge::dispatchRegisteredChatInputHooks(&chatInputHandler, context.clone()).await?;
             }
             // Only this native, successfully awaited dispatch may mark the submit as handled.
             request.turnOptions.chatInputSubmitRequestedHandled = true;
@@ -1184,16 +1186,19 @@ async fn runAdmittedChatTurn(
                 filePath: attachment.filePath.clone(), nodeId: attachment.nodeId.as_value().cloned(), fileName: attachment.fileName.clone(),
                 mimeType: attachment.mimeType.clone(), fileSize: attachment.fileSize, content: attachment.content.clone(),
             }).collect::<Vec<_>>();
-            let mut context = {
+            let (mut context, sequenceHandler) = {
                 let mut runtime = holder.lock().await;
-                runtime.getCore(admitted.slot.clone()).prepareChatInputSubmit(
-                    chatId.clone(), input.text.clone(), attachments.clone(), input.replyToMessageTimestamp.as_value().copied())?
+                let core = runtime.getCore(admitted.slot.clone());
+                let sequenceHandler = core.toolPkgHandlerForPluginHooks()?;
+                let context = core.prepareChatInputSubmit(
+                    chatId.clone(), input.text.clone(), attachments.clone(), input.replyToMessageTimestamp.as_value().copied())?;
+                (context, sequenceHandler)
             };
             // The actual API origin is explicit; registered plugins decide their own recursive input policy.
             context.source = "Sequence".to_string();
             context.notifyReply = admitted.notifyReply;
             let mut text = input.text.clone();
-            if let Some(decision) = ToolPkgChatInputHookBridge::dispatchRegisteredChatInputHooks(context.clone()).await? {
+            if let Some(decision) = ToolPkgChatInputHookBridge::dispatchRegisteredChatInputHooks(&sequenceHandler, context.clone()).await? {
                 match decision.action.as_str() {
                     CHAT_INPUT_SUBMIT_ACTION_BLOCK | CHAT_INPUT_SUBMIT_ACTION_CONSUME => {
                         let outcome = if decision.action == CHAT_INPUT_SUBMIT_ACTION_CONSUME {
@@ -1213,7 +1218,7 @@ async fn runAdmittedChatTurn(
             context.text = text.clone();
             context.selectionStart = context.text.chars().count() as i32;
             context.selectionEnd = context.selectionStart;
-            ToolPkgChatInputHookBridge::dispatchRegisteredChatInputHooks(context).await?;
+            ToolPkgChatInputHookBridge::dispatchRegisteredChatInputHooks(&sequenceHandler, context).await?;
             if admitted.cancelled.load(Ordering::Acquire) { return Ok(cancelledBeforeNativeTurn(admitted)); }
             match turn {
                 ChatInitialTurn::RecordOnly => {

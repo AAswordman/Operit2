@@ -152,6 +152,9 @@ pub fn bindApplicationChatHookBridges(
     );
     super::ToolPkgToolLifecycleBridge::ToolPkgToolLifecycleBridge::register(runtime.clone());
     super::ToolPkgChatMessageHookBridge::ToolPkgChatMessageHookBridge::register(runtime.clone());
+    super::ToolPkgChatRuntimeHookBridge::ToolPkgChatRuntimeHookBridge::register(runtime.clone());
+    super::ToolPkgChatResponseHookBridge::ToolPkgChatResponseHookBridge::register(runtime.clone());
+    super::ToolPkgChatInputHookBridge::ToolPkgChatInputHookBridge::register(runtime.clone());
     let handler = runtime.tool_handler();
     let manager = runtime.package_manager();
     manager.addToolPkgRuntimeChangeListener(Arc::new(move |activeContainers| {
@@ -161,6 +164,10 @@ pub fn bindApplicationChatHookBridges(
             &activeContainers,
         );
         super::ToolPkgChatMessageHookBridge::ToolPkgChatMessageHookBridge::syncToolPkgRegistrations(
+            &handler,
+            &activeContainers,
+        );
+        super::ToolPkgChatRuntimeHookBridge::ToolPkgChatRuntimeHookBridge::syncToolPkgRegistrations(
             &handler,
             &activeContainers,
         );
