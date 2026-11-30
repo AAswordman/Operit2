@@ -253,6 +253,7 @@ pub struct ChatHistoryManager {
     bindingStore: CoreNodeBindingStore,
     chatHistoriesFlow: StateFlow<Vec<ChatHistory>>,
     currentChatIdDataStore: CoreNodeStateStore,
+    storageHost: Arc<dyn RuntimeStorageHost>,
     pub currentChatIdFlow: StateFlow<Option<String>>,
 }
 
@@ -408,6 +409,7 @@ impl ChatHistoryManager {
             bindingStore,
             chatHistoriesFlow,
             currentChatIdDataStore,
+            storageHost,
             currentChatIdFlow,
         })
     }
@@ -596,7 +598,7 @@ impl ChatHistoryManager {
 
     /// Persists inherited output bindings independently of mutable parent links.
     pub fn ensureOutputDirectory(&self, chatId: &str) -> ChatHistoryManagerResult<String> {
-        let outputs = crate::ChatOutputStore::ChatOutputStore::new(crate::RuntimeStorageHost::defaultRuntimeStorageHost());
+        let outputs = crate::ChatOutputStore::ChatOutputStore::new(self.storageHost.clone());
         let mut chain = Vec::new();
         let mut visited = HashSet::new();
         let mut current = chatId.to_string();
@@ -626,14 +628,14 @@ impl ChatHistoryManager {
                     None => Some(path.as_str()),
                 };
                 if let Some(relative) = localPath.and_then(|path| path.strip_prefix("/operitapp/workspaces/").or_else(|| path.strip_prefix("/app/workspaces/"))) {
-                    crate::FileSyncPolicy::FileSyncPolicy::ensure(crate::RuntimeStorageHost::defaultRuntimeStorageHost().as_ref(), &format!("workspaces/{relative}"))
+                    crate::FileSyncPolicy::FileSyncPolicy::ensure(self.storageHost.as_ref(), &format!("workspaces/{relative}"))
                         .map_err(ChatHistoryManagerError::IllegalState)?;
                 }
                 return Ok(path);
             }
         }
         let directory = self.ensureOutputDirectory(chatId)?;
-        crate::ChatOutputStore::ChatOutputStore::new(crate::RuntimeStorageHost::defaultRuntimeStorageHost()).prepare(chatId)
+        crate::ChatOutputStore::ChatOutputStore::new(self.storageHost.clone()).prepare(chatId)
             .map_err(ChatHistoryManagerError::IllegalState)?;
         Ok(directory)
     }
@@ -1482,7 +1484,7 @@ impl ChatHistoryManager {
         self.syncStore.commitChatDraft(&draft, source)?;
         let inherited = draft.parentChatId.as_deref().or_else(|| source.map(|(id, _)| id));
         let directory = inherited.map(|id| self.ensureOutputDirectory(id)).transpose()?;
-        crate::ChatOutputStore::ChatOutputStore::new(crate::RuntimeStorageHost::defaultRuntimeStorageHost())
+        crate::ChatOutputStore::ChatOutputStore::new(self.storageHost.clone())
             .bind(&draft.id, draft.createdAt.parse().map_err(|_| ChatHistoryManagerError::IllegalArgument("Invalid creation time".into()))?, directory.as_deref())
             .map_err(ChatHistoryManagerError::IllegalState)?;
         self.createBinding(&draft.id)?;

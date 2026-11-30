@@ -388,7 +388,12 @@ impl OperitApplication {
             self.hostManager.clone(),
             self.toolHandler.clone(),
         );
-        crate::services::ModelCatalogService::startKeepingFresh();
+        crate::services::ModelCatalogService::startKeepingFresh(
+            self.hostManager
+                .runtimeStorageHost
+                .clone()
+                .expect("Model catalog requires the runtime storage host"),
+        );
         self.initialized = true;
         AppLogger::i(
             "OperitApplication",

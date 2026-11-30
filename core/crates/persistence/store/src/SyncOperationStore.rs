@@ -692,6 +692,8 @@ impl SyncOperationStore {
     }
 
     /// Creates the store inside the canonical runtime sync directory.
+    /// Process-default entry: resolves the ambient runtime storage host installed by
+    /// `OperitApplication`. Callers that hold an explicit host use [`Self::new`].
     pub fn native(paths: RuntimeStorePaths) -> Self {
         Self::new(
             defaultRuntimeStorageHost(),
@@ -700,6 +702,8 @@ impl SyncOperationStore {
     }
 
     /// Creates the store inside the adjacent sync directory beside runtime data.
+    /// Process-default entry: resolves the ambient runtime storage host installed by
+    /// `OperitApplication`. Callers that hold an explicit host use [`Self::new`].
     #[allow(non_snake_case)]
     pub fn adjacentTo(paths: RuntimeStorePaths) -> Self {
         Self::new(
