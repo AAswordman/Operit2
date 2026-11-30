@@ -191,11 +191,12 @@ fn gateway_client_for_running_gateway(
         return None;
     }
     let socket_path = gateway_control_socket_path(identity_runtime_root);
-    if !gateway_control_probe(&socket_path) {
+    if !gateway_control_probe(&socket_path, &identity_id) {
         return None;
     }
     Some(operit_host_native_common::GatewayControlClient::GatewayCoreLinkClient::new(
         socket_path,
+        identity_id,
     ))
 }
 

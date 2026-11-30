@@ -336,6 +336,30 @@ impl ControlServer {
     }
 }
 
+/// Rejects requests whose claimed identity is not this owner's. The control
+/// endpoint is shared across frontends, so an unvalidated request could
+/// otherwise silently operate on another identity's Core.
+fn identity_rejection(line: &str, status: &GatewayStatus) -> Option<String> {
+    #[derive(Deserialize)]
+    #[allow(non_snake_case)]
+    struct RequestIdentity {
+        #[serde(default)]
+        identityId: Option<String>,
+    }
+    let envelope: RequestIdentity = serde_json::from_str(line).ok()?;
+    match envelope.identityId.as_deref() {
+        None => Some(
+            "control request is missing identityId; upgrade this client to match the gateway"
+                .to_string(),
+        ),
+        Some(client) if client != status.identity_id => Some(format!(
+            "identity mismatch: client={client} owner={}",
+            status.identity_id
+        )),
+        Some(_) => None,
+    }
+}
+
 /// Handles one framed request over the host control stream.
 async fn handle_connection(
     mut stream: ControlStream,
@@ -353,50 +377,64 @@ async fn handle_connection(
     match read_result {
         Ok(Ok(0)) | Ok(Err(_)) | Err(_) => return,
         Ok(Ok(_)) if line.len() > MAX_CONTROL_BYTES => return,
-        Ok(Ok(_)) => match serde_json::from_str::<ControlRequest>(&line) {
-            Ok(request) if request.op == "run-stream" => {
-                // Streamed command observation owns the connection; the
-                // stream is split here because the proxy stream arms below
-                // still need the raw socket.
+        Ok(Ok(_)) => {
+            if let Some(error) = identity_rejection(&line, &status) {
                 let (read_half, mut write_half) = tokio::io::split(stream);
                 let _reader = BufReader::new(read_half);
-                if let Err(error) =
-                    serve_command_stream(&mut write_half, client, commands, request.argv).await
-                {
-                    AppLogger::e(
-                        "GatewayControl",
-                        &format!("command observation disconnected: {error}"),
-                    );
-                }
-                return;
-            }
-            Ok(request) if request.op == "proxy-watch-open" || request.op == "proxy-push-open" => {
-                // Stream operations own the connection: frames flow after the ack.
-                return Box::pin(handle_proxy_stream_connection(stream, request, client)).await;
-            }
-            Ok(request) => {
-                let (read_half, mut write_half) = tokio::io::split(stream);
-                let _reader = BufReader::new(read_half);
-                let response =
-                    Box::pin(handle_request(request, client, link, status, commands, shutdown))
-                        .await;
-                let text = serde_json::to_string(&response).unwrap_or_else(|_| {
-                    "{\"ok\":false,\"error\":\"response serialization failed\"}".to_string()
+                let rejection = ControlResponse::error(error);
+                let text = serde_json::to_string(&rejection).unwrap_or_else(|_| {
+                    "{\"ok\":false,\"error\":\"identity rejected\"}".to_string()
                 });
-                let text = if text.len() <= MAX_CONTROL_BYTES {
-                    text
-                } else {
-                    serde_json::to_string(&ControlResponse::error(
-                        "command output is too large to return over the control channel",
-                    ))
-                    .expect("error response must serialize")
-                };
                 let _ = write_half.write_all(text.as_bytes()).await;
                 let _ = write_half.write_all(b"\n").await;
                 let _ = write_half.flush().await;
+                return;
             }
-            Err(_) => return,
-        },
+            match serde_json::from_str::<ControlRequest>(&line) {
+                Ok(request) if request.op == "run-stream" => {
+                    // Streamed command observation owns the connection; the
+                    // stream is split here because the proxy stream arms below
+                    // still need the raw socket.
+                    let (read_half, mut write_half) = tokio::io::split(stream);
+                    let _reader = BufReader::new(read_half);
+                    if let Err(error) =
+                        serve_command_stream(&mut write_half, client, commands, request.argv).await
+                    {
+                        AppLogger::e(
+                            "GatewayControl",
+                            &format!("command observation disconnected: {error}"),
+                        );
+                    }
+                    return;
+                }
+                Ok(request) if request.op == "proxy-watch-open" || request.op == "proxy-push-open" => {
+                    // Stream operations own the connection: frames flow after the ack.
+                    return Box::pin(handle_proxy_stream_connection(stream, request, client)).await;
+                }
+                Ok(request) => {
+                    let (read_half, mut write_half) = tokio::io::split(stream);
+                    let _reader = BufReader::new(read_half);
+                    let response =
+                        Box::pin(handle_request(request, client, link, status, commands, shutdown))
+                            .await;
+                    let text = serde_json::to_string(&response).unwrap_or_else(|_| {
+                        "{\"ok\":false,\"error\":\"response serialization failed\"}".to_string()
+                    });
+                    let text = if text.len() <= MAX_CONTROL_BYTES {
+                        text
+                    } else {
+                        serde_json::to_string(&ControlResponse::error(
+                            "command output is too large to return over the control channel",
+                        ))
+                        .expect("error response must serialize")
+                    };
+                    let _ = write_half.write_all(text.as_bytes()).await;
+                    let _ = write_half.write_all(b"\n").await;
+                    let _ = write_half.flush().await;
+                }
+                Err(_) => return,
+            }
+        }
     }
 }
 
@@ -500,7 +538,10 @@ async fn handle_request(
                 Err(error) => ControlResponse::error(error.to_string()),
             }
         }
-        "protocol" => ControlResponse::typed(serde_json::json!({ "controlProtocol": 3 })),
+        "protocol" => ControlResponse::typed(serde_json::json!({
+            "controlProtocol": 3,
+            "identityId": status.identity_id,
+        })),
         "proxy-call" => {
             commands.fetch_add(1, Ordering::Relaxed);
             let request: CoreCallRequest = match parse_proxy_payload(&request) {
@@ -745,8 +786,11 @@ pub(crate) async fn attach_gateway_client() -> Option<GatewayCoreLinkClient> {
     if !owner_lock_held(&paths) {
         return None;
     }
-    let client =
-        GatewayCoreLinkClient::with_connector(paths.socket_path, platform_gateway_connector());
+    let client = GatewayCoreLinkClient::with_connector(
+        paths.socket_path,
+        Some(paths.identity_id.clone()),
+        platform_gateway_connector(),
+    );
     if client.protocol_version().await.unwrap_or(0) >= 2 {
         Some(client)
     } else {
@@ -778,7 +822,7 @@ pub(crate) async fn owner_link_command(args: &[String], json: bool) -> Option<Re
         let stream = connect_with_retry(&paths).await.ok_or("The Core owner is unavailable; retry after it is ready")?;
         let mut argv = args.to_vec();
         if json { argv.push("--json".into()); }
-        let response = exchange(stream, &ControlRequest { op: "link".into(), argv, payload: None }).await?;
+        let response = exchange(stream, &ControlRequest { op: "link".into(), argv, identityId: Some(paths.identity_id.clone()), payload: None }).await?;
         if !response.ok { return Err(response.error.unwrap_or_else(|| "Owner link command failed".into())); }
         Ok(response.stdout.unwrap_or_default())
     }.await)
@@ -793,7 +837,7 @@ pub(crate) async fn owner_peer_connection_code() -> Option<Result<String, String
     if !owner_lock_held(&paths) { return None; }
     Some(async {
         let response = request_at_with_timeout(&paths.socket_path, &ControlRequest {
-            op: "peer-connection-code".into(), argv: Vec::new(), payload: None,
+            op: "peer-connection-code".into(), argv: Vec::new(), identityId: Some(paths.identity_id.clone()), payload: None,
         }, Duration::from_secs(8)).await?;
         if !response.ok { return Err(response.error.unwrap_or_else(|| "Core could not share a connection code".into())); }
         response.stdout.filter(|code| !code.is_empty()).ok_or_else(|| "Core returned no connection code".into())
@@ -818,6 +862,7 @@ pub(crate) async fn try_run_cli_command(args: &[String], json: bool) -> Option<R
     let request = ControlRequest {
         op: "run-stream".to_string(),
         argv,
+        identityId: Some(paths.identity_id.clone()),
         payload: None,
     };
     let stream = match connect_with_retry(&paths).await {
@@ -941,12 +986,13 @@ async fn request_at_with_timeout(
 }
 
 /// Requests live owner status over its control channel.
-async fn status_request(path: &Path) -> Result<ControlResponse, String> {
+async fn status_request(path: &Path, identity_id: &str) -> Result<ControlResponse, String> {
     request_at_with_timeout(
         path,
         &ControlRequest {
             op: "status".to_string(),
             argv: Vec::new(),
+            identityId: Some(identity_id.to_string()),
             payload: None,
         },
         Duration::from_secs(2),
@@ -1050,7 +1096,7 @@ async fn query_status_at(paths: &GatewayPaths) -> Result<Option<GatewayStatus>, 
     if status.state == "starting" {
         return Ok(Some(status));
     }
-    match status_request(&paths.socket_path).await {
+    match status_request(&paths.socket_path, &paths.identity_id).await {
         Ok(response) if response.ok => Ok(response.status),
         Ok(response) => Err(response
             .error
@@ -1585,6 +1631,7 @@ async fn stop_command(json: bool) -> Result<(), String> {
         &ControlRequest {
             op: "shutdown".to_string(),
             argv: Vec::new(),
+            identityId: Some(paths.identity_id.clone()),
             payload: None,
         },
         Duration::from_secs(10),

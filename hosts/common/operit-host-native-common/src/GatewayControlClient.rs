@@ -42,6 +42,11 @@ pub struct ControlRequest {
     pub op: String,
     #[serde(default)]
     pub argv: Vec<String>,
+    /// Identity the request targets. The owner rejects requests naming a
+    /// different identity so a stale or shared endpoint can never silently
+    /// serve another identity's Core.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub identityId: Option<String>,
     /// Typed Link payload for `proxy-*` operations (call/watch/push arguments).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub payload: Option<serde_json::Value>,
@@ -220,22 +225,36 @@ where
 #[derive(Clone)]
 pub struct GatewayCoreLinkClient {
     socket_path: PathBuf,
+    /// Identity this client claims; stamped on every control request and
+    /// checked by the owner before dispatch.
+    identity_id: Option<String>,
     connect: GatewayConnector,
 }
 
 impl GatewayCoreLinkClient {
     /// Creates a client over the default Unix-socket connector.
     #[cfg(unix)]
-    pub fn new(socket_path: PathBuf) -> Self {
-        Self::with_connector(socket_path, Arc::new(|path| {
-            Box::pin(async move { Ok(Box::new(tokio::net::UnixStream::connect(path).await?) as ControlStream) })
-        }))
+    pub fn new(socket_path: PathBuf, identity_id: impl Into<String>) -> Self {
+        Self::with_connector(
+            socket_path,
+            Some(identity_id.into()),
+            Arc::new(|path| {
+                Box::pin(async move {
+                    Ok(Box::new(tokio::net::UnixStream::connect(path).await?) as ControlStream)
+                })
+            }),
+        )
     }
 
     /// Creates a client with a host-provided channel connector.
-    pub fn with_connector(socket_path: PathBuf, connect: GatewayConnector) -> Self {
+    pub fn with_connector(
+        socket_path: PathBuf,
+        identity_id: Option<String>,
+        connect: GatewayConnector,
+    ) -> Self {
         Self {
             socket_path,
+            identity_id,
             connect,
         }
     }
@@ -266,6 +285,7 @@ impl GatewayCoreLinkClient {
         let mut request = serde_json::to_string(&ControlRequest {
             op: op.to_string(),
             argv: Vec::new(),
+            identityId: self.identity_id.clone(),
             payload: Some(encode_payload(payload)?),
         })
         .map_err(|error| error.to_string())?;
@@ -303,7 +323,14 @@ impl GatewayCoreLinkClient {
         &self,
         watch: &CoreWatchRequest,
     ) -> Result<ControlStream, CoreLinkError> {
-        Self::open_stream(&self.connect, &self.socket_path, "proxy-watch-open", watch).await
+        Self::open_stream(
+            &self.connect,
+            &self.socket_path,
+            self.identity_id.as_deref(),
+            "proxy-watch-open",
+            watch,
+        )
+        .await
     }
 
     /// Opens one push stream connection and waits for its open acknowledgement.
@@ -311,13 +338,21 @@ impl GatewayCoreLinkClient {
         &self,
         push: &CorePushRequest,
     ) -> Result<ControlStream, CoreLinkError> {
-        Self::open_stream(&self.connect, &self.socket_path, "proxy-push-open", push).await
+        Self::open_stream(
+            &self.connect,
+            &self.socket_path,
+            self.identity_id.as_deref(),
+            "proxy-push-open",
+            push,
+        )
+        .await
     }
 
     /// Sends one stream-open request and reads its open acknowledgement.
     async fn open_stream(
         connect: &GatewayConnector,
         socket_path: &Path,
+        identity_id: Option<&str>,
         op: &str,
         payload: &impl serde::Serialize,
     ) -> Result<ControlStream, CoreLinkError> {
@@ -327,6 +362,7 @@ impl GatewayCoreLinkClient {
         let mut request = serde_json::to_string(&ControlRequest {
             op: op.to_string(),
             argv: Vec::new(),
+            identityId: identity_id.map(|id| id.to_string()),
             payload: Some(encode_payload(payload).map_err(|error| {
                 CoreLinkError::new("GATEWAY_TRANSPORT", error)
             })?),
@@ -699,12 +735,14 @@ pub fn gateway_control_socket_path(identity_runtime_root: &Path) -> PathBuf {
     gateway_control_socket_dir(&identity_id).join("control.sock")
 }
 
-/// Probes one control endpoint synchronously for a speaking gateway owner.
+/// Probes one control endpoint synchronously for this identity's gateway
+/// owner.
 ///
 /// Used by process owners that must decide their transport before any async
-/// runtime exists. Only the protocol version exchange is performed.
+/// runtime exists. Only the protocol version exchange is performed, with the
+/// claimed identity checked against the owner's.
 #[cfg(unix)]
-pub fn gateway_control_probe(socket_path: &Path) -> bool {
+pub fn gateway_control_probe(socket_path: &Path, identity_id: &str) -> bool {
     let probe = || -> Option<bool> {
         use std::io::{BufRead as _, Write as _};
 
@@ -713,6 +751,7 @@ pub fn gateway_control_probe(socket_path: &Path) -> bool {
         let request = serde_json::to_string(&ControlRequest {
             op: "protocol".to_string(),
             argv: Vec::new(),
+            identityId: Some(identity_id.to_string()),
             payload: None,
         })
         .ok()?;
@@ -720,14 +759,13 @@ pub fn gateway_control_probe(socket_path: &Path) -> bool {
         let mut line = String::new();
         std::io::BufReader::new(stream).read_line(&mut line).ok()?;
         let response: ControlResponse = serde_json::from_str(line.trim()).ok()?;
+        if !response.ok {
+            return Some(false);
+        }
+        let payload = response.payload.as_ref()?;
         Some(
-            response.ok
-                && response
-                    .payload
-                    .as_ref()
-                    .and_then(|payload| payload["controlProtocol"].as_u64())
-                    .unwrap_or(0)
-                    >= 2,
+            payload["controlProtocol"].as_u64().unwrap_or(0) >= 2
+                && payload["identityId"].as_str() == Some(identity_id),
         )
     };
     probe().unwrap_or(false)
