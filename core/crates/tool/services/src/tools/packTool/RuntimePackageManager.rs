@@ -1775,26 +1775,47 @@ impl RuntimePackageManager {
     }
 
     #[allow(non_snake_case)]
-    /// Reads the manifest-declared logo bytes for one ToolPkg container.
+    /// Reads the manifest-declared logo bytes for one ToolPkg container once the canonical
+    /// package snapshot is ready: a read before startup finished waits for it rather than
+    /// answering that the package declares no logo.
     #[operit_route_macros::operit_plugin_sdk_expose]
-    pub fn readToolPkgLogoBytes(&self, packageName: &str) -> Option<ToolPkgLogoBytes> {
-        self.ensureInitialized();
+    pub fn readToolPkgLogoBytes(
+        &self,
+        packageName: &str,
+    ) -> impl Future<Output = Result<Option<ToolPkgLogoBytes>, String>> + 'static {
+        let manager = self.toolHandler.getOrCreatePackageManager();
         let normalizedPackageName = self.normalizePackageName(packageName);
-        let runtime = self
-            .toolPkgManager()
-            .getToolPkgContainerRuntime(&normalizedPackageName)?;
-        let logoResource = runtime.logoResource.clone()?;
-        let fileName = Path::new(&logoResource.path)
-            .file_name()?
-            .to_str()?
-            .to_string();
-        let bytes = self.readToolPkgResourceBytes(&runtime, &logoResource.path)?;
-        Some(ToolPkgLogoBytes {
-            resourceKey: logoResource.key,
-            mimeType: logoResource.mime,
-            fileName,
-            bytes,
-        })
+        async move {
+            Self::withReady(manager, |manager| {
+                let runtime = manager
+                    .toolPkgManager()
+                    .getToolPkgContainerRuntime(&normalizedPackageName);
+                let Some(runtime) = runtime else {
+                    return Ok(None);
+                };
+                let Some(logoResource) = runtime.logoResource.clone() else {
+                    return Ok(None);
+                };
+                let Some(file_name) = Path::new(&logoResource.path)
+                    .file_name()
+                    .and_then(|name| name.to_str())
+                else {
+                    return Ok(None);
+                };
+                let Some(bytes) =
+                    manager.readToolPkgResourceBytes(&runtime, &logoResource.path)
+                else {
+                    return Ok(None);
+                };
+                Ok(Some(ToolPkgLogoBytes {
+                    resourceKey: logoResource.key,
+                    mimeType: logoResource.mime,
+                    fileName: file_name.to_string(),
+                    bytes,
+                }))
+            })
+            .await
+        }
     }
 
     #[allow(non_snake_case)]

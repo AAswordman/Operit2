@@ -91,6 +91,14 @@ class OkHttpClient {
 
     // Execute the request
     async execute(request, options) {
+        if (options !== undefined && options !== null &&
+            (typeof options !== 'object' || Array.isArray(options))) {
+            throw new TypeError('HTTP execute options must be an object');
+        }
+        if (options && options.onIntermediateResult !== undefined &&
+            typeof options.onIntermediateResult !== 'function') {
+            throw new TypeError('HTTP intermediate-result callback must be a function');
+        }
         // Apply interceptors to the request
         let modifiedRequest = request;
         for (const interceptor of this._config.interceptors) {
@@ -117,16 +125,43 @@ class OkHttpClient {
 
         if (options && typeof options.onIntermediateResult === 'function') {
             params.stream = true;
+            if (typeof globalThis.__operitNativeHttpRequestStructured !== 'function' ||
+                typeof globalThis.__operitRegisterHttpStreamCallback !== 'function' ||
+                typeof globalThis.__operitUnregisterHttpStreamCallback !== 'function' ||
+                typeof globalThis.__operitTakeHttpStreamError !== 'function' ||
+                typeof globalThis.__operitInvokeHostAsync !== 'function') {
+                throw new Error('Required host binding for streaming HTTP is unavailable');
+            }
+            const callId = String(globalThis.__operitCurrentCallId);
+            const streamId = callId + ':http:' + Date.now().toString(36) + ':' +
+                Math.random().toString(36).slice(2);
+            globalThis.__operitRegisterHttpStreamCallback(callId, streamId, options.onIntermediateResult);
+            try {
+                const response = await globalThis.__operitInvokeHostAsync(
+                    globalThis.__operitNativeHttpRequestStructured,
+                    [streamId, params, callId],
+                    function(result) {
+                        if (!result || typeof result !== 'object' || typeof result.success !== 'boolean') {
+                            throw new TypeError('Streaming HTTP returned an invalid result envelope');
+                        }
+                        if (!result.success) throw new Error(String(result.message || 'Streaming HTTP failed'));
+                        return result.data;
+                    }
+                );
+                const callbackError = globalThis.__operitTakeHttpStreamError(callId, streamId);
+                if (callbackError !== undefined && callbackError !== null) {
+                    throw new Error(String(callbackError));
+                }
+                return new Response(response);
+            } finally {
+                globalThis.__operitUnregisterHttpStreamCallback(callId, streamId);
+            }
         }
 
-        // Execute the request using the underlying http_request tool
+        // Ordinary OkHttp requests retain the final-result-only tool contract.
         const response = await toolCall({
             name: "http_request",
-            params,
-            onIntermediateResult:
-                options && typeof options.onIntermediateResult === 'function'
-                    ? options.onIntermediateResult
-                    : undefined
+            params
         });
 
         // Parse response
@@ -173,6 +208,9 @@ class OkHttpClient {
     }
 
     async streamExecute(request, onIntermediateResult) {
+        if (typeof onIntermediateResult !== 'function') {
+            throw new TypeError('streamExecute requires an intermediate-result callback');
+        }
         return this.execute(request, { onIntermediateResult });
     }
 
@@ -265,7 +303,14 @@ class RequestBuilder {
         if (this._request.bodyType === 'multipart' && this._request.multipartParams.length > 0) {
             // Multipart requests are handled differently - we'll use multipart_request tool
             return {
-                execute: async () => {
+                execute: async (options) => {
+                    if (options !== undefined && options !== null &&
+                        (typeof options !== 'object' || Array.isArray(options))) {
+                        throw new TypeError('HTTP execute options must be an object');
+                    }
+                    if (options && options.onIntermediateResult !== undefined) {
+                        throw new Error('Multipart HTTP requests do not support streaming callbacks');
+                    }
                     const params = {
                         url: this._request.url,
                         method: this._request.method,

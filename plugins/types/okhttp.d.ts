@@ -30,10 +30,12 @@ export interface HttpRequest {
     bodyType?: 'text' | 'json' | 'form' | 'multipart' | 'base64';
     formParams?: Record<string, string>;
     multipartParams?: Array<{ name: string; value: string; contentType?: string }>;
+    /** Executes an HTTP request; streaming callbacks are limited to registered provider runtimes. */
     execute(options?: OkHttpExecuteOptions): Promise<OkHttpResponse>;
 }
 
 export interface HttpStreamEvent {
+    /** Response headers are delivered before any body chunk. */
     type: 'response_started' | 'chunk';
     url: string;
     statusCode?: number;
@@ -46,6 +48,7 @@ export interface HttpStreamEvent {
 }
 
 export interface OkHttpExecuteOptions {
+    /** Receives response metadata and UTF-8 body chunks in order. Available to registered Core provider runtimes. */
     onIntermediateResult?: (event: HttpStreamEvent) => void;
 }
 
@@ -183,6 +186,7 @@ export declare class OkHttpClient {
      */
     delete(url: string, headers?: Record<string, string>): Promise<OkHttpResponse>;
 
+    /** Requires a callback and uses the provider-only streamed response transport. */
     streamExecute(request: HttpRequest, onIntermediateResult: (event: HttpStreamEvent) => void): Promise<OkHttpResponse>;
 
     /**

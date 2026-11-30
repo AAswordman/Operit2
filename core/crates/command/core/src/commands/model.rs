@@ -2,10 +2,9 @@ use crate::commands::util::{parse_bool_arg, parse_f32_arg};
 use crate::output::CoreCommandOutput;
 use operit_model::ApiKeyInfo::ApiKeyInfo;
 use operit_model::FunctionType::FunctionType;
-use operit_model::ModelCatalog::ModelCatalog;
 use operit_model::ModelConfigData::{
-    ModelBuiltinTool, ModelContextSpec, ModelPricing, ModelSummarySettings, ProviderProfile,
-    ResolvedModelConfig,
+    ApiProviderType, ModelBuiltinTool, ModelContextSpec, ModelPricing, ModelSummarySettings,
+    ProviderCatalogEntry, ProviderProfile, ResolvedModelConfig,
 };
 use operit_model::ModelParameter::ModelParameter;
 use operit_model::ModelThinking::{ModelThinkingSettings, ModelThinkingSpec, ThinkingLevel};
@@ -16,6 +15,9 @@ use operit_runtime::data::preferences::FunctionalConfigManager::{
 use operit_runtime::data::preferences::ModelConfigManager::ModelConfigManager;
 use operit_runtime::services::CodexOAuthService::CodexOAuthService;
 use serde_json::{json, Value};
+
+const PROVIDER_CREATE_USAGE: &str =
+    "operit2 model provider-create <name> <provider-type-id> <endpoint> [--auth-method <id>]";
 
 struct ModelCommand;
 
@@ -135,17 +137,39 @@ pub async fn run_model_command(
                 .setJsonStdout(json!({"providerId": args[1], "modelId": args[2], "deleted": true}));
         }
         "provider-type-list" => {
-            let mut providers = ModelCatalog::providers().map_err(|error| error.to_string())?;
+            let mut providers = application.getProviderCatalogEntries().await?;
             providers.sort_by(|left, right| left.providerTypeId.cmp(&right.providerTypeId));
             output.push_stdout_line(format!("Provider types: {}", providers.len()));
             for provider in &providers {
+                let authMethods = provider
+                    .authMethods
+                    .iter()
+                    .map(|method| format!("{}:{}:{}", method.id, method.kind, method.label))
+                    .collect::<Vec<_>>()
+                    .join(",");
+                let pluginPackage = provider.pluginPackageName.as_deref().unwrap_or("-");
+                let authSummary = if authMethods.is_empty() {
+                    "-".to_string()
+                } else {
+                    authMethods
+                };
                 output.push_stdout_line(format!(
-                    "- {} | {} | fixed models: {} | {}",
+                    "- {} | {} | fixed models: {} | {} | category: {} | plugin: {} | auth: {}",
                     provider.providerTypeId,
                     provider.displayName,
                     provider.models.len(),
-                    provider.defaultEndpoint
+                    provider.defaultEndpoint,
+                    provider.category,
+                    pluginPackage,
+                    authSummary
                 ));
+                if provider.authMethods.iter().any(|method| {
+                    matches!(method.kind.as_str(), "oauth" | "device_code")
+                }) {
+                    output.push_stdout_line(
+                        "  Complete OAuth or device-code sign-in in Flutter connected to the same Core.",
+                    );
+                }
             }
             output.setJsonStdout(
                 serde_json::to_value(&providers).map_err(|error| error.to_string())?,
@@ -159,10 +183,11 @@ pub async fn run_model_command(
             output.push_stdout_line(format!("Providers: {}", providers.len()));
             for provider in &providers {
                 output.push_stdout_line(format!(
-                    "- {} | {} | {} | models: {} | {}",
+                    "- {} | {} | {} | auth: {} | models: {} | {}",
                     provider.id,
                     provider.name,
                     provider.providerTypeId,
+                    provider.authMethodId.as_deref().unwrap_or("-"),
                     provider.models.len(),
                     provider.endpoint
                 ));
@@ -185,35 +210,62 @@ pub async fn run_model_command(
             output.setJsonStdout(provider_profile_json(&provider));
         }
         "provider-create" => {
-            let name = requiredArg(
-                args,
-                1,
-                "usage: operit2 model provider-create <name> <provider-type-id> <endpoint>",
-            )?
-            .to_string();
-            let providerTypeId = requiredArg(
-                args,
-                2,
-                "usage: operit2 model provider-create <name> <provider-type-id> <endpoint>",
-            )?
-            .to_string();
-            let endpoint = requiredArg(
-                args,
-                3,
-                "usage: operit2 model provider-create <name> <provider-type-id> <endpoint>",
-            )?
-            .to_string();
-            let providerId = command
-                .modelManager()
-                .createProvider(name.clone(), providerTypeId.clone(), endpoint.clone())
-                .map_err(|error| error.to_string())?;
-            output.push_stdout_line(format!("Created provider {providerId}"));
-            output.setJsonStdout(json!({
-                "providerId": providerId,
+            let [_, name, provider_type_id, endpoint, options @ ..] = args else {
+                return Err(format!("usage: {PROVIDER_CREATE_USAGE}"));
+            };
+            if endpoint == "--auth-method" {
+                return Err(format!("usage: {PROVIDER_CREATE_USAGE}"));
+            }
+            let auth_method_id = match options {
+                [] => None,
+                [flag, id] if flag == "--auth-method" && !id.trim().is_empty() => Some(id.as_str()),
+                _ => return Err(format!("usage: {PROVIDER_CREATE_USAGE}")),
+            };
+
+            let (provider_id, saved_type_id, saved_auth_method_id) =
+                if ApiProviderType::isToolPkgProviderTypeId(provider_type_id) {
+                    let auth_method_id = auth_method_id.ok_or_else(|| {
+                        format!("{provider_type_id} requires --auth-method <id>. See model provider-type-list for method IDs.")
+                    })?;
+                    let entry = toolpkg_provider_entry(application, provider_type_id).await?;
+                    if !entry.authMethods.iter().any(|method| method.id == auth_method_id) {
+                        return Err(format!(
+                            "Unknown auth method {auth_method_id:?} for {}. See model provider-type-list for method IDs.",
+                            entry.providerTypeId
+                        ));
+                    }
+                    let mut provider = ProviderProfile::new(
+                        String::new(),
+                        name.clone(),
+                        ApiProviderType::OTHER,
+                        endpoint.clone(),
+                    );
+                    provider.providerTypeId = entry.providerTypeId;
+                    provider.authMethodId = Some(auth_method_id.to_string());
+                    let provider = application.createProviderProfile(provider)?;
+                    (provider.id, provider.providerTypeId, provider.authMethodId)
+                } else {
+                    if auth_method_id.is_some() {
+                        return Err("--auth-method is only supported for ToolPkg provider types".into());
+                    }
+                    let provider_id = command
+                        .modelManager()
+                        .createProvider(name.clone(), provider_type_id.clone(), endpoint.clone())
+                        .map_err(|error| error.to_string())?;
+                    (provider_id, provider_type_id.clone(), None)
+                };
+
+            output.push_stdout_line(format!("Created provider {provider_id}"));
+            let mut result = json!({
+                "providerId": provider_id,
                 "name": name,
-                "providerTypeId": providerTypeId,
+                "providerTypeId": saved_type_id,
                 "endpoint": endpoint
-            }));
+            });
+            if let Some(auth_method_id) = saved_auth_method_id {
+                result["authMethodId"] = json!(auth_method_id);
+            }
+            output.setJsonStdout(result);
         }
         "provider-set-key" => {
             let providerId = requiredArg(
@@ -221,26 +273,44 @@ pub async fn run_model_command(
                 1,
                 "usage: operit2 model provider-set-key <provider-id> <api-key>",
             )?;
-            let apiKey = requiredArg(
+            let api_key = requiredArg(
                 args,
                 2,
                 "usage: operit2 model provider-set-key <provider-id> <api-key>",
-            )?
-            .to_string();
-            let apiKeyLength = apiKey.len();
+            )?;
             let manager = command.modelManager();
             let mut provider = manager
                 .getProviderProfile(providerId)
                 .map_err(|error| error.to_string())?;
-            provider.apiKey = apiKey;
-            manager
+            if ApiProviderType::isToolPkgProviderTypeId(&provider.providerTypeId) {
+                let entry = toolpkg_provider_entry(application, &provider.providerTypeId).await?;
+                let method = entry
+                    .authMethods
+                    .iter()
+                    .find(|method| Some(method.id.as_str()) == provider.authMethodId.as_deref())
+                    .ok_or_else(|| {
+                        format!("Provider {providerId} has no active auth method selected")
+                    })?;
+                if method.kind != "api_key" {
+                    return Err(format!(
+                        "Provider {providerId} uses auth method {} ({}). provider-set-key requires an api_key method.",
+                        method.id, method.kind
+                    ));
+                }
+            }
+            provider.apiKey = api_key.to_string();
+            let saved = manager
                 .updateProviderProfile(provider)
                 .map_err(|error| error.to_string())?;
+            if saved.apiKey != api_key {
+                return Err(format!("Core discarded the API key for provider {providerId}"));
+            }
+            let api_key_length = saved.apiKey.len();
             output.push_stdout_line(format!("Updated provider API key for {providerId}"));
-            output.push_stdout_line(format!("API key length: {apiKeyLength}"));
+            output.push_stdout_line(format!("API key length: {api_key_length}"));
             output.setJsonStdout(json!({
                 "providerId": providerId,
-                "apiKeyLength": apiKeyLength,
+                "apiKeyLength": api_key_length,
                 "updated": true
             }));
         }
@@ -285,11 +355,9 @@ pub async fn run_model_command(
                     ));
                 }
             };
-            let mut models = command
-                .modelManager()
-                .getAvailableProviderModels(providerId)
-                .await
-                .map_err(|error| error.to_string())?;
+            let mut models = application
+                .getAvailableProviderModels(providerId.to_string())
+                .await?;
             if !includeHistory {
                 models.retain(|model| model.isFetched());
             }
@@ -327,8 +395,19 @@ pub async fn run_model_command(
                 2,
                 "usage: operit2 model provider-model-add <provider-id> <model-id>",
             )?;
-            let modelId = command.modelManager()
-                .createProviderModel(providerId, modelId.to_string())
+            let manager = command.modelManager();
+            let available = application
+                .getAvailableProviderModels(providerId.to_string())
+                .await?
+                .into_iter()
+                .find(|model| model.modelId == modelId)
+                .ok_or_else(|| {
+                    format!(
+                        "{providerId} does not list {modelId}; use provider-model-create to add it by id"
+                    )
+                })?;
+            let modelId = manager
+                .addProviderModelFromAvailable(providerId, available)
                 .map_err(|error| error.to_string())?;
             output.push_stdout_line(format!("Added provider model {modelId}"));
             output.setJsonStdout(json!({
@@ -366,10 +445,9 @@ pub async fn run_model_command(
                 1,
                 "usage: operit2 model provider-model-sync <provider-id>",
             )?;
-            let result = command
-                .modelManager()
-                .syncProviderModels(providerId)
-                .map_err(|error| error.to_string())?;
+            let result = application
+                .syncProviderModels(providerId.to_string())
+                .await?;
             output.push_stdout_line(format!(
                 "Synced {providerId}: added {}, removed {}, kept custom {}, total {}",
                 result.addedCount, result.removedCount, result.keptCustomCount, result.totalCount
@@ -832,6 +910,21 @@ pub async fn run_model_command(
     Ok(())
 }
 
+/// Looks up a ToolPkg provider in the application's ready catalog.
+async fn toolpkg_provider_entry(
+    application: &OperitApplication,
+    provider_type_id: &str,
+) -> Result<ProviderCatalogEntry, String> {
+    application
+        .getProviderCatalogEntries()
+        .await?
+        .into_iter()
+        .find(|entry| entry.providerTypeId.eq_ignore_ascii_case(provider_type_id))
+        .ok_or_else(|| {
+            format!("ToolPkg provider type {provider_type_id:?} is unavailable on this Core")
+        })
+}
+
 /// Returns one required command argument.
 fn requiredArg<'a>(args: &'a [String], index: usize, usage: &str) -> Result<&'a str, String> {
     args.get(index)
@@ -895,7 +988,12 @@ fn functionTypeName(functionType: &FunctionType) -> &'static str {
 fn print_provider_profile(provider: &ProviderProfile, output: &mut CoreCommandOutput) {
     output.push_stdout_line(format!("Provider {}", provider.id));
     output.push_stdout_line(format!("Name: {}", provider.name));
-    output.push_stdout_line(format!("Type: {}", provider.providerType.name()));
+    output.push_stdout_line(format!("Type ID: {}", provider.providerTypeId));
+    output.push_stdout_line(format!("Legacy type: {}", provider.providerType.name()));
+    output.push_stdout_line(format!(
+        "Authentication method: {}",
+        provider.authMethodId.as_deref().unwrap_or("-")
+    ));
     output.push_stdout_line(format!("Endpoint: {}", provider.endpoint));
     output.push_stdout_line(format!("API key length: {}", provider.apiKey.len()));
     output.push_stdout_line(format!("Multiple keys: {}", provider.useMultipleApiKeys));
@@ -1070,6 +1168,7 @@ pub(super) fn provider_profile_json(provider: &ProviderProfile) -> Value {
         "name": &provider.name,
         "providerTypeId": &provider.providerTypeId,
         "providerType": provider.providerType.name(),
+        "authMethodId": &provider.authMethodId,
         "endpoint": &provider.endpoint,
         "apiKeyLength": provider.apiKey.len(),
         "useMultipleApiKeys": provider.useMultipleApiKeys,
@@ -1152,7 +1251,8 @@ fn print_model_usage(output: &mut CoreCommandOutput) {
         "operit2 model provider-test-key <provider-id> <key-id>",
         "operit2 model codex-status",
         "operit2 model codex-logout",
-        "operit2 model provider-create <name> <provider-type-id> <endpoint>",
+        PROVIDER_CREATE_USAGE,
+        "  For ToolPkg types, pass --auth-method with an ID from model provider-type-list.",
         "operit2 model provider-set-key <provider-id> <api-key>",
         "operit2 model provider-save <provider-json|@vfs-file>",
         "operit2 model provider-delete <provider-id>",

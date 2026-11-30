@@ -1,3 +1,5 @@
+use std::collections::HashMap;
+
 use serde::{Deserialize, Serialize};
 
 use crate::ApiKeyInfo::ApiKeyInfo;
@@ -44,6 +46,16 @@ pub enum ApiProviderType {
     PPINFRA,
     NOVITA,
     MINIMAX,
+    STEPFUN,
+    LONGCAT,
+    TENCENT_CLOUD,
+    HUAWEICLOUD,
+    QWEN_TOKEN_PLAN,
+    BAILIAN_TOKEN_PLAN,
+    ALIBABA_TOKEN_PLAN,
+    QWEN_CLOUD,
+    GROQ,
+    OLLAMA_CLOUD,
     OTHER,
 }
 
@@ -88,9 +100,31 @@ impl ApiProviderType {
             "PPINFRA" => Some(Self::PPINFRA),
             "NOVITA" => Some(Self::NOVITA),
             "MINIMAX" => Some(Self::MINIMAX),
+            "STEPFUN" => Some(Self::STEPFUN),
+            "LONGCAT" => Some(Self::LONGCAT),
+            "TENCENT_CLOUD" => Some(Self::TENCENT_CLOUD),
+            "HUAWEICLOUD" => Some(Self::HUAWEICLOUD),
+            "QWEN_TOKEN_PLAN" => Some(Self::QWEN_TOKEN_PLAN),
+            "BAILIAN_TOKEN_PLAN" => Some(Self::BAILIAN_TOKEN_PLAN),
+            "ALIBABA_TOKEN_PLAN" => Some(Self::ALIBABA_TOKEN_PLAN),
+            "QWEN_CLOUD" => Some(Self::QWEN_CLOUD),
+            "GROQ" => Some(Self::GROQ),
+            "OLLAMA_CLOUD" => Some(Self::OLLAMA_CLOUD),
             "OTHER" => Some(Self::OTHER),
+            _ if Self::isToolPkgProviderTypeId(providerTypeId) => Some(Self::OTHER),
             _ => None,
         }
+    }
+
+    /// Tests the reserved namespace, not whether an id is canonical or currently registered.
+    #[allow(non_snake_case)]
+    pub fn isToolPkgProviderTypeId(providerTypeId: &str) -> bool {
+        providerTypeId
+            .trim()
+            .split_once(':')
+            .is_some_and(|(namespace, value)| {
+                namespace.eq_ignore_ascii_case("toolpkg") && !value.trim().is_empty()
+            })
     }
 
     /// Returns the stable provider type id used in persisted configuration.
@@ -132,6 +166,16 @@ impl ApiProviderType {
             Self::PPINFRA => "PPINFRA",
             Self::NOVITA => "NOVITA",
             Self::MINIMAX => "MINIMAX",
+            Self::STEPFUN => "STEPFUN",
+            Self::LONGCAT => "LONGCAT",
+            Self::TENCENT_CLOUD => "TENCENT_CLOUD",
+            Self::HUAWEICLOUD => "HUAWEICLOUD",
+            Self::QWEN_TOKEN_PLAN => "QWEN_TOKEN_PLAN",
+            Self::BAILIAN_TOKEN_PLAN => "BAILIAN_TOKEN_PLAN",
+            Self::ALIBABA_TOKEN_PLAN => "ALIBABA_TOKEN_PLAN",
+            Self::QWEN_CLOUD => "QWEN_CLOUD",
+            Self::GROQ => "GROQ",
+            Self::OLLAMA_CLOUD => "OLLAMA_CLOUD",
             Self::OTHER => "OTHER",
         }
     }
@@ -530,11 +574,30 @@ pub struct ProviderEndpointOption {
     pub label: String,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[allow(non_snake_case)]
+pub struct ProviderAuthMethod {
+    pub id: String,
+    pub kind: String,
+    pub label: String,
+    pub labels: HashMap<String, String>,
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[allow(non_snake_case)]
 pub struct ProviderCatalogEntry {
     pub providerTypeId: String,
     pub displayName: String,
+    /// One of `subscription`, `plugin`, `vendor`, `relay`, `local`, or `custom`.
+    pub category: String,
+    /// Display names keyed by `en`, `zh`, and `fr`.
+    pub displayNames: HashMap<String, String>,
+    pub logoAsset: Option<String>,
+    pub logoColored: bool,
+    #[serde(default)]
+    pub pluginPackageName: Option<String>,
+    #[serde(default)]
+    pub authMethods: Vec<ProviderAuthMethod>,
     pub defaultEndpoint: String,
     pub endpointOptions: Vec<ProviderEndpointOption>,
     pub operations: Vec<ProviderOperationSpec>,
@@ -563,6 +626,15 @@ pub struct ModelListedSpec {
     pub context: Option<ModelContextSpec>,
     pub capabilities: Option<ModelCapabilities>,
     pub supportsStructuredTools: Option<bool>,
+    /// The model's output limit in tokens, when the list says it.
+    #[serde(default)]
+    pub maxOutputTokens: Option<i32>,
+    /// The reasoning controls the list says the model takes.
+    #[serde(default)]
+    pub thinking: Option<ModelThinkingSpec>,
+    /// The multiple of a plan's credits a request costs; 0 for a model the plan serves free.
+    #[serde(default)]
+    pub creditRate: Option<f64>,
 }
 
 /// One model a provider offers, described as it would be once added.
@@ -696,6 +768,9 @@ pub struct ProviderProfile {
     pub name: String,
     pub providerTypeId: String,
     pub providerType: ApiProviderType,
+    /// The exact authentication method registered by a ToolPkg provider.
+    #[serde(default)]
+    pub authMethodId: Option<String>,
     pub endpoint: String,
     pub apiKey: String,
     pub useMultipleApiKeys: bool,
@@ -716,6 +791,7 @@ impl ProviderProfile {
             name,
             providerTypeId: providerType.name().to_string(),
             providerType,
+            authMethodId: None,
             endpoint,
             apiKey: String::new(),
             useMultipleApiKeys: false,

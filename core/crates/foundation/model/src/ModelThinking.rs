@@ -268,6 +268,8 @@ pub struct ThinkingLevelOption {
 /// Where the description of a model's thinking comes from.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum ThinkingSpecSource {
+    /// The provider's own model list (a plugin's `listModels`) said it.
+    Listed,
     /// The model catalog describes the model.
     Catalog,
     /// The user described the model.

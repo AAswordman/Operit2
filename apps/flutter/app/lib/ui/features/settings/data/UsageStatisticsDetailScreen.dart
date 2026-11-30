@@ -23,9 +23,9 @@ import 'UsageQuotaCenterSection.dart';
 import 'UsageTimeline.dart';
 
 const double _dashboardMaxWidth = 1440;
-const double _dashboardCompactPadding = 16;
-const double _dashboardWidePadding = 24;
-const double _dashboardSectionSpacing = 12;
+const double _dashboardCompactPadding = 12;
+const double _dashboardWidePadding = 18;
+const double _dashboardSectionSpacing = 10;
 
 enum _DashboardSection { analytics, quotas }
 
@@ -457,69 +457,23 @@ class _UsageStatisticsDetailScreenState
   Widget build(BuildContext context) {
     final l10n = AppLocalizations.of(context)!;
 
-    return FutureBuilder<_UsageStatisticsSnapshot>(
-      future: _future,
-      builder: (context, snapshot) {
-        if (snapshot.connectionState == ConnectionState.waiting &&
-            !snapshot.hasData) {
-          return const Center(child: M3LoadingIndicator());
-        }
-        if (snapshot.hasError) {
-          return Center(
-            child: Padding(
-              padding: const EdgeInsets.all(24),
-              child: Column(
-                mainAxisSize: MainAxisSize.min,
-                children: <Widget>[
-                  Text('${snapshot.error}', textAlign: TextAlign.center),
-                  const SizedBox(height: 12),
-                  FilledButton.icon(
-                    onPressed: _reload,
-                    icon: const Icon(Icons.refresh),
-                    label: Text(l10n.refresh),
-                  ),
-                ],
-              ),
-            ),
-          );
-        }
-
-        final data = snapshot.data!;
-        final spaceDevices =
-            data.deviceSpace?.topology.devices ??
-            const <core_proxy.RuntimeDeviceSpaceDevice>[];
-        final localDeviceId = data.deviceSpace?.topology.currentDeviceId;
-        final devicesById = <String, core_proxy.RuntimeDeviceSpaceDevice>{
-          for (final d in spaceDevices) d.deviceId: d,
-        };
-
-        final now = DateTime.now();
-        final dateRange = _effectiveDateRange(now);
-        final viewData = _UsageStatisticsViewData.compute(
-          records: data.records,
-          pricing: data.pricing,
-          dateRange: dateRange,
-          selectedNodeId: _selectedNodeId,
-          localDeviceId: localDeviceId,
-          now: now,
-        );
-
-        return LayoutBuilder(
-          builder: (context, constraints) {
-            final compact = constraints.maxWidth < 720;
-            final hPadding = compact
-                ? _dashboardCompactPadding
-                : _dashboardWidePadding;
-            final availableWidth =
-                math.min(_dashboardMaxWidth, constraints.maxWidth) -
-                hPadding * 2;
-
-            return Align(
-              alignment: Alignment.topCenter,
-              child: ConstrainedBox(
-                constraints: const BoxConstraints(maxWidth: _dashboardMaxWidth),
-                child: ListView(
-                  padding: EdgeInsets.fromLTRB(hPadding, 12, hPadding, 28),
+    // Host SettingsScreen already owns the outer ThemeTopBarChrome title, so
+    // skip any nested AppBar and push Refresh/Reset into TopBarController.
+    return Scaffold(
+      backgroundColor: Colors.transparent,
+      body: FutureBuilder<_UsageStatisticsSnapshot>(
+        future: _future,
+        builder: (context, snapshot) {
+          if (snapshot.connectionState == ConnectionState.waiting &&
+              !snapshot.hasData) {
+            return const Center(child: M3LoadingIndicator());
+          }
+          if (snapshot.hasError) {
+            return Center(
+              child: Padding(
+                padding: const EdgeInsets.all(20),
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
                   children: <Widget>[
                     _UsageStatisticsHeaderBar(
                       activeSection: _activeSection,
@@ -546,44 +500,122 @@ class _UsageStatisticsDetailScreenState
                         asCsv: csv,
                       ),
                     ),
-                    const SizedBox(height: _dashboardSectionSpacing),
-                    AnimatedSwitcher(
-                      duration: const Duration(milliseconds: 220),
-                      switchInCurve: Curves.easeOutCubic,
-                      switchOutCurve: Curves.easeInCubic,
-                      child: _activeSection == _DashboardSection.analytics
-                          ? Column(
-                              key: const ValueKey('usage-section-analytics'),
-                              crossAxisAlignment: CrossAxisAlignment.stretch,
-                              children: _buildAnalyticsWidgets(
-                                context,
-                                l10n,
-                                data,
-                                viewData,
-                                devicesById,
-                                dateRange,
-                                wide: constraints.maxWidth >= 900,
-                                availableWidth: availableWidth,
-                              ),
-                            )
-                          : KeyedSubtree(
-                              key: const ValueKey('usage-section-quotas'),
-                              child: _buildQuotaCenterBody(
-                                context,
-                                l10n,
-                                data,
-                                spaceDevices,
-                                localDeviceId,
-                              ),
-                            ),
+                    const SizedBox(height: 10),
+                    FilledButton.icon(
+                      onPressed: _reload,
+                      icon: const Icon(Icons.refresh, size: 16),
+                      label: Text(l10n.refresh),
                     ),
                   ],
                 ),
               ),
             );
-          },
-        );
-      },
+          }
+
+          final data = snapshot.data!;
+          final spaceDevices =
+              data.deviceSpace?.topology.devices ??
+              const <core_proxy.RuntimeDeviceSpaceDevice>[];
+          final localDeviceId = data.deviceSpace?.topology.currentDeviceId;
+          final devicesById = <String, core_proxy.RuntimeDeviceSpaceDevice>{
+            for (final d in spaceDevices) d.deviceId: d,
+          };
+
+          final now = DateTime.now();
+          final dateRange = _effectiveDateRange(now);
+          final viewData = _UsageStatisticsViewData.compute(
+            records: data.records,
+            pricing: data.pricing,
+            dateRange: dateRange,
+            selectedNodeId: _selectedNodeId,
+            localDeviceId: localDeviceId,
+            now: now,
+          );
+
+          return LayoutBuilder(
+            builder: (context, constraints) {
+              final compact = constraints.maxWidth < 720;
+              final hPadding = compact
+                  ? _dashboardCompactPadding
+                  : _dashboardWidePadding;
+              final availableWidth =
+                  math.min(_dashboardMaxWidth, constraints.maxWidth) -
+                  hPadding * 2;
+
+              return Align(
+                alignment: Alignment.topCenter,
+                child: ConstrainedBox(
+                  constraints: const BoxConstraints(maxWidth: _dashboardMaxWidth),
+                  child: ListView(
+                    padding: EdgeInsets.fromLTRB(hPadding, 6, hPadding, 20),
+                    children: <Widget>[
+                      _UsageStatisticsHeaderBar(
+                        activeSection: _activeSection,
+                        onSectionChanged: (section) =>
+                            setState(() => _activeSection = section),
+                        dateLabel: _dateRangeLabel(l10n),
+                        onDateRangePressed: _selectDateRange,
+                        sourceLabel: viewData.sourceSummaryLabel(l10n),
+                        deviceScopeLabel: _deviceScopeLabel(
+                          l10n,
+                          devicesById,
+                          localDeviceId,
+                        ),
+                        spaceDevices: spaceDevices,
+                        localDeviceId: localDeviceId,
+                        onDeviceScopeSelected: (nodeId) =>
+                            setState(() => _selectedNodeId = nodeId),
+                        exportEnabled:
+                            _activeSection == _DashboardSection.analytics &&
+                            viewData.filteredRecords.isNotEmpty,
+                        onExportSelected: (csv) => _exportUsageData(
+                          viewData.filteredRecords,
+                          data.pricing,
+                          asCsv: csv,
+                        ),
+                        onRefresh: _reload,
+                        onReset: _resetting ? null : _resetStatistics,
+                      ),
+                      const SizedBox(height: _dashboardSectionSpacing),
+                      AnimatedSwitcher(
+                        duration: const Duration(milliseconds: 220),
+                        switchInCurve: Curves.easeOutCubic,
+                        switchOutCurve: Curves.easeInCubic,
+                        child: _activeSection == _DashboardSection.analytics
+                            ? Column(
+                                key: const ValueKey('usage-section-analytics'),
+                                crossAxisAlignment: CrossAxisAlignment.stretch,
+                                children: _buildAnalyticsWidgets(
+                                  context,
+                                  l10n,
+                                  data,
+                                  viewData,
+                                  devicesById,
+                                  dateRange,
+                                  compact: compact,
+                                  wide: constraints.maxWidth >= 900,
+                                  availableWidth: availableWidth,
+                                ),
+                              )
+                            : KeyedSubtree(
+                                key: const ValueKey('usage-section-quotas'),
+                                child: _buildQuotaCenterBody(
+                                  context,
+                                  l10n,
+                                  data,
+                                  spaceDevices,
+                                  localDeviceId,
+                                ),
+                              ),
+                      ),
+                    ],
+                  ),
+                ),
+              );
+            },
+          );
+        },
+      ),
     );
   }
 
@@ -734,12 +766,7 @@ class _UsageStatisticsDetailScreenState
       ),
     ];
 
-    final textScale = MediaQuery.textScalerOf(context).scale(14) / 14;
-    final columnCount = switch (availableWidth / math.max(1.0, textScale)) {
-      >= 852 => 4,
-      >= 300 => 2,
-      _ => 1,
-    };
+    const spacing = 10.0;
 
     return <Widget>[
       for (var start = 0; start < kpiCards.length; start += columnCount) ...[
@@ -824,7 +851,7 @@ class _UsageStatisticsDetailScreenState
             const SizedBox(height: 12),
             FilledButton.icon(
               onPressed: _reload,
-              icon: const Icon(Icons.refresh),
+              icon: const Icon(Icons.refresh, size: 16),
               label: Text(l10n.refresh),
             ),
           ],
@@ -1195,17 +1222,17 @@ class _UsageStatisticsEmptyState extends StatelessWidget {
     final colors = Theme.of(context).colorScheme;
     final text = Theme.of(context).textTheme;
     return Padding(
-      padding: const EdgeInsets.symmetric(vertical: 48, horizontal: 16),
+      padding: const EdgeInsets.symmetric(vertical: 32, horizontal: 16),
       child: Center(
         child: Column(
           mainAxisSize: MainAxisSize.min,
           children: <Widget>[
-            Icon(icon, size: 42, color: colors.onSurfaceVariant),
-            const SizedBox(height: 12),
+            Icon(icon, size: 32, color: colors.onSurfaceVariant),
+            const SizedBox(height: 10),
             Text(
               title,
               textAlign: TextAlign.center,
-              style: text.titleMedium?.copyWith(color: colors.onSurfaceVariant),
+              style: text.titleSmall?.copyWith(color: colors.onSurfaceVariant),
             ),
           ],
         ),
@@ -1227,6 +1254,8 @@ class _UsageStatisticsHeaderBar extends StatelessWidget {
     required this.onDeviceScopeSelected,
     required this.exportEnabled,
     required this.onExportSelected,
+    required this.onRefresh,
+    required this.onReset,
   });
 
   final _DashboardSection activeSection;
@@ -1240,6 +1269,8 @@ class _UsageStatisticsHeaderBar extends StatelessWidget {
   final ValueChanged<String?> onDeviceScopeSelected;
   final bool exportEnabled;
   final ValueChanged<bool> onExportSelected;
+  final VoidCallback onRefresh;
+  final VoidCallback? onReset;
 
   /// Arranges report tabs and wrapping filters for the available width.
   @override
@@ -1248,18 +1279,19 @@ class _UsageStatisticsHeaderBar extends StatelessWidget {
     final colorScheme = Theme.of(context).colorScheme;
 
     return BentoSurfaceCard(
-      padding: const EdgeInsets.all(14),
-      radius: 18,
+      padding: const EdgeInsets.all(10),
+      radius: 14,
       accent: colorScheme.primary,
       hoverable: false,
       child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
+        crossAxisAlignment: CrossAxisAlignment.stretch,
         children: <Widget>[
           LayoutBuilder(
             builder: (context, constraints) {
-              final compactTabs = constraints.maxWidth < 400;
+              final narrow = constraints.maxWidth < 600;
               final segmented = BentoSegmentedControl<_DashboardSection>(
-                expand: constraints.maxWidth < 600,
+                compact: true,
+                expand: narrow,
                 selected: activeSection,
                 onSelected: onSectionChanged,
                 options: [
@@ -1293,77 +1325,160 @@ class _UsageStatisticsHeaderBar extends StatelessWidget {
                           child: Text(l10n.settingsUsageExportCsv),
                         ),
                       ],
-                      child: const BentoInteractivePill(
+                      child: BentoInteractivePill(
+                        compact: narrow,
                         icon: Icons.download_outlined,
                         trailingIcon: Icons.expand_more,
                         label: 'JSON / CSV',
                       ),
                     )
                   : null;
-              if (constraints.maxWidth >= 600 && exportButton != null) {
+              final utilityCluster = Container(
+                padding: const EdgeInsets.symmetric(horizontal: 2, vertical: 2),
+                decoration: BoxDecoration(
+                  color: colorScheme.surfaceContainerHigh.withValues(alpha: 0.52),
+                  borderRadius: BorderRadius.circular(9),
+                  border: Border.all(
+                    color: colorScheme.outlineVariant.withValues(alpha: 0.35),
+                  ),
+                ),
+                child: IconButtonTheme(
+                  data: const IconButtonThemeData(
+                    style: ButtonStyle(
+                      visualDensity: VisualDensity.compact,
+                      tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                      minimumSize: WidgetStatePropertyAll(Size(26, 26)),
+                      fixedSize: WidgetStatePropertyAll(Size(26, 26)),
+                      padding: WidgetStatePropertyAll(EdgeInsets.zero),
+                    ),
+                  ),
+                  child: Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      IconButton(
+                        tooltip: l10n.refresh,
+                        onPressed: onRefresh,
+                        icon: Icon(
+                          Icons.refresh,
+                          size: 15,
+                          color: colorScheme.onSurfaceVariant,
+                        ),
+                      ),
+                      IconButton(
+                        tooltip: l10n.settingsDataResetTokenStats,
+                        onPressed: onReset,
+                        icon: Icon(
+                          Icons.delete_sweep_outlined,
+                          size: 15,
+                          color: colorScheme.onSurfaceVariant,
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              );
+
+              if (!narrow) {
                 return Row(
                   mainAxisAlignment: MainAxisAlignment.spaceBetween,
                   children: [
                     Flexible(child: segmented),
-                    const SizedBox(width: 12),
-                    exportButton,
+                    const SizedBox(width: 8),
+                    Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        if (exportButton != null) ...[
+                          exportButton,
+                          const SizedBox(width: 6),
+                        ],
+                        utilityCluster,
+                      ],
+                    ),
                   ],
                 );
               }
-              return Wrap(
-                spacing: 10,
-                runSpacing: 8,
-                crossAxisAlignment: WrapCrossAlignment.center,
+              return Row(
                 children: [
-                  segmented,
-                  ?exportButton,
+                  Expanded(child: segmented),
+                  const SizedBox(width: 6),
+                  utilityCluster,
                 ],
               );
             },
           ),
           if (activeSection == _DashboardSection.analytics) ...<Widget>[
-            const SizedBox(height: 10),
-            Wrap(
-              spacing: 8,
-              runSpacing: 6,
-              children: <Widget>[
-                BentoInteractivePill(
-                  icon: Icons.date_range_outlined,
-                  trailingIcon: Icons.expand_more,
-                  label: dateLabel,
-                  onTap: onDateRangePressed,
-                ),
-                if (spaceDevices.isNotEmpty)
-                  PopupMenuButton<String>(
-                    key: const ValueKey('usage-device-scope-menu'),
-                    onSelected: (value) =>
-                        onDeviceScopeSelected(value.isEmpty ? null : value),
-                    itemBuilder: (context) => <PopupMenuEntry<String>>[
-                      PopupMenuItem<String>(
-                        value: '',
-                        child: Text(l10n.settingsUsageDeviceScopeAll),
-                      ),
-                      for (final device in spaceDevices)
-                        PopupMenuItem<String>(
-                          value: device.deviceId,
-                          child: Text(
-                            device.deviceId == localDeviceId
-                                ? '${l10n.settingsUsageDeviceScopeLocal} · ${device.deviceName}'
-                                : device.deviceName,
-                          ),
-                        ),
-                    ],
-                    child: BentoInteractivePill(
-                      icon: Icons.devices_other_outlined,
+            const SizedBox(height: 7),
+            LayoutBuilder(
+              builder: (context, constraints) {
+                final narrow = constraints.maxWidth < 600;
+                return Wrap(
+                  spacing: 6,
+                  runSpacing: 6,
+                  crossAxisAlignment: WrapCrossAlignment.center,
+                  children: <Widget>[
+                    BentoInteractivePill(
+                      compact: true,
+                      icon: Icons.date_range_outlined,
                       trailingIcon: Icons.expand_more,
-                      label: deviceScopeLabel,
+                      label: dateLabel,
+                      onTap: onDateRangePressed,
                     ),
-                  ),
-                BentoInteractivePill(
-                  icon: Icons.storage_outlined,
-                  label: sourceLabel,
-                ),
-              ],
+                    if (spaceDevices.isNotEmpty)
+                      PopupMenuButton<String>(
+                        key: const ValueKey('usage-device-scope-menu'),
+                        onSelected: (value) =>
+                            onDeviceScopeSelected(value.isEmpty ? null : value),
+                        itemBuilder: (context) => <PopupMenuEntry<String>>[
+                          PopupMenuItem<String>(
+                            value: '',
+                            child: Text(l10n.settingsUsageDeviceScopeAll),
+                          ),
+                          for (final device in spaceDevices)
+                            PopupMenuItem<String>(
+                              value: device.deviceId,
+                              child: Text(
+                                device.deviceId == localDeviceId
+                                    ? '${l10n.settingsUsageDeviceScopeLocal} · ${device.deviceName}'
+                                    : device.deviceName,
+                              ),
+                            ),
+                        ],
+                        child: BentoInteractivePill(
+                          compact: true,
+                          icon: Icons.devices_other_outlined,
+                          trailingIcon: Icons.expand_more,
+                          label: deviceScopeLabel,
+                        ),
+                      ),
+                    BentoInteractivePill(
+                      compact: true,
+                      icon: Icons.storage_outlined,
+                      label: sourceLabel,
+                    ),
+                    if (narrow && exportEnabled)
+                      PopupMenuButton<bool>(
+                        key: const ValueKey('usage-export-menu'),
+                        onSelected: onExportSelected,
+                        itemBuilder: (context) => <PopupMenuEntry<bool>>[
+                          PopupMenuItem<bool>(
+                            value: false,
+                            child: Text(l10n.settingsUsageExportJson),
+                          ),
+                          PopupMenuItem<bool>(
+                            value: true,
+                            child: Text(l10n.settingsUsageExportCsv),
+                          ),
+                        ],
+                        child: const BentoInteractivePill(
+                          compact: true,
+                          icon: Icons.download_outlined,
+                          trailingIcon: Icons.expand_more,
+                          label: 'JSON / CSV',
+                        ),
+                      ),
+                  ],
+                );
+              },
             ),
           ],
         ],
@@ -1509,12 +1624,12 @@ class _UsageStatisticsSectionCard extends StatelessWidget {
     final colorScheme = Theme.of(context).colorScheme;
     final textTheme = Theme.of(context).textTheme;
     return BentoSurfaceCard(
-      padding: const EdgeInsets.all(16),
-      radius: 18,
+      padding: const EdgeInsets.all(12),
+      radius: 14,
       accent: accent ?? colorScheme.primary,
       hoverable: false,
       child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
+        crossAxisAlignment: CrossAxisAlignment.stretch,
         children: <Widget>[
           Row(
             crossAxisAlignment: CrossAxisAlignment.start,
@@ -1529,10 +1644,10 @@ class _UsageStatisticsSectionCard extends StatelessWidget {
                         fontWeight: FontWeight.w700,
                       ),
                     ),
-                    const SizedBox(height: 2),
+                    const SizedBox(height: 1),
                     Text(
                       subtitle,
-                      style: textTheme.bodySmall?.copyWith(
+                      style: textTheme.labelSmall?.copyWith(
                         color: colorScheme.onSurfaceVariant,
                       ),
                     ),
@@ -1545,7 +1660,7 @@ class _UsageStatisticsSectionCard extends StatelessWidget {
               ],
             ],
           ),
-          const SizedBox(height: 14),
+          const SizedBox(height: 10),
           child,
         ],
       ),
@@ -1585,46 +1700,46 @@ class _MetricCard extends StatelessWidget {
     final colorScheme = Theme.of(context).colorScheme;
     final textTheme = Theme.of(context).textTheme;
     return BentoSurfaceCard(
-      padding: const EdgeInsets.fromLTRB(14, 12, 14, 12),
-      radius: 16,
+      padding: const EdgeInsets.fromLTRB(11, 10, 11, 10),
+      radius: 14,
       accent: accent,
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: <Widget>[
-          SizedBox(
-            width: double.infinity,
-            child: Wrap(
-              spacing: 8,
-              runSpacing: 4,
-              crossAxisAlignment: WrapCrossAlignment.center,
-              alignment: WrapAlignment.spaceBetween,
-              children: <Widget>[
-                Container(
-                  width: 26,
-                  height: 26,
-                  decoration: BoxDecoration(
-                    color: accent.withValues(alpha: 0.14),
-                    borderRadius: BorderRadius.circular(8),
+          Row(
+            children: <Widget>[
+              Container(
+                width: 22,
+                height: 22,
+                decoration: BoxDecoration(
+                  color: accent.withValues(alpha: 0.14),
+                  borderRadius: BorderRadius.circular(6),
+                ),
+                child: Icon(icon, size: 13, color: accent),
+              ),
+              const SizedBox(width: 6),
+              Expanded(
+                child: Text(
+                  label,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: textTheme.labelMedium?.copyWith(
+                    color: colorScheme.onSurfaceVariant,
+                    fontWeight: FontWeight.w600,
                   ),
                   child: Icon(icon, size: 15, color: accent),
                 ),
-                if (badgeText != null && badgeText!.trim().isNotEmpty)
-                  BentoDeltaBadge(
-                    label: badgeText!,
-                    color: badgeColor ?? accent,
-                  ),
+              ),
+              if (badgeText != null && badgeText!.trim().isNotEmpty) ...[
+                const SizedBox(width: 4),
+                BentoDeltaBadge(
+                  label: badgeText!,
+                  color: badgeColor ?? accent,
+                ),
               ],
             ),
           ),
           const SizedBox(height: 6),
-          Text(
-            label,
-            style: textTheme.labelLarge?.copyWith(
-              color: colorScheme.onSurfaceVariant,
-              fontWeight: FontWeight.w600,
-            ),
-          ),
-          const SizedBox(height: 4),
           SizedBox(
             width: double.infinity,
             child: FittedBox(
@@ -1634,9 +1749,9 @@ class _MetricCard extends StatelessWidget {
                 value,
                 maxLines: 1,
                 style: tabularTextStyle(
-                  textTheme.headlineSmall?.copyWith(
+                  textTheme.titleLarge?.copyWith(
                     fontWeight: FontWeight.w800,
-                    letterSpacing: -0.5,
+                    letterSpacing: -0.4,
                     color: mutedValue
                         ? colorScheme.onSurfaceVariant.withValues(alpha: 0.65)
                         : colorScheme.onSurface,
@@ -1645,22 +1760,23 @@ class _MetricCard extends StatelessWidget {
               ),
             ),
           ),
-          const SizedBox(height: 10),
+          const SizedBox(height: 6),
           if (segments != null)
-            BentoStackedBar(segments: segments!, height: 5)
+            BentoStackedBar(segments: segments!, height: 4)
           else if (progress != null)
             BentoAnimatedProgressBar(
               value: progress!,
               color: accent,
-              height: 5,
+              height: 4,
             ),
-          const SizedBox(height: 8),
+          const SizedBox(height: 6),
           Text(
             subtitle,
             style: tabularTextStyle(
               textTheme.labelSmall?.copyWith(
+                fontSize: 11,
                 color: colorScheme.onSurfaceVariant,
-                height: 1.3,
+                height: 1.25,
               ),
             ),
           ),
@@ -1718,7 +1834,7 @@ class _ModelCompositionBentoCard extends StatelessWidget {
               grandTokens,
               palette[i % palette.length],
             ),
-            if (i + 1 < viewData.topModels.length) const SizedBox(height: 10),
+            if (i + 1 < viewData.topModels.length) const SizedBox(height: 8),
           ],
       ],
     );
@@ -1733,9 +1849,9 @@ class _ModelCompositionBentoCard extends StatelessWidget {
             color: colors.onSurface,
           ),
         ),
-        const SizedBox(height: 10),
+        const SizedBox(height: 8),
         BentoStackedBar(
-          height: 9,
+          height: 7,
           segments: [
             BentoBarSegment(
               value: directInput.toDouble(),
@@ -1814,7 +1930,7 @@ class _ModelCompositionBentoCard extends StatelessWidget {
                 children: [
                   Expanded(flex: 6, child: modelsColumn),
                   VerticalDivider(
-                    width: 28,
+                    width: 22,
                     thickness: 1,
                     color: colors.outlineVariant.withValues(alpha: 0.25),
                   ),
@@ -1826,12 +1942,12 @@ class _ModelCompositionBentoCard extends StatelessWidget {
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
                 modelsColumn,
-                const SizedBox(height: 14),
+                const SizedBox(height: 10),
                 Divider(
                   height: 1,
                   color: colors.outlineVariant.withValues(alpha: 0.25),
                 ),
-                const SizedBox(height: 12),
+                const SizedBox(height: 10),
                 compositionColumn,
               ],
             ),
@@ -1856,9 +1972,9 @@ class _ModelCompositionBentoCard extends StatelessWidget {
             ProviderLogo(
               providerTypeId: item.provider,
               fallbackName: item.provider,
-              size: 20,
+              size: 18,
             ),
-            const SizedBox(width: 8),
+            const SizedBox(width: 7),
             Expanded(
               child: Text(
                 '${item.provider} · ${formatModelDisplayName(item.modelName)}',
@@ -1890,11 +2006,11 @@ class _ModelCompositionBentoCard extends StatelessWidget {
             ),
           ],
         ),
-        const SizedBox(height: 5),
+        const SizedBox(height: 4),
         BentoAnimatedProgressBar(
           value: share,
           color: accent,
-          height: 5,
+          height: 4,
         ),
       ],
     );
@@ -1956,8 +2072,8 @@ class _UsageHeatmapCard extends StatefulWidget {
 
 class _UsageHeatmapCardState extends State<_UsageHeatmapCard> {
   static const int _weeksCount = 53;
-  static const double _weekdayAxisWidth = 30.0;
-  static const double _monthHeaderHeight = 18.0;
+  static const double _weekdayAxisWidth = 26.0;
+  static const double _monthHeaderHeight = 16.0;
   static const List<double> _levelAlphas = <double>[0.28, 0.48, 0.72, 0.96];
 
   _HeatmapMetric _metric = _HeatmapMetric.tokens;
@@ -2017,14 +2133,14 @@ class _UsageHeatmapCardState extends State<_UsageHeatmapCard> {
 
     final gridAvailableWidth = math.max(
       120.0,
-      widget.availableWidth - 34 - _weekdayAxisWidth - 6,
+      widget.availableWidth - 26 - _weekdayAxisWidth - 6,
     );
     final rawPitch = gridAvailableWidth / weeks;
-    final fitsContainer = rawPitch >= 14.5;
-    final cellSize = fitsContainer ? (rawPitch * 0.77).clamp(11.5, 16.0) : 12.0;
+    final fitsContainer = rawPitch >= 12.8;
+    final cellSize = fitsContainer ? (rawPitch * 0.76).clamp(10.0, 13.5) : 10.5;
     final cellGap = fitsContainer
-        ? (rawPitch - cellSize).clamp(3.0, 4.4)
-        : 3.5;
+        ? (rawPitch - cellSize).clamp(2.5, 3.6)
+        : 3.0;
 
     final gridWidth = weeks * (cellSize + cellGap) - cellGap;
     final gridHeight = 7 * (cellSize + cellGap) - cellGap;
@@ -2154,7 +2270,7 @@ class _UsageHeatmapCardState extends State<_UsageHeatmapCard> {
                     alignment: Alignment.centerLeft,
                     child: metricSwitcher,
                   ),
-                  const SizedBox(height: 12),
+                  const SizedBox(height: 8),
                 ],
                 Row(
                   crossAxisAlignment: CrossAxisAlignment.start,
@@ -2193,7 +2309,7 @@ class _UsageHeatmapCardState extends State<_UsageHeatmapCard> {
                     ),
                   ],
                 ),
-                const SizedBox(height: 12),
+                const SizedBox(height: 8),
                 _UsageHeatmapLegend(
                   detailLabel: _detailLabel(l10n),
                   lowLabel: l10n.settingsDataDetailedStatsHeatmapLow,
@@ -2245,8 +2361,8 @@ class _UsageHeatmapLegend extends StatelessWidget {
             Text(lowLabel, style: labelStyle),
             const SizedBox(width: 6),
             Container(
-              width: 10,
-              height: 10,
+              width: 9,
+              height: 9,
               margin: const EdgeInsets.symmetric(horizontal: 1.5),
               decoration: BoxDecoration(
                 color: emptySquareColor,
@@ -2255,8 +2371,8 @@ class _UsageHeatmapLegend extends StatelessWidget {
             ),
             for (final alpha in levelAlphas)
               Container(
-                width: 10,
-                height: 10,
+                width: 9,
+                height: 9,
                 margin: const EdgeInsets.symmetric(horizontal: 1.5),
                 decoration: BoxDecoration(
                   color: accentColor.withValues(alpha: alpha),
