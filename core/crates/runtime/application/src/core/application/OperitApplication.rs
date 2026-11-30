@@ -331,7 +331,7 @@ impl OperitApplication {
         );
         let databaseStartedAt = currentTimeMillis();
         self.ensureWorkManagerInitialized();
-        AIMessageManager::initialize();
+        AIMessageManager::initialize(&self.aiToolHandler());
         self.initializeJsonSerializer();
         self.initializeAppLanguage();
         self.initAndroidPermissionPreferences();

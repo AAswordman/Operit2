@@ -164,12 +164,39 @@ impl<T> ChatOperationRegistry<T> {
     }
 }
 
-static ACTIVE_CHAT_OPERATIONS: OnceLock<Mutex<ChatOperationRegistry<ActiveChatOperation>>> =
-    OnceLock::new();
-static LAST_ACTIVE_CHAT_KEY: OnceLock<Mutex<String>> = OnceLock::new();
+/// One chat-operation state per assembled application runtime, keyed by its tool handler.
+struct ChatManagerState {
+    operations: Mutex<ChatOperationRegistry<ActiveChatOperation>>,
+    lastActiveChatKey: Mutex<String>,
+}
 
-fn activeChatOperations() -> &'static Mutex<ChatOperationRegistry<ActiveChatOperation>> {
-    ACTIVE_CHAT_OPERATIONS.get_or_init(|| Mutex::new(ChatOperationRegistry::default()))
+static CHAT_MANAGER_STATES: OnceLock<Mutex<HashMap<usize, Arc<ChatManagerState>>>> =
+    OnceLock::new();
+
+/// Returns the chat manager state for this tool handler's runtime, creating it when absent.
+#[allow(non_snake_case)]
+fn chatManagerState(handler: &operit_tools::tools::AIToolHandler::AIToolHandler) -> Arc<ChatManagerState> {
+    let states = CHAT_MANAGER_STATES.get_or_init(|| Mutex::new(HashMap::new()));
+    let key = handler.registryKey();
+    let mut states = states.lock().expect("chat manager states mutex poisoned");
+    states.entry(key).or_insert_with(|| {
+        Arc::new(ChatManagerState {
+            operations: Mutex::new(ChatOperationRegistry::default()),
+            lastActiveChatKey: Mutex::new(DEFAULT_CHAT_KEY.to_string()),
+        })
+    }).clone()
+}
+
+/// Returns every registered runtime state, for process-wide cancellation paths.
+#[allow(non_snake_case)]
+fn allChatManagerStates() -> Vec<Arc<ChatManagerState>> {
+    CHAT_MANAGER_STATES
+        .get_or_init(|| Mutex::new(HashMap::new()))
+        .lock()
+        .expect("chat manager states mutex poisoned")
+        .values()
+        .cloned()
+        .collect()
 }
 
 pub fn messageTimingNow() -> MessageTiming {
@@ -212,9 +239,8 @@ impl AIMessageManager {
         );
     }
 
-    pub fn initialize() {
-        let _ = activeChatOperations();
-        let _ = LAST_ACTIVE_CHAT_KEY.get_or_init(|| Mutex::new(DEFAULT_CHAT_KEY.to_string()));
+    pub fn initialize(handler: &operit_tools::tools::AIToolHandler::AIToolHandler) {
+        let _ = chatManagerState(handler);
     }
 
     #[allow(non_snake_case)]
@@ -332,7 +358,9 @@ impl AIMessageManager {
         if cancellationToken.isCancelled() {
             return Err(AiServiceError::RequestCancelled);
         }
-        let operationId = activeChatOperations()
+        let managerState = chatManagerState(&request.enhancedAiService.tool_handler);
+        let operationId = managerState
+            .operations
             .lock()
             .expect("active chat operations mutex poisoned")
             .register(
@@ -343,7 +371,7 @@ impl AIMessageManager {
                     responseStream: None,
                 },
             );
-        Self::setLastActiveChatKey(chatKey.clone());
+        Self::setLastActiveChatKey(&managerState, chatKey.clone());
         ChainLogger::verbose_with_level(
             SEND_CHAIN,
             "send.ai_manager.start",
@@ -403,7 +431,7 @@ impl AIMessageManager {
                 ],
                 operit_util::AppLogger::VERBOSE_LEVEL_3,
             );
-            Self::finishOperation(&chatKey, operationId);
+            Self::finishOperation(&managerState, &chatKey, operationId);
             return Ok(SharedAiResponseStream::from(with_event_channel_shared(
                 pluginExecution.stream,
                 operit_util::stream::HotStream::mutable_shared_stream(usize::MAX),
@@ -461,7 +489,8 @@ impl AIMessageManager {
             operit_util::AppLogger::VERBOSE_LEVEL_2,
         );
         // A pre-send hook may have yielded while the user cancelled this operation.
-        if activeChatOperations()
+        if managerState
+            .operations
             .lock()
             .expect("active chat operations mutex poisoned")
             .get_mut(&chatKey, operationId)
@@ -489,7 +518,8 @@ impl AIMessageManager {
                 // Register before scheduling cleanup: an already-closed stream can be
                 // collected immediately, and a cancelled send must never re-register itself.
                 let registered = {
-                    let mut operations = activeChatOperations()
+                    let mut operations = managerState
+                        .operations
                         .lock()
                         .expect("active chat operations mutex poisoned");
                     if let Some(operation) = operations.get_mut(&chatKey, operationId) {
@@ -504,6 +534,7 @@ impl AIMessageManager {
                     return Err(AiServiceError::RequestCancelled);
                 }
                 let cleanupChatKey = chatKey.clone();
+                let cleanupState = managerState.clone();
                 let mut cleanupStream = stream.chunk_stream();
                 if let Err(error) = defaultHostRuntimeTaskSchedulerHost()
                     .scheduleHostRuntimeAsyncTask(
@@ -511,7 +542,7 @@ impl AIMessageManager {
                         Box::new(move || {
                             Box::pin(async move {
                                 cleanupStream.collect(&mut |_| {}).await;
-                                Self::finishOperation(&cleanupChatKey, operationId);
+                                Self::finishOperation(&cleanupState, &cleanupChatKey, operationId);
                             })
                         }),
                     )
@@ -533,7 +564,7 @@ impl AIMessageManager {
                     "send.provider.error",
                     &[("chatKey", chatKey.clone()), ("error", error.to_string())],
                 );
-                Self::finishOperation(&chatKey, operationId);
+                Self::finishOperation(&managerState, &chatKey, operationId);
                 Err(error)
             }
         }
@@ -1048,14 +1079,17 @@ impl AIMessageManager {
         attributes
     }
 
-    fn setLastActiveChatKey(chatKey: String) {
-        let lock = LAST_ACTIVE_CHAT_KEY.get_or_init(|| Mutex::new(DEFAULT_CHAT_KEY.to_string()));
-        let mut guard = lock.lock().expect("last active chat key mutex poisoned");
+    fn setLastActiveChatKey(managerState: &ChatManagerState, chatKey: String) {
+        let mut guard = managerState
+            .lastActiveChatKey
+            .lock()
+            .expect("last active chat key mutex poisoned");
         *guard = chatKey;
     }
 
-    fn finishOperation(chatKey: &str, operationId: u64) {
-        activeChatOperations()
+    fn finishOperation(managerState: &ChatManagerState, chatKey: &str, operationId: u64) {
+        managerState
+            .operations
             .lock()
             .expect("active chat operations mutex poisoned")
             .remove(chatKey, operationId);
@@ -1137,12 +1171,20 @@ impl AIMessageManager {
 
     #[allow(non_snake_case)]
     pub async fn cancelCurrentOperation() -> Result<(), AiServiceError> {
-        let lock = LAST_ACTIVE_CHAT_KEY.get_or_init(|| Mutex::new(DEFAULT_CHAT_KEY.to_string()));
-        let chatKey = lock
-            .lock()
-            .expect("last active chat key mutex poisoned")
-            .clone();
-        Self::cancelOperation(chatKey).await
+        let mut errors = Vec::new();
+        for managerState in allChatManagerStates() {
+            let chatKey = managerState
+                .lastActiveChatKey
+                .lock()
+                .expect("last active chat key mutex poisoned")
+                .clone();
+            if let Err(error) = Self::cancelOperation(chatKey).await {
+                errors.push(error.to_string());
+            }
+        }
+        if errors.is_empty() { Ok(()) } else {
+            Err(AiServiceError::RequestFailed(errors.join("; ")))
+        }
     }
 
     /// Cancels the chat's registered send.
@@ -1159,15 +1201,25 @@ impl AIMessageManager {
     /// Takes ownership of the service before anything can close the response stream.
     async fn cancelOperationForId(chatKey: &str, expectedOperationId: Option<u64>) -> Result<(), AiServiceError> {
         let operation = {
-            let mut operations = activeChatOperations()
-                .lock()
-                .expect("active chat operations mutex poisoned");
-            match expectedOperationId {
-                Some(operationId) => operations
-                    .remove(chatKey, operationId)
-                    .map(|operation| (operationId, operation)),
-                None => operations.take(chatKey),
+            // A cancellation names a chat, not a runtime; search every registered runtime.
+            let mut found = None;
+            for managerState in allChatManagerStates() {
+                let mut operations = managerState
+                    .operations
+                    .lock()
+                    .expect("active chat operations mutex poisoned");
+                let taken = match expectedOperationId {
+                    Some(operationId) => operations
+                        .remove(chatKey, operationId)
+                        .map(|operation| (operationId, operation)),
+                    None => operations.take(chatKey),
+                };
+                if taken.is_some() {
+                    found = taken;
+                    break;
+                }
             }
+            found
         };
         let Some((operationId, mut operation)) = operation else {
             return Ok(());
@@ -1204,10 +1256,14 @@ impl AIMessageManager {
 
     #[allow(non_snake_case)]
     pub async fn cancelAllOperations() -> Result<(), AiServiceError> {
-        let operations = activeChatOperations()
-            .lock()
-            .expect("active chat operations mutex poisoned")
-            .snapshot();
+        let mut operations = Vec::new();
+        for managerState in allChatManagerStates() {
+            operations.extend(managerState
+                .operations
+                .lock()
+                .expect("active chat operations mutex poisoned")
+                .snapshot());
+        }
         let mut errors = Vec::new();
         for (chatKey, operationId) in operations {
             if let Err(error) = Self::cancelOperationForId(&chatKey, Some(operationId)).await {
