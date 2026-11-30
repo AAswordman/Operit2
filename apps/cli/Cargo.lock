@@ -3306,6 +3306,7 @@ dependencies = [
  "operit-host-native-storage",
  "operit-host-native-terminal",
  "operit-link",
+ "operit-util",
  "rmp-serde",
  "serde",
  "serde_json",
