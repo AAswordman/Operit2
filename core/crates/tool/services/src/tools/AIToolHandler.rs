@@ -287,6 +287,14 @@ impl AIToolHandler {
             .clone()
     }
 
+    /// Returns the stable per-runtime identity used to key owner-scoped registries.
+    ///
+    /// Cloned handlers share one identity; separately assembled runtimes never collide.
+    #[allow(non_snake_case)]
+    pub fn registryKey(&self) -> usize {
+        Arc::as_ptr(&self.inner) as usize
+    }
+
     /// Adds a tool lifecycle hook when a hook with the same id is not already registered.
     #[allow(non_snake_case)]
     pub fn addToolHook(&mut self, hook: Arc<dyn AIToolHook>) {

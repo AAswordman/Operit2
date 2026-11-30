@@ -151,11 +151,17 @@ pub fn bindApplicationChatHookBridges(
         runtime.clone(),
     );
     super::ToolPkgToolLifecycleBridge::ToolPkgToolLifecycleBridge::register(runtime.clone());
+    super::ToolPkgChatMessageHookBridge::ToolPkgChatMessageHookBridge::register(runtime.clone());
+    let handler = runtime.tool_handler();
     let manager = runtime.package_manager();
     manager.addToolPkgRuntimeChangeListener(Arc::new(move |activeContainers| {
         ToolPkgPromptHookBridge::syncToolPkgRegistrations(&lists, &activeContainers);
         super::ToolPkgSummaryHookBridge::ToolPkgSummaryHookBridge::syncToolPkgRegistrations(
             &summaryHooks,
+            &activeContainers,
+        );
+        super::ToolPkgChatMessageHookBridge::ToolPkgChatMessageHookBridge::syncToolPkgRegistrations(
+            &handler,
             &activeContainers,
         );
     }));
