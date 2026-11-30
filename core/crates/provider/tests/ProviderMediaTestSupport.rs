@@ -180,6 +180,17 @@ impl ProviderRuntimeSupport for TestRuntimeSupport {
         Err("test runtime does not expose API key pools".to_string())
     }
 
+    fn toolPkgProviderCredential(
+        &self,
+        _providerTypeId: &str,
+        _providerId: &str,
+        _endpoint: &str,
+    ) -> std::pin::Pin<
+        Box<dyn std::future::Future<Output = Result<Option<String>, String>> + Send + '_>,
+    > {
+        Box::pin(async { Ok(None) })
+    }
+
     /// Reports that no package AI provider is registered in the test runtime.
     fn hasToolPkgAiProvider(&self, _providerId: &str) -> bool {
         false

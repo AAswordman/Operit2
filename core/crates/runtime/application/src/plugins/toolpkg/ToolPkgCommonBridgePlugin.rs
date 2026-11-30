@@ -3,7 +3,6 @@ use std::sync::Arc;
 
 use operit_plugin_sdk::toolpkg::ToolPkgParser::ToolPkgContainerRuntime;
 
-use super::ToolPkgAiProviderRegistry::ToolPkgAiProviderRegistry;
 use super::ToolPkgAppLifecycleHookBridge::ToolPkgAppLifecycleHookBridge;
 use super::ToolPkgChatComposerSlotBridge::ToolPkgChatComposerSlotBridge;
 use super::ToolPkgChatInputHookBridge::ToolPkgChatInputHookBridge;
@@ -86,6 +85,5 @@ fn syncToolPkgRegistrations(
     ToolPkgChatRuntimeHookBridge::syncToolPkgRegistrations(activeContainers);
     ToolPkgInputMenuToggleBridge::syncToolPkgRegistrations(activeContainers);
     ToolPkgChatComposerSlotBridge::syncToolPkgRegistrations(activeContainers);
-    ToolPkgAiProviderRegistry::syncToolPkgRegistrations(activeContainers);
     ToolPkgHostEventHookBridge::syncToolPkgRegistrations(runtime, activeContainers);
 }

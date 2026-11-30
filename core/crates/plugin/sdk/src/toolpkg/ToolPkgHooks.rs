@@ -139,10 +139,11 @@ pub struct ToolPkgPromptHookRegistration {
 }
 
 /// Registration for one ToolPkg-backed AI provider.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 #[allow(non_snake_case)]
 pub struct ToolPkgAiProviderRegistration {
     pub containerPackageName: String,
+    pub containerVersion: String,
     pub providerId: String,
     pub displayName: String,
     pub description: String,
@@ -154,6 +155,10 @@ pub struct ToolPkgAiProviderRegistration {
     pub testConnectionFunctionSource: Option<String>,
     pub calculateInputTokensFunctionName: String,
     pub calculateInputTokensFunctionSource: Option<String>,
+    pub usageFunctionName: Option<String>,
+    pub usageFunctionSource: Option<String>,
+    pub checkinFunctionName: Option<String>,
+    pub checkinFunctionSource: Option<String>,
 }
 
 /// Registers a single creation initializer owned by one authenticated ToolPkg container.

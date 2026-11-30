@@ -64,6 +64,19 @@ class AppLocalizationsEn extends AppLocalizations {
   }
 
   @override
+  String get settingsModelProviderAccounts => 'Accounts';
+
+  @override
+  String get settingsModelProviderAccountsHint =>
+      'One key per account. Requests rotate over the enabled accounts.';
+
+  @override
+  String get settingsModelPoolStopUsing => 'Stop using this key';
+
+  @override
+  String get settingsModelPoolUseToo => 'Use this key too';
+
+  @override
   String terminalBuiltinMacSandbox(String interpreter) {
     return 'macOS sandbox $interpreter terminal';
   }
@@ -1715,20 +1728,9 @@ class AppLocalizationsEn extends AppLocalizations {
   }
 
   @override
-  String get settingsModelApiKeyPool => 'API key pool';
-
-  @override
-  String get settingsModelApiKeyPoolDescription =>
-      'Keep using a healthy key. Switch on authentication, quota, rate limit, or temporary failures; cooling keys are skipped.';
-
-  @override
   String settingsModelApiKeyPoolCount(int count) {
     return '$count keys';
   }
-
-  @override
-  String get settingsModelApiKeyPoolEmpty =>
-      'No keys yet. Add a key before enabling this pool.';
 
   @override
   String get settingsModelAddApiKey => 'Add key';
@@ -1741,9 +1743,6 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String get settingsModelApiKeyEnabled => 'Enable this key';
-
-  @override
-  String get settingsModelPoolAddSingle => 'Add current single key';
 
   @override
   String get settingsModelPoolPaste =>
@@ -1780,6 +1779,133 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String get settingsModelProviderType => 'Provider type';
+
+  @override
+  String get settingsModelProviderCategorySubscription => 'Subscriptions';
+
+  @override
+  String get settingsModelProviderCategoryPlugin => 'From plugins';
+
+  @override
+  String get settingsModelProviderCategoryPluginEmpty =>
+      'Install and enable a plugin that provides an AI provider.';
+
+  @override
+  String get settingsModelProviderCategoryVendor => 'Providers';
+
+  @override
+  String get settingsModelProviderCategoryRelay => 'Relays and aggregators';
+
+  @override
+  String get settingsModelProviderCategoryLocal => 'Local services';
+
+  @override
+  String get settingsModelProviderCategoryCustom => 'Custom endpoints';
+
+  @override
+  String get settingsModelProviderSearch => 'Search providers';
+
+  @override
+  String get settingsModelProviderSearchEmpty => 'No matching providers';
+
+  @override
+  String get settingsModelProviderAlreadyAdded => 'Already added';
+
+  @override
+  String settingsModelProviderAlreadyAddedTitle(Object provider) {
+    return '$provider is already added';
+  }
+
+  @override
+  String get settingsModelProviderAddAnotherAccount => 'Add another account';
+
+  @override
+  String settingsModelProviderAddAnotherAccountHint(Object provider) {
+    return 'The new key joins $provider\'s key pool and rotates with the existing accounts.';
+  }
+
+  @override
+  String get settingsModelProviderOpenExisting => 'Open existing provider';
+
+  @override
+  String get settingsModelProviderAddAccountKey => 'API key of another account';
+
+  @override
+  String settingsModelProviderUnavailable(Object provider) {
+    return 'Provider type $provider is unavailable because its ToolPkg is not active.';
+  }
+
+  @override
+  String get settingsModelProviderAuthMethodUnavailable =>
+      'The saved sign-in method is no longer available. Choose an available method and save the provider.';
+
+  @override
+  String get settingsModelProviderInvalidNumber => 'Enter a whole number.';
+
+  @override
+  String settingsModelProviderAuthTitle(Object provider) {
+    return 'Sign in to $provider';
+  }
+
+  @override
+  String get settingsModelProviderAuthStarting => 'Preparing sign-in…';
+
+  @override
+  String get settingsModelProviderAuthBrowserStep =>
+      'Open the authorization page, then paste the code returned by the provider.';
+
+  @override
+  String get settingsModelProviderAuthDeviceStep =>
+      'Open the verification page and enter the device code. Operit will wait for approval.';
+
+  @override
+  String get settingsModelProviderAuthPending => 'Waiting for authorization…';
+
+  @override
+  String get settingsModelProviderAuthPasteCode => 'Authorization code';
+
+  @override
+  String get settingsModelProviderAuthConfirm => 'Complete sign-in';
+
+  @override
+  String get settingsModelProviderAuthCopyCode => 'Copy device code';
+
+  @override
+  String get settingsModelProviderAuthCodeCopied => 'Device code copied';
+
+  @override
+  String get settingsModelProviderAuthExpired =>
+      'This authorization session expired.';
+
+  @override
+  String get settingsModelProviderAuthOpenFailed =>
+      'Could not open the authorization page.';
+
+  @override
+  String get settingsModelProviderAuthMethod => 'Sign-in method';
+
+  @override
+  String get settingsModelProviderAuthSignedIn => 'Signed in';
+
+  @override
+  String settingsModelProviderAuthSignedInAs(Object account) {
+    return 'Signed in as $account';
+  }
+
+  @override
+  String get settingsModelProviderAuthSignedOut => 'Not signed in';
+
+  @override
+  String get settingsModelProviderAuthSignIn => 'Sign in';
+
+  @override
+  String get settingsModelProviderAuthSignInAgain => 'Sign in again';
+
+  @override
+  String get settingsModelProviderAuthSignOut => 'Sign out';
+
+  @override
+  String get settingsModelProviderSaveAndSignIn => 'Save and sign in';
 
   @override
   String settingsModelProviderTypeOption(String name, String original) {
@@ -2210,6 +2336,18 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String get settingsModelCustomBadge => 'Custom';
+
+  @override
+  String get settingsModelFreeBadge => 'Free';
+
+  @override
+  String get settingsModelFreePlan =>
+      'Free: it doesn\'t use the plan\'s credits';
+
+  @override
+  String settingsModelCreditRate(String rate) {
+    return 'Costs $rate× credits a request';
+  }
 
   @override
   String settingsModelSyncUpToDate(int total) {
@@ -7655,6 +7793,72 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String get settingsQuotaProbeAll => 'Refresh all';
+
+  @override
+  String get settingsQuotaCheckinAll => 'Check in all';
+
+  @override
+  String settingsQuotaCheckinAllDone(Object count) {
+    return 'Pressed the check-in of $count provider(s)';
+  }
+
+  @override
+  String settingsQuotaRunsOut(String amount, String when) {
+    return '$amount expire $when';
+  }
+
+  @override
+  String settingsQuotaLeftAmount(String amount) {
+    return '$amount left';
+  }
+
+  @override
+  String get settingsQuotaAside =>
+      'Held apart from the plan: using it up doesn\'t stop the account';
+
+  @override
+  String get settingsQuotaCheckin => 'Check in';
+
+  @override
+  String get settingsQuotaCheckinAuto => 'Auto check-in';
+
+  @override
+  String get settingsQuotaCheckinNever => 'Not checked in yet';
+
+  @override
+  String get settingsQuotaCheckinClaimed => 'Checked in';
+
+  @override
+  String get settingsQuotaCheckinDone => 'Already checked in today';
+
+  @override
+  String get settingsQuotaCheckinIneligible =>
+      'This account can\'t take part in the check-in';
+
+  @override
+  String get settingsQuotaCheckinInactive => 'No check-in event right now';
+
+  @override
+  String get settingsQuotaCheckinCaptcha =>
+      'The vendor asks for a captcha: check in in its own app';
+
+  @override
+  String get settingsQuotaCheckinOwnApp =>
+      'Only the vendor\'s own app can press this check-in';
+
+  @override
+  String get settingsQuotaCheckinFailed =>
+      'No answer from the vendor; tried again later';
+
+  @override
+  String settingsQuotaCheckinCredit(Object credit) {
+    return '+$credit credits';
+  }
+
+  @override
+  String settingsQuotaCheckinStreak(Object count) {
+    return '$count-day streak';
+  }
 
   @override
   String get settingsQuotaProbeSingle => 'Refresh';

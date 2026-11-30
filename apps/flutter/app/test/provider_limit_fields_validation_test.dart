@@ -1,6 +1,8 @@
+import 'dart:io';
 import 'dart:typed_data';
 
 import 'package:flutter/material.dart';
+import 'package:flutter_svg/flutter_svg.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:operit2/core/bridge/OperitRuntimeBridge.dart';
 import 'package:operit2/core/link/CoreLinkCodec.dart';
@@ -13,15 +15,93 @@ import 'package:operit2/ui/features/settings/model/ModelSettingsPanel.dart';
 import 'package:operit2/ui/theme/OperitTheme.dart';
 
 void main() {
-  testWidgets('provider limit fields reject non-integer text and save integers', (
-    tester,
-  ) async {
+  testWidgets(
+    'a listed free model shows the Free badge and a rated one its rate',
+    (tester) async {
+      tester.view.devicePixelRatio = 1;
+      tester.view.physicalSize = const Size(1000, 1600);
+      addTearDown(tester.view.resetDevicePixelRatio);
+      addTearDown(tester.view.resetPhysicalSize);
+      final bridge = _ProviderLimitBridge()
+        ..listed = const core.ModelListedSpec(
+          pricing: null,
+          context: core.ModelContextSpec(maxContextTokens: 1_000_000),
+          capabilities: core.ModelCapabilities(
+            directImage: true,
+            directAudio: false,
+            directVideo: false,
+            toolCall: true,
+          ),
+          supportsStructuredTools: true,
+          maxOutputTokens: 64000,
+          thinking: core.ModelThinkingSpec(
+            supported: true,
+            toggle: true,
+            efforts: [core.ThinkingLevel.low, core.ThinkingLevel.high],
+            budget: null,
+          ),
+          creditRate: 0,
+        );
+      await tester.pumpWidget(
+        OperitTheme(
+          initialThemePreferenceSnapshot:
+              UserPreferencesManager.defaultThemePreferenceSnapshot,
+          initialThemeIsReady: false,
+          unconfiguredChildEnabled: true,
+          hostInteractionHostsEnabled: false,
+          child: Scaffold(
+            body: ModelSettingsPanel(
+              clients: GeneratedCoreProxyClients(bridge),
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Test Provider'));
+      await tester.pumpAndSettle();
+      expect(find.text('Free'), findsOneWidget);
+
+      await tester.pumpWidget(const SizedBox.shrink());
+      await tester.pumpAndSettle();
+      bridge.listed = core.ModelListedSpec.fromJson({
+        ...(bridge.listed as core.ModelListedSpec).toJson(),
+        'creditRate': 0.03,
+      });
+      await tester.pumpWidget(
+        OperitTheme(
+          initialThemePreferenceSnapshot:
+              UserPreferencesManager.defaultThemePreferenceSnapshot,
+          initialThemeIsReady: false,
+          unconfiguredChildEnabled: true,
+          hostInteractionHostsEnabled: false,
+          child: Scaffold(
+            body: ModelSettingsPanel(
+              clients: GeneratedCoreProxyClients(bridge),
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Test Provider'));
+      await tester.pumpAndSettle();
+      expect(find.text('Free'), findsNothing);
+      expect(find.text('0.03×'), findsOneWidget);
+    },
+  );
+
+  testWidgets('a plugin provider card shows its package logo', (tester) async {
     tester.view.devicePixelRatio = 1;
     tester.view.physicalSize = const Size(1000, 1600);
     addTearDown(tester.view.resetDevicePixelRatio);
     addTearDown(tester.view.resetPhysicalSize);
-    final bridge = _ProviderLimitBridge();
-    final panelKey = GlobalKey<ModelSettingsPanelState>();
+    final bridge = _ProviderLimitBridge()
+      ..providerTypeId = 'toolpkg:com.operit.workbuddy:workbuddy'
+      ..pluginPackageName = 'com.operit.workbuddy'
+      ..logoBytes = Uint8List.fromList(
+        File(
+          'C:/Users/Administrator/Desktop/workbuddy-plugin/source/resources/logo.svg',
+        ).readAsBytesSync(),
+      );
     await tester.pumpWidget(
       OperitTheme(
         initialThemePreferenceSnapshot:
@@ -30,80 +110,129 @@ void main() {
         unconfiguredChildEnabled: true,
         hostInteractionHostsEnabled: false,
         child: Scaffold(
-          body: ModelSettingsPanel(
-            key: panelKey,
-            clients: GeneratedCoreProxyClients(bridge),
-          ),
+          body: ModelSettingsPanel(clients: GeneratedCoreProxyClients(bridge)),
         ),
       ),
     );
     await tester.pumpAndSettle();
-    final l10n = AppLocalizations.of(panelKey.currentContext!)!;
-    await tester.tap(find.text('Test Provider'));
-    await tester.pumpAndSettle();
-    await tester.tap(find.byTooltip(l10n.settingsModelEditProvider));
-    await tester.pumpAndSettle();
-
-    final dialog = find.byType(AlertDialog);
-    expect(dialog, findsOneWidget);
-    await tester.tap(
-      find.descendant(of: dialog, matching: find.text(l10n.settingsAdvanced)),
-    );
-    await tester.pumpAndSettle();
-
-    final limitField = find.descendant(
-      of: dialog,
-      matching: find.widgetWithText(TextFormField, l10n.settingsModelRequestLimit),
-    );
-    final concurrentField = find.descendant(
-      of: dialog,
-      matching: find.widgetWithText(
-        TextFormField,
-        l10n.settingsModelMaxConcurrent,
-      ),
-    );
-    final saveButton = find.descendant(
-      of: dialog,
-      matching: find.text(l10n.save),
-    );
-
-    // Hardware-keyboard text must not reach int.parse in the save callback.
-    await tester.enterText(limitField, 'abc');
-    await tester.enterText(concurrentField, '1.5');
-    await tester.ensureVisible(saveButton);
-    await tester.tap(saveButton);
-    await tester.pump();
-    expect(tester.takeException(), isNull);
-    expect(bridge.savedProvider, isNull);
-    expect(dialog, findsOneWidget);
-    expect(tester.widget<TextFormField>(concurrentField).controller!.text, '1.5');
-
-    final testButton = find.descendant(
-      of: dialog,
-      matching: find.text(l10n.settingsModelPoolTest),
-    );
-    await tester.ensureVisible(testButton);
-    await tester.tap(testButton);
-    await tester.pump();
-    expect(bridge.keyTestCalls, 0);
-    await tester.pump(const Duration(seconds: 5));
-
-    // Valid integers still save normally.
-    await tester.enterText(limitField, '12');
-    await tester.enterText(concurrentField, '3');
-    await tester.ensureVisible(saveButton);
-    await tester.tap(saveButton);
-    await tester.pumpAndSettle();
-    expect(tester.takeException(), isNull);
-    expect(bridge.savedProvider, isNotNull);
-    expect(bridge.savedProvider!.requestLimitPerMinute, 12);
-    expect(bridge.savedProvider!.maxConcurrentRequests, 3);
+    expect(bridge.logoReads, ['com.operit.workbuddy']);
+    expect(find.byType(SvgPicture), findsWidgets);
   });
+
+  testWidgets(
+    'provider limit fields reject non-integer text and save integers',
+    (tester) async {
+      tester.view.devicePixelRatio = 1;
+      tester.view.physicalSize = const Size(1000, 1600);
+      addTearDown(tester.view.resetDevicePixelRatio);
+      addTearDown(tester.view.resetPhysicalSize);
+      final bridge = _ProviderLimitBridge();
+      final panelKey = GlobalKey<ModelSettingsPanelState>();
+      await tester.pumpWidget(
+        OperitTheme(
+          initialThemePreferenceSnapshot:
+              UserPreferencesManager.defaultThemePreferenceSnapshot,
+          initialThemeIsReady: false,
+          unconfiguredChildEnabled: true,
+          hostInteractionHostsEnabled: false,
+          child: Scaffold(
+            body: ModelSettingsPanel(
+              key: panelKey,
+              clients: GeneratedCoreProxyClients(bridge),
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      final l10n = AppLocalizations.of(panelKey.currentContext!)!;
+      await tester.tap(find.text('Test Provider'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.byTooltip(l10n.settingsModelEditProvider));
+      await tester.pumpAndSettle();
+
+      final dialog = find.byType(AlertDialog);
+      expect(dialog, findsOneWidget);
+      await tester.tap(
+        find.descendant(of: dialog, matching: find.text(l10n.settingsAdvanced)),
+      );
+      await tester.pumpAndSettle();
+
+      final limitField = find.descendant(
+        of: dialog,
+        matching: find.widgetWithText(
+          TextFormField,
+          l10n.settingsModelRequestLimit,
+        ),
+      );
+      final concurrentField = find.descendant(
+        of: dialog,
+        matching: find.widgetWithText(
+          TextFormField,
+          l10n.settingsModelMaxConcurrent,
+        ),
+      );
+      final saveButton = find.descendant(
+        of: dialog,
+        matching: find.text(l10n.save),
+      );
+
+      // Hardware-keyboard text must not reach int.parse in the save callback.
+      await tester.enterText(limitField, 'abc');
+      await tester.enterText(concurrentField, '1.5');
+      await tester.ensureVisible(saveButton);
+      await tester.tap(saveButton);
+      await tester.pump();
+      expect(tester.takeException(), isNull);
+      expect(bridge.savedProvider, isNull);
+      expect(dialog, findsOneWidget);
+      expect(
+        find.text(l10n.settingsModelProviderInvalidNumber),
+        findsNWidgets(2),
+      );
+      expect(
+        tester.widget<TextFormField>(concurrentField).controller!.text,
+        '1.5',
+      );
+
+      final testButton = find.descendant(
+        of: dialog,
+        matching: find.text(l10n.settingsModelPoolTest),
+      );
+      await tester.ensureVisible(testButton);
+      await tester.tap(testButton);
+      await tester.pump();
+      expect(bridge.keyTestCalls, 0);
+      await tester.pump(const Duration(seconds: 5));
+
+      // A valid draft reaches Core with integer fields and can also be saved.
+      await tester.enterText(limitField, '12');
+      await tester.enterText(concurrentField, '3');
+      await tester.ensureVisible(testButton);
+      await tester.tap(testButton);
+      await tester.pumpAndSettle();
+      expect(bridge.keyTestCalls, 1);
+      expect(bridge.testedProvider!.requestLimitPerMinute, 12);
+      expect(bridge.testedProvider!.maxConcurrentRequests, 3);
+      await tester.ensureVisible(saveButton);
+      await tester.tap(saveButton);
+      await tester.pumpAndSettle();
+      expect(tester.takeException(), isNull);
+      expect(bridge.savedProvider, isNotNull);
+      expect(bridge.savedProvider!.requestLimitPerMinute, 12);
+      expect(bridge.savedProvider!.maxConcurrentRequests, 3);
+    },
+  );
 }
 
 class _ProviderLimitBridge extends OperitRuntimeBridge {
   core.ProviderProfile? savedProvider;
+  core.ProviderProfile? testedProvider;
   int keyTestCalls = 0;
+  core.ModelListedSpec? listed;
+  String providerTypeId = 'OPENAI';
+  String? pluginPackageName;
+  final logoReads = <String>[];
+  Uint8List? logoBytes;
 
   static const binding = core.FunctionModelBinding(
     providerId: 'test-provider',
@@ -142,6 +271,7 @@ class _ProviderLimitBridge extends OperitRuntimeBridge {
 
   core.ModelProfile get model => core.ModelProfile(
     id: binding.modelId,
+    custom: false,
     pricingOverride: null,
     contextOverride: contextSpec,
     capabilitiesOverride: core.ModelCapabilityOverrides(
@@ -155,7 +285,7 @@ class _ProviderLimitBridge extends OperitRuntimeBridge {
       supportsStructuredTools: requestSettings.supportsStructuredTools,
       enableClaude1HPromptCache: requestSettings.enableClaude1HPromptCache,
     ),
-    listed: null,
+    listed: listed,
     thinkingOverride: null,
     thinkingLevel: null,
     parameters: const [],
@@ -166,16 +296,26 @@ class _ProviderLimitBridge extends OperitRuntimeBridge {
   core.ProviderProfile get provider => core.ProviderProfile(
     id: binding.providerId,
     name: 'Test Provider',
-    providerTypeId: 'OPENAI',
-    providerType: core.ApiProviderType.openai,
+    providerTypeId: providerTypeId,
+    providerType: pluginPackageName == null
+        ? core.ApiProviderType.openai
+        : core.ApiProviderType.other,
+    authMethodId: null,
     endpoint: 'https://example.com/v1',
     apiKey: '',
     useMultipleApiKeys: true,
-    apiKeyPool: const [core.ApiKeyInfo(
-      id: 'key-1', key: 'fake-key', name: 'test', isEnabled: true,
-      availabilityStatus: core.ApiKeyAvailabilityStatus.untested,
-      usageCount: 0, lastUsed: 0, errorCount: 0,
-    )],
+    apiKeyPool: const [
+      core.ApiKeyInfo(
+        id: 'key-1',
+        key: 'fake-key',
+        name: 'test',
+        isEnabled: true,
+        availabilityStatus: core.ApiKeyAvailabilityStatus.untested,
+        usageCount: 0,
+        lastUsed: 0,
+        errorCount: 0,
+      ),
+    ],
     currentKeyIndex: 0,
     keyRotationMode: 'ROUND_ROBIN',
     customHeaders: '{}',
@@ -219,10 +359,35 @@ class _ProviderLimitBridge extends OperitRuntimeBridge {
   @override
   Future<Uint8List> callBytes(CoreCallRequest request) async {
     final Object? result;
+    if (request.methodName == 'readToolPkgLogoBytes') {
+      logoReads.add((request.args as Map)['packageName'] as String);
+      return encodeCoreLink(<Object?>[
+        0,
+        <String, Object?>{
+          'resourceKey': 'package_logo',
+          'mimeType': 'image/svg+xml',
+          'fileName': 'logo.svg',
+          'bytes':
+              logoBytes ??
+              Uint8List.fromList(
+                '<svg xmlns="http://www.w3.org/2000/svg" width="8" height="8">'
+                        '<rect width="8" height="8" fill="#0EC7A8"/></svg>'
+                    .codeUnits,
+              ),
+        },
+      ]);
+    }
     switch (request.methodName) {
-      case 'testProviderApiKey':
+      case 'test_provider_api_key':
+        expect(request.target, 'core/application');
         keyTestCalls++;
-        throw StateError('Invalid limits must not trigger a key test');
+        final args = request.args as Map;
+        testedProvider = core.ProviderProfile.fromJson(
+          args['provider'] as Map<String, Object?>,
+        );
+        result = testedProvider!.apiKeyPool
+            .singleWhere((entry) => entry.id == args['key_id'])
+            .toJson();
       case 'getModelBindingForFunction':
         result = binding.toJson();
       case 'getProviderProfiles':
@@ -274,10 +439,23 @@ class _ProviderLimitBridge extends OperitRuntimeBridge {
       case 'getSelectedSttConfigId':
         result = '';
       case 'getProviderCatalogEntries':
+        expect(request.target, 'core/application');
         result = [
-          const core.ProviderCatalogEntry(
-            providerTypeId: 'OPENAI',
+          core.ProviderCatalogEntry(
+            providerTypeId: providerTypeId,
             displayName: 'OpenAI',
+            category: 'vendor',
+            displayNames: const {
+              'en': 'OpenAI',
+              'zh': 'OpenAI',
+              'fr': 'OpenAI',
+            },
+            logoAsset: pluginPackageName == null
+                ? 'assets/model_logos/OPENAI.svg'
+                : null,
+            logoColored: false,
+            pluginPackageName: pluginPackageName,
+            authMethods: const [],
             defaultEndpoint: 'https://api.openai.com/v1',
             endpointOptions: [],
             operations: [],

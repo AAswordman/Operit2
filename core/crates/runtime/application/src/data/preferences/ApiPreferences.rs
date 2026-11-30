@@ -199,6 +199,16 @@ impl ApiPreferences {
             ApiProviderType::PPINFRA.name(),
             ApiProviderType::NOVITA.name(),
             ApiProviderType::MINIMAX.name(),
+            ApiProviderType::STEPFUN.name(),
+            ApiProviderType::LONGCAT.name(),
+            ApiProviderType::TENCENT_CLOUD.name(),
+            ApiProviderType::HUAWEICLOUD.name(),
+            ApiProviderType::QWEN_TOKEN_PLAN.name(),
+            ApiProviderType::BAILIAN_TOKEN_PLAN.name(),
+            ApiProviderType::ALIBABA_TOKEN_PLAN.name(),
+            ApiProviderType::QWEN_CLOUD.name(),
+            ApiProviderType::GROQ.name(),
+            ApiProviderType::OLLAMA_CLOUD.name(),
             ApiProviderType::OTHER.name(),
         ];
         providerNames.sort_by_key(|name| std::cmp::Reverse(name.len()));

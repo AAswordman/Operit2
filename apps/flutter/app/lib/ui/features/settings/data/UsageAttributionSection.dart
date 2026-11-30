@@ -44,14 +44,16 @@ class _UsageAttributionSectionState extends State<UsageAttributionSection> {
     final text = Theme.of(context).textTheme;
 
     return BentoSurfaceCard(
-      padding: const EdgeInsets.all(16),
-      radius: 18,
+      width: double.infinity,
+      padding: const EdgeInsets.all(12),
+      radius: 14,
       accent: colors.secondary,
       hoverable: false,
       child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
+        crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
           BentoSegmentedControl<UsageAttributionTab>(
+            compact: true,
             selected: _tab,
             onSelected: (tab) => setState(() => _tab = tab),
             options: [
@@ -69,7 +71,7 @@ class _UsageAttributionSectionState extends State<UsageAttributionSection> {
                 ),
             ],
           ),
-          const SizedBox(height: 14),
+          const SizedBox(height: 10),
           AnimatedSwitcher(
             duration: const Duration(milliseconds: 200),
             switchInCurve: Curves.easeOutCubic,
@@ -137,7 +139,7 @@ class _UsageAttributionSectionState extends State<UsageAttributionSection> {
                 leading: ProviderLogo(
                   providerTypeId: group.providerTypeId,
                   fallbackName: group.title,
-                  size: 30,
+                  size: 24,
                 ),
                 title: group.title,
                 subtitle:
@@ -325,10 +327,11 @@ class _UsageAttributionSectionState extends State<UsageAttributionSection> {
         else
           for (final record in shown)
             Padding(
-              padding: const EdgeInsets.only(bottom: 8),
+              padding: const EdgeInsets.only(bottom: 6),
               child: BentoSurfaceCard(
-                padding: const EdgeInsets.all(12),
-                radius: 13,
+                width: double.infinity,
+                padding: const EdgeInsets.all(10),
+                radius: 12,
                 onTap: () => _showRequestDetail(context, l10n, record),
                 child: _buildLogRowContent(context, l10n, text, colors, record),
               ),
@@ -527,19 +530,19 @@ class _UsageAttributionSectionState extends State<UsageAttributionSection> {
   Widget _badgeIcon(BuildContext context, IconData icon) {
     final colors = Theme.of(context).colorScheme;
     return Container(
-      width: 30,
-      height: 30,
+      width: 24,
+      height: 24,
       decoration: BoxDecoration(
         color: colors.primaryContainer.withValues(alpha: 0.55),
-        borderRadius: BorderRadius.circular(8),
+        borderRadius: BorderRadius.circular(7),
       ),
-      child: Icon(icon, size: 17, color: colors.onPrimaryContainer),
+      child: Icon(icon, size: 14, color: colors.onPrimaryContainer),
     );
   }
 
   Widget _emptyPlaceholder(BuildContext context, String label) {
     return Padding(
-      padding: const EdgeInsets.symmetric(vertical: 24),
+      padding: const EdgeInsets.symmetric(vertical: 20),
       child: Center(
         child: Text(
           label,
@@ -585,10 +588,11 @@ class _UsageAttributionSectionState extends State<UsageAttributionSection> {
     ];
 
     return Padding(
-      padding: const EdgeInsets.only(bottom: 10),
+      padding: const EdgeInsets.only(bottom: 8),
       child: BentoSurfaceCard(
-        padding: const EdgeInsets.all(12),
-        radius: 14,
+        width: double.infinity,
+        padding: const EdgeInsets.all(10),
+        radius: 12,
         accent: colors.primary,
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
@@ -596,14 +600,16 @@ class _UsageAttributionSectionState extends State<UsageAttributionSection> {
             Row(
               children: [
                 leading,
-                const SizedBox(width: 10),
+                const SizedBox(width: 8),
                 Expanded(
                   child: Column(
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
                       Text(
                         title,
-                        style: text.bodyMedium?.copyWith(
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: text.labelLarge?.copyWith(
                           fontWeight: FontWeight.w600,
                         ),
                       ),
@@ -618,28 +624,34 @@ class _UsageAttributionSectionState extends State<UsageAttributionSection> {
                     ],
                   ),
                 ),
-                if (!compact) ...[
-                  const SizedBox(width: 8),
-                  Column(
-                    crossAxisAlignment: CrossAxisAlignment.end,
-                    children: metrics,
-                  ),
-                ],
+                const SizedBox(width: 8),
+                Column(
+                  crossAxisAlignment: CrossAxisAlignment.end,
+                  children: [
+                    Text(
+                      '${formatCompactTokenCount(group.totalTokens)} tok',
+                      style: tabularTextStyle(
+                        text.labelLarge?.copyWith(fontWeight: FontWeight.w700),
+                      ),
+                    ),
+                    Text(
+                      '${(share * 100).toStringAsFixed(1)}%',
+                      style: tabularTextStyle(
+                        text.labelSmall?.copyWith(
+                          color: colors.primary,
+                          fontWeight: FontWeight.w700,
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
               ],
             ),
-            if (compact) ...[
-              const SizedBox(height: 6),
-              Wrap(
-                spacing: 8,
-                crossAxisAlignment: WrapCrossAlignment.center,
-                children: metrics,
-              ),
-            ],
-            const SizedBox(height: 8),
+            const SizedBox(height: 6),
             BentoAnimatedProgressBar(
               value: share.clamp(0.0, 1.0),
               color: colors.primary,
-              height: 6,
+              height: 4.5,
             ),
             if (group.avgSpeedTokPerSec != null ||
                 group.medianTtftMs != null ||

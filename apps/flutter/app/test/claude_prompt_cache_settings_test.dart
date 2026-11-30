@@ -168,6 +168,7 @@ class _ClaudeSettingsBridge extends OperitRuntimeBridge {
         ? 'ANTHROPIC_GENERIC'
         : 'OPENAI',
     providerType: providerType,
+    authMethodId: null,
     endpoint: 'https://example.com/v1',
     apiKey: '',
     useMultipleApiKeys: false,
@@ -220,6 +221,8 @@ class _ClaudeSettingsBridge extends OperitRuntimeBridge {
         result = binding.toJson();
       case 'getProviderProfiles':
         result = [provider.toJson()];
+      case 'getProviderCatalogEntries':
+        result = <Object?>[];
       case 'getAllModelSummaries':
         result = [
           core.ProviderModelSummary(

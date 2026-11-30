@@ -615,11 +615,12 @@ class _UsageTimelineState extends State<UsageTimeline> {
     }) {
       return BentoSurfaceCard(
         key: ValueKey('usage-timeline-${data.metric.name}-card'),
-        padding: const EdgeInsets.all(14),
-        radius: 16,
+        width: double.infinity,
+        padding: const EdgeInsets.all(11),
+        radius: 14,
         accent: accent,
         child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
+          crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
             Row(
               crossAxisAlignment: CrossAxisAlignment.start,
@@ -630,16 +631,16 @@ class _UsageTimelineState extends State<UsageTimeline> {
                     children: [
                       Text(
                         title,
-                        style: Theme.of(context).textTheme.labelLarge?.copyWith(
+                        style: Theme.of(context).textTheme.labelMedium?.copyWith(
                           color: colors.onSurfaceVariant,
                           fontWeight: FontWeight.w600,
                         ),
                       ),
-                      const SizedBox(height: 4),
+                      const SizedBox(height: 2),
                       Text(
                         summary,
                         style: tabularTextStyle(
-                          Theme.of(context).textTheme.titleLarge?.copyWith(
+                          Theme.of(context).textTheme.titleMedium?.copyWith(
                             fontWeight: FontWeight.w700,
                             letterSpacing: -0.3,
                           ),
@@ -651,21 +652,21 @@ class _UsageTimelineState extends State<UsageTimeline> {
                 ?trailing,
               ],
             ),
-            const SizedBox(height: 4),
+            const SizedBox(height: 2),
             Text(
               hint,
               style: tabularTextStyle(
                 Theme.of(
                   context,
-                ).textTheme.bodySmall?.copyWith(color: colors.onSurfaceVariant),
+                ).textTheme.labelSmall?.copyWith(color: colors.onSurfaceVariant),
               ),
             ),
-            const SizedBox(height: 8),
+            const SizedBox(height: 6),
             _buildPlot(
               context,
               data,
               data.series,
-              height: 220,
+              height: 165,
               plotKey: 'usage-timeline-${data.metric.name}-plot',
             ),
             AnimatedSwitcher(
@@ -839,8 +840,8 @@ class _UsageTimelineState extends State<UsageTimeline> {
             ? (constraints.maxWidth - 12) / 2
             : constraints.maxWidth;
         return Wrap(
-          spacing: 12,
-          runSpacing: 12,
+          spacing: 10,
+          runSpacing: 10,
           children: [
             SizedBox(width: width, child: spending),
             SizedBox(width: width, child: caching),
@@ -857,7 +858,7 @@ class _UsageTimelineState extends State<UsageTimeline> {
     BuildContext context,
     UsageTimelineData data,
     List<UsageTimelineSeries> visible, {
-    double height = 260,
+    double height = 200,
     String plotKey = 'usage-timeline-plot',
   }) {
     return LayoutBuilder(
@@ -1066,12 +1067,13 @@ class _UsageTimelineState extends State<UsageTimeline> {
     );
 
     return BentoSurfaceCard(
-      padding: const EdgeInsets.all(18),
-      radius: 18,
+      width: double.infinity,
+      padding: const EdgeInsets.all(12),
+      radius: 14,
       accent: colors.primary,
       hoverable: false,
       child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
+        crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
           LayoutBuilder(
             builder: (context, constraints) {
@@ -1081,14 +1083,14 @@ class _UsageTimelineState extends State<UsageTimeline> {
                 children: [
                   Text(
                     l10n.settingsDataTimelineTitle,
-                    style: text.titleMedium?.copyWith(
+                    style: text.titleSmall?.copyWith(
                       fontWeight: FontWeight.w700,
                     ),
                   ),
-                  const SizedBox(height: 4),
+                  const SizedBox(height: 2),
                   Text(
                     l10n.settingsDataTimelineHint,
-                    style: text.bodySmall?.copyWith(
+                    style: text.labelSmall?.copyWith(
                       color: colors.onSurfaceVariant,
                     ),
                   ),
@@ -1099,7 +1101,7 @@ class _UsageTimelineState extends State<UsageTimeline> {
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
                     Expanded(child: titleBlock),
-                    const SizedBox(width: 12),
+                    const SizedBox(width: 10),
                     presetControl,
                   ],
                 );
@@ -1108,76 +1110,74 @@ class _UsageTimelineState extends State<UsageTimeline> {
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
                   titleBlock,
-                  const SizedBox(height: 12),
+                  const SizedBox(height: 8),
                   presetControl,
                 ],
               );
             },
           ),
-          const SizedBox(height: 14),
+          const SizedBox(height: 10),
           Wrap(
             crossAxisAlignment: WrapCrossAlignment.center,
-            spacing: 10,
-            runSpacing: 8,
+            spacing: 8,
+            runSpacing: 6,
             children: [
               Container(
                 padding: const EdgeInsets.symmetric(
-                  horizontal: 10,
-                  vertical: 2,
+                  horizontal: 8,
+                  vertical: 1,
                 ),
                 decoration: BoxDecoration(
                   color: colors.surfaceContainerHighest.withValues(alpha: 0.45),
-                  borderRadius: BorderRadius.circular(10),
+                  borderRadius: BorderRadius.circular(8),
                   border: Border.all(
                     color: colors.outlineVariant.withValues(alpha: 0.32),
                   ),
                 ),
-                child: IntrinsicWidth(
-                  child: DropdownButtonHideUnderline(
-                    child: DropdownButton<UsageTimelineMetric>(
-                      key: const ValueKey('usage-timeline-metric'),
-                      value: _metric,
-                      isExpanded: true,
-                      itemHeight: null,
-                      items: [
-                        for (final metric in UsageTimelineMetric.values.where(
-                          (metric) =>
-                              !metric.isMoney &&
-                              metric != UsageTimelineMetric.averageInput &&
-                              metric != UsageTimelineMetric.cacheRate &&
-                              metric != UsageTimelineMetric.speed,
-                        ))
-                          DropdownMenuItem(
-                            value: metric,
-                            child: Text(_metricLabel(l10n, metric)),
-                          ),
-                      ],
-                      onChanged: (metric) {
-                        if (metric == null) return;
-                        setState(() {
-                          _metric = metric;
-                          _cachedData = null;
-                          _cachedSpend = null;
-                          _cachedRate = null;
-                          _cachedAverageInput = null;
-                          _cachedSavings = null;
-                          _cachedSpeed = null;
-                          _insightRecords = null;
-                          _insightCurrencies = null;
-                        });
-                      },
-                    ),
+                child: DropdownButtonHideUnderline(
+                  child: DropdownButton<UsageTimelineMetric>(
+                    key: const ValueKey('usage-timeline-metric'),
+                    value: _metric,
+                    isDense: true,
+                    style: text.labelMedium,
+                    items: [
+                      for (final metric in UsageTimelineMetric.values.where(
+                        (metric) =>
+                            !metric.isMoney &&
+                            metric != UsageTimelineMetric.averageInput &&
+                            metric != UsageTimelineMetric.cacheRate &&
+                            metric != UsageTimelineMetric.speed,
+                      ))
+                        DropdownMenuItem(
+                          value: metric,
+                          child: Text(_metricLabel(l10n, metric)),
+                        ),
+                    ],
+                    onChanged: (metric) {
+                      if (metric == null) return;
+                      setState(() {
+                        _metric = metric;
+                        _cachedData = null;
+                        _cachedSpend = null;
+                        _cachedRate = null;
+                        _cachedAverageInput = null;
+                        _cachedSavings = null;
+                        _cachedSpeed = null;
+                        _insightRecords = null;
+                        _insightCurrencies = null;
+                      });
+                    },
                   ),
                 ),
               ),
               Container(
                 padding: const EdgeInsets.symmetric(
-                  horizontal: 10,
-                  vertical: 5,
+                  horizontal: 8,
+                  vertical: 4,
                 ),
                 decoration: BoxDecoration(
                   color: colors.primary.withValues(alpha: 0.10),
-                  borderRadius: BorderRadius.circular(10),
+                  borderRadius: BorderRadius.circular(8),
                   border: Border.all(
                     color: colors.primary.withValues(alpha: 0.24),
                   ),
@@ -1185,7 +1185,7 @@ class _UsageTimelineState extends State<UsageTimeline> {
                 child: Text(
                   '${_number(total)} · $bucketLabel',
                   style: tabularTextStyle(
-                    text.labelMedium?.copyWith(
+                    text.labelSmall?.copyWith(
                       color: colors.primary,
                       fontWeight: FontWeight.w700,
                     ),
@@ -1195,31 +1195,37 @@ class _UsageTimelineState extends State<UsageTimeline> {
               Text(
                 '${_dateTime(_start, seconds: data.bucketMs < _minuteMs)} — ${_dateTime(_end, seconds: data.bucketMs < _minuteMs)}',
                 style: tabularTextStyle(
-                  text.bodySmall?.copyWith(color: colors.onSurfaceVariant),
+                  text.labelSmall?.copyWith(color: colors.onSurfaceVariant),
                 ),
               ),
             ],
           ),
-          const SizedBox(height: 12),
+          const SizedBox(height: 8),
           _buildPlot(context, data, visible),
           const SizedBox(height: 4),
           Wrap(
             crossAxisAlignment: WrapCrossAlignment.center,
-            spacing: 8,
+            spacing: 6,
             runSpacing: 6,
             children: [
               Container(
                 padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 2),
                 decoration: BoxDecoration(
                   color: colors.surfaceContainerHighest.withValues(alpha: 0.36),
-                  borderRadius: BorderRadius.circular(11),
+                  borderRadius: BorderRadius.circular(9),
                   border: Border.all(
                     color: colors.outlineVariant.withValues(alpha: 0.25),
                   ),
                 ),
                 child: IconButtonTheme(
                   data: const IconButtonThemeData(
-                    style: ButtonStyle(visualDensity: VisualDensity.compact),
+                    style: ButtonStyle(
+                      visualDensity: VisualDensity.compact,
+                      tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                      minimumSize: WidgetStatePropertyAll(Size(28, 28)),
+                      fixedSize: WidgetStatePropertyAll(Size(28, 28)),
+                      padding: WidgetStatePropertyAll(EdgeInsets.zero),
+                    ),
                   ),
                   child: Row(
                     mainAxisSize: MainAxisSize.min,
@@ -1227,32 +1233,33 @@ class _UsageTimelineState extends State<UsageTimeline> {
                       IconButton(
                         tooltip: l10n.settingsDataTimelineEarlier,
                         onPressed: _start <= _lower ? null : () => _pan(-1),
-                        icon: const Icon(Icons.chevron_left, size: 18),
+                        icon: const Icon(Icons.chevron_left, size: 16),
                       ),
                       IconButton(
                         tooltip: l10n.zoomIn,
                         onPressed: _end - _start <= 5 * _minuteMs
                             ? null
                             : () => _zoom(0.5),
-                        icon: const Icon(Icons.zoom_in, size: 18),
+                        icon: const Icon(Icons.zoom_in, size: 16),
                       ),
                       IconButton(
                         tooltip: l10n.zoomOut,
                         onPressed: _end - _start >= _upper - _lower
                             ? null
                             : () => _zoom(2),
-                        icon: const Icon(Icons.zoom_out, size: 18),
+                        icon: const Icon(Icons.zoom_out, size: 16),
                       ),
                       IconButton(
                         tooltip: l10n.settingsDataTimelineLater,
                         onPressed: _end >= _upper ? null : () => _pan(1),
-                        icon: const Icon(Icons.chevron_right, size: 18),
+                        icon: const Icon(Icons.chevron_right, size: 16),
                       ),
                     ],
                   ),
                 ),
               ),
               BentoInteractivePill(
+                compact: true,
                 icon: Icons.update,
                 label: l10n.settingsDataTimelineRecent,
                 onTap: () => setState(() {
@@ -1348,14 +1355,14 @@ class _UsageTimelineState extends State<UsageTimeline> {
                 : const SizedBox.shrink(),
           ),
           Wrap(
-            spacing: 8,
-            runSpacing: 8,
+            spacing: 6,
+            runSpacing: 6,
             children: [
               for (var index = 0; index < data.series.length; index++)
                 _buildSeriesTogglePill(context, data.series[index], colors),
             ],
           ),
-          const SizedBox(height: 20),
+          const SizedBox(height: 12),
           _buildInsights(context),
         ],
       ),
@@ -1371,9 +1378,13 @@ class _UsageTimelineState extends State<UsageTimeline> {
     final selected = !_hidden.contains(series.key);
     final color = _colorFor(series, colors);
     return FilterChip(
+      visualDensity: VisualDensity.compact,
+      materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
+      padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 1),
+      labelPadding: const EdgeInsets.symmetric(horizontal: 4),
       avatar: Container(
-        width: 8,
-        height: 8,
+        width: 7,
+        height: 7,
         decoration: BoxDecoration(
           shape: BoxShape.circle,
           color: selected ? color : colors.onSurfaceVariant.withValues(alpha: 0.45),
@@ -1382,7 +1393,7 @@ class _UsageTimelineState extends State<UsageTimeline> {
       label: Text(
         '${series.label} · ${_number(series.total)}',
         style: tabularTextStyle(
-          text.labelMedium?.copyWith(
+          text.labelSmall?.copyWith(
             color: selected ? colors.onSurface : colors.onSurfaceVariant,
             fontWeight: selected ? FontWeight.w600 : FontWeight.w500,
           ),
@@ -1397,7 +1408,7 @@ class _UsageTimelineState extends State<UsageTimeline> {
             ? color.withValues(alpha: 0.42)
             : colors.outlineVariant.withValues(alpha: 0.25),
       ),
-      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
+      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
       onSelected: (next) => setState(() {
         _cachedSpend = null;
         _cachedRate = null;

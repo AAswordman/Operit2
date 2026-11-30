@@ -167,6 +167,62 @@
     }
 
     root.__operitExpose('__operitSnapshotJsonObject', snapshotJsonObject);
+
+    // OkHttp3 owns a separate streaming transport. Ordinary tool calls keep their
+    // final-result-only contract and never enter this callback registry.
+    var httpStreamCallbacks = Object.create(null);
+    var httpStreamErrors = Object.create(null);
+    function httpStreamCallbackKey(callId, streamId) {
+        return String(callId) + '\\u0000' + String(streamId);
+    }
+    function registerHttpStreamCallback(callId, streamId, callback) {
+        if (typeof callback !== 'function') throw new TypeError('HTTP stream callback must be a function');
+        var key = httpStreamCallbackKey(callId, streamId);
+        var state = root.__operitGetCallState(String(callId));
+        if (!state || state.completed) throw new Error('HTTP stream owner is no longer active');
+        var registration = { callback: callback, cleanup: null };
+        registration.cleanup = function() {
+            if (httpStreamCallbacks[key] === registration) delete httpStreamCallbacks[key];
+            delete httpStreamErrors[key];
+        };
+        httpStreamCallbacks[key] = registration;
+        state.cleanupCallbacks.add(registration.cleanup);
+    }
+    function unregisterHttpStreamCallback(callId, streamId) {
+        var key = httpStreamCallbackKey(callId, streamId);
+        var registration = httpStreamCallbacks[key];
+        if (registration) {
+            var state = root.__operitGetCallState(String(callId));
+            if (state && state.cleanupCallbacks) state.cleanupCallbacks.delete(registration.cleanup);
+            registration.cleanup();
+        }
+        delete httpStreamErrors[key];
+    }
+    function takeHttpStreamError(callId, streamId) {
+        var key = httpStreamCallbackKey(callId, streamId);
+        var error = httpStreamErrors[key];
+        delete httpStreamErrors[key];
+        return error;
+    }
+    function dispatchHttpStreamEvent(callId, streamId, event) {
+        var key = httpStreamCallbackKey(callId, streamId);
+        var registration = httpStreamCallbacks[key];
+        if (!registration || httpStreamErrors[key] !== undefined) return;
+        var previousCallId = root.__operitCurrentCallId;
+        if (!root.__operitActivateCall(String(callId))) return;
+        try {
+            registration.callback(event);
+        } catch (error) {
+            httpStreamErrors[key] = asString(error);
+        } finally {
+            root.__operitRestoreCallContext(root.__operitRestoreLiveCallId(previousCallId, String(callId)));
+        }
+    }
+    root.__operitExpose('__operitRegisterHttpStreamCallback', registerHttpStreamCallback);
+    root.__operitExpose('__operitUnregisterHttpStreamCallback', unregisterHttpStreamCallback);
+    root.__operitExpose('__operitTakeHttpStreamError', takeHttpStreamError);
+    root.__operitExpose('__operitDispatchHttpStreamEvent', dispatchHttpStreamEvent);
+
     var deviceInvocationSequence = 0;
 
     /** Executes an explicit-device request without placing routing metadata in tool parameters. */

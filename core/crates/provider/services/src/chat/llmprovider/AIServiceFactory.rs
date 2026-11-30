@@ -271,6 +271,16 @@ impl AIServiceFactory {
         let config = request.config;
         let provider_type_id = request.provider_type_id.trim().to_string();
 
+        let dynamic_provider_type = ApiProviderType::isToolPkgProviderTypeId(&provider_type_id);
+        if dynamic_provider_type != request.tool_pkg_provider_registered {
+            return Err(AiServiceError::ProviderNotImplemented(
+                if dynamic_provider_type {
+                    format!("inactive ToolPkg provider: {provider_type_id}")
+                } else {
+                    "ToolPkg provider requires a stable toolpkg: provider type id".to_string()
+                },
+            ));
+        }
         if request.tool_pkg_provider_registered {
             return Ok(ProviderServiceSpec {
                 kind: ProviderServiceKind::ToolPkgJsAiProviderService,
@@ -407,6 +417,16 @@ impl AIServiceFactory {
             | ApiProviderType::PPINFRA
             | ApiProviderType::NOVITA
             | ApiProviderType::MINIMAX
+            | ApiProviderType::STEPFUN
+            | ApiProviderType::LONGCAT
+            | ApiProviderType::TENCENT_CLOUD
+            | ApiProviderType::HUAWEICLOUD
+            | ApiProviderType::QWEN_TOKEN_PLAN
+            | ApiProviderType::BAILIAN_TOKEN_PLAN
+            | ApiProviderType::ALIBABA_TOKEN_PLAN
+            | ApiProviderType::QWEN_CLOUD
+            | ApiProviderType::GROQ
+            | ApiProviderType::OLLAMA_CLOUD
             | ApiProviderType::OTHER => Self::open_ai_provider(
                 api_endpoint,
                 api_key_provider,

@@ -1,4 +1,4 @@
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::Arc;
 
 use serde::de::DeserializeOwned;
@@ -291,11 +291,31 @@ fn parseCapturedRegistration(
             toolPkgId,
         )?,
     };
+    validateUniqueAiProviderIds(&registration.aiProviders)?;
+    if !registration.aiProviders.is_empty()
+        && (toolPkgId.trim().is_empty()
+            || toolPkgId.trim() != toolPkgId
+            || toolPkgId.contains(':'))
+    {
+        return Err("AI provider container package identity is invalid for the toolpkg: namespace".to_string());
+    }
     if registration.chatLifecycleHooks.len() > 1 {
         return Err(format!("Duplicate chat lifecycle hook owner: {toolPkgId}"));
     }
     validateEmbeddedRoutes(&registration, toolPkgId)?;
     Ok(registration)
+}
+
+/// Rejects local provider identifiers that collide after canonicalization.
+#[allow(non_snake_case)]
+fn validateUniqueAiProviderIds(providers: &[ToolPkgRegisteredAiProvider]) -> Result<(), String> {
+    let mut ids = BTreeSet::new();
+    for provider in providers {
+        if !ids.insert(provider.id.trim().to_lowercase()) {
+            return Err(format!("Duplicate ai provider id: {}", provider.id.trim()));
+        }
+    }
+    Ok(())
 }
 
 /// Requires embedded surfaces to reference exactly one package-owned Compose DSL route in the captured registration.
@@ -639,6 +659,10 @@ impl ValidateToolPkgRegistration for ToolPkgRegisteredAiProvider {
     /// Validates all required handler functions of a ToolPkg AI provider.
     fn validate(&self, registryName: &str, index: usize) -> Result<(), String> {
         requireNotBlank(&self.id, "id", registryName, index)?;
+        if self.id.contains(':') {
+            return Err(format!("{registryName}[{index}].id must not contain ':'"));
+        }
+        validateAiProviderAuthMethods(self, registryName, index)?;
         requireNotBlank(
             &self.listModelsHandler.function,
             "listModels.function",
@@ -664,6 +688,71 @@ impl ValidateToolPkgRegistration for ToolPkgRegisteredAiProvider {
             index,
         )
     }
+}
+
+#[allow(non_snake_case)]
+fn validateAiProviderAuthMethods(
+    provider: &ToolPkgRegisteredAiProvider,
+    registryName: &str,
+    providerIndex: usize,
+) -> Result<(), String> {
+    let Some(methods) = provider.authMethods.as_deref() else {
+        return Ok(());
+    };
+    if methods.is_empty() {
+        return Err(format!("{registryName}[{providerIndex}].authMethods must not be empty"));
+    }
+    let mut ids = BTreeSet::new();
+    for (methodIndex, method) in methods.iter().enumerate() {
+        requireNotBlank(&method.id, "authMethods.id", registryName, providerIndex)?;
+        if method.id.contains(':') {
+            return Err(format!(
+                "{registryName}[{providerIndex}].authMethods[{methodIndex}].id must not contain ':'"
+            ));
+        }
+        if !ids.insert(method.id.trim().to_lowercase()) {
+            return Err(format!(
+                "Duplicate AI provider auth method id: {}",
+                method.id.trim()
+            ));
+        }
+        requireNotBlank(&method.label, "authMethods.label", registryName, providerIndex)?;
+        let kind = method.kind.trim().to_ascii_lowercase();
+        if !matches!(kind.as_str(), "api_key" | "none" | "oauth" | "device_code") {
+            return Err(format!(
+                "{registryName}[{providerIndex}].authMethods[{methodIndex}].kind is unsupported: {kind}"
+            ));
+        }
+        let hooksPresent = method.start.is_some() || method.complete.is_some() || method.refresh.is_some();
+        match kind.as_str() {
+            "oauth" | "device_code" if method.start.is_none() || method.complete.is_none() => {
+                return Err(format!(
+                    "{registryName}[{providerIndex}].authMethods[{methodIndex}] requires start and complete hooks"
+                ));
+            }
+            "api_key" | "none" if hooksPresent => {
+                return Err(format!(
+                    "{registryName}[{providerIndex}].authMethods[{methodIndex}] kind '{kind}' does not allow hooks"
+                ));
+            }
+            _ => {}
+        }
+        for (fieldName, handler) in [
+            ("start", method.start.as_ref()),
+            ("complete", method.complete.as_ref()),
+            ("refresh", method.refresh.as_ref()),
+        ] {
+            if let Some(handler) = handler {
+                requireNotBlank(
+                    &handler.function,
+                    &format!("authMethods[{methodIndex}].{fieldName}.function"),
+                    registryName,
+                    providerIndex,
+                )?;
+            }
+        }
+    }
+    Ok(())
 }
 
 #[cfg(test)]

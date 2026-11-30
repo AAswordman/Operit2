@@ -1,0 +1,294 @@
+// ignore_for_file: file_names
+
+import 'package:flutter/material.dart';
+
+import '../../../../core/proxy/generated/CoreProxyModels.g.dart' as core_proxy;
+import '../../../../l10n/generated/app_localizations.dart';
+import 'ProviderLogo.dart';
+
+/// Reads the name declared by Core for the current application language.
+String providerCatalogDisplayName(
+  BuildContext context,
+  core_proxy.ProviderCatalogEntry entry,
+) {
+  return entry.displayNames[Localizations.localeOf(context).languageCode]!;
+}
+
+/// Searches and groups the provider definitions supplied by the active Core.
+class ProviderTypePicker extends StatefulWidget {
+  const ProviderTypePicker({
+    super.key,
+    required this.entries,
+    required this.configuredProviderTypeIds,
+    required this.selectedProviderTypeId,
+    required this.onSelected,
+  });
+
+  final List<core_proxy.ProviderCatalogEntry> entries;
+  final Set<String> configuredProviderTypeIds;
+  final String? selectedProviderTypeId;
+  final ValueChanged<core_proxy.ProviderCatalogEntry> onSelected;
+
+  @override
+  State<ProviderTypePicker> createState() => _ProviderTypePickerState();
+}
+
+class _ProviderTypePickerState extends State<ProviderTypePicker> {
+  static const _categories = <String>[
+    'subscription',
+    'plugin',
+    'vendor',
+    'relay',
+    'local',
+    'custom',
+  ];
+
+  final _searchController = TextEditingController();
+  final _scrollController = ScrollController();
+  String _query = '';
+
+  @override
+  void dispose() {
+    _searchController.dispose();
+    _scrollController.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final l10n = AppLocalizations.of(context)!;
+    final colorScheme = Theme.of(context).colorScheme;
+    final query = _query.trim().toLowerCase();
+    final entries = widget.entries
+        // Existing OTHER profiles remain editable, but new choices use explicit protocols.
+        .where(
+          (entry) =>
+              entry.providerTypeId != core_proxy.ApiProviderType.other.value,
+        )
+        .where((entry) {
+          return query.isEmpty ||
+              entry.providerTypeId.toLowerCase().contains(query) ||
+              entry.displayName.toLowerCase().contains(query) ||
+              entry.displayNames.values.any(
+                (name) => name.toLowerCase().contains(query),
+              );
+        })
+        .toList(growable: false);
+    final groups = <String, List<core_proxy.ProviderCatalogEntry>>{
+      for (final category in _categories)
+        category: entries
+            .where((entry) => entry.category == category)
+            .toList(growable: false),
+    };
+
+    return LayoutBuilder(
+      builder: (context, constraints) {
+        final textScale = MediaQuery.textScalerOf(context).scale(14) / 14;
+        final columns = (constraints.maxWidth / (240 * textScale)).ceil().clamp(
+          1,
+          4,
+        );
+        final tileWidth = (constraints.maxWidth - (columns - 1) * 8) / columns;
+        final tileHeight =
+            (MediaQuery.textScalerOf(context).scale(14) * 1.4 + 16).clamp(
+              48.0,
+              double.infinity,
+            );
+        return Scrollbar(
+          controller: _scrollController,
+          child: CustomScrollView(
+            controller: _scrollController,
+            slivers: <Widget>[
+              SliverToBoxAdapter(
+                child: Padding(
+                  padding: const EdgeInsets.only(bottom: 16),
+                  child: TextField(
+                    controller: _searchController,
+                    decoration: InputDecoration(
+                      hintText: l10n.settingsModelProviderSearch,
+                      prefixIcon: const Icon(Icons.search_rounded),
+                      suffixIcon: _query.isEmpty
+                          ? null
+                          : IconButton(
+                              tooltip: l10n.clearSearch,
+                              onPressed: () {
+                                _searchController.clear();
+                                setState(() => _query = '');
+                              },
+                              icon: const Icon(Icons.close_rounded),
+                            ),
+                    ),
+                    onChanged: (value) => setState(() => _query = value),
+                  ),
+                ),
+              ),
+              if (entries.isEmpty && query.isNotEmpty)
+                SliverFillRemaining(
+                  hasScrollBody: false,
+                  child: Center(
+                    child: Text(l10n.settingsModelProviderSearchEmpty),
+                  ),
+                ),
+              for (final group in groups.entries)
+                if (group.value.isNotEmpty ||
+                    (group.key == 'plugin' && query.isEmpty))
+                  SliverToBoxAdapter(
+                    child: Padding(
+                      padding: const EdgeInsets.only(bottom: 20),
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: <Widget>[
+                          Padding(
+                            padding: const EdgeInsets.only(left: 10, bottom: 6),
+                            child: Text(
+                              _categoryName(l10n, group.key),
+                              style: Theme.of(context).textTheme.labelLarge
+                                  ?.copyWith(
+                                    color: colorScheme.onSurfaceVariant,
+                                    fontWeight: FontWeight.w700,
+                                  ),
+                            ),
+                          ),
+                          if (group.value.isEmpty)
+                            Padding(
+                              padding: const EdgeInsets.symmetric(
+                                horizontal: 10,
+                              ),
+                              child: Text(
+                                l10n.settingsModelProviderCategoryPluginEmpty,
+                                style: Theme.of(context).textTheme.bodySmall
+                                    ?.copyWith(
+                                      color: colorScheme.onSurfaceVariant,
+                                    ),
+                              ),
+                            ),
+                          Wrap(
+                            spacing: 8,
+                            children: <Widget>[
+                              for (final entry in group.value)
+                                SizedBox(
+                                  width: tileWidth,
+                                  height: tileHeight,
+                                  child: _ProviderTile(
+                                    entry: entry,
+                                    selected:
+                                        entry.providerTypeId ==
+                                        widget.selectedProviderTypeId,
+                                    configured: widget.configuredProviderTypeIds
+                                        .contains(entry.providerTypeId),
+                                    onTap: () => widget.onSelected(entry),
+                                  ),
+                                ),
+                            ],
+                          ),
+                        ],
+                      ),
+                    ),
+                  ),
+            ],
+          ),
+        );
+      },
+    );
+  }
+
+  String _categoryName(AppLocalizations l10n, String category) {
+    return switch (category) {
+      'subscription' => l10n.settingsModelProviderCategorySubscription,
+      'plugin' => l10n.settingsModelProviderCategoryPlugin,
+      'vendor' => l10n.settingsModelProviderCategoryVendor,
+      'relay' => l10n.settingsModelProviderCategoryRelay,
+      'local' => l10n.settingsModelProviderCategoryLocal,
+      'custom' => l10n.settingsModelProviderCategoryCustom,
+      _ => throw StateError('Unknown provider category: $category'),
+    };
+  }
+}
+
+class _ProviderTile extends StatelessWidget {
+  const _ProviderTile({
+    required this.entry,
+    required this.selected,
+    required this.configured,
+    required this.onTap,
+  });
+
+  final core_proxy.ProviderCatalogEntry entry;
+  final bool selected;
+  final bool configured;
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    final l10n = AppLocalizations.of(context)!;
+    final colorScheme = Theme.of(context).colorScheme;
+    final name = providerCatalogDisplayName(context, entry);
+    final radius = BorderRadius.circular(10);
+    return Tooltip(
+      message: configured
+          ? '$name · ${l10n.settingsModelProviderAlreadyAdded}'
+          : name,
+      child: Semantics(
+        selected: selected,
+        child: Material(
+          color: selected
+              ? colorScheme.surfaceContainerHighest
+              : Colors.transparent,
+          borderRadius: radius,
+          child: InkWell(
+            borderRadius: radius,
+            onTap: onTap,
+            child: Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 10),
+              child: Row(
+                children: <Widget>[
+                  ProviderBrandLogo(
+                    asset: entry.logoAsset,
+                    colored: entry.logoColored,
+                    name: name,
+                    size: 22,
+                  ),
+                  const SizedBox(width: 10),
+                  Flexible(
+                    child: Text(
+                      name,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: Theme.of(context).textTheme.bodyMedium,
+                    ),
+                  ),
+                  if (entry.pluginPackageName
+                      case final packageName?) ...<Widget>[
+                    const SizedBox(width: 8),
+                    Tooltip(
+                      message: packageName,
+                      child: Icon(
+                        Icons.extension_outlined,
+                        size: 16,
+                        color: colorScheme.onSurfaceVariant,
+                      ),
+                    ),
+                  ],
+                  if (configured) ...<Widget>[
+                    const SizedBox(width: 8),
+                    Semantics(
+                      label: l10n.settingsModelProviderAlreadyAdded,
+                      child: Container(
+                        width: 6,
+                        height: 6,
+                        decoration: const BoxDecoration(
+                          color: Color(0xFF65CE98),
+                          shape: BoxShape.circle,
+                        ),
+                      ),
+                    ),
+                  ],
+                ],
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}

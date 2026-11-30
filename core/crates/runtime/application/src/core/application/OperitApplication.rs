@@ -7,15 +7,17 @@ use crate::core::chat::ChatRuntimeHolder::ChatRuntimeHolder;
 use crate::core::events::RuntimeEvent::RuntimeEvent;
 use crate::data::preferences::ApiPreferences::ApiPreferences;
 use crate::data::preferences::GitHubAuthPreferences::GitHubAuthPreferences;
-use crate::data::preferences::ModelConfigManager::ModelConfigManager;
 use crate::data::preferences::PreferenceSpaceMerge;
 use crate::data::preferences::ThemeConfigManager::ThemeConfigManager;
+use crate::plugins::toolpkg::ToolPkgAiProviderRegistry::ToolPkgAiProviderRegistry;
 use crate::plugins::toolpkg::ToolPkgAppLifecycleHookBridge::ToolPkgAppLifecycleHookBridge;
 use crate::plugins::toolpkg::ToolPkgChatComposerSlotBridge::ToolPkgChatComposerSlotBridge;
 use crate::plugins::toolpkg::ToolPkgHookBridgeSupport::ToolPkgBridgeRuntime;
 use crate::plugins::toolpkg::ToolPkgInputMenuToggleBridge::ToolPkgInputMenuToggleBridge;
 use crate::plugins::PluginRegistry::PluginRegistry;
+use crate::services::ProviderCheckinService::ProviderCheckinService;
 use crate::services::ProviderRuntimeSupportService::ProviderRuntimeSupportService;
+use crate::services::ToolPkgProviderAuthService::ToolPkgProviderAuthService;
 use crate::services::ToolRuntimeSupportService::ToolRuntimeSupportService;
 use crate::core::application::ExtensionCatalogSupport::{
     ExtensionCatalogDiagnostic, ExtensionCatalogSnapshot, ExtensionCatalogUpdateCheck,
@@ -125,6 +127,7 @@ pub struct OperitApplication {
     pub toolHandler: AIToolHandler,
     pub toolPkgBridgeRuntime: ToolPkgBridgeRuntime,
     pub providerRuntimeContext: ProviderRuntimeContext,
+    toolPkgProviderAuthService: ToolPkgProviderAuthService,
     pub initialized: bool,
     pub(super) applicationUpdate: super::ApplicationUpdate::ApplicationUpdateManager,
     extensionChanges: Option<operit_store::SyncAppliedChanges::SyncAppliedSubscription>,
@@ -202,7 +205,16 @@ impl OperitApplication {
         let toolHandler = AIToolHandler::new(hostManager.clone(), toolRuntimeDependencies.clone());
         let toolPkgBridgeRuntime =
             ToolPkgBridgeRuntime::new(toolHandler.clone(), hostManager.clone());
-        let providerRuntimeContext = ProviderRuntimeSupportService::create(toolHandler.clone());
+        let packageManager = toolHandler.getOrCreatePackageManager();
+        let storage = hostManager.runtimeStorageHost.clone()
+            .expect("Provider runtime requires runtime storage");
+        ToolPkgAiProviderRegistry::bind(&storage, &packageManager);
+        let toolPkgProviderAuthService = ToolPkgProviderAuthService::new(packageManager, storage);
+        ToolPkgProviderAuthService::registerShared(&toolPkgProviderAuthService);
+        let providerRuntimeContext = ProviderRuntimeSupportService::create(
+            toolHandler.clone(),
+            toolPkgProviderAuthService.clone(),
+        );
         runtimeToolSupport
             .bindRuntimeServices(toolHandler.clone(), providerRuntimeContext.clone())
             .expect("tool runtime services must bind exactly once");
@@ -234,6 +246,7 @@ impl OperitApplication {
             toolHandler,
             toolPkgBridgeRuntime,
             providerRuntimeContext,
+            toolPkgProviderAuthService,
             initialized: false,
             hostRuntimeEventRegistration: None,
             extensionChanges: None,
@@ -254,6 +267,7 @@ impl OperitApplication {
             toolHandler: self.toolHandler.clone(),
             toolPkgBridgeRuntime: self.toolPkgBridgeRuntime.clone(),
             providerRuntimeContext: self.providerRuntimeContext.clone(),
+            toolPkgProviderAuthService: self.toolPkgProviderAuthService.clone(),
             initialized: self.initialized,
             // The original application remains the sole lifecycle/subscription owner.
             extensionChanges: None,
@@ -488,6 +502,10 @@ impl OperitApplication {
                     "event=mcp_complete generation={loadingGeneration} started={started} total={total} status={status:?}",
                 ));
                 completePluginLoadingSession(loadingGeneration);
+                // Vendor check-ins (签到) need the plugin registry, so the loop starts once it is ready.
+                if let Err(error) = ProviderCheckinService::getInstance().startAutoLoop() {
+                    AppLogger::e("ProviderCheckin", &format!("auto check-in loop failed to start: {error}"));
+                }
             }) as std::pin::Pin<Box<dyn std::future::Future<Output = ()>>>
         };
         taskScheduler
@@ -707,6 +725,70 @@ impl OperitApplication {
             .getActivePackageNames()
     }
 
+    /// Waits for the canonical package snapshot and reads providers for this Core.
+    #[allow(non_snake_case)]
+    pub fn getProviderCatalogEntries(
+        &self,
+    ) -> impl std::future::Future<Output = Result<Vec<operit_model::ModelConfigData::ProviderCatalogEntry>, String>> + 'static {
+        let packageManager = self.packageManager();
+        let models = self.toolPkgProviderAuthService.modelConfig();
+        async move {
+            let readiness = packageManager
+                .lock()
+                .map_err(|error| error.to_string())?
+                .packageRegistryReadiness();
+            readiness.wait_until_ready().await?;
+            let mut providers = models.getProviderCatalogEntries().map_err(|error| error.to_string())?;
+            let active = ToolPkgAiProviderRegistry::activeEntries(
+                &*packageManager.lock().map_err(|error| error.to_string())?,
+            )?;
+            providers.extend(active.into_iter().map(|entry| entry.intoCatalogEntry()));
+            Ok(providers)
+        }
+    }
+
+    /// Creates a provider profile atomically, including its selected plugin auth method and key.
+    #[allow(non_snake_case)]
+    pub fn createProviderProfile(
+        &self,
+        provider: operit_model::ModelConfigData::ProviderProfile,
+    ) -> Result<operit_model::ModelConfigData::ProviderProfile, String> {
+        self.toolPkgProviderAuthService.modelConfig()
+            .createProviderProfile(provider)
+            .map_err(|error| error.to_string())
+    }
+
+    /// Lists provider models through the active provider runtime. ToolPkg providers use
+    /// their registered JavaScript service; built-in providers retain the existing route.
+    #[allow(non_snake_case)]
+    pub fn getAvailableProviderModels(
+        &self,
+        providerId: String,
+    ) -> impl std::future::Future<Output = Result<Vec<operit_model::ModelConfigData::AvailableProviderModel>, String>> + 'static {
+        let runtime = self.providerRuntimeContext.clone();
+        let models = self.toolPkgProviderAuthService.modelConfig();
+        async move {
+            models.getAvailableProviderModelsWithRuntime(&providerId, runtime)
+                .await
+                .map_err(|error| error.to_string())
+        }
+    }
+
+    /// Synchronizes provider models through the active provider runtime.
+    #[allow(non_snake_case)]
+    pub fn syncProviderModels(
+        &self,
+        providerId: String,
+    ) -> impl std::future::Future<Output = Result<operit_model::ModelConfigData::ProviderModelSyncResult, String>> + 'static {
+        let runtime = self.providerRuntimeContext.clone();
+        let models = self.toolPkgProviderAuthService.modelConfig();
+        async move {
+            models.syncProviderModelsWithRuntime(&providerId, runtime)
+                .await
+                .map_err(|error| error.to_string())
+        }
+    }
+
     /// Tests one model connection using this application's provider runtime.
     pub fn test_model_connection(
         &self,
@@ -715,8 +797,9 @@ impl OperitApplication {
     ) -> impl std::future::Future<Output = Result<ModelConnectionTestReport, String>> + 'static
     {
         let runtime = self.providerRuntimeContext.clone();
+        let models = self.toolPkgProviderAuthService.modelConfig();
         async move {
-            ModelConfigManager::default()
+            models
                 .testModelConnection(&provider_id, &model_id, runtime)
                 .await
                 .map_err(|error| error.to_string())
@@ -730,10 +813,53 @@ impl OperitApplication {
         key_id: String,
     ) -> impl std::future::Future<Output = Result<operit_model::ApiKeyInfo::ApiKeyInfo, String>> + 'static {
         let runtime = self.providerRuntimeContext.clone();
+        let models = self.toolPkgProviderAuthService.modelConfig();
         async move {
-            ModelConfigManager::default().testProviderApiKey(provider, &key_id, runtime)
+            models.testProviderApiKey(provider, &key_id, runtime)
                 .await.map_err(|error| error.to_string())
         }
+    }
+
+    /// Returns public authorization state for one saved ToolPkg provider profile.
+    #[allow(non_snake_case)]
+    pub fn getToolPkgProviderAuthStatus(
+        &self,
+        providerId: String,
+    ) -> Result<crate::services::ToolPkgProviderAuthService::ToolPkgProviderAuthStatus, String> {
+        self.toolPkgProviderAuthService.getAuthStatus(&providerId)
+    }
+
+    /// Starts a Core-owned ToolPkg provider browser or device-code authorization session.
+    #[allow(non_snake_case)]
+    pub fn startToolPkgProviderAuth(
+        &self,
+        providerId: String,
+    ) -> impl std::future::Future<Output = Result<crate::services::ToolPkgProviderAuthService::ToolPkgProviderAuthSession, String>> + 'static {
+        let auth = self.toolPkgProviderAuthService.clone();
+        async move { auth.startAuth(providerId).await }
+    }
+
+    /// Completes one browser callback or one Core-rate-limited device-code poll.
+    #[allow(non_snake_case)]
+    pub fn completeToolPkgProviderAuth(
+        &self,
+        sessionId: String,
+        code: Option<String>,
+    ) -> impl std::future::Future<Output = Result<crate::services::ToolPkgProviderAuthService::ToolPkgProviderAuthStatus, String>> + 'static {
+        let auth = self.toolPkgProviderAuthService.clone();
+        async move { auth.completeAuth(sessionId, code).await }
+    }
+
+    /// Cancels a pending ToolPkg provider authorization session.
+    #[allow(non_snake_case)]
+    pub fn cancelToolPkgProviderAuth(&self, sessionId: String) -> Result<(), String> {
+        self.toolPkgProviderAuthService.cancelAuth(&sessionId)
+    }
+
+    /// Clears the selected ToolPkg provider's node-local credential and pending sessions.
+    #[allow(non_snake_case)]
+    pub fn clearToolPkgProviderAuth(&self, providerId: String) -> Result<(), String> {
+        self.toolPkgProviderAuthService.clearAuth(&providerId)
     }
 
     /// Checks the installed client using shared Rust release/channel/target rules.

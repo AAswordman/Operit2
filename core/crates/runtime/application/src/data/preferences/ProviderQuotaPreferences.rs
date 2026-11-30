@@ -2,9 +2,12 @@
 
 use std::sync::Arc;
 
+use serde::{Deserialize, Serialize};
+
 use operit_host_api::RuntimeStorageHost;
 use operit_model::ProviderQuota::{
-    mask_api_key_fingerprint, ProviderLocalBudget, ProviderQuotaProbeConfig, ProviderQuotaSnapshot,
+    mask_api_key_fingerprint, ProviderCheckinRecord, ProviderLocalBudget, ProviderQuotaProbeConfig,
+    ProviderQuotaSnapshot,
 };
 use operit_store::PreferencesDataStore::{
     Preferences, PreferencesDataStore, PreferencesDataStoreError, stringPreferencesKey,
@@ -15,6 +18,15 @@ use operit_util::RuntimeStorageLayout::PROVIDER_QUOTA_PREFERENCES_PATH;
 const SNAPSHOT_KEY_PREFIX: &str = "snapshot_";
 const BUDGET_KEY_PREFIX: &str = "budget_";
 const PROBE_CONFIG_KEY_PREFIX: &str = "probe_config_";
+const CHECKIN_AUTO_KEY_PREFIX: &str = "checkin_auto_";
+const CHECKIN_RECORD_KEY_PREFIX: &str = "checkin_last_";
+
+/// Whether Core presses one provider's vendor check-in by itself.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+struct ProviderCheckinAuto {
+    providerId: String,
+    enabled: bool,
+}
 
 /// Owns Space-synced sanitized provider quota snapshots, probe configs, and local budget caps.
 pub struct ProviderQuotaPreferences {
@@ -97,6 +109,63 @@ impl ProviderQuotaPreferences {
         self.dataStore
             .edit(|preferences: &mut Preferences| {
                 preferences.set(&key, encoded);
+            })
+            .map_err(|error: PreferencesDataStoreError| error.to_string())
+    }
+
+    /// Lists every provider whose automatic check-in switch is saved.
+    pub fn listCheckinAuto(&self) -> Result<Vec<(String, bool)>, String> {
+        Ok(self
+            .readPrefixedValues::<ProviderCheckinAuto>(CHECKIN_AUTO_KEY_PREFIX)?
+            .into_iter()
+            .map(|entry| (entry.providerId, entry.enabled))
+            .collect())
+    }
+
+    /// Saves one provider's automatic check-in switch.
+    pub fn saveCheckinAuto(&self, providerId: &str, enabled: bool) -> Result<(), String> {
+        let key = stringPreferencesKey(&format!("{CHECKIN_AUTO_KEY_PREFIX}{providerId}"));
+        let encoded = serde_json::to_string(&ProviderCheckinAuto { providerId: providerId.to_string(), enabled })
+            .map_err(|error| error.to_string())?;
+        self.dataStore
+            .edit(|preferences: &mut Preferences| {
+                preferences.set(&key, encoded);
+            })
+            .map_err(|error: PreferencesDataStoreError| error.to_string())
+    }
+
+    /// Removes one provider's automatic check-in switch.
+    pub fn deleteCheckinAuto(&self, providerId: &str) -> Result<(), String> {
+        let key = stringPreferencesKey(&format!("{CHECKIN_AUTO_KEY_PREFIX}{providerId}"));
+        self.dataStore
+            .edit(|preferences: &mut Preferences| {
+                preferences.remove(&key);
+            })
+            .map_err(|error: PreferencesDataStoreError| error.to_string())
+    }
+
+    /// Lists the latest check-in answer saved for each provider.
+    pub fn listCheckinRecords(&self) -> Result<Vec<ProviderCheckinRecord>, String> {
+        self.readPrefixedValues(CHECKIN_RECORD_KEY_PREFIX)
+    }
+
+    /// Saves one provider's latest check-in answer.
+    pub fn saveCheckinRecord(&self, record: &ProviderCheckinRecord) -> Result<(), String> {
+        let key = stringPreferencesKey(&format!("{CHECKIN_RECORD_KEY_PREFIX}{}", record.providerId));
+        let encoded = serde_json::to_string(record).map_err(|error| error.to_string())?;
+        self.dataStore
+            .edit(|preferences: &mut Preferences| {
+                preferences.set(&key, encoded);
+            })
+            .map_err(|error: PreferencesDataStoreError| error.to_string())
+    }
+
+    /// Removes one provider's check-in answer.
+    pub fn deleteCheckinRecord(&self, providerId: &str) -> Result<(), String> {
+        let key = stringPreferencesKey(&format!("{CHECKIN_RECORD_KEY_PREFIX}{providerId}"));
+        self.dataStore
+            .edit(|preferences: &mut Preferences| {
+                preferences.remove(&key);
             })
             .map_err(|error: PreferencesDataStoreError| error.to_string())
     }

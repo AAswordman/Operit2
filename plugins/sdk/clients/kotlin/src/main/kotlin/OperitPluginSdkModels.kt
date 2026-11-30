@@ -418,6 +418,59 @@ fun ToolPkgWorkspaceTemplate.toMessagePackValue(): Map<String, Any?> = mapOf(
     "projectType" to this.projectType,
 )
 
+data class ToolPkgAiProviderAuthMethod(
+    val id: String,
+    val kind: String,
+    val label: String,
+    val labels: Map<String, String>,
+    val start: ToolPkgAiProviderHandlerRuntime?,
+    val complete: ToolPkgAiProviderHandlerRuntime?,
+    val refresh: ToolPkgAiProviderHandlerRuntime?
+)
+
+fun decodeToolPkgAiProviderAuthMethod(value: Any?): ToolPkgAiProviderAuthMethod {
+    val input = value as Map<*, *>
+    return ToolPkgAiProviderAuthMethod(
+        id = input["id"] as String as String,
+        kind = input["kind"] as String as String,
+        label = input["label"] as String as String,
+        labels = (input["labels"] as Map<*, *>).entries.associate { entry -> entry.key as String to entry.value as String } as Map<String, String>,
+        start = input["start"]?.let { decodeToolPkgAiProviderHandlerRuntime(it) } as ToolPkgAiProviderHandlerRuntime?,
+        complete = input["complete"]?.let { decodeToolPkgAiProviderHandlerRuntime(it) } as ToolPkgAiProviderHandlerRuntime?,
+        refresh = input["refresh"]?.let { decodeToolPkgAiProviderHandlerRuntime(it) } as ToolPkgAiProviderHandlerRuntime?,
+    )
+}
+
+/** Encodes a typed SDK model into its Link argument representation. */
+fun ToolPkgAiProviderAuthMethod.toMessagePackValue(): Map<String, Any?> = mapOf(
+    "id" to this.id,
+    "kind" to this.kind,
+    "label" to this.label,
+    "labels" to this.labels.entries.associate { entry -> entry.key to entry.value },
+    "start" to this.start?.let { it.toMessagePackValue() },
+    "complete" to this.complete?.let { it.toMessagePackValue() },
+    "refresh" to this.refresh?.let { it.toMessagePackValue() },
+)
+
+data class ToolPkgAiProviderEndpointOption(
+    val endpoint: String,
+    val label: String
+)
+
+fun decodeToolPkgAiProviderEndpointOption(value: Any?): ToolPkgAiProviderEndpointOption {
+    val input = value as Map<*, *>
+    return ToolPkgAiProviderEndpointOption(
+        endpoint = input["endpoint"] as String as String,
+        label = input["label"] as String as String,
+    )
+}
+
+/** Encodes a typed SDK model into its Link argument representation. */
+fun ToolPkgAiProviderEndpointOption.toMessagePackValue(): Map<String, Any?> = mapOf(
+    "endpoint" to this.endpoint,
+    "label" to this.label,
+)
+
 data class ToolPkgAiProviderHandlerRuntime(
     val function: String,
     val functionSource: String?
@@ -441,10 +494,17 @@ data class ToolPkgAiProviderRuntime(
     val id: String,
     val displayName: String,
     val description: String,
+    val category: String,
+    val displayNames: Map<String, String>,
+    val defaultEndpoint: String,
+    val endpointOptions: List<ToolPkgAiProviderEndpointOption>,
+    val authMethods: List<ToolPkgAiProviderAuthMethod>,
     val listModelsHandler: ToolPkgAiProviderHandlerRuntime,
     val sendMessageHandler: ToolPkgAiProviderHandlerRuntime,
     val testConnectionHandler: ToolPkgAiProviderHandlerRuntime,
-    val calculateInputTokensHandler: ToolPkgAiProviderHandlerRuntime
+    val calculateInputTokensHandler: ToolPkgAiProviderHandlerRuntime,
+    val usageHandler: ToolPkgAiProviderHandlerRuntime?,
+    val checkinHandler: ToolPkgAiProviderHandlerRuntime?
 )
 
 fun decodeToolPkgAiProviderRuntime(value: Any?): ToolPkgAiProviderRuntime {
@@ -453,10 +513,17 @@ fun decodeToolPkgAiProviderRuntime(value: Any?): ToolPkgAiProviderRuntime {
         id = input["id"] as String as String,
         displayName = input["displayName"] as String as String,
         description = input["description"] as String as String,
+        category = input["category"] as String as String,
+        displayNames = (input["displayNames"] as Map<*, *>).entries.associate { entry -> entry.key as String to entry.value as String } as Map<String, String>,
+        defaultEndpoint = input["defaultEndpoint"] as String as String,
+        endpointOptions = (input["endpointOptions"] as List<*>).map { item -> decodeToolPkgAiProviderEndpointOption(item) } as List<ToolPkgAiProviderEndpointOption>,
+        authMethods = (input["authMethods"] as List<*>).map { item -> decodeToolPkgAiProviderAuthMethod(item) } as List<ToolPkgAiProviderAuthMethod>,
         listModelsHandler = decodeToolPkgAiProviderHandlerRuntime(input["listModelsHandler"]) as ToolPkgAiProviderHandlerRuntime,
         sendMessageHandler = decodeToolPkgAiProviderHandlerRuntime(input["sendMessageHandler"]) as ToolPkgAiProviderHandlerRuntime,
         testConnectionHandler = decodeToolPkgAiProviderHandlerRuntime(input["testConnectionHandler"]) as ToolPkgAiProviderHandlerRuntime,
         calculateInputTokensHandler = decodeToolPkgAiProviderHandlerRuntime(input["calculateInputTokensHandler"]) as ToolPkgAiProviderHandlerRuntime,
+        usageHandler = input["usageHandler"]?.let { decodeToolPkgAiProviderHandlerRuntime(it) } as ToolPkgAiProviderHandlerRuntime?,
+        checkinHandler = input["checkinHandler"]?.let { decodeToolPkgAiProviderHandlerRuntime(it) } as ToolPkgAiProviderHandlerRuntime?,
     )
 }
 
@@ -465,10 +532,17 @@ fun ToolPkgAiProviderRuntime.toMessagePackValue(): Map<String, Any?> = mapOf(
     "id" to this.id,
     "displayName" to this.displayName,
     "description" to this.description,
+    "category" to this.category,
+    "displayNames" to this.displayNames.entries.associate { entry -> entry.key to entry.value },
+    "defaultEndpoint" to this.defaultEndpoint,
+    "endpointOptions" to this.endpointOptions.map { item -> item.toMessagePackValue() },
+    "authMethods" to this.authMethods.map { item -> item.toMessagePackValue() },
     "listModelsHandler" to this.listModelsHandler.toMessagePackValue(),
     "sendMessageHandler" to this.sendMessageHandler.toMessagePackValue(),
     "testConnectionHandler" to this.testConnectionHandler.toMessagePackValue(),
     "calculateInputTokensHandler" to this.calculateInputTokensHandler.toMessagePackValue(),
+    "usageHandler" to this.usageHandler?.let { it.toMessagePackValue() },
+    "checkinHandler" to this.checkinHandler?.let { it.toMessagePackValue() },
 )
 
 data class ToolPkgAppLifecycleHookRuntime(
