@@ -20,8 +20,6 @@ type TerminalInputParams = TerminalSessionParams & {
 type PersistedTerminalOutput = {
     output_saved_to: string;
     output_chars: number;
-    operit_clean_on_exit_dir: string;
-    hint: string;
 };
 
 /* METADATA
