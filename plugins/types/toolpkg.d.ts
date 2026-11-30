@@ -280,6 +280,16 @@ export namespace ToolPkg {
   export type AiProviderCalculateInputTokensEventBaseType1 = "ToolpkgAiProviderCalculateInputTokens";
 
   /**
+   * Carries the fixed discriminator for AI provider usage events.
+   */
+  export type AiProviderUsageEventBaseType1 = "ToolpkgAiProviderUsage";
+
+  /**
+   * Carries the fixed discriminator for AI provider check-in events.
+   */
+  export type AiProviderCheckinEventBaseType1 = "ToolpkgAiProviderCheckin";
+
+  /**
    * Categorizes a registered AI provider for host presentation.
    */
   export type AiProviderCategory = "vendor" | "relay" | "local" | "custom";
@@ -292,7 +302,7 @@ export namespace ToolPkg {
   /**
    * Selects one of the callbacks supported by an AI provider registration.
    */
-  export type AiProviderHandlerRegistrationFunction = AiProviderListModelsHandler | AiProviderSendMessageHandler | AiProviderTestConnectionHandler | AiProviderCalculateInputTokensHandler;
+  export type AiProviderHandlerRegistrationFunction = AiProviderListModelsHandler | AiProviderSendMessageHandler | AiProviderTestConnectionHandler | AiProviderCalculateInputTokensHandler | AiProviderUsageHandler | AiProviderCheckinHandler;
 
   /**
    * Maps every standard broadcast topic to its one canonical payload type.
@@ -568,6 +578,26 @@ export namespace ToolPkg {
      * Provides the callback invoked for this AI provider registration.
      */
     function: AiProviderCalculateInputTokensHandler;
+  }
+
+  /**
+   * Associates an AI provider with its allowance-reading callback.
+   */
+  export interface AiProviderRegistrationUsage {
+    /**
+     * Provides the callback invoked for this AI provider registration.
+     */
+    function: AiProviderUsageHandler;
+  }
+
+  /**
+   * Associates an AI provider with its vendor daily check-in callback.
+   */
+  export interface AiProviderRegistrationCheckin {
+    /**
+     * Provides the callback invoked for this AI provider registration.
+     */
+    function: AiProviderCheckinHandler;
   }
 
   /**
@@ -2590,6 +2620,38 @@ export namespace ToolPkg {
      * Provides the stable or user-facing name of this AI provider model option.
      */
     name: string;
+    /**
+     * The model's input context window in tokens, when the vendor's list says it.
+     */
+    contextTokens?: number;
+    /**
+     * The model's output limit in tokens, when the vendor's list says it.
+     */
+    outputTokens?: number;
+    /**
+     * Whether the model reads images, audio or video itself and calls tools.
+     */
+    capabilities?: AiProviderModelCapabilities;
+    /**
+     * Effort levels the model takes, weakest first; `none` when it takes no reasoning.
+     */
+    efforts?: string[];
+    /**
+     * Whether reasoning can be turned off, when the list says it can be.
+     */
+    canDisableThinking?: boolean;
+    /**
+     * The multiple of the plan's credits a request costs; 0 for a model the plan serves free.
+     */
+    creditRate?: number;
+  }
+
+  /**
+   * What a model does itself, as the vendor's list says.
+   */
+  export interface AiProviderModelCapabilities extends JsonObject {
+    imageInput?: boolean;
+    toolCall?: boolean;
   }
 
   /**
@@ -2703,6 +2765,128 @@ export namespace ToolPkg {
   export type AiProviderCalculateInputTokensHandler = (arg0: AiProviderCalculateInputTokensEvent) => AiProviderCalculateInputTokensReturn;
 
   /**
+   * The signed-in facts every usage and check-in hook receives beside the access token.
+   */
+  export interface AiProviderAuthContext extends JsonObject {
+    authMethodId: string;
+    accountLabel?: string;
+    /**
+     * The opaque object the plugin stored at sign-in (`pluginData`), if any.
+     */
+    pluginData?: JsonObject;
+  }
+
+  export interface AiProviderUsageEventPayload {
+    providerId: string;
+    authMethodId: string;
+    endpoint: string;
+    /**
+     * `apiKey` carries the access token (or the profile's API key).
+     */
+    config?: AiProviderConfig;
+    auth?: AiProviderAuthContext;
+  }
+
+  export interface AiProviderUsageEvent {
+    event: string;
+    eventName: string;
+    eventPayload: AiProviderUsageEventPayload;
+  }
+
+  export interface AiProviderCheckinEvent {
+    event: string;
+    eventName: string;
+    eventPayload: AiProviderUsageEventPayload;
+  }
+
+  /**
+   * One cyclical quota window or ledger limit, as the Usage & Quota page shows it.
+   */
+  export interface AiProviderQuotaWindow extends JsonObject {
+    name?: string;
+    kind?: AiProviderQuotaWindowKind;
+    display?: string;
+    used?: number;
+    remaining?: number;
+    limit?: number;
+    usedPercent?: number;
+    unlimited?: boolean;
+    resetsAtMs?: number;
+    resetSecs?: number;
+    spanLabel?: string;
+    model?: string;
+    unit?: string;
+  }
+
+  /**
+   * Identifies the rolling reset cadence of one quota window.
+   */
+  export type AiProviderQuotaWindowKind = "HOUR_5" | "DAY_1" | "DAY_7" | "MONTH" | "BALANCE" | "TOTAL" | "CUSTOM";
+
+  /**
+   * Normalized currency or credit balance fields of a pay-as-you-go account.
+   */
+  export interface AiProviderQuotaBalance extends JsonObject {
+    currency?: string;
+    totalBalance?: number;
+    cashBalance?: number;
+    grantedBalance?: number;
+    usedAmount?: number;
+    dailyUsed?: number;
+    monthlyUsed?: number;
+    isAvailable?: boolean;
+    isFreeTier?: boolean;
+  }
+
+  /**
+   * Classifies how the account's allowance is billed.
+   */
+  export type AiProviderAccountKind = "BALANCE" | "SUBSCRIPTION" | "LOCAL_COMPUTE" | "UNSUPPORTED";
+
+  /**
+   * Reports the latest allowance probe status.
+   */
+  export type AiProviderQuotaStatus = "ok" | "unauthorized" | "unsupported" | "error";
+
+  /**
+   * The allowance a `usage` hook reports for one account.
+   */
+  export interface AiProviderUsageResult extends JsonObject {
+    accountKind?: AiProviderAccountKind;
+    status?: AiProviderQuotaStatus;
+    plan?: string;
+    accountLabel?: string;
+    balance?: AiProviderQuotaBalance;
+    windows?: AiProviderQuotaWindow[];
+    consoleUrl?: string;
+    error?: string;
+  }
+
+  /**
+   * What came of a vendor daily check-in (签到).
+   */
+  export type AiProviderCheckinOutcome = "claimed" | "done" | "ineligible" | "inactive" | "captcha" | "failed" | "own_app";
+
+  export interface AiProviderCheckinResult extends JsonObject {
+    outcome: AiProviderCheckinOutcome;
+    credit?: number;
+    streak?: number;
+    message?: string;
+    /**
+     * Epoch milliseconds after which the host asks again, even on the same vendor day.
+     */
+    until?: number;
+  }
+
+  export type AiProviderUsageReturn = AiProviderUsageResult | Promise<AiProviderUsageResult>;
+
+  export type AiProviderCheckinReturn = AiProviderCheckinResult | Promise<AiProviderCheckinResult>;
+
+  export type AiProviderUsageHandler = (arg0: AiProviderUsageEvent) => AiProviderUsageReturn;
+
+  export type AiProviderCheckinHandler = (arg0: AiProviderCheckinEvent) => AiProviderCheckinReturn;
+
+  /**
    * Describes one selectable API endpoint for an AI provider.
    */
   export interface AiProviderEndpointOption {
@@ -2738,6 +2922,10 @@ export namespace ToolPkg {
     authMethodId: string;
     endpoint: string;
     refreshToken: string;
+    /**
+     * The stored account facts, so a refresh keeps the same `pluginData`.
+     */
+    auth?: AiProviderAuthContext;
   }
 
   /**
@@ -2780,6 +2968,11 @@ export namespace ToolPkg {
     refreshToken?: string;
     expiresAtMillis?: number;
     accountLabel?: string;
+    /**
+     * Opaque account facts the host keeps with the credential and hands back to the
+     * provider's hooks as `auth.pluginData` (a vendor user id, a tenant domain).
+     */
+    pluginData?: JsonObject;
   }
 
   /**
@@ -4050,6 +4243,14 @@ export namespace ToolPkg {
      * Supplies the callback used to verify provider connectivity.
      */
     testConnection: AiProviderRegistrationTestConnection;
+    /**
+     * Supplies the callback the Usage & Quota page reads the account's allowance through.
+     */
+    usage?: AiProviderRegistrationUsage;
+    /**
+     * Supplies the callback that presses the vendor's daily check-in (签到).
+     */
+    checkin?: AiProviderRegistrationCheckin;
     /**
      * Supplies the callback used to count input tokens.
      */

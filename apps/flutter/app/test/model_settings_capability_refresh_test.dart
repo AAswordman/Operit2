@@ -15,6 +15,7 @@ import 'package:operit2/l10n/generated/app_localizations.dart';
 import 'package:operit2/ui/common/ApiErrorText.dart';
 import 'package:operit2/ui/common/components/M3LoadingIndicator.dart';
 import 'package:operit2/ui/common/contributions/ToolPkgChatUiCatalog.dart';
+import 'package:operit2/ui/features/settings/components/ApiKeyTextField.dart';
 import 'package:operit2/ui/features/settings/model/ModelSettingsPanel.dart';
 import 'package:operit2/ui/features/chat/components/style/input/agent/AgentChatInputSection.dart';
 import 'package:operit2/ui/features/chat/components/style/input/agent/AgentModelSelectorPopup.dart';
@@ -405,7 +406,7 @@ void main() {
 
   setUp(ClientLogger.initialize);
   testWidgets(
-    'provider editor validates and persists the pool under advanced settings',
+    'provider editor validates and persists accounts in the main form',
     (tester) async {
       final bridge = _ModelSettingsBridge();
       final panelKey = GlobalKey<ModelSettingsPanelState>();
@@ -415,34 +416,14 @@ void main() {
       await tester.pumpAndSettle();
       await tester.tap(find.byTooltip(l10n.settingsModelEditProvider));
       await tester.pumpAndSettle();
-      final advanced = find.text(l10n.settingsAdvanced);
-      final toggle = find.byKey(const ValueKey('api-key-pool-toggle'));
-      expect(toggle, findsNothing);
-      await tester.ensureVisible(advanced);
-      await tester.tap(advanced);
-      await tester.pumpAndSettle();
-      await tester.ensureVisible(toggle);
-      await tester.tap(toggle);
-      await tester.pumpAndSettle();
-      await tester.ensureVisible(advanced);
-      await tester.tap(advanced);
-      await tester.pumpAndSettle();
-      expect(toggle, findsNothing);
+      expect(find.text(l10n.settingsAdvanced), findsOneWidget);
       await tester.tap(find.text(l10n.save).last);
       await tester.pumpAndSettle();
       expect(bridge.savedProvider, isNull);
       expect(find.text(l10n.settingsModelPoolNoEligible), findsOneWidget);
-      await tester.ensureVisible(find.text(l10n.settingsModelAddApiKey));
-      await tester.tap(find.text(l10n.settingsModelAddApiKey));
-      await tester.pumpAndSettle();
-      await tester.enterText(
-        find.byKey(const ValueKey('pool-key-input')),
-        'first-key\nsecond-key',
-      );
-      await tester.tap(find.text(l10n.save).last);
-      await tester.pumpAndSettle();
-      await tester.ensureVisible(advanced);
-      await tester.tap(advanced);
+      final addInput = find.byKey(const ValueKey('account-add-input'));
+      await tester.enterText(addInput, 'first-key\nsecond-key');
+      await tester.tap(find.byTooltip(l10n.settingsModelAddApiKey));
       await tester.pumpAndSettle();
       await tester.tap(find.text(l10n.save).last);
       await tester.pumpAndSettle();
@@ -450,6 +431,7 @@ void main() {
       expect(saved.id, bridge.provider.id);
       expect(saved.models.single.id, 'test-model');
       expect(saved.useMultipleApiKeys, isTrue);
+      expect(saved.apiKey, 'first-key');
       expect(saved.apiKeyPool.map((entry) => entry.key), [
         'first-key',
         'second-key',
@@ -458,6 +440,47 @@ void main() {
       expect(tester.takeException(), isNull);
     },
   );
+  testWidgets('an added provider type takes another account into its pool', (
+    tester,
+  ) async {
+    final bridge = _ModelSettingsBridge();
+    final panelKey = GlobalKey<ModelSettingsPanelState>();
+    await _pumpModelSettings(tester, bridge, panelKey);
+    final l10n = AppLocalizations.of(panelKey.currentContext!)!;
+    await tester.tap(find.byTooltip('添加模型供应商'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('OpenAI'));
+    await tester.pumpAndSettle();
+    expect(
+      find.text(l10n.settingsModelProviderAlreadyAddedTitle('OpenAI')),
+      findsOneWidget,
+    );
+    await tester.tap(find.text(l10n.settingsModelProviderOpenExisting));
+    await tester.pumpAndSettle();
+    expect(find.text(l10n.settingsModelEditProvider), findsOneWidget);
+    await tester.tap(find.text(l10n.cancel).last);
+    await tester.pumpAndSettle();
+    await tester.tap(find.byTooltip('添加模型供应商'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('OpenAI'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text(l10n.settingsModelProviderAddAnotherAccount));
+    await tester.pumpAndSettle();
+    await tester.enterText(
+      find.descendant(
+        of: find.byType(ApiKeyTextField),
+        matching: find.byType(EditableText),
+      ),
+      'another-account',
+    );
+    await tester.tap(
+      find.text(l10n.settingsModelProviderAddAnotherAccount).last,
+    );
+    await tester.pumpAndSettle();
+    expect(bridge.addedAccount, (bridge.provider.id, 'another-account'));
+    expect(bridge.savedProvider, isNull);
+    expect(tester.takeException(), isNull);
+  });
   testWidgets('model picker opens with a loading indicator immediately', (
     tester,
   ) async {
@@ -993,6 +1016,9 @@ Future<void> _pumpModelSettings(
 class _ModelSettingsBridge extends OperitRuntimeBridge {
   final Map<String, core.FunctionModelBinding> chatBindings = {};
   core.ProviderProfile? savedProvider;
+  (String providerId, String apiKey)? addedAccount;
+  int? catalogUpdatedAt;
+  int catalogRefreshCalls = 0;
   core.FunctionModelBinding chatBinding = binding;
   String modelId = binding.modelId;
   String? resolutionError;
@@ -1165,6 +1191,16 @@ class _ModelSettingsBridge extends OperitRuntimeBridge {
       case 'getModelCatalogStatus':
         if (request.methodName == 'refreshModelCatalog') {
           catalogRefreshCalls++;
+          result = const core.ModelCatalogStatus(
+            updatedAt: null,
+            lastError: null,
+          ).toJson();
+        } else {
+          result = core.ModelCatalogStatus(
+            updatedAt: catalogUpdatedAt,
+            lastError: 'fixture catalog offline',
+          ).toJson();
+        }
       case 'syncProviderModels':
         syncModelsCalls++;
         if (syncModelsError != null) {
@@ -1336,8 +1372,15 @@ class _ModelSettingsBridge extends OperitRuntimeBridge {
           (request.args as Map)['provider'] as Map<String, Object?>,
         );
         result = savedProvider!.toJson();
+      case 'addProviderAccount':
+        addedAccount = (
+          (request.args as Map)['providerId']! as String,
+          (request.args as Map)['apiKey']! as String,
+        );
+        result = provider.toJson();
       case 'getProviderCatalogEntries':
-        result = request.target == 'core/preferences.modelConfigManager' ||
+        result =
+            request.target == 'core/preferences.modelConfigManager' ||
                 request.target == 'core/application'
             ? [
                 const core.ProviderCatalogEntry(
@@ -1361,6 +1404,12 @@ class _ModelSettingsBridge extends OperitRuntimeBridge {
                 const core.ProviderCatalogEntry(
                   providerTypeId: 'LOCAL_GATEWAY',
                   displayName: 'Local Gateway',
+                  category: 'local',
+                  displayNames: {'en': 'Local Gateway'},
+                  logoAsset: null,
+                  logoColored: false,
+                  pluginPackageName: null,
+                  authMethods: const [],
                   defaultEndpoint: 'http://127.0.0.1:8000/v1/responses',
                   endpointOptions: [],
                   operations: [],

@@ -15,6 +15,7 @@ use crate::plugins::toolpkg::ToolPkgChatComposerSlotBridge::ToolPkgChatComposerS
 use crate::plugins::toolpkg::ToolPkgHookBridgeSupport::ToolPkgBridgeRuntime;
 use crate::plugins::toolpkg::ToolPkgInputMenuToggleBridge::ToolPkgInputMenuToggleBridge;
 use crate::plugins::PluginRegistry::PluginRegistry;
+use crate::services::ProviderCheckinService::ProviderCheckinService;
 use crate::services::ProviderRuntimeSupportService::ProviderRuntimeSupportService;
 use crate::services::ToolPkgProviderAuthService::ToolPkgProviderAuthService;
 use crate::services::ToolRuntimeSupportService::ToolRuntimeSupportService;
@@ -209,6 +210,7 @@ impl OperitApplication {
             .expect("Provider runtime requires runtime storage");
         ToolPkgAiProviderRegistry::bind(&storage, &packageManager);
         let toolPkgProviderAuthService = ToolPkgProviderAuthService::new(packageManager, storage);
+        ToolPkgProviderAuthService::registerShared(&toolPkgProviderAuthService);
         let providerRuntimeContext = ProviderRuntimeSupportService::create(
             toolHandler.clone(),
             toolPkgProviderAuthService.clone(),
@@ -500,6 +502,10 @@ impl OperitApplication {
                     "event=mcp_complete generation={loadingGeneration} started={started} total={total} status={status:?}",
                 ));
                 completePluginLoadingSession(loadingGeneration);
+                // Vendor check-ins (签到) need the plugin registry, so the loop starts once it is ready.
+                if let Err(error) = ProviderCheckinService::getInstance().startAutoLoop() {
+                    AppLogger::e("ProviderCheckin", &format!("auto check-in loop failed to start: {error}"));
+                }
             }) as std::pin::Pin<Box<dyn std::future::Future<Output = ()>>>
         };
         taskScheduler

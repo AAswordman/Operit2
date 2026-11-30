@@ -293,6 +293,10 @@ pub struct SdkToolPkgAiProviderRuntime {
     pub testConnectionHandler: SdkToolPkgAiProviderHandlerRuntime,
     #[serde(rename = "calculateInputTokensHandler")]
     pub calculateInputTokensHandler: SdkToolPkgAiProviderHandlerRuntime,
+    #[serde(rename = "usageHandler")]
+    pub usageHandler: Option<SdkToolPkgAiProviderHandlerRuntime>,
+    #[serde(rename = "checkinHandler")]
+    pub checkinHandler: Option<SdkToolPkgAiProviderHandlerRuntime>,
 }
 
 /// Generated SDK model for `operit_plugin_sdk::toolpkg::ToolPkgParser::ToolPkgAppLifecycleHookRuntime`.

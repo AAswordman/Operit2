@@ -250,6 +250,12 @@ pub struct ToolPkgAiProviderRuntime {
     pub testConnectionHandler: ToolPkgAiProviderHandlerRuntime,
     #[serde(rename = "calculateInputTokensHandler")]
     pub calculateInputTokensHandler: ToolPkgAiProviderHandlerRuntime,
+    /// Optional allowance reader shown on the Usage & Quota page.
+    #[serde(rename = "usageHandler", default)]
+    pub usageHandler: Option<ToolPkgAiProviderHandlerRuntime>,
+    /// Optional vendor daily check-in (签到) hook.
+    #[serde(rename = "checkinHandler", default)]
+    pub checkinHandler: Option<ToolPkgAiProviderHandlerRuntime>,
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
@@ -503,6 +509,12 @@ pub struct ToolPkgRegisteredAiProvider {
         default
     )]
     pub calculateInputTokensHandler: ToolPkgRegisteredAiProviderHandler,
+    /// Optional allowance reader shown on the Usage & Quota page.
+    #[serde(rename = "usageHandler", alias = "usage", default)]
+    pub usageHandler: Option<ToolPkgRegisteredAiProviderHandler>,
+    /// Optional vendor daily check-in (签到) hook.
+    #[serde(rename = "checkinHandler", alias = "checkin", default)]
+    pub checkinHandler: Option<ToolPkgRegisteredAiProviderHandler>,
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
@@ -2612,6 +2624,14 @@ fn validateAiProviders(
                 "calculateInputTokens",
                 &provider.calculateInputTokensHandler,
             )?,
+            usageHandler: match provider.usageHandler.as_ref() {
+                Some(handler) => Some(buildAiProviderHandler(index, "usage", handler)?),
+                None => None,
+            },
+            checkinHandler: match provider.checkinHandler.as_ref() {
+                Some(handler) => Some(buildAiProviderHandler(index, "checkin", handler)?),
+                None => None,
+            },
         });
     }
     Ok(runtimes)

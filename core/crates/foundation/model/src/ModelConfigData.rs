@@ -46,6 +46,16 @@ pub enum ApiProviderType {
     PPINFRA,
     NOVITA,
     MINIMAX,
+    STEPFUN,
+    LONGCAT,
+    TENCENT_CLOUD,
+    HUAWEICLOUD,
+    QWEN_TOKEN_PLAN,
+    BAILIAN_TOKEN_PLAN,
+    ALIBABA_TOKEN_PLAN,
+    QWEN_CLOUD,
+    GROQ,
+    OLLAMA_CLOUD,
     OTHER,
 }
 
@@ -90,6 +100,16 @@ impl ApiProviderType {
             "PPINFRA" => Some(Self::PPINFRA),
             "NOVITA" => Some(Self::NOVITA),
             "MINIMAX" => Some(Self::MINIMAX),
+            "STEPFUN" => Some(Self::STEPFUN),
+            "LONGCAT" => Some(Self::LONGCAT),
+            "TENCENT_CLOUD" => Some(Self::TENCENT_CLOUD),
+            "HUAWEICLOUD" => Some(Self::HUAWEICLOUD),
+            "QWEN_TOKEN_PLAN" => Some(Self::QWEN_TOKEN_PLAN),
+            "BAILIAN_TOKEN_PLAN" => Some(Self::BAILIAN_TOKEN_PLAN),
+            "ALIBABA_TOKEN_PLAN" => Some(Self::ALIBABA_TOKEN_PLAN),
+            "QWEN_CLOUD" => Some(Self::QWEN_CLOUD),
+            "GROQ" => Some(Self::GROQ),
+            "OLLAMA_CLOUD" => Some(Self::OLLAMA_CLOUD),
             "OTHER" => Some(Self::OTHER),
             _ if Self::isToolPkgProviderTypeId(providerTypeId) => Some(Self::OTHER),
             _ => None,
@@ -146,6 +166,16 @@ impl ApiProviderType {
             Self::PPINFRA => "PPINFRA",
             Self::NOVITA => "NOVITA",
             Self::MINIMAX => "MINIMAX",
+            Self::STEPFUN => "STEPFUN",
+            Self::LONGCAT => "LONGCAT",
+            Self::TENCENT_CLOUD => "TENCENT_CLOUD",
+            Self::HUAWEICLOUD => "HUAWEICLOUD",
+            Self::QWEN_TOKEN_PLAN => "QWEN_TOKEN_PLAN",
+            Self::BAILIAN_TOKEN_PLAN => "BAILIAN_TOKEN_PLAN",
+            Self::ALIBABA_TOKEN_PLAN => "ALIBABA_TOKEN_PLAN",
+            Self::QWEN_CLOUD => "QWEN_CLOUD",
+            Self::GROQ => "GROQ",
+            Self::OLLAMA_CLOUD => "OLLAMA_CLOUD",
             Self::OTHER => "OTHER",
         }
     }
@@ -596,6 +626,15 @@ pub struct ModelListedSpec {
     pub context: Option<ModelContextSpec>,
     pub capabilities: Option<ModelCapabilities>,
     pub supportsStructuredTools: Option<bool>,
+    /// The model's output limit in tokens, when the list says it.
+    #[serde(default)]
+    pub maxOutputTokens: Option<i32>,
+    /// The reasoning controls the list says the model takes.
+    #[serde(default)]
+    pub thinking: Option<ModelThinkingSpec>,
+    /// The multiple of a plan's credits a request costs; 0 for a model the plan serves free.
+    #[serde(default)]
+    pub creditRate: Option<f64>,
 }
 
 /// One model a provider offers, described as it would be once added.

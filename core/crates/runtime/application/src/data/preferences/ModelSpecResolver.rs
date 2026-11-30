@@ -194,18 +194,21 @@ impl ModelSpecResolver {
             .catalog
             .as_ref()
             .and_then(|spec| spec.thinking.clone());
-        let (spec, source) = match (&model.thinkingOverride, &catalog) {
-            (Some(declared), _) => (declared.clone(), ThinkingSpecSource::Declared),
-            (None, _) if self.localRuntime => {
+        let listed = model.listed.as_ref().and_then(|listed| listed.thinking.clone());
+        let (spec, source) = match (&model.thinkingOverride, &catalog, &listed) {
+            (Some(declared), _, _) => (declared.clone(), ThinkingSpecSource::Declared),
+            (None, _, _) if self.localRuntime => {
                 (ModelThinkingSpec::switchable(), ThinkingSpecSource::LocalRuntime)
             }
-            (None, Some(spec)) => (spec.clone(), ThinkingSpecSource::Catalog),
-            (None, None) => (ModelThinkingSpec::default(), ThinkingSpecSource::Unknown),
+            (None, Some(spec), _) => (spec.clone(), ThinkingSpecSource::Catalog),
+            // A plugin's model list says what the vendor serves the model with.
+            (None, None, Some(spec)) => (spec.clone(), ThinkingSpecSource::Listed),
+            (None, None, None) => (ModelThinkingSpec::default(), ThinkingSpecSource::Unknown),
         };
         ResolvedThinking {
             spec,
             source,
-            catalog,
+            catalog: catalog.or(listed),
         }
     }
 
@@ -324,6 +327,9 @@ impl ModelSpecResolver {
                 .request
                 .as_ref()
                 .map(|request| request.supportsStructuredTools),
+            maxOutputTokens: model.listed.as_ref().and_then(|listed| listed.maxOutputTokens),
+            thinking: model.listed.as_ref().and_then(|listed| listed.thinking.clone()),
+            creditRate: model.listed.as_ref().and_then(|listed| listed.creditRate),
         };
         (listed != ModelListedSpec::default()).then_some(listed)
     }

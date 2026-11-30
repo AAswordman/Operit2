@@ -417,6 +417,16 @@ impl AIServiceFactory {
             | ApiProviderType::PPINFRA
             | ApiProviderType::NOVITA
             | ApiProviderType::MINIMAX
+            | ApiProviderType::STEPFUN
+            | ApiProviderType::LONGCAT
+            | ApiProviderType::TENCENT_CLOUD
+            | ApiProviderType::HUAWEICLOUD
+            | ApiProviderType::QWEN_TOKEN_PLAN
+            | ApiProviderType::BAILIAN_TOKEN_PLAN
+            | ApiProviderType::ALIBABA_TOKEN_PLAN
+            | ApiProviderType::QWEN_CLOUD
+            | ApiProviderType::GROQ
+            | ApiProviderType::OLLAMA_CLOUD
             | ApiProviderType::OTHER => Self::open_ai_provider(
                 api_endpoint,
                 api_key_provider,

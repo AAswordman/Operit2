@@ -626,11 +626,12 @@ class _AgentChatInputSectionState extends State<AgentChatInputSection>
     return overlayTargetRectOf(context, renderObject);
   }
 
-  void _dismissModelSettingsPopup() {
+  void _dismissModelSettingsPopup({bool rebuild = true}) {
     final wasOpen = _modelPopupEntry != null;
     _modelPopupEntry?.remove();
     _modelPopupEntry = null;
-    if (wasOpen && mounted) {
+    // During dispose() the element is already defunct, so a rebuild must not be requested.
+    if (rebuild && wasOpen && mounted) {
       setState(() {});
     }
   }
@@ -695,7 +696,7 @@ class _AgentChatInputSectionState extends State<AgentChatInputSection>
     _modelCatalogSubscription?.cancel();
     PluginHotReload.revision.removeListener(_requestModelRefresh);
     _modelLabelGeneration++;
-    _dismissModelSettingsPopup();
+    _dismissModelSettingsPopup(rebuild: false);
     _removeInputMenuPopupImmediately(notify: false);
     _dismissAttachmentPopup();
     super.dispose();

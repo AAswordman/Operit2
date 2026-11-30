@@ -14,6 +14,81 @@ import 'package:operit2/ui/theme/OperitTheme.dart';
 
 void main() {
   testWidgets(
+    'a listed free model shows the Free badge and a rated one its rate',
+    (tester) async {
+      tester.view.devicePixelRatio = 1;
+      tester.view.physicalSize = const Size(1000, 1600);
+      addTearDown(tester.view.resetDevicePixelRatio);
+      addTearDown(tester.view.resetPhysicalSize);
+      final bridge = _ProviderLimitBridge()
+        ..listed = const core.ModelListedSpec(
+          pricing: null,
+          context: core.ModelContextSpec(maxContextTokens: 1_000_000),
+          capabilities: core.ModelCapabilities(
+            directImage: true,
+            directAudio: false,
+            directVideo: false,
+            toolCall: true,
+          ),
+          supportsStructuredTools: true,
+          maxOutputTokens: 64000,
+          thinking: core.ModelThinkingSpec(
+            supported: true,
+            toggle: true,
+            efforts: [core.ThinkingLevel.low, core.ThinkingLevel.high],
+            budget: null,
+          ),
+          creditRate: 0,
+        );
+      await tester.pumpWidget(
+        OperitTheme(
+          initialThemePreferenceSnapshot:
+              UserPreferencesManager.defaultThemePreferenceSnapshot,
+          initialThemeIsReady: false,
+          unconfiguredChildEnabled: true,
+          hostInteractionHostsEnabled: false,
+          child: Scaffold(
+            body: ModelSettingsPanel(
+              clients: GeneratedCoreProxyClients(bridge),
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Test Provider'));
+      await tester.pumpAndSettle();
+      expect(find.text('Free'), findsOneWidget);
+
+
+      await tester.pumpWidget(const SizedBox.shrink());
+    await tester.pumpAndSettle();
+    bridge.listed = core.ModelListedSpec.fromJson({
+      ...(bridge.listed as core.ModelListedSpec).toJson(),
+      'creditRate': 0.03,
+    });
+    await tester.pumpWidget(
+        OperitTheme(
+          initialThemePreferenceSnapshot:
+              UserPreferencesManager.defaultThemePreferenceSnapshot,
+          initialThemeIsReady: false,
+          unconfiguredChildEnabled: true,
+          hostInteractionHostsEnabled: false,
+          child: Scaffold(
+            body: ModelSettingsPanel(
+              clients: GeneratedCoreProxyClients(bridge),
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Test Provider'));
+      await tester.pumpAndSettle();
+      expect(find.text('Free'), findsNothing);
+      expect(find.text('0.03×'), findsOneWidget);
+    },
+  );
+
+  testWidgets(
     'provider limit fields reject non-integer text and save integers',
     (tester) async {
       tester.view.devicePixelRatio = 1;
@@ -122,6 +197,7 @@ class _ProviderLimitBridge extends OperitRuntimeBridge {
   core.ProviderProfile? savedProvider;
   core.ProviderProfile? testedProvider;
   int keyTestCalls = 0;
+  core.ModelListedSpec? listed;
 
   static const binding = core.FunctionModelBinding(
     providerId: 'test-provider',
@@ -160,6 +236,7 @@ class _ProviderLimitBridge extends OperitRuntimeBridge {
 
   core.ModelProfile get model => core.ModelProfile(
     id: binding.modelId,
+    custom: false,
     pricingOverride: null,
     contextOverride: contextSpec,
     capabilitiesOverride: core.ModelCapabilityOverrides(
@@ -173,7 +250,7 @@ class _ProviderLimitBridge extends OperitRuntimeBridge {
       supportsStructuredTools: requestSettings.supportsStructuredTools,
       enableClaude1HPromptCache: requestSettings.enableClaude1HPromptCache,
     ),
-    listed: null,
+    listed: listed,
     thinkingOverride: null,
     thinkingLevel: null,
     parameters: const [],
@@ -367,3 +444,4 @@ class _ProviderLimitBridge extends OperitRuntimeBridge {
   Future<CorePushSink> push(CorePushRequest request) =>
       throw UnsupportedError('Push streams are not used by this test');
 }
+

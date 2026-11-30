@@ -45,6 +45,10 @@ pub const TOOLPKG_EVENT_AI_PROVIDER_SEND_MESSAGE: &str = "toolpkg_ai_provider_se
 pub const TOOLPKG_EVENT_AI_PROVIDER_TEST_CONNECTION: &str = "toolpkg_ai_provider_test_connection";
 pub const TOOLPKG_EVENT_AI_PROVIDER_CALCULATE_INPUT_TOKENS: &str =
     "toolpkg_ai_provider_calculate_input_tokens";
+/// Asks a ToolPkg AI provider for the account's allowance (Usage & Quota page).
+pub const TOOLPKG_EVENT_AI_PROVIDER_USAGE: &str = "toolpkg_ai_provider_usage";
+/// Presses a ToolPkg AI provider's vendor daily check-in (签到).
+pub const TOOLPKG_EVENT_AI_PROVIDER_CHECKIN: &str = "toolpkg_ai_provider_checkin";
 pub const TOOLPKG_EVENT_AI_PROVIDER_AUTH_START: &str = "toolpkg_ai_provider_auth_start";
 pub const TOOLPKG_EVENT_AI_PROVIDER_AUTH_COMPLETE: &str = "toolpkg_ai_provider_auth_complete";
 pub const TOOLPKG_EVENT_AI_PROVIDER_AUTH_REFRESH: &str = "toolpkg_ai_provider_auth_refresh";

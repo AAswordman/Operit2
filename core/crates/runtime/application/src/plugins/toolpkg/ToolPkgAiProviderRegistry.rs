@@ -191,6 +191,10 @@ impl RegisteredToolPkgAiProvider {
                 .calculateInputTokensHandler
                 .functionSource
                 .clone(),
+            usageFunctionName: entry.definition.usageHandler.as_ref().map(|h| h.function.clone()),
+            usageFunctionSource: entry.definition.usageHandler.as_ref().and_then(|h| h.functionSource.clone()),
+            checkinFunctionName: entry.definition.checkinHandler.as_ref().map(|h| h.function.clone()),
+            checkinFunctionSource: entry.definition.checkinHandler.as_ref().and_then(|h| h.functionSource.clone()),
         }
     }
 }

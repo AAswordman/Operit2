@@ -17,8 +17,17 @@ Flutter 的「添加供应商」先显示可搜索的分类网格，条目包含
 「自定义」提供 OpenAI 兼容、OpenAI Responses、Anthropic 兼容和 Gemini 兼容四种内置协议，不需要插件。
 旧 `OTHER` 类型不再作为 Flutter/TUI 的新建选项，现有配置和 CLI ID 保持可用。
 
+供应商条目按 Magpie 的预设命名：英文名用厂商自己的产品品牌名（Kimi、Qwen、Volcengine Ark、Baidu Qianfan、Zhipu GLM），
+中文名用官方中文名，没有官方中文名的保留英文品牌名；同一厂商的区域和套餐放在同一条件的端点选项里。
+已停运的厂商从目录移除（`BAICHUAN`、`FOUR_ROUTER`、`ALIPAY_BAILING`），枚举值保留以读取旧配置。
+
 CLI 的 `provider-type-list` 通过同一入口读取目录，文本显示分类，JSON 输出完整条目。TUI 选择器读取同一目录，
 按稳定 ID 或任一语言的名称搜索，确认时回填稳定 ID。
+
+需要 API Key 的供应商在编辑弹窗主体里显示「账号」列表，每个账号一把 Key，请求在启用的账号间轮换；
+第一项同时写在 profile 的 `apiKey` 字段，两项及以上时启用 `useMultipleApiKeys`。新建时选择已添加的类型，
+会询问「添加另一个账号」还是「打开已有配置」；前者由 `addProviderAccount` 把新 Key 并入该配置的密钥池。
+Codex、本地模型和使用浏览器/设备码登录的插件供应商只有一个账号，不显示该列表。
 
 ## ToolPkg 供应商
 
@@ -29,6 +38,20 @@ CLI 的 `provider-type-list` 通过同一入口读取目录，文本显示分类
 `authMethods` 声明 `api_key`、`none`、`oauth` 或 `device_code`。未填写时按 API Key 方法处理。OAuth 和设备码方法必须提供 `start` 与 `complete` handler，可以提供 `refresh`。授权 hook 的 `event` 与 `eventName` 分别为 `toolpkg_ai_provider_auth_start`、`toolpkg_ai_provider_auth_complete` 或 `toolpkg_ai_provider_auth_refresh`。hook 使用标准 ToolPkg `event.eventPayload`：包含插件内 `providerId`、`authMethodId` 和所选 `endpoint`；`complete` 还接收 Core 持有的 `state` 与 `code`（设备码轮询时为 `null`），`refresh` 接收 `refreshToken`。`start` 返回 HTTPS 授权 URL，可附带说明、用户码和过期/轮询间隔；`complete` 返回 `pending` 或带 `accessToken` 的 `authorized` 结果。
 
 交互式登录由 Core 按已保存的 provider profile 发起。会话绑定 profile、动态 provider ID、插件包及版本、endpoint 和认证方法；设备码轮询间隔及有效期由 Core 限制。访问/刷新 token 写入 CoreNode 本地 secret store，不返回 Flutter/CLI，也不随 provider profile 的 Space 同步数据传输。在 Flutter 中通过浏览器授权页或设备码完成交互式登录。CLI 的 `provider-type-list` 会提示需要从图形设置完成授权；TUI 显示认证方式供选择与配置。
+
+授权结果可以带 `pluginData`：一个插件自有的 JSON 对象（例如厂商用户 ID、租户域名），Core 与凭据一起保存在本地 secret store，并在后续 provider hook 中通过 `auth.pluginData` 原样交回；`refresh` 的 payload 也带 `auth`，刷新结果没有给 `pluginData` 时沿用已保存的值。
+
+### 用量与签到
+
+注册可以声明 `usage` 与 `checkin` 两个可选 handler，事件名分别为 `toolpkg_ai_provider_usage` 与 `toolpkg_ai_provider_checkin`。payload 含 `providerId`、`authMethodId`、`endpoint`、`config`（profile 的公开字段，`apiKey` 为 access token 或 profile 密钥）和 `auth`（`authMethodId`、`accountLabel`、`pluginData`）。
+
+`usage` 返回账号额度：`accountKind`（`BALANCE`、`SUBSCRIPTION`、`LOCAL_COMPUTE`、`UNSUPPORTED`）、`status`（`ok`、`unauthorized`、`unsupported`、`error`）、`plan`、`accountLabel`、`balance`、`windows`（`name`、`kind`、`display`、`used`、`remaining`、`limit`、`usedPercent`、`resetsAtMs`、`unit` 等，数字可以是 JSON 字符串）、`consoleUrl`、`error`。设置里的「用量与额度」页对 ToolPkg 供应商按此读取快照，没有声明 `usage` 的插件显示为不支持额度查询。协议为 `TOOLPKG_PLUGIN`，不产生逐 Key 快照。
+
+`checkin` 按厂商的每日签到（签到），返回 `outcome`（`claimed`、`done`、`ineligible`、`inactive`、`captcha`、`failed`、`own_app`）及可选的 `credit`、`streak`、`message`、`until`（毫秒时间戳，到时即使同一天也再问一次）。Core 以北京时间（UTC+8）划分厂商日：`claimed`、`done`、`ineligible`、`captcha`、`own_app` 当天不再询问；`failed` 与 `inactive` 30 分钟后重试，同一天最多 8 次；hook 抛错按 `failed` 记录原因，未知的 `outcome` 也按 `failed` 记录。Core 不解验证码，`captcha` 提示用户在厂商自己的应用里签到。
+
+统计页每张支持签到的供应商卡片显示今日结果，并提供「签到」按钮；顶部的「全部签到」对所有当天未结算的供应商各按一次；每张卡片的「自动签到」开关默认关闭，打开后 Core 在插件注册表就绪 2 分钟后以及之后每 30 分钟检查一次，只对已打开且到期的供应商执行。签到成功后立即重新读取该供应商的额度快照。开关与结果保存在用量偏好里，随 Space 同步。
+
+`listModels` 返回的每个模型除 `id`、`name` 外可以声明厂商列表给出的事实：`contextTokens`、`outputTokens`、`capabilities`（`imageInput`、`toolCall`）、`efforts`（`minimal`…`max`，可含 `none`）、`canDisableThinking`、`creditRate`（套餐积分倍率，`0` 表示套餐内免费；数字可以是 `"x0.03"` 这样的字符串）。这些保存在 profile 的 `listed` 里，在 models.dev 不认识该模型时作为上下文窗口、能力、思考档位的来源（思考来源记为 `Listed`）；同步模型时列表里的免费模型显示「免费」徽标，其余按倍率显示「0.03×」。
 
 模型列表、连接检测和对话经 ToolPkg 已注册 handler 执行，不按目录中的 HTTP 操作调用内置协议适配器。handler 配置使用 `config.modelId`、`apiEndpoint` 与 Core 注入的 `apiKey`；API Key 方法沿用 profile 的密钥/key pool，`none` 注入空密钥，OAuth/device-code 在请求时取得 access token 并由 Core 按需刷新。
 

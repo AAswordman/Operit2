@@ -30,23 +30,20 @@ ANTHROPIC|Anthropic|vendor|Anthropic|Anthropic|Anthropic|ANTHROPIC.svg|false|htt
 ANTHROPIC_GENERIC|Anthropic Generic|custom|Anthropic compatible|Anthropic 兼容|Compatible Anthropic|ANTHROPIC_GENERIC.svg|false|||list_models:GET:/v1/models:$.data:$.id:::::::::::::true
 GOOGLE|Google Gemini|vendor|Google Gemini|Google Gemini|Google Gemini|GOOGLE.svg|false|https://generativelanguage.googleapis.com/v1beta/models||list_models:GET:/v1beta/models:$.models:$.name:::::::::::::true
 GEMINI_GENERIC|Gemini Generic|custom|Gemini compatible|Gemini 兼容|Compatible Gemini|GEMINI_GENERIC.svg|false|||list_models:GET:/v1beta/models:$.models:$.name:::::::::::::true
-BAIDU|Baidu|vendor|Baidu|百度|Baidu|BAIDU.svg|false|https://aip.baidubce.com/rpc/2.0/ai_custom/v1/wenxinworkshop/chat/completions||
-ALIYUN|Aliyun|vendor|Aliyun|阿里云|Aliyun|ALIYUN.svg|false|https://dashscope.aliyuncs.com/compatible-mode/v1/chat/completions||list_models:GET:/compatible-mode/v1/models:$.data:$.id:::::::::::::true
+BAIDU|Baidu Qianfan|vendor|Baidu Qianfan|百度千帆|Baidu Qianfan|BAIDU.svg|false|https://qianfan.baidubce.com/v2/chat/completions|https://qianfan.baidubce.com/v2/chat/completions~Pay as you go;https://qianfan.baidubce.com/v2/tokenplan/personal/chat/completions~Token Plan Personal;https://qianfan.baidubce.com/v2/tokenplan/team/chat/completions~Token Plan Enterprise|list_models:GET:/v2/models:$.data:$.id:::::::::::::true
+ALIYUN|Qwen|vendor|Qwen|通义千问|Qwen|ALIYUN.svg|false|https://dashscope.aliyuncs.com/compatible-mode/v1/chat/completions|https://dashscope.aliyuncs.com/compatible-mode/v1/chat/completions~China (dashscope.aliyuncs.com);https://dashscope-intl.aliyuncs.com/compatible-mode/v1/chat/completions~International (dashscope-intl.aliyuncs.com)|list_models:GET:/compatible-mode/v1/models:$.data:$.id:::::::::::::true
 XUNFEI|Xunfei|vendor|Xunfei|讯飞|Xunfei|XUNFEI.svg|false|https://spark-api-open.xf-yun.com/v2/chat/completions||
-ZHIPU|Zhipu AI|vendor|Zhipu AI|智谱|Zhipu AI|ZHIPU.svg|false|https://open.bigmodel.cn/api/paas/v4/chat/completions|https://open.bigmodel.cn/api/paas/v4/chat/completions~CN standard;https://open.bigmodel.cn/api/coding/paas/v4/chat/completions~CN coding;https://api.z.ai/api/paas/v4/chat/completions~International standard;https://api.z.ai/api/coding/paas/v4/chat/completions~International coding|list_models:GET:/api/paas/v4/models:$.data:$.id:::::::::::::true
-BAICHUAN|Baichuan|vendor|Baichuan|百川|Baichuan|BAICHUAN.svg|false|https://api.baichuan-ai.com/v1/chat/completions||list_models:GET:/v1/models:$.data:$.id:::::::::::::true
-MOONSHOT|Moonshot|vendor|Moonshot|月之暗面|Moonshot|MOONSHOT.svg|false|https://api.moonshot.cn/v1/chat/completions|https://api.moonshot.cn/v1/chat/completions~China (moonshot.cn);https://api.moonshot.ai/v1/chat/completions~International (moonshot.ai);https://api.kimi.com/coding/v1/chat/completions~Kimi Code (api.kimi.com)|list_models:GET:/v1/models:$.data:$.id:::::::::::::true
-MIMO|MiMo|vendor|MiMo|小米 MiMo|MiMo|MIMO.svg|false|https://api.xiaomimimo.com/v1/chat/completions||list_models:GET:/v1/models:$.data:$.id:::::::::::::true
+ZHIPU|Zhipu GLM|vendor|Zhipu GLM|智谱 GLM|Zhipu GLM|ZHIPU.svg|false|https://open.bigmodel.cn/api/paas/v4/chat/completions|https://open.bigmodel.cn/api/paas/v4/chat/completions~China · Pay as you go (bigmodel.cn);https://open.bigmodel.cn/api/coding/paas/v4/chat/completions~China · Coding Plan (bigmodel.cn);https://api.z.ai/api/paas/v4/chat/completions~International · Pay as you go (z.ai);https://api.z.ai/api/coding/paas/v4/chat/completions~International · Coding Plan (z.ai)|list_models:GET:/api/paas/v4/models:$.data:$.id:::::::::::::true
+MOONSHOT|Kimi|vendor|Kimi|Kimi|Kimi|MOONSHOT.svg|false|https://api.moonshot.cn/v1/chat/completions|https://api.moonshot.cn/v1/chat/completions~China (moonshot.cn);https://api.moonshot.ai/v1/chat/completions~International (moonshot.ai);https://api.kimi.com/coding/v1/chat/completions~Kimi Code · China (kimi.com);https://api.kimi.ai/coding/v1/chat/completions~Kimi Code · International (kimi.ai)|list_models:GET:/v1/models:$.data:$.id:::::::::::::true
+MIMO|Xiaomi MiMo|vendor|Xiaomi MiMo|MiMo|Xiaomi MiMo|MIMO.svg|false|https://api.xiaomimimo.com/v1/chat/completions|https://api.xiaomimimo.com/v1/chat/completions~Pay as you go (xiaomimimo.com);https://token-plan-cn.xiaomimimo.com/v1/chat/completions~Token Plan · China;https://token-plan-sgp.xiaomimimo.com/v1/chat/completions~Token Plan · Singapore;https://token-plan-ams.xiaomimimo.com/v1/chat/completions~Token Plan · Europe|list_models:GET:/v1/models:$.data:$.id:::::::::::::true
 DEEPSEEK|DeepSeek|vendor|DeepSeek|DeepSeek|DeepSeek|DEEPSEEK.svg|false|https://api.deepseek.com/v1/chat/completions|https://api.deepseek.com/v1/chat/completions~Chat Completions;https://api.deepseek.com/v1/responses~Responses|list_models:GET:/v1/models:$.data:$.id:::::::::::::true,balance:GET:/user/balance:$.balance_infos[0].total_balance:$.balance_infos[0].currency:true
-MISTRAL|Mistral|vendor|Mistral|Mistral|Mistral|MISTRAL.svg|false|https://codestral.mistral.ai/v1/chat/completions||list_models:GET:/v1/models:$.data:$.id:::::::::::::true
-SILICONFLOW|SiliconFlow|relay|SiliconFlow|硅基流动|SiliconFlow|SILICONFLOW.svg|false|https://api.siliconflow.cn/v1/chat/completions||list_models:GET:/v1/models:$.data:$.id:::::::::::::true,balance:GET:/v1/user/info:$.data.balance::true
+MISTRAL|Mistral|vendor|Mistral|Mistral|Mistral|MISTRAL.svg|false|https://api.mistral.ai/v1/chat/completions||list_models:GET:/v1/models:$.data:$.id:::::::::::::true
+SILICONFLOW|SiliconFlow|relay|SiliconFlow|硅基流动|SiliconFlow|SILICONFLOW.svg|false|https://api.siliconflow.cn/v1/chat/completions|https://api.siliconflow.cn/v1/chat/completions~China (siliconflow.cn);https://api.siliconflow.com/v1/chat/completions~International (siliconflow.com)|list_models:GET:/v1/models:$.data:$.id:::::::::::::true,balance:GET:/v1/user/info:$.data.balance::true
 OPENROUTER|OpenRouter|relay|OpenRouter|OpenRouter|OpenRouter|OPENROUTER.svg|false|https://openrouter.ai/api/v1/chat/completions||list_models:GET:/api/v1/models:$.data:$.id:$.pricing.prompt:$.pricing.input_cache_read:$.pricing.completion::USD:$.context_length:$.architecture.input_modalities~image:$.architecture.input_modalities~audio:$.architecture.input_modalities~video::$.supported_parameters~tools:$.supported_parameters~tools:true,balance:GET:/api/v1/credits:$.data.total_credits::true
 OPENCODE|OpenCode|relay|OpenCode|OpenCode|OpenCode|OPENCODE.svg|false|https://opencode.ai/zen|https://opencode.ai/zen~Zen;https://opencode.ai/zen/go~Go|list_models:GET:/v1/models:$.data:$.id:::::::::::::false
-FOUR_ROUTER|4Router|relay|4Router|4Router|4Router|FOUR_ROUTER.svg|true|https://4router.net/v1/chat/completions||list_models:GET:/v1/models:$.data:$.id:::::::::::::true
 NOUS_PORTAL|Nous Portal|relay|Nous Portal|Nous Portal|Nous Portal|NOUS_PORTAL.svg|false|https://inference-api.nousresearch.com/v1/chat/completions||list_models:GET:/v1/models:$.data:$.id:::::::::::::true
 INFINIAI|InfiniAI|relay|InfiniAI|无问芯穹|InfiniAI|INFINIAI.png|true|https://cloud.infini-ai.com/maas/v1/chat/completions||list_models:GET:/maas/v1/models:$.data:$.id:::::::::::::true
-ALIPAY_BAILING|Alipay Bailing|vendor|Alipay Bailing|支付宝百灵|Alipay Bailing|ALIPAY_BAILING.svg|false|https://api.tbox.cn/api/llm/v1/chat/completions||list_models:GET:/api/llm/v1/models:$.data:$.id:::::::::::::true
-DOUBAO|Doubao|vendor|Doubao|豆包|Doubao|DOUBAO.svg|false|https://ark.cn-beijing.volces.com/api/v3/chat/completions|https://ark.cn-beijing.volces.com/api/v3/chat/completions~CN standard;https://ark.cn-beijing.volces.com/api/coding/v3/chat/completions~CN coding|list_models:GET:/api/v3/models:$.data:$.id:::::::::::::true
+DOUBAO|Volcengine Ark|vendor|Volcengine Ark|火山方舟|Volcengine Ark|DOUBAO.svg|false|https://ark.cn-beijing.volces.com/api/v3/chat/completions|https://ark.cn-beijing.volces.com/api/v3/chat/completions~Pay as you go;https://ark.cn-beijing.volces.com/api/coding/v3/chat/completions~Coding Plan;https://ark.cn-beijing.volces.com/api/plan/v3/chat/completions~Agent Plan|list_models:GET:/api/v3/models:$.data:$.id:::::::::::::true
 NVIDIA|NVIDIA|relay|NVIDIA|NVIDIA|NVIDIA|NVIDIA.svg|false|https://integrate.api.nvidia.com/v1/chat/completions||list_models:GET:/v1/models:$.data:$.id:::::::::::::true
 LMSTUDIO|LM Studio|local|LM Studio|LM Studio|LM Studio|LMSTUDIO.svg|false|http://localhost:1234/v1/chat/completions||list_models:GET:/v1/models:$.data:$.id:::::::::::::false
 OLLAMA|Ollama|local|Ollama|Ollama|Ollama|OLLAMA.svg|false|http://localhost:11434/v1/chat/completions||list_models:GET:/v1/models:$.data:$.id:::::::::::::false
@@ -56,6 +53,16 @@ LOCAL_GATEWAY|Local Gateway|local|Local gateway|本地网关|Passerelle locale|L
 PPINFRA|PPInfra|relay|PPInfra|PPInfra|PPInfra|PPINFRA.svg|false|https://api.ppinfra.com/openai/v1/chat/completions||list_models:GET:/openai/v1/models:$.data:$.id:::::::::::::true
 NOVITA|Novita AI|relay|Novita AI|Novita AI|Novita AI|NOVITA.svg|false|https://api.novita.ai/openai/v1/chat/completions|https://api.novita.ai/openai/v1/chat/completions~OpenAI-compatible;https://api.novita.ai/anthropic/v1/messages~Anthropic-compatible|list_models:GET:/openai/v1/models:$.data:$.id:::::::::::::true
 MINIMAX|MiniMax|vendor|MiniMax|MiniMax|MiniMax|MINIMAX.svg|false|https://api.minimaxi.com/v1/chat/completions|https://api.minimaxi.com/v1/chat/completions~China (minimaxi.com);https://api.minimax.io/v1/chat/completions~International (minimax.io)|list_models:GET:/v1/models:$.data:$.id:::::::::::::true
+STEPFUN|StepFun|vendor|StepFun|阶跃星辰|StepFun|STEPFUN.svg|false|https://api.stepfun.com/step_plan/v1/chat/completions|https://api.stepfun.com/step_plan/v1/chat/completions~Step Plan · China (stepfun.com);https://api.stepfun.com/v1/chat/completions~Pay as you go · China (stepfun.com);https://api.stepfun.ai/step_plan/v1/chat/completions~Step Plan · International (stepfun.ai);https://api.stepfun.ai/v1/chat/completions~Pay as you go · International (stepfun.ai)|list_models:GET:/step_plan/v1/models:$.data:$.id:::::::::::::true
+LONGCAT|LongCat|vendor|LongCat|LongCat|LongCat|LONGCAT.svg|false|https://api.longcat.chat/openai/v1/chat/completions||list_models:GET:/openai/v1/models:$.data:$.id:::::::::::::true
+TENCENT_CLOUD|Tencent Cloud|vendor|Tencent Cloud|腾讯云|Tencent Cloud|TENCENT_CLOUD.svg|false|https://tokenhub.tencentmaas.com/v1/chat/completions|https://tokenhub.tencentmaas.com/v1/chat/completions~Pay as you go · China;https://tokenhub-intl.tencentmaas.com/v1/chat/completions~Pay as you go · Global;https://tokenhub.tencentmaas.com/plan/v3/chat/completions~Plan · China;https://tokenhub-intl.tencentmaas.com/plan/v3/chat/completions~Enterprise plan · Global|list_models:GET:/v1/models:$.data:$.id:::::::::::::true
+HUAWEICLOUD|Huawei Cloud|vendor|Huawei Cloud|华为云|Huawei Cloud|HUAWEICLOUD.svg|false|https://api.modelarts-maas.com/openai/v1/chat/completions|https://api.modelarts-maas.com/openai/v1/chat/completions~Pay as you go;https://api.modelarts-maas.com/plan/v2/chat/completions~Token Plan|list_models:GET:/openai/v1/models:$.data:$.id:::::::::::::true
+QWEN_TOKEN_PLAN|Qwen Token Plan|vendor|Qwen Token Plan|通义千问 Token Plan|Qwen Token Plan|ALIYUN.svg|false|https://token-plan.maas.qianwenaiapi.com/compatible-mode/v1/chat/completions||list_models:GET:/compatible-mode/v1/models:$.data:$.id:::::::::::::true
+BAILIAN_TOKEN_PLAN|Bailian Token Plan|vendor|Bailian Token Plan|百炼 Token Plan|Bailian Token Plan|ALIYUN.svg|false|https://token-plan.cn-beijing.maas.aliyuncs.com/compatible-mode/v1/chat/completions||list_models:GET:/compatible-mode/v1/models:$.data:$.id:::::::::::::true
+ALIBABA_TOKEN_PLAN|Alibaba Cloud Token Plan|vendor|Alibaba Cloud Token Plan|阿里云 Token Plan|Alibaba Cloud Token Plan|ALIBABACLOUD.svg|false|https://token-plan.ap-southeast-1.maas.aliyuncs.com/compatible-mode/v1/chat/completions||list_models:GET:/compatible-mode/v1/models:$.data:$.id:::::::::::::true
+QWEN_CLOUD|Qwen Cloud|vendor|Qwen Cloud|Qwen Cloud|Qwen Cloud|ALIYUN.svg|false|https://ap-southeast-1.maas.qwencloudapi.com/compatible-mode/v1/chat/completions|https://ap-southeast-1.maas.qwencloudapi.com/compatible-mode/v1/chat/completions~Singapore (ap-southeast-1);https://us-east-1.maas.qwencloudapi.com/compatible-mode/v1/chat/completions~US East (us-east-1);https://eu-central-1.maas.qwencloudapi.com/compatible-mode/v1/chat/completions~Europe (eu-central-1);https://ap-northeast-1.maas.qwencloudapi.com/compatible-mode/v1/chat/completions~Japan (ap-northeast-1);https://cn-hongkong.maas.qwencloudapi.com/compatible-mode/v1/chat/completions~Hong Kong (cn-hongkong);https://cn-beijing.maas.qwencloudapi.com/compatible-mode/v1/chat/completions~China (cn-beijing)|list_models:GET:/compatible-mode/v1/models:$.data:$.id:::::::::::::true
+GROQ|Groq|vendor|Groq|Groq|Groq|GROQ.svg|false|https://api.groq.com/openai/v1/chat/completions||list_models:GET:/openai/v1/models:$.data:$.id:::::::::::::true
+OLLAMA_CLOUD|Ollama Cloud|vendor|Ollama Cloud|Ollama Cloud|Ollama Cloud|OLLAMA_CLOUD.svg|false|https://ollama.com/v1/chat/completions||list_models:GET:/v1/models:$.data:$.id:::::::::::::true
 OTHER|Other|custom|Other|其他|Autre||false|||list_models:GET:/v1/models:$.data:$.id:::::::::::::true
 "#;
 
@@ -406,6 +413,7 @@ fn parseBool(value: &str, field: &str, line: &str) -> Result<bool, String> {
 #[cfg(test)]
 mod tests {
     use super::ModelCatalog;
+    use crate::ModelConfigData::ApiProviderType;
 
     /// Verifies only providers without a model-list endpoint carry a fixed model list.
     #[test]
@@ -430,6 +438,28 @@ mod tests {
         assert!(operation.requiresApiKey);
         assert_eq!(operation.result.itemsJsonPath.as_deref(), Some("$.data"));
         assert_eq!(operation.result.itemIdJsonPath.as_deref(), Some("$.id"));
+    }
+
+    /// Verifies retired vendors left the catalog while their saved profiles still decode.
+    #[test]
+    fn retired_vendors_are_not_cataloged() {
+        for id in ["BAICHUAN", "FOUR_ROUTER", "ALIPAY_BAILING"] {
+            assert!(ModelCatalog::provider(id).is_err(), "{id} is still cataloged");
+            assert!(ApiProviderType::fromProviderTypeId(id).is_some(), "{id} profiles must decode");
+        }
+    }
+
+    /// Verifies the vendors ported from Magpie are cataloged with a model list.
+    #[test]
+    fn ported_vendors_are_cataloged() {
+        for id in [
+            "STEPFUN", "LONGCAT", "TENCENT_CLOUD", "HUAWEICLOUD", "QWEN_TOKEN_PLAN", "BAILIAN_TOKEN_PLAN",
+            "ALIBABA_TOKEN_PLAN", "QWEN_CLOUD", "GROQ", "OLLAMA_CLOUD",
+        ] {
+            let entry = ModelCatalog::provider(id).unwrap_or_else(|_| panic!("{id} catalog entry"));
+            assert_eq!(entry.category, "vendor");
+            assert!(entry.operations.iter().any(|op| op.operationType == "list_models"), "{id} lists models");
+        }
     }
 
     #[test]

@@ -65,6 +65,19 @@ class AppLocalizationsFr extends AppLocalizations {
   }
 
   @override
+  String get settingsModelProviderAccounts => 'Comptes';
+
+  @override
+  String get settingsModelProviderAccountsHint =>
+      'Une clé par compte. Les requêtes alternent entre les comptes activés.';
+
+  @override
+  String get settingsModelPoolStopUsing => 'Ne plus utiliser cette clé';
+
+  @override
+  String get settingsModelPoolUseToo => 'Utiliser aussi cette clé';
+
+  @override
   String terminalBuiltinMacSandbox(String interpreter) {
     return 'Terminal $interpreter macOS en bac à sable';
   }
@@ -1744,20 +1757,9 @@ class AppLocalizationsFr extends AppLocalizations {
   }
 
   @override
-  String get settingsModelApiKeyPool => 'Pool de clés API';
-
-  @override
-  String get settingsModelApiKeyPoolDescription =>
-      'Continue d\'utiliser une clé valide. Bascule en cas d\'erreur d\'authentification, de quota, de limite de débit ou d\'échec temporaire ; les clés en pause sont ignorées.';
-
-  @override
   String settingsModelApiKeyPoolCount(int count) {
     return '$count clés';
   }
-
-  @override
-  String get settingsModelApiKeyPoolEmpty =>
-      'Aucune clé pour le moment. Ajoutez une clé avant d\'activer ce pool.';
 
   @override
   String get settingsModelAddApiKey => 'Ajouter une clé';
@@ -1770,9 +1772,6 @@ class AppLocalizationsFr extends AppLocalizations {
 
   @override
   String get settingsModelApiKeyEnabled => 'Activer cette clé';
-
-  @override
-  String get settingsModelPoolAddSingle => 'Ajouter la clé unique actuelle';
 
   @override
   String get settingsModelPoolPaste =>
@@ -1841,6 +1840,27 @@ class AppLocalizationsFr extends AppLocalizations {
 
   @override
   String get settingsModelProviderAlreadyAdded => 'Déjà ajouté';
+
+  @override
+  String settingsModelProviderAlreadyAddedTitle(Object provider) {
+    return '$provider est déjà ajouté';
+  }
+
+  @override
+  String get settingsModelProviderAddAnotherAccount =>
+      'Ajouter un autre compte';
+
+  @override
+  String settingsModelProviderAddAnotherAccountHint(Object provider) {
+    return 'La nouvelle clé rejoint le groupe de clés de $provider et alterne avec les comptes existants.';
+  }
+
+  @override
+  String get settingsModelProviderOpenExisting =>
+      'Ouvrir le fournisseur existant';
+
+  @override
+  String get settingsModelProviderAddAccountKey => 'Clé API d’un autre compte';
 
   @override
   String settingsModelProviderUnavailable(Object provider) {
@@ -2361,6 +2381,18 @@ class AppLocalizationsFr extends AppLocalizations {
 
   @override
   String get settingsModelCustomBadge => 'Personnalisé';
+
+  @override
+  String get settingsModelFreeBadge => 'Gratuit';
+
+  @override
+  String get settingsModelFreePlan =>
+      'Gratuit : ne consomme pas les crédits de l\'abonnement';
+
+  @override
+  String settingsModelCreditRate(String rate) {
+    return 'Coûte $rate× crédits par requête';
+  }
 
   @override
   String settingsModelSyncUpToDate(int total) {
@@ -7944,6 +7976,59 @@ class AppLocalizationsFr extends AppLocalizations {
 
   @override
   String get settingsQuotaProbeAll => 'Tout actualiser';
+
+  @override
+  String get settingsQuotaCheckinAll => 'Tout vérifier';
+
+  @override
+  String settingsQuotaCheckinAllDone(Object count) {
+    return 'Pointage lancé pour $count fournisseur(s)';
+  }
+
+  @override
+  String get settingsQuotaCheckin => 'Pointer';
+
+  @override
+  String get settingsQuotaCheckinAuto => 'Pointage auto';
+
+  @override
+  String get settingsQuotaCheckinNever => 'Pas encore pointé';
+
+  @override
+  String get settingsQuotaCheckinClaimed => 'Pointé';
+
+  @override
+  String get settingsQuotaCheckinDone => 'Déjà pointé aujourd\'hui';
+
+  @override
+  String get settingsQuotaCheckinIneligible =>
+      'Ce compte ne peut pas participer au pointage';
+
+  @override
+  String get settingsQuotaCheckinInactive =>
+      'Aucun événement de pointage en ce moment';
+
+  @override
+  String get settingsQuotaCheckinCaptcha =>
+      'Le fournisseur demande un captcha : pointez dans son application';
+
+  @override
+  String get settingsQuotaCheckinOwnApp =>
+      'Seule l\'application du fournisseur peut effectuer ce pointage';
+
+  @override
+  String get settingsQuotaCheckinFailed =>
+      'Aucune réponse du fournisseur ; réessayé plus tard';
+
+  @override
+  String settingsQuotaCheckinCredit(Object credit) {
+    return '+$credit crédits';
+  }
+
+  @override
+  String settingsQuotaCheckinStreak(Object count) {
+    return '$count jours d\'affilée';
+  }
 
   @override
   String get settingsQuotaProbeSingle => 'Actualiser';

@@ -196,7 +196,9 @@ class _ProviderPluginAuthDialogState extends State<_ProviderPluginAuthDialog> {
     }
     if (mounted && _session == session) {
       setState(() {
-        _error = AppLocalizations.of(context)!.settingsModelProviderAuthOpenFailed;
+        _error = AppLocalizations.of(
+          context,
+        )!.settingsModelProviderAuthOpenFailed;
       });
     }
   }

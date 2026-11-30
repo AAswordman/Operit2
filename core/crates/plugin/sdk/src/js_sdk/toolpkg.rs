@@ -266,6 +266,14 @@ pub enum ToolPkgAiProviderTestConnectionEventBaseType1 {
 pub enum ToolPkgAiProviderCalculateInputTokensEventBaseType1 {
     ToolpkgAiProviderCalculateInputTokens,
 }
+/// Carries the fixed discriminator for AI provider usage events.
+pub enum ToolPkgAiProviderUsageEventBaseType1 {
+    ToolpkgAiProviderUsage,
+}
+/// Carries the fixed discriminator for AI provider check-in events.
+pub enum ToolPkgAiProviderCheckinEventBaseType1 {
+    ToolpkgAiProviderCheckin,
+}
 /// Categorizes a registered AI provider for host presentation.
 #[derive(Clone, Copy, Debug, Serialize, Deserialize)]
 pub enum ToolPkgAiProviderCategory {
@@ -296,6 +304,8 @@ pub enum ToolPkgAiProviderHandlerRegistrationFunction {
     Variant2(ToolPkgAiProviderSendMessageHandler),
     Variant3(ToolPkgAiProviderTestConnectionHandler),
     Variant4(ToolPkgAiProviderCalculateInputTokensHandler),
+    Variant5(ToolPkgAiProviderUsageHandler),
+    Variant6(ToolPkgAiProviderCheckinHandler),
 }
 /// Maps every standard broadcast topic to its one canonical payload type.
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -467,6 +477,16 @@ pub struct ToolPkgAiProviderRegistrationTestConnection {
 pub struct ToolPkgAiProviderRegistrationCalculateInputTokens {
     /// Provides the callback invoked for this AI provider registration.
     pub function: ToolPkgAiProviderCalculateInputTokensHandler,
+}
+/// Associates an AI provider with its allowance-reading callback.
+pub struct ToolPkgAiProviderRegistrationUsage {
+    /// Provides the callback invoked for this AI provider registration.
+    pub function: ToolPkgAiProviderUsageHandler,
+}
+/// Associates an AI provider with its vendor daily check-in callback.
+pub struct ToolPkgAiProviderRegistrationCheckin {
+    /// Provides the callback invoked for this AI provider registration.
+    pub function: ToolPkgAiProviderCheckinHandler,
 }
 /// Allows a IPC API on callback to complete immediately or asynchronously.
 pub enum ToolPkgIpcApiOnHandlerOutput<TResult> {
@@ -2024,6 +2044,24 @@ pub struct ToolPkgAiProviderModelOption {
     pub id: String,
     /// Provides the stable or user-facing name of this AI provider model option.
     pub name: String,
+    /// The model's input context window in tokens, when the vendor's list says it.
+    pub contextTokens: Option<f64>,
+    /// The model's output limit in tokens, when the vendor's list says it.
+    pub outputTokens: Option<f64>,
+    /// Whether the model reads images, audio or video itself and calls tools.
+    pub capabilities: Option<ToolPkgAiProviderModelCapabilities>,
+    /// Effort levels the model takes, weakest first; `none` when it takes no reasoning.
+    pub efforts: Option<Vec<String>>,
+    /// Whether reasoning can be turned off, when the list says it can be.
+    pub canDisableThinking: Option<bool>,
+    /// The multiple of the plan's credits a request costs; 0 for a model the plan serves free.
+    pub creditRate: Option<f64>,
+}
+/// What a model does itself, as the vendor's list says.
+pub struct ToolPkgAiProviderModelCapabilities {
+    pub base_json_object: ToolPkgJsonObject,
+    pub imageInput: Option<bool>,
+    pub toolCall: Option<bool>,
 }
 /// Reports input, output, and cached token usage for a provider response.
 pub struct ToolPkgAiProviderUsage {
@@ -2112,6 +2150,157 @@ pub type ToolPkgAiProviderCalculateInputTokensHandler = Arc<
         + Send
         + Sync,
 >;
+/// The signed-in facts every usage and check-in hook receives beside the access token.
+pub struct ToolPkgAiProviderAuthContext {
+    pub base_json_object: ToolPkgJsonObject,
+    pub authMethodId: String,
+    pub accountLabel: Option<String>,
+    /// The opaque object the plugin stored at sign-in (`pluginData`), if any.
+    pub pluginData: Option<ToolPkgJsonObject>,
+}
+pub struct ToolPkgAiProviderUsageEventPayload {
+    pub providerId: String,
+    pub authMethodId: String,
+    pub endpoint: String,
+    /// `apiKey` carries the access token (or the profile's API key).
+    pub config: Option<ToolPkgAiProviderConfig>,
+    pub auth: Option<ToolPkgAiProviderAuthContext>,
+}
+pub struct ToolPkgAiProviderUsageEvent {
+    pub event: String,
+    pub eventName: String,
+    pub eventPayload: ToolPkgAiProviderUsageEventPayload,
+}
+pub struct ToolPkgAiProviderCheckinEvent {
+    pub event: String,
+    pub eventName: String,
+    pub eventPayload: ToolPkgAiProviderUsageEventPayload,
+}
+/// One cyclical quota window or ledger limit, as the Usage & Quota page shows it.
+pub struct ToolPkgAiProviderQuotaWindow {
+    pub base_json_object: ToolPkgJsonObject,
+    pub name: Option<String>,
+    pub kind: Option<ToolPkgAiProviderQuotaWindowKind>,
+    pub display: Option<String>,
+    pub used: Option<f64>,
+    pub remaining: Option<f64>,
+    pub limit: Option<f64>,
+    pub usedPercent: Option<f64>,
+    pub unlimited: Option<bool>,
+    pub resetsAtMs: Option<f64>,
+    pub resetSecs: Option<f64>,
+    pub spanLabel: Option<String>,
+    pub model: Option<String>,
+    pub unit: Option<String>,
+}
+/// Identifies the rolling reset cadence of one quota window.
+#[derive(Clone, Copy, Debug, Serialize, Deserialize)]
+pub enum ToolPkgAiProviderQuotaWindowKind {
+    #[serde(rename = "HOUR_5")]
+    Hour5,
+    #[serde(rename = "DAY_1")]
+    Day1,
+    #[serde(rename = "DAY_7")]
+    Day7,
+    #[serde(rename = "MONTH")]
+    Month,
+    #[serde(rename = "BALANCE")]
+    Balance,
+    #[serde(rename = "TOTAL")]
+    Total,
+    #[serde(rename = "CUSTOM")]
+    Custom,
+}
+/// Normalized currency or credit balance fields of a pay-as-you-go account.
+pub struct ToolPkgAiProviderQuotaBalance {
+    pub base_json_object: ToolPkgJsonObject,
+    pub currency: Option<String>,
+    pub totalBalance: Option<f64>,
+    pub cashBalance: Option<f64>,
+    pub grantedBalance: Option<f64>,
+    pub usedAmount: Option<f64>,
+    pub dailyUsed: Option<f64>,
+    pub monthlyUsed: Option<f64>,
+    pub isAvailable: Option<bool>,
+    pub isFreeTier: Option<bool>,
+}
+/// Classifies how the account's allowance is billed.
+#[derive(Clone, Copy, Debug, Serialize, Deserialize)]
+pub enum ToolPkgAiProviderAccountKind {
+    #[serde(rename = "BALANCE")]
+    Balance,
+    #[serde(rename = "SUBSCRIPTION")]
+    Subscription,
+    #[serde(rename = "LOCAL_COMPUTE")]
+    LocalCompute,
+    #[serde(rename = "UNSUPPORTED")]
+    Unsupported,
+}
+/// Reports the latest allowance probe status.
+#[derive(Clone, Copy, Debug, Serialize, Deserialize)]
+pub enum ToolPkgAiProviderQuotaStatus {
+    #[serde(rename = "ok")]
+    Ok,
+    #[serde(rename = "unauthorized")]
+    Unauthorized,
+    #[serde(rename = "unsupported")]
+    Unsupported,
+    #[serde(rename = "error")]
+    Error,
+}
+/// The allowance a `usage` hook reports for one account.
+pub struct ToolPkgAiProviderUsageResult {
+    pub base_json_object: ToolPkgJsonObject,
+    pub accountKind: Option<ToolPkgAiProviderAccountKind>,
+    pub status: Option<ToolPkgAiProviderQuotaStatus>,
+    pub plan: Option<String>,
+    pub accountLabel: Option<String>,
+    pub balance: Option<ToolPkgAiProviderQuotaBalance>,
+    pub windows: Option<Vec<ToolPkgAiProviderQuotaWindow>>,
+    pub consoleUrl: Option<String>,
+    pub error: Option<String>,
+}
+/// What came of a vendor daily check-in (签到).
+#[derive(Clone, Copy, Debug, Serialize, Deserialize)]
+pub enum ToolPkgAiProviderCheckinOutcome {
+    #[serde(rename = "claimed")]
+    Claimed,
+    #[serde(rename = "done")]
+    Done,
+    #[serde(rename = "ineligible")]
+    Ineligible,
+    #[serde(rename = "inactive")]
+    Inactive,
+    #[serde(rename = "captcha")]
+    Captcha,
+    #[serde(rename = "failed")]
+    Failed,
+    #[serde(rename = "own_app")]
+    OwnApp,
+}
+pub struct ToolPkgAiProviderCheckinResult {
+    pub base_json_object: ToolPkgJsonObject,
+    pub outcome: ToolPkgAiProviderCheckinOutcome,
+    pub credit: Option<f64>,
+    pub streak: Option<f64>,
+    pub message: Option<String>,
+    /// Epoch milliseconds after which the host asks again, even on the same vendor day.
+    pub until: Option<f64>,
+}
+pub enum ToolPkgAiProviderUsageReturn {
+    Variant1(ToolPkgAiProviderUsageResult),
+    Variant2(JsFuture<ToolPkgAiProviderUsageResult>),
+}
+pub enum ToolPkgAiProviderCheckinReturn {
+    Variant1(ToolPkgAiProviderCheckinResult),
+    Variant2(JsFuture<ToolPkgAiProviderCheckinResult>),
+}
+pub type ToolPkgAiProviderUsageHandler = Arc<
+    dyn Fn(ToolPkgAiProviderUsageEvent) -> ToolPkgAiProviderUsageReturn + Send + Sync,
+>;
+pub type ToolPkgAiProviderCheckinHandler = Arc<
+    dyn Fn(ToolPkgAiProviderCheckinEvent) -> ToolPkgAiProviderCheckinReturn + Send + Sync,
+>;
 /// Describes one selectable API endpoint for an AI provider.
 pub struct ToolPkgAiProviderEndpointOption {
     pub endpoint: String,
@@ -2140,6 +2329,8 @@ pub struct ToolPkgAiProviderAuthRefreshPayload {
     pub authMethodId: String,
     pub endpoint: String,
     pub refreshToken: String,
+    /// The stored account facts, so a refresh keeps the same `pluginData`.
+    pub auth: Option<ToolPkgAiProviderAuthContext>,
 }
 /// Wraps an auth hook payload in the provider auth event shape.
 pub struct ToolPkgAiProviderAuthHookEvent<TPayload> {
@@ -2177,6 +2368,9 @@ pub struct ToolPkgAiProviderAuthAuthorizedResult {
     pub refreshToken: Option<String>,
     pub expiresAtMillis: Option<f64>,
     pub accountLabel: Option<String>,
+    /// Opaque account facts the host keeps with the credential and hands back to the
+    /// provider's hooks as `auth.pluginData` (a vendor user id, a tenant domain).
+    pub pluginData: Option<ToolPkgJsonObject>,
 }
 /// Indicates that an auth flow is still waiting for user action.
 pub struct ToolPkgAiProviderAuthPendingResult {
@@ -3100,6 +3294,10 @@ pub struct ToolPkgAiProviderRegistration {
     pub sendMessage: ToolPkgAiProviderRegistrationSendMessage,
     /// Supplies the callback used to verify provider connectivity.
     pub testConnection: ToolPkgAiProviderRegistrationTestConnection,
+    /// Supplies the callback the Usage & Quota page reads the account's allowance through.
+    pub usage: Option<ToolPkgAiProviderRegistrationUsage>,
+    /// Supplies the callback that presses the vendor's daily check-in (签到).
+    pub checkin: Option<ToolPkgAiProviderRegistrationCheckin>,
     /// Supplies the callback used to count input tokens.
     pub calculateInputTokens: ToolPkgAiProviderRegistrationCalculateInputTokens,
 }

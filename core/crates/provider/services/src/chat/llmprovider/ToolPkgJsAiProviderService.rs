@@ -12,6 +12,8 @@ use crate::chat::llmprovider::OpenAIProvider::{StreamingJsonXmlConverter, Stream
 use crate::runtime_support::{ProviderRuntimeContext, ProviderToolPkgAiProviderRegistration};
 use operit_host_api::HostManager::defaultHostRuntimeTaskSchedulerHost;
 use operit_model::ModelConfigData::ResolvedModelConfig;
+use operit_model::ModelConfigData::{ModelCapabilities, ModelContextSpec, ModelListedSpec};
+use operit_model::ModelThinking::{ModelThinkingSpec, ThinkingLevel};
 use operit_model::OpenAIModels::ModelOption;
 use operit_model::PromptTurn::PromptTurn;
 use operit_model::ToolPrompt::ToolPrompt;
@@ -691,6 +693,7 @@ fn parseModelOption(raw: &Value) -> Option<ModelOption> {
                 Some(ModelOption {
                     id: id.to_string(),
                     name: id.to_string(),
+                    listed: ModelListedSpec::default(),
                 })
             }
         }
@@ -714,10 +717,82 @@ fn parseModelOption(raw: &Value) -> Option<ModelOption> {
                     .unwrap_or(&id)
                     .trim()
                     .to_string();
-                Some(ModelOption { id, name })
+                Some(ModelOption { id, name, listed: listedSpec(object) })
             }
         }
         _ => None,
+    }
+}
+
+/// Reads what a plugin's model list says of one model, as Operit's listed spec.
+///
+/// The spec is what the vendor serves the model with: context and output windows, whether it
+/// reads images and calls tools, the efforts it takes, and the multiple of the plan's credits
+/// a request costs (0: the plan serves it free). Numbers may come as JSON strings.
+#[allow(non_snake_case)]
+fn listedSpec(object: &serde_json::Map<String, Value>) -> ModelListedSpec {
+    let number = |name: &str| -> Option<f64> {
+        match object.get(name) {
+            None | Some(Value::Null) => None,
+            Some(Value::Number(number)) => number.as_f64().filter(|value| value.is_finite()),
+            // Vendors show a credit multiple as "x0.03", or counts as quoted numbers.
+            Some(Value::String(text)) => text
+                .trim()
+                .trim_start_matches(|c: char| c == 'x' || c == 'X')
+                .parse::<f64>()
+                .ok()
+                .filter(|value| value.is_finite()),
+            Some(_) => None,
+        }
+    };
+    let listed = object
+        .get("capabilities")
+        .and_then(Value::as_object)
+        .cloned()
+        .unwrap_or_default();
+    let flag = |name: &str| listed.get(name).and_then(Value::as_bool);
+    let capabilities = ModelCapabilities {
+        directImage: flag("imageInput").unwrap_or(false),
+        directAudio: false,
+        directVideo: false,
+        toolCall: flag("toolCall").unwrap_or(false),
+    };
+    let capabilities_listed = flag("imageInput").is_some() || flag("toolCall").is_some();
+    let efforts = object
+        .get("efforts")
+        .and_then(Value::as_array)
+        .map(|values| {
+            let mut levels: Vec<ThinkingLevel> = values
+                .iter()
+                .filter_map(|value| value.as_str().and_then(ThinkingLevel::fromEffort))
+                .filter(|level| *level != ThinkingLevel::Off)
+                .collect();
+            levels.sort_by_key(|level| level.rank());
+            levels.dedup();
+            levels
+        });
+    let thinking = efforts.map(|efforts| ModelThinkingSpec {
+        supported: !efforts.is_empty(),
+        toggle: object
+            .get("canDisableThinking")
+            .and_then(Value::as_bool)
+            .unwrap_or(false),
+        efforts,
+        budget: None,
+    });
+    let context = number("contextTokens")
+        .filter(|tokens| *tokens > 0.0)
+        .map(|tokens| ModelContextSpec { maxContextTokens: tokens.min(i32::MAX as f64) as i32 });
+    ModelListedSpec {
+        pricing: None,
+        context,
+        capabilities: capabilities_listed.then_some(capabilities),
+        supportsStructuredTools: flag("toolCall"),
+        maxOutputTokens: number("outputTokens")
+            .filter(|tokens| *tokens > 0.0)
+            .map(|tokens| tokens.min(i32::MAX as f64) as i32),
+        thinking,
+        creditRate: number("creditRate").filter(|rate| *rate >= 0.0),
     }
 }
 
@@ -908,5 +983,31 @@ mod usage_tests {
         applyTokenUsage(&counts, &serde_json::json!({"chunk": "world"}));
         let counts = counts.try_lock().unwrap();
         assert_eq!((counts.input, counts.cachedInput, counts.output), (12, 4, 3));
+    }
+
+    /// A plugin's list may describe its models; numbers may come as JSON strings and the
+    /// "none" effort becomes the on/off switch rather than a level.
+    #[test]
+    fn listed_facts_come_from_the_plugin_model_list() {
+        let decoded = serde_json::json!({"models": [
+            {"id": "glm-5.3", "name": "GLM-5.3", "contextTokens": "1000000", "outputTokens": 64000,
+             "capabilities": {"imageInput": true, "toolCall": true},
+             "efforts": ["high", "low", "none"], "canDisableThinking": true, "creditRate": "x0.03"},
+            {"id": "hy4-flash-free", "name": "Hy4flash Free", "creditRate": 0}
+        ]});
+        let options = parseModelOptions(&decoded);
+        assert_eq!(options.len(), 2);
+        let glm = &options[0];
+        assert_eq!(glm.listed.context.as_ref().map(|c| c.maxContextTokens), Some(1_000_000));
+        assert_eq!(glm.listed.maxOutputTokens, Some(64000));
+        assert!(glm.listed.capabilities.as_ref().is_some_and(|c| c.directImage && c.toolCall));
+        assert_eq!(glm.listed.supportsStructuredTools, Some(true));
+        let thinking = glm.listed.thinking.as_ref().expect("efforts");
+        assert!(thinking.supported && thinking.toggle);
+        assert_eq!(thinking.efforts, vec![ThinkingLevel::Low, ThinkingLevel::High]);
+        assert_eq!(glm.listed.creditRate, Some(0.03));
+        let free = &options[1];
+        assert_eq!(free.listed.creditRate, Some(0.0));
+        assert_eq!(free.listed.thinking, None);
     }
 }

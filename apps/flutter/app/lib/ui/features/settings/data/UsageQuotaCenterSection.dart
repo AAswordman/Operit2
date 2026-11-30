@@ -43,6 +43,54 @@ class _UsageQuotaCenterSectionState extends State<UsageQuotaCenterSection> {
   bool _probingAll = false;
   final Set<String> _probingIds = <String>{};
   final Set<String> _expandedKeyPools = <String>{};
+  final Set<String> _checkingIds = <String>{};
+  bool _checkingAll = false;
+
+  Future<void> _checkinOne(String providerId) async {
+    if (_checkingIds.contains(providerId)) return;
+    setState(() => _checkingIds.add(providerId));
+    try {
+      final state = await widget.clients.servicesProviderCheckinService
+          .checkinProvider(providerId: providerId, targetNodeId: null);
+      await widget.onStateUpdated();
+      if (mounted)
+        _showSnack(_checkinSummary(AppLocalizations.of(context)!, state));
+    } catch (error) {
+      if (mounted) _showSnack('$error');
+    } finally {
+      if (mounted) setState(() => _checkingIds.remove(providerId));
+    }
+  }
+
+  Future<void> _checkinAll() async {
+    if (_checkingAll) return;
+    setState(() => _checkingAll = true);
+    try {
+      final states = await widget.clients.servicesProviderCheckinService
+          .checkinAll();
+      await widget.onStateUpdated();
+      if (!mounted) return;
+      final l10n = AppLocalizations.of(context)!;
+      final pressed = states.where((state) => state.last != null).length;
+      _showSnack(l10n.settingsQuotaCheckinAllDone(pressed));
+    } catch (error) {
+      if (mounted) _showSnack('$error');
+    } finally {
+      if (mounted) setState(() => _checkingAll = false);
+    }
+  }
+
+  Future<void> _toggleAutoCheckin(core.ProviderCheckinState checkin) async {
+    try {
+      await widget.clients.servicesProviderCheckinService.setAutoCheckin(
+        providerId: checkin.providerId,
+        enabled: !checkin.autoEnabled,
+      );
+      await widget.onStateUpdated();
+    } catch (error) {
+      if (mounted) _showSnack('$error');
+    }
+  }
 
   Future<void> _probeAll() async {
     if (_probingAll) return;
@@ -77,6 +125,123 @@ class _UsageQuotaCenterSectionState extends State<UsageQuotaCenterSection> {
     ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(text)));
   }
 
+  String _checkinSummary(
+    AppLocalizations l10n,
+    core.ProviderCheckinState state,
+  ) {
+    final record = state.last;
+    if (record == null) return l10n.settingsQuotaCheckinFailed;
+    var summary = _checkinOutcomeLabel(l10n, record.outcome);
+    final details = _checkinDetails(l10n, record);
+    if (details.isNotEmpty) summary = '$summary · $details';
+    if (record.message != null && record.message!.trim().isNotEmpty) {
+      summary = '$summary · ${record.message}';
+    }
+    return summary;
+  }
+
+  String _checkinOutcomeLabel(
+    AppLocalizations l10n,
+    core.ProviderCheckinOutcome outcome,
+  ) => switch (outcome) {
+    core.ProviderCheckinOutcome.claimed => l10n.settingsQuotaCheckinClaimed,
+    core.ProviderCheckinOutcome.done => l10n.settingsQuotaCheckinDone,
+    core.ProviderCheckinOutcome.ineligible =>
+      l10n.settingsQuotaCheckinIneligible,
+    core.ProviderCheckinOutcome.inactive => l10n.settingsQuotaCheckinInactive,
+    core.ProviderCheckinOutcome.captcha => l10n.settingsQuotaCheckinCaptcha,
+    core.ProviderCheckinOutcome.ownApp => l10n.settingsQuotaCheckinOwnApp,
+    core.ProviderCheckinOutcome.failed => l10n.settingsQuotaCheckinFailed,
+  };
+
+  String _checkinDetails(
+    AppLocalizations l10n,
+    core.ProviderCheckinRecord record,
+  ) {
+    final parts = <String>[];
+    if (record.credit != null && record.credit! > 0) {
+      parts.add(
+        l10n.settingsQuotaCheckinCredit(_compactNumber(record.credit!)),
+      );
+    }
+    if (record.streak != null && record.streak! > 0) {
+      parts.add(l10n.settingsQuotaCheckinStreak(record.streak!));
+    }
+    return parts.join(' · ');
+  }
+
+  String _compactNumber(double value) =>
+      value % 1 == 0 ? value.toInt().toString() : value.toStringAsFixed(2);
+
+  Widget _buildCheckinLine(
+    BuildContext context,
+    AppLocalizations l10n,
+    ColorScheme colors,
+    TextTheme text,
+    core.ProviderCheckinState checkin,
+  ) {
+    final record = checkin.last;
+    final today = _beijingDay(DateTime.now());
+    final isToday = record != null && record.day == today;
+    final label = record == null
+        ? l10n.settingsQuotaCheckinNever
+        : _checkinOutcomeLabel(l10n, record.outcome);
+    final details = record == null ? '' : _checkinDetails(l10n, record);
+    final error =
+        record != null &&
+        isToday &&
+        (record.outcome == core.ProviderCheckinOutcome.failed ||
+            record.outcome == core.ProviderCheckinOutcome.captcha ||
+            record.outcome == core.ProviderCheckinOutcome.ownApp);
+    final message = record?.message?.trim().isNotEmpty == true
+        ? record!.message
+        : null;
+    return Container(
+      key: ValueKey('quota-checkin-' + checkin.providerId),
+      width: double.infinity,
+      padding: const EdgeInsets.all(9),
+      decoration: BoxDecoration(
+        color: (error ? colors.errorContainer : colors.secondaryContainer)
+            .withValues(alpha: 0.28),
+        borderRadius: BorderRadius.circular(10),
+      ),
+      child: Row(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Icon(
+            Icons.event_available_outlined,
+            size: 16,
+            color: error ? colors.error : colors.secondary,
+          ),
+          const SizedBox(width: 6),
+          Expanded(
+            child: Text(
+              [
+                if (!isToday && record != null)
+                  label + ' (' + record.day + ')'
+                else
+                  label,
+                if (details.isNotEmpty) details,
+                if (message != null) message,
+              ].join(' · '),
+              style: text.labelSmall?.copyWith(color: colors.onSurface),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  String _beijingDay(DateTime time) {
+    final shifted = time.toUtc().add(const Duration(hours: 8));
+    String two(int value) => value.toString().padLeft(2, '0');
+    return shifted.year.toString().padLeft(4, '0') +
+        '-' +
+        two(shifted.month) +
+        '-' +
+        two(shifted.day);
+  }
+
   @override
   Widget build(BuildContext context) {
     final l10n = AppLocalizations.of(context)!;
@@ -89,6 +254,12 @@ class _UsageQuotaCenterSectionState extends State<UsageQuotaCenterSection> {
     final configsByProvider = <String, core.ProviderQuotaProbeConfig>{
       for (final c in widget.quotaState.probeConfigs) c.providerId: c,
     };
+    final checkinsByProvider = <String, core.ProviderCheckinState>{
+      for (final c in widget.quotaState.checkins) c.providerId: c,
+    };
+    final checkinTargets = checkinsByProvider.values
+        .where((state) => state.supportsCheckin)
+        .length;
 
     final filtered = snapshots.where((snapshot) {
       final hasBudget = budgetsByProvider.containsKey(snapshot.providerId);
@@ -102,7 +273,7 @@ class _UsageQuotaCenterSectionState extends State<UsageQuotaCenterSection> {
           snapshot.accountKind == core.QuotaAccountKind.localCompute,
         QuotaCategoryFilter.budgets =>
           hasBudget ||
-          snapshot.accountKind == core.QuotaAccountKind.unsupported,
+              snapshot.accountKind == core.QuotaAccountKind.unsupported,
       };
     }).toList();
 
@@ -117,6 +288,7 @@ class _UsageQuotaCenterSectionState extends State<UsageQuotaCenterSection> {
             text,
             snapshots,
             budgetsByProvider,
+            checkinTargets,
           ),
         ),
         const SizedBox(height: 10),
@@ -151,7 +323,9 @@ class _UsageQuotaCenterSectionState extends State<UsageQuotaCenterSection> {
             child: Center(
               child: Text(
                 l10n.settingsQuotaEmptyProviders,
-                style: text.bodyMedium?.copyWith(color: colors.onSurfaceVariant),
+                style: text.bodyMedium?.copyWith(
+                  color: colors.onSurfaceVariant,
+                ),
               ),
             ),
           )
@@ -183,6 +357,7 @@ class _UsageQuotaCenterSectionState extends State<UsageQuotaCenterSection> {
                           filtered[i],
                           budgetsByProvider[filtered[i].providerId],
                           configsByProvider[filtered[i].providerId],
+                          checkinsByProvider[filtered[i].providerId],
                         ),
                       ),
                     ),
@@ -201,6 +376,7 @@ class _UsageQuotaCenterSectionState extends State<UsageQuotaCenterSection> {
     TextTheme text,
     List<core.ProviderQuotaSnapshot> snapshots,
     Map<String, core.ProviderLocalBudget> budgetsByProvider,
+    int checkinTargets,
   ) {
     final totalsByCurrency = <String, double>{};
     var subscriptionPlans = 0;
@@ -266,6 +442,33 @@ class _UsageQuotaCenterSectionState extends State<UsageQuotaCenterSection> {
                   ],
                 ),
               ),
+              if (checkinTargets > 0) ...[
+                const SizedBox(width: 8),
+                FilledButton.tonalIcon(
+                  key: const ValueKey('quota-checkin-all-button'),
+                  onPressed: _checkingAll ? null : _checkinAll,
+                  style: FilledButton.styleFrom(
+                    visualDensity: VisualDensity.compact,
+                    tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                    minimumSize: const Size(0, 30),
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 10,
+                      vertical: 5,
+                    ),
+                    textStyle: text.labelSmall?.copyWith(
+                      fontWeight: FontWeight.w700,
+                    ),
+                  ),
+                  icon: _checkingAll
+                      ? const SizedBox(
+                          width: 13,
+                          height: 13,
+                          child: CircularProgressIndicator(strokeWidth: 2),
+                        )
+                      : const Icon(Icons.event_available_outlined, size: 15),
+                  label: Text(l10n.settingsQuotaCheckinAll),
+                ),
+              ],
               const SizedBox(width: 8),
               FilledButton.icon(
                 key: const ValueKey('quota-probe-all-button'),
@@ -395,8 +598,10 @@ class _UsageQuotaCenterSectionState extends State<UsageQuotaCenterSection> {
     core.ProviderQuotaSnapshot snapshot,
     core.ProviderLocalBudget? budget,
     core.ProviderQuotaProbeConfig? config,
+    core.ProviderCheckinState? checkin,
   ) {
     final isProbing = _probingIds.contains(snapshot.providerId);
+    final isChecking = _checkingIds.contains(snapshot.providerId);
     final isExpanded = _expandedKeyPools.contains(snapshot.providerId);
     final onlinePeers = widget.spaceDevices
         .where((d) => d.online && d.deviceId != widget.localDeviceId)
@@ -436,7 +641,9 @@ class _UsageQuotaCenterSectionState extends State<UsageQuotaCenterSection> {
                       snapshot.providerName,
                       maxLines: 1,
                       overflow: TextOverflow.ellipsis,
-                      style: text.labelLarge?.copyWith(fontWeight: FontWeight.w700),
+                      style: text.labelLarge?.copyWith(
+                        fontWeight: FontWeight.w700,
+                      ),
                     ),
                     Text(
                       snapshot.plan ?? snapshot.protocol.value,
@@ -472,15 +679,19 @@ class _UsageQuotaCenterSectionState extends State<UsageQuotaCenterSection> {
               decoration: BoxDecoration(
                 color: colors.errorContainer.withValues(alpha: 0.32),
                 borderRadius: BorderRadius.circular(10),
-                border: Border.all(
-                  color: colors.error.withValues(alpha: 0.25),
-                ),
+                border: Border.all(color: colors.error.withValues(alpha: 0.25)),
               ),
               child: Text(
                 snapshot.error!,
-                style: text.labelSmall?.copyWith(color: colors.onErrorContainer),
+                style: text.labelSmall?.copyWith(
+                  color: colors.onErrorContainer,
+                ),
               ),
             ),
+          if (checkin != null && checkin.supportsCheckin) ...[
+            const SizedBox(height: 8),
+            _buildCheckinLine(context, l10n, colors, text, checkin),
+          ],
           if (budget != null)
             _buildBudgetProgress(context, l10n, colors, text, snapshot, budget),
           if (snapshot.keySnapshots.length > 1) ...[
@@ -512,7 +723,9 @@ class _UsageQuotaCenterSectionState extends State<UsageQuotaCenterSection> {
                     ),
                     const SizedBox(width: 4),
                     Text(
-                      l10n.settingsQuotaKeyPoolCount(snapshot.keySnapshots.length),
+                      l10n.settingsQuotaKeyPoolCount(
+                        snapshot.keySnapshots.length,
+                      ),
                       style: tabularTextStyle(
                         text.labelMedium?.copyWith(
                           color: colors.primary,
@@ -532,7 +745,13 @@ class _UsageQuotaCenterSectionState extends State<UsageQuotaCenterSection> {
                   ? Column(
                       children: [
                         for (final keySnap in snapshot.keySnapshots)
-                          _buildPoolKeyRow(context, l10n, colors, text, keySnap),
+                          _buildPoolKeyRow(
+                            context,
+                            l10n,
+                            colors,
+                            text,
+                            keySnap,
+                          ),
                       ],
                     )
                   : const SizedBox.shrink(),
@@ -558,7 +777,31 @@ class _UsageQuotaCenterSectionState extends State<UsageQuotaCenterSection> {
             spacing: 6,
             runSpacing: 6,
             children: [
-              if (snapshot.protocol != core.ProviderBalanceProtocol.localCompute)
+              if (checkin != null && checkin.supportsCheckin) ...[
+                BentoInteractivePill(
+                  compact: true,
+                  key: ValueKey('quota-checkin-button-' + snapshot.providerId),
+                  icon: isChecking
+                      ? Icons.hourglass_top_rounded
+                      : Icons.event_available_outlined,
+                  label: l10n.settingsQuotaCheckin,
+                  accent: colors.primary,
+                  selected: !isChecking,
+                  onTap: isChecking
+                      ? null
+                      : () => _checkinOne(snapshot.providerId),
+                ),
+                BentoInteractivePill(
+                  compact: true,
+                  key: ValueKey('quota-checkin-auto-' + snapshot.providerId),
+                  icon: Icons.bolt_outlined,
+                  label: l10n.settingsQuotaCheckinAuto,
+                  selected: checkin.autoEnabled,
+                  onTap: () => _toggleAutoCheckin(checkin),
+                ),
+              ],
+              if (snapshot.protocol !=
+                  core.ProviderBalanceProtocol.localCompute)
                 BentoInteractivePill(
                   compact: true,
                   icon: isProbing ? Icons.hourglass_top_rounded : Icons.refresh,
@@ -573,7 +816,8 @@ class _UsageQuotaCenterSectionState extends State<UsageQuotaCenterSection> {
                         ),
                 ),
               if (onlinePeers.isNotEmpty &&
-                  snapshot.protocol != core.ProviderBalanceProtocol.localCompute)
+                  snapshot.protocol !=
+                      core.ProviderBalanceProtocol.localCompute)
                 PopupMenuButton<String>(
                   tooltip: l10n.settingsQuotaProbeViaNode,
                   onSelected: (nodeId) =>
@@ -615,7 +859,10 @@ class _UsageQuotaCenterSectionState extends State<UsageQuotaCenterSection> {
                   onTap: () async {
                     final uri = Uri.tryParse(snapshot.consoleUrl!);
                     if (uri != null) {
-                      await launchUrl(uri, mode: LaunchMode.externalApplication);
+                      await launchUrl(
+                        uri,
+                        mode: LaunchMode.externalApplication,
+                      );
                     }
                   },
                 ),
@@ -636,7 +883,8 @@ class _UsageQuotaCenterSectionState extends State<UsageQuotaCenterSection> {
     final cash = (bal.cashBalance ?? 0).clamp(0.0, double.infinity);
     final granted = (bal.grantedBalance ?? 0).clamp(0.0, double.infinity);
     final used = (bal.usedAmount ?? 0).clamp(0.0, double.infinity);
-    final hasMixBar = (cash > 0 ? 1 : 0) + (granted > 0 ? 1 : 0) + (used > 0 ? 1 : 0) >= 2;
+    final hasMixBar =
+        (cash > 0 ? 1 : 0) + (granted > 0 ? 1 : 0) + (used > 0 ? 1 : 0) >= 2;
 
     return Container(
       width: double.infinity,
@@ -858,7 +1106,10 @@ class _UsageQuotaCenterSectionState extends State<UsageQuotaCenterSection> {
                 child: Text(
                   l10n.settingsQuotaBudgetProgress(
                     formatCurrencyWithCode(budget.currency, spent),
-                    formatCurrencyWithCode(budget.currency, budget.monthlyBudget),
+                    formatCurrencyWithCode(
+                      budget.currency,
+                      budget.monthlyBudget,
+                    ),
                   ),
                   style: tabularTextStyle(
                     text.labelSmall?.copyWith(fontWeight: FontWeight.w600),
@@ -907,7 +1158,8 @@ class _UsageQuotaCenterSectionState extends State<UsageQuotaCenterSection> {
     var sum = 0.0;
     for (final r in widget.records) {
       if (r.createdAtMs < cycleStartMs) continue;
-      final matchesProvider = r.providerId == snapshot.providerId ||
+      final matchesProvider =
+          r.providerId == snapshot.providerId ||
           (r.providerId.isEmpty && r.provider == snapshot.providerTypeId);
       if (!matchesProvider) continue;
       final cost = widget.pricing.costForRecord(r);
@@ -999,20 +1251,23 @@ class _UsageQuotaCenterSectionState extends State<UsageQuotaCenterSection> {
     );
   }
 
-  String _statusText(AppLocalizations l10n, core.QuotaProbeStatus status) =>
-      switch (status) {
-        core.QuotaProbeStatus.ok => l10n.settingsQuotaStatusOk,
-        core.QuotaProbeStatus.unauthorized => l10n.settingsQuotaStatusUnauthorized,
-        core.QuotaProbeStatus.error => l10n.settingsQuotaStatusError,
-        core.QuotaProbeStatus.stale => l10n.settingsQuotaStatusStale,
-        core.QuotaProbeStatus.unsupported => l10n.settingsQuotaStatusUnsupported,
-      };
+  String _statusText(
+    AppLocalizations l10n,
+    core.QuotaProbeStatus status,
+  ) => switch (status) {
+    core.QuotaProbeStatus.ok => l10n.settingsQuotaStatusOk,
+    core.QuotaProbeStatus.unauthorized => l10n.settingsQuotaStatusUnauthorized,
+    core.QuotaProbeStatus.error => l10n.settingsQuotaStatusError,
+    core.QuotaProbeStatus.stale => l10n.settingsQuotaStatusStale,
+    core.QuotaProbeStatus.unsupported => l10n.settingsQuotaStatusUnsupported,
+  };
 
   String _filterLabel(AppLocalizations l10n, QuotaCategoryFilter filter) =>
       switch (filter) {
         QuotaCategoryFilter.all => l10n.settingsQuotaFilterAll,
         QuotaCategoryFilter.balance => l10n.settingsQuotaFilterBalance,
-        QuotaCategoryFilter.subscription => l10n.settingsQuotaFilterSubscription,
+        QuotaCategoryFilter.subscription =>
+          l10n.settingsQuotaFilterSubscription,
         QuotaCategoryFilter.localCompute => l10n.settingsQuotaFilterLocal,
         QuotaCategoryFilter.budgets => l10n.settingsQuotaFilterBudget,
       };
@@ -1023,7 +1278,9 @@ class _UsageQuotaCenterSectionState extends State<UsageQuotaCenterSection> {
   ) async {
     final l10n = AppLocalizations.of(context)!;
     final limitCtrl = TextEditingController(
-      text: existing != null ? existing.monthlyBudget.toStringAsFixed(2) : '20.00',
+      text: existing != null
+          ? existing.monthlyBudget.toStringAsFixed(2)
+          : '20.00',
     );
     final resetDayCtrl = TextEditingController(
       text: (existing?.resetDayOfMonth ?? 1).toString(),
@@ -1040,14 +1297,18 @@ class _UsageQuotaCenterSectionState extends State<UsageQuotaCenterSection> {
         context: context,
         builder: (context) => StatefulBuilder(
           builder: (context, setDialogState) => AlertDialog(
-            title: Text('${snapshot.providerName} · ${l10n.settingsQuotaSetBudget}'),
+            title: Text(
+              '${snapshot.providerName} · ${l10n.settingsQuotaSetBudget}',
+            ),
             content: SingleChildScrollView(
               child: Column(
                 mainAxisSize: MainAxisSize.min,
                 children: [
                   TextField(
                     controller: limitCtrl,
-                    keyboardType: const TextInputType.numberWithOptions(decimal: true),
+                    keyboardType: const TextInputType.numberWithOptions(
+                      decimal: true,
+                    ),
                     decoration: InputDecoration(
                       labelText: l10n.settingsQuotaDialogBudgetLimit,
                     ),
@@ -1109,17 +1370,18 @@ class _UsageQuotaCenterSectionState extends State<UsageQuotaCenterSection> {
         final limit = double.tryParse(limitCtrl.text.trim()) ?? 0.0;
         final resetDay = int.tryParse(resetDayCtrl.text.trim()) ?? 1;
         final alertPct = double.tryParse(alertCtrl.text.trim()) ?? 80.0;
-        await widget.clients.servicesProviderQuotaService.saveProviderLocalBudget(
-          budget: core.ProviderLocalBudget(
-            providerId: snapshot.providerId,
-            monthlyBudget: limit.clamp(0.0, 1000000.0),
-            totalBudget: existing?.totalBudget,
-            currency: currency,
-            resetDayOfMonth: resetDay.clamp(1, 28),
-            alertThresholdPercent: alertPct.clamp(1.0, 100.0),
-            updatedAtMs: DateTime.now().millisecondsSinceEpoch,
-          ),
-        );
+        await widget.clients.servicesProviderQuotaService
+            .saveProviderLocalBudget(
+              budget: core.ProviderLocalBudget(
+                providerId: snapshot.providerId,
+                monthlyBudget: limit.clamp(0.0, 1000000.0),
+                totalBudget: existing?.totalBudget,
+                currency: currency,
+                resetDayOfMonth: resetDay.clamp(1, 28),
+                alertThresholdPercent: alertPct.clamp(1.0, 100.0),
+                updatedAtMs: DateTime.now().millisecondsSinceEpoch,
+              ),
+            );
         await widget.onStateUpdated();
       }
     } finally {
@@ -1150,7 +1412,9 @@ class _UsageQuotaCenterSectionState extends State<UsageQuotaCenterSection> {
         context: context,
         builder: (context) => StatefulBuilder(
           builder: (context, setDialogState) => AlertDialog(
-            title: Text('${snapshot.providerName} · ${l10n.settingsQuotaProtocolConfig}'),
+            title: Text(
+              '${snapshot.providerName} · ${l10n.settingsQuotaProtocolConfig}',
+            ),
             content: SingleChildScrollView(
               child: Column(
                 mainAxisSize: MainAxisSize.min,
@@ -1163,10 +1427,7 @@ class _UsageQuotaCenterSectionState extends State<UsageQuotaCenterSection> {
                     ),
                     items: [
                       for (final item in core.ProviderBalanceProtocol.values)
-                        DropdownMenuItem(
-                          value: item,
-                          child: Text(item.value),
-                        ),
+                        DropdownMenuItem(value: item, child: Text(item.value)),
                     ],
                     onChanged: (v) {
                       if (v != null) setDialogState(() => protocol = v);
@@ -1191,10 +1452,12 @@ class _UsageQuotaCenterSectionState extends State<UsageQuotaCenterSection> {
                             child: Text(peer.deviceName),
                           ),
                       ],
-                      onChanged: (v) => setDialogState(() => preferredNodeId = v),
+                      onChanged: (v) =>
+                          setDialogState(() => preferredNodeId = v),
                     ),
                   ],
-                  if (protocol == core.ProviderBalanceProtocol.customHttpJson) ...[
+                  if (protocol ==
+                      core.ProviderBalanceProtocol.customHttpJson) ...[
                     const SizedBox(height: 12),
                     TextField(
                       controller: pathCtrl,
@@ -1235,21 +1498,24 @@ class _UsageQuotaCenterSectionState extends State<UsageQuotaCenterSection> {
       );
 
       if (saved == true) {
-        await widget.clients.servicesProviderQuotaService.saveProviderProbeConfig(
-          config: core.ProviderQuotaProbeConfig(
-            providerId: snapshot.providerId,
-            protocol: protocol,
-            customPath: pathCtrl.text.trim().isEmpty ? null : pathCtrl.text.trim(),
-            customAmountJsonPath: amountPathCtrl.text.trim().isEmpty
-                ? null
-                : amountPathCtrl.text.trim(),
-            customCurrencyJsonPath: currencyPathCtrl.text.trim().isEmpty
-                ? null
-                : currencyPathCtrl.text.trim(),
-            customCurrency: existing?.customCurrency,
-            preferredProbeNodeId: preferredNodeId,
-          ),
-        );
+        await widget.clients.servicesProviderQuotaService
+            .saveProviderProbeConfig(
+              config: core.ProviderQuotaProbeConfig(
+                providerId: snapshot.providerId,
+                protocol: protocol,
+                customPath: pathCtrl.text.trim().isEmpty
+                    ? null
+                    : pathCtrl.text.trim(),
+                customAmountJsonPath: amountPathCtrl.text.trim().isEmpty
+                    ? null
+                    : amountPathCtrl.text.trim(),
+                customCurrencyJsonPath: currencyPathCtrl.text.trim().isEmpty
+                    ? null
+                    : currencyPathCtrl.text.trim(),
+                customCurrency: existing?.customCurrency,
+                preferredProbeNodeId: preferredNodeId,
+              ),
+            );
         await _probeOne(snapshot.providerId, targetNodeId: preferredNodeId);
       }
     } finally {

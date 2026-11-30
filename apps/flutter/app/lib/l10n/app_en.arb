@@ -23,6 +23,10 @@
       }
     }
   },
+  "settingsModelProviderAccounts": "Accounts",
+  "settingsModelProviderAccountsHint": "One key per account. Requests rotate over the enabled accounts.",
+  "settingsModelPoolStopUsing": "Stop using this key",
+  "settingsModelPoolUseToo": "Use this key too",
   "terminalBuiltinMacSandbox": "macOS sandbox {interpreter} terminal",
   "@terminalBuiltinMacSandbox": {
     "placeholders": {
@@ -792,8 +796,6 @@
       }
     }
   },
-  "settingsModelApiKeyPool": "API key pool",
-  "settingsModelApiKeyPoolDescription": "Keep using a healthy key. Switch on authentication, quota, rate limit, or temporary failures; cooling keys are skipped.",
   "settingsModelApiKeyPoolCount": "{count} keys",
   "@settingsModelApiKeyPoolCount": {
     "placeholders": {
@@ -802,12 +804,10 @@
       }
     }
   },
-  "settingsModelApiKeyPoolEmpty": "No keys yet. Add a key before enabling this pool.",
   "settingsModelAddApiKey": "Add key",
   "settingsModelEditApiKey": "Edit key",
   "settingsModelApiKeyName": "Key name",
   "settingsModelApiKeyEnabled": "Enable this key",
-  "settingsModelPoolAddSingle": "Add current single key",
   "settingsModelPoolPaste": "Paste one key per line to add several at once.",
   "settingsModelPoolNoEligible": "Enable at least one nonempty key that is not marked unavailable.",
   "settingsModelPoolUntested": "Untested",
@@ -829,6 +829,21 @@
   "settingsModelProviderSearch": "Search providers",
   "settingsModelProviderSearchEmpty": "No matching providers",
   "settingsModelProviderAlreadyAdded": "Already added",
+  "settingsModelProviderAlreadyAddedTitle": "{provider} is already added",
+  "@settingsModelProviderAlreadyAddedTitle": {
+    "placeholders": {
+      "provider": {}
+    }
+  },
+  "settingsModelProviderAddAnotherAccount": "Add another account",
+  "settingsModelProviderAddAnotherAccountHint": "The new key joins {provider}'s key pool and rotates with the existing accounts.",
+  "@settingsModelProviderAddAnotherAccountHint": {
+    "placeholders": {
+      "provider": {}
+    }
+  },
+  "settingsModelProviderOpenExisting": "Open existing provider",
+  "settingsModelProviderAddAccountKey": "API key of another account",
   "settingsModelProviderUnavailable": "Provider type {provider} is unavailable because its ToolPkg is not active.",
   "@settingsModelProviderUnavailable": {
     "placeholders": {
@@ -1061,6 +1076,10 @@
   "settingsModelSyncingModels": "Syncing...",
   "settingsModelSyncModelsTooltip": "Fetch the latest provider models and remove obsolete non-custom ones",
   "settingsModelCustomBadge": "Custom",
+  "settingsModelFreeBadge": "Free",
+  "settingsModelFreePlan": "Free: it doesn't use the plan's credits",
+  "settingsModelCreditRate": "Costs {rate}× credits a request",
+  "@settingsModelCreditRate": {"placeholders": {"rate": {"type": "String"}}},
   "settingsModelSyncUpToDate": "Model list is up to date ({total} total)",
   "@settingsModelSyncUpToDate": {
     "placeholders": {
@@ -1468,9 +1487,7 @@
   "runtimeIdentitySwitchTitle": "Switch to {identityName}?",
   "@runtimeIdentitySwitchTitle": {
     "placeholders": {
-      "identityName": {
-        "type": "String"
-      }
+      "identityName": {"type": "String"}
     }
   },
   "runtimeIdentitySwitchDescription": "Each identity has separate chats, settings, device space, paired devices, and workspaces. Switching ends the current runtime; the selected identity is used the next time the app starts.",
@@ -1481,7 +1498,9 @@
   "runtimeIdentityDeleteTitle": "Delete {identityName}?",
   "@runtimeIdentityDeleteTitle": {
     "placeholders": {
-      "identityName": {"type": "String"}
+      "identityName": {
+        "type": "String"
+      }
     }
   },
   "runtimeIdentityDeleteDescription": "This identity will be removed from the switcher on this device. Its local files will be kept.",
@@ -1884,7 +1903,11 @@
   "settingsAppLanguageDescription": "Changes apply immediately. No restart required.",
   "settingsAppLanguageSaveError": "Could not save app language: {error}",
   "@settingsAppLanguageSaveError": {
-    "placeholders": {"error": {"type": "String"}}
+    "placeholders": {
+      "error": {
+        "type": "String"
+      }
+    }
   },
   "settingsAppearanceBubblesTab": "Messages & Bubbles",
   "settingsAppearanceInteractionTab": "Interaction & Feed",
@@ -4080,6 +4103,35 @@
     }
   },
   "settingsQuotaProbeAll": "Refresh all",
+  "settingsQuotaCheckinAll": "Check in all",
+  "settingsQuotaCheckinAllDone": "Pressed the check-in of {count} provider(s)",
+  "@settingsQuotaCheckinAllDone": {
+    "placeholders": {
+      "count": {}
+    }
+  },
+  "settingsQuotaCheckin": "Check in",
+  "settingsQuotaCheckinAuto": "Auto check-in",
+  "settingsQuotaCheckinNever": "Not checked in yet",
+  "settingsQuotaCheckinClaimed": "Checked in",
+  "settingsQuotaCheckinDone": "Already checked in today",
+  "settingsQuotaCheckinIneligible": "This account can't take part in the check-in",
+  "settingsQuotaCheckinInactive": "No check-in event right now",
+  "settingsQuotaCheckinCaptcha": "The vendor asks for a captcha: check in in its own app",
+  "settingsQuotaCheckinOwnApp": "Only the vendor's own app can press this check-in",
+  "settingsQuotaCheckinFailed": "No answer from the vendor; tried again later",
+  "settingsQuotaCheckinCredit": "+{credit} credits",
+  "@settingsQuotaCheckinCredit": {
+    "placeholders": {
+      "credit": {}
+    }
+  },
+  "settingsQuotaCheckinStreak": "{count}-day streak",
+  "@settingsQuotaCheckinStreak": {
+    "placeholders": {
+      "count": {}
+    }
+  },
   "settingsQuotaProbeSingle": "Refresh",
   "settingsQuotaProbeViaNode": "Query via Space node",
   "settingsQuotaFilterAll": "All",

@@ -202,6 +202,30 @@ abstract class AppLocalizations {
   /// **'macOS native {interpreter} terminal'**
   String terminalBuiltinMacNative(String interpreter);
 
+  /// No description provided for @settingsModelProviderAccounts.
+  ///
+  /// In en, this message translates to:
+  /// **'Accounts'**
+  String get settingsModelProviderAccounts;
+
+  /// No description provided for @settingsModelProviderAccountsHint.
+  ///
+  /// In en, this message translates to:
+  /// **'One key per account. Requests rotate over the enabled accounts.'**
+  String get settingsModelProviderAccountsHint;
+
+  /// No description provided for @settingsModelPoolStopUsing.
+  ///
+  /// In en, this message translates to:
+  /// **'Stop using this key'**
+  String get settingsModelPoolStopUsing;
+
+  /// No description provided for @settingsModelPoolUseToo.
+  ///
+  /// In en, this message translates to:
+  /// **'Use this key too'**
+  String get settingsModelPoolUseToo;
+
   /// No description provided for @terminalBuiltinMacSandbox.
   ///
   /// In en, this message translates to:
@@ -3148,29 +3172,11 @@ abstract class AppLocalizations {
   /// **'ChatGPT sign-in failed: {error}'**
   String settingsModelCodexLoginFailed(String error);
 
-  /// No description provided for @settingsModelApiKeyPool.
-  ///
-  /// In en, this message translates to:
-  /// **'API key pool'**
-  String get settingsModelApiKeyPool;
-
-  /// No description provided for @settingsModelApiKeyPoolDescription.
-  ///
-  /// In en, this message translates to:
-  /// **'Keep using a healthy key. Switch on authentication, quota, rate limit, or temporary failures; cooling keys are skipped.'**
-  String get settingsModelApiKeyPoolDescription;
-
   /// No description provided for @settingsModelApiKeyPoolCount.
   ///
   /// In en, this message translates to:
   /// **'{count} keys'**
   String settingsModelApiKeyPoolCount(int count);
-
-  /// No description provided for @settingsModelApiKeyPoolEmpty.
-  ///
-  /// In en, this message translates to:
-  /// **'No keys yet. Add a key before enabling this pool.'**
-  String get settingsModelApiKeyPoolEmpty;
 
   /// No description provided for @settingsModelAddApiKey.
   ///
@@ -3195,12 +3201,6 @@ abstract class AppLocalizations {
   /// In en, this message translates to:
   /// **'Enable this key'**
   String get settingsModelApiKeyEnabled;
-
-  /// No description provided for @settingsModelPoolAddSingle.
-  ///
-  /// In en, this message translates to:
-  /// **'Add current single key'**
-  String get settingsModelPoolAddSingle;
 
   /// No description provided for @settingsModelPoolPaste.
   ///
@@ -3327,6 +3327,36 @@ abstract class AppLocalizations {
   /// In en, this message translates to:
   /// **'Already added'**
   String get settingsModelProviderAlreadyAdded;
+
+  /// No description provided for @settingsModelProviderAlreadyAddedTitle.
+  ///
+  /// In en, this message translates to:
+  /// **'{provider} is already added'**
+  String settingsModelProviderAlreadyAddedTitle(Object provider);
+
+  /// No description provided for @settingsModelProviderAddAnotherAccount.
+  ///
+  /// In en, this message translates to:
+  /// **'Add another account'**
+  String get settingsModelProviderAddAnotherAccount;
+
+  /// No description provided for @settingsModelProviderAddAnotherAccountHint.
+  ///
+  /// In en, this message translates to:
+  /// **'The new key joins {provider}\'s key pool and rotates with the existing accounts.'**
+  String settingsModelProviderAddAnotherAccountHint(Object provider);
+
+  /// No description provided for @settingsModelProviderOpenExisting.
+  ///
+  /// In en, this message translates to:
+  /// **'Open existing provider'**
+  String get settingsModelProviderOpenExisting;
+
+  /// No description provided for @settingsModelProviderAddAccountKey.
+  ///
+  /// In en, this message translates to:
+  /// **'API key of another account'**
+  String get settingsModelProviderAddAccountKey;
 
   /// No description provided for @settingsModelProviderUnavailable.
   ///
@@ -4239,6 +4269,24 @@ abstract class AppLocalizations {
   /// In en, this message translates to:
   /// **'Custom'**
   String get settingsModelCustomBadge;
+
+  /// No description provided for @settingsModelFreeBadge.
+  ///
+  /// In en, this message translates to:
+  /// **'Free'**
+  String get settingsModelFreeBadge;
+
+  /// No description provided for @settingsModelFreePlan.
+  ///
+  /// In en, this message translates to:
+  /// **'Free: it doesn\'t use the plan\'s credits'**
+  String get settingsModelFreePlan;
+
+  /// No description provided for @settingsModelCreditRate.
+  ///
+  /// In en, this message translates to:
+  /// **'Costs {rate}× credits a request'**
+  String settingsModelCreditRate(String rate);
 
   /// No description provided for @settingsModelSyncUpToDate.
   ///
@@ -13565,6 +13613,90 @@ abstract class AppLocalizations {
   /// In en, this message translates to:
   /// **'Refresh all'**
   String get settingsQuotaProbeAll;
+
+  /// No description provided for @settingsQuotaCheckinAll.
+  ///
+  /// In en, this message translates to:
+  /// **'Check in all'**
+  String get settingsQuotaCheckinAll;
+
+  /// No description provided for @settingsQuotaCheckinAllDone.
+  ///
+  /// In en, this message translates to:
+  /// **'Pressed the check-in of {count} provider(s)'**
+  String settingsQuotaCheckinAllDone(Object count);
+
+  /// No description provided for @settingsQuotaCheckin.
+  ///
+  /// In en, this message translates to:
+  /// **'Check in'**
+  String get settingsQuotaCheckin;
+
+  /// No description provided for @settingsQuotaCheckinAuto.
+  ///
+  /// In en, this message translates to:
+  /// **'Auto check-in'**
+  String get settingsQuotaCheckinAuto;
+
+  /// No description provided for @settingsQuotaCheckinNever.
+  ///
+  /// In en, this message translates to:
+  /// **'Not checked in yet'**
+  String get settingsQuotaCheckinNever;
+
+  /// No description provided for @settingsQuotaCheckinClaimed.
+  ///
+  /// In en, this message translates to:
+  /// **'Checked in'**
+  String get settingsQuotaCheckinClaimed;
+
+  /// No description provided for @settingsQuotaCheckinDone.
+  ///
+  /// In en, this message translates to:
+  /// **'Already checked in today'**
+  String get settingsQuotaCheckinDone;
+
+  /// No description provided for @settingsQuotaCheckinIneligible.
+  ///
+  /// In en, this message translates to:
+  /// **'This account can\'t take part in the check-in'**
+  String get settingsQuotaCheckinIneligible;
+
+  /// No description provided for @settingsQuotaCheckinInactive.
+  ///
+  /// In en, this message translates to:
+  /// **'No check-in event right now'**
+  String get settingsQuotaCheckinInactive;
+
+  /// No description provided for @settingsQuotaCheckinCaptcha.
+  ///
+  /// In en, this message translates to:
+  /// **'The vendor asks for a captcha: check in in its own app'**
+  String get settingsQuotaCheckinCaptcha;
+
+  /// No description provided for @settingsQuotaCheckinOwnApp.
+  ///
+  /// In en, this message translates to:
+  /// **'Only the vendor\'s own app can press this check-in'**
+  String get settingsQuotaCheckinOwnApp;
+
+  /// No description provided for @settingsQuotaCheckinFailed.
+  ///
+  /// In en, this message translates to:
+  /// **'No answer from the vendor; tried again later'**
+  String get settingsQuotaCheckinFailed;
+
+  /// No description provided for @settingsQuotaCheckinCredit.
+  ///
+  /// In en, this message translates to:
+  /// **'+{credit} credits'**
+  String settingsQuotaCheckinCredit(Object credit);
+
+  /// No description provided for @settingsQuotaCheckinStreak.
+  ///
+  /// In en, this message translates to:
+  /// **'{count}-day streak'**
+  String settingsQuotaCheckinStreak(Object count);
 
   /// No description provided for @settingsQuotaProbeSingle.
   ///

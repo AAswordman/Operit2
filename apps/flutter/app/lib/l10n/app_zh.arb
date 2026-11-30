@@ -105,6 +105,10 @@
       }
     }
   },
+  "settingsModelProviderAccounts": "账号",
+  "settingsModelProviderAccountsHint": "每个账号一把 Key，请求在启用的账号间轮换使用。",
+  "settingsModelPoolStopUsing": "停用这个 Key",
+  "settingsModelPoolUseToo": "也使用这个 Key",
   "chatQueueAddMessage": "加入队列",
   "chatQueueAdded": "已加入发送队列",
   "chatSendOptions": "选择发送方式",
@@ -770,8 +774,6 @@
       }
     }
   },
-  "settingsModelApiKeyPool": "API Key 池",
-  "settingsModelApiKeyPoolDescription": "持续使用健康的 Key；遇到鉴权、额度、限流或临时故障时切换，并跳过冷却中的 Key。",
   "settingsModelApiKeyPoolCount": "{count} 个 Key",
   "@settingsModelApiKeyPoolCount": {
     "placeholders": {
@@ -780,12 +782,10 @@
       }
     }
   },
-  "settingsModelApiKeyPoolEmpty": "Key 池为空，请添加 Key 后再启用。",
   "settingsModelAddApiKey": "添加 Key",
   "settingsModelEditApiKey": "编辑 Key",
   "settingsModelApiKeyName": "Key 名称",
   "settingsModelApiKeyEnabled": "启用这个 Key",
-  "settingsModelPoolAddSingle": "添加当前单 Key",
   "settingsModelPoolPaste": "每行粘贴一个 Key，可批量添加。",
   "settingsModelPoolNoEligible": "请至少启用一个非空且未标记为不可用的 Key。",
   "settingsModelPoolUntested": "未测试",
@@ -807,6 +807,21 @@
   "settingsModelProviderSearch": "搜索供应商",
   "settingsModelProviderSearchEmpty": "没有匹配的供应商",
   "settingsModelProviderAlreadyAdded": "已添加",
+  "settingsModelProviderAlreadyAddedTitle": "{provider} 已添加",
+  "@settingsModelProviderAlreadyAddedTitle": {
+    "placeholders": {
+      "provider": {}
+    }
+  },
+  "settingsModelProviderAddAnotherAccount": "添加另一个账号",
+  "settingsModelProviderAddAnotherAccountHint": "新 Key 会加入「{provider}」的密钥池，和已有账号一起轮换使用。",
+  "@settingsModelProviderAddAnotherAccountHint": {
+    "placeholders": {
+      "provider": {}
+    }
+  },
+  "settingsModelProviderOpenExisting": "打开已有配置",
+  "settingsModelProviderAddAccountKey": "另一个账号的 API Key",
   "settingsModelProviderUnavailable": "供应商类型 {provider} 不可用，因为对应的 ToolPkg 未启用。",
   "@settingsModelProviderUnavailable": {
     "placeholders": {
@@ -1039,6 +1054,10 @@
   "settingsModelSyncingModels": "同步中...",
   "settingsModelSyncModelsTooltip": "拉取最新模型列表并自动清理已下线的非自定义模型",
   "settingsModelCustomBadge": "自定义",
+  "settingsModelFreeBadge": "免费",
+  "settingsModelFreePlan": "免费：不消耗套餐积分",
+  "settingsModelCreditRate": "每次请求消耗 {rate}× 积分",
+  "@settingsModelCreditRate": {"placeholders": {"rate": {"type": "String"}}},
   "settingsModelSyncUpToDate": "模型列表已是最新（共 {total} 个）",
   "@settingsModelSyncUpToDate": {
     "placeholders": {
@@ -1361,9 +1380,7 @@
   "runtimeIdentitySwitchTitle": "切换到 {identityName}？",
   "@runtimeIdentitySwitchTitle": {
     "placeholders": {
-      "identityName": {
-        "type": "String"
-      }
+      "identityName": {"type": "String"}
     }
   },
   "runtimeIdentitySwitchDescription": "每个身份拥有独立的聊天、配置、设备空间、配对设备和工作区。切换会结束当前运行实例；应用再次启动时将进入所选身份。",
@@ -1374,7 +1391,9 @@
   "runtimeIdentityDeleteTitle": "删除「{identityName}」？",
   "@runtimeIdentityDeleteTitle": {
     "placeholders": {
-      "identityName": {"type": "String"}
+      "identityName": {
+        "type": "String"
+      }
     }
   },
   "runtimeIdentityDeleteDescription": "该身份将从这台设备的身份列表中移除，本地文件会保留。",
@@ -1777,7 +1796,11 @@
   "settingsAppLanguageDescription": "选择后立即生效，无需重启应用。",
   "settingsAppLanguageSaveError": "无法保存应用语言：{error}",
   "@settingsAppLanguageSaveError": {
-    "placeholders": {"error": {"type": "String"}}
+    "placeholders": {
+      "error": {
+        "type": "String"
+      }
+    }
   },
   "settingsAppearanceBubblesTab": "消息与气泡",
   "settingsAppearanceInteractionTab": "交互与信息",
@@ -3564,6 +3587,20 @@
   "settingsUsageRequestDetailTitle": "请求遥测详情",
   "settingsUsageLatencyBreakdown": "等待 {wait} · 输出 {stream}",
   "settingsQuotaProbeAll": "全部刷新",
+  "settingsQuotaCheckinAll": "全部签到",
+  "settingsQuotaCheckinAllDone": "已为 {count} 个供应商签到",
+  "settingsQuotaCheckin": "签到",
+  "settingsQuotaCheckinAuto": "自动签到",
+  "settingsQuotaCheckinNever": "还没有签到",
+  "settingsQuotaCheckinClaimed": "已签到",
+  "settingsQuotaCheckinDone": "今天已签到",
+  "settingsQuotaCheckinIneligible": "该账号无法参与签到",
+  "settingsQuotaCheckinInactive": "当前没有签到活动",
+  "settingsQuotaCheckinCaptcha": "需要验证码，请在官方应用里签到",
+  "settingsQuotaCheckinOwnApp": "只能在官方应用里签到",
+  "settingsQuotaCheckinFailed": "没有拿到结果，稍后会再试",
+  "settingsQuotaCheckinCredit": "+{credit} 积分",
+  "settingsQuotaCheckinStreak": "连续 {count} 天",
   "settingsQuotaProbeSingle": "刷新余额",
   "settingsQuotaProbeViaNode": "通过 Space 在线节点代查",
   "settingsQuotaFilterAll": "全部",

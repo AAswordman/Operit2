@@ -64,6 +64,19 @@ class AppLocalizationsEn extends AppLocalizations {
   }
 
   @override
+  String get settingsModelProviderAccounts => 'Accounts';
+
+  @override
+  String get settingsModelProviderAccountsHint =>
+      'One key per account. Requests rotate over the enabled accounts.';
+
+  @override
+  String get settingsModelPoolStopUsing => 'Stop using this key';
+
+  @override
+  String get settingsModelPoolUseToo => 'Use this key too';
+
+  @override
   String terminalBuiltinMacSandbox(String interpreter) {
     return 'macOS sandbox $interpreter terminal';
   }
@@ -1715,20 +1728,9 @@ class AppLocalizationsEn extends AppLocalizations {
   }
 
   @override
-  String get settingsModelApiKeyPool => 'API key pool';
-
-  @override
-  String get settingsModelApiKeyPoolDescription =>
-      'Keep using a healthy key. Switch on authentication, quota, rate limit, or temporary failures; cooling keys are skipped.';
-
-  @override
   String settingsModelApiKeyPoolCount(int count) {
     return '$count keys';
   }
-
-  @override
-  String get settingsModelApiKeyPoolEmpty =>
-      'No keys yet. Add a key before enabling this pool.';
 
   @override
   String get settingsModelAddApiKey => 'Add key';
@@ -1741,9 +1743,6 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String get settingsModelApiKeyEnabled => 'Enable this key';
-
-  @override
-  String get settingsModelPoolAddSingle => 'Add current single key';
 
   @override
   String get settingsModelPoolPaste =>
@@ -1811,6 +1810,25 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String get settingsModelProviderAlreadyAdded => 'Already added';
+
+  @override
+  String settingsModelProviderAlreadyAddedTitle(Object provider) {
+    return '$provider is already added';
+  }
+
+  @override
+  String get settingsModelProviderAddAnotherAccount => 'Add another account';
+
+  @override
+  String settingsModelProviderAddAnotherAccountHint(Object provider) {
+    return 'The new key joins $provider\'s key pool and rotates with the existing accounts.';
+  }
+
+  @override
+  String get settingsModelProviderOpenExisting => 'Open existing provider';
+
+  @override
+  String get settingsModelProviderAddAccountKey => 'API key of another account';
 
   @override
   String settingsModelProviderUnavailable(Object provider) {
@@ -2318,6 +2336,18 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String get settingsModelCustomBadge => 'Custom';
+
+  @override
+  String get settingsModelFreeBadge => 'Free';
+
+  @override
+  String get settingsModelFreePlan =>
+      'Free: it doesn\'t use the plan\'s credits';
+
+  @override
+  String settingsModelCreditRate(String rate) {
+    return 'Costs $rate× credits a request';
+  }
 
   @override
   String settingsModelSyncUpToDate(int total) {
@@ -7763,6 +7793,58 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String get settingsQuotaProbeAll => 'Refresh all';
+
+  @override
+  String get settingsQuotaCheckinAll => 'Check in all';
+
+  @override
+  String settingsQuotaCheckinAllDone(Object count) {
+    return 'Pressed the check-in of $count provider(s)';
+  }
+
+  @override
+  String get settingsQuotaCheckin => 'Check in';
+
+  @override
+  String get settingsQuotaCheckinAuto => 'Auto check-in';
+
+  @override
+  String get settingsQuotaCheckinNever => 'Not checked in yet';
+
+  @override
+  String get settingsQuotaCheckinClaimed => 'Checked in';
+
+  @override
+  String get settingsQuotaCheckinDone => 'Already checked in today';
+
+  @override
+  String get settingsQuotaCheckinIneligible =>
+      'This account can\'t take part in the check-in';
+
+  @override
+  String get settingsQuotaCheckinInactive => 'No check-in event right now';
+
+  @override
+  String get settingsQuotaCheckinCaptcha =>
+      'The vendor asks for a captcha: check in in its own app';
+
+  @override
+  String get settingsQuotaCheckinOwnApp =>
+      'Only the vendor\'s own app can press this check-in';
+
+  @override
+  String get settingsQuotaCheckinFailed =>
+      'No answer from the vendor; tried again later';
+
+  @override
+  String settingsQuotaCheckinCredit(Object credit) {
+    return '+$credit credits';
+  }
+
+  @override
+  String settingsQuotaCheckinStreak(Object count) {
+    return '$count-day streak';
+  }
 
   @override
   String get settingsQuotaProbeSingle => 'Refresh';

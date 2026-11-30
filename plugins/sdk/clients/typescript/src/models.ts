@@ -511,6 +511,8 @@ export interface ToolPkgAiProviderRuntime {
   readonly sendMessageHandler: ToolPkgAiProviderHandlerRuntime;
   readonly testConnectionHandler: ToolPkgAiProviderHandlerRuntime;
   readonly calculateInputTokensHandler: ToolPkgAiProviderHandlerRuntime;
+  readonly usageHandler: ToolPkgAiProviderHandlerRuntime | null;
+  readonly checkinHandler: ToolPkgAiProviderHandlerRuntime | null;
 }
 
 export function decodeToolPkgAiProviderRuntime(value: unknown): ToolPkgAiProviderRuntime {
@@ -528,6 +530,8 @@ export function decodeToolPkgAiProviderRuntime(value: unknown): ToolPkgAiProvide
     sendMessageHandler: decodeToolPkgAiProviderHandlerRuntime(input['sendMessageHandler']) as ToolPkgAiProviderHandlerRuntime,
     testConnectionHandler: decodeToolPkgAiProviderHandlerRuntime(input['testConnectionHandler']) as ToolPkgAiProviderHandlerRuntime,
     calculateInputTokensHandler: decodeToolPkgAiProviderHandlerRuntime(input['calculateInputTokensHandler']) as ToolPkgAiProviderHandlerRuntime,
+    usageHandler: input['usageHandler'] == null ? null : decodeToolPkgAiProviderHandlerRuntime(input['usageHandler']) as ToolPkgAiProviderHandlerRuntime | null,
+    checkinHandler: input['checkinHandler'] == null ? null : decodeToolPkgAiProviderHandlerRuntime(input['checkinHandler']) as ToolPkgAiProviderHandlerRuntime | null,
   };
 }
 
@@ -546,6 +550,8 @@ export function encodeToolPkgAiProviderRuntime(value: ToolPkgAiProviderRuntime):
     'sendMessageHandler': encodeToolPkgAiProviderHandlerRuntime(value.sendMessageHandler),
     'testConnectionHandler': encodeToolPkgAiProviderHandlerRuntime(value.testConnectionHandler),
     'calculateInputTokensHandler': encodeToolPkgAiProviderHandlerRuntime(value.calculateInputTokensHandler),
+    'usageHandler': value.usageHandler === null ? null : encodeToolPkgAiProviderHandlerRuntime(value.usageHandler),
+    'checkinHandler': value.checkinHandler === null ? null : encodeToolPkgAiProviderHandlerRuntime(value.checkinHandler),
   };
 }
 

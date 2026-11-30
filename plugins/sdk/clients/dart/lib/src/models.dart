@@ -620,6 +620,8 @@ class ToolPkgAiProviderRuntime {
     required this.sendMessageHandler,
     required this.testConnectionHandler,
     required this.calculateInputTokensHandler,
+    required this.usageHandler,
+    required this.checkinHandler,
   });
 
   /// Decodes `operit_plugin_sdk::toolpkg::ToolPkgParser::ToolPkgAiProviderRuntime` from a MessagePack value map.
@@ -636,6 +638,8 @@ class ToolPkgAiProviderRuntime {
     sendMessageHandler: ToolPkgAiProviderHandlerRuntime.fromMessagePackValue(value['sendMessageHandler'] as Map<String, Object?>),
     testConnectionHandler: ToolPkgAiProviderHandlerRuntime.fromMessagePackValue(value['testConnectionHandler'] as Map<String, Object?>),
     calculateInputTokensHandler: ToolPkgAiProviderHandlerRuntime.fromMessagePackValue(value['calculateInputTokensHandler'] as Map<String, Object?>),
+    usageHandler: value['usageHandler'] == null ? null : ToolPkgAiProviderHandlerRuntime.fromMessagePackValue(value['usageHandler'] as Map<String, Object?>),
+    checkinHandler: value['checkinHandler'] == null ? null : ToolPkgAiProviderHandlerRuntime.fromMessagePackValue(value['checkinHandler'] as Map<String, Object?>),
   );
 
   /// Encodes this model into a MessagePack-compatible value map.
@@ -652,6 +656,8 @@ class ToolPkgAiProviderRuntime {
     'sendMessageHandler': sendMessageHandler.toMessagePackValue(),
     'testConnectionHandler': testConnectionHandler.toMessagePackValue(),
     'calculateInputTokensHandler': calculateInputTokensHandler.toMessagePackValue(),
+    'usageHandler': usageHandler == null ? null : usageHandler!.toMessagePackValue(),
+    'checkinHandler': checkinHandler == null ? null : checkinHandler!.toMessagePackValue(),
   };
 
   final String id;
@@ -666,6 +672,8 @@ class ToolPkgAiProviderRuntime {
   final ToolPkgAiProviderHandlerRuntime sendMessageHandler;
   final ToolPkgAiProviderHandlerRuntime testConnectionHandler;
   final ToolPkgAiProviderHandlerRuntime calculateInputTokensHandler;
+  final ToolPkgAiProviderHandlerRuntime? usageHandler;
+  final ToolPkgAiProviderHandlerRuntime? checkinHandler;
 }
 
 /// Generated SDK model for Rust type `operit_plugin_sdk::toolpkg::ToolPkgParser::ToolPkgAppLifecycleHookRuntime`.

@@ -88,6 +88,8 @@ pub enum ModelConfigError {
     DynamicProviderUnavailable(String),
     #[error("invalid provider auth method for {providerTypeId}: {authMethodId}")]
     InvalidProviderAuthMethod { providerTypeId: String, authMethodId: String },
+    #[error("provider {0} keeps a single account")]
+    ProviderAccountPoolUnsupported(String),
     #[error("ToolPkg provider credential cleanup failed: {0}")]
     ToolPkgProviderAuth(String),
     #[error("model list fetch error: {0}")]
@@ -595,6 +597,63 @@ impl ModelConfigManager {
         Ok(())
     }
 
+    /// Adds another account to a saved profile by joining its API key pool.
+    pub fn addProviderAccount(
+        &self,
+        providerId: &str,
+        apiKey: String,
+    ) -> Result<ProviderProfile, ModelConfigError> {
+        let apiKey = apiKey.trim().to_string();
+        if apiKey.is_empty() {
+            return Err(ModelConfigError::ApiKeyPool("API key is empty".to_string()));
+        }
+        self.editProviderProfiles(|preferences| {
+            self.assertProviderExistsInPreferences(preferences, providerId)?;
+            let mut provider = self.readProviderFromPreferences(preferences, providerId)?;
+            if ApiProviderType::isToolPkgProviderTypeId(&provider.providerTypeId) {
+                // Interactive methods keep one node credential per profile; only key methods pool.
+                let keyMethod = ToolPkgAiProviderRegistry::entry(&self.storage, &provider.providerTypeId)
+                    .ok_or_else(|| ModelConfigError::DynamicProviderUnavailable(provider.providerTypeId.clone()))?
+                    .definition
+                    .authMethods
+                    .iter()
+                    .any(|method| method.kind == "api_key" && Some(&method.id) == provider.authMethodId.as_ref());
+                if !keyMethod {
+                    return Err(ModelConfigError::ProviderAccountPoolUnsupported(provider.name.clone()));
+                }
+            }
+            if provider.apiKey.trim() == apiKey
+                || provider.apiKeyPool.iter().any(|entry| entry.key.trim() == apiKey)
+            {
+                return Err(ModelConfigError::ApiKeyPool(
+                    "API key is already in this provider".to_string(),
+                ));
+            }
+            if !provider.useMultipleApiKeys {
+                let primary = provider.apiKey.trim().to_string();
+                provider.apiKeyPool.retain(|entry| entry.key.trim() != primary);
+                if !primary.is_empty() {
+                    provider.apiKeyPool.insert(
+                        0,
+                        operit_model::ApiKeyInfo::ApiKeyInfo::new(
+                            uuid::Uuid::new_v4().to_string(),
+                            primary,
+                        ),
+                    );
+                }
+                provider.useMultipleApiKeys = true;
+                provider.currentKeyIndex = 0;
+            }
+            provider.apiKeyPool.push(operit_model::ApiKeyInfo::ApiKeyInfo::new(
+                uuid::Uuid::new_v4().to_string(),
+                apiKey,
+            ));
+            Self::writeProvider(preferences, &provider)?;
+            Ok(((), Vec::new()))
+        })?;
+        self.getProviderProfile(providerId)
+    }
+
     /// Creates a custom model profile under an existing provider from a user-entered model id.
     pub fn createProviderModel(
         &self,
@@ -679,7 +738,20 @@ impl ModelConfigManager {
             models.push(resolver.available(
                 modelId.to_string(),
                 AvailableProviderModelSource::Remote,
-                None,
+                ModelSpecResolver::listedSpec(&AvailableProviderModel {
+                    modelId: modelId.to_string(),
+                    source: AvailableProviderModelSource::Remote,
+                    catalogModelId: None,
+                    pricing: remoteModel.listed.pricing.clone(),
+                    context: remoteModel.listed.context.clone(),
+                    capabilities: remoteModel.listed.capabilities.clone(),
+                    builtinTools: Vec::new(),
+                    request: remoteModel.listed.supportsStructuredTools.map(|supportsStructuredTools| ModelRequestSpec {
+                        supportsStructuredTools,
+                        enableClaude1hPromptCache: false,
+                    }),
+                    listed: Some(remoteModel.listed.clone()),
+                }),
             ));
         }
         Ok(models)
@@ -3874,6 +3946,25 @@ mod tests {
             let codex = manager.getProviderProfile(&codexId).expect("codex profile");
             assert!(codex.models.iter().any(|m| m.id == "custom-codex" && m.custom));
             assert!(codex.models.iter().any(|m| !m.custom));
+
+            let pooled = manager
+                .addProviderAccount(&codexId, "first-account".to_string())
+                .expect("add first account");
+            assert!(pooled.useMultipleApiKeys);
+            let pooled = manager
+                .addProviderAccount(&codexId, "second-account".to_string())
+                .expect("add second account");
+            assert_eq!(pooled.apiKeyPool.len(), 2);
+            assert_eq!(pooled.apiKeyPool[0].key, "first-account");
+            assert_eq!(pooled.apiKeyPool[1].key, "second-account");
+            assert!(matches!(
+                manager.addProviderAccount(&codexId, "second-account".to_string()),
+                Err(ModelConfigError::ApiKeyPool(_))
+            ));
+            assert!(matches!(
+                manager.addProviderAccount(&codexId, "  ".to_string()),
+                Err(ModelConfigError::ApiKeyPool(_))
+            ));
         }
         let _ = fs::remove_dir_all(root);
     }

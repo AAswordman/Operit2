@@ -63,6 +63,18 @@ class AppLocalizationsZh extends AppLocalizations {
   }
 
   @override
+  String get settingsModelProviderAccounts => '账号';
+
+  @override
+  String get settingsModelProviderAccountsHint => '每个账号一把 Key，请求在启用的账号间轮换使用。';
+
+  @override
+  String get settingsModelPoolStopUsing => '停用这个 Key';
+
+  @override
+  String get settingsModelPoolUseToo => '也使用这个 Key';
+
+  @override
   String terminalBuiltinMacSandbox(String interpreter) {
     return 'macOS 沙箱 $interpreter 终端';
   }
@@ -1651,19 +1663,9 @@ class AppLocalizationsZh extends AppLocalizations {
   }
 
   @override
-  String get settingsModelApiKeyPool => 'API Key 池';
-
-  @override
-  String get settingsModelApiKeyPoolDescription =>
-      '持续使用健康的 Key；遇到鉴权、额度、限流或临时故障时切换，并跳过冷却中的 Key。';
-
-  @override
   String settingsModelApiKeyPoolCount(int count) {
     return '$count 个 Key';
   }
-
-  @override
-  String get settingsModelApiKeyPoolEmpty => 'Key 池为空，请添加 Key 后再启用。';
 
   @override
   String get settingsModelAddApiKey => '添加 Key';
@@ -1676,9 +1678,6 @@ class AppLocalizationsZh extends AppLocalizations {
 
   @override
   String get settingsModelApiKeyEnabled => '启用这个 Key';
-
-  @override
-  String get settingsModelPoolAddSingle => '添加当前单 Key';
 
   @override
   String get settingsModelPoolPaste => '每行粘贴一个 Key，可批量添加。';
@@ -1743,6 +1742,25 @@ class AppLocalizationsZh extends AppLocalizations {
 
   @override
   String get settingsModelProviderAlreadyAdded => '已添加';
+
+  @override
+  String settingsModelProviderAlreadyAddedTitle(Object provider) {
+    return '$provider 已添加';
+  }
+
+  @override
+  String get settingsModelProviderAddAnotherAccount => '添加另一个账号';
+
+  @override
+  String settingsModelProviderAddAnotherAccountHint(Object provider) {
+    return '新 Key 会加入「$provider」的密钥池，和已有账号一起轮换使用。';
+  }
+
+  @override
+  String get settingsModelProviderOpenExisting => '打开已有配置';
+
+  @override
+  String get settingsModelProviderAddAccountKey => '另一个账号的 API Key';
 
   @override
   String settingsModelProviderUnavailable(Object provider) {
@@ -2235,6 +2253,17 @@ class AppLocalizationsZh extends AppLocalizations {
 
   @override
   String get settingsModelCustomBadge => '自定义';
+
+  @override
+  String get settingsModelFreeBadge => '免费';
+
+  @override
+  String get settingsModelFreePlan => '免费：不消耗套餐积分';
+
+  @override
+  String settingsModelCreditRate(String rate) {
+    return '每次请求消耗 $rate× 积分';
+  }
 
   @override
   String settingsModelSyncUpToDate(int total) {
@@ -7393,6 +7422,54 @@ class AppLocalizationsZh extends AppLocalizations {
 
   @override
   String get settingsQuotaProbeAll => '全部刷新';
+
+  @override
+  String get settingsQuotaCheckinAll => '全部签到';
+
+  @override
+  String settingsQuotaCheckinAllDone(Object count) {
+    return '已为 $count 个供应商签到';
+  }
+
+  @override
+  String get settingsQuotaCheckin => '签到';
+
+  @override
+  String get settingsQuotaCheckinAuto => '自动签到';
+
+  @override
+  String get settingsQuotaCheckinNever => '还没有签到';
+
+  @override
+  String get settingsQuotaCheckinClaimed => '已签到';
+
+  @override
+  String get settingsQuotaCheckinDone => '今天已签到';
+
+  @override
+  String get settingsQuotaCheckinIneligible => '该账号无法参与签到';
+
+  @override
+  String get settingsQuotaCheckinInactive => '当前没有签到活动';
+
+  @override
+  String get settingsQuotaCheckinCaptcha => '需要验证码，请在官方应用里签到';
+
+  @override
+  String get settingsQuotaCheckinOwnApp => '只能在官方应用里签到';
+
+  @override
+  String get settingsQuotaCheckinFailed => '没有拿到结果，稍后会再试';
+
+  @override
+  String settingsQuotaCheckinCredit(Object credit) {
+    return '+$credit 积分';
+  }
+
+  @override
+  String settingsQuotaCheckinStreak(Object count) {
+    return '连续 $count 天';
+  }
 
   @override
   String get settingsQuotaProbeSingle => '刷新余额';

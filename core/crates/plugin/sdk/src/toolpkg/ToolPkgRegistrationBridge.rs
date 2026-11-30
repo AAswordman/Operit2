@@ -278,6 +278,11 @@ pub fn buildToolPkgRegistrationBridgeScript(restrictHostCapabilities: bool) -> S
             ].forEach(function(fieldName) {
                 normalized[fieldName] = normalizeNestedFunctionField(definition, fieldName, label);
             });
+            ['usage', 'checkin'].forEach(function(fieldName) {
+                if (definition[fieldName] !== undefined) {
+                    normalized[fieldName] = normalizeNestedFunctionField(definition, fieldName, label);
+                }
+            });
             if (definition.authMethods !== undefined) {
                 if (!Array.isArray(definition.authMethods)) {
                     throw new Error(label + '.authMethods must be an array');

@@ -28,7 +28,9 @@ use operit_tools::tools::AIToolHandler::AIToolHandler;
 use operit_tools::tools::packTool::RuntimePackageManager::RuntimePackageManager;
 
 use crate::data::preferences::ModelConfigManager::{ModelConfigError, ModelConfigManager};
-use crate::plugins::toolpkg::ToolPkgAiProviderRegistry::ToolPkgAiProviderRegistry;
+use crate::plugins::toolpkg::ToolPkgAiProviderRegistry::{
+    RegisteredToolPkgAiProvider, ToolPkgAiProviderRegistry,
+};
 
 const TOOLPKG_PROVIDER_AUTH_PREFERENCES_PATH: &str =
     "runtime/config/preferences/toolpkg_provider_auth_preferences.json";
@@ -43,6 +45,7 @@ const MAX_PUBLIC_URL_LENGTH: usize = 8 * 1024;
 const MAX_TEXT_LENGTH: usize = 16 * 1024;
 const MAX_TOKEN_LENGTH: usize = 128 * 1024;
 const AUTH_HOOK_TIMEOUT_MILLIS: u64 = 60_000;
+const PROVIDER_HOOK_TIMEOUT_MILLIS: u64 = 90_000;
 
 /// Public authorization state. It deliberately contains no credential or device secret.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -64,19 +67,20 @@ pub struct ToolPkgProviderAuthSession {
     pub expiresInSeconds: i32,
 }
 
+/// One profile bound to its active package registration and selected auth method.
 #[derive(Clone)]
-struct AuthBinding {
-    profileId: String,
-    providerTypeId: String,
-    pluginProviderId: String,
-    containerPackageName: String,
-    version: String,
-    endpoint: String,
-    method: ToolPkgAiProviderAuthMethod,
+pub struct AuthBinding {
+    pub profileId: String,
+    pub providerTypeId: String,
+    pub pluginProviderId: String,
+    pub containerPackageName: String,
+    pub version: String,
+    pub endpoint: String,
+    pub method: ToolPkgAiProviderAuthMethod,
 }
 
 impl AuthBinding {
-    fn eventPayload(&self) -> Value {
+    pub(crate) fn eventPayload(&self) -> Value {
         serde_json::json!({
             "providerId": self.pluginProviderId,
             "authMethodId": self.method.id,
@@ -84,8 +88,17 @@ impl AuthBinding {
         })
     }
 
-    fn contextKey(&self) -> String {
+    pub(crate) fn contextKey(&self) -> String {
         format!("toolpkg_main:{}", self.containerPackageName)
+    }
+
+    /// The base payload every provider hook receives beside its event-specific fields.
+    pub(crate) fn baseProviderPayload(&self) -> Value {
+        serde_json::json!({
+            "providerId": self.pluginProviderId,
+            "authMethodId": self.method.id,
+            "endpoint": self.endpoint,
+        })
     }
 
     fn requireOwner(&self, manager: &RuntimePackageManager, owner: &AuthOwner) -> Result<(), String> {
@@ -134,6 +147,8 @@ struct AuthState {
 }
 
 type AuthStateRegistry = Vec<(Weak<dyn RuntimeStorageHost>, Weak<Mutex<AuthState>>)>;
+
+static SHARED_SERVICE: OnceLock<Mutex<Option<ToolPkgProviderAuthService>>> = OnceLock::new();
 
 impl AuthState {
     fn start(&mut self, sessionId: String, binding: AuthBinding, now: i64) {
@@ -269,6 +284,9 @@ struct StoredToolPkgProviderCredential {
     refreshToken: Option<String>,
     expiresAtMillis: Option<i64>,
     accountLabel: Option<String>,
+    /// Opaque plugin-owned account facts (a vendor user id, a tenant domain).
+    #[serde(default)]
+    pluginData: Option<Value>,
 }
 
 impl StoredToolPkgProviderCredential {
@@ -286,6 +304,7 @@ impl StoredToolPkgProviderCredential {
             refreshToken: authorized.refreshToken,
             expiresAtMillis: authorized.expiresAtMillis,
             accountLabel: authorized.accountLabel,
+            pluginData: authorized.pluginData,
         }
     }
 }
@@ -295,11 +314,21 @@ struct AuthorizedResult {
     refreshToken: Option<String>,
     expiresAtMillis: Option<i64>,
     accountLabel: Option<String>,
+    pluginData: Option<Value>,
 }
 
 enum HookAuthorizationResult {
     Pending,
     Authorized(AuthorizedResult),
+}
+
+/// The signed-in facts a provider hook is handed besides its access token.
+#[derive(Clone, Debug, Default)]
+pub struct ToolPkgProviderAuthContext {
+    /// The access token, or the declared keyless marker (empty) for a `none` method.
+    pub accessToken: Option<String>,
+    pub accountLabel: Option<String>,
+    pub pluginData: Option<Value>,
 }
 
 enum AuthHookAttempt<'a> {
@@ -354,6 +383,23 @@ impl ToolPkgProviderAuthService {
             authState: authStateFor(&storage),
             storage,
         }
+    }
+
+    /// Publishes the application's service for preference-only callers (quota, check-in).
+    pub fn registerShared(service: &Self) {
+        let mut shared = SHARED_SERVICE.get_or_init(|| Mutex::new(None))
+            .lock()
+            .expect("ToolPkg provider auth shared service poisoned");
+        *shared = Some(service.clone());
+    }
+
+    /// Returns the application's published service.
+    pub fn shared() -> Result<Self, String> {
+        SHARED_SERVICE.get_or_init(|| Mutex::new(None))
+            .lock()
+            .expect("ToolPkg provider auth shared service poisoned")
+            .clone()
+            .ok_or_else(|| "ToolPkg provider authorization service is not initialized".to_string())
     }
 
     /// Builds a service for callers that already own the application's ToolPkg handler.
@@ -575,6 +621,124 @@ impl ToolPkgProviderAuthService {
         }
     }
 
+    /// Returns the signed-in context for a profile without exposing it across the proxy boundary.
+    pub async fn authContext(
+        &self,
+        providerTypeId: &str,
+        providerId: &str,
+        endpoint: &str,
+    ) -> Result<ToolPkgProviderAuthContext, String> {
+        let credential = self.providerCredential(providerTypeId, providerId, endpoint).await;
+        let (binding, stored) = {
+            let _state = lockAuthState(&self.authState)?;
+            let manager = self.lockPackageManager()?;
+            let binding = self.resolveBinding(&manager, providerId)?;
+            let stored = loadCredential(&self.secretStore, providerId)?;
+            (binding, stored)
+        };
+        let (account_label, plugin_data) = match stored.and_then(|(_, credential)| {
+            credentialMatchesBinding(&credential, &binding).then_some(credential)
+        }) {
+            Some(credential) => (credential.accountLabel, credential.pluginData),
+            None => (None, None),
+        };
+        Ok(ToolPkgProviderAuthContext {
+            accessToken: credential?,
+            accountLabel: account_label,
+            pluginData: plugin_data,
+        })
+    }
+
+    /// Invokes one provider hook of a profile's active registration with its signed-in context.
+    ///
+    /// The payload is the caller's; `config.apiKey` is set to the access token (empty for
+    /// a keyless method) and `auth.pluginData` to the account facts the plugin stored at
+    /// sign-in.
+    pub async fn invokeProviderHook(
+        &self,
+        providerId: &str,
+        handler: &ToolPkgAiProviderHandlerRuntime,
+        event: &str,
+        payload: Value,
+    ) -> Result<Value, String> {
+        let binding = {
+            let _state = lockAuthState(&self.authState)?;
+            let manager = self.lockPackageManager()?;
+            self.resolveBinding(&manager, providerId)?
+        };
+        let auth = self.authContext(&binding.providerTypeId, &binding.profileId, &binding.endpoint).await?;
+        // A key method reads the profile's own key; a signed-in method its access token.
+        let access_token = match auth.accessToken {
+            Some(token) => token,
+            None => self.modelConfig().getProviderProfile(providerId).map_err(|error| error.to_string())?.apiKey,
+        };
+        let manager = self.lockPackageManager()?.clone();
+        let context_key = binding.contextKey();
+        let engine = manager.getToolPkgExecutionEngine(&context_key, &binding.containerPackageName)
+            .map_err(|_| "ToolPkg provider hook failed".to_string())?;
+        let owner = AuthOwner(Arc::downgrade(&engine));
+        let mut payload = payload;
+        if let Value::Object(object) = &mut payload {
+            let config = object.entry("config").or_insert_with(|| Value::Object(Default::default()));
+            if let Value::Object(config) = config {
+                config.insert("apiKey".to_string(), Value::String(access_token));
+            }
+            object.insert("auth".to_string(), serde_json::json!({
+                "authMethodId": binding.method.id,
+                "accountLabel": auth.accountLabel,
+                "pluginData": auth.pluginData,
+            }));
+        }
+        let pending = manager.runToolPkgMainHookWithTimeoutMillis(
+            &binding.containerPackageName,
+            &handler.function,
+            event,
+            Some(event),
+            Some(&binding.pluginProviderId),
+            handler.functionSource.as_deref(),
+            payload,
+            Some(&context_key),
+            Some("provider"),
+            None,
+            PROVIDER_HOOK_TIMEOUT_MILLIS,
+        );
+        {
+            let _state = lockAuthState(&self.authState)?;
+            let manager = self.lockPackageManager()?;
+            self.requireCurrentBinding(&manager, &binding)?;
+            binding.requireOwner(&manager, &owner)?;
+        }
+        let raw = pending.await.map_err(|_| "ToolPkg provider hook failed".to_string())?;
+        decodeToolPkgHookResult(raw)
+            .ok_or_else(|| "ToolPkg provider hook returned no result".to_string())
+    }
+
+    /// Builds the base payload a provider hook receives for a profile: identity, endpoint,
+    /// and the public profile fields (never the key, which `invokeProviderHook` adds).
+    pub(crate) fn binding_base_payload(&self, providerId: &str) -> Result<Value, String> {
+        let _state = lockAuthState(&self.authState)?;
+        let manager = self.lockPackageManager()?;
+        let binding = self.resolveBinding(&manager, providerId)?;
+        let profile = self.modelConfig().getProviderProfile(providerId).map_err(|error| error.to_string())?;
+        let mut payload = binding.baseProviderPayload();
+        payload["config"] = serde_json::json!({
+            "providerId": profile.id,
+            "providerName": profile.name,
+            "apiProviderTypeId": profile.providerTypeId,
+            "apiEndpoint": profile.endpoint,
+        });
+        Ok(payload)
+    }
+
+    /// Reads the active registration of a ToolPkg provider profile.
+    pub fn activeRegistration(&self, providerId: &str) -> Result<RegisteredToolPkgAiProvider, String> {
+        let _state = lockAuthState(&self.authState)?;
+        let manager = self.lockPackageManager()?;
+        let binding = self.resolveBinding(&manager, providerId)?;
+        ToolPkgAiProviderRegistry::activeEntry(&manager, &binding.providerTypeId)
+            .ok_or_else(|| format!("ToolPkg provider package is unavailable: {}", binding.providerTypeId))
+    }
+
     async fn authorizedCredential(&self, binding: AuthBinding) -> Result<String, String> {
         let gate = lockAuthState(&self.authState)?.refreshGate(&binding.profileId);
         let _refreshGuard = gate.lock().await;
@@ -605,10 +769,16 @@ impl ToolPkgProviderAuthService {
             .ok_or_else(|| "ToolPkg provider authorization has expired".to_string())?;
         let mut payload = binding.eventPayload();
         payload["refreshToken"] = serde_json::json!(refreshToken);
+        payload["auth"] = serde_json::json!({
+            "authMethodId": binding.method.id,
+            "accountLabel": credential.accountLabel,
+            "pluginData": credential.pluginData,
+        });
         let (value, owner) = self.invokeAuthHook(&binding, refresh, AuthHookAttempt::Refresh(&snapshot), payload).await?;
         let mut authorized = parseAuthorizedResult(&value)?;
         authorized.refreshToken = authorized.refreshToken.or(credential.refreshToken);
         authorized.accountLabel = authorized.accountLabel.or(credential.accountLabel);
+        authorized.pluginData = authorized.pluginData.or(credential.pluginData);
         let refreshed = StoredToolPkgProviderCredential::new(&binding, authorized);
 
         let _state = lockAuthState(&self.authState)?;
@@ -677,7 +847,7 @@ impl ToolPkgProviderAuthService {
         self.packageManager.lock().map_err(|_| "ToolPkg package manager is unavailable".to_string())
     }
 
-    fn resolveBinding(&self, manager: &RuntimePackageManager, providerId: &str) -> Result<AuthBinding, String> {
+    pub(crate) fn resolveBinding(&self, manager: &RuntimePackageManager, providerId: &str) -> Result<AuthBinding, String> {
         if providerId.trim().is_empty() {
             return Err("ToolPkg provider profile id is empty".to_string());
         }
@@ -962,10 +1132,16 @@ fn parseAuthorizedResult(value: &Value) -> Result<AuthorizedResult, String> {
             Some(value as i64)
         }
     };
+    let pluginData = match object.get("pluginData") {
+        None | Some(Value::Null) => None,
+        Some(value @ Value::Object(_)) => Some(value.clone()),
+        Some(_) => return Err("ToolPkg provider auth result field pluginData is invalid".to_string()),
+    };
     Ok(AuthorizedResult {
         accessToken,
         refreshToken,
         expiresAtMillis,
         accountLabel,
+        pluginData,
     })
 }

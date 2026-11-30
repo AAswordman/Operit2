@@ -30,6 +30,12 @@ pub fn resolve_effective_protocol(
             return cfg.protocol;
         }
     }
+    // A ToolPkg provider's allowance is whatever its plugin's `usage` hook says.
+    if provider.providerType == ApiProviderType::OTHER
+        && ApiProviderType::isToolPkgProviderTypeId(&provider.providerTypeId)
+    {
+        return ProviderBalanceProtocol::TOOLPKG_PLUGIN;
+    }
     let endpoint = provider.endpoint.trim().to_ascii_lowercase();
     match provider.providerType {
         ApiProviderType::DEEPSEEK => ProviderBalanceProtocol::DEEPSEEK_BALANCE,
@@ -135,7 +141,7 @@ pub async fn probe_single_key(
             consoleUrl: None,
             error: None,
         },
-        ProviderBalanceProtocol::UNSUPPORTED => ProviderQuotaProbeOutcome {
+        ProviderBalanceProtocol::UNSUPPORTED | ProviderBalanceProtocol::TOOLPKG_PLUGIN => ProviderQuotaProbeOutcome {
             accountKind: QuotaAccountKind::UNSUPPORTED,
             protocol,
             status: QuotaProbeStatus::UNSUPPORTED,

@@ -23,6 +23,10 @@
       }
     }
   },
+  "settingsModelProviderAccounts": "Comptes",
+  "settingsModelProviderAccountsHint": "Une clé par compte. Les requêtes alternent entre les comptes activés.",
+  "settingsModelPoolStopUsing": "Ne plus utiliser cette clé",
+  "settingsModelPoolUseToo": "Utiliser aussi cette clé",
   "terminalBuiltinMacSandbox": "Terminal {interpreter} macOS en bac à sable",
   "@terminalBuiltinMacSandbox": {
     "placeholders": {
@@ -791,8 +795,6 @@
       }
     }
   },
-  "settingsModelApiKeyPool": "Pool de clés API",
-  "settingsModelApiKeyPoolDescription": "Continue d'utiliser une clé valide. Bascule en cas d'erreur d'authentification, de quota, de limite de débit ou d'échec temporaire ; les clés en pause sont ignorées.",
   "settingsModelApiKeyPoolCount": "{count} clés",
   "@settingsModelApiKeyPoolCount": {
     "placeholders": {
@@ -801,12 +803,10 @@
       }
     }
   },
-  "settingsModelApiKeyPoolEmpty": "Aucune clé pour le moment. Ajoutez une clé avant d'activer ce pool.",
   "settingsModelAddApiKey": "Ajouter une clé",
   "settingsModelEditApiKey": "Modifier la clé",
   "settingsModelApiKeyName": "Nom de la clé",
   "settingsModelApiKeyEnabled": "Activer cette clé",
-  "settingsModelPoolAddSingle": "Ajouter la clé unique actuelle",
   "settingsModelPoolPaste": "Collez une clé par ligne pour en ajouter plusieurs à la fois.",
   "settingsModelPoolNoEligible": "Activez au moins une clé non vide qui n'est pas marquée comme indisponible.",
   "settingsModelPoolUntested": "Non testée",
@@ -828,6 +828,21 @@
   "settingsModelProviderSearch": "Rechercher un fournisseur",
   "settingsModelProviderSearchEmpty": "Aucun fournisseur correspondant",
   "settingsModelProviderAlreadyAdded": "Déjà ajouté",
+  "settingsModelProviderAlreadyAddedTitle": "{provider} est déjà ajouté",
+  "@settingsModelProviderAlreadyAddedTitle": {
+    "placeholders": {
+      "provider": {}
+    }
+  },
+  "settingsModelProviderAddAnotherAccount": "Ajouter un autre compte",
+  "settingsModelProviderAddAnotherAccountHint": "La nouvelle clé rejoint le groupe de clés de {provider} et alterne avec les comptes existants.",
+  "@settingsModelProviderAddAnotherAccountHint": {
+    "placeholders": {
+      "provider": {}
+    }
+  },
+  "settingsModelProviderOpenExisting": "Ouvrir le fournisseur existant",
+  "settingsModelProviderAddAccountKey": "Clé API d’un autre compte",
   "settingsModelProviderUnavailable": "Le type de fournisseur {provider} est indisponible, car son ToolPkg n’est pas actif.",
   "@settingsModelProviderUnavailable": {
     "placeholders": {
@@ -1060,6 +1075,10 @@
   "settingsModelSyncingModels": "Synchronisation...",
   "settingsModelSyncModelsTooltip": "Récupérer la dernière liste de modèles et supprimer les anciens modèles non personnalisés",
   "settingsModelCustomBadge": "Personnalisé",
+  "settingsModelFreeBadge": "Gratuit",
+  "settingsModelFreePlan": "Gratuit : ne consomme pas les crédits de l'abonnement",
+  "settingsModelCreditRate": "Coûte {rate}× crédits par requête",
+  "@settingsModelCreditRate": {"placeholders": {"rate": {"type": "String"}}},
   "settingsModelSyncUpToDate": "La liste des modèles est à jour ({total} au total)",
   "@settingsModelSyncUpToDate": {
     "placeholders": {
@@ -1885,7 +1904,11 @@
   "settingsAppLanguageDescription": "Les modifications s’appliquent immédiatement, sans redémarrage.",
   "settingsAppLanguageSaveError": "Impossible d’enregistrer la langue : {error}",
   "@settingsAppLanguageSaveError": {
-    "placeholders": {"error": {"type": "String"}}
+    "placeholders": {
+      "error": {
+        "type": "String"
+      }
+    }
   },
   "settingsAppearanceBubblesTab": "Messages et bulles",
   "settingsAppearanceInteractionTab": "Interaction et flux",
@@ -3672,6 +3695,20 @@
   "settingsUsageRequestDetailTitle": "Télémétrie de requête",
   "settingsUsageLatencyBreakdown": "Attente {wait} · Flux {stream}",
   "settingsQuotaProbeAll": "Tout actualiser",
+  "settingsQuotaCheckinAll": "Tout vérifier",
+  "settingsQuotaCheckinAllDone": "Pointage lancé pour {count} fournisseur(s)",
+  "settingsQuotaCheckin": "Pointer",
+  "settingsQuotaCheckinAuto": "Pointage auto",
+  "settingsQuotaCheckinNever": "Pas encore pointé",
+  "settingsQuotaCheckinClaimed": "Pointé",
+  "settingsQuotaCheckinDone": "Déjà pointé aujourd'hui",
+  "settingsQuotaCheckinIneligible": "Ce compte ne peut pas participer au pointage",
+  "settingsQuotaCheckinInactive": "Aucun événement de pointage en ce moment",
+  "settingsQuotaCheckinCaptcha": "Le fournisseur demande un captcha : pointez dans son application",
+  "settingsQuotaCheckinOwnApp": "Seule l'application du fournisseur peut effectuer ce pointage",
+  "settingsQuotaCheckinFailed": "Aucune réponse du fournisseur ; réessayé plus tard",
+  "settingsQuotaCheckinCredit": "+{credit} crédits",
+  "settingsQuotaCheckinStreak": "{count} jours d'affilée",
   "settingsQuotaProbeSingle": "Actualiser",
   "settingsQuotaProbeViaNode": "Interroger via un nœud Space",
   "settingsQuotaFilterAll": "Tous",

@@ -155,6 +155,10 @@ pub struct ToolPkgAiProviderRegistration {
     pub testConnectionFunctionSource: Option<String>,
     pub calculateInputTokensFunctionName: String,
     pub calculateInputTokensFunctionSource: Option<String>,
+    pub usageFunctionName: Option<String>,
+    pub usageFunctionSource: Option<String>,
+    pub checkinFunctionName: Option<String>,
+    pub checkinFunctionSource: Option<String>,
 }
 
 /// Registers a single creation initializer owned by one authenticated ToolPkg container.

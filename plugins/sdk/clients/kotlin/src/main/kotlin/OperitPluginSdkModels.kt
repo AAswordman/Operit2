@@ -502,7 +502,9 @@ data class ToolPkgAiProviderRuntime(
     val listModelsHandler: ToolPkgAiProviderHandlerRuntime,
     val sendMessageHandler: ToolPkgAiProviderHandlerRuntime,
     val testConnectionHandler: ToolPkgAiProviderHandlerRuntime,
-    val calculateInputTokensHandler: ToolPkgAiProviderHandlerRuntime
+    val calculateInputTokensHandler: ToolPkgAiProviderHandlerRuntime,
+    val usageHandler: ToolPkgAiProviderHandlerRuntime?,
+    val checkinHandler: ToolPkgAiProviderHandlerRuntime?
 )
 
 fun decodeToolPkgAiProviderRuntime(value: Any?): ToolPkgAiProviderRuntime {
@@ -520,6 +522,8 @@ fun decodeToolPkgAiProviderRuntime(value: Any?): ToolPkgAiProviderRuntime {
         sendMessageHandler = decodeToolPkgAiProviderHandlerRuntime(input["sendMessageHandler"]) as ToolPkgAiProviderHandlerRuntime,
         testConnectionHandler = decodeToolPkgAiProviderHandlerRuntime(input["testConnectionHandler"]) as ToolPkgAiProviderHandlerRuntime,
         calculateInputTokensHandler = decodeToolPkgAiProviderHandlerRuntime(input["calculateInputTokensHandler"]) as ToolPkgAiProviderHandlerRuntime,
+        usageHandler = input["usageHandler"]?.let { decodeToolPkgAiProviderHandlerRuntime(it) } as ToolPkgAiProviderHandlerRuntime?,
+        checkinHandler = input["checkinHandler"]?.let { decodeToolPkgAiProviderHandlerRuntime(it) } as ToolPkgAiProviderHandlerRuntime?,
     )
 }
 
@@ -537,6 +541,8 @@ fun ToolPkgAiProviderRuntime.toMessagePackValue(): Map<String, Any?> = mapOf(
     "sendMessageHandler" to this.sendMessageHandler.toMessagePackValue(),
     "testConnectionHandler" to this.testConnectionHandler.toMessagePackValue(),
     "calculateInputTokensHandler" to this.calculateInputTokensHandler.toMessagePackValue(),
+    "usageHandler" to this.usageHandler?.let { it.toMessagePackValue() },
+    "checkinHandler" to this.checkinHandler?.let { it.toMessagePackValue() },
 )
 
 data class ToolPkgAppLifecycleHookRuntime(
