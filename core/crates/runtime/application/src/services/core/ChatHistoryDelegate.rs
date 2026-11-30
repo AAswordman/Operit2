@@ -1909,7 +1909,9 @@ impl ChatHistoryDelegate {
         if self.currentChatIdFlow.value().as_deref() == Some(chatId) {
             self.dispatchChatViewEvent(ChatViewEvent::ViewUpdated, chatId);
         }
-        ToolPkgInputMenuToggleBridge::invalidateToggleDefinitions();
+        if let Some(handler) = &self.toolPkgHandler {
+            ToolPkgInputMenuToggleBridge::invalidateToggleDefinitions(handler);
+        }
     }
 
     #[allow(non_snake_case)]

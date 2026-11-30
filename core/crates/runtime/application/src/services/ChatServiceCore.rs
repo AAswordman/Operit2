@@ -369,7 +369,7 @@ impl ChatUserMessageStarter {
             context.notifyReply = turnOptions.notifyReply != Some(false);
             ToolPkgChatInputHookBridge::dispatchRegisteredChatInputHooks(&self.toolPkgHandlerForPluginHooks()?, context).await?;
         }
-        ToolPkgInputMenuToggleBridge::invalidateToggleDefinitions();
+        ToolPkgInputMenuToggleBridge::invalidateToggleDefinitions(&self.toolPkgHandlerForPluginHooks()?);
         if self.service.is_some() && self.coordinationAvailable {
             self.pendingQueueStore.stateFlow().update(|queues| {
                 if let Some(queue) = queues.get_mut(&hookChatId) {

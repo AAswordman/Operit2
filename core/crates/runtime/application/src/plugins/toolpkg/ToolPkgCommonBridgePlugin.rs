@@ -46,7 +46,6 @@ impl OperitPlugin for ToolPkgCommonBridgePlugin {
         ToolPkgMessageProcessingBridge::register(self.runtime.clone());
         ToolPkgXmlRenderBridge::register(self.runtime.clone());
         super::ToolPkgToolPermissionBridge::ToolPkgToolPermissionBridge::register(self.runtime.clone());
-        ToolPkgInputMenuToggleBridge::register(self.runtime.clone());
         let manager = self.runtime.package_manager();
         let runtime = self.runtime.clone();
         manager.addToolPkgRuntimeChangeListener(Arc::new(move |activeContainers| {
@@ -66,7 +65,6 @@ fn syncToolPkgRegistrations(
     ToolPkgMessageProcessingBridge::syncToolPkgRegistrations(activeContainers);
     ToolPkgXmlRenderBridge::syncToolPkgRegistrations(activeContainers);
     super::ToolPkgToolPermissionBridge::ToolPkgToolPermissionBridge::sync(activeContainers);
-    ToolPkgInputMenuToggleBridge::syncToolPkgRegistrations(activeContainers);
     ToolPkgChatComposerSlotBridge::syncToolPkgRegistrations(activeContainers);
     ToolPkgAiProviderRegistry::syncToolPkgRegistrations(activeContainers);
     ToolPkgHostEventHookBridge::syncToolPkgRegistrations(runtime, activeContainers);
