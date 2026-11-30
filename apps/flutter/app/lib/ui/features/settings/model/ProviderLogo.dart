@@ -1,11 +1,15 @@
 // ignore_for_file: file_names
 
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 import 'package:flutter_svg/flutter_svg.dart';
 import 'package:operit_ui/operit_ui.dart';
 
+import '../../../../core/logging/ClientLogger.dart';
 import '../../../../core/proxy/generated/CoreProxyClients.g.dart';
 import '../../../../core/proxy/generated/CoreProxyModels.g.dart' as core_proxy;
+import '../../../main/navigation/ToolPkgCatalogChangeBus.dart';
 import '../../packages/components/ExtensionAvatar.dart';
 
 /// Maps provider type IDs to their bundled brand logo assets.
@@ -88,25 +92,26 @@ class ProviderLogo extends StatelessWidget {
   /// The Core connection a plugin package's logo is read through.
   final GeneratedCoreProxyClients? clients;
 
-  /// The package that registers this provider, as the catalog entry says.
+  /// The package that registers this provider, as its type id names it.
   final String? pluginPackageName;
 
-  /// The package behind a plugin provider, as the catalog says of its type; null for
+  /// The namespace Core puts a plugin provider's type id in: `toolpkg:<package>:<id>`,
+  /// where the package and the id hold no colon (ToolPkgAiProviderRegistry).
+  static const _pluginNamespace = 'toolpkg:';
+
+  /// The package behind a plugin provider, read from its namespaced type id; null for
   /// the app's own providers.
-  static String? pluginPackageOf(
-    Iterable<core_proxy.ProviderCatalogEntry>? entries,
-    String? providerTypeId,
-  ) {
-    if (providerTypeId == null || providerTypeId.isEmpty) {
+  static String? pluginPackageOf(String? providerTypeId) {
+    if (providerTypeId == null ||
+        !providerTypeId.startsWith(_pluginNamespace)) {
       return null;
     }
-    for (final entry in entries ?? const <core_proxy.ProviderCatalogEntry>[]) {
-      if (entry.providerTypeId == providerTypeId) {
-        final name = entry.pluginPackageName;
-        return (name == null || name.isEmpty) ? null : name;
-      }
+    final rest = providerTypeId.substring(_pluginNamespace.length);
+    final separator = rest.indexOf(':');
+    if (separator <= 0 || separator == rest.length - 1) {
+      return null;
     }
-    return null;
+    return rest.substring(0, separator);
   }
 
   @override
@@ -242,9 +247,11 @@ class ProviderBrandLogo extends StatelessWidget {
   }
 }
 
-/// A plugin package's logo, read once per Core connection; the brand fallback
-/// (the initial) shows until it is in and whenever it can't be read.
-class _PluginPackageLogo extends StatelessWidget {
+/// A plugin package's logo. It reads it once and again whenever the package catalog
+/// changes (a package installed, upgraded or removed), since a package's logo arrives
+/// with its version; the brand fallback (the initial) shows until it is in and whenever
+/// it can't be read.
+class _PluginPackageLogo extends StatefulWidget {
   const _PluginPackageLogo({
     required this.clients,
     required this.packageName,
@@ -258,23 +265,76 @@ class _PluginPackageLogo extends StatelessWidget {
   final Widget fallback;
 
   @override
+  State<_PluginPackageLogo> createState() => _PluginPackageLogoState();
+}
+
+class _PluginPackageLogoState extends State<_PluginPackageLogo> {
+  Future<core_proxy.ToolPkgLogoBytes?>? _read;
+  StreamSubscription<void>? _catalogChanges;
+
+  @override
+  void initState() {
+    super.initState();
+    _read = widget.clients.application.packageManager().readToolPkgLogoBytes(
+      packageName: widget.packageName,
+    );
+    _catalogChanges = ToolPkgCatalogChangeBus.listen(_reread);
+  }
+
+  @override
+  void didUpdateWidget(covariant _PluginPackageLogo oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.clients != widget.clients ||
+        oldWidget.packageName != widget.packageName) {
+      _reread();
+    }
+  }
+
+  @override
+  void dispose() {
+    _catalogChanges?.cancel();
+    super.dispose();
+  }
+
+  void _reread() {
+    setState(() {
+      _read = widget.clients.application.packageManager().readToolPkgLogoBytes(
+        packageName: widget.packageName,
+      );
+    });
+  }
+
+  @override
   Widget build(BuildContext context) {
+    final packageName = widget.packageName;
     return FutureBuilder<core_proxy.ToolPkgLogoBytes?>(
-      future: ExtensionLogoCache.load(
-        clients,
-        packageName: packageName,
-        resourceKey: 'logo',
-        version: '',
-      ),
+      future: _read,
       builder: (context, snapshot) {
         final logo = snapshot.data;
-        if (snapshot.connectionState != ConnectionState.done ||
-            snapshot.hasError ||
-            logo == null) {
-          return fallback;
+        if (snapshot.connectionState != ConnectionState.done) {
+          return widget.fallback;
+        }
+        if (snapshot.hasError) {
+          // The next catalog change reads again; say why this one failed.
+          if (ClientLogger.isInitialized) {
+            ClientLogger.w(
+              'Plugin provider logo of $packageName could not be read',
+              tag: 'ProviderLogo',
+              error: snapshot.error,
+              stackTrace: snapshot.stackTrace,
+            );
+          } else {
+            debugPrint(
+              'Failed to read the logo of $packageName: ${snapshot.error}',
+            );
+          }
+          return widget.fallback;
+        }
+        if (logo == null) {
+          return widget.fallback;
         }
         return SizedBox.square(
-          dimension: size,
+          dimension: widget.size,
           child: ExtensionLogoImage(logo: logo),
         );
       },

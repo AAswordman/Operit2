@@ -2,7 +2,7 @@ import 'dart:typed_data';
 
 import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
-import 'package:flutter/rendering.dart';
+import 'package:flutter_svg/flutter_svg.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:operit2/core/bridge/OperitRuntimeBridge.dart';
 import 'package:operit2/core/link/CoreLinkCodec.dart';
@@ -648,6 +648,11 @@ void main() {
       ),
       findsNWidgets(3),
     );
+    // the package's logo stands for the provider, as the catalog names the package
+    expect(
+      find.descendant(of: card, matching: find.byType(SvgPicture)),
+      findsOneWidget,
+    );
     expect(tester.takeException(), isNull);
   });
 
@@ -1095,7 +1100,7 @@ class _UsageStatisticsBridge extends OperitRuntimeBridge {
           'providerId': 'p-workbuddy',
           'providerName': 'WorkBuddy',
           'providerType': 'OTHER',
-          'providerTypeId': 'workbuddy',
+          'providerTypeId': 'toolpkg:com.operit.workbuddy:workbuddy',
           'accountKind': 'SUBSCRIPTION',
           'protocol': 'TOOLPKG_PLUGIN',
           'status': 'OK',
@@ -1257,6 +1262,22 @@ class _UsageStatisticsBridge extends OperitRuntimeBridge {
   /// Returns deterministic token, quota, and Space snapshots through the generated bridge codec.
   @override
   Future<Uint8List> callBytes(CoreCallRequest request) async {
+    if (request.methodName == 'readToolPkgLogoBytes') {
+      expect((request.args as Map)['packageName'], 'com.operit.workbuddy');
+      return encodeCoreLink(<Object?>[
+        0,
+        <String, Object?>{
+          'resourceKey': 'package_logo',
+          'mimeType': 'image/svg+xml',
+          'fileName': 'logo.svg',
+          'bytes': Uint8List.fromList(
+            '<svg xmlns="http://www.w3.org/2000/svg" width="8" height="8">'
+                    '<rect width="8" height="8" fill="#0EC7A8"/></svg>'
+                .codeUnits,
+          ),
+        },
+      ]);
+    }
     switch (request.methodName) {
       case 'getAllRequestRecords':
         return encodeCoreLink(<Object?>[
@@ -1276,7 +1297,25 @@ class _UsageStatisticsBridge extends OperitRuntimeBridge {
         lastResetScope = args['scope'] as String?;
         return encodeCoreLink(<Object?>[0, null]);
       case 'getProviderCatalogEntries':
-        return encodeCoreLink(<Object?>[0, <Object?>[]]);
+        return encodeCoreLink(<Object?>[
+          0,
+          <Object?>[
+            <String, Object?>{
+              'providerTypeId': 'toolpkg:com.operit.workbuddy:workbuddy',
+              'displayName': 'WorkBuddy-国内版',
+              'category': 'plugin',
+              'displayNames': <String, String>{'en': 'WorkBuddy (China)'},
+              'logoAsset': null,
+              'logoColored': false,
+              'pluginPackageName': 'com.operit.workbuddy',
+              'authMethods': <Object?>[],
+              'defaultEndpoint': '',
+              'endpointOptions': <Object?>[],
+              'operations': <Object?>[],
+              'models': <Object?>[],
+            },
+          ],
+        ]);
       case 'getQuotaCenterState':
         return encodeCoreLink(<Object?>[
           0,

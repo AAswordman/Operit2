@@ -213,7 +213,6 @@ class _AgentModelSelectorPopupState extends State<AgentModelSelectorPopup> {
                     if (data.selection.canSelectGlobal)
                       _ModelSelectorItem(
                         clients: _clients,
-                        catalogEntries: data.catalogEntries,
                         popupContainerColor: popupContainerColor,
                         providers: data.providers,
                         summaries: data.summaries,
@@ -453,7 +452,6 @@ class _AgentModelMenuSectionState extends State<AgentModelMenuSection> {
                       children: <Widget>[
                         _ModelSelectorItem(
                           clients: _clients,
-                          catalogEntries: data.catalogEntries,
                           popupContainerColor: embeddedPanelColor,
                           headerIcon: Icons.tune_outlined,
                           headerTitle: '选择模型',
@@ -961,14 +959,10 @@ class _AgentModelSelectorData {
     required this.summaries,
     required this.thinkingSettings,
     required this.selection,
-    required this.catalogEntries,
   });
 
   final ChatModelSelection selection;
   final List<core_proxy.ProviderProfile> providers;
-
-  /// The provider catalog, which says which package stands behind a plugin provider.
-  final List<core_proxy.ProviderCatalogEntry> catalogEntries;
 
   /// Settings each configured model runs with, catalog values included.
   final List<core_proxy.ProviderModelSummary> summaries;
@@ -1102,7 +1096,6 @@ Future<core_proxy.ModelThinkingSettings?> _setChatThinkingLevel(
 class _ModelSelectorItem extends StatelessWidget {
   const _ModelSelectorItem({
     required this.clients,
-    required this.catalogEntries,
     required this.popupContainerColor,
     this.headerIcon = Icons.data_object_outlined,
     this.headerTitle = '模型:',
@@ -1124,9 +1117,6 @@ class _ModelSelectorItem extends StatelessWidget {
   });
 
   final GeneratedCoreProxyClients clients;
-
-  /// The provider catalog, which says which package stands behind a plugin provider.
-  final List<core_proxy.ProviderCatalogEntry> catalogEntries;
   final Color popupContainerColor;
   final IconData headerIcon;
   final String headerTitle;
@@ -1203,7 +1193,6 @@ class _ModelSelectorItem extends StatelessWidget {
                     provider: provider,
                     clients: clients,
                     pluginPackageName: ProviderLogo.pluginPackageOf(
-                      catalogEntries,
                       provider.providerTypeId,
                     ),
                     summaries: summaries,
@@ -1973,13 +1962,11 @@ Future<_AgentModelSelectorData> _loadAgentModelSelectorData(
           modelId: binding.modelId,
         )
       : null;
-  final catalogEntries = await clients.application.getProviderCatalogEntries();
   return _AgentModelSelectorData(
     providers: providers,
     summaries: summaries,
     thinkingSettings: thinkingSettings,
     selection: selection,
-    catalogEntries: catalogEntries,
   );
 }
 

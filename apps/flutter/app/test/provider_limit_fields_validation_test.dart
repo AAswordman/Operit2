@@ -1,6 +1,8 @@
+import 'dart:io';
 import 'dart:typed_data';
 
 import 'package:flutter/material.dart';
+import 'package:flutter_svg/flutter_svg.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:operit2/core/bridge/OperitRuntimeBridge.dart';
 import 'package:operit2/core/link/CoreLinkCodec.dart';
@@ -59,14 +61,13 @@ void main() {
       await tester.pumpAndSettle();
       expect(find.text('Free'), findsOneWidget);
 
-
       await tester.pumpWidget(const SizedBox.shrink());
-    await tester.pumpAndSettle();
-    bridge.listed = core.ModelListedSpec.fromJson({
-      ...(bridge.listed as core.ModelListedSpec).toJson(),
-      'creditRate': 0.03,
-    });
-    await tester.pumpWidget(
+      await tester.pumpAndSettle();
+      bridge.listed = core.ModelListedSpec.fromJson({
+        ...(bridge.listed as core.ModelListedSpec).toJson(),
+        'creditRate': 0.03,
+      });
+      await tester.pumpWidget(
         OperitTheme(
           initialThemePreferenceSnapshot:
               UserPreferencesManager.defaultThemePreferenceSnapshot,
@@ -87,6 +88,36 @@ void main() {
       expect(find.text('0.03×'), findsOneWidget);
     },
   );
+
+  testWidgets('a plugin provider card shows its package logo', (tester) async {
+    tester.view.devicePixelRatio = 1;
+    tester.view.physicalSize = const Size(1000, 1600);
+    addTearDown(tester.view.resetDevicePixelRatio);
+    addTearDown(tester.view.resetPhysicalSize);
+    final bridge = _ProviderLimitBridge()
+      ..providerTypeId = 'toolpkg:com.operit.workbuddy:workbuddy'
+      ..pluginPackageName = 'com.operit.workbuddy'
+      ..logoBytes = Uint8List.fromList(
+        File(
+          'C:/Users/Administrator/Desktop/workbuddy-plugin/source/resources/logo.svg',
+        ).readAsBytesSync(),
+      );
+    await tester.pumpWidget(
+      OperitTheme(
+        initialThemePreferenceSnapshot:
+            UserPreferencesManager.defaultThemePreferenceSnapshot,
+        initialThemeIsReady: false,
+        unconfiguredChildEnabled: true,
+        hostInteractionHostsEnabled: false,
+        child: Scaffold(
+          body: ModelSettingsPanel(clients: GeneratedCoreProxyClients(bridge)),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    expect(bridge.logoReads, ['com.operit.workbuddy']);
+    expect(find.byType(SvgPicture), findsWidgets);
+  });
 
   testWidgets(
     'provider limit fields reject non-integer text and save integers',
@@ -198,6 +229,10 @@ class _ProviderLimitBridge extends OperitRuntimeBridge {
   core.ProviderProfile? testedProvider;
   int keyTestCalls = 0;
   core.ModelListedSpec? listed;
+  String providerTypeId = 'OPENAI';
+  String? pluginPackageName;
+  final logoReads = <String>[];
+  Uint8List? logoBytes;
 
   static const binding = core.FunctionModelBinding(
     providerId: 'test-provider',
@@ -261,8 +296,10 @@ class _ProviderLimitBridge extends OperitRuntimeBridge {
   core.ProviderProfile get provider => core.ProviderProfile(
     id: binding.providerId,
     name: 'Test Provider',
-    providerTypeId: 'OPENAI',
-    providerType: core.ApiProviderType.openai,
+    providerTypeId: providerTypeId,
+    providerType: pluginPackageName == null
+        ? core.ApiProviderType.openai
+        : core.ApiProviderType.other,
     authMethodId: null,
     endpoint: 'https://example.com/v1',
     apiKey: '',
@@ -322,6 +359,24 @@ class _ProviderLimitBridge extends OperitRuntimeBridge {
   @override
   Future<Uint8List> callBytes(CoreCallRequest request) async {
     final Object? result;
+    if (request.methodName == 'readToolPkgLogoBytes') {
+      logoReads.add((request.args as Map)['packageName'] as String);
+      return encodeCoreLink(<Object?>[
+        0,
+        <String, Object?>{
+          'resourceKey': 'package_logo',
+          'mimeType': 'image/svg+xml',
+          'fileName': 'logo.svg',
+          'bytes':
+              logoBytes ??
+              Uint8List.fromList(
+                '<svg xmlns="http://www.w3.org/2000/svg" width="8" height="8">'
+                        '<rect width="8" height="8" fill="#0EC7A8"/></svg>'
+                    .codeUnits,
+              ),
+        },
+      ]);
+    }
     switch (request.methodName) {
       case 'test_provider_api_key':
         expect(request.target, 'core/application');
@@ -386,14 +441,20 @@ class _ProviderLimitBridge extends OperitRuntimeBridge {
       case 'getProviderCatalogEntries':
         expect(request.target, 'core/application');
         result = [
-          const core.ProviderCatalogEntry(
-            providerTypeId: 'OPENAI',
+          core.ProviderCatalogEntry(
+            providerTypeId: providerTypeId,
             displayName: 'OpenAI',
             category: 'vendor',
-            displayNames: {'en': 'OpenAI', 'zh': 'OpenAI', 'fr': 'OpenAI'},
-            logoAsset: 'assets/model_logos/OPENAI.svg',
+            displayNames: const {
+              'en': 'OpenAI',
+              'zh': 'OpenAI',
+              'fr': 'OpenAI',
+            },
+            logoAsset: pluginPackageName == null
+                ? 'assets/model_logos/OPENAI.svg'
+                : null,
             logoColored: false,
-            pluginPackageName: null,
+            pluginPackageName: pluginPackageName,
             authMethods: const [],
             defaultEndpoint: 'https://api.openai.com/v1',
             endpointOptions: [],
@@ -444,4 +505,3 @@ class _ProviderLimitBridge extends OperitRuntimeBridge {
   Future<CorePushSink> push(CorePushRequest request) =>
       throw UnsupportedError('Push streams are not used by this test');
 }
-

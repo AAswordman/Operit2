@@ -7,7 +7,6 @@ import 'package:operit2/core/bridge/OperitRuntimeBridge.dart';
 import 'package:operit2/core/link/CoreLinkCodec.dart';
 import 'package:operit2/core/link/CoreLinkProtocol.dart';
 import 'package:operit2/core/proxy/generated/CoreProxyClients.g.dart';
-import 'package:operit2/core/proxy/generated/CoreProxyModels.g.dart' as core;
 import 'package:operit2/ui/features/settings/model/ProviderLogo.dart';
 
 /// Answers a plugin package's manifest logo the way Core does.
@@ -49,23 +48,6 @@ class _LogoBridge extends OperitRuntimeBridge {
       throw UnsupportedError('Push streams are not used by this test');
 }
 
-core.ProviderCatalogEntry _entry(String id, String? package) {
-  return core.ProviderCatalogEntry.fromJson(<String, Object?>{
-    'providerTypeId': id,
-    'displayName': id,
-    'category': 'vendor',
-    'displayNames': <String, String>{'en': id},
-    'logoAsset': null,
-    'logoColored': false,
-    'pluginPackageName': package,
-    'authMethods': <Object?>[],
-    'defaultEndpoint': '',
-    'endpointOptions': <Object?>[],
-    'operations': <Object?>[],
-    'models': <Object?>[],
-  });
-}
-
 void main() {
   Future<_LogoBridge> pumpLogo(
     WidgetTester tester, {
@@ -105,20 +87,21 @@ void main() {
     expect(find.text('W'), findsOneWidget);
   });
 
-  test('the catalog names the package behind a plugin provider', () {
-    final entries = <core.ProviderCatalogEntry>[
-      _entry('OPENAI', null),
-      _entry('workbuddy', 'com.operit.workbuddy'),
-      _entry('legacy', ''),
-    ];
+  test("the provider type id names the package behind a plugin provider", () {
     expect(
-      ProviderLogo.pluginPackageOf(entries, 'workbuddy'),
+      ProviderLogo.pluginPackageOf('toolpkg:com.operit.workbuddy:workbuddy'),
       'com.operit.workbuddy',
     );
-    expect(ProviderLogo.pluginPackageOf(entries, 'OPENAI'), isNull);
-    expect(ProviderLogo.pluginPackageOf(entries, 'legacy'), isNull);
-    expect(ProviderLogo.pluginPackageOf(entries, 'MISSING'), isNull);
-    expect(ProviderLogo.pluginPackageOf(entries, null), isNull);
-    expect(ProviderLogo.pluginPackageOf(null, 'workbuddy'), isNull);
+    expect(
+      ProviderLogo.pluginPackageOf('toolpkg:org.vendor-kits:GLM'),
+      'org.vendor-kits',
+    );
+    expect(ProviderLogo.pluginPackageOf('OPENAI'), isNull);
+    expect(ProviderLogo.pluginPackageOf('toolpkg:'), isNull);
+    expect(ProviderLogo.pluginPackageOf('toolpkg:only-owner'), isNull);
+    expect(ProviderLogo.pluginPackageOf('toolpkg::id'), isNull);
+    expect(ProviderLogo.pluginPackageOf('toolpkg:owner:'), isNull);
+    expect(ProviderLogo.pluginPackageOf(''), isNull);
+    expect(ProviderLogo.pluginPackageOf(null), isNull);
   });
 }

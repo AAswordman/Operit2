@@ -100,8 +100,6 @@ class ModelSettingsPanelState extends State<ModelSettingsPanel> {
       unavailableProviderTypeId: unavailableProviderTypeId,
       providerAuthMethodUnavailable: providerAuthMethodUnavailable,
       functionBindings: await functionManager.functionModelBindingFlow().first,
-      catalogEntries: await widget.clients.application
-          .getProviderCatalogEntries(),
       maxImageHistoryUserTurns: await apiPreferences
           .maxImageHistoryUserTurnsFlow()
           .first,
@@ -148,7 +146,6 @@ class ModelSettingsPanelState extends State<ModelSettingsPanel> {
     final selected = await _FunctionModelSelectorDialog.show(
       context: context,
       clients: widget.clients,
-      catalogEntries: data.catalogEntries,
       functionType: functionType,
       summaries: data.summaries,
       currentBinding: _resolveFunctionBinding(data, functionType),
@@ -657,7 +654,6 @@ class ModelSettingsPanelState extends State<ModelSettingsPanel> {
                   providers: data.providers,
                   summaries: data.summaries,
                   chatBinding: data.chatBinding,
-                  catalogEntries: data.catalogEntries,
                   clients: widget.clients,
                   onOpenProvider: _openProviderDetail,
                 ),
@@ -701,7 +697,6 @@ class ModelSettingsData {
     this.unavailableProviderTypeId,
     this.providerAuthMethodUnavailable = false,
     required this.functionBindings,
-    required this.catalogEntries,
     required this.maxImageHistoryUserTurns,
     required this.maxMediaHistoryUserTurns,
   });
@@ -714,9 +709,6 @@ class ModelSettingsData {
   final bool providerAuthMethodUnavailable;
   final Map<core_proxy.FunctionType, core_proxy.FunctionModelBinding>
   functionBindings;
-
-  /// The provider catalog, which says which package stands behind a plugin provider.
-  final List<core_proxy.ProviderCatalogEntry> catalogEntries;
   final int maxImageHistoryUserTurns;
   final int maxMediaHistoryUserTurns;
 
@@ -3037,7 +3029,6 @@ class _ProviderCardList extends StatelessWidget {
     required this.providers,
     required this.summaries,
     required this.chatBinding,
-    required this.catalogEntries,
     required this.clients,
     required this.onOpenProvider,
   });
@@ -3045,7 +3036,6 @@ class _ProviderCardList extends StatelessWidget {
   final List<core_proxy.ProviderProfile> providers;
   final List<core_proxy.ProviderModelSummary> summaries;
   final core_proxy.FunctionModelBinding chatBinding;
-  final List<core_proxy.ProviderCatalogEntry> catalogEntries;
   final GeneratedCoreProxyClients clients;
   final void Function(core_proxy.ProviderProfile provider) onOpenProvider;
 
@@ -3065,7 +3055,6 @@ class _ProviderCardList extends StatelessWidget {
             chatBinding: chatBinding,
             clients: clients,
             pluginPackageName: ProviderLogo.pluginPackageOf(
-              catalogEntries,
               providers[index].providerTypeId,
             ),
             onOpen: () => onOpenProvider(providers[index]),
@@ -4097,7 +4086,6 @@ class _ProviderDetailScreenState extends State<_ProviderDetailScreen> {
                                 ),
                             clients: widget.clients,
                             pluginPackageName: ProviderLogo.pluginPackageOf(
-                              _data.catalogEntries,
                               provider.providerTypeId,
                             ),
                           ),
@@ -7818,7 +7806,6 @@ class _FunctionMappingGroupsState extends State<_FunctionMappingGroups> {
             functionType: functionType,
             clients: widget.clients,
             pluginPackageName: ProviderLogo.pluginPackageOf(
-              widget.data.catalogEntries,
               widget.data
                   .summaryForBinding(
                     _resolveFunctionBinding(widget.data, functionType),
@@ -7897,7 +7884,6 @@ class _FunctionMappingGroupsState extends State<_FunctionMappingGroups> {
               functionType: functionType,
               clients: widget.clients,
               pluginPackageName: ProviderLogo.pluginPackageOf(
-                widget.data.catalogEntries,
                 widget.data
                     .summaryForBinding(
                       _resolveFunctionBinding(widget.data, functionType),
@@ -8135,7 +8121,6 @@ class _ProviderModelGroupEntry {
 class _FunctionModelSelectorDialog extends StatefulWidget {
   const _FunctionModelSelectorDialog({
     required this.clients,
-    required this.catalogEntries,
     required this.functionType,
     required this.summaries,
     required this.currentBinding,
@@ -8144,7 +8129,6 @@ class _FunctionModelSelectorDialog extends StatefulWidget {
   });
 
   final GeneratedCoreProxyClients clients;
-  final List<core_proxy.ProviderCatalogEntry> catalogEntries;
   final core_proxy.FunctionType functionType;
   final List<core_proxy.ProviderModelSummary> summaries;
   final core_proxy.FunctionModelBinding currentBinding;
@@ -8154,7 +8138,6 @@ class _FunctionModelSelectorDialog extends StatefulWidget {
   static Future<_FunctionModelSelectionResult?> show({
     required BuildContext context,
     required GeneratedCoreProxyClients clients,
-    required List<core_proxy.ProviderCatalogEntry> catalogEntries,
     required core_proxy.FunctionType functionType,
     required List<core_proxy.ProviderModelSummary> summaries,
     required core_proxy.FunctionModelBinding currentBinding,
@@ -8165,7 +8148,6 @@ class _FunctionModelSelectorDialog extends StatefulWidget {
       context: context,
       builder: (context) => _FunctionModelSelectorDialog(
         clients: clients,
-        catalogEntries: catalogEntries,
         functionType: functionType,
         summaries: summaries,
         currentBinding: currentBinding,
@@ -8280,7 +8262,6 @@ class _FunctionModelSelectorDialogState
                             providerName: group.providerName,
                             providerTypeId: group.providerTypeId,
                             pluginPackageName: ProviderLogo.pluginPackageOf(
-                              widget.catalogEntries,
                               group.providerTypeId,
                             ),
                             clients: widget.clients,

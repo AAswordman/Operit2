@@ -159,7 +159,6 @@ class _AgentChatInputSectionState extends State<AgentChatInputSection>
   bool _inputExpanded = false;
   String _modelLabel = '';
   String _modelProviderTypeId = '';
-  String? _modelProviderPluginPackageName;
   String _modelProviderName = '';
 
   /// Starts input listeners and observes viewport metric changes.
@@ -523,15 +522,11 @@ class _AgentChatInputSectionState extends State<AgentChatInputSection>
       _modelLabel = '加载中...';
       _modelProviderTypeId = '';
       _modelProviderName = '';
-      _modelProviderPluginPackageName = null;
     });
     try {
-      final clients = widget.viewModel.clients;
       final selection = await ToolPkgChatUiCatalog(
-        clients: clients,
+        clients: widget.viewModel.clients,
       ).loadModelSelection(chatId: widget.currentChatId);
-      final catalogEntries = await clients.application
-          .getProviderCatalogEntries();
       if (!mounted || generation != _modelLabelGeneration) return;
       final binding = selection.singleBinding;
       core_proxy.ProviderProfile? boundProvider;
@@ -546,10 +541,6 @@ class _AgentChatInputSectionState extends State<AgentChatInputSection>
         _modelLabel = selection.label;
         _modelProviderTypeId = boundProvider?.providerTypeId ?? '';
         _modelProviderName = boundProvider?.name ?? '';
-        _modelProviderPluginPackageName = ProviderLogo.pluginPackageOf(
-          catalogEntries,
-          _modelProviderTypeId,
-        );
       });
     } catch (error, stackTrace) {
       if (!mounted || generation != _modelLabelGeneration) return;
@@ -557,7 +548,6 @@ class _AgentChatInputSectionState extends State<AgentChatInputSection>
         _modelLabel = '模型配置不可用';
         _modelProviderTypeId = '';
         _modelProviderName = '';
-        _modelProviderPluginPackageName = null;
       });
       _logModelLabelError(error, stackTrace);
     }
@@ -793,8 +783,6 @@ class _AgentChatInputSectionState extends State<AgentChatInputSection>
                       clients: widget.viewModel.clients,
                       modelProviderTypeId: _modelProviderTypeId,
                       modelProviderName: _modelProviderName,
-                      modelProviderPluginPackageName:
-                          _modelProviderPluginPackageName,
                       modelSelectorOpen: _modelPopupEntry != null,
                       inputMenuOpen:
                           _inputMenuPopupEntry != null && !_inputMenuClosing,
@@ -896,7 +884,6 @@ class _InputBody extends StatelessWidget {
     required this.modelLabel,
     required this.modelProviderTypeId,
     required this.modelProviderName,
-    required this.modelProviderPluginPackageName,
     required this.modelSelectorOpen,
     required this.inputMenuOpen,
     required this.modelSelectorLink,
@@ -940,7 +927,6 @@ class _InputBody extends StatelessWidget {
   final String modelLabel;
   final String modelProviderTypeId;
   final String modelProviderName;
-  final String? modelProviderPluginPackageName;
 
   final bool modelSelectorOpen;
   final bool inputMenuOpen;
@@ -1046,7 +1032,9 @@ class _InputBody extends StatelessWidget {
                 ? modelProviderName
                 : modelLabel,
             clients: clients,
-            pluginPackageName: modelProviderPluginPackageName,
+            pluginPackageName: ProviderLogo.pluginPackageOf(
+              modelProviderTypeId,
+            ),
             chevronColor: colorScheme.onSurfaceVariant,
             expanded: modelSelectorOpen,
           ),

@@ -45,23 +45,6 @@ class _UsageQuotaCenterSectionState extends State<UsageQuotaCenterSection> {
   final Set<String> _expandedKeyPools = <String>{};
   final Set<String> _checkingIds = <String>{};
   bool _checkingAll = false;
-  List<core.ProviderCatalogEntry> _catalogEntries = const [];
-
-  @override
-  void initState() {
-    super.initState();
-    _loadCatalog();
-  }
-
-  /// The provider catalog, which says which package stands behind a plugin provider;
-  /// its cards show that package's logo.
-  Future<void> _loadCatalog() async {
-    final entries = await widget.clients.application
-        .getProviderCatalogEntries();
-    if (mounted) {
-      setState(() => _catalogEntries = entries);
-    }
-  }
 
   Future<void> _checkinOne(String providerId) async {
     if (_checkingIds.contains(providerId)) return;
@@ -650,7 +633,6 @@ class _UsageQuotaCenterSectionState extends State<UsageQuotaCenterSection> {
                 contentScale: 0.62,
                 clients: widget.clients,
                 pluginPackageName: ProviderLogo.pluginPackageOf(
-                  _catalogEntries,
                   snapshot.providerTypeId,
                 ),
               ),
