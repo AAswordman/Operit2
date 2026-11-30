@@ -544,27 +544,6 @@ impl ProviderRuntimeSupport for RuntimeProviderSupport {
             .map_err(|error| error.to_string())
     }
 
-    fn usageAttributionForProviderModel(
-        &self,
-        providerModel: &str,
-    ) -> Option<ProviderUsageAttribution> {
-        let manager = crate::data::preferences::ModelConfigManager::ModelConfigManager::default();
-        let summaries = manager.getAllModelSummaries().ok()?;
-        let summary = summaries.into_iter().find(|item| {
-            format!("{}:{}", item.providerTypeId, item.modelId) == providerModel
-        })?;
-        let keyFingerprint = manager
-            .getProviderProfile(&summary.providerId)
-            .ok()
-            .map(|profile| operit_model::ProviderQuota::mask_api_key_fingerprint(&profile.apiKey))
-            .unwrap_or_default();
-        Some(ProviderUsageAttribution {
-            providerId: summary.providerId,
-            keyFingerprint,
-            modelPricing: summary.pricing,
-        })
-    }
-
     /// Returns the application preference controlling profile-document prompt visibility.
     fn disableUserPreferenceDescription(&self) -> Result<bool, String> {
         Ok(

@@ -10,7 +10,7 @@ use operit_runtime::data::preferences::ModelConfigManager::ModelConfigManager;
 
 use operit_model::ModelConfigData::{ProviderModelSummary, ProviderProfile};
 
-use super::helpers::centered_rect;
+use super::helpers::{centered_rect, clear_popup_area};
 use super::i18n::TuiText;
 use super::link_proxy_rs::TuiCore;
 use super::theme;
