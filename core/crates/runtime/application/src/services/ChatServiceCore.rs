@@ -1258,7 +1258,8 @@ impl ChatServiceCore {
     /// Observes committed XML render hook changes so existing message nodes can re-render.
     #[allow(non_snake_case)]
     pub fn xmlRenderRegistryRevisionFlow(&self) -> StateFlow<i64> {
-        ToolPkgXmlRenderBridge::revisionFlow()
+        let handler = self.runtimeToolHandler();
+        ToolPkgXmlRenderBridge::revisionFlow(&handler)
     }
 
     /// Releases the chat receiver before awaiting plugin XML rendering.
@@ -1269,7 +1270,10 @@ impl ChatServiceCore {
         xmlContent: String,
         chatId: Option<String>,
     ) -> impl std::future::Future<Output = serde_json::Value> + 'static {
-        ToolPkgXmlRenderBridge::renderRegisteredXml(tagName, xmlContent, chatId)
+        let handler = self.runtimeToolHandler();
+        async move {
+            ToolPkgXmlRenderBridge::renderRegisteredXml(&handler, tagName, xmlContent, chatId).await
+        }
     }
 
     /// Creates a new chat and makes it available through chat history state.

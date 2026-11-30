@@ -164,7 +164,7 @@ async fn pending_xml_plugin_releases_chat_holder() {
         .iter()
         .any(|runtime| runtime.packageName == "test.slow_xml"
             && !runtime.xmlRenderPlugins.is_empty()));
-    ToolPkgXmlRenderBridge::syncToolPkgRegistrations(&runtimes);
+    ToolPkgXmlRenderBridge::syncToolPkgRegistrations(&application.aiToolHandler(), &runtimes);
     operit_runtime::plugins::toolpkg::ToolPkgPromptHookBridge::ToolPkgPromptHookBridge::syncToolPkgRegistrations(&promptHookLists, &runtimes);
 
     let proxy = LocalCoreProxy::new(application);

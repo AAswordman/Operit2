@@ -44,7 +44,6 @@ impl OperitPlugin for ToolPkgCommonBridgePlugin {
             return;
         }
         ToolPkgMessageProcessingBridge::register(self.runtime.clone());
-        ToolPkgXmlRenderBridge::register(self.runtime.clone());
         super::ToolPkgToolPermissionBridge::ToolPkgToolPermissionBridge::register(self.runtime.clone());
         let manager = self.runtime.package_manager();
         let runtime = self.runtime.clone();
@@ -63,7 +62,6 @@ fn syncToolPkgRegistrations(
     ToolPkgAppLifecycleHookBridge::syncAndReplayToolPkgRegistrations(runtime, activeContainers);
     ToolPkgManifestExtensionBridge::syncAndDispatch(runtime, activeContainers);
     ToolPkgMessageProcessingBridge::syncToolPkgRegistrations(activeContainers);
-    ToolPkgXmlRenderBridge::syncToolPkgRegistrations(activeContainers);
     super::ToolPkgToolPermissionBridge::ToolPkgToolPermissionBridge::sync(activeContainers);
     ToolPkgAiProviderRegistry::syncToolPkgRegistrations(activeContainers);
     ToolPkgHostEventHookBridge::syncToolPkgRegistrations(runtime, activeContainers);
