@@ -151,11 +151,16 @@ impl OperitApplication {
         }
         if let Some(runtimeStorageHost) = hostManager.runtimeStorageHost.clone() {
             let filesystem = Arc::new(hostManager.vfs().expect("Runtime VFS must be configured for logging"));
-            AppLogger::configure_log_files(
+            if !AppLogger::install_log_files_if_absent(
                 filesystem,
                 "/operitapp/data/logs/operit.log".into(),
                 "/operitapp/data/logs/toolpkg.log".into(),
-            ).expect("Runtime VFS log files must be writable");
+            ).expect("Runtime VFS log files must be writable") {
+                AppLogger::w(
+                    "OperitApplication",
+                    "another application already owns the process log files; this instance shares the first identity's logs",
+                );
+            }
             if !installDefaultRuntimeStorageHostIfAbsent(runtimeStorageHost) {
                 AppLogger::w(
                     "OperitApplication",
