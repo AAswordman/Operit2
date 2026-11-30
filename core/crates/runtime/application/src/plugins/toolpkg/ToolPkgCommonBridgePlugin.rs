@@ -5,12 +5,9 @@ use operit_plugin_sdk::toolpkg::ToolPkgParser::ToolPkgContainerRuntime;
 
 use super::ToolPkgAiProviderRegistry::ToolPkgAiProviderRegistry;
 use super::ToolPkgAppLifecycleHookBridge::ToolPkgAppLifecycleHookBridge;
-use super::ToolPkgChatComposerSlotBridge::ToolPkgChatComposerSlotBridge;
 use super::ToolPkgHookBridgeSupport::ToolPkgBridgeRuntime;
 use super::ToolPkgHostEventHookBridge::ToolPkgHostEventHookBridge;
-use super::ToolPkgInputMenuToggleBridge::ToolPkgInputMenuToggleBridge;
 use super::ToolPkgManifestExtensionBridge::ToolPkgManifestExtensionBridge;
-use super::ToolPkgMessageProcessingBridge::ToolPkgMessageProcessingBridge;
 use super::ToolPkgXmlRenderBridge::ToolPkgXmlRenderBridge;
 use crate::plugins::PluginRegistry::OperitPlugin;
 
@@ -43,7 +40,6 @@ impl OperitPlugin for ToolPkgCommonBridgePlugin {
         if INSTALLED.swap(true, Ordering::SeqCst) {
             return;
         }
-        ToolPkgMessageProcessingBridge::register(self.runtime.clone());
         super::ToolPkgToolPermissionBridge::ToolPkgToolPermissionBridge::register(self.runtime.clone());
         let manager = self.runtime.package_manager();
         let runtime = self.runtime.clone();
@@ -61,7 +57,6 @@ fn syncToolPkgRegistrations(
 ) {
     ToolPkgAppLifecycleHookBridge::syncAndReplayToolPkgRegistrations(runtime, activeContainers);
     ToolPkgManifestExtensionBridge::syncAndDispatch(runtime, activeContainers);
-    ToolPkgMessageProcessingBridge::syncToolPkgRegistrations(activeContainers);
     super::ToolPkgToolPermissionBridge::ToolPkgToolPermissionBridge::sync(activeContainers);
     ToolPkgAiProviderRegistry::syncToolPkgRegistrations(activeContainers);
     ToolPkgHostEventHookBridge::syncToolPkgRegistrations(runtime, activeContainers);

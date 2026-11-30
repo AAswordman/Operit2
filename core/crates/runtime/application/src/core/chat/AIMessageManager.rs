@@ -2,9 +2,8 @@ use std::collections::HashMap;
 use std::sync::Arc;
 use std::sync::{Mutex, OnceLock};
 
-use crate::core::chat::plugins::MessageProcessingPluginRegistry::{
-    MessageProcessingHookParams, MessageProcessingPluginRegistry,
-};
+use crate::core::chat::plugins::MessageProcessingPluginRegistry::MessageProcessingHookParams;
+use crate::plugins::toolpkg::ToolPkgMessageProcessingBridge::ToolPkgMessageProcessingBridge;
 use crate::data::preferences::ApiPreferences::ApiPreferences;
 use operit_vfs::VisualFileSystem::VisualFileSystem;
 use operit_host_api::HostManager::defaultHostRuntimeTaskSchedulerHost;
@@ -379,7 +378,8 @@ impl AIMessageManager {
         let memoryForRequest =
             Self::limitMediaLinksInChatHistory(memoryAfterImageLimit, i32::MAX);
 
-        let pluginExecution = MessageProcessingPluginRegistry::createExecutionIfMatched(
+        let pluginExecution = ToolPkgMessageProcessingBridge::createExecutionIfMatched(
+            &request.enhancedAiService.tool_handler,
             MessageProcessingHookParams {
                 chat_id: request.chatId.clone(),
                 message_content: request.messageContent.clone(),
