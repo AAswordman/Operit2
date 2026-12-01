@@ -1,8 +1,9 @@
 //! Desktop process boundary for one explicitly configured identity gateway.
 use super::BridgeStartup;
 use operit_host_native_common::GatewayControlClient::{
-    gateway_control_probe, gateway_control_socket_path, GatewayCoreLinkClient,
+    gateway_control_probe, gateway_control_socket_path,
 };
+use operit_host_native_common::GatewayLinkClient::{gateway_link_socket_path, GatewayCoreLinkClient};
 use std::path::PathBuf;
 
 /// Starts the bundled gateway against the exact roots selected by the App.
@@ -50,7 +51,7 @@ pub(super) fn connect(
             ));
         }
     }
-    Ok(GatewayCoreLinkClient::new(socket, identity.to_string()))
+    Ok(GatewayCoreLinkClient::new(gateway_link_socket_path(&socket)))
 }
 
 /// Requires an identity root rather than deriving or guessing alternate storage locations.

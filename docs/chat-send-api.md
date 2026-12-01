@@ -335,10 +335,11 @@ the model or a tool is silent.
 The CLI uses `runCoreCommandStream` for command execution. The generated proxy
 opens a Host-owned command task and streams `progress`, followed by exactly one
 `completed` or `failed` event. It does not inspect command names. In-process and
-daemon clients use the same events and progress renderer. The daemon control
-operation is `run-stream`, with each JSON event newline-delimited and flushed
-immediately. An older daemon that does not recognize this operation must be
-restarted with the updated CLI; protocol errors are returned explicitly.
+daemon clients use the same standard CoreLink Watch messages, events and
+progress renderer. Daemon clients call the generated `runCoreCommandStream`
+through the owner's persistent binary Link endpoint; no separate JSON command
+stream or gateway payload protocol exists. Owners predating this endpoint must
+be restarted; incompatible versions are rejected explicitly.
 
 Progress goes to stderr in both text and JSON modes; stdout retains the final
 command result, including a single receipt document in JSON mode. JSON progress

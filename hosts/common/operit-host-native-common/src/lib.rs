@@ -13,6 +13,10 @@ pub mod SharedBuffer;
 pub mod DaemonHost;
 #[cfg(feature = "gateway-client")]
 pub mod GatewayControlClient;
+#[cfg(feature = "gateway-client")]
+pub mod GatewayLinkTransport;
+#[cfg(feature = "gateway-client")]
+pub mod GatewayLinkClient;
 
 #[cfg(all(
     feature = "serial",

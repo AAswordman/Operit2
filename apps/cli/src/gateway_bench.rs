@@ -13,8 +13,8 @@
 //! 1. raw Unix-socket echo, one connection per message (protocol shape)
 //! 2. raw Unix-socket echo, one persistent connection
 //! 3. gateway `ping` control op (full transport, zero Core work)
-//! 4. `proxy-call` of an in-memory generated method (`getAiPermissionMode`)
-//! 5. `proxy-call` of an in-memory flow snapshot (`chatHistoriesFlowSnapshot`)
+//! 4. standard Link Call of an in-memory generated method (`getAiPermissionMode`)
+//! 5. standard Link Watch of an in-memory flow snapshot (`chatHistoriesFlowSnapshot`)
 //! 6. light `run` command (`plugin commands`) as the realistic command-shaped RTT
 //! 7. watch push latency: `chat new` mutation until the pushed event lands
 //!
@@ -41,7 +41,7 @@ fn print_stats(label: &str, mut samples: Vec<Duration>) {
         return;
     }
     let sum: Duration = samples.iter().sum();
-    println!("{label}: total={:.3}ms mean per 100={:.3}ms", sum.as_secs_f64()*1000.0, sum.as_secs_f64()*100000.0/count as f64);
+    println!("{label}: all samples total={:.3}ms", sum.as_secs_f64() * 1000.0);
     let pick = |fraction: f64| -> Duration {
         let index = ((count as f64 * fraction) as usize).min(count - 1);
         samples[index]
@@ -78,7 +78,9 @@ async fn spawn_echo_one_connection_per_message(socket: &Path) -> tokio::task::Jo
     let listener = tokio::net::UnixListener::bind(socket).expect("echo socket bind");
     tokio::spawn(async move {
         loop {
-            let Ok((mut stream, _)) = listener.accept().await else { break };
+            let Ok((mut stream, _)) = listener.accept().await else {
+                break;
+            };
             let mut buffer = vec![0u8; 512];
             if let Ok(read) = stream.read(&mut buffer).await {
                 if read > 0 {
@@ -95,7 +97,9 @@ async fn spawn_echo_persistent(socket: &Path) -> tokio::task::JoinHandle<()> {
     let listener = tokio::net::UnixListener::bind(socket).expect("echo socket bind");
     tokio::spawn(async move {
         loop {
-            let Ok((stream, _)) = listener.accept().await else { break };
+            let Ok((stream, _)) = listener.accept().await else {
+                break;
+            };
             let (read_half, mut write_half) = tokio::io::split(stream);
             let mut reader = BufReader::new(read_half);
             tokio::spawn(async move {
@@ -123,7 +127,6 @@ async fn raw_request(
     identity_id: &str,
     op: &str,
     argv: Vec<String>,
-    payload: serde_json::Value,
 ) -> Result<serde_json::Value, String> {
     let mut stream = UnixStream::connect(socket)
         .await
@@ -132,7 +135,6 @@ async fn raw_request(
         "op": op,
         "argv": argv,
         "identityId": identity_id,
-        "payload": payload,
     })
     .to_string()
         + "\n";
@@ -154,22 +156,6 @@ async fn raw_request(
         return Err("bench connection closed without a response".to_string());
     }
     serde_json::from_str(line.trim()).map_err(|error| format!("bench response parse: {error}"))
-}
-
-/// Reads one newline-framed JSON response from an open stream connection.
-async fn raw_read_frame<R>(reader: &mut BufReader<R>) -> Option<serde_json::Value>
-where
-    R: tokio::io::AsyncRead + Unpin,
-{
-    let mut line = String::new();
-    let read = tokio::time::timeout(Duration::from_secs(30), reader.read_line(&mut line))
-        .await
-        .ok()?
-        .ok()?;
-    if read == 0 {
-        return None;
-    }
-    serde_json::from_str(line.trim()).ok()
 }
 
 /// A running gateway child plus the paths it owns.
@@ -271,14 +257,17 @@ impl BenchGateway {
             }
         };
         // Resolve the control endpoint exactly the way attached clients do.
-        let gateway_paths = crate::gateway::GatewayPaths::for_active_identity()
-            .expect("bench gateway paths");
+        let gateway_paths =
+            crate::gateway::GatewayPaths::for_active_identity().expect("bench gateway paths");
         let control_socket = gateway_paths.socket_path;
         let identity_id = gateway_paths.identity_id;
         let socket_deadline = Instant::now() + Duration::from_secs(10);
         while !control_socket.exists() {
             if Instant::now() > socket_deadline {
-                eprintln!("bench control socket never appeared at {}", control_socket.display());
+                eprintln!(
+                    "bench control socket never appeared at {}",
+                    control_socket.display()
+                );
                 let _ = child.kill();
                 return None;
             }
@@ -301,7 +290,6 @@ impl BenchGateway {
             &self.identity_id,
             "shutdown",
             Vec::new(),
-            serde_json::Value::Null,
         )
         .await;
         let deadline = Instant::now() + Duration::from_secs(10);
@@ -328,35 +316,50 @@ impl BenchGateway {
 
 /// Opens a chatHistoriesFlow watch, then times `chat new` mutations until the
 /// pushed events land on the watch connection.
-async fn measure_push_latency(
-    gateway: &BenchGateway,
-    proxy: &mut GeneratedCoreProxy<CliCoreBackend>,
-) {
+async fn measure_push_latency(gateway: &BenchGateway) {
     use operit_link::{CoreValue, CoreWatchRequest};
 
     use operit_link::CoreLinkSharedClient;
-    let watch = CoreWatchRequest::new("bench-push-watch", "core/chatRuntimeHolderMain",
-        "chatHistoriesFlow", CoreValue::emptyMap());
-    let mut stream = CoreLinkSharedClient::watch(&gateway.client, watch).await.expect("history watch must open");
-    stream.recv().await.expect("history watch must deliver its snapshot");
+    let watch = CoreWatchRequest::new(
+        "bench-push-watch",
+        "core/chatRuntimeHolderMain",
+        "chatHistoriesFlow",
+        CoreValue::emptyMap(),
+    );
+    let mut stream = CoreLinkSharedClient::watch(&gateway.client, watch)
+        .await
+        .expect("history watch must open");
+    stream
+        .recv()
+        .await
+        .expect("history watch must deliver its snapshot");
+    let mut proxy = GeneratedCoreProxy::new(CliCoreBackend::Remote(gateway.client.clone()));
     let mut samples = Vec::new();
     for index in 0..100 {
         let started = Instant::now();
-        let response = raw_request(&gateway.control_socket, &gateway.identity_id, "run",
-            vec!["chat".into(), "new".into(), "--json".into()], serde_json::Value::Null).await.unwrap();
-        assert_eq!(response["ok"], true, "chat mutation {index} failed: {response}");
-        stream.recv().await.expect("chat mutation must produce a history event");
+        proxy
+            .runCoreCommand(&["chat".into(), "new".into(), "--json".into()])
+            .await
+            .expect("chat mutation must succeed through standard Link");
+        stream
+            .recv()
+            .await
+            .expect("chat mutation must produce a history event");
         samples.push(started.elapsed());
     }
-    print_stats("watch push: chat new -> event (includes database work)", samples);
+    print_stats(
+        "watch push: chat new -> event (includes database work)",
+        samples,
+    );
     drop(stream);
-
 }
 
 #[tokio::test]
 #[ignore = "latency benchmark; run explicitly with --ignored --nocapture --test-threads=1"]
 async fn gateway_roundtrip_latency_bench() {
-    let gateway = BenchGateway::start().await.expect("Benchmark gateway must start successfully");
+    let gateway = BenchGateway::start()
+        .await
+        .expect("Benchmark gateway must start successfully");
     println!("gateway ready (pid {:?})", gateway.child.id());
 
     // 1+2: raw socket floors with the two connection shapes.
@@ -389,16 +392,16 @@ async fn gateway_roundtrip_latency_bench() {
     // 3: full transport via the `ping` control op (no Core work).
     let socket = gateway.control_socket.clone();
     let identity_id = gateway.identity_id.clone();
-    let samples = measure(1000, || {
-        async {
-            let response = raw_request(&socket, &identity_id, "ping", Vec::new(), serde_json::Value::Null).await.unwrap();
-            assert_eq!(response["ok"], true);
-        }
+    let samples = measure(1000, || async {
+        let response = raw_request(&socket, &identity_id, "ping", Vec::new())
+            .await
+            .unwrap();
+        assert_eq!(response["ok"], true);
     })
-        .await;
+    .await;
     print_stats("gateway ping (fresh conn each)", samples);
 
-    // 4+5: generated proxy-call of in-memory Core methods.
+    // 4+5: generated Link calls of in-memory Core methods.
     let mut proxy = GeneratedCoreProxy::new(CliCoreBackend::Remote(gateway.client.clone()));
     match proxy
         .permissions_tool_permission_system()
@@ -411,29 +414,103 @@ async fn gateway_roundtrip_latency_bench() {
     let mut samples = Vec::with_capacity(500);
     for _ in 0..500 {
         let started = Instant::now();
-        proxy.permissions_tool_permission_system().getAiPermissionMode().await.expect("permission call must succeed");
+        proxy
+            .permissions_tool_permission_system()
+            .getAiPermissionMode()
+            .await
+            .expect("permission call must succeed");
         samples.push(started.elapsed());
     }
-    print_stats("proxy-call getAiPermissionMode", samples);
+    print_stats("Link Call getAiPermissionMode", samples);
     let mut samples = Vec::with_capacity(300);
     for _ in 0..300 {
         let started = Instant::now();
-        proxy.chat_runtime_holder_main().chatHistoriesFlowSnapshot().await.expect("history snapshot must succeed");
+        proxy
+            .chat_runtime_holder_main()
+            .chatHistoriesFlowSnapshot()
+            .await
+            .expect("history snapshot must succeed");
         samples.push(started.elapsed());
     }
-    print_stats("proxy-call chatHistoriesFlowSnapshot", samples);
+    print_stats("Link Watch snapshot chatHistoriesFlow", samples);
+
+    use operit_link::{CoreCallRequest, CoreLinkSharedClient, CoreValue, CoreWatchRequest};
+    for history in [false, true] {
+        let mut totals = Vec::new();
+        for batch in 0..11 {
+            let started = Instant::now();
+            let responses = futures_util::future::join_all((0..100).map(|index| {
+                let client = gateway.client.clone();
+                async move {
+                    let id = format!("burst-{history}-{batch}-{index}");
+                    if history {
+                        CoreLinkSharedClient::watchSnapshot(
+                            &client,
+                            CoreWatchRequest::new(
+                                id,
+                                "core/chatRuntimeHolderMain",
+                                "chatHistoriesFlow",
+                                CoreValue::emptyMap(),
+                            ),
+                        )
+                        .await
+                        .expect("burst history must succeed");
+                    } else {
+                        CoreLinkSharedClient::call(
+                            &client,
+                            CoreCallRequest::new(
+                                id,
+                                "core/permissions.toolPermissionSystem",
+                                "getAiPermissionMode",
+                                CoreValue::emptyMap(),
+                            ),
+                        )
+                        .await
+                        .result
+                        .expect("burst permission must succeed");
+                    }
+                }
+            }))
+            .await;
+            assert_eq!(responses.len(), 100);
+            if batch > 0 {
+                totals.push(started.elapsed());
+            }
+        }
+        print_stats(
+            if history {
+                "100 concurrent Link history snapshots (total)"
+            } else {
+                "100 concurrent Link permission calls (total)"
+            },
+            totals,
+        );
+    }
 
     // 6: realistic command-shaped RTT.
     let mut samples = Vec::with_capacity(200);
     for _ in 0..200 {
         let started = Instant::now();
-        proxy.runCoreCommand(&["plugin".to_string(), "commands".to_string()]).await.expect("command catalog must succeed");
+        proxy
+            .runCoreCommand(&["plugin".to_string(), "commands".to_string()])
+            .await
+            .expect("command catalog must succeed");
         samples.push(started.elapsed());
     }
     print_stats("run command 'plugin commands'", samples);
 
+    let commands = vec!["plugin".to_string(), "commands".to_string()];
+    let events = proxy
+        .runCoreCommandStream(&commands)
+        .await
+        .expect("standard Link command stream must open");
+    let output = crate::command_output::consume_command_stream(events, true)
+        .await
+        .expect("standard Link command stream must deliver a terminal result");
+    assert!(!output.stdout.is_empty());
+
     // 7: watch push latency - mutate chat state and time the pushed event.
-    measure_push_latency(&gateway, &mut proxy).await;
+    measure_push_latency(&gateway).await;
 
     gateway.shutdown().await;
 }

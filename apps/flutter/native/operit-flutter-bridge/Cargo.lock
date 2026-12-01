@@ -3311,6 +3311,7 @@ dependencies = [
  "axum",
  "base64 0.22.1",
  "console_error_panic_hook",
+ "flume",
  "fs2",
  "futures-util",
  "hmac",
@@ -3504,11 +3505,11 @@ name = "operit-host-native-common"
 version = "0.1.0"
 dependencies = [
  "async-trait",
- "base64 0.22.1",
  "bytes",
  "flate2",
  "flume",
  "fs2",
+ "futures-util",
  "if-addrs",
  "libc",
  "lzma-rust2",
@@ -3522,7 +3523,6 @@ dependencies = [
  "operit-host-native-terminal",
  "operit-link",
  "operit-util",
- "rmp-serde",
  "serde",
  "serde_json",
  "serial2",

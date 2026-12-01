@@ -192,9 +192,11 @@ pub unsafe extern "C" fn ffi_gateway_connect(
 ) -> *mut c_char {
     let socket = std::ffi::CStr::from_ptr(socket).to_str().unwrap();
     let identity = std::ffi::CStr::from_ptr(identity).to_str().unwrap();
-    let client = operit_host_native_common::GatewayControlClient::GatewayCoreLinkClient::new(
-        socket.into(),
-        identity,
+    assert!(operit_host_native_common::GatewayControlClient::gateway_control_probe(
+        std::path::Path::new(socket), identity,
+    ), "Gateway must support standard Link for the requested identity");
+    let client = operit_host_native_common::GatewayLinkClient::GatewayCoreLinkClient::new(
+        operit_host_native_common::GatewayLinkClient::gateway_link_socket_path(std::path::Path::new(socket)),
     );
     let bridge = Arc::new(OperitFlutterBridge {
         localCore: Arc::new(client),

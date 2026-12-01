@@ -88,7 +88,7 @@ impl OperitFlutterBridge {
     /// Web builds have no host gateway to attach to, so this exists natively.
     #[cfg(not(target_arch = "wasm32"))]
     pub(crate) fn start_gateway_client(
-        client: operit_host_native_common::GatewayControlClient::GatewayCoreLinkClient,
+        client: operit_host_native_common::GatewayLinkClient::GatewayCoreLinkClient,
         context: operit_host_api::HostManager::HostManager,
     ) -> Result<Self, String> {
         let taskScheduler = context
@@ -101,7 +101,7 @@ impl OperitFlutterBridge {
             .ok_or_else(|| "Flutter bridge requires its runtime storage host".to_string())?;
         operit_util::AppLogger::AppLogger::i(
             "OperitFlutterBridge",
-            "attached to the identity gateway as a control client",
+            "attached to the identity gateway through standard CoreLink",
         );
         Ok(Self {
             localCore: Arc::new(client),

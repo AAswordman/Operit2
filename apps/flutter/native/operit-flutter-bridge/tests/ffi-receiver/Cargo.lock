@@ -681,6 +681,7 @@ name = "operit-ffi-receiver-fixture"
 version = "0.1.0"
 dependencies = [
  "async-trait",
+ "flume",
  "futures-util",
  "operit-host-api",
  "operit-host-native-common",
@@ -721,16 +722,15 @@ name = "operit-host-native-common"
 version = "0.1.0"
 dependencies = [
  "async-trait",
- "base64",
  "bytes",
  "flume",
+ "futures-util",
  "if-addrs",
  "mdns-sd",
  "operit-host-api",
  "operit-host-native-scheduler",
  "operit-link",
  "operit-util",
- "rmp-serde",
  "serde",
  "serde_json",
  "tokio",

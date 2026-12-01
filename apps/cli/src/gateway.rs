@@ -12,10 +12,6 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use async_trait::async_trait;
 use fs2::FileExt;
 use operit_host_native_common::DaemonHost::ControlStream;
-use operit_link::{
-    CoreCallRequest, CoreCallResponse, CoreEvent, CoreEventStream, CoreLinkClient, CoreLinkError,
-    CoreLinkPushSession, CorePushRequest, CoreRequestId, CoreValue, CoreWatchRequest,
-};
 use operit_node_runtime::NodeServices::PeerTransport;
 use operit_proxy_local::{GeneratedCoreProxy, LocalCoreProxy};
 use operit_runtime::services::RuntimeHostInteractionService::{
@@ -25,7 +21,6 @@ use operit_runtime::services::RuntimeHostInteractionService::{
 use operit_tools::ToolExecutionManager::AITool;
 use operit_tools::tools::ToolPermissionSystem::PermissionRequestResult;
 use operit_util::AppLogger::AppLogger;
-use operit_command_core::progress::CoreCommandEvent;
 use serde::{Deserialize, Serialize};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::sync::watch;
@@ -36,11 +31,12 @@ use crate::core_proxy::SharedLocalCore;
 use crate::create_cli_core_application_configured;
 use crate::host::daemon::{self as GatewayHost, ControlListener};
 use operit_host_native_common::GatewayControlClient::{
-    ControlRequest, ControlResponse, GatewayConnector, GatewayStatus, ProxyPushFrame,
-    ProxyWatchFrame, CONTROL_CONNECT_TIMEOUT, CONTROL_READ_TIMEOUT, decode_payload,
-    encode_payload, write_control_frame,
+    ControlRequest, ControlResponse, GatewayConnector, GatewayStatus,
+    CONTROL_CONNECT_TIMEOUT, CONTROL_READ_TIMEOUT, CONTROL_PROTOCOL_VERSION,
 };
-pub(crate) use operit_host_native_common::GatewayControlClient::GatewayCoreLinkClient;
+pub(crate) use operit_host_native_common::GatewayLinkClient::GatewayCoreLinkClient;
+use operit_host_native_common::GatewayLinkClient::gateway_link_socket_path;
+use operit_host_native_common::GatewayLinkTransport::serve_link_connection;
 
 /// One control request or response; a command line must stay below this cap.
 const MAX_CONTROL_BYTES: usize = 16 * 1024 * 1024;
@@ -237,6 +233,7 @@ impl Drop for OwnerGuard {
     fn drop(&mut self) {
         OWNER_PROCESS.store(false, Ordering::Relaxed);
         let _ = GatewayHost::cleanup_endpoint(&self.paths.socket_path);
+        let _ = GatewayHost::cleanup_endpoint(&gateway_link_socket_path(&self.paths.socket_path));
         let _ = fs::remove_file(&self.paths.status_path);
     }
 }
@@ -245,6 +242,7 @@ impl Drop for OwnerGuard {
 /// gets its own generated proxy over the same local Core handle.
 pub(crate) struct ControlServer {
     listener: ControlListener,
+    link_listener: ControlListener,
     client: Arc<LocalCoreProxy>,
     link: crate::cli::link::LinkCommandContext,
     status: Arc<GatewayStatus>,
@@ -261,10 +259,14 @@ impl ControlServer {
         let path = &owner.paths().socket_path;
         let listener = ControlListener::bind(path)
             .map_err(|error| format!("cannot bind {}: {error}", path.display()))?;
+        let link_path = gateway_link_socket_path(path);
+        let link_listener = ControlListener::bind(&link_path)
+            .map_err(|error| format!("cannot bind {}: {error}", link_path.display()))?;
         owner.mark_ready()?;
         let (shutdown, _) = watch::channel(false);
         Ok(Self {
             listener,
+            link_listener,
             client: application.localClient(),
             link: crate::cli::link::LinkCommandContext::new(application),
             status: Arc::new(owner.status().clone()),
@@ -290,6 +292,7 @@ impl ControlServer {
     async fn serve(self) {
         let Self {
             mut listener,
+            mut link_listener,
             client,
             link,
             status,
@@ -319,6 +322,22 @@ impl ControlServer {
                                 "GatewayControl",
                                 &format!("control channel accept failed: {error}"),
                             );
+                            break;
+                        }
+                    }
+                }
+                accepted = link_listener.accept() => {
+                    match accepted {
+                        Ok(stream) => {
+                            let client = client.clone();
+                            connections.spawn_local(async move {
+                                if let Err(error) = serve_link_connection(stream, SharedLocalCore(client)).await {
+                                    AppLogger::v_with_level("GatewayLink", &error, 5);
+                                }
+                            });
+                        }
+                        Err(error) => {
+                            AppLogger::e("GatewayLink", &format!("Link accept failed: {error}"));
                             break;
                         }
                     }
@@ -391,26 +410,6 @@ async fn handle_connection(
                 return;
             }
             match serde_json::from_str::<ControlRequest>(&line) {
-                Ok(request) if request.op == "run-stream" => {
-                    // Streamed command observation owns the connection; the
-                    // stream is split here because the proxy stream arms below
-                    // still need the raw socket.
-                    let (read_half, mut write_half) = tokio::io::split(stream);
-                    let _reader = BufReader::new(read_half);
-                    if let Err(error) =
-                        serve_command_stream(&mut write_half, client, commands, request.argv).await
-                    {
-                        AppLogger::e(
-                            "GatewayControl",
-                            &format!("command observation disconnected: {error}"),
-                        );
-                    }
-                    return;
-                }
-                Ok(request) if request.op == "proxy-watch-open" || request.op == "proxy-push-open" => {
-                    // Stream operations own the connection: frames flow after the ack.
-                    return Box::pin(handle_proxy_stream_connection(stream, request, client)).await;
-                }
                 Ok(request) => {
                     let (read_half, mut write_half) = tokio::io::split(stream);
                     let _reader = BufReader::new(read_half);
@@ -436,51 +435,6 @@ async fn handle_connection(
             }
         }
     }
-}
-
-/// Relays the same generic command events used by in-process CLI callers.
-async fn serve_command_stream(
-    writer: &mut (impl tokio::io::AsyncWrite + Unpin),
-    client: Arc<LocalCoreProxy>,
-    commands: Arc<AtomicU64>,
-    argv: Vec<String>,
-) -> Result<(), String> {
-    commands.fetch_add(1, Ordering::Relaxed);
-    let mut proxy = GeneratedCoreProxy::new(SharedLocalCore(client));
-    let mut stream = match proxy.runCoreCommandStream(&argv).await {
-        Ok(stream) => stream,
-        Err(error) => return write_command_frame(writer, &CoreCommandEvent::Failed { error: error.to_string() }).await,
-    };
-    while let Some(frame) = stream.recv().await {
-        let event: CoreCommandEvent = operit_link::fromCoreValue(frame.value).map_err(|error| error.to_string())?;
-        let terminal = frame.kind == operit_link::CoreEventKind::Completed;
-        crate::command_output::validate_command_frame(&event, terminal)?;
-        write_command_frame(writer, &event).await?;
-        if terminal { return Ok(()); }
-    }
-    write_command_frame(writer, &CoreCommandEvent::Failed {
-        error: "Command stream closed before its terminal result".into(),
-    }).await
-}
-
-/// Writes one bounded JSON event and flushes it immediately instead of buffering until completion.
-async fn write_command_frame(
-    writer: &mut (impl tokio::io::AsyncWrite + Unpin),
-    event: &CoreCommandEvent,
-) -> Result<(), String> {
-    let text = serde_json::to_string(event).map_err(|error| error.to_string())?;
-    if text.len() + 1 > MAX_CONTROL_BYTES {
-        let error = serde_json::to_string(&CoreCommandEvent::Failed {
-            error: "Command event exceeds control frame limit".into(),
-        }).map_err(|error| error.to_string())?;
-        writer.write_all(error.as_bytes()).await.map_err(|error| error.to_string())?;
-        writer.write_all(b"\n").await.map_err(|error| error.to_string())?;
-        writer.flush().await.map_err(|error| error.to_string())?;
-        return Err("Command event exceeds control frame limit".into());
-    }
-    writer.write_all(text.as_bytes()).await.map_err(|error| error.to_string())?;
-    writer.write_all(b"\n").await.map_err(|error| error.to_string())?;
-    writer.flush().await.map_err(|error| error.to_string())
 }
 
 /// Dispatches owner operations and commands against the shared Core.
@@ -527,256 +481,11 @@ async fn handle_request(
                 Err(error) => ControlResponse::error(error),
             }
         }
-        "run" => {
-            if request.argv.is_empty() {
-                return ControlResponse::error("run requires argv");
-            }
-            commands.fetch_add(1, Ordering::Relaxed);
-            let mut proxy = GeneratedCoreProxy::new(SharedLocalCore(client));
-            match Box::pin(proxy.runCoreCommand(&request.argv)).await {
-                Ok(output) => ControlResponse::output(output.stdout, output.stderr),
-                Err(error) => ControlResponse::error(error.to_string()),
-            }
-        }
         "protocol" => ControlResponse::typed(serde_json::json!({
-            "controlProtocol": 3,
+            "controlProtocol": CONTROL_PROTOCOL_VERSION,
             "identityId": status.identity_id,
         })),
-        "proxy-call" => {
-            commands.fetch_add(1, Ordering::Relaxed);
-            let request: CoreCallRequest = match parse_proxy_payload(&request) {
-                Ok(request) => request,
-                Err(response) => return response,
-            };
-            let mut shared = SharedLocalCore(client);
-            ControlResponse::typed(
-                encode_payload(&shared.call(request).await)
-                    .unwrap_or(serde_json::Value::Null),
-            )
-        }
-        "proxy-watch-snapshot" => {
-            commands.fetch_add(1, Ordering::Relaxed);
-            let request: CoreWatchRequest = match parse_proxy_payload(&request) {
-                Ok(request) => request,
-                Err(response) => return response,
-            };
-            let mut shared = SharedLocalCore(client);
-            match shared.watchSnapshot(request).await {
-                Ok(event) => ControlResponse::typed(
-                    encode_payload(&event).unwrap_or(serde_json::Value::Null),
-                ),
-                Err(error) => ControlResponse::error(error.to_string()),
-            }
-        }
         other => ControlResponse::error(format!("unknown control operation: {other}")),
-    }
-}
-
-/// Parses one typed Link payload from a control request.
-fn parse_proxy_payload<T: serde::de::DeserializeOwned>(
-    request: &ControlRequest,
-) -> Result<T, ControlResponse> {
-    decode_payload(&request.payload.clone().unwrap_or(serde_json::Value::Null)).map_err(
-        |error| {
-            ControlResponse::error(format!(
-                "invalid {} payload: {error}",
-                request.op
-            ))
-        },
-    )
-}
-
-/// Serves one long-lived `proxy-watch-open` or `proxy-push-open` connection.
-async fn handle_proxy_stream_connection(
-    stream: ControlStream,
-    request: ControlRequest,
-    client: Arc<LocalCoreProxy>,
-) {
-    match request.op.as_str() {
-        "proxy-push-open" => serve_proxy_push(stream, request, client).await,
-        _ => serve_proxy_watch(stream, request, client).await,
-    }
-}
-
-/// Streams one local watch to the attached client until it completes or is cancelled.
-async fn serve_proxy_watch(
-    mut stream: ControlStream,
-    request: ControlRequest,
-    client: Arc<LocalCoreProxy>,
-) {
-    let watch: CoreWatchRequest = match parse_proxy_payload(&request) {
-        Ok(watch) => watch,
-        Err(response) => {
-            let _ = write_control_frame(&mut stream, &response).await;
-            return;
-        }
-    };
-    operit_util::AppLogger::AppLogger::i(
-        "GatewayProxyWatch",
-        &format!(
-            "open requestId={} target={} property={} args={}",
-            watch.requestId.0, watch.target, watch.propertyName, serde_json::to_string(&watch.args).unwrap_or_default()
-        ),
-    );
-    let mut shared = SharedLocalCore(client);
-    let mut events = match shared.watch(watch).await {
-        Ok(events) => events,
-        Err(error) => {
-            operit_util::AppLogger::AppLogger::e(
-                "GatewayProxyWatch",
-                &format!("open failed error={error}"),
-            );
-            let _ = write_control_frame(&mut stream, &ControlResponse::error(error.to_string()))
-                .await;
-            return;
-        }
-    };
-    let (read_half, mut write_half) = tokio::io::split(stream);
-    let mut reader = BufReader::new(read_half);
-    if write_control_frame(
-        &mut write_half,
-        &ControlResponse::typed(serde_json::json!({ "kind": "open" })),
-    )
-    .await
-    .is_err()
-    {
-        return;
-    }
-    let mut line = String::new();
-    loop {
-        tokio::select! {
-            biased;
-            cancelled = reader.read_line(&mut line) => {
-                // Any client frame, half-close or EOF cancels the watch.
-                let _ = cancelled;
-                return;
-            }
-            event = events.recv() => match event {
-                Some(event) => {
-                    operit_util::AppLogger::AppLogger::v_with_level(
-                        "GatewayProxyWatch",
-                        &format!(
-                            "frame kind={:?} target={} property={}",
-                            event.kind, event.target, event.propertyName
-                        ),
-                        5,
-                    );
-                    // carries its encode outcome: serializing the Result wraps
-                    // every event in {"Ok": ...} and clients reject it.
-                    let frame = match ProxyWatchFrame::item(&event) {
-                        Ok(frame) => ControlResponse::typed(
-                            serde_json::to_value(frame).unwrap_or(serde_json::Value::Null),
-                        ),
-                        Err(error) => ControlResponse::typed(serde_json::json!({
-                            "kind": "error", "error": error,
-                        })),
-                    };
-                    if write_control_frame(&mut write_half, &frame).await.is_err() {
-                        return;
-                    }
-                }
-                None => {
-                    operit_util::AppLogger::AppLogger::i(
-                        "GatewayProxyWatch",
-                        "source stream completed",
-                    );
-                    let frame =
-                        ControlResponse::typed(serde_json::json!({ "kind": "closed" }));
-                    let _ = write_control_frame(&mut write_half, &frame).await;
-                    return;
-                }
-            }
-        }
-    }
-}
-
-/// Feeds one client-owned input stream into the local push session.
-async fn serve_proxy_push(
-    mut stream: ControlStream,
-    request: ControlRequest,
-    client: Arc<LocalCoreProxy>,
-) {
-    let push: CorePushRequest = match parse_proxy_payload(&request) {
-        Ok(push) => push,
-        Err(response) => {
-            let _ = write_control_frame(&mut stream, &response).await;
-            return;
-        }
-    };
-    let mut shared = SharedLocalCore(client);
-    let mut session = match shared.openPush(push).await {
-        Ok(session) => session,
-        Err(error) => {
-            let _ = write_control_frame(&mut stream, &ControlResponse::error(error.to_string()))
-                .await;
-            return;
-        }
-    };
-    let (mut read_half, mut write_half) = tokio::io::split(stream);
-    if write_control_frame(
-        &mut write_half,
-        &ControlResponse::typed(serde_json::json!({ "kind": "open" })),
-    )
-    .await
-    .is_err()
-    {
-        return;
-    }
-    let mut reader = BufReader::new(read_half);
-    let mut line = String::new();
-    loop {
-        let read = match reader.read_line(&mut line).await {
-            Ok(count) => count,
-            Err(_) => return,
-        };
-        if read == 0 {
-            // Client vanished: close the input stream so the target method finishes.
-            let _ = session.close().await;
-            return;
-        }
-        let parsed: Result<ProxyPushFrame, _> = serde_json::from_str(line.trim());
-        line.clear();
-        let frame = match parsed {
-            Ok(ProxyPushFrame { item: Some(value), .. }) => {
-                let decoded: Result<CoreValue, ControlResponse> =
-                    decode_payload(&value).map_err(|error| {
-                        ControlResponse::error(format!("invalid push item payload: {error}"))
-                    });
-                let value = match decoded {
-                    Ok(value) => value,
-                    Err(response) => {
-                        if write_control_frame(&mut write_half, &response).await.is_err() {
-                            return;
-                        }
-                        continue;
-                    }
-                };
-                match session.send(value).await {
-                    Ok(()) => ControlResponse::typed(serde_json::json!({
-                        "kind": "item-ack", "ok": true,
-                    })),
-                    Err(error) => ControlResponse::typed(serde_json::json!({
-                        "kind": "item-ack", "ok": false, "error": error.to_string(),
-                    })),
-                }
-            }
-            Ok(ProxyPushFrame { close: true, .. }) => {
-                let result = session.close().await;
-                let frame = match result {
-                    Ok(()) => ControlResponse::typed(serde_json::json!({ "kind": "closed", "ok": true })),
-                    Err(error) => ControlResponse::typed(serde_json::json!({
-                        "kind": "closed", "ok": false, "error": error.to_string(),
-                    })),
-                };
-                let _ = write_control_frame(&mut write_half, &frame).await;
-                return;
-            }
-            Ok(_) => ControlResponse::error("push frame carried neither item nor close"),
-            Err(error) => ControlResponse::error(format!("invalid push frame: {error}")),
-        };
-        if write_control_frame(&mut write_half, &frame).await.is_err() {
-            return;
-        }
     }
 }
 
@@ -786,16 +495,18 @@ pub(crate) async fn attach_gateway_client() -> Option<GatewayCoreLinkClient> {
     if !owner_lock_held(&paths) {
         return None;
     }
-    let client = GatewayCoreLinkClient::with_connector(
-        paths.socket_path,
-        Some(paths.identity_id.clone()),
-        platform_gateway_connector(),
-    );
-    if client.protocol_version().await.unwrap_or(0) >= 2 {
-        Some(client)
-    } else {
-        None
+    let response = exchange(
+        tokio::time::timeout(CONTROL_CONNECT_TIMEOUT, GatewayHost::connect(&paths.socket_path)).await.ok()?.ok()?,
+        &ControlRequest { op: "protocol".into(), argv: Vec::new(), identityId: Some(paths.identity_id.clone()) },
+    ).await.ok()?;
+    let metadata = response.payload?;
+    if !response.ok || metadata["controlProtocol"].as_u64()? < CONTROL_PROTOCOL_VERSION as u64
+        || metadata["identityId"].as_str()? != paths.identity_id {
+        return None;
     }
+    Some(GatewayCoreLinkClient::with_connector(
+        gateway_link_socket_path(&paths.socket_path), platform_gateway_connector(),
+    ))
 }
 
 /// Returns the running owner's pid for attach diagnostics.
@@ -822,7 +533,7 @@ pub(crate) async fn owner_link_command(args: &[String], json: bool) -> Option<Re
         let stream = connect_with_retry(&paths).await.ok_or("The Core owner is unavailable; retry after it is ready")?;
         let mut argv = args.to_vec();
         if json { argv.push("--json".into()); }
-        let response = exchange(stream, &ControlRequest { op: "link".into(), argv, identityId: Some(paths.identity_id.clone()), payload: None }).await?;
+        let response = exchange(stream, &ControlRequest { op: "link".into(), argv, identityId: Some(paths.identity_id.clone()) }).await?;
         if !response.ok { return Err(response.error.unwrap_or_else(|| "Owner link command failed".into())); }
         Ok(response.stdout.unwrap_or_default())
     }.await)
@@ -837,7 +548,7 @@ pub(crate) async fn owner_peer_connection_code() -> Option<Result<String, String
     if !owner_lock_held(&paths) { return None; }
     Some(async {
         let response = request_at_with_timeout(&paths.socket_path, &ControlRequest {
-            op: "peer-connection-code".into(), argv: Vec::new(), identityId: Some(paths.identity_id.clone()), payload: None,
+            op: "peer-connection-code".into(), argv: Vec::new(), identityId: Some(paths.identity_id.clone()),
         }, Duration::from_secs(8)).await?;
         if !response.ok { return Err(response.error.unwrap_or_else(|| "Core could not share a connection code".into())); }
         response.stdout.filter(|code| !code.is_empty()).ok_or_else(|| "Core returned no connection code".into())
@@ -859,77 +570,15 @@ pub(crate) async fn try_run_cli_command(args: &[String], json: bool) -> Option<R
     if json {
         argv.push("--json".to_string());
     }
-    let request = ControlRequest {
-        op: "run-stream".to_string(),
-        argv,
-        identityId: Some(paths.identity_id.clone()),
-        payload: None,
-    };
-    let stream = match connect_with_retry(&paths).await {
-        Some(stream) => stream,
-        None => {
-            if owner_lock_held(&paths) {
-                return Some(Err(format!(
-                    "a Core owner is starting or unresponsive for identity '{}'; retry shortly \
-                     or run 'operit2 gateway status'",
-                    paths.identity_name
-                )));
-            }
-            return None;
-        }
-    };
-    match exchange_command_stream(stream, &request, json).await {
-        Ok(output) => Some(print_response(ControlResponse::output(output.stdout, output.stderr), json)),
-        Err(error) => Some(Err(format!("control command failed: {error}"))),
-    }
-}
-
-/// Delivers real progress while retaining stdout as one final command result document.
-async fn exchange_command_stream(
-    mut stream: ControlStream,
-    request: &ControlRequest,
-    json: bool,
-) -> Result<operit_command_core::CoreCommandOutput, String> {
-    let request = serde_json::to_string(request).map_err(|error| error.to_string())? + "\n";
-    stream.write_all(request.as_bytes()).await.map_err(|error| error.to_string())?;
-    stream.flush().await.map_err(|error| error.to_string())?;
-    read_command_stream(BufReader::new(stream), json).await
-}
-
-/// Reads explicit progress and terminal frames; EOF cannot stand in for successful completion.
-async fn read_command_stream(
-    mut reader: impl tokio::io::AsyncBufRead + Unpin,
-    json: bool,
-) -> Result<operit_command_core::CoreCommandOutput, String> {
-    let mut renderer = crate::command_output::CommandProgressRenderer::default();
-    loop {
-        let text = tokio::time::timeout(CONTROL_READ_TIMEOUT, read_command_frame(&mut reader)).await
-            .map_err(|_| "Control command event timed out".to_string())??;
-        let event: CoreCommandEvent = serde_json::from_slice(&text)
-            .map_err(|error| format!("Invalid command event: {error}"))?;
-        match event {
-            CoreCommandEvent::Progress { progress } => renderer.write(&progress, json)?,
-            CoreCommandEvent::Completed { output } => return Ok(output),
-            CoreCommandEvent::Failed { error } => return Err(error),
-        }
-    }
-}
-
-/// Bounds memory before parsing each newline-delimited command frame.
-async fn read_command_frame(reader: &mut (impl tokio::io::AsyncBufRead + Unpin)) -> Result<Vec<u8>, String> {
-    let mut frame = Vec::new();
-    loop {
-        let buffer = reader.fill_buf().await.map_err(|error| error.to_string())?;
-        if buffer.is_empty() { return Err("Control channel closed before a terminal command event".into()); }
-        let end = buffer.iter().position(|byte| *byte == b'\n');
-        let consumed = end.map_or(buffer.len(), |end| end + 1);
-        if frame.len().saturating_add(consumed) > MAX_CONTROL_BYTES {
-            return Err("Command event exceeds control frame limit".into());
-        }
-        frame.extend_from_slice(&buffer[..consumed]);
-        reader.consume(consumed);
-        if end.is_some() { return Ok(frame); }
-    }
+    if !owner_lock_held(&paths) { return None; }
+    Some(async {
+        let client = attach_gateway_client().await
+            .ok_or("The Core owner does not expose its standard Link endpoint")?;
+        let mut proxy = GeneratedCoreProxy::new(client);
+        let stream = proxy.runCoreCommandStream(&argv).await.map_err(|error| error.to_string())?;
+        let output = crate::command_output::consume_command_stream(stream, json).await?;
+        print_response(ControlResponse::output(output.stdout, output.stderr), json)
+    }.await)
 }
 
 /// Commands that must run in the invoking process: interactive shells, local
@@ -993,7 +642,6 @@ async fn status_request(path: &Path, identity_id: &str) -> Result<ControlRespons
             op: "status".to_string(),
             argv: Vec::new(),
             identityId: Some(identity_id.to_string()),
-            payload: None,
         },
         Duration::from_secs(2),
     )
@@ -1632,7 +1280,6 @@ async fn stop_command(json: bool) -> Result<(), String> {
             op: "shutdown".to_string(),
             argv: Vec::new(),
             identityId: Some(paths.identity_id.clone()),
-            payload: None,
         },
         Duration::from_secs(10),
     )
@@ -1747,65 +1394,6 @@ fn now_millis() -> u64 {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    /// Streams a real progress frame before the final output becomes available.
-    #[tokio::test]
-    async fn command_frames_arrive_before_terminal_output() {
-        let (mut writer, reader) = tokio::io::duplex(64);
-        let (seen_tx, seen_rx) = tokio::sync::oneshot::channel();
-        let progress = CoreCommandEvent::Progress { progress:
-            operit_command_core::progress::CoreCommandProgress::ChatSubmitting { chatId: "chat".into() } };
-        let produce = async {
-            write_command_frame(&mut writer, &progress).await.unwrap();
-            seen_rx.await.unwrap();
-            let mut output = operit_command_core::CoreCommandOutput::new();
-            output.push_stdout("{\"receipt\":true}");
-            write_command_frame(&mut writer, &CoreCommandEvent::Completed {
-                output,
-            }).await.unwrap();
-        };
-        let consume = async {
-            let mut reader = BufReader::new(reader);
-            let first = read_command_frame(&mut reader).await.unwrap();
-            assert_eq!(serde_json::from_slice::<CoreCommandEvent>(&first).unwrap(), progress);
-            seen_tx.send(()).unwrap();
-            let terminal = read_command_frame(&mut reader).await.unwrap();
-            let CoreCommandEvent::Completed { output } = serde_json::from_slice(&terminal).unwrap() else {
-                panic!("expected a terminal output frame");
-            };
-            assert_eq!(output.stdout, "{\"receipt\":true}");
-        };
-        tokio::join!(produce, consume);
-    }
-
-    /// EOF, incomplete frames, and over-limit frames cannot be interpreted as command success.
-    #[tokio::test]
-    async fn command_frame_reader_rejects_truncation_and_overflow() {
-        for bytes in [Vec::new(), b"{\"type\":\"completed\"}".to_vec(), vec![b'x'; MAX_CONTROL_BYTES + 1]] {
-            let mut reader = BufReader::new(bytes.as_slice());
-            assert!(read_command_frame(&mut reader).await.is_err());
-        }
-        let mut reader = BufReader::new(b"{bad json}\n".as_slice());
-        assert!(read_command_stream(&mut reader, true).await.unwrap_err().contains("Invalid command event"));
-    }
-
-    /// Structured command failures retain their actual error and do not become an empty result.
-    #[tokio::test]
-    async fn daemon_command_stream_preserves_failure() {
-        let bytes = serde_json::to_string(&CoreCommandEvent::Failed { error: "provider failure".into() }).unwrap() + "\n";
-        assert_eq!(read_command_stream(BufReader::new(bytes.as_bytes()), true).await.unwrap_err(), "provider failure");
-    }
-
-    /// Over-limit output produces an explicit failure frame before the control writer stops.
-    #[tokio::test]
-    async fn oversized_output_has_a_terminal_error_frame() {
-        let mut output = operit_command_core::CoreCommandOutput::new();
-        output.push_stdout("x".repeat(MAX_CONTROL_BYTES));
-        let mut writer = Vec::new();
-        assert!(write_command_frame(&mut writer, &CoreCommandEvent::Completed { output }).await.is_err());
-        let event: CoreCommandEvent = serde_json::from_slice(&writer).unwrap();
-        assert_eq!(event, CoreCommandEvent::Failed { error: "Command event exceeds control frame limit".into() });
-    }
 
     /// Checks that interactive and local-only commands bypass owner routing.
     #[test]

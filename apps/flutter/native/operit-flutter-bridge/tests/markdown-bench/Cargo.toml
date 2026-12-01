@@ -13,6 +13,7 @@ crate-type = ["cdylib"]
 [dependencies]
 async-trait = "0.1"
 futures-util = "0.3"
+flume = { version = "0.11", default-features = false, features = ["async"] }
 operit-host-api = { path = "../../../../../../core/crates/foundation/host-api" }
 operit-host-native-common = { path = "../../../../../../hosts/common/operit-host-native-common" }
 operit-link = { path = "../../../../../../core/crates/foundation/link" }
