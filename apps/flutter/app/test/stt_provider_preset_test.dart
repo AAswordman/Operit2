@@ -1,52 +1,39 @@
+import 'dart:async';
 import 'dart:typed_data';
 
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:operit2/core/bridge/OperitRuntimeBridge.dart';
+import 'package:operit2/core/host/AppToastController.dart';
 import 'package:operit2/core/link/CoreLinkCodec.dart';
 import 'package:operit2/core/link/CoreLinkProtocol.dart';
 import 'package:operit2/core/proxy/generated/CoreProxyClients.g.dart';
 import 'package:operit2/core/proxy/generated/CoreProxyModels.g.dart' as core;
 import 'package:operit2/data/preferences/UserPreferencesManager.dart';
+import 'package:operit2/l10n/generated/app_localizations.dart';
 import 'package:operit2/ui/features/settings/tts/TtsSettingsPanel.dart';
 import 'package:operit2/ui/theme/OperitTheme.dart';
 
 /// Exercises creation of a file-only speech recognition preset through settings.
 void main() {
+  setUp(AppToastController.instance.reset);
+  tearDown(AppToastController.instance.reset);
+
   testWidgets('DeepSeek saves without a model and keeps selection explicit', (
     tester,
   ) async {
     final bridge = _SttPresetBridge();
-    tester.view.devicePixelRatio = 1;
-    tester.view.physicalSize = const Size(800, 1200);
-    addTearDown(tester.view.resetDevicePixelRatio);
-    addTearDown(tester.view.resetPhysicalSize);
-    await tester.pumpWidget(
-      OperitTheme(
-        initialThemePreferenceSnapshot:
-            UserPreferencesManager.defaultThemePreferenceSnapshot,
-        initialThemeIsReady: false,
-        unconfiguredChildEnabled: true,
-        hostInteractionHostsEnabled: false,
-        child: Scaffold(
-          body: SingleChildScrollView(
-            child: SttProviderSection(
-              clients: GeneratedCoreProxyClients(bridge),
-            ),
-          ),
-        ),
-      ),
-    );
+    await _pumpSection(tester, bridge);
+    final l10n = _sectionLocalizations(tester);
+    await tester.tap(find.byTooltip(l10n.speechAddSttProvider));
     await tester.pumpAndSettle();
-    await tester.tap(find.byTooltip('添加 STT 供应商'));
-    await tester.pumpAndSettle();
-    expect(find.text('此接口无需指定模型'), findsOneWidget);
+    expect(find.text(l10n.speechModelNotNeeded), findsOneWidget);
     final apiKey = find.byWidgetPredicate(
       (widget) =>
           widget is TextField && widget.decoration?.labelText == 'API Key',
     );
     await tester.enterText(apiKey, 'test-key');
-    await tester.tap(find.widgetWithText(FilledButton, '保存'));
+    await tester.tap(find.widgetWithText(FilledButton, l10n.save));
     await tester.pumpAndSettle();
 
     final config = bridge.saved!;
@@ -59,11 +46,135 @@ void main() {
     expect(bridge.methods, isNot(contains('setCurrentSttConfigId')));
     expect(tester.takeException(), isNull);
   });
+
+  for (final editing in <bool>[false, true]) {
+    testWidgets(
+      '${editing ? 'editing' : 'creating'} STT saves after its section is removed',
+      (tester) async {
+        final bridge = _SttPresetBridge();
+        final visible = await _pumpSection(tester, bridge);
+        final l10n = _sectionLocalizations(tester);
+        await tester.tap(find.byTooltip(l10n.speechAddSttProvider));
+        await tester.pumpAndSettle();
+        if (editing) {
+          await tester.tap(find.widgetWithText(FilledButton, l10n.save));
+          await tester.pumpAndSettle();
+          await tester.tap(find.byTooltip(l10n.edit));
+          await tester.pumpAndSettle();
+        }
+        final sectionState = tester.state(find.byType(SttProviderSection));
+        visible.value = false;
+        await tester.pumpAndSettle();
+        expect(sectionState.mounted, isFalse);
+        expect(find.byType(AlertDialog), findsOneWidget);
+
+        final callsBeforeSave = bridge.methods.length;
+        await tester.tap(find.widgetWithText(FilledButton, l10n.save));
+        await tester.pumpAndSettle();
+
+        expect(bridge.saved?.providerType, 'DEEPSEEK_STT');
+        expect(bridge.methods.skip(callsBeforeSave), <String>[
+          editing ? 'updateSttConfig' : 'createSttConfig',
+        ]);
+        expect(tester.takeException(), isNull);
+      },
+    );
+  }
+
+  for (final fails in <bool>[false, true]) {
+    testWidgets(
+      'pending STT save ${fails ? 'failure' : 'success'} survives section removal',
+      (tester) async {
+        final bridge = _SttPresetBridge()
+          ..saveCompletion = Completer<void>()
+          ..saveError = fails ? StateError('STT save rejected') : null;
+        final visible = await _pumpSection(tester, bridge);
+        final l10n = _sectionLocalizations(tester);
+        await tester.tap(find.byTooltip(l10n.speechAddSttProvider));
+        await tester.pumpAndSettle();
+        await tester.tap(find.widgetWithText(FilledButton, l10n.save));
+        await tester.pumpAndSettle();
+        expect(bridge.methods.last, 'createSttConfig');
+        final callsBeforeCompletion = bridge.methods.length;
+        visible.value = false;
+        await tester.pumpAndSettle();
+
+        bridge.saveCompletion!.complete();
+        await tester.pumpAndSettle();
+
+        expect(bridge.saved, fails ? isNull : isNotNull);
+        expect(bridge.methods, hasLength(callsBeforeCompletion));
+        expect(tester.takeException(), isNull);
+      },
+    );
+  }
+
+  testWidgets('STT save errors are shown while the section is mounted', (
+    tester,
+  ) async {
+    final bridge = _SttPresetBridge()
+      ..saveError = StateError('STT save rejected');
+    await _pumpSection(tester, bridge);
+    final l10n = _sectionLocalizations(tester);
+    await tester.tap(find.byTooltip(l10n.speechAddSttProvider));
+    await tester.pumpAndSettle();
+    await tester.tap(find.widgetWithText(FilledButton, l10n.save));
+    await tester.pumpAndSettle();
+
+    expect(find.textContaining('STT save rejected'), findsOneWidget);
+    expect(bridge.saved, isNull);
+    expect(tester.takeException(), isNull);
+    AppToastController.instance.clearSnackBars();
+    await tester.pumpAndSettle();
+  });
+}
+
+/// Reads the active locale before the settings section is removed.
+AppLocalizations _sectionLocalizations(WidgetTester tester) {
+  return AppLocalizations.of(tester.element(find.byType(SttProviderSection)))!;
+}
+
+/// Keeps the dialog navigator alive while its settings section can be removed.
+Future<ValueNotifier<bool>> _pumpSection(
+  WidgetTester tester,
+  _SttPresetBridge bridge,
+) async {
+  tester.view.devicePixelRatio = 1;
+  tester.view.physicalSize = const Size(800, 1200);
+  addTearDown(tester.view.resetDevicePixelRatio);
+  addTearDown(tester.view.resetPhysicalSize);
+  final visible = ValueNotifier<bool>(true);
+  addTearDown(visible.dispose);
+  await tester.pumpWidget(
+    OperitTheme(
+      initialThemePreferenceSnapshot:
+          UserPreferencesManager.defaultThemePreferenceSnapshot,
+      initialThemeIsReady: false,
+      unconfiguredChildEnabled: true,
+      hostInteractionHostsEnabled: false,
+      child: Scaffold(
+        body: ValueListenableBuilder<bool>(
+          valueListenable: visible,
+          builder: (context, showSection, child) => showSection
+              ? SingleChildScrollView(
+                  child: SttProviderSection(
+                    clients: GeneratedCoreProxyClients(bridge),
+                  ),
+                )
+              : const SizedBox.shrink(),
+        ),
+      ),
+    ),
+  );
+  await tester.pumpAndSettle();
+  return visible;
 }
 
 class _SttPresetBridge extends OperitRuntimeBridge {
   final methods = <String>[];
   core.SttConfig? saved;
+  Completer<void>? saveCompletion;
+  Object? saveError;
 
   /// Serves a file-only catalog and captures the configuration submitted by settings.
   @override
@@ -92,6 +203,11 @@ class _SttPresetBridge extends OperitRuntimeBridge {
       case 'getAvailableSttModels':
         result = <Object?>[];
       case 'createSttConfig':
+      case 'updateSttConfig':
+        await saveCompletion?.future;
+        if (saveError case final error?) {
+          throw error;
+        }
         final json = Map<String, Object?>.from(
           (request.args as Map)['config'] as Map,
         );
