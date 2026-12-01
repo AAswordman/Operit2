@@ -1,4 +1,4 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 use std::sync::atomic::{AtomicBool, AtomicI64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 
@@ -12,18 +12,49 @@ use operit_plugin_sdk::toolpkg::ToolPkgHooks::{
     decodeToolPkgHookResult, ToolPkgInputMenuToggleHookRegistration,
 };
 use operit_plugin_sdk::toolpkg::ToolPkgParser::ToolPkgContainerRuntime;
+use operit_tools::tools::AIToolHandler::AIToolHandler;
 use operit_tools::tools::packTool::RuntimePackageManager::RuntimePackageManager;
 use operit_util::AppLogger::AppLogger;
 
-static INPUT_MENU_HOOKS: OnceLock<Mutex<Vec<ToolPkgInputMenuToggleHookRegistration>>> =
-    OnceLock::new();
-static INPUT_MENU_SPECS_CACHE: OnceLock<Mutex<Vec<InputMenuSpec>>> = OnceLock::new();
-static HAS_LOADED_ONCE: AtomicBool = AtomicBool::new(false);
-static HOOK_REGISTRY_VERSION: AtomicI64 = AtomicI64::new(0);
-static LAST_HOOK_REGISTRY_VERSION: AtomicI64 = AtomicI64::new(-1);
-static LAST_PARAMS_CACHE_KEY: OnceLock<Mutex<Option<String>>> = OnceLock::new();
-static REFRESH_FLAG: AtomicBool = AtomicBool::new(false);
+/// One input-menu state per assembled application runtime, keyed by its tool handler.
+struct InputMenuState {
+    runtime: ToolPkgBridgeRuntime,
+    hooks: Mutex<Vec<ToolPkgInputMenuToggleHookRegistration>>,
+    specsCache: Mutex<Vec<InputMenuSpec>>,
+    hasLoadedOnce: AtomicBool,
+    hookRegistryVersion: AtomicI64,
+    lastHookRegistryVersion: AtomicI64,
+    lastParamsCacheKey: Mutex<Option<String>>,
+    refreshFlag: AtomicBool,
+}
+
+static INPUT_MENU_STATES: OnceLock<Mutex<HashMap<usize, Arc<InputMenuState>>>> = OnceLock::new();
 const TAG: &str = "ToolPkgInputMenuToggleBridge";
+
+/// Returns the input-menu state registered for this tool handler's runtime.
+#[allow(non_snake_case)]
+fn stateFor(handler: &AIToolHandler) -> Option<Arc<InputMenuState>> {
+    let states = INPUT_MENU_STATES.get_or_init(|| Mutex::new(HashMap::new()));
+    let key = handler.registryKey();
+    states.lock().expect("toolpkg input menu states mutex poisoned").get(&key).cloned()
+}
+
+/// Clears cached definitions and bumps the registry version after hooks or settings change.
+#[allow(non_snake_case)]
+fn invalidateState(state: &InputMenuState) {
+    state
+        .specsCache
+        .lock()
+        .expect("toolpkg input menu specs mutex poisoned")
+        .clear();
+    state.hasLoadedOnce.store(false, Ordering::SeqCst);
+    *state
+        .lastParamsCacheKey
+        .lock()
+        .expect("toolpkg input menu params cache mutex poisoned") = None;
+    state.hookRegistryVersion.fetch_add(1, Ordering::SeqCst);
+    InputMenuTogglePluginRegistry::notifyChanged();
+}
 
 pub const INPUT_MENU_SLOT_THINKING: &str = "thinking";
 pub const INPUT_MENU_SLOT_MEMORY: &str = "memory";
@@ -77,7 +108,13 @@ pub struct InputMenuTogglePluginRegistry;
 
 impl InputMenuTogglePluginRegistry {
     pub fn register(plugin: Arc<dyn InputMenuTogglePlugin>) {
-        Self::unregister(plugin.id());
+        let id = plugin.id().to_string();
+        Self::registerWithId(&id, plugin);
+    }
+
+    /// Registers a plugin under an explicit identity, replacing any prior registration with it.
+    pub fn registerWithId(pluginId: &str, plugin: Arc<dyn InputMenuTogglePlugin>) {
+        Self::unregister(pluginId);
         INPUT_MENU_PLUGINS
             .get_or_init(|| Mutex::new(Vec::new()))
             .lock()
@@ -135,14 +172,35 @@ impl ToolPkgInputMenuToggleBridge {
 
     /// Registers input menu hooks for one application runtime.
     pub fn register(runtime: ToolPkgBridgeRuntime) {
-        InputMenuTogglePluginRegistry::register(Arc::new(BridgePlugin {
-            runtime,
-        }));
+        let state = Arc::new(InputMenuState {
+            hooks: Mutex::new(Vec::new()),
+            specsCache: Mutex::new(Vec::new()),
+            hasLoadedOnce: AtomicBool::new(false),
+            hookRegistryVersion: AtomicI64::new(0),
+            lastHookRegistryVersion: AtomicI64::new(-1),
+            lastParamsCacheKey: Mutex::new(None),
+            refreshFlag: AtomicBool::new(false),
+            runtime: runtime.clone(),
+        });
+        let key = runtime.tool_handler().registryKey();
+        INPUT_MENU_STATES
+            .get_or_init(|| Mutex::new(HashMap::new()))
+            .lock()
+            .expect("toolpkg input menu states mutex poisoned")
+            .insert(key, state.clone());
+        InputMenuTogglePluginRegistry::registerWithId(
+            &format!("builtin.toolpkg.input-menu-toggle-bridge:{key}"),
+            Arc::new(BridgePlugin {
+                state,
+                id: format!("builtin.toolpkg.input-menu-toggle-bridge:{key}"),
+            }),
+        );
     }
 
     /// Synchronizes this bridge from the committed active package catalog.
     #[allow(non_snake_case)]
-    pub fn syncToolPkgRegistrations(activeContainers: &[ToolPkgContainerRuntime]) {
+    pub fn syncToolPkgRegistrations(handler: &AIToolHandler, activeContainers: &[ToolPkgContainerRuntime]) {
+        let Some(state) = stateFor(handler) else { return; };
         let hooks = activeContainers
             .iter()
             .flat_map(|container| {
@@ -156,43 +214,23 @@ impl ToolPkgInputMenuToggleBridge {
                 })
             })
             .collect::<Vec<_>>();
-        let mut stored = INPUT_MENU_HOOKS
-            .get_or_init(|| Mutex::new(Vec::new()))
+        let mut stored = state
+            .hooks
             .lock()
             .expect("toolpkg input menu hook mutex poisoned");
         if *stored == hooks {
             return;
         }
         *stored = hooks;
-        INPUT_MENU_SPECS_CACHE
-            .get_or_init(|| Mutex::new(Vec::new()))
-            .lock()
-            .expect("toolpkg input menu specs mutex poisoned")
-            .clear();
-        HAS_LOADED_ONCE.store(false, Ordering::SeqCst);
-        *LAST_PARAMS_CACHE_KEY
-            .get_or_init(|| Mutex::new(None))
-            .lock()
-            .expect("toolpkg input menu params cache mutex poisoned") = None;
-        HOOK_REGISTRY_VERSION.fetch_add(1, Ordering::SeqCst);
-        InputMenuTogglePluginRegistry::notifyChanged();
+        drop(stored);
+        invalidateState(&state);
     }
 
     /// Invalidates input-menu toggle definitions after input hooks mutate plugin-owned state.
     #[allow(non_snake_case)]
-    pub fn invalidateToggleDefinitions() {
-        INPUT_MENU_SPECS_CACHE
-            .get_or_init(|| Mutex::new(Vec::new()))
-            .lock()
-            .expect("toolpkg input menu specs mutex poisoned")
-            .clear();
-        HAS_LOADED_ONCE.store(false, Ordering::SeqCst);
-        *LAST_PARAMS_CACHE_KEY
-            .get_or_init(|| Mutex::new(None))
-            .lock()
-            .expect("toolpkg input menu params cache mutex poisoned") = None;
-        HOOK_REGISTRY_VERSION.fetch_add(1, Ordering::SeqCst);
-        InputMenuTogglePluginRegistry::notifyChanged();
+    pub fn invalidateToggleDefinitions(handler: &AIToolHandler) {
+        let Some(state) = stateFor(handler) else { return; };
+        invalidateState(&state);
     }
 
     #[allow(non_snake_case)]
@@ -208,7 +246,11 @@ impl ToolPkgInputMenuToggleBridge {
             onToggleFeature: Arc::new(|_| {}),
             runtime,
         };
-        InputMenuTogglePluginRegistry::createToggles(&params)
+        let definitions = match stateFor(&self.runtime.tool_handler()) {
+            Some(state) => createTogglesForState(&state, &params),
+            None => Vec::new(),
+        };
+        definitions
             .into_iter()
             .map(|definition| InputMenuToggleDefinitionSnapshot {
                 id: definition.id,
@@ -244,21 +286,24 @@ impl ToolPkgInputMenuToggleBridge {
         if normalizedToggleId.is_empty() {
             return false;
         }
+        let Some(state) = stateFor(&self.runtime.tool_handler()) else {
+            return false;
+        };
         let params = InputMenuToggleHookParams {
             chatId,
             featureStates: BTreeMap::new(),
             onToggleFeature: Arc::new(|_| {}),
             runtime,
         };
-        let specs = INPUT_MENU_SPECS_CACHE
-            .get_or_init(|| Mutex::new(Vec::new()))
+        let specs = state
+            .specsCache
             .lock()
             .expect("toolpkg input menu specs mutex poisoned")
             .clone();
         let Some(spec) = specs.into_iter().find(|spec| spec.id == normalizedToggleId) else {
             return false;
         };
-        runInputMenuToggleHook(&self.runtime, &spec, &params);
+        runInputMenuToggleHook(&state.runtime, &spec, &params);
         true
     }
 
@@ -281,55 +326,60 @@ impl ToolPkgInputMenuToggleBridge {
 }
 
 struct BridgePlugin {
-    runtime: ToolPkgBridgeRuntime,
+    state: Arc<InputMenuState>,
+    id: String,
 }
 
 impl InputMenuTogglePlugin for BridgePlugin {
     fn id(&self) -> &str {
-        "builtin.toolpkg.input-menu-toggle-bridge"
+        &self.id
     }
 
     #[allow(non_snake_case)]
     fn createToggles(&self, params: &InputMenuToggleHookParams) -> Vec<InputMenuToggleDefinition> {
-        let registryVersion = HOOK_REGISTRY_VERSION.load(Ordering::SeqCst);
-        let paramsCacheKey = buildCacheKey(params);
-        let shouldRefreshForParams = {
-            let lastParamsCacheKey = LAST_PARAMS_CACHE_KEY
-                .get_or_init(|| Mutex::new(None))
-                .lock()
-                .expect("toolpkg input menu params cache mutex poisoned");
-            lastParamsCacheKey.as_deref() != Some(paramsCacheKey.as_str())
-        };
-        if shouldRefreshForParams {
-            INPUT_MENU_SPECS_CACHE
-                .get_or_init(|| Mutex::new(Vec::new()))
-                .lock()
-                .expect("toolpkg input menu specs mutex poisoned")
-                .clear();
-            HAS_LOADED_ONCE.store(false, Ordering::SeqCst);
-        }
+        createTogglesForState(&self.state, params)
+    }
+}
 
-        let cachedSpecs = INPUT_MENU_SPECS_CACHE
-            .get_or_init(|| Mutex::new(Vec::new()))
+/// Builds toggle definitions from one runtime's cached specs, refreshing them when stale.
+#[allow(non_snake_case)]
+fn createTogglesForState(
+    state: &Arc<InputMenuState>,
+    params: &InputMenuToggleHookParams,
+) -> Vec<InputMenuToggleDefinition> {
+    let registryVersion = state.hookRegistryVersion.load(Ordering::SeqCst);
+    let paramsCacheKey = buildCacheKey(params);
+    let shouldRefreshForParams = {
+        let lastParamsCacheKey = state
+            .lastParamsCacheKey
+            .lock()
+            .expect("toolpkg input menu params cache mutex poisoned");
+        lastParamsCacheKey.as_deref() != Some(paramsCacheKey.as_str())
+    };
+    if shouldRefreshForParams {
+        state
+            .specsCache
             .lock()
             .expect("toolpkg input menu specs mutex poisoned")
-            .clone();
-        if shouldRefreshForParams
-            || !HAS_LOADED_ONCE.load(Ordering::SeqCst)
-            || LAST_HOOK_REGISTRY_VERSION.load(Ordering::SeqCst) != registryVersion
-        {
-            triggerRefresh(
-                self.runtime.clone(),
-                params,
-                registryVersion,
-                &paramsCacheKey,
-            );
-            if cachedSpecs.is_empty() {
-                return vec![createLoadingToggle()];
-            }
-        }
-        buildToggleDefinitions(&self.runtime, &cachedSpecs, params)
+            .clear();
+        state.hasLoadedOnce.store(false, Ordering::SeqCst);
     }
+
+    let cachedSpecs = state
+        .specsCache
+        .lock()
+        .expect("toolpkg input menu specs mutex poisoned")
+        .clone();
+    if shouldRefreshForParams
+        || !state.hasLoadedOnce.load(Ordering::SeqCst)
+        || state.lastHookRegistryVersion.load(Ordering::SeqCst) != registryVersion
+    {
+        triggerRefresh(state.clone(), params, registryVersion, &paramsCacheKey);
+        if cachedSpecs.is_empty() {
+            return vec![createLoadingToggle()];
+        }
+    }
+    buildToggleDefinitions(&state.runtime, &cachedSpecs, params)
 }
 
 #[allow(non_snake_case)]
@@ -413,12 +463,13 @@ fn createLoadingToggle() -> InputMenuToggleDefinition {
 
 #[allow(non_snake_case)]
 fn triggerRefresh(
-    runtime: ToolPkgBridgeRuntime,
+    state: Arc<InputMenuState>,
     params: &InputMenuToggleHookParams,
     registryVersion: i64,
     paramsCacheKey: &str,
 ) {
-    if !REFRESH_FLAG
+    if !state
+        .refreshFlag
         .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
         .is_ok()
     {
@@ -426,22 +477,23 @@ fn triggerRefresh(
     }
     let paramsForRefresh = params.clone();
     let paramsCacheKeyForRefresh = paramsCacheKey.to_string();
-    let taskRuntime = runtime.clone();
-    launchTask(&runtime, "operit-toolpkg-input-refresh", move || {
+    let taskRuntime = state.runtime.clone();
+    let schedulerRuntime = taskRuntime.clone();
+    launchTask(&schedulerRuntime, "operit-toolpkg-input-refresh", move || {
         Box::pin(async move {
             let resolved = loadSpecs(&taskRuntime, &paramsForRefresh).await;
-            *INPUT_MENU_SPECS_CACHE
-                .get_or_init(|| Mutex::new(Vec::new()))
+            *state
+                .specsCache
                 .lock()
                 .expect("toolpkg input menu specs mutex poisoned") = resolved;
-            HAS_LOADED_ONCE.store(true, Ordering::SeqCst);
-            LAST_HOOK_REGISTRY_VERSION.store(registryVersion, Ordering::SeqCst);
-            *LAST_PARAMS_CACHE_KEY
-                .get_or_init(|| Mutex::new(None))
+            state.hasLoadedOnce.store(true, Ordering::SeqCst);
+            state.lastHookRegistryVersion.store(registryVersion, Ordering::SeqCst);
+            *state
+                .lastParamsCacheKey
                 .lock()
                 .expect("toolpkg input menu params cache mutex poisoned") =
                 Some(paramsCacheKeyForRefresh);
-            REFRESH_FLAG.store(false, Ordering::SeqCst);
+            state.refreshFlag.store(false, Ordering::SeqCst);
             InputMenuTogglePluginRegistry::notifyChanged();
         })
     });
@@ -452,8 +504,11 @@ async fn loadSpecs(
     runtime: &ToolPkgBridgeRuntime,
     params: &InputMenuToggleHookParams,
 ) -> Vec<InputMenuSpec> {
-    let registeredHooks = INPUT_MENU_HOOKS
-        .get_or_init(|| Mutex::new(Vec::new()))
+    let Some(state) = stateFor(&runtime.tool_handler()) else {
+        return Vec::new();
+    };
+    let registeredHooks = state
+        .hooks
         .lock()
         .expect("toolpkg input menu hook mutex poisoned")
         .clone();
@@ -640,9 +695,11 @@ fn runInputMenuToggleHook(
                     );
                 }
                 // Read definitions only after the plugin has persisted its new checked state.
-                let registryVersion = HOOK_REGISTRY_VERSION.load(Ordering::SeqCst);
-                let paramsCacheKey = buildCacheKey(params);
-                triggerRefresh(runtime.clone(), params, registryVersion, &paramsCacheKey);
+                if let Some(state) = stateFor(&runtime.tool_handler()) {
+                    let registryVersion = state.hookRegistryVersion.load(Ordering::SeqCst);
+                    let paramsCacheKey = buildCacheKey(params);
+                    triggerRefresh(state, params, registryVersion, &paramsCacheKey);
+                }
             })
         },
     );

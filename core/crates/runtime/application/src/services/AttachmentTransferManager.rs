@@ -22,6 +22,7 @@ const ATTACHMENT_FILE_NAME_MAX_BYTES: usize = 180;
 pub struct AttachmentTransferManager {
     storageHost: Arc<dyn RuntimeStorageHost>,
     storageWriteHost: Arc<dyn RuntimeStorageWriteHost>,
+    sqliteHost: Arc<dyn operit_host_api::RuntimeSqliteHost>,
     filesystem: VisualFileSystem,
 }
 
@@ -38,6 +39,10 @@ impl AttachmentTransferManager {
                 .runtimeStorageWriteHost
                 .clone()
                 .ok_or("RuntimeStorageWriteHost is not registered for attachment uploads")?,
+            sqliteHost: hostManager
+                .runtimeSqliteHost
+                .clone()
+                .ok_or("RuntimeSqliteHost is not registered for attachment uploads")?,
         })
     }
 
@@ -48,7 +53,7 @@ impl AttachmentTransferManager {
     }
 
     fn chatPolicy(&self, chatId: &str) -> Result<operit_store::FileSyncPolicy::FileSyncPolicy, String> {
-        let manager = operit_store::repository::ChatHistoryManager::ChatHistoryManager::default()
+        let manager = chatHistoryManagerFor(&self.storageHost, &self.sqliteHost)
             .map_err(|e| e.to_string())?;
         let base = manager
             .fileDirectoryForChat(chatId)
@@ -102,7 +107,7 @@ impl AttachmentTransferManager {
             return self.createReferenceAttachment(chatId, reference);
         }
         let id = Uuid::new_v4().simple().to_string();
-        let path = selectedAttachmentStoragePath(&chatId, &id, &name)?;
+        let path = selectedAttachmentStoragePath(&self.storageHost, &self.sqliteHost, &chatId, &id, &name)?;
         let mut writer = self
             .storageWriteHost
             .createWriteSession(&path)
@@ -234,7 +239,7 @@ impl AttachmentTransferManager {
             reference.fileName,
             operit_store::FileSyncPolicy::REFERENCE_SUFFIX
         ))?;
-        let path = selectedAttachmentStoragePath(&chatId, &Uuid::new_v4().simple().to_string(), &name)?;
+        let path = selectedAttachmentStoragePath(&self.storageHost, &self.sqliteHost, &chatId, &Uuid::new_v4().simple().to_string(), &name)?;
         let bytes = reference.bytes()?;
         self.storageHost
             .writeBytesAtomically(&path, &bytes)
@@ -253,7 +258,7 @@ impl AttachmentTransferManager {
         mut bytes: ReverseStream<Vec<u8>>,
     ) -> Result<(), String> {
         let policy = self.chatPolicy(&chatId)?;
-        let path = selectedAttachmentStoragePath(&chatId, &uploadId, &fileName)?;
+        let path = selectedAttachmentStoragePath(&self.storageHost, &self.sqliteHost, &chatId, &uploadId, &fileName)?;
         self.persistSelection(
             &path,
             expectedByteLength,
@@ -271,7 +276,7 @@ impl AttachmentTransferManager {
         expectedByteLength: Option<i64>,
     ) -> Result<AttachmentInfo, String> {
         let fileName = attachmentStorageFileName(&fileName)?;
-        let path = selectedAttachmentStoragePath(&chatId, &uploadId, &fileName)?;
+        let path = selectedAttachmentStoragePath(&self.storageHost, &self.sqliteHost, &chatId, &uploadId, &fileName)?;
         let length = self.committedLength(&path, expectedByteLength)?;
         self.persistentInfo(&path, fileName, length)
     }
@@ -483,14 +488,15 @@ fn sourceAttachmentPath(id: &str, name: &str) -> Result<String, String> {
 
 /// The new input flow stores attachments beside the files the AI is working on.
 fn selectedAttachmentStoragePath(
+    storageHost: &Arc<dyn RuntimeStorageHost>,
+    sqliteHost: &Arc<dyn operit_host_api::RuntimeSqliteHost>,
     chatId: &str,
     attachmentId: &str,
     fileName: &str,
 ) -> Result<String, String> {
     let fileName = attachmentStorageFileName(fileName)?;
     let id = Uuid::parse_str(attachmentId).map_err(|_| "Invalid attachment identity")?;
-    let manager = operit_store::repository::ChatHistoryManager::ChatHistoryManager::default()
-        .map_err(|e| e.to_string())?;
+    let manager = chatHistoryManagerFor(storageHost, sqliteHost).map_err(|e| e.to_string())?;
     let base = manager
         .fileDirectoryForChat(chatId)
         .map_err(|e| e.to_string())?;
@@ -511,7 +517,24 @@ fn selectedAttachmentStoragePath(
     ))
 }
 
+/// Opens the chat history manager bound to one runtime storage host.
+fn chatHistoryManagerFor(
+    storageHost: &Arc<dyn RuntimeStorageHost>,
+    sqliteHost: &Arc<dyn operit_host_api::RuntimeSqliteHost>,
+) -> Result<
+    operit_store::repository::ChatHistoryManager::ChatHistoryManager,
+    operit_store::repository::ChatHistoryManager::ChatHistoryManagerError,
+> {
+    operit_store::repository::ChatHistoryManager::ChatHistoryManager::getInstanceWithStorage(
+        storageHost.clone(),
+        sqliteHost.clone(),
+        operit_store::RuntimeStorePaths::RuntimeStorePaths::default(),
+    )
+}
+
 pub(crate) fn isSelectedAttachment(
+    storageHost: &Arc<dyn RuntimeStorageHost>,
+    sqliteHost: &Arc<dyn operit_host_api::RuntimeSqliteHost>,
     attachment: &AttachmentInfo,
     chatId: &str,
 ) -> Result<bool, String> {
@@ -527,7 +550,7 @@ pub(crate) fn isSelectedAttachment(
     let Some((_, id)) = parent.rsplit_once('/') else {
         return Ok(false);
     };
-    let expected = selectedAttachmentStoragePath(chatId, id, name)?;
+    let expected = selectedAttachmentStoragePath(storageHost, sqliteHost, chatId, id, name)?;
     Ok(operit_store::WorkspaceFileSyncStore::managedVfsPath(&expected)? == *path)
 }
 

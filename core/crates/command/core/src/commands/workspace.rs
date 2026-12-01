@@ -206,7 +206,13 @@ async fn create_workspace(
             validate_folder(application, &path).await?;
             path
         }
-        None => WorkspaceUtils::createNewDefaultWorkspace()?,
+        None => WorkspaceUtils::createNewDefaultWorkspace(
+            application
+                .hostManager
+                .runtimeStorageHost
+                .clone()
+                .ok_or("Workspace commands require runtime storage")?,
+        )?,
     };
     let folder = WorkspaceFolder {
         name: "default".into(),

@@ -499,7 +499,7 @@ impl ConversationService {
             metadata: baseSummaryMetadata,
         };
         let beforePrepareContext =
-            SummaryHookRegistry::dispatchSummaryGenerateHooks(beforePrepareBaseContext.clone())
+            self.runtime_context.summary_hooks().dispatchSummaryGenerateHooks(beforePrepareBaseContext.clone())
             .await
             .map_err(AiServiceError::RequestFailed)?;
         let mut preparedHistory = reconcileSummaryPreparedHistory(
@@ -533,7 +533,7 @@ impl ConversationService {
             },
         };
         let beforeSendContext =
-            SummaryHookRegistry::dispatchSummaryGenerateHooks(beforeSendBaseContext.clone())
+            self.runtime_context.summary_hooks().dispatchSummaryGenerateHooks(beforeSendBaseContext.clone())
             .await
             .map_err(AiServiceError::RequestFailed)?;
         preparedHistory = reconcileSummaryPreparedHistory(&beforeSendBaseContext, &beforeSendContext);
@@ -594,7 +594,7 @@ impl ConversationService {
         ));
 
         let afterGenerateContext =
-            SummaryHookRegistry::dispatchSummaryGenerateHooks(SummaryHookContext {
+            self.runtime_context.summary_hooks().dispatchSummaryGenerateHooks(SummaryHookContext {
                 stage: "after_generate_summary".to_string(),
                 chat_id: summaryChatId.clone(),
                 use_english: Some(useEnglish),

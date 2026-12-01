@@ -26,7 +26,6 @@ use crate::tools::packTool::ToolPkgComposeDslSession::ToolPkgComposeDslSession;
 use crate::tools::packTool::ToolPkgDesktopWidgetService::ToolPkgDesktopWidgetSnapshot;
 use operit_store::ExtensionStore::{ExtensionRecord, ExtensionStore};
 use operit_store::PreferencesDataStore::CoreNodeStateStore;
-use operit_store::RuntimeStorageHost::defaultRuntimeStorageHost;
 use operit_store::RuntimeFileSyncStore::RuntimeFileSyncStore;
 use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};
@@ -51,7 +50,7 @@ use crate::tools::ToolJsRuntime::{JsExecutionEngine, JsExecutionProvider};
 use crate::tools::ToolResultDataClasses::stringResultData;
 use crate::ConversationMarkupManager::ToolResult;
 use operit_host_api::{
-    HostEnvironmentDescriptor, HostManager::HostManager, HostPlatform,
+    HostEnvironmentDescriptor, HostManager::HostManager, HostPlatform, RuntimeStorageHost,
     TimeUtils::{currentLocalDateTime, currentTimeMillis},
 };
 use operit_plugin_sdk::javascript::{
@@ -328,16 +327,20 @@ struct PackageScanActivation {
 
 impl PackageScanActivation {
     /// Selects an installed built-in from the scan snapshot; absent owners still honor tombstones.
-    fn acceptsBuiltin(&self, id: &str) -> Result<bool, String> {
+    fn acceptsBuiltin(
+        &self,
+        id: &str,
+        store: &ExtensionStore,
+    ) -> Result<bool, String> {
         match self.selection.records.iter().find(|record| record.id == id) {
             Some(record) => Ok(record.sourceName.is_empty() && record.settings["builtin"] == true),
-            None => ExtensionStore::default().acceptsBuiltinPackage(id),
+            None => store.acceptsBuiltinPackage(id),
         }
     }
     /// Reads activation flags once for an entire scan, including the initial cold start.
-    fn read() -> Result<Self, String> {
+    fn read(store: &ExtensionStore) -> Result<Self, String> {
         let mut states = BTreeMap::new();
-        let selection = ExtensionStore::default().selection("package")?;
+        let selection = store.selection("package")?;
         for record in &selection.records {
             let enabled: Vec<String> = serde_json::from_value(record.settings["enabledNames"].clone())
                 .map_err(|error| format!("Invalid activation state for {}: {error}", record.id))?;
@@ -405,9 +408,20 @@ pub struct RuntimePackageManager {
     context: Arc<HostManager>,
     toolHandler: crate::tools::AIToolHandler::AIToolHandler,
     mcpManager: MCPManager,
+    storageHost: Arc<dyn RuntimeStorageHost>,
 }
 
 impl RuntimePackageManager {
+    /// Exposes the runtime storage host this package manager was built with.
+    pub fn storageHost(&self) -> std::sync::Arc<dyn RuntimeStorageHost> {
+        self.storageHost.clone()
+    }
+
+    /// Opens the extension store through this package manager's own storage host.
+    fn extensionStore(&self) -> ExtensionStore {
+        ExtensionStore::new(self.storageHost.clone())
+    }
+
     /// Creates a package manager bound to one tool handler instance.
     pub fn new(
         paths: RuntimeStorePaths,
@@ -421,6 +435,10 @@ impl RuntimePackageManager {
                 jsExecutionProvider: runtimeDependencies.shared_js_execution_provider(),
             });
         let filesystem = Arc::new(context.vfs().expect("RuntimePackageManager requires VFS"));
+        let storageHost = context
+            .runtimeStorageHost
+            .clone()
+            .expect("RuntimePackageManager requires the runtime storage host");
         let mut manager = Self {
             pluginPackageManager: PluginPackageManager::new(
                 toolPkgExecutionEngineFactory.clone(),
@@ -447,7 +465,7 @@ impl RuntimePackageManager {
             toolPkgExecutionEngineFactory,
             composeDslSessions: Arc::new(Mutex::new(BTreeMap::new())),
             dataStore: CoreNodeStateStore::newWithStorage(
-                defaultRuntimeStorageHost(),
+                storageHost.clone(),
                 "runtime/extensions/device/manager.preferences.json",
             )
             .withSchema(3, |version, preferences| match version {
@@ -463,6 +481,7 @@ impl RuntimePackageManager {
             mcpManager: MCPManager::getInstance(context.clone()),
             context: Arc::new(context),
             toolHandler,
+            storageHost,
         };
         manager
     }
@@ -923,7 +942,7 @@ impl RuntimePackageManager {
     /// Verifies installation seals at package mutation boundaries.
     fn isInstalledMarketToolPkg(&self, file: &Path) -> Result<bool, String> {
         let root = self.storePaths.runtime_storage_key(file)?;
-        let records = ExtensionStore::default().activeRecords("package")?;
+        let records = self.extensionStore().activeRecords("package")?;
         let record = records.iter().find(|record| {
             ExtensionStore::root("package", &record.scope)
                 .is_ok_and(|directory| format!("{directory}/{}", record.sourceName) == root)
@@ -1085,7 +1104,8 @@ impl RuntimePackageManager {
             return self.generatePackageSystemPrompt(&selectedPackage);
         }
 
-        let skillManager = SkillManager::fromDefaultPaths(self.filesystem());
+        let skillManager =
+            SkillManager::fromDefaultPaths(self.filesystem(), self.storageHost.clone());
         if skillManager
             .getAvailableSkills()
             .contains_key(&normalizedPackageName)
@@ -1137,7 +1157,8 @@ impl RuntimePackageManager {
             };
         }
 
-        let skillManager = SkillManager::fromDefaultPaths(self.filesystem());
+        let skillManager =
+            SkillManager::fromDefaultPaths(self.filesystem(), self.storageHost.clone());
         if skillManager
             .getAvailableSkills()
             .contains_key(&normalizedPackageName)
@@ -1502,7 +1523,7 @@ impl RuntimePackageManager {
             Some(child) => child.containerPackageName,
             None => self.normalizePackageName(packageName),
         };
-        let record = match ExtensionStore::default().record("package", &name) {
+        let record = match self.extensionStore().record("package", &name) {
             Ok(record) => record,
             Err(error) => {
                 self.recordManualToolPkgLoadIssue(
@@ -1516,7 +1537,7 @@ impl RuntimePackageManager {
             }
         };
         if record.settings["customized"] == true {
-            if let Err(error) = ExtensionStore::default().removePackageCustomization(&name) {
+            if let Err(error) = self.extensionStore().removePackageCustomization(&name) {
                 self.recordManualToolPkgLoadIssue(&name, Some(&name), "delete_failed", &error, "package");
                 return false;
             }
@@ -1524,7 +1545,7 @@ impl RuntimePackageManager {
             return true;
         }
         self.disablePackage(&name);
-        if let Err(error) = ExtensionStore::default().delete("package", &name) {
+        if let Err(error) = self.extensionStore().delete("package", &name) {
             self.recordManualToolPkgLoadIssue(
                 &name,
                 Some(&name),
@@ -1550,7 +1571,7 @@ impl RuntimePackageManager {
             let root = ExtensionStore::root("package", scope).expect("valid package scope");
             source.parent() == Some(self.storePaths.runtime_storage_path(&root).as_path())
         });
-        let records = ExtensionStore::default().activeRecords("package")?;
+        let records = self.extensionStore().activeRecords("package")?;
         // Even an unreadable archive can still have a registered installation owner.
         let owner = if issue.packageName.is_none() {
             records
@@ -1598,7 +1619,7 @@ impl RuntimePackageManager {
         if issue.code == "duplicate_scope" { return Ok(false); }
         if self.isManualImportFailure(issue) { return Ok(true); }
         if issue.packageKind == "a2a" {
-            return Ok(ExtensionStore::default().records("a2a")?.iter().any(|record| Some(&record.id) == issue.packageName.as_ref()));
+            return Ok(self.extensionStore().records("a2a")?.iter().any(|record| Some(&record.id) == issue.packageName.as_ref()));
         }
         let target = self.failedPackageDeletionTarget(issue)?;
         Ok(target.owner.is_some() || target.sourcePath.is_some())
@@ -1632,7 +1653,7 @@ impl RuntimePackageManager {
         let mut removed = false;
         if let Some(name) = target.owner.as_deref() {
             self.disablePackage(name);
-            removed = ExtensionStore::default().deleteFailedPackageInstallations(name)?;
+            removed = self.extensionStore().deleteFailedPackageInstallations(name)?;
         }
         if let Some(sourcePath) = target.sourcePath {
             let info = self
@@ -2440,7 +2461,7 @@ impl RuntimePackageManager {
                 scope,
                 requiredScope,
             )?;
-            ExtensionStore::default().installBundledPackageSource(
+            self.extensionStore().installBundledPackageSource(
                 packageName,
                 &sourceFileName,
                 members,
@@ -2758,6 +2779,7 @@ impl RuntimePackageManager {
             externalPackageScanCache: self.externalPackageScanCache.clone(),
             builtInPackageScanCache: self.builtInPackageScanCache.clone(),
             runtimes: self.toolPkgManager().clone(),
+            extensionStore: self.extensionStore(),
         }
     }
 
@@ -3100,7 +3122,7 @@ impl RuntimePackageManager {
 
     /// Persists scope-owned settings before updating the validated runtime snapshot.
     fn writeScopeSettings(&self, id: &str, settings: serde_json::Value) -> Result<(), String> {
-        let store = ExtensionStore::default();
+        let store = self.extensionStore();
         store.setSettings("package", id, settings)?;
         let record = store.record("package", id)?;
         self.scopeState
@@ -3145,7 +3167,7 @@ impl RuntimePackageManager {
     pub fn setPackageScope(&mut self, packageName: &str, scope: &str) -> Result<(), String> {
         if self.availablePackages().get(packageName).is_some_and(|package| is_a2a_package(package)) {
             let id = packageName.strip_prefix(crate::tools::a2a::A2ARepository::PACKAGE_PREFIX).expect("A2A package prefix");
-            ExtensionStore::default().moveScope("a2a", id, scope)?;
+            self.extensionStore().moveScope("a2a", id, scope)?;
             self.reloadA2APackages();
             return Ok(());
         }
@@ -3166,7 +3188,7 @@ impl RuntimePackageManager {
                 }
             }
         }
-        ExtensionStore::default().moveScope("package", &name, scope)?;
+        self.extensionStore().moveScope("package", &name, scope)?;
         self.loadAvailablePackages();
         Ok(())
     }
@@ -3595,7 +3617,7 @@ impl RuntimePackageManager {
         if customization.is_some() {
             let enabledNames = self.getEnabledPackageNames();
             self.saveEnabledPackageNames(&enabledNames).map_err(|error| error.to_string())?;
-            ExtensionStore::default().customizePackage(
+            self.extensionStore().customizePackage(
                 &packageMetadata.name, &fileName.to_string_lossy(), vec![packageMetadata.name.clone()],
             )?;
             Arc::make_mut(&mut self.externalPackageScanCache).remove(&vfsPathString(&destinationFile));
@@ -3630,7 +3652,7 @@ impl RuntimePackageManager {
     /// Lists built-in identities currently supplied by user-installed custom packages.
     #[allow(non_snake_case)]
     pub fn getCustomizedPackageNames(&self) -> Result<Vec<String>, String> {
-        Ok(ExtensionStore::default()
+        Ok(self.extensionStore()
             .activeRecords("package")?
             .into_iter()
             .filter(|record| record.settings["customized"] == true)
@@ -3640,7 +3662,7 @@ impl RuntimePackageManager {
 
     /// Resolves an installed built-in identity that accepts a custom implementation.
     fn customizablePackage(&self, packageName: &str) -> Result<Option<ExtensionRecord>, String> {
-        Ok(ExtensionStore::default()
+        Ok(self.extensionStore()
             .activeRecords("package")?
             .into_iter()
             .find(|record| {
@@ -3664,7 +3686,7 @@ impl RuntimePackageManager {
         preview: &ToolPkgManifestPreview,
     ) -> Result<Option<LocalToolPkgUpdateTarget>, String> {
         let id = preview.manifest.toolpkgId.as_str();
-        let store = ExtensionStore::default();
+        let store = self.extensionStore();
         let records = store.records("package")?;
         let matching: Vec<_> = records.iter().filter(|record| record.id == id).collect();
         let Some(record) = matching.first().copied() else {
@@ -3823,7 +3845,7 @@ impl RuntimePackageManager {
         bytes: &[u8],
     ) -> Result<(), String> {
         if target.scope == ToolPkgConfigScope::Space {
-            RuntimeFileSyncStore::new(defaultRuntimeStorageHost(), RUNTIME_SYNC_DIR_PATH)
+            RuntimeFileSyncStore::new(self.storageHost.clone(), RUNTIME_SYNC_DIR_PATH)
                 .writeBytes(&self.storePaths.runtime_storage_key(&target.archive)?, bytes)
         } else {
             self.filesystem.writeFileBytes(&vfsPathString(&target.archive), bytes)
@@ -3880,7 +3902,7 @@ impl RuntimePackageManager {
             || actual.apiVersion != expected.apiVersion || actual.mainEntry != expected.mainEntry
             || resources(&actual) != resources(expected)
             || childNames(&actual) != childNames(expected)
-            || ExtensionStore::default().record("package", &record.id)? != *record
+            || self.extensionStore().record("package", &record.id)? != *record
             || self.filesystem.readFileBytes(&expected.sourcePath)? != archive
         {
             return Err(format!("Reloaded ToolPkg does not match its update: {}", record.id));
@@ -3908,7 +3930,7 @@ impl RuntimePackageManager {
         if let Err(error) = self.writeLocalToolPkgArchive(target, archive) {
             errors.push(format!("restoring archive failed: {error}"));
         }
-        let storage = defaultRuntimeStorageHost();
+        let storage = self.storageHost.clone();
         let restored = if target.scope == ToolPkgConfigScope::Space {
             RuntimeFileSyncStore::new(storage.clone(), RUNTIME_SYNC_DIR_PATH)
                 .writeBytes(descriptorKey, descriptor)
@@ -3955,7 +3977,7 @@ impl RuntimePackageManager {
         target: LocalToolPkgUpdateTarget,
         prepared: &PreparedToolPkgImport,
     ) -> Result<ExternalPackageImportResult, String> {
-        let storage = defaultRuntimeStorageHost();
+        let storage = self.storageHost.clone();
         let descriptorKey = operit_store::ExtensionStore::recordPath(
             "package", &target.record.id, &target.record.scope,
         )?;
@@ -3977,7 +3999,7 @@ impl RuntimePackageManager {
                 || self.filesystem.readFileBytes(&vfsPathString(&recordBackup))? != descriptor
                 || storage.readBytes(&descriptorKey).map_err(|error| error.to_string())? != descriptor
                 || self.filesystem.readFileBytes(&vfsPathString(&target.archive))? != previous
-                || ExtensionStore::default().record("package", &target.record.id)? != target.record
+                || self.extensionStore().record("package", &target.record.id)? != target.record
             {
                 return Err("ToolPkg installation changed during update validation".into());
             }
@@ -3988,7 +4010,7 @@ impl RuntimePackageManager {
                 self.filesystem.deleteFile(&vfsPathString(&target.archive), false)?;
                 self.filesystem.moveFile(&vfsPathString(&staging), &vfsPathString(&target.archive))?;
             }
-            if ExtensionStore::default().record("package", &target.record.id)? != target.record {
+            if self.extensionStore().record("package", &target.record.id)? != target.record {
                 return Err("ToolPkg installation ownership changed during replacement".into());
             }
             let settings = Self::mergeLocalToolPkgUpdateSettings(
@@ -4122,7 +4144,7 @@ impl RuntimePackageManager {
         let enabledNames = self.getEnabledPackageNames();
         self.saveEnabledPackageNames(&enabledNames)
             .map_err(|error| error.to_string())?;
-        ExtensionStore::default().customizePackage(&name, &source, members)?;
+        self.extensionStore().customizePackage(&name, &source, members)?;
         self.publishImportedToolPkg(loadResult)?;
         self.notifyToolPkgRuntimeChangeListeners();
         Ok(self
@@ -4299,7 +4321,7 @@ impl RuntimePackageManager {
         if !self.availablePackages().get(&package.name).is_some_and(|old| !old.is_built_in)
             || self.toolPkgManager().isToolPkgContainer(&package.name)
             || self.toolPkgManager().hasSubpackage(&package.name) { return Ok(None); }
-        let store = ExtensionStore::default();
+        let store = self.extensionStore();
         let record = store.record("package", &package.name)?;
         let destination = self.storePaths.runtime_storage_path(&format!("{}/{}",
             ExtensionStore::root("package", &record.scope)?, record.sourceName));
@@ -4310,7 +4332,7 @@ impl RuntimePackageManager {
             return Ok(None);
         };
         if !sameMarketOrigin(&oldOrigin, &origin, &package.name) { return Ok(None); }
-        let expected = scanStandalonePackageScript(&text, false, &PackageScanActivation::read()?)?;
+        let expected = scanStandalonePackageScript(&text, false, &PackageScanActivation::read(&self.extensionStore())?)?;
         let outcome = (|| -> Result<(), String> {
             if source != destination {
                 self.filesystem.deleteFile(&path, false).map_err(|error| error.to_string())?;
@@ -5075,7 +5097,7 @@ impl RuntimePackageManager {
     #[allow(non_snake_case)]
     /// Resolves the exact installed source, including HJSON, TS and ToolPkg archives.
     fn findPackageFile(&mut self, packageName: &str) -> Option<PathBuf> {
-        let record = ExtensionStore::default()
+        let record = self.extensionStore()
             .record("package", &self.normalizePackageName(packageName))
             .ok()?;
         if record.sourceName.is_empty() {

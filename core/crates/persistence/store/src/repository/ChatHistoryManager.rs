@@ -1,11 +1,12 @@
 use std::collections::{BTreeMap, HashMap, HashSet};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, Weak};
 
 use crate::CoreNodeBindingStore::CoreNodeBindingStore;
 use crate::PreferencesDataStore::{
     combine2, stringPreferencesKey, CoroutineScope, CoreNodeStateStore, PreferencesDataStoreError,
     PreferencesKey, SharingStarted, StateFlow,
 };
+use operit_host_api::RuntimeStorageHost;
 use crate::RuntimeStorePaths::RuntimeStorePaths;
 use thiserror::Error;
 use uuid::Uuid;
@@ -252,10 +253,35 @@ pub struct ChatHistoryManager {
     bindingStore: CoreNodeBindingStore,
     chatHistoriesFlow: StateFlow<Vec<ChatHistory>>,
     currentChatIdDataStore: CoreNodeStateStore,
+    storageHost: Arc<dyn RuntimeStorageHost>,
     pub currentChatIdFlow: StateFlow<Option<String>>,
 }
 
-static INSTANCE: Mutex<Option<ChatHistoryManager>> = Mutex::new(None);
+/// Identifies one shared chat-history manager by its runtime storage host, so runtimes
+/// bound to distinct identity roots never share one manager.
+struct ChatHistoryManagerRegistryKey {
+    storageHost: Weak<dyn RuntimeStorageHost>,
+}
+
+impl PartialEq for ChatHistoryManagerRegistryKey {
+    /// Compares registry keys by storage-host identity.
+    fn eq(&self, other: &Self) -> bool {
+        Weak::ptr_eq(&self.storageHost, &other.storageHost)
+    }
+}
+
+impl Eq for ChatHistoryManagerRegistryKey {}
+
+impl std::hash::Hash for ChatHistoryManagerRegistryKey {
+    /// Hashes registry keys by storage-host identity.
+    fn hash<H: std::hash::Hasher>(&self, state: &mut H) {
+        (Weak::as_ptr(&self.storageHost) as *const () as usize).hash(state);
+    }
+}
+
+static INSTANCES: std::sync::OnceLock<
+    Mutex<HashMap<ChatHistoryManagerRegistryKey, ChatHistoryManager>>,
+> = std::sync::OnceLock::new();
 
 /// Preference keys used by chat history state.
 pub struct PreferencesKeys;
@@ -276,15 +302,38 @@ struct ImportCounters {
 
 impl ChatHistoryManager {
     /// Returns the shared chat history manager for the supplied runtime paths.
+    ///
+    /// Process-default entry: binds to the ambient runtime and SQLite hosts registered by
+    /// `OperitApplication`. Callers holding explicit hosts use [`Self::getInstanceWithStorage`].
     pub fn getInstance(paths: RuntimeStorePaths) -> ChatHistoryManagerResult<Self> {
-        let mut instance = INSTANCE
+        Self::getInstanceWithStorage(
+            crate::RuntimeStorageHost::defaultRuntimeStorageHost(),
+            crate::RuntimeStorageHost::defaultRuntimeSqliteHost(),
+            paths,
+        )
+    }
+
+    /// Returns (or creates) the shared manager bound to one explicit host pair.
+    ///
+    /// Managers are keyed by storage-host identity, so hosts bound to different identity
+    /// roots each own a separate manager.
+    pub fn getInstanceWithStorage(
+        storageHost: Arc<dyn RuntimeStorageHost>,
+        sqliteHost: Arc<dyn operit_host_api::RuntimeSqliteHost>,
+        paths: RuntimeStorePaths,
+    ) -> ChatHistoryManagerResult<Self> {
+        let key = ChatHistoryManagerRegistryKey {
+            storageHost: Arc::downgrade(&storageHost),
+        };
+        let mut instances = INSTANCES
+            .get_or_init(|| Mutex::new(HashMap::new()))
             .lock()
-            .expect("ChatHistoryManager.INSTANCE mutex must not be poisoned");
-        if let Some(manager) = instance.as_ref() {
+            .expect("ChatHistoryManager.INSTANCES mutex must not be poisoned");
+        if let Some(manager) = instances.get(&key) {
             return Ok(manager.clone());
         }
-        let manager = Self::create(paths)?;
-        *instance = Some(manager.clone());
+        let manager = Self::createWithStorage(storageHost, sqliteHost, paths)?;
+        instances.insert(key, manager.clone());
         Ok(manager)
     }
 
@@ -299,19 +348,34 @@ impl ChatHistoryManager {
     }
 
     /// Opens database handles and the persisted current-chat selection flow.
+    ///
+    /// Process-default entry retained for in-crate tests; see [`Self::getInstanceWithStorage`].
     fn create(paths: RuntimeStorePaths) -> ChatHistoryManagerResult<Self> {
-        let currentChatIdDataStore = CoreNodeStateStore::newWithStorage(
+        Self::createWithStorage(
             crate::RuntimeStorageHost::defaultRuntimeStorageHost(),
+            crate::RuntimeStorageHost::defaultRuntimeSqliteHost(),
+            paths,
+        )
+    }
+
+    /// Opens database handles and the persisted current-chat selection flow.
+    fn createWithStorage(
+        storageHost: Arc<dyn RuntimeStorageHost>,
+        sqliteHost: Arc<dyn operit_host_api::RuntimeSqliteHost>,
+        paths: RuntimeStorePaths,
+    ) -> ChatHistoryManagerResult<Self> {
+        let currentChatIdDataStore = CoreNodeStateStore::newWithStorage(
+            storageHost.clone(),
             crate::RuntimeStorageHost::runtimeStoragePath(&paths.current_chat_id_preferences_path()),
         );
-        let database = AppDatabase::getDatabase(paths.clone())?;
+        let database = AppDatabase::getDatabaseWithStorage(sqliteHost, paths.clone())?;
         let chatDao = database.chatDao();
-        let workspaceStore = WorkspacePreferenceStore::new(paths.clone());
+        let workspaceStore = WorkspacePreferenceStore::newWithStorage(storageHost.clone(), paths.clone());
         let messageDao = database.messageDao();
         let messageVariantDao = database.messageVariantDao();
-        let syncStore = SqlChatSyncStore::new(paths.clone(), &database)?;
+        let syncStore = SqlChatSyncStore::newWithStorage(storageHost.clone(), paths.clone(), &database)?;
         let bindingStore =
-            CoreNodeBindingStore::default().map_err(ChatHistoryManagerError::IllegalState)?;
+            CoreNodeBindingStore::new(storageHost.clone()).map_err(ChatHistoryManagerError::IllegalState)?;
         let workspacesFlow = workspaceStore.allWorkspacesFlow();
         let workspaceStateFlow = workspacesFlow.stateIn(
             CoroutineScope,
@@ -345,6 +409,7 @@ impl ChatHistoryManager {
             bindingStore,
             chatHistoriesFlow,
             currentChatIdDataStore,
+            storageHost,
             currentChatIdFlow,
         })
     }
@@ -533,7 +598,7 @@ impl ChatHistoryManager {
 
     /// Persists inherited output bindings independently of mutable parent links.
     pub fn ensureOutputDirectory(&self, chatId: &str) -> ChatHistoryManagerResult<String> {
-        let outputs = crate::ChatOutputStore::ChatOutputStore::new(crate::RuntimeStorageHost::defaultRuntimeStorageHost());
+        let outputs = crate::ChatOutputStore::ChatOutputStore::new(self.storageHost.clone());
         let mut chain = Vec::new();
         let mut visited = HashSet::new();
         let mut current = chatId.to_string();
@@ -563,14 +628,14 @@ impl ChatHistoryManager {
                     None => Some(path.as_str()),
                 };
                 if let Some(relative) = localPath.and_then(|path| path.strip_prefix("/operitapp/workspaces/").or_else(|| path.strip_prefix("/app/workspaces/"))) {
-                    crate::FileSyncPolicy::FileSyncPolicy::ensure(crate::RuntimeStorageHost::defaultRuntimeStorageHost().as_ref(), &format!("workspaces/{relative}"))
+                    crate::FileSyncPolicy::FileSyncPolicy::ensure(self.storageHost.as_ref(), &format!("workspaces/{relative}"))
                         .map_err(ChatHistoryManagerError::IllegalState)?;
                 }
                 return Ok(path);
             }
         }
         let directory = self.ensureOutputDirectory(chatId)?;
-        crate::ChatOutputStore::ChatOutputStore::new(crate::RuntimeStorageHost::defaultRuntimeStorageHost()).prepare(chatId)
+        crate::ChatOutputStore::ChatOutputStore::new(self.storageHost.clone()).prepare(chatId)
             .map_err(ChatHistoryManagerError::IllegalState)?;
         Ok(directory)
     }
@@ -1419,7 +1484,7 @@ impl ChatHistoryManager {
         self.syncStore.commitChatDraft(&draft, source)?;
         let inherited = draft.parentChatId.as_deref().or_else(|| source.map(|(id, _)| id));
         let directory = inherited.map(|id| self.ensureOutputDirectory(id)).transpose()?;
-        crate::ChatOutputStore::ChatOutputStore::new(crate::RuntimeStorageHost::defaultRuntimeStorageHost())
+        crate::ChatOutputStore::ChatOutputStore::new(self.storageHost.clone())
             .bind(&draft.id, draft.createdAt.parse().map_err(|_| ChatHistoryManagerError::IllegalArgument("Invalid creation time".into()))?, directory.as_deref())
             .map_err(ChatHistoryManagerError::IllegalState)?;
         self.createBinding(&draft.id)?;

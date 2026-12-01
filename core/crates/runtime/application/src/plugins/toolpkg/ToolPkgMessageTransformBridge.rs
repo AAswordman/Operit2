@@ -1,5 +1,5 @@
+use std::collections::{HashMap, VecDeque};
 use std::sync::{Arc, Mutex, OnceLock};
-use std::collections::VecDeque;
 
 use operit_model::ChatMessage::ChatMessage;
 use operit_model::MessagePart::MessagePartKind;
@@ -7,6 +7,7 @@ use operit_plugin_sdk::toolpkg::ToolPkgCommonPluginConstants::{TOOLPKG_EVENT_MES
 use operit_plugin_sdk::toolpkg::ToolPkgHooks::ToolPkgChatMessageHookRegistration;
 use operit_plugin_sdk::toolpkg::ToolPkgParser::ToolPkgContainerRuntime;
 use operit_store::PreferencesDataStore::{MutableStateFlow, StateFlow};
+use operit_tools::tools::AIToolHandler::AIToolHandler;
 use serde_json::{json, Value};
 use serde::Serialize;
 
@@ -14,12 +15,26 @@ use super::ToolPkgHookBridgeSupport::ToolPkgBridgeRuntime;
 use super::ToolPkgPreHookTimeout::ToolPkgPreHookTimeout;
 use super::NativeTextTransform::{CompiledTextTransformProgram, TextTransformBatch};
 
-static RUNTIME: OnceLock<ToolPkgBridgeRuntime> = OnceLock::new();
-static HOOKS: OnceLock<Mutex<Vec<ToolPkgChatMessageHookRegistration>>> = OnceLock::new();
-static STREAM_HOOKS: OnceLock<Mutex<Vec<ToolPkgChatMessageHookRegistration>>> = OnceLock::new();
-static REVISION: OnceLock<MutableStateFlow<i64>> = OnceLock::new();
-static PREPARED: OnceLock<Mutex<PreparedDisplayCache>> = OnceLock::new();
-static FILE_CHANGES: OnceLock<Vec<operit_vfs::FileChanges::FileChangeSubscription>> = OnceLock::new();
+/// One transform state per assembled application runtime, keyed by its tool handler.
+struct MessageTransformState {
+    runtime: ToolPkgBridgeRuntime,
+    hooks: Mutex<Vec<ToolPkgChatMessageHookRegistration>>,
+    streamHooks: Mutex<Vec<ToolPkgChatMessageHookRegistration>>,
+    revision: MutableStateFlow<i64>,
+    prepared: Mutex<PreparedDisplayCache>,
+    fileChanges: Mutex<Vec<operit_vfs::FileChanges::FileChangeSubscription>>,
+}
+
+static STATES: OnceLock<Mutex<HashMap<usize, Arc<MessageTransformState>>>> = OnceLock::new();
+
+impl ToolPkgMessageTransformBridge {
+    /// Returns the transform state registered for this tool handler's runtime.
+    fn stateFor(handler: &AIToolHandler) -> Option<Arc<MessageTransformState>> {
+        let states = STATES.get_or_init(|| Mutex::new(HashMap::new()));
+        let key = handler.registryKey();
+        states.lock().expect("message transform states mutex poisoned").get(&key).cloned()
+    }
+}
 
 /// Compares hook-visible metadata directly; JSON is constructed only on preparation misses.
 #[derive(PartialEq, Serialize)]
@@ -65,64 +80,90 @@ pub struct ToolPkgMessageTransformBridge;
 impl ToolPkgMessageTransformBridge {
     /// Binds the transformer to the owning application runtime.
     pub fn register(runtime: ToolPkgBridgeRuntime) {
-        FILE_CHANGES.get_or_init(|| {
-            let files = runtime.host_manager().vfs().expect("Message transforms require VFS");
-            ["device", "space"].into_iter().map(|scope| files.watchChanges(
-                &format!("/operitapp/data/extensions/{scope}/plugins"), Arc::new(Self::invalidate),
-            ).expect("Plugin data directory must resolve through VFS")).collect()
+        let state = Arc::new(MessageTransformState {
+            hooks: Mutex::new(Vec::new()),
+            streamHooks: Mutex::new(Vec::new()),
+            revision: MutableStateFlow::new(0),
+            prepared: Mutex::new(PreparedDisplayCache::default()),
+            fileChanges: Mutex::new(Vec::new()),
+            runtime: runtime.clone(),
         });
-        RUNTIME.get_or_init(|| runtime);
+        let watcherState = Arc::downgrade(&state);
+        let files = runtime.host_manager().vfs().expect("Message transforms require VFS");
+        let mut subscriptions = Vec::new();
+        for scope in ["device", "space"] {
+            let watcherState = watcherState.clone();
+            subscriptions.push(files.watchChanges(
+                &format!("/operitapp/data/extensions/{scope}/plugins"),
+                Arc::new(move || {
+                    if let Some(state) = watcherState.upgrade() {
+                        Self::invalidateState(&state);
+                    }
+                }),
+            ).expect("Plugin data directory must resolve through VFS"));
+        }
+        *state.fileChanges.lock().expect("message transform file subscriptions mutex poisoned") = subscriptions;
+        let states = STATES.get_or_init(|| Mutex::new(HashMap::new()));
+        let key = runtime.tool_handler().registryKey();
+        states.lock().expect("message transform states mutex poisoned").insert(key, state);
     }
 
     /// Replaces the enabled handlers before invalidating existing display projections.
-    pub fn syncToolPkgRegistrations(containers: &[ToolPkgContainerRuntime]) {
+    pub fn syncToolPkgRegistrations(handler: &AIToolHandler, containers: &[ToolPkgContainerRuntime]) {
+        let Some(state) = Self::stateFor(handler) else { return; };
         let hooks = containers.iter().flat_map(|container| {
             container.messageTransformHooks.iter().map(|hook| ToolPkgChatMessageHookRegistration {
                 containerPackageName: container.packageName.clone(), hookId: hook.id.clone(),
                 functionName: hook.function.clone(), functionSource: hook.functionSource.clone(),
             })
         }).collect();
-        *HOOKS.get_or_init(|| Mutex::new(Vec::new())).lock().expect("message transform hooks mutex poisoned") = hooks;
+        *state.hooks.lock().expect("message transform hooks mutex poisoned") = hooks;
         let hooks = containers.iter().flat_map(|container| {
             container.messageStreamTransforms.iter().map(|hook| ToolPkgChatMessageHookRegistration {
                 containerPackageName: container.packageName.clone(), hookId: hook.id.clone(),
                 functionName: hook.function.clone(), functionSource: hook.functionSource.clone(),
             })
         }).collect();
-        *STREAM_HOOKS.get_or_init(|| Mutex::new(Vec::new())).lock().expect("native transform hooks mutex poisoned") = hooks;
-        Self::invalidate();
+        *state.streamHooks.lock().expect("native transform hooks mutex poisoned") = hooks;
+        Self::invalidateState(&state);
     }
 
     /// Invalidates presentation copies after plugin settings or registrations change.
-    pub fn invalidate() {
-        PREPARED.get_or_init(Default::default).lock().expect("display preparation cache mutex poisoned").invalidate();
-        REVISION.get_or_init(|| MutableStateFlow::new(0)).update(|revision| *revision += 1);
+    fn invalidateState(state: &MessageTransformState) {
+        state.prepared.lock().expect("display preparation cache mutex poisoned").invalidate();
+        state.revision.update(|revision| *revision += 1);
     }
 
     /// Observes presentation invalidations without modifying stored messages.
-    pub fn revisionFlow() -> StateFlow<i64> {
-        REVISION.get_or_init(|| MutableStateFlow::new(0)).asStateFlow()
+    pub fn revisionFlow(handler: &AIToolHandler) -> StateFlow<i64> {
+        match Self::stateFor(handler) {
+            Some(state) => state.revision.asStateFlow(),
+            None => MutableStateFlow::new(0).asStateFlow(),
+        }
     }
 
     /// Reports whether text transformation is enabled for this runtime.
-    pub fn hasDisplayHooks() -> bool {
-        !STREAM_HOOKS.get_or_init(|| Mutex::new(Vec::new())).lock().expect("native transform hooks mutex poisoned").is_empty()
+    pub fn hasDisplayHooks(handler: &AIToolHandler) -> bool {
+        Self::stateFor(handler).is_some_and(|state| {
+            !state.streamHooks.lock().expect("native transform hooks mutex poisoned").is_empty()
+        })
     }
 
     /// Prepares a single live message through the same ordered batch contract as history.
-    pub async fn prepareDisplay(chatId: &str, message: &ChatMessage, depth: i32, isEdit: bool) -> Result<CompiledTextTransformProgram, String> {
-        Ok(Self::prepareDisplays(chatId, std::slice::from_ref(message), &[depth], isEdit).await?.remove(0))
+    pub async fn prepareDisplay(handler: &AIToolHandler, chatId: &str, message: &ChatMessage, depth: i32, isEdit: bool) -> Result<CompiledTextTransformProgram, String> {
+        Ok(Self::prepareDisplays(handler, chatId, std::slice::from_ref(message), &[depth], isEdit).await?.remove(0))
     }
 
     /// Reads plugin configuration once per window and compiles identical programs only once.
-    pub async fn prepareDisplays(chatId: &str, messages: &[ChatMessage], depths: &[i32], isEdit: bool) -> Result<Vec<CompiledTextTransformProgram>, String> {
+    pub async fn prepareDisplays(handler: &AIToolHandler, chatId: &str, messages: &[ChatMessage], depths: &[i32], isEdit: bool) -> Result<Vec<CompiledTextTransformProgram>, String> {
         if messages.len() != depths.len() { return Err("Display context count does not match messages".into()); }
-        let revision = PREPARED.get_or_init(Default::default).lock().expect("display preparation cache mutex poisoned").revision;
-        let hooks = STREAM_HOOKS.get_or_init(|| Mutex::new(Vec::new())).lock()
-            .expect("native transform hooks mutex poisoned").clone();
         let mut programs = vec![CompiledTextTransformProgram::default(); messages.len()];
+        let Some(state) = Self::stateFor(handler) else { return Ok(programs); };
+        let revision = state.prepared.lock().expect("display preparation cache mutex poisoned").revision;
+        let hooks = state.streamHooks.lock()
+            .expect("native transform hooks mutex poisoned").clone();
         if hooks.is_empty() || messages.is_empty() { return Ok(programs); }
-        let runtime = RUNTIME.get().ok_or("Message transform runtime is unavailable")?;
+        let runtime = &state.runtime;
         let configuration = crate::services::ProviderRuntimeSupportService::ChatConfigurationApi::ready(&runtime.tool_handler()).await;
         let key = DisplayContextKey { chatId: chatId.into(), messages: messages.iter().zip(depths).map(|(message, depth)| DisplayContext {
             timestamp: message.timestamp, sender: message.sender.clone(),
@@ -131,7 +172,7 @@ impl ToolPkgMessageTransformBridge {
             depth: *depth, isEdit,
         }).collect() };
         {
-            let cache = PREPARED.get().unwrap().lock().expect("display preparation cache mutex poisoned");
+            let cache = state.prepared.lock().expect("display preparation cache mutex poisoned");
             if cache.revision == revision {
                 if let Some((_, programs)) = cache.windows.iter().find(|(context, _)| context == &key) {
                     return Ok(programs.clone());
@@ -140,7 +181,7 @@ impl ToolPkgMessageTransformBridge {
         }
         let manager = runtime.package_manager();
         let payload = serde_json::to_value(&key).map_err(|error| error.to_string())?;
-        let budget = ToolPkgPreHookTimeout::fromPreferences()?;
+        let budget = ToolPkgPreHookTimeout::fromPreferences(&manager)?;
         for hook in hooks {
             let raw = ToolPkgPreHookTimeout::runHook(
                 Some(&budget), &manager, &hook.containerPackageName, &hook.functionName,
@@ -159,84 +200,97 @@ impl ToolPkgMessageTransformBridge {
                 }
             }
         }
-        PREPARED.get().unwrap().lock().expect("display preparation cache mutex poisoned")
+        state.prepared.lock().expect("display preparation cache mutex poisoned")
             .insert(revision, key, programs.clone());
         Ok(programs)
     }
 
     /// Projects a complete history window without repeating plugin calls for each row.
-    pub async fn transformDisplayBatch(chatId: &str, messages: Vec<ChatMessage>, depths: Vec<i32>) -> Result<Vec<ChatMessage>, String> {
-        let programs = Self::prepareDisplays(chatId, &messages, &depths, false).await?;
+    pub async fn transformDisplayBatch(handler: &AIToolHandler, chatId: &str, messages: Vec<ChatMessage>, depths: Vec<i32>) -> Result<Vec<ChatMessage>, String> {
+        let programs = Self::prepareDisplays(handler, chatId, &messages, &depths, false).await?;
         let mut projected = Vec::with_capacity(messages.len());
         for ((message, depth), program) in messages.into_iter().zip(depths).zip(programs) {
-            projected.push(Self::transformPrepared(chatId, message, "before_display", depth, false, &program).await?);
+            projected.push(Self::transformPrepared(handler, chatId, message, "before_display", depth, false, &program).await?);
         }
         Ok(projected)
     }
 
     /// Transforms only Markdown and reasoning text, never tool payloads or message identity.
     pub async fn transform(
-        chatId: &str, message: ChatMessage, stage: &str, depth: i32, isEdit: bool,
+        handler: &AIToolHandler, chatId: &str, message: ChatMessage, stage: &str, depth: i32, isEdit: bool,
     ) -> Result<ChatMessage, String> {
         if !matches!(stage, "before_persist" | "before_display") {
             return Err(format!("Unsupported message transform stage: {stage}"));
         }
         let program = if stage == "before_display" {
-            Self::prepareDisplay(chatId, &message, depth, isEdit).await?
+            Self::prepareDisplay(handler, chatId, &message, depth, isEdit).await?
         } else { CompiledTextTransformProgram::default() };
-        Self::transformPrepared(chatId, message, stage, depth, isEdit, &program).await
+        Self::transformPrepared(handler, chatId, message, stage, depth, isEdit, &program).await
     }
 
     /// Reuses one prepared native program across the message and all presentation bubbles.
     async fn transformPrepared(
-        chatId: &str, mut message: ChatMessage, stage: &str, depth: i32, isEdit: bool,
+        handler: &AIToolHandler, chatId: &str, message: ChatMessage, stage: &str, depth: i32, isEdit: bool,
         program: &CompiledTextTransformProgram,
     ) -> Result<ChatMessage, String> {
+        let Some(state) = Self::stateFor(handler) else { return Ok(message); };
         let hooks = if stage == "before_persist" {
-            HOOKS.get_or_init(|| Mutex::new(Vec::new())).lock()
-                .expect("message transform hooks mutex poisoned").clone()
+            state.hooks.lock().expect("message transform hooks mutex poisoned").clone()
         } else { Vec::new() };
-        if hooks.is_empty() && program.is_empty() { return Ok(message); }
-        for part in &mut message.parts {
-            let kind = match part.kind {
-                MessagePartKind::Markdown => "markdown", MessagePartKind::Thinking => "thinking", _ => continue,
-            };
-            if !program.is_empty() { part.content = program.apply(kind, &part.content); }
-        }
-        if !hooks.is_empty() {
-            let runtime = RUNTIME.get().ok_or("Message transform runtime is unavailable")?;
-            let manager = runtime.package_manager();
-            let budget = ToolPkgPreHookTimeout::fromPreferences()?;
-            let configuration = crate::services::ProviderRuntimeSupportService::ChatConfigurationApi::ready(&runtime.tool_handler()).await;
-            let participant = message.pluginExtensions.get(configuration.extensionOwner())
-                .and_then(|value| value.get("participantId")).cloned();
-            let hookList = &hooks;
-            let managerRef = &manager;
-            let budgetRef = &budget;
-            transformMessageText(&mut message, chatId, participant, depth, isEdit, hooks.len(), |index, payload| async move {
-                let hook = &hookList[index];
-                let raw = ToolPkgPreHookTimeout::runHook(
-                    Some(budgetRef), managerRef, &hook.containerPackageName, &hook.functionName,
-                    TOOLPKG_EVENT_MESSAGE_TRANSFORM, stage, &hook.hookId,
-                    hook.functionSource.as_deref(), payload,
-                ).await?;
-                decodeReplacement(raw)
-            }).await?;
-        }
-        let presentationKey = operit_model::ChatMessagePresentation::PRESENTATION_EXTENSION;
-        if let Some(value) = message.pluginExtensions.remove(presentationKey) {
-            let mut presentation: operit_model::ChatMessagePresentation::ChatMessagePresentation =
-                serde_json::from_value(value).map_err(|error| error.to_string())?;
-            for bubble in &mut presentation.bubbles {
-                let mut bubbleMessage = message.clone();
-                bubbleMessage.parts = bubble.clone();
-                *bubble = Box::pin(Self::transformPrepared(chatId, bubbleMessage, stage, depth, isEdit, program)).await?.parts;
-            }
-            message.pluginExtensions.insert(presentationKey.into(),
-                serde_json::to_value(presentation).map_err(|error| error.to_string())?);
-        }
-        Ok(message)
+        transformPreparedWithHooks(Some(&state.runtime), hooks, chatId, message, stage, depth, isEdit, program).await
     }
+}
+
+/// Reuses one prepared native program across the message and all presentation bubbles.
+///
+/// Runtime is only required when persist hooks are present; display-only projections stay pure.
+async fn transformPreparedWithHooks(
+    runtime: Option<&ToolPkgBridgeRuntime>, hooks: Vec<ToolPkgChatMessageHookRegistration>,
+    chatId: &str, mut message: ChatMessage, stage: &str, depth: i32, isEdit: bool,
+    program: &CompiledTextTransformProgram,
+) -> Result<ChatMessage, String> {
+    if hooks.is_empty() && program.is_empty() { return Ok(message); }
+    for part in &mut message.parts {
+        let kind = match part.kind {
+            MessagePartKind::Markdown => "markdown", MessagePartKind::Thinking => "thinking", _ => continue,
+        };
+        if !program.is_empty() { part.content = program.apply(kind, &part.content); }
+    }
+    if !hooks.is_empty() {
+        let runtime = runtime.expect("Message transform runtime is unavailable");
+        let manager = runtime.package_manager();
+        let budget = ToolPkgPreHookTimeout::fromPreferences(&manager)?;
+        let configuration = crate::services::ProviderRuntimeSupportService::ChatConfigurationApi::ready(&runtime.tool_handler()).await;
+        let participant = message.pluginExtensions.get(configuration.extensionOwner())
+            .and_then(|value| value.get("participantId")).cloned();
+        let hookList = &hooks;
+        let managerRef = &manager;
+        let budgetRef = &budget;
+        transformMessageText(&mut message, chatId, participant, depth, isEdit, hooks.len(), |index, payload| async move {
+            let hook = &hookList[index];
+            let raw = ToolPkgPreHookTimeout::runHook(
+                Some(budgetRef), managerRef, &hook.containerPackageName, &hook.functionName,
+                TOOLPKG_EVENT_MESSAGE_TRANSFORM, stage, &hook.hookId,
+                hook.functionSource.as_deref(), payload,
+            ).await?;
+            decodeReplacement(raw)
+        }).await?;
+    }
+    let presentationKey = operit_model::ChatMessagePresentation::PRESENTATION_EXTENSION;
+    if let Some(value) = message.pluginExtensions.remove(presentationKey) {
+        let mut presentation: operit_model::ChatMessagePresentation::ChatMessagePresentation =
+            serde_json::from_value(value).map_err(|error| error.to_string())?;
+        for bubble in &mut presentation.bubbles {
+            let mut bubbleMessage = message.clone();
+            bubbleMessage.parts = bubble.clone();
+            *bubble = Box::pin(transformPreparedWithHooks(
+                runtime, hooks.clone(), chatId, bubbleMessage, stage, depth, isEdit, program,
+            )).await?.parts;
+        }
+        message.pluginExtensions.insert(presentationKey.into(),
+            serde_json::to_value(presentation).map_err(|error| error.to_string())?);
+    }
+    Ok(message)
 }
 
 /// Applies every handler to each text part while preserving tools, attributes, ordering, and identity.
@@ -318,7 +372,7 @@ mod tests {
         let key = operit_model::ChatMessagePresentation::PRESENTATION_EXTENSION;
         message.pluginExtensions.insert(key.into(), serde_json::to_value(presentation).unwrap());
         let original = message.clone();
-        let projected = ToolPkgMessageTransformBridge::transformPrepared("chat", message, "before_display", 0, false, &program).await.unwrap();
+        let projected = transformPreparedWithHooks(None, Vec::new(), "chat", message, "before_display", 0, false, &program).await.unwrap();
         assert_eq!(projected.parts[0].content, "public");
         assert_eq!(projected.parts[1].content, "public");
         assert_eq!(projected.parts[2], original.parts[2]);

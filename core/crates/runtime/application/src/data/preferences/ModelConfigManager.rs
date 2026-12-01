@@ -177,11 +177,15 @@ impl ModelConfigManager {
     }
 
     /// Opens model configuration in the owning runtime storage namespace.
+    ///
+    /// Process-default entry: reads the ambient runtime storage host registered by
+    /// `OperitApplication`. Production callers that hold a host pass it to [`Self::withStorage`].
     pub fn default() -> Self {
         Self::withStorage(operit_store::RuntimeStorageHost::defaultRuntimeStorageHost())
     }
 
-    pub(crate) fn withStorage(storage: Arc<dyn operit_host_api::RuntimeStorageHost>) -> Self {
+    /// Opens model configuration backed by an explicit runtime storage host.
+    pub fn withStorage(storage: std::sync::Arc<dyn operit_host_api::RuntimeStorageHost>) -> Self {
         Self {
             keyPoolState: keyPoolState(&storage),
             modelConfigDataStore: Self::preferenceStore(storage.clone(), operit_util::RuntimeStorageLayout::MODEL_CONFIGS_PREFERENCES_PATH),
@@ -2157,11 +2161,9 @@ impl ModelConfigManager {
         if provider.providerType != ApiProviderType::LOCAL_MODEL {
             return Ok(provider);
         }
-        let registry = LocalModelRegistryStore::forRuntimeStorage(
-            operit_store::RuntimeStorageHost::defaultRuntimeStorageHost(),
-        )
-        .read()
-        .map_err(|error| ModelConfigError::ModelListFetch(error.to_string()))?;
+        let registry = LocalModelRegistryStore::forRuntimeStorage(self.storage.clone())
+            .read()
+            .map_err(|error| ModelConfigError::ModelListFetch(error.to_string()))?;
         let platform = LocalPlatformTarget::current().map_err(ModelConfigError::ModelListFetch)?;
         if registry
             .installedModels
@@ -2175,7 +2177,7 @@ impl ModelConfigManager {
             provider.models.clear();
             return Ok(provider);
         }
-        let storage = operit_store::RuntimeStorageHost::defaultRuntimeStorageHost();
+        let storage = self.storage.clone();
         let identity =
             operit_store::CoreNodeIdentityStore::CoreNodeIdentityStore::new(storage.clone())
                 .initialize()

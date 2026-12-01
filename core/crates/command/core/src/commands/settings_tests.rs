@@ -52,6 +52,10 @@ async fn exercise_settings() {
     hosts.runtimeSqliteHost = Some(storage.clone());
     hosts.hostJavaScriptRuntimeHost = Some(Arc::new(NativeHostJavaScriptRuntimeHost::new()));
     hosts.hostRuntimeTaskSchedulerHost = Some(Arc::new(NativeHostRuntimeTaskSchedulerHost::new()));
+    // Process-default registration is first-writer-wins, so this fixture claims the slot
+    // explicitly before asserting through the ambient preference entries.
+    operit_store::RuntimeStorageHost::setDefaultRuntimeStorageHost(storage.clone());
+    operit_store::RuntimeStorageHost::setDefaultRuntimeSqliteHost(storage.clone());
     let mut app = OperitApplication::newWithContext(hosts);
     RuntimePackageManager::reloadRegistry(app.packageManager())
         .await

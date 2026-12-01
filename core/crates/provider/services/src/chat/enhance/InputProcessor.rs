@@ -14,8 +14,11 @@ pub struct ProcessUserInputRequest {
 }
 
 impl InputProcessor {
-    /// Applies input preprocessing hooks for one chat request.
-    pub async fn process_user_input(request: ProcessUserInputRequest) -> Result<String, String> {
+    /// Applies input preprocessing hooks for one chat request through the caller's own registry.
+    pub async fn process_user_input(
+        prompt_hooks: std::sync::Arc<PromptHookRegistry>,
+        request: ProcessUserInputRequest,
+    ) -> Result<String, String> {
         let metadata = HashMap::<String, Value>::from([(
             "executionContext".to_string(),
             serde_json::json!({
@@ -24,15 +27,16 @@ impl InputProcessor {
             }),
         )]);
 
-        let before_context = PromptHookRegistry::dispatchPromptInputHooks(PromptHookContext {
-            stage: "before_process".to_string(),
-            chat_id: request.chat_id.clone(),
-            raw_input: Some(request.input.clone()),
-            processed_input: Some(request.input.clone()),
-            metadata,
-            ..PromptHookContext::default()
-        })
-        .await?;
+        let before_context = prompt_hooks
+            .dispatchPromptInputHooks(PromptHookContext {
+                stage: "before_process".to_string(),
+                chat_id: request.chat_id.clone(),
+                raw_input: Some(request.input.clone()),
+                processed_input: Some(request.input.clone()),
+                metadata,
+                ..PromptHookContext::default()
+            })
+            .await?;
 
         let processed_input = before_context
             .processed_input
@@ -40,15 +44,16 @@ impl InputProcessor {
             .or(before_context.raw_input.clone())
             .unwrap_or(request.input);
 
-        let after_context = PromptHookRegistry::dispatchPromptInputHooks(PromptHookContext {
-            stage: "after_process".to_string(),
-            chat_id: before_context.chat_id.clone(),
-            raw_input: before_context.raw_input.clone(),
-            processed_input: Some(processed_input.clone()),
-            metadata: before_context.metadata.clone(),
-            ..before_context
-        })
-        .await?;
+        let after_context = prompt_hooks
+            .dispatchPromptInputHooks(PromptHookContext {
+                stage: "after_process".to_string(),
+                chat_id: before_context.chat_id.clone(),
+                raw_input: before_context.raw_input.clone(),
+                processed_input: Some(processed_input.clone()),
+                metadata: before_context.metadata.clone(),
+                ..before_context
+            })
+            .await?;
 
         Ok(after_context.processed_input.unwrap_or(processed_input))
     }

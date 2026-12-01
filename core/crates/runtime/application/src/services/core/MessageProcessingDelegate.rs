@@ -676,6 +676,12 @@ pub struct MessageProcessingDelegate {
     pub pendingAsyncSummaryUiByChatId: Arc<Mutex<HashMap<String, bool>>>,
     summaryTasksByChatId: ChatSummaryTasks,
     pub speakMessageHandler: Option<fn(String, bool)>,
+    /// The owning runtime's prompt hook registry; bound when the core receives its services.
+    pub promptHooks: std::sync::Arc<
+        operit_providers::chat::hooks::PromptHookRegistry::PromptHookRegistry,
+    >,
+    /// This runtime's tool handler; scopes plugin hook dispatch to the owning application.
+    pub toolPkgHandler: Option<operit_tools::tools::AIToolHandler::AIToolHandler>,
 }
 
 /// Bridges enhanced AI callbacks back into processing delegate state flows.
@@ -721,6 +727,10 @@ impl MessageProcessingDelegate {
             pendingAsyncSummaryUiByChatId: Arc::new(Mutex::new(HashMap::new())),
             summaryTasksByChatId: ChatSummaryTasks::default(),
             speakMessageHandler: None,
+            promptHooks: Arc::new(
+                operit_providers::chat::hooks::PromptHookRegistry::PromptHookRegistry::new(),
+            ),
+            toolPkgHandler: None,
         }
     }
 
@@ -751,6 +761,8 @@ impl MessageProcessingDelegate {
             pendingAsyncSummaryUiByChatId: self.pendingAsyncSummaryUiByChatId.clone(),
             summaryTasksByChatId: self.summaryTasksByChatId.clone(),
             speakMessageHandler: self.speakMessageHandler,
+            promptHooks: self.promptHooks.clone(),
+            toolPkgHandler: self.toolPkgHandler.clone(),
         }
     }
 
@@ -1165,16 +1177,19 @@ impl MessageProcessingDelegate {
         let executionStates = self.executionStateByChatIdFlow.value();
         let counts = self.currentTurnToolInvocationCountByChatIdFlow.value();
         let statistics = collectToolPkgChatRuntimeStatistics(chatId, &executionStates, &counts);
-        crate::plugins::toolpkg::ToolPkgChatRuntimeHookBridge::ToolPkgChatRuntimeHookBridge::dispatchStateChanged(
-            chatId,
-            state,
-            statistics.activeChatIds,
-            statistics.currentTurnToolInvocationCount,
-            statistics.activeConversationCount,
-            statistics.currentSessionToolCount,
-            executionStates.get(chatId).map_or(0, |execution| execution.currentRound),
-            executionStates.get(chatId).and_then(|execution| execution.taskTitle.clone()),
-        );
+        if let Some(handler) = &self.toolPkgHandler {
+            crate::plugins::toolpkg::ToolPkgChatRuntimeHookBridge::ToolPkgChatRuntimeHookBridge::dispatchStateChanged(
+                handler,
+                chatId,
+                state,
+                statistics.activeChatIds,
+                statistics.currentTurnToolInvocationCount,
+                statistics.activeConversationCount,
+                statistics.currentSessionToolCount,
+                executionStates.get(chatId).map_or(0, |execution| execution.currentRound),
+                executionStates.get(chatId).and_then(|execution| execution.taskTitle.clone()),
+            );
+        }
     }
 
     /// Updates one chat's observable logical execution state in a single publication.
@@ -1511,6 +1526,7 @@ impl MessageProcessingDelegate {
                 enableDirectVideoProcessing,
                 chatId: Some(request.chatId.clone()),
                 participantId: Some(request.participantId),
+                promptHooks: self.promptHooks.clone(),
             })
             .await?;
         logMessageTiming(
@@ -2018,7 +2034,7 @@ impl MessageProcessingDelegate {
             })?;
         AIMessageManager::applyConfigurationIdentity(&mut userMessage, &configuration);
         userMessage = ToolPkgMessageTransformBridge::transform(
-            &chatId, userMessage, "before_persist", 0, false,
+            &request.enhancedAiService.tool_handler, &chatId, userMessage, "before_persist", 0, false,
         ).await.map_err(operit_providers::chat::llmprovider::AIService::AiServiceError::RequestFailed)?;
         finalMessageContent = userMessage.displayText();
         }
@@ -2135,7 +2151,9 @@ impl MessageProcessingDelegate {
             f64::MAX
         };
         let (completionStream, displayProgram) = match async {
-            let displayProgram = ToolPkgMessageTransformBridge::prepareDisplay(&chatId, &aiMessage, 0, false).await
+            let displayProgram = ToolPkgMessageTransformBridge::prepareDisplay(
+                &request.enhancedAiService.tool_handler, &chatId, &aiMessage, 0, false,
+            ).await
                 .map_err(operit_providers::chat::llmprovider::AIService::AiServiceError::RequestFailed)?;
             let stream = AIMessageManager::sendMessage(AIMessageSendRequest {
             cancellationToken,
@@ -2267,6 +2285,7 @@ impl MessageProcessingDelegate {
             let publishHistory = workerChatHistoryDelegate.clone();
             let publishChatId = workerChatId.clone();
             match ToolPkgChatResponseHookBridge::start(
+                &request.enhancedAiService.tool_handler,
                 workerChatId.clone(), workerAiMessage.clone(),
                 Arc::new(move || activeDelegate.lock().expect("presentation delegate mutex poisoned").isCurrentChatTurn(&activeChatId, workerTurnId)),
                 Arc::new(move |message| {
@@ -2525,19 +2544,24 @@ impl MessageProcessingDelegate {
                             )
                         };
                         if workerTurnOptions.persistTurn {
-                            finalMessage = match ToolPkgMessageTransformBridge::transform(
-                                &completionChatId, finalMessage, "before_persist", 0, false,
-                            ).await {
-                                Ok(message) => message,
-                                Err(error) => {
-                                    let mut delegate = completionMessageProcessingDelegate.lock()
-                                        .expect("worker message processing delegate mutex poisoned");
-                                    delegate.cleanupRuntimeAfterTurn(completionChatId.clone(), completionTurnId);
-                                    delegate.finishChatExecutionForTurn(completionChatId.clone(), completionTurnId,
-                                        InputProcessingState::Error { message: error });
-                                    return;
-                                }
-                            };
+                            let transformHandler = completionMessageProcessingDelegate.lock()
+                                .expect("worker message processing delegate mutex poisoned")
+                                .toolPkgHandler.clone();
+                            if let Some(handler) = &transformHandler {
+                                finalMessage = match ToolPkgMessageTransformBridge::transform(
+                                    handler, &completionChatId, finalMessage, "before_persist", 0, false,
+                                ).await {
+                                    Ok(message) => message,
+                                    Err(error) => {
+                                        let mut delegate = completionMessageProcessingDelegate.lock()
+                                            .expect("worker message processing delegate mutex poisoned");
+                                        delegate.cleanupRuntimeAfterTurn(completionChatId.clone(), completionTurnId);
+                                        delegate.finishChatExecutionForTurn(completionChatId.clone(), completionTurnId,
+                                            InputProcessingState::Error { message: error });
+                                        return;
+                                    }
+                                };
+                            }
                         }
                         if let Some(mut error) = completionResponseStream.terminal_failure().or(presentationError) {
                             ChainLogger::error(

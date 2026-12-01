@@ -19,17 +19,19 @@ use serde_json::{json, Value};
 const PROVIDER_CREATE_USAGE: &str =
     "operit2 model provider-create <name> <provider-type-id> <endpoint> [--auth-method <id>]";
 
-struct ModelCommand;
+struct ModelCommand {
+    storage: std::sync::Arc<dyn operit_host_api::RuntimeStorageHost>,
+}
 
 impl ModelCommand {
     /// Returns the model configuration manager.
     fn modelManager(&mut self) -> ModelConfigManager {
-        ModelConfigManager::default()
+        ModelConfigManager::withStorage(self.storage.clone())
     }
 
     /// Returns the functional model binding manager.
     fn functionalManager(&mut self) -> FunctionalConfigManager {
-        FunctionalConfigManager::default()
+        FunctionalConfigManager::withStorage(self.storage.clone())
     }
 }
 
@@ -40,7 +42,11 @@ pub async fn run_model_command(
     output: &mut CoreCommandOutput,
 ) -> Result<(), String> {
     let context = application.hostManager.clone();
-    let mut command = ModelCommand;
+    let storage = context
+        .runtimeStorageHost
+        .clone()
+        .ok_or("Model commands require runtime storage")?;
+    let mut command = ModelCommand { storage };
     if args.is_empty() {
         print_model_usage(output);
         return Ok(());
@@ -57,14 +63,14 @@ pub async fn run_model_command(
             output.setJsonStdout(value);
         }
         "codex-status" if args.len() == 1 => {
-            let status = CodexOAuthService::getInstance().sessionStatus()?;
+            let status = CodexOAuthService::getInstance(&context).sessionStatus()?;
             output.push_stdout_line(
                 serde_json::to_string_pretty(&status).map_err(|error| error.to_string())?,
             );
             output.setJsonStdout(json!(status));
         }
         "codex-logout" if args.len() == 1 => {
-            CodexOAuthService::getInstance().logout()?;
+            CodexOAuthService::getInstance(&context).logout()?;
             output.push_stdout_line("Signed out of ChatGPT Codex");
             output.setJsonStdout(json!({"signedOut": true}));
         }

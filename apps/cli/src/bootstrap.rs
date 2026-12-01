@@ -390,12 +390,21 @@ impl CliStorageConfig {
     }
 
     /// Returns the active identity after validating the persisted selection.
+    ///
+    /// `OPERIT_ACTIVE_IDENTITY` pins the selection to one configured identity,
+    /// so a UI surface can launch a gateway for its own identity without
+    /// rewriting the stored selection.
     #[allow(non_snake_case)]
     fn activeIdentity(&self) -> &CliIdentity {
+        let requested = env::var("OPERIT_ACTIVE_IDENTITY")
+            .ok()
+            .map(|identityId| identityId.trim().to_string())
+            .filter(|identityId| !identityId.is_empty());
+        let identityId = requested.unwrap_or_else(|| self.activeIdentityId.clone());
         self.identities
             .iter()
-            .find(|identity| identity.id == self.activeIdentityId)
-            .expect("active CLI identity must exist")
+            .find(|identity| identity.id == identityId)
+            .unwrap_or_else(|| panic!("requested CLI identity does not exist: {identityId}"))
     }
 
     /// Resolves runtime and workspace roots owned by the active identity.

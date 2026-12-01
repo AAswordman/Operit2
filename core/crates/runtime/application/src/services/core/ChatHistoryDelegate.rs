@@ -159,13 +159,55 @@ pub struct ChatHistoryDelegate {
     pub beforeDestructiveHistoryMutation: Option<Arc<dyn Fn(String) + Send + Sync>>,
     pub afterDestructiveHistoryMutation: Option<fn(String)>,
     pub pendingPersistChatOrderJob: Option<String>,
+    /// Runtime storage host for VFS mounts; `None` keeps the process-default host.
+    pub storageHost: Option<std::sync::Arc<dyn operit_host_api::RuntimeStorageHost>>,
+    /// This runtime's tool handler; scopes plugin hook dispatch to the owning application.
+    pub toolPkgHandler: Option<operit_tools::tools::AIToolHandler::AIToolHandler>,
 }
 
 impl ChatHistoryDelegate {
     /// Creates a chat history delegate for the requested selection mode.
+    ///
+    /// Process-default entry: opens the shared manager through the ambient runtime hosts
+    /// installed by `OperitApplication`. Runtimes that own explicit hosts rebind through
+    /// [`Self::rebindStorage`].
     pub fn new(selectionMode: ChatSelectionMode) -> Self {
-        let chatHistoryManager = ChatHistoryManager::default()
-            .expect("ChatHistoryManager must initialize for ChatHistoryDelegate");
+        Self::withManager(selectionMode, ChatHistoryManager::default()
+            .expect("ChatHistoryManager must initialize for ChatHistoryDelegate"))
+    }
+
+    /// Rebuilds this delegate's history manager and derived flows for explicit hosts.
+    pub fn rebindStorage(
+        &mut self,
+        storageHost: Arc<dyn operit_host_api::RuntimeStorageHost>,
+        sqliteHost: Arc<dyn operit_host_api::RuntimeSqliteHost>,
+    ) -> Result<(), String> {
+        let manager = ChatHistoryManager::getInstanceWithStorage(
+            storageHost.clone(),
+            sqliteHost,
+            operit_store::RuntimeStorePaths::RuntimeStorePaths::default(),
+        )
+        .map_err(|error| error.to_string())?;
+        self.chatHistoryManager = manager;
+        self.chatHistoriesFlow = self
+            .chatHistoryManager
+            .chatHistoriesFlow()
+            .map_err(|error| error.to_string())?;
+        self.chatHistoryListItemsFlow = self.chatHistoriesFlow.map(|histories| {
+            histories
+                .iter()
+                .map(ChatHistoryListItem::fromChatHistory)
+                .collect::<Vec<_>>()
+        });
+        self.storageHost = Some(storageHost);
+        Ok(())
+    }
+
+    /// Creates a chat history delegate around one already opened manager.
+    fn withManager(
+        selectionMode: ChatSelectionMode,
+        chatHistoryManager: ChatHistoryManager,
+    ) -> Self {
         let chatHistoriesFlow = chatHistoryManager
             .chatHistoriesFlow()
             .expect("ChatHistoryManager.chatHistoriesFlow must succeed");
@@ -199,6 +241,8 @@ impl ChatHistoryDelegate {
             beforeDestructiveHistoryMutation: None,
             afterDestructiveHistoryMutation: None,
             pendingPersistChatOrderJob: None,
+            storageHost: None,
+            toolPkgHandler: None,
         };
 
         delegate
@@ -227,6 +271,18 @@ impl ChatHistoryDelegate {
             beforeDestructiveHistoryMutation: self.beforeDestructiveHistoryMutation.clone(),
             afterDestructiveHistoryMutation: self.afterDestructiveHistoryMutation,
             pendingPersistChatOrderJob: self.pendingPersistChatOrderJob.clone(),
+            storageHost: self.storageHost.clone(),
+            toolPkgHandler: self.toolPkgHandler.clone(),
+        }
+    }
+
+    /// Dispatches message persistence hooks through this runtime's own bridge state.
+    ///
+    /// `toolPkgHandler` is bound when the owning core receives its runtime dependencies;
+    /// unbound delegates (freshly constructed, pre-assembly) dispatch nothing.
+    fn dispatchMessagePersisted(&self, chatId: &str, message: &ChatMessage) {
+        if let Some(handler) = &self.toolPkgHandler {
+            ToolPkgChatMessageHookBridge::dispatchMessagePersisted(handler, chatId, message);
         }
     }
 
@@ -540,10 +596,13 @@ impl ChatHistoryDelegate {
 
     #[allow(non_snake_case)]
     fn dispatchChatViewEvent(&self, event: ChatViewEvent, chatId: &str) {
-        ToolPkgChatViewHookBridge::dispatchRegisteredChatViewEvent(
-            event,
-            self.buildChatViewHookParams(chatId),
-        );
+        if let Some(handler) = &self.toolPkgHandler {
+            ToolPkgChatViewHookBridge::dispatchRegisteredChatViewEvent(
+                handler,
+                event,
+                self.buildChatViewHookParams(chatId),
+            );
+        }
     }
 
     #[allow(non_snake_case)]
@@ -1485,7 +1544,7 @@ impl ChatHistoryDelegate {
             .map_err(|error| error.to_string())?;
         self.publishChatConfiguration(&committed.id, configuration);
         for message in initialMessages {
-            ToolPkgChatMessageHookBridge::dispatchMessagePersisted(&committed.id, &message);
+            self.dispatchMessagePersisted(&committed.id, &message);
         }
         if setAsCurrentChat {
             self.openChatRecord(
@@ -1769,7 +1828,7 @@ impl ChatHistoryDelegate {
             .chatHistoryManager
             .loadChatMessageVariant(&chatId, timestamp, selectedVariantIndex)
             .expect("The newly persisted exact variant must be readable");
-        ToolPkgChatMessageHookBridge::dispatchMessagePersisted(&chatId, &persistedVariant);
+        self.dispatchMessagePersisted(&chatId, &persistedVariant);
         if self.currentChatIdFlow.value().as_ref() == Some(&chatId) {
             self.reloadCurrentChatDisplayHistoryWithInvalidatedRevision(
                 chatId.clone(),
@@ -1850,7 +1909,9 @@ impl ChatHistoryDelegate {
         if self.currentChatIdFlow.value().as_deref() == Some(chatId) {
             self.dispatchChatViewEvent(ChatViewEvent::ViewUpdated, chatId);
         }
-        ToolPkgInputMenuToggleBridge::invalidateToggleDefinitions();
+        if let Some(handler) = &self.toolPkgHandler {
+            ToolPkgInputMenuToggleBridge::invalidateToggleDefinitions(handler);
+        }
     }
 
     #[allow(non_snake_case)]
@@ -1887,7 +1948,10 @@ impl ChatHistoryDelegate {
         };
         let (folderPath, mountedName) = match source {
             Some(source) => {
-                let host = operit_store::RuntimeStorageHost::defaultRuntimeStorageHost();
+                let host = self
+                    .storageHost
+                    .clone()
+                    .unwrap_or_else(operit_store::RuntimeStorageHost::defaultRuntimeStorageHost);
                 let mount = operit_vfs::MountRegistry::MountRegistry::withStorage(host)
                     .register(
                         &source.namespace,
@@ -2080,7 +2144,7 @@ impl ChatHistoryDelegate {
             return Ok((true, selected));
         }
         let message = self.chatHistoryManager.addMessage(chatId.into(), message).map_err(|error| error.to_string())?;
-        ToolPkgChatMessageHookBridge::dispatchMessagePersisted(chatId, &message);
+        self.dispatchMessagePersisted(chatId, &message);
         Ok((false, message))
     }
 
@@ -2131,10 +2195,7 @@ impl ChatHistoryDelegate {
             self.chatHistoryManager
                 .updateMessage(targetChatId.clone(), persistedMessage.clone())
                 .expect("ChatHistoryManager.updateMessage must succeed");
-            ToolPkgChatMessageHookBridge::dispatchMessagePersisted(
-                &targetChatId,
-                &persistedMessage,
-            );
+            self.dispatchMessagePersisted(&targetChatId, &persistedMessage);
             self.publishChatMessage(&targetChatId, message);
             ChainLogger::verbose_with_level(
                 MESSAGE_STORE_CHAIN,
@@ -2165,10 +2226,7 @@ impl ChatHistoryDelegate {
             self.chatHistoryManager
                 .updateMessage(targetChatId.clone(), persistedMessage.clone())
                 .expect("ChatHistoryManager.updateMessage must succeed");
-            ToolPkgChatMessageHookBridge::dispatchMessagePersisted(
-                &targetChatId,
-                &persistedMessage,
-            );
+            self.dispatchMessagePersisted(&targetChatId, &persistedMessage);
             self.publishChatMessage(&targetChatId, message);
             ChainLogger::verbose_with_level(
                 MESSAGE_STORE_CHAIN,
@@ -2206,10 +2264,7 @@ impl ChatHistoryDelegate {
             self.chatHistoryManager
                 .updateMessage(targetChatId.clone(), persistedMessage.clone())
                 .expect("ChatHistoryManager.updateMessage must succeed");
-            ToolPkgChatMessageHookBridge::dispatchMessagePersisted(
-                &targetChatId,
-                &persistedMessage,
-            );
+            self.dispatchMessagePersisted(&targetChatId, &persistedMessage);
             ChainLogger::verbose_with_level(
                 MESSAGE_STORE_CHAIN,
                 "message.store.visible.update",
@@ -2236,10 +2291,7 @@ impl ChatHistoryDelegate {
             self.chatHistoryManager
                 .addMessage(targetChatId.clone(), persistedMessage.clone())
                 .expect("ChatHistoryManager.addMessage must succeed");
-            ToolPkgChatMessageHookBridge::dispatchMessagePersisted(
-                &targetChatId,
-                &persistedMessage,
-            );
+            self.dispatchMessagePersisted(&targetChatId, &persistedMessage);
             ChainLogger::verbose(
                 MESSAGE_STORE_CHAIN,
                 "message.store.visible.insert",
@@ -2265,10 +2317,7 @@ impl ChatHistoryDelegate {
             self.chatHistoryManager
                 .updateMessage(targetChatId.clone(), persistedMessage.clone())
                 .expect("ChatHistoryManager.updateMessage must succeed");
-            ToolPkgChatMessageHookBridge::dispatchMessagePersisted(
-                &targetChatId,
-                &persistedMessage,
-            );
+            self.dispatchMessagePersisted(&targetChatId, &persistedMessage);
             ChainLogger::verbose_with_level(
                 MESSAGE_STORE_CHAIN,
                 "message.store.window.update",
@@ -2318,7 +2367,7 @@ impl ChatHistoryDelegate {
             .chatHistoryManager
             .loadChatMessageVariant(chatId, persisted.timestamp, 0)
             .map_err(|error| error.to_string())?;
-        ToolPkgChatMessageHookBridge::dispatchMessagePersisted(chatId, &committed);
+        self.dispatchMessagePersisted(chatId, &committed);
         self.publishChatMessage(chatId, committed.clone());
         Ok(committed)
     }
@@ -2349,7 +2398,7 @@ impl ChatHistoryDelegate {
             .loadChatMessageVariant(&chatId, message.timestamp, 0)
             .map_err(|error| error.to_string())?;
         persistedMessage.contentStream = message.contentStream.clone();
-        ToolPkgChatMessageHookBridge::dispatchMessagePersisted(&chatId, &persistedMessage);
+        self.dispatchMessagePersisted(&chatId, &persistedMessage);
         if self.currentChatIdFlow.value().as_ref() == Some(&chatId) {
             self.upsertCurrentChatMessageInMemory(persistedMessage.clone());
         } else {

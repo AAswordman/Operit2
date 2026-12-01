@@ -21,6 +21,7 @@ const DEFAULT_SYSTEM_TTS_CONFIG_ID: &str = "system_tts_default";
 pub struct TtsConfigManager {
     paths: RuntimeStorePaths,
     dataStore: PreferencesDataStore,
+    storage: std::sync::Arc<dyn operit_host_api::RuntimeStorageHost>,
 }
 
 impl TtsConfigManager {
@@ -36,13 +37,28 @@ impl TtsConfigManager {
     const PREFERENCES_VERSION: u32 = 3;
 
     /// Creates a text-to-speech configuration manager backed by runtime store paths.
+    ///
+    /// Process-default entry: reads the ambient runtime storage host registered by
+    /// `OperitApplication`. Production callers that hold a host pass it to [`Self::newWithStorage`].
     pub fn new(paths: RuntimeStorePaths) -> Self {
+        Self::newWithStorage(
+            paths,
+            operit_store::RuntimeStorageHost::defaultRuntimeStorageHost(),
+        )
+    }
+
+    /// Creates a text-to-speech configuration manager backed by an explicit runtime storage host.
+    pub fn newWithStorage(
+        paths: RuntimeStorePaths,
+        storage: std::sync::Arc<dyn operit_host_api::RuntimeStorageHost>,
+    ) -> Self {
         Self {
             dataStore: Self::preferenceStore(
-                operit_store::RuntimeStorageHost::defaultRuntimeStorageHost(),
+                storage.clone(),
                 operit_store::RuntimeStorageHost::runtimeStoragePath(&paths.tts_configs_preferences_path()),
             ),
             paths,
+            storage,
         }
     }
 
@@ -272,11 +288,9 @@ impl TtsConfigManager {
         providerConfig: &TtsConfig,
     ) -> Result<Vec<AvailableTtsVoice>, String> {
         let platform = LocalPlatformTarget::current()?.platform;
-        let registry = LocalModelRegistryStore::forRuntimeStorage(
-            operit_store::RuntimeStorageHost::defaultRuntimeStorageHost(),
-        )
-        .read()
-        .map_err(|error| error.to_string())?;
+        let registry = LocalModelRegistryStore::forRuntimeStorage(self.storage.clone())
+            .read()
+            .map_err(|error| error.to_string())?;
         let mut voices = Vec::new();
         for installed in registry.installedModels.into_iter().filter(|model| {
             model.manifest.kind == LocalModelKind::TextToSpeech
@@ -957,12 +971,16 @@ mod tests {
     fn full_query_uses_one_snapshot_and_preserves_record_validation() {
         let root = std::env::temp_dir().join(format!("operit-tts-query-{}", Uuid::new_v4()));
         let host = std::sync::Arc::new(operit_host_native_storage::NativeRuntimeStorageHost::new(root.join("runtime"), root.join("workspaces")));
-        let store = PreferencesDataStore::newWithStorage(host, "runtime/tts.json");
+        let store = PreferencesDataStore::newWithStorage(host.clone(), "runtime/tts.json");
         store.edit(|preferences| {
             writeTtsConfig(preferences, &config("b", " second "));
             writeTtsConfig(preferences, &config("a", "first"));
         }).unwrap();
-        let manager = TtsConfigManager { paths: RuntimeStorePaths::default(), dataStore: store };
+        let manager = TtsConfigManager {
+            paths: RuntimeStorePaths::default(),
+            dataStore: store,
+            storage: host,
+        };
         let configs = manager.getAllTtsConfigs().unwrap();
         assert_eq!(configs.iter().map(|config| config.id.as_str()).collect::<Vec<_>>(), vec!["a", "b"]);
         assert_eq!(configs[1].voice, "second");

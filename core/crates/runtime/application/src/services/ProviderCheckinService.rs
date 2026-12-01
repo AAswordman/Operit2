@@ -259,7 +259,13 @@ impl ProviderCheckinService {
             record.outcome,
             ProviderCheckinOutcome::CLAIMED | ProviderCheckinOutcome::DONE
         ) {
-            let _ = ProviderQuotaService::getInstance().probeLocalProviderQuota(providerId.to_string()).await;
+            // Process-default entry: the check-in loop runs inside the first
+            // application runtime registered for this process.
+            let hostManager =
+                crate::core::application::OperitApplication::OperitApplication::hostManager();
+            let _ = ProviderQuotaService::getInstance(&hostManager)
+                .probeLocalProviderQuota(providerId.to_string())
+                .await;
         }
     }
 }

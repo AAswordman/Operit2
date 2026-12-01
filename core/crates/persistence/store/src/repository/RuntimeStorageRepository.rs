@@ -1,5 +1,7 @@
 use crate::RuntimeFileSyncStore::RuntimeFileSyncStore;
 use crate::RuntimeStorageHost::defaultRuntimeStorageHost;
+use operit_host_api::RuntimeStorageHost;
+use std::sync::Arc;
 use base64::engine::general_purpose::STANDARD;
 use base64::Engine;
 use operit_util::stream::ReverseStream::ReverseStream;
@@ -13,18 +15,28 @@ use operit_util::RuntimeStorageLayout::{
 const STORAGE_CHUNK_BYTES: usize = 1024 * 1024;
 const STORAGE_STREAM_MAX_BYTES: usize = 256 * 1024 * 1024;
 
-pub struct RuntimeStorageRepository;
+pub struct RuntimeStorageRepository {
+    storageHost: Arc<dyn RuntimeStorageHost>,
+}
 
 impl RuntimeStorageRepository {
     /// Creates a repository that reads and writes through the runtime storage host.
+    ///
+    /// Process-default entry: resolves the ambient runtime storage host installed by
+    /// `OperitApplication`. Callers that hold an explicit host use [`Self::withStorage`].
     pub fn new() -> Self {
-        Self
+        Self::withStorage(defaultRuntimeStorageHost())
+    }
+
+    /// Creates a repository bound to an explicit runtime storage host.
+    pub fn withStorage(storageHost: Arc<dyn RuntimeStorageHost>) -> Self {
+        Self { storageHost }
     }
 
     #[allow(non_snake_case)]
     /// Reads a UTF-8 text object from runtime storage.
     pub fn readText(&self, path: String) -> Result<Option<String>, String> {
-        let storageHost = defaultRuntimeStorageHost();
+        let storageHost = self.storageHost.clone();
         if !storageHost.exists(&path).map_err(|error| error.message)? {
             return Ok(None);
         }
@@ -39,7 +51,7 @@ impl RuntimeStorageRepository {
     #[allow(non_snake_case)]
     /// Reads a runtime storage object and returns its base64 representation.
     pub fn readBase64(&self, path: String) -> Result<Option<String>, String> {
-        let storageHost = defaultRuntimeStorageHost();
+        let storageHost = self.storageHost.clone();
         if !storageHost.exists(&path).map_err(|error| error.message)? {
             return Ok(None);
         }
@@ -60,7 +72,7 @@ impl RuntimeStorageRepository {
         if offset < 0 || length <= 0 || length > STORAGE_CHUNK_BYTES as i64 {
             return Err("Runtime storage range is outside its chunk bounds".into());
         }
-        let storageHost = defaultRuntimeStorageHost();
+        let storageHost = self.storageHost.clone();
         if !storageHost.exists(&path).map_err(|error| error.message)? {
             return Ok(None);
         }
@@ -99,7 +111,7 @@ impl RuntimeStorageRepository {
         if content.len() != expectedByteLength as usize {
             return Err("Runtime storage stream byte length does not match its declaration".into());
         }
-        let storageHost = defaultRuntimeStorageHost();
+        let storageHost = self.storageHost.clone();
         match ownership {
             RuntimeStorageOwnership::Space => {
                 runtimeFileSyncStore(storageHost).writeBytes(&path, &content)
@@ -113,7 +125,7 @@ impl RuntimeStorageRepository {
     #[allow(non_snake_case)]
     /// Writes UTF-8 text content to runtime storage.
     pub fn writeText(&self, path: String, content: String) -> Result<(), String> {
-        let storageHost = defaultRuntimeStorageHost();
+        let storageHost = self.storageHost.clone();
         match runtimeStorageOwnership(&path)? {
             RuntimeStorageOwnership::Space => {
                 runtimeFileSyncStore(storageHost).writeBytes(&path, content.as_bytes())
@@ -127,7 +139,7 @@ impl RuntimeStorageRepository {
     #[allow(non_snake_case)]
     /// Appends UTF-8 text content to runtime storage.
     pub fn appendText(&self, path: String, content: String) -> Result<(), String> {
-        let storageHost = defaultRuntimeStorageHost();
+        let storageHost = self.storageHost.clone();
         match runtimeStorageOwnership(&path)? {
             RuntimeStorageOwnership::Space => {
                 runtimeFileSyncStore(storageHost).appendBytes(&path, content.as_bytes())
@@ -144,7 +156,7 @@ impl RuntimeStorageRepository {
         let bytes = STANDARD
             .decode(base64Content.as_bytes())
             .map_err(|error| error.to_string())?;
-        let storageHost = defaultRuntimeStorageHost();
+        let storageHost = self.storageHost.clone();
         match runtimeStorageOwnership(&path)? {
             RuntimeStorageOwnership::Space => {
                 runtimeFileSyncStore(storageHost).writeBytes(&path, &bytes)
@@ -157,7 +169,7 @@ impl RuntimeStorageRepository {
 
     /// Deletes one runtime storage object using its registered synchronization scope.
     pub fn delete(&self, path: String) -> Result<(), String> {
-        let storageHost = defaultRuntimeStorageHost();
+        let storageHost = self.storageHost.clone();
         match runtimeStorageOwnership(&path)? {
             RuntimeStorageOwnership::Space => runtimeFileSyncStore(storageHost).delete(&path),
             RuntimeStorageOwnership::CoreNode | RuntimeStorageOwnership::Ephemeral => storageHost

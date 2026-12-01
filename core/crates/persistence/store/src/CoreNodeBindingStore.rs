@@ -117,6 +117,8 @@ impl CoreNodeBindingStore {
     }
 
     /// Opens the Binding store over the configured default runtime storage capability.
+    ///
+    /// Process-default entry: resolves the ambient runtime storage host installed by `OperitApplication::newWithContext`. Callers that hold an explicit host must use the explicit constructor.
     pub fn default() -> Result<Self, String> {
         Self::new(defaultRuntimeStorageHost())
     }

@@ -344,6 +344,7 @@ impl SystemToolPrompts {
     #[allow(non_snake_case)]
     /// Propagates registered tool-policy errors before exposing any prompt to the model.
     pub async fn generateToolsPromptEn(
+        prompt_hooks: &PromptHookRegistry,
         chat_id: Option<String>,
         has_backend_image_recognition: bool,
         chat_model_has_direct_image: bool,
@@ -356,6 +357,7 @@ impl SystemToolPrompts {
         hook_metadata: HashMap<String, Value>,
     ) -> Result<String, String> {
         Self::generateToolsPromptEnForHost(
+            prompt_hooks,
             chat_id,
             has_backend_image_recognition,
             chat_model_has_direct_image,
@@ -374,6 +376,7 @@ impl SystemToolPrompts {
     #[allow(non_snake_case)]
     /// Propagates registered tool-policy errors before exposing any prompt to the model.
     pub async fn generateToolsPromptEnForHost(
+        prompt_hooks: &PromptHookRegistry,
         chat_id: Option<String>,
         has_backend_image_recognition: bool,
         chat_model_has_direct_image: bool,
@@ -397,6 +400,7 @@ impl SystemToolPrompts {
             host_environment,
         );
         compose_tool_prompt(
+            prompt_hooks,
             chat_id,
             true,
             categories,
@@ -409,6 +413,7 @@ impl SystemToolPrompts {
     #[allow(non_snake_case)]
     /// Propagates registered tool-policy errors before exposing any prompt to the model.
     pub async fn generateToolsPromptCn(
+        prompt_hooks: &PromptHookRegistry,
         chat_id: Option<String>,
         has_backend_image_recognition: bool,
         chat_model_has_direct_image: bool,
@@ -421,6 +426,7 @@ impl SystemToolPrompts {
         hook_metadata: HashMap<String, Value>,
     ) -> Result<String, String> {
         Self::generateToolsPromptCnForHost(
+            prompt_hooks,
             chat_id,
             has_backend_image_recognition,
             chat_model_has_direct_image,
@@ -439,6 +445,7 @@ impl SystemToolPrompts {
     #[allow(non_snake_case)]
     /// Propagates registered tool-policy errors before exposing any prompt to the model.
     pub async fn generateToolsPromptCnForHost(
+        prompt_hooks: &PromptHookRegistry,
         chat_id: Option<String>,
         has_backend_image_recognition: bool,
         chat_model_has_direct_image: bool,
@@ -462,6 +469,7 @@ impl SystemToolPrompts {
             host_environment,
         );
         compose_tool_prompt(
+            prompt_hooks,
             chat_id,
             false,
             categories,
@@ -582,6 +590,7 @@ fn applyToolVisibility(
 
 /// Renders only the actual tools retained by registered prompt policy hooks.
 async fn compose_tool_prompt(
+    prompt_hooks: &PromptHookRegistry,
     chat_id: Option<String>,
     use_english: bool,
     categories: Vec<SystemToolPromptCategory>,
@@ -595,48 +604,52 @@ async fn compose_tool_prompt(
     ]);
     metadata.extend(hook_metadata);
 
-    let build_context = PromptHookRegistry::dispatchToolPromptComposeHooks(PromptHookContext {
-        stage: "build_tool_prompt".to_string(),
-        chat_id: chat_id.clone(),
-        function_type: None,
-        prompt_function_type: None,
-        use_english: Some(use_english),
-        raw_input: None,
-        processed_input: None,
-        chat_history: Vec::new(),
-        prepared_history: Vec::new(),
-        system_prompt: None,
-        tool_prompt: None,
-        model_parameters: Vec::new(),
-        available_tools,
-        metadata,
-    })
-    .await?;
-    let before_context = PromptHookRegistry::dispatchToolPromptComposeHooks(PromptHookContext {
-        stage: "before_compose_tool_prompt".to_string(),
-        ..build_context
-    })
-    .await?;
+    let build_context = prompt_hooks
+        .dispatchToolPromptComposeHooks(PromptHookContext {
+            stage: "build_tool_prompt".to_string(),
+            chat_id: chat_id.clone(),
+            function_type: None,
+            prompt_function_type: None,
+            use_english: Some(use_english),
+            raw_input: None,
+            processed_input: None,
+            chat_history: Vec::new(),
+            prepared_history: Vec::new(),
+            system_prompt: None,
+            tool_prompt: None,
+            model_parameters: Vec::new(),
+            available_tools,
+            metadata,
+        })
+        .await?;
+    let before_context = prompt_hooks
+        .dispatchToolPromptComposeHooks(PromptHookContext {
+            stage: "before_compose_tool_prompt".to_string(),
+            ..build_context
+        })
+        .await?;
     let mut prompt = match &before_context.tool_prompt {
         Some(prompt) => prompt.clone(),
         None => renderToolPromptFromAvailableTools(&before_context.available_tools),
     };
-    let filter_context = PromptHookRegistry::dispatchToolPromptComposeHooks(PromptHookContext {
-        stage: "filter_tool_prompt_items".to_string(),
-        tool_prompt: Some(prompt),
-        ..before_context
-    })
-    .await?;
+    let filter_context = prompt_hooks
+        .dispatchToolPromptComposeHooks(PromptHookContext {
+            stage: "filter_tool_prompt_items".to_string(),
+            tool_prompt: Some(prompt),
+            ..before_context
+        })
+        .await?;
     prompt = match &filter_context.tool_prompt {
         Some(prompt) => prompt.clone(),
         None => renderToolPromptFromAvailableTools(&filter_context.available_tools),
     };
-    let after_context = PromptHookRegistry::dispatchToolPromptComposeHooks(PromptHookContext {
-        stage: "after_compose_tool_prompt".to_string(),
-        tool_prompt: Some(prompt),
-        ..filter_context
-    })
-    .await?;
+    let after_context = prompt_hooks
+        .dispatchToolPromptComposeHooks(PromptHookContext {
+            stage: "after_compose_tool_prompt".to_string(),
+            tool_prompt: Some(prompt),
+            ..filter_context
+        })
+        .await?;
     let after_available_tools = after_context.available_tools.clone();
     Ok(match after_context.tool_prompt {
         Some(prompt) => prompt,

@@ -1,19 +1,15 @@
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::Arc;
 
 use serde_json::Value;
 
 use crate::plugins::toolpkg::ToolPkgHookBridgeSupport::ToolPkgBridgeRuntime;
 use operit_plugin_sdk::toolpkg::ToolPkgCommonPluginConstants::TOOLPKG_EVENT_TOOL_LIFECYCLE;
 use operit_plugin_sdk::toolpkg::ToolPkgHooks::ToolPkgToolLifecycleHookRegistration;
-use operit_plugin_sdk::toolpkg::ToolPkgParser::ToolPkgContainerRuntime;
 use operit_tools::tools::packTool::RuntimePackageManager::RuntimePackageManager;
 use operit_tools::tools::AIToolHook::{AIToolHook, AIToolHookDecision};
 use operit_tools::ConversationMarkupManager::ToolResult;
 use operit_tools::ToolExecutionManager::{AITool, ToolExecutionManager, ToolRuntimeContext};
 use operit_util::ChainLogger::{self, PLUGIN_CHAIN};
-
-static TOOL_LIFECYCLE_HOOKS: OnceLock<Mutex<Vec<ToolPkgToolLifecycleHookRegistration>>> =
-    OnceLock::new();
 
 pub struct ToolPkgToolLifecycleBridge;
 
@@ -82,31 +78,13 @@ impl ToolPkgToolLifecycleBridge {
     }
 
     /// Registers tool lifecycle hooks for one application runtime.
+    /// Installs this runtime's lifecycle listener into its own tool handler.
+    ///
+    /// Dispatch iterates the runtime's own committed package containers, so every
+    /// application runtime in the process installs this listener into its own handler.
     pub fn register(runtime: ToolPkgBridgeRuntime) {
         let mut handler = runtime.tool_handler();
         handler.addToolHook(Arc::new(ToolLifecycleBridge { runtime }));
-    }
-
-    /// Synchronizes lifecycle notification registrations with the actual active containers.
-    #[allow(non_snake_case)]
-    pub fn syncToolPkgRegistrations(activeContainers: &[ToolPkgContainerRuntime]) {
-        let hooks = activeContainers
-            .iter()
-            .flat_map(|container| {
-                container.toolLifecycleHooks.iter().map(|hook| {
-                    ToolPkgToolLifecycleHookRegistration {
-                        containerPackageName: container.packageName.clone(),
-                        hookId: hook.id.clone(),
-                        functionName: hook.function.clone(),
-                        functionSource: hook.functionSource.clone(),
-                    }
-                })
-            })
-            .collect::<Vec<_>>();
-        *TOOL_LIFECYCLE_HOOKS
-            .get_or_init(|| Mutex::new(Vec::new()))
-            .lock()
-            .expect("toolpkg tool lifecycle hook mutex poisoned") = hooks;
     }
 }
 
@@ -142,7 +120,7 @@ impl AIToolHook for ToolLifecycleBridge {
                 &manager,
                 executionContext.as_ref(),
             )?;
-            let budget = super::ToolPkgPreHookTimeout::ToolPkgPreHookTimeout::fromPreferences()?;
+            let budget = super::ToolPkgPreHookTimeout::ToolPkgPreHookTimeout::fromPreferences(&manager)?;
             for container in manager.getEnabledToolPkgContainerRuntimes() {
                 let ownerContext = ToolPkgToolLifecycleBridge::executionContextForOwner(
                     &manager, executionContext.as_ref(), &container.packageName,
