@@ -22,6 +22,7 @@ import android.view.MotionEvent;
 import android.view.accessibility.AccessibilityNodeInfo;
 import android.view.accessibility.AccessibilityWindowInfo;
 import java.io.ByteArrayOutputStream;
+import java.lang.reflect.Method;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -617,14 +618,17 @@ final class ShellUiAutomation implements AutoCloseable {
     private JSONObject screenshot(Target target, JSONObject parameters, boolean jpeg) throws Exception {
         Bitmap image;
         if (Build.VERSION.SDK_INT >= 34) {
-            Class<?> capture = Class.forName("android.window.ScreenCapture");
-            Class<?> arguments = Class.forName("android.window.ScreenCapture$CaptureArgs");
-            Class<?> listenerType = Class.forName("android.window.ScreenCapture$ScreenCaptureListener");
+            Method captureDisplay = displayCaptureMethod();
+            Class<?>[] parameterTypes = captureDisplay.getParameterTypes();
+            Class<?> capture = parameterTypes[1].getDeclaringClass();
+            if (capture == null || capture != parameterTypes[2].getDeclaringClass())
+                throw new IllegalStateException("Android display capture types have different owners: " + captureDisplay);
             Object listener = capture.getMethod("createSyncCaptureListener").invoke(null);
+            if (!parameterTypes[2].isInstance(listener))
+                throw new IllegalStateException("Android display capture returned an incompatible listener");
             Object manager = Class.forName("android.view.WindowManagerGlobal").getMethod("getWindowManagerService").invoke(null);
-            Class.forName("android.view.IWindowManager").getMethod("captureDisplay", int.class, arguments, listenerType)
-                    .invoke(manager, target.display, null, listener);
-            Object buffer = Class.forName("android.window.ScreenCapture$SynchronousScreenCaptureListener").getMethod("getBuffer").invoke(listener);
+            captureDisplay.invoke(manager, target.display, null, listener);
+            Object buffer = listener.getClass().getMethod("getBuffer").invoke(listener);
             if (buffer == null) throw new IllegalStateException("Android compositor returned no display screenshot");
             android.hardware.HardwareBuffer hardware = (android.hardware.HardwareBuffer) buffer.getClass().getMethod("getHardwareBuffer").invoke(buffer);
             try {
@@ -657,6 +661,20 @@ final class ShellUiAutomation implements AutoCloseable {
                 } finally { if (scaled != frame) scaled.recycle(); }
             } finally { if (frame != image) frame.recycle(); }
         } finally { image.recycle(); }
+    }
+
+    /** Resolves the capture contract from WindowManager so framework class moves preserve its exact types. */
+    private static Method displayCaptureMethod() throws Exception {
+        Method selected = null;
+        for (Method method : Class.forName("android.view.IWindowManager").getMethods()) {
+            if (!method.getName().equals("captureDisplay")) continue;
+            Class<?>[] types = method.getParameterTypes();
+            if (types.length != 3 || types[0] != int.class || method.getReturnType() != void.class) continue;
+            if (selected != null) throw new IllegalStateException("Android exposes multiple display capture contracts");
+            selected = method;
+        }
+        if (selected == null) throw new NoSuchMethodException("Android WindowManager has no display capture contract");
+        return selected;
     }
 
     /** Captures an exact mirrored display through Android 11-13 compositor layer APIs. */

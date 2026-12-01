@@ -1,0 +1,124 @@
+{
+  "windowId": "2176",
+  "displayId": 0,
+  "packageName": "app.operit.windowsmoke",
+  "activityName": "Operit window device test",
+  "scope": "window",
+  "truncated": false,
+  "uiElements": {
+    "className": "android.widget.FrameLayout",
+    "resourceId": null,
+    "text": null,
+    "contentDesc": null,
+    "bounds": "[0,0][1272,2772]",
+    "isClickable": false,
+    "children": [
+      {
+        "className": "android.widget.LinearLayout",
+        "resourceId": null,
+        "text": null,
+        "contentDesc": null,
+        "bounds": "[0,0][1272,2772]",
+        "isClickable": false,
+        "children": [
+          {
+            "className": "android.widget.FrameLayout",
+            "resourceId": "android:id/content",
+            "text": null,
+            "contentDesc": null,
+            "bounds": "[0,0][1272,2772]",
+            "isClickable": false,
+            "children": [
+              {
+                "className": "android.widget.TextView",
+                "resourceId": null,
+                "text": "Operit native window device test\nREADY\nuid=10380",
+                "contentDesc": null,
+                "bounds": "[0,0][1272,2772]",
+                "isClickable": true,
+                "children": [],
+                "properties": {
+                  "isEnabled": true,
+                  "isFocused": false,
+                  "isFocusable": true,
+                  "isEditable": false,
+                  "isVisible": true,
+                  "isScrollable": false,
+                  "isSelected": false,
+                  "isCheckable": false,
+                  "isChecked": false,
+                  "isPassword": false,
+                  "actions": [
+                    1,
+                    4,
+                    8,
+                    16,
+                    64,
+                    256,
+                    512,
+                    131072,
+                    16908342
+                  ]
+                }
+              }
+            ],
+            "properties": {
+              "isEnabled": true,
+              "isFocused": false,
+              "isFocusable": false,
+              "isEditable": false,
+              "isVisible": true,
+              "isScrollable": false,
+              "isSelected": false,
+              "isCheckable": false,
+              "isChecked": false,
+              "isPassword": false,
+              "actions": [
+                4,
+                8,
+                64,
+                16908342
+              ]
+            }
+          }
+        ],
+        "properties": {
+          "isEnabled": true,
+          "isFocused": false,
+          "isFocusable": false,
+          "isEditable": false,
+          "isVisible": true,
+          "isScrollable": false,
+          "isSelected": false,
+          "isCheckable": false,
+          "isChecked": false,
+          "isPassword": false,
+          "actions": [
+            4,
+            8,
+            64,
+            16908342
+          ]
+        }
+      }
+    ],
+    "properties": {
+      "isEnabled": true,
+      "isFocused": false,
+      "isFocusable": false,
+      "isEditable": false,
+      "isVisible": true,
+      "isScrollable": false,
+      "isSelected": false,
+      "isCheckable": false,
+      "isChecked": false,
+      "isPassword": false,
+      "actions": [
+        4,
+        8,
+        64,
+        16908342
+      ]
+    }
+  }
+}

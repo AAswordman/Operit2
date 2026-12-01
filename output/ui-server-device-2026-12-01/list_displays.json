@@ -1,0 +1,11 @@
+{
+  "displays": [
+    {
+      "displayId": "0",
+      "title": "内置屏幕",
+      "width": 1272,
+      "height": 2772,
+      "isPrimary": true
+    }
+  ]
+}

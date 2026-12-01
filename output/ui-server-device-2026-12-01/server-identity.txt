@@ -1,0 +1,54 @@
+Name:	shell:operit-ui
+Umask:	0022
+State:	S (sleeping)
+Tgid:	22753
+Ngid:	0
+Pid:	22753
+PPid:	22752
+TracerPid:	0
+Uid:	2000	2000	2000	2000
+Gid:	2000	2000	2000	2000
+FDSize:	512
+Groups:	 
+Kthread:	0
+VmPeak:	 8304256 kB
+VmSize:	 8152936 kB
+VmLck:	       0 kB
+VmPin:	       0 kB
+VmHWM:	  221520 kB
+VmRSS:	  221520 kB
+RssAnon:	   56560 kB
+RssFile:	  164112 kB
+RssShmem:	     848 kB
+VmData:	 2249500 kB
+VmStk:	    8192 kB
+VmExe:	       8 kB
+VmLib:	  129168 kB
+VmPTE:	    1060 kB
+VmSwap:	       0 kB
+CoreDumping:	0
+THP_enabled:	1
+untag_mask:	0xffffffffffffff
+Threads:	19
+SigQ:	0/57380
+SigPnd:	0000000000000000
+ShdPnd:	0000000000000000
+SigBlk:	8000000080001204
+SigIgn:	0000000000000000
+SigCgt:	0000106e400084f8
+CapInh:	0000000000000000
+CapPrm:	0000000000000000
+CapEff:	0000000000000000
+CapBnd:	000001ffffffffff
+CapAmb:	0000000000000000
+NoNewPrivs:	0
+Seccomp:	0
+Seccomp_filters:	0
+Speculation_Store_Bypass:	thread vulnerable
+SpeculationIndirectBranch:	unknown
+Cpus_allowed:	ff
+Cpus_allowed_list:	0-7
+Mems_allowed:	1
+Mems_allowed_list:	0
+voluntary_ctxt_switches:	589
+nonvoluntary_ctxt_switches:	16
