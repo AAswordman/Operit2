@@ -49,6 +49,7 @@ dependencies {
     compileOnly("dev.rikka.hidden:stub:4.4.0")
     implementation("dev.rikka.tools.refine:runtime:4.4.0")
     implementation("org.bouncycastle:bcpkix-jdk18on:1.80")
+    implementation("org.conscrypt:conscrypt-android:2.10.0")
     implementation("io.github.vvb2060.ndk:boringssl:20250114")
     implementation("org.lsposed.libcxx:libcxx:27.0.12077973")
 }

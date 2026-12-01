@@ -3,7 +3,9 @@ package app.operit
 import android.content.Context
 import android.os.Build
 import android.os.Process
+import android.system.ErrnoException
 import android.system.Os
+import android.system.OsConstants
 import android.util.Log
 import java.io.File
 
@@ -186,9 +188,34 @@ object AndroidRuntimeAssets {
         }
     }
 
-    private fun createExecutableLink(target: File, link: File) {
-        link.parentFile?.mkdirs()
-        link.delete()
-        Os.symlink(target.absolutePath, link.absolutePath)
+    /** Reuses correct links and replaces stale entries without following or recursively deleting them. */
+    internal fun createExecutableLink(target: File, link: File) {
+        val targetPath = target.absolutePath
+        val linkPath = link.absolutePath
+        val parent = link.absoluteFile.parentFile
+        check(parent != null && (parent.isDirectory || parent.mkdirs())) {
+            "Android runtime executable link parent is unavailable: link=$linkPath target=$targetPath"
+        }
+        try {
+            val existing = try {
+                Os.lstat(linkPath)
+            } catch (error: ErrnoException) {
+                if (error.errno != OsConstants.ENOENT) throw error
+                null
+            }
+            if (existing != null) {
+                if (OsConstants.S_ISLNK(existing.st_mode) && Os.readlink(linkPath) == targetPath) {
+                    return
+                }
+                // remove unlinks files and links, removes empty directories, and rejects nonempty ones.
+                Os.remove(linkPath)
+            }
+            Os.symlink(targetPath, linkPath)
+        } catch (error: ErrnoException) {
+            throw IllegalStateException(
+                "Android runtime executable link failed: link=$linkPath target=$targetPath: ${error.message}",
+                error,
+            )
+        }
     }
 }

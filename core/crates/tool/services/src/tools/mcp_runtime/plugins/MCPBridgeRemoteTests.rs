@@ -170,7 +170,7 @@ fn service() -> RegisteredService {
         args: Vec::new(),
         cwd: None,
         endpoint: Some("https://test.invalid/sse".to_string()),
-        connectionType: Some("sse".to_string()),
+        remoteTransport: Some(RemoteTransport::Sse),
         bearerToken: None,
         headers: BTreeMap::new(),
         description: String::new(),

@@ -41,8 +41,9 @@ test("registered TS input menu reproduces one avatar and two-line character row 
 });
 
 /** Keeps an unbound chat explicit and commits only after the user selects an actual record in the TS dialog. */
-test("unbound TS menu opens a separate role conversation without rebinding its history", async t => {
+for (const selection of [null, "card:missing", "group:missing"]) test("model-only menu can select a role while preserving its original binding: " + selection, async t => {
   const runtime = await selectorEnvironment(t), card = await runtime.api("character.create", { values: { name: "User-selected role" } });
+  if (selection !== null) await runtime.seedBinding("selector-chat", { version: 1, selection });
   const ui = menu(runtime, "selector-chat"); await ui.load(); const tree = ui.render().tree;
   assert.deepEqual(texts(tree), ["当前角色 / 群组", "仅使用模型"]);
   assert.equal(runtime.records.get("selector-chat").extension, null);
@@ -51,7 +52,7 @@ test("unbound TS menu opens a separate role conversation without rebinding its h
   const selector = mountRegisteredSelector(runtime, { requestId: "menu-bind", input: response.actionResult.input }); await selector.load();
   const completion = await selector.dispatch(keyedNode(selector.render().tree, "card:" + card.id).props.onClick);
   assert.deepEqual(plain(completion.actionResult.value), { type: "toolpkg.chat.activate", chatId: "created-chat-1" });
-  assert.equal(await runtime.binding("selector-chat"), null);
+  assert.deepEqual(await runtime.binding("selector-chat"), selection === null ? null : { version: 1, selection });
   assert.equal((await runtime.binding("created-chat-1")).selection, "card:" + card.id);
 });
 

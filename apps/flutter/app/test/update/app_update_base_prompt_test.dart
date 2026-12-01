@@ -13,6 +13,27 @@ import 'package:operit2/ui/theme/OperitTheme.dart';
 import 'package:package_info_plus/package_info_plus.dart';
 
 class _Backend extends AppUpdateBackend {
+  /// Supplies explicit transports for interaction tests.
+  @override
+  Future<List<String>> downloadSources() async => [
+    'direct',
+    'https://ghfast.top/',
+    'https://ghproxy.net/',
+  ];
+
+  /// Records a supported manual transport without performing network requests.
+  @override
+  Future<void> selectSource(String? source) async {}
+
+  /// Resolves the exact full package in this fixture.
+  @override
+  Future<Uri> fullDownloadUrl(
+    AppUpdateRelease release,
+    String? source,
+  ) async => Uri.parse(
+    'https://github.com/AAswordman/Operit2/releases/download/v1.1.0/operit.apk',
+  );
+
   bool fullAvailable = true;
   bool rejectBase = false;
   bool hasUpdate = true;
@@ -307,6 +328,9 @@ void main() {
       await tester.tap(find.text('检查更新'));
       await tester.pumpAndSettle();
       expect(find.byType(AppUpdateDialog), findsOneWidget);
+      expect(controller.phase, AppUpdatePhase.available);
+      await tester.tap(find.text('立即更新'));
+      await tester.pumpAndSettle();
       expect(controller.phase, AppUpdatePhase.awaitingBase);
       Navigator.of(tester.element(find.byType(AppUpdateDialog))).pop();
       await tester.pumpAndSettle();

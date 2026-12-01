@@ -2080,48 +2080,6 @@ impl ChatHistoryDelegate {
         self.updateChatTitle(chatId, newTitle);
     }
 
-    #[allow(non_snake_case)]
-    /// Inserts or replaces an in-memory message in the current chat.
-    pub fn upsertCurrentChatMessageInMemory(&mut self, message: ChatMessage) -> bool {
-        let Some(chatId) = self.currentChatIdFlow.value() else {
-            AppLogger::trace_detail(
-                "ChatFlowTrace",
-                &format!(
-                    "upsert_current.skipped_no_chat {}",
-                    chat_message_trace_summary(&message)
-                ),
-            );
-            return false;
-        };
-        let messageSummary = chat_message_trace_summary(&message);
-        let flow = self.mutableChatMessageFlowForChat(chatId.clone());
-        let mut messages = flow.value();
-        let didUpdate = if let Some(existingIndex) = messages
-            .iter()
-            .position(|existing| existing.timestamp == message.timestamp)
-        {
-            messages[existingIndex] = message;
-            true
-        } else {
-            messages.push(message);
-            messages.sort_by_key(|item| item.timestamp);
-            false
-        };
-        AppLogger::trace_detail(
-            "ChatFlowTrace",
-            &format!(
-                "upsert_current chatId={} action={} count={} streamMessages={} {}",
-                chatId,
-                if didUpdate { "replace" } else { "insert" },
-                messages.len(),
-                chat_flow_stream_count(&messages),
-                messageSummary
-            ),
-        );
-        flow.set_value(messages);
-        didUpdate
-    }
-
     /// Commits once and returns the canonical selected record for runtime-wide publication.
     pub fn commitPreparedAssistantMessageSnapshot(&mut self, chatId: &str, message: ChatMessage) -> Result<(bool, ChatMessage), String> {
         let timestamp = message.timestamp;
@@ -2142,6 +2100,7 @@ impl ChatHistoryDelegate {
         Ok((false, message))
     }
 
+    /// Persists and publishes a message using the same captured chat identity throughout.
     pub fn addMessageToChat(&mut self, message: ChatMessage, chatIdOverride: Option<String>) {
         let Some(targetChatId) = chatIdOverride.or_else(|| self.currentChatIdFlow.value()) else {
             return;
@@ -2168,7 +2127,7 @@ impl ChatHistoryDelegate {
         );
         if message.isVariantPreview {
             if isCurrentChat {
-                self.upsertCurrentChatMessageInMemory(message);
+                self.publishChatMessage(&targetChatId, message);
                 ChainLogger::verbose_with_level(
                     MESSAGE_STORE_CHAIN,
                     "message.store.preview.memory",
@@ -2247,7 +2206,7 @@ impl ChatHistoryDelegate {
         }
 
         let didUpdateVisibleMessage = self
-            .currentChatMessagesSnapshot()
+            .chatMessagesSnapshotForChat(targetChatId.clone())
             .iter()
             .any(|existing| existing.timestamp == message.timestamp);
         let isVisibleNewMessage =
@@ -2334,7 +2293,7 @@ impl ChatHistoryDelegate {
                 ),
             );
         }
-        self.upsertCurrentChatMessageInMemory(message);
+        self.publishChatMessage(&targetChatId, message);
         if isVisibleNewMessage {
             self.emitDisplayWindowState();
         }
@@ -2393,11 +2352,7 @@ impl ChatHistoryDelegate {
             .map_err(|error| error.to_string())?;
         persistedMessage.contentStream = message.contentStream.clone();
         self.dispatchMessagePersisted(&chatId, &persistedMessage);
-        if self.currentChatIdFlow.value().as_ref() == Some(&chatId) {
-            self.upsertCurrentChatMessageInMemory(persistedMessage.clone());
-        } else {
-            self.publishChatMessage(&chatId, persistedMessage.clone());
-        }
+        self.publishChatMessage(&chatId, persistedMessage.clone());
         AppLogger::trace(
             "ChatFlowTrace",
             &format!(

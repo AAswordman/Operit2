@@ -200,7 +200,7 @@ test('shell input preserves exact displays, native hover and physical state with
   assert.doesNotMatch(shell, /dispatchGesture|GestureDescription|extends AccessibilityService|takeScreenshot\(/);
   const nativeTarget = shell.slice(shell.indexOf('private Target target('), shell.indexOf('private Target semanticTarget('));
   assert.match(nativeTarget, /return new Target\(display,/);
-  assert.match(shell, /"captureDisplay", int\.class, arguments, listenerType/);
+  assert.match(shell, /captureDisplay\.invoke\(manager, target\.display, null, listener\)/);
   assert.match(shell, /"mirrorDisplay", int\.class, surfaceType/);
   assert.match(shell, /"captureLayers", surfaceType, Rect\.class, float\.class/);
   assert.match(shell, /node\.isPassword\(\) \? JSONObject\.NULL/);

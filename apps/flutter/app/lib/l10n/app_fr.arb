@@ -3780,5 +3780,16 @@
   "peerRelayDevice": "Découvert via le relais",
   "peerRelayDiscoveryToken": "Jeton du groupe de découverte",
   "peerRelayDiscoveryTokenHint": "Choisissez une valeur. Les appareils ayant la même valeur se découvrent, sans inscription sur le serveur.",
-  "peerRelayDiscoveryTokenInvalid": "Saisissez un jeton de groupe (1 à 256 octets)."
+  "peerRelayDiscoveryTokenInvalid": "Saisissez un jeton de groupe (1 à 256 octets).",
+  "appUpdateDownloadOptions": "Options de téléchargement",
+  "appUpdateDownloadSource": "Source de téléchargement",
+  "appUpdateSourceAutomatic": "Automatique (recommandé)",
+  "appUpdateSourceDirect": "GitHub direct",
+  "appUpdateSourceHelp": "Le choix manuel utilise uniquement cette source. Changer de source relance le téléchargement.",
+  "appUpdateBrowserDownload": "Télécharger le programme complet dans le navigateur",
+  "appUpdateBrowserDirectHelp": "Téléchargez directement depuis GitHub dans votre navigateur, puis installez manuellement.",
+  "appUpdateBrowserSourceHelp": "Téléchargez depuis la source choisie dans votre navigateur, puis installez manuellement.",
+  "appUpdateBrowserOpened": "Téléchargement ouvert dans le navigateur",
+  "appUpdateBrowserOpenedHelp": "Terminez le téléchargement dans votre navigateur, puis ouvrez le programme d’installation. Le téléchargement dans l’application est arrêté ; sa progression dans le navigateur ne s’affiche pas ici.",
+  "appUpdateDownloadInApp": "Télécharger dans l’application"
 }

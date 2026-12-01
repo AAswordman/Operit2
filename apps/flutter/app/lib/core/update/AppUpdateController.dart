@@ -42,6 +42,8 @@ class AppUpdateController extends ChangeNotifier {
   Timer? _preparationTimer;
   bool restartRequired = false;
   String? installMessage;
+  String? downloadSource;
+  bool changingDownloadOptions = false;
   final Set<String> _promptedVersions = <String>{};
   bool _disposed = false;
   bool _cancelRequested = false;
@@ -49,8 +51,74 @@ class AppUpdateController extends ChangeNotifier {
   AppUpdateNetwork _network = AppUpdateNetwork.offline;
   bool _background = false;
   String? _backgroundAttempt;
+  String? _browserDownloadVersion;
 
   bool get visible => release != null;
+
+  /// Loads manual choices from the same catalog used by Core's speed test.
+  Future<List<String>> downloadSources() => _backend.downloadSources();
+
+  /// Waits for cancellation to release Core ownership before changing download routes.
+  Future<void> _stopTransfer() async {
+    if (!busy) return;
+    if (phase != AppUpdatePhase.selectingSource &&
+        phase != AppUpdatePhase.downloading) {
+      throw StateError('The update is processing files; wait for it to finish');
+    }
+    final stopped = Completer<void>();
+
+    /// Resolves only when the entire attempt has handled cancellation.
+    void changed() {
+      if (!busy && !stopped.isCompleted) stopped.complete();
+    }
+
+    addListener(changed);
+    try {
+      _cancelRequested = true;
+      _backgroundAttempt = release?.version;
+      await _backend.cancelDownload();
+      changed();
+      await stopped.future;
+    } finally {
+      removeListener(changed);
+    }
+  }
+
+  /// Restarts an active download on exactly the user's selected source.
+  Future<void> changeDownloadSource(String? source) async {
+    if (changingDownloadOptions || source == downloadSource) return;
+    changingDownloadOptions = true;
+    final resume = busy;
+    _emit();
+    try {
+      await _stopTransfer();
+      await _backend.selectSource(source);
+      downloadSource = source;
+    } finally {
+      changingDownloadOptions = false;
+      _emit();
+    }
+    if (resume) await start();
+  }
+
+  /// Stops the in-app transfer before handing the exact full installer to a browser.
+  Future<Uri> prepareBrowserDownload() async {
+    if (changingDownloadOptions) {
+      throw StateError('Download options are changing');
+    }
+    changingDownloadOptions = true;
+    _emit();
+    try {
+      final url = await _backend.fullDownloadUrl(release!, downloadSource);
+      _backgroundAttempt = release!.version;
+      await _stopTransfer();
+      _browserDownloadVersion = release!.version;
+      return url;
+    } finally {
+      changingDownloadOptions = false;
+      _emit();
+    }
+  }
 
   /// Shares reminder state across sidebar rebuilds for this application session.
   bool get hasUnpromptedUpdate =>
@@ -195,7 +263,9 @@ class AppUpdateController extends ChangeNotifier {
         busy ||
         phase != AppUpdatePhase.available ||
         packageReceipt != null ||
-        _backgroundAttempt == selected.version) {
+        changingDownloadOptions ||
+        _backgroundAttempt == selected.version ||
+        _browserDownloadVersion == selected.version) {
       return;
     }
     _backgroundAttempt = selected.version;
@@ -242,7 +312,13 @@ class AppUpdateController extends ChangeNotifier {
   /// Calculates availability after the update dialog becomes visible.
   Future<void> start() async {
     final selected = release;
-    if (selected == null || busy || phase == AppUpdatePhase.checking) return;
+    if (selected == null ||
+        busy ||
+        changingDownloadOptions ||
+        phase == AppUpdatePhase.checking) {
+      return;
+    }
+    _browserDownloadVersion = null;
     error = null;
     _cancelRequested = false;
     restartRequired = false;

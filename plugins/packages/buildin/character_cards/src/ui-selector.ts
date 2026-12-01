@@ -1,7 +1,7 @@
 import type { ActivePrompt } from "./model";
 import type { PresentationCancel, PresentationComplete, SelectScreen } from "./presentation";
 import { createUiScreenSession, chatIdentity, type UiPresentation, type UiScreenSession, callMainDomain, encodeSelection } from "./ui-contributions";
-import { requireChatSelection } from "./chat-bindings";
+import { resolveChatSelection } from "./chat-bindings";
 import type { ToolPkg as ToolPkgTypes } from "../../../../types/toolpkg";
 import type { ComposeDslContext, ComposeNode } from "../../../../types/compose-dsl";
 import { groupPortrait, renderGroupAvatar, type GroupPortrait } from "./group-avatar";
@@ -48,7 +48,7 @@ export async function readSelectorData(input: SelectorInput): Promise<SelectorDa
     const binding = await callMainDomain("chat.configuration.binding.find", { chatId: input.chatId });
     selected = binding === null ? "model:chat" : binding.selection;
   }
-  if (selected !== null) requireChatSelection(selected, cards, groups);
+  selected = resolveChatSelection(selected, cards, groups);
   const options: SelectorOption[] = [];
   if (input.kind === "card" || input.kind === "all") options.push({ key: "model:chat", token: "model:chat", kind: "model", id: "chat", title: "仅使用模型", description: "不使用角色卡提示词和角色记忆", selection: { Model: { id: "chat" } }, avatar: { type: "model" } });
   if (input.kind === "card" || input.kind === "all") {

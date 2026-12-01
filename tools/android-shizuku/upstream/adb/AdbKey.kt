@@ -1,4 +1,4 @@
-// Modified by Operit: use Kotlin lazy initialization without the manager UI dependency.
+// Modified by Operit: use Kotlin lazy initialization and an app-owned ADB TLS provider.
 package moe.shizuku.manager.adb
 
 import android.annotation.SuppressLint
@@ -14,6 +14,7 @@ import org.bouncycastle.asn1.x500.X500Name
 import org.bouncycastle.asn1.x509.SubjectPublicKeyInfo
 import org.bouncycastle.cert.X509v3CertificateBuilder
 import org.bouncycastle.operator.jcajce.JcaContentSignerBuilder
+import org.conscrypt.Conscrypt
 import java.io.ByteArrayInputStream
 import java.math.BigInteger
 import java.net.Socket
@@ -248,9 +249,10 @@ class AdbKey(private val adbKeyStore: AdbKeyStore, name: String) {
                 }
             }
 
+    /** Uses the bundled provider for ADB TLS and its public key exporter without global registration. */
     @delegate:RequiresApi(Build.VERSION_CODES.R)
     val sslContext: SSLContext by lazy(LazyThreadSafetyMode.NONE) {
-        val sslContext = SSLContext.getInstance("TLSv1.3")
+        val sslContext = SSLContext.getInstance("TLSv1.3", Conscrypt.newProvider())
         sslContext.init(arrayOf(keyManager), arrayOf(trustManager), SecureRandom())
         sslContext
     }

@@ -331,11 +331,23 @@ function renderNativeEntity(ctx: ComposeDslContext, input: NativeEntityInput, li
     // Keep stored sources removable after a tool is renamed, uninstalled or disconnected.
     const options = [...available, ...[...new Set(draft[key])].filter(name => !available.some(option => option.name === name))
       .map(name => ({ name, displayName: name + "（来源已不可用）", description: "" }))];
-    const children = options.filter(option => (option.name + " " + option.displayName + " " + option.description).toLowerCase().includes(state.toolQuery.toLowerCase())).map(option => check("entity-tool-" + key + "-" + option.name, option.displayName, draft[key].includes(option.name), checked => {
+    const visible = options.filter(option => (option.name + " " + option.displayName + " " + option.description).toLowerCase().includes(state.toolQuery.toLowerCase()));
+    const allSelected = visible.length > 0 && visible.every(option => draft[key].includes(option.name));
+    /** Toggles the current search results without changing selections in other tabs. */
+    const toggleAll = (): void => {
+      assertOwner(); const policy = live.current.toolDraft; if (policy === null) return;
+      const selected = new Set(policy[key]);
+      for (const option of visible) { if (allSelected) selected.delete(option.name); else selected.add(option.name); }
+      update({ toolDraft: { ...policy, [key]: [...selected] } });
+    };
+    const children = visible.map(option => check("entity-tool-" + key + "-" + option.name, option.displayName, draft[key].includes(option.name), checked => {
       assertOwner(); const policy = live.current.toolDraft; if (policy !== null) update({ toolDraft: { ...policy, [key]: checked ? [...policy[key], option.name] : policy[key].filter(name => name !== option.name) } });
     }));
     panel = shell("配置允许使用的工具", ctx.UI.Column({ fillMaxSize: true }, [tabs("entity-tool-tabs", names, state.toolTab, toolTab => update({ toolTab })),
-      ctx.UI.Box({ fillMaxWidth: true, paddingHorizontal: 18, paddingTop: 10 }, field("tool-query", "搜索", state.toolQuery, toolQuery => update({ toolQuery }))),
+      ctx.UI.Row({ fillMaxWidth: true, paddingHorizontal: 18, paddingTop: 10, spacing: 8, verticalAlignment: "center" }, [
+        ctx.UI.Box({ weight: 1 }, field("tool-query", "搜索", state.toolQuery, toolQuery => update({ toolQuery }))),
+        ctx.UI.TextButton({ key: "entity-tool-select-all", text: allSelected ? "取消全选" : "全选", enabled: enabled && visible.length > 0, onClick: toggleAll }),
+      ]),
       ctx.UI.Box({ weight: 1, fillMaxWidth: true }, body("entity-tool-list", children)),
     ]), [cancel, standardButton("entity-primary", "确定", () => { assertOwner(); if (live.current.toolDraft !== null) changeCard({ toolAccessConfig: copy(live.current.toolDraft) }); update({ toolDraft: null }); }, true)], 760, 620, true);
   } else if (state.exporting) {

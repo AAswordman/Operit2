@@ -1010,9 +1010,9 @@ pub(crate) fn render_owned_call_dispatch(
     for method in methods {
         let conversion = match method.call_protocol().expect("call protocol") {
             CallProtocol::Unit => "pending.await; Ok(operit_link::CoreValue::Null)".to_string(),
-            CallProtocol::ResultUnit { error_type } => format!("pending.await.map_err(|error| operit_rslink_runtime::core_call_error(error.to_string(), {}(&error)))?; Ok(operit_link::CoreValue::Null)", error_details_converter(error_type, error_types)),
+            CallProtocol::ResultUnit { error_type } => format!("pending.await{}?; Ok(operit_link::CoreValue::Null)", render_call_error_conversion(error_type, error_types)),
             CallProtocol::Value(value_type) => render_core_value_result(value_type, "pending.await"),
-            CallProtocol::ResultValue { value_type, error_type } => render_core_value_result(value_type, &format!("pending.await.map_err(|error| operit_rslink_runtime::core_call_error(error.to_string(), {}(&error)))?", error_details_converter(error_type, error_types))),
+            CallProtocol::ResultValue { value_type, error_type } => render_core_value_result(value_type, &format!("pending.await{}?", render_call_error_conversion(error_type, error_types))),
         };
         output.push_str(&render_cfg_attrs(method));
         output.push_str(&format!("        {:?} => {{\n            let mut __core_args = operit_rslink_runtime::object_args(request.args)?;\n{}            let pending = object.{}({});\n            Ok(Box::pin(async move {{ {} }}))\n        }}\n",
@@ -1053,13 +1053,13 @@ fn render_call_body(
             indent
         ),
         Some(CallProtocol::ResultUnit { error_type }) => format!(
-            "{}{}object.{}({}){}.map_err(|error| operit_rslink_runtime::core_call_error(error.to_string(), {}(&error)))?;\n{}Ok(operit_link::CoreValue::Null)\n",
+            "{}{}object.{}({}){}{}?;\n{}Ok(operit_link::CoreValue::Null)\n",
             args,
             indent,
             method.name,
             call_args,
             await_suffix(method),
-            error_details_converter(error_type, error_types),
+            render_call_error_conversion(error_type, error_types),
             indent
         ),
         Some(CallProtocol::Value(value_type)) => {
@@ -1081,11 +1081,11 @@ fn render_call_body(
             error_type,
         }) => {
             let value = format!(
-                "object.{}({}){}.map_err(|error| operit_rslink_runtime::core_call_error(error.to_string(), {}(&error)))?",
+                "object.{}({}){}{}?",
                 method.name,
                 call_args,
                 await_suffix(method),
-                error_details_converter(error_type, error_types)
+                render_call_error_conversion(error_type, error_types)
             );
             format!(
                 "{}{}{}\n",
@@ -1107,6 +1107,18 @@ fn render_core_value_result(value_type: &str, value: &str) -> String {
     } else {
         format!("operit_rslink_runtime::to_core_value({value})")
     }
+}
+
+/// Preserves native Link failures and wraps only service-specific error types.
+fn render_call_error_conversion(
+    error_type: &str,
+    error_types: &HashMap<String, ErrorTypeDefinition>,
+) -> String {
+    if matches!(error_type, "operit_link::CoreLinkError" | "operit_link::protocol::CoreLinkError") {
+        return String::new();
+    }
+    format!(".map_err(|error| operit_rslink_runtime::core_call_error(error.to_string(), {}(&error)))",
+        error_details_converter(error_type, error_types))
 }
 
 fn error_details_converter(

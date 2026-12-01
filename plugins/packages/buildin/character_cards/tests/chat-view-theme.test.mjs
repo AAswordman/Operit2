@@ -54,15 +54,15 @@ test("new conversation belongs to the opened role instead of the previously sele
   );
 });
 
-/** Leaves background events and unassociated chats unchanged and restores an explicitly bound model selection. */
-test("only opened bound chats synchronize the active selection", async t => {
+/** Leaves background events unchanged and opens unassociated chats in ordinary model mode. */
+test("opened chats synchronize their effective role or model-only selection", async t => {
   const { runtime, settings, first } = await environment(t);
   await runtime.api("activePrompt.setCard", { id: first.id });
   settings.clearCalls();
   await runtime.seedBinding("model-chat", { version: 1, selection: "model:chat" });
   for (const event of ["view_updated", "view_closed"]) await view(runtime, event, "second-chat");
   await view(runtime, "view_opened", "unbound-chat");
-  assert.deepEqual(await runtime.api("activePrompt.get", {}), { CharacterCard: { id: first.id } });
+  assert.deepEqual(plain(await runtime.api("activePrompt.get", {})), { Model: { id: "chat" } });
   await view(runtime, "view_opened", "model-chat");
   assert.deepEqual(plain(await runtime.api("activePrompt.get", {})), { Model: { id: "chat" } });
   assert.deepEqual(settings.calls, []);

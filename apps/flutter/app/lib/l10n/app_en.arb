@@ -4261,5 +4261,16 @@
   "peerRelayDevice": "Discovered through relay",
   "peerRelayDiscoveryToken": "Discovery group token",
   "peerRelayDiscoveryTokenHint": "Choose any value. Devices using the same value discover each other; no server registration is needed.",
-  "peerRelayDiscoveryTokenInvalid": "Enter a discovery group token (1–256 bytes)."
+  "peerRelayDiscoveryTokenInvalid": "Enter a discovery group token (1–256 bytes).",
+  "appUpdateDownloadOptions": "Download options",
+  "appUpdateDownloadSource": "Download source",
+  "appUpdateSourceAutomatic": "Automatic (recommended)",
+  "appUpdateSourceDirect": "GitHub direct",
+  "appUpdateSourceHelp": "A manual choice uses only that source. Switching during a download starts it again.",
+  "appUpdateBrowserDownload": "Download full installer in browser",
+  "appUpdateBrowserDirectHelp": "Download directly from GitHub in your browser, then install manually.",
+  "appUpdateBrowserSourceHelp": "Download from the selected source in your browser, then install manually.",
+  "appUpdateBrowserOpened": "Browser download opened",
+  "appUpdateBrowserOpenedHelp": "Finish downloading in your browser, then open the installer. The in-app download has stopped; browser progress is not shown here.",
+  "appUpdateDownloadInApp": "Download in app"
 }

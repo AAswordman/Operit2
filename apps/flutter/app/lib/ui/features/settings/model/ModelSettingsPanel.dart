@@ -39,80 +39,45 @@ class ModelSettingsPanel extends StatefulWidget {
   ModelSettingsPanelState createState() => ModelSettingsPanelState();
 }
 
-class ModelSettingsPanelState extends State<ModelSettingsPanel> {
+class ModelSettingsPanelState extends State<ModelSettingsPanel>
+    with _ModelSettingsActions<ModelSettingsPanel> {
+  /// Uses the runtime clients configured for this settings panel.
+  @override
+  GeneratedCoreProxyClients get clients => widget.clients;
   Future<ModelSettingsData>? _future;
+  final _settingsSubscriptions = <StreamSubscription<Object?>>[];
 
+  /// Loads settings and observes edits made by independently mounted dialogs.
   @override
   void initState() {
     super.initState();
     _future = load();
+    _settingsSubscriptions.addAll([
+      clients.preferencesFunctionalConfigManager
+          .functionModelBindingFlow()
+          .skip(1)
+          .listen((_) => _reload()),
+      clients.preferencesModelConfigManager
+          .getProviderProfilesFlow()
+          .skip(1)
+          .listen((_) => _reload()),
+    ]);
   }
 
-  /// Loads the complete model settings snapshot from the runtime.
-  Future<ModelSettingsData> load() async {
-    final modelManager = widget.clients.preferencesModelConfigManager;
-    final functionManager = widget.clients.preferencesFunctionalConfigManager;
-    final apiPreferences = widget.clients.preferencesApiPreferences;
-    final chatBinding = await functionManager.getModelBindingForFunction(
-      functionType: core_proxy.FunctionType.chat,
-    );
-    final providers = await modelManager.getProviderProfiles();
-    final summaries = await modelManager.getAllModelSummaries();
-    core_proxy.ResolvedModelConfig? currentConfig;
-    String? unavailableProviderTypeId;
-    var providerAuthMethodUnavailable = false;
-    if (summaries.any(
-      (model) =>
-          model.providerId == chatBinding.providerId &&
-          model.modelId == chatBinding.modelId,
-    )) {
-      try {
-        currentConfig = await modelManager.getResolvedModelConfig(
-          providerId: chatBinding.providerId,
-          modelId: chatBinding.modelId,
-        );
-      } on CoreLinkError catch (error) {
-        // A missing binding or changed ToolPkg definition should still let
-        // users reach settings to repair the profile or switch models.
-        if (error.code != 'COMMAND_ERROR') {
-          rethrow;
-        }
-        const unavailablePrefix = 'dynamic provider is unavailable: ';
-        if (error.message.startsWith(unavailablePrefix)) {
-          unavailableProviderTypeId = error.message.substring(
-            unavailablePrefix.length,
-          );
-        } else if (error.message.startsWith(
-          'invalid provider auth method for ',
-        )) {
-          providerAuthMethodUnavailable = true;
-        } else if (!error.message.startsWith('model not found: ') &&
-            !error.message.startsWith('provider not found: ')) {
-          rethrow;
-        }
-      }
+  /// Stops observing settings when this responsive panel is removed.
+  @override
+  void dispose() {
+    for (final subscription in _settingsSubscriptions) {
+      unawaited(subscription.cancel());
     }
-    final data = ModelSettingsData(
-      providers: providers,
-      summaries: summaries,
-      chatBinding: chatBinding,
-      currentConfig: currentConfig,
-      unavailableProviderTypeId: unavailableProviderTypeId,
-      providerAuthMethodUnavailable: providerAuthMethodUnavailable,
-      functionBindings: await functionManager.functionModelBindingFlow().first,
-      maxImageHistoryUserTurns: await apiPreferences
-          .maxImageHistoryUserTurnsFlow()
-          .first,
-      maxMediaHistoryUserTurns: await apiPreferences
-          .maxMediaHistoryUserTurnsFlow()
-          .first,
-    );
-    return data;
+    super.dispose();
   }
 
   /// Returns the load operation started when the panel was initialized.
   Future<ModelSettingsData> get loadFuture => _future!;
 
+  /// Starts a fresh snapshot while this panel is mounted.
+  @override
   void _reload() {
     if (!mounted) {
       return;
@@ -120,22 +85,6 @@ class ModelSettingsPanelState extends State<ModelSettingsPanel> {
     setState(() {
       _future = load();
     });
-  }
-
-  Future<void> _selectChatModel(String providerId, String modelId) async {
-    final l10n = AppLocalizations.of(context)!;
-    if (modelId.toLowerCase().contains('autoglm')) {
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(content: Text(l10n.settingsModelChatAutoGlmWarning)),
-      );
-      return;
-    }
-    await widget.clients.preferencesFunctionalConfigManager.setModelForFunction(
-      functionType: core_proxy.FunctionType.chat,
-      providerId: providerId,
-      modelId: modelId,
-    );
-    _reload();
   }
 
   Future<void> _selectFunctionModel(
@@ -258,159 +207,6 @@ class ModelSettingsPanelState extends State<ModelSettingsPanel> {
     }
   }
 
-  /// Updates a provider after rejecting names already used by other profiles.
-  /// Saves provider edits while preserving its identity and configured models.
-  Future<void> _editProvider(
-    core_proxy.ProviderProfile provider,
-    List<core_proxy.ProviderProfile> providers,
-  ) async {
-    try {
-      final catalogEntries = await widget.clients.application
-          .getProviderCatalogEntries();
-      if (!mounted) {
-        return;
-      }
-      if (_findProviderCatalogEntry(catalogEntries, provider.providerTypeId) ==
-          null) {
-        final l10n = AppLocalizations.of(context)!;
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(
-            content: Text(
-              l10n.settingsModelProviderUnavailable(provider.providerTypeId),
-            ),
-          ),
-        );
-        await _deleteProvider(provider);
-        return;
-      }
-      final result = await _ProviderEditorDialog.show(
-        context: context,
-        catalogEntries: catalogEntries,
-        occupiedProviderNames: _occupiedProviderNames(providers, provider.id),
-        configuredProviderTypeIds: providers
-            .map((provider) => provider.providerTypeId)
-            .toSet(),
-        clients: widget.clients,
-        provider: provider,
-      );
-      if (!mounted || result == null) {
-        return;
-      }
-      if (result is _ProviderEditDeleteResult) {
-        await _deleteProvider(provider);
-        return;
-      }
-      final saveResult = result as _ProviderEditSaveResult;
-      await widget.clients.preferencesModelConfigManager.updateProviderProfile(
-        provider: core_proxy.ProviderProfile(
-          id: provider.id,
-          name: saveResult.name,
-          providerTypeId: saveResult.providerTypeId,
-          providerType: _apiProviderTypeForId(saveResult.providerTypeId),
-          authMethodId: saveResult.authMethodId,
-          endpoint: saveResult.endpoint,
-          apiKey: saveResult.apiKey,
-          useMultipleApiKeys: saveResult.useMultipleApiKeys,
-          apiKeyPool: saveResult.apiKeyPool,
-          currentKeyIndex: provider.currentKeyIndex,
-          keyRotationMode: provider.keyRotationMode,
-          customHeaders: saveResult.customHeaders,
-          requestLimitPerMinute: saveResult.requestLimitPerMinute,
-          maxConcurrentRequests: saveResult.maxConcurrentRequests,
-          models: provider.models,
-        ),
-      );
-      _reload();
-      await _authorizeProviderAfterSave(provider.id, saveResult);
-    } on CoreLinkError catch (error) {
-      if (!mounted) {
-        return;
-      }
-      await _showProviderConfigError(
-        title: AppLocalizations.of(context)!.settingsModelEditProvider,
-        error: error,
-      );
-    }
-  }
-
-  Future<void> _authorizeProviderAfterSave(
-    String providerId,
-    _ProviderEditSaveResult result,
-  ) async {
-    final kind = result.signInAfterSave;
-    if (kind == null || !mounted) {
-      return;
-    }
-    await showProviderPluginAuthDialog(
-      context: context,
-      clients: widget.clients,
-      providerId: providerId,
-      providerName: result.name,
-      deviceCode: kind == 'device_code',
-    );
-  }
-
-  /// Collects trimmed provider names already taken by other profiles.
-  Set<String> _occupiedProviderNames(
-    List<core_proxy.ProviderProfile> providers,
-    String? currentProviderId,
-  ) {
-    return <String>{
-      for (final provider in providers)
-        if (provider.id != currentProviderId) provider.name.trim(),
-    };
-  }
-
-  /// Shows a provider catalog or profile error.
-  Future<void> _showProviderConfigError({
-    required String title,
-    required CoreLinkError error,
-  }) async {
-    if (!mounted) {
-      return;
-    }
-    await _ProviderConfigErrorDialog.show(
-      context: context,
-      title: title,
-      message: error.message,
-    );
-  }
-
-  Future<void> _deleteProvider(core_proxy.ProviderProfile provider) async {
-    final bindings = await widget.clients.preferencesFunctionalConfigManager
-        .functionModelBindingFlow()
-        .first;
-    final boundFunctions = _boundFunctionTypesForProvider(
-      bindings,
-      provider.id,
-    );
-    if (boundFunctions.isNotEmpty) {
-      if (!mounted) {
-        return;
-      }
-      await _DeleteProviderBlockedDialog.show(
-        context: context,
-        functionTypes: boundFunctions,
-      );
-      return;
-    }
-    if (!mounted) {
-      return;
-    }
-    final confirmed = await _DeleteProviderConfirmDialog.show(
-      context: context,
-      providerName: provider.name,
-      modelCount: provider.models.length,
-    );
-    if (confirmed != true) {
-      return;
-    }
-    await widget.clients.preferencesModelConfigManager.deleteProvider(
-      providerId: provider.id,
-    );
-    _reload();
-  }
-
   /// Opens one provider detail page using the latest loaded snapshot.
   Future<void> _openProviderDetail(core_proxy.ProviderProfile provider) async {
     final data = await _future!;
@@ -421,193 +217,8 @@ class ModelSettingsPanelState extends State<ModelSettingsPanel> {
       context: context,
       providerId: provider.id,
       initialData: data,
-      reload: () {
-        // Keep function mappings in sync with edits saved inside the detail dialog.
-        _reload();
-        return loadFuture;
-      },
-      onSelectModel: _selectChatModel,
-      onSyncModels: _syncProviderModels,
-      onCreateCustomModel: _createCustomProviderModel,
-      onEditProvider: _editOpenedProvider,
-      onDeleteProvider: _deleteProvider,
-      clients: widget.clients,
-      onDeleteModel: _deleteModel,
+      clients: clients,
     );
-  }
-
-  /// Edits a provider from the detail page using the latest provider list.
-  Future<void> _editOpenedProvider(core_proxy.ProviderProfile provider) async {
-    final data = await _future!;
-    await _editProvider(provider, data.providers);
-  }
-
-  /// Adds a provider model from the remote catalog or a user-entered model ID.
-  Future<void> _addProviderModel(core_proxy.ProviderProfile provider) async {
-    final existingModelIds = provider.models.map((model) => model.id).toSet();
-    List<core_proxy.AvailableProviderModel> selectable(
-      List<core_proxy.AvailableProviderModel> models,
-    ) {
-      return models
-          .where((model) => !existingModelIds.contains(model.modelId))
-          .toList(growable: false);
-    }
-
-    final manager = widget.clients.preferencesModelConfigManager;
-    Future<_AvailableModelsReload> loadModels() async {
-      final models = await manager.getAvailableProviderModels(
-        providerId: provider.id,
-      );
-      final status = await manager.getModelCatalogStatus();
-      return _AvailableModelsReload(
-        models: selectable(models),
-        catalogStatus: status,
-      );
-    }
-
-    final selection = await _AvailableModelDialog.show(
-      context: context,
-      initialLoad: loadModels(),
-      providerName: provider.name,
-      onRetryCatalog: () async {
-        final status = await manager.refreshModelCatalog();
-        final models = await manager.getAvailableProviderModels(
-          providerId: provider.id,
-        );
-        return _AvailableModelsReload(
-          models: selectable(models),
-          catalogStatus: status,
-        );
-      },
-    );
-    if (selection == null) {
-      return;
-    }
-    try {
-      switch (selection) {
-        case _AvailableModelsPicked(:final models):
-          for (final model in models) {
-            await widget.clients.preferencesModelConfigManager
-                .addProviderModelFromAvailable(
-                  providerId: provider.id,
-                  model: model,
-                );
-          }
-          _reload();
-        case _AvailableModelCustom():
-          if (!mounted) {
-            return;
-          }
-          await _createCustomProviderModel(provider);
-      }
-    } on CoreLinkError catch (error) {
-      if (!mounted) {
-        return;
-      }
-      _reload();
-      await _AddProviderModelErrorDialog.show(
-        context: context,
-        errorDetails: core_proxy.CoreProxyErrorDetails.fromCoreLinkError(error),
-        providerName: provider.name,
-      );
-    }
-  }
-
-  /// Syncs a provider's model list with its live listing, removing obsolete non-custom models.
-  Future<core_proxy.ProviderModelSyncResult?> _syncProviderModels(
-    core_proxy.ProviderProfile provider,
-  ) async {
-    try {
-      final result = await widget.clients.application.syncProviderModels(
-        providerId: provider.id,
-      );
-      _reload();
-      return result;
-    } on CoreLinkError catch (error) {
-      if (!mounted) {
-        return null;
-      }
-      final l10n = AppLocalizations.of(context)!;
-      final action = await _AddProviderModelErrorDialog.show(
-        context: context,
-        title: l10n.settingsModelSyncModels,
-        errorDetails: core_proxy.CoreProxyErrorDetails.fromCoreLinkError(error),
-        providerName: provider.name,
-        showCustomAction: _providerSupportsCustomModel(provider),
-      );
-      if (action == _AddProviderModelErrorAction.custom && mounted) {
-        await _createCustomProviderModel(provider);
-      }
-      return null;
-    }
-  }
-
-  /// Prompts for and creates a custom provider model with a user-entered model ID.
-  Future<void> _createCustomProviderModel(
-    core_proxy.ProviderProfile provider,
-  ) async {
-    final l10n = AppLocalizations.of(context)!;
-    final modelId = await _TextInputDialog.show(
-      context: context,
-      title: l10n.settingsModelCustomModel,
-      label: l10n.settingsModelModelId,
-      validator: (value) {
-        final normalizedModelId = value!.trim();
-        final isDuplicate = provider.models.any(
-          (model) => model.id == normalizedModelId,
-        );
-        return isDuplicate ? l10n.settingsModelDuplicateModelId : null;
-      },
-    );
-    if (modelId == null) {
-      return;
-    }
-    try {
-      await widget.clients.preferencesModelConfigManager.createProviderModel(
-        providerId: provider.id,
-        modelId: modelId,
-      );
-      _reload();
-    } on CoreLinkError catch (error) {
-      if (!mounted) {
-        return;
-      }
-      await _AddProviderModelErrorDialog.show(
-        context: context,
-        title: l10n.settingsModelCustomModel,
-        errorDetails: core_proxy.CoreProxyErrorDetails.fromCoreLinkError(error),
-        providerName: provider.name,
-      );
-    }
-  }
-
-  Future<void> _deleteModel(
-    core_proxy.ProviderProfile provider,
-    core_proxy.ModelProfile model,
-  ) async {
-    final bindings = await widget.clients.preferencesFunctionalConfigManager
-        .functionModelBindingFlow()
-        .first;
-    final boundFunctions = _boundFunctionTypesForModel(
-      bindings,
-      provider.id,
-      model.id,
-    );
-    if (boundFunctions.isNotEmpty) {
-      if (!mounted) {
-        return;
-      }
-      await _DeleteModelBlockedDialog.show(
-        context: context,
-        functionTypes: boundFunctions,
-      );
-      return;
-    }
-    await widget.clients.preferencesModelConfigManager.deleteModel(
-      providerId: provider.id,
-      modelId: model.id,
-    );
-    _reload();
   }
 
   @override
@@ -684,6 +295,416 @@ class ModelSettingsPanelState extends State<ModelSettingsPanel> {
         );
       },
     );
+  }
+}
+
+/// Runs settings operations in the lifetime of the surface that exposes them.
+mixin _ModelSettingsActions<T extends StatefulWidget> on State<T> {
+  /// Supplies the runtime clients owned by the active settings surface.
+  GeneratedCoreProxyClients get clients;
+
+  /// Refreshes the settings surface after a persisted change.
+  void _reload();
+
+  /// Loads the complete model settings snapshot from the runtime.
+  Future<ModelSettingsData> load() async {
+    final modelManager = clients.preferencesModelConfigManager;
+    final functionManager = clients.preferencesFunctionalConfigManager;
+    final apiPreferences = clients.preferencesApiPreferences;
+    final chatBinding = await functionManager.getModelBindingForFunction(
+      functionType: core_proxy.FunctionType.chat,
+    );
+    final providers = await modelManager.getProviderProfiles();
+    final summaries = await modelManager.getAllModelSummaries();
+    core_proxy.ResolvedModelConfig? currentConfig;
+    String? unavailableProviderTypeId;
+    var providerAuthMethodUnavailable = false;
+    if (summaries.any(
+      (model) =>
+          model.providerId == chatBinding.providerId &&
+          model.modelId == chatBinding.modelId,
+    )) {
+      try {
+        currentConfig = await modelManager.getResolvedModelConfig(
+          providerId: chatBinding.providerId,
+          modelId: chatBinding.modelId,
+        );
+      } on CoreLinkError catch (error) {
+        // A missing binding or changed ToolPkg definition should still let
+        // users reach settings to repair the profile or switch models.
+        if (error.code != 'COMMAND_ERROR') {
+          rethrow;
+        }
+        const unavailablePrefix = 'dynamic provider is unavailable: ';
+        if (error.message.startsWith(unavailablePrefix)) {
+          unavailableProviderTypeId = error.message.substring(
+            unavailablePrefix.length,
+          );
+        } else if (error.message.startsWith(
+          'invalid provider auth method for ',
+        )) {
+          providerAuthMethodUnavailable = true;
+        } else if (!error.message.startsWith('model not found: ') &&
+            !error.message.startsWith('provider not found: ')) {
+          rethrow;
+        }
+      }
+    }
+    final data = ModelSettingsData(
+      providers: providers,
+      summaries: summaries,
+      chatBinding: chatBinding,
+      currentConfig: currentConfig,
+      unavailableProviderTypeId: unavailableProviderTypeId,
+      providerAuthMethodUnavailable: providerAuthMethodUnavailable,
+      functionBindings: await functionManager.functionModelBindingFlow().first,
+      maxImageHistoryUserTurns: await apiPreferences
+          .maxImageHistoryUserTurnsFlow()
+          .first,
+      maxMediaHistoryUserTurns: await apiPreferences
+          .maxMediaHistoryUserTurnsFlow()
+          .first,
+    );
+    return data;
+  }
+
+  /// Selects the global chat model from the active settings surface.
+  Future<void> _selectChatModel(String providerId, String modelId) async {
+    final l10n = AppLocalizations.of(context)!;
+    if (modelId.toLowerCase().contains('autoglm')) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text(l10n.settingsModelChatAutoGlmWarning)),
+      );
+      return;
+    }
+    await clients.preferencesFunctionalConfigManager.setModelForFunction(
+      functionType: core_proxy.FunctionType.chat,
+      providerId: providerId,
+      modelId: modelId,
+    );
+    _reload();
+  }
+
+  /// Saves provider edits while preserving its identity and configured models.
+  Future<void> _editProvider(
+    core_proxy.ProviderProfile provider,
+    List<core_proxy.ProviderProfile> providers,
+  ) async {
+    try {
+      final catalogEntries = await clients.application
+          .getProviderCatalogEntries();
+      if (!mounted) {
+        return;
+      }
+      if (_findProviderCatalogEntry(catalogEntries, provider.providerTypeId) ==
+          null) {
+        final l10n = AppLocalizations.of(context)!;
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text(
+              l10n.settingsModelProviderUnavailable(provider.providerTypeId),
+            ),
+          ),
+        );
+        await _deleteProvider(provider);
+        return;
+      }
+      final result = await _ProviderEditorDialog.show(
+        context: context,
+        catalogEntries: catalogEntries,
+        occupiedProviderNames: _occupiedProviderNames(providers, provider.id),
+        configuredProviderTypeIds: providers
+            .map((provider) => provider.providerTypeId)
+            .toSet(),
+        clients: clients,
+        provider: provider,
+      );
+      if (!mounted || result == null) {
+        return;
+      }
+      if (result is _ProviderEditDeleteResult) {
+        await _deleteProvider(provider);
+        return;
+      }
+      final saveResult = result as _ProviderEditSaveResult;
+      await clients.preferencesModelConfigManager.updateProviderProfile(
+        provider: core_proxy.ProviderProfile(
+          id: provider.id,
+          name: saveResult.name,
+          providerTypeId: saveResult.providerTypeId,
+          providerType: _apiProviderTypeForId(saveResult.providerTypeId),
+          authMethodId: saveResult.authMethodId,
+          endpoint: saveResult.endpoint,
+          apiKey: saveResult.apiKey,
+          useMultipleApiKeys: saveResult.useMultipleApiKeys,
+          apiKeyPool: saveResult.apiKeyPool,
+          currentKeyIndex: provider.currentKeyIndex,
+          keyRotationMode: provider.keyRotationMode,
+          customHeaders: saveResult.customHeaders,
+          requestLimitPerMinute: saveResult.requestLimitPerMinute,
+          maxConcurrentRequests: saveResult.maxConcurrentRequests,
+          models: provider.models,
+        ),
+      );
+      _reload();
+      await _authorizeProviderAfterSave(provider.id, saveResult);
+    } on CoreLinkError catch (error) {
+      if (!mounted) {
+        return;
+      }
+      await _showProviderConfigError(
+        title: AppLocalizations.of(context)!.settingsModelEditProvider,
+        error: error,
+      );
+    }
+  }
+
+  /// Starts the requested authorization flow on the active settings surface.
+  Future<void> _authorizeProviderAfterSave(
+    String providerId,
+    _ProviderEditSaveResult result,
+  ) async {
+    final kind = result.signInAfterSave;
+    if (kind == null || !mounted) {
+      return;
+    }
+    await showProviderPluginAuthDialog(
+      context: context,
+      clients: clients,
+      providerId: providerId,
+      providerName: result.name,
+      deviceCode: kind == 'device_code',
+    );
+  }
+
+  /// Collects trimmed provider names already taken by other profiles.
+  Set<String> _occupiedProviderNames(
+    List<core_proxy.ProviderProfile> providers,
+    String? currentProviderId,
+  ) {
+    return <String>{
+      for (final provider in providers)
+        if (provider.id != currentProviderId) provider.name.trim(),
+    };
+  }
+
+  /// Shows a provider catalog or profile error.
+  Future<void> _showProviderConfigError({
+    required String title,
+    required CoreLinkError error,
+  }) async {
+    if (!mounted) {
+      return;
+    }
+    await _ProviderConfigErrorDialog.show(
+      context: context,
+      title: title,
+      message: error.message,
+    );
+  }
+
+  /// Confirms deletion after checking every function binding.
+  Future<void> _deleteProvider(core_proxy.ProviderProfile provider) async {
+    final bindings = await clients.preferencesFunctionalConfigManager
+        .functionModelBindingFlow()
+        .first;
+    final boundFunctions = _boundFunctionTypesForProvider(
+      bindings,
+      provider.id,
+    );
+    if (boundFunctions.isNotEmpty) {
+      if (!mounted) {
+        return;
+      }
+      await _DeleteProviderBlockedDialog.show(
+        context: context,
+        functionTypes: boundFunctions,
+      );
+      return;
+    }
+    if (!mounted) {
+      return;
+    }
+    final confirmed = await _DeleteProviderConfirmDialog.show(
+      context: context,
+      providerName: provider.name,
+      modelCount: provider.models.length,
+    );
+    if (confirmed != true) {
+      return;
+    }
+    await clients.preferencesModelConfigManager.deleteProvider(
+      providerId: provider.id,
+    );
+    _reload();
+  }
+
+  /// Adds a provider model from the remote catalog or a user-entered model ID.
+  Future<void> _addProviderModel(core_proxy.ProviderProfile provider) async {
+    final existingModelIds = provider.models.map((model) => model.id).toSet();
+    List<core_proxy.AvailableProviderModel> selectable(
+      List<core_proxy.AvailableProviderModel> models,
+    ) {
+      return models
+          .where((model) => !existingModelIds.contains(model.modelId))
+          .toList(growable: false);
+    }
+
+    final manager = clients.preferencesModelConfigManager;
+    Future<_AvailableModelsReload> loadModels() async {
+      final models = await manager.getAvailableProviderModels(
+        providerId: provider.id,
+      );
+      final status = await manager.getModelCatalogStatus();
+      return _AvailableModelsReload(
+        models: selectable(models),
+        catalogStatus: status,
+      );
+    }
+
+    final selection = await _AvailableModelDialog.show(
+      context: context,
+      initialLoad: loadModels(),
+      providerName: provider.name,
+      onRetryCatalog: () async {
+        final status = await manager.refreshModelCatalog();
+        final models = await manager.getAvailableProviderModels(
+          providerId: provider.id,
+        );
+        return _AvailableModelsReload(
+          models: selectable(models),
+          catalogStatus: status,
+        );
+      },
+    );
+    if (selection == null) {
+      return;
+    }
+    try {
+      switch (selection) {
+        case _AvailableModelsPicked(:final models):
+          for (final model in models) {
+            await clients.preferencesModelConfigManager
+                .addProviderModelFromAvailable(
+                  providerId: provider.id,
+                  model: model,
+                );
+          }
+          _reload();
+        case _AvailableModelCustom():
+          if (!mounted) {
+            return;
+          }
+          await _createCustomProviderModel(provider);
+      }
+    } on CoreLinkError catch (error) {
+      if (!mounted) {
+        return;
+      }
+      _reload();
+      await _AddProviderModelErrorDialog.show(
+        context: context,
+        errorDetails: core_proxy.CoreProxyErrorDetails.fromCoreLinkError(error),
+        providerName: provider.name,
+      );
+    }
+  }
+
+  /// Syncs a provider's model list with its live listing, removing obsolete non-custom models.
+  Future<core_proxy.ProviderModelSyncResult?> _syncProviderModels(
+    core_proxy.ProviderProfile provider,
+  ) async {
+    try {
+      final result = await clients.application.syncProviderModels(
+        providerId: provider.id,
+      );
+      return result;
+    } on CoreLinkError catch (error) {
+      if (!mounted) {
+        return null;
+      }
+      final l10n = AppLocalizations.of(context)!;
+      final action = await _AddProviderModelErrorDialog.show(
+        context: context,
+        title: l10n.settingsModelSyncModels,
+        errorDetails: core_proxy.CoreProxyErrorDetails.fromCoreLinkError(error),
+        providerName: provider.name,
+        showCustomAction: _providerSupportsCustomModel(provider),
+      );
+      if (action == _AddProviderModelErrorAction.custom && mounted) {
+        await _createCustomProviderModel(provider);
+      }
+      return null;
+    }
+  }
+
+  /// Prompts for and creates a custom provider model with a user-entered model ID.
+  Future<void> _createCustomProviderModel(
+    core_proxy.ProviderProfile provider,
+  ) async {
+    final l10n = AppLocalizations.of(context)!;
+    final modelId = await _TextInputDialog.show(
+      context: context,
+      title: l10n.settingsModelCustomModel,
+      label: l10n.settingsModelModelId,
+      validator: (value) {
+        final normalizedModelId = value!.trim();
+        final isDuplicate = provider.models.any(
+          (model) => model.id == normalizedModelId,
+        );
+        return isDuplicate ? l10n.settingsModelDuplicateModelId : null;
+      },
+    );
+    if (modelId == null) {
+      return;
+    }
+    try {
+      await clients.preferencesModelConfigManager.createProviderModel(
+        providerId: provider.id,
+        modelId: modelId,
+      );
+      _reload();
+    } on CoreLinkError catch (error) {
+      if (!mounted) {
+        return;
+      }
+      await _AddProviderModelErrorDialog.show(
+        context: context,
+        title: l10n.settingsModelCustomModel,
+        errorDetails: core_proxy.CoreProxyErrorDetails.fromCoreLinkError(error),
+        providerName: provider.name,
+      );
+    }
+  }
+
+  /// Deletes an unbound model and refreshes the active settings surface.
+  Future<void> _deleteModel(
+    core_proxy.ProviderProfile provider,
+    core_proxy.ModelProfile model,
+  ) async {
+    final bindings = await clients.preferencesFunctionalConfigManager
+        .functionModelBindingFlow()
+        .first;
+    final boundFunctions = _boundFunctionTypesForModel(
+      bindings,
+      provider.id,
+      model.id,
+    );
+    if (boundFunctions.isNotEmpty) {
+      if (!mounted) {
+        return;
+      }
+      await _DeleteModelBlockedDialog.show(
+        context: context,
+        functionTypes: boundFunctions,
+      );
+      return;
+    }
+    await clients.preferencesModelConfigManager.deleteModel(
+      providerId: provider.id,
+      modelId: model.id,
+    );
+    _reload();
   }
 }
 
@@ -3382,78 +3403,31 @@ class _ProviderDetailScreen extends StatefulWidget {
   const _ProviderDetailScreen({
     required this.providerId,
     required this.initialData,
-    required this.reload,
-    required this.onSelectModel,
-    required this.onSyncModels,
-    required this.onCreateCustomModel,
-    required this.onEditProvider,
-    required this.onDeleteProvider,
     required this.clients,
-    required this.onDeleteModel,
   });
 
   final String providerId;
   final ModelSettingsData initialData;
-  final Future<ModelSettingsData> Function() reload;
-  final Future<void> Function(String providerId, String modelId) onSelectModel;
-  final Future<core_proxy.ProviderModelSyncResult?> Function(
-    core_proxy.ProviderProfile provider,
-  )
-  onSyncModels;
-  final Future<void> Function(core_proxy.ProviderProfile provider)
-  onCreateCustomModel;
-  final Future<void> Function(core_proxy.ProviderProfile provider)
-  onEditProvider;
-  final Future<void> Function(core_proxy.ProviderProfile provider)
-  onDeleteProvider;
   final GeneratedCoreProxyClients clients;
-  final Future<void> Function(
-    core_proxy.ProviderProfile provider,
-    core_proxy.ModelProfile model,
-  )
-  onDeleteModel;
 
+  /// Opens a detail route whose operations use its own mounted state.
   static Future<void> open({
     required BuildContext context,
     required String providerId,
     required ModelSettingsData initialData,
-    required Future<ModelSettingsData> Function() reload,
-    required Future<void> Function(String providerId, String modelId)
-    onSelectModel,
-    required Future<core_proxy.ProviderModelSyncResult?> Function(
-      core_proxy.ProviderProfile provider,
-    )
-    onSyncModels,
-    required Future<void> Function(core_proxy.ProviderProfile provider)
-    onCreateCustomModel,
-    required Future<void> Function(core_proxy.ProviderProfile provider)
-    onEditProvider,
-    required Future<void> Function(core_proxy.ProviderProfile provider)
-    onDeleteProvider,
     required GeneratedCoreProxyClients clients,
-    required Future<void> Function(
-      core_proxy.ProviderProfile provider,
-      core_proxy.ModelProfile model,
-    )
-    onDeleteModel,
   }) {
     return showDialog<void>(
       context: context,
       builder: (context) => _ProviderDetailScreen(
         providerId: providerId,
         initialData: initialData,
-        reload: reload,
-        onSelectModel: onSelectModel,
-        onSyncModels: onSyncModels,
-        onCreateCustomModel: onCreateCustomModel,
-        onEditProvider: onEditProvider,
-        onDeleteProvider: onDeleteProvider,
         clients: clients,
-        onDeleteModel: onDeleteModel,
       ),
     );
   }
 
+  /// Creates the state that owns the detail route's actions and snapshots.
   @override
   State<_ProviderDetailScreen> createState() => _ProviderDetailScreenState();
 }
@@ -3523,7 +3497,20 @@ class _ModelTestResult {
   final String? note;
 }
 
-class _ProviderDetailScreenState extends State<_ProviderDetailScreen> {
+class _ProviderDetailScreenState extends State<_ProviderDetailScreen>
+    with _ModelSettingsActions<_ProviderDetailScreen> {
+  /// Uses the runtime clients retained by the detail route.
+  @override
+  GeneratedCoreProxyClients get clients => widget.clients;
+
+  /// Reloads provider data after an operation on this detail route.
+  @override
+  void _reload() => unawaited(_refresh());
+
+  /// Edits the provider against the detail route's current snapshot.
+  Future<void> _editOpenedProvider(core_proxy.ProviderProfile provider) =>
+      _editProvider(provider, _data.providers);
+
   /// Maximum number of models tested concurrently in one batch.
   static const int _batchConcurrency = 32;
 
@@ -3592,15 +3579,10 @@ class _ProviderDetailScreenState extends State<_ProviderDetailScreen> {
     return null;
   }
 
-  Future<void> _run(Future<void> Function() action) async {
-    await action();
-    await _refresh();
-  }
-
   Future<void> _refresh() async {
     try {
       await _testsLoaded;
-      final data = await widget.reload();
+      final data = await load();
       if (!mounted) {
         return;
       }
@@ -3664,7 +3646,7 @@ class _ProviderDetailScreenState extends State<_ProviderDetailScreen> {
     });
     core_proxy.ProviderModelSyncResult? result;
     try {
-      result = await widget.onSyncModels(provider);
+      result = await _syncProviderModels(provider);
     } finally {
       if (mounted) {
         setState(() {
@@ -4114,23 +4096,20 @@ class _ProviderDetailScreenState extends State<_ProviderDetailScreen> {
                           tooltip: l10n.settingsModelCustomModel,
                           icon: Icons.add_rounded,
                           primary: true,
-                          onTap: () =>
-                              _run(() => widget.onCreateCustomModel(provider)),
+                          onTap: () => _createCustomProviderModel(provider),
                         ),
                       ],
                       const SizedBox(width: 8),
                       _CapsuleActionButton(
                         label: l10n.edit,
                         tooltip: l10n.settingsModelEditProvider,
-                        onTap: () =>
-                            _run(() => widget.onEditProvider(provider)),
+                        onTap: () => _editOpenedProvider(provider),
                       ),
                       const SizedBox(width: 8),
                       _CapsuleActionButton(
                         label: l10n.delete,
                         tooltip: l10n.settingsModelDeleteProviderConfirmAction,
-                        onTap: () =>
-                            _run(() => widget.onDeleteProvider(provider)),
+                        onTap: () => _deleteProvider(provider),
                       ),
                       const SizedBox(width: 4),
                       IconButton(
@@ -4172,7 +4151,7 @@ class _ProviderDetailScreenState extends State<_ProviderDetailScreen> {
                     onAddCustomModel:
                         _providerSupportsSync(provider) &&
                             _providerSupportsCustomModel(provider)
-                        ? () => _run(() => widget.onCreateCustomModel(provider))
+                        ? () => _createCustomProviderModel(provider)
                         : null,
                     onTestAll: _syncingModels
                         ? null
@@ -4242,11 +4221,8 @@ class _ProviderDetailScreenState extends State<_ProviderDetailScreen> {
                                       OutlinedButton.icon(
                                         onPressed: _syncingModels
                                             ? null
-                                            : () => _run(
-                                                () =>
-                                                    widget.onCreateCustomModel(
-                                                      provider,
-                                                    ),
+                                            : () => _createCustomProviderModel(
+                                                provider,
                                               ),
                                         icon: const Icon(
                                           Icons.add_rounded,
@@ -4267,9 +4243,7 @@ class _ProviderDetailScreenState extends State<_ProviderDetailScreen> {
                           provider: provider,
                           summaries: _data.summaries,
                           chatBinding: _data.chatBinding,
-                          onSelectModel: (providerId, modelId) => _run(
-                            () => widget.onSelectModel(providerId, modelId),
-                          ),
+                          onSelectModel: _selectChatModel,
                           expandedModelId: _expandedModelId,
                           onToggleSettings: _toggleModelSettings,
                           clients: widget.clients,
@@ -4283,7 +4257,7 @@ class _ProviderDetailScreenState extends State<_ProviderDetailScreen> {
                             setState(() {
                               _expandedModelId = null;
                             });
-                            await _run(() => widget.onDeleteModel(p, m));
+                            await _deleteModel(p, m);
                           },
                           onTestModel: _testFromSettings,
                           onModelSettingsSaved: _refresh,

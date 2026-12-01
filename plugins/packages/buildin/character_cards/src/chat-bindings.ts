@@ -27,6 +27,20 @@ export function requireChatSelection(selection: string, cards: Card[], groups: G
   return parsed;
 }
 
+/** Treats absent role associations as model-only without changing their persisted identities. */
+export function resolveChatSelection(selection: string | null, cards: readonly Card[], groups: readonly Group[]): string {
+  if (selection === null) return "model:chat";
+  const parsed = parseChatSelection(selection);
+  if (parsed.kind === "model") return selection;
+  if (!(parsed.kind === "card" ? cards : groups).some(record => record.id === parsed.id)) return "model:chat";
+  if (parsed.kind === "group") {
+    const group = groups.find(record => record.id === parsed.id)!;
+    if (group.members.length === 0 || group.members.some(member => !cards.some(card => card.id === member.characterCardId))) return "model:chat";
+  }
+  requireChatSelection(selection, [...cards], [...groups]);
+  return selection;
+}
+
 /** Serializes the actual current product selection for an explicit new-chat binding. */
 export function selectionForActive(active: ActivePrompt): string {
   if ("Model" in active) return "model:chat";

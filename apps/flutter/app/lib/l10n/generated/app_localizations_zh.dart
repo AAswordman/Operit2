@@ -7701,4 +7701,38 @@ class AppLocalizationsZh extends AppLocalizations {
 
   @override
   String get peerRelayDiscoveryTokenInvalid => '请填写发现组 token（1～256 字节）。';
+
+  @override
+  String get appUpdateDownloadOptions => '下载选项';
+
+  @override
+  String get appUpdateDownloadSource => '下载来源';
+
+  @override
+  String get appUpdateSourceAutomatic => '自动选择（推荐）';
+
+  @override
+  String get appUpdateSourceDirect => 'GitHub 直连';
+
+  @override
+  String get appUpdateSourceHelp => '手动选择后只使用该来源。下载中切换会重新下载。';
+
+  @override
+  String get appUpdateBrowserDownload => '在浏览器中下载完整安装包';
+
+  @override
+  String get appUpdateBrowserDirectHelp => '使用 GitHub 直连，在浏览器中下载并手动安装。';
+
+  @override
+  String get appUpdateBrowserSourceHelp => '使用所选来源，在浏览器中下载并手动安装。';
+
+  @override
+  String get appUpdateBrowserOpened => '已打开浏览器下载';
+
+  @override
+  String get appUpdateBrowserOpenedHelp =>
+      '请在浏览器中完成下载，然后打开安装包进行安装。应用内下载已停止，浏览器中的进度不会显示在这里。';
+
+  @override
+  String get appUpdateDownloadInApp => '改用应用内下载';
 }

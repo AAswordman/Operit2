@@ -23,6 +23,7 @@ class DeviceBridge extends JoinBridge {
   Map<String, Object?>? pairingArgs;
   Completer<Uint8List>? pairingResponse;
   Map<String, Object?>? finishArgs;
+  Completer<Uint8List>? finishResponse;
   List<Map<String, Object?>> peers = [
     {
       'nodeId': 'ios',
@@ -55,6 +56,7 @@ class DeviceBridge extends JoinBridge {
       case 'finishPairing':
         calls.add(request.methodName);
         finishArgs = Map<String, Object?>.from(request.args as Map);
+        if (finishResponse != null) return finishResponse!.future;
         return encodeCoreLink([
           0,
           {
@@ -280,11 +282,27 @@ void main() {
       expect(find.text('完成连接'), findsNothing);
       expect(bridge.calls, isNot(contains('requestDeviceSpaceJoin')));
 
-      pending.completeError(
-        StateError('PAIRING_TIMEOUT: Pairing hello timed out'),
+      pending.complete(
+        encodeCoreLink([
+          1,
+          'PEER_CONNECT_TIMEOUT',
+          'Peer connection timed out',
+          {'address': 'http://192.168.1.2:37195'},
+          null,
+          null,
+        ]),
       );
       await tester.pumpAndSettle();
-      expect(find.textContaining('Pairing hello timed out'), findsOneWidget);
+      final context = tester.element(find.byType(DeviceSpaceDiscoveryPanel));
+      expect(
+        find.text(AppLocalizations.of(context)!.peerPairTimeoutHint),
+        findsOneWidget,
+      );
+      expect(
+        find.text('PEER_CONNECT_TIMEOUT: Peer connection timed out'),
+        findsOneWidget,
+      );
+      expect(find.textContaining('COMMAND_ERROR'), findsNothing);
       expect(find.byType(CircularProgressIndicator), findsNothing);
       expect(
         tester
@@ -302,6 +320,54 @@ void main() {
       await dispose(tester, bridge);
     },
   );
+
+  for (final stage in ['start', 'finish']) {
+    testWidgets('manual address pairing shows timeout guidance during $stage', (
+      tester,
+    ) async {
+      final failure = Completer<Uint8List>()
+        ..complete(
+          encodeCoreLink([
+            1,
+            'PEER_CONNECT_TIMEOUT',
+            'Peer connection timed out',
+            null,
+            null,
+            null,
+          ]),
+        );
+      final bridge = DeviceBridge();
+      if (stage == 'start') {
+        bridge.pairingResponse = failure;
+      } else {
+        bridge.finishResponse = failure;
+      }
+      await mount(tester, bridge);
+      await tester.tap(find.text('添加设备'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('通过地址连接'));
+      await tester.pumpAndSettle();
+      await tester.enterText(
+        find.byType(TextField).first,
+        'http://192.168.1.2:37195',
+      );
+      await tester.tap(find.text('开始连接'));
+      await tester.pumpAndSettle();
+      if (stage == 'finish') {
+        await tester.enterText(find.byType(TextField).last, '123456');
+        await tester.tap(find.text('完成连接'));
+        await tester.pumpAndSettle();
+      }
+      final context = tester.element(find.byType(DeviceSpaceDiscoveryPanel));
+      expect(
+        find.text(AppLocalizations.of(context)!.peerPairTimeoutHint),
+        findsOneWidget,
+      );
+      expect(find.textContaining('COMMAND_ERROR'), findsNothing);
+      expect(bridge.calls, isNot(contains('requestDeviceSpaceJoin')));
+      await dispose(tester, bridge);
+    });
+  }
 
   testWidgets('address entry returns to the redesigned dialog on cancel', (
     tester,

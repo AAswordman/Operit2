@@ -113,6 +113,16 @@ mirrored display and SurfaceControl captureLayers. Compositor buffers and mirror
 handles are released after capture. These are AI still snapshots; the remote
 video pipeline continues using its hardware encoder and Surface transport.
 
+Display capture resolves its argument and listener classes from the running
+IWindowManager method signature. This follows framework class moves such as
+ScreenCapture to ScreenCaptureInternal on Android 17 without hardcoding nested
+class paths. The listener factory must belong to the same capture class, and
+an unavailable or ambiguous contract is reported as an error. On a PLK110 running
+Android 17/API 37, the rebuilt payload returned a 1272x2772 PNG screenshot and a
+720x1569 JPEG snapshot through the production Binder endpoint on 2026-12-01.
+Window listing and the test owner's UI tree also passed. This device check does
+not cover other Android releases or the main application's Root/Shizuku deployment.
+
 Source contracts and parser checks cover this integration. Root/Shizuku startup,
 OEM framework compatibility, text focus and end-to-end latency need validation
 with a newly built payload. No detection or speed guarantee follows from provider

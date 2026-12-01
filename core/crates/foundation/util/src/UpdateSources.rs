@@ -49,6 +49,29 @@ const SAMPLE_BYTES: usize = 64 * 1024;
 const PROBE_TIMEOUT_MS: u64 = 15_000;
 const SAMPLE_COMPLETE: &str = "UPDATE_SOURCE_SAMPLE_COMPLETE";
 
+/// Lists explicit choices from the same catalog used by automatic selection.
+pub fn downloadSources() -> Vec<String> {
+    std::iter::once("direct".to_owned())
+        .chain(MIRRORS.iter().map(|prefix| prefix.to_string()))
+        .collect()
+}
+
+/// Rejects unknown source identifiers instead of accepting arbitrary proxy URLs.
+pub fn validateSource(source: Option<&str>) -> Result<(), String> {
+    match source {
+        None | Some("direct") => Ok(()),
+        Some(prefix) if MIRRORS.contains(&prefix) => Ok(()),
+        Some(_) => Err("Unknown update download source".into()),
+    }
+}
+
+/// Resolves one authenticated asset through an explicitly selected source.
+pub fn selectedUrl(url: &str, name: &str, source: &str) -> Result<String, String> {
+    validateUpdatePackageSource(url, name)?;
+    validateSource(Some(source))?;
+    Ok(if source == "direct" { url.into() } else { format!("{source}{url}") })
+}
+
 /// Derives candidates for a caller-validated public GitHub release asset URL.
 fn sources(url: &str) -> Vec<String> {
     std::iter::once(url.to_string())

@@ -53,6 +53,7 @@ class QrBridge extends DeviceBridge {
     if (request.methodName == 'startPairingFromCode') {
       calls.add(request.methodName);
       pairingArgs = Map<String, Object?>.from(request.args as Map);
+      if (pairingResponse != null) return pairingResponse!.future;
       if (pairingFailure != null) throw StateError(pairingFailure!);
       return encodeCoreLink([
         0,
@@ -454,6 +455,42 @@ void main() {
       await tester.pumpAndSettle();
       expect(bridge.calls, isNot(contains('startPairingFromCode')));
       expect(bridge.calls, isNot(contains('finishPairing')));
+      expect(bridge.calls, isNot(contains('requestDeviceSpaceJoin')));
+      await close(tester, bridge);
+    },
+  );
+
+  testWidgets(
+    'QR pairing timeout displays localized guidance from the native error code',
+    (tester) async {
+      final bridge = QrBridge()
+        ..pairingResponse = (Completer<Uint8List>()
+          ..complete(
+            encodeCoreLink([
+              1,
+              'PAIRING_TIMEOUT',
+              'No address in the connection code could be paired',
+              [
+                [
+                  'http://192.168.1.5:37195',
+                  {
+                    'code': 'PEER_CONNECT_TIMEOUT',
+                    'message': 'Peer connection timed out',
+                  },
+                ],
+              ],
+              null,
+              null,
+            ]),
+          ));
+      await mountDevicePicker(tester, bridge);
+      final context = tester.element(find.byType(DeviceSpaceDiscoveryPanel));
+      expect(
+        find.text(AppLocalizations.of(context)!.peerPairTimeoutHint),
+        findsOneWidget,
+      );
+      expect(find.textContaining('PAIRING_TIMEOUT:'), findsOneWidget);
+      expect(find.textContaining('COMMAND_ERROR'), findsNothing);
       expect(bridge.calls, isNot(contains('requestDeviceSpaceJoin')));
       await close(tester, bridge);
     },

@@ -25,7 +25,7 @@ struct BrowserState {
     records: BTreeMap<ServiceKey, DiscoveredService>,
     callbacks: BTreeMap<u64, DiscoveryCallback>,
     nextId: u64,
-    error: Option<String>,
+    error: Option<HostError>,
     ended: bool,
 }
 
@@ -33,12 +33,18 @@ impl BrowserState {
     /// Preserves daemon failures instead of turning them into empty device lists.
     fn snapshot(&self) -> HostResult<Vec<DiscoveredService>> {
         if let Some(error) = &self.error {
-            return Err(hostError(error));
+            return Err(error.clone());
         }
         if self.ended {
             return Err(hostError("Bonjour browser has stopped"));
         }
         Ok(self.records.values().cloned().collect())
+    }
+
+    /// Starts a new query without replacing the subscriptions that outlive it.
+    fn beginQuery(&mut self) {
+        self.records.clear();
+        self.error = None;
     }
 }
 
@@ -256,11 +262,14 @@ impl Connection {
             }
             return Err(hostError(error));
         }
-        if fd.revents & (8 | 16 | 32) != 0 {
-            return Err(hostError("DNS-SD event descriptor closed"));
-        }
         if fd.revents & 1 != 0 {
             check(unsafe { DNSServiceProcessResult(self.0) })?;
+        }
+        if fd.revents & (8 | 16 | 32) != 0 {
+            return Err(hostError(format!(
+                "DNS-SD event descriptor closed (revents=0x{:x})",
+                fd.revents
+            )));
         }
         Ok(())
     }
@@ -303,6 +312,16 @@ struct Query {
 }
 
 impl Query {
+    /// Clears only the preceding attempt and records initialization failures once.
+    fn start(kind: &CString, state: &Arc<Mutex<BrowserState>>) -> HostResult<Box<Self>> {
+        state.lock().map_err(hostError)?.beginQuery();
+        let result = Self::new(kind, state.clone());
+        if let Err(error) = &result {
+            failed(state, Err(error.clone()));
+        }
+        result
+    }
+
     /// Starts browsing through one shared system connection for all resolutions.
     fn new(kind: &CString, state: Arc<Mutex<BrowserState>>) -> HostResult<Box<Self>> {
         let mut query = Box::new(Self {
@@ -330,7 +349,9 @@ impl Query {
 fn failed(state: &Mutex<BrowserState>, result: HostResult<()>) {
     if let Err(error) = result {
         operit_host_api::tryLogHostConsole(6, "ServiceDiscovery", &error.to_string());
-        state.lock().expect("Bonjour state poisoned").error = Some(error.to_string());
+        let mut state = state.lock().expect("Bonjour state poisoned");
+        state.records.clear();
+        state.error = Some(error);
     }
 }
 
@@ -520,7 +541,6 @@ impl AppleServiceDiscoveryHost {
     fn browser(&self, serviceType: &str, refresh: bool) -> HostResult<Arc<Browser>> {
         let mut browsers = self.browsers.lock().map_err(hostError)?;
         if let Some(browser) = browsers.get(serviceType) {
-            browser.state.lock().map_err(hostError)?.snapshot()?;
             if refresh {
                 browser.worker.refresh()?;
             }
@@ -531,27 +551,44 @@ impl AppleServiceDiscoveryHost {
         let shared = state.clone();
         let worker = Worker::start(move |commands, ready| {
             let result = (|| {
-                let query = Query::new(&kind, shared.clone());
-                let _ = ready.send(query.as_ref().map(|_| ()).map_err(hostError));
-                let mut query = query?;
+                let mut query = Query::start(&kind, &shared).ok();
+                // Readiness belongs to the worker; query failures remain observable in its state.
+                let _ = ready.send(Ok(()));
                 loop {
-                    match commands.try_recv() {
-                        Ok(Command::Stop) | Err(mpsc::TryRecvError::Disconnected) => break,
+                    // A failed query releases its handles and waits without delaying manual refresh or stop.
+                    let wait = if query.is_some() {
+                        Duration::ZERO
+                    } else {
+                        Duration::from_secs(1)
+                    };
+                    match commands.recv_timeout(wait) {
+                        Ok(Command::Stop) | Err(mpsc::RecvTimeoutError::Disconnected) => break,
                         Ok(Command::Refresh(reply)) => {
                             // Drop subordinate callback contexts before creating the replacement query.
-                            drop(query);
-                            shared.lock().map_err(hostError)?.records.clear();
-                            let next = Query::new(&kind, shared.clone());
-                            let _ = reply.send(next.as_ref().map(|_| ()).map_err(hostError));
-                            query = next?;
+                            drop(query.take());
+                            let next = Query::start(&kind, &shared);
+                            let _ = reply.send(next.as_ref().map(|_| ()).map_err(Clone::clone));
+                            query = next.ok();
                         }
-                        Err(mpsc::TryRecvError::Empty) => {}
+                        Err(mpsc::RecvTimeoutError::Timeout) => {
+                            if let Some(current) = &query {
+                                if let Err(error) = current.connection.poll() {
+                                    failed(&shared, Err(error));
+                                }
+                                // Callback errors also retire their query, never the shared browser.
+                                let failed = shared.lock().map_err(hostError)?.error.is_some();
+                                if failed {
+                                    drop(query.take());
+                                }
+                            } else {
+                                query = Query::start(&kind, &shared).ok();
+                            }
+                        }
                     }
-                    query.connection.poll()?;
                 }
                 Ok(())
             })();
-            failed(&shared, result.as_ref().map(|_| ()).map_err(hostError));
+            failed(&shared, result.as_ref().map(|_| ()).map_err(Clone::clone));
             shared.lock().expect("Bonjour state poisoned").ended = true;
             result
         })?;
@@ -679,7 +716,7 @@ impl ServiceDiscoveryHost for AppleServiceDiscoveryHost {
         Ok(records)
     }
 
-    /// Shares one system browser across discovery and availability subscribers.
+    /// Registers listeners independently of query health so they survive initialization failures.
     fn subscribe(
         &self,
         serviceType: &str,
@@ -688,7 +725,7 @@ impl ServiceDiscoveryHost for AppleServiceDiscoveryHost {
         let browser = self.browser(serviceType, false)?;
         let (id, records) = {
             let mut state = browser.state.lock().map_err(hostError)?;
-            let records = state.snapshot()?;
+            let records = state.records.values().cloned().collect::<Vec<_>>();
             let id = state.nextId;
             state.nextId = id
                 .checked_add(1)

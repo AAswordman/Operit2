@@ -314,7 +314,7 @@ async fn sessionAndNegotiatedVersionSurviveIncrementalHandshake() {
         args: Vec::new(),
         cwd: None,
         endpoint: Some("https://test.invalid/mcp".into()),
-        connectionType: Some("streamable-http".into()),
+        remoteTransport: Some(RemoteTransport::StreamableHttp),
         bearerToken: Some("fixture-token".into()),
         headers: BTreeMap::from([("X-Api-Key".into(), "fixture-key".into())]),
         description: String::new(),
@@ -358,6 +358,45 @@ async fn sessionAndNegotiatedVersionSurviveIncrementalHandshake() {
     }
     drop(active);
     assert_eq!(host.cancelled.lock().unwrap().len(), 4);
+}
+
+/// Equivalent aliases preserve a stateless session; invalid replacement never cancels it.
+#[tokio::test]
+async fn stateless_alias_registration_preserves_session_and_failure_state() {
+    let init = ScriptedResponse::response("application/json", "{\"id\":1,\"result\":{\"protocolVersion\":\"2024-11-05\"}}");
+    let mut notification = ScriptedResponse::response("", "");
+    notification.head.as_mut().unwrap().statusCode = 202;
+    let mut noEvents = ScriptedResponse::response("", "");
+    noEvents.head.as_mut().unwrap().statusCode = 405;
+    let tools = ScriptedResponse::response("application/json", "{\"id\":2,\"result\":{\"tools\":[{\"name\":\"echo\"}]}}");
+    let mut failedCall = ScriptedResponse::response("text/plain", "session expired");
+    failedCall.head.as_mut().unwrap().statusCode = 404;
+    let host = ResponseHost::with(vec![init, notification, noEvents, tools, failedCall]);
+    let context = HostManager::default().withHostRuntimeTaskSchedulerHost(testScheduler()).withHttpHost(host.clone());
+    let bridge = MCPBridge::getInstance(&context);
+    let name = uuid::Uuid::new_v4().to_string();
+    let register = |transport: Option<&str>| bridge.registerRemoteMcpService(name.clone(), "https://test.invalid/mcp".into(),
+        transport.map(str::to_owned), None, None, BTreeMap::new());
+    assert_eq!(register(Some("streamable_http"))["success"], true);
+    assert_eq!(bridge.spawnMcpService(&context, &name, Some(1000)).await["success"], true);
+    for alias in [None, Some("http"), Some("streamableHttp"), Some(" httpStream "), Some("streamable-http")] {
+        assert_eq!(register(alias)["success"], true);
+        assert!(bridge.getServiceInfo(&name).unwrap().ready);
+    }
+    assert_eq!(host.requests.lock().unwrap().len(), 4);
+    assert_eq!(register(Some("unknown"))["success"], false);
+    assert!(bridge.getServiceInfo(&name).unwrap().ready);
+    assert_eq!(host.requests.lock().unwrap().len(), 4);
+    for request in host.requests.lock().unwrap().iter() {
+        assert!(!request.headers.iter().any(|(key, _)| key == "mcp-session-id"));
+    }
+    assert_eq!(bridge.callTool(&name, "echo", json!({})).await["success"], false);
+    let failed = bridge.getServiceInfo(&name).unwrap();
+    assert!(!failed.ready);
+    assert!(failed.runtimeState().starts_with("error:"));
+    assert!(failed.lastError.unwrap().contains("404"));
+    bridge.unregisterMcpService(&name);
+    assert_eq!(host.requests.lock().unwrap().len(), 5, "failed tool calls must never be replayed");
 }
 
 /// Receives accepted requests on the already open GET channel without a second POST.

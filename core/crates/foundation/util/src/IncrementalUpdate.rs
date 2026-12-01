@@ -1,6 +1,6 @@
 //! Byte-exact package reconstruction over Host HTTP, VFS and transactional storage.
 use crate::GithubReleaseUtil::{
-    downloadOptionalUpdatePackage, downloadUpdatePackage, ensureDownloadActive, updateHttpRequest,
+    downloadOptionalUpdatePackage, downloadUpdatePackageFromSource, ensureDownloadActive, updateHttpRequest,
     validateDownloadedUpdatePackage, validateUpdatePackageSource, DownloadAttempt,
     FullUpdateProgressEvent, FullUpdateStage, FullUpdateTarget, GithubReleaseUtil, ReleaseInfo,
     UpdatePreparationPhase,
@@ -163,6 +163,7 @@ async fn fetchManifest(
     release: &ReleaseInfo,
     context: &HostManager,
     control: HttpDownloadControl,
+    source: Option<&str>,
 ) -> Result<Option<UpdateManifest>, String> {
     let Some(asset) = &release.updateManifest else {
         return Ok(None);
@@ -180,9 +181,10 @@ async fn fetchManifest(
         return Err("Manifest source does not match selected release".into());
     }
     let expectedHash = githubHash(&asset.digest)?;
-    let sources =
-        crate::UpdateSources::ranked(&asset.url, &asset.name, context, control.clone(), true)
-            .await?;
+    let sources = match source {
+        Some(source) => vec![crate::UpdateSources::selectedUrl(&asset.url, &asset.name, source)?],
+        None => crate::UpdateSources::ranked(&asset.url, &asset.name, context, control.clone(), true).await?,
+    };
     let mut lastError = None;
     for source in sources {
         let result: Result<Option<UpdateManifest>, String> = async {
@@ -816,6 +818,7 @@ pub enum UpdateMode {
 }
 
 pub struct UpdatePlan {
+    pub source: Option<String>,
     pub mode: UpdateMode,
     pub fullAvailable: bool,
     pub incrementalAvailable: bool,
@@ -925,12 +928,24 @@ pub async fn planUpdate(
     context: &HostManager,
     control: HttpDownloadControl,
 ) -> Result<UpdatePlan, String> {
+    planUpdateFromSource(release, currentAsset, context, control, None).await
+}
+
+/// Uses the selected transport for metadata as well as subsequent installer transfers.
+pub async fn planUpdateFromSource(
+    release: ReleaseInfo,
+    currentAsset: String,
+    context: &HostManager,
+    control: HttpDownloadControl,
+    source: Option<String>,
+) -> Result<UpdatePlan, String> {
+    crate::UpdateSources::validateSource(source.as_deref())?;
     validateUpdatePackageSource(&release.downloadUrl, &release.assetName)?;
     ensureDownloadActive(&control)?;
     let manifest = if requiresFullTransfer(&release, context)? {
         None
     } else {
-        fetchManifest(&release, context, control.clone()).await?
+        fetchManifest(&release, context, control.clone(), source.as_deref()).await?
     };
     let currentVersion = chain::currentVersion(&release, &currentAsset)?;
     let prepared = preparedPackage(&release, manifest.as_ref(), context, &control)?.is_some();
@@ -943,11 +958,13 @@ pub async fn planUpdate(
             &currentVersion,
             context,
             control.clone(),
+            source.as_deref(),
         )
         .await?
     };
     let candidates = chain::routes(&packages, &currentVersion, release.fullPackageAvailable)?;
     let mut plan = UpdatePlan {
+        source,
         mode: if release.fullPackageAvailable {
             UpdateMode::Full
         } else {
@@ -1028,6 +1045,7 @@ where
         return Err("UPDATE_UNAVAILABLE".into());
     }
     let UpdatePlan {
+        source,
         release,
         currentAsset,
         manifest,
@@ -1090,6 +1108,7 @@ where
                 context,
                 control.clone(),
                 Some(&patch.sha256),
+                source.as_deref(),
                 move |event| {
                     progress(match event {
                         FullUpdateProgressEvent::DownloadProgress {
@@ -1191,13 +1210,14 @@ where
             .map(githubHash)
             .transpose()?
             .or_else(|| manifest.as_ref().map(|manifest| manifest.sha256.as_str()));
-        downloadUpdatePackage(
+        downloadUpdatePackageFromSource(
             &release.downloadUrl,
             &destination,
             &release.assetName,
             context,
             control.clone(),
             expectedHash,
+            source.as_deref(),
             move |event| progress(event),
         )
         .await?;

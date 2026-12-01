@@ -1,6 +1,6 @@
 import type { CharacterRepository } from "../canonical";
 import type { Card, MemoryChat, MemoryChatListing, MemoryChatMessage, MemoryJobWindow, MemoryRebuild } from "../model";
-import { requireChatSelection } from "../chat-bindings";
+import { parseChatSelection } from "../chat-bindings";
 import type { ChatResourceRoute } from "../api";
 import { readMessageAuthor } from "../chat-storage";
 import { MEMORY_REBUILD_WINDOW_RANGE, assertBoolean, assertInteger, assertMemoryChatMessage, assertObject, assertString, requireId } from "../validation";
@@ -25,8 +25,8 @@ export async function requireChat(chatId: string): Promise<MemoryChat> {
 
 /** Resolves participants solely from the real persisted plugin chat selection. */
 export async function chatParticipants(chatId: string, repository: CharacterRepository): Promise<Card[]> {
-  const binding = await repository.chatBindings.readChatBinding(chatId), cards = await repository.listCharacters(), groups = await repository.listGroups();
-  const selection = requireChatSelection(binding.selection, cards, groups);
+  const binding = await repository.chatBindings.findChatBinding(chatId);
+  const selection = parseChatSelection(binding === null ? "model:chat" : binding.selection);
   if (selection.kind === "model") return [];
   if (selection.kind === "card") return [await repository.getCharacter(selection.id)];
   const group = await repository.getGroup(selection.id);

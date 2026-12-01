@@ -944,6 +944,21 @@ impl OperitApplication {
         async move { manager.download(version, context).await }
     }
 
+    /// Lists supported manual transports, including the original GitHub source.
+    pub fn applicationUpdateSources(&self) -> Vec<String> {
+        operit_util::UpdateSources::downloadSources()
+    }
+
+    /// Applies an explicit source after the previous transfer has stopped.
+    pub fn selectApplicationUpdateSource(&self, source: Option<String>) -> Result<(), String> {
+        self.applicationUpdate.selectSource(source)
+    }
+
+    /// Returns a validated full-package URL for the installed client's target.
+    pub fn applicationUpdateDownloadUrl(&self, version: String, source: Option<String>) -> Result<String, String> {
+        self.applicationUpdate.downloadUrl(version, source)
+    }
+
     /// Calculates full and incremental availability before starting a transfer.
     pub fn planApplicationUpdate(&self, version: String) -> impl std::future::Future<Output = Result<ApplicationUpdatePlan, String>> + 'static {
         let manager = self.applicationUpdate.clone();

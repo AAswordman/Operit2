@@ -21,7 +21,9 @@ mod operit_link {
     }
 }
 mod operit_rslink_runtime {
-    use super::operit_link::CoreLinkError;
+    use super::operit_link::{CoreLinkError, CoreValue};
+    /// Accepts a successful value so generated Result-value dispatch can be compiled.
+    pub fn to_core_value(_: String) -> Result<CoreValue, CoreLinkError> { Ok(CoreValue::Null) }
     /// Rejects malformed arguments before entering a service operation.
     pub fn object_args(args: Option<String>) -> Result<String, CoreLinkError> {
         args.ok_or_else(|| CoreLinkError("invalid arguments".into()))
@@ -68,6 +70,22 @@ impl Subject {
     }
     /// Exercises mixed synchronous dispatch against the same canonical state.
     fn touch(&mut self) { self.captures += 1; }
+    /// Produces a native Link error without implementing Display or a string converter.
+    fn linkFail(&self) -> impl Future<Output = Result<(), operit_link::CoreLinkError>> + 'static {
+        async { Err(operit_link::CoreLinkError("PEER_CONNECT_TIMEOUT: original details".into())) }
+    }
+    /// Exercises native Link errors through synchronous unit dispatch.
+    fn linkFailSync(&self) -> Result<(), operit_link::CoreLinkError> {
+        Err(operit_link::CoreLinkError("PEER_CONNECT_TIMEOUT: original details".into()))
+    }
+    /// Exercises native Link errors through captured value dispatch.
+    fn linkValueFail(&self) -> impl Future<Output = Result<String, operit_link::CoreLinkError>> + 'static {
+        async { Err(operit_link::CoreLinkError("PEER_CONNECT_TIMEOUT: original details".into())) }
+    }
+    /// Exercises native Link errors through synchronous value dispatch.
+    fn linkValueFailSync(&self) -> Result<String, operit_link::CoreLinkError> {
+        Err(operit_link::CoreLinkError("PEER_CONNECT_TIMEOUT: original details".into()))
+    }
 }
 struct NoopWake;
 impl Wake for NoopWake {
@@ -129,4 +147,12 @@ fn invalid_arguments_do_not_mutate_state() {
 fn business_error_is_preserved() {
     let mut pending = Box::pin(invoke(subject(), request("fail")));
     assert_eq!(poll(pending.as_mut()), Poll::Ready(Err(operit_link::CoreLinkError("original failure".into()))));
+}
+/// Native Link failures bypass command wrapping for captured and synchronous calls.
+#[test]
+fn native_link_error_is_preserved() {
+    for method in ["linkFail", "linkFailSync", "linkValueFail", "linkValueFailSync"] {
+        let mut pending = Box::pin(invoke(subject(), request(method)));
+        assert_eq!(poll(pending.as_mut()), Poll::Ready(Err(operit_link::CoreLinkError("PEER_CONNECT_TIMEOUT: original details".into()))));
+    }
 }

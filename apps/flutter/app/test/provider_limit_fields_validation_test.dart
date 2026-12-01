@@ -480,6 +480,8 @@ class _ProviderLimitBridge extends OperitRuntimeBridge {
       case 'maxImageHistoryUserTurnsFlow':
       case 'maxMediaHistoryUserTurnsFlow':
         value = 5;
+      case 'getProviderProfilesFlow':
+        value = [provider.toJson()];
       default:
         throw UnsupportedError(
           'Unexpected Core watch: ${request.propertyName}',

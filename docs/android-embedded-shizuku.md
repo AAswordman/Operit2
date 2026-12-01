@@ -154,3 +154,20 @@ freezer 会操作 Binder 冻结与进程冻结；厂商还可使用独立 freeze
 普通应用直连 shell Unix socket 需要额外 SELinux 权限，因此仍用 Binder 传普通管道 FD。
 
 按用户要求，本轮只读日志和源码审查，没有运行测试、编译、打包或安装新版本。
+
+## 2026-12-01：无线配对与 Debug 内置服务启动验证
+
+- vivo V2055A（Android 14 / API 34）保留数据更新 `app.operit.debug`。
+  ADB TLS 改用内置 Conscrypt 2.10.0 的公开接口后，通过系统配对窗口获取配对码，
+  在应用通知中输入并发送，18:24:44 应用记录 `Pair succeed`，系统设备列表新增 `operit`。
+- 配对期间发现应用进入 vivo 的 `/frozen` cgroup，服务发现回调延迟。
+  通过应用“持续任务”入口允许后台运行后，通知正常发现配对服务并完成交换。
+- 随后无线启动报 `Embedded service did not connect within 15 seconds`。
+  手机原生启动器只允许正式版和模块包名，缺少 `app.operit.debug`；直接执行已安装的
+  Debug 启动器返回 64，未产生服务进程。补齐 Debug 包名后重新构建并覆盖安装。
+- 19:10:06 从应用“通过无线调试启动”卡片点击“启动”成功，界面显示
+  “内置 Shizuku 正在运行”“已授权 · 已启用自动恢复”。`operit_shell` PID 9638
+  实际 UID/GID 均为 2000，SELinux 为 `u:r:shell:s0`，有效 capabilities 为 0，
+  freezer 路径为 `/`。此验证走应用保存的配对身份、ADB 启动器和 Provider/Binder 回传链。
+- Debug 构建通过，相关 Node 检查 8 项通过；复用了现有 Flutter/Rust 产物。
+  正式版因签名不同未覆盖安装；未在本轮验证重启恢复。

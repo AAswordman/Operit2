@@ -82,75 +82,17 @@ impl MCPManager {
     /// Returns a connected bridge client for a registered MCP server.
     #[allow(non_snake_case)]
     pub async fn getOrCreateClient(&self, serverName: &str) -> Option<MCPBridgeClient> {
-        let cached = {
-            self.inner
-                .lock()
-                .expect("mcp manager mutex poisoned")
-                .clientCache
-                .get(serverName)
-                .cloned()
-        };
-        if let Some(client) = cached {
-            if client.ping() {
-                return Some(client);
-            }
-            if client.connect().await {
-                self.inner
-                    .lock()
-                    .expect("mcp manager mutex poisoned")
-                    .connectionFailureReasons
-                    .remove(serverName);
-                return Some(client);
-            }
-            let detail = client.getLastConnectionFailureDetail().unwrap_or_else(|| {
-                "Reconnect attempt failed, but the client did not report a detailed reason."
-                    .to_string()
-            });
-            let mut guard = self.inner.lock().expect("mcp manager mutex poisoned");
-            guard
-                .connectionFailureReasons
-                .insert(serverName.to_string(), detail);
-            guard.clientCache.remove(serverName);
-        }
-
-        let (context, hasConfig) = {
-            let guard = self.inner.lock().expect("mcp manager mutex poisoned");
-            (
-                guard.context.clone(),
-                guard.serverConfigCache.contains_key(serverName),
-            )
-        };
-        if !hasConfig {
-            self.inner
-                .lock()
-                .expect("mcp manager mutex poisoned")
-                .connectionFailureReasons
-                .insert(
-                    serverName.to_string(),
-                    "Server is not registered in MCPManager.".to_string(),
-                );
-            return None;
-        }
-
-        let client = MCPBridgeClient::new(context, serverName.to_string());
+        let client = self.getClientForMetadata(serverName)?;
         if client.connect().await {
             let mut guard = self.inner.lock().expect("mcp manager mutex poisoned");
-            guard
-                .clientCache
-                .insert(serverName.to_string(), client.clone());
+            guard.clientCache.insert(serverName.into(), client.clone());
             guard.connectionFailureReasons.remove(serverName);
             return Some(client);
         }
-        self.inner
-            .lock()
-            .expect("mcp manager mutex poisoned")
-            .connectionFailureReasons
-            .insert(
-                serverName.to_string(),
-                client.getLastConnectionFailureDetail().unwrap_or_else(|| {
-                    "Connection attempt failed, but no detailed reason was reported.".to_string()
-                }),
-            );
+        let mut guard = self.inner.lock().expect("mcp manager mutex poisoned");
+        guard.clientCache.remove(serverName);
+        guard.connectionFailureReasons.insert(serverName.into(), client.getLastConnectionFailureDetail()
+            .unwrap_or_else(|| "MCP connection failed without diagnostics".into()));
         None
     }
 

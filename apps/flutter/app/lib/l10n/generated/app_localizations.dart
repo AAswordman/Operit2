@@ -14117,6 +14117,72 @@ abstract class AppLocalizations {
   /// In en, this message translates to:
   /// **'Enter a discovery group token (1–256 bytes).'**
   String get peerRelayDiscoveryTokenInvalid;
+
+  /// No description provided for @appUpdateDownloadOptions.
+  ///
+  /// In en, this message translates to:
+  /// **'Download options'**
+  String get appUpdateDownloadOptions;
+
+  /// No description provided for @appUpdateDownloadSource.
+  ///
+  /// In en, this message translates to:
+  /// **'Download source'**
+  String get appUpdateDownloadSource;
+
+  /// No description provided for @appUpdateSourceAutomatic.
+  ///
+  /// In en, this message translates to:
+  /// **'Automatic (recommended)'**
+  String get appUpdateSourceAutomatic;
+
+  /// No description provided for @appUpdateSourceDirect.
+  ///
+  /// In en, this message translates to:
+  /// **'GitHub direct'**
+  String get appUpdateSourceDirect;
+
+  /// No description provided for @appUpdateSourceHelp.
+  ///
+  /// In en, this message translates to:
+  /// **'A manual choice uses only that source. Switching during a download starts it again.'**
+  String get appUpdateSourceHelp;
+
+  /// No description provided for @appUpdateBrowserDownload.
+  ///
+  /// In en, this message translates to:
+  /// **'Download full installer in browser'**
+  String get appUpdateBrowserDownload;
+
+  /// No description provided for @appUpdateBrowserDirectHelp.
+  ///
+  /// In en, this message translates to:
+  /// **'Download directly from GitHub in your browser, then install manually.'**
+  String get appUpdateBrowserDirectHelp;
+
+  /// No description provided for @appUpdateBrowserSourceHelp.
+  ///
+  /// In en, this message translates to:
+  /// **'Download from the selected source in your browser, then install manually.'**
+  String get appUpdateBrowserSourceHelp;
+
+  /// No description provided for @appUpdateBrowserOpened.
+  ///
+  /// In en, this message translates to:
+  /// **'Browser download opened'**
+  String get appUpdateBrowserOpened;
+
+  /// No description provided for @appUpdateBrowserOpenedHelp.
+  ///
+  /// In en, this message translates to:
+  /// **'Finish downloading in your browser, then open the installer. The in-app download has stopped; browser progress is not shown here.'**
+  String get appUpdateBrowserOpenedHelp;
+
+  /// No description provided for @appUpdateDownloadInApp.
+  ///
+  /// In en, this message translates to:
+  /// **'Download in app'**
+  String get appUpdateDownloadInApp;
 }
 
 class _AppLocalizationsDelegate

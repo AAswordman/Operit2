@@ -26,8 +26,18 @@ class UpdateBridge extends NativeSidebarBridge {
     calls.add(request);
     final Object? value;
     switch (request.methodName) {
+      case 'applicationUpdateSources':
+        value = ['direct', 'https://ghfast.top/'];
+      case 'selectApplicationUpdateSource':
+        expect(request.args, {'source': 'direct'});
+        value = null;
+      case 'applicationUpdateDownloadUrl':
+        expect(request.args, {'version': '1.1.0', 'source': 'direct'});
+        value =
+            'https://github.com/AAswordman/Operit2/releases/download/v1.1.0/operit.apk';
       case 'checkApplicationUpdate':
         value = {
+          'fullAvailable': true,
           'currentVersion': '1.0.0',
           'version': '1.1.0',
           'releasePageUrl':
@@ -111,6 +121,28 @@ class UpdateBridge extends NativeSidebarBridge {
 
 void main() {
   setUpAll(ClientLogger.initialize);
+  test(
+    'manual sources and external package URLs use the generated Core API',
+    () async {
+      final bridge = UpdateBridge();
+      final backend = CoreAppUpdateBackend(
+        clients: GeneratedCoreProxyClients(bridge),
+      );
+      final release = (await backend.check())!;
+      expect(release.fullAvailable, isTrue);
+      expect(await backend.downloadSources(), [
+        'direct',
+        'https://ghfast.top/',
+      ]);
+      await backend.selectSource('direct');
+      expect(
+        (await backend.fullDownloadUrl(release, 'direct')).path,
+        endsWith('/operit.apk'),
+      );
+      unawaited(bridge.progress.close());
+      await bridge.progress.stream.drain<void>();
+    },
+  );
   test(
     'local preparation progress stays separate from download bytes',
     () async {

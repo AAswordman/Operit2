@@ -234,3 +234,4 @@ apps/flutter/app/ios/Flutter/DebugSigning.local.xcconfig
 apps/flutter/app/web/fonts/
 tools/theme/preview/web/fonts/
 .playwright-mcp
+output
