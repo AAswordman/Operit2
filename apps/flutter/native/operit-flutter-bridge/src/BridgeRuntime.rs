@@ -29,6 +29,11 @@ pub struct OperitFlutterBridge {
     pub(crate) coreApplication: Mutex<Option<CoreApplication>>,
     pub(crate) platform: PlatformBridgeState,
     pub(crate) taskScheduler: Arc<dyn HostRuntimeTaskSchedulerHost>,
+    /// The same client as `localCore` when the bridge attaches to a device
+    /// gateway; identity switches swap the client behind this handle. The
+    /// in-process and wasm runtimes never attach, so it stays empty there.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) gatewayClient: Option<Arc<SwitchingGatewayClient>>,
 }
 
 /// Carries an owned local call across the host scheduler boundary.
@@ -80,6 +85,8 @@ impl OperitFlutterBridge {
             coreApplication: Mutex::new(Some(coreApplication)),
             platform: PlatformBridgeState::new(),
             taskScheduler,
+            #[cfg(not(target_arch = "wasm32"))]
+            gatewayClient: None,
         })
     }
 
@@ -103,14 +110,61 @@ impl OperitFlutterBridge {
             "OperitFlutterBridge",
             "attached to the identity gateway as a control client",
         );
+        let gatewayClient = Arc::new(SwitchingGatewayClient::new(client));
         Ok(Self {
-            localCore: Arc::new(client),
+            localCore: gatewayClient.clone(),
             localCoreProxy: None,
             runtimeStorageHost,
             coreApplication: Mutex::new(None),
             platform: PlatformBridgeState::new(),
             taskScheduler,
+            gatewayClient: Some(gatewayClient),
         })
+    }
+
+    /// Re-points every later request at the identity named by `identity_runtime_root`.
+    ///
+    /// Only the gateway-client runtime supports this: one device socket serves
+    /// every identity and each request carries its own identity id, so the
+    /// switch is a client-side swap while the gateway lazily assembles the
+    /// target identity on its first request. The previously attached identity
+    /// keeps its assembled core inside the gateway.
+    #[cfg(all(
+        unix,
+        not(any(target_os = "android", target_os = "ios", target_env = "ohos"))
+    ))]
+    pub(crate) fn switchGatewayIdentity(
+        &self,
+        identity_runtime_root: &std::path::Path,
+    ) -> Result<String, String> {
+        use operit_host_native_common::GatewayControlClient::{
+            gateway_control_probe, gateway_control_socket_path, GatewayCoreLinkClient,
+        };
+
+        let gatewayClient = self
+            .gatewayClient
+            .as_ref()
+            .ok_or_else(|| "runtime is not attached to a gateway".to_string())?;
+        let identity_id = identity_runtime_root
+            .file_name()
+            .map(|name| name.to_string_lossy().into_owned())
+            .filter(|identity_id| !identity_id.is_empty())
+            .ok_or_else(|| "identity runtime root does not name an identity".to_string())?;
+        let socket_path = gateway_control_socket_path();
+        if !gateway_control_probe(&socket_path, &identity_id) {
+            return Err(format!(
+                "the gateway is not ready for identity {identity_id}; switch again after the gateway recovers"
+            ));
+        }
+        gatewayClient.replace(Arc::new(GatewayCoreLinkClient::new(
+            socket_path,
+            identity_id.clone(),
+        )));
+        operit_util::AppLogger::AppLogger::i(
+            "OperitFlutterBridge",
+            &format!("switched the attached gateway identity to {identity_id}"),
+        );
+        Ok(identity_id)
     }
 
     /// Executes the same local Core request on every frontend transport.
@@ -206,4 +260,79 @@ fn tool_to_permission_payload(tool: &AITool) -> RuntimeHostInteractionToolPermis
 /// Reads the host clock for bridge-owned request identifiers.
 pub(crate) fn current_time_millis_u64() -> u64 {
     operit_host_api::TimeUtils::currentTimeMillisU128().min(u64::MAX as u128) as u64
+}
+
+/// Forwards every dispatch to the currently attached identity's gateway
+/// client, so a live identity switch only swaps the inner handle while
+/// in-flight calls and streams keep the client they were created with.
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) struct SwitchingGatewayClient {
+    current: std::sync::RwLock<
+        Arc<operit_host_native_common::GatewayControlClient::GatewayCoreLinkClient>,
+    >,
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+impl SwitchingGatewayClient {
+    pub(crate) fn new(
+        client: operit_host_native_common::GatewayControlClient::GatewayCoreLinkClient,
+    ) -> Self {
+        Self {
+            current: std::sync::RwLock::new(Arc::new(client)),
+        }
+    }
+
+    /// Swaps every later dispatch to `next`.
+    pub(crate) fn replace(
+        &self,
+        next: Arc<operit_host_native_common::GatewayControlClient::GatewayCoreLinkClient>,
+    ) {
+        *self
+            .current
+            .write()
+            .expect("gateway client lock must not be poisoned") = next;
+    }
+
+    fn currentClient(
+        &self,
+    ) -> Arc<operit_host_native_common::GatewayControlClient::GatewayCoreLinkClient> {
+        self.current
+            .read()
+            .expect("gateway client lock must not be poisoned")
+            .clone()
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+#[async_trait::async_trait(?Send)]
+impl CoreLinkSharedClient for SwitchingGatewayClient {
+    async fn call(&self, request: CoreCallRequest) -> CoreCallResponse {
+        let current = self.currentClient();
+        current.call(request).await
+    }
+
+    #[allow(non_snake_case)]
+    async fn watchSnapshot(
+        &self,
+        request: operit_link::CoreWatchRequest,
+    ) -> Result<operit_link::CoreEvent, operit_link::CoreLinkError> {
+        let current = self.currentClient();
+        current.watchSnapshot(request).await
+    }
+
+    async fn watch(
+        &self,
+        request: operit_link::CoreWatchRequest,
+    ) -> Result<operit_link::CoreEventStream, operit_link::CoreLinkError> {
+        let current = self.currentClient();
+        current.watch(request).await
+    }
+
+    async fn openPush(
+        &self,
+        request: operit_link::CorePushRequest,
+    ) -> Result<Box<dyn operit_link::CoreLinkPushSession>, operit_link::CoreLinkError> {
+        let current = self.currentClient();
+        current.openPush(request).await
+    }
 }

@@ -418,6 +418,79 @@ pub unsafe extern "C" fn operit_flutter_bridge_emit_runtime_event(
     string_to_ptr((*handle).emitRuntimeEvent(eventJson))
 }
 
+/// Re-points the attached gateway client at the identity named by the runtime
+/// root, without restarting the frontend process. Only the desktop
+/// gateway-client runtime supports this; other runtimes return an error so
+/// the caller keeps its restart-based identity switch.
+#[no_mangle]
+#[cfg(all(
+    unix,
+    not(any(target_os = "android", target_os = "ios", target_env = "ohos"))
+))]
+pub unsafe extern "C" fn operit_flutter_bridge_switch_identity(
+    handle: *mut OperitFlutterBridge,
+    runtime_root: *const c_char,
+    workspace_root: *const c_char,
+) -> *mut c_char {
+    if handle.is_null() {
+        return string_to_ptr(
+            serde_json::json!({
+                "ok": false,
+                "error": "runtime bridge is not initialized",
+            })
+            .to_string(),
+        );
+    }
+    let runtime_root = if runtime_root.is_null() {
+        return string_to_ptr(
+            serde_json::json!({
+                "ok": false,
+                "error": "runtime storage root pointer is null",
+            })
+            .to_string(),
+        );
+    } else {
+        match CStr::from_ptr(runtime_root).to_str() {
+            Ok(value) => std::path::PathBuf::from(value),
+            Err(error) => {
+                return string_to_ptr(
+                    serde_json::json!({
+                        "ok": false,
+                        "error": format!("runtime storage root is not valid UTF-8: {error}"),
+                    })
+                    .to_string(),
+                );
+            }
+        }
+    };
+    if workspace_root.is_null() {
+        return string_to_ptr(
+            serde_json::json!({
+                "ok": false,
+                "error": "workspace storage root pointer is null",
+            })
+            .to_string(),
+        );
+    }
+    let result = match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        (*handle).switchGatewayIdentity(&runtime_root)
+    })) {
+        Ok(Ok(identity_id)) => serde_json::json!({
+            "ok": true,
+            "identityId": identity_id,
+        }),
+        Ok(Err(error)) => serde_json::json!({
+            "ok": false,
+            "error": error,
+        }),
+        Err(payload) => serde_json::json!({
+            "ok": false,
+            "error": format!("FATAL_CORE_PANIC: {}", panic_payload_message(payload.as_ref())),
+        }),
+    };
+    string_to_ptr(result.to_string())
+}
+
 #[no_mangle]
 pub unsafe extern "C" fn operit_flutter_bridge_free_string(value: *mut c_char) {
     if !value.is_null() {
