@@ -76,3 +76,30 @@ pub(crate) fn release_host() {
 pub(crate) fn rescue_secret_store(root: &std::path::Path) -> Result<Option<std::sync::Arc<dyn operit_host_api::HostSecretStore>>, String> {
     selected::rescue_secret_store(root)
 }
+
+#[cfg(all(unix, not(any(target_os = "android", target_os = "ios", target_env = "ohos"))))]
+mod desktop_gateway;
+
+/// Attaches Unix desktop frontends to the App-owned identity gateway.
+#[cfg(all(unix, not(any(target_os = "android", target_os = "ios", target_env = "ohos"))))]
+pub(crate) fn start_core(
+    startup: &BridgeStartup,
+    context: HostManager,
+) -> Result<crate::OperitFlutterBridge, String> {
+    let client = desktop_gateway::connect(startup, selected::gateway_executable()?)?;
+    crate::OperitFlutterBridge::start_gateway_client(client, context)
+}
+
+/// Constructs the embedded Core on platforms without desktop gateway attachment.
+#[cfg(not(all(unix, not(any(target_os = "android", target_os = "ios", target_env = "ohos")))))]
+pub(crate) fn start_core(
+    startup: &BridgeStartup,
+    context: HostManager,
+) -> Result<crate::OperitFlutterBridge, String> {
+    let device = selected::startup_device_info(&context, &startup.metadata)?;
+    crate::OperitFlutterBridge::start(
+        operit_proxy_local::LocalCoreProxy::new(
+            operit_runtime::core::application::OperitApplication::OperitApplication::newWithContext(context)),
+        device,
+    )
+}

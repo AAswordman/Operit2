@@ -248,10 +248,9 @@ impl PendingChatQueueStore {
 
 pub struct ChatServiceCore {
     filesystem: Arc<VisualFileSystem>,
-    /// Runtime storage host for preference reads; `None` keeps the process-default host.
-    storageHost: Option<std::sync::Arc<dyn operit_host_api::RuntimeStorageHost>>,
-    /// Runtime SQLite host paired with `storageHost`; `None` keeps the process-default host.
-    sqliteHost: Option<std::sync::Arc<dyn operit_host_api::RuntimeSqliteHost>>,
+    /// Runtime-owned persistence dependencies, fixed before any delegate is constructed.
+    storageHost: std::sync::Arc<dyn operit_host_api::RuntimeStorageHost>,
+    sqliteHost: std::sync::Arc<dyn operit_host_api::RuntimeSqliteHost>,
     pub selectionMode: ChatSelectionMode,
     /// Carries the factory-authored slot supported by the current plugin send contract.
     pub(crate) chatInputRuntime: Option<operit_plugin_sdk::js_sdk::chat::ChatRuntime>,
@@ -397,6 +396,8 @@ impl ChatServiceCore {
             chatInputRuntime,
             filesystem,
             Arc::new(PendingChatQueueStore::new()),
+            operit_store::RuntimeStorageHost::defaultRuntimeStorageHost(),
+            operit_store::RuntimeStorageHost::defaultRuntimeSqliteHost(),
         )
     }
 
@@ -406,16 +407,21 @@ impl ChatServiceCore {
         chatInputRuntime: Option<operit_plugin_sdk::js_sdk::chat::ChatRuntime>,
         filesystem: Arc<VisualFileSystem>,
         pendingQueueStore: Arc<PendingChatQueueStore>,
+        storageHost: Arc<dyn operit_host_api::RuntimeStorageHost>,
+        sqliteHost: Arc<dyn operit_host_api::RuntimeSqliteHost>,
     ) -> Self {
         let mut core = Self {
             filesystem,
-            storageHost: None,
-            sqliteHost: None,
+            storageHost: storageHost.clone(),
+            sqliteHost: sqliteHost.clone(),
             selectionMode: selectionMode.clone(),
             chatInputRuntime,
             enhancedAiService: None,
-            messageProcessingDelegate: MessageProcessingDelegate::default(),
-            chatHistoryDelegate: ChatHistoryDelegate::new(selectionMode),
+            messageProcessingDelegate: MessageProcessingDelegate::new(
+                FunctionalConfigManager::withStorage(storageHost.clone()),
+                ModelConfigManager::withStorage(storageHost.clone()),
+            ),
+            chatHistoryDelegate: ChatHistoryDelegate::withStorage(selectionMode, storageHost, sqliteHost),
             messageCoordinationDelegate: None,
             initialized: false,
             chatConfigurationInitialization: None,
@@ -430,51 +436,24 @@ impl ChatServiceCore {
         core
     }
 
-    /// Binds this core and its history delegate to an explicit runtime storage host.
-    pub(crate) fn withStorageHost(
-        mut self,
-        storageHost: Option<std::sync::Arc<dyn operit_host_api::RuntimeStorageHost>>,
-        sqliteHost: Option<std::sync::Arc<dyn operit_host_api::RuntimeSqliteHost>>,
-    ) -> Self {
-        self.storageHost = storageHost.clone();
-        self.sqliteHost = sqliteHost.clone();
-        self.chatHistoryDelegate.storageHost = storageHost.clone();
-        if let (Some(storage), Some(sqlite)) = (storageHost, sqliteHost) {
-            self.chatHistoryDelegate
-                .rebindStorage(storage, sqlite)
-                .expect("Chat history delegate must rebind to its runtime hosts");
-        }
-        self
+    /// Returns the SQLite host owned by this chat runtime.
+    fn runtimeSqliteHost(&self) -> std::sync::Arc<dyn operit_host_api::RuntimeSqliteHost> {
+        self.sqliteHost.clone()
     }
 
-    /// Resolves this core's SQLite host, falling back to the process default.
-    fn sqliteHostOrDefault(&self) -> std::sync::Arc<dyn operit_host_api::RuntimeSqliteHost> {
-        self.sqliteHost
-            .clone()
-            .unwrap_or_else(operit_store::RuntimeStorageHost::defaultRuntimeSqliteHost)
+    /// Returns the storage host owned by this chat runtime.
+    fn runtimeStorageHost(&self) -> std::sync::Arc<dyn operit_host_api::RuntimeStorageHost> {
+        self.storageHost.clone()
     }
 
-    /// Resolves this core's runtime storage host, falling back to the process default.
-    fn storageHostOrDefault(&self) -> std::sync::Arc<dyn operit_host_api::RuntimeStorageHost> {
-        self.storageHost
-            .clone()
-            .unwrap_or_else(operit_store::RuntimeStorageHost::defaultRuntimeStorageHost)
-    }
-
-    /// Opens function bindings through this core's storage host when present.
+    /// Opens function bindings through this core's explicit storage host.
     fn functionalConfigManager(&self) -> FunctionalConfigManager {
-        match self.storageHost.clone() {
-            Some(storage) => FunctionalConfigManager::withStorage(storage),
-            None => FunctionalConfigManager::default(),
-        }
+        FunctionalConfigManager::withStorage(self.storageHost.clone())
     }
 
-    /// Opens API preferences through this core's storage host when present.
+    /// Opens API preferences through this core's explicit storage host.
     fn apiPreferences(&self) -> ApiPreferences {
-        match self.storageHost.clone() {
-            Some(storage) => ApiPreferences::withStorage(storage),
-            None => ApiPreferences::getInstance(),
-        }
+        ApiPreferences::withStorage(self.storageHost.clone())
     }
 
     /// Returns the tool handler bound to this chat runtime core.
@@ -510,7 +489,7 @@ impl ChatServiceCore {
     pub fn listLocalGatewayModels(&self, bindingKey: String)
         -> Result<Vec<operit_model::ModelConfigData::AvailableProviderModel>, String> {
         super::LocalGatewayService::requireOwner(&self.runtimeToolHandler().getContext(), &bindingKey)?;
-        ModelConfigManager::default().availableProviderModelsLocal(&bindingKey).map_err(|error| error.to_string())
+        ModelConfigManager::withStorage(self.storageHost.clone()).availableProviderModelsLocal(&bindingKey).map_err(|error| error.to_string())
     }
 
     /// Clones the plugin execution host before releasing the borrowed chat core.
@@ -574,8 +553,6 @@ impl ChatServiceCore {
 
     /// Creates delegates without opening a chat before plugin runtime dependencies are ready.
     fn initializeDelegates(&mut self) {
-        self.chatHistoryDelegate = ChatHistoryDelegate::new(self.selectionMode.clone());
-        self.messageProcessingDelegate = MessageProcessingDelegate::default();
         self.messageProcessingDelegate.filesystem = Some(self.filesystem.as_ref().clone());
         let summaryCancellationDelegate = self.messageProcessingDelegate.clone_for_core();
         self.chatHistoryDelegate.setBeforeDestructiveHistoryMutation(move |chatId| {
@@ -1976,7 +1953,7 @@ impl ChatServiceCore {
         chatId: String,
         projectType: Option<String>,
     ) -> String {
-        WorkspaceUtils::createAndGetDefaultWorkspace(self.storageHostOrDefault(), chatId, projectType)
+        WorkspaceUtils::createAndGetDefaultWorkspace(self.runtimeStorageHost(), chatId, projectType)
             .expect("WorkspaceUtils.createAndGetDefaultWorkspace must succeed")
     }
 
@@ -1990,7 +1967,7 @@ impl ChatServiceCore {
         VfsPath::workspacePath(&name)?;
         let workspacePath =
             WorkspaceUtils::createAndGetDefaultWorkspace(
-                self.storageHostOrDefault(),
+                self.runtimeStorageHost(),
                 name.clone(),
                 Some("blank".to_string()),
             )?;
@@ -2034,7 +2011,7 @@ impl ChatServiceCore {
                 .into_iter()
                 .filter(|other| other.id != workspaceId)
                 .collect::<Vec<_>>();
-            WorkspaceUtils::deleteWorkspaceFiles(self.storageHostOrDefault(), &workspace, &others)?;
+            WorkspaceUtils::deleteWorkspaceFiles(self.runtimeStorageHost(), &workspace, &others)?;
         } else if chats.is_empty() {
             return Err(format!("workspace does not exist: {workspaceId}"));
         }
@@ -2723,8 +2700,8 @@ impl ChatServiceCore {
                 "Uploaded attachment is missing or has an unexpected byte length".to_string(),
             );
         }
-        let attachmentStorage = self.storageHostOrDefault();
-        let attachmentSqlite = self.sqliteHostOrDefault();
+        let attachmentStorage = self.runtimeStorageHost();
+        let attachmentSqlite = self.runtimeSqliteHost();
         if !super::AttachmentTransferManager::isSelectedAttachment(
             &attachmentStorage,
             &attachmentSqlite,
@@ -4561,5 +4538,43 @@ mod pending_queue_attachment_tests {
         core.enqueuePendingQueueMessage(chatId, "queued".into(), vec![]);
 
         assert_eq!(core.attachments(), vec![attachment]);
+    }
+}
+
+#[cfg(test)]
+mod identity_assembly_tests {
+    use super::*;
+    use operit_host_native_storage::NativeRuntimeStorageHost;
+    use operit_host_native_filesystem::PosixFileSystemHost;
+    use operit_host_native_scheduler::NativeHostRuntimeTaskSchedulerHost;
+
+    /// Proves a second identity keeps its config, coordinator and copied delegates off the first identity's database.
+    #[test]
+    fn explicit_chat_assembly_preserves_identity_across_delegate_clones() {
+        operit_host_api::HostManager::setDefaultHostRuntimeTaskSchedulerHost(
+            Arc::new(NativeHostRuntimeTaskSchedulerHost::new()));
+        let root = std::env::temp_dir().join(format!("operit-chat-identities-{}", uuid::Uuid::new_v4()));
+        let first = Arc::new(NativeRuntimeStorageHost::new(root.join("first"), root.join("first-workspaces")));
+        let second = Arc::new(NativeRuntimeStorageHost::new(root.join("second"), root.join("second-workspaces")));
+        operit_store::RuntimeStorageHost::setDefaultRuntimeStorageHost(first.clone());
+        operit_store::RuntimeStorageHost::setDefaultRuntimeSqliteHost(first.clone());
+        let paths = operit_store::RuntimeStorePaths::RuntimeStorePaths::default();
+        let firstDb = operit_store::db::AppDatabase::AppDatabase::getDatabaseWithStorage(first, paths.clone()).unwrap();
+        firstDb.chatDao().insertChat(operit_model::ChatEntity::ChatEntity::new("first-chat".into(), "First".into(), 1)).unwrap();
+        let secondDb = operit_store::db::AppDatabase::AppDatabase::getDatabaseWithStorage(second.clone(), paths).unwrap();
+        secondDb.chatDao().insertChat(operit_model::ChatEntity::ChatEntity::new("second-chat".into(), "Second".into(), 1)).unwrap();
+        let filesystem = VisualFileSystem::fromStorage(Arc::new(PosixFileSystemHost::new()), second.clone()).unwrap();
+        let storage: Arc<dyn operit_host_api::RuntimeStorageHost> = second.clone();
+        let core = ChatServiceCore::newWithPendingQueueStore(ChatSelectionMode::FOLLOW_GLOBAL,
+            Some(operit_plugin_sdk::js_sdk::chat::ChatRuntime::Main), Arc::new(filesystem),
+            Arc::new(PendingChatQueueStore::new()), storage.clone(), second);
+        let coordinator = core.messageCoordinationDelegate.as_ref().unwrap();
+        for history in [&core.chatHistoryDelegate, &coordinator.chatHistoryDelegate] {
+            assert!(history.chatHistoryManager.chatExists("second-chat".into()).unwrap());
+            assert!(!history.chatHistoryManager.chatExists("first-chat".into()).unwrap());
+        }
+        for delegate in [core.messageProcessingDelegate.clone_for_core(), coordinator.messageProcessingDelegate.clone_for_core()] {
+            assert!(Arc::ptr_eq(&delegate.modelConfigManager.storage, &storage));
+        }
     }
 }

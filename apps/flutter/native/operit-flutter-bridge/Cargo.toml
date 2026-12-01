@@ -12,7 +12,7 @@ crate-type = ["cdylib", "rlib"]
 android-module-app = []
 desktop-cli = ["dep:operit-cli"]
 
-[target.'cfg(any(windows, all(target_os = "linux", not(target_env = "ohos"))))'.dependencies]
+[target.'cfg(any(windows, target_os = "macos", all(target_os = "linux", not(target_env = "ohos"))))'.dependencies]
 operit-cli = { path = "../../../cli", default-features = false, optional = true }
 
 [dependencies]

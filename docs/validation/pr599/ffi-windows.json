@@ -1,0 +1,82 @@
+{
+  "transport": "Rust production FFI + Host scheduler + Dart production proxy",
+  "core": "deterministic binary echo fixture; excludes business work and gateway hop",
+  "mode": "Flutter test VM; native fixture release",
+  "results": [
+    {
+      "stream100TotalUs": 15151,
+      "payloadBytes": 0,
+      "sequentialSamples": 1000,
+      "p50Us": 380,
+      "p95Us": 545,
+      "p99Us": 934,
+      "maxUs": 2945,
+      "within1ms": 992,
+      "batch100TotalUs": [
+        44855,
+        43593,
+        42964,
+        39379,
+        42827,
+        43263,
+        40677,
+        40223,
+        31347,
+        31541
+      ],
+      "burst100TotalUs": 11144,
+      "burst100P50Us": 7650,
+      "burst100P99Us": 8122
+    },
+    {
+      "stream100TotalUs": 7858,
+      "payloadBytes": 1024,
+      "sequentialSamples": 1000,
+      "p50Us": 256,
+      "p95Us": 413,
+      "p99Us": 547,
+      "maxUs": 2058,
+      "within1ms": 998,
+      "batch100TotalUs": [
+        32839,
+        28742,
+        29067,
+        27718,
+        27585,
+        26981,
+        32294,
+        25271,
+        24305,
+        23452
+      ],
+      "burst100TotalUs": 11224,
+      "burst100P50Us": 7551,
+      "burst100P99Us": 8186
+    },
+    {
+      "stream100TotalUs": 9615,
+      "payloadBytes": 65536,
+      "sequentialSamples": 1000,
+      "p50Us": 302,
+      "p95Us": 457,
+      "p99Us": 648,
+      "maxUs": 1297,
+      "within1ms": 997,
+      "batch100TotalUs": [
+        30157,
+        32897,
+        33165,
+        29308,
+        29114,
+        35611,
+        30389,
+        30954,
+        32184,
+        34983
+      ],
+      "burst100TotalUs": 16267,
+      "burst100P50Us": 12826,
+      "burst100P99Us": 13710
+    }
+  ]
+}

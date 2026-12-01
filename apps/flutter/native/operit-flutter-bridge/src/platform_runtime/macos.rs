@@ -113,3 +113,13 @@ pub(crate) fn rescue_secret_store(default_runtime: &std::path::Path) -> Result<O
         default_runtime.to_path_buf(), default_runtime.with_file_name("workspaces"),
     ))))
 }
+
+/// Uses the gateway entry point shipped in this App distribution.
+pub(crate) fn gateway_executable() -> Result<PathBuf, String> {
+    let executable = std::env::current_exe().map_err(|error| error.to_string())?;
+    let gateway = executable;
+    if !gateway.is_file() {
+        return Err(format!("The App gateway executable is missing: {}", gateway.display()));
+    }
+    Ok(gateway)
+}

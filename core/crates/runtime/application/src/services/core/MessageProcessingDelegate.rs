@@ -737,10 +737,9 @@ impl MessageProcessingDelegate {
     /// Clones the delegate for use by another service core while sharing runtime state flows.
     #[allow(non_snake_case)]
     pub fn clone_for_core(&self) -> Self {
-        let rootDir = ApiPreferences::data_dir();
         Self {
-            functionalConfigManager: FunctionalConfigManager::default(),
-            modelConfigManager: ModelConfigManager::default(),
+            functionalConfigManager: self.functionalConfigManager.clone(),
+            modelConfigManager: self.modelConfigManager.clone(),
             filesystem: self.filesystem.clone(),
             executionStateByChatIdFlow: self.executionStateByChatIdFlow.clone(),
             scrollToBottomEvent: self.scrollToBottomEvent.clone(),

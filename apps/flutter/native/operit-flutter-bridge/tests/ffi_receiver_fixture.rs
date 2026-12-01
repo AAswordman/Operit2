@@ -32,7 +32,7 @@ mod BridgeExports {
 }
 
 pub struct OperitFlutterBridge {
-    localCore: Arc<ReceiverSource>,
+    localCore: Arc<dyn CoreLinkSharedClient + Send + Sync>,
 }
 
 impl OperitFlutterBridge {
@@ -47,7 +47,7 @@ impl OperitFlutterBridge {
     }
 }
 
-struct PreparedCall(Arc<ReceiverSource>, CoreCallRequest);
+struct PreparedCall(Arc<dyn CoreLinkSharedClient + Send + Sync>, CoreCallRequest);
 
 impl PreparedCall {
     /// Executes one source call through the same interface as the real Core.
@@ -104,8 +104,14 @@ impl CoreLinkSharedClient for ReceiverSource {
     }
 
     /// Rejects unused push operations without changing the connection lifetime.
-    async fn openPush(&self, _: CorePushRequest) -> Result<Box<dyn CoreLinkPushSession>, CoreLinkError> {
-        Err(CoreLinkError::new("FIXTURE_ERROR", "Push is outside this fixture"))
+    async fn openPush(
+        &self,
+        _: CorePushRequest,
+    ) -> Result<Box<dyn CoreLinkPushSession>, CoreLinkError> {
+        Err(CoreLinkError::new(
+            "FIXTURE_ERROR",
+            "Push is outside this fixture",
+        ))
     }
 
     /// Interleaves finite binary sources with slow openings and cancellation.
@@ -114,7 +120,10 @@ impl CoreLinkSharedClient for ReceiverSource {
             tokio::time::sleep(Duration::from_millis(5)).await;
         }
         if request.propertyName == "error" {
-            return Err(CoreLinkError::new("FIXTURE_ERROR", "Ordinary watch failure"));
+            return Err(CoreLinkError::new(
+                "FIXTURE_ERROR",
+                "Ordinary watch failure",
+            ));
         }
         if request.propertyName == "panic" {
             panic!("Watch opening panicked");
@@ -124,17 +133,19 @@ impl CoreLinkSharedClient for ReceiverSource {
         let (sender, stream) = CoreEventStream::channel();
         // Fill a bounded test burst before returning so early completion may race the reply.
         for index in 0..input.count {
-            sender.send(CoreEvent {
-                requestId: Some(request.requestId.clone()),
-                target: request.target.clone(),
-                propertyName: request.propertyName.clone(),
-                kind: if index + 1 == input.count {
-                    CoreEventKind::Completed
-                } else {
-                    CoreEventKind::Changed
-                },
-                value: value(input.seed + index, input.size),
-            }).map_err(|error| CoreLinkError::internal(error.to_string()))?;
+            sender
+                .send(CoreEvent {
+                    requestId: Some(request.requestId.clone()),
+                    target: request.target.clone(),
+                    propertyName: request.propertyName.clone(),
+                    kind: if index + 1 == input.count {
+                        CoreEventKind::Completed
+                    } else {
+                        CoreEventKind::Changed
+                    },
+                    value: value(input.seed + index, input.size),
+                })
+                .map_err(|error| CoreLinkError::internal(error.to_string()))?;
         }
         Ok(stream)
     }
@@ -143,7 +154,9 @@ impl CoreLinkSharedClient for ReceiverSource {
 /// Opens an independent production ABI-v4 session without booting application services.
 #[no_mangle]
 pub unsafe extern "C" fn ffi_receiver_connect() -> *mut c_char {
-    let bridge = Arc::new(OperitFlutterBridge { localCore: Arc::new(ReceiverSource) });
+    let bridge = Arc::new(OperitFlutterBridge {
+        localCore: Arc::new(ReceiverSource),
+    });
     FfiTransport::operit_flutter_bridge_ffi_connect(Arc::as_ptr(&bridge))
 }
 
@@ -166,5 +179,25 @@ pub unsafe extern "C" fn ffi_receiver_configure_logs(root: *const c_char) {
         Arc::new(filesystem),
         "/app/data/ffi.log".into(),
         "/app/data/packages.log".into(),
-    ).unwrap();
+    )
+    .unwrap();
+}
+
+/// Connects the production App FFI session to a real identity gateway for end-to-end benchmarks.
+#[cfg(unix)]
+#[no_mangle]
+pub unsafe extern "C" fn ffi_gateway_connect(
+    socket: *const c_char,
+    identity: *const c_char,
+) -> *mut c_char {
+    let socket = std::ffi::CStr::from_ptr(socket).to_str().unwrap();
+    let identity = std::ffi::CStr::from_ptr(identity).to_str().unwrap();
+    let client = operit_host_native_common::GatewayControlClient::GatewayCoreLinkClient::new(
+        socket.into(),
+        identity,
+    );
+    let bridge = Arc::new(OperitFlutterBridge {
+        localCore: Arc::new(client),
+    });
+    FfiTransport::operit_flutter_bridge_ffi_connect(Arc::as_ptr(&bridge))
 }

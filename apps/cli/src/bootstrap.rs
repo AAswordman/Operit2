@@ -110,7 +110,8 @@ fn create_cli_plugin_sdk_ipc_host(
         return Arc::new(NativePluginSdkIpcHost::new());
     }
     let stableInstance =
-        if env::var_os("OPERIT_CLI_CONFIG_DIR").is_some_and(|path| !path.is_empty()) {
+        if env::var_os("OPERIT_GATEWAY_PROFILE").is_some()
+            || env::var_os("OPERIT_CLI_CONFIG_DIR").is_some_and(|path| !path.is_empty()) {
             use sha2::{Digest, Sha256};
             let key = format!(
                 "{:x}",
@@ -213,7 +214,15 @@ fn create_cli_host_manager_with_toast_host(toastHost: Arc<dyn ToastHost>) -> Hos
         .withHostRuntimeTaskSchedulerHost(Arc::new(NativeHostRuntimeTaskSchedulerHost::new()));
     context =
         context.withHostJavaScriptRuntimeHost(Arc::new(NativeHostJavaScriptRuntimeHost::new()));
-    context = context.withBrowserAutomationHost(Arc::new(NativeBrowserAutomationHost::new()));
+    use operit_runtime::services::OwnerBrowserHosts::{OwnerBrowserAutomationHost, OwnerBrowserSessionHost};
+    context = context.withBrowserSessionHost(Arc::new(OwnerBrowserSessionHost::new()));
+    if env::var_os("OPERIT_GATEWAY_PROFILE").is_some() {
+        let browser = OwnerBrowserAutomationHost::new(&context)
+            .expect("App gateway browser owner requires runtime VFS and storage");
+        context = context.withBrowserAutomationHost(Arc::new(browser));
+    } else {
+        context = context.withBrowserAutomationHost(Arc::new(NativeBrowserAutomationHost::new()));
+    }
     context = context.withPluginSdkIpcHost(pluginSdkIpcHost);
     let commandContext = context.clone();
     context.withCoreCommandExecutor(Arc::new(move |args: Vec<String>| {
@@ -338,6 +347,14 @@ struct CliStorageConfig {
 impl CliStorageConfig {
     /// Reads the CLI storage configuration used for local runtime startup.
     fn read() -> Self {
+        if let Some(profile) = env::var_os("OPERIT_GATEWAY_PROFILE") {
+            let config: Self = serde_json::from_str(&profile.into_string()
+                .expect("Gateway profile must be UTF-8"))
+                .expect("Gateway profile must contain explicit identity and storage roots");
+            assert!(config.identities.iter().any(|identity| identity.id == config.activeIdentityId),
+                "Gateway profile must name its configured identity");
+            return config;
+        }
         let path = cli_storage_config_path();
         let content = match fs::read_to_string(&path) {
             Ok(content) => content,

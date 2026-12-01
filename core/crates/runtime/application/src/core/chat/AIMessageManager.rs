@@ -187,18 +187,6 @@ fn chatManagerState(handler: &operit_tools::tools::AIToolHandler::AIToolHandler)
     }).clone()
 }
 
-/// Returns every registered runtime state, for process-wide cancellation paths.
-#[allow(non_snake_case)]
-fn allChatManagerStates() -> Vec<Arc<ChatManagerState>> {
-    CHAT_MANAGER_STATES
-        .get_or_init(|| Mutex::new(HashMap::new()))
-        .lock()
-        .expect("chat manager states mutex poisoned")
-        .values()
-        .cloned()
-        .collect()
-}
-
 pub fn messageTimingNow() -> MessageTiming {
     let startedAtMs = operit_host_api::TimeUtils::currentTimeMillis() as u64;
     MessageTiming { startedAtMs }
@@ -547,7 +535,7 @@ impl AIMessageManager {
                         }),
                     )
                 {
-                    Self::cancelOperationForId(&chatKey, Some(operationId)).await?;
+                    Self::cancelOperationForId(&managerState, &chatKey, Some(operationId)).await?;
                     return Err(AiServiceError::RequestFailed(error.to_string()));
                 }
                 ChainLogger::verbose_with_level(
@@ -1169,57 +1157,29 @@ impl AIMessageManager {
             .collect()
     }
 
+    /// Cancels the most recent send owned by the specified application runtime.
     #[allow(non_snake_case)]
-    pub async fn cancelCurrentOperation() -> Result<(), AiServiceError> {
-        let mut errors = Vec::new();
-        for managerState in allChatManagerStates() {
-            let chatKey = managerState
-                .lastActiveChatKey
-                .lock()
-                .expect("last active chat key mutex poisoned")
-                .clone();
-            if let Err(error) = Self::cancelOperation(chatKey).await {
-                errors.push(error.to_string());
-            }
-        }
-        if errors.is_empty() { Ok(()) } else {
-            Err(AiServiceError::RequestFailed(errors.join("; ")))
-        }
+    pub async fn cancelCurrentOperation(handler: &operit_tools::tools::AIToolHandler::AIToolHandler) -> Result<(), AiServiceError> {
+        let state = chatManagerState(handler);
+        let key = state.lastActiveChatKey.lock().expect("last active chat key mutex poisoned").clone();
+        Self::cancelOperationForId(&state, &key, None).await
     }
 
-    /// Cancels the chat's registered send.
+    /// Cancels a chat only within its owning application runtime.
     #[allow(non_snake_case)]
-    pub async fn cancelOperation(chatId: String) -> Result<(), AiServiceError> {
-        let chatKey = if chatId.trim().is_empty() {
-            DEFAULT_CHAT_KEY.to_string()
-        } else {
-            chatId
-        };
-        Self::cancelOperationForId(&chatKey, None).await
+    pub async fn cancelOperation(handler: &operit_tools::tools::AIToolHandler::AIToolHandler, chatId: String) -> Result<(), AiServiceError> {
+        let key = if chatId.trim().is_empty() { DEFAULT_CHAT_KEY } else { &chatId };
+        Self::cancelOperationForId(&chatManagerState(handler), key, None).await
     }
 
-    /// Takes ownership of the service before anything can close the response stream.
-    async fn cancelOperationForId(chatKey: &str, expectedOperationId: Option<u64>) -> Result<(), AiServiceError> {
+    /// Takes a send from its exact owner before stopping response delivery.
+    async fn cancelOperationForId(state: &ChatManagerState, chatKey: &str, expectedOperationId: Option<u64>) -> Result<(), AiServiceError> {
         let operation = {
-            // A cancellation names a chat, not a runtime; search every registered runtime.
-            let mut found = None;
-            for managerState in allChatManagerStates() {
-                let mut operations = managerState
-                    .operations
-                    .lock()
-                    .expect("active chat operations mutex poisoned");
-                let taken = match expectedOperationId {
-                    Some(operationId) => operations
-                        .remove(chatKey, operationId)
-                        .map(|operation| (operationId, operation)),
-                    None => operations.take(chatKey),
-                };
-                if taken.is_some() {
-                    found = taken;
-                    break;
-                }
+            let mut operations = state.operations.lock().expect("active chat operations mutex poisoned");
+            match expectedOperationId {
+                Some(id) => operations.remove(chatKey, id).map(|operation| (id, operation)),
+                None => operations.take(chatKey),
             }
-            found
         };
         let Some((operationId, mut operation)) = operation else {
             return Ok(());
@@ -1254,26 +1214,20 @@ impl AIMessageManager {
         usageResult
     }
 
+    /// Cancels every send owned by one application without touching sibling runtimes.
     #[allow(non_snake_case)]
-    pub async fn cancelAllOperations() -> Result<(), AiServiceError> {
-        let mut operations = Vec::new();
-        for managerState in allChatManagerStates() {
-            operations.extend(managerState
-                .operations
-                .lock()
-                .expect("active chat operations mutex poisoned")
-                .snapshot());
-        }
+    pub async fn cancelAllOperations(handler: &operit_tools::tools::AIToolHandler::AIToolHandler) -> Result<(), AiServiceError> {
+        let state = chatManagerState(handler);
+        let operations = state.operations.lock().expect("active chat operations mutex poisoned").snapshot();
         let mut errors = Vec::new();
         for (chatKey, operationId) in operations {
-            if let Err(error) = Self::cancelOperationForId(&chatKey, Some(operationId)).await {
+            if let Err(error) = Self::cancelOperationForId(&state, &chatKey, Some(operationId)).await {
                 errors.push(format!("{chatKey}: {error}"));
             }
         }
-        if errors.is_empty() { Ok(()) } else {
-            Err(AiServiceError::RequestFailed(errors.join("; ")))
-        }
+        if errors.is_empty() { Ok(()) } else { Err(AiServiceError::RequestFailed(errors.join("; "))) }
     }
+
 }
 
 fn strip_xml_tags(input: &str) -> String {
