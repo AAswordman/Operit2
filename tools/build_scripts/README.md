@@ -106,6 +106,11 @@ CLI entry points call it before `cargo build`. CLI explicitly enables
 `operit-runtime/embedded-plugin-assets` to keep its bundled packages inside the
 executable. Flutter hooks also pass `--flutter-assets`, which stages the same
 prepared files in `apps/flutter/app/assets/operit/plugins/{buildin,external}`.
+Plugin compilation and archive creation run in parallel within each source group,
+using up to four workers by default. The sync script accepts
+`--jobs N` to set concurrency, including `--jobs 1` for serial execution. Each
+package installs its dependencies before building; SDK types are generated before
+the workers start, and parsing validation runs after all artifacts succeed.
 Flutter packages those files as application resources; its Rust bridge contains
 only their names, resource keys, byte lengths and SHA-256 fingerprints.
 `verify_cli_plugin_assets()` rejects a packaged CLI

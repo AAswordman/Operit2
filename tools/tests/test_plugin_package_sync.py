@@ -7,6 +7,7 @@ from pathlib import Path
 import subprocess
 import sys
 import tempfile
+import threading
 import unittest
 from unittest.mock import patch
 import zipfile
@@ -22,6 +23,128 @@ SPEC.loader.exec_module(SYNC)
 
 
 class PluginPackageSyncTests(unittest.TestCase):
+    # Proves independent package builds overlap while each install finishes before its pack command.
+    def test_script_prebuilds_overlap_and_keep_install_before_pack(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            source = root / "plugins/packages/buildin"
+            for name in ("first", "second"):
+                child = source / name
+                child.mkdir(parents=True)
+                (child / "manifest.json").write_text('{}', encoding="utf-8")
+                (child / "package.json").write_text(json.dumps({
+                    "scripts": {"pack:toolpkg": "node build.mjs"}, "devDependencies": {},
+                }), encoding="utf-8")
+            barrier = threading.Barrier(2, timeout=5)
+            commands = {name: [] for name in ("first", "second")}
+
+            # Requires both workers to reach installation before either may finish.
+            def run(command, cwd, **kwargs):
+                commands[cwd.name].append(command[2])
+                if command[2] == "install":
+                    barrier.wait()
+                else:
+                    self.assertEqual(commands[cwd.name], ["install", "run"])
+
+            with patch.object(SYNC.shutil, "which", return_value="corepack"), \
+                    patch.object(SYNC, "_run_checked_command", side_effect=run):
+                SYNC._prebuild_plans(root, source, SYNC._collect_sync_plan(source), dry_run=False, jobs=2)
+            self.assertEqual(commands, {"first": ["install", "run"], "second": ["install", "run"]})
+
+    # Verifies concurrent compilers merge cache entries only when the whole group succeeds.
+    def test_parallel_prebuild_cache_merges_after_success_and_preserves_state_on_failure(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            source = root / "plugins/packages/buildin"
+            for name in ("first", "second"):
+                child = source / name
+                child.mkdir(parents=True)
+                (child / "manifest.json").write_text('{}', encoding="utf-8")
+                (child / "tsconfig.json").write_text('{}', encoding="utf-8")
+            state_file = source / ".sync_state.json"
+            state_file.write_text('{"existing":"preserved"}', encoding="utf-8")
+            original = state_file.read_bytes()
+            barrier = threading.Barrier(2, timeout=5)
+
+            # Emits independent outputs, with an optional build failure after both compilers start.
+            def compile_outputs(command, cwd, **kwargs):
+                child = Path(command[-1]).parent
+                barrier.wait()
+                if fail and child.name == "second":
+                    raise RuntimeError("compiler failed")
+                (child / "dist").mkdir(exist_ok=True)
+                (child / "dist/main.js").write_text("exports.main = 1;", encoding="utf-8")
+
+            with patch.object(SYNC, "_plugins_root", return_value=root / "plugins"), \
+                    patch.object(SYNC, "_typescript_command", return_value="tsc"), \
+                    patch.object(SYNC, "_run_checked_command", side_effect=compile_outputs):
+                plans = SYNC._collect_sync_plan(source)
+                fail = True
+                with self.assertRaisesRegex(RuntimeError, "compiler failed"):
+                    SYNC._prebuild_plans(root, source, plans, dry_run=False, jobs=2)
+                self.assertEqual(state_file.read_bytes(), original)
+                fail = False
+                SYNC._prebuild_plans(root, source, plans, dry_run=False, jobs=2)
+            state = json.loads(state_file.read_text(encoding="utf-8"))
+            self.assertEqual(set(state), {"existing", "prebuild:first", "prebuild:first:outputs",
+                                         "prebuild:second", "prebuild:second:outputs"})
+            self.assertEqual(state["existing"], "preserved")
+
+    # Requires archive writes to overlap without exceeding the requested worker count.
+    def test_archive_creation_is_parallel_and_bounded(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            source, output = root / "source", root / "output"
+            for name in ("first", "second", "third", "fourth"):
+                child = source / name
+                child.mkdir(parents=True)
+                (child / "manifest.json").write_text('{}', encoding="utf-8")
+            barrier = threading.Barrier(2, timeout=5)
+            lock = threading.Lock()
+            active = 0
+            peak = 0
+
+            # Holds each archive worker until a second worker enters the same phase.
+            def pack(repo_root, child, destination):
+                nonlocal active, peak
+                with lock:
+                    active += 1
+                    peak = max(peak, active)
+                barrier.wait()
+                destination.write_bytes(child.name.encode())
+                with lock:
+                    active -= 1
+
+            with patch.object(SYNC, "_repo_root", return_value=root), \
+                    patch.object(SYNC, "_pack_toolpkg_folder", side_effect=pack):
+                self.assertEqual(SYNC._sync(source, output, dry_run=False, jobs=2), (0, 4, 0))
+            self.assertEqual(peak, 2)
+            for artifact in output.iterdir():
+                self.assertEqual(artifact.read_bytes(), artifact.stem.encode())
+
+    # A worker failure must prevent parsing, Flutter publication, and hot reload.
+    def test_failed_worker_stops_all_publication(self):
+        with patch.object(SYNC.sys, "argv", ["sync_plugin_packages.py", "--source", "runtime", "--flutter-assets"]), \
+                patch.object(SYNC, "_generate_plugin_sdk_types"), \
+                patch.object(SYNC, "_sync", side_effect=RuntimeError("worker failed")), \
+                patch.object(SYNC, "_validate_plugin_packages") as gate, \
+                patch.object(SYNC, "_stage_flutter_assets") as stage, \
+                patch.object(SYNC, "_maybe_hot_reload_output") as reload:
+            with self.assertRaisesRegex(RuntimeError, "worker failed"):
+                SYNC.main()
+            gate.assert_not_called()
+            stage.assert_not_called()
+            reload.assert_not_called()
+
+    # Invalid concurrency is rejected before SDK generation or package mutation starts.
+    def test_invalid_job_count_is_rejected_before_build(self):
+        with patch.object(SYNC.sys, "argv", ["sync_plugin_packages.py", "--jobs", "0"]), \
+                patch.object(SYNC, "_generate_plugin_sdk_types") as generate:
+            with self.assertRaises(SystemExit) as error:
+                SYNC.main()
+            self.assertEqual(error.exception.code, 2)
+            generate.assert_not_called()
+
     # Publishes exact package bytes and removes obsolete generated packages without touching markers.
     def test_flutter_resource_staging_matches_prepared_packages(self):
         with tempfile.TemporaryDirectory() as temporary:
@@ -224,7 +347,7 @@ class PluginPackageSyncTests(unittest.TestCase):
             self.assertTrue(SYNC._plugin_build_environment()["PATH"].startswith("/llvm/bin:/lld/bin:/usr/bin"))
 
     def test_macos_prebuild_finds_homebrew_llvm_if_override_is_missing(self):
-        with patch.object(SYNC.sys, "platform", "darwin"), patch.object(SYNC.os, "pathsep", ":"), patch.object(SYNC.Path, "is_dir", autospec=True, side_effect=lambda path: str(path) in ("/opt/homebrew/opt/llvm/bin", "/opt/homebrew/opt/lld/bin")), patch.dict(os.environ, {"PATH": "/usr/bin:/opt/homebrew/opt/llvm/bin:/opt/homebrew/opt/lld/bin:/bin"}, clear=True):
+        with patch.object(SYNC.sys, "platform", "darwin"), patch.object(SYNC.os, "pathsep", ":"), patch.object(SYNC.Path, "is_dir", autospec=True, side_effect=lambda path: path.as_posix() in ("/opt/homebrew/opt/llvm/bin", "/opt/homebrew/opt/lld/bin")), patch.dict(os.environ, {"PATH": "/usr/bin:/opt/homebrew/opt/llvm/bin:/opt/homebrew/opt/lld/bin:/bin"}, clear=True):
             self.assertTrue(SYNC._plugin_build_environment()["PATH"].startswith("/opt/homebrew/opt/llvm/bin:/opt/homebrew/opt/lld/bin:/usr/bin"))
 
     def test_other_platforms_keep_the_existing_build_environment(self):
