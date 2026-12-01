@@ -330,6 +330,14 @@ pub struct ToolPkgProviderAuthContext {
     pub pluginData: Option<Value>,
 }
 
+/// The auth method and account facts a profile's hooks receive beside its token.
+#[derive(Debug, Clone)]
+pub struct ToolPkgProviderAuthFacts {
+    pub authMethodId: String,
+    pub accountLabel: Option<String>,
+    pub pluginData: Option<Value>,
+}
+
 enum AuthHookAttempt<'a> {
     Start(&'a str),
     Complete(&'a str),
@@ -614,6 +622,42 @@ impl ToolPkgProviderAuthService {
             "oauth" | "device_code" => self.authorizedCredential(binding).await.map(Some),
             _ => Err(format!("Unsupported ToolPkg provider auth method: {}", binding.method.id)),
         }
+    }
+
+    /// Returns the auth method and stored account facts of a profile, whatever its kind.
+    ///
+    /// A profile that never signed in, or whose stored credential belongs to another
+    /// binding, has no account facts; the method id still tells the plugin how the
+    /// profile authenticates (a typed key, a keyless public credential, a sign-in).
+    pub async fn providerAuthFacts(
+        &self,
+        providerTypeId: &str,
+        providerId: &str,
+        endpoint: &str,
+    ) -> Result<ToolPkgProviderAuthFacts, String> {
+        let binding = {
+            let _state = lockAuthState(&self.authState)?;
+            let manager = self.lockPackageManager()?;
+            self.resolveBinding(&manager, providerId)?
+        };
+        if !binding.providerTypeId.eq_ignore_ascii_case(providerTypeId.trim()) {
+            return Err("ToolPkg provider type changed while resolving credentials".to_string());
+        }
+        if binding.endpoint != endpoint {
+            return Err("ToolPkg provider endpoint changed while resolving credentials".to_string());
+        }
+        let stored = loadCredential(&self.secretStore, providerId)?;
+        let (account_label, plugin_data) = match stored.and_then(|(_, credential)| {
+            credentialMatchesBinding(&credential, &binding).then_some(credential)
+        }) {
+            Some(credential) => (credential.accountLabel, credential.pluginData),
+            None => (None, None),
+        };
+        Ok(ToolPkgProviderAuthFacts {
+            authMethodId: binding.method.id,
+            accountLabel: account_label,
+            pluginData: plugin_data,
+        })
     }
 
     /// Returns the signed-in context for a profile without exposing it across the proxy boundary.

@@ -10,7 +10,7 @@ use operit_providers::runtime_support::{
     ChatConfigurationDisplayResult, ChatConfigurationPurpose, ChatConfigurationRequest, ChatConfigurationResult,
     ChatDisplayIdentity, ChatDisplayParticipant, ChatParticipantProfile, ChatToolAccess, ProviderFunctionModelBinding,
     ProviderMessageTiming, ProviderPackageInfo, ProviderRuntimeContext, ProviderRuntimeSupport,
-    ProviderRuntimeSupportFuture, ProviderToolPkgAiProviderRegistration,
+    ProviderRuntimeSupportFuture, ProviderToolPkgAiProviderRegistration, ProviderToolPkgAuthContext,
 };
 use operit_tools::tools::AIToolHandler::AIToolHandler;
 use operit_tools::tools::packTool::RuntimePackageManager::RuntimePackageManager;
@@ -787,6 +787,29 @@ impl ProviderRuntimeSupport for RuntimeProviderSupport {
         Box::pin(async move {
             auth.providerCredential(&providerTypeId, &providerId, &endpoint)
                 .await
+        })
+    }
+
+    /// Resolves a ToolPkg provider's auth method and account facts through the same auth service.
+    fn toolPkgProviderAuthContext(
+        &self,
+        providerTypeId: &str,
+        providerId: &str,
+        endpoint: &str,
+    ) -> std::pin::Pin<
+        Box<dyn std::future::Future<Output = Result<Option<ProviderToolPkgAuthContext>, String>> + Send + '_>,
+    > {
+        let auth = self.tool_pkg_provider_auth.clone();
+        let providerTypeId = providerTypeId.to_string();
+        let providerId = providerId.to_string();
+        let endpoint = endpoint.to_string();
+        Box::pin(async move {
+            let facts = auth.providerAuthFacts(&providerTypeId, &providerId, &endpoint).await?;
+            Ok(Some(ProviderToolPkgAuthContext {
+                authMethodId: facts.authMethodId,
+                accountLabel: facts.accountLabel,
+                pluginData: facts.pluginData,
+            }))
         })
     }
 

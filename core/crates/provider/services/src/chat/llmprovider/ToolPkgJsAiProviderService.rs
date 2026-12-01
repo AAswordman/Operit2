@@ -123,6 +123,28 @@ impl ToolPkgJsAiProviderService {
             Some(token) => token,
         };
         payload["config"]["apiKey"] = Value::String(apiKey);
+        // The signed-in facts (auth method, account label, plugin data) travel beside the
+        // token so a plugin can address the vendor as the account it signed in as.
+        let auth = self
+            .runtimeContext
+            .support()
+            .toolPkgProviderAuthContext(
+                &self.config.apiProviderTypeId,
+                &self.config.providerId,
+                &self.config.apiEndpoint,
+            )
+            .await
+            .map_err(AiServiceError::RequestFailed)?;
+        if let (Some(auth), Value::Object(object)) = (auth, &mut payload) {
+            object.insert(
+                "auth".to_string(),
+                serde_json::json!({
+                    "authMethodId": auth.authMethodId,
+                    "accountLabel": auth.accountLabel,
+                    "pluginData": auth.pluginData,
+                }),
+            );
+        }
         if let Value::Object(object) = &mut payload {
             object.insert(
                 "chatId".to_string(),

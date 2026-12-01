@@ -2534,6 +2534,11 @@ export namespace ToolPkg {
      * Contains active host configuration for the provider.
      */
     config: AiProviderConfig;
+    /**
+     * The auth method the profile authenticates through and the account facts it stored at
+     * sign-in; absent when the host has no binding for the profile.
+     */
+    auth?: AiProviderAuthContext;
   }
 
   /**
