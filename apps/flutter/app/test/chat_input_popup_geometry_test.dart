@@ -541,7 +541,7 @@ void main() {
           for (final keyboard in [0.0, 260.0, 0.0]) {
             tester.view.viewInsets = FakeViewPadding(bottom: keyboard);
             await tester.pump();
-            await tester.pump(const Duration(milliseconds: 300));
+            await tester.pump(const Duration(milliseconds: 500));
             final anchorRect = tester.getRect(anchor);
             final popupRect = tester.getRect(popup);
             expect(anchorRect.top - popupRect.bottom, closeTo(8, 0.1));
@@ -560,7 +560,7 @@ void main() {
             expect(tester.takeException(), isNull);
           }
           await tester.tapAt(const Offset(60, 120));
-          await tester.pump();
+          await tester.pumpAndSettle();
           expect(popup, findsNothing);
           await tester.pumpWidget(const SizedBox.shrink());
         },

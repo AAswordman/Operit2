@@ -22,7 +22,6 @@ import '../../../../voice_input/ChatVoiceInputCard.dart';
 import '../../../../voice_input/ChatVoiceInputSession.dart';
 import '../../../../viewmodel/ChatViewModel.dart';
 import '../../../ChatLayoutMetrics.dart';
-import '../common/AttachmentPackageSelectorDialog.dart';
 import '../common/ChatAttachmentImagePreview.dart';
 import '../common/ChatAttachmentMenuPopup.dart';
 import '../common/ChatComposerSendActionMenu.dart';
@@ -75,6 +74,8 @@ class AgentChatInputSection extends StatefulWidget {
     this.onAttachNotifications,
     this.onAttachLocation,
     this.onAttachPackage,
+    this.hasBoundWorkspace = false,
+    this.onAttachWorkspaceFile,
     this.onSettings,
     this.onModelSelector,
     this.onMentionEnter,
@@ -116,6 +117,8 @@ class AgentChatInputSection extends StatefulWidget {
   final VoidCallback? onAttachNotifications;
   final VoidCallback? onAttachLocation;
   final ValueChanged<String>? onAttachPackage;
+  final bool hasBoundWorkspace;
+  final ValueChanged<String>? onAttachWorkspaceFile;
   final VoidCallback? onSettings;
   final VoidCallback? onModelSelector;
   final bool Function()? onMentionEnter;
@@ -125,6 +128,16 @@ class AgentChatInputSection extends StatefulWidget {
   State<AgentChatInputSection> createState() => _AgentChatInputSectionState();
 }
 
+class _ManagedPopupSlot {
+  OverlayEntry? entry;
+  final GlobalKey<InputMenuPopupTransitionState> transitionKey =
+      GlobalKey<InputMenuPopupTransitionState>();
+  int generation = 0;
+  bool closing = false;
+
+  bool get isOpen => entry != null && !closing;
+}
+
 class _AgentChatInputSectionState extends State<AgentChatInputSection>
     with WidgetsBindingObserver {
   final LayerLink _modelPopupLink = LayerLink();
@@ -132,15 +145,11 @@ class _AgentChatInputSectionState extends State<AgentChatInputSection>
   final GlobalKey _modelPopupTargetKey = GlobalKey();
   final GlobalKey _inputMenuPopupTargetKey = GlobalKey();
   final GlobalKey _attachmentPopupTargetKey = GlobalKey();
-  OverlayEntry? _modelPopupEntry;
-  OverlayEntry? _inputMenuPopupEntry;
-  int _inputMenuContextGeneration = 0;
-  OverlayEntry? _attachmentPopupEntry;
   final GlobalKey _modelPopupWidgetKey = GlobalKey();
-  final GlobalKey<InputMenuPopupTransitionState> _inputMenuTransitionKey =
-      GlobalKey<InputMenuPopupTransitionState>();
-  int _inputMenuOverlayGeneration = 0;
-  bool _inputMenuClosing = false;
+  final _ManagedPopupSlot _modelPopup = _ManagedPopupSlot();
+  final _ManagedPopupSlot _inputMenuPopup = _ManagedPopupSlot();
+  final _ManagedPopupSlot _attachmentPopup = _ManagedPopupSlot();
+  int _inputMenuContextGeneration = 0;
   StreamSubscription<
     Map<core_proxy.FunctionType, core_proxy.FunctionModelBinding>
   >?
@@ -181,8 +190,9 @@ class _AgentChatInputSectionState extends State<AgentChatInputSection>
       _modelRefreshContext++;
       _modelRefreshRunning = false;
       _inputMenuContextGeneration++;
-      _dismissInputMenuPopup();
-      _dismissModelSettingsPopup();
+      _removePopupImmediately(_inputMenuPopup, rebuild: false);
+      _removePopupImmediately(_modelPopup, rebuild: false);
+      _removePopupImmediately(_attachmentPopup, rebuild: false);
       if (oldWidget.viewModel != widget.viewModel) {
         _modelBindingSubscription?.cancel();
         _chatModelSubscription?.cancel();
@@ -204,6 +214,14 @@ class _AgentChatInputSectionState extends State<AgentChatInputSection>
     }
   }
 
+  @override
+  void reassemble() {
+    _removePopupImmediately(_modelPopup, rebuild: false);
+    _removePopupImmediately(_inputMenuPopup, rebuild: false);
+    _removePopupImmediately(_attachmentPopup, rebuild: false);
+    super.reassemble();
+  }
+
   /// Rebuilds open popups after the viewport finishes relayout.
   @override
   void didChangeMetrics() {
@@ -214,9 +232,9 @@ class _AgentChatInputSectionState extends State<AgentChatInputSection>
 
   /// Invalidates the placement of every open input popup.
   void _markOpenPopupsForBuild() {
-    _modelPopupEntry?.markNeedsBuild();
-    _inputMenuPopupEntry?.markNeedsBuild();
-    _attachmentPopupEntry?.markNeedsBuild();
+    _modelPopup.entry?.markNeedsBuild();
+    _inputMenuPopup.entry?.markNeedsBuild();
+    _attachmentPopup.entry?.markNeedsBuild();
   }
 
   /// Toggles the input height while preserving the active draft and focus.
@@ -227,83 +245,109 @@ class _AgentChatInputSectionState extends State<AgentChatInputSection>
     widget.focusNode.requestFocus();
   }
 
+  void _toggleManagedPopup(
+    _ManagedPopupSlot slot, {
+    required List<_ManagedPopupSlot> others,
+    required VoidCallback show,
+  }) {
+    if (slot.entry == null) {
+      for (final other in others) {
+        _removePopupImmediately(other, rebuild: false);
+      }
+      show();
+      if (mounted) {
+        setState(() {});
+      }
+    } else if (slot.closing) {
+      slot.closing = false;
+      slot.entry?.markNeedsBuild();
+      slot.transitionKey.currentState?.cancelDismiss();
+      if (mounted) {
+        setState(() {});
+      }
+    } else {
+      _dismissPopupAnimated(slot);
+    }
+  }
+
   void _toggleSettingsPopup() {
     widget.onModelSelector?.call();
-    if (_modelPopupEntry == null) {
-      _dismissInputMenuPopup();
-      _dismissAttachmentPopup();
-      _showModelSettingsPopup();
-    } else {
-      _dismissModelSettingsPopup();
-    }
-    setState(() {});
+    _toggleManagedPopup(
+      _modelPopup,
+      others: <_ManagedPopupSlot>[_inputMenuPopup, _attachmentPopup],
+      show: _showModelSettingsPopup,
+    );
   }
 
   void _openInputMenuPopup() {
     widget.onSettings?.call();
-    if (_inputMenuPopupEntry == null) {
-      _dismissModelSettingsPopup();
-      _dismissAttachmentPopup();
-      _showInputMenuPopup();
-      if (mounted) {
-        setState(() {});
-      }
-    } else if (_inputMenuClosing) {
-      _inputMenuClosing = false;
-      _inputMenuTransitionKey.currentState?.cancelDismiss();
-      if (mounted) {
-        setState(() {});
-      }
-    } else {
-      _dismissInputMenuPopupAnimated();
-    }
+    _toggleManagedPopup(
+      _inputMenuPopup,
+      others: <_ManagedPopupSlot>[_modelPopup, _attachmentPopup],
+      show: _showInputMenuPopup,
+    );
   }
 
   void _openAttachmentPopup() {
-    if (_attachmentPopupEntry == null) {
-      _dismissModelSettingsPopup();
-      _dismissInputMenuPopup();
-      _showAttachmentPopup();
-    } else {
-      _dismissAttachmentPopup();
-    }
+    _toggleManagedPopup(
+      _attachmentPopup,
+      others: <_ManagedPopupSlot>[_modelPopup, _inputMenuPopup],
+      show: _showAttachmentPopup,
+    );
   }
 
-  void _showModelSettingsPopup() {
+  void _insertAnchoredPopup({
+    required _ManagedPopupSlot slot,
+    required GlobalKey targetKey,
+    required bool alignEnd,
+    required Alignment alignment,
+    required double maxWidth,
+    double maxAllowedHeight = 420.0,
+    required Widget Function(BuildContext context, Animation<double> animation)
+    builder,
+  }) {
     final overlay = Overlay.of(context);
-    _modelPopupEntry = OverlayEntry(
+    ++slot.generation;
+    slot.closing = false;
+    slot.entry = OverlayEntry(
       builder: (context) {
+        final targetRect = _targetRect(targetKey);
         final placement = _popupPlacement(
           context,
-          targetKey: _modelPopupTargetKey,
-          alignEnd: false,
-          maxWidth: 300,
+          targetKey: targetKey,
+          alignEnd: alignEnd,
+          maxWidth: maxWidth,
+          maxAllowedHeight: maxAllowedHeight,
         );
         return Stack(
           children: <Widget>[
-            Positioned.fill(
-              child: Listener(
-                behavior: HitTestBehavior.opaque,
-                onPointerDown: (_) => _dismissModelSettingsPopup(),
-                child: const SizedBox.expand(),
+            if (!slot.closing)
+              Positioned.fill(
+                child: Listener(
+                  behavior: HitTestBehavior.opaque,
+                  onPointerDown: (_) => _dismissPopupAnimated(slot),
+                  child: const SizedBox.expand(),
+                ),
               ),
-            ),
             Positioned(
               left: placement.left,
               bottom: placement.bottom,
               width: placement.width,
-              child: GestureDetector(
-                behavior: HitTestBehavior.opaque,
-                onTap: () {},
-                child: ConstrainedBox(
-                  constraints: BoxConstraints(maxHeight: placement.maxHeight),
-                  child: AgentModelSelectorPopup(
-                    key: _modelPopupWidgetKey,
-                    viewModel: widget.viewModel,
-                    currentChatId: widget.currentChatId,
-                    settingsRevision: _modelSettingsRevision,
-                    onDismiss: _dismissModelSettingsPopup,
-                    onModelChanged: _handleModelChanged,
+              child: IgnorePointer(
+                ignoring: slot.closing,
+                child: GestureDetector(
+                  behavior: HitTestBehavior.opaque,
+                  onTap: () {},
+                  child: InputMenuPopupTransition(
+                    key: slot.transitionKey,
+                    alignment: alignment,
+                    targetRect: targetRect,
+                    popupLeft: placement.left,
+                    popupWidth: placement.width,
+                    builder: (context, animation) => ConstrainedBox(
+                      constraints: BoxConstraints(maxHeight: placement.maxHeight),
+                      child: builder(context, animation),
+                    ),
                   ),
                 ),
               ),
@@ -312,17 +356,33 @@ class _AgentChatInputSectionState extends State<AgentChatInputSection>
         );
       },
     );
-    overlay.insert(_modelPopupEntry!);
+    overlay.insert(slot.entry!);
+  }
+
+  void _showModelSettingsPopup() {
+    _insertAnchoredPopup(
+      slot: _modelPopup,
+      targetKey: _modelPopupTargetKey,
+      alignEnd: false,
+      alignment: Alignment.bottomLeft,
+      maxWidth: 300,
+      builder: (context, animation) => AgentModelSelectorPopup(
+        key: _modelPopupWidgetKey,
+        viewModel: widget.viewModel,
+        currentChatId: widget.currentChatId,
+        settingsRevision: _modelSettingsRevision,
+        onDismiss: () => _dismissPopupAnimated(_modelPopup),
+        onModelChanged: _handleModelChanged,
+        transitionAnimation: animation,
+      ),
+    );
   }
 
   /// Opens the shared registered context menu for this exact composer generation.
   void _showInputMenuPopup() {
-    final overlay = Overlay.of(context);
     final viewModel = widget.viewModel;
     final chatId = widget.currentChatId;
     final generation = ++_inputMenuContextGeneration;
-    ++_inputMenuOverlayGeneration;
-    _inputMenuClosing = false;
 
     /// Keeps detached presentations owned by this exact live composer context.
     bool isChatContextCurrent() =>
@@ -330,109 +390,53 @@ class _AgentChatInputSectionState extends State<AgentChatInputSection>
         generation == _inputMenuContextGeneration &&
         widget.viewModel == viewModel &&
         widget.currentChatId == chatId;
-    _inputMenuPopupEntry = OverlayEntry(
-      builder: (context) {
-        final placement = _popupPlacement(
-          context,
-          targetKey: _inputMenuPopupTargetKey,
-          alignEnd: true,
-          maxWidth: 280,
-          maxAllowedHeight: 380,
-        );
-        return Stack(
-          children: <Widget>[
-            Positioned.fill(
-              child: Listener(
-                behavior: HitTestBehavior.opaque,
-                onPointerDown: (_) => _dismissInputMenuPopupAnimated(),
-                child: const SizedBox.expand(),
-              ),
-            ),
-            Positioned(
-              left: placement.left,
-              bottom: placement.bottom,
-              width: placement.width,
-              child: GestureDetector(
-                behavior: HitTestBehavior.opaque,
-                onTap: () {},
-                child: InputMenuPopupTransition(
-                  key: _inputMenuTransitionKey,
-                  alignment: Alignment.bottomRight,
-                  child: ConstrainedBox(
-                    constraints: BoxConstraints(maxHeight: placement.maxHeight),
-                    child: AgentInputMenuPopup(
-                      viewModel: viewModel,
-                      currentChatId: chatId,
-                      onDismiss: _dismissInputMenuPopup,
-                      isChatContextCurrent: isChatContextCurrent,
-                      showNativeStatistics: false,
-                    ),
-                  ),
-                ),
-              ),
-            ),
-          ],
-        );
-      },
+
+    _insertAnchoredPopup(
+      slot: _inputMenuPopup,
+      targetKey: _inputMenuPopupTargetKey,
+      alignEnd: true,
+      alignment: Alignment.bottomRight,
+      maxWidth: 280,
+      maxAllowedHeight: 380,
+      builder: (context, animation) => AgentInputMenuPopup(
+        viewModel: viewModel,
+        currentChatId: chatId,
+        onDismiss: _dismissInputMenuPopup,
+        isChatContextCurrent: isChatContextCurrent,
+        showNativeStatistics: false,
+        transitionAnimation: animation,
+      ),
     );
-    overlay.insert(_inputMenuPopupEntry!);
   }
 
   void _showAttachmentPopup() {
-    final overlay = Overlay.of(context);
-    _attachmentPopupEntry = OverlayEntry(
-      builder: (context) {
-        final placement = _popupPlacement(
-          context,
-          targetKey: _attachmentPopupTargetKey,
-          alignEnd: true,
-          maxWidth: 200,
-        );
-        return Stack(
-          children: <Widget>[
-            Positioned.fill(
-              child: Listener(
-                behavior: HitTestBehavior.opaque,
-                onPointerDown: (_) => _dismissAttachmentPopup(),
-                child: const SizedBox.expand(),
-              ),
-            ),
-            Positioned(
-              left: placement.left,
-              bottom: placement.bottom,
-              width: placement.width,
-              child: GestureDetector(
-                behavior: HitTestBehavior.opaque,
-                onTap: () {},
-                child: ConstrainedBox(
-                  constraints: BoxConstraints(maxHeight: placement.maxHeight),
-                  child: ChatAttachmentMenuPopup(
-                    clients: widget.viewModel.clients,
-                    chatId: widget.currentChatId,
-                    onDismiss: _dismissAttachmentPopup,
-                    onAttachmentResult: widget.onPluginAttachment,
-                    onAttachImage: _runAttachmentAction(widget.onAttachImage),
-                    onTakePhoto: _runAttachmentAction(widget.onTakePhoto),
-                    onAttachFile: _runAttachmentAction(widget.onAttachFile),
-                    onAttachScreenContent: _runAttachmentAction(
-                      widget.onAttachScreenContent,
-                    ),
-                    onAttachNotifications: _runAttachmentAction(
-                      widget.onAttachNotifications,
-                    ),
-                    onAttachLocation: _runAttachmentAction(
-                      widget.onAttachLocation,
-                    ),
-                    onAttachPackage: _showAttachmentPackageSelector,
-                  ),
-                ),
-              ),
-            ),
-          ],
-        );
-      },
+    _insertAnchoredPopup(
+      slot: _attachmentPopup,
+      targetKey: _attachmentPopupTargetKey,
+      alignEnd: true,
+      alignment: Alignment.bottomRight,
+      maxWidth: 256,
+      builder: (context, animation) => ChatAttachmentMenuPopup(
+        clients: widget.viewModel.clients,
+        chatId: widget.currentChatId,
+        viewModel: widget.viewModel,
+        hasBoundWorkspace: widget.hasBoundWorkspace,
+        onDismiss: () => _dismissPopupAnimated(_attachmentPopup),
+        onAttachmentResult: widget.onPluginAttachment,
+        onAttachImage: _runAttachmentAction(widget.onAttachImage),
+        onTakePhoto: _runAttachmentAction(widget.onTakePhoto),
+        onAttachFile: _runAttachmentAction(widget.onAttachFile),
+        onAttachScreenContent: _runAttachmentAction(widget.onAttachScreenContent),
+        onAttachNotifications: _runAttachmentAction(widget.onAttachNotifications),
+        onAttachLocation: _runAttachmentAction(widget.onAttachLocation),
+        onAttachPackage: () => _dismissPopupAnimated(_attachmentPopup),
+        onSelectPackage: _selectAttachmentPackage,
+        onSelectWorkspaceFile: widget.onAttachWorkspaceFile == null
+            ? null
+            : _selectAttachmentWorkspaceFile,
+        transitionAnimation: animation,
+      ),
     );
-    overlay.insert(_attachmentPopupEntry!);
   }
 
   void _setDraggingFiles(bool dragging) {
@@ -485,7 +489,7 @@ class _AgentChatInputSectionState extends State<AgentChatInputSection>
     _modelLabelGeneration++;
     _modelRefreshPending = true;
     _modelSettingsRevision++;
-    _modelPopupEntry?.markNeedsBuild();
+    _modelPopup.entry?.markNeedsBuild();
     if (_modelRefreshRunning) return;
     _modelRefreshRunning = true;
     final context = _modelRefreshContext;
@@ -499,6 +503,11 @@ class _AgentChatInputSectionState extends State<AgentChatInputSection>
           context == _modelRefreshContext &&
           _modelRefreshPending) {
         _modelRefreshPending = false;
+        prewarmAgentModelSelectorData(
+          widget.viewModel.clients,
+          widget.currentChatId,
+          forceRefresh: _modelPopup.entry == null,
+        );
         await _refreshCurrentModelLabel(_modelLabelGeneration);
       }
     } finally {
@@ -568,20 +577,26 @@ class _AgentChatInputSectionState extends State<AgentChatInputSection>
     }
     return () {
       action();
-      _dismissAttachmentPopup();
+      _dismissPopupAnimated(_attachmentPopup);
     };
   }
 
-  Future<void> _showAttachmentPackageSelector() async {
-    _dismissAttachmentPopup();
-    final packageName = await showAttachmentPackageSelectorDialog(
-      context: context,
-      viewModel: widget.viewModel,
-    );
-    if (packageName == null || packageName.trim().isEmpty) {
+  void _selectAttachmentPackage(String packageName) {
+    final trimmed = packageName.trim();
+    _dismissPopupAnimated(_attachmentPopup);
+    if (trimmed.isEmpty) {
       return;
     }
-    widget.onAttachPackage?.call(packageName);
+    widget.onAttachPackage?.call(trimmed);
+  }
+
+  void _selectAttachmentWorkspaceFile(String relativePath) {
+    final trimmed = relativePath.trim();
+    _dismissPopupAnimated(_attachmentPopup);
+    if (trimmed.isEmpty) {
+      return;
+    }
+    widget.onAttachWorkspaceFile?.call(trimmed);
   }
 
   /// Places popups using the anchor and dimensions of their owning Overlay.
@@ -627,62 +642,47 @@ class _AgentChatInputSectionState extends State<AgentChatInputSection>
     return overlayTargetRectOf(context, renderObject);
   }
 
-  void _dismissModelSettingsPopup({bool rebuild = true}) {
-    final wasOpen = _modelPopupEntry != null;
-    _modelPopupEntry?.remove();
-    _modelPopupEntry = null;
+  /// Plays the reverse container-morph transition before removing [slot].
+  void _dismissPopupAnimated(_ManagedPopupSlot slot) {
+    if (slot.entry == null || slot.closing) {
+      return;
+    }
+    final generation = slot.generation;
+    slot.closing = true;
+    slot.entry?.markNeedsBuild();
+    if (mounted) {
+      setState(() {});
+    }
+    final transition = slot.transitionKey.currentState;
+    if (transition == null) {
+      _removePopupImmediately(slot);
+      return;
+    }
+    unawaited(
+      transition.dismiss().whenComplete(() {
+        if (!mounted || generation != slot.generation || !slot.closing) {
+          return;
+        }
+        _removePopupImmediately(slot);
+      }),
+    );
+  }
+
+  void _removePopupImmediately(_ManagedPopupSlot slot, {bool rebuild = true}) {
+    final wasOpen = slot.entry != null;
+    slot.generation++;
+    slot.closing = false;
+    slot.entry?.remove();
+    slot.entry = null;
     // During dispose() the element is already defunct, so a rebuild must not be requested.
     if (rebuild && wasOpen && mounted) {
       setState(() {});
     }
   }
 
-  /// Plays the reverse exit transition before removing the input menu overlay.
-  void _dismissInputMenuPopupAnimated() {
-    if (_inputMenuPopupEntry == null || _inputMenuClosing) {
-      return;
-    }
-    final generation = _inputMenuOverlayGeneration;
-    _inputMenuClosing = true;
-    if (mounted) {
-      setState(() {});
-    }
-    final transition = _inputMenuTransitionKey.currentState;
-    if (transition == null) {
-      _removeInputMenuPopupImmediately();
-      return;
-    }
-    unawaited(
-      transition.dismiss().whenComplete(() {
-        if (!mounted ||
-            generation != _inputMenuOverlayGeneration ||
-            !_inputMenuClosing) {
-          return;
-        }
-        _removeInputMenuPopupImmediately();
-      }),
-    );
-  }
-
   /// Removes only the input menu overlay, preserving its pending result handler.
   void _dismissInputMenuPopup() {
-    _removeInputMenuPopupImmediately();
-  }
-
-  void _removeInputMenuPopupImmediately({bool notify = true}) {
-    final wasOpen = _inputMenuPopupEntry != null;
-    _inputMenuOverlayGeneration++;
-    _inputMenuClosing = false;
-    _inputMenuPopupEntry?.remove();
-    _inputMenuPopupEntry = null;
-    if (notify && wasOpen && mounted) {
-      setState(() {});
-    }
-  }
-
-  void _dismissAttachmentPopup() {
-    _attachmentPopupEntry?.remove();
-    _attachmentPopupEntry = null;
+    _dismissPopupAnimated(_inputMenuPopup);
   }
 
   /// Releases listeners, viewport observation, and open popup entries.
@@ -697,9 +697,9 @@ class _AgentChatInputSectionState extends State<AgentChatInputSection>
     _modelCatalogSubscription?.cancel();
     PluginHotReload.revision.removeListener(_requestModelRefresh);
     _modelLabelGeneration++;
-    _dismissModelSettingsPopup(rebuild: false);
-    _removeInputMenuPopupImmediately(notify: false);
-    _dismissAttachmentPopup();
+    _removePopupImmediately(_modelPopup, rebuild: false);
+    _removePopupImmediately(_inputMenuPopup, rebuild: false);
+    _removePopupImmediately(_attachmentPopup, rebuild: false);
     super.dispose();
   }
 
@@ -783,9 +783,9 @@ class _AgentChatInputSectionState extends State<AgentChatInputSection>
                       clients: widget.viewModel.clients,
                       modelProviderTypeId: _modelProviderTypeId,
                       modelProviderName: _modelProviderName,
-                      modelSelectorOpen: _modelPopupEntry != null,
-                      inputMenuOpen:
-                          _inputMenuPopupEntry != null && !_inputMenuClosing,
+                      modelSelectorOpen: _modelPopup.isOpen,
+                      inputMenuOpen: _inputMenuPopup.isOpen,
+                      attachmentOpen: _attachmentPopup.isOpen,
                       modelSelectorLink: _modelPopupLink,
                       modelSelectorKey: _modelPopupTargetKey,
                       settingsLink: _inputMenuPopupLink,
@@ -886,6 +886,7 @@ class _InputBody extends StatelessWidget {
     required this.modelProviderName,
     required this.modelSelectorOpen,
     required this.inputMenuOpen,
+    required this.attachmentOpen,
     required this.modelSelectorLink,
     required this.modelSelectorKey,
     required this.settingsLink,
@@ -930,6 +931,7 @@ class _InputBody extends StatelessWidget {
 
   final bool modelSelectorOpen;
   final bool inputMenuOpen;
+  final bool attachmentOpen;
   final LayerLink modelSelectorLink;
   final GlobalKey modelSelectorKey;
   final LayerLink settingsLink;
@@ -1043,43 +1045,36 @@ class _InputBody extends StatelessWidget {
       settings: CompositedTransformTarget(
         key: settingsKey,
         link: settingsLink,
-        child: AnimatedContainer(
-          duration: const Duration(milliseconds: 180),
-          curve: Curves.easeOutCubic,
-          decoration: BoxDecoration(
-            color: inputMenuOpen
-                ? colorScheme.primary.withValues(alpha: 0.14)
-                : Colors.transparent,
-            shape: BoxShape.circle,
-          ),
-          child: _IconTapTarget(
-            icon: Icons.tune_outlined,
-            iconWidget: InputMenuTuneSvgIcon(
-              size: 18,
-              color: inputMenuOpen
-                  ? colorScheme.primary
-                  : colorScheme.onSurfaceVariant,
-            ),
+        child: _IconTapTarget(
+          icon: Icons.tune_outlined,
+          iconWidget: InputMenuTuneSvgIcon(
+            size: 18,
             color: inputMenuOpen
                 ? colorScheme.primary
                 : colorScheme.onSurfaceVariant,
-            onTap: onSettings,
-            imageAsset: OperitTheme.of(
-              context,
-            ).themePreferenceSnapshot.inputSettingsAsset,
-            imageSize: OperitTheme.of(
-              context,
-            ).themePreferenceSnapshot.inputSettingsAssetSize,
-            targetSize: 34,
-            tooltip: l10n.settings,
           ),
+          color: inputMenuOpen
+              ? colorScheme.primary
+              : colorScheme.onSurfaceVariant,
+          onTap: onSettings,
+          imageAsset: OperitTheme.of(
+            context,
+          ).themePreferenceSnapshot.inputSettingsAsset,
+          imageSize: OperitTheme.of(
+            context,
+          ).themePreferenceSnapshot.inputSettingsAssetSize,
+          targetSize: 34,
+          active: inputMenuOpen,
+          tooltip: l10n.settings,
         ),
       ),
       attachment: KeyedSubtree(
         key: attachmentKey,
         child: _IconTapTarget(
           icon: Icons.add,
-          color: colorScheme.onSurfaceVariant.withValues(alpha: 0.9),
+          color: attachmentOpen
+              ? colorScheme.primary
+              : colorScheme.onSurfaceVariant.withValues(alpha: 0.9),
           onTap: onAttach,
           imageAsset: OperitTheme.of(
             context,
@@ -1087,7 +1082,10 @@ class _InputBody extends StatelessWidget {
           imageSize: OperitTheme.of(
             context,
           ).themePreferenceSnapshot.inputAttachmentAssetSize,
-          size: 24,
+          size: 22,
+          targetSize: 34,
+          active: attachmentOpen,
+          activeTurns: 0.125,
           tooltip: l10n.addAttachment,
         ),
       ),
@@ -1456,6 +1454,8 @@ class _IconTapTarget extends StatelessWidget {
     this.imageSize,
     this.size = 20,
     this.targetSize = 36,
+    this.active = false,
+    this.activeTurns = 0.0,
   });
 
   final IconData icon;
@@ -1467,6 +1467,8 @@ class _IconTapTarget extends StatelessWidget {
   final double? imageSize;
   final double size;
   final double targetSize;
+  final bool active;
+  final double activeTurns;
 
   @override
   Widget build(BuildContext context) {
@@ -1480,6 +1482,8 @@ class _IconTapTarget extends StatelessWidget {
       imageSize: imageSize,
       size: size,
       targetSize: targetSize,
+      active: active,
+      activeTurns: activeTurns,
     );
   }
 }
@@ -1583,3 +1587,4 @@ IconData _actionIcon({
   }
   return Icons.mic;
 }
+

@@ -17,7 +17,6 @@ import '../../../../viewmodel/ChatViewModel.dart';
 import '../../../ChatLayoutMetrics.dart';
 import '../agent/AgentInputMenuPopup.dart';
 import '../agent/AgentModelSelectorPopup.dart';
-import '../common/AttachmentPackageSelectorDialog.dart';
 import '../common/ChatAttachmentImagePreview.dart';
 import '../common/ChatAttachmentMenuPopup.dart';
 import '../common/ChatComposerSendActionMenu.dart';
@@ -67,6 +66,8 @@ class ClassicChatInputSection extends StatefulWidget {
     this.onAttachNotifications,
     this.onAttachLocation,
     this.onAttachPackage,
+    this.hasBoundWorkspace = false,
+    this.onAttachWorkspaceFile,
     this.onMentionEnter,
     this.onMentionKeyEvent,
   });
@@ -106,6 +107,8 @@ class ClassicChatInputSection extends StatefulWidget {
   final VoidCallback? onAttachNotifications;
   final VoidCallback? onAttachLocation;
   final ValueChanged<String>? onAttachPackage;
+  final bool hasBoundWorkspace;
+  final ValueChanged<String>? onAttachWorkspaceFile;
   final bool Function()? onMentionEnter;
   final KeyEventResult Function(KeyEvent event)? onMentionKeyEvent;
 
@@ -279,7 +282,7 @@ class _ClassicChatInputSectionState extends State<ClassicChatInputSection>
           context,
           targetKey: _attachmentPopupTargetKey,
           alignEnd: true,
-          maxWidth: 200,
+          maxWidth: 256,
         );
         return _ClassicPopupShell(
           left: placement.left,
@@ -290,6 +293,8 @@ class _ClassicChatInputSectionState extends State<ClassicChatInputSection>
           child: ChatAttachmentMenuPopup(
             clients: widget.viewModel.clients,
             chatId: widget.currentChatId,
+            viewModel: widget.viewModel,
+            hasBoundWorkspace: widget.hasBoundWorkspace,
             onDismiss: _dismissAttachmentPopup,
             onAttachmentResult: widget.onPluginAttachment,
             onAttachImage: _runAttachmentAction(widget.onAttachImage),
@@ -302,7 +307,11 @@ class _ClassicChatInputSectionState extends State<ClassicChatInputSection>
               widget.onAttachNotifications,
             ),
             onAttachLocation: _runAttachmentAction(widget.onAttachLocation),
-            onAttachPackage: _showAttachmentPackageSelector,
+            onAttachPackage: _dismissAttachmentPopup,
+            onSelectPackage: _selectAttachmentPackage,
+            onSelectWorkspaceFile: widget.onAttachWorkspaceFile == null
+                ? null
+                : _selectAttachmentWorkspaceFile,
           ),
         );
       },
@@ -371,17 +380,22 @@ class _ClassicChatInputSectionState extends State<ClassicChatInputSection>
     };
   }
 
-  /// Opens the package selector dialog for package attachments.
-  Future<void> _showAttachmentPackageSelector() async {
+  void _selectAttachmentPackage(String packageName) {
+    final trimmed = packageName.trim();
     _dismissAttachmentPopup();
-    final packageName = await showAttachmentPackageSelectorDialog(
-      context: context,
-      viewModel: widget.viewModel,
-    );
-    if (packageName == null || packageName.trim().isEmpty) {
+    if (trimmed.isEmpty) {
       return;
     }
-    widget.onAttachPackage?.call(packageName);
+    widget.onAttachPackage?.call(trimmed);
+  }
+
+  void _selectAttachmentWorkspaceFile(String relativePath) {
+    final trimmed = relativePath.trim();
+    _dismissAttachmentPopup();
+    if (trimmed.isEmpty) {
+      return;
+    }
+    widget.onAttachWorkspaceFile?.call(trimmed);
   }
 
   /// Plays the reverse exit transition before removing the input settings popup.

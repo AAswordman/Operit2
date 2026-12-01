@@ -105,6 +105,8 @@ class ChatScreenContent extends StatelessWidget {
     required this.onAttachNotifications,
     required this.onAttachLocation,
     required this.onAttachPackage,
+    this.hasBoundWorkspace = false,
+    this.onAttachWorkspaceFile,
     required this.onRemoveAttachment,
     required this.onPreviewAttachment,
     required this.toastMessageListenable,
@@ -194,6 +196,8 @@ class ChatScreenContent extends StatelessWidget {
   final VoidCallback? onAttachNotifications;
   final VoidCallback? onAttachLocation;
   final ValueChanged<String> onAttachPackage;
+  final bool hasBoundWorkspace;
+  final ValueChanged<String>? onAttachWorkspaceFile;
   final ValueChanged<String> onRemoveAttachment;
   final ValueChanged<AttachmentInfo> onPreviewAttachment;
   final ValueListenable<String?> toastMessageListenable;
@@ -433,6 +437,8 @@ class ChatScreenContent extends StatelessWidget {
         onAttachNotifications: onAttachNotifications,
         onAttachLocation: onAttachLocation,
         onAttachPackage: onAttachPackage,
+        hasBoundWorkspace: hasBoundWorkspace,
+        onAttachWorkspaceFile: onAttachWorkspaceFile,
         onRemoveAttachment: onRemoveAttachment,
         onPreviewAttachment: onPreviewAttachment,
         voiceInput: voiceInput,
@@ -472,6 +478,8 @@ class ChatScreenContent extends StatelessWidget {
         onAttachNotifications: onAttachNotifications,
         onAttachLocation: onAttachLocation,
         onAttachPackage: onAttachPackage,
+        hasBoundWorkspace: hasBoundWorkspace,
+        onAttachWorkspaceFile: onAttachWorkspaceFile,
         onRemoveAttachment: onRemoveAttachment,
         onPreviewAttachment: onPreviewAttachment,
         voiceInput: voiceInput,
