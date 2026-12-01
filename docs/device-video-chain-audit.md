@@ -14,7 +14,7 @@
 
 现有可靠有序载体的网络队头阻塞仍存在。引入 RTP/RTCP 需要先扩展共享 Host 的媒体传输契约，再对接成熟 WebRTC 媒体栈；当前 Host ICE 字节通道不提供这一能力，本次没有另造 UDP/FEC 协议。Windows 源端使用会话内高精度等待定时器（有待编码输入 2 ms、空闲 4 ms）并由 WGC 新帧事件提前唤醒，接收端只有未输出工作存在时每 2 ms poll；未声称全部改成事件驱动。
 
-实际本机展示结果见 [2026-12-01 自捕获测量](device-video-self-capture-measurement-2026-12-01.md)：同条件最高档修改前后约 47.6 → 51.1 个新纹理/秒，仍未达到 120 FPS。
+实际本机展示结果见 [2026-12-01 自捕获测量](device-video-self-capture-measurement-2026-12-01.md)：真实桌面后续复测约 48 个新纹理/秒，仍未达到 120 FPS。参照 Moonlight 两帧调度后的独立 GPU 测试图可达约 144 个新纹理/秒，不能算作桌面捕获结果。Windows MFT 事件改为异步通知，移除采集线程中的 GetEvent(NO_WAIT) 驱动轮询。
 
 ## 定向验证记录
 

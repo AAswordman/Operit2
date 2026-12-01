@@ -26,7 +26,7 @@ through Dart. Local desktop helper IPC continues to use
 
 | Receiver | Direct decode and presentation |
 | --- | --- |
-| Windows | Microsoft H.264 Media Foundation decoder with the Flutter adapter's D3D11 device manager; require DXGI output samples. Convert NV12 on the decoder worker into three fixed BGRA slots. A lock-free single-producer/single-consumer exchange retains the latest completed slot. The raster callback queues one GPU copy into the stable shared Flutter texture only when a new frame exists; it performs no codec work, color conversion or application mutex acquisition. |
+| Windows | Microsoft H.264 Media Foundation decoder with the Flutter adapter's D3D11 device manager; require DXGI output samples. Convert NV12 on the decoder worker into three fixed BGRA slots. A lock-free single-producer/single-consumer queue retains at most two decoded pictures for display pacing, following Moonlight's balanced-mode budget. The raster callback takes one picture per refresh and queues one GPU copy into the stable shared Flutter texture; it performs no codec work, color conversion or application mutex acquisition. |
 | Android | Select an explicitly hardware-accelerated AVC component with MediaCodecList metadata, then use NDK MediaCodec directly with the Flutter Surface. Drain up to 16 available outputs, release older outputs without rendering and submit only the newest to Surface; no GL renderer or MDK decoder. Hardware metadata selection requires Android API 29+. |
 | macOS/iOS | Hardware-required VideoToolbox decompression; FlutterTexture retains the newest NV12 IOSurface CVPixelBuffer directly. No intermediate BGRA pixel buffer or Metal blit. The public hardware-required specification key requires iOS 17+; older iOS live receivers fail explicitly. |
 | Linux/embedded Linux | libavcodec receives complete AVPackets directly, with a required VAAPI hardware context. GPU surfaces retain their AVFrame until MDK's renderer releases them; MDK is used only for GPU surface import/rendering. No AVFormatContext, demuxer or playback clock. |
@@ -86,17 +86,25 @@ Windows presentation retains the protected D3D11 immediate context: decoder
 conversion and raster copies enter the same ordered GPU command stream. Slot
 ownership is exchanged atomically, and only the raster thread writes the shared
 Flutter output texture. A slot is returned to the producer after its prior copy
-has been queued. The three private slots bound memory and permit overwriting
-unconsumed decoded frames without dropping compressed prediction dependencies.
+has been queued. The three private slots bound memory. At most two decoded pictures
+wait for raster consumption; a full queue skips conversion of the newly decoded
+picture without dropping compressed prediction dependencies. Pictures older than
+50 ms are retired on the consumer after a raster stall. Admission coalescing is
+reported separately from successful queue submission. This does not count screen scanout.
 Flush remains necessary for cross-device shared-texture visibility, but only
 runs when a new frame is copied rather than on every unrelated UI redraw.
 
-Windows drains all available asynchronous encoder events before pacing another
-capture frame. Previously a loop handled one event and slept for 1 ms, adding
-delay when input/output events accumulated. Capture deadlines now advance on
+Windows subscribes to asynchronous encoder events with BeginGetEvent/EndGetEvent.
+The callback queues bounded event metadata and signals a session event; it does
+not call ProcessInput, ProcessOutput or graphics APIs. The capture worker detaches
+the metadata queue before executing driver work. GetEvent(NO_WAIT) was measured
+to block this worker for 25–50 ms on the AMD MFT despite its nonblocking flag.
+Encoder shutdown cancels the subscription before releasing the callback owner.
+Capture deadlines now advance on
 the existing timeline rather than always adding one full interval to the late
 current time. A per-session high-resolution waitable timer bounds the polling wait to 2 ms with
-pending encoder input and 4 ms while idle; frame arrival signals can wake it earlier.
+pending encoder input and 4 ms while idle; frame arrival and encoder notification
+signals can wake it earlier. Capture deadline waits retain submillisecond precision.
 Ordinary sleep_for was measured to wait about 15 ms despite a 2/4 ms request.
 See [self-capture measurements](device-video-self-capture-measurement-2026-12-01.md)
 for actual frame rates, controlled before/after results and remaining capture limits.
@@ -157,8 +165,8 @@ epoch resets and key-frame feedback without replacing the presentation owner.
 Native syntax checks exercise Windows, Android and OpenHarmony SDK headers.
 These checks do not establish hardware output correctness or timing.
 
-The Windows latest-frame exchange regression verifies coalescing and untorn
-slot ownership across 200,000 concurrent publications. A standalone Windows
+The Windows decoded-picture queue regression verifies two-picture burst pacing,
+stale-picture removal and untorn slot ownership across 200,000 concurrent publications. A standalone Windows
 capture-helper smoke produced 20 H.264 packets using NVIDIA hardware encoding
 after removing the FrameArrived callback. This validates direct capture-pool
 polling, not full-application presentation or desktop responsiveness.

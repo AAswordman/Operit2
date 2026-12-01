@@ -17,12 +17,14 @@
 
 namespace fvp::live {
 using Microsoft::WRL::ComPtr;
+/// Separates a decoded picture from successful admission to the raster pacing queue.
+enum class FrameSubmission { Failed, Coalesced, Queued };
 /// Decodes complete H.264 access units into DXGI surfaces on the Flutter adapter.
 class MfDecoder final : public Decoder {
 public:
     /// Retains the render device and a synchronous GPU presentation callback.
     MfDecoder(int64_t handle, ID3D11Device* device, int width, int height,
-              std::function<bool(IMFSample*)> output)
+              std::function<FrameSubmission(IMFSample*)> output)
         : handle_(handle), device_(device), width_(width), height_(height), output_(std::move(output)) {}
     /// Tears down Media Foundation and COM on the decoder's worker thread.
     ~MfDecoder() override {
@@ -107,8 +109,10 @@ public:
             }
             if (FAILED(result) || !sample) return false;
             LONGLONG time = 0;
-            if (FAILED(sample->GetSampleTime(&time)) || !output_(sample.Get())) return false;
-            presented(handle_, time / 10);
+            if (FAILED(sample->GetSampleTime(&time))) return false;
+            const auto submission = output_(sample.Get());
+            if (submission == FrameSubmission::Failed) return false;
+            presented(handle_, time / 10, submission == FrameSubmission::Queued);
         }
     }
     /// Identifies the required hardware decoder and presentation route.
@@ -134,7 +138,7 @@ private:
     ComPtr<IMFTransform> codec_;
     ComPtr<IMFDXGIDeviceManager> manager_;
     int width_, height_;
-    std::function<bool(IMFSample*)> output_;
+    std::function<FrameSubmission(IMFSample*)> output_;
     bool comStarted_ = false, mfStarted_ = false;
 };
 }

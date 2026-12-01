@@ -130,6 +130,65 @@ static void writeBatch(VideoBatch const& batch) {
     std::cout.flush();
 }
 
+/// Transfers hardware encoder notifications without polling the driver on the capture thread.
+struct EncoderEvents : implements<EncoderEvents, IMFAsyncCallback> {
+    com_ptr<IMFMediaEventGenerator> generator;
+    std::mutex mutex;
+    std::deque<std::pair<MediaEventType, HRESULT>> queue;
+    std::atomic<bool> stopped{false};
+    HRESULT failure = S_OK;
+    winrt::handle ready{CreateEventW(nullptr, FALSE, FALSE, nullptr)};
+
+    /// Retains the generator and creates a session-owned notification signal.
+    explicit EncoderEvents(com_ptr<IMFMediaEventGenerator> source) : generator(std::move(source)) {
+        if (!ready) throw hresult_error(HRESULT_FROM_WIN32(GetLastError()));
+    }
+
+    /// Uses the standard Media Foundation callback work queue.
+    HRESULT STDMETHODCALLTYPE GetParameters(DWORD*, DWORD*) noexcept override { return E_NOTIMPL; }
+
+    /// Publishes only event metadata; GPU conversion and codec output stay on their owner.
+    HRESULT STDMETHODCALLTYPE Invoke(IMFAsyncResult* result) noexcept override {
+        try {
+            com_ptr<IMFMediaEvent> event;
+            auto hr = generator->EndGetEvent(result, event.put());
+            MediaEventType type = MEUnknown;
+            HRESULT status = S_OK;
+            if (SUCCEEDED(hr)) hr = event->GetType(&type);
+            if (SUCCEEDED(hr)) hr = event->GetStatus(&status);
+            {
+                std::lock_guard lock(mutex);
+                if (FAILED(hr)) failure = hr;
+                else if (queue.size() >= 64) failure = E_UNEXPECTED;
+                else queue.emplace_back(type, status);
+            }
+            SetEvent(ready.get());
+            if (!stopped.load()) {
+                hr = generator->BeginGetEvent(this, nullptr);
+                if (FAILED(hr)) {
+                    std::lock_guard lock(mutex);
+                    failure = hr;
+                    SetEvent(ready.get());
+                }
+            }
+        } catch (...) {
+            std::lock_guard lock(mutex);
+            failure = E_OUTOFMEMORY;
+            SetEvent(ready.get());
+        }
+        return S_OK;
+    }
+
+    /// Releases the notification lock before any driver or graphics calls.
+    std::deque<std::pair<MediaEventType, HRESULT>> take() {
+        std::lock_guard lock(mutex);
+        check_hresult(failure);
+        std::deque<std::pair<MediaEventType, HRESULT>> result;
+        result.swap(queue);
+        return result;
+    }
+};
+
 /// Owns the native graphics device, capture pool and hardware encoder as one session.
 class DeviceVideo : public std::enable_shared_from_this<DeviceVideo> {
     com_ptr<ID3D11Device> device;
@@ -143,7 +202,8 @@ class DeviceVideo : public std::enable_shared_from_this<DeviceVideo> {
     com_ptr<IMFDXGIDeviceManager> manager;
     com_ptr<IMFVideoSampleAllocatorEx> allocator;
     com_ptr<IMFTransform> encoder;
-    com_ptr<IMFMediaEventGenerator> events;
+    com_ptr<EncoderEvents> encoderEvents;
+    com_ptr<IMFShutdown> encoderShutdown;
     com_ptr<ICodecAPI> codec;
     GraphicsCaptureItem item{nullptr};
     Direct3D11CaptureFramePool pool{nullptr};
@@ -264,7 +324,9 @@ class DeviceVideo : public std::enable_shared_from_this<DeviceVideo> {
         check_hresult(MFCreateAttributes(allocation.put(), 2));
         check_hresult(allocation->SetUINT32(MF_SA_D3D11_BINDFLAGS, D3D11_BIND_RENDER_TARGET));
         check_hresult(allocator->InitializeSampleAllocatorEx(4, 8, allocation.get(), raw.get()));
-        events = encoder.as<IMFMediaEventGenerator>();
+        encoderShutdown = encoder.as<IMFShutdown>();
+        encoderEvents = make_self<EncoderEvents>(encoder.as<IMFMediaEventGenerator>());
+        check_hresult(encoderEvents->generator->BeginGetEvent(encoderEvents.get(), nullptr));
         check_hresult(encoder->ProcessMessage(MFT_MESSAGE_NOTIFY_BEGIN_STREAMING, 0));
         check_hresult(encoder->ProcessMessage(MFT_MESSAGE_NOTIFY_START_OF_STREAM, 0));
     }
@@ -416,14 +478,8 @@ class DeviceVideo : public std::enable_shared_from_this<DeviceVideo> {
             while (!stop.stop_requested()) {
                 auto currentMs = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now().time_since_epoch()).count();
                 if (currentMs - lastReadMs.load() > 15000) throw hresult_error(E_ABORT, L"Video reader lease expired");
-                // Drain all transform events before pacing another capture frame.
-                for (;;) {
-                    com_ptr<IMFMediaEvent> event;
-                    HRESULT hr = events->GetEvent(MF_EVENT_FLAG_NO_WAIT, event.put());
-                    if (hr == MF_E_NO_EVENTS_AVAILABLE) break;
-                    check_hresult(hr);
-                    MediaEventType type{}; check_hresult(event->GetType(&type));
-                    HRESULT eventStatus{}; check_hresult(event->GetStatus(&eventStatus)); check_hresult(eventStatus);
+                for (auto const& [type, status] : encoderEvents->take()) {
+                    check_hresult(status);
                     if (type == METransformNeedInput) ++inputCredits;
                     if (type == METransformHaveOutput) drain();
                 }
@@ -457,16 +513,16 @@ class DeviceVideo : public std::enable_shared_from_this<DeviceVideo> {
                         if (next <= now) next = now + interval;
                     }
                 }
-                auto wait = pendingInputs ? 2ms : 4ms;
+                std::chrono::nanoseconds wait = pendingInputs ? 2ms : 4ms;
                 const auto untilCapture = next - std::chrono::steady_clock::now();
                 if (!paused.load() && capacity && inputCredits && untilCapture > 0ns)
-                    wait = std::min(wait, std::chrono::ceil<std::chrono::milliseconds>(untilCapture));
+                    wait = std::min(wait, std::chrono::duration_cast<std::chrono::nanoseconds>(untilCapture));
                 LARGE_INTEGER due{};
                 due.QuadPart = -std::chrono::duration_cast<std::chrono::nanoseconds>(wait).count() / 100;
                 if (!SetWaitableTimerEx(pacingTimer, &due, 0, nullptr, nullptr, nullptr, 0))
                     throw hresult_error(HRESULT_FROM_WIN32(GetLastError()));
-                HANDLE wake[] = {pacingTimer, frameReady->get()};
-                if (WaitForMultipleObjects(2, wake, FALSE, INFINITE) == WAIT_FAILED)
+                HANDLE wake[] = {pacingTimer, frameReady->get(), encoderEvents->ready.get()};
+                if (WaitForMultipleObjects(3, wake, FALSE, INFINITE) == WAIT_FAILED)
                     throw hresult_error(HRESULT_FROM_WIN32(GetLastError()));
             }
         } catch (hresult_error const& error) {
@@ -487,8 +543,11 @@ class DeviceVideo : public std::enable_shared_from_this<DeviceVideo> {
             if (capture) { capture.Close(); capture = nullptr; }
             if (pool) { pool.FrameArrived(frameReadyToken); pool.Close(); pool = nullptr; }
         } catch (hresult_error const& error) { std::cerr << "Video capture cleanup: " << to_string(error.message()) << std::endl; }
+        if (encoderEvents) encoderEvents->stopped = true;
         if (encoder) encoder->ProcessMessage(MFT_MESSAGE_NOTIFY_END_STREAMING, 0);
-        events = nullptr; codec = nullptr; encoder = nullptr;
+        // Shutdown cancels the outstanding subscription and breaks the generator/callback ownership cycle.
+        if (encoderShutdown) encoderShutdown->Shutdown();
+        encoderEvents = nullptr; encoderShutdown = nullptr; codec = nullptr; encoder = nullptr;
         outputViews.clear();
         if (allocator) allocator->UninitializeSampleAllocator();
         allocator = nullptr; processor = nullptr; processorEnum = nullptr;

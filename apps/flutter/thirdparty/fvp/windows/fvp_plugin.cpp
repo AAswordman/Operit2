@@ -7,8 +7,9 @@
 #include "fvp_plugin.h"
 #include "../lib/src/callbacks.h"
 #include "live_decoder_mf.h"
-#include "latest_frame.h"
+#include "video_frame_queue.h"
 #include <array>
+#include <chrono>
 #include <flutter/standard_method_codec.h>
 
 #pragma comment(lib, "dxgi.lib")
@@ -28,6 +29,12 @@ using namespace std;
 
 
 namespace fvp {
+
+/// Measures local decoded-picture age independently of the remote capture clock.
+static int64_t videoTimeUs() {
+    return std::chrono::duration_cast<std::chrono::microseconds>(
+        std::chrono::steady_clock::now().time_since_epoch()).count();
+}
 
 class TexturePlayer final: public Player
 {
@@ -70,13 +77,15 @@ public:
         flt_tex = make_unique<flutter::TextureVariant>(flutter::GpuSurfaceTexture(
             kFlutterDesktopGpuSurfaceTypeDxgiSharedHandle
             //kFlutterDesktopGpuSurfaceTypeD3d11Texture2D
-            , [pflt_surface_desc = flt_surface_desc.get(), this](size_t width, size_t height) {
+            , [pflt_surface_desc = flt_surface_desc.get(), this, texRegistrar](size_t width, size_t height) {
                 if (directVideo) {
-                    if (frames.consume()) {
+                    if (frames.peek(videoTimeUs())) {
                         // Both threads use this device's protected immediate command stream.
                         // Queue the read before this slot can be returned to the producer.
                         ctx->CopyResource(tex.Get(), converted[frames.readable()].Get());
                         ctx->Flush();
+                        frames.consume();
+                        if (frames.peek(videoTimeUs())) texRegistrar->MarkTextureFrameAvailable(textureId);
                     }
                 } else {
                     scoped_lock lock(mtx);
@@ -108,12 +117,13 @@ public:
 
     int64_t textureId;
 
-    /// Converts decoded output on its worker and publishes only the latest ready slot.
-    bool present(IMFSample* sample, flutter::TextureRegistrar* registrar) {
-        if (!convertSample(sample, frames.writable())) return false;
-        frames.publish();
+    /// Preserves a two-picture pacing budget without blocking the decoder on raster work.
+    fvp::live::FrameSubmission present(IMFSample* sample, flutter::TextureRegistrar* registrar) {
+        if (!frames.canWrite()) return fvp::live::FrameSubmission::Coalesced;
+        if (!convertSample(sample, frames.writable())) return fvp::live::FrameSubmission::Failed;
+        frames.publish(videoTimeUs());
         registrar->MarkTextureFrameAvailable(textureId);
-        return true;
+        return fvp::live::FrameSubmission::Queued;
     }
 
     /// Keeps processor setup and NV12 conversion off Flutter's raster thread.
@@ -182,7 +192,7 @@ private:
     ComPtr<ID3D11Texture2D> rt;
     ComPtr<ID3D11DeviceContext> ctx;
     std::array<ComPtr<ID3D11Texture2D>, 3> converted;
-    LatestFrame frames;
+    VideoFrameQueue frames;
     mutex mtx;
     ComPtr<ID3D11VideoDevice> videoDevice;
     ComPtr<ID3D11VideoContext> videoContext;
@@ -298,7 +308,7 @@ void FvpPlugin::HandleMethodCall(
           auto decoder = make_unique<fvp::live::MfDecoder>(handle, dev_.Get(), width, height,
               [weak, registrar = texture_registrar_](IMFSample* sample) {
                   const auto player = weak.lock();
-                  return player && player->present(sample, registrar);
+                  return player ? player->present(sample, registrar) : fvp::live::FrameSubmission::Failed;
               });
           if (!fvp::live::attach(handle, std::move(decoder))) {
               texture_registrar_->UnregisterTexture(player->textureId, [player] {});
