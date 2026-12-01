@@ -1,5 +1,109 @@
 use super::*;
 
+/// A tree of manual pairings grows an authenticated leaf-to-leaf edge without inventing pairings.
+#[tokio::test]
+async fn space_mesh_connects_unpaired_leaves_and_enforces_revocation_and_capacity() {
+    for transport in [PeerTransport::Tcp, PeerTransport::Http, PeerTransport::WebSocket] {
+        spaceMeshWithTransport(transport).await;
+    }
+}
+
+/// Runs the same automatic admission and revocation contract over each independent carrier.
+async fn spaceMeshWithTransport(transport: PeerTransport) {
+    use crate::HostRuntimePeerService::HostRuntimePeerService;
+    use crate::PeerStateStore::{PeerStateStore, PeerHostConfig, PeerHostPortMode};
+    use operit_host_api::HostManager::HostManager;
+    use operit_host_native_common::{NativeTcpHost, NativeHttpHost, NativeHttpServerHost};
+    use operit_link::protocol::LinkDeviceInfo;
+    let _guard = routeTestGlobalLock().lock().await;
+    installTestRuntimeScheduler();
+    let routers = ["mesh-leaf-a", "mesh-bridge", "mesh-leaf-c"].into_iter()
+        .map(|node| Arc::new(approvalService(node).0)).collect::<Vec<_>>();
+    mergedChainFixture(&routers.iter().map(AsRef::as_ref).collect::<Vec<_>>());
+    let mut peers = Vec::new();
+    for router in &routers {
+        let network = Arc::new(NativeHttpHost::new());
+        let host = Arc::new(HostManager {
+            runtimeStorageHost: Some(router.localCore.runtimeStorageHost()),
+            tcpHost: (transport == PeerTransport::Tcp).then(|| Arc::new(NativeTcpHost) as Arc<dyn operit_host_api::TcpHost>),
+            httpHost: (transport == PeerTransport::Http).then(|| network.clone() as Arc<dyn operit_host_api::HttpHost>),
+            webSocketHost: (transport == PeerTransport::WebSocket).then(|| network as Arc<dyn operit_host_api::WebSocketHost>),
+            httpServerHost: (transport != PeerTransport::Tcp).then(|| Arc::new(NativeHttpServerHost) as Arc<dyn operit_host_api::HttpServer::HttpServerHost>),
+            hostRuntimeTaskSchedulerHost: Some(defaultHostRuntimeTaskSchedulerHost()),
+            ..HostManager::default()
+        });
+        let peer = HostRuntimePeerService::newWithLimits(host, router,
+            LinkDeviceInfo { platform: "test".into(), model: "mesh".into(), pairingIncarnation: None },
+            crate::HostRuntimePeerService::PeerRuntimeLimits {
+                automaticConnections: 1, ..crate::HostRuntimePeerService::PeerRuntimeLimits::default()
+            }).unwrap();
+        router.installNodeServices(NodeServices::new(peer.clone())).unwrap();
+        PeerStateStore::new(router.localCore.runtimeStorageHost()).saveHostConfig(&PeerHostConfig {
+            discovery: None, bindAddress: "127.0.0.1:0".into(), transports: vec![transport],
+            discoveryEnabled: false, portMode: PeerHostPortMode::Automatic, updatedAt: 1,
+        }).unwrap();
+        peer.startListening(&[transport]).await.unwrap();
+        peers.push(peer);
+    }
+    let result = crate::host_time::withScheduler(defaultHostRuntimeTaskSchedulerHost().as_ref(), Duration::from_secs(35), async {
+        for (source, target) in [(0, 1), (1, 2)] {
+            let address = PeerStateStore::new(routers[target].localCore.runtimeStorageHost())
+                .hostConfig().unwrap().unwrap().bindAddress;
+            let pairing = peers[source].startPairing(PeerEndpoint {
+                nodeId: routers[target].localNodeId(), address,
+            }, Some(transport)).await.unwrap();
+            let prompt = peers[target].pairingPrompts().unwrap().into_iter()
+                .find(|prompt| prompt.pairingId == pairing.pairingId).unwrap();
+            peers[source].finishPairing(&pairing.pairingId, &prompt.confirmationCode).await.unwrap();
+        }
+        loop {
+            if peers[0].automaticPeerNodeIds().contains("mesh-leaf-c")
+                && peers[2].automaticPeerNodeIds().contains("mesh-leaf-a")
+                && routers[0].nodeRoutePlan("mesh-leaf-c").unwrap().is_some_and(|route| route.hops() == 1) { break; }
+            defaultHostRuntimeTaskSchedulerHost().waitForHostRuntimeDelay(100).await.unwrap();
+        }
+        assert!(!peers[0].hasPairing("mesh-leaf-c", PairingDirection::Either).unwrap());
+        assert!(!peers[2].hasPairing("mesh-leaf-a", PairingDirection::Either).unwrap());
+        assert_eq!(peers[0].automaticPeerNodeIds().len(), 1);
+        assert_eq!(peers[2].automaticPeerNodeIds().len(), 1);
+        assert_eq!(routers[0].nodeRoutePlan("mesh-leaf-c").unwrap().unwrap().hops(), 1);
+        let service = RuntimeRemoteLinkService::newWithRouter((*routers[0].localCore).clone(), (*routers[0]).clone());
+        let graph = service.deviceSpaceTopology().unwrap();
+        assert!(graph.connections.iter().any(|edge| edge.automatic && !edge.paired
+            && edge.status == crate::RuntimeRemoteLinkService::RuntimeDeviceSpaceConnectionStatus::Online));
+        let response = routers[0].callNode("mesh-leaf-c".into(), crate::PeerSync::PeerSyncMethod::Protocol
+            .request("automatic-sync".into(), CoreValue::Null)).await;
+        assert!(response.result.is_ok(), "automatic connection must pass sync authorization: {:?}", response.result);
+        let response = routers[0].callNode("mesh-leaf-c".into(), CoreCallRequest::new("automatic-projection",
+            NODE_SPACE_TARGET, "projectionProtocol", operit_link::toCoreValue(serde_json::json!({"version":1})).unwrap())).await;
+        assert!(response.result.is_ok(), "automatic channels must support bounded projection negotiation: {:?}", response.result);
+        let response = routers[0].callNode("mesh-leaf-c".into(), CoreCallRequest::new("automatic-join-denied",
+            NODE_SPACE_TARGET, "requestJoin", CoreValue::Null)).await;
+        assert_eq!(response.result.unwrap_err().code, "PEER_NOT_AUTHORIZED");
+        let automaticEdge = graph.connections.iter().find(|edge| edge.automatic).unwrap();
+        assert!(!automaticEdge.paired);
+        let advertised = routers[0].spaceStore.topologyRecords().unwrap();
+        assert!(advertised["mesh-leaf-a"].automaticPeerNodeIds().contains(&"mesh-leaf-c".into()));
+        assert!(!advertised["mesh-bridge"].connectionAddresses("mesh-leaf-c").is_empty());
+        routers[0].networkControlStore.disconnectNode("mesh-leaf-c".into()).unwrap();
+        loop {
+            if !peers[0].activePeerNodeIds().unwrap().contains("mesh-leaf-c") { break; }
+            defaultHostRuntimeTaskSchedulerHost().waitForHostRuntimeDelay(100).await.unwrap();
+        }
+        assert!(peers[0].issueSpaceConnection("mesh-leaf-c").await.is_err());
+    }).await;
+    if result.is_err() {
+        for (router, peer) in routers.iter().zip(&peers) {
+            eprintln!("mesh diagnostics node={} active={:?} connecting={:?} candidates={:?} topology={:?}",
+                router.localNodeId(), peer.activePeerNodeIds(), peer.connectingPeerNodeIds(),
+                crate::PeerRouter::PeerRouter::spaceConnectionCandidates(router.as_ref()).map(|candidates| candidates.into_iter().map(|c| (c.nodeId, c.hops)).collect::<Vec<_>>()),
+                router.spaceStore.topologyRecords());
+        }
+    }
+    for peer in peers { peer.stop().await.unwrap(); }
+    result.expect("automatic mesh must converge within its bounded negotiation deadline");
+}
+
 /// One TCP pairing carries both directions before and after admission, with no second carrier.
 #[tokio::test]
 async fn real_tcp_single_pairing_uses_one_bidirectional_channel() {

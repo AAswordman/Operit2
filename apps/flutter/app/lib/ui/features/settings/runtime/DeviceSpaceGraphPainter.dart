@@ -146,8 +146,7 @@ class _GraphPainter extends CustomPainter {
       canvas.drawCircle(
         position,
         stroke(index % 5 == 0 ? 1.3 : 0.75),
-        Paint()
-          ..color = palette.atmosphere(twinkle, arrival),
+        Paint()..color = palette.atmosphere(twinkle, arrival),
       );
     }
   }
@@ -212,8 +211,7 @@ class _GraphPainter extends CustomPainter {
   }
 
   void _drawGrid(Canvas canvas, Size size) {
-    final paint = Paint()
-      ..color = palette.grid(mode, arrival);
+    final paint = Paint()..color = palette.grid(mode, arrival);
     final origin = 16 * paintScale;
     final step = 28 * paintScale;
     for (var x = origin; x < size.width; x += step) {
@@ -259,11 +257,19 @@ class _GraphPainter extends CustomPainter {
         edge.status == generated.RuntimeDeviceSpaceConnectionStatus.online;
     final relevant =
         selectedId == null ||
-        selectedId == topology.currentDeviceId ||
         edge.firstDeviceId == selectedId ||
         edge.secondDeviceId == selectedId;
     final opacity = mode * arrival * (relevant ? 1 : 0.2);
-    final color = _connectionColor(edge.status, scheme);
+    final color =
+        edge.automatic &&
+            !edge.paired &&
+            (online ||
+                edge.status ==
+                    generated.RuntimeDeviceSpaceConnectionStatus.announced)
+        ? (scheme.brightness == Brightness.dark
+              ? Colors.tealAccent.shade400
+              : Colors.teal.shade700)
+        : _connectionColor(edge.status, scheme);
     final paint = Paint()
       ..color = palette.connection(color, (online ? 0.7 : 0.5) * opacity)
       ..style = PaintingStyle.stroke

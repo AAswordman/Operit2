@@ -19,6 +19,11 @@
     *;
 }
 
+# Root launches the managed rootfs entry point by its exact JVM name.
+-keep class app.operit.AndroidTerminalStorage {
+    *;
+}
+
 # Sherpa ONNX JNI resolves binding classes, constructors, fields, and methods by exact JVM names.
 -keep class com.k2fsa.sherpa.onnx.** {
     *;

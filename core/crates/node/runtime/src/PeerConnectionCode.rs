@@ -122,6 +122,16 @@ fn usableAddress(address: IpAddr) -> bool {
 
 /// Publishes live network sockets with deterministic IPv4 and transport ordering.
 pub fn listenerAddresses(listeners: &[(PeerTransport, SocketAddr)], interfaces: &[IpAddr]) -> Result<Vec<String>, CoreLinkError> {
+    renderListenerAddresses(listeners, interfaces, false)
+}
+
+/// Keeps explicitly bound loopback listeners usable between identities on the same machine.
+pub fn connectionAddresses(listeners: &[(PeerTransport, SocketAddr)], interfaces: &[IpAddr]) -> Result<Vec<String>, CoreLinkError> {
+    renderListenerAddresses(listeners, interfaces, true)
+}
+
+/// Renders active addresses with separate presentation and connection scopes.
+fn renderListenerAddresses(listeners: &[(PeerTransport, SocketAddr)], interfaces: &[IpAddr], allowLoopback: bool) -> Result<Vec<String>, CoreLinkError> {
     let mut candidates = BTreeSet::new();
     for (transport, socket) in listeners {
         let scheme = match transport {
@@ -133,7 +143,7 @@ pub fn listenerAddresses(listeners: &[(PeerTransport, SocketAddr)], interfaces: 
         if socket.port() == 0 { continue; }
         let addresses = interfaces.iter().copied()
             .filter(|ip| socket.ip().is_unspecified() && ip.is_ipv4() == socket.is_ipv4())
-            .chain(std::iter::once(socket.ip())).filter(|ip| usableAddress(*ip));
+            .chain(std::iter::once(socket.ip())).filter(|ip| usableAddress(*ip) || (allowLoopback && ip.is_loopback()));
         for ip in addresses {
             candidates.insert((ip.is_ipv6(), *transport, ip, format!("{scheme}://{}", SocketAddr::new(ip, socket.port()))));
         }

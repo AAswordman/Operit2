@@ -597,7 +597,7 @@ void main() {
       await tester.pumpAndSettle();
       await tester.tap(find.text('连接设置'));
       await tester.pumpAndSettle();
-      expect(find.byType(AlertDialog), findsOneWidget);
+      expect(find.byType(OperitDialogScaffold), findsOneWidget);
       expect(find.byType(Switch), findsOneWidget);
       expect(find.byType(FilterChip), findsNothing);
       expect(find.text('保存'), findsOneWidget);
@@ -612,7 +612,7 @@ void main() {
       await tester.tap(find.text('保存'));
       await tester.pumpAndSettle();
       expect(bridge.config!['discoveryEnabled'], false);
-      expect(find.byType(AlertDialog), findsNothing);
+      expect(find.byType(OperitDialogScaffold), findsNothing);
       await dispose(tester, bridge);
     },
   );

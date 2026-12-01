@@ -82,23 +82,27 @@ count through the same contract. Actual stdout is preserved, including commands
 that intentionally print their own source; no content-based stripping is applied.
 
 Running processes remain Host-owned after the foreground wait expires. The
-plugin holds its session lease until the stream completes or fails. After completion,
-the plugin's minute clock hook can close a session following ten minutes without
-plugin activity. Screen and input refresh activity; package result reads do not
-extend terminal leases. A command first
-observed as finished receives a fresh idle period; cleanup can therefore occur
-later than ten minutes after the OS exit. Exact record identity, activity revision
-and leases are checked after each async probe, and Host `closeIfIdle` validates
-the session family and running state atomically.
+plugin holds its session lease until the stream completes or fails. After output
+collection and any large-output file persistence, Super Admin closes its one-shot
+session before returning the final result. A failed stream also closes its
+session. The final receipt's `sessionId` identifies the execution; it does not
+keep a live terminal available for subsequent screen reads or input. Closing the
+terminal releases process, PTY and relay resources without deleting output and
+receipts already retained by the package execution, so `package_wait` can still
+collect unread output after completion.
 
 A live interactive shell remains protected until explicit `close` or shell exit.
 Its `commandRunning` field represents the live session process, not the status
-of each manually typed command. Manual workspace terminals and terminals owned
-by other plugins are outside Super Admin's cleanup registry.
+of each manually typed command. Exited interactive sessions are reclaimed by the
+plugin's minute clock after ten minutes without activity. Exact record identity,
+activity revision and leases are checked after each async probe, and Host
+`closeIfIdle` validates the session family and running state atomically. Manual
+workspace terminals and terminals owned by other plugins are outside Super
+Admin's cleanup registry.
 
 The managed observer registry retains at most 32 entries and may evict completed
-receipts to admit a new process. It never evicts running work. Session resources
-remain under explicit close or the plugin's idle cleanup policy.
+receipts to admit a new process. It never evicts running work. Super Admin closes
+its completed one-shot sessions; direct SDK callers own their session lifecycle.
 
 ## Verification
 

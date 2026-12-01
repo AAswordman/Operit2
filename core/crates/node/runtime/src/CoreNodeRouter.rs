@@ -828,7 +828,7 @@ impl CoreNodeRouter {
     ) -> CoreCallResponse {
         if request.target == NODE_SPACE_TARGET {
             let requestId = request.requestId.clone();
-            if let Err(error) = self.requireDirectPeer(&targetNodeId, PairingDirection::Either) {
+            if let Err(error) = self.requireSpaceProtocolPeer(&targetNodeId, &request.methodName) {
                 return CoreCallResponse::err(requestId, error);
             }
             let space = match self.spaceStore.initialize() {
@@ -1922,6 +1922,15 @@ impl CoreNodeRouter {
         Ok(())
     }
 
+    /// Keeps pre-admission methods pairing-only while allowing admitted automatic projection exchange.
+    fn requireSpaceProtocolPeer(&self, peer: &str, method: &str) -> Result<(), CoreLinkError> {
+        if crate::NodeSpaceService::isSpaceProjectionMethod(method) {
+            let peers = self.nodeServices().map_err(CoreLinkError::internal)?.peers();
+            if peers.hasAuthenticatedSpacePeer(peer)? && self.spaceChannelScope(peer)?.is_some() { return Ok(()); }
+        }
+        self.requireDirectPeer(peer, PairingDirection::Either)
+    }
+
     /// Executes or forwards one routed call. previousNodeId must come from runtime authentication,
     /// never from peer endpoint metadata or a request argument.
     #[allow(non_snake_case)]
@@ -1946,7 +1955,7 @@ impl CoreNodeRouter {
                 {
                     return Err(CoreLinkError::new("PEER_DIRECT_CALL_REQUIRED", "Node Space calls cannot be relayed"));
                 }
-                self.requireDirectPeer(&previousNodeId, PairingDirection::Either)?;
+                self.requireSpaceProtocolPeer(&previousNodeId, &request.payload.methodName)?;
                 RuntimeRemoteLinkService::newWithRouter((*self.localCore).clone(), self.clone())
                     .acceptPeerSpaceCall(&previousNodeId, request.payload)
                     .map_err(crate::NodeSpaceService::spaceCallError)
@@ -1986,6 +1995,18 @@ impl CoreNodeRouter {
         }
         match self.validateIncomingRoute(&previousNodeId, &request) {
             Ok(true) => {
+                if request.payload.target == crate::PeerRouter::SPACE_CONNECTION_TARGET {
+                    let result = async {
+                        if request.routeKind != RoutedCoreRequestKind::Target
+                            || request.payload.methodName != "offer" || request.payload.args != CoreValue::Null {
+                            return Err(CoreLinkError::new("SPACE_CONNECTION_INVALID_REQUEST", "Connection negotiation requires an explicit member target and an empty offer request"));
+                        }
+                        let peers = self.nodeServices().map_err(CoreLinkError::internal)?.peers();
+                        let offer = peers.issueSpaceConnection(&request.originNodeId).await?;
+                        operit_link::toCoreValue(offer).map_err(|e| CoreLinkError::internal(e.to_string()))
+                    }.await;
+                    return CoreCallResponse { requestId, result };
+                }
                 if request.payload.target == DEVICE_TOOL_TARGET {
                     return CoreCallResponse::err(requestId, CoreLinkError::new("DEVICE_TOOL_MODE_INVALID", "Device tools require a cancellable watch"));
                 }
@@ -2544,6 +2565,35 @@ impl CoreRouteRuntime for CoreNodeRouter {
 
 #[async_trait(?Send)]
 impl crate::PeerRouter::PeerRouter for CoreNodeRouter {
+    /// Protects graph connectivity while an idle automatic edge is replaced.
+    fn canRetireSpaceConnection(&self, node: &str) -> Result<bool, CoreLinkError> {
+        let mut active = self.nodeServices().map_err(CoreLinkError::internal)?.peers().activePeerNodeIds()?;
+        active.remove(node);
+        let policy = RoutingPolicy::load(&self.networkControlStore).map_err(CoreLinkError::internal)?;
+        Ok(policy.routePlan(&self.localNodeId, &self.spaceStore, node, &active)
+            .map_err(CoreLinkError::internal)?.is_some())
+    }
+    /// Exposes reachable admitted members without making transport decisions in the router.
+    fn spaceConnectionCandidates(&self) -> Result<Vec<crate::PeerRouter::SpaceConnectionCandidate>, CoreLinkError> {
+        let space = self.spaceStore.space().map_err(CoreLinkError::internal)?;
+        let mut candidates = Vec::new();
+        for node in space.members {
+            if self.spaceChannelScope(&node)?.is_none() { continue; }
+            if let Some(route) = self.nodeRoutePlan(&node).map_err(CoreLinkError::internal)? {
+                candidates.push(crate::PeerRouter::SpaceConnectionCandidate { nodeId: node, hops: route.hops() });
+            }
+        }
+        Ok(candidates)
+    }
+
+    /// Negotiates through the current Space graph before a new physical edge exists.
+    async fn requestSpaceConnection(&self, node: &str) -> Result<crate::PeerRouter::SpaceConnectionOffer, CoreLinkError> {
+        let request = CoreCallRequest::new(operit_link::nextCoreRouteRequestId("space-connection"),
+            crate::PeerRouter::SPACE_CONNECTION_TARGET, "offer", CoreValue::Null);
+        let response = self.callNode(node.into(), request).await;
+        operit_link::fromCoreValue(response.result?).map_err(|e| CoreLinkError::internal(e.to_string()))
+    }
+
     fn localNodeId(&self) -> String {
         CoreNodeRouter::localNodeId(self)
     }

@@ -87,6 +87,7 @@ pub struct RuntimeDeviceSpaceIdentity {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum RuntimeDeviceSpaceConnectionStatus {
     Online,
+    Connecting,
     Offline,
     VersionMismatch,
     /// Announced by its owning device; the local device cannot observe the link directly.
@@ -102,6 +103,9 @@ pub struct RuntimeDeviceSpaceConnection {
     pub secondDeviceId: String,
     pub status: RuntimeDeviceSpaceConnectionStatus,
     pub reason: String,
+    pub paired: bool,
+    pub automatic: bool,
+    pub roundTripMs: Option<u64>,
 }
 
 /// Describes the current device and all visible device-space connections.
@@ -636,6 +640,11 @@ impl RuntimeRemoteLinkService {
         let currentDeviceId = self.nodeRouter.localNodeId();
         let peers = self.nodeServices()?.peers();
         let activePeers = peers.activePeerNodeIds().map_err(|error| error.to_string())?;
+        let pairedPeers = peers.pairedPeers().map_err(|error| error.to_string())?.into_iter()
+            .map(|peer| peer.nodeId).collect::<BTreeSet<_>>();
+        let automaticPeers = peers.automaticPeerNodeIds();
+        let connectingPeers = peers.connectingPeerNodeIds();
+        let roundTrips = peers.peerRoundTripTimes();
         let mut protocolFailures = peers.peerProtocolFailures();
         let devices = space
             .members
@@ -675,10 +684,20 @@ impl RuntimeRemoteLinkService {
             .map(|device| (device.deviceId.clone(), device))
             .collect::<BTreeMap<_, _>>();
         protocolFailures.retain(|peer, _| devicesById.contains_key(peer) && !activePeers.contains(peer));
+        let announcedAutomatic = self.spaceStore.topologyRecords()?.into_iter().flat_map(|(owner, record)| {
+            record.automaticPeerNodeIds().iter().map(|peer| {
+                if owner < *peer { (owner.clone(), peer.clone()) } else { (peer.clone(), owner.clone()) }
+            }).collect::<Vec<_>>()
+        }).collect::<BTreeSet<_>>();
         let connections = self
             .spaceStore
             .deviceConnectionsForSpace(&space)?
             .into_iter()
+            .filter(|connection| connection.firstDeviceId != currentDeviceId && connection.secondDeviceId != currentDeviceId)
+            .chain(activePeers.iter().chain(&pairedPeers).chain(&connectingPeers)
+                .filter(|peer| devicesById.contains_key(*peer)).map(|peer| CoreSpaceDeviceConnection {
+                    firstDeviceId: currentDeviceId.clone(), secondDeviceId: peer.clone(),
+                }))
             .chain(protocolFailures.keys().map(|peer| CoreSpaceDeviceConnection {
                 firstDeviceId: currentDeviceId.clone(), secondDeviceId: peer.clone(),
             }))
@@ -719,13 +738,27 @@ impl RuntimeRemoteLinkService {
                 let directlyOnline = directPeer.map(|peer| activePeers.contains(peer));
                 let (status, reason) = match directPeer.and_then(|peer| protocolFailures.get(peer)) {
                     Some(failure) => (RuntimeDeviceSpaceConnectionStatus::VersionMismatch, failure.to_string()),
+                    None if directPeer.is_some_and(|peer| connectingPeers.contains(peer)) && directlyOnline != Some(true) =>
+                        (RuntimeDeviceSpaceConnectionStatus::Connecting, "Negotiating an authenticated Space connection".into()),
                     None => runtimeDeviceSpaceConnectionState(first, second, directlyOnline),
                 };
+                let automatic = match directPeer {
+                    Some(peer) => automaticPeers.contains(peer) || connectingPeers.contains(peer),
+                    None => announcedAutomatic.contains(&(connection.firstDeviceId.clone(), connection.secondDeviceId.clone())),
+                };
+                let paired = match directPeer {
+                    Some(peer) => pairedPeers.contains(peer),
+                    None => !automatic,
+                };
+                let roundTripMs = directPeer.and_then(|peer| roundTrips.get(peer)).copied();
                 Ok(RuntimeDeviceSpaceConnection {
                     firstDeviceId: connection.firstDeviceId,
                     secondDeviceId: connection.secondDeviceId,
                     status,
                     reason,
+                    paired,
+                    automatic,
+                    roundTripMs,
                 })
             })
             .collect::<Result<Vec<_>, String>>()?;
@@ -1242,7 +1275,9 @@ impl RuntimeRemoteLinkService {
         if deviceId == localDeviceId {
             return Err("current device cannot disconnect itself".to_string());
         }
-        self.nodeServices()?.peers().disconnectPeer(&deviceId).await
+        let peers = self.nodeServices()?.peers();
+        peers.blockAutomaticConnection(&deviceId).map_err(|error| error.to_string())?;
+        peers.disconnectPeer(&deviceId).await
             .map_err(|error| error.to_string())
     }
 

@@ -83,6 +83,39 @@ impl EdgePeerRouter {
 }
 #[async_trait(?Send)]
 impl PeerRouter for EdgePeerRouter {
+    /// Lightweight endpoints select member candidates through their admitted Core entries.
+    fn spaceConnectionCandidates(&self) -> Result<Vec<operit_node_runtime::PeerRouter::SpaceConnectionCandidate>, CoreLinkError> {
+        let Some(space) = self.space.get() else { return Ok(Vec::new()); };
+        let peers = space.peers().map_err(CoreLinkError::internal)?;
+        if peers.activePeerNodeIds()?.is_empty() { return Ok(Vec::new()); }
+        let current = space.spaceStore().space().map_err(CoreLinkError::internal)?;
+        let mut candidates = Vec::new();
+        for node in current.members {
+            if self.spaceChannelScope(&node)?.is_some() {
+                candidates.push(operit_node_runtime::PeerRouter::SpaceConnectionCandidate { nodeId: node, hops: 2 });
+            }
+        }
+        Ok(candidates)
+    }
+
+    /// Sends the same Space connection request through an existing admitted entry.
+    async fn requestSpaceConnection(&self, node: &str) -> Result<operit_node_runtime::PeerRouter::SpaceConnectionOffer, CoreLinkError> {
+        let space = self.space.get().ok_or_else(|| CoreLinkError::internal("Edge Space services are not installed"))?;
+        let peers = space.peers().map_err(CoreLinkError::internal)?;
+        let current = space.spaceStore().space().map_err(CoreLinkError::internal)?;
+        let mut entry = None;
+        for peer in peers.activePeerNodeIds()? {
+            if self.spaceChannelScope(&peer)?.is_some() { entry = Some(peer); break; }
+        }
+        let entry = entry.ok_or_else(|| CoreLinkError::new("SPACE_CONNECTION_UNAVAILABLE", "No admitted Space entry is connected"))?;
+        let ttl = u32::try_from(current.members.len()).map_err(|e| CoreLinkError::internal(e.to_string()))?;
+        let request = RoutedCoreRequest { spaceId: current.spaceId, originNodeId: self.nodeId.clone(),
+            targetNodeId: node.into(), ttl, routeKind: RoutedCoreRequestKind::Target,
+            payload: CoreCallRequest::new(operit_link::nextCoreRouteRequestId("edge-space-connection"),
+                operit_node_runtime::PeerRouter::SPACE_CONNECTION_TARGET, "offer", operit_link::CoreValue::Null) };
+        let response = peers.call(&entry, request).await;
+        operit_link::fromCoreValue(response.result?).map_err(|e| CoreLinkError::internal(e.to_string()))
+    }
     /// Edge permission reads use the node-local authority installed by NodeSpaceService.
     fn nodeLocalControlProjection(&self) -> bool { true }
     fn localNodeId(&self) -> String {
@@ -96,6 +129,20 @@ impl PeerRouter for EdgePeerRouter {
         let id = request.payload.requestId.clone();
         if let Err(e) = self.check(&request) {
             return CoreCallResponse::err(id, e);
+        }
+        if request.payload.target == operit_node_runtime::PeerRouter::SPACE_CONNECTION_TARGET {
+            let result = async {
+                if request.payload.methodName != "offer" || request.payload.args != operit_link::CoreValue::Null
+                    || self.spaceChannelScope(&previous)?.as_ref() != Some(&request.spaceId)
+                    || self.spaceChannelScope(&request.originNodeId)?.as_ref() != Some(&request.spaceId) {
+                    return Err(CoreLinkError::new("SPACE_CONNECTION_INVALID_REQUEST", "Connection negotiation requires admitted Space members"));
+                }
+                let space = self.space.get().ok_or_else(|| CoreLinkError::internal("Edge Space services are not installed"))?;
+                let peers = space.peers().map_err(CoreLinkError::internal)?;
+                operit_link::toCoreValue(peers.issueSpaceConnection(&request.originNodeId).await?)
+                    .map_err(|e| CoreLinkError::internal(e.to_string()))
+            }.await;
+            return CoreCallResponse { requestId: id, result };
         }
         if request.payload.target == EDGE_WATCH_PET_OBJECT_ID {
             if let Err(error) = self.checkWatchManagement(&previous, &request) {

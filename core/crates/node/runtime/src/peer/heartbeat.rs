@@ -56,6 +56,9 @@ impl Heartbeat {
         }
     }
 
+    /// Exposes measured round-trip time without treating an unmeasured link as zero latency.
+    pub(super) fn smoothedRttMs(&self) -> Option<u64> { self.rtt.map(|(rtt, _)| rtt) }
+
     /// Probes idle connections and requires a second silent deadline before expiration.
     pub(super) fn tick(&mut self, now: u64) -> HeartbeatAction {
         let timeout = self.timeoutMs();

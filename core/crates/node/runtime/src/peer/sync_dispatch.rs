@@ -24,7 +24,7 @@ impl CoreNodeRouter {
         // Synchronization is a same-Space operation, unlike pre-admission
         // join calls. Membership is checked independently of the carrier direction.
         let peers = self.nodeServices().map_err(CoreLinkError::internal)?.peers();
-        if !peers.hasPairing(previousNodeId, PairingDirection::Either)?
+        if !peers.hasAuthenticatedSpacePeer(previousNodeId)?
             || self.spaceChannelScope(previousNodeId)?.is_none() {
             return Err(CoreLinkError::new("PEER_NOT_AUTHORIZED", "Synchronization requires an authenticated admitted Space member"));
         }

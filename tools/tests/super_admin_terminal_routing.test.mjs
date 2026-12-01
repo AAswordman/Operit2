@@ -15,6 +15,7 @@ function source(path) {
 /** Loads Super Admin with strict, explicitly typed terminal tools and complete host results. */
 function fixture({ platform = 'android', defaultType = 'bash', implementations = androidImplementations, output = 'ok\n', timedOut = false, closeError } = {}) {
   const sessions = new Map();
+  const receipts = new Map();
   const calls = [];
   const files = new Map();
   const errors = [];
@@ -62,6 +63,7 @@ function fixture({ platform = 'android', defaultType = 'bash', implementations =
             const completion = new Promise(resolve => { session.finish = resolve; });
             session.receipt = { ...created, command: request.command, output, exitCode: 0, timedOut: false,
               internalMetadata: {command: request.command} };
+            receipts.set(created.sessionId, session.receipt);
             yield {type:'start', ...created, command:request.command};
             yield {type:'chunk', ...created, command:request.command, chunk:output, chunkIndex:0, receivedChars:output.length};
             if (timedOut) await completion;
@@ -143,7 +145,7 @@ function fixture({ platform = 'android', defaultType = 'bash', implementations =
   });
   const runtime = loadSuperAdmin(context);
   return {
-    context, ...runtime, sessions, calls, files, errors, intermediate, terminalInfo,
+    context, ...runtime, sessions, receipts, calls, files, errors, intermediate, terminalInfo,
     /** Advances the clock without sleeping. */
     setTime(value) { now = value; },
     /** Changes the active chat to exercise session identity isolation. */
@@ -208,6 +210,61 @@ function managedFixture(options = {}) {
   return f;
 }
 
+/** Models a persistent interactive shell that exited before the plugin's next idle probe. */
+async function exitedInteractive(f, profileId) {
+  const result = await f.tools.terminal_open({profileId});
+  f.sessions.get(result.sessionId).commandRunning = false;
+  return result;
+}
+
+/** Completed one-shot commands must free bounded Host capacity without an idle clock event. */
+test('one-shot commands close before returning and do not accumulate across repeated calls', async () => {
+  const f = managedFixture();
+  for (let index = 0; index < 32; index++) {
+    const result = await f.tools.terminal({command:`echo ${index}`});
+    assert.equal(result.exitCode, 0);
+    assert.equal(f.sessions.size, 0);
+    assert.equal(f.receipts.get(result.sessionId).output, 'ok\n');
+    assert.equal(f.calls.filter(call => call.operation === 'close').length, index + 1);
+  }
+  await f.main.onClock();
+  assert.equal(f.calls.some(call => call.operation === 'closeIfIdle'), false);
+});
+
+/** Final output must be saved before teardown and a pending close must delay the final receipt. */
+test('one-shot completion saves output and awaits resource release before returning', async () => {
+  const f = managedFixture({output:'x'.repeat(12001)});
+  const close = f.context.Tools.System.terminal.close;
+  let release;
+  const gate = new Promise(resolve => { release = resolve; });
+  let settled = false;
+  f.context.Tools.System.terminal.close = async function(sessionId) {
+    assert.equal(f.files.size, 1);
+    await gate;
+    return close.call(this, sessionId);
+  };
+  const running = f.tools.terminal({command:'printf large'}).then(value => { settled = true; return value; });
+  await new Promise(setImmediate);
+  assert.equal(settled, false);
+  assert.equal(f.sessions.size, 1);
+  release();
+  const result = await running;
+  assert.equal(f.sessions.size, 0);
+  assert.equal(f.files.get(result.output_saved_to), 'x'.repeat(12001));
+});
+
+/** Teardown failures must be visible instead of returning a successful receipt with leaked resources. */
+test('one-shot completion reports thrown and structured close failures', async () => {
+  for (const thrown of [true, false]) {
+    const f = managedFixture();
+    f.context.Tools.System.terminal.close = async function() {
+      if (thrown) throw new Error('Host refused close');
+      return {success:false, message:'Host refused close'};
+    };
+    await assert.rejects(f.tools.terminal({command:'pwd'}), /Host refused close/);
+  }
+});
+
 /** Verifies default changes affect new commands and separate same-shell configurations keep context isolated. */
 test('default and explicit profiles select separate same-interpreter sessions', async () => {
   const f = managedFixture();
@@ -234,6 +291,7 @@ test('interactive open preserves the live shell until explicit close', async () 
   assert.equal(interactive.context_preserved,true);
   const command = await f.tools.terminal({command:'pwd',profileId:'ubuntu_a'});
   assert.notEqual(interactive.sessionId,command.sessionId);
+  assert.equal(f.sessions.size,1);
   f.setTime(600000); await f.hooks[0].function();
   assert.equal(f.sessions.size,1);
   assert.equal([...f.sessions.values()][0].sessionId,interactive.sessionId);
@@ -259,11 +317,10 @@ test('profile execution streams session identity and output without a terminal w
   assert.equal(Object.hasOwn(first, 'output'), false);
   assert.equal(f.files.get(first.output_saved_to).length,12001);
   const system = await f.tools.terminal({command:'id',profileId:'system'});
-  assert.equal(f.sessions.get(system.sessionId).terminal,'android-system');
+  assert.equal(f.receipts.get(system.sessionId).terminal,'android-system');
   assert.ok(f.calls.filter(call => call.operation === 'observe').every(call =>
     call.observation.op === 'runStream' && !Object.hasOwn(call.observation, 'waitMs')));
-  const result = await f.tools.close({sessionId:first.sessionId});
-  assert.equal(result.success,true);
+  assert.equal(f.sessions.size,0);
   assert.notEqual((await f.tools.terminal({command:'pwd'})).sessionId,first.sessionId);
 });
 
@@ -283,6 +340,7 @@ test('a running command streams progress and completes without another terminal 
   const completed = await running;
   assert.deepEqual(Object.keys(completed).sort(), ['exitCode', 'sessionId']);
   assert.equal(completed.exitCode, 0);
+  assert.equal(f.sessions.size, 0);
   assert.equal(f.calls.filter(call => call.operation === 'observe').length, 1);
 });
 
@@ -292,8 +350,8 @@ test('terminal AI results project execution data instead of forwarding SDK recei
   for (const output of ['ok\n', '雪🌍\n'.repeat(4000)]) {
     const f = managedFixture({output});
     const first = await f.tools.terminal({command});
-    const session = f.sessions.get(first.sessionId);
-    assert.equal(session.receipt.command, command, 'The SDK receipt must retain the original script');
+    const receipt = f.receipts.get(first.sessionId);
+    assert.equal(receipt.command, command, 'The SDK receipt must retain the original script');
     for (const result of [first, ...f.intermediate.filter(event => typeof event === 'object')]) {
       assert.equal(Object.hasOwn(result, 'command'), false);
       assert.equal(Object.hasOwn(result, 'internalMetadata'), false);
@@ -310,7 +368,7 @@ test('terminal AI results project execution data instead of forwarding SDK recei
       }
     }
     assert.equal(f.intermediate.filter(event => typeof event === 'string').join(''), output);
-    assert.equal(session.receipt.output, output, 'The SDK receipt must retain its complete output');
+    assert.equal(receipt.output, output, 'The SDK receipt must retain its complete output');
     assert.equal(first.exitCode, 0);
     assert.equal(f.calls.filter(call => call.operation === 'observe').length, 1);
   }
@@ -375,7 +433,7 @@ test('terminal progress is throttled across chunks while logs and final progress
     assert.ok((compacted.match(/Receiving objects:/g) ?? []).length <= 6, compacted);
     assert.ok(compacted.length < output.length / 5);
     assert.equal(result.exitCode, 0);
-    assert.equal(f.sessions.get(result.sessionId).receipt.output, output);
+    assert.equal(f.receipts.get(result.sessionId).output, output);
   }
 });
 
@@ -395,10 +453,11 @@ test('terminal progress handles split controls and flushes before a stream failu
   const text = f.intermediate.filter(event => typeof event === 'string').join('');
   assert.match(text, /^log 雪🌍\r\n/);
   assert.match(text, /progress 99%/);
+  assert.equal(f.sessions.size, 0);
 });
 
-/** Rejects an incomplete observation and releases leases without inventing a successful result. */
-test('a stream without completion fails and releases its session for idle cleanup', async () => {
+/** Rejects an incomplete observation and closes its session without an idle cleanup delay. */
+test('a stream without completion fails and immediately closes its session', async () => {
   const f = managedFixture();
   const original = f.context.Tools.System.terminal.runStream;
   f.context.Tools.System.terminal.runStream = async function*(request) {
@@ -407,8 +466,6 @@ test('a stream without completion fails and releases its session for idle cleanu
     }
   };
   await assert.rejects(f.tools.terminal({command:'pwd'}), /without a completion result/);
-  f.setTime(600000);
-  await f.main.onClock();
   assert.equal(f.sessions.size, 0);
 });
 
@@ -418,6 +475,7 @@ test('terminal streams preserve exit codes and startup failures', async () => {
   const original = f.context.Tools.System.terminal.runStream;
   f.context.Tools.System.terminal.runStream = async function*() { throw new Error('Host launch failed'); };
   await assert.rejects(f.tools.terminal({command:'pwd'}), /Host launch failed/);
+  assert.equal(f.calls.some(call => call.operation === 'close'), false);
   f.context.Tools.System.terminal.runStream = async function*(request) {
     for await (const event of original.call(this, request)) {
       if (event.type === 'completed') event.result.exitCode = 7;
@@ -459,11 +517,11 @@ test('input and screen remain independent from a pending command result wait', a
 });
 
 /** Proves cleanup runs from the durable Host hook without another AI tool invocation. */
-test('the plugin closes an idle session at ten minutes and recreates its context on next use', async () => {
+test('the plugin reclaims exited interactive sessions at ten idle minutes', async () => {
   const f = managedFixture();
   assert.equal(f.hooks.length, 1);
   assert.equal(f.hooks[0].trigger.intervalMs, 60000);
-  const first = await f.tools.terminal({command:'pwd'});
+  const first = await exitedInteractive(f);
   f.setTime(599999);
   await f.hooks[0].function();
   assert.equal(f.sessions.size, 1);
@@ -471,14 +529,14 @@ test('the plugin closes an idle session at ten minutes and recreates its context
   await f.hooks[0].function();
   assert.equal(f.sessions.size, 0);
   assert.equal(f.calls.filter(call => call.operation === 'closeIfIdle').length, 1);
-  assert.notEqual((await f.tools.terminal({command:'pwd'})).sessionId, first.sessionId);
+  assert.notEqual((await exitedInteractive(f)).sessionId, first.sessionId);
 });
 
 /** Restarts the inactivity deadline for commands, screen reads and interactive input. */
-test('terminal interactions reset only the used session deadline', async () => {
+test('interactive session activity resets only the used session deadline', async () => {
   const f = managedFixture();
-  const a = await f.tools.terminal({command:'pwd'});
-  const b = await f.tools.terminal({command:'pwd',profileId:'ubuntu_b'});
+  const a = await exitedInteractive(f);
+  const b = await exitedInteractive(f, 'ubuntu_b');
   f.setTime(500000);
   await f.tools.get_screen({sessionId:a.sessionId});
   f.setTime(600000);
@@ -489,7 +547,7 @@ test('terminal interactions reset only the used session deadline', async () => {
   f.setTime(1000000);
   await f.tools.input({sessionId:a.sessionId,input:'pwd'});
   f.setTime(1500000);
-  await f.tools.terminal({command:'pwd'});
+  await exitedInteractive(f);
   f.setTime(2099999);
   await f.main.onClock();
   assert.equal(f.sessions.size, 1);
@@ -499,30 +557,30 @@ test('terminal interactions reset only the used session deadline', async () => {
 });
 
 /** Keeps a silent running command protected even after many inactivity intervals. */
-test('a streaming command stays protected and receives a full idle period after completion', async () => {
+test('a silent streaming command stays protected until completion and then closes immediately', async () => {
   const f = managedFixture({timedOut:true});
   const running = f.tools.terminal({command:'silent build'});
   await new Promise(setImmediate);
   f.setTime(3600000);
   await f.main.onClock();
   assert.equal(f.calls.filter(call => call.operation === 'closeIfIdle').length, 0);
+  assert.equal(f.calls.filter(call => call.operation === 'close').length, 0);
   [...f.sessions.values()][0].finish();
   await running;
-  f.setTime(4199999);
-  await f.main.onClock();
-  assert.equal(f.sessions.size, 1);
+  assert.equal(f.sessions.size, 0);
+  assert.equal(f.calls.filter(call => call.operation === 'close').length, 1);
   f.setTime(4200000);
   await f.main.onClock();
   assert.equal(f.sessions.size, 0);
 });
 
-/** Ensures one long command does not indefinitely retain completed sessions in the same chat. */
-test('an idle generation is reclaimed while another generation is running', async () => {
+/** Ensures a live interactive shell does not retain another exited shell in the same chat. */
+test('an exited interactive session is reclaimed while another shell is running', async () => {
   const f = managedFixture();
-  const first = await f.tools.terminal({command:'pwd'});
+  const first = await exitedInteractive(f);
   const idle = [...f.sessions.values()][0];
   idle.commandRunning = true;
-  const running = await f.tools.terminal({command:'build'});
+  const running = await exitedInteractive(f);
   const busy = [...f.sessions.values()].find(session => session.sessionId === running.sessionId);
   busy.commandRunning = true;
   idle.commandRunning = false;
@@ -543,7 +601,7 @@ test('an idle generation is reclaimed while another generation is running', asyn
 /** Protects an in-flight interaction and counts idleness from its completion. */
 test('cleanup does not interrupt a pending screen read', async () => {
   const f = managedFixture();
-  const result = await f.tools.terminal({command:'pwd'});
+  const result = await exitedInteractive(f);
   const original = f.context.Tools.System.terminal.screen;
   let release;
   const gate = new Promise(resolve => { release = resolve; });
@@ -571,7 +629,7 @@ test('cleanup does not interrupt a pending screen read', async () => {
 /** Reproduces the diagnostic's pending cleanup screen and checks both profiles can still execute. */
 test('a pending idle screen probe cannot block commands in either profile', async () => {
   const f = managedFixture();
-  const first = await f.tools.terminal({command:'pwd'});
+  const first = await exitedInteractive(f);
   const screen = f.context.Tools.System.terminal.screen;
   let release;
   const gate = new Promise(resolve => { release = resolve; });
@@ -602,7 +660,7 @@ test('a pending idle screen probe cannot block commands in either profile', asyn
 /** Reproduces a suspended close without letting it hold a different profile's session lease. */
 test('a pending idle close only delays acquisition of its own session family', async () => {
   const f = managedFixture();
-  const first = await f.tools.terminal({command:'pwd'});
+  const first = await exitedInteractive(f);
   const close = f.context.Tools.System.terminal.closeIfIdle;
   let release;
   const gate = new Promise(resolve => { release = resolve; });
@@ -632,8 +690,8 @@ test('a pending idle close only delays acquisition of its own session family', a
 /** Keeps a delayed observation single-flight while allowing another session's reclamation. */
 test('overlapping idle sweeps do not duplicate a pending probe or delay another profile cleanup', async () => {
   const f = managedFixture();
-  const a = await f.tools.terminal({command:'pwd'});
-  const b = await f.tools.terminal({command:'pwd',profileId:'ubuntu_b'});
+  const a = await exitedInteractive(f);
+  const b = await exitedInteractive(f, 'ubuntu_b');
   const screen = f.context.Tools.System.terminal.screen;
   const probes = [];
   let release;
@@ -660,7 +718,7 @@ test('overlapping idle sweeps do not duplicate a pending probe or delay another 
 /** Invalidates old probes by activity revision even when the session becomes idle again. */
 test('a delayed idle probe cannot close a session used and released since its snapshot', async () => {
   const f = managedFixture();
-  const first = await f.tools.terminal({command:'pwd'});
+  const first = await exitedInteractive(f);
   const screen = f.context.Tools.System.terminal.screen;
   let release;
   const gate = new Promise(resolve => { release = resolve; });
@@ -687,7 +745,7 @@ test('a delayed idle probe cannot close a session used and released since its sn
 /** Releases the close barrier even when the Host rejects closing the session. */
 test('a failed idle close releases waiting acquisition and preserves the original error', async () => {
   const f = managedFixture();
-  const first = await f.tools.terminal({command:'pwd'});
+  const first = await exitedInteractive(f);
   let release;
   const gate = new Promise(resolve => { release = resolve; });
   f.context.Tools.System.terminal.closeIfIdle = async function() {
@@ -697,7 +755,7 @@ test('a failed idle close releases waiting acquisition and preserves the origina
   f.setTime(600000);
   const cleanup = f.main.onClock();
   await new Promise(setImmediate);
-  const command = f.tools.terminal({command:'echo alive'});
+  const command = exitedInteractive(f);
   release();
   await cleanup;
   assert.notEqual((await command).sessionId, first.sessionId);
@@ -713,10 +771,10 @@ test('a failed idle close releases waiting acquisition and preserves the origina
   assert.equal(f.errors.length, 2, 'Repeated failures on the same sessions are not logged again');
 });
 
-/** Checks independent host activity after this plugin's stream has already completed. */
-test('a host-running command is not closed and restarts idleness when it finishes', async () => {
+/** Checks independent Host activity for a persistent interactive shell. */
+test('a live interactive shell is not closed and restarts idleness when it exits', async () => {
   const f = managedFixture();
-  await f.tools.terminal({command:'pwd'});
+  await exitedInteractive(f);
   const session = [...f.sessions.values()][0];
   session.commandRunning = true;
   f.setTime(600000);
@@ -734,7 +792,7 @@ test('a host-running command is not closed and restarts idleness when it finishe
 /** Keeps conditional-close rejection visible without escalating to an unconditional close. */
 test('a command starting between observation and close is preserved', async () => {
   const f = managedFixture();
-  await f.tools.terminal({command:'pwd'});
+  await exitedInteractive(f);
   f.context.Tools.System.terminal.closeIfIdle = async () => { throw new Error('Command in progress'); };
   f.setTime(600000);
   await f.main.onClock();
@@ -747,7 +805,7 @@ test('a command starting between observation and close is preserved', async () =
 test('manual terminals are excluded and explicit close removes the cleanup record', async () => {
   const f = managedFixture();
   const manual = await f.context.Tools.System.terminal.create('workspace-tab', 'bash');
-  const owned = await f.tools.terminal({command:'pwd'});
+  const owned = await exitedInteractive(f);
   await f.tools.close({sessionId:owned.sessionId});
   f.setTime(600000);
   await f.main.onClock();

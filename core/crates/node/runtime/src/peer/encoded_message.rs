@@ -63,6 +63,7 @@ pub(crate) struct CallHeader {
     pub requestId: CoreRequestId,
     pub request: bool,
     pub control: bool,
+    pub topology: bool,
 }
 
 #[derive(Deserialize)]
@@ -86,17 +87,18 @@ impl EncodedMessage<PeerMessage> {
         let response = operit_link::codec::linkMapField(body, "result")
             .map_err(|failure| error(failure.to_string()))?
             .is_some();
-        let control = if response {
-            false
+        let (control, topology) = if response {
+            (false, false)
         } else {
             let target: String = decodeLink(self.field(body, "target")?)
                 .map_err(|failure| error(failure.to_string()))?;
-            target == "$peer.channel"
+            (target == "$peer.channel", target == crate::PeerRouter::SPACE_CONNECTION_TARGET)
         };
         Ok(Some(CallHeader {
             requestId,
             request: !response,
             control,
+            topology,
         }))
     }
 

@@ -229,6 +229,7 @@
       "file": "transports.rs",
       "level": "real-host-transports",
       "cases": [
+        "space_mesh_connects_unpaired_leaves_and_enforces_revocation_and_capacity",
         "real_tcp_single_pairing_uses_one_bidirectional_channel",
         "real_tcp_single_channel_with_ipv6_listener",
         "real_tcp_single_channel_with_wildcard_listener",

@@ -14,6 +14,35 @@ use operit_peer_link::{PeerEndpoint, PeerTransport};
 /// 生产实现见 HostRuntimePeerService；契约不依赖具体传输。
 #[async_trait(?Send)]
 pub trait RuntimePeerService: Send + Sync {
+    /// Issues volatile connection authority to an already validated Space caller.
+    async fn issueSpaceConnection(&self, _node: &str) -> Result<crate::PeerRouter::SpaceConnectionOffer, CoreLinkError> {
+        Err(CoreLinkError::new("SPACE_CONNECTION_UNAVAILABLE", "This peer service cannot negotiate Space connections"))
+    }
+
+    /// Reports whether the peer's live channel was established by automatic Space admission.
+    fn automaticPeerNodeIds(&self) -> std::collections::BTreeSet<String> {
+        std::collections::BTreeSet::new()
+    }
+
+    /// Reports candidates with a reserved, currently in-progress automatic connection attempt.
+    fn connectingPeerNodeIds(&self) -> std::collections::BTreeSet<String> {
+        std::collections::BTreeSet::new()
+    }
+
+    /// Reports measured heartbeat RTT for the peer's live channel; missing entries are unmeasured.
+    fn peerRoundTripTimes(&self) -> std::collections::BTreeMap<String, u64> { std::collections::BTreeMap::new() }
+
+    /// Publishes live connection state through the connection owner before a routing snapshot is read.
+    fn publishConnectionState(&self) -> Result<(), CoreLinkError> { Ok(()) }
+
+    /// Prevents automatic topology maintenance from undoing an explicit local edge removal.
+    fn blockAutomaticConnection(&self, _node: &str) -> Result<(), CoreLinkError> { Ok(()) }
+
+    /// Accepts a sync hop authenticated by pairing or by current Space connection authority.
+    fn hasAuthenticatedSpacePeer(&self, node: &str) -> Result<bool, CoreLinkError> {
+        self.hasPairing(node, PairingDirection::Either)
+    }
+
     /// Volatile, admitted Space return route; not reverse pairing permission.
     fn spaceClient(&self) -> Option<std::sync::Arc<dyn operit_link::CoreLinkSharedClient + Send + Sync>> { None }
 

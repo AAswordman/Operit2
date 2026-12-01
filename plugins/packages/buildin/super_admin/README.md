@@ -23,6 +23,13 @@ completion metadata and any large-output file reference, with no cumulative
 `output` field. `package_wait` continues to collect unread chunks after process
 completion; the SDK's own final receipt still retains its output.
 
+After collecting output and saving any large-output file, `terminal` closes its
+session before returning the final result. A failed stream also closes its
+session. Closing releases the Host process, PTY and relay resources; output
+already delivered to the package execution remains available to `package_wait`.
+The final `sessionId` identifies the completed execution and is no longer a live
+terminal for screen reads or input.
+
 `terminal_open` starts a persistent interactive shell. Use it for REPLs, editors,
 interactive programs and commands that must share shell state. `input` sends
 literal text, `control=enter` submits a line, and `control=ctrl,input=c` sends
@@ -35,14 +42,16 @@ are documented in [terminal command execution](../../../../docs/terminal-command
 
 ## Idle cleanup
 
-The plugin registers a platform-neutral Host interval of one minute. A completed
-command session becomes eligible for automatic close after **10 minutes** without
-plugin activity. Actual close occurs on the next delivered clock event; hosts
-that suspend event delivery perform cleanup after delivery resumes.
+One-shot command sessions close at the end of their invocation, without waiting
+for an idle deadline. Persistent interactive sessions remain registered with the
+plugin's platform-neutral Host interval of one minute. An exited interactive
+session becomes eligible for automatic close after **10 minutes** without plugin
+activity. Actual close occurs on the next delivered clock event; hosts that
+suspend event delivery perform cleanup after delivery resumes.
 
-- Running command processes remain protected, including silent commands and
-  commands awaiting input. A process newly observed as finished receives a fresh
-  idle period.
+- Running processes remain protected, including silent commands and commands
+  awaiting input. An interactive process newly observed as finished receives a
+  fresh idle period.
 - A command stream holds its session lease through completion or failure.
   Screen reads and input refresh that session's deadline and hold its lease
   during the call. `package_wait` reads execution records without extending

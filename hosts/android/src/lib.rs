@@ -38,6 +38,7 @@ mod terminal_termux;
 #[path = "../../common/terminal_command.rs"]
 mod terminal_command;
 mod terminal_privilege;
+mod terminal_storage;
 #[cfg(target_os = "android")]
 pub use terminal::{androidExecShellProcess, androidPrivilegedPtyOperation};
 mod tts_playback;
@@ -70,6 +71,7 @@ pub use runtime_storage::AndroidRuntimeStorageHost;
 pub use secret_store::{clearAndroidHostSecretStoreBridge, setAndroidHostSecretStoreBridge};
 pub use system_operation::AndroidSystemOperationHost;
 pub use terminal::AndroidTerminalHost;
+pub use terminal_storage::androidTerminalStorageOperation;
 pub use terminal_termux::TermuxLauncher;
 pub use tts_playback::{AndroidTtsPlaybackCommand, AndroidTtsPlaybackHost};
 pub use tts_synthesis::AndroidTtsSynthesisHost;

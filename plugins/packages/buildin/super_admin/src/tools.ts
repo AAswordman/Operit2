@@ -142,8 +142,8 @@ type PersistedTerminalOutput = {
                 "targetParameter": "command"
             },
             "description": {
-                "zh": "每次启动一个独立命令进程，完整脚本在启动时传入，工作目录为当前文件目录。持续执行到真实进程退出；包调用返回 running 时使用 package_wait 领取后续输出和最终结果，不要重复执行。启动事件的 sessionId 可用于读屏、输入或关闭。每次调用环境独立，变量和 cd 不跨调用保留；需要持久交互请用 terminal_open。命令结束后闲置10分钟自动关闭会话。",
-                "en": "Start a fresh command process with the full script supplied at launch in the current file directory. Execute through real process exit; if the package call returns running, use package_wait for further output and the final result without resubmitting. Use sessionId from the start event for screen, input or close. Variables and directory changes do not carry across calls; use terminal_open for persistent interaction. Completed sessions close after ten idle minutes."
+                "zh": "每次启动一个独立命令进程，完整脚本在启动时传入，工作目录为当前文件目录。持续执行到真实进程退出；包调用返回 running 时使用 package_wait 领取后续输出和最终结果，不要重复执行。启动事件的 sessionId 在命令运行期间可用于读屏、输入或关闭。每次调用环境独立，变量和 cd 不跨调用保留；需要持久交互请用 terminal_open。输出收集完毕后立即关闭会话并释放资源；已交付的输出和最终结果仍可读取。",
+                "en": "Start a fresh command process with the full script supplied at launch in the current file directory. Execute through real process exit; if the package call returns running, use package_wait for further output and the final result without resubmitting. Use sessionId from the start event for screen, input or close while the command is running. Variables and directory changes do not carry across calls; use terminal_open for persistent interaction. Close the session and release its resources immediately after collecting output; delivered output and final results remain readable."
             },
             "parameters": [
                 {
@@ -386,8 +386,15 @@ const superAdmin = (function () {
         }
         finally {
             emitChunk(progress.finish());
-            if (activeSession !== undefined) await manageSessions({ action: "release_session", sessionId: activeSession });
-            if (acquiredFamily !== undefined) await manageSessions({ action: "release_family", sessionName: acquiredFamily });
+            try {
+                if (activeSession !== undefined) {
+                    const result = await close({ sessionId: activeSession });
+                    if (!result.success) throw new Error(result.message);
+                }
+            } finally {
+                if (activeSession !== undefined) await manageSessions({ action: "release_session", sessionId: activeSession });
+                if (acquiredFamily !== undefined) await manageSessions({ action: "release_family", sessionName: acquiredFamily });
+            }
         }
     }
 

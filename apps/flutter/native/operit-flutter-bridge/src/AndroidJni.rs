@@ -11,6 +11,36 @@ use std::sync::Arc;
 #[path = "AndroidJniTaskScheduler.rs"]
 mod task_scheduler;
 
+/// Executes the fixed terminal storage protocol in the Root helper without starting Core.
+#[no_mangle]
+pub unsafe extern "system" fn Java_app_operit_AndroidTerminalStorage_operation(
+    mut env: JNIEnv,
+    _class: JClass,
+    internal_root: JString,
+    request: JString,
+) -> jstring {
+    let response = (|| -> Result<String, String> {
+        let internal_root = String::from(
+            env.get_string(&internal_root).map_err(|error| error.to_string())?,
+        );
+        let request = String::from(env.get_string(&request).map_err(|error| error.to_string())?);
+        let result = operit_host_android_native::androidTerminalStorageOperation(&internal_root, &request)
+            .map_err(|error| error.to_string())?;
+        Ok(serde_json::json!({"result": result}).to_string())
+    })();
+    let text = match response {
+        Ok(text) => text,
+        Err(error) => serde_json::json!({"error": error}).to_string(),
+    };
+    match env.new_string(text) {
+        Ok(value) => value.into_raw(),
+        Err(error) => {
+            let _ = env.throw_new("java/lang/IllegalStateException", error.to_string());
+            std::ptr::null_mut()
+        }
+    }
+}
+
 /// Runs a direct Shizuku command through the existing shell identity boundary without a UserService.
 #[no_mangle]
 pub unsafe extern "system" fn Java_app_operit_AndroidShellCommand_execAsShell(

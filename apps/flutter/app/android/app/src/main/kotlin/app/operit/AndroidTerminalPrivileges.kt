@@ -60,17 +60,19 @@ class AndroidTerminalPrivileges private constructor(private val context: Context
     /** Executes one native terminal bridge request without requesting new permissions. */
     fun execute(encoded: String): String = try {
         val request = JSONObject(encoded)
-        if (request.getString("operation") == "privileges") {
-            val rootArguments = if (AndroidPrivilegeAuthorization.hasRootConsent(context)) {
-                AndroidRootShell.terminalSuArguments(AndroidPrivilegeAuthorization.rootExecutionSettings(context), 10_000L)
-            } else null
-            JSONObject()
-                .put("rootSuArguments", if (rootArguments == null) JSONObject.NULL else JSONArray(rootArguments))
-                .put("shizukuAuthorized", AndroidPrivilegeAuthorization.isShizukuAuthorized())
-                .toString()
-        } else {
-            remoteOperation(request).toString()
-        }
+        when (request.getString("operation")) {
+            "rootfsAuthorization" -> JSONObject().put("authorized", AndroidPrivilegeAuthorization.hasRootConsent(context))
+            "rootfs" -> AndroidTerminalStorage.execute(context, request.getJSONObject("request"))
+            "privileges" -> {
+                val rootArguments = if (AndroidPrivilegeAuthorization.hasRootConsent(context)) {
+                    AndroidRootShell.terminalSuArguments(AndroidPrivilegeAuthorization.rootExecutionSettings(context), 10_000L)
+                } else null
+                JSONObject()
+                    .put("rootSuArguments", if (rootArguments == null) JSONObject.NULL else JSONArray(rootArguments))
+                    .put("shizukuAuthorized", AndroidPrivilegeAuthorization.isShizukuAuthorized())
+            }
+            else -> remoteOperation(request)
+        }.toString()
     } catch (error: Exception) {
         if (error is InterruptedException) Thread.currentThread().interrupt()
         JSONObject().put("error", error.message ?: error.javaClass.simpleName).toString()

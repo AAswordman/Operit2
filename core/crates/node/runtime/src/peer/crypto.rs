@@ -439,6 +439,11 @@ impl Channel {
 
 /// Multiplexes correlated Call, Watch, and Push responses over one authenticated channel.
 pub(super) struct MultiplexedChannel {
+    connectionPermit: StdMutex<Option<tokio::sync::OwnedSemaphorePermit>>,
+    activity: Arc<super::dispatch::LinkActivity>,
+    lastBusinessAt: std::sync::atomic::AtomicU64,
+    rttMs: std::sync::atomic::AtomicU64,
+    pub(super) outgoingPushes: std::sync::atomic::AtomicUsize,
     peerNodeId: String,
     scheduler: Arc<dyn operit_host_api::HostRuntimeTaskSchedulerHost>,
     channel: Arc<Channel>,
@@ -476,6 +481,11 @@ impl MultiplexedChannel {
             .map_err(|failure| error(failure.to_string()))?;
         let (sender, requests) = mpsc::unbounded_channel();
         let multiplexed = Arc::new(Self {
+            connectionPermit: StdMutex::new(None),
+            activity: inbound.activity.clone(),
+            lastBusinessAt: std::sync::atomic::AtomicU64::new(now),
+            rttMs: std::sync::atomic::AtomicU64::new(u64::MAX),
+            outgoingPushes: std::sync::atomic::AtomicUsize::new(0),
             peerNodeId: inbound.peerNodeId().to_owned(),
             scheduler: scheduler.clone(),
             channel,
@@ -526,6 +536,26 @@ impl MultiplexedChannel {
         self.channel.raw.transport()
     }
 
+    /// Retains the pre-dial capacity reservation for exactly this carrier's lifetime.
+    pub(super) fn retainConnectionPermit(&self, permit: tokio::sync::OwnedSemaphorePermit) {
+        let mut reservation = self.connectionPermit.lock().unwrap_or_else(|p| p.into_inner());
+        if !self.isFailed() { *reservation = Some(permit); }
+    }
+
+    /// Returns a heartbeat measurement, preserving the distinction between unknown and zero RTT.
+    pub(super) fn smoothedRttMs(&self) -> Option<u64> {
+        let rtt = self.rttMs.load(Ordering::Relaxed);
+        (rtt != u64::MAX).then_some(rtt)
+    }
+
+    /// Allows topology replacement only after a quiet period with no active calls or streams.
+    pub(super) fn isIdleForOptimization(&self, now: u64) -> bool {
+        now.saturating_sub(self.lastBusinessAt.load(Ordering::Relaxed)) >= 30_000
+            && self.activity.isIdle() && self.outgoingPushes.load(Ordering::Relaxed) == 0
+            && self.pending.lock().unwrap_or_else(|p| p.into_inner()).is_empty()
+            && self.watches.lock().unwrap_or_else(|p| p.into_inner()).is_empty()
+    }
+
     /// Terminates the carrier and all of its logical streams together.
     pub(super) async fn close(&self) {
         self.fail(CoreLinkError::new("PEER_CONNECTION_CLOSED", "Authenticated Link channel closed locally")).await;
@@ -536,6 +566,10 @@ impl MultiplexedChannel {
         &self,
         request: CoreLinkRequest,
     ) -> Result<CoreLinkResponse, CoreLinkError> {
+        let now = self.scheduler.monotonicTimeMillis().map_err(|failure| error(failure.to_string()))?;
+        if !matches!(&request, CoreLinkRequest::Call(call) if call.target == crate::PeerRouter::SPACE_CONNECTION_TARGET) {
+            self.lastBusinessAt.store(now, Ordering::Relaxed);
+        }
         let key = requestKey(&request)?;
         let (sender, receiver) = oneshot::channel();
         {
@@ -643,6 +677,7 @@ impl MultiplexedChannel {
             *failure = Some(error.clone());
         }
         *LAST_ERROR.lock().unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(error.message.clone());
+        self.connectionPermit.lock().unwrap_or_else(|p| p.into_inner()).take();
         operit_util::AppLogger::AppLogger::w("RuntimePeerService", &format!(
             "peer_channel.closed peer={} generation={} transport={:?} code={} error={}",
             self.peerNodeId, self.generation(), self.transport(), error.code, error.message));
@@ -729,7 +764,10 @@ impl MultiplexedChannel {
                                     let channel = self.clone();
                                     writes.push(Box::pin(async move { channel.send(Self::control(request.requestId.0, "pong")).await }));
                                 },
-                                "pong" => heartbeat.pong(&request.requestId.0, now),
+                                "pong" => {
+                                    heartbeat.pong(&request.requestId.0, now);
+                                    if let Some(rtt) = heartbeat.smoothedRttMs() { self.rttMs.store(rtt, Ordering::Relaxed); }
+                                },
                                 _ => return Err(error("Unknown channel control operation")),
                             }
                         } else {
@@ -776,6 +814,10 @@ impl MultiplexedChannel {
     /// Hands one request from the peer to this channel's dispatcher, keeping this
     /// reader free to correlate the calls made here.
     fn forwardInbound(&self, request: EncodedMessage<PeerMessage>) -> Result<(), CoreLinkError> {
+        let now = self.scheduler.monotonicTimeMillis().map_err(|failure| error(failure.to_string()))?;
+        if !request.callHeader()?.is_some_and(|header| header.topology) {
+            self.lastBusinessAt.store(now, Ordering::Relaxed);
+        }
         let sender = self
             .inboundRequests
             .lock()

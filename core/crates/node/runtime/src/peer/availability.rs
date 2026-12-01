@@ -72,6 +72,7 @@ impl HostRuntimePeerService {
             let mut discovery = state.upgrade().and_then(|state| HostRuntimePeerService { state }.subscribeDiscovery());
             let mut pending = FuturesUnordered::<LocalBoxFuture<'static, (String, Result<(), CoreLinkError>)>>::new();
             let mut discoveryRefresh = FuturesUnordered::<LocalBoxFuture<'static, discovery::DiscoveryRefresh>>::new();
+            let mut topology = FuturesUnordered::<LocalBoxFuture<'static, Result<(), CoreLinkError>>>::new();
             let mut nextDiscoveryRefresh = 0;
             let mut connecting = BTreeSet::new();
             let mut policyRevokedUntil = BTreeMap::<String, u64>::new();
@@ -94,6 +95,12 @@ impl HostRuntimePeerService {
                                 "Background device discovery refresh failed: {failure}"));
                         }
                     }
+                    Some(result) = topology.next(), if !topology.is_empty() => {
+                        if let Err(failure) = result {
+                            operit_util::AppLogger::AppLogger::v_with_level("RuntimePeerService", &format!(
+                                "Connection topology exchange failed: {failure}"), operit_util::AppLogger::VERBOSE_LEVEL_3);
+                        }
+                    }
                     result = pending.next(), if !pending.is_empty() => {
                         if let Some((node, result)) = result {
                             connecting.remove(&node);
@@ -112,6 +119,15 @@ impl HostRuntimePeerService {
                         tick = tasks.waitForHostRuntimeDelay(DISCOVERY_INTERVAL_MS);
                         let Some(state) = state.upgrade() else { break; };
                         let service = HostRuntimePeerService { state };
+                        match service.publishConnectionTopology() {
+                            Ok(true) if topology.is_empty() => {
+                                let publisher = service.clone();
+                                topology.push(Box::pin(async move { publisher.synchronizeConnectionTopology().await }));
+                            },
+                            Ok(_) => {},
+                            Err(failure) => { operit_util::AppLogger::AppLogger::w("RuntimePeerService", &format!(
+                                "Connection topology publication failed: {failure}")); },
+                        }
                         let peers = match service.pairedPeers() {
                             Ok(peers) => peers,
                             Err(error) => {
@@ -150,6 +166,20 @@ impl HostRuntimePeerService {
                                 ).await.map(drop);
                                 (node, result)
                             }));
+                        }
+                        let capacity = MAX_CONNECTING_PEERS.min(service.state.limits.concurrentProbes).saturating_sub(connecting.len());
+                        match service.spaceDialCandidates(capacity).await {
+                            Ok(candidates) => for node in candidates {
+                                if !connecting.insert(node.clone()) { continue; }
+                                let mesh = service.clone();
+                                pending.push(Box::pin(async move {
+                                    let result = crate::fault_isolation::link(
+                                        &format!("connect Space member={node}"), mesh.connectSpacePeer(&node)).await;
+                                    (node, result)
+                                }));
+                            },
+                            Err(failure) => { operit_util::AppLogger::AppLogger::w("RuntimePeerService", &format!(
+                                "Space topology maintenance failed: {failure}")); },
                         }
                         // Manual direct-link scans already restart this same browser. Do that
                         // automatically for offline network pairings, with one bounded scan for all peers.

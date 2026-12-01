@@ -141,6 +141,9 @@ impl<C: CoreLinkClient> CoreLinkSession<C> {
 
     pub fn hasWatches(&self) -> bool { !self.watches.is_empty() }
 
+    /// Reports live session resources so topology maintenance cannot retire an active carrier.
+    pub fn streamCount(&self) -> usize { self.watches.len() + self.pushes.len() }
+
     /// Bounds each writer turn by event count and encoded bytes while retaining round-robin fairness.
     pub async fn nextWatchBatch(&mut self) -> Option<Vec<CoreLinkResponse>> {
         let first = self.nextWatchEvent().await?;

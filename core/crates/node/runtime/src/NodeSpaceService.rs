@@ -18,6 +18,12 @@ pub const NODE_SPACE_APPROVAL_TARGET: &str = "node.space.approval";
 /// Authority exchange remains available to admitted endpoints without storage grants.
 pub const NODE_SPACE_CONTROL_TARGET: &str = "node.space.control";
 
+/// Separates admitted projection exchange from pairing-only admission and departure recovery.
+pub fn isSpaceProjectionMethod(method: &str) -> bool {
+    matches!(method, "projectionProtocol" | "snapshotHeader" | "snapshotControlPage"
+        | "observeSpaceProjection" | "snapshot" | "deviceSpace" | "observeSpaceSnapshot")
+}
+
 /// Expected protocol failures must fit the bounded peer's error response too.
 /// Keep native diagnostics for unexpected failures, without attaching a large
 /// host backtrace to message-limit/version/export retry errors.
@@ -553,14 +559,25 @@ impl NodeSpaceService {
         }
         Ok(())
     }
+
+    /// Admitted automatic channels can exchange projections without acquiring pairing privileges.
+    fn requireProjectionPeer(&self, peer: &str) -> Result<(), String> {
+        if self.peers.hasPairing(peer, crate::NodeServices::PairingDirection::Either).map_err(|e| e.to_string())? {
+            return Ok(());
+        }
+        if self.peers.hasAuthenticatedSpacePeer(peer).map_err(|e| e.to_string())?
+            && self.spaceChannelScope(peer).map_err(|e| e.to_string())?.is_some() { return Ok(()); }
+        Err("Projection exchange requires a paired peer or an authenticated Space member".into())
+    }
     pub fn acceptPeerSpaceCall(&self, peer: &str, request: CoreCallRequest) -> Result<CoreValue, String> {
-        self.requirePairedSpacePeer(peer)?;
+        if isSpaceProjectionMethod(&request.methodName) { self.requireProjectionPeer(peer)?; }
+        else { self.requirePairedSpacePeer(peer)?; }
         dispatchPeerSpaceCall(self, peer, request)
     }
     /// Encodes the existing snapshot response directly from typed records, without
     /// expanding every JSON authority payload into a second Link value tree.
     pub fn encodePeerSpaceSnapshotReply(&self, peer: &str, id: &operit_link::CoreRequestId) -> Result<Vec<u8>, String> {
-        let result = self.requirePairedSpacePeer(peer).and_then(|_| peerSpaceSnapshotForPeer(self, peer))
+        let result = self.requireProjectionPeer(peer).and_then(|_| peerSpaceSnapshotForPeer(self, peer))
             .map_err(spaceCallError);
         encodeTypedReply(id, result.map(OwnedSnapshotReply::from))
     }
@@ -576,7 +593,7 @@ impl NodeSpaceService {
     /// directly into typed snapshot records and apply the ordinary observation.
     pub fn encodePeerSpaceObservationReply(&self, peer: &str, bytes: &mut Vec<u8>, id: operit_link::CoreRequestId) -> Result<Vec<u8>, String> {
         let result = (|| {
-            self.requirePairedSpacePeer(peer)?;
+            self.requireProjectionPeer(peer)?;
             space_projection::requireEncodedFits(bytes, self.peers.maxMessageBytes())?;
             // Reuse the durable JSON record decoder for business arguments only;
             // routed headers are skipped without allocating a JSON value tree.

@@ -402,32 +402,7 @@ impl SpacePersistenceSyncService {
         let activePeers = services.peers().activePeerNodeIds().map_err(|error| error.to_string())?;
         let localNodeId = self.state.nodeRouter.localNodeId();
         let control = NetworkControlStore::new(self.state.localRuntime.runtimeStorageHost())?;
-        // Publish this device's live direct-link adjacency before any snapshot exchange so
-        // every member can resolve routes through it. The announcements carry no measured
-        // quality yet, which keeps route selection at hop count.
-        match crate::NodeSpaceService::space_topology::publishLocalTopology(
-            &self.state.spaceStore,
-            &control,
-            &localNodeId,
-            &activePeers,
-        ) {
-            Ok(true) => {
-                operit_util::AppLogger::AppLogger::v_with_level(
-                    "SpacePersistenceSyncService",
-                    &format!("space_topology.published local={localNodeId}"),
-                    operit_util::AppLogger::VERBOSE_LEVEL_5,
-                );
-            }
-            Ok(false) => {}
-            Err(error) => {
-                operit_util::AppLogger::AppLogger::w(
-                    "SpacePersistenceSyncService",
-                    &format!(
-                        "Local Space topology publish failed; multi-hop routing may degrade: {error}"
-                    ),
-                );
-            }
-        }
+        services.peers().publishConnectionState().map_err(|error| error.to_string())?;
         let service = crate::RuntimeRemoteLinkService::RuntimeRemoteLinkService::newWithRouter(
             (*self.state.localRuntime).clone(), self.state.nodeRouter.clone());
         if let Err(error) = crate::fault_isolation::operation("deliver Space departures",
@@ -1476,7 +1451,7 @@ async fn projectionProtocol(
     // Endpoint negotiation belongs to a direct authenticated neighbor. Ordinary
     // Core control/business synchronization must still work across relay hops.
     if !peers.activePeerNodeIds().map_err(|error| error.to_string())?.contains(peer)
-        || !peers.hasPairing(peer, crate::NodeServices::PairingDirection::Either).map_err(|error| error.to_string())? {
+        || !peers.hasAuthenticatedSpacePeer(peer).map_err(|error| error.to_string())? {
         return Ok(None);
     }
     let request = serviceCallRequest(router, crate::NodeSpaceService::NODE_SPACE_TARGET,

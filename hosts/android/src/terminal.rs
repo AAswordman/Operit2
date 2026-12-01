@@ -38,7 +38,7 @@ const ANDROID_SYSTEM_TERMINAL: &str = "android-system";
 const PRIMARY_TERMINAL_TYPE: &str = "bash";
 
 /// Keeps downloaded Linux systems and installation files in the owner's fixed private storage.
-fn androidTerminalRootfsDirectory() -> HostResult<std::path::PathBuf> {
+pub(crate) fn androidTerminalRootfsDirectory() -> HostResult<std::path::PathBuf> {
     Ok(requiredAndroidRuntimePath("OPERIT_ANDROID_INTERNAL_ROOT")?.join("android-runtime/distributions"))
 }
 
@@ -292,17 +292,17 @@ impl TerminalHost for AndroidTerminalHost {
 
     /// Lists private downloaded systems independently of the selected runtime storage.
     fn terminalDistributionStorage(&self) -> HostResult<Option<operit_host_api::TerminalDistributionStorage>> {
-        Ok(Some(operit_host_native_common::TerminalRootfs::storage(&androidTerminalRootfsDirectory()?, true)?))
+        crate::terminal_storage::storage().map(Some)
     }
 
     /// Removes only an explicitly selected managed private rootfs.
     fn removeTerminalDistribution(&self, instanceId: &str) -> HostResult<()> {
-        operit_host_native_common::TerminalRootfs::remove(&androidTerminalRootfsDirectory()?, instanceId)
+        crate::terminal_storage::remove(instanceId)
     }
 
     /// Includes aliases and alternate terminal profiles that reference the same private filesystem.
     fn terminalDistributionProfileIds(&self, instanceId: &str, profiles: &[operit_host_api::TerminalProfile]) -> HostResult<Vec<String>> {
-        operit_host_native_common::TerminalRootfs::profileIds(&androidTerminalRootfsDirectory()?, instanceId, profiles)
+        crate::terminal_storage::profileIds(instanceId, profiles)
     }
 
     /// Clears retained archives under the installer's shared download locks.

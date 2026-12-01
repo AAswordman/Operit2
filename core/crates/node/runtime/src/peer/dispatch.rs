@@ -81,7 +81,26 @@ impl CoreLinkClient for RoutedClient {
     }
 }
 #[derive(Clone, Copy)]
-pub(super) enum Authorization { Inbound, Outbound }
+pub(super) enum Authorization { Inbound, Outbound, Space }
+
+/// Shares active inbound operation counts with the connection lifecycle owner.
+#[derive(Default)]
+pub(super) struct LinkActivity {
+    calls: std::sync::atomic::AtomicUsize,
+    streams: std::sync::atomic::AtomicUsize,
+}
+impl LinkActivity {
+    /// Keeps long calls, Watches and Pushes attached to their current carrier.
+    pub(super) fn isIdle(&self) -> bool {
+        self.calls.load(std::sync::atomic::Ordering::Relaxed) == 0
+            && self.streams.load(std::sync::atomic::Ordering::Relaxed) == 0
+    }
+}
+struct ActiveCall(Arc<LinkActivity>);
+impl Drop for ActiveCall {
+    /// Releases operation ownership even when an inbound call is cancelled.
+    fn drop(&mut self) { self.0.calls.fetch_sub(1, std::sync::atomic::Ordering::Relaxed); }
+}
 
 /// Answers the inbound direction of one authenticated channel: requests are
 /// executed here and watch events are flushed by whoever drives the frames.
@@ -91,6 +110,7 @@ pub(super) enum Authorization { Inbound, Outbound }
 pub(super) struct InboundSide {
     service: HostRuntimePeerService, peer: String, sessionId: String, authorization: Authorization,
     session: CoreLinkSession<RoutedClient>,
+    pub(super) activity: Arc<LinkActivity>,
 }
 impl InboundSide {
     /// Identifies the authenticated peer for carrier lifecycle diagnostics.
@@ -101,7 +121,7 @@ impl InboundSide {
     /// Creates one dispatcher bound to the authenticated pairing direction.
     pub(super) fn new(service: HostRuntimePeerService, peer: String, sessionId: String, authorization: Authorization) -> Self {
         let session = CoreLinkSession::new(RoutedClient { router: service.state.router.clone(), peer: peer.clone() }, 32);
-        Self { service, peer, sessionId, authorization, session }
+        Self { service, peer, sessionId, authorization, session, activity: Arc::new(LinkActivity::default()) }
     }
     /// Re-checks the channel's authorization before one business entry. Every
     /// entry re-confirms it: a revocation must not be bypassed by a connection
@@ -112,6 +132,7 @@ impl InboundSide {
             Authorization::Inbound => self.service.inboundCredential(&self.sessionId)?
                 .is_some_and(|credential| credential.deviceId == self.peer && credential.pairingServiceVersion == PAIRING_SERVICE_VERSION),
             Authorization::Outbound => self.service.outbound(&self.peer).is_ok_and(|credential| credential.sessionId == self.sessionId),
+            Authorization::Space => self.service.validateSpaceCredential(&self.peer, &self.sessionId).is_ok(),
         };
         if !valid { return Err(error("Inbound authorization revoked")); }
         Ok(())
@@ -133,8 +154,22 @@ pub(super) async fn serve(service: HostRuntimePeerService, channel: Arc<Channel>
 /// Calls have no session stream state. Preserve routing/correlation checks while
 /// allowing a constrained local handler to encode its typed result directly.
 async fn executeCall(side: &InboundSide, request: CoreCallRequest, compact: bool) -> Result<EncodedMessage<CoreLinkResponse>, CoreLinkError> {
+    side.activity.calls.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let _active = ActiveCall(side.activity.clone());
     let id = request.requestId.clone();
     let response = match decodeRouted::<CoreCallRequest>(request.args, |request| &mut request.args) {
+        Ok(routed) if routed.payload.requestId == id && routed.payload.target == crate::PeerRouter::SPACE_CONNECTION_TARGET
+            && routed.payload.methodName == "topology" => {
+            let result = (|| {
+                if routed.targetNodeId != side.service.state.nodeId || routed.originNodeId != side.peer
+                    || routed.ttl != 0 || routed.routeKind != RoutedCoreRequestKind::Target
+                    || side.service.router()?.spaceChannelScope(&side.peer)?.as_ref() != Some(&routed.spaceId) {
+                    return Err(error("Topology exchange requires a direct admitted Space channel"));
+                }
+                side.service.exchangeConnectionTopology(&side.peer, routed.payload.args)
+            })();
+            CoreCallResponse { requestId: id, result }
+        },
         Ok(routed) if routed.payload.requestId == id => match side.service.state.router.upgrade() {
             Some(router) => {
                 if compact {
@@ -170,7 +205,8 @@ where
     let compact = side.service.state.host.runtimeStorageHost.as_ref().is_some_and(|storage| !storage.retainPreferencesCache());
     // Stream ordering stays independent of Calls, including forwarded Calls that
     // release an opening Watch or a backpressured Push on this same carrier.
-    let session = InboundSide::new(side.service.clone(), side.peer.clone(), side.sessionId.clone(), side.authorization);
+    let mut session = InboundSide::new(side.service.clone(), side.peer.clone(), side.sessionId.clone(), side.authorization);
+    session.activity = side.activity.clone();
     let (requests, queue) = tokio::sync::mpsc::channel::<EncodedMessage<CoreLinkRequest>>(64);
     let (watch_budget, budget) = tokio::sync::watch::channel(true);
     let sessions = stream::unfold((session, queue, budget), |(mut session, mut queue, mut budget)| async move {
@@ -200,6 +236,7 @@ where
                 .and_then(|encoded| session.validate().map(|_| encoded)),
             _ => return None,
         };
+        session.activity.streams.store(session.session.streamCount(), std::sync::atomic::Ordering::Relaxed);
         Some((response, (session, queue, budget)))
     });
     futures_util::pin_mut!(incoming, sessions);
@@ -243,10 +280,12 @@ where
                     let peer = side.peer.clone();
                     let sessionId = side.sessionId.clone();
                     let authorization = side.authorization;
+                    let activity = side.activity.clone();
                     let id = header.requestId;
                     let (mut completed, result) = tokio::sync::oneshot::channel();
                     scheduler.scheduleHostRuntimeBlockingAsyncTask("peer-inbound-call", Box::new(move || Box::pin(async move {
-                        let call = InboundSide::new(service, peer, sessionId, authorization);
+                        let mut call = InboundSide::new(service, peer, sessionId, authorization);
+                        call.activity = activity;
                         tokio::select! {
                             biased;
                             _ = completed.closed() => {},
@@ -327,6 +366,7 @@ impl CoreLinkPushSession for Push {
     /// Closes one logical Push session while retaining the shared channel.
     async fn close(mut self: Box<Self>) -> Result<(), CoreLinkError> {
         let channel = self.channel.take().ok_or_else(|| error("Push session is closed"))?;
+        channel.outgoingPushes.fetch_sub(1, std::sync::atomic::Ordering::Relaxed);
         let result = channel.exchange(CoreLinkRequest::Push(CoreLinkPushRequestMessage::Close {
             pushId: self.id.clone(),
         })).await;
@@ -341,6 +381,7 @@ impl Drop for Push {
     /// Releases only this logical Push while retaining the peer carrier.
     fn drop(&mut self) {
         if let Some(channel) = self.channel.take() {
+            channel.outgoingPushes.fetch_sub(1, std::sync::atomic::Ordering::Relaxed);
             let pushId = self.id.clone();
             let scheduler = self.scheduler.clone();
             let _ = self.scheduler.scheduleHostRuntimeAsyncTask("peer-push-close", Box::new(move || Box::pin(async move {
@@ -355,8 +396,10 @@ pub(super) async fn openPush(service: &HostRuntimePeerService, node: &str, reque
     let channel = service.acquireChannel(node).await?;
     let id = request.payload.requestId.0.clone();
     match channel.exchange(CoreLinkRequest::Push(CoreLinkPushRequestMessage::Open(routedPush(request)?))).await? {
-        CoreLinkResponse::Push { pushId, result: Ok(CoreLinkPushResponse::Opened) } if pushId == id =>
-            Ok(Box::new(Push { channel: Some(channel), scheduler, id, next: 0 })),
+        CoreLinkResponse::Push { pushId, result: Ok(CoreLinkPushResponse::Opened) } if pushId == id => {
+            channel.outgoingPushes.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            Ok(Box::new(Push { channel: Some(channel), scheduler, id, next: 0 }))
+        },
         CoreLinkResponse::Push { result: Err(error), .. } => Err(error),
         _ => Err(error("Push open response mismatch")),
     }

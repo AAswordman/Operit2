@@ -6,8 +6,8 @@
   "main": "dist/main.js",
   "display_name": { "zh": "超级管理员", "en": "Super Admin" },
   "description": {
-    "zh": "独立命令执行与持久交互终端；命令结束后闲置10分钟自动清理，交互终端显式关闭。",
-    "en": "Independent command processes and persistent interactive terminals. Completed commands close after 10 idle minutes; interactive terminals require explicit close."
+    "zh": "独立命令执行与持久交互终端；一次性命令收集输出后立即关闭会话，交互终端显式关闭。",
+    "en": "Independent command processes and persistent interactive terminals. One-shot command sessions close immediately after output collection; interactive terminals require explicit close."
   },
   "enabled_by_default": true,
   "subpackages": [{ "id": "super_admin", "entry": "dist/tools.js" }],

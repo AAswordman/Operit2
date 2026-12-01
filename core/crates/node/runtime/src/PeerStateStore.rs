@@ -304,6 +304,27 @@ impl PeerStateStore {
     fn preferences(&self, path: &str) -> Result<Preferences, String> {
         self.store(path).data().map_err(|error| error.to_string())
     }
+
+    /// Reads operator-disabled automatic edges from node-local configuration for the current Space.
+    pub(crate) fn blockedAutomaticConnections(&self, space: &str) -> Result<std::collections::BTreeSet<String>, String> {
+        let prefs = self.preferences(RUNTIME_LINK_ACCESS_HOST_CONFIG_PATH)?;
+        let blocked = prefs.get(&stringPreferencesKey("automaticConnectionBlocks"))
+            .cloned().map(serde_json::from_value::<BTreeMap<String, String>>).transpose().map_err(|e| e.to_string())?.unwrap_or_default();
+        Ok(blocked.into_iter().filter_map(|(node, scope)| (scope == space).then_some(node)).collect())
+    }
+
+    /// Keeps explicit edge removal separate from Space membership and manual pairing credentials.
+    pub(crate) fn setAutomaticConnectionBlocked(&self, node: &str, space: &str, blocked: bool) -> Result<(), String> {
+        self.store(RUNTIME_LINK_ACCESS_HOST_CONFIG_PATH).try_edit_result(|prefs| {
+            let key = stringPreferencesKey("automaticConnectionBlocks");
+            let mut entries = prefs.get(&key).cloned().map(serde_json::from_value::<BTreeMap<String, String>>)
+                .transpose()?.unwrap_or_default();
+            entries.retain(|_, scope| scope == space);
+            if blocked { entries.insert(node.into(), space.into()); } else { entries.remove(node); }
+            prefs.set(&key, serde_json::to_value(entries)?);
+            Ok::<(), PreferencesDataStoreError>(())
+        }).map_err(|e| e.to_string())
+    }
     /// Deletes old approval state without decoding it; also invalidates shared snapshots.
     pub(crate) fn clearSpaceApprovals(&self) -> Result<(), String> {
         let mut errors = Vec::new();
