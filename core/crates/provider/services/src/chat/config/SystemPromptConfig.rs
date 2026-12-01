@@ -219,7 +219,10 @@ impl SystemPromptConfig {
 
     #[allow(non_snake_case)]
     /// Stops prompt construction on a registered tool-policy failure.
-    pub async fn getSystemPrompt(options: SystemPromptOptions) -> Result<String, String> {
+    pub async fn getSystemPrompt(
+        prompt_hooks: &PromptHookRegistry,
+        options: SystemPromptOptions,
+    ) -> Result<String, String> {
         let package_system_visible = options.enable_tools
             && options
                 .tool_visibility
@@ -288,6 +291,7 @@ impl SystemPromptConfig {
                 String::new()
             } else if options.use_english {
                 SystemToolPrompts::generateToolsPromptEnForHost(
+                    prompt_hooks,
                     options.chat_id.clone(),
                     options.has_image_recognition,
                     options.chat_model_has_direct_image,
@@ -303,6 +307,7 @@ impl SystemPromptConfig {
                 .await?
             } else {
                 SystemToolPrompts::generateToolsPromptCnForHost(
+                    prompt_hooks,
                     options.chat_id.clone(),
                     options.has_image_recognition,
                     options.chat_model_has_direct_image,
@@ -383,6 +388,7 @@ impl SystemPromptConfig {
     #[allow(non_snake_case)]
     /// Composes character instructions and plugin sections into the built-in system prompt.
     pub async fn getSystemPromptWithCustomPrompts(
+        prompt_hooks: std::sync::Arc<PromptHookRegistry>,
         options: SystemPromptWithCustomOptions,
     ) -> Result<String, String> {
         let mut metadata = HashMap::from([
@@ -453,8 +459,8 @@ impl SystemPromptConfig {
         ]);
         metadata.extend(options.base.hook_metadata.clone());
 
-        let before_context =
-            PromptHookRegistry::dispatchSystemPromptComposeHooks(PromptHookContext {
+        let before_context = prompt_hooks
+            .dispatchSystemPromptComposeHooks(PromptHookContext {
                 stage: "before_compose_system_prompt".to_string(),
                 chat_id: options.base.chat_id.clone(),
                 function_type: None,
@@ -474,20 +480,20 @@ impl SystemPromptConfig {
 
         let base_prompt = match before_context.system_prompt.clone() {
             Some(prompt) => prompt,
-            None => Self::getSystemPrompt(options.base.clone()).await?,
+            None => Self::getSystemPrompt(&prompt_hooks, options.base.clone()).await?,
         };
         let composed_prompt =
             Self::applyCustomPrompts(&base_prompt, &options.custom_intro_prompt);
-        let compose_context =
-            PromptHookRegistry::dispatchSystemPromptComposeHooks(PromptHookContext {
+        let compose_context = prompt_hooks
+            .dispatchSystemPromptComposeHooks(PromptHookContext {
                 stage: "compose_system_prompt_sections".to_string(),
                 system_prompt: Some(composed_prompt),
                 ..before_context
             })
             .await?;
         let after_compose_prompt = compose_context.system_prompt.clone().unwrap_or_default();
-        let after_context =
-            PromptHookRegistry::dispatchSystemPromptComposeHooks(PromptHookContext {
+        let after_context = prompt_hooks
+            .dispatchSystemPromptComposeHooks(PromptHookContext {
                 stage: "after_compose_system_prompt".to_string(),
                 system_prompt: Some(after_compose_prompt),
                 ..compose_context
@@ -664,6 +670,11 @@ fn collapse_blank_lines(input: &str) -> String {
 mod tests {
     use super::{PackageInfo, SystemPromptConfig, SystemPromptOptions};
 
+    /// Fresh empty registry per call: these tests assert built-in composition, not hook interplay.
+    fn empty_registry() -> crate::chat::hooks::PromptHookRegistry::PromptHookRegistry {
+        crate::chat::hooks::PromptHookRegistry::PromptHookRegistry::new()
+    }
+
     /// Creates package-enabled prompt options for one tool transport mode.
     fn packagePromptOptions(useToolCallApi: bool) -> SystemPromptOptions {
         SystemPromptOptions {
@@ -684,6 +695,7 @@ mod tests {
         for use_english in [false, true] {
             for use_tool_call_api in [false, true] {
                 let prompt = SystemPromptConfig::getSystemPromptWithCustomPrompts(
+                    std::sync::Arc::new(empty_registry()),
                     super::SystemPromptWithCustomOptions {
                         base: SystemPromptOptions {
                             use_english,
@@ -702,7 +714,7 @@ mod tests {
     /// Verifies native tool-call prompts never advertise the text XML protocol.
     #[tokio::test(flavor = "current_thread")]
     async fn nativeToolCallPromptExcludesXmlToolSyntax() {
-        let prompt = SystemPromptConfig::getSystemPrompt(packagePromptOptions(true)).await.expect("Tool-prompt policies must succeed in this test");
+        let prompt = SystemPromptConfig::getSystemPrompt(&empty_registry(), packagePromptOptions(true)).await.expect("Tool-prompt policies must succeed in this test");
 
         assert!(prompt.contains("call the use_package function"));
         assert!(!prompt.contains("<tool"));
@@ -714,7 +726,7 @@ mod tests {
         for english in [true, false] {
             let mut options = packagePromptOptions(true);
             options.use_english = english;
-            let prompt = SystemPromptConfig::getSystemPrompt(options).await.unwrap();
+            let prompt = SystemPromptConfig::getSystemPrompt(&empty_registry(), options).await.unwrap();
             assert!(prompt.contains("JSON"));
             assert!(!prompt.contains("YAML"));
         }
@@ -723,7 +735,7 @@ mod tests {
     /// Verifies text-protocol prompts retain the XML package invocation syntax.
     #[tokio::test(flavor = "current_thread")]
     async fn xmlToolPromptIncludesPackageInvocationSyntax() {
-        let prompt = SystemPromptConfig::getSystemPrompt(packagePromptOptions(false)).await.expect("Tool-prompt policies must succeed in this test");
+        let prompt = SystemPromptConfig::getSystemPrompt(&empty_registry(), packagePromptOptions(false)).await.expect("Tool-prompt policies must succeed in this test");
 
         assert!(prompt.contains("<tool name=\"use_package\">"));
         assert!(prompt.contains("<param name=\"package_name\">"));
@@ -732,7 +744,7 @@ mod tests {
     #[tokio::test(flavor = "current_thread")]
     async fn attachment_origin_guidelines_are_visible_without_a_workspace_in_both_languages() {
         for use_english in [true, false] {
-            let prompt = SystemPromptConfig::getSystemPrompt(SystemPromptOptions {
+            let prompt = SystemPromptConfig::getSystemPrompt(&empty_registry(), SystemPromptOptions {
                 use_english,
                 ..SystemPromptOptions::default()
             })
@@ -756,7 +768,7 @@ mod tests {
     #[tokio::test(flavor = "current_thread")]
     async fn workspace_prompt_explains_sync_and_external_mount_boundaries() {
         for use_english in [true, false] {
-            let prompt = SystemPromptConfig::getSystemPrompt(SystemPromptOptions {
+            let prompt = SystemPromptConfig::getSystemPrompt(&empty_registry(), SystemPromptOptions {
                 use_english,
                 workspace_path: Some("/operitapp/workspaces/test".into()),
                 ..SystemPromptOptions::default()
@@ -780,7 +792,7 @@ mod tests {
         let defaults = serde_json::to_string_pretty(&operit_store::FileSyncPolicy::FileSyncPolicy::default()).unwrap();
         for use_english in [true, false] {
             for workspace in [None, Some("/operitapp/workspaces/project".to_string())] {
-                let prompt = SystemPromptConfig::getSystemPrompt(SystemPromptOptions {
+                let prompt = SystemPromptConfig::getSystemPrompt(&empty_registry(), SystemPromptOptions {
                     use_english,
                     workspace_path: workspace,
                     output_path: Some("/operitapp/outputs/family".into()),
@@ -804,7 +816,7 @@ mod tests {
     /// Verifies every mounted workspace folder is exposed in the model prompt.
     #[tokio::test(flavor = "current_thread")]
     async fn workspacePromptListsAllMountedFolders() {
-        let prompt = SystemPromptConfig::getSystemPrompt(SystemPromptOptions {
+        let prompt = SystemPromptConfig::getSystemPrompt(&empty_registry(), SystemPromptOptions {
             use_english: true,
             workspace_path: Some("/operitapp/workspaces/test".to_string()),
             workspace_folders: vec![
@@ -852,7 +864,7 @@ mod tests {
         for use_english in [false, true] {
             let mut options = workspacePromptOptions(use_english);
             options.workspace_folders.push("core-remote://operitapp/workspaces/shared".into());
-            let prompt = SystemPromptConfig::getSystemPrompt(options).await.unwrap();
+            let prompt = SystemPromptConfig::getSystemPrompt(&empty_registry(), options).await.unwrap();
             assert!(prompt.contains("- `core-remote://operitapp/workspaces/shared`"));
             assert!(prompt.contains("- `../library`"));
         }
@@ -865,7 +877,7 @@ mod tests {
             for use_tool_call_api in [false, true] {
                 let mut options = workspacePromptOptions(use_english);
                 options.use_tool_call_api = use_tool_call_api;
-                let prompt = SystemPromptConfig::getSystemPrompt(options).await.expect("Tool-prompt policies must succeed in this test");
+                let prompt = SystemPromptConfig::getSystemPrompt(&empty_registry(), options).await.expect("Tool-prompt policies must succeed in this test");
                 assert!(prompt.contains("`native/shell`: `.`"));
                 assert_eq!(prompt.matches("`native/shell`: `.`").count(), 1);
                 assert!(!prompt.contains("WORKSPACE_GUIDELINES_SECTION"));
@@ -884,13 +896,13 @@ mod tests {
     async fn workspacePromptOmitsPathsWhenToolsAreDisabledOrWorkspaceIsUnbound() {
         let mut options = workspacePromptOptions(true);
         options.enable_tools = false;
-        assert!(!SystemPromptConfig::getSystemPrompt(options)
+        assert!(!SystemPromptConfig::getSystemPrompt(&empty_registry(), options)
             .await.expect("Tool-prompt policies must succeed in this test")
             .contains("/Users/test/My Projects"));
         for path in [None, Some(" ".into())] {
             let mut options = workspacePromptOptions(true);
             options.workspace_path = path;
-            assert!(!SystemPromptConfig::getSystemPrompt(options)
+            assert!(!SystemPromptConfig::getSystemPrompt(&empty_registry(), options)
                 .await.expect("Tool-prompt policies must succeed in this test")
                 .contains("TERMINAL WORKSPACE PATHS"));
         }
@@ -902,7 +914,7 @@ mod tests {
         for use_english in [false, true] {
             for workspace_path in [None, Some("/operitapp/workspaces/project".to_string())] {
                 for use_tool_call_api in [false, true] {
-                    let prompt = SystemPromptConfig::getSystemPrompt(SystemPromptOptions {
+                    let prompt = SystemPromptConfig::getSystemPrompt(&empty_registry(), SystemPromptOptions {
                         use_english,
                         workspace_path: workspace_path.clone(),
                         output_path: Some("/operitapp/outputs/family".into()),
@@ -937,7 +949,7 @@ mod tests {
     async fn workspacePromptDoesNotGuessUnresolvedTerminalPaths() {
         let mut options = workspacePromptOptions(true);
         options.terminal_path_mappings.clear();
-        let prompt = SystemPromptConfig::getSystemPrompt(options).await.expect("Tool-prompt policies must succeed in this test");
+        let prompt = SystemPromptConfig::getSystemPrompt(&empty_registry(), options).await.expect("Tool-prompt policies must succeed in this test");
         assert!(prompt.contains("terminal mapping is unavailable"));
         assert!(!prompt.contains("Terminal absolute path:"));
     }
@@ -950,7 +962,7 @@ mod tests {
             super::TerminalPathMapping { terminal: "guest".into(), terminal_type: "bash".into(), vfs_path: "/operitapp/workspaces/main".into(), path: Ok("/guest/custom/project".into()) },
             super::TerminalPathMapping { terminal: "unavailable".into(), terminal_type: "shell".into(), vfs_path: "/operitapp/workspaces/main".into(), path: Err("Document mounts cannot be terminal directories".into()) },
         ];
-        let prompt = SystemPromptConfig::getSystemPrompt(options).await.unwrap();
+        let prompt = SystemPromptConfig::getSystemPrompt(&empty_registry(), options).await.unwrap();
         assert!(prompt.contains("`native/shell`: `.`"));
         assert!(prompt.contains("`guest/bash`: `.`"));
         assert!(prompt.contains("Document mounts cannot be terminal directories"));
@@ -962,7 +974,7 @@ mod tests {
     async fn workspacePromptIncludesHostDrivePathsWithoutRewritingThem() {
         let mut options = workspacePromptOptions(true);
         options.terminal_path_mappings[1].path = Ok("D:/My Projects/library".into());
-        let prompt = SystemPromptConfig::getSystemPrompt(options).await.unwrap();
+        let prompt = SystemPromptConfig::getSystemPrompt(&empty_registry(), options).await.unwrap();
         assert!(prompt.contains("`../library` → `D:/My Projects/library`"));
     }
 
@@ -999,15 +1011,15 @@ mod tests {
         use crate::chat::hooks::PromptHookRegistry::PromptHookRegistry;
         for use_english in [false, true] {
             let events = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
-            PromptHookRegistry::registerToolPromptComposeHook(std::sync::Arc::new(LanguageHookProbe {
+            let prompt_hooks = std::sync::Arc::new(PromptHookRegistry::new());
+            prompt_hooks.registerToolPromptComposeHook(std::sync::Arc::new(LanguageHookProbe {
                 expected: use_english, events: events.clone(),
             }));
-            let result = SystemPromptConfig::getSystemPrompt(SystemPromptOptions {
+            let result = SystemPromptConfig::getSystemPrompt(&prompt_hooks, SystemPromptOptions {
                 chat_id: Some("selected-language-test".into()),
                 use_english,
                 ..SystemPromptOptions::default()
             }).await;
-            PromptHookRegistry::unregisterToolPromptComposeHook("test.system-prompt.selected-language");
             result.expect("Only the selected language may run tool-prompt policies");
             assert_eq!(*events.lock().unwrap(), [
                 "build_tool_prompt", "before_compose_tool_prompt",
@@ -1019,7 +1031,7 @@ mod tests {
     #[tokio::test(flavor = "current_thread")]
     async fn unbound_output_directory_uses_a_concise_relative_base() {
         for use_english in [true, false] {
-            let prompt = SystemPromptConfig::getSystemPrompt(SystemPromptOptions {
+            let prompt = SystemPromptConfig::getSystemPrompt(&empty_registry(), SystemPromptOptions {
                 use_english, output_path: Some("/operitapp/outputs/family".into()),
                 ..SystemPromptOptions::default()
             }).await.unwrap();

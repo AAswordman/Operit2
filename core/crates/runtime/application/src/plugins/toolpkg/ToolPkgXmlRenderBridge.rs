@@ -1,4 +1,5 @@
-use std::sync::{Mutex, OnceLock};
+use std::collections::HashMap;
+use std::sync::{Arc, Mutex, OnceLock};
 
 use operit_plugin_sdk::toolpkg::ToolPkgCommonPluginConstants::TOOLPKG_EVENT_XML_RENDER;
 use operit_plugin_sdk::toolpkg::ToolPkgHookModels::ToolPkgXmlRenderHookObjectResult;
@@ -7,13 +8,27 @@ use operit_plugin_sdk::toolpkg::ToolPkgHooks::{
 };
 use operit_plugin_sdk::toolpkg::ToolPkgParser::ToolPkgContainerRuntime;
 use operit_store::PreferencesDataStore::{MutableStateFlow, StateFlow};
+use operit_tools::tools::AIToolHandler::AIToolHandler;
 use operit_util::ChainLogger::{self, PLUGIN_CHAIN};
 use serde_json::Value;
 
 use crate::plugins::toolpkg::ToolPkgHookBridgeSupport::ToolPkgBridgeRuntime;
 
-static XML_RENDER_REGISTRY: OnceLock<XmlRenderHookRegistry> = OnceLock::new();
-static XML_RENDER_RUNTIME: OnceLock<ToolPkgBridgeRuntime> = OnceLock::new();
+/// One XML render state per assembled application runtime, keyed by its tool handler.
+struct XmlRenderState {
+    registry: XmlRenderHookRegistry,
+    runtime: ToolPkgBridgeRuntime,
+}
+
+static XML_RENDER_STATES: OnceLock<Mutex<HashMap<usize, Arc<XmlRenderState>>>> = OnceLock::new();
+
+/// Returns the state registered for this tool handler's runtime.
+#[allow(non_snake_case)]
+fn stateFor(handler: &AIToolHandler) -> Option<Arc<XmlRenderState>> {
+    let states = XML_RENDER_STATES.get_or_init(|| Mutex::new(HashMap::new()));
+    let key = handler.registryKey();
+    states.lock().expect("toolpkg xml render states mutex poisoned").get(&key).cloned()
+}
 
 /// Owns the committed XML hooks and publishes invalidations after their replacement.
 struct XmlRenderHookRegistry {
@@ -47,23 +62,24 @@ impl XmlRenderHookRegistry {
     }
 }
 
-/// Returns the process registry shared by rendering requests and revision observers.
-#[allow(non_snake_case)]
-fn xmlRenderRegistry() -> &'static XmlRenderHookRegistry {
-    XML_RENDER_REGISTRY.get_or_init(XmlRenderHookRegistry::new)
-}
-
 pub struct ToolPkgXmlRenderBridge;
 
 impl ToolPkgXmlRenderBridge {
     /// Registers XML render hooks for one application runtime.
     pub fn register(runtime: ToolPkgBridgeRuntime) {
-        XML_RENDER_RUNTIME.get_or_init(|| runtime.clone());
+        let state = Arc::new(XmlRenderState {
+            registry: XmlRenderHookRegistry::new(),
+            runtime: runtime.clone(),
+        });
+        let states = XML_RENDER_STATES.get_or_init(|| Mutex::new(HashMap::new()));
+        let key = runtime.tool_handler().registryKey();
+        states.lock().expect("toolpkg xml render states mutex poisoned").insert(key, state);
     }
 
     /// Synchronizes active XML render hook registrations from enabled ToolPkg containers.
     #[allow(non_snake_case)]
-    pub fn syncToolPkgRegistrations(activeContainers: &[ToolPkgContainerRuntime]) {
+    pub fn syncToolPkgRegistrations(handler: &AIToolHandler, activeContainers: &[ToolPkgContainerRuntime]) {
+        let Some(state) = stateFor(handler) else { return; };
         let hooks = activeContainers
             .iter()
             .flat_map(|container| {
@@ -79,26 +95,30 @@ impl ToolPkgXmlRenderBridge {
                     })
             })
             .collect::<Vec<_>>();
-        xmlRenderRegistry().replace(hooks);
+        state.registry.replace(hooks);
     }
 
     /// Observes XML hook replacements after the new registrations are available for rendering.
     #[allow(non_snake_case)]
-    pub fn revisionFlow() -> StateFlow<i64> {
-        xmlRenderRegistry().revision.asStateFlow()
+    pub fn revisionFlow(handler: &AIToolHandler) -> StateFlow<i64> {
+        match stateFor(handler) {
+            Some(state) => state.registry.revision.asStateFlow(),
+            None => MutableStateFlow::new(0).asStateFlow(),
+        }
     }
 
     /// Renders one XML block through registered ToolPkg hooks.
     #[allow(non_snake_case)]
     pub async fn renderRegisteredXml(
+        handler: &AIToolHandler,
         tagName: String,
         xmlContent: String,
         chatId: Option<String>,
     ) -> Value {
-        let Some(runtime) = XML_RENDER_RUNTIME.get() else {
+        let Some(state) = stateFor(handler) else {
             return Value::Null;
         };
-        renderXml(runtime, tagName, xmlContent, chatId).await
+        renderXml(&state.runtime, &state.registry, tagName, xmlContent, chatId).await
     }
 }
 
@@ -106,6 +126,7 @@ impl ToolPkgXmlRenderBridge {
 #[allow(non_snake_case)]
 async fn renderXml(
     runtime: &ToolPkgBridgeRuntime,
+    registry: &XmlRenderHookRegistry,
     tagName: String,
     xmlContent: String,
     chatId: Option<String>,
@@ -114,7 +135,7 @@ async fn renderXml(
     if normalizedTag.is_empty() {
         return Value::Null;
     }
-    let hooks = xmlRenderRegistry()
+    let hooks = registry
         .hooks
         .lock()
         .expect("toolpkg xml render hook mutex poisoned")

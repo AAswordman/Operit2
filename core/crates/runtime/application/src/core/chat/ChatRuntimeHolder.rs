@@ -105,6 +105,15 @@ impl ChatRuntimeCoreFactory {
 
     /// Creates a chat service core configured for the requested slot.
     pub fn createCore(&self, slot: ChatRuntimeSlot) -> ChatServiceCore {
+        let (storage, sqlite) = match &self.runtimeDependencies {
+            Some(dependencies) => {
+                let context = dependencies.toolHandler.getContext();
+                (context.runtimeStorageHost.clone().expect("Chat runtime requires storage"),
+                 context.runtimeSqliteHost.clone().expect("Chat runtime requires SQLite"))
+            }
+            None => (operit_store::RuntimeStorageHost::defaultRuntimeStorageHost(),
+                     operit_store::RuntimeStorageHost::defaultRuntimeSqliteHost()),
+        };
         let mut core = ChatServiceCore::newWithPendingQueueStore(
             match slot {
                 ChatRuntimeSlot::MAIN => ChatSelectionMode::FOLLOW_GLOBAL,
@@ -121,12 +130,23 @@ impl ChatRuntimeCoreFactory {
             },
             self.filesystem.clone(),
             self.pendingQueueStore.clone(),
+            storage,
+            sqlite,
         );
         if let Some(runtimeDependencies) = &self.runtimeDependencies {
             core.enhancedAiService = Some(EnhancedAIService::new(
                 runtimeDependencies.toolHandler.clone(),
                 runtimeDependencies.providerRuntimeContext.clone(),
             ));
+            core.messageProcessingDelegate.promptHooks =
+                runtimeDependencies.providerRuntimeContext.prompt_hooks();
+            core.messageProcessingDelegate.toolPkgHandler =
+                Some(runtimeDependencies.toolHandler.clone());
+            core.chatHistoryDelegate.toolPkgHandler = Some(runtimeDependencies.toolHandler.clone());
+            let coordinator = core.messageCoordinationDelegate.as_mut()
+                .expect("Chat coordination is assembled with its delegates");
+            coordinator.chatHistoryDelegate = core.chatHistoryDelegate.clone_for_core();
+            coordinator.messageProcessingDelegate = core.messageProcessingDelegate.clone_for_core();
         }
         core
     }

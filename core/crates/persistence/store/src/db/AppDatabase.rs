@@ -33,7 +33,34 @@ pub struct AppDatabase {
     store: SqliteStore,
 }
 
-static INSTANCE: Mutex<Option<Arc<AppDatabase>>> = Mutex::new(None);
+/// Identifies one shared database by its SQLite host and resolved database path, so
+/// runtimes over distinct hosts (per-identity cores) never share one handle.
+struct AppDatabaseRegistryKey {
+    sqliteHost: std::sync::Weak<dyn operit_host_api::RuntimeSqliteHost>,
+    databasePath: String,
+}
+
+impl PartialEq for AppDatabaseRegistryKey {
+    /// Compares registry keys by SQLite-host identity and database path.
+    fn eq(&self, other: &Self) -> bool {
+        std::sync::Weak::ptr_eq(&self.sqliteHost, &other.sqliteHost)
+            && self.databasePath == other.databasePath
+    }
+}
+
+impl Eq for AppDatabaseRegistryKey {}
+
+impl std::hash::Hash for AppDatabaseRegistryKey {
+    /// Hashes registry keys by SQLite-host identity and database path.
+    fn hash<H: std::hash::Hasher>(&self, state: &mut H) {
+        (std::sync::Weak::as_ptr(&self.sqliteHost) as *const () as usize).hash(state);
+        self.databasePath.hash(state);
+    }
+}
+
+static INSTANCES: std::sync::OnceLock<
+    Mutex<std::collections::HashMap<AppDatabaseRegistryKey, Arc<AppDatabase>>>,
+> = std::sync::OnceLock::new();
 
 impl AppDatabase {
     /// Creates a DAO for chat metadata rows.
@@ -57,19 +84,44 @@ impl AppDatabase {
     }
 
     /// Opens the shared database instance and applies required migrations.
+    ///
+    /// Process-default entry: opens through the ambient SQLite host registered by
+    /// `OperitApplication`. Callers holding an explicit host use
+    /// [`Self::getDatabaseWithStorage`].
     pub fn getDatabase(paths: RuntimeStorePaths) -> Result<Arc<AppDatabase>, AppDatabaseError> {
-        let mut instance = INSTANCE
+        Self::getDatabaseWithStorage(crate::RuntimeStorageHost::defaultRuntimeSqliteHost(), paths)
+    }
+
+    /// Opens (or returns) the shared database for one explicit SQLite host.
+    ///
+    /// Instances are keyed by host identity plus the resolved database path, so hosts
+    /// bound to different identity roots each own a separate handle.
+    pub fn getDatabaseWithStorage(
+        sqliteHost: Arc<dyn operit_host_api::RuntimeSqliteHost>,
+        paths: RuntimeStorePaths,
+    ) -> Result<Arc<AppDatabase>, AppDatabaseError> {
+        let databasePath = crate::RuntimeStorageHost::runtimeStoragePath(&paths.sqlite_database_path());
+        let key = AppDatabaseRegistryKey {
+            sqliteHost: Arc::downgrade(&sqliteHost),
+            databasePath: databasePath.clone(),
+        };
+        let mut instances = INSTANCES
+            .get_or_init(|| Mutex::new(std::collections::HashMap::new()))
             .lock()
-            .expect("AppDatabase.INSTANCE mutex must not be poisoned");
-        if let Some(database) = instance.as_ref() {
+            .expect("AppDatabase.INSTANCES mutex must not be poisoned");
+        if let Some(database) = instances.get(&key) {
             return Ok(database.clone());
         }
 
         let database = Arc::new(AppDatabase {
-            store: SqliteStore::open(paths.sqlite_database_path())?,
+            store: {
+                let mut store = SqliteStore::openWithHost(sqliteHost, &databasePath)?;
+                store.path = paths.sqlite_database_path();
+                store
+            },
         });
         database.openWithMigrations()?;
-        *instance = Some(database.clone());
+        instances.insert(key, database.clone());
         Ok(database)
     }
 
@@ -78,12 +130,13 @@ impl AppDatabase {
         Self::getDatabase(RuntimeStorePaths::default())
     }
 
-    /// Clears the process-wide database instance handle.
+    /// Clears every process-wide database instance handle.
     pub fn closeDatabase() {
-        let mut instance = INSTANCE
+        let mut instances = INSTANCES
+            .get_or_init(|| Mutex::new(std::collections::HashMap::new()))
             .lock()
-            .expect("AppDatabase.INSTANCE mutex must not be poisoned");
-        *instance = None;
+            .expect("AppDatabase.INSTANCES mutex must not be poisoned");
+        instances.clear();
     }
 
     /// Returns the underlying SQLite store.

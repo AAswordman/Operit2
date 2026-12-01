@@ -29,6 +29,13 @@ abstract interface class PlatformRuntimeHost {
 
   /// Restarts the application after selecting another bootstrap identity.
   Future<void> restartApplication();
+
+  /// Re-points the attached gateway client at another identity in-process.
+  /// Returns null when the Host explicitly requires a restart; execution failures throw.
+  Future<String?> switchRuntimeIdentity(
+    String runtimeRoot,
+    String workspaceRoot,
+  );
 }
 
 abstract class CoreProxy implements PlatformRuntimeHost {

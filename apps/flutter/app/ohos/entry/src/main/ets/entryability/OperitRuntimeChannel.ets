@@ -433,6 +433,9 @@ export class OperitRuntimeChannel {
             .then((): void => { result.success(null); })
             .catch((error: Object): void => { result.error('RUNTIME_BRIDGE_ERROR', `${error}`, null); });
           return;
+        case 'switchRuntimeIdentity':
+          result.success('{"ok":true,"restartRequired":true}')
+          break
         case 'restartApplication':
           this.restartApplication()
             .then((): void => {

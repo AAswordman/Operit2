@@ -24,6 +24,20 @@ pub struct RemoteAnnouncementService {
     context: HostManager,
 }
 
+impl RemoteAnnouncementService {
+    /// Opens announcement acknowledgement preferences through this service's runtime storage host.
+    fn preferenceStorage(
+        &self,
+    ) -> crate::data::preferences::PreferenceStorageManager::PreferenceStorageManager {
+        crate::data::preferences::PreferenceStorageManager::PreferenceStorageManager::withStorage(
+            self.context
+                .runtimeStorageHost
+                .clone()
+                .expect("Remote announcements require the runtime storage host"),
+        )
+    }
+}
+
 #[derive(Deserialize)]
 struct AnnouncementPointer {
     schemaVersion: i32,
@@ -99,7 +113,8 @@ impl RemoteAnnouncementService {
         let Some(display) = prepareAnnouncement(payload)? else {
             return Ok(None);
         };
-        let acknowledged = PreferenceStorageManager::getInstance()
+        let acknowledged = self
+            .preferenceStorage()
             .getPreference(PREFERENCES, ACKNOWLEDGED_VERSION)
             .map_err(|error| error.to_string())?;
         if let Some(value) = acknowledged {
@@ -109,7 +124,10 @@ impl RemoteAnnouncementService {
                 return Ok(None);
             }
         }
-        if !stageAnnouncementForLaterLaunch(display.version)? {
+        if !stageAnnouncementForLaterLaunch(
+            &self.preferenceStorage(),
+            display.version,
+        )? {
             return Ok(None);
         }
         Ok(Some(display))
@@ -120,7 +138,7 @@ impl RemoteAnnouncementService {
         if version <= 0 {
             return Err("Announcement version must be positive".to_string());
         }
-        let preferences = PreferenceStorageManager::getInstance();
+        let preferences = self.preferenceStorage();
         let current = preferences
             .getPreference(PREFERENCES, ACKNOWLEDGED_VERSION)
             .map_err(|error| error.to_string())?;
@@ -199,8 +217,10 @@ fn gateAnnouncement(
 }
 
 /// Persists the first sight of a version and reports whether this launch may show it.
-fn stageAnnouncementForLaterLaunch(version: i32) -> Result<bool, String> {
-    let preferences = PreferenceStorageManager::getInstance();
+fn stageAnnouncementForLaterLaunch(
+    preferences: &PreferenceStorageManager,
+    version: i32,
+) -> Result<bool, String> {
     let current = readAnnouncementDisplayGate(&preferences)?;
     let promote = !ANNOUNCEMENT_LAUNCH_PROMOTED.swap(true, Ordering::SeqCst);
     let (next, show) = gateAnnouncement(current.clone(), version, promote);

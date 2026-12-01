@@ -42,13 +42,17 @@ impl GitHubAuthPreferences {
     }
 
     /// Opens GitHub authentication preferences from the default runtime directory.
+    ///
+    /// Process-default entry: reads the ambient runtime storage host registered by
+    /// `OperitApplication`. Production callers that hold a host pass it to [`Self::withStorage`].
     pub fn getInstance() -> Self {
+        Self::withStorage(defaultRuntimeStorageHost())
+    }
+
+    /// Opens GitHub authentication preferences backed by an explicit runtime storage host.
+    pub fn withStorage(storage: std::sync::Arc<dyn RuntimeStorageHost>) -> Self {
         Self {
-            dataStore: CoreNodeSecretStore::newWithStorage(
-                defaultRuntimeStorageHost(),
-                OperitPaths::GITHUB_AUTH_PREFERENCES_PATH,
-            )
-            .withSchema(2, Self::migratePreferences),
+            dataStore: Self::store(storage),
         }
     }
 

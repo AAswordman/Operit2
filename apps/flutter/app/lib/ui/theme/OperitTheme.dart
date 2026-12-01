@@ -100,6 +100,7 @@ class _OperitThemeState extends State<OperitTheme> {
   bool _runtimeStartCompleted = false;
   bool _preserveUnconfiguredChild = false;
   int _runtimeGeneration = 0;
+  String? _activeIdentityId;
   Timer? _runtimeStartupStatusTimer;
   String _runtimeStartupMessage = '正在准备本地运行时';
 
@@ -110,6 +111,7 @@ class _OperitThemeState extends State<OperitTheme> {
   void initState() {
     super.initState();
     UserPreferencesManager.appLanguage.addListener(_handleAppLanguageChanged);
+    _activeIdentityId = _runtimeManager.activeIdentity.id;
     _runtimeManager.addListener(_handleRuntimeBootstrapChanged);
     _preserveUnconfiguredChild =
         widget.unconfiguredChildEnabled && !_runtimeManager.runtimeConfigured;
@@ -153,6 +155,15 @@ class _OperitThemeState extends State<OperitTheme> {
 
   /// Synchronizes the theme lifecycle with runtime configuration changes.
   void _handleRuntimeBootstrapChanged() {
+    final identity = _runtimeManager.activeIdentity.id;
+    if (_activeIdentityId != null && identity != _activeIdentityId) {
+      _runtimeGeneration++;
+      _controller.dispose();
+      _cancelPreferenceSubscriptions();
+      _runtimeStartCompleted = false;
+      _runtimeStartFuture = null;
+    }
+    _activeIdentityId = identity;
     if (!_runtimeManager.runtimeConfigured) {
       _runtimeGeneration++;
       _stopRuntimeStartupStatusPolling();

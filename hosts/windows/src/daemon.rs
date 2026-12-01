@@ -26,8 +26,10 @@ use windows_sys::Win32::System::Threading::{
 use operit_host_native_common::DaemonHost::ControlStream;
 
 /// Resolves the identity's local named pipe without using filesystem socket probes.
-pub fn control_endpoint(_directory: &Path, identity_hash: &str) -> PathBuf {
-    PathBuf::from(format!(r"\\.\pipe\operit2-{identity_hash}-control"))
+pub fn control_endpoint(directory: &Path, identity_hash: &str) -> PathBuf {
+    use sha2::{Digest, Sha256};
+    let namespace = format!("{:x}", Sha256::digest(directory.as_os_str().as_encoded_bytes()));
+    PathBuf::from(format!(r"\\.\pipe\operit2-{}-{identity_hash}-control", &namespace[..20]))
 }
 
 /// Creates daemon directories beneath the identity's Windows storage root.

@@ -8,7 +8,6 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use operit_proxy_local::LocalCoreProxy;
-use operit_runtime::core::application::OperitApplication::OperitApplication;
 
 use crate::FlutterHostAdapters::{
     FlutterBrowserAutomationBridge, FlutterBrowserSessionBridge, FlutterComposeDslWebViewBridge,
@@ -63,31 +62,16 @@ pub(crate) fn startBridge(startup: BridgeStartup) -> Result<OperitFlutterBridge,
         .withBrowserAutomationHost(Arc::new(browserAutomationHost))
         .withBrowserSessionHost(Arc::new(FlutterBrowserSessionBridge::new()))
         .withComposeDslWebViewHost(Arc::new(composeDslHost))
-        .withFloatingWindowHost(Arc::new(crate::FlutterOwnerCapabilities::floatingWindowCommand))
+        .withFloatingWindowHost(Arc::new(
+            crate::FlutterOwnerCapabilities::floatingWindowCommand,
+        ))
         .withToastHost(Arc::new(
             crate::FlutterOwnerCapabilities::presentFlutterToast,
         ))
         .withClipboardHost(Arc::new(
             crate::FlutterOwnerCapabilities::setFlutterClipboardText,
         ));
-    // Desktop gateway attachment: when the identity's gateway owns the Core,
-    // this bridge becomes its control client instead of hosting a second Core
-    // over the same storage roots. Without a ready gateway the bridge keeps
-    // hosting in-process, preserving standalone operation.
-    #[cfg(all(
-        unix,
-        not(any(target_os = "android", target_os = "ios", target_env = "ohos"))
-    ))]
-    {
-        if let Some(client) = gateway_client_for_running_gateway(&startup.runtimeRoot) {
-            return OperitFlutterBridge::start_gateway_client(client, context);
-        }
-    }
-    let deviceInfo = platform::startup_device_info(&context, &startup.metadata)?;
-    OperitFlutterBridge::start(
-        LocalCoreProxy::new(OperitApplication::newWithContext(context)),
-        deviceInfo,
-    )
+    platform::start_core(&startup, context)
 }
 
 /// Resolves storage roots through the selected platform host module.
@@ -98,6 +82,15 @@ pub(crate) fn default_native_storage_roots() -> Result<(PathBuf, PathBuf), Strin
 /// Releases registrations owned by the selected platform host module.
 pub(crate) fn release_host() {
     platform::release_host();
+}
+
+/// Applies an identity change through the selected platform Host contract.
+pub(crate) fn switch_gateway_identity(
+    bridge: &OperitFlutterBridge,
+    runtime: &std::path::Path,
+    workspace: &std::path::Path,
+) -> Result<String, String> {
+    platform::switch_gateway_identity(bridge, runtime, workspace)
 }
 
 /// Builds one event request shared by blocking and Promise ABI adapters.
@@ -169,34 +162,9 @@ pub(crate) fn rescue_secret_store(
     platform::rescue_secret_store(root)
 }
 
-/// Builds a gateway control client when this identity has a ready gateway
-/// owner. Dart passes the identity's runtime root (`...
-/// /identities/<identityId>`), which names the per-identity control endpoint;
-/// a gateway started for another identity is never attached.
-#[cfg(all(
-    unix,
-    not(any(target_os = "android", target_os = "ios", target_env = "ohos"))
-))]
-fn gateway_client_for_running_gateway(
-    identity_runtime_root: &std::path::Path,
-) -> Option<operit_host_native_common::GatewayControlClient::GatewayCoreLinkClient> {
-    use operit_host_native_common::GatewayControlClient::{
-        gateway_control_probe, gateway_control_socket_path,
-    };
-
-    let identity_id = identity_runtime_root
-        .file_name()
-        .map(|name| name.to_string_lossy().into_owned())?;
-    if identity_id.is_empty() {
-        return None;
-    }
-    let socket_path = gateway_control_socket_path(identity_runtime_root);
-    if !gateway_control_probe(&socket_path, &identity_id) {
-        return None;
-    }
-    Some(operit_host_native_common::GatewayControlClient::GatewayCoreLinkClient::new(
-        socket_path,
-        identity_id,
-    ))
+/// Captures the selected dispatch client through the platform distribution boundary.
+pub(crate) fn dispatch_client(
+    bridge: &OperitFlutterBridge,
+) -> Arc<dyn operit_link::CoreLinkSharedClient + Send + Sync> {
+    platform::dispatch_client(bridge)
 }
-

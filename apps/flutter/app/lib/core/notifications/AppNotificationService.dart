@@ -30,6 +30,7 @@ class AppNotificationService with WidgetsBindingObserver {
   StreamSubscription<RuntimeHostInteractionRequest>? _subscription;
   bool _isForeground = true;
   final _activeRequests = <String>{};
+  int _generation = 0;
 
   /// Starts lifecycle tracking and application-notification event delivery.
   void initialize() {
@@ -80,6 +81,7 @@ class AppNotificationService with WidgetsBindingObserver {
       case RuntimeHostInteractionKind.systemLanguageCode:
       case RuntimeHostInteractionKind.systemRecognizeText:
       case RuntimeHostInteractionKind.systemOperation:
+      case RuntimeHostInteractionKind.systemVideoRead:
       case RuntimeHostInteractionKind.fileOpen:
       case RuntimeHostInteractionKind.fileShare:
       case RuntimeHostInteractionKind.audioPlay:
@@ -99,6 +101,7 @@ class AppNotificationService with WidgetsBindingObserver {
     RuntimeHostInteractionRequest request,
   ) async {
     if (!_activeRequests.add(request.requestId)) return;
+    final generation = _generation;
     try {
       final payload = request.appNotification;
       if (payload == null) {
@@ -117,16 +120,23 @@ class AppNotificationService with WidgetsBindingObserver {
         stackTrace: stackTrace,
       );
     } finally {
-      await _acknowledge(request.requestId);
+      if (generation == _generation) await _acknowledge(request.requestId);
       _activeRequests.remove(request.requestId);
     }
   }
 
   /// Releases event delivery and lifecycle tracking when the service is stopped.
   Future<void> dispose() async {
+    _generation++;
     WidgetsBinding.instance.removeObserver(this);
     await _subscription?.cancel();
     _subscription = null;
+  }
+
+  /// Resubscribes identity-scoped event delivery after an identity switch.
+  Future<void> rebindIdentity() async {
+    await dispose();
+    initialize();
   }
 
   /// Resolves notification wording against the selected application language.

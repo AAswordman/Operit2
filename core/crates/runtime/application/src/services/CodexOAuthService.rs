@@ -26,12 +26,35 @@ pub struct CodexSessionStatus {
 }
 
 /// Owns ChatGPT Codex login, refresh, and credential lookup.
-pub struct CodexOAuthService;
+pub struct CodexOAuthService {
+    dataStore: operit_store::PreferencesDataStore::CoreNodeSecretStore,
+}
 
 impl CodexOAuthService {
-    /// Creates the Codex authorization service.
-    pub fn getInstance() -> Self {
-        Self
+    /// Creates the Codex authorization service for one runtime storage host.
+    pub fn getInstance(
+        context: &operit_host_api::HostManager::HostManager,
+    ) -> Self {
+        Self::withStorage(
+            context
+                .runtimeStorageHost
+                .clone()
+                .expect("Codex authorization requires the runtime storage host"),
+        )
+    }
+
+    /// Creates the Codex authorization service over an explicit runtime storage host.
+    pub fn withStorage(
+        storageHost: std::sync::Arc<dyn operit_host_api::RuntimeStorageHost>,
+    ) -> Self {
+        Self {
+            dataStore: CodexAuthPreferences::store(storageHost),
+        }
+    }
+
+    /// Opens the Codex credential store bound to this service.
+    fn credentials(&self) -> CodexAuthPreferences {
+        CodexAuthPreferences::fromStore(self.dataStore.clone())
     }
 
     /// Creates the browser authorization URL for the fixed Codex callback.
@@ -74,7 +97,7 @@ impl CodexOAuthService {
 
     /// Returns whether a ChatGPT Codex session is stored, without exposing tokens.
     pub fn sessionStatus(&self) -> Result<CodexSessionStatus, String> {
-        match CodexAuthPreferences::getInstance().load()? {
+        match self.credentials().load()? {
             Some(tokens) => Ok(CodexSessionStatus {
                 signedIn: true,
                 email: tokens.email,
@@ -91,7 +114,7 @@ impl CodexOAuthService {
     /// Returns a fresh access token and the ChatGPT account id for inference.
     #[operit_route_macros::operit_core_internal]
     pub async fn accessForRequest(&self) -> Result<(String, String), String> {
-        let stored = CodexAuthPreferences::getInstance()
+        let stored = self.credentials()
             .load()?
             .ok_or_else(|| "Codex authorization is required".to_string())?;
         let previousExpiry = stored.expiresAtMillis;
@@ -99,7 +122,7 @@ impl CodexOAuthService {
             .await
             .map_err(|error| error.to_string())?;
         if tokens.expiresAtMillis != previousExpiry {
-            CodexAuthPreferences::getInstance().save(&tokens)?;
+            self.credentials().save(&tokens)?;
         }
         let accountId = account_id_from_tokens(&tokens).map_err(|error| error.to_string())?;
         Ok((tokens.accessToken, accountId))
@@ -107,12 +130,12 @@ impl CodexOAuthService {
 
     /// Removes the saved Codex session.
     pub fn logout(&self) -> Result<(), String> {
-        CodexAuthPreferences::getInstance().clear()
+        self.credentials().clear()
     }
 
     async fn store(&self, tokens: CodexOAuthTokens) -> Result<CodexLoginResult, String> {
         let accountId = account_id_from_tokens(&tokens).map_err(|error| error.to_string())?;
-        CodexAuthPreferences::getInstance().save(&tokens)?;
+        self.credentials().save(&tokens)?;
         Ok(CodexLoginResult {
             email: tokens.email,
             accountId,

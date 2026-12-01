@@ -1,5 +1,6 @@
-use operit_store::RuntimeStorageHost::defaultRuntimeStorageHost;
+use operit_host_api::RuntimeStorageHost;
 use operit_util::RuntimeStorageLayout::WORKSPACE_DIR_PATH;
+use std::sync::Arc;
 use serde_json::{json, Value};
 
 use crate::ui::features::chat::webview::workspace::WorkspaceTemplateAssets::WORKSPACE_TEMPLATE_ASSETS;
@@ -21,42 +22,53 @@ enum ProjectType {
 
 #[allow(non_snake_case)]
 /// Creates a blank app-owned directory independent of chat ids and display names.
-pub fn createNewDefaultWorkspace() -> Result<String, String> {
-    createAndGetDefaultWorkspace(uuid::Uuid::new_v4().to_string(), Some("blank".into()))
+pub fn createNewDefaultWorkspace(storage: Arc<dyn RuntimeStorageHost>) -> Result<String, String> {
+    createAndGetDefaultWorkspace(storage, uuid::Uuid::new_v4().to_string(), Some("blank".into()))
 }
 
 #[allow(non_snake_case)]
 pub fn createAndGetDefaultWorkspace(
+    storage: Arc<dyn RuntimeStorageHost>,
     chatId: String,
     projectType: Option<String>,
 ) -> Result<String, String> {
-    workspaceSyncStore().trackPaths(&[getWorkspaceRelativePath(&chatId)], || createDefaultWorkspace(chatId, projectType))
+    workspaceSyncStore(storage.clone()).trackPaths(&[getWorkspaceRelativePath(&chatId)], || {
+        createDefaultWorkspace(storage, chatId, projectType)
+    })
 }
 
-fn workspaceSyncStore() -> operit_store::WorkspaceFileSyncStore::WorkspaceFileSyncStore {
+fn workspaceSyncStore(
+    storage: Arc<dyn RuntimeStorageHost>,
+) -> operit_store::WorkspaceFileSyncStore::WorkspaceFileSyncStore {
     operit_store::WorkspaceFileSyncStore::WorkspaceFileSyncStore::new(
-        defaultRuntimeStorageHost(), operit_util::RuntimeStorageLayout::RUNTIME_SYNC_DIR_PATH,
+        storage, operit_util::RuntimeStorageLayout::RUNTIME_SYNC_DIR_PATH,
     )
 }
 
-fn createDefaultWorkspace(chatId: String, projectType: Option<String>) -> Result<String, String> {
+fn createDefaultWorkspace(
+    storage: Arc<dyn RuntimeStorageHost>,
+    chatId: String,
+    projectType: Option<String>,
+) -> Result<String, String> {
     let projectType = resolveProjectType(projectType)?;
     let workspaceRelativePath = getWorkspaceRelativePath(&chatId);
 
     if let Some(templateName) = projectType.templateName() {
-        copyTemplateFiles(&workspaceRelativePath, templateName)?;
+        copyTemplateFiles(storage.clone(), &workspaceRelativePath, templateName)?;
     }
-    createProjectConfigIfNeeded(&workspaceRelativePath, projectType)?;
-    operit_store::FileSyncPolicy::FileSyncPolicy::ensure(defaultRuntimeStorageHost().as_ref(), &workspaceRelativePath)?;
+    createProjectConfigIfNeeded(storage.clone(), &workspaceRelativePath, projectType)?;
+    operit_store::FileSyncPolicy::FileSyncPolicy::ensure(storage.as_ref(), &workspaceRelativePath)?;
 
     VfsPath::workspacePath(&chatId)
 }
 
 #[allow(non_snake_case)]
-pub fn createAndResetWorkspaceDirectory(chatId: String) -> Result<String, String> {
+pub fn createAndResetWorkspaceDirectory(
+    storage: Arc<dyn RuntimeStorageHost>,
+    chatId: String,
+) -> Result<String, String> {
     let workspaceRelativePath = getWorkspaceRelativePath(&chatId);
-    let storage = defaultRuntimeStorageHost();
-    workspaceSyncStore().trackPaths(&[&workspaceRelativePath], || storage
+    workspaceSyncStore(storage.clone()).trackPaths(&[&workspaceRelativePath], || storage
         .delete(&workspaceRelativePath, true)
         .map_err(|error| error.to_string()))?;
     VfsPath::workspacePath(&chatId)
@@ -66,10 +78,10 @@ pub fn createAndResetWorkspaceDirectory(chatId: String) -> Result<String, String
 /// Mounted host directories are never passed to the filesystem delete operation.
 #[allow(non_snake_case)]
 pub(crate) fn deleteWorkspaceFiles(
+    storage: Arc<dyn RuntimeStorageHost>,
     workspace: &operit_model::Workspace::Workspace,
     others: &[operit_model::Workspace::Workspace],
 ) -> Result<(), String> {
-    let storage = defaultRuntimeStorageHost();
     let registry = operit_vfs::MountRegistry::MountRegistry::withStorage(storage.clone());
     let mounts = registry.list()?;
     let nodeId = operit_store::CoreNodeIdentityStore::CoreNodeIdentityStore::localNodeId();
@@ -107,7 +119,7 @@ pub(crate) fn deleteWorkspaceFiles(
     }
     for path in ownedPaths {
         if storage.exists(&path).map_err(|error| error.to_string())? {
-            workspaceSyncStore().trackPaths(&[&path], || {
+            workspaceSyncStore(storage.clone()).trackPaths(&[&path], || {
                 storage
                     .delete(&path, true)
                     .map_err(|error| error.to_string())
@@ -189,10 +201,13 @@ impl ProjectType {
 }
 
 #[allow(non_snake_case)]
-fn copyTemplateFiles(workspaceRelativePath: &str, templateName: &str) -> Result<(), String> {
+fn copyTemplateFiles(
+    storage: Arc<dyn RuntimeStorageHost>,
+    workspaceRelativePath: &str,
+    templateName: &str,
+) -> Result<(), String> {
     let prefix = format!("{templateName}/");
     let mut matched = false;
-    let storage = defaultRuntimeStorageHost();
 
     for asset in WORKSPACE_TEMPLATE_ASSETS {
         let Some(relativePath) = asset.path.strip_prefix(&prefix) else {
@@ -233,10 +248,10 @@ fn templateDestinationPath(relativePath: &str) -> String {
 
 #[allow(non_snake_case)]
 fn createProjectConfigIfNeeded(
+    storage: Arc<dyn RuntimeStorageHost>,
     workspaceRelativePath: &str,
     projectType: ProjectType,
 ) -> Result<(), String> {
-    let storage = defaultRuntimeStorageHost();
     let configPath = format!("{workspaceRelativePath}/.operit/config.json");
     if storage
         .exists(&configPath)

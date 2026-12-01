@@ -1,0 +1,78 @@
+{
+  "transport": "Real gateway Core -> standard Link -> production FFI -> production App Dart proxy",
+  "mode": "Flutter Linux AOT release host; no widgets; native fixture release",
+  "results": [
+    {
+      "method": "permission",
+      "samples": 1000,
+      "p50Us": 1924,
+      "p95Us": 2091,
+      "p99Us": 2189,
+      "maxUs": 3435,
+      "within1ms": 0,
+      "batch100TotalUs": [
+        193597,
+        194140,
+        191166,
+        191353,
+        189565,
+        195183,
+        194139,
+        192368,
+        194739,
+        189958
+      ],
+      "burst100TotalUs": 4512,
+      "burst100SamplesUs": [
+        5575,
+        4608,
+        3783,
+        4323,
+        3612,
+        3998,
+        4512,
+        4880,
+        3996,
+        4642
+      ],
+      "burst100MinUs": 3612,
+      "burst100MaxUs": 5575
+    },
+    {
+      "method": "history",
+      "samples": 1000,
+      "p50Us": 1855,
+      "p95Us": 2060,
+      "p99Us": 2319,
+      "maxUs": 4558,
+      "within1ms": 0,
+      "batch100TotalUs": [
+        193000,
+        196826,
+        187151,
+        186181,
+        185750,
+        183530,
+        183164,
+        181697,
+        182004,
+        183275
+      ],
+      "burst100TotalUs": 3864,
+      "burst100SamplesUs": [
+        3320,
+        3696,
+        3555,
+        4247,
+        3662,
+        4946,
+        4318,
+        3864,
+        3899,
+        3418
+      ],
+      "burst100MinUs": 3320,
+      "burst100MaxUs": 4946
+    }
+  ]
+}

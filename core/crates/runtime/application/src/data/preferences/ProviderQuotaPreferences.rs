@@ -35,6 +35,9 @@ pub struct ProviderQuotaPreferences {
 
 impl ProviderQuotaPreferences {
     /// Opens the default runtime-backed provider quota preference store.
+    ///
+    /// Process-default entry: reads the ambient runtime storage host registered by
+    /// `OperitApplication`. Production callers that hold a host pass it to [`Self::withStorage`].
     pub fn default() -> Self {
         Self::withStorage(defaultRuntimeStorageHost())
     }

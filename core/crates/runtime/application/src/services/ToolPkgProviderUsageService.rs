@@ -12,12 +12,19 @@ use operit_plugin_sdk::toolpkg::ToolPkgCommonPluginConstants::TOOLPKG_EVENT_AI_P
 use crate::services::ToolPkgProviderAuthService::ToolPkgProviderAuthService;
 
 /// Reads a ToolPkg AI provider's allowance through the plugin's `usage` hook.
-pub struct ToolPkgProviderUsageService;
+pub struct ToolPkgProviderUsageService {
+    storage: std::sync::Arc<dyn operit_host_api::RuntimeStorageHost>,
+}
 
 impl ToolPkgProviderUsageService {
     /// Returns the runtime-managed singleton.
-    pub fn getInstance() -> Self {
-        Self
+    pub fn getInstance(context: &operit_host_api::HostManager::HostManager) -> Self {
+        Self::withStorage(context.runtimeStorageHost.clone().expect("Provider usage requires runtime storage"))
+    }
+
+    /// Binds quota probing to the same identity that owns the provider catalog.
+    pub(crate) fn withStorage(storage: std::sync::Arc<dyn operit_host_api::RuntimeStorageHost>) -> Self {
+        Self { storage }
     }
 
     /// Probes one ToolPkg provider profile through its active plugin's `usage` hook.
@@ -36,7 +43,7 @@ impl ToolPkgProviderUsageService {
             consoleUrl: None,
             error: Some(message.to_string()),
         };
-        let auth = match ToolPkgProviderAuthService::shared() {
+        let auth = match ToolPkgProviderAuthService::sharedFor(&self.storage) {
             Ok(auth) => auth,
             Err(error) => return unsupported(&error),
         };

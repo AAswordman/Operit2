@@ -9,6 +9,8 @@
 extern "C" {
 #endif
 
+/// Runs the App-owned gateway entry point without creating a Flutter engine.
+int32_t operit_desktop_cli_main(const char *app_root);
 void *operit_flutter_bridge_create(void);
 typedef void (*operit_macos_arm64_terminal_output_callback)(void *context, const uint8_t *bytes, size_t length);
 /// Transfers ownership of the encoded result to the completion callback.
@@ -33,6 +35,7 @@ char *operit_flutter_bridge_runtime_bootstrap_write(
     const char *content);
 /// Creates a retained direct Dart FFI connection.
 char *operit_flutter_bridge_ffi_connect(void *handle);
+char *operit_flutter_bridge_switch_identity(void *handle, const char *runtime_root, const char *workspace_root);
 void operit_flutter_bridge_destroy(void *handle);
 char *operit_flutter_bridge_emit_runtime_event(void *handle, const char *event_json);
 void operit_flutter_bridge_free_string(char *value);

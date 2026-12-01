@@ -91,6 +91,81 @@ pub struct RuntimeToolSupport {
 }
 
 impl RuntimeToolSupport {
+    /// Opens text-to-speech configuration through this runtime's storage host.
+    fn ttsConfigManager(&self) -> crate::data::preferences::TtsConfigManager::TtsConfigManager {
+        let storage = self
+            .hostManager
+            .runtimeStorageHost
+            .clone()
+            .expect("Tool runtime support requires runtime storage");
+        crate::data::preferences::TtsConfigManager::TtsConfigManager::newWithStorage(
+            operit_store::RuntimeStorePaths::RuntimeStorePaths::default(),
+            storage,
+        )
+    }
+
+    /// Opens model configuration through this runtime's storage host.
+    fn modelConfigManager(&self) -> crate::data::preferences::ModelConfigManager::ModelConfigManager {
+        let storage = self
+            .hostManager
+            .runtimeStorageHost
+            .clone()
+            .expect("Tool runtime support requires runtime storage");
+        crate::data::preferences::ModelConfigManager::ModelConfigManager::withStorage(storage)
+    }
+    /// Opens package environments through this runtime's own storage host.
+    fn envPreferences(&self) -> EnvPreferences {
+        EnvPreferences::withStorage(
+            self.hostManager
+                .runtimeStorageHost
+                .clone()
+                .expect("Package environments require the runtime storage host"),
+        )
+    }
+
+    /// Applies the same owner-response contract as the embedded WebView host adapter.
+    fn validateComposeFilePickerResult(
+        &self,
+        result: serde_json::Value,
+        directory: bool,
+    ) -> Result<serde_json::Value, String> {
+        let cancelled = result
+            .get("cancelled")
+            .and_then(serde_json::Value::as_bool)
+            .ok_or("File-picker response requires a cancellation flag")?;
+        let files = result
+            .get("files")
+            .and_then(serde_json::Value::as_array)
+            .ok_or("File-picker response requires a files array")?;
+        if cancelled != files.is_empty() {
+            return Err("File-picker cancellation does not match its selection".into());
+        }
+        let vfs = self.hostManager.vfs().map_err(|error| error.to_string())?;
+        for file in files {
+            let path = file
+                .get("path")
+                .and_then(serde_json::Value::as_str)
+                .ok_or("Selected resource requires a VFS path")?;
+            if file.get("uri").and_then(serde_json::Value::as_str) != Some(path) {
+                return Err("Selected resource URI must identify its VFS path".into());
+            }
+            let canonical = operit_vfs::VfsPath::canonicalizeVfsPath(path)?;
+            if canonical != path {
+                return Err("Selected resource requires a canonical VFS path".into());
+            }
+            let entry = vfs.fileExists(path).map_err(|error| error.to_string())?;
+            if !entry.exists || entry.isDirectory != directory {
+                return Err("Selected resource is not accessible through its VFS path".into());
+            }
+            if !directory
+                && file.get("size").and_then(serde_json::Value::as_i64) != Some(entry.size)
+            {
+                return Err("Selected file size does not match its VFS resource".into());
+            }
+        }
+        Ok(result)
+    }
+
     /// Starts one host-owned delivery worker. It survives plugin unload and restores persisted plans.
     pub fn startScheduledChatDelivery(self: &Arc<Self>) -> Result<(), String> {
         if self.hostManager.runtimeStorageHost.is_none() { return Ok(()); }
@@ -205,6 +280,53 @@ impl ToolRuntimeSupport for RuntimeToolSupport {
         Box::pin(v1_chat_archive::import(self, path))
     }
 
+    /// Executes one Compose DSL WebView controller command through the attached UI owner.
+    fn composeWebViewControllerCommand(&self, payload: serde_json::Value) -> Result<serde_json::Value, String> {
+        use crate::services::RuntimeHostInteractionService::{
+            requestOwnerComposeWebViewControllerScoped, RuntimeHostInteractionComposeWebViewControllerPayload,
+        };
+        let response = requestOwnerComposeWebViewControllerScoped(&self.hostManager.ownerInteractionScope,
+            RuntimeHostInteractionComposeWebViewControllerPayload {
+                commandJson: payload.to_string(),
+            },
+            std::time::Duration::from_secs(60),
+        )?;
+        serde_json::from_str(&response.result)
+            .map_err(|error| format!("Invalid Compose controller owner response: {error}"))
+    }
+
+    /// Opens one Compose DSL file picker through the attached UI owner.
+    fn composeFilePickerCommand(&self, request: operit_host_api::ComposeDslFilePickerRequest) -> Result<serde_json::Value, String> {
+        use crate::services::RuntimeHostInteractionService::{
+            requestOwnerComposeFilePickerScoped, RuntimeHostInteractionComposeFilePickerPayload,
+        };
+        let directory = request.picker == operit_host_api::ComposeDslFilePickerMode::Directory;
+        let requestJson = serde_json::to_string(&request)
+            .map_err(|error| format!("Compose DSL file picker request encode failed: {error}"))?;
+        let response = requestOwnerComposeFilePickerScoped(&self.hostManager.ownerInteractionScope,
+            RuntimeHostInteractionComposeFilePickerPayload { requestJson },
+            std::time::Duration::from_secs(600),
+        )?;
+        let result: serde_json::Value = serde_json::from_str(&response.resultJson)
+            .map_err(|error| format!("Invalid Compose file-picker owner response: {error}"))?;
+        self.validateComposeFilePickerResult(result, directory)
+    }
+
+    /// Saves a Compose DSL export through the attached UI owner.
+    fn composeFileSaveCommand(&self, request: operit_host_api::ComposeDslFileSaveRequest) -> Result<serde_json::Value, String> {
+        use crate::services::RuntimeHostInteractionService::{
+            requestOwnerComposeFileSaveScoped, RuntimeHostInteractionComposeFileSavePayload,
+        };
+        let requestJson = serde_json::to_string(&request)
+            .map_err(|error| format!("Compose DSL file save request encode failed: {error}"))?;
+        let response = requestOwnerComposeFileSaveScoped(&self.hostManager.ownerInteractionScope,
+            RuntimeHostInteractionComposeFileSavePayload { requestJson },
+            std::time::Duration::from_secs(600),
+        )?;
+        serde_json::from_str(&response.resultJson)
+            .map_err(|error| format!("Invalid Compose file-save owner response: {error}"))
+    }
+
     fn bindDeviceToolRuntime(&self, runtime: Arc<dyn operit_tools::tools::DeviceTools::DeviceToolRuntime>) -> Result<(), String> {
         self.deviceToolRuntime.set(runtime).map_err(|_| "Device tool routing is already initialized".into())
     }
@@ -283,7 +405,7 @@ impl ToolRuntimeSupport for RuntimeToolSupport {
         &self,
     ) -> Result<Vec<operit_plugin_sdk::js_sdk::models::ModelsSummary>, String>
     {
-        let summaries = crate::data::preferences::ModelConfigManager::ModelConfigManager::default()
+        let summaries = self.modelConfigManager()
             .getAllModelSummaries()
             .map_err(|error| error.to_string())?;
         serde_json::from_value(serde_json::to_value(summaries).map_err(|error| error.to_string())?)
@@ -317,8 +439,7 @@ impl ToolRuntimeSupport for RuntimeToolSupport {
                 }
                 None => None,
             };
-            let manager =
-                crate::data::preferences::TtsConfigManager::TtsConfigManager::getInstance();
+            let manager = self.ttsConfigManager();
             let id = match request.configId {
                 Some(id) => id,
                 None => manager.getCurrentTtsConfigId()?,
@@ -372,7 +493,7 @@ impl ToolRuntimeSupport for RuntimeToolSupport {
     fn listTtsConfigs(
         &self,
     ) -> Result<Vec<operit_plugin_sdk::js_sdk::tts::TtsConfig>, String> {
-        let configs = crate::data::preferences::TtsConfigManager::TtsConfigManager::getInstance()
+        let configs = self.ttsConfigManager()
             .getAllTtsConfigs()?;
         serde_json::from_value(serde_json::to_value(configs).map_err(|error| error.to_string())?)
             .map_err(|error| error.to_string())
@@ -400,7 +521,7 @@ impl ToolRuntimeSupport for RuntimeToolSupport {
     /// Reads the current canonical speech ID without interpreting role references or plugin ownership.
     #[allow(non_snake_case)]
     fn getCurrentTtsConfigId(&self) -> Result<String, String> {
-        crate::data::preferences::TtsConfigManager::TtsConfigManager::getInstance().getCurrentTtsConfigId()
+        self.ttsConfigManager().getCurrentTtsConfigId()
     }
 
     /// Validates the exact speech identity before calling the existing canonical persistence setter.
@@ -409,7 +530,7 @@ impl ToolRuntimeSupport for RuntimeToolSupport {
         if id.trim().is_empty() || id.trim() != id {
             return Err("TTS configuration ID must be exact nonblank text".to_string());
         }
-        crate::data::preferences::TtsConfigManager::TtsConfigManager::getInstance().setCurrentTtsConfigId(&id)
+        self.ttsConfigManager().setCurrentTtsConfigId(&id)
     }
 
     /// Reads each actual canonical tool-source registry after readiness, without heuristic name classification.
@@ -468,8 +589,14 @@ impl ToolRuntimeSupport for RuntimeToolSupport {
                     description: package.description.resolve(false),
                 })
                 .collect();
-            let (skillPackages, errors) = SkillManager::fromDefaultPaths(manager.filesystem())
-                .getAvailableSkillsSnapshot();
+            let (skillPackages, errors) = SkillManager::fromDefaultPaths(
+                manager.filesystem(),
+                self.hostManager
+                    .runtimeStorageHost
+                    .clone()
+                    .expect("Skill catalog requires the runtime storage host"),
+            )
+            .getAvailableSkillsSnapshot();
             if !errors.is_empty() {
                 return Err(serde_json::to_string(&errors).map_err(|error| error.to_string())?);
             }
@@ -502,21 +629,21 @@ impl ToolRuntimeSupport for RuntimeToolSupport {
     /// Reads one stored environment variable.
     #[allow(non_snake_case)]
     fn readEnvironmentVariable(&self, packageName: &str, key: &str) -> Result<Option<String>, String> {
-        EnvPreferences::getInstance()
+        self.envPreferences()
             .getEnv(packageName, key)
     }
 
     /// Writes one stored environment variable.
     #[allow(non_snake_case)]
     fn writeEnvironmentVariable(&self, packageName: &str, key: &str, value: &str) -> Result<(), String> {
-        EnvPreferences::getInstance()
+        self.envPreferences()
             .setEnv(packageName, key, value)
     }
 
     /// Removes one stored environment variable.
     #[allow(non_snake_case)]
     fn removeEnvironmentVariable(&self, packageName: &str, key: &str) -> Result<(), String> {
-        EnvPreferences::getInstance()
+        self.envPreferences()
             .removeEnv(packageName, key)
     }
 
@@ -885,7 +1012,7 @@ impl ToolRuntimeSupport for RuntimeToolSupport {
                 CHAT_INPUT_SUBMIT_ACTION_BLOCK, CHAT_INPUT_SUBMIT_ACTION_CONSUME, CHAT_INPUT_SUBMIT_ACTION_ALLOW, CHAT_INPUT_SUBMIT_ACTION_REPLACE};
             use operit_plugin_sdk::js_sdk::results::{JsOptional, MessageSendOutcome, MessageSendResultData};
             let slot = runtimeChatSlotToRuntimeSlot(request.slot);
-            let mut context = {
+            let (mut context, chatInputHandler) = {
                 let mut holder = self.chatRuntimeHolder.lock().await;
                 let core = holder.getCore(slot.clone());
                 let chatId = match request.chatId.clone() {
@@ -893,13 +1020,15 @@ impl ToolRuntimeSupport for RuntimeToolSupport {
                     None => core.chatHistoryDelegate.currentChatIdFlow.value()
                         .ok_or_else(|| "Chat send has no selected conversation".to_string())?,
                 };
-                core.prepareChatInputSubmit(chatId, request.message.clone(), request.attachments.clone(), request.replyToMessageTimestamp)?
+                let chatInputHandler = core.toolPkgHandlerForPluginHooks()?;
+                let context = core.prepareChatInputSubmit(chatId, request.message.clone(), request.attachments.clone(), request.replyToMessageTimestamp)?;
+                (context, chatInputHandler)
             };
             context.source = "Tool".to_string();
             context.notifyReply = request.turnOptions.notifyReply != Some(false);
             request.chatId = Some(context.chatId.clone());
             if request.turnOptions.continuation.is_none() {
-                if let Some(decision) = ToolPkgChatInputHookBridge::dispatchRegisteredChatInputHooks(context.clone()).await? {
+                if let Some(decision) = ToolPkgChatInputHookBridge::dispatchRegisteredChatInputHooks(&chatInputHandler, context.clone()).await? {
                     match decision.action.as_str() {
                         CHAT_INPUT_SUBMIT_ACTION_BLOCK | CHAT_INPUT_SUBMIT_ACTION_CONSUME => {
                             let outcome = if decision.action == CHAT_INPUT_SUBMIT_ACTION_CONSUME {
@@ -919,7 +1048,7 @@ impl ToolRuntimeSupport for RuntimeToolSupport {
                 context.text = request.message.clone();
                 context.selectionStart = context.text.chars().count() as i32;
                 context.selectionEnd = context.selectionStart;
-                ToolPkgChatInputHookBridge::dispatchRegisteredChatInputHooks(context.clone()).await?;
+                ToolPkgChatInputHookBridge::dispatchRegisteredChatInputHooks(&chatInputHandler, context.clone()).await?;
             }
             // Only this native, successfully awaited dispatch may mark the submit as handled.
             request.turnOptions.chatInputSubmitRequestedHandled = true;
@@ -1168,16 +1297,19 @@ async fn runAdmittedChatTurn(
                 filePath: attachment.filePath.clone(), nodeId: attachment.nodeId.as_value().cloned(), fileName: attachment.fileName.clone(),
                 mimeType: attachment.mimeType.clone(), fileSize: attachment.fileSize, content: attachment.content.clone(),
             }).collect::<Vec<_>>();
-            let mut context = {
+            let (mut context, sequenceHandler) = {
                 let mut runtime = holder.lock().await;
-                runtime.getCore(admitted.slot.clone()).prepareChatInputSubmit(
-                    chatId.clone(), input.text.clone(), attachments.clone(), input.replyToMessageTimestamp.as_value().copied())?
+                let core = runtime.getCore(admitted.slot.clone());
+                let sequenceHandler = core.toolPkgHandlerForPluginHooks()?;
+                let context = core.prepareChatInputSubmit(
+                    chatId.clone(), input.text.clone(), attachments.clone(), input.replyToMessageTimestamp.as_value().copied())?;
+                (context, sequenceHandler)
             };
             // The actual API origin is explicit; registered plugins decide their own recursive input policy.
             context.source = "Sequence".to_string();
             context.notifyReply = admitted.notifyReply;
             let mut text = input.text.clone();
-            if let Some(decision) = ToolPkgChatInputHookBridge::dispatchRegisteredChatInputHooks(context.clone()).await? {
+            if let Some(decision) = ToolPkgChatInputHookBridge::dispatchRegisteredChatInputHooks(&sequenceHandler, context.clone()).await? {
                 match decision.action.as_str() {
                     CHAT_INPUT_SUBMIT_ACTION_BLOCK | CHAT_INPUT_SUBMIT_ACTION_CONSUME => {
                         let outcome = if decision.action == CHAT_INPUT_SUBMIT_ACTION_CONSUME {
@@ -1197,7 +1329,7 @@ async fn runAdmittedChatTurn(
             context.text = text.clone();
             context.selectionStart = context.text.chars().count() as i32;
             context.selectionEnd = context.selectionStart;
-            ToolPkgChatInputHookBridge::dispatchRegisteredChatInputHooks(context).await?;
+            ToolPkgChatInputHookBridge::dispatchRegisteredChatInputHooks(&sequenceHandler, context).await?;
             if admitted.cancelled.load(Ordering::Acquire) { return Ok(cancelledBeforeNativeTurn(admitted)); }
             match turn {
                 ChatInitialTurn::RecordOnly => {

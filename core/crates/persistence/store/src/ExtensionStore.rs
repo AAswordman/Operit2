@@ -84,6 +84,8 @@ pub struct ExtensionStore {
 
 impl ExtensionStore {
     /// Opens the registered runtime storage host, without platform-specific storage branches.
+    ///
+    /// Process-default entry: resolves the ambient runtime storage host installed by `OperitApplication::newWithContext`. Callers that hold an explicit host must use the explicit constructor.
     pub fn default() -> Self {
         Self::new(defaultRuntimeStorageHost())
     }

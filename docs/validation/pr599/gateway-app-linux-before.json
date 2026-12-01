@@ -1,0 +1,50 @@
+{
+  "transport": "Real gateway Core -> Unix socket -> production FFI -> Dart App proxy",
+  "mode": "Flutter test VM; gateway and native fixture release",
+  "results": [
+    {
+      "method": "permission",
+      "samples": 1000,
+      "p50Us": 1193,
+      "p95Us": 1580,
+      "p99Us": 2111,
+      "maxUs": 3087,
+      "within1ms": 60,
+      "batch100TotalUs": [
+        150590,
+        125815,
+        126031,
+        126025,
+        117956,
+        124311,
+        134519,
+        116895,
+        120011,
+        120487
+      ],
+      "burst100TotalUs": 59019
+    },
+    {
+      "method": "history",
+      "samples": 1000,
+      "p50Us": 1190,
+      "p95Us": 1615,
+      "p99Us": 2610,
+      "maxUs": 3865,
+      "within1ms": 101,
+      "batch100TotalUs": [
+        143422,
+        129488,
+        127065,
+        126298,
+        124125,
+        116657,
+        116010,
+        138253,
+        114506,
+        132346
+      ],
+      "burst100TotalUs": 24433
+    }
+  ]
+}

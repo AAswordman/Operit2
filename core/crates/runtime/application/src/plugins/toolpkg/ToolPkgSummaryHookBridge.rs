@@ -1,4 +1,4 @@
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::{Arc, Mutex};
 
 use serde_json::Value;
 
@@ -15,23 +15,34 @@ use operit_providers::chat::hooks::SummaryHookRegistry::{
 };
 use operit_util::ChainLogger::{self, PLUGIN_CHAIN};
 
-static SUMMARY_GENERATE_HOOKS: OnceLock<Mutex<Vec<ToolPkgPromptHookRegistration>>> =
-    OnceLock::new();
+/// Shared hook list owned by one application runtime's summary bridge.
+pub type ToolPkgSummaryHookList = Arc<Mutex<Vec<ToolPkgPromptHookRegistration>>>;
 
 pub struct ToolPkgSummaryHookBridge;
 
 impl ToolPkgSummaryHookBridge {
-    /// Registers summary hooks for one application runtime.
-    pub fn register(runtime: ToolPkgBridgeRuntime) {
-        SummaryHookRegistry::registerSummaryGenerateHook(Arc::new(SummaryGenerateBridge {
+    /// Registers summary hooks for one application runtime into its own registry.
+    ///
+    /// Returns the shared list that the runtime's package catalog listener keeps fresh.
+    pub fn register(
+        summaryHooks: &Arc<SummaryHookRegistry>,
+        runtime: ToolPkgBridgeRuntime,
+    ) -> ToolPkgSummaryHookList {
+        let hooks: ToolPkgSummaryHookList = Arc::new(Mutex::new(Vec::new()));
+        summaryHooks.registerSummaryGenerateHook(Arc::new(SummaryGenerateBridge {
             runtime,
+            hooks: hooks.clone(),
         }));
+        hooks
     }
 
-    /// Synchronizes this bridge from the committed active package catalog.
+    /// Synchronizes one application's bridge list from its committed package catalog.
     #[allow(non_snake_case)]
-    pub fn syncToolPkgRegistrations(activeContainers: &[ToolPkgContainerRuntime]) {
-        let hooks = activeContainers
+    pub fn syncToolPkgRegistrations(
+        hooks: &ToolPkgSummaryHookList,
+        activeContainers: &[ToolPkgContainerRuntime],
+    ) {
+        let updated = activeContainers
             .iter()
             .flat_map(|container| {
                 container
@@ -45,15 +56,13 @@ impl ToolPkgSummaryHookBridge {
                     })
             })
             .collect::<Vec<_>>();
-        *SUMMARY_GENERATE_HOOKS
-            .get_or_init(|| Mutex::new(Vec::new()))
-            .lock()
-            .expect("toolpkg summary hook mutex poisoned") = hooks;
+        *hooks.lock().expect("toolpkg summary hook mutex poisoned") = updated;
     }
 }
 
 struct SummaryGenerateBridge {
     runtime: ToolPkgBridgeRuntime,
+    hooks: ToolPkgSummaryHookList,
 }
 
 impl SummaryGenerateHook for SummaryGenerateBridge {
@@ -68,15 +77,15 @@ impl SummaryGenerateHook for SummaryGenerateBridge {
         context: &'a SummaryHookContext,
     ) -> operit_providers::chat::hooks::SummaryHookRegistry::SummaryHookFuture<'a> {
         Box::pin(async move {
-            let snapshot = SUMMARY_GENERATE_HOOKS
-                .get_or_init(|| Mutex::new(Vec::new()))
+            let snapshot = self
+                .hooks
                 .lock()
                 .expect("toolpkg summary hook mutex poisoned")
                 .clone();
             let mut current = context.clone();
             let mut changed = false;
             let manager = self.runtime.package_manager();
-            let budget = ToolPkgPreHookTimeout::forStage(&context.stage)?;
+            let budget = ToolPkgPreHookTimeout::forStage(&context.stage, &manager)?;
             for hook in snapshot {
                 ChainLogger::verbose_with_level(
                     PLUGIN_CHAIN,

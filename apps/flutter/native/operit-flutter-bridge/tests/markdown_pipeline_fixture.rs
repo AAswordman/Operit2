@@ -38,6 +38,10 @@ pub struct OperitFlutterBridge {
     localCore: Arc<MarkdownSource>,
 }
 impl OperitFlutterBridge {
+    /// Captures the Markdown source before work enters the production FFI mailbox.
+    fn dispatchClient(&self) -> Arc<dyn CoreLinkSharedClient + Send + Sync> {
+        self.localCore.clone()
+    }
     fn runtimeTaskScheduler(&self) -> Arc<dyn HostRuntimeTaskSchedulerHost> {
         Arc::new(NativeHostRuntimeTaskSchedulerHost::new())
     }

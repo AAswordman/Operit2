@@ -76,6 +76,10 @@ class RuntimeBootstrapManager extends ChangeNotifier {
   ThemeMode _startupThemeMode = ThemeMode.system;
   Future<void>? _bootstrapWriteTail;
   String? _nextIdentityId;
+  /// Releases owner subscriptions before dispatch changes identity.
+  Future<void> Function()? prepareIdentitySwitch;
+  /// Restores owner subscriptions after admission succeeds or fails.
+  Future<void> Function()? finishIdentitySwitch;
 
   /// Returns the current local bootstrap configuration.
   LocalRuntimeStorageConfig get config => _config;
@@ -266,29 +270,59 @@ class RuntimeBootstrapManager extends ChangeNotifier {
     }
   }
 
-  /// Persists one identity selection and restarts before runtime state can diverge.
-  Future<void> switchIdentity(String identityId) async {
-    await _serializeBootstrapWrite(() async {
-      _requireIdentity(identityId);
-      ClientLogger.v(
-        'switch identity start sourceIdentityId=${activeIdentity.id} targetIdentityId=$identityId',
-        tag: _logTag,
-        verboseLevel: VerboseLevel.level1,
-      );
-      await _writeBootstrapConfig(
-        _config.copyWith(
+  /// Serializes identity changes and publishes selection only after successful admission.
+  Future<void> switchIdentity(String identityId) =>
+      _serializeBootstrapWrite(() async {
+        _requireIdentity(identityId);
+        if (identityId == activeIdentity.id) return;
+        final previous = _config;
+        final candidate = previous.copyWith(
           activeIdentityId: identityId,
           updatedAt: DateTime.now().millisecondsSinceEpoch,
-        ),
-      );
-      _nextIdentityId = identityId;
-    });
-    ClientLogger.i(
-      'switch identity persisted targetIdentityId=$identityId; requesting required application exit',
-      tag: _logTag,
-    );
-    await platformCoreProxy.restartApplication();
-  }
+        );
+        final roots = await LocalRuntimeStorageBridge.pathsForConfig(candidate);
+        var applied = false;
+        _nextIdentityId = identityId;
+        try {
+          await prepareIdentitySwitch?.call();
+          final switched = await platformCoreProxy.switchRuntimeIdentity(
+            roots.runtimeRoot,
+            roots.workspaceRoot,
+          );
+          if (switched == null) {
+            await _writeBootstrapConfig(candidate);
+            await platformCoreProxy.restartApplication();
+            return;
+          }
+          if (switched != identityId) {
+            throw StateError(
+              'Runtime switched to an unexpected identity: $switched',
+            );
+          }
+          try {
+            await _writeBootstrapConfig(candidate);
+          } catch (_) {
+            // Restore the admitted runtime if persisting the selection failed.
+            final oldRoots = await LocalRuntimeStorageBridge.pathsForConfig(
+              previous,
+            );
+            await platformCoreProxy.switchRuntimeIdentity(
+              oldRoots.runtimeRoot,
+              oldRoots.workspaceRoot,
+            );
+            rethrow;
+          }
+          _config = candidate;
+          applied = true;
+        } finally {
+          _nextIdentityId = null;
+          try {
+            await finishIdentitySwitch?.call();
+          } finally {
+            if (applied) notifyListeners();
+          }
+        }
+      });
 
   /// Confirms and persists the local runtime and workspace roots.
   Future<void> confirmLocalRuntimeStorage(

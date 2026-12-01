@@ -114,6 +114,22 @@ final class AppleRuntimeChannel: NSObject {
       }
     case "restartApplication":
       restartApplication(result: result)
+    case "switchRuntimeIdentity":
+      guard let args = call.arguments as? [String: Any],
+        let runtime = args["runtimeRoot"] as? String,
+        let workspace = args["workspaceRoot"] as? String else {
+        result(FlutterError(code: "INVALID_ARGS", message: "Identity switch requires explicit storage roots", details: nil))
+        return
+      }
+      runRuntime(result: result) { handle in
+        let encoded = self.takeString(operit_flutter_bridge_switch_identity(handle, runtime, workspace))
+        let response = try JSONSerialization.jsonObject(with: Data(encoded.utf8)) as? [String: Any]
+        if response?["ok"] as? Bool == true {
+          self.configuredRuntimeRoot = URL(fileURLWithPath: runtime)
+          self.configuredWorkspaceRoot = URL(fileURLWithPath: workspace)
+        }
+        return encoded
+      }
     case "localRuntimeStorageDefaults":
       localRuntimeStorageDefaults(result: result)
     case "dataRescue":

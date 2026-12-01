@@ -116,7 +116,27 @@ void main() {
         ) async {
           expect(call.method, 'connectCoreFfi');
           connections++;
-          final encoded = connect();
+          final socket = Platform.environment['OPERIT_BENCH_GATEWAY_SOCKET'];
+          final Pointer<Utf8> encoded;
+          if (socket == null) {
+            encoded = connect();
+          } else {
+            final gateway = library
+                .lookupFunction<
+                  Pointer<Utf8> Function(Pointer<Utf8>, Pointer<Utf8>),
+                  Pointer<Utf8> Function(Pointer<Utf8>, Pointer<Utf8>)
+                >('ffi_gateway_connect');
+            final endpoint = socket.toNativeUtf8();
+            final identity = Platform
+                .environment['OPERIT_BENCH_GATEWAY_IDENTITY']!
+                .toNativeUtf8();
+            try {
+              encoded = gateway(endpoint, identity);
+            } finally {
+              calloc.free(endpoint);
+              calloc.free(identity);
+            }
+          }
           try {
             final text = encoded.toDartString();
             descriptor = jsonDecode(text) as Map<String, dynamic>;
@@ -153,6 +173,191 @@ void main() {
     target: 'receiver-fixture',
     propertyName: property,
     args: {'count': count, 'seed': seed, 'size': size},
+  );
+
+  test(
+    'gateway App latency benchmark: 100 real Core calls per batch',
+    () async {
+      final reports = <Map<String, Object?>>[];
+      for (final method in ['permission', 'history']) {
+        Future<Object?> invoke(int index) async {
+          if (method == 'history') {
+            final event = await proxy.watchSnapshot(
+              CoreWatchRequest(
+                requestId: 'history-$index',
+                target: 'core/chatRuntimeHolderMain',
+                propertyName: 'chatHistoriesFlow',
+                args: <String, Object?>{},
+              ),
+            );
+            return event.value;
+          }
+          return proxy.call(
+            CoreCallRequest(
+              requestId: 'permission-$index',
+              target: 'core/permissions.toolPermissionSystem',
+              methodName: 'getAiPermissionMode',
+              args: <String, Object?>{},
+            ),
+          );
+        }
+
+        final expected = await invoke(-1);
+        for (var index = 0; index < 100; index++) {
+          expect(await invoke(index), expected);
+        }
+        final samples = <int>[];
+        final batches = <int>[];
+        for (var batch = 0; batch < 10; batch++) {
+          final total = Stopwatch()..start();
+          for (var index = 0; index < 100; index++) {
+            final timer = Stopwatch()..start();
+            final value = await invoke(batch * 100 + index);
+            timer.stop();
+            samples.add(timer.elapsedMicroseconds);
+            expect(value, expected);
+          }
+          batches.add(total.elapsedMicroseconds);
+        }
+        // Warm one complete concurrent batch before measuring steady-state batches.
+        final warmBurst = await Future.wait(
+          List.generate(100, (index) => invoke(index)),
+        );
+        for (final value in warmBurst) {
+          expect(value, expected);
+        }
+        final burstSamples = <int>[];
+        for (var batch = 0; batch < 10; batch++) {
+          final burst = Stopwatch()..start();
+          final values = await Future.wait(
+            List.generate(100, (index) => invoke(batch * 100 + index)),
+          );
+          burst.stop();
+          burstSamples.add(burst.elapsedMicroseconds);
+          for (final value in values) {
+            expect(value, expected);
+          }
+        }
+        samples.sort();
+        final sortedBursts = [...burstSamples]..sort();
+        reports.add({
+          'method': method,
+          'samples': samples.length,
+          'p50Us': samples[500],
+          'p95Us': samples[950],
+          'p99Us': samples[990],
+          'maxUs': samples.last,
+          'within1ms': samples.where((sample) => sample <= 1000).length,
+          'batch100TotalUs': batches,
+          'burst100TotalUs': sortedBursts[5],
+          'burst100SamplesUs': burstSamples,
+          'burst100MinUs': sortedBursts.first,
+          'burst100MaxUs': sortedBursts.last,
+        });
+      }
+      expect(connections, 1);
+      final encoded = const JsonEncoder.withIndent('  ').convert({
+        'transport':
+            'Real gateway Core -> Unix socket -> production FFI -> Dart App proxy',
+        'mode': 'Flutter test VM; gateway and native fixture release',
+        'results': reports,
+      });
+      final output = Platform.environment['OPERIT_FFI_BENCH_OUTPUT'];
+      if (output != null) await File(output).writeAsString(encoded);
+      print('OPERIT_GATEWAY_APP_BENCH $encoded');
+    },
+    skip: Platform.environment['OPERIT_BENCH_GATEWAY_SOCKET'] == null,
+    timeout: const Timeout(Duration(minutes: 3)),
+  );
+
+  test(
+    'native latency benchmark: 100 transfers per batch',
+    () async {
+      const payloadBytes = [0, 1024, 65536];
+      final reports = <Map<String, Object?>>[];
+      for (final size in payloadBytes) {
+        final payload = Uint8List.fromList(
+          List.generate(size, (index) => index % 251),
+        );
+        // Warm the actual native scheduler, VM receive port, and production codec.
+        for (var index = 0; index < 100; index++) {
+          expect(await proxy.call(call('warm-$index', payload)), payload);
+        }
+        final sequential = <int>[];
+        final batches = <int>[];
+        for (var batch = 0; batch < 10; batch++) {
+          final results = <Object?>[];
+          final total = Stopwatch()..start();
+          for (var index = 0; index < 100; index++) {
+            final timer = Stopwatch()..start();
+            final result = await proxy.call(call('seq-$batch-$index', payload));
+            timer.stop();
+            sequential.add(timer.elapsedMicroseconds);
+            results.add(result);
+          }
+          total.stop();
+          batches.add(total.elapsedMicroseconds);
+          // Full byte verification runs after the measured batch, never in another request's latency.
+          for (final result in results) {
+            expect(result, payload);
+          }
+        }
+        final concurrent = <int>[];
+        final burst = Stopwatch()..start();
+        final burstResults = await Future.wait(
+          List.generate(100, (index) async {
+            final timer = Stopwatch()..start();
+            final result = await proxy.call(call('burst-$index', payload));
+            timer.stop();
+            concurrent.add(timer.elapsedMicroseconds);
+            return result;
+          }),
+        );
+        burst.stop();
+        for (final result in burstResults) {
+          expect(result, payload);
+        }
+        sequential.sort();
+        concurrent.sort();
+        final streamTimer = Stopwatch()..start();
+        final events = await proxy
+            .watchStream(watch('latency-stream-$size', 'finite', 100, 0, size))
+            .toList();
+        streamTimer.stop();
+        expect(events.length, 100);
+        for (var index = 0; index < events.length; index++) {
+          _checkValue(events[index].value, index, size);
+        }
+        reports.add({
+          'stream100TotalUs': streamTimer.elapsedMicroseconds,
+          'payloadBytes': size,
+          'sequentialSamples': sequential.length,
+          'p50Us': sequential[sequential.length ~/ 2],
+          'p95Us': sequential[(sequential.length * 0.95).floor()],
+          'p99Us': sequential[(sequential.length * 0.99).floor()],
+          'maxUs': sequential.last,
+          'within1ms': sequential.where((sample) => sample <= 1000).length,
+          'batch100TotalUs': batches,
+          'burst100TotalUs': burst.elapsedMicroseconds,
+          'burst100P50Us': concurrent[50],
+          'burst100P99Us': concurrent[99],
+        });
+      }
+      expect(connections, 1);
+      final output = Platform.environment['OPERIT_FFI_BENCH_OUTPUT'];
+      final encoded = const JsonEncoder.withIndent('  ').convert({
+        'transport':
+            'Rust production FFI + Host scheduler + Dart production proxy',
+        'core':
+            'deterministic binary echo fixture; excludes business work and gateway hop',
+        'mode': 'Flutter test VM; native fixture release',
+        'results': reports,
+      });
+      if (output != null) await File(output).writeAsString(encoded);
+      // Keep performance evidence visible without turning scheduler noise into flaky assertions.
+      print('OPERIT_FFI_BENCH $encoded');
+    },
+    timeout: const Timeout(Duration(minutes: 3)),
   );
 
   test(
@@ -334,7 +539,7 @@ void main() {
         final log = File('${root.path}/ffi.log');
         final persisted = await log.readAsString();
         expect(persisted, contains('E/CoreFfiTransport'));
-      expect(persisted, contains('pid='));
+        expect(persisted, contains('pid='));
         expect(persisted, contains('原始错误'));
         expect(persisted, contains('stackTrace=original'));
         configure(path);

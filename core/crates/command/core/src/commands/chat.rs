@@ -49,7 +49,7 @@ pub async fn run_chat_command(
         "lock" => update_chat_locked(application, &args[1..], output),
         "pin" => update_chat_pinned(application, &args[1..], output),
         "send" => send_chat_message_command(application, &args[1..], output).await,
-        "stats" => show_chat_stats(output),
+        "stats" => show_chat_stats(&application.hostManager, output),
         _ => Err(format!("unknown chat command: {}", args[0])),
     }
 }
@@ -360,8 +360,24 @@ async fn switch_chat_command(
 }
 
 /// Shows only neutral aggregate statistics from canonical host records.
-fn show_chat_stats(output: &mut CoreCommandOutput) -> Result<(), String> {
-    let manager = ChatHistoryManager::default().map_err(|error| error.to_string())?;
+fn show_chat_stats(
+    context: &operit_host_api::HostManager::HostManager,
+    output: &mut CoreCommandOutput,
+) -> Result<(), String> {
+    let storageHost = context
+        .runtimeStorageHost
+        .clone()
+        .ok_or("Chat statistics require runtime storage")?;
+    let sqliteHost = context
+        .runtimeSqliteHost
+        .clone()
+        .ok_or("Chat statistics require runtime SQLite storage")?;
+    let manager = ChatHistoryManager::getInstanceWithStorage(
+        storageHost,
+        sqliteHost,
+        operit_store::RuntimeStorePaths::RuntimeStorePaths::default(),
+    )
+    .map_err(|error| error.to_string())?;
     let totalChats = manager
         .getTotalChatCount()
         .map_err(|error| error.to_string())?;

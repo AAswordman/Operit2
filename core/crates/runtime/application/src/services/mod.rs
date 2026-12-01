@@ -1,3 +1,4 @@
+pub mod OwnerBrowserHosts;
 pub(crate) mod PublishingTerminalHost;
 #[path = "ChatModelBindingService.rs"]
 pub(crate) mod ChatModelBindingService;

@@ -9,8 +9,8 @@ pub struct ToolPkgPreHookTimeout {
 
 impl ToolPkgPreHookTimeout {
     /// Creates a deadline from the persisted ToolPkg pre-hook timeout preference.
-    pub fn fromPreferences() -> Result<Self, String> {
-        let seconds = ApiPreferences::getInstance()
+    pub fn fromPreferences(manager: &RuntimePackageManager) -> Result<Self, String> {
+        let seconds = ApiPreferences::withStorage(manager.storageHost())
             .getToolPkgPreHookTimeoutSeconds()
             .map_err(|error| format!("Before-hook timeout preference read failed: {error}"))?;
         Ok(Self::fromSeconds(seconds))
@@ -24,21 +24,30 @@ impl ToolPkgPreHookTimeout {
         }
     }
 
-    /// Creates a deadline only for explicitly declared pre-action hook stages.
-    pub fn forStage(stage: &str) -> Result<Option<Self>, String> {
-        match stage {
+    /// Reports whether a hook stage runs under the shared before-hook deadline policy.
+    fn stageCreatesDeadline(stage: &str) -> bool {
+        matches!(
+            stage,
             "before_process"
-            | "before_prepare_history"
-            | "before_finalize_prompt"
-            | "before_send_to_model"
-            | "before_prepare_summary_prompt"
-            | "before_compose_system_prompt"
-            | "compose_system_prompt_sections"
-            | "build_tool_prompt"
-            | "before_compose_tool_prompt"
-            | "filter_tool_prompt_items"
-            | "filter_tool_call_tools" => Self::fromPreferences().map(Some),
-            _ => Ok(None),
+                | "before_prepare_history"
+                | "before_finalize_prompt"
+                | "before_send_to_model"
+                | "before_prepare_summary_prompt"
+                | "before_compose_system_prompt"
+                | "compose_system_prompt_sections"
+                | "build_tool_prompt"
+                | "before_compose_tool_prompt"
+                | "filter_tool_prompt_items"
+                | "filter_tool_call_tools"
+        )
+    }
+
+    /// Creates a deadline only for explicitly declared pre-action hook stages.
+    pub fn forStage(stage: &str, manager: &RuntimePackageManager) -> Result<Option<Self>, String> {
+        if Self::stageCreatesDeadline(stage) {
+            Self::fromPreferences(manager).map(Some)
+        } else {
+            Ok(None)
         }
     }
 
@@ -147,7 +156,7 @@ mod tests {
             "custom_notification",
         ] {
             assert!(
-                ToolPkgPreHookTimeout::forStage(stage).unwrap().is_none(),
+                !ToolPkgPreHookTimeout::stageCreatesDeadline(stage),
                 "{stage}"
             );
         }

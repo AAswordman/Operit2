@@ -481,7 +481,8 @@ impl Operit1SnapshotImportManager {
     #[allow(non_snake_case)]
     fn importSpeechPreferences(&self, parsed: &ParsedOperit1Snapshot) -> Result<(), String> {
         if let Some(config) = buildOperit2TtsConfig(parsed)? {
-            let manager = TtsConfigManager::new(self.paths.clone());
+            let manager =
+                TtsConfigManager::newWithStorage(self.paths.clone(), self.storageHost.clone());
             importOperit1TtsConfig(&manager, config)?;
         }
         Ok(())
@@ -540,13 +541,13 @@ impl Operit1SnapshotImportManager {
             ModelConfigDefaults::DEFAULT_PROVIDER_ID.to_string(),
         )?;
 
-        let modelConfigManager = ModelConfigManager::default();
+        let modelConfigManager = ModelConfigManager::withStorage(self.storageHost.clone());
         modelConfigManager
             .replaceDefaultProviderProfile(provider.clone())
             .map_err(|error| error.to_string())?;
 
         let functionalConfigManager =
-            FunctionalConfigManager::default();
+            FunctionalConfigManager::withStorage(self.storageHost.clone());
         functionalConfigManager
             .setModelForFunction(
                 FunctionType::CHAT,
@@ -622,7 +623,7 @@ impl Operit1SnapshotImportManager {
                         operit_util::RuntimeStorageLayout::CURRENT_CHAT_ID_PREFERENCES_PATH,
                     )).clone()
                 }
-                _ => PreferencesDataStore::new(filePath),
+                _ => PreferencesDataStore::newWithStoragePath(self.storageHost.clone(), filePath),
             };
             for (key, value) in preferences
                 .iter()

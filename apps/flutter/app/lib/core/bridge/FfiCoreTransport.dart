@@ -46,6 +46,7 @@ class FfiCoreTransport implements CoreByteTransport {
 
   static final FfiCoreTransport instance = FfiCoreTransport();
   Future<_FfiConnection>? _opening;
+  _FfiConnection? _attached;
   bool _closed = false;
 
   /// Shares one live connection and opens a new one after a failed session closes.
@@ -70,10 +71,15 @@ class FfiCoreTransport implements CoreByteTransport {
       'operit/runtime',
     ).invokeMethod<String>('connectCoreFfi');
     if (encoded == null) throw StateError('Host returned no FFI descriptor');
-    return _FfiConnection(
+    final connection = _FfiConnection(
       jsonDecode(encoded) as Map<String, dynamic>,
-      onClosed: () => _opening = null,
+      onClosed: () {
+        _opening = null;
+        _attached = null;
+      },
     );
+    _attached = connection;
+    return connection;
   }
 
   /// Dispatches directly through the function table after host initialization.
@@ -81,7 +87,16 @@ class FfiCoreTransport implements CoreByteTransport {
   Future<Uint8List> request(
     CoreTransportOperation operation,
     CoreLinkMessage payload,
-  ) async => (await _connection()).request(operation, payload);
+  ) {
+    if (_closed) {
+      return Future.error(StateError('Core FFI transport is closed'));
+    }
+    final connection = _attached;
+    if (connection != null) return connection.request(operation, payload);
+    return _connection().then(
+      (connection) => connection.request(operation, payload),
+    );
+  }
 
   /// Places ordinary bytes in host-owned immutable storage for constant-cost reuse.
   Future<Uint8List> shareBytes(Uint8List bytes) async =>

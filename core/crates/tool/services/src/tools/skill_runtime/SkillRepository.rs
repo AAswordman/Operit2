@@ -31,9 +31,13 @@ impl SkillRepository {
     #[allow(non_snake_case)]
     pub fn getInstance(context: &HostManager, runtimeSupport: Arc<dyn ToolRuntimeSupport>) -> Self {
         let filesystem = Arc::new(context.vfs().expect("Plugin installation requires VFS"));
+        let storageHost = context
+            .runtimeStorageHost
+            .clone()
+            .expect("Skill installation requires the runtime storage host");
         Self {
             context: context.clone(),
-            skillManager: SkillManager::fromDefaultPaths(filesystem.clone()),
+            skillManager: SkillManager::fromDefaultPaths(filesystem.clone(), storageHost),
             filesystem,
             runtimeSupport,
         }

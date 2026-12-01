@@ -99,9 +99,11 @@ async fn pending_xml_plugin_releases_chat_holder() {
     hosts.httpHost = Some(Arc::new(NoNetworkHttpHost));
     hosts.hostRuntimeTaskSchedulerHost = Some(Arc::new(NativeHostRuntimeTaskSchedulerHost::new()));
     let application = OperitApplication::newWithContext(hosts.clone());
-    operit_runtime::plugins::toolpkg::ToolPkgPromptHookBridge::ToolPkgPromptHookBridge::register(
-        ToolPkgBridgeRuntime::new(application.aiToolHandler(), hosts.clone()),
-    );
+    let promptHookLists =
+        operit_runtime::plugins::toolpkg::ToolPkgPromptHookBridge::ToolPkgPromptHookBridge::register(
+            &application.providerRuntimeContext.prompt_hooks(),
+            ToolPkgBridgeRuntime::new(application.aiToolHandler(), hosts.clone()),
+        );
     ToolPkgXmlRenderBridge::register(ToolPkgBridgeRuntime::new(
         application.aiToolHandler(),
         hosts,
@@ -162,8 +164,8 @@ async fn pending_xml_plugin_releases_chat_holder() {
         .iter()
         .any(|runtime| runtime.packageName == "test.slow_xml"
             && !runtime.xmlRenderPlugins.is_empty()));
-    ToolPkgXmlRenderBridge::syncToolPkgRegistrations(&runtimes);
-    operit_runtime::plugins::toolpkg::ToolPkgPromptHookBridge::ToolPkgPromptHookBridge::syncToolPkgRegistrations(&runtimes);
+    ToolPkgXmlRenderBridge::syncToolPkgRegistrations(&application.aiToolHandler(), &runtimes);
+    operit_runtime::plugins::toolpkg::ToolPkgPromptHookBridge::ToolPkgPromptHookBridge::syncToolPkgRegistrations(&promptHookLists, &runtimes);
 
     let proxy = LocalCoreProxy::new(application);
     let target = LocalCoreProxy::generatedTargetForSchema("chatRuntimeHolderMain").unwrap();

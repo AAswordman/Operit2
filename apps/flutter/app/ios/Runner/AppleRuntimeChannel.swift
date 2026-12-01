@@ -110,6 +110,8 @@ final class AppleRuntimeChannel: NSObject, UIDocumentInteractionControllerDelega
       runRuntime(result: result) { handle in
         self.takeString(operit_flutter_bridge_ffi_connect(handle))
       }
+    case "switchRuntimeIdentity":
+      result("{\"ok\":true,\"restartRequired\":true}")
     case "restartApplication":
       restartApplication(result: result)
     case "localRuntimeStorageDefaults":

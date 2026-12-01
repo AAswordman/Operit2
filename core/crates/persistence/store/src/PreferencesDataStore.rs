@@ -2419,6 +2419,8 @@ impl CoreNodeSecretStore {
     }
 
     /// Opens plaintext node-local secrets through the default runtime storage host.
+    ///
+    /// Process-default entry: resolves the ambient runtime storage host installed by `OperitApplication::newWithContext`. Callers that hold an explicit host must use the explicit constructor.
     pub fn new(path: PathBuf) -> Self {
         let storageHost = defaultRuntimeStorageHost();
         let storagePath = runtimeStoragePath(&path);
@@ -2955,8 +2957,20 @@ impl PreferencesDataStore {
         Self::newSpaceWithResolvedPath(storageHost, path, storagePath, false)
     }
 
+    /// Creates a preferences store over the explicitly supplied runtime storage
+    /// host at one physical runtime path.
+    pub fn newWithStoragePath(
+        storageHost: Arc<dyn RuntimeStorageHost>,
+        path: PathBuf,
+    ) -> Self {
+        let storagePath = runtimeStoragePath(&path);
+        Self::newSpaceWithResolvedPath(storageHost, path, storagePath, false)
+    }
+
     #[allow(non_snake_case)]
     /// Creates an encrypted Space preferences store backed by the default runtime storage host.
+    ///
+    /// Process-default entry: resolves the ambient runtime storage host installed by `OperitApplication::newWithContext`. Callers that hold an explicit host must use the explicit constructor.
     pub fn newEncrypted(path: PathBuf) -> Self {
         let storageHost = defaultRuntimeStorageHost();
         let storagePath = runtimeStoragePath(&path);

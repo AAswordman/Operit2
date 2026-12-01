@@ -391,6 +391,15 @@ impl ToolPkgProviderAuthService {
             .lock()
             .expect("ToolPkg provider auth shared service poisoned");
         *shared = Some(service.clone());
+        sharedServices().lock().expect("Provider runtime registry poisoned")
+            .insert(storageKey(&service.storage), service.clone());
+    }
+
+    /// Resolves authorization strictly from the requesting runtime's storage identity.
+    pub(crate) fn sharedFor(storage: &Arc<dyn RuntimeStorageHost>) -> Result<Self, String> {
+        sharedServices().lock().expect("Provider runtime registry poisoned")
+            .get(&storageKey(storage)).cloned()
+            .ok_or_else(|| "Provider authorization is not initialized for this runtime".into())
     }
 
     /// Returns the application's published service.
@@ -1177,4 +1186,15 @@ fn parseAuthorizedResult(value: &Value) -> Result<AuthorizedResult, String> {
         accountLabel,
         pluginData,
     })
+}
+
+/// Keys registered runtime authorization by its canonical storage host allocation.
+fn storageKey(storage: &Arc<dyn RuntimeStorageHost>) -> usize {
+    Arc::as_ptr(storage) as *const () as usize
+}
+
+/// Holds the explicitly published authorization service for each runtime.
+fn sharedServices() -> &'static Mutex<BTreeMap<usize, ToolPkgProviderAuthService>> {
+    static SERVICES: OnceLock<Mutex<BTreeMap<usize, ToolPkgProviderAuthService>>> = OnceLock::new();
+    SERVICES.get_or_init(Default::default)
 }

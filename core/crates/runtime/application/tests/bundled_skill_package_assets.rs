@@ -96,13 +96,14 @@ fn lightweight_skill_install_and_update_preserve_settings_and_installed_plugins(
     use std::sync::Arc;
 
     let paths = runtime_paths().clone();
+    let storage = operit_store::RuntimeStorageHost::defaultRuntimeStorageHost();
     let host = operit_host_api::HostManager::HostManager::withFileSystemHost(Arc::new(
         PosixFileSystemHost::new(),
     ))
-    .withRuntimeStorageHost(operit_store::RuntimeStorageHost::defaultRuntimeStorageHost());
+    .withRuntimeStorageHost(storage.clone());
     let filesystem = Arc::new(host.vfs().unwrap());
     let support = asset_runtime();
-    let manager = SkillManager::new(paths, filesystem.clone());
+    let manager = SkillManager::new(paths, filesystem.clone(), storage);
     assert_eq!(
         support.builtinSkillNames(),
         &["PackageBuilder", "multi-node-collaboration"]

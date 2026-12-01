@@ -100,14 +100,14 @@ pub(crate) async fn execute_owned_link_command(context: &LinkCommandContext, arg
                 emit_cli_json(serde_json::to_value(pending).map_err(|error| error.to_string())?);
             }
             Some("pair-code") if args.len() == 2 => {
-                let peer = Box::pin(context.accessServices().startPairingFromCode(args[1].clone())).await?;
+                let peer = Box::pin(context.accessServices().startPairingFromCode(args[1].clone())).await.map_err(|error| error.to_string())?;
                 emit_cli_json(serde_json::to_value(peer).map_err(|error| error.to_string())?);
             }
             Some("pair-finish") if args.len() == 3 => {
-                let peer = Box::pin(context.accessServices().finishPairing(args[1].clone(), args[2].clone())).await?;
+                let peer = Box::pin(context.accessServices().finishPairing(args[1].clone(), args[2].clone())).await.map_err(|error| error.to_string())?;
                 emit_cli_json(serde_json::to_value(peer).map_err(|error| error.to_string())?);
             }
-            Some("pair-cancel") if args.len() == 2 => context.accessServices().cancelPairing(args[1].clone()).await?,
+            Some("pair-cancel") if args.len() == 2 => context.accessServices().cancelPairing(args[1].clone()).await.map_err(|error| error.to_string())?,
             _ => return Err("This link command cannot run through the owner control channel".into()),
         }
         Ok(LINK_OUTPUT.with(|output| std::mem::take(&mut output.borrow_mut().1)))
@@ -261,7 +261,7 @@ async fn run_link_pair(args: &[String]) -> Result<(), String> {
     let result = async {
         let service = application.accessServices();
         if let Some(code) = args.first().filter(|value| value.trim().starts_with("operit://")) {
-            let peer = service.startPairingFromCode(code.clone()).await?;
+            let peer = service.startPairingFromCode(code.clone()).await.map_err(|error| error.to_string())?;
             println!("Paired with {}. Use link space join to request membership.", peer.displayName);
             return Ok(());
         }
@@ -269,7 +269,7 @@ async fn run_link_pair(args: &[String]) -> Result<(), String> {
         eprintln!("Pairing with {}. Read the six-digit code on the receiving device (CLI: link prompts).", pending.displayName);
         let confirmation = async {
             let code = read_link_input("Pairing code (empty to cancel): ").await?;
-            service.finishPairing(pending.pairingId.clone(), code).await
+            service.finishPairing(pending.pairingId.clone(), code).await.map_err(|error| error.to_string())
         }.await;
         match confirmation {
             Ok(peer) => {
@@ -305,7 +305,7 @@ async fn run_link_qr_inner(application: &LinkCommandContext, args: &[String]) ->
         listenerArgs.insert(0, "http".into());
     }
     let duration = start_node_listener(application, &listenerArgs).await?;
-    print_connection_qr(&application.accessServices().peerConnectionCode().await?)?;
+    print_connection_qr(&application.accessServices().peerConnectionCode().await.map_err(|error| error.to_string())?)?;
     if !cli_json_mode() {
         eprintln!("Keep this command running while connecting. Press Ctrl-C to stop.");
         eprintln!("The pairing code will appear here when the other device connects.");
@@ -531,7 +531,7 @@ async fn run_link_session_inner(application: &LinkCommandContext, args: &[String
         io::stdout().flush().map_err(|e| e.to_string())?;
     }
     if let Some(pending) = pendingPairing {
-        application.accessServices().cancelPairing(pending.pairingId).await?;
+        application.accessServices().cancelPairing(pending.pairingId).await.map_err(|error| error.to_string())?;
     }
     application.accessServices().stopListening().await?;
     if cli_json_mode() { emit_cli_json(serde_json::json!({"stopped": true})); }
@@ -542,10 +542,10 @@ async fn execute_link_session_command(application: &LinkCommandContext, args: &[
     pendingPairing: &mut Option<operit_node_runtime::NodeServices::PendingPairing>) -> Result<(), String> {
     match args.first().map(String::as_str) {
         Some("qr") if args.len() == 1 => {
-            print_connection_qr(&application.accessServices().peerConnectionCode().await?)
+            print_connection_qr(&application.accessServices().peerConnectionCode().await.map_err(|error| error.to_string())?)
         }
         Some("pair") if args.len() == 2 && args[1].trim().starts_with("operit://") => {
-            let peer = application.accessServices().startPairingFromCode(args[1].clone()).await?;
+            let peer = application.accessServices().startPairingFromCode(args[1].clone()).await.map_err(|error| error.to_string())?;
             if cli_json_mode() { emit_cli_json(serde_json::to_value(peer).map_err(|error| error.to_string())?); }
             else { println!("Paired with {}", peer.displayName); }
             Ok(())
@@ -560,7 +560,7 @@ async fn execute_link_session_command(application: &LinkCommandContext, args: &[
         }
         Some("confirm") if args.len() == 2 => {
             let pending = pendingPairing.as_ref().ok_or("No pairing waiting. Use pair first.")?;
-            let peer = application.accessServices().finishPairing(pending.pairingId.clone(), args[1].clone()).await?;
+            let peer = application.accessServices().finishPairing(pending.pairingId.clone(), args[1].clone()).await.map_err(|error| error.to_string())?;
             *pendingPairing = None;
             if cli_json_mode() { emit_cli_json(serde_json::to_value(peer).map_err(|error| error.to_string())?); }
             else { println!("Paired with {}", peer.displayName); }
@@ -568,7 +568,7 @@ async fn execute_link_session_command(application: &LinkCommandContext, args: &[
         }
         Some("pair-cancel") if args.len() == 1 => {
             let pending = pendingPairing.as_ref().ok_or("No pairing waiting")?;
-            application.accessServices().cancelPairing(pending.pairingId.clone()).await?;
+            application.accessServices().cancelPairing(pending.pairingId.clone()).await.map_err(|error| error.to_string())?;
             *pendingPairing = None;
             if cli_json_mode() { emit_cli_json(serde_json::json!({"cancelled": true})); }
             else { println!("Pairing cancelled"); }

@@ -40,7 +40,7 @@ impl Operit1SnapshotImportManager {
         let provider = providers.iter().find(|provider| provider.id == chat.providerId)
             .ok_or("Operit1 chat provider is missing")?;
         let content = serde_json::to_string(&providers).map_err(|error| error.to_string())?;
-        let manager = ModelConfigManager::default();
+        let manager = ModelConfigManager::withStorage(self.storageHost.clone());
         manager.importAllProvidersFromBackupContent(&content)?;
         let importedProvider = manager.getProviderProfile(&provider.id)
             .map_err(|error| error.to_string())?;
@@ -49,7 +49,7 @@ impl Operit1SnapshotImportManager {
             chat.modelId.clone(),
             providers.iter().map(|provider| provider.models.len() as i32).sum(),
         );
-        FunctionalConfigManager::default()
+        FunctionalConfigManager::withStorage(self.storageHost.clone())
             .saveFunctionModelBinding(bindings).map_err(|error| error.to_string())?;
         Ok(result)
     }

@@ -11,7 +11,9 @@ use crate::plugins::toolpkg::ToolPkgPreHookTimeout::ToolPkgPreHookTimeout;
 use operit_plugin_sdk::toolpkg::ToolPkgCommonPluginConstants::TOOLPKG_EVENT_CHAT_INPUT;
 use operit_plugin_sdk::toolpkg::ToolPkgHooks::ToolPkgChatInputHookRegistration;
 
-static CHAT_INPUT_RUNTIME: OnceLock<ToolPkgBridgeRuntime> = OnceLock::new();
+/// Owner-keyed runtimes so a second runtime in one process dispatches only its own hooks.
+static CHAT_INPUT_RUNTIMES: OnceLock<std::sync::Mutex<std::collections::HashMap<usize, ToolPkgBridgeRuntime>>> =
+    OnceLock::new();
 
 pub const CHAT_INPUT_EVENT_INPUT_CHANGED: &str = "input_changed";
 pub const CHAT_INPUT_EVENT_SUBMIT_REQUESTED: &str = "submit_requested";
@@ -59,7 +61,12 @@ pub struct ToolPkgChatInputHookBridge;
 impl ToolPkgChatInputHookBridge {
     /// Registers chat input hooks for one application runtime.
     pub fn register(runtime: ToolPkgBridgeRuntime) {
-        CHAT_INPUT_RUNTIME.get_or_init(|| runtime.clone());
+        let key = runtime.tool_handler().registryKey();
+        CHAT_INPUT_RUNTIMES
+            .get_or_init(Default::default)
+            .lock()
+            .expect("chat input runtime mutex poisoned")
+            .insert(key, runtime);
     }
 
     /// Executes submit handlers strictly; invocation, timeout and invalid-result errors never authorize sending.
@@ -81,7 +88,7 @@ impl ToolPkgChatInputHookBridge {
         }
         let budget = match context.eventName.as_str() {
             CHAT_INPUT_EVENT_SUBMIT_REQUESTED => {
-                let seconds = ApiPreferences::getInstance()
+                let seconds = ApiPreferences::withStorage(manager.storageHost())
                     .getToolPkgPreHookTimeoutSeconds()
                     .map_err(|error| {
                         format!("Chat input timeout preference read failed: {error}")
@@ -129,14 +136,20 @@ impl ToolPkgChatInputHookBridge {
         Ok(finalDecision)
     }
 
-    /// Requires the process-owned runtime instead of treating an unregistered submit bridge as approval.
+    /// Requires this runtime's registered bridge instead of treating an unregistered submit as approval.
     #[allow(non_snake_case)]
     pub async fn dispatchRegisteredChatInputHooks(
+        handler: &operit_tools::tools::AIToolHandler::AIToolHandler,
         context: ChatInputHookContext,
     ) -> Result<Option<ChatInputHookResult>, String> {
-        let runtime = CHAT_INPUT_RUNTIME.get()
+        let runtime = CHAT_INPUT_RUNTIMES
+            .get_or_init(Default::default)
+            .lock()
+            .expect("chat input runtime mutex poisoned")
+            .get(&handler.registryKey())
+            .cloned()
             .ok_or_else(|| "Chat input hook runtime is not registered".to_string())?;
-        Self::dispatchChatInputHooks(runtime, context).await
+        Self::dispatchChatInputHooks(&runtime, context).await
     }
 
 }

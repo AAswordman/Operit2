@@ -12,6 +12,8 @@ pub(super) struct PackageRegistryScanner {
     pub(super) externalPackageScanCache: Arc<BTreeMap<String, ExternalPackageScanCacheEntry>>,
     pub(super) builtInPackageScanCache: Arc<BTreeMap<String, ExternalPackageScanCacheEntry>>,
     pub(super) runtimes: ToolPkgManager,
+    /// Extension store bound to the runtime that owns this scan.
+    pub(super) extensionStore: operit_store::ExtensionStore::ExtensionStore,
 }
 
 /// Contains only declarations and ownership records ready to publish to the existing manager.
@@ -34,7 +36,7 @@ impl PackageRegistryScanner {
             AppLogger::trace("PackageLoadTiming", &format!("source=registry stage={stage} elapsedMs={}", now.saturating_sub(last)));
             last = clock.monotonicTimeMillis().expect("Registry scanning requires the Host clock");
         };
-        let activation = PackageScanActivation::read()?;
+        let activation = PackageScanActivation::read(&self.extensionStore)?;
         phase("activation_read");
         let assets = self.scanBuiltInPackageAssets(&activation).await;
         phase("builtin_scan");
@@ -71,7 +73,7 @@ impl PackageRegistryScanner {
             };
             let packageName = RuntimePackageManager::packageNameFromScanResult(&result);
             let selected = match packageName.as_deref() {
-                Some(name) => activation.acceptsBuiltin(name),
+                Some(name) => activation.acceptsBuiltin(name, &self.extensionStore),
                 None => Ok(true),
             };
             match selected {
@@ -264,7 +266,7 @@ impl PackageRegistryScanner {
                 return Err("ToolPkg installation scope differs from its manifest".into());
             }
             result.registrationEnabled = activation.isEnabled(&package)
-                && (!isBuiltIn || activation.acceptsBuiltin(&package.name)?);
+                && (!isBuiltIn || activation.acceptsBuiltin(&package.name, &self.extensionStore)?);
             if !result.registrationEnabled {
                 return ToolPkgArchiveParser::readToolPkgCatalog(
                     bytes, sourceType.clone(), sourcePath, isBuiltIn,
@@ -426,7 +428,7 @@ impl PackageRegistryScanner {
                 scope.as_str()
             ));
         }
-        let store = ExtensionStore::default();
+        let store = self.extensionStore.clone();
         let mut settings = serde_json::json!({
             "builtin": builtin, "members": members, "enabledNames": [], "disabledNames": [],
             "subpackageStates": {}, "order": 0,
@@ -470,7 +472,7 @@ impl PackageRegistryScanner {
                 if let Some(container) = container {
                     members.extend(container.subpackages.iter().map(|child| child.packageName.clone()));
                 }
-                let store = ExtensionStore::default();
+                let store = self.extensionStore.clone();
                 let requiredScope = snapshot
                     .toolPkgContainers
                     .get(name)

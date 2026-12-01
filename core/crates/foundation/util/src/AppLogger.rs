@@ -269,6 +269,26 @@ impl AppLogger {
             .console_max_verbose_level
     }
 
+    /// Installs runtime and ToolPkg log files only when the process has none yet.
+    ///
+    /// Returns whether this call performed the binding. A process hosting several
+    /// application runtimes keeps the first identity's files instead of letting the
+    /// last-constructed runtime silently steal every other identity's logs.
+    pub fn install_log_files_if_absent(
+        file_system_host: Arc<VisualFileSystem>,
+        log_file: String,
+        package_log_file: String,
+    ) -> Result<bool, String> {
+        {
+            let guard = state().lock().expect("AppLogger mutex poisoned");
+            if guard.log_file.is_some() || guard.package_log_file.is_some() {
+                return Ok(false);
+            }
+        }
+        Self::configure_log_files(file_system_host, log_file, package_log_file)?;
+        Ok(true)
+    }
+
     /// Configures runtime and ToolPkg logs through the supplied file-system host.
     /// Returns preparation failures and disables unprepared file sinks.
     pub fn configure_log_files(

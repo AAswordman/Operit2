@@ -1,0 +1,37 @@
+   Compiling operit-tools v2.0.0-preview.17 (/home/aaswordsman/builds/pr599-runtime-gateway/core/crates/tool/services)
+   Compiling operit-runtime v2.0.0-preview.48 (/home/aaswordsman/builds/pr599-runtime-gateway/core/crates/runtime/application)
+warning: operit-proxy-local@0.1.0: Host platform boundary audit found 1 native-source violation(s); Wasm builds reject these APIs.
+   Compiling operit-providers v2.0.0-preview.17 (/home/aaswordsman/builds/pr599-runtime-gateway/core/crates/provider/services)
+   Compiling operit-command-core v0.1.0 (/home/aaswordsman/builds/pr599-runtime-gateway/core/crates/command/core)
+   Compiling operit-node-runtime v0.1.0 (/home/aaswordsman/builds/pr599-runtime-gateway/core/crates/node/runtime)
+   Compiling operit-proxy-local v0.1.0 (/home/aaswordsman/builds/pr599-runtime-gateway/core/crates/proxy/local)
+   Compiling operit-core-application v0.1.0 (/home/aaswordsman/builds/pr599-runtime-gateway/core/crates/application/core)
+   Compiling operit-cli v2.0.0-preview.48 (/home/aaswordsman/builds/pr599-runtime-gateway/apps/cli)
+    Finished `release` profile [optimized] target(s) in 3m 33s
+     Running unittests src/lib.rs (/home/aaswordsman/builds/operit2-cli-preview48-8bf401948/apps/cli/target/release/deps/operit_cli-66936adb643a0073)
+
+running 1 test
+attach succeeded after 1 attempts
+test gateway_bench::gateway_roundtrip_latency_bench ... gateway ready (pid 35721)
+raw uds echo, conn per message: total=181.905ms mean per 100=9.095ms
+raw uds echo, conn per message                 n=2000  min=   66.4 p50=   69.2 p90=  122.2 p99=  450.7 max= 1389.7 mean=   91.0 (µs)
+raw uds echo, persistent conn: total=31.811ms mean per 100=1.591ms
+raw uds echo, persistent conn                  n=2000  min=   14.8 p50=   15.0 p90=   15.2 p99=   33.5 max=  617.6 mean=   15.9 (µs)
+gateway ping (fresh conn each): total=413.562ms mean per 100=41.356ms
+gateway ping (fresh conn each)                 n=1000  min=  240.6 p50=  369.1 p90=  474.9 p99=  676.1 max=29952.6 mean=  413.6 (µs)
+sanity: ai permission mode = WorkspaceWrite
+Link Call getAiPermissionMode: total=161.679ms mean per 100=32.336ms
+Link Call getAiPermissionMode                  n=500   min=  222.9 p50=  310.7 p90=  400.3 p99=  489.2 max=  581.1 mean=  323.4 (µs)
+Link Watch snapshot chatHistoriesFlow: total=94.892ms mean per 100=31.631ms
+Link Watch snapshot chatHistoriesFlow          n=300   min=  219.7 p50=  304.7 p90=  390.9 p99=  529.9 max=  751.4 mean=  316.3 (µs)
+100 concurrent Link permission calls (total): total=22.232ms mean per 100=222.322ms
+100 concurrent Link permission calls (total)   n=10    min= 1830.0 p50= 2238.0 p90= 2837.8 p99= 2837.8 max= 2837.8 mean= 2223.2 (µs)
+100 concurrent Link history snapshots (total): total=18.922ms mean per 100=189.218ms
+100 concurrent Link history snapshots (total)  n=10    min= 1609.2 p50= 1861.6 p90= 2341.8 p99= 2341.8 max= 2341.8 mean= 1892.2 (µs)
+run command 'plugin commands': total=206.703ms mean per 100=103.352ms
+run command 'plugin commands'                  n=200   min=  818.9 p50= 1004.4 p90= 1199.6 p99= 1669.6 max= 3141.6 mean= 1033.5 (µs)
+watch push: chat new -> event (includes database work): total=3376.195ms mean per 100=3376.195ms
+watch push: chat new -> event (includes database work) n=100   min=27090.9 p50=33342.2 p90=39963.5 p99=42614.4 max=42614.4 mean=33761.9 (µs)
+ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 157 filtered out; finished in 8.05s

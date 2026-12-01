@@ -186,6 +186,8 @@ pub struct HostManager {
     pub hostJavaScriptRuntimeHost: Option<Arc<dyn HostJavaScriptRuntimeHost>>,
     pub pluginSdkIpcHost: Option<Arc<dyn PluginSdkIpcHost>>,
     pub hostEnvironment: HostEnvironmentDescriptor,
+    /// Names the owner interaction namespace; embedded frontends use the process namespace.
+    pub ownerInteractionScope: String,
     pub coreCommandExecutor: Option<CoreCommandExecutor>,
 }
 
@@ -248,6 +250,7 @@ impl HostManager {
             hostJavaScriptRuntimeHost: None,
             pluginSdkIpcHost: None,
             hostEnvironment: HostEnvironmentDescriptor::android(),
+            ownerInteractionScope: String::new(),
             coreCommandExecutor: None,
         }
     }
@@ -294,6 +297,7 @@ impl HostManager {
             hostJavaScriptRuntimeHost: None,
             pluginSdkIpcHost: None,
             hostEnvironment,
+            ownerInteractionScope: String::new(),
             coreCommandExecutor: None,
         }
     }
@@ -343,6 +347,7 @@ impl HostManager {
             hostJavaScriptRuntimeHost: None,
             pluginSdkIpcHost: None,
             hostEnvironment,
+            ownerInteractionScope: String::new(),
             coreCommandExecutor: None,
         }
     }
@@ -393,6 +398,7 @@ impl HostManager {
             hostJavaScriptRuntimeHost: None,
             pluginSdkIpcHost: None,
             hostEnvironment,
+            ownerInteractionScope: String::new(),
             coreCommandExecutor: None,
         }
     }
@@ -454,6 +460,7 @@ impl HostManager {
             hostJavaScriptRuntimeHost: None,
             pluginSdkIpcHost: None,
             hostEnvironment,
+            ownerInteractionScope: String::new(),
             coreCommandExecutor: None,
         }
     }

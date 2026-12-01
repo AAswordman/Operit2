@@ -63,6 +63,11 @@ class MainFlutterWindow: NSWindow {
 
   /// Creates the Flutter engine while retaining the window after close.
   override func awakeFromNib() {
+    if CommandLine.arguments.dropFirst().first == "gateway" {
+      let root = Bundle.main.executableURL!.deletingLastPathComponent().path
+      let status = root.withCString { operit_desktop_cli_main($0) }
+      exit(status)
+    }
     #if OPERIT_DEBUG_VARIANT
       precondition(setenv("OPERIT_PLUGIN_SDK_INSTANCE", "debug", 1) == 0)
       precondition(setenv("OPERIT_DEBUG_VARIANT", "1", 1) == 0)

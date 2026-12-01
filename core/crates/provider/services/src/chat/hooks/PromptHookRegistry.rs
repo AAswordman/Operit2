@@ -1,5 +1,5 @@
 use std::collections::HashMap;
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::{Arc, Mutex};
 
 use serde_json::Value;
 
@@ -182,84 +182,67 @@ pub trait PromptEstimateFinalizeHook: Send + Sync {
     }
 }
 
-type PromptInputHookList = Mutex<Vec<Arc<dyn PromptInputHook>>>;
-type PromptHistoryHookList = Mutex<Vec<Arc<dyn PromptHistoryHook>>>;
-type PromptEstimateHistoryHookList = Mutex<Vec<Arc<dyn PromptEstimateHistoryHook>>>;
-type SystemPromptComposeHookList = Mutex<Vec<Arc<dyn SystemPromptComposeHook>>>;
-type ToolPromptComposeHookList = Mutex<Vec<Arc<dyn ToolPromptComposeHook>>>;
-type PromptFinalizeHookList = Mutex<Vec<Arc<dyn PromptFinalizeHook>>>;
-type PromptEstimateFinalizeHookList = Mutex<Vec<Arc<dyn PromptEstimateFinalizeHook>>>;
+/// Registry for the prompt pipeline hooks of one application runtime.
+///
+/// Every `OperitApplication` owns one registry (reached through `ProviderRuntimeContext`),
+/// so assembling a second runtime in the same process dispatches only its own bridges
+/// instead of letting the latest registration hijack the whole process.
+#[derive(Default)]
+pub struct PromptHookRegistry {
+    prompt_input_hooks: Mutex<Vec<Arc<dyn PromptInputHook>>>,
+    prompt_history_hooks: Mutex<Vec<Arc<dyn PromptHistoryHook>>>,
+    prompt_estimate_history_hooks: Mutex<Vec<Arc<dyn PromptEstimateHistoryHook>>>,
+    system_prompt_compose_hooks: Mutex<Vec<Arc<dyn SystemPromptComposeHook>>>,
+    tool_prompt_compose_hooks: Mutex<Vec<Arc<dyn ToolPromptComposeHook>>>,
+    prompt_finalize_hooks: Mutex<Vec<Arc<dyn PromptFinalizeHook>>>,
+    prompt_estimate_finalize_hooks: Mutex<Vec<Arc<dyn PromptEstimateFinalizeHook>>>,
+}
 
-static PROMPT_INPUT_HOOKS: OnceLock<PromptInputHookList> = OnceLock::new();
-static PROMPT_HISTORY_HOOKS: OnceLock<PromptHistoryHookList> = OnceLock::new();
-static PROMPT_ESTIMATE_HISTORY_HOOKS: OnceLock<PromptEstimateHistoryHookList> = OnceLock::new();
-static SYSTEM_PROMPT_COMPOSE_HOOKS: OnceLock<SystemPromptComposeHookList> = OnceLock::new();
-static TOOL_PROMPT_COMPOSE_HOOKS: OnceLock<ToolPromptComposeHookList> = OnceLock::new();
-static PROMPT_FINALIZE_HOOKS: OnceLock<PromptFinalizeHookList> = OnceLock::new();
-static PROMPT_ESTIMATE_FINALIZE_HOOKS: OnceLock<PromptEstimateFinalizeHookList> = OnceLock::new();
-
-/// Process-wide registry for prompt pipeline hooks.
-pub struct PromptHookRegistry;
 
 impl PromptHookRegistry {
+    /// Creates an empty prompt hook registry for one runtime.
+    pub fn new() -> Self {
+        Self::default()
+    }
+
     #[allow(non_snake_case)]
     /// Registers a prompt-input hook, replacing any hook with the same id.
-    pub fn registerPromptInputHook(hook: Arc<dyn PromptInputHook>) {
-        Self::unregisterPromptInputHook(hook.id());
-        PROMPT_INPUT_HOOKS
-            .get_or_init(|| Mutex::new(Vec::new()))
-            .lock()
-            .unwrap()
-            .push(hook);
+    pub fn registerPromptInputHook(&self, hook: Arc<dyn PromptInputHook>) {
+        self.unregisterPromptInputHook(hook.id());
+        self.prompt_input_hooks.lock().unwrap().push(hook);
     }
 
     #[allow(non_snake_case)]
     /// Unregisters a prompt-input hook by id.
-    pub fn unregisterPromptInputHook(hook_id: &str) {
-        remove_by_id(
-            PROMPT_INPUT_HOOKS.get_or_init(|| Mutex::new(Vec::new())),
-            hook_id,
-            |hook| hook.id(),
-        );
+    pub fn unregisterPromptInputHook(&self, hook_id: &str) {
+        remove_by_id(&self.prompt_input_hooks, hook_id, |hook| hook.id());
     }
 
     #[allow(non_snake_case)]
     /// Registers a prompt-history hook, replacing any hook with the same id.
-    pub fn registerPromptHistoryHook(hook: Arc<dyn PromptHistoryHook>) {
-        Self::unregisterPromptHistoryHook(hook.id());
-        PROMPT_HISTORY_HOOKS
-            .get_or_init(|| Mutex::new(Vec::new()))
-            .lock()
-            .unwrap()
-            .push(hook);
+    pub fn registerPromptHistoryHook(&self, hook: Arc<dyn PromptHistoryHook>) {
+        self.unregisterPromptHistoryHook(hook.id());
+        self.prompt_history_hooks.lock().unwrap().push(hook);
     }
 
     #[allow(non_snake_case)]
     /// Unregisters a prompt-history hook by id.
-    pub fn unregisterPromptHistoryHook(hook_id: &str) {
-        remove_by_id(
-            PROMPT_HISTORY_HOOKS.get_or_init(|| Mutex::new(Vec::new())),
-            hook_id,
-            |hook| hook.id(),
-        );
+    pub fn unregisterPromptHistoryHook(&self, hook_id: &str) {
+        remove_by_id(&self.prompt_history_hooks, hook_id, |hook| hook.id());
     }
 
     #[allow(non_snake_case)]
     /// Registers an estimate-history hook, replacing any hook with the same id.
-    pub fn registerPromptEstimateHistoryHook(hook: Arc<dyn PromptEstimateHistoryHook>) {
-        Self::unregisterPromptEstimateHistoryHook(hook.id());
-        PROMPT_ESTIMATE_HISTORY_HOOKS
-            .get_or_init(|| Mutex::new(Vec::new()))
-            .lock()
-            .unwrap()
-            .push(hook);
+    pub fn registerPromptEstimateHistoryHook(&self, hook: Arc<dyn PromptEstimateHistoryHook>) {
+        self.unregisterPromptEstimateHistoryHook(hook.id());
+        self.prompt_estimate_history_hooks.lock().unwrap().push(hook);
     }
 
     #[allow(non_snake_case)]
     /// Unregisters an estimate-history hook by id.
-    pub fn unregisterPromptEstimateHistoryHook(hook_id: &str) {
+    pub fn unregisterPromptEstimateHistoryHook(&self, hook_id: &str) {
         remove_by_id(
-            PROMPT_ESTIMATE_HISTORY_HOOKS.get_or_init(|| Mutex::new(Vec::new())),
+            &self.prompt_estimate_history_hooks,
             hook_id,
             |hook| hook.id(),
         );
@@ -267,20 +250,16 @@ impl PromptHookRegistry {
 
     #[allow(non_snake_case)]
     /// Registers a system-prompt compose hook, replacing any hook with the same id.
-    pub fn registerSystemPromptComposeHook(hook: Arc<dyn SystemPromptComposeHook>) {
-        Self::unregisterSystemPromptComposeHook(hook.id());
-        SYSTEM_PROMPT_COMPOSE_HOOKS
-            .get_or_init(|| Mutex::new(Vec::new()))
-            .lock()
-            .unwrap()
-            .push(hook);
+    pub fn registerSystemPromptComposeHook(&self, hook: Arc<dyn SystemPromptComposeHook>) {
+        self.unregisterSystemPromptComposeHook(hook.id());
+        self.system_prompt_compose_hooks.lock().unwrap().push(hook);
     }
 
     #[allow(non_snake_case)]
     /// Unregisters a system-prompt compose hook by id.
-    pub fn unregisterSystemPromptComposeHook(hook_id: &str) {
+    pub fn unregisterSystemPromptComposeHook(&self, hook_id: &str) {
         remove_by_id(
-            SYSTEM_PROMPT_COMPOSE_HOOKS.get_or_init(|| Mutex::new(Vec::new())),
+            &self.system_prompt_compose_hooks,
             hook_id,
             |hook| hook.id(),
         );
@@ -288,62 +267,42 @@ impl PromptHookRegistry {
 
     #[allow(non_snake_case)]
     /// Registers a tool-prompt compose hook, replacing any hook with the same id.
-    pub fn registerToolPromptComposeHook(hook: Arc<dyn ToolPromptComposeHook>) {
-        Self::unregisterToolPromptComposeHook(hook.id());
-        TOOL_PROMPT_COMPOSE_HOOKS
-            .get_or_init(|| Mutex::new(Vec::new()))
-            .lock()
-            .unwrap()
-            .push(hook);
+    pub fn registerToolPromptComposeHook(&self, hook: Arc<dyn ToolPromptComposeHook>) {
+        self.unregisterToolPromptComposeHook(hook.id());
+        self.tool_prompt_compose_hooks.lock().unwrap().push(hook);
     }
 
     #[allow(non_snake_case)]
     /// Unregisters a tool-prompt compose hook by id.
-    pub fn unregisterToolPromptComposeHook(hook_id: &str) {
-        remove_by_id(
-            TOOL_PROMPT_COMPOSE_HOOKS.get_or_init(|| Mutex::new(Vec::new())),
-            hook_id,
-            |hook| hook.id(),
-        );
+    pub fn unregisterToolPromptComposeHook(&self, hook_id: &str) {
+        remove_by_id(&self.tool_prompt_compose_hooks, hook_id, |hook| hook.id());
     }
 
     #[allow(non_snake_case)]
     /// Registers a prompt-finalize hook, replacing any hook with the same id.
-    pub fn registerPromptFinalizeHook(hook: Arc<dyn PromptFinalizeHook>) {
-        Self::unregisterPromptFinalizeHook(hook.id());
-        PROMPT_FINALIZE_HOOKS
-            .get_or_init(|| Mutex::new(Vec::new()))
-            .lock()
-            .unwrap()
-            .push(hook);
+    pub fn registerPromptFinalizeHook(&self, hook: Arc<dyn PromptFinalizeHook>) {
+        self.unregisterPromptFinalizeHook(hook.id());
+        self.prompt_finalize_hooks.lock().unwrap().push(hook);
     }
 
     #[allow(non_snake_case)]
     /// Unregisters a prompt-finalize hook by id.
-    pub fn unregisterPromptFinalizeHook(hook_id: &str) {
-        remove_by_id(
-            PROMPT_FINALIZE_HOOKS.get_or_init(|| Mutex::new(Vec::new())),
-            hook_id,
-            |hook| hook.id(),
-        );
+    pub fn unregisterPromptFinalizeHook(&self, hook_id: &str) {
+        remove_by_id(&self.prompt_finalize_hooks, hook_id, |hook| hook.id());
     }
 
     #[allow(non_snake_case)]
     /// Registers an estimate-finalize hook, replacing any hook with the same id.
-    pub fn registerPromptEstimateFinalizeHook(hook: Arc<dyn PromptEstimateFinalizeHook>) {
-        Self::unregisterPromptEstimateFinalizeHook(hook.id());
-        PROMPT_ESTIMATE_FINALIZE_HOOKS
-            .get_or_init(|| Mutex::new(Vec::new()))
-            .lock()
-            .unwrap()
-            .push(hook);
+    pub fn registerPromptEstimateFinalizeHook(&self, hook: Arc<dyn PromptEstimateFinalizeHook>) {
+        self.unregisterPromptEstimateFinalizeHook(hook.id());
+        self.prompt_estimate_finalize_hooks.lock().unwrap().push(hook);
     }
 
     #[allow(non_snake_case)]
     /// Unregisters an estimate-finalize hook by id.
-    pub fn unregisterPromptEstimateFinalizeHook(hook_id: &str) {
+    pub fn unregisterPromptEstimateFinalizeHook(&self, hook_id: &str) {
         remove_by_id(
-            PROMPT_ESTIMATE_FINALIZE_HOOKS.get_or_init(|| Mutex::new(Vec::new())),
+            &self.prompt_estimate_finalize_hooks,
             hook_id,
             |hook| hook.id(),
         );
@@ -352,11 +311,12 @@ impl PromptHookRegistry {
     #[allow(non_snake_case)]
     /// Dispatches prompt-input hooks in registration order.
     pub async fn dispatchPromptInputHooks(
+        &self,
         initial_context: PromptHookContext,
     ) -> Result<PromptHookContext, String> {
         dispatch(
             initial_context,
-            PROMPT_INPUT_HOOKS.get_or_init(|| Mutex::new(Vec::new())),
+            &self.prompt_input_hooks,
             |hook, context| hook.on_event_async(context),
         )
         .await
@@ -365,11 +325,12 @@ impl PromptHookRegistry {
     #[allow(non_snake_case)]
     /// Dispatches prompt-history hooks in registration order.
     pub async fn dispatchPromptHistoryHooks(
+        &self,
         initial_context: PromptHookContext,
     ) -> Result<PromptHookContext, String> {
         dispatch(
             initial_context,
-            PROMPT_HISTORY_HOOKS.get_or_init(|| Mutex::new(Vec::new())),
+            &self.prompt_history_hooks,
             |hook, context| hook.on_event_async(context),
         )
         .await
@@ -378,11 +339,12 @@ impl PromptHookRegistry {
     #[allow(non_snake_case)]
     /// Dispatches estimate-history hooks in registration order.
     pub async fn dispatchPromptEstimateHistoryHooks(
+        &self,
         initial_context: PromptHookContext,
     ) -> Result<PromptHookContext, String> {
         dispatch(
             initial_context,
-            PROMPT_ESTIMATE_HISTORY_HOOKS.get_or_init(|| Mutex::new(Vec::new())),
+            &self.prompt_estimate_history_hooks,
             |hook, context| hook.on_event_async(context),
         )
         .await
@@ -391,11 +353,12 @@ impl PromptHookRegistry {
     #[allow(non_snake_case)]
     /// Dispatches system-prompt compose hooks in registration order.
     pub async fn dispatchSystemPromptComposeHooks(
+        &self,
         initial_context: PromptHookContext,
     ) -> Result<PromptHookContext, String> {
         dispatch(
             initial_context,
-            SYSTEM_PROMPT_COMPOSE_HOOKS.get_or_init(|| Mutex::new(Vec::new())),
+            &self.system_prompt_compose_hooks,
             |hook, context| hook.on_event_async(context),
         )
         .await
@@ -404,10 +367,11 @@ impl PromptHookRegistry {
     #[allow(non_snake_case)]
     /// Dispatches tool-prompt compose hooks in registration order.
     pub async fn dispatchToolPromptComposeHooks(
+        &self,
         initial_context: PromptHookContext,
     ) -> Result<PromptHookContext, String> {
-        let snapshot = TOOL_PROMPT_COMPOSE_HOOKS
-            .get_or_init(|| Mutex::new(Vec::new()))
+        let snapshot = self
+            .tool_prompt_compose_hooks
             .lock()
             .map_err(|error| error.to_string())?
             .clone();
@@ -423,11 +387,12 @@ impl PromptHookRegistry {
     #[allow(non_snake_case)]
     /// Dispatches prompt-finalize hooks in registration order.
     pub async fn dispatchPromptFinalizeHooks(
+        &self,
         initial_context: PromptHookContext,
     ) -> Result<PromptHookContext, String> {
         dispatch(
             initial_context,
-            PROMPT_FINALIZE_HOOKS.get_or_init(|| Mutex::new(Vec::new())),
+            &self.prompt_finalize_hooks,
             |hook, context| hook.on_event_async(context),
         )
         .await
@@ -436,11 +401,12 @@ impl PromptHookRegistry {
     #[allow(non_snake_case)]
     /// Dispatches estimate-finalize hooks in registration order.
     pub async fn dispatchPromptEstimateFinalizeHooks(
+        &self,
         initial_context: PromptHookContext,
     ) -> Result<PromptHookContext, String> {
         dispatch(
             initial_context,
-            PROMPT_ESTIMATE_FINALIZE_HOOKS.get_or_init(|| Mutex::new(Vec::new())),
+            &self.prompt_estimate_finalize_hooks,
             |hook, context| hook.on_event_async(context),
         )
         .await

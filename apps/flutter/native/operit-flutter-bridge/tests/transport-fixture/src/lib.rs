@@ -31,6 +31,10 @@ impl CoreCallTask {
 }
 
 impl OperitFlutterBridge {
+    /// Captures the scripted source before work enters the production FFI mailbox.
+    fn dispatchClient(&self) -> Arc<dyn CoreLinkSharedClient + Send + Sync> {
+        self.localCore.clone()
+    }
     /// Prepares an owned call while leaving scheduling and delivery to production code.
     fn prepareCall(&self, request: CoreCallRequest) -> CoreCallTask {
         CoreCallTask {

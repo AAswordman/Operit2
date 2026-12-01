@@ -48,8 +48,8 @@ use operit_store::RuntimeFileSyncStore::{
 };
 use operit_plugin_theme::ThemeValidationReceipt;
 use operit_store::RuntimeStorageHost::{
-    defaultRuntimeStorageHost, setDefaultHostSecretStore, setDefaultRuntimeSqliteHost,
-    setDefaultRuntimeStorageHost,
+    defaultRuntimeStorageHost, installDefaultHostSecretStoreIfAbsent,
+    installDefaultRuntimeSqliteHostIfAbsent, installDefaultRuntimeStorageHostIfAbsent,
 };
 use operit_store::RuntimeStorePaths::RuntimeStorePaths;
 use operit_store::SyncOperationStore::{
@@ -107,6 +107,10 @@ use operit_util::OperitPaths;
 static HOST_MANAGER: OnceLock<Mutex<Option<HostManager>>> = OnceLock::new();
 
 /// Gives marketplace clients the access token of the saved GitHub login.
+///
+/// Installed as the process-wide token source; it reads through the ambient runtime storage
+/// host registered by `OperitApplication::newWithContext`. Owner-keying this global is part
+/// of the stateful-singleton registry pass.
 struct GitHubLoginTokenSource;
 
 impl GitHubTokenSource for GitHubLoginTokenSource {
@@ -150,17 +154,38 @@ impl OperitApplication {
         }
         if let Some(runtimeStorageHost) = hostManager.runtimeStorageHost.clone() {
             let filesystem = Arc::new(hostManager.vfs().expect("Runtime VFS must be configured for logging"));
-            AppLogger::configure_log_files(
+            if !AppLogger::install_log_files_if_absent(
                 filesystem,
                 "/operitapp/data/logs/operit.log".into(),
                 "/operitapp/data/logs/toolpkg.log".into(),
-            ).expect("Runtime VFS log files must be writable");            setDefaultRuntimeStorageHost(runtimeStorageHost);
+            ).expect("Runtime VFS log files must be writable") {
+                AppLogger::w(
+                    "OperitApplication",
+                    "another application already owns the process log files; this instance shares the first identity's logs",
+                );
+            }
+            if !installDefaultRuntimeStorageHostIfAbsent(runtimeStorageHost) {
+                AppLogger::w(
+                    "OperitApplication",
+                    "another application already owns the process-default runtime storage host; this instance relies on its own explicit hosts",
+                );
+            }
         }
         if let Some(runtimeSqliteHost) = hostManager.runtimeSqliteHost.clone() {
-            setDefaultRuntimeSqliteHost(runtimeSqliteHost);
+            if !installDefaultRuntimeSqliteHostIfAbsent(runtimeSqliteHost) {
+                AppLogger::w(
+                    "OperitApplication",
+                    "another application already owns the process-default runtime sqlite host; this instance relies on its own explicit hosts",
+                );
+            }
         }
         if let Some(hostSecretStore) = hostManager.hostSecretStore.clone() {
-            setDefaultHostSecretStore(hostSecretStore);
+            if !installDefaultHostSecretStoreIfAbsent(hostSecretStore) {
+                AppLogger::w(
+                    "OperitApplication",
+                    "another application already owns the process-default host secret store; this instance relies on its own explicit hosts",
+                );
+            }
         }
         if let Some(httpHost) = hostManager.httpHost.clone() {
             setDefaultHttpHost(httpHost);
@@ -209,11 +234,12 @@ impl OperitApplication {
         let storage = hostManager.runtimeStorageHost.clone()
             .expect("Provider runtime requires runtime storage");
         ToolPkgAiProviderRegistry::bind(&storage, &packageManager);
-        let toolPkgProviderAuthService = ToolPkgProviderAuthService::new(packageManager, storage);
+        let toolPkgProviderAuthService = ToolPkgProviderAuthService::new(packageManager, storage.clone());
         ToolPkgProviderAuthService::registerShared(&toolPkgProviderAuthService);
         let providerRuntimeContext = ProviderRuntimeSupportService::create(
             toolHandler.clone(),
             toolPkgProviderAuthService.clone(),
+            storage.clone(),
         );
         runtimeToolSupport
             .bindRuntimeServices(toolHandler.clone(), providerRuntimeContext.clone())
@@ -325,12 +351,18 @@ impl OperitApplication {
         );
         let databaseStartedAt = currentTimeMillis();
         self.ensureWorkManagerInitialized();
-        AIMessageManager::initialize();
+        AIMessageManager::initialize(&self.aiToolHandler());
         self.initializeJsonSerializer();
         self.initializeAppLanguage();
         self.initAndroidPermissionPreferences();
-        operit_store::db::AppDatabase::AppDatabase::getDatabase(RuntimeStorePaths::default())
-            .map_err(|error| error.to_string())?;
+        operit_store::db::AppDatabase::AppDatabase::getDatabaseWithStorage(
+            self.hostManager
+                .runtimeSqliteHost
+                .clone()
+                .unwrap_or_else(operit_store::RuntimeStorageHost::defaultRuntimeSqliteHost),
+            RuntimeStorePaths::default(),
+        )
+        .map_err(|error| error.to_string())?;
         crate::data::preferences::ThemeAppearanceMigration::migrate(
             self.hostManager.runtimeStorageHost.clone().unwrap_or_else(
                 operit_store::RuntimeStorageHost::defaultRuntimeStorageHost,
@@ -359,6 +391,10 @@ impl OperitApplication {
         let pluginInitializationStartedAt = currentTimeMillis();
         AppLogger::v("OperitApplication", "built-in plugin initialization start");
         PluginRegistry::initializeBuiltins(self.toolPkgBridgeRuntime.clone());
+        crate::plugins::toolpkg::ToolPkgPromptHookBridge::bindApplicationChatHookBridges(
+            self.toolPkgBridgeRuntime.clone(),
+            &self.providerRuntimeContext,
+        );
         crate::plugins::toolpkg::ToolPkgChatLifecycleHookBridge::ToolPkgChatLifecycleHookBridge::register(self.toolPkgBridgeRuntime.clone())?;
         self.dispatchPluginLoading()?;
         self.scheduledChatDelivery.startScheduledChatDelivery()?;
@@ -398,7 +434,12 @@ impl OperitApplication {
             self.hostManager.clone(),
             self.toolHandler.clone(),
         );
-        crate::services::ModelCatalogService::startKeepingFresh();
+        crate::services::ModelCatalogService::startKeepingFresh(
+            self.hostManager
+                .runtimeStorageHost
+                .clone()
+                .expect("Model catalog requires the runtime storage host"),
+        );
         self.initialized = true;
         AppLogger::i(
             "OperitApplication",
@@ -488,8 +529,12 @@ impl OperitApplication {
                 AppLogger::trace("PluginStartup", &format!(
                     "event=registry_ready generation={loadingGeneration}",
                 ));
-                let starter = MCPStarter::new(hostManager);
-                let timeoutSeconds = ApiPreferences::getInstance()
+                let mcpStorage = hostManager
+                    .runtimeStorageHost
+                    .clone()
+                    .expect("Plugin startup requires the runtime storage host");
+                let starter = MCPStarter::new(hostManager.clone());
+                let timeoutSeconds = ApiPreferences::withStorage(mcpStorage)
                     .getMcpStartupTimeoutSeconds()
                     .expect("api preferences must provide mcp startup timeout seconds");
                 AppLogger::trace("PluginStartup", &format!(
@@ -503,7 +548,7 @@ impl OperitApplication {
                 ));
                 completePluginLoadingSession(loadingGeneration);
                 // Vendor check-ins (签到) need the plugin registry, so the loop starts once it is ready.
-                if let Err(error) = ProviderCheckinService::getInstance().startAutoLoop() {
+                if let Err(error) = ProviderCheckinService::getInstance(&hostManager).startAutoLoop(&hostManager) {
                     AppLogger::e("ProviderCheckin", &format!("auto check-in loop failed to start: {error}"));
                 }
             }) as std::pin::Pin<Box<dyn std::future::Future<Output = ()>>>
@@ -649,13 +694,21 @@ impl OperitApplication {
                 .setPackageScope(&id, &scope),
             "skill" => {
                 self.skillRepository().getAvailableSkillPackages();
-                operit_store::ExtensionStore::ExtensionStore::default()
-                    .moveScope(&kind, &id, &scope)
+                self.extensionStore().moveScope(&kind, &id, &scope)
             }
-            "mcp" | "a2a" => operit_store::ExtensionStore::ExtensionStore::default()
-                .moveScope(&kind, &id, &scope),
+            "mcp" | "a2a" => self.extensionStore().moveScope(&kind, &id, &scope),
             _ => Err(format!("Unknown extension kind: {kind}")),
         }
+    }
+
+    /// Opens the extension store through this application's own runtime storage host.
+    fn extensionStore(&self) -> operit_store::ExtensionStore::ExtensionStore {
+        operit_store::ExtensionStore::ExtensionStore::new(
+            self.hostManager
+                .runtimeStorageHost
+                .clone()
+                .expect("Extension scopes require the runtime storage host"),
+        )
     }
 
     /// Creates an input menu bridge backed by this application's tool package runtime.
@@ -1442,12 +1495,23 @@ impl OperitApplication {
 }
 
 /// Stores the host manager for code paths that need process-wide access.
+///
+/// First registration wins: a later `onCreate` in the same process never replaces the
+/// registered manager, matching the process-default storage registration semantics.
 #[allow(non_snake_case)]
 fn setHostManager(hostManager: HostManager) {
-    *HOST_MANAGER
+    let mut registered = HOST_MANAGER
         .get_or_init(|| Mutex::new(None))
         .lock()
-        .expect("HostManager context mutex poisoned") = Some(hostManager);
+        .expect("HostManager context mutex poisoned");
+    if registered.is_some() {
+        AppLogger::w(
+            "OperitApplication",
+            "another application already owns the process default HostManager; keeping the first registration",
+        );
+        return;
+    }
+    *registered = Some(hostManager);
 }
 
 /// Resolves each owner's declared durable commit boundary for ordered failure isolation.

@@ -1,23 +1,11 @@
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 
 use operit_plugin_sdk::toolpkg::ToolPkgParser::ToolPkgContainerRuntime;
 
 use super::ToolPkgAppLifecycleHookBridge::ToolPkgAppLifecycleHookBridge;
-use super::ToolPkgChatComposerSlotBridge::ToolPkgChatComposerSlotBridge;
-use super::ToolPkgChatInputHookBridge::ToolPkgChatInputHookBridge;
-use super::ToolPkgChatMessageHookBridge::ToolPkgChatMessageHookBridge;
-use super::ToolPkgChatRuntimeHookBridge::ToolPkgChatRuntimeHookBridge;
-use super::ToolPkgChatViewHookBridge::ToolPkgChatViewHookBridge;
 use super::ToolPkgHookBridgeSupport::ToolPkgBridgeRuntime;
 use super::ToolPkgHostEventHookBridge::ToolPkgHostEventHookBridge;
-use super::ToolPkgInputMenuToggleBridge::ToolPkgInputMenuToggleBridge;
 use super::ToolPkgManifestExtensionBridge::ToolPkgManifestExtensionBridge;
-use super::ToolPkgMessageProcessingBridge::ToolPkgMessageProcessingBridge;
-use super::ToolPkgPromptHookBridge::ToolPkgPromptHookBridge;
-use super::ToolPkgSummaryHookBridge::ToolPkgSummaryHookBridge;
-use super::ToolPkgToolLifecycleBridge::ToolPkgToolLifecycleBridge;
-use super::ToolPkgXmlRenderBridge::ToolPkgXmlRenderBridge;
 use crate::plugins::PluginRegistry::OperitPlugin;
 
 /// Owns bridge entry points and the single listener for active package registrations.
@@ -39,24 +27,13 @@ impl OperitPlugin for ToolPkgCommonBridgePlugin {
     }
 
     /// Registers bridge entry points before subscribing to the active package catalog.
+    ///
+    /// Only the app lifecycle, manifest extension, tool permission, and host event families
+    /// remain in this legacy pass; every chat-facing family is bound per application runtime
+    /// through `bindApplicationChatHookBridges`, so a second runtime in the same process
+    /// dispatches only its own committed catalog.
     fn register(&self) {
-        static INSTALLED: AtomicBool = AtomicBool::new(false);
-        if INSTALLED.swap(true, Ordering::SeqCst) {
-            return;
-        }
-        ToolPkgMessageProcessingBridge::register(self.runtime.clone());
-        ToolPkgXmlRenderBridge::register(self.runtime.clone());
-        ToolPkgPromptHookBridge::register(self.runtime.clone());
-        ToolPkgSummaryHookBridge::register(self.runtime.clone());
-        ToolPkgToolLifecycleBridge::register(self.runtime.clone());
         super::ToolPkgToolPermissionBridge::ToolPkgToolPermissionBridge::register(self.runtime.clone());
-        ToolPkgChatInputHookBridge::register(self.runtime.clone());
-        ToolPkgChatViewHookBridge::register(self.runtime.clone());
-        ToolPkgChatMessageHookBridge::register(self.runtime.clone());
-        super::ToolPkgMessageTransformBridge::ToolPkgMessageTransformBridge::register(self.runtime.clone());
-        ToolPkgChatRuntimeHookBridge::register(self.runtime.clone());
-        super::ToolPkgChatResponseHookBridge::ToolPkgChatResponseHookBridge::register(self.runtime.clone());
-        ToolPkgInputMenuToggleBridge::register(self.runtime.clone());
         let manager = self.runtime.package_manager();
         let runtime = self.runtime.clone();
         manager.addToolPkgRuntimeChangeListener(Arc::new(move |activeContainers| {
@@ -65,7 +42,7 @@ impl OperitPlugin for ToolPkgCommonBridgePlugin {
     }
 }
 
-/// Applies one committed catalog to every bridge without copying its runtime models.
+/// Applies one committed catalog to every legacy bridge without copying its runtime models.
 #[allow(non_snake_case)]
 fn syncToolPkgRegistrations(
     runtime: &ToolPkgBridgeRuntime,
@@ -73,17 +50,6 @@ fn syncToolPkgRegistrations(
 ) {
     ToolPkgAppLifecycleHookBridge::syncAndReplayToolPkgRegistrations(runtime, activeContainers);
     ToolPkgManifestExtensionBridge::syncAndDispatch(runtime, activeContainers);
-    ToolPkgMessageProcessingBridge::syncToolPkgRegistrations(activeContainers);
-    ToolPkgXmlRenderBridge::syncToolPkgRegistrations(activeContainers);
-    ToolPkgPromptHookBridge::syncToolPkgRegistrations(activeContainers);
-    ToolPkgSummaryHookBridge::syncToolPkgRegistrations(activeContainers);
-    ToolPkgToolLifecycleBridge::syncToolPkgRegistrations(activeContainers);
     super::ToolPkgToolPermissionBridge::ToolPkgToolPermissionBridge::sync(activeContainers);
-    ToolPkgChatViewHookBridge::syncAndReplayToolPkgRegistrations(runtime, activeContainers);
-    ToolPkgChatMessageHookBridge::syncToolPkgRegistrations(activeContainers);
-    super::ToolPkgMessageTransformBridge::ToolPkgMessageTransformBridge::syncToolPkgRegistrations(activeContainers);
-    ToolPkgChatRuntimeHookBridge::syncToolPkgRegistrations(activeContainers);
-    ToolPkgInputMenuToggleBridge::syncToolPkgRegistrations(activeContainers);
-    ToolPkgChatComposerSlotBridge::syncToolPkgRegistrations(activeContainers);
     ToolPkgHostEventHookBridge::syncToolPkgRegistrations(runtime, activeContainers);
 }

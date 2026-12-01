@@ -1,4 +1,4 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 use std::sync::{Arc, Mutex, OnceLock, Weak};
 
 use serde_json::Value;
@@ -8,16 +8,37 @@ use operit_plugin_sdk::javascript::JsExecutionEngine;
 use operit_plugin_sdk::toolpkg::ToolPkgCommonPluginConstants::TOOLPKG_EVENT_CHAT_VIEW;
 use operit_plugin_sdk::toolpkg::ToolPkgHooks::ToolPkgChatViewHookRegistration;
 use operit_plugin_sdk::toolpkg::ToolPkgParser::ToolPkgContainerRuntime;
+use operit_tools::tools::AIToolHandler::AIToolHandler;
 use operit_util::ChainLogger::{self, PLUGIN_CHAIN};
 
-static CHAT_VIEW_HOOKS: OnceLock<Mutex<Vec<ToolPkgChatViewHookRegistration>>> = OnceLock::new();
-static REPLAYABLE_OPEN_VIEW_PARAMS: OnceLock<Mutex<Vec<ChatViewHookParams>>> = OnceLock::new();
-static CHAT_VIEW_RUNTIME: OnceLock<ToolPkgBridgeRuntime> = OnceLock::new();
-// Track the execution instance that received each hook, not just its registration.
-// Weak references neither keep destroyed JS runtimes alive nor confuse replacements
-// with an old allocation whose address may later be reused.
-type HookExecutionEngines = BTreeMap<(String, String), Weak<dyn JsExecutionEngine>>;
-static CHAT_VIEW_HOOK_ENGINES: OnceLock<Mutex<HookExecutionEngines>> = OnceLock::new();
+/// One chat view state per assembled application runtime, keyed by its tool handler.
+struct ChatViewHookState {
+    runtime: ToolPkgBridgeRuntime,
+    hooks: Mutex<Vec<ToolPkgChatViewHookRegistration>>,
+    replayParams: Mutex<Vec<ChatViewHookParams>>,
+    // Track the execution instance that received each hook, not just its registration.
+    // Weak references neither keep destroyed JS runtimes alive nor confuse replacements
+    // with an old allocation whose address may later be reused.
+    engines: Mutex<BTreeMap<(String, String), Weak<dyn JsExecutionEngine>>>,
+}
+
+static CHAT_VIEW_STATES: OnceLock<Mutex<HashMap<usize, Arc<ChatViewHookState>>>> = OnceLock::new();
+
+impl ToolPkgChatViewHookBridge {
+    /// Returns the state registered for this runtime's tool handler.
+    #[allow(non_snake_case)]
+    fn stateFor(runtime: &ToolPkgBridgeRuntime) -> Option<Arc<ChatViewHookState>> {
+        stateForHandler(&runtime.tool_handler())
+    }
+}
+
+/// Returns the state registered for this tool handler's runtime.
+#[allow(non_snake_case)]
+fn stateForHandler(handler: &AIToolHandler) -> Option<Arc<ChatViewHookState>> {
+    let states = CHAT_VIEW_STATES.get_or_init(|| Mutex::new(HashMap::new()));
+    let key = handler.registryKey();
+    states.lock().expect("toolpkg chat view states mutex poisoned").get(&key).cloned()
+}
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ChatViewEvent {
@@ -52,7 +73,15 @@ pub struct ToolPkgChatViewHookBridge;
 impl ToolPkgChatViewHookBridge {
     /// Registers chat view hooks for one application runtime.
     pub fn register(runtime: ToolPkgBridgeRuntime) {
-        CHAT_VIEW_RUNTIME.get_or_init(|| runtime.clone());
+        let state = Arc::new(ChatViewHookState {
+            hooks: Mutex::new(Vec::new()),
+            replayParams: Mutex::new(Vec::new()),
+            engines: Mutex::new(BTreeMap::new()),
+            runtime: runtime.clone(),
+        });
+        let states = CHAT_VIEW_STATES.get_or_init(|| Mutex::new(HashMap::new()));
+        let key = runtime.tool_handler().registryKey();
+        states.lock().expect("toolpkg chat view states mutex poisoned").insert(key, state);
     }
 
     #[allow(non_snake_case)]
@@ -61,30 +90,19 @@ impl ToolPkgChatViewHookBridge {
         event: ChatViewEvent,
         params: ChatViewHookParams,
     ) {
-        updateReplayableOpenViewParams(&event, &params);
-        let activeHooks = CHAT_VIEW_HOOKS
-            .get_or_init(|| Mutex::new(Vec::new()))
-            .lock()
-            .expect("toolpkg chat view hook mutex poisoned")
-            .clone();
-        if activeHooks.is_empty() {
-            return;
-        }
-
-        let eventPayload = buildChatViewEventPayload(&params);
-        for hook in activeHooks {
-            runChatViewHook(runtime, &hook, event.wireName(), eventPayload.clone());
-        }
+        let Some(state) = Self::stateFor(runtime) else { return; };
+        emitEvent(&state, event, params);
     }
 
-    /// Dispatches chat view hooks through the runtime registered by the common bridge.
+    /// Dispatches chat view hooks through the runtime owning this tool handler.
     #[allow(non_snake_case)]
-    pub fn dispatchRegisteredChatViewEvent(event: ChatViewEvent, params: ChatViewHookParams) {
-        updateReplayableOpenViewParams(&event, &params);
-        let Some(runtime) = CHAT_VIEW_RUNTIME.get() else {
-            return;
-        };
-        Self::onEvent(runtime, event, params);
+    pub fn dispatchRegisteredChatViewEvent(
+        handler: &AIToolHandler,
+        event: ChatViewEvent,
+        params: ChatViewHookParams,
+    ) {
+        let Some(state) = stateForHandler(handler) else { return; };
+        emitEvent(&state, event, params);
     }
 
     /// Synchronizes this bridge from the committed active package catalog.
@@ -93,8 +111,9 @@ impl ToolPkgChatViewHookBridge {
         runtime: &ToolPkgBridgeRuntime,
         activeContainers: &[ToolPkgContainerRuntime],
     ) {
-        let previousHooks = CHAT_VIEW_HOOKS
-            .get_or_init(|| Mutex::new(Vec::new()))
+        let Some(state) = Self::stateFor(runtime) else { return; };
+        let previousHooks = state
+            .hooks
             .lock()
             .expect("toolpkg chat view hook mutex poisoned")
             .clone();
@@ -112,20 +131,20 @@ impl ToolPkgChatViewHookBridge {
                     })
             })
             .collect::<Vec<_>>();
-        *CHAT_VIEW_HOOKS
-            .get_or_init(|| Mutex::new(Vec::new()))
+        *state
+            .hooks
             .lock()
             .expect("toolpkg chat view hook mutex poisoned") = nextHooks.clone();
 
         let previousEngines = {
-            let mut engines = CHAT_VIEW_HOOK_ENGINES
-                .get_or_init(|| Mutex::new(BTreeMap::new()))
+            let mut engines = state
+                .engines
                 .lock()
                 .expect("toolpkg chat view engine mutex poisoned");
             engines.retain(|key, _| nextHooks.iter().any(|hook| hookKey(hook) == *key));
             engines.clone()
         };
-        let manager = runtime.package_manager();
+        let manager = state.runtime.package_manager();
         let hooksToReplay = nextHooks
             .into_iter()
             .filter(|hook| {
@@ -143,22 +162,45 @@ impl ToolPkgChatViewHookBridge {
         if hooksToReplay.is_empty() {
             return;
         }
-        let replayParams = REPLAYABLE_OPEN_VIEW_PARAMS
-            .get_or_init(|| Mutex::new(Vec::new()))
+        let replayParams = state
+            .replayParams
             .lock()
             .expect("toolpkg chat view replay mutex poisoned")
             .clone();
         if replayParams.is_empty() {
             return;
         }
-        replayOpenViews(runtime, hooksToReplay, replayParams);
+        replayOpenViews(&state.runtime, hooksToReplay, replayParams);
+    }
+}
+
+/// Updates the replay list and dispatches one chat view event through every enabled hook.
+#[allow(non_snake_case)]
+fn emitEvent(state: &Arc<ChatViewHookState>, event: ChatViewEvent, params: ChatViewHookParams) {
+    updateReplayableOpenViewParams(state, &event, &params);
+    let activeHooks = state
+        .hooks
+        .lock()
+        .expect("toolpkg chat view hook mutex poisoned")
+        .clone();
+    if activeHooks.is_empty() {
+        return;
+    }
+
+    let eventPayload = buildChatViewEventPayload(&params);
+    for hook in activeHooks {
+        runChatViewHook(&state.runtime, &hook, event.wireName(), eventPayload.clone());
     }
 }
 
 #[allow(non_snake_case)]
-fn updateReplayableOpenViewParams(event: &ChatViewEvent, params: &ChatViewHookParams) {
-    let mut replayParams = REPLAYABLE_OPEN_VIEW_PARAMS
-        .get_or_init(|| Mutex::new(Vec::new()))
+fn updateReplayableOpenViewParams(
+    state: &ChatViewHookState,
+    event: &ChatViewEvent,
+    params: &ChatViewHookParams,
+) {
+    let mut replayParams = state
+        .replayParams
         .lock()
         .expect("toolpkg chat view replay mutex poisoned");
     match event {
@@ -246,11 +288,15 @@ fn runChatViewHook(
                         if let Some(engine) = manager
                             .findToolPkgExecutionEngine(&contextKey, &hook.containerPackageName)
                         {
-                            CHAT_VIEW_HOOK_ENGINES
-                                .get_or_init(|| Mutex::new(BTreeMap::new()))
-                                .lock()
-                                .expect("toolpkg chat view engine mutex poisoned")
-                                .insert(hookKey(hook), Arc::downgrade(&engine));
+                            if let Some(state) =
+                                ToolPkgChatViewHookBridge::stateFor(runtime)
+                            {
+                                state
+                                    .engines
+                                    .lock()
+                                    .expect("toolpkg chat view engine mutex poisoned")
+                                    .insert(hookKey(hook), Arc::downgrade(&engine));
+                            }
                         }
                         ChainLogger::verbose_with_level(
                             PLUGIN_CHAIN,

@@ -248,6 +248,9 @@ impl PendingChatQueueStore {
 
 pub struct ChatServiceCore {
     filesystem: Arc<VisualFileSystem>,
+    /// Runtime-owned persistence dependencies, fixed before any delegate is constructed.
+    storageHost: std::sync::Arc<dyn operit_host_api::RuntimeStorageHost>,
+    sqliteHost: std::sync::Arc<dyn operit_host_api::RuntimeSqliteHost>,
     pub selectionMode: ChatSelectionMode,
     /// Carries the factory-authored slot supported by the current plugin send contract.
     pub(crate) chatInputRuntime: Option<operit_plugin_sdk::js_sdk::chat::ChatRuntime>,
@@ -273,6 +276,17 @@ struct ChatUserMessageStarter {
     coordinationAvailable: bool,
     delegate: MessageCoordinationDelegate,
     pendingQueueStore: Arc<PendingChatQueueStore>,
+}
+
+impl ChatUserMessageStarter {
+    /// Returns this runtime's tool handler for owner-scoped plugin hook dispatch.
+    #[allow(non_snake_case)]
+    fn toolPkgHandlerForPluginHooks(
+        &self,
+    ) -> Result<operit_tools::tools::AIToolHandler::AIToolHandler, String> {
+        self.service.as_ref().map(|service| service.tool_handler.clone())
+            .ok_or_else(|| "Chat input hook runtime is not registered".to_string())
+    }
 }
 
 impl ChatUserMessageStarter {
@@ -317,7 +331,7 @@ impl ChatUserMessageStarter {
                 replyToMessage.as_ref().map(|message| message.timestamp), CHAT_INPUT_EVENT_SUBMIT_REQUESTED,
             );
             context.notifyReply = turnOptions.notifyReply != Some(false);
-            let submitDecision = ToolPkgChatInputHookBridge::dispatchRegisteredChatInputHooks(context)
+            let submitDecision = ToolPkgChatInputHookBridge::dispatchRegisteredChatInputHooks(&self.toolPkgHandlerForPluginHooks()?, context)
             .await;
             let submitDecision = submitDecision?;
             if let Some(decision) = submitDecision {
@@ -352,9 +366,9 @@ impl ChatUserMessageStarter {
             let mut context = self.inputContext(&hookChatId, &messageText, &attachments,
                 replyToMessage.as_ref().map(|message| message.timestamp), CHAT_INPUT_EVENT_SUBMITTED);
             context.notifyReply = turnOptions.notifyReply != Some(false);
-            ToolPkgChatInputHookBridge::dispatchRegisteredChatInputHooks(context).await?;
+            ToolPkgChatInputHookBridge::dispatchRegisteredChatInputHooks(&self.toolPkgHandlerForPluginHooks()?, context).await?;
         }
-        ToolPkgInputMenuToggleBridge::invalidateToggleDefinitions();
+        ToolPkgInputMenuToggleBridge::invalidateToggleDefinitions(&self.toolPkgHandlerForPluginHooks()?);
         if self.service.is_some() && self.coordinationAvailable {
             self.pendingQueueStore.stateFlow().update(|queues| {
                 if let Some(queue) = queues.get_mut(&hookChatId) {
@@ -382,6 +396,8 @@ impl ChatServiceCore {
             chatInputRuntime,
             filesystem,
             Arc::new(PendingChatQueueStore::new()),
+            operit_store::RuntimeStorageHost::defaultRuntimeStorageHost(),
+            operit_store::RuntimeStorageHost::defaultRuntimeSqliteHost(),
         )
     }
 
@@ -391,14 +407,21 @@ impl ChatServiceCore {
         chatInputRuntime: Option<operit_plugin_sdk::js_sdk::chat::ChatRuntime>,
         filesystem: Arc<VisualFileSystem>,
         pendingQueueStore: Arc<PendingChatQueueStore>,
+        storageHost: Arc<dyn operit_host_api::RuntimeStorageHost>,
+        sqliteHost: Arc<dyn operit_host_api::RuntimeSqliteHost>,
     ) -> Self {
         let mut core = Self {
             filesystem,
+            storageHost: storageHost.clone(),
+            sqliteHost: sqliteHost.clone(),
             selectionMode: selectionMode.clone(),
             chatInputRuntime,
             enhancedAiService: None,
-            messageProcessingDelegate: MessageProcessingDelegate::default(),
-            chatHistoryDelegate: ChatHistoryDelegate::new(selectionMode),
+            messageProcessingDelegate: MessageProcessingDelegate::new(
+                FunctionalConfigManager::withStorage(storageHost.clone()),
+                ModelConfigManager::withStorage(storageHost.clone()),
+            ),
+            chatHistoryDelegate: ChatHistoryDelegate::withStorage(selectionMode, storageHost, sqliteHost),
             messageCoordinationDelegate: None,
             initialized: false,
             chatConfigurationInitialization: None,
@@ -411,6 +434,31 @@ impl ChatServiceCore {
         };
         core.initializeDelegates();
         core
+    }
+
+    /// Returns the SQLite host owned by this chat runtime.
+    fn runtimeSqliteHost(&self) -> std::sync::Arc<dyn operit_host_api::RuntimeSqliteHost> {
+        self.sqliteHost.clone()
+    }
+
+    /// Returns the storage host owned by this chat runtime.
+    fn runtimeStorageHost(&self) -> std::sync::Arc<dyn operit_host_api::RuntimeStorageHost> {
+        self.storageHost.clone()
+    }
+
+    /// Opens function bindings through this core's explicit storage host.
+    fn functionalConfigManager(&self) -> FunctionalConfigManager {
+        FunctionalConfigManager::withStorage(self.storageHost.clone())
+    }
+
+    /// Opens model configuration through this runtime's explicit storage host.
+    fn modelConfigManager(&self) -> ModelConfigManager {
+        ModelConfigManager::withStorage(self.storageHost.clone())
+    }
+
+    /// Opens API preferences through this core's explicit storage host.
+    fn apiPreferences(&self) -> ApiPreferences {
+        ApiPreferences::withStorage(self.storageHost.clone())
     }
 
     /// Returns the tool handler bound to this chat runtime core.
@@ -446,7 +494,7 @@ impl ChatServiceCore {
     pub fn listLocalGatewayModels(&self, bindingKey: String)
         -> Result<Vec<operit_model::ModelConfigData::AvailableProviderModel>, String> {
         super::LocalGatewayService::requireOwner(&self.runtimeToolHandler().getContext(), &bindingKey)?;
-        ModelConfigManager::default().availableProviderModelsLocal(&bindingKey).map_err(|error| error.to_string())
+        ModelConfigManager::withStorage(self.storageHost.clone()).availableProviderModelsLocal(&bindingKey).map_err(|error| error.to_string())
     }
 
     /// Clones the plugin execution host before releasing the borrowed chat core.
@@ -466,7 +514,10 @@ impl ChatServiceCore {
     #[operit_route_macros::operit_core_route(binding = bindingKey)]
     #[operit_route_macros::operit_core_internal]
     pub fn watchToolPkgRoute(&self, bindingKey: String, packageName: String, methodName: String, arguments: Vec<serde_json::Value>) -> Result<operit_link::CoreStream<serde_json::Value>, String> {
-        operit_tools::tools::packTool::ToolPkgRouteRuntime::requireSpacePackage(&packageName)?;
+        operit_tools::tools::packTool::ToolPkgRouteRuntime::requireSpacePackage(
+            &self.runtimeToolHandler(),
+            &packageName,
+        )?;
         Ok(operit_tools::tools::packTool::ToolPkgRouteRuntime::stream(self.runtimeToolHandler(), packageName, bindingKey, methodName, arguments))
     }
 
@@ -507,8 +558,6 @@ impl ChatServiceCore {
 
     /// Creates delegates without opening a chat before plugin runtime dependencies are ready.
     fn initializeDelegates(&mut self) {
-        self.chatHistoryDelegate = ChatHistoryDelegate::new(self.selectionMode.clone());
-        self.messageProcessingDelegate = MessageProcessingDelegate::default();
         self.messageProcessingDelegate.filesystem = Some(self.filesystem.as_ref().clone());
         let summaryCancellationDelegate = self.messageProcessingDelegate.clone_for_core();
         self.chatHistoryDelegate.setBeforeDestructiveHistoryMutation(move |chatId| {
@@ -625,12 +674,17 @@ impl ChatServiceCore {
         let context = self.inputChatId(chatIdOverride).map(|chatId|
             self.buildChatInputHookContext(&chatId, &messageText, selectionStart, selectionEnd,
                 attachmentCount, None, None, CHAT_INPUT_EVENT_INPUT_CHANGED));
+        let handler = self.toolPkgHandlerForPluginHooks();
         async move {
+            let handler = match handler {
+                Ok(handler) => handler,
+                Err(error) => { AppLogger::e("ChatInputHook", &error); return; }
+            };
             let context = match context {
                 Ok(context) => context,
                 Err(error) => { AppLogger::e("ChatInputHook", &error); return; }
             };
-            if let Err(error) = ToolPkgChatInputHookBridge::dispatchRegisteredChatInputHooks(context).await {
+            if let Err(error) = ToolPkgChatInputHookBridge::dispatchRegisteredChatInputHooks(&handler, context).await {
                 AppLogger::e("ChatInputHook", &error);
             }
         }
@@ -648,6 +702,15 @@ impl ChatServiceCore {
         Ok(self.buildChatInputHookContextAtEnd(&chatId, &text, &attachments, replyToMessageTimestamp, CHAT_INPUT_EVENT_SUBMIT_REQUESTED))
     }
 
+    /// Returns this runtime's tool handler for owner-scoped plugin hook dispatch.
+    #[allow(non_snake_case)]
+    pub(crate) fn toolPkgHandlerForPluginHooks(
+        &self,
+    ) -> Result<operit_tools::tools::AIToolHandler::AIToolHandler, String> {
+        self.messageProcessingDelegate.toolPkgHandler.clone()
+            .ok_or_else(|| "Chat input hook runtime is not registered".to_string())
+    }
+
     /// Captures validated input under Holder and dispatches hooks after releasing it so plugins can send.
     #[allow(non_snake_case)]
     pub fn dispatchChatInputSubmitRequested(
@@ -660,8 +723,10 @@ impl ChatServiceCore {
             context.selectionEnd = selectionEnd;
             Ok(context)
         });
+        let handler = self.toolPkgHandlerForPluginHooks();
         async move {
-            let decision = ToolPkgChatInputHookBridge::dispatchRegisteredChatInputHooks(context?).await?;
+            let handler = handler?;
+            let decision = ToolPkgChatInputHookBridge::dispatchRegisteredChatInputHooks(&handler, context?).await?;
             Ok(serializeChatInputHookResult(decision))
         }
     }
@@ -1146,7 +1211,8 @@ impl ChatServiceCore {
 
     /// Observes enabled transform handlers and their explicitly invalidated settings.
     pub fn messageTransformRevisionFlow(&self) -> StateFlow<i64> {
-        ToolPkgMessageTransformBridge::revisionFlow()
+        let handler = self.runtimeToolHandler();
+        ToolPkgMessageTransformBridge::revisionFlow(&handler)
     }
 
     /// Projects a client-owned display snapshot and releases the receiver before invoking presentation plugins.
@@ -1162,18 +1228,20 @@ impl ChatServiceCore {
         &self, chatId: String, mut messages: Vec<ChatMessage>,
     ) -> impl std::future::Future<Output = Result<Vec<ChatMessage>, String>> + 'static {
         for message in &mut messages { message.contentStream = None; }
-        let depths = if !messages.is_empty() && ToolPkgMessageTransformBridge::hasDisplayHooks() { self.chatHistoryDelegate.chatHistoryManager
+        let handler = self.runtimeToolHandler();
+        let depths = if !messages.is_empty() && ToolPkgMessageTransformBridge::hasDisplayHooks(&handler) { self.chatHistoryDelegate.chatHistoryManager
             .loadChatMessageDepths(&chatId, &messages.iter().map(|message| message.timestamp).collect::<Vec<_>>())
             .map_err(|error| error.to_string()) } else { Ok(vec![0; messages.len()]) };
         async move {
-            ToolPkgMessageTransformBridge::transformDisplayBatch(&chatId, messages, depths?).await
+            ToolPkgMessageTransformBridge::transformDisplayBatch(&handler, &chatId, messages, depths?).await
         }
     }
 
     /// Observes committed XML render hook changes so existing message nodes can re-render.
     #[allow(non_snake_case)]
     pub fn xmlRenderRegistryRevisionFlow(&self) -> StateFlow<i64> {
-        ToolPkgXmlRenderBridge::revisionFlow()
+        let handler = self.runtimeToolHandler();
+        ToolPkgXmlRenderBridge::revisionFlow(&handler)
     }
 
     /// Releases the chat receiver before awaiting plugin XML rendering.
@@ -1184,7 +1252,10 @@ impl ChatServiceCore {
         xmlContent: String,
         chatId: Option<String>,
     ) -> impl std::future::Future<Output = serde_json::Value> + 'static {
-        ToolPkgXmlRenderBridge::renderRegisteredXml(tagName, xmlContent, chatId)
+        let handler = self.runtimeToolHandler();
+        async move {
+            ToolPkgXmlRenderBridge::renderRegisteredXml(&handler, tagName, xmlContent, chatId).await
+        }
     }
 
     /// Creates a new chat and makes it available through chat history state.
@@ -1248,7 +1319,7 @@ impl ChatServiceCore {
     #[operit_route_macros::operit_core_route(binding = chatId)]
     pub fn chatModelBinding(&self, chatId: String) -> Result<FunctionModelBinding, String> {
         self.chatHistoryDelegate.requireChatExists(&chatId)?;
-        let models = ModelConfigManager::default();
+        let models = self.modelConfigManager();
         if let Some(binding) = ChatModelBindingService::read(
             &self.chatHistoryDelegate.chatHistoryManager,
             &models,
@@ -1256,7 +1327,7 @@ impl ChatServiceCore {
         )? {
             return Ok(binding);
         }
-        FunctionalConfigManager::default()
+        self.functionalConfigManager()
             .getModelBindingForFunction(FunctionType::CHAT)
             .map_err(|error| error.to_string())
     }
@@ -1269,7 +1340,7 @@ impl ChatServiceCore {
         binding: Option<FunctionModelBinding>,
     ) -> Result<(), String> {
         self.chatHistoryDelegate.requireChatExists(&chatId)?;
-        let global = FunctionalConfigManager::default()
+        let global = self.functionalConfigManager()
             .getModelBindingForFunction(FunctionType::CHAT)
             .map_err(|error| error.to_string())?;
         let binding = binding.filter(|binding| {
@@ -1277,7 +1348,7 @@ impl ChatServiceCore {
         });
         ChatModelBindingService::write(
             &self.chatHistoryDelegate.chatHistoryManager,
-            &ModelConfigManager::default(),
+            &self.modelConfigManager(),
             &chatId,
             binding,
         )
@@ -1519,8 +1590,9 @@ impl ChatServiceCore {
         let depth = self.chatHistoryDelegate.chatHistoryManager
             .loadChatMessageDepths(&chatId, &[messageTimestamp])
             .expect("message depth query must succeed")[0];
+        let transformHandler = self.runtimeToolHandler();
         let editedMessage = match ToolPkgMessageTransformBridge::transform(
-            &chatId, editedMessage, "before_persist", depth, true,
+            &transformHandler, &chatId, editedMessage, "before_persist", depth, true,
         ).await {
             Ok(message) => message,
             Err(error) => { AppLogger::e("ChatServiceCore", &error); return false; }
@@ -1886,7 +1958,7 @@ impl ChatServiceCore {
         chatId: String,
         projectType: Option<String>,
     ) -> String {
-        WorkspaceUtils::createAndGetDefaultWorkspace(chatId, projectType)
+        WorkspaceUtils::createAndGetDefaultWorkspace(self.runtimeStorageHost(), chatId, projectType)
             .expect("WorkspaceUtils.createAndGetDefaultWorkspace must succeed")
     }
 
@@ -1899,7 +1971,11 @@ impl ChatServiceCore {
     ) -> Result<String, String> {
         VfsPath::workspacePath(&name)?;
         let workspacePath =
-            WorkspaceUtils::createAndGetDefaultWorkspace(name.clone(), Some("blank".to_string()))?;
+            WorkspaceUtils::createAndGetDefaultWorkspace(
+                self.runtimeStorageHost(),
+                name.clone(),
+                Some("blank".to_string()),
+            )?;
         let folderName = operit_model::Workspace::Workspace::folderNameFromPath(&workspacePath)?;
         let workspace = self
             .chatHistoryDelegate
@@ -1940,7 +2016,7 @@ impl ChatServiceCore {
                 .into_iter()
                 .filter(|other| other.id != workspaceId)
                 .collect::<Vec<_>>();
-            WorkspaceUtils::deleteWorkspaceFiles(&workspace, &others)?;
+            WorkspaceUtils::deleteWorkspaceFiles(self.runtimeStorageHost(), &workspace, &others)?;
         } else if chats.is_empty() {
             return Err(format!("workspace does not exist: {workspaceId}"));
         }
@@ -2629,7 +2705,14 @@ impl ChatServiceCore {
                 "Uploaded attachment is missing or has an unexpected byte length".to_string(),
             );
         }
-        if !super::AttachmentTransferManager::isSelectedAttachment(&attachment, &chatId)? {
+        let attachmentStorage = self.runtimeStorageHost();
+        let attachmentSqlite = self.runtimeSqliteHost();
+        if !super::AttachmentTransferManager::isSelectedAttachment(
+            &attachmentStorage,
+            &attachmentSqlite,
+            &attachment,
+            &chatId,
+        )? {
             return Err("Attachment must be imported into the current chat file directory before registration".into());
         }
         let resolved = self.vfsForWorkspace()?.resolveResourcePath(None, &attachment.fileToolPath())?;
@@ -3068,7 +3151,7 @@ impl ChatServiceCore {
         &self,
         chatId: Option<String>,
     ) -> Result<ChatInputMenuSettings, String> {
-        let preferences = ApiPreferences::getInstance();
+        let preferences = self.apiPreferences();
         let bridge = self.inputMenuBridge();
         Ok(ChatInputMenuSettings {
             permissionMode: ToolPermissionSystem::getInstance()
@@ -3101,7 +3184,7 @@ impl ChatServiceCore {
         disableUserPreferenceDescription: Option<bool>,
     ) -> Result<(), String> {
         let _ = chatId;
-        let preferences = ApiPreferences::getInstance();
+        let preferences = self.apiPreferences();
         if let Some(value) = permissionMode {
             ToolPermissionSystem::getInstance()
                 .saveAiPermissionMode(value)
@@ -3138,16 +3221,17 @@ impl ChatServiceCore {
     ) -> impl std::future::Future<Output = Result<ChatInputMenuSummary, String>> + 'static {
         let binding = match &chatId {
             Some(id) => self.chatModelBinding(id.clone()),
-            None => FunctionalConfigManager::default()
+            None => self.functionalConfigManager()
                 .getModelBindingForFunction(FunctionType::CHAT)
                 .map_err(|error| error.to_string()),
         };
         let history = self.chatHistoryDelegate.clone_for_core();
         let statistics = self.getTokenStatisticsDelegate().cloned();
         let service = chatId.as_ref().and_then(|id| self.newEnhancedAiServiceForChat(id));
+        let models = self.modelConfigManager();
         async move {
             let binding = binding?;
-            let config = ModelConfigManager::default()
+            let config = models
                 .getResolvedModelConfig(&binding.providerId, &binding.modelId)
                 .map_err(|e| e.to_string())?;
             let chat = match &chatId {
@@ -4460,5 +4544,43 @@ mod pending_queue_attachment_tests {
         core.enqueuePendingQueueMessage(chatId, "queued".into(), vec![]);
 
         assert_eq!(core.attachments(), vec![attachment]);
+    }
+}
+
+#[cfg(test)]
+mod identity_assembly_tests {
+    use super::*;
+    use operit_host_native_storage::NativeRuntimeStorageHost;
+    use operit_host_native_filesystem::PosixFileSystemHost;
+    use operit_host_native_scheduler::NativeHostRuntimeTaskSchedulerHost;
+
+    /// Proves a second identity keeps its config, coordinator and copied delegates off the first identity's database.
+    #[test]
+    fn explicit_chat_assembly_preserves_identity_across_delegate_clones() {
+        operit_host_api::HostManager::setDefaultHostRuntimeTaskSchedulerHost(
+            Arc::new(NativeHostRuntimeTaskSchedulerHost::new()));
+        let root = std::env::temp_dir().join(format!("operit-chat-identities-{}", uuid::Uuid::new_v4()));
+        let first = Arc::new(NativeRuntimeStorageHost::new(root.join("first"), root.join("first-workspaces")));
+        let second = Arc::new(NativeRuntimeStorageHost::new(root.join("second"), root.join("second-workspaces")));
+        operit_store::RuntimeStorageHost::setDefaultRuntimeStorageHost(first.clone());
+        operit_store::RuntimeStorageHost::setDefaultRuntimeSqliteHost(first.clone());
+        let paths = operit_store::RuntimeStorePaths::RuntimeStorePaths::default();
+        let firstDb = operit_store::db::AppDatabase::AppDatabase::getDatabaseWithStorage(first, paths.clone()).unwrap();
+        firstDb.chatDao().insertChat(operit_model::ChatEntity::ChatEntity::new("first-chat".into(), "First".into(), 1)).unwrap();
+        let secondDb = operit_store::db::AppDatabase::AppDatabase::getDatabaseWithStorage(second.clone(), paths).unwrap();
+        secondDb.chatDao().insertChat(operit_model::ChatEntity::ChatEntity::new("second-chat".into(), "Second".into(), 1)).unwrap();
+        let filesystem = VisualFileSystem::fromStorage(Arc::new(PosixFileSystemHost::new()), second.clone()).unwrap();
+        let storage: Arc<dyn operit_host_api::RuntimeStorageHost> = second.clone();
+        let core = ChatServiceCore::newWithPendingQueueStore(ChatSelectionMode::FOLLOW_GLOBAL,
+            Some(operit_plugin_sdk::js_sdk::chat::ChatRuntime::Main), Arc::new(filesystem),
+            Arc::new(PendingChatQueueStore::new()), storage.clone(), second);
+        let coordinator = core.messageCoordinationDelegate.as_ref().unwrap();
+        for history in [&core.chatHistoryDelegate, &coordinator.chatHistoryDelegate] {
+            assert!(history.chatHistoryManager.chatExists("second-chat".into()).unwrap());
+            assert!(!history.chatHistoryManager.chatExists("first-chat".into()).unwrap());
+        }
+        for delegate in [core.messageProcessingDelegate.clone_for_core(), coordinator.messageProcessingDelegate.clone_for_core()] {
+            assert!(Arc::ptr_eq(&delegate.modelConfigManager.storage, &storage));
+        }
     }
 }

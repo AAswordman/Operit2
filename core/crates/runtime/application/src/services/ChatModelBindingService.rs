@@ -15,7 +15,11 @@ impl ChatModelBindingService {
         history: &ChatHistoryManager,
         chat_id: &str,
     ) -> Result<operit_store::ChatExecutionLease::ChatExecutionLease, String> {
-        Self::read(history, &ModelConfigManager::default(), chat_id)?;
+        // Model configuration must come from the manager bound to the same
+        // identity root as the history store; the process-default host would
+        // read whichever identity assembled first in a multi-identity gateway.
+        let models = ModelConfigManager::withStorage(history.storageHost());
+        Self::read(history, &models, chat_id)?;
         history
             .beginChatExecution(chat_id)
             .map_err(|error| error.to_string())

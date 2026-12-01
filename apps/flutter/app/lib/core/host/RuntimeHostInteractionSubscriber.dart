@@ -197,6 +197,25 @@ class RuntimeHostInteractionSubscriber {
     await subscription?.cancel();
   }
 
+  /// Completes outstanding owner requests on their original Core before dispatch changes identities.
+  static Future<void> retireIdentity() async {
+    final pending = _delivery.pending;
+    await uninstall();
+    for (final request in pending) {
+      try {
+        await _respondOwnerHostInteraction(
+          request.requestId,
+          _errorResponse(
+            StateError('Owner identity changed before the operation completed'),
+          ),
+        );
+      } catch (error) {
+        // A completed or expired broker request needs no second cancellation response.
+        if (!RuntimeHostInteractionDelivery.isCoreRejection(error)) rethrow;
+      }
+    }
+  }
+
   /// Clears the active subscription when the matching stream terminates.
   static void _releaseSubscription(
     StreamSubscription<RuntimeHostInteractionRequest> subscription,

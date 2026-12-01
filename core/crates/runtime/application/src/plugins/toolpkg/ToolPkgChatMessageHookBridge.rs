@@ -1,31 +1,67 @@
-use std::sync::{Mutex, OnceLock};
+use std::collections::HashMap;
+use std::sync::{Arc, Mutex, OnceLock};
 
 use operit_model::ChatMessage::ChatMessage;
 use operit_plugin_sdk::toolpkg::ToolPkgCommonPluginConstants::TOOLPKG_EVENT_CHAT_MESSAGE;
 use operit_plugin_sdk::toolpkg::ToolPkgHooks::ToolPkgChatMessageHookRegistration;
 use operit_plugin_sdk::toolpkg::ToolPkgParser::ToolPkgContainerRuntime;
+use operit_tools::tools::AIToolHandler::AIToolHandler;
 use operit_util::ChainLogger::{self, PLUGIN_CHAIN};
 use serde_json::Value;
 
 use crate::plugins::toolpkg::ToolPkgHookBridgeSupport::ToolPkgBridgeRuntime;
 
-static CHAT_MESSAGE_HOOKS: OnceLock<Mutex<Vec<ToolPkgChatMessageHookRegistration>>> =
+/// One application runtime's chat message persistence hooks and execution handle.
+struct ChatMessageHookState {
+    runtime: ToolPkgBridgeRuntime,
+    hooks: Mutex<Vec<ToolPkgChatMessageHookRegistration>>,
+}
+
+/// Owner-keyed states so a second runtime in one process dispatches only its own hooks.
+static CHAT_MESSAGE_STATES: OnceLock<Mutex<HashMap<usize, Arc<ChatMessageHookState>>>> =
     OnceLock::new();
-static CHAT_MESSAGE_RUNTIME: OnceLock<ToolPkgBridgeRuntime> = OnceLock::new();
 
 pub const CHAT_MESSAGE_EVENT_PERSISTED: &str = "message_persisted";
 
 pub struct ToolPkgChatMessageHookBridge;
 
 impl ToolPkgChatMessageHookBridge {
-    /// Registers chat message persistence hooks for one application runtime.
-    pub fn register(runtime: ToolPkgBridgeRuntime) {
-        CHAT_MESSAGE_RUNTIME.get_or_init(|| runtime.clone());
+    /// Returns this runtime's state, if the runtime registered its hook bridge.
+    fn stateFor(handler: &AIToolHandler) -> Option<Arc<ChatMessageHookState>> {
+        let key = handler.registryKey();
+        CHAT_MESSAGE_STATES
+            .get_or_init(|| Mutex::new(HashMap::new()))
+            .lock()
+            .expect("chat message hook mutex poisoned")
+            .get(&key)
+            .cloned()
     }
 
-    /// Synchronizes active chat message hook registrations from enabled ToolPkg containers.
+    /// Registers chat message persistence hooks for one application runtime.
+    pub fn register(runtime: ToolPkgBridgeRuntime) {
+        let key = runtime.tool_handler().registryKey();
+        let states = CHAT_MESSAGE_STATES.get_or_init(|| Mutex::new(HashMap::new()));
+        states
+            .lock()
+            .expect("chat message hook mutex poisoned")
+            .insert(
+                key,
+                Arc::new(ChatMessageHookState {
+                    runtime,
+                    hooks: Mutex::new(Vec::new()),
+                }),
+            );
+    }
+
+    /// Synchronizes this runtime's chat message hook registrations from its own containers.
     #[allow(non_snake_case)]
-    pub fn syncToolPkgRegistrations(activeContainers: &[ToolPkgContainerRuntime]) {
+    pub fn syncToolPkgRegistrations(
+        handler: &AIToolHandler,
+        activeContainers: &[ToolPkgContainerRuntime],
+    ) {
+        let Some(state) = Self::stateFor(handler) else {
+            return;
+        };
         let hooks = activeContainers
             .iter()
             .flat_map(|runtime| {
@@ -40,20 +76,20 @@ impl ToolPkgChatMessageHookBridge {
                     })
             })
             .collect::<Vec<_>>();
-        *CHAT_MESSAGE_HOOKS
-            .get_or_init(|| Mutex::new(Vec::new()))
-            .lock()
-            .expect("toolpkg chat message hook mutex poisoned") = hooks;
+        *state.hooks.lock().expect("toolpkg chat message hook mutex poisoned") = hooks;
     }
 
-    /// Dispatches a notification after a chat message has been persisted.
+    /// Dispatches a notification after a chat message has been persisted through this runtime.
     #[allow(non_snake_case)]
-    pub fn dispatchMessagePersisted(chatId: &str, message: &ChatMessage) {
+    pub fn dispatchMessagePersisted(handler: &AIToolHandler, chatId: &str, message: &ChatMessage) {
         // Checkpoints save an unfinished response for recovery. Filter them before
         // queueing plugin work; the terminal commit dispatches the completed message.
         if message.sender == "ai" && message.completedAt <= 0 {
             return;
         }
+        let Some(state) = Self::stateFor(handler) else {
+            return;
+        };
         let chatId = chatId.to_owned();
         let message = message.to_owned();
         super::ToolPkgHookBridgeSupport::scheduleToolPkgNotification(
@@ -62,11 +98,8 @@ impl ToolPkgChatMessageHookBridge {
                 Box::pin(async move {
                     let chatId = &chatId;
                     let message = &message;
-                    let Some(runtime) = CHAT_MESSAGE_RUNTIME.get() else {
-                        return;
-                    };
-                    let activeHooks = CHAT_MESSAGE_HOOKS
-                        .get_or_init(|| Mutex::new(Vec::new()))
+                    let activeHooks = state
+                        .hooks
                         .lock()
                         .expect("toolpkg chat message hook mutex poisoned")
                         .clone();
@@ -75,7 +108,7 @@ impl ToolPkgChatMessageHookBridge {
                     }
 
                     let eventPayload = buildChatMessagePayload(chatId, message);
-                    let manager = runtime.package_manager();
+                    let manager = state.runtime.package_manager();
                     for hook in activeHooks {
                         ChainLogger::verbose_with_level(
                             PLUGIN_CHAIN,

@@ -176,6 +176,7 @@ class _NotificationBridge extends OperitRuntimeBridge {
           'systemLanguageCode',
           'systemRecognizeText',
           'systemOperation',
+          'systemVideoRead',
           'fileOpen',
           'fileShare',
           'audioPlay',

@@ -104,6 +104,17 @@ pub struct ExtensionCatalogUpdateCheck {
     pub update_available: bool,
 }
 
+/// Opens the extension store through the catalog owner's runtime storage host.
+fn extension_store(tools: &AIToolHandler) -> operit_store::ExtensionStore::ExtensionStore {
+    operit_store::ExtensionStore::ExtensionStore::new(
+        tools
+            .getContext()
+            .runtimeStorageHost
+            .clone()
+            .expect("Extension catalog requires the runtime storage host"),
+    )
+}
+
 fn catalog_entry(
     id: &str,
     kind: &str,
@@ -280,7 +291,7 @@ pub(super) fn snapshot(tools: &AIToolHandler) -> Result<ExtensionCatalogSnapshot
     let (skills, skill_errors) = skill_repository.getAvailableSkillPackagesSnapshot();
     for skill in skills.values() {
         let market_marker = market_origins.get(&("skill".into(), skill.name.clone()));
-        let builtin = ExtensionStore::ExtensionStore::default()
+        let builtin = extension_store(tools)
             .record("skill", &skill.name)?.settings["builtin"] == true;
         let bundled_update = if market_marker.is_none() {
             skill_repository.bundledSkillNeedsUpdate(skill)?
@@ -400,8 +411,9 @@ pub(super) fn snapshot(tools: &AIToolHandler) -> Result<ExtensionCatalogSnapshot
             can_delete: false,
         }
     }));
+    let store = extension_store(tools);
     for kind in ["package", "skill", "mcp", "a2a"] {
-        for record in ExtensionStore::ExtensionStore::default().selection(kind)?.shadowed {
+        for record in store.selection(kind)?.shadowed {
             diagnostics.push(ExtensionCatalogDiagnostic {
                 source_path: ExtensionStore::recordPath(kind, &record.id, &record.scope)?,
                 package_id: Some(record.id.clone()),
@@ -491,7 +503,7 @@ pub(super) fn extension_scopes(tools: &AIToolHandler, kind: &str) -> Result<BTre
         _ => return Err(format!("Unknown extension kind: {kind}")),
     };
     let mut result = BTreeMap::new();
-    for record in operit_store::ExtensionStore::ExtensionStore::default().activeRecords(kind)? {
+    for record in extension_store(tools).activeRecords(kind)? {
         // Stale owners and rejected packages must not invalidate the loaded catalog's scopes.
         if packageOwners
             .as_ref()
