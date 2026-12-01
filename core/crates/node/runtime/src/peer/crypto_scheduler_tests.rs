@@ -182,9 +182,9 @@ impl PeerConnection for PausedPeer {
     async fn close(&self) {}
 }
 
-/// Backpressure delays a whole burst; a concurrent call cannot split its ordered events.
+/// A competing control message runs between complete events while fragmented events stay intact.
 #[tokio::test]
-async fn delayed_watch_burst_is_sent_without_interleaving_a_concurrent_call() {
+async fn delayed_watch_burst_yields_between_complete_messages() {
     for prepared in [false, true] {
     let raw = Arc::new(PausedPeer {
         endpoint: PeerEndpoint { nodeId: "peer".into(), address: "memory".into() },
@@ -214,7 +214,10 @@ async fn delayed_watch_burst_is_sent_without_interleaving_a_concurrent_call() {
     };
     let (result, ()) = tokio::join!(burst, competing);
     result.unwrap();
-    for expected in ["first".repeat(20_000), "second".into()] {
+    for (index, expected) in ["first".repeat(20_000), "second".into()].into_iter().enumerate() {
+        if index == 1 {
+            assert!(matches!(receiver.receive().await.unwrap(), Some(PeerMessage::Request(CoreLinkRequest::Call(request))) if request.requestId.0 == "call"));
+        }
         let retained = {
             let sent = raw.sent.lock().unwrap();
             match sent.front().unwrap() {
@@ -231,7 +234,7 @@ async fn delayed_watch_burst_is_sent_without_interleaving_a_concurrent_call() {
         })) if value == expected));
         assert_eq!(retained.as_ref(), before.as_slice(), "decrypt must not mutate another reader's ciphertext");
     }
-    assert!(matches!(receiver.receive().await.unwrap(), Some(PeerMessage::Request(CoreLinkRequest::Call(request))) if request.requestId.0 == "call"));
+    assert!(receiver.receive().await.unwrap().is_none());
     }
 }
 

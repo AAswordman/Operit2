@@ -12,6 +12,13 @@ abstract class FvpLiveVideo extends ChangeNotifier {
   /// Allows a platform implementation to own the decoder and native rendering surface.
   FvpLiveVideo.platform();
 
+  /// Delivers decoder progress independently of widget rebuild notifications.
+  VoidCallback? onProgress;
+
+  /// Separates codec output and discarded chains from input retirement.
+  ({int outputs, int resets, int dropped, int outstanding, int submitted, int coalesced}) get progress =>
+      (outputs: 0, resets: 0, dropped: 0, outstanding: 0, submitted: 0, coalesced: 0);
+
   int? get textureId;
   String? get error;
   String? get decoder;
@@ -29,7 +36,7 @@ abstract class FvpLiveVideo extends ChangeNotifier {
   /// Requests an IDR after the receiver discards an overloaded prediction chain.
   bool get needsKeyFrame;
 
-  /// Reports pending compressed media duration for receiver feedback.
+  /// Reports the local age of unresolved compressed input for receiver feedback.
   int get queuedMilliseconds;
 
   /// Counts compressed inputs consumed or discarded by the decoder, independently of presentation.

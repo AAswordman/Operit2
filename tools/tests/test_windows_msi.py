@@ -46,6 +46,8 @@ class WindowsMsiTests(unittest.TestCase):
             self.assertEqual(len(files), len(installer.REQUIRED_FILES) + 1)
             self.assertFalse(any(file.get("Name") == "pwsh.exe" for file in files))
             self.assertEqual(sum(file.get("Id") == "AppExecutable" for file in files), 1)
+            self.assertTrue(all(file.get("CompanionFile") is None for file in files))
+            self.assertTrue(all(file.get("KeyPath") == "no" for file in files))
             components = {node.get("Id"): node.get("Guid") for node in before.findall(".//w:Component", NS)}
             for node in before.findall(".//w:Component", NS):
                 registry = node.find("w:RegistryValue", NS)
@@ -65,6 +67,20 @@ class WindowsMsiTests(unittest.TestCase):
             root = Path(temporary)
             with self.assertRaisesRegex(RuntimeError, "Required Windows release file"):
                 installer.write_payload(root, root / "payload.wxs")
+
+    # Reject incomplete native video payloads before creating an installer.
+    def test_payload_rejects_missing_video_libraries(self):
+        for missing in ("fvp.dll", "mdk.dll"):
+            with self.subTest(library=missing), tempfile.TemporaryDirectory() as temporary:
+                root = Path(temporary)
+                for name in installer.REQUIRED_FILES:
+                    if name == missing:
+                        continue
+                    path = root / name
+                    path.parent.mkdir(parents=True, exist_ok=True)
+                    path.write_bytes(b"payload")
+                with self.assertRaisesRegex(RuntimeError, missing.replace(".", r"\.")):
+                    installer.write_payload(root, root / "payload.wxs")
 
     # A valid AOT release must reject leftover JIT assets from an earlier Debug build.
     def test_payload_rejects_debug_assets_in_otherwise_complete_release(self):

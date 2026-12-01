@@ -27,6 +27,7 @@ const _textEntries = {
   [
     // Font families
     '\\text', '\\textrm', '\\textsf', '\\texttt', '\\textnormal',
+    '\\mbox', '\\hbox',
     // Font weights
     '\\textbf', '\\textmd',
     // Font Shapes

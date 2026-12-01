@@ -29,6 +29,10 @@ public static class MsiContractTests
                     finally { MsiCloseHandle(logRecord); }
                 }
                 finally { MsiCloseHandle(logView); }
+                var mode = new StringBuilder(32);
+                uint modeLength = 32;
+                RequireSuccess(MsiGetProperty(session, "REINSTALLMODE", mode, ref modeLength));
+                Require(mode.ToString() == "amus");
                 var prepare = ReadAction(database, "OperitPrepareRemoval");
                 var close = ReadAction(database, "OperitCloseApplications");
                 var validate = ReadAction(database, "InstallValidate");
@@ -36,6 +40,9 @@ public static class MsiContractTests
                 var complete = ReadAction(database, "OperitInstallCompleted");
                 var initialize = ReadAction(database, "InstallInitialize");
                 var finalize = ReadAction(database, "InstallFinalize");
+                var removeExisting = ReadAction(database, "RemoveExistingProducts");
+                var processComponents = ReadAction(database, "ProcessComponents");
+                Require(initialize.Sequence < removeExisting.Sequence && removeExisting.Sequence < processComponents.Sequence);
                 Require(prepare.Sequence < initialize.Sequence && finish.Sequence > finalize.Sequence && complete.Sequence > finish.Sequence);
                 Require(close.Sequence < validate.Sequence);
                 Evaluate(session, close.Condition, "1", "", "", true);
@@ -53,7 +60,7 @@ public static class MsiContractTests
                     RequireSuccess(MsiSetProperty(session, "OPERIT_DELETE_USER_DATA", "1"));
                     Evaluate(session, condition, "1", "ALL", "{old-product}", false);
                 }
-                Console.WriteLine("PASS compiled MSI verbose logging, uninstall, upgrade, repair, and post-commit conditions");
+                Console.WriteLine("PASS compiled MSI full-payload overwrite, transactional early upgrade, logging, and lifecycle conditions");
             }
             finally { MsiCloseHandle(database); }
         }
@@ -132,6 +139,9 @@ public static class MsiContractTests
     /// <summary>Sets scenario properties in the inspection session.</summary>
     [DllImport("msi.dll", CharSet = CharSet.Unicode)]
     private static extern uint MsiSetProperty(uint session, string name, string value);
+    /// <summary>Reads package policy before any installation UI executes.</summary>
+    [DllImport("msi.dll", CharSet = CharSet.Unicode)]
+    private static extern uint MsiGetProperty(uint session, string name, StringBuilder value, ref uint size);
     /// <summary>Evaluates a condition without running a custom action.</summary>
     [DllImport("msi.dll", CharSet = CharSet.Unicode)]
     private static extern int MsiEvaluateCondition(uint session, string condition);

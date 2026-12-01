@@ -60,6 +60,9 @@ fn webVisitResultToVisitData(value: WebVisitResult) -> VisitWebResultData {
 }
 
 impl StandardWebVisitTool {
+    pub const VISIT_KEY_EXPIRED_MESSAGE: &'static str =
+        "Unknown or expired visit key; only the most recent web visits stay available. Visit the page again to get a new key.";
+
     /// Creates a web visit tool from host-provided visit and file services.
     pub fn new(
         webVisitHost: Option<Arc<dyn WebVisitHost>>,
@@ -294,7 +297,7 @@ fn resolveTargetUrl(url: &str, visitKey: &str, linkNumberStr: &str) -> Result<St
             .parse::<usize>()
             .map_err(|_| "Invalid link number.".to_string())?;
         let cached = StandardWebVisitTool::getCachedVisitResult(visitKey)
-            .ok_or_else(|| "Invalid visit key.".to_string())?;
+            .ok_or_else(|| StandardWebVisitTool::VISIT_KEY_EXPIRED_MESSAGE.to_string())?;
         let link = cached
             .links
             .get(linkNumber.saturating_sub(1))

@@ -15,6 +15,7 @@ import android.hardware.display.VirtualDisplay;
 import android.os.Build;
 import android.os.Handler;
 import android.os.Looper;
+import android.os.PowerManager;
 import android.util.DisplayMetrics;
 import android.util.Log;
 import android.view.Gravity;
@@ -76,6 +77,7 @@ final class DisplayWindow implements SurfaceHolder.Callback {
     private final int density;
     private final Handler main = new Handler(Looper.getMainLooper());
     private VirtualDisplay display;
+    private PowerManager.WakeLock displayAwake;
     private VirtualDisplay videoMirror;
     private Surface videoSurface;
     private WindowInputReceiver receiver;
@@ -91,6 +93,8 @@ final class DisplayWindow implements SurfaceHolder.Callback {
     private float downY;
     private boolean moved;
     private boolean layoutScheduled;
+    private boolean layoutInFlight;
+    private boolean layoutPending;
     private VelocityTracker velocity;
     private ValueAnimator transition;
 
@@ -171,21 +175,40 @@ final class DisplayWindow implements SurfaceHolder.Callback {
         dockFraction = dock;
         if (frame.left == left && frame.top == top && frame.width() == cardWidth && frame.height() == cardHeight) return;
         frame.set(left, top, left + cardWidth, top + cardHeight);
+        updateLayoutBounds();
+    }
+
+    /** Keeps the native input window bounded to its card and anchors the stationary resize edge. */
+    private void updateLayoutBounds() {
         int shadow = chrome.shadow();
-        layout.x = left - shadow;
-        layout.y = top - shadow;
-        layout.width = cardWidth + 2 * shadow;
-        layout.height = cardHeight + 2 * shadow;
-        if (attached && !layoutScheduled) {
+        layout.x = (layout.gravity & Gravity.HORIZONTAL_GRAVITY_MASK) == Gravity.RIGHT
+                ? screen.width() - frame.right - shadow : frame.left - shadow;
+        layout.y = frame.top - shadow;
+        layout.width = frame.width() + 2 * shadow;
+        layout.height = frame.height() + 2 * shadow;
+        layoutPending = true;
+        scheduleLayout();
+    }
+
+    /** Coalesces pointer samples until the compositor has presented the preceding window frame. */
+    private void scheduleLayout() {
+        if (attached && !closed && layoutPending && !layoutScheduled && !layoutInFlight) {
             layoutScheduled = true;
             chrome.root.postOnAnimation(layoutFrame);
         }
     }
 
-    /** Commits the latest geometry once per display frame instead of relayouts per input sample. */
+    /** Keeps window movement and resized content in the same committed compositor frame. */
     private void applyFrame() {
         layoutScheduled = false;
-        if (attached && !closed) manager.updateViewLayout(chrome.root, layout);
+        if (!attached || closed) return;
+        layoutPending = false;
+        layoutInFlight = true;
+        manager.updateViewLayout(chrome.root, layout);
+        chrome.onFrameCommitted(() -> {
+            layoutInFlight = false;
+            scheduleLayout();
+        });
     }
 
     /** Delivers Back to the hosted application. */
@@ -241,6 +264,14 @@ final class DisplayWindow implements SurfaceHolder.Callback {
                 display = displays.createVirtualDisplay("Operit: " + packageName, displayWidth, displayHeight, density,
                         holder.getSurface(), flags);
                 if (display == null) throw new IllegalStateException("Android rejected virtual display creation");
+                if (Build.VERSION.SDK_INT >= 33) {
+                    PowerManager power = context.getSystemService(PowerManager.class);
+                    displayAwake = (PowerManager.WakeLock) PowerManager.class.getMethod("newWakeLock",
+                            int.class, String.class, int.class).invoke(power,
+                            PowerManager.SCREEN_BRIGHT_WAKE_LOCK | PowerManager.ACQUIRE_CAUSES_WAKEUP,
+                            "Operit:hosted-display", displayId());
+                    displayAwake.acquire();
+                }
                 Object windowService = Class.forName("android.view.WindowManagerGlobal")
                         .getMethod("getWindowManagerService").invoke(null);
                 if (Build.VERSION.SDK_INT >= 31) {
@@ -378,6 +409,11 @@ final class DisplayWindow implements SurfaceHolder.Callback {
         if (action == MotionEvent.ACTION_DOWN) {
             stopFling();
             finishGesture();
+            int gravity = Gravity.TOP | (side < 0 ? Gravity.RIGHT : Gravity.LEFT);
+            if (layout.gravity != gravity) {
+                layout.gravity = gravity;
+                updateLayoutBounds();
+            }
             pointer = event.getPointerId(0);
             downX = event.getRawX();
             downY = event.getRawY();
@@ -552,6 +588,10 @@ final class DisplayWindow implements SurfaceHolder.Callback {
         ready.completeExceptionally(new IllegalStateException("Android window closed"));
         try {
             detachVideoSurface();
+            if (displayAwake != null) {
+                displayAwake.release();
+                displayAwake = null;
+            }
             if (display != null) {
                 removed.accept(displayId());
                 VirtualDisplay releasing = display;

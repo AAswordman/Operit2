@@ -4,18 +4,19 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:ui';
 
-import 'package:flutter/foundation.dart';
 import 'package:flutter/gestures.dart';
 import 'package:webview_all/webview_all.dart';
 import 'package:webview_all_windows/webview_all_windows.dart';
 
 import 'RuntimeBrowserFileUpload.dart';
 import 'RuntimeBrowserDialogs.dart';
+import 'RuntimeBrowserSurfaceStream.dart';
 
 class RuntimeBrowserAutomationController {
   RuntimeBrowserAutomationController({
     required this.controller,
-    required this.onSurfaceFrameRequested,
+    required this.onSurfaceFrame,
+    required this.onSurfaceError,
   });
 
   final WebViewController controller;
@@ -24,14 +25,21 @@ class RuntimeBrowserAutomationController {
     controller,
   );
   int _nextRunCodeId = 0;
-  final Future<void> Function() onSurfaceFrameRequested;
+  final Future<void> Function(RuntimeBrowserSurfacePacket, int, List<String>)
+  onSurfaceFrame;
+  final Future<void> Function(Object, List<String>) onSurfaceError;
+  late final _surfaceStream = RuntimeBrowserSurfaceStream(
+    start: _startSurfaceStream,
+    stop: _stopSurfaceStream,
+    publish: onSurfaceFrame,
+    reportError: onSurfaceError,
+  );
+  StreamSubscription<String>? _surfaceSubscription;
+  int _surfaceGeneration = 0;
   final List<Map<String, Object?>> _consoleMessages = <Map<String, Object?>>[];
   final List<Map<String, Object?>> _networkRequests = <Map<String, Object?>>[];
-  bool _encodedStreamAttached = false;
   Size? _surfaceSize;
   double _surfaceScaleFactor = 1;
-  bool _surfaceFrameCaptureActive = false;
-  bool _surfaceFrameCapturePending = false;
   final Map<int, WindowsBrowserSurfacePointerButton> _pressedPointerButtons =
       <int, WindowsBrowserSurfacePointerButton>{};
 
@@ -41,9 +49,22 @@ class RuntimeBrowserAutomationController {
     if (payload is! Map<String, Object?>) {
       throw StateError('Browser surface interaction is not a JSON object');
     }
+    switch (payload['type']) {
+      case 'surfaceStart':
+        await _surfaceStream.attach(_readString(payload, 'viewerId'));
+        return;
+      case 'surfaceStop':
+        await _surfaceStream.detach(_readString(payload, 'viewerId'));
+        return;
+      case 'surfaceFeedback':
+        _surfaceStream.feedback(
+          _readString(payload, 'viewerId'),
+          _readInt(payload, 'sequence'),
+        );
+        return;
+    }
     final platform = _requireWindowsController();
     await _dispatchSurfaceInteraction(platform, payload);
-    requestSurfaceFrame();
   }
 
   /// Resizes the owner WebView viewport for automation requests.
@@ -51,7 +72,6 @@ class RuntimeBrowserAutomationController {
     final platform = _requireWindowsController();
     await platform.resizeBrowserSurface(size, _surfaceScaleFactor);
     _surfaceSize = size;
-    requestSurfaceFrame();
   }
 
   /// Gives sessions a usable viewport before any workspace view reports a size.
@@ -191,14 +211,19 @@ class RuntimeBrowserAutomationController {
     final requestedTransport = _readString(intent, 'transport');
     switch (requestedTransport) {
       case 'encodedStream':
-        _encodedStreamAttached = true;
+        final codecs = intent['acceptedCodecs'] as List<Object?>;
+        if (!codecs.contains('image/jpeg')) {
+          throw StateError(
+            'Browser viewer must support JPEG compositor frames',
+          );
+        }
+        _requireWindowsController();
         final size = _surfaceSize;
-        requestSurfaceFrame();
         return jsonEncode(<String, Object?>{
           'transport': 'encodedStream',
           'platform': 'windows',
           'streamId': _surfaceStreamId,
-          'codec': 'raw/bgra',
+          'codec': 'image/jpeg',
           'width': size?.width ?? 0,
           'height': size?.height ?? 0,
         });
@@ -237,9 +262,7 @@ class RuntimeBrowserAutomationController {
       final elapsed = Stopwatch()..start();
       while (elapsed.elapsed < const Duration(seconds: 30)) {
         final state = _decodeRunCodeState(
-          await controller.runJavaScriptReturningResult(
-            _runCodePollScript(id),
-          ),
+          await controller.runJavaScriptReturningResult(_runCodePollScript(id)),
         );
         if (state == null) {
           throw StateError(
@@ -584,45 +607,61 @@ if (start && end) {
   /// Returns the stable compositor stream identifier for this controller.
   String get _surfaceStreamId => 'browser-surface-${identityHashCode(this)}';
 
-  /// Queues one owner WebView frame publication after prior captures complete.
-  void requestSurfaceFrame() {
-    if (!_encodedStreamAttached || _surfaceSize == null) {
-      return;
-    }
-    if (_surfaceFrameCaptureActive) {
-      _surfaceFrameCapturePending = true;
-      return;
-    }
-    _surfaceFrameCaptureActive = true;
-    unawaited(_drainSurfaceFrameCaptures());
+  /// Subscribes before enabling continuous compressed compositor output.
+  Future<void> _startSurfaceStream() async {
+    final platform = _requireWindowsController();
+    final generation = ++_surfaceGeneration;
+    _surfaceSubscription = platform.browserSurfaceStreamFrames.listen(
+      (json) => unawaited(_acceptSurfaceFrame(platform, json, generation)),
+      onError: (Object error) {
+        if (generation == _surfaceGeneration) {
+          unawaited(_surfaceStream.fail(error));
+        }
+      },
+    );
+    await platform.startBrowserSurfaceStream();
   }
 
-  /// Publishes at most one active frame and one coalesced pending refresh.
-  Future<void> _drainSurfaceFrameCaptures() async {
-    do {
-      _surfaceFrameCapturePending = false;
-      try {
-        await onSurfaceFrameRequested();
-      } catch (error, stackTrace) {
-        FlutterError.reportError(
-          FlutterErrorDetails(
-            exception: error,
-            stack: stackTrace,
-            library: 'runtime browser surface',
-            context: ErrorDescription('capturing an encoded browser frame'),
-          ),
-        );
+  /// Converts CDP's local base64 once; remote Link carries only compressed bytes.
+  Future<void> _acceptSurfaceFrame(
+    WindowsWebViewController platform,
+    String json,
+    int generation,
+  ) async {
+    if (generation != _surfaceGeneration) return;
+    try {
+      final event = jsonDecode(json) as Map<String, Object?>;
+      final metadata = event['metadata'] as Map<String, Object?>;
+      final encoded = event['data'] as String;
+      if (encoded.length >
+          (RuntimeBrowserSurfaceStream.maxFrameBytes + 2) ~/ 3 * 4) {
+        throw StateError('Browser compositor frame exceeds the binary budget');
       }
-    } while (_surfaceFrameCapturePending);
-    _surfaceFrameCaptureActive = false;
+      _surfaceStream.offer(
+        RuntimeBrowserSurfacePacket(
+          base64Decode(encoded),
+          (metadata['deviceWidth'] as num).round(),
+          (metadata['deviceHeight'] as num).round(),
+        ),
+      );
+      await platform.acknowledgeBrowserSurfaceStream(event['sessionId'] as int);
+    } catch (error) {
+      if (generation == _surfaceGeneration) await _surfaceStream.fail(error);
+    }
   }
 
-  /// Captures one frame from the real owner WebView compositor.
-  Future<WindowsBrowserSurfaceFrame> captureSurfaceFrame() {
-    if (!_encodedStreamAttached) {
-      throw StateError('Encoded browser surface is not attached');
-    }
-    return _requireWindowsController().captureBrowserSurfaceFrame();
+  /// Releases native capture even when the page is static.
+  Future<void> _stopSurfaceStream() async {
+    ++_surfaceGeneration;
+    await _surfaceSubscription?.cancel();
+    _surfaceSubscription = null;
+    await _requireWindowsController().stopBrowserSurfaceStream();
+  }
+
+  /// Releases capture subscriptions together with pending browser dialogs.
+  Future<void> dispose() async {
+    dialogs.close();
+    await _surfaceStream.close();
   }
 
   /// Reads a required numeric surface interaction field.

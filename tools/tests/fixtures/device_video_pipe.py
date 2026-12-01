@@ -23,11 +23,22 @@ def read_response(source):
         if length > 65536:
             raise ValueError("Control response exceeds limit")
         return json.loads(read_exact(source, length))
-    if kind != 1 or not 24 <= length <= 8 * 1024 * 1024 + 24 + 120 * 24:
+    if kind == 2:
+        if not 64 <= length <= 64 + 256 * 256 * 8:
+            raise ValueError("Invalid cursor size")
+        width, height, epoch, thermal, count = struct.unpack("<IIQII", read_exact(source, 24))
+        revision, x, y, cw, ch, hx, hy, visible, size = struct.unpack("<QiiIIIIII", read_exact(source, 40))
+        if count or visible > 1 or cw > 256 or ch > 256 or size != length - 64 or (size and (size != cw * ch * 8 or hx >= cw or hy >= ch)):
+            raise ValueError("Invalid cursor metadata")
+        data = read_exact(source, size)
+        return dict(result=dict(packets=[], sourceWidth=width, sourceHeight=height, epoch=epoch, thermalStatus=thermal,
+                                cursor=dict(revision=revision, x=x, y=y, width=cw, height=ch, hotspotX=hx, hotspotY=hy,
+                                            visible=bool(visible), rgba=data[:size // 2], invert=data[size // 2:])))
+    if kind != 1 or not 24 <= length <= 8 * 1024 * 1024 + 24 + 24:
         raise ValueError("Invalid native video response kind or size")
     width, height, epoch, thermal, count = struct.unpack("<IIQII", read_exact(source, 24))
     remaining, total = length - 24, 0
-    if count > 120 or count * 24 > remaining:
+    if count > 1 or count * 24 > remaining:
         raise ValueError("Invalid native video packet count")
     packets = []
     for _ in range(count):

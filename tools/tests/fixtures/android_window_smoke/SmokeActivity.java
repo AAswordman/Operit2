@@ -21,6 +21,7 @@ public final class SmokeActivity extends Activity {
     private final Binder owner = new Binder();
     private IUiServer server;
     private TextView status;
+    private int backgroundClicks;
     private final BroadcastReceiver ready = new BroadcastReceiver() {
         /** Attaches this live test owner to the uninstalled production window server. */
         @Override public void onReceive(Context context, Intent intent) {
@@ -47,6 +48,7 @@ public final class SmokeActivity extends Activity {
         status.setText("Operit native window device test\nWaiting for standalone /data/local/tmp payload…");
         status.setTextSize(18);
         status.setPadding(32, 64, 32, 32);
+        status.setOnClickListener(view -> recordBackgroundClick());
         setContentView(status);
         registerReceiver(ready, new IntentFilter(getPackageName() + ".UI_SERVER_READY"),
                 android.Manifest.permission.DUMP, null, Context.RECEIVER_EXPORTED);
@@ -55,6 +57,15 @@ public final class SmokeActivity extends Activity {
 
     /** Receives explicit device-test requests without changing production tool interfaces. */
     @Override public void onNewIntent(Intent intent) { super.onNewIntent(intent); execute(intent); }
+
+    /** Records physical clicks reaching the activity outside a hosted overlay. */
+    private void recordBackgroundClick() {
+        try (java.io.FileOutputStream output = openFileOutput("background-clicks", MODE_PRIVATE)) {
+            output.write(Integer.toString(++backgroundClicks).getBytes(StandardCharsets.UTF_8));
+        } catch (java.io.IOException error) {
+            throw new IllegalStateException("Cannot record background input", error);
+        }
+    }
 
     /** Sends one actual Binder request and records its unmodified result in logcat. */
     private void execute(Intent intent) {

@@ -3554,6 +3554,7 @@ impl AppInstallTiming {
 }
 
 pub mod UiAutomation;
+pub mod UiVideoWire;
 
 /// Lossless installer transforms implemented by the platform that owns the package format.
 #[derive(Clone, Debug)]

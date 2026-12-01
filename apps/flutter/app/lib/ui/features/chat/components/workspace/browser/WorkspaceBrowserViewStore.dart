@@ -84,6 +84,7 @@ class WorkspaceBrowserViewStore extends ChangeNotifier {
   static const String _logTag = 'WorkspaceBrowserSurface';
 
   final BrowserSessions _sessions;
+  String get surfaceConsumerId => _sessions.surfaceConsumerId;
   final WorkspaceBrowserStores stores = WorkspaceBrowserStores(
     observeDownloads: true,
   );
@@ -455,6 +456,21 @@ class WorkspaceBrowserViewStore extends ChangeNotifier {
     });
   }
 
+  /// Opens or cancels one visible viewer without changing browser session ownership.
+  void setSurfaceActive(String sessionId, String viewerId, bool active) =>
+      _sendSurfaceInteraction(sessionId, {
+        'type': active ? 'surfaceStart' : 'surfaceStop',
+        'viewerId': viewerId,
+      });
+
+  /// Sends cumulative decoder retirement and renews this viewer's capture lease.
+  void retireSurfaceFrame(String sessionId, String viewerId, int sequence) =>
+      _sendSurfaceInteraction(sessionId, {
+        'type': 'surfaceFeedback',
+        'viewerId': viewerId,
+        'sequence': sequence,
+      });
+
   /// Sends one compositor interaction directly to Core.
   void _sendSurfaceInteraction(
     String sessionId,
@@ -545,6 +561,24 @@ class WorkspaceBrowserViewStore extends ChangeNotifier {
     if (tab == null) {
       return;
     }
+    if (event.eventType == 'surfaceReady') {
+      tab.markSurfaceStreamReady();
+      return;
+    }
+    if (event.eventType == 'surfaceFrame' && event.frameData.isNotEmpty) {
+      final metadata = jsonDecode(event.resultJson) as Map<String, Object?>;
+      tab.updateSurfaceFrame(
+        WorkspaceBrowserSurfaceFrame(
+          data: event.frameData,
+          codec: event.frameCodec ?? '',
+          width: event.frameWidth ?? 0,
+          height: event.frameHeight ?? 0,
+          sequence: metadata['frameId'] as int,
+          viewers: (metadata['viewers'] as List<Object?>).cast<String>(),
+        ),
+      );
+      return;
+    }
     final info = event.session;
     if (info != null) {
       _applySessionInfo(tab, info);
@@ -554,16 +588,6 @@ class WorkspaceBrowserViewStore extends ChangeNotifier {
     }
     if (event.eventType == 'surface' && event.resultJson.isNotEmpty) {
       _applySurfaceDescriptor(tab, event.resultJson);
-    }
-    if (event.eventType == 'surfaceFrame' && event.frameData.isNotEmpty) {
-      tab.updateSurfaceFrame(
-        WorkspaceBrowserSurfaceFrame(
-          data: event.frameData,
-          codec: event.frameCodec ?? '',
-          width: event.frameWidth ?? 0,
-          height: event.frameHeight ?? 0,
-        ),
-      );
     }
     if (event.eventType == 'popupCreated') {
       final decoded = jsonDecode(event.resultJson);
@@ -684,7 +708,7 @@ class WorkspaceBrowserViewStore extends ChangeNotifier {
     );
     return <String, Object?>{
       'transport': transport,
-      'acceptedCodecs': const <String>['raw/bgra'],
+      'acceptedCodecs': const <String>['image/jpeg'],
     };
   }
 

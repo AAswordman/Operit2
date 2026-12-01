@@ -82,7 +82,7 @@ class MediaProjectionCaptureManager(private val context: Context, private val me
     }
 
     /** Reads the exact live session while retaining native capture outside route round trips. */
-    fun nextVideo(id: String): JSONObject {
+    fun nextVideo(id: String): ByteArray {
         val encoder = synchronized(this) { checkNotNull(video) { "Video session has ended" } }
         check(encoder.id == id) { "Unknown video session" }
         return encoder.next()

@@ -252,6 +252,34 @@ class WebviewController extends ValueNotifier<WebviewValue> {
     return WebviewSurfaceFrame.fromMap(result);
   }
 
+  final _surfaceStreamFrames = StreamController<String>.broadcast();
+
+  /// Delivers local CDP compressed frames; only decoded binary payloads cross Link.
+  Stream<String> get surfaceStreamFrames => _surfaceStreamFrames.stream;
+
+  /// Starts continuous compositor output with a bounded browser-side window.
+  Future<void> startSurfaceStream() => _methodChannel.invokeMethod<void>(
+    'startSurfaceStream',
+    jsonEncode({
+      'format': 'jpeg',
+      'quality': 80,
+      'maxWidth': 1920,
+      'maxHeight': 1920,
+      'everyNthFrame': 2,
+    }),
+  );
+
+  /// Releases a browser-side compressed frame after the owner accepts it.
+  Future<void> ackSurfaceStream(int sessionId) =>
+      _methodChannel.invokeMethod<void>(
+        'ackSurfaceStream',
+        jsonEncode({'sessionId': sessionId}),
+      );
+
+  /// Stops compositor capture independently of page navigation and JavaScript.
+  Future<void> stopSurfaceStream() =>
+      _methodChannel.invokeMethod<void>('stopSurfaceStream', '{}');
+
   PermissionRequestedDelegate? _permissionRequested;
   JavaScriptDialogRequestedDelegate? _javaScriptDialogRequested;
   HttpAuthRequestedDelegate? _httpAuthRequested;
@@ -439,6 +467,9 @@ class WebviewController extends ValueNotifier<WebviewValue> {
           case 'securityStateChanged':
             _securityStateChangedStreamController.add(map['value']);
             break;
+          case 'surfaceStreamFrame':
+            _surfaceStreamFrames.add(map['value'] as String);
+            break;
           case 'titleChanged':
             _titleStreamController.add(map['value']);
             break;
@@ -601,6 +632,7 @@ class WebviewController extends ValueNotifier<WebviewValue> {
       _methodChannel.setMethodCallHandler(null);
       try {
         await _eventStreamSubscription?.cancel();
+        await _surfaceStreamFrames.close();
       } finally {
         await _hostApi.disposeWebView(_viewId);
       }

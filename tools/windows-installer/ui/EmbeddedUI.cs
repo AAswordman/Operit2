@@ -85,7 +85,6 @@ namespace Operit.Installer
             if (installed && window.Operation == SetupOperation.Repair)
             {
                 session["REINSTALL"] = "ALL";
-                session["REINSTALLMODE"] = "amus";
             }
             if (window.Operation == SetupOperation.Remove) session["REMOVE"] = "ALL";
             session["OPERIT_DELETE_USER_DATA"] = window.DeleteData ? "1" : "";

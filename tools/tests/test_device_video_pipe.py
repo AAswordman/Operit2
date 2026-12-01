@@ -41,12 +41,14 @@ class DeviceVideoPipeTests(unittest.TestCase):
         _, write_batch = production_writers()
         packets = [dict(data=bytes(range(256)), sequence=2**64 - 1, ptsUs=2**60, keyFrame=True),
                    dict(data=b"\x00\x00\x00\x01\r\n\xff\x1aODV2", sequence=23, ptsUs=57, keyFrame=False)]
-        batch = dict(packets=packets, sourceWidth=1920, sourceHeight=1080, epoch=2**63, thermalStatus=3)
         output = io.BytesIO()
-        write_batch(output, batch)
+        for packet in packets:
+            write_batch(output, dict(packets=[packet], sourceWidth=1920, sourceHeight=1080, epoch=2**63, thermalStatus=3))
         wire = output.getvalue()
-        self.assertEqual(len(wire), 12 + 24 + 2 * 24 + sum(len(p["data"]) for p in packets))
-        self.assertEqual(read_response(Fragmented(wire))["result"], batch)
+        self.assertEqual(len(wire), 2 * (12 + 24 + 24) + sum(len(p["data"]) for p in packets))
+        source = Fragmented(wire)
+        for packet in packets:
+            self.assertEqual(read_response(source)["result"], dict(packets=[packet], sourceWidth=1920, sourceHeight=1080, epoch=2**63, thermalStatus=3))
 
     def test_control_and_empty_batch_boundaries(self):
         """Reads UTF-8 control replies and zero-frame batches from one unbroken byte stream."""

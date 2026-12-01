@@ -344,6 +344,7 @@ private struct DeviceVideoPacket {
     let pts: UInt64
     let sequence: UInt64
     let key: Bool
+    let queuedAt = ProcessInfo.processInfo.systemUptime
 }
 
 /// Appends an explicitly sized little-endian field without native struct padding.
@@ -407,7 +408,7 @@ private final class DeviceHardwareVideo {
     private var timer: DispatchSourceTimer?
     private var packets: [DeviceVideoPacket] = []
     private var bytes = 0, pending = 0, sequence: UInt64 = 0, epoch: UInt64 = 1
-    private var waitingForKey = true, forceKey = true, stopped = false
+    private var waitingForKey = true, forceKey = true, stopped = false, paused = true
     private var failure: String?
     private var lastVersion: UInt64 = 0
     private var lastRead = ProcessInfo.processInfo.systemUptime
@@ -464,7 +465,7 @@ private final class DeviceHardwareVideo {
     /// Renders one primary display or exact window into an encoder-owned GPU pixel buffer.
     private func encode() {
         lock.lock()
-        if stopped || failure != nil || pending >= 2 { lock.unlock(); return }
+        if stopped || failure != nil || paused || pending + packets.count >= 3 { lock.unlock(); return }
         if ProcessInfo.processInfo.systemUptime - lastRead > 15 { failure = "Video reader lease expired"; lock.unlock(); timer?.cancel(); return }
         let revision = sources.reduce(UInt64(0)) { $0 &+ $1.0.version() }
         if revision == lastVersion && !forceKey { lock.unlock(); return }
@@ -531,7 +532,7 @@ private final class DeviceHardwareVideo {
             guard length > 0, offset + length <= avcc.count else { failure = "Invalid AVC access unit"; return }
             data.append(contentsOf: [0, 0, 0, 1]); data.append(avcc.subdata(in: offset..<offset + length)); offset += length
         }
-        if packets.count >= 60 || bytes + data.count > 8 * 1024 * 1024 {
+        if packets.count >= 3 || bytes + data.count > 8 * 1024 * 1024 {
             packets.removeAll(); bytes = 0; epoch += 1; waitingForKey = true; forceKey = true
         }
         if waitingForKey && !key { return }; waitingForKey = false
@@ -542,7 +543,7 @@ private final class DeviceHardwareVideo {
 
     /// Describes the negotiated encoder and exact native input geometry.
     func description() -> [String: Any] {
-        ["sessionId": id, "codec": "h264", "encoder": "VideoToolbox hardware AVC", "width": width, "height": height,
+        ["sessionId": id, "codec": "h264", "encoder": "VideoToolbox hardware AVC", "cursorMode": "embedded", "width": width, "height": height,
          "sourceWidth": Int(frame.width), "sourceHeight": Int(frame.height)]
     }
 
@@ -559,6 +560,7 @@ private final class DeviceHardwareVideo {
             }
         }
         lock.lock(); defer { lock.unlock() }; lastRead = ProcessInfo.processInfo.systemUptime
+        paused = feedback["paused"] as! Bool
         if feedback["requestKeyFrame"] as? Bool == true { forceKey = true }
         if feedback["discardPending"] as? Bool == true {
             packets.removeAll(); bytes = 0; epoch += 1; waitingForKey = true; forceKey = true
@@ -568,10 +570,17 @@ private final class DeviceHardwareVideo {
     /// Waits on encoder notifications outside the MainActor and native encoder queue.
     func next() throws -> DeviceVideoBatch? {
         lock.lock(); defer { lock.unlock() }
-        while packets.isEmpty && failure == nil && !stopped { lock.wait() }
+        while failure == nil && !stopped {
+            if let packet = packets.first {
+                if ProcessInfo.processInfo.systemUptime - packet.queuedAt <= 0.2 { break }
+                packets.removeAll(); bytes = 0; epoch += 1; waitingForKey = true; forceKey = true
+            }
+            lock.wait()
+        }
         if stopped { return nil }
         if let failure = failure { throw NSError(domain: "DeviceVideo", code: 4, userInfo: [NSLocalizedDescriptionKey: failure]) }
-        let result = packets; packets.removeAll(); bytes = 0
+        let result = Array(packets.prefix(1)); packets.removeFirst(result.count)
+        bytes -= result.reduce(0) { $0 + $1.data.count }
         let thermal: Int
         switch ProcessInfo.processInfo.thermalState { case .nominal: thermal = 0; case .fair: thermal = 1; case .serious: thermal = 3; case .critical: thermal = 4; @unknown default: thermal = 0 }
         return DeviceVideoBatch(packets: result, width: UInt32(frame.width), height: UInt32(frame.height), epoch: epoch, thermal: UInt32(thermal))

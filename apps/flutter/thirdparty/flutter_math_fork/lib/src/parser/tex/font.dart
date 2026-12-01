@@ -123,6 +123,10 @@ import '../../ast/options.dart';
 // const fontFamilyFallback = ['Main', 'Times New Roman', 'serif'];
 
 const texMathFontOptions = {
+  '\\mathnormal': FontOptions(
+    fontFamily: 'Math',
+    fontShape: FontStyle.italic,
+  ),
   // Math fonts.
   // 'mathdefault': FontOptions(
   //   fontFamily: 'Math',
@@ -173,7 +177,11 @@ const texTextFontOptions = {
   '\\textrm': PartialFontOptions(fontFamily: 'Main'),
   '\\textsf': PartialFontOptions(fontFamily: 'SansSerif'),
   '\\texttt': PartialFontOptions(fontFamily: 'Typewriter'),
-  '\\textnormal': PartialFontOptions(fontFamily: 'Main'),
+  '\\textnormal': PartialFontOptions(
+    fontFamily: 'Main',
+    fontWeight: FontWeight.normal,
+    fontShape: FontStyle.normal,
+  ),
   '\\textbf': PartialFontOptions(fontWeight: FontWeight.bold),
   '\\textmd': PartialFontOptions(fontWeight: FontWeight.normal),
   '\\textit': PartialFontOptions(fontShape: FontStyle.italic),

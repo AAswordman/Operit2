@@ -117,7 +117,7 @@ def main():
         if arguments.mode == "decode":
             if arguments.windows_packets is None:
                 parser.error("--windows-packets is required for the Windows-to-Android decoder test")
-            run(["adb", "shell", "run-as", package, "sh", "-c", "'cat > files/windows-video.json'"],
+            run(["adb", "shell", "run-as", package, "sh", "-c", "'cat > files/windows-video.odv'"],
                 input=arguments.windows_packets.read_bytes())
         run(["adb", "shell", "am", "start", "-n", package + "/app.operit.core.tools.system.VideoSmokeActivity",
              "--es", "mode", arguments.mode])

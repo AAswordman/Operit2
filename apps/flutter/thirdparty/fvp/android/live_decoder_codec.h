@@ -55,18 +55,35 @@ public:
     }
     /// Flushes codec references while retaining the same native presentation Surface.
     bool reset() override { return AMediaCodec_flush(codec_) == AMEDIA_OK; }
-    /// Releases ready decoded frames directly to the compositor without a presentation timer.
+    /// Preserves compressed references while submitting only the newest decoded Surface output.
     bool poll() override {
-        for (;;) {
+        ssize_t latest = -1;
+        int64_t latestPts = 0;
+        // Bound each drain so a continuously producing codec cannot starve input or shutdown.
+        for (unsigned drained = 0; drained < 16; ++drained) {
             AMediaCodecBufferInfo info{};
             const auto index = AMediaCodec_dequeueOutputBuffer(codec_, &info, 0);
-            if (index == AMEDIACODEC_INFO_TRY_AGAIN_LATER) return true;
+            if (index == AMEDIACODEC_INFO_TRY_AGAIN_LATER) break;
             if (index == AMEDIACODEC_INFO_OUTPUT_FORMAT_CHANGED ||
                 index == AMEDIACODEC_INFO_OUTPUT_BUFFERS_CHANGED) continue;
-            if (index < 0) return false;
-            if (AMediaCodec_releaseOutputBuffer(codec_, index, true) != AMEDIA_OK) return false;
-            presented(handle_, info.presentationTimeUs);
+            if (index < 0) {
+                if (latest >= 0) AMediaCodec_releaseOutputBuffer(codec_, latest, false);
+                return false;
+            }
+            if (latest >= 0) {
+                if (AMediaCodec_releaseOutputBuffer(codec_, latest, false) != AMEDIA_OK) {
+                    AMediaCodec_releaseOutputBuffer(codec_, index, false);
+                    return false;
+                }
+                presented(handle_, latestPts, false);
+            }
+            latest = index;
+            latestPts = info.presentationTimeUs;
         }
+        if (latest < 0) return true;
+        if (AMediaCodec_releaseOutputBuffer(codec_, latest, true) != AMEDIA_OK) return false;
+        presented(handle_, latestPts);
+        return true;
     }
     /// Identifies the direct hardware Surface path.
     const char* name() const override { return "MediaCodec hardware Surface (direct AU)"; }

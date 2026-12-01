@@ -81,19 +81,21 @@ object VideoEncoderLifecycleSmoke {
             try {
                 repeat(20) {
                     encoder.update(JSONObject().put("fps", 30).put("bitrateKbps", 800 + it * 10)
-                        .put("requestKeyFrame", true).put("discardPending", false))
+                        .put("requestKeyFrame", true).put("discardPending", false).put("paused", false))
                 }
             } catch (ended: IllegalStateException) {
                 check(ended.message == "Video session has ended") { "Unexpected feedback failure: $ended" }
             }
         }
         try {
+            encoder.update(JSONObject().put("fps", 30).put("bitrateKbps", 1000)
+                .put("requestKeyFrame", true).put("discardPending", false).put("paused", false))
             val canvas = gpu.surface.lockCanvas(null)
             try { canvas.drawColor(Color.BLUE) }
             finally { gpu.surface.unlockCanvasAndPost(canvas) }
             val read = FutureTask { encoder.next() }
             Thread(read, "VideoLifecycleRead").start()
-            check(read.get(5, TimeUnit.SECONDS).getJSONArray("packets").length() > 0) { "No hardware output" }
+            check(java.nio.ByteBuffer.wrap(read.get(5, TimeUnit.SECONDS)).order(java.nio.ByteOrder.LITTLE_ENDIAN).getInt(32) == 1) { "No hardware output" }
             Thread(feedback, "VideoLifecycleFeedback").start()
             check(feedbackStarted.await(5, TimeUnit.SECONDS))
             if (closeOnOwner) {

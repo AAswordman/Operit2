@@ -2,6 +2,7 @@ using System;
 using System.Diagnostics;
 using System.IO;
 using System.Linq;
+using System.Runtime.InteropServices;
 using System.Web.Script.Serialization;
 using Operit.Installer;
 using Microsoft.Win32;
@@ -15,6 +16,13 @@ public static class CleanupTests
     public static int Main(string[] args)
     {
         if (args.Length == 2 && args[0] == "--installer-process") return RunInstallerProcess(args[1]);
+        if (args.Length == 3 && args[0] == "--installer-module")
+        {
+            IntPtr module = LoadLibrary(args[2]);
+            if (module == IntPtr.Zero) return 2;
+            try { return RunInstallerProcess(args[1]); }
+            finally { FreeLibrary(module); }
+        }
         try
         {
             Check("MSI versions distinguish fresh install, update, repair, removal, and downgrade", SetupOperations);
@@ -72,11 +80,23 @@ public static class CleanupTests
                     System.Threading.Thread.Sleep(50);
                 Require(File.Exists(ready) && !process.HasExited);
             }
-            InstallerApplications.Close(Path.Combine(root, "selected"), Console.WriteLine);
+            string library = Path.Combine(root, "selected", "private-runtime.dll");
+            File.Copy(Path.Combine(Environment.SystemDirectory, "version.dll"), library);
+            string moduleReady = Path.Combine(root, "module-ready");
+            var helper = Process.Start(new ProcessStartInfo(typeof(CleanupTests).Assembly.Location,
+                "--installer-module \"" + moduleReady + "\" \"" + library + "\"")
+                { UseShellExecute = false, CreateNoWindow = true, WindowStyle = ProcessWindowStyle.Hidden });
+            processes.Add(helper);
+            var helperClock = Stopwatch.StartNew();
+            while (!File.Exists(moduleReady) && helperClock.ElapsedMilliseconds < 10000 && !helper.HasExited)
+                System.Threading.Thread.Sleep(50);
+            Require(File.Exists(moduleReady) && !helper.HasExited);
+            InstallerApplications.Close(new[] { Path.Combine(root, "selected", "operit2.exe"), library }, Console.WriteLine);
             Require(processes[0].WaitForExit(10000));
+            Require(helper.WaitForExit(10000));
             Require(!processes[1].HasExited);
             // An installation without an executable must not close another installed copy.
-            InstallerApplications.Close(Path.Combine(root, "not-installed"), Console.WriteLine);
+            InstallerApplications.Close(new[] { Path.Combine(root, "not-installed", "operit2.exe") }, Console.WriteLine);
             Require(!processes[1].HasExited);
         }
         finally
@@ -89,6 +109,14 @@ public static class CleanupTests
             Directory.Delete(root, true);
         }
     }
+
+    /// <summary>Loads a copied native DLL to reproduce a consumer outside the installation.</summary>
+    [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+    private static extern IntPtr LoadLibrary(string path);
+
+    /// <summary>Releases the copied native DLL when the helper exits normally.</summary>
+    [DllImport("kernel32.dll")]
+    private static extern bool FreeLibrary(IntPtr module);
 
     /// <summary>Exercises chained MSI failures, unknown codes, missing system log paths, and log write errors.</summary>
     private static void InstallerDiagnostics()

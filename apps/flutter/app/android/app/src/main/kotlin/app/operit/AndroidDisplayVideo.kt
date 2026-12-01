@@ -39,7 +39,7 @@ internal class AndroidDisplayVideo(context: Context, private val server: Android
     fun description(): JSONObject = encoder.description()
 
     /** Rejects stale IDs rather than attaching feedback to a new source window. */
-    fun next(id: String): JSONObject {
+    fun next(id: String): ByteArray {
         check(active && id == encoder.id) { "This native display video session has ended" }
         if (shellVideo) server.checkVideo(windowId)
         else check(server.windows().let { windows -> (0 until windows.length()).any { windows.getJSONObject(it).getString("windowId") == windowId } }) {

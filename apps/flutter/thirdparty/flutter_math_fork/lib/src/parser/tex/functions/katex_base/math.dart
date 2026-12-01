@@ -24,6 +24,11 @@
 part of katex_base;
 
 const _mathEntries = {
+  ['\\ensuremath']: FunctionSpec(
+    numArgs: 1,
+    allowedInText: true,
+    handler: _ensureMathHandler,
+  ),
   ['\\(', '\$']: FunctionSpec(
     numArgs: 0,
     allowedInMath: false,
@@ -36,6 +41,11 @@ const _mathEntries = {
       allowedInText: true,
       handler: _mathRightHandler),
 };
+
+/// Parses an explicit math argument without changing the enclosing text mode.
+GreenNode _ensureMathHandler(TexParser parser, FunctionContext context) =>
+    parser.parseArgNode(mode: Mode.math, optional: false)!;
+
 GreenNode _mathLeftHandler(TexParser parser, FunctionContext context) {
   final outerMode = parser.mode;
   parser.switchMode(Mode.math);

@@ -26,7 +26,7 @@ class EnclosureNode extends SlotableNode<EquationRowNode> {
 
   /// Special styles for this enclosure.
   ///
-  /// Including `'updiagonalstrike'`, `'downdiagnoalstrike'`,
+  /// Including `'updiagonalstrike'`, `'downdiagonalstrike'`,
   /// and `'horizontalstrike'`.
   final List<String> notation;
 
@@ -46,6 +46,7 @@ class EnclosureNode extends SlotableNode<EquationRowNode> {
     this.verticalPadding = Measurement.zero,
   });
 
+  /// Paints backgrounds independently of borders and overlays strike marks.
   @override
   BuildResult buildWidget(
       MathOptions options, List<BuildResult?> childBuildResults) {
@@ -55,18 +56,17 @@ class EnclosureNode extends SlotableNode<EquationRowNode> {
     Widget widget = Stack(
       children: <Widget>[
         Container(
-          // color: backgroundcolor,
-          decoration: hasBorder
-              ? BoxDecoration(
-                  color: backgroundcolor,
-                  border: Border.all(
+          decoration: BoxDecoration(
+            color: backgroundcolor,
+            border: hasBorder
+                ? Border.all(
                     // TODO minRuleThickness
                     width:
                         options.fontMetrics.fboxrule.cssEm.toLpUnder(options),
                     color: bordercolor ?? options.color,
-                  ),
-                )
-              : null,
+                  )
+                : null,
+          ),
           child: Padding(
             padding: EdgeInsets.symmetric(
               vertical: verticalPadding,
@@ -95,7 +95,7 @@ class EnclosureNode extends SlotableNode<EquationRowNode> {
               ),
             ),
           ),
-        if (notation.contains('downdiagnoalstrike'))
+        if (notation.contains('downdiagonalstrike'))
           Positioned(
             left: 0,
             right: 0,

@@ -27,6 +27,24 @@ use operit_runtime::services::RuntimeHostInteractionService::{
     RuntimeHostInteractionTtsSynthesisPayload,
 };
 
+/// Reads the shared binary envelope and rejects trailing or non-video owner output.
+pub(crate) fn ownerSystemVideoRead(session_id: &str) -> HostResult<operit_host_api::UiAutomation::UiVideoBatch> {
+    use operit_runtime::services::RuntimeHostInteractionService::{requestOwnerSystemVideoRead, RuntimeHostInteractionSystemVideoReadPayload};
+    let response = requestOwnerSystemVideoRead(
+        RuntimeHostInteractionSystemVideoReadPayload { sessionId: session_id.to_owned() },
+        Duration::from_secs(40),
+    ).map_err(HostError::new)?;
+    let mut input = std::io::Cursor::new(response.data);
+    let batch = match operit_host_api::UiVideoWire::read_response(&mut input)? {
+        operit_host_api::UiVideoWire::Response::Video(batch) => batch,
+        _ => return Err(HostError::new("Expected binary owner video output")),
+    };
+    if input.position() != input.get_ref().len() as u64 {
+        return Err(HostError::new("Unexpected owner video trailing bytes"));
+    }
+    Ok(batch)
+}
+
 /// Executes one owner system operation with its exact expected response schema.
 pub(crate) fn ownerSystemOperation<T: serde::de::DeserializeOwned>(
     operation: &str,

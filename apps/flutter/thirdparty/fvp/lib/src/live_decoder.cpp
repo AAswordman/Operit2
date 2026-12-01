@@ -12,6 +12,8 @@
 #include <vector>
 
 namespace {
+using Clock = std::chrono::steady_clock;
+struct PendingOutput { int64_t pts; Clock::time_point arrived; };
 struct Packet {
     std::unique_ptr<uint8_t, decltype(&std::free)> bytes{nullptr, &std::free};
     size_t size = 0;
@@ -64,7 +66,7 @@ public:
         if (!worker.joinable()) return -1;
         // Never discard a predictive frame and continue decoding its dependents.
         if (outstanding.size() >= 8 || bytes + size > 8 * 1024 * 1024 ||
-            (!outstanding.empty() && pts - outstanding.front() > 32000)) {
+            (!outstanding.empty() && Clock::now() - outstanding.front().arrived > std::chrono::milliseconds(250))) {
             clear();
             resetRequested = true;
         }
@@ -72,9 +74,8 @@ public:
         if (needsKey && !key) { retireDiscarded(ticket); return 1; }
         needsKey = false;
         packets.push_back({std::move(owned), size_t(size), pts, key, ticket});
-        outstanding.push_back(pts);
+        outstanding.push_back({pts, Clock::now()});
         bytes += size;
-        newest = pts;
         ready.notify_one();
         return 0;
     }
@@ -85,42 +86,72 @@ public:
         resetRequested = true;
         ready.notify_one();
     }
-    /// Measures accepted input against hardware decoder output in the source timeline.
+    /// Measures local waiting age independently of capture cadence or source timestamps.
     int queued() {
         std::lock_guard lock(mutex);
         if (failed) return -1;
-        const auto first = outstanding.empty() ? newest : outstanding.front();
-        return int(std::clamp<int64_t>((newest - first) / 1000, 0, 60000));
+        return outstanding.empty() ? 0 : int(std::clamp<int64_t>(
+            std::chrono::duration_cast<std::chrono::milliseconds>(Clock::now() - outstanding.front().arrived).count(), 0, 60000));
     }
     /// Reports released compressed input, independently of hardware output or physical presentation.
     int64_t retiredPackets() { std::lock_guard lock(mutex); return retired; }
     /// Records output progress under the same mutex as input accounting.
-    void presented(int64_t pts) {
+    void presented(int64_t pts, bool submitted) {
         std::lock_guard lock(mutex);
-        output = std::max(output, pts);
-        while (!outstanding.empty() && outstanding.front() <= pts) outstanding.pop_front();
+        while (!outstanding.empty() && outstanding.front().pts <= pts) outstanding.pop_front();
+        ++outputs;
+        if (submitted) ++submissions; else ++coalesced;
+        changed();
     }
     /// Reads resynchronization state without crossing into the platform codec.
     bool waiting() { std::lock_guard lock(mutex); return needsKey; }
     /// Makes a render-thread failure visible without calling the codec from that thread.
-    void fail() { std::lock_guard lock(mutex); failed = true; ready.notify_all(); }
+    void fail() { std::lock_guard lock(mutex); failed = true; changed(); ready.notify_all(); }
     /// Returns a process-lifetime backend identifier.
     const char* name() { std::lock_guard lock(mutex); return backend; }
+    /// Installs a nonblocking notification target under the state lock.
+    void observe(void (*value)()) {
+        std::lock_guard lock(mutex);
+        observer = value;
+        notificationPending = false;
+        changed();
+    }
+    /// Rearms coalesced progress notifications before the owner reads current state.
+    void acknowledge() { std::lock_guard lock(mutex); notificationPending = false; }
+    /// Separates codec output and chain loss from compressed input retirement.
+    int64_t metric(int kind) {
+        std::lock_guard lock(mutex);
+        switch (kind) {
+        case 0: return outputs;
+        case 1: return resets;
+        case 2: return dropped;
+        case 3: return outstanding.size();
+        case 4: return submissions;
+        case 5: return coalesced;
+        default: return -1;
+        }
+    }
 private:
+    /// Posts at most one asynchronous notification until the owner acknowledges it.
+    void changed() {
+        if (observer && !notificationPending) { notificationPending = true; observer(); }
+    }
     /// Discards a whole prediction chain and resets backlog accounting.
     void clear() {
+        dropped += outstanding.size();
+        ++resets;
         packets.clear();
         retireDiscarded(accepted);
         outstanding.clear();
         bytes = 0;
-        newest = 0;
-        output = -1;
         needsKey = true;
+        changed();
     }
     /// Defers discarded queued tickets until any older input currently in decode is released.
     void retireDiscarded(int64_t ticket) {
         discarded = std::max(discarded, ticket);
         if (!active) retired = std::max(retired, discarded);
+        changed();
     }
     /// Runs codec input and output independently from Flutter's UI isolate.
     void run() {
@@ -130,9 +161,9 @@ private:
             bool resetCodec = false;
             {
                 std::unique_lock lock(mutex);
-                ready.wait_for(lock, std::chrono::milliseconds(1), [this] {
-                    return closing || failed || resetRequested || !packets.empty();
-                });
+                const auto wake = [this] { return closing || failed || resetRequested || !packets.empty(); };
+                if (outstanding.empty()) ready.wait(lock, wake);
+                else ready.wait_for(lock, std::chrono::milliseconds(2), wake);
                 if (closing) break;
                 if (failed) { ok = false; break; }
                 resetCodec = std::exchange(resetRequested, false);
@@ -151,23 +182,27 @@ private:
                 std::lock_guard lock(mutex);
                 retired = std::max({retired, packet.ticket, discarded});
                 active = 0;
+                changed();
             }
             if (ok) ok = decoder->poll();
         }
         decoder.reset(); // Platform resources, including COM, die on their owning worker.
         std::lock_guard lock(mutex);
         failed = !ok;
+        changed();
     }
     std::mutex mutex;
     std::mutex stopMutex;
     std::condition_variable ready;
     std::deque<Packet> packets;
-    std::deque<int64_t> outstanding;
+    std::deque<PendingOutput> outstanding;
     std::unique_ptr<fvp::live::Decoder> decoder;
     std::thread worker;
     int64_t accepted = 0, retired = 0, discarded = 0, active = 0;
+    void (*observer)() = nullptr;
+    bool notificationPending = false;
+    int64_t outputs = 0, resets = 0, dropped = 0, submissions = 0, coalesced = 0;
     size_t bytes = 0;
-    int64_t newest = 0, output = -1;
     bool needsKey = true, resetRequested = false, closing = false, failed = false, suspended = false;
     const char* backend = "pending";
 };
@@ -214,6 +249,12 @@ int FvpLiveQueued(int64_t handle) { const auto session = find(handle); return se
 int64_t FvpLiveRetired(int64_t handle) { const auto session = find(handle); return session ? session->retiredPackets() : 0; }
 /// Reports whether the receiver needs an IDR.
 bool FvpLiveNeedsKey(int64_t handle) { const auto session = find(handle); return session && session->waiting(); }
+/// Registers an asynchronous receiver-progress notification without moving frame data.
+void FvpLiveObserve(int64_t handle, void (*callback)()) { if (auto session = find(handle)) session->observe(callback); }
+/// Rearms progress delivery before reading receiver state.
+void FvpLiveAcknowledge(int64_t handle) { if (auto session = find(handle)) session->acknowledge(); }
+/// Reads cumulative output, reset, discard and outstanding counts.
+int64_t FvpLiveMetric(int64_t handle, int kind) { auto session = find(handle); return session ? session->metric(kind) : 0; }
 /// Identifies the attached platform decoder.
 const char* FvpLiveBackend(int64_t handle) { const auto session = find(handle); return session ? session->name() : "closed"; }
 /// Stops decoding before the texture owner releases its surface.
@@ -237,7 +278,7 @@ bool attach(int64_t handle, std::unique_ptr<Decoder> decoder) {
     return session && session->attach(std::move(decoder));
 }
 /// Publishes hardware output progress to the congestion controller.
-void presented(int64_t handle, int64_t pts) { if (auto session = find(handle)) session->presented(pts); }
+void presented(int64_t handle, int64_t pts, bool submitted) { if (auto session = find(handle)) session->presented(pts, submitted); }
 /// Routes asynchronous texture failures through the same native error state as codec failures.
 void failed(int64_t handle) { if (auto session = find(handle)) session->fail(); }
 /// Stops a receiver before surface destruction.

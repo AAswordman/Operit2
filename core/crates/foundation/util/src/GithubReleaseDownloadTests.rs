@@ -9,7 +9,20 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 mod sourceTests;
 
 #[derive(Default)]
-struct Clock(AtomicUsize);
+struct Clock(
+    AtomicUsize,
+    Arc<std::sync::atomic::AtomicBool>,
+    Arc<Mutex<Option<std::task::Waker>>>,
+);
+impl Clock {
+    /// Expires the fixture deadline and wakes the source future that owns it.
+    fn expire(&self) {
+        self.1.store(true, Ordering::SeqCst);
+        if let Some(waker) = self.2.lock().unwrap().as_ref() {
+            waker.wake_by_ref();
+        }
+    }
+}
 impl HostRuntimeTaskSchedulerHost for Clock {
     /// Advances a deterministic Host clock without scheduling update work.
     fn monotonicTimeMillis(&self) -> HostResult<u64> {
@@ -48,9 +61,18 @@ impl HostRuntimeTaskSchedulerHost for Clock {
     ) -> HostResult<()> {
         panic!("no update timer")
     }
-    /// Keeps probe deadlines pending while deterministic fixture responses complete immediately.
+    /// Exposes a controllable Host deadline without waiting for wall-clock time.
     fn waitForHostRuntimeDelay(&self, _: u64) -> HostRuntimeTurnFuture {
-        Box::pin(std::future::pending())
+        let elapsed = self.1.clone();
+        let waker = self.2.clone();
+        Box::pin(std::future::poll_fn(move |context| {
+            *waker.lock().unwrap() = Some(context.waker().clone());
+            if elapsed.load(Ordering::SeqCst) {
+                std::task::Poll::Ready(Ok(()))
+            } else {
+                std::task::Poll::Pending
+            }
+        }))
     }
 }
 

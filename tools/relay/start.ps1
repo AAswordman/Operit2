@@ -1,12 +1,15 @@
 param(
     [Parameter(Mandatory = $true)]
     [string] $Binary,
-    [string] $Config = (Join-Path $PSScriptRoot 'relay.env'),
+    [string] $Config,
     [string] $BindAddress = '0.0.0.0:37197'
 )
 
 # Starts a native relay with a reusable private registration key on Windows.
 $ErrorActionPreference = 'Stop'
+if (-not $PSBoundParameters.ContainsKey('Config')) {
+    $Config = Join-Path $PSScriptRoot 'relay.env'
+}
 $relayBinary = (Resolve-Path -LiteralPath $Binary).Path
 if (-not (Test-Path -LiteralPath $relayBinary -PathType Leaf)) {
     throw 'The relay binary must be an executable file for this computer.'
