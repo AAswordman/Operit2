@@ -438,6 +438,8 @@ impl ChatServiceCore {
     ) -> Self {
         self.storageHost = storageHost.clone();
         self.sqliteHost = sqliteHost.clone();
+        self.messageProcessingDelegate.functionalConfigManager = self.functionalConfigManager();
+        self.messageProcessingDelegate.modelConfigManager = self.modelConfigManager();
         self.chatHistoryDelegate.storageHost = storageHost.clone();
         if let (Some(storage), Some(sqlite)) = (storageHost, sqliteHost) {
             self.chatHistoryDelegate
@@ -466,6 +468,19 @@ impl ChatServiceCore {
         match self.storageHost.clone() {
             Some(storage) => FunctionalConfigManager::withStorage(storage),
             None => FunctionalConfigManager::default(),
+        }
+    }
+
+    /// Opens model configuration through this core's storage host when present.
+    ///
+    /// The process-default fallback breaks once one gateway process hosts
+    /// multiple identities: the default slot belongs to whichever identity
+    /// assembled first, so every other identity would read a foreign model
+    /// catalog.
+    fn modelConfigManager(&self) -> ModelConfigManager {
+        match self.storageHost.clone() {
+            Some(storage) => ModelConfigManager::withStorage(storage),
+            None => ModelConfigManager::default(),
         }
     }
 
@@ -510,7 +525,7 @@ impl ChatServiceCore {
     pub fn listLocalGatewayModels(&self, bindingKey: String)
         -> Result<Vec<operit_model::ModelConfigData::AvailableProviderModel>, String> {
         super::LocalGatewayService::requireOwner(&self.runtimeToolHandler().getContext(), &bindingKey)?;
-        ModelConfigManager::default().availableProviderModelsLocal(&bindingKey).map_err(|error| error.to_string())
+        self.modelConfigManager().availableProviderModelsLocal(&bindingKey).map_err(|error| error.to_string())
     }
 
     /// Clones the plugin execution host before releasing the borrowed chat core.
@@ -575,7 +590,8 @@ impl ChatServiceCore {
     /// Creates delegates without opening a chat before plugin runtime dependencies are ready.
     fn initializeDelegates(&mut self) {
         self.chatHistoryDelegate = ChatHistoryDelegate::new(self.selectionMode.clone());
-        self.messageProcessingDelegate = MessageProcessingDelegate::default();
+        self.messageProcessingDelegate =
+            MessageProcessingDelegate::new(self.functionalConfigManager(), self.modelConfigManager());
         self.messageProcessingDelegate.filesystem = Some(self.filesystem.as_ref().clone());
         let summaryCancellationDelegate = self.messageProcessingDelegate.clone_for_core();
         self.chatHistoryDelegate.setBeforeDestructiveHistoryMutation(move |chatId| {
@@ -1337,7 +1353,7 @@ impl ChatServiceCore {
     #[operit_route_macros::operit_core_route(binding = chatId)]
     pub fn chatModelBinding(&self, chatId: String) -> Result<FunctionModelBinding, String> {
         self.chatHistoryDelegate.requireChatExists(&chatId)?;
-        let models = ModelConfigManager::default();
+        let models = self.modelConfigManager();
         if let Some(binding) = ChatModelBindingService::read(
             &self.chatHistoryDelegate.chatHistoryManager,
             &models,
@@ -1366,7 +1382,7 @@ impl ChatServiceCore {
         });
         ChatModelBindingService::write(
             &self.chatHistoryDelegate.chatHistoryManager,
-            &ModelConfigManager::default(),
+            &self.modelConfigManager(),
             &chatId,
             binding,
         )
@@ -3246,9 +3262,10 @@ impl ChatServiceCore {
         let history = self.chatHistoryDelegate.clone_for_core();
         let statistics = self.getTokenStatisticsDelegate().cloned();
         let service = chatId.as_ref().and_then(|id| self.newEnhancedAiServiceForChat(id));
+        let models = self.modelConfigManager();
         async move {
             let binding = binding?;
-            let config = ModelConfigManager::default()
+            let config = models
                 .getResolvedModelConfig(&binding.providerId, &binding.modelId)
                 .map_err(|e| e.to_string())?;
             let chat = match &chatId {

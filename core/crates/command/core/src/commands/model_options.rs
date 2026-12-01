@@ -10,7 +10,12 @@ pub(super) fn run_model_options_command(
     context: &HostManager,
     args: &[String],
 ) -> Result<Value, String> {
-    let manager = ModelConfigManager::default();
+    let manager = ModelConfigManager::withStorage(
+        context
+            .runtimeStorageHost
+            .clone()
+            .expect("model options command requires runtime storage"),
+    );
     let command = args[0].as_str();
     if command == "provider-set" {
         if args.len() != 4 {

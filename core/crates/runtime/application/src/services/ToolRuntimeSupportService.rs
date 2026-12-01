@@ -91,6 +91,28 @@ pub struct RuntimeToolSupport {
 }
 
 impl RuntimeToolSupport {
+    /// Opens text-to-speech configuration through this runtime's storage host.
+    fn ttsConfigManager(&self) -> crate::data::preferences::TtsConfigManager::TtsConfigManager {
+        let storage = self
+            .hostManager
+            .runtimeStorageHost
+            .clone()
+            .expect("Tool runtime support requires runtime storage");
+        crate::data::preferences::TtsConfigManager::TtsConfigManager::newWithStorage(
+            operit_store::RuntimeStorePaths::RuntimeStorePaths::default(),
+            storage,
+        )
+    }
+
+    /// Opens model configuration through this runtime's storage host.
+    fn modelConfigManager(&self) -> crate::data::preferences::ModelConfigManager::ModelConfigManager {
+        let storage = self
+            .hostManager
+            .runtimeStorageHost
+            .clone()
+            .expect("Tool runtime support requires runtime storage");
+        crate::data::preferences::ModelConfigManager::ModelConfigManager::withStorage(storage)
+    }
     /// Opens package environments through this runtime's own storage host.
     fn envPreferences(&self) -> EnvPreferences {
         EnvPreferences::withStorage(
@@ -383,7 +405,7 @@ impl ToolRuntimeSupport for RuntimeToolSupport {
         &self,
     ) -> Result<Vec<operit_plugin_sdk::js_sdk::models::ModelsSummary>, String>
     {
-        let summaries = crate::data::preferences::ModelConfigManager::ModelConfigManager::default()
+        let summaries = self.modelConfigManager()
             .getAllModelSummaries()
             .map_err(|error| error.to_string())?;
         serde_json::from_value(serde_json::to_value(summaries).map_err(|error| error.to_string())?)
@@ -417,8 +439,7 @@ impl ToolRuntimeSupport for RuntimeToolSupport {
                 }
                 None => None,
             };
-            let manager =
-                crate::data::preferences::TtsConfigManager::TtsConfigManager::getInstance();
+            let manager = self.ttsConfigManager();
             let id = match request.configId {
                 Some(id) => id,
                 None => manager.getCurrentTtsConfigId()?,
@@ -472,7 +493,7 @@ impl ToolRuntimeSupport for RuntimeToolSupport {
     fn listTtsConfigs(
         &self,
     ) -> Result<Vec<operit_plugin_sdk::js_sdk::tts::TtsConfig>, String> {
-        let configs = crate::data::preferences::TtsConfigManager::TtsConfigManager::getInstance()
+        let configs = self.ttsConfigManager()
             .getAllTtsConfigs()?;
         serde_json::from_value(serde_json::to_value(configs).map_err(|error| error.to_string())?)
             .map_err(|error| error.to_string())
@@ -500,7 +521,7 @@ impl ToolRuntimeSupport for RuntimeToolSupport {
     /// Reads the current canonical speech ID without interpreting role references or plugin ownership.
     #[allow(non_snake_case)]
     fn getCurrentTtsConfigId(&self) -> Result<String, String> {
-        crate::data::preferences::TtsConfigManager::TtsConfigManager::getInstance().getCurrentTtsConfigId()
+        self.ttsConfigManager().getCurrentTtsConfigId()
     }
 
     /// Validates the exact speech identity before calling the existing canonical persistence setter.
@@ -509,7 +530,7 @@ impl ToolRuntimeSupport for RuntimeToolSupport {
         if id.trim().is_empty() || id.trim() != id {
             return Err("TTS configuration ID must be exact nonblank text".to_string());
         }
-        crate::data::preferences::TtsConfigManager::TtsConfigManager::getInstance().setCurrentTtsConfigId(&id)
+        self.ttsConfigManager().setCurrentTtsConfigId(&id)
     }
 
     /// Reads each actual canonical tool-source registry after readiness, without heuristic name classification.

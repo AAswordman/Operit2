@@ -739,8 +739,13 @@ impl MessageProcessingDelegate {
     pub fn clone_for_core(&self) -> Self {
         let rootDir = ApiPreferences::data_dir();
         Self {
-            functionalConfigManager: FunctionalConfigManager::default(),
-            modelConfigManager: ModelConfigManager::default(),
+            // Rebuild against the same identity root as this delegate; the
+            // process-default host belongs to whichever identity assembled
+            // first in a multi-identity gateway.
+            functionalConfigManager: FunctionalConfigManager::withStorage(
+                self.functionalConfigManager.storageHost(),
+            ),
+            modelConfigManager: ModelConfigManager::withStorage(self.modelConfigManager.storageHost()),
             filesystem: self.filesystem.clone(),
             executionStateByChatIdFlow: self.executionStateByChatIdFlow.clone(),
             scrollToBottomEvent: self.scrollToBottomEvent.clone(),

@@ -37,10 +37,12 @@ impl ProviderRuntimeSupportService {
     pub fn create(
         tool_handler: AIToolHandler,
         tool_pkg_provider_auth: ToolPkgProviderAuthService,
+        storage_host: Arc<dyn operit_host_api::RuntimeStorageHost>,
     ) -> ProviderRuntimeContext {
         let context = ProviderRuntimeContext::new(Arc::new(RuntimeProviderSupport {
             tool_handler,
             tool_pkg_provider_auth,
+            storage_host,
         }));
         *CURRENT_PROVIDER_RUNTIME_CONTEXT
             .get_or_init(|| Mutex::new(None))
@@ -73,6 +75,8 @@ struct ChatConfigurationPlugin {
 pub struct ChatConfigurationApi {
     toolHandler: AIToolHandler,
     plugin: Option<ChatConfigurationPlugin>,
+    /// The runtime's storage host so configuration reads follow this identity.
+    storageHost: Option<Arc<dyn operit_host_api::RuntimeStorageHost>>,
 }
 
 impl ChatConfigurationApi {
@@ -106,6 +110,7 @@ impl ChatConfigurationApi {
         Self {
             toolHandler: toolHandler.clone(),
             plugin,
+            storageHost: toolHandler.getContext().runtimeStorageHost.clone(),
         }
     }
 
@@ -271,7 +276,12 @@ impl ChatConfigurationApi {
 
     /// Reads the exact configured model through the runtime's platform-neutral host-backed manager.
     fn modelProfile(&self, request: &ChatConfigurationRequest) -> Result<ChatParticipantProfile, String> {
-        let support = RuntimeProviderSupport::fromToolHandler(self.toolHandler.clone());
+        let support = RuntimeProviderSupport::fromParts(
+            self.toolHandler.clone(),
+            self.storageHost
+                .clone()
+                .unwrap_or_else(operit_store::RuntimeStorageHost::defaultRuntimeStorageHost),
+        );
         let binding = &request.defaultModelBinding;
         let model = support.resolvedModelConfig(&binding.providerId, &binding.modelId)?;
         if request.defaultTtsConfigId.trim().is_empty() {
@@ -462,14 +472,22 @@ fn requireChatId(chatId: &str) -> Result<(), String> {
 struct RuntimeProviderSupport {
     tool_handler: AIToolHandler,
     tool_pkg_provider_auth: ToolPkgProviderAuthService,
+    /// The owning application runtime's storage host; provider preference
+    /// reads must follow this identity, not the process-default slot.
+    storage_host: Arc<dyn operit_host_api::RuntimeStorageHost>,
 }
 
 impl RuntimeProviderSupport {
-    fn fromToolHandler(tool_handler: AIToolHandler) -> Self {
+    /// Creates provider runtime support from explicit parts.
+    fn fromParts(
+        tool_handler: AIToolHandler,
+        storage_host: Arc<dyn operit_host_api::RuntimeStorageHost>,
+    ) -> Self {
         let tool_pkg_provider_auth = ToolPkgProviderAuthService::fromToolHandler(&tool_handler);
         Self {
             tool_handler,
             tool_pkg_provider_auth,
+            storage_host,
         }
     }
 }
@@ -559,7 +577,7 @@ impl ProviderRuntimeSupport for RuntimeProviderSupport {
         outputTokens: i64,
         cachedInputTokens: i64,
     ) -> Result<(), String> {
-        ApiPreferences::getInstance()
+        ApiPreferences::withStorage(self.storage_host.clone())
             .updateTokensForProviderModel(
                 providerModel,
                 inputTokens,
@@ -572,7 +590,9 @@ impl ProviderRuntimeSupport for RuntimeProviderSupport {
     /// Returns the application preference controlling profile-document prompt visibility.
     fn disableUserPreferenceDescription(&self) -> Result<bool, String> {
         Ok(
-            crate::data::preferences::ApiPreferences::ApiPreferences::getInstance()
+            crate::data::preferences::ApiPreferences::ApiPreferences::withStorage(
+                self.storage_host.clone(),
+            )
                 .disableUserPreferenceDescriptionFlow()
                 .first()
                 .map_err(|e| e.to_string())?,
@@ -643,7 +663,7 @@ impl ProviderRuntimeSupport for RuntimeProviderSupport {
         &self,
         functionType: FunctionType,
     ) -> Result<ProviderFunctionModelBinding, String> {
-        let binding = FunctionalConfigManager::default()
+        let binding = FunctionalConfigManager::withStorage(self.storage_host.clone())
             .getModelBindingForFunction(functionType)
             .map_err(|error| error.to_string())?;
         Ok(ProviderFunctionModelBinding {
@@ -685,7 +705,7 @@ impl ProviderRuntimeSupport for RuntimeProviderSupport {
         providerId: &str,
         modelId: &str,
     ) -> Result<ResolvedModelConfig, String> {
-        ModelConfigManager::default()
+        ModelConfigManager::withStorage(self.storage_host.clone())
             .getResolvedModelConfig(providerId, modelId)
             .map_err(|error| error.to_string())
     }
@@ -696,7 +716,7 @@ impl ProviderRuntimeSupport for RuntimeProviderSupport {
         functionType: FunctionType,
     ) -> Result<Option<ModelCapabilities>, String> {
         let binding = self.modelBindingForFunction(functionType)?;
-        ModelConfigManager::default()
+        ModelConfigManager::withStorage(self.storage_host.clone())
             .configuredModelCapabilities(&binding.providerId, &binding.modelId)
             .map_err(|error| error.to_string())
     }
@@ -728,20 +748,24 @@ impl ProviderRuntimeSupport for RuntimeProviderSupport {
         &self,
         providerId: &str,
     ) -> Result<ProviderProfile, String> {
-        ModelConfigManager::default()
+        ModelConfigManager::withStorage(self.storage_host.clone())
             .getProviderProfile(providerId)
             .map_err(|error| error.to_string())
     }
 
     /// Atomically reserves a credential through the configuration store.
     fn reserveProviderApiKey(&self, providerId: &str) -> Result<String, String> {
-        ModelConfigManager::default().reserveProviderApiKey(providerId).map_err(|error| error.to_string())
+        ModelConfigManager::withStorage(self.storage_host.clone())
+            .reserveProviderApiKey(providerId)
+            .map_err(|error| error.to_string())
     }
 
     /// Updates the shared provider-wide health decision from a typed transport outcome.
     fn reportProviderApiKey(&self, providerId: &str, key: &str, startedAt: i64,
         outcome: operit_providers::chat::llmprovider::ApiKeyProvider::ApiKeyOutcome) -> Result<(), String> {
-        ModelConfigManager::default().reportProviderApiKey(providerId, key, startedAt, outcome).map_err(|error| error.to_string())
+        ModelConfigManager::withStorage(self.storage_host.clone())
+            .reportProviderApiKey(providerId, key, startedAt, outcome)
+            .map_err(|error| error.to_string())
     }
 
     /// Resolves a ToolPkg provider token through the same Core-node auth service used by the proxy.

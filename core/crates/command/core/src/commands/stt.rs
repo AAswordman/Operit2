@@ -4,6 +4,7 @@ use crate::output::CoreCommandOutput;
 use operit_model::SttCatalog::SttCatalog;
 use operit_model::SttConfig::{SttConfig, SttHttpHeader, SttProviderType};
 use operit_runtime::core::application::OperitApplication::OperitApplication;
+use operit_store::RuntimeStorePaths::RuntimeStorePaths;
 use operit_runtime::data::preferences::SttConfigManager::SttConfigManager;
 use operit_runtime::services::SttRecognitionService::SttRecognitionService;
 
@@ -14,8 +15,8 @@ pub fn run_stt_command(
     output: &mut CoreCommandOutput,
 ) -> Result<(), String> {
     match args.first().map(String::as_str) {
-        Some("provider-list") if args.len() == 1 => print_provider_catalog(output),
-        Some("provider-model-list") if args.len() == 2 => print_provider_models(&args[1], output),
+        Some("provider-list") if args.len() == 1 => print_provider_catalog(application, output),
+        Some("provider-model-list") if args.len() == 2 => print_available_stt_models(application, &args[1], output),
         Some("config") => run_config_command(application, &args[1..], output),
         Some("transcribe") if args.len() == 2 => {
             transcribe_current(application, &args[1], None, output)
@@ -43,8 +44,11 @@ pub fn run_stt_command(
 }
 
 /// Prints the built-in STT provider catalog.
-fn print_provider_catalog(output: &mut CoreCommandOutput) -> Result<(), String> {
-    let providers = SttConfigManager::getInstance().getProviderCatalogEntries()?;
+fn print_provider_catalog(
+    application: &OperitApplication,
+    output: &mut CoreCommandOutput,
+) -> Result<(), String> {
+    let providers = stt_config_manager(application).getProviderCatalogEntries()?;
     output.push_stdout_line(format!("STT providers: {}", providers.len()));
     for provider in &providers {
         output.push_stdout_line(format!(
@@ -60,12 +64,13 @@ fn print_provider_catalog(output: &mut CoreCommandOutput) -> Result<(), String> 
 }
 
 /// Prints models exposed by one STT provider type.
-fn print_provider_models(
+fn print_available_stt_models(
+    application: &OperitApplication,
     providerTypeId: &str,
     output: &mut CoreCommandOutput,
 ) -> Result<(), String> {
-    let models =
-        SttConfigManager::getInstance().getAvailableSttModels(providerTypeId.to_string())?;
+    let models = stt_config_manager_from(application)
+        .getAvailableSttModels(providerTypeId.to_string())?;
     output.push_stdout_line(format!("STT models for {providerTypeId}: {}", models.len()));
     for model in &models {
         output.push_stdout_line(format!(
@@ -89,7 +94,7 @@ fn run_config_command(
     args: &[String],
     output: &mut CoreCommandOutput,
 ) -> Result<(), String> {
-    let manager = SttConfigManager::getInstance();
+    let manager = stt_config_manager_from(application);
     match args.first().map(String::as_str) {
         Some(command @ ("create-json" | "save")) if args.len() == 2 => {
             let config = serde_json::from_str(&super::util::read_content_arg(
@@ -390,4 +395,23 @@ fn print_stt_usage(output: &mut CoreCommandOutput) {
         output.push_stdout_line(line);
     }
     output.setJsonStdout(serde_json::json!({"usage": lines}));
+}
+
+
+/// Opens STT configuration bound to the invoking application runtime's storage.
+fn stt_config_manager(
+    application: &OperitApplication,
+) -> SttConfigManager {
+    stt_config_manager_from(application)
+}
+
+fn stt_config_manager_from(application: &OperitApplication) -> SttConfigManager {
+    SttConfigManager::newWithStorage(
+        RuntimeStorePaths::default(),
+        application
+            .hostManager
+            .runtimeStorageHost
+            .clone()
+            .expect("stt command requires runtime storage"),
+    )
 }
