@@ -52,6 +52,8 @@ TARGETS = (
     ("cli", "macos", "aarch64", "tar.gz"),
     ("app", "macos", "universal", "pkg"),
     ("firmware", "esp32", "2432s028", "zip"),
+    ("relay", "windows", "x86_64", "zip"),
+    ("relay", "linux", "x86_64", "tar.gz"),
 )
 
 

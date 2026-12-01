@@ -39,6 +39,7 @@ self-contained, keep the `operit2` name, and retain their own update mechanism.
   OpenHarmony, and Windows.
 - `build_cli_<platform>.py`: CLI builds for Linux, macOS, and Windows.
 - `build_cli_current.py`: CLI build for the current host platform.
+- `build_relay.py`: standalone Windows x86_64 and static musl Linux x86_64 relay archives, using the shared release version. Run on the target host; Linux requires `rustup target add x86_64-unknown-linux-musl`. Deployment scripts, documentation and a build manifest are included; credentials are generated only when deployed.
 - `build_cli_linux_debian12.py`: glibc 2.36-compatible Linux CLI build inside a Debian 12 container (`containers/debian12/`). The image is provisioned through `podman run` + `commit`, avoiding kernel-overlayfs build-context mounts.
 - `build_local.py`: existing current-host App/CLI/ESP32 dispatcher.
 - `build_apple_release.py`: Apple release asset dispatcher.
