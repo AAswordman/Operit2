@@ -18,6 +18,9 @@ impl LockedU64 {
     pub fn load(&self, _ordering: Ordering) -> u64 {
         *self.0.lock().expect("counter lock poisoned")
     }
+    pub fn store(&self, value: u64, _ordering: Ordering) {
+        *self.0.lock().expect("counter lock poisoned") = value;
+    }
     pub fn fetch_add(&self, value: u64, _ordering: Ordering) -> u64 {
         let mut current = self.0.lock().expect("counter lock poisoned");
         let previous = *current;
@@ -34,6 +37,8 @@ mod tests {
         let counter = LockedU64::new(u32::MAX as u64);
         assert_eq!(counter.fetch_add(2, Ordering::Relaxed), u32::MAX as u64);
         assert_eq!(counter.load(Ordering::Acquire), u32::MAX as u64 + 2);
+        counter.store(u64::MAX - 1, Ordering::Release);
+        assert_eq!(counter.load(Ordering::Acquire), u64::MAX - 1);
         let counter = LockedU64::new(u64::MAX);
         assert_eq!(counter.fetch_add(1, Ordering::SeqCst), u64::MAX);
         assert_eq!(counter.load(Ordering::SeqCst), 0);
