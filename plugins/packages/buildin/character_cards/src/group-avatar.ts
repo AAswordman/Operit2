@@ -32,8 +32,10 @@ export function groupAvatarLayout(count: number, size: number): { tile: number; 
 
 /** Renders live member composition at any native portrait size, including unsaved group edits. */
 export function renderGroupAvatar(ctx: ComposeDslContext, portrait: GroupPortrait, defaultAvatar: string | null, size: number, key = "group-avatar"): ComposeNode {
+  const [locale] = ctx.useState("locale", "zh");
+  const en = locale.startsWith("en");
   const props = { key, width: size, height: size, modifier: ctx.Modifier.clip({ cornerRadius: size / 5 }) };
-  if (portrait.uri !== null) return ctx.UI.Image({ ...props, uri: portrait.uri, contentScale: "crop", contentDescription: "群组头像" });
+  if (portrait.uri !== null) return ctx.UI.Image({ ...props, uri: portrait.uri, contentScale: "crop", contentDescription: en ? "Group avatar" : "群组头像" });
   if (portrait.members.length === 0) return ctx.UI.Box({ ...props, contentAlignment: "center" }, ctx.UI.Icon({ name: "Groups", size: size * 0.65, tint: ctx.MaterialTheme.colorScheme.onSurfaceVariant }));
   const layout = groupAvatarLayout(portrait.members.length, size);
   let offset = 0;

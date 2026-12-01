@@ -98,8 +98,10 @@ export function renderGroupExecutionScreen(ctx: ComposeDslContext): ComposeNode 
   assertOwner();
   if (controller.current === null) controller.current = createGroupControl(input.requestId, input.chatId, publish, assertOwner);
   const control = controller.current, value = state.value;
-  const labels = { running: "正在执行", settled: "已结束", failed: "执行失败" };
-  const outcomes = { completed: "已完成", cancelled: "已取消，可继续", blocked: "发送被阻止", consumed: "发送被其他处理器接管", not_persisted: "消息未保存" };
+  const [locale] = ctx.useState("locale", "zh");
+  const en = locale.startsWith("en");
+  const labels = { running: en ? "Running" : "正在执行", settled: en ? "Settled" : "已结束", failed: en ? "Failed" : "执行失败" };
+  const outcomes = { completed: en ? "Completed" : "已完成", cancelled: en ? "Cancelled, can resume" : "已取消，可继续", blocked: en ? "Send blocked" : "发送被阻止", consumed: en ? "Taken by another handler" : "发送被其他处理器接管", not_persisted: en ? "Message not saved" : "消息未保存" };
   const enabled = state.loaded && !state.busy && !state.finished && state.error === "";
   return ctx.UI.Dialog({ key: "group-execution-dialog", closeOnDismissRequest: false,
     properties: { dismissOnBackPress: !state.busy, dismissOnClickOutside: !state.busy },
@@ -108,9 +110,9 @@ export function renderGroupExecutionScreen(ctx: ComposeDslContext): ComposeNode 
     /** Closes this modal without changing the underlying submission. */
     onDismissRequest: () => control.close(),
   }, ctx.UI.Column({ fillMaxWidth: true, paddingHorizontal: 20, paddingVertical: 16 }, [
-    ctx.UI.Text({ text: "群组执行", style: "titleMedium" }),
-    ctx.UI.Text({ key: "group-execution-status", text: !state.loaded ? "正在读取执行状态…" : value === null ? "当前会话没有已提交的群组任务" : labels[value.status], paddingVertical: 12 }),
-    ...(value === null ? [] : [ctx.UI.Text({ text: "提交：" + value.submissionId }),
+    ctx.UI.Text({ text: en ? "Group execution" : "群组执行", style: "titleMedium" }),
+    ctx.UI.Text({ key: "group-execution-status", text: !state.loaded ? (en ? "Reading execution status…" : "正在读取执行状态…") : value === null ? (en ? "No group task has been submitted in this chat" : "当前会话没有已提交的群组任务") : labels[value.status], paddingVertical: 12 }),
+    ...(value === null ? [] : [ctx.UI.Text({ text: (en ? "Submission: " : "提交：") + value.submissionId }),
       ...(value.outcome === null ? [] : [ctx.UI.Text({ text: outcomes[value.outcome.status] + " · " + value.outcome.cursor + "/" + value.outcome.plannedTurns })]),
       ...(value.error === null ? [] : [ctx.UI.Text({ text: value.error, color: ctx.MaterialTheme.colorScheme.error })])]),
     ...(state.error === "" ? [] : [ctx.UI.Text({ key: "group-execution-error", text: state.error, color: ctx.MaterialTheme.colorScheme.error })]),
@@ -119,19 +121,19 @@ export function renderGroupExecutionScreen(ctx: ComposeDslContext): ComposeNode 
       ctx.UI.TextButton({ key: "group-execution-refresh", enabled: !state.busy && !state.finished,
         /** Requests a new status snapshot only for this explicit refresh click. */
         onClick: () => control.refresh(),
-      }, ctx.UI.Text({ text: "刷新" })),
+      }, ctx.UI.Text({ text: en ? "Refresh" : "刷新" })),
       ctx.UI.TextButton({ key: "group-execution-cancel", enabled: enabled && value !== null && value.status === "running",
         /** Cancels only the exact running submission currently displayed. */
         onClick: () => control.act("cancel"),
-      }, ctx.UI.Text({ text: "取消执行" })),
+      }, ctx.UI.Text({ text: en ? "Cancel run" : "取消执行" })),
       ctx.UI.TextButton({ key: "group-execution-resume", enabled: enabled && value !== null && value.status === "settled" && value.outcome !== null && value.outcome.status === "cancelled",
         /** Resumes only the exact cancelled submission without resending its user input. */
         onClick: () => control.act("resume"),
-      }, ctx.UI.Text({ text: "继续执行" })),
+      }, ctx.UI.Text({ text: en ? "Resume run" : "继续执行" })),
     ]),
     ctx.UI.IconButton({ key: "group-execution-close", enabled: !state.busy && !state.finished,
       /** Dismisses this presentation and leaves execution unchanged. */
       onClick: () => control.close(),
-    }, ctx.UI.Icon({ name: "Close", contentDescription: "关闭" })),
+    }, ctx.UI.Icon({ name: "Close", contentDescription: en ? "Close" : "关闭" })),
   ]));
 }
