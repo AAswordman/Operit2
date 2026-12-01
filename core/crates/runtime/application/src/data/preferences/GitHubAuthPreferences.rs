@@ -4,7 +4,6 @@ use operit_host_api::RuntimeStorageHost;
 use operit_store::PreferencesDataStore::{
     stringPreferencesKey, CoreNodeSecretStore, Preferences, PreferencesDataStoreError,
 };
-use operit_store::RuntimeStorageHost::defaultRuntimeStorageHost;
 use operit_util::OperitPaths;
 use serde::{Deserialize, Serialize};
 
@@ -39,14 +38,6 @@ impl GitHubAuthPreferences {
     /// Returns the runtime directory that owns GitHub authentication preferences.
     pub fn data_dir() -> PathBuf {
         PathBuf::from("/operitapp/data")
-    }
-
-    /// Opens GitHub authentication preferences from the default runtime directory.
-    ///
-    /// Process-default entry: reads the ambient runtime storage host registered by
-    /// `OperitApplication`. Production callers that hold a host pass it to [`Self::withStorage`].
-    pub fn getInstance() -> Self {
-        Self::withStorage(defaultRuntimeStorageHost())
     }
 
     /// Opens GitHub authentication preferences backed by an explicit runtime storage host.

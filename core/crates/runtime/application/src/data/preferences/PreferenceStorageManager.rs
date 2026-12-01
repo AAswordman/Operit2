@@ -6,7 +6,6 @@ use std::sync::Arc;
 use operit_store::PreferencesDataStore::{
     stringPreferencesKey, Flow, PreferencesDataStore, PreferencesDataStoreError,
 };
-use operit_store::RuntimeStorageHost::defaultRuntimeStorageHost;
 use operit_util::OperitPaths;
 
 pub struct PreferenceStorageManager {
@@ -14,14 +13,6 @@ pub struct PreferenceStorageManager {
 }
 
 impl PreferenceStorageManager {
-    /// Creates a manager for named custom preference files.
-    ///
-    /// Process-default entry: reads the ambient runtime storage host registered by
-    /// `OperitApplication`. Production callers that hold a host pass it to [`Self::withStorage`].
-    pub fn getInstance() -> Self {
-        Self::withStorage(defaultRuntimeStorageHost())
-    }
-
     /// Creates a manager backed by an explicit runtime storage host.
     pub fn withStorage(storageHost: Arc<dyn RuntimeStorageHost>) -> Self {
         Self { storageHost }

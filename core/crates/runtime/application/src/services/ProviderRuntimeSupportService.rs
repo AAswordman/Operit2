@@ -76,7 +76,7 @@ pub struct ChatConfigurationApi {
     toolHandler: AIToolHandler,
     plugin: Option<ChatConfigurationPlugin>,
     /// The runtime's storage host so configuration reads follow this identity.
-    storageHost: Option<Arc<dyn operit_host_api::RuntimeStorageHost>>,
+    storageHost: Arc<dyn operit_host_api::RuntimeStorageHost>,
 }
 
 impl ChatConfigurationApi {
@@ -110,7 +110,7 @@ impl ChatConfigurationApi {
         Self {
             toolHandler: toolHandler.clone(),
             plugin,
-            storageHost: toolHandler.getContext().runtimeStorageHost.clone(),
+            storageHost: toolHandler.getContext().runtimeStorageHost.clone().expect("Chat configuration requires runtime storage"),
         }
     }
 
@@ -278,9 +278,7 @@ impl ChatConfigurationApi {
     fn modelProfile(&self, request: &ChatConfigurationRequest) -> Result<ChatParticipantProfile, String> {
         let support = RuntimeProviderSupport::fromParts(
             self.toolHandler.clone(),
-            self.storageHost
-                .clone()
-                .unwrap_or_else(operit_store::RuntimeStorageHost::defaultRuntimeStorageHost),
+            self.storageHost.clone(),
         );
         let binding = &request.defaultModelBinding;
         let model = support.resolvedModelConfig(&binding.providerId, &binding.modelId)?;

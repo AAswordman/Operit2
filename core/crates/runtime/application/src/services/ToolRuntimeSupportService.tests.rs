@@ -22,7 +22,7 @@ async fn chat_status_reads_live_execution_states_without_locking_the_holder() {
     ));
     let host = HostManager::withFileSystemHost(Arc::new(PosixFileSystemHost::new()))
         .withRuntimeStorageHost(storage);
-    let runtime = ChatRuntimeHolder::new(Arc::new(host.vfs().unwrap()));
+    let runtime = ChatRuntimeHolder::new(Arc::new(host.vfs().unwrap()), operit_store::RuntimeStorageHost::defaultRuntimeStorageHost(), operit_store::RuntimeStorageHost::defaultRuntimeSqliteHost());
     let state = runtime.processingState();
     let holder = Arc::new(AsyncMutex::new(runtime));
     let support = ToolRuntimeSupportService::create(host, holder.clone());

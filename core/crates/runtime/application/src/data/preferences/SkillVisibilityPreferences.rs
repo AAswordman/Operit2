@@ -1,6 +1,5 @@
 use operit_store::ExtensionStore::ExtensionStore;
 use operit_store::PreferencesDataStore::PreferencesDataStoreError;
-use operit_store::RuntimeStorePaths::RuntimeStorePaths;
 
 /// Owns skill visibility in the same scope as the skill itself.
 pub struct SkillVisibilityPreferences {
@@ -8,20 +7,6 @@ pub struct SkillVisibilityPreferences {
 }
 
 impl SkillVisibilityPreferences {
-    /// Opens the scope-aware skill visibility facade.
-    ///
-    /// Process-default entry: resolves the ambient runtime storage host installed by
-    /// `OperitApplication`. Callers that hold an explicit host use [`Self::withStorage`].
-    #[allow(non_snake_case)]
-    pub fn getInstance() -> Self {
-        Self::withStorage(operit_store::RuntimeStorageHost::defaultRuntimeStorageHost())
-    }
-
-    /// Creates the facade; all data is owned by the installed skill record.
-    pub fn new(_paths: RuntimeStorePaths) -> Self {
-        Self::getInstance()
-    }
-
     /// Creates the facade over an explicit runtime storage host.
     pub fn withStorage(
         storageHost: std::sync::Arc<dyn operit_host_api::RuntimeStorageHost>,

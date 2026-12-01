@@ -307,7 +307,7 @@ async fn startup_and_plain_chat_do_not_require_owner_or_missing_auxiliary_models
         "cleanup still runs when updates are checked"
     );
 
-    let functions = FunctionalConfigManager::default();
+    let functions = FunctionalConfigManager::withStorage(operit_store::RuntimeStorageHost::defaultRuntimeStorageHost());
     let mut bindings = functions
         .functionModelBindingFlow()
         .unwrap()
@@ -339,11 +339,11 @@ async fn startup_and_plain_chat_do_not_require_owner_or_missing_auxiliary_models
             && !runtime.hasVideoRecognition
     );
     assert!(matches!(
-        ModelConfigManager::default().getResolvedModelConfig(&missing.providerId, &missing.modelId),
+        ModelConfigManager::withStorage(operit_store::RuntimeStorageHost::defaultRuntimeStorageHost()).getResolvedModelConfig(&missing.providerId, &missing.modelId),
         Err(ModelConfigError::ProviderNotFound(_))
     ));
 
-    let models = ModelConfigManager::default();
+    let models = ModelConfigManager::withStorage(operit_store::RuntimeStorageHost::defaultRuntimeStorageHost());
     let mut provider = models.getProviderProfile(&chat.providerId).unwrap();
     let model = provider
         .models

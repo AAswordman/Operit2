@@ -41,7 +41,7 @@ fn asset_runtime(
     operit_runtime::services::ToolRuntimeSupportService::ToolRuntimeSupportService::create(
         host,
         Arc::new(tokio::sync::Mutex::new(
-            operit_runtime::core::chat::ChatRuntimeHolder::ChatRuntimeHolder::new(filesystem),
+            operit_runtime::core::chat::ChatRuntimeHolder::ChatRuntimeHolder::new(filesystem, operit_store::RuntimeStorageHost::defaultRuntimeStorageHost(), operit_store::RuntimeStorageHost::defaultRuntimeSqliteHost()),
         )),
     )
 }

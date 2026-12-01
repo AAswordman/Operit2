@@ -221,10 +221,10 @@ async fn pending_xml_plugin_releases_chat_holder() {
     );
 
     // Cold top-bar accounting must not hold navigation, model reads or body projection.
-    let models = operit_runtime::data::preferences::ModelConfigManager::ModelConfigManager::default();
+    let models = operit_runtime::data::preferences::ModelConfigManager::ModelConfigManager::withStorage(operit_store::RuntimeStorageHost::defaultRuntimeStorageHost());
     let provider = models.createProvider("Estimate fixture".into(), "OPENAI".into(), "https://example.invalid/v1".into()).unwrap();
     models.createProviderModel(&provider, "estimate-model".into()).unwrap();
-    operit_runtime::data::preferences::FunctionalConfigManager::FunctionalConfigManager::default()
+    operit_runtime::data::preferences::FunctionalConfigManager::FunctionalConfigManager::withStorage(operit_store::RuntimeStorageHost::defaultRuntimeStorageHost())
         .setModelForFunction(operit_model::FunctionType::FunctionType::CHAT, provider, "estimate-model".into()).unwrap();
     {
         let holder = proxy.chatRuntimeHolder();

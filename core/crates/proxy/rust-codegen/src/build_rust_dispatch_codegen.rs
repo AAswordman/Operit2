@@ -610,6 +610,9 @@ fn render_factory_constructible_dispatch(object: &SourceObject, mode: DispatchMo
 /// Constructs service objects independently of the protocol dispatch operation.
 fn render_object_constructor(object: &SourceObject) -> String {
     match &object.access {
+        ObjectAccess::RuntimeStorageConstruct | ObjectAccess::StorePathsRuntimeStorageConstruct => {
+            render_object_constructor_for_access("object", &object.full_type, &object.access)
+        }
         ObjectAccess::DefaultConstruct => {
             format!(
                 "            let mut object = {}::default();\n",
@@ -784,6 +787,15 @@ fn render_object_constructor_for_access(
     access: &ObjectAccess,
 ) -> String {
     match access {
+        ObjectAccess::RuntimeStorageConstruct | ObjectAccess::StorePathsRuntimeStorageConstruct => {
+            let storage = "proxy.hostManager.runtimeStorageHost.clone().ok_or_else(|| operit_link::CoreLinkError::internal(\"Runtime storage host is required\"))?";
+            let constructor = match access {
+                ObjectAccess::RuntimeStorageConstruct => format!("withStorage({storage})"),
+                ObjectAccess::StorePathsRuntimeStorageConstruct => format!("newWithStorage(operit_store::RuntimeStorePaths::RuntimeStorePaths::default(), {storage})"),
+                _ => unreachable!(),
+            };
+            format!("            let mut {variable_name} = {full_type}::{constructor};\n")
+        }
         ObjectAccess::Application => format!(
             "            let {variable_name} = proxy.applicationServices.as_ref();\n"
         ),
@@ -1387,6 +1399,18 @@ mod routed_watch_tests;
 
 #[cfg(test)]
 mod owned_json_response_tests {
+    /// Both preference constructor forms must bind to the Core handling this request.
+    #[test]
+    fn storage_constructors_use_the_dispatch_owners_host() {
+        use operit_rslink_codegen::ObjectAccess;
+        for access in [ObjectAccess::RuntimeStorageConstruct, ObjectAccess::StorePathsRuntimeStorageConstruct] {
+            let generated = super::render_object_constructor_for_access("config", "Config", &access);
+            assert!(generated.contains("proxy.hostManager.runtimeStorageHost.clone()"));
+            assert!(generated.contains("CoreLinkError::internal"));
+            assert!(!generated.contains("defaultRuntimeStorageHost"));
+        }
+    }
+
     #[test]
     fn json_response_moves_owned_value_for_direct_and_async_dispatch() {
         assert_eq!(super::render_core_value_result("serde_json::Value", "pending.await?"),

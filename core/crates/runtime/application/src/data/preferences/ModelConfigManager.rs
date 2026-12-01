@@ -181,14 +181,6 @@ impl ModelConfigManager {
         stringPreferencesKey("provider_list")
     }
 
-    /// Opens model configuration in the owning runtime storage namespace.
-    ///
-    /// Process-default entry: reads the ambient runtime storage host registered by
-    /// `OperitApplication`. Production callers that hold a host pass it to [`Self::withStorage`].
-    pub fn default() -> Self {
-        Self::withStorage(operit_store::RuntimeStorageHost::defaultRuntimeStorageHost())
-    }
-
     /// Opens model configuration backed by an explicit runtime storage host.
     pub fn withStorage(storage: std::sync::Arc<dyn operit_host_api::RuntimeStorageHost>) -> Self {
         Self {
@@ -1300,7 +1292,7 @@ impl ModelConfigManager {
         providerId: &str,
     ) -> Result<Vec<ModelConnectionTestResult>, ModelConfigError> {
         let provider = self.getProviderProfile(providerId)?;
-        let stream = Self::connectionTestStreamOutput()?;
+        let stream = self.connectionTestStreamOutput()?;
         let mut results = Vec::new();
         for (_, stored) in self
             .connectionTestDataStore
@@ -1403,8 +1395,8 @@ impl ModelConfigManager {
     }
 
     /// Reads the same persisted streaming preference used by chat generation.
-    fn connectionTestStreamOutput() -> Result<bool, ModelConfigError> {
-        Ok(!ApiPreferences::getInstance().disableStreamOutputFlow().first()?)
+    fn connectionTestStreamOutput(&self) -> Result<bool, ModelConfigError> {
+        Ok(!ApiPreferences::withStorage(self.storage.clone()).disableStreamOutputFlow().first()?)
     }
 
     /// Tests the selected output mode and commits the outcome before returning to any client.
@@ -1416,7 +1408,7 @@ impl ModelConfigManager {
     ) -> Result<ModelConnectionTestReport, ModelConfigError> {
         let (provider, model) = self.findModel(providerId, modelId)?;
         self.validateDynamicProfile(&provider)?;
-        let stream = Self::connectionTestStreamOutput()?;
+        let stream = self.connectionTestStreamOutput()?;
         let outcome = ModelConfigConnectionTester::run(
             providerId,
             modelId,
@@ -2287,7 +2279,7 @@ mod tests {
         let root = unique_test_root("connection_results");
         setup_test_runtime(root.clone());
         {
-            let manager = ModelConfigManager::default();
+            let manager = ModelConfigManager::withStorage(operit_store::RuntimeStorageHost::defaultRuntimeStorageHost());
             let mut provider = ProviderProfile::new(
                 "provider-a".into(),
                 "Provider A".into(),
@@ -2351,7 +2343,7 @@ mod tests {
             assert!(!encoded.contains(&provider.apiKey));
             drop(manager);
 
-            let manager = ModelConfigManager::default();
+            let manager = ModelConfigManager::withStorage(operit_store::RuntimeStorageHost::defaultRuntimeStorageHost());
             let results = manager
                 .getModelConnectionTestResults(&provider.id)
                 .unwrap();
@@ -2367,13 +2359,13 @@ mod tests {
                 Some(failed),
             );
 
-            let preferences = super::ApiPreferences::getInstance();
-            assert!(ModelConfigManager::connectionTestStreamOutput().unwrap());
+            let preferences = super::ApiPreferences::withStorage(operit_store::RuntimeStorageHost::defaultRuntimeStorageHost());
+            assert!(manager.connectionTestStreamOutput().unwrap());
             preferences.saveDisableStreamOutput(true).unwrap();
-            assert!(!ModelConfigManager::connectionTestStreamOutput().unwrap());
+            assert!(!manager.connectionTestStreamOutput().unwrap());
             assert!(manager.getModelConnectionTestResults(&provider.id).unwrap().is_empty());
             preferences.saveDisableStreamOutput(false).unwrap();
-            assert!(ModelConfigManager::connectionTestStreamOutput().unwrap());
+            assert!(manager.connectionTestStreamOutput().unwrap());
             assert_eq!(manager.getModelConnectionTestResults(&provider.id).unwrap().len(), 2);
 
             let failed = report(&provider, false);
@@ -2434,7 +2426,7 @@ mod tests {
         );
         provider.apiKeyPool = vec![ApiKeyInfo::new("key-id".into(), "secret".into())];
         let mut model = ModelProfile::new("model".into());
-        let manager = ModelConfigManager::default();
+        let manager = ModelConfigManager::withStorage(operit_store::RuntimeStorageHost::defaultRuntimeStorageHost());
         let original = manager.connectionTestFingerprint(&provider, &model, true).unwrap();
         assert_ne!(
             original,
@@ -2681,7 +2673,7 @@ mod tests {
                 verifiedAtMs: Some(1),
             });
             registry_store.write(&registry).unwrap();
-            let manager = ModelConfigManager::default();
+            let manager = ModelConfigManager::withStorage(operit_store::RuntimeStorageHost::defaultRuntimeStorageHost());
             let provider_id = local_provider(&manager);
             let mut model = manager.getModelProfile(&provider_id, &model_id).unwrap();
             assert!(!model.localRuntime.inferenceBindingKey.is_empty());
@@ -2736,7 +2728,7 @@ mod tests {
                 verifiedAtMs: Some(1),
             });
             registry_store.write(&registry).unwrap();
-            let manager = ModelConfigManager::default();
+            let manager = ModelConfigManager::withStorage(operit_store::RuntimeStorageHost::defaultRuntimeStorageHost());
             let provider_id = local_provider(&manager);
             let local = manager.getModelProfile(&provider_id, &model_id).unwrap();
             assert!(!local.localRuntime.inferenceBindingKey.is_empty());
@@ -2753,7 +2745,7 @@ mod tests {
                 .unwrap();
 
             // A fresh read must preserve the selected device even with identical local weights.
-            let reloaded = ModelConfigManager::default();
+            let reloaded = ModelConfigManager::withStorage(operit_store::RuntimeStorageHost::defaultRuntimeStorageHost());
             assert_eq!(
                 reloaded.getModelProfile(&provider_id, &model_id).unwrap(),
                 remote
@@ -2794,7 +2786,7 @@ mod tests {
             .build()
             .expect("build Tokio runtime");
         runtime.block_on(async {
-            let manager = ModelConfigManager::default();
+            let manager = ModelConfigManager::withStorage(operit_store::RuntimeStorageHost::defaultRuntimeStorageHost());
             let provider_id = local_provider(&manager);
             let providers = manager.getProviderProfiles().expect("provider profiles");
             assert!(providers.iter().any(|provider| provider.id == provider_id));
@@ -2807,7 +2799,7 @@ mod tests {
         let root = unique_test_root("create_local_provider_with_empty_endpoint");
         setup_test_runtime(root.clone());
         {
-            let manager = ModelConfigManager::default();
+            let manager = ModelConfigManager::withStorage(operit_store::RuntimeStorageHost::defaultRuntimeStorageHost());
             // A fresh install lists no local models until the user adds the provider.
             assert!(manager
                 .getProviderProfiles()
@@ -2839,7 +2831,7 @@ mod tests {
         let root = unique_test_root("delete_and_recreate_local_provider");
         setup_test_runtime(root.clone());
         {
-            let manager = ModelConfigManager::default();
+            let manager = ModelConfigManager::withStorage(operit_store::RuntimeStorageHost::defaultRuntimeStorageHost());
             let original_id = local_provider(&manager);
             manager
                 .deleteProvider(&original_id)
@@ -2849,7 +2841,7 @@ mod tests {
                 Err(ModelConfigError::ProviderNotFound(_))
             ));
 
-            let manager = ModelConfigManager::default();
+            let manager = ModelConfigManager::withStorage(operit_store::RuntimeStorageHost::defaultRuntimeStorageHost());
             assert!(!manager
                 .getProviderIds()
                 .expect("provider ids after reload")
@@ -2861,7 +2853,7 @@ mod tests {
                     String::new(),
                 )
                 .expect("recreate local provider");
-            let manager = ModelConfigManager::default();
+            let manager = ModelConfigManager::withStorage(operit_store::RuntimeStorageHost::defaultRuntimeStorageHost());
             let provider = manager
                 .getProviderProfile(&provider_id)
                 .expect("recreated local provider after reload");
@@ -2889,7 +2881,7 @@ mod tests {
         use operit_model::ApiKeyInfo::ApiKeyInfo;
         let root = unique_test_root("api_key_pool_atomic");
         setup_test_runtime(root.clone());
-        let manager = ModelConfigManager::default();
+        let manager = ModelConfigManager::withStorage(operit_store::RuntimeStorageHost::defaultRuntimeStorageHost());
         let id = ModelConfigManager::DEFAULT_PROVIDER_ID;
         let mut provider = manager.getProviderProfile(id).unwrap();
         provider.useMultipleApiKeys = true;
@@ -2915,7 +2907,7 @@ mod tests {
         edited.apiKeyPool[2].isEnabled = false;
         edited.apiKeyPool.insert(0, ApiKeyInfo::new("new".into(), "fixture-new".into()));
         manager.updateProviderProfile(edited).unwrap();
-        let another_manager = ModelConfigManager::default();
+        let another_manager = ModelConfigManager::withStorage(operit_store::RuntimeStorageHost::defaultRuntimeStorageHost());
         assert_eq!(another_manager.reserveProviderApiKey(id).unwrap(), "fixture-1");
         assert_eq!(another_manager.getProviderProfile(id).unwrap().currentKeyIndex, 2);
         another_manager.reportProviderApiKey(id, "fixture-1", 0, super::ApiKeyOutcome::Authentication).unwrap();
@@ -2927,7 +2919,7 @@ mod tests {
     fn provider_model_update_keeps_existing_api_key() {
         let root = unique_test_root("provider_internal_update_keeps_latest_api_key");
         setup_test_runtime(root.clone());
-        let manager = ModelConfigManager::default();
+        let manager = ModelConfigManager::withStorage(operit_store::RuntimeStorageHost::defaultRuntimeStorageHost());
 
         let mut provider = manager
             .getProviderProfile(ModelConfigManager::DEFAULT_PROVIDER_ID)
@@ -2957,7 +2949,7 @@ mod tests {
     fn import_all_providers_normalizes_retired_types_only() {
         let root = unique_test_root("import_retired_provider");
         setup_test_runtime(root.clone());
-        let manager = ModelConfigManager::default();
+        let manager = ModelConfigManager::withStorage(operit_store::RuntimeStorageHost::defaultRuntimeStorageHost());
         let mut provider = manager.getProviderProfile(ModelConfigManager::DEFAULT_PROVIDER_ID).unwrap();
         provider.id = "restored-iflow".into();
         let mut backup = serde_json::to_value(vec![provider]).unwrap();
@@ -2976,7 +2968,7 @@ mod tests {
         use operit_model::ModelConfigData::{ModelSummarySettings, ProviderProfile};
         let root = unique_test_root("import_all_providers_from_backup_content_restores_provider");
         setup_test_runtime(root.clone());
-        let manager = ModelConfigManager::default();
+        let manager = ModelConfigManager::withStorage(operit_store::RuntimeStorageHost::defaultRuntimeStorageHost());
         let mut provider = manager
             .getProviderProfile(ModelConfigManager::DEFAULT_PROVIDER_ID)
             .expect("default provider");
@@ -3027,7 +3019,7 @@ mod tests {
     fn import_all_providers_assigns_numeric_suffixes_to_duplicate_names() {
         let root = unique_test_root("import_provider_name_collisions");
         setup_test_runtime(root.clone());
-        let manager = ModelConfigManager::default();
+        let manager = ModelConfigManager::withStorage(operit_store::RuntimeStorageHost::defaultRuntimeStorageHost());
         let template = manager.getProviderProfile(ModelConfigManager::DEFAULT_PROVIDER_ID).unwrap();
         let retainedId = manager.createProvider(
             "Shared".to_string(), "OPENAI".to_string(), "https://retained.invalid/v1".to_string(),
@@ -3071,7 +3063,7 @@ mod tests {
     fn import_all_providers_rejects_duplicate_ids_before_writing() {
         let root = unique_test_root("import_provider_duplicate_ids");
         setup_test_runtime(root.clone());
-        let manager = ModelConfigManager::default();
+        let manager = ModelConfigManager::withStorage(operit_store::RuntimeStorageHost::defaultRuntimeStorageHost());
         let provider = manager.getProviderProfile(ModelConfigManager::DEFAULT_PROVIDER_ID).unwrap();
         let beforeImport = manager.exportAllProviders().unwrap();
         let backup = serde_json::to_string(&vec![provider.clone(), provider]).unwrap();
@@ -3084,7 +3076,7 @@ mod tests {
     fn create_provider_rejects_duplicate_name() {
         let root = unique_test_root("create_provider_rejects_duplicate_name");
         setup_test_runtime(root.clone());
-        let manager = ModelConfigManager::default();
+        let manager = ModelConfigManager::withStorage(operit_store::RuntimeStorageHost::defaultRuntimeStorageHost());
 
         let providerId = manager
             .createProvider(
@@ -3114,7 +3106,7 @@ mod tests {
     fn update_provider_profile_rejects_duplicate_name() {
         let root = unique_test_root("update_provider_profile_rejects_duplicate_name");
         setup_test_runtime(root.clone());
-        let manager = ModelConfigManager::default();
+        let manager = ModelConfigManager::withStorage(operit_store::RuntimeStorageHost::defaultRuntimeStorageHost());
 
         let providerId = manager
             .createProvider(
@@ -3151,7 +3143,7 @@ mod tests {
     fn new_model_defaults_apply_to_manual_models() {
         let root = unique_test_root("new_model_defaults_manual");
         setup_test_runtime(root);
-        let manager = ModelConfigManager::default();
+        let manager = ModelConfigManager::withStorage(operit_store::RuntimeStorageHost::defaultRuntimeStorageHost());
         let providerId = manager
             .createProvider(
                 "Codex defaults".into(),
@@ -3188,7 +3180,7 @@ mod tests {
         use operit_model::ModelConfigData::{ModelCapabilities, ModelContextSpec, ModelListedSpec};
         let root = unique_test_root("new_model_defaults_available");
         setup_test_runtime(root);
-        let manager = ModelConfigManager::default();
+        let manager = ModelConfigManager::withStorage(operit_store::RuntimeStorageHost::defaultRuntimeStorageHost());
         let providerId = ModelConfigManager::DEFAULT_PROVIDER_ID;
         for (index, (context, expectedThreshold)) in [
             (128_000, 0.85),
@@ -3253,7 +3245,7 @@ mod tests {
     fn create_provider_model_rejects_existing_model_id() {
         let root = unique_test_root("create_provider_model_rejects_existing_model_id");
         setup_test_runtime(root.clone());
-        let manager = ModelConfigManager::default();
+        let manager = ModelConfigManager::withStorage(operit_store::RuntimeStorageHost::defaultRuntimeStorageHost());
 
         let error = manager
             .createProviderModel(
@@ -3280,7 +3272,7 @@ mod tests {
     fn add_provider_model_from_available_rejects_existing_model_id() {
         let root = unique_test_root("add_provider_model_from_available_rejects_existing_model_id");
         setup_test_runtime(root.clone());
-        let manager = ModelConfigManager::default();
+        let manager = ModelConfigManager::withStorage(operit_store::RuntimeStorageHost::defaultRuntimeStorageHost());
 
         let error = manager
             .addProviderModelFromAvailable(
@@ -3309,7 +3301,7 @@ mod tests {
         use operit_model::ModelConfigData::{ModelCapabilities, ModelListedSpec};
         let root = unique_test_root("capability_updates_keep_only_differing_values");
         setup_test_runtime(root.clone());
-        let manager = ModelConfigManager::default();
+        let manager = ModelConfigManager::withStorage(operit_store::RuntimeStorageHost::defaultRuntimeStorageHost());
         let listed = ModelListedSpec {
             capabilities: Some(ModelCapabilities {
                 directImage: true,
@@ -3590,7 +3582,7 @@ mod tests {
         let root = unique_test_root("thinking_levels_per_model");
         setup_test_runtime(root.clone());
         {
-            let manager = ModelConfigManager::default();
+            let manager = ModelConfigManager::withStorage(operit_store::RuntimeStorageHost::defaultRuntimeStorageHost());
             let provider = ModelConfigManager::DEFAULT_PROVIDER_ID;
             let graded = ModelConfigManager::DEFAULT_MODEL_ID;
             let switch = manager
@@ -3694,7 +3686,7 @@ mod tests {
         let root = unique_test_root("sync_replaces_stale_keeps_custom");
         setup_test_runtime(root.clone());
         {
-            let manager = ModelConfigManager::default();
+            let manager = ModelConfigManager::withStorage(operit_store::RuntimeStorageHost::defaultRuntimeStorageHost());
             let providerId = manager
                 .createProvider(
                     "Sync Test Provider".to_string(),
@@ -3825,7 +3817,7 @@ mod tests {
         let root = unique_test_root("sync_reconciles_bindings");
         setup_test_runtime(root.clone());
         {
-            let manager = ModelConfigManager::default();
+            let manager = ModelConfigManager::withStorage(operit_store::RuntimeStorageHost::defaultRuntimeStorageHost());
             let functional = FunctionalConfigManager::forModelConfig(manager.clone());
             let providerId = manager
                 .createProvider(
@@ -3922,7 +3914,7 @@ mod tests {
         let root = unique_test_root("sync_codex_and_rejects_unsupported");
         setup_test_runtime(root.clone());
         {
-            let manager = ModelConfigManager::default();
+            let manager = ModelConfigManager::withStorage(operit_store::RuntimeStorageHost::defaultRuntimeStorageHost());
             let localId = local_provider(&manager);
             assert!(matches!(
                 manager.syncProviderModels(&localId),

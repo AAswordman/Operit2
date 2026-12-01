@@ -7,7 +7,6 @@ use operit_model::ModelConfigData::ApiProviderType;
 use operit_store::PreferencesDataStore::{
     stringPreferencesKey, Flow, Preferences, PreferencesDataStore, PreferencesDataStoreError,
 };
-use operit_store::RuntimeStorageHost::defaultRuntimeStorageHost;
 use operit_util::OperitPaths;
 
 /// Stores API, token accounting, tool visibility, and runtime preference values.
@@ -33,14 +32,6 @@ impl ApiPreferences {
     /// Returns the root directory used for API preference storage.
     pub fn data_dir() -> PathBuf {
         PathBuf::from("/operitapp/data")
-    }
-
-    /// Creates preferences using the default runtime data directory.
-    ///
-    /// Process-default entry: reads the ambient runtime storage host registered by
-    /// `OperitApplication`. Production callers that hold a host pass it to [`Self::withStorage`].
-    pub fn getInstance() -> Self {
-        Self::withStorage(defaultRuntimeStorageHost())
     }
 
     /// Creates preferences backed by an explicit runtime storage host.

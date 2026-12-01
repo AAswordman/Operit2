@@ -111,6 +111,14 @@ fn render_reverse_stream_dispatch(objects: &[SourceObject]) -> String {
                 continue;
             };
             let construct_object = match &object.access {
+                ObjectAccess::RuntimeStorageConstruct => format!(
+                    "                let object = hostManager.runtimeStorageHost.clone().ok_or_else(|| operit_link::CoreLinkError::internal(\"Runtime storage host is required\")).map({}::withStorage);\n",
+                    object.full_type
+                ),
+                ObjectAccess::StorePathsRuntimeStorageConstruct => format!(
+                    "                let object = hostManager.runtimeStorageHost.clone().ok_or_else(|| operit_link::CoreLinkError::internal(\"Runtime storage host is required\")).map(|storage| {}::newWithStorage(operit_store::RuntimeStorePaths::RuntimeStorePaths::default(), storage));\n",
+                    object.full_type
+                ),
                 ObjectAccess::NewConstruct => format!(
                     "                let object = Ok::<{}, operit_link::CoreLinkError>({}::new());\n",
                     object.full_type, object.full_type
@@ -368,7 +376,7 @@ mod reverse_stream_target_tests {
     #[test]
     fn reverse_stream_recognition_and_dispatch_use_same_unquoted_target() {
         for (schema, method, access) in [
-            ("repository.runtimeStorageRepository", "writeBytesStream", ObjectAccess::NewConstruct),
+            ("repository.runtimeStorageRepository", "writeBytesStream", ObjectAccess::RuntimeStorageConstruct),
             ("services.syncBlobTransferManager", "syncReceiveBlob", ObjectAccess::ResultContextRefGetInstanceConstruct),
             ("services.archiveTransferManager", "writeArchiveUpload", ObjectAccess::ResultContextRefGetInstanceConstruct),
             ("services.runtimeBrowserService", "submitBrowserInteractions", ObjectAccess::ContextRefGetInstanceConstruct),
@@ -395,7 +403,8 @@ mod reverse_stream_target_tests {
             assert!(generated.contains("CoreValue::Bytes(bytes) => Ok(bytes.to_vec())"));
             let pattern = format!("({target:?}, {method:?})");
             if schema == "repository.runtimeStorageRepository" {
-                assert!(generated.contains("Ok::<TestService, operit_link::CoreLinkError>(TestService::new())"));
+                assert!(generated.contains("hostManager.runtimeStorageHost.clone().ok_or_else"));
+                assert!(generated.contains(".map(TestService::withStorage)"));
             }
             if schema == "chatRuntimeHolderMain" {
                 assert!(generated.contains("proxy.chatRuntimeHolderMain.lock().await"));

@@ -82,7 +82,7 @@ fn regenerated_replies_switch_and_delete_without_reusing_another_revision_stream
             1,
         ))
         .unwrap();
-    let mut history = ChatHistoryDelegate::new(ChatSelectionMode::LOCAL_ONLY);
+    let mut history = ChatHistoryDelegate::withManager(ChatSelectionMode::LOCAL_ONLY, operit_store::repository::ChatHistoryManager::ChatHistoryManager::default().unwrap());
     history.currentChatIdFlow.set_value(Some("chat".into()));
     let original = reply("original reply", 123, 100);
     history

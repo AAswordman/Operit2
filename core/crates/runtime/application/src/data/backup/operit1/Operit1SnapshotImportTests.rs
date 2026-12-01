@@ -51,7 +51,7 @@ fn diagnose_external_operit1_snapshot() {
     let imported = manager.importSnapshotSource(fixture).expect("full snapshot import");
     assert_eq!(preview.modelConfig.chatModelId.as_deref(), Some(imported.modelConfig.modelId.as_str()));
     themes.watch().first().expect("imported appearance and saved theme selection must be consistent");
-    let providers = ModelConfigManager::default().getProviderProfiles().unwrap();
+    let providers = ModelConfigManager::withStorage(operit_store::RuntimeStorageHost::defaultRuntimeStorageHost()).getProviderProfiles().unwrap();
     for config in &expected.configs {
         let provider = providers.iter().find(|provider| provider.id == operit1ProviderId(&config.id)).expect("every source API configuration must be imported");
         assert!(provider.apiKey == config.apiKey, "Imported API key differs from source");
@@ -373,7 +373,7 @@ fn full_model_import_preserves_all_providers_and_function_bindings() {
     let result = manager.importAllModelConfigsFromParsed(&parsed).unwrap();
     assert_eq!(result.importedModelCount, 3);
     assert_eq!(result.modelId, "second");
-    let providers = ModelConfigManager::default().getProviderProfiles().unwrap();
+    let providers = ModelConfigManager::withStorage(operit_store::RuntimeStorageHost::defaultRuntimeStorageHost()).getProviderProfiles().unwrap();
     assert_eq!(providers.len(), 3);
     for config in &parsed.configs {
         let provider = providers.iter().find(|provider| provider.id == operit1ProviderId(&config.id)).unwrap();
@@ -382,7 +382,7 @@ fn full_model_import_preserves_all_providers_and_function_bindings() {
         assert_eq!(provider.apiKeyPool.len(), config.apiKeyPool.len());
         assert_eq!(provider.models.iter().map(|model| model.id.clone()).collect::<Vec<_>>(), splitModelIds(&config.modelName));
     }
-    let bindings = FunctionalConfigManager::default().functionModelBindingFlow().unwrap().first().unwrap();
+    let bindings = FunctionalConfigManager::withStorage(operit_store::RuntimeStorageHost::defaultRuntimeStorageHost()).functionModelBindingFlow().unwrap().first().unwrap();
     assert_eq!(bindings[&FunctionType::CHAT].modelId, "second");
     assert_eq!(bindings[&FunctionType::IMAGE_RECOGNITION].providerId, "vision-provider");
     let cards = parsed.archive.datastorePreferences.get_mut(ENTRY_CHARACTER_CARDS).unwrap();
@@ -398,7 +398,7 @@ fn full_model_import_preserves_all_providers_and_function_bindings() {
 fn full_model_import_renames_duplicate_provider_names_without_changing_bindings() {
     let root = std::env::temp_dir().join(format!("operit1-duplicate-names-{}", Uuid::new_v4()));
     let (manager, _) = snapshotImportManager(&root);
-    let configs = ModelConfigManager::default();
+    let configs = ModelConfigManager::withStorage(operit_store::RuntimeStorageHost::defaultRuntimeStorageHost());
     let retainedId = configs.createProvider(
         "Same name".to_string(), "OPENAI".to_string(), "https://retained.invalid/v1".to_string(),
     ).unwrap();
@@ -427,7 +427,7 @@ fn full_model_import_renames_duplicate_provider_names_without_changing_bindings(
         assert_eq!(provider.apiKey, source.apiKey);
         assert_eq!(provider.models[0].id, source.modelName);
     }
-    let bindings = FunctionalConfigManager::default().functionModelBindingFlow().unwrap().first().unwrap();
+    let bindings = FunctionalConfigManager::withStorage(operit_store::RuntimeStorageHost::defaultRuntimeStorageHost()).functionModelBindingFlow().unwrap().first().unwrap();
     assert_eq!(bindings[&FunctionType::CHAT].providerId, ModelConfigDefaults::DEFAULT_PROVIDER_ID);
     assert_eq!(bindings[&FunctionType::CHAT].modelId, "chat-model");
     assert_eq!(bindings[&FunctionType::IMAGE_RECOGNITION].providerId, "vision");
@@ -477,7 +477,7 @@ fn model_index_migration_matches_kotlin_for_all_binding_paths() {
         let result = manager.importAllModelConfigsFromParsed(&parsed).unwrap();
         assert_eq!(result.modelId, expectedModel);
         assert_eq!(result.importedModelCount, 4);
-        let bindings = FunctionalConfigManager::default().functionModelBindingFlow().unwrap().first().unwrap();
+        let bindings = FunctionalConfigManager::withStorage(operit_store::RuntimeStorageHost::defaultRuntimeStorageHost()).functionModelBindingFlow().unwrap().first().unwrap();
         assert_eq!(bindings.len(), 11);
         for (function, binding) in &bindings {
             if *function == FunctionType::UI_CONTROLLER {
@@ -532,7 +532,7 @@ fn model_binding_import_uses_first_configured_model_for_missing_and_empty_config
     assert_eq!(result.providerId, "z-first");
     assert_eq!(result.modelId, "first-model");
     assert_eq!(result.importedModelCount, 4);
-    let bindings = FunctionalConfigManager::default().functionModelBindingFlow().unwrap().first().unwrap();
+    let bindings = FunctionalConfigManager::withStorage(operit_store::RuntimeStorageHost::defaultRuntimeStorageHost()).functionModelBindingFlow().unwrap().first().unwrap();
     for function in [FunctionType::CHAT, FunctionType::SUMMARY, FunctionType::IMAGE_RECOGNITION,
         FunctionType::AUDIO_RECOGNITION, FunctionType::VIDEO_RECOGNITION, FunctionType::MEMORY] {
         let binding = &bindings[&function];
@@ -544,7 +544,7 @@ fn model_binding_import_uses_first_configured_model_for_missing_and_empty_config
             assert_eq!(binding.modelId, "first-model");
         }
     }
-    let providers = ModelConfigManager::default().getProviderProfiles().unwrap();
+    let providers = ModelConfigManager::withStorage(operit_store::RuntimeStorageHost::defaultRuntimeStorageHost()).getProviderProfiles().unwrap();
     for id in ["draft", "z-first", "a-later"] {
         assert!(providers.iter().any(|provider| provider.id == id));
     }
@@ -914,7 +914,7 @@ fn custom_http_tts_import_preserves_request_and_validation() {
 fn unconfigured_http_tts_import_preserves_target_speech_configuration() {
     let root = std::env::temp_dir().join(format!("operit1-empty-tts-{}", Uuid::new_v4()));
     let (manager, _) = snapshotImportManager(&root);
-    let target = TtsConfigManager::new(RuntimeStorePaths::default());
+    let target = TtsConfigManager::newWithStorage(RuntimeStorePaths::default(), operit_store::RuntimeStorageHost::defaultRuntimeStorageHost());
     let configured = target
         .createTtsConfig(
             legacyTtsConfig("HTTP_TTS", "https://target.invalid/tts?text={text}", "target-voice")

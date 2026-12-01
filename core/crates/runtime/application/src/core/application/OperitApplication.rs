@@ -106,17 +106,15 @@ use operit_util::OperitPaths;
 
 static HOST_MANAGER: OnceLock<Mutex<Option<HostManager>>> = OnceLock::new();
 
-/// Gives marketplace clients the access token of the saved GitHub login.
-///
-/// Installed as the process-wide token source; it reads through the ambient runtime storage
-/// host registered by `OperitApplication::newWithContext`. Owner-keying this global is part
-/// of the stateful-singleton registry pass.
-struct GitHubLoginTokenSource;
+/// Binds the process-wide marketplace token source to its initializing runtime.
+struct GitHubLoginTokenSource {
+    preferences: GitHubAuthPreferences,
+}
 
 impl GitHubTokenSource for GitHubLoginTokenSource {
     /// Reads the token on every request so signing in or out applies immediately.
     fn current_access_token(&self) -> Result<Option<String>, String> {
-        GitHubAuthPreferences::getInstance()
+        self.preferences
             .getCurrentAccessToken()
             .map_err(|error| error.to_string())
     }
@@ -190,7 +188,12 @@ impl OperitApplication {
         if let Some(httpHost) = hostManager.httpHost.clone() {
             setDefaultHttpHost(httpHost);
         }
-        setDefaultGitHubTokenSource(Arc::new(GitHubLoginTokenSource));
+        setDefaultGitHubTokenSource(Arc::new(GitHubLoginTokenSource {
+            preferences: GitHubAuthPreferences::withStorage(
+                hostManager.runtimeStorageHost.clone()
+                    .expect("Marketplace authorization requires runtime storage"),
+            ),
+        }));
         if let Some(webSocketHost) = hostManager.webSocketHost.clone() {
             setDefaultWebSocketHost(webSocketHost);
         }
@@ -219,6 +222,8 @@ impl OperitApplication {
         let chatFilesystem = Arc::new(hostManager.vfs().expect("Chat runtime requires VFS"));
         let chatRuntimeHolder = Arc::new(AsyncMutex::new(ChatRuntimeHolder::new(
             chatFilesystem.clone(),
+            hostManager.runtimeStorageHost.clone().expect("Chat runtime requires storage"),
+            hostManager.runtimeSqliteHost.clone().expect("Chat runtime requires SQLite"),
         )));
         let runtimeToolSupport =
             ToolRuntimeSupportService::create(hostManager.clone(), chatRuntimeHolder.clone());

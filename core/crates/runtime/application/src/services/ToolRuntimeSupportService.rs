@@ -710,13 +710,13 @@ impl ToolRuntimeSupport for RuntimeToolSupport {
     /// Returns whether a skill is visible to AI package activation.
     #[allow(non_snake_case)]
     fn isSkillVisibleToAi(&self, skillName: &str) -> bool {
-        SkillVisibilityPreferences::getInstance().isSkillVisibleToAi(skillName)
+        SkillVisibilityPreferences::withStorage(self.hostManager.runtimeStorageHost.clone().expect("Skill visibility requires runtime storage")).isSkillVisibleToAi(skillName)
     }
 
     /// Updates AI visibility for a skill package.
     #[allow(non_snake_case)]
     fn setSkillVisibleToAi(&self, skillName: &str, visible: bool) -> Result<(), String> {
-        SkillVisibilityPreferences::getInstance()
+        SkillVisibilityPreferences::withStorage(self.hostManager.runtimeStorageHost.clone().expect("Skill visibility requires runtime storage"))
             .setSkillVisibleToAi(skillName, visible)
             .map_err(|error| error.to_string())
     }

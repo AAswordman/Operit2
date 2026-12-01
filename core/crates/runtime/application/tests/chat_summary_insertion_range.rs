@@ -80,7 +80,7 @@ fn summary_history_matches_kotlin_for_insertion_and_runtime_requests() {
         .chatDao()
         .insertChat(ChatEntity::new("other-chat".into(), "Other".into(), 2))
         .unwrap();
-    let mut delegate = ChatHistoryDelegate::new(ChatSelectionMode::LOCAL_ONLY);
+    let mut delegate = ChatHistoryDelegate::withManager(ChatSelectionMode::LOCAL_ONLY, operit_store::repository::ChatHistoryManager::ChatHistoryManager::default().unwrap());
     for (timestamp, sender) in [
         (10, "user"),
         (20, "ai"),

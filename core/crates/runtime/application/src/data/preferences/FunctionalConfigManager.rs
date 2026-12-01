@@ -87,14 +87,6 @@ impl FunctionalConfigManager {
         stringPreferencesKey("function_model_binding")
     }
 
-    /// Opens function bindings in the owning runtime storage namespace.
-    ///
-    /// Process-default entry: reads the ambient runtime storage host registered by
-    /// `OperitApplication`. Production callers that hold a host pass it to [`Self::withStorage`].
-    pub fn default() -> Self {
-        Self::withStorage(operit_store::RuntimeStorageHost::defaultRuntimeStorageHost())
-    }
-
     /// Opens function bindings backed by an explicit runtime storage host.
     pub fn withStorage(storage: std::sync::Arc<dyn operit_host_api::RuntimeStorageHost>) -> Self {
         Self {
@@ -600,7 +592,7 @@ mod tests {
             storage.writeBytes(&format!("{catalog}/downloaded.json"), br#"{"updatedAt":1}"#).unwrap();
 
             setDefaultRuntimeStorageHost(storage.clone());
-            let manager = FunctionalConfigManager::default();
+            let manager = FunctionalConfigManager::withStorage(storage.clone());
             Self {
                 root,
                 storage,
@@ -706,7 +698,7 @@ mod tests {
             .data()
             .unwrap();
             assert_eq!(cold_models.get(&key).unwrap()["apiKey"], "test-persisted-key");
-            let reopened = FunctionalConfigManager::default();
+            let reopened = FunctionalConfigManager::withStorage(fixture.storage.clone());
             assert_eq!(
                 reopened
                     .getModelBindingForFunction(FunctionType::CHAT)

@@ -218,10 +218,10 @@ fn public_speech_uses_selected_provider_overrides_and_all_generated_segments() {
     context.ttsPlaybackHost = Some(playback_host.clone());
     let holder = Arc::new(tokio::sync::Mutex::new(ChatRuntimeHolder::new(Arc::new(
         context.vfs().unwrap(),
-    ))));
+    ), operit_store::RuntimeStorageHost::defaultRuntimeStorageHost(), operit_store::RuntimeStorageHost::defaultRuntimeSqliteHost())));
     let support = ToolRuntimeSupportService::create(context.clone(), holder);
     let controls = TtsPlaybackService::getInstance(&context).unwrap();
-    let manager = TtsConfigManager::getInstance();
+    let manager = TtsConfigManager::newWithStorage(operit_store::RuntimeStorePaths::RuntimeStorePaths::default(), operit_store::RuntimeStorageHost::defaultRuntimeStorageHost());
     let http_config = manager.createTtsConfig(config("HTTP_TTS")).unwrap();
     manager.setCurrentTtsConfigId(&http_config.id).unwrap();
 

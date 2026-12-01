@@ -79,7 +79,7 @@ fn streaming_checkpoints_preserve_chat_identity_and_only_notify_on_completion() 
         .chatDao()
         .insertChat(ChatEntity::new("chat".into(), "Completion test".into(), 1))
         .unwrap();
-    let mut history = ChatHistoryDelegate::new(ChatSelectionMode::FOLLOW_GLOBAL);
+    let mut history = ChatHistoryDelegate::withManager(ChatSelectionMode::FOLLOW_GLOBAL, operit_store::repository::ChatHistoryManager::ChatHistoryManager::default().unwrap());
     let placeholder = ChatMessage::new_with_markdown_timestamp("ai".into(), String::new(), 123);
     history.addMessageToChat(placeholder.clone(), Some("chat".into()));
     let snapshot = ChatMessage::new_with_markdown_timestamp("ai".into(), "x".repeat(4610), 123);
@@ -150,7 +150,7 @@ fn assert_checkpoint_stays_in_owning_chat_during_selection_change(database: &App
             .insertChat(ChatEntity::new(chat_id.into(), chat_id.into(), 1))
             .unwrap();
     }
-    let mut history = ChatHistoryDelegate::new(ChatSelectionMode::LOCAL_ONLY);
+    let mut history = ChatHistoryDelegate::withManager(ChatSelectionMode::LOCAL_ONLY, operit_store::repository::ChatHistoryManager::ChatHistoryManager::default().unwrap());
     let original =
         ChatMessage::new_with_markdown_timestamp("ai".into(), "first chat reply".into(), 2001);
     let other =

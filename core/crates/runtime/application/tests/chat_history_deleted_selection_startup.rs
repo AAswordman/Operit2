@@ -83,7 +83,7 @@ fn deleted_selected_chat_is_cleared_after_upgrade_without_hiding_unknown_missing
         .collect::<Vec<_>>();
     let originalSelectionHistory = selectionHistory();
 
-    let mut delegate = ChatHistoryDelegate::new(ChatSelectionMode::FOLLOW_GLOBAL);
+    let mut delegate = ChatHistoryDelegate::withManager(ChatSelectionMode::FOLLOW_GLOBAL, operit_store::repository::ChatHistoryManager::ChatHistoryManager::default().unwrap());
     delegate.initialize().unwrap();
     assert!(delegate.isInitialized);
     assert!(delegate.currentChatIdFlow.value().is_none());
@@ -96,20 +96,20 @@ fn deleted_selected_chat_is_cleared_after_upgrade_without_hiding_unknown_missing
     assert_eq!(preferences.dataFlow().first().unwrap().get(&untouchedKey), Some(&serde_json::json!("keep-setting")));
     assert_eq!(selectionHistory(), originalSelectionHistory);
     let clearedBytes = fs::read(paths.current_chat_id_preferences_path()).unwrap();
-    let mut restarted = ChatHistoryDelegate::new(ChatSelectionMode::FOLLOW_GLOBAL);
+    let mut restarted = ChatHistoryDelegate::withManager(ChatSelectionMode::FOLLOW_GLOBAL, operit_store::repository::ChatHistoryManager::ChatHistoryManager::default().unwrap());
     restarted.initialize().unwrap();
     assert_eq!(fs::read(paths.current_chat_id_preferences_path()).unwrap(), clearedBytes);
 
     delegate.chatHistoryManager.setCurrentChatId("unknown-chat".into()).unwrap();
     let invalidBytes = fs::read(paths.current_chat_id_preferences_path()).unwrap();
-    let mut invalid = ChatHistoryDelegate::new(ChatSelectionMode::FOLLOW_GLOBAL);
+    let mut invalid = ChatHistoryDelegate::withManager(ChatSelectionMode::FOLLOW_GLOBAL, operit_store::repository::ChatHistoryManager::ChatHistoryManager::default().unwrap());
     assert_eq!(invalid.initialize().unwrap_err(), "Chat does not exist: unknown-chat");
     assert!(!invalid.isInitialized);
     assert_eq!(fs::read(paths.current_chat_id_preferences_path()).unwrap(), invalidBytes);
 
     delegate.chatHistoryManager.setCurrentChatId("live-chat".into()).unwrap();
     let validBytes = fs::read(paths.current_chat_id_preferences_path()).unwrap();
-    let mut valid = ChatHistoryDelegate::new(ChatSelectionMode::FOLLOW_GLOBAL);
+    let mut valid = ChatHistoryDelegate::withManager(ChatSelectionMode::FOLLOW_GLOBAL, operit_store::repository::ChatHistoryManager::ChatHistoryManager::default().unwrap());
     valid.initialize().unwrap();
     assert_eq!(valid.currentChatIdFlow.value().as_deref(), Some("live-chat"));
     assert_eq!(fs::read(paths.current_chat_id_preferences_path()).unwrap(), validBytes);

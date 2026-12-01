@@ -159,27 +159,14 @@ pub struct ChatHistoryDelegate {
     pub beforeDestructiveHistoryMutation: Option<Arc<dyn Fn(String) + Send + Sync>>,
     pub afterDestructiveHistoryMutation: Option<fn(String)>,
     pub pendingPersistChatOrderJob: Option<String>,
-    /// Runtime storage host for VFS mounts; `None` keeps the process-default host.
-    pub storageHost: Option<std::sync::Arc<dyn operit_host_api::RuntimeStorageHost>>,
     /// This runtime's tool handler; scopes plugin hook dispatch to the owning application.
     pub toolPkgHandler: Option<operit_tools::tools::AIToolHandler::AIToolHandler>,
 }
 
 impl ChatHistoryDelegate {
-    /// Opens model configuration through this delegate's storage host when present.
+    /// Opens model configuration through the same owner as chat history.
     pub fn modelConfigManager(&self) -> crate::data::preferences::ModelConfigManager::ModelConfigManager {
-        match self.storageHost.clone() {
-            Some(storage) => crate::data::preferences::ModelConfigManager::ModelConfigManager::withStorage(storage),
-            None => crate::data::preferences::ModelConfigManager::ModelConfigManager::default(),
-        }
-    }
-    /// Creates a chat history delegate for the requested selection mode.
-    ///
-    /// Process-default entry: opens the shared manager through the ambient runtime hosts
-    /// installed by `OperitApplication`. Explicit runtimes use [`Self::withStorage`].
-    pub fn new(selectionMode: ChatSelectionMode) -> Self {
-        Self::withManager(selectionMode, ChatHistoryManager::default()
-            .expect("ChatHistoryManager must initialize for ChatHistoryDelegate"))
+        crate::data::preferences::ModelConfigManager::ModelConfigManager::withStorage(self.chatHistoryManager.storageHost())
     }
 
     /// Creates history and all derived state against the owning runtime's hosts.
@@ -192,13 +179,11 @@ impl ChatHistoryDelegate {
             storageHost.clone(), sqliteHost,
             operit_store::RuntimeStorePaths::RuntimeStorePaths::default(),
         ).expect("Chat history requires the owning runtime storage");
-        let mut delegate = Self::withManager(selectionMode, manager);
-        delegate.storageHost = Some(storageHost);
-        delegate
+        Self::withManager(selectionMode, manager)
     }
 
     /// Creates a chat history delegate around one already opened manager.
-    fn withManager(
+    pub fn withManager(
         selectionMode: ChatSelectionMode,
         chatHistoryManager: ChatHistoryManager,
     ) -> Self {
@@ -235,7 +220,6 @@ impl ChatHistoryDelegate {
             beforeDestructiveHistoryMutation: None,
             afterDestructiveHistoryMutation: None,
             pendingPersistChatOrderJob: None,
-            storageHost: None,
             toolPkgHandler: None,
         };
 
@@ -265,7 +249,6 @@ impl ChatHistoryDelegate {
             beforeDestructiveHistoryMutation: self.beforeDestructiveHistoryMutation.clone(),
             afterDestructiveHistoryMutation: self.afterDestructiveHistoryMutation,
             pendingPersistChatOrderJob: self.pendingPersistChatOrderJob.clone(),
-            storageHost: self.storageHost.clone(),
             toolPkgHandler: self.toolPkgHandler.clone(),
         }
     }
@@ -1942,10 +1925,7 @@ impl ChatHistoryDelegate {
         };
         let (folderPath, mountedName) = match source {
             Some(source) => {
-                let host = self
-                    .storageHost
-                    .clone()
-                    .unwrap_or_else(operit_store::RuntimeStorageHost::defaultRuntimeStorageHost);
+                let host = self.chatHistoryManager.storageHost();
                 let mount = operit_vfs::MountRegistry::MountRegistry::withStorage(host)
                     .register(
                         &source.namespace,
@@ -1960,7 +1940,7 @@ impl ChatHistoryDelegate {
         let (nodeId, path) = match operit_util::FileUtils::FileUtils::splitQualifiedVfsPath(&folderPath) {
             Some((owner, path)) => (owner.to_owned(), VfsPath::normalizeVfsPath(path)?),
             None => (
-                operit_store::CoreNodeIdentityStore::CoreNodeIdentityStore::native().initialize()?.nodeId,
+                operit_store::CoreNodeIdentityStore::CoreNodeIdentityStore::new(self.chatHistoryManager.storageHost()).initialize()?.nodeId,
                 VfsPath::normalizeWorkspaceBindingPath(&folderPath)?,
             ),
         };
@@ -2537,12 +2517,6 @@ impl ChatHistoryDelegate {
             .find(|chat| chat.id == chatId)
             .map(|chat| (chat.inputTokens, chat.outputTokens))
             .unwrap_or((0, 0))
-    }
-}
-
-impl Default for ChatHistoryDelegate {
-    fn default() -> Self {
-        Self::new(ChatSelectionMode::FOLLOW_GLOBAL)
     }
 }
 

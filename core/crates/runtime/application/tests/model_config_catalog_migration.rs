@@ -147,7 +147,7 @@ fn schema_eight_reidentifies_models_and_initializes_context_and_tools_once() {
         )
         .unwrap();
 
-    let manager = ModelConfigManager::default();
+    let manager = ModelConfigManager::withStorage(operit_store::RuntimeStorageHost::defaultRuntimeStorageHost());
     for providerId in ["remote", "unindexed"] {
         let migrated = manager.getProviderProfile(providerId).unwrap();
         let mut expected = if providerId == "remote" {

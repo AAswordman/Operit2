@@ -3883,8 +3883,8 @@ impl Default for MessageProcessingDelegate {
     fn default() -> Self {
         let rootDir = ApiPreferences::data_dir();
         Self::new(
-            FunctionalConfigManager::default(),
-            ModelConfigManager::default(),
+            FunctionalConfigManager::withStorage(operit_store::RuntimeStorageHost::defaultRuntimeStorageHost()),
+            ModelConfigManager::withStorage(operit_store::RuntimeStorageHost::defaultRuntimeStorageHost()),
         )
     }
 }

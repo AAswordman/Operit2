@@ -64,6 +64,8 @@ pub enum ObjectAccess {
     ResultCoreNodeLocalRuntimeConstruct,
     StorePathsConstruct,
     ResultStorePathsConstruct,
+    RuntimeStorageConstruct,
+    StorePathsRuntimeStorageConstruct,
     FactoryMethodConstruct {
         parent_schema_key: String,
         parent_full_type: String,
@@ -95,6 +97,8 @@ impl ObjectAccess {
                 | ObjectAccess::ResultCoreNodeLocalRuntimeConstruct
                 | ObjectAccess::StorePathsConstruct
                 | ObjectAccess::ResultStorePathsConstruct
+                | ObjectAccess::RuntimeStorageConstruct
+                | ObjectAccess::StorePathsRuntimeStorageConstruct
                 | ObjectAccess::FactoryMethodConstruct { .. }
         )
     }

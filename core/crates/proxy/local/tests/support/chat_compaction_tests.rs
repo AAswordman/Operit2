@@ -72,13 +72,13 @@ async fn compaction_keeps_chat_and_model_reads_available() {
         let proxy = LocalCoreProxy::new(OperitApplication::newWithContext(hosts));
         let holder = proxy.chatRuntimeHolder();
         let space = operit_node_runtime::SpaceRuntime::SpaceRuntime::new(holder.clone());
-        let models = ModelConfigManager::default();
+        let models = ModelConfigManager::withStorage(operit_store::RuntimeStorageHost::defaultRuntimeStorageHost());
         let mut provider = ProviderProfile::new(
             "compact-provider".into(), "Compact test".into(), ApiProviderType::LOCAL_MODEL, String::new(),
         );
         provider.models = vec![ModelProfile::new("compact-model".into())];
         models.importAllProvidersFromBackupContent(&serde_json::to_string(&vec![provider]).unwrap()).unwrap();
-        FunctionalConfigManager::default().setModelForFunction(
+        FunctionalConfigManager::withStorage(operit_store::RuntimeStorageHost::defaultRuntimeStorageHost()).setModelForFunction(
             FunctionType::CHAT, "compact-provider".into(), "compact-model".into(),
         ).unwrap();
         let database = AppDatabase::getDatabase(RuntimeStorePaths::default()).unwrap();

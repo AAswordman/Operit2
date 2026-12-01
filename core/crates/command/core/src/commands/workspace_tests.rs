@@ -97,8 +97,7 @@ async fn exercise_workspaces() {
     operit_runtime::plugins::toolpkg::ToolPkgChatLifecycleHookBridge::ToolPkgChatLifecycleHookBridge::register(
         app.toolPkgBridgeRuntime.clone(),
     ).unwrap();
-    operit_runtime::data::preferences::UserPreferencesManager::UserPreferencesManager::getInstance(
-    )
+    operit_runtime::data::preferences::UserPreferencesManager::UserPreferencesManager::withStorage(operit_store::RuntimeStorageHost::defaultRuntimeStorageHost())
     .saveAppLanguage("en".into())
     .unwrap();
     RuntimePackageManager::reloadRegistry(app.packageManager())

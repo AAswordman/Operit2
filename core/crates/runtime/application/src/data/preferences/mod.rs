@@ -1,3 +1,9 @@
+//! Runtime-owned preference managers require the owner's explicit storage host.
+//!
+//! Construct these managers from the runtime's HostManager at service assembly and
+//! retain or clone them for later work. Derive related managers from that same owner.
+//! An ambient `getInstance()` or `default()` cannot identify the owning runtime when
+//! several identities share a process, so these managers do not expose those factories.
 #![allow(non_snake_case)]
 
 #[path = "AgreementPreferences.rs"]

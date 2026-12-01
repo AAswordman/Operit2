@@ -12,7 +12,6 @@ use operit_model::ProviderQuota::{
 use operit_store::PreferencesDataStore::{
     Preferences, PreferencesDataStore, PreferencesDataStoreError, stringPreferencesKey,
 };
-use operit_store::RuntimeStorageHost::defaultRuntimeStorageHost;
 use operit_util::RuntimeStorageLayout::PROVIDER_QUOTA_PREFERENCES_PATH;
 
 const SNAPSHOT_KEY_PREFIX: &str = "snapshot_";
@@ -34,14 +33,6 @@ pub struct ProviderQuotaPreferences {
 }
 
 impl ProviderQuotaPreferences {
-    /// Opens the default runtime-backed provider quota preference store.
-    ///
-    /// Process-default entry: reads the ambient runtime storage host registered by
-    /// `OperitApplication`. Production callers that hold a host pass it to [`Self::withStorage`].
-    pub fn default() -> Self {
-        Self::withStorage(defaultRuntimeStorageHost())
-    }
-
     /// Opens the provider quota preference store backed by an explicit runtime storage host.
     pub fn withStorage(storage: Arc<dyn RuntimeStorageHost>) -> Self {
         Self {

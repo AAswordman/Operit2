@@ -83,7 +83,7 @@ fn conversation_model_selection_is_isolated_and_removed_models_use_global() {
             .insertChat(ChatEntity::new(id.into(), id.into(), 1))
             .unwrap();
     }
-    let models = ModelConfigManager::default();
+    let models = ModelConfigManager::withStorage(operit_store::RuntimeStorageHost::defaultRuntimeStorageHost());
     let mut provider = ProviderProfile::new(
         "provider-a".into(),
         "A".into(),
@@ -102,7 +102,7 @@ fn conversation_model_selection_is_isolated_and_removed_models_use_global() {
             &serde_json::to_string(&vec![provider, other.clone()]).unwrap(),
         )
         .unwrap();
-    let functional = FunctionalConfigManager::default();
+    let functional = FunctionalConfigManager::withStorage(operit_store::RuntimeStorageHost::defaultRuntimeStorageHost());
     functional
         .setModelForFunction(
             FunctionType::CHAT,
@@ -113,7 +113,7 @@ fn conversation_model_selection_is_isolated_and_removed_models_use_global() {
     let filesystem = Arc::new(
         VisualFileSystem::fromStorage(Arc::new(PosixFileSystemHost::new()), host).unwrap(),
     );
-    let core = ChatServiceCore::new(ChatSelectionMode::FOLLOW_GLOBAL, filesystem.clone());
+    let core = ChatServiceCore::new(ChatSelectionMode::FOLLOW_GLOBAL, filesystem.clone(), operit_store::RuntimeStorageHost::defaultRuntimeStorageHost(), operit_store::RuntimeStorageHost::defaultRuntimeSqliteHost());
     let global = FunctionModelBinding::new("provider-a".into(), "shared-model".into());
     let fixed = FunctionModelBinding::new("provider-b".into(), "shared-model".into());
     assert_eq!(core.chatModelBinding("chat-a".into()).unwrap(), global);
@@ -139,7 +139,7 @@ fn conversation_model_selection_is_isolated_and_removed_models_use_global() {
     assert_eq!(core.chatModelBinding("chat-a".into()).unwrap(), fixed);
     assert_eq!(core.chatModelBinding("chat-b".into()).unwrap(), next);
     assert_eq!(core.chatModelBinding("chat-c".into()).unwrap(), next);
-    let reopened = ChatServiceCore::new(ChatSelectionMode::FOLLOW_GLOBAL, filesystem);
+    let reopened = ChatServiceCore::new(ChatSelectionMode::FOLLOW_GLOBAL, filesystem, operit_store::RuntimeStorageHost::defaultRuntimeStorageHost(), operit_store::RuntimeStorageHost::defaultRuntimeSqliteHost());
     assert_eq!(reopened.chatModelBinding("chat-a".into()).unwrap(), fixed);
     assert!(core
         .setChatModelBinding("missing".into(), Some(fixed.clone()))

@@ -36,17 +36,6 @@ impl TtsConfigManager {
 
     const PREFERENCES_VERSION: u32 = 3;
 
-    /// Creates a text-to-speech configuration manager backed by runtime store paths.
-    ///
-    /// Process-default entry: reads the ambient runtime storage host registered by
-    /// `OperitApplication`. Production callers that hold a host pass it to [`Self::newWithStorage`].
-    pub fn new(paths: RuntimeStorePaths) -> Self {
-        Self::newWithStorage(
-            paths,
-            operit_store::RuntimeStorageHost::defaultRuntimeStorageHost(),
-        )
-    }
-
     /// Creates a text-to-speech configuration manager backed by an explicit runtime storage host.
     pub fn newWithStorage(
         paths: RuntimeStorePaths,
@@ -60,12 +49,6 @@ impl TtsConfigManager {
             paths,
             storage,
         }
-    }
-
-    #[allow(non_snake_case)]
-    /// Creates a text-to-speech configuration manager using default runtime store paths.
-    pub fn getInstance() -> Self {
-        Self::new(RuntimeStorePaths::default())
     }
 
     #[allow(non_snake_case)]

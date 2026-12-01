@@ -190,7 +190,7 @@ pub(super) async fn verify(
     access.refreshDeviceSpaceJoin(join.requestId).await.unwrap();
     // Both SDK operations resolve the actual configured provider services.
     let tts_manager =
-        operit_runtime::data::preferences::TtsConfigManager::TtsConfigManager::getInstance();
+        operit_runtime::data::preferences::TtsConfigManager::TtsConfigManager::newWithStorage(operit_store::RuntimeStorePaths::RuntimeStorePaths::default(), operit_store::RuntimeStorageHost::defaultRuntimeStorageHost());
     let tts: operit_runtime::data::preferences::TtsConfigManager::TtsConfigManager = tts_manager;
     let config:operit_model::TtsConfig::TtsConfig=serde_json::from_value(serde_json::json!({
         "id":"","name":"Speech TTS","providerType":"HTTP_TTS","endpoint":"https://speech.test/tts","apiKey":"",
@@ -198,7 +198,7 @@ pub(super) async fn verify(
         "requestBody":"{\"input\":\"{text}\"}","contentType":"application/json","headers":[],"responsePipeline":[],"createdAt":0,"updatedAt":0})).unwrap();
     let config = tts.createTtsConfig(config).unwrap();
     tts.setCurrentTtsConfigId(&config.id).unwrap();
-    let stt = operit_runtime::data::preferences::SttConfigManager::SttConfigManager::getInstance();
+    let stt = operit_runtime::data::preferences::SttConfigManager::SttConfigManager::newWithStorage(operit_store::RuntimeStorePaths::RuntimeStorePaths::default(), operit_store::RuntimeStorageHost::defaultRuntimeStorageHost());
     let config=serde_json::from_value(serde_json::json!({"id":"","name":"Speech STT","providerType":"OPENAI_COMPATIBLE",
         "endpoint":"https://speech.test/stt","apiKey":"","model":"test","fileFieldName":"file","modelFieldName":"model",
         "languageFieldName":"language","responseTextJsonPath":"$.text","headers":[],"createdAt":0,"updatedAt":0})).unwrap();

@@ -73,14 +73,14 @@ async fn exercise_settings() {
         assert!(execute(&mut app, &args).await.unwrap()["usage"].is_array());
     }
     execute(&mut app, &["prefs", "tools", "off"]).await.unwrap();
-    assert!(!ApiPreferences::getInstance()
+    assert!(!ApiPreferences::withStorage(operit_store::RuntimeStorageHost::defaultRuntimeStorageHost())
         .enableToolsFlow()
         .first()
         .unwrap());
     execute(&mut app, &["prefs", "input", "long-paste", "off", "5000"])
         .await
         .unwrap();
-    let store = PreferenceStorageManager::getInstance();
+    let store = PreferenceStorageManager::withStorage(operit_store::RuntimeStorageHost::defaultRuntimeStorageHost());
     let file = "user_preferences.preferences.json";
     assert_eq!(
         store
@@ -748,7 +748,7 @@ async fn exercise_model_options(app: &mut OperitApplication, root: &std::path::P
         .unwrap();
     assert_eq!(configured["inputPricePerMillion"], 7.0);
     let resolved =
-        operit_runtime::data::preferences::ModelConfigManager::ModelConfigManager::default()
+        operit_runtime::data::preferences::ModelConfigManager::ModelConfigManager::withStorage(operit_store::RuntimeStorageHost::defaultRuntimeStorageHost())
             .getResolvedModelConfig(provider, model)
             .unwrap();
     let rate = resolved.pricing.as_ref().unwrap();

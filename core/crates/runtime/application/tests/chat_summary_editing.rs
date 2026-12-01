@@ -75,8 +75,7 @@ async fn summary_memory_edits_are_persisted() {
         ChatSelectionMode::FOLLOW_GLOBAL,
         Arc::new(operit_vfs::VisualFileSystem::VisualFileSystem::fromStorage(
             Arc::new(PosixFileSystemHost::new()), host,
-        ).unwrap()),
-    );
+        ).unwrap()), operit_store::RuntimeStorageHost::defaultRuntimeStorageHost(), operit_store::RuntimeStorageHost::defaultRuntimeSqliteHost());
     core.chatHistoryDelegate
         .openChatHistory("chat".into(), true)
         .unwrap();

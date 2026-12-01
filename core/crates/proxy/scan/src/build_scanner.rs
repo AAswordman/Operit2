@@ -496,6 +496,8 @@ fn discover_constructible_type(file: &syn::File) -> Option<(String, ObjectAccess
         let mut has_core_node_local_runtime_new = false;
         let mut has_result_core_node_local_runtime_new = false;
         let mut has_public_instance_method = false;
+        let mut has_runtime_storage = false;
+        let mut has_store_paths_runtime_storage = false;
 
         for item in &file.items {
             let Item::Impl(item_impl) = item else {
@@ -520,6 +522,19 @@ fn discover_constructible_type(file: &syn::File) -> Option<(String, ObjectAccess
                     .iter()
                     .any(|input| matches!(input, FnArg::Receiver(_)));
                 let name = function.sig.ident.to_string();
+                let arguments = function.sig.inputs.iter().filter_map(|argument| match argument {
+                    FnArg::Typed(argument) => Some(argument.ty.as_ref()),
+                    FnArg::Receiver(_) => None,
+                }).collect::<Vec<_>>();
+                if function_return_type(function) == "Self"
+                    && function.sig.inputs.iter().all(|argument| matches!(argument, FnArg::Typed(_))) {
+                    has_runtime_storage |= name == "withStorage"
+                        && matches!(arguments.as_slice(), [storage] if is_runtime_storage_arc(storage));
+                    has_store_paths_runtime_storage |= name == "newWithStorage"
+                        && matches!(arguments.as_slice(), [Type::Path(paths), storage]
+                            if paths.path.segments.last().is_some_and(|segment| segment.ident == "RuntimeStorePaths")
+                                && is_runtime_storage_arc(storage));
+                }
                 if function.sig.inputs.is_empty() {
                     has_default |= name == "default";
                     if name == "getInstance" {
@@ -613,6 +628,12 @@ fn discover_constructible_type(file: &syn::File) -> Option<(String, ObjectAccess
         if has_context_ref_get_instance {
             return Some((type_name, ObjectAccess::ContextRefGetInstanceConstruct));
         }
+        if has_runtime_storage {
+            return Some((type_name, ObjectAccess::RuntimeStorageConstruct));
+        }
+        if has_store_paths_runtime_storage {
+            return Some((type_name, ObjectAccess::StorePathsRuntimeStorageConstruct));
+        }
         if has_get_instance {
             return Some((type_name, ObjectAccess::GetInstanceConstruct));
         }
@@ -645,6 +666,17 @@ fn discover_constructible_type(file: &syn::File) -> Option<(String, ObjectAccess
         }
     }
     None
+}
+
+/// Matches an explicit shared runtime storage dependency by its Rust type structure.
+fn is_runtime_storage_arc(ty: &Type) -> bool {
+    let Type::Path(path) = ty else { return false; };
+    let Some(segment) = path.path.segments.last() else { return false; };
+    if segment.ident != "Arc" { return false; }
+    let syn::PathArguments::AngleBracketed(arguments) = &segment.arguments else { return false; };
+    let Some(syn::GenericArgument::Type(Type::TraitObject(storage))) = arguments.args.first() else { return false; };
+    arguments.args.len() == 1 && storage.bounds.iter().any(|bound| matches!(bound,
+        syn::TypeParamBound::Trait(bound) if bound.path.segments.last().is_some_and(|segment| segment.ident == "RuntimeStorageHost")))
 }
 
 /// Returns whether the function accepts exactly one argument with the requested terminal type name.
@@ -1074,6 +1106,23 @@ fn reverse_stream_item_type(ty: &str) -> Option<String> {
 #[cfg(test)]
 mod method_availability_tests {
     use super::*;
+
+    /// Discovers storage-owned services without requiring an ambient constructor for exposure.
+    #[test]
+    fn runtime_storage_factories_are_discovered_without_default_entries() {
+        for (constructor, expected) in [
+            ("pub fn withStorage(storage: std::sync::Arc<dyn operit_host_api::RuntimeStorageHost>) -> Self { unimplemented!() }", ObjectAccess::RuntimeStorageConstruct),
+            ("pub fn newWithStorage(paths: RuntimeStorePaths, storage: Arc<dyn RuntimeStorageHost>) -> Self { unimplemented!() }", ObjectAccess::StorePathsRuntimeStorageConstruct),
+        ] {
+            let source = format!("pub struct Config; impl Config {{ {constructor} pub fn value(&self) -> bool {{ true }} }}");
+            let discovered = discover_constructible_type(&syn::parse_file(&source).unwrap()).unwrap();
+            assert_eq!(discovered, ("Config".into(), expected));
+        }
+        let unrelated = syn::parse_file("pub struct Config; impl Config { pub fn withStorage(storage: Arc<dyn OtherStorage>) -> Self { unimplemented!() } pub fn value(&self) -> bool { true } }").unwrap();
+        assert!(discover_constructible_type(&unrelated).is_none());
+        let builder = syn::parse_file("pub struct Config; impl Config { pub fn withStorage(self, storage: Arc<dyn RuntimeStorageHost>) -> Self { self } pub fn value(&self) -> bool { true } }").unwrap();
+        assert!(discover_constructible_type(&builder).is_none());
+    }
 
     /// Scans one method using the same portable node DTO imports as the production facade.
     fn scan_node_method(source: &str) -> SourceMethod {

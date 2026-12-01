@@ -62,7 +62,7 @@ fn version27_selected_unbound_history_starts_and_remains_browsable() {
     let originalSelectionHistory = selectionHistory();
 
     // This integration test process installs no plugin API, hook or AI runtime; startup must only read real history.
-    let mut delegate = ChatHistoryDelegate::new(ChatSelectionMode::FOLLOW_GLOBAL);
+    let mut delegate = ChatHistoryDelegate::withManager(ChatSelectionMode::FOLLOW_GLOBAL, operit_store::repository::ChatHistoryManager::ChatHistoryManager::default().unwrap());
     delegate.initialize().unwrap();
     assert!(delegate.isInitialized);
     assert_eq!(

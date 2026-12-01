@@ -33,17 +33,6 @@ impl SttConfigManager {
     }
 
     const PREFERENCES_VERSION: u32 = 2;
-    /// Creates an STT configuration manager backed by explicit runtime paths.
-    ///
-    /// Process-default entry: reads the ambient runtime storage host registered by
-    /// `OperitApplication`. Production callers that hold a host pass it to [`Self::newWithStorage`].
-    pub fn new(paths: RuntimeStorePaths) -> Self {
-        Self::newWithStorage(
-            paths,
-            operit_store::RuntimeStorageHost::defaultRuntimeStorageHost(),
-        )
-    }
-
     /// Creates an STT configuration manager backed by an explicit runtime storage host.
     pub fn newWithStorage(
         paths: RuntimeStorePaths,
@@ -57,11 +46,6 @@ impl SttConfigManager {
             paths,
             storage,
         }
-    }
-
-    /// Creates an STT configuration manager using default runtime paths.
-    pub fn getInstance() -> Self {
-        Self::new(RuntimeStorePaths::default())
     }
 
     /// Returns the preference key for ordered STT configuration ids.

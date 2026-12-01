@@ -72,15 +72,23 @@ struct ChatRuntimeDependencies {
 
 /// Builds chat service cores for each runtime slot.
 pub struct ChatRuntimeCoreFactory {
+    storageHost: Arc<dyn operit_host_api::RuntimeStorageHost>,
+    sqliteHost: Arc<dyn operit_host_api::RuntimeSqliteHost>,
     filesystem: Arc<VisualFileSystem>,
     runtimeDependencies: Option<ChatRuntimeDependencies>,
     pendingQueueStore: Arc<PendingChatQueueStore>,
 }
 
 impl ChatRuntimeCoreFactory {
-    /// Creates a factory used before host capabilities have been installed.
-    pub fn bootstrap(filesystem: Arc<VisualFileSystem>) -> Self {
+    /// Creates a storage-bound factory before the enhanced AI dependencies are installed.
+    pub fn bootstrap(
+        filesystem: Arc<VisualFileSystem>,
+        storageHost: Arc<dyn operit_host_api::RuntimeStorageHost>,
+        sqliteHost: Arc<dyn operit_host_api::RuntimeSqliteHost>,
+    ) -> Self {
         Self {
+            storageHost,
+            sqliteHost,
             filesystem,
             runtimeDependencies: None,
             pendingQueueStore: Arc::new(PendingChatQueueStore::new()),
@@ -93,7 +101,10 @@ impl ChatRuntimeCoreFactory {
         toolHandler: AIToolHandler,
         providerRuntimeContext: ProviderRuntimeContext,
     ) -> Self {
+        let context = toolHandler.getContext();
         Self {
+            storageHost: context.runtimeStorageHost.clone().expect("Chat runtime requires storage"),
+            sqliteHost: context.runtimeSqliteHost.clone().expect("Chat runtime requires SQLite"),
             filesystem,
             runtimeDependencies: Some(ChatRuntimeDependencies {
                 toolHandler,
@@ -105,15 +116,6 @@ impl ChatRuntimeCoreFactory {
 
     /// Creates a chat service core configured for the requested slot.
     pub fn createCore(&self, slot: ChatRuntimeSlot) -> ChatServiceCore {
-        let (storage, sqlite) = match &self.runtimeDependencies {
-            Some(dependencies) => {
-                let context = dependencies.toolHandler.getContext();
-                (context.runtimeStorageHost.clone().expect("Chat runtime requires storage"),
-                 context.runtimeSqliteHost.clone().expect("Chat runtime requires SQLite"))
-            }
-            None => (operit_store::RuntimeStorageHost::defaultRuntimeStorageHost(),
-                     operit_store::RuntimeStorageHost::defaultRuntimeSqliteHost()),
-        };
         let mut core = ChatServiceCore::newWithPendingQueueStore(
             match slot {
                 ChatRuntimeSlot::MAIN => ChatSelectionMode::FOLLOW_GLOBAL,
@@ -130,8 +132,8 @@ impl ChatRuntimeCoreFactory {
             },
             self.filesystem.clone(),
             self.pendingQueueStore.clone(),
-            storage,
-            sqlite,
+            self.storageHost.clone(),
+            self.sqliteHost.clone(),
         );
         if let Some(runtimeDependencies) = &self.runtimeDependencies {
             core.enhancedAiService = Some(EnhancedAIService::new(
@@ -193,8 +195,12 @@ impl ChatRuntimeHolder {
     }
 
     /// Creates a holder using bootstrap cores without host-backed enhanced AI services.
-    pub fn new(filesystem: Arc<VisualFileSystem>) -> Self {
-        Self::newWithFactory(ChatRuntimeCoreFactory::bootstrap(filesystem))
+    pub fn new(
+        filesystem: Arc<VisualFileSystem>,
+        storageHost: Arc<dyn operit_host_api::RuntimeStorageHost>,
+        sqliteHost: Arc<dyn operit_host_api::RuntimeSqliteHost>,
+    ) -> Self {
+        Self::newWithFactory(ChatRuntimeCoreFactory::bootstrap(filesystem, storageHost, sqliteHost))
     }
 
     /// Creates a holder that injects runtime dependencies into newly created cores.

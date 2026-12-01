@@ -5,7 +5,6 @@ use operit_store::PreferencesDataStore::{
     stringPreferencesKey, CoreNodeStateStore, Flow, Preferences, PreferencesDataStore,
     PreferencesDataStoreError,
 };
-use operit_store::RuntimeStorageHost::defaultRuntimeStorageHost;
 use operit_util::LocaleUtils::LanguageCodes;
 use operit_util::OperitPaths;
 use serde_json::Value;
@@ -23,14 +22,6 @@ pub struct PreferencesManager {
 
 impl UserPreferencesManager {
     pub const DEFAULT_LANGUAGE: &'static str = LanguageCodes::AUTO;
-
-    /// Opens application language from this device's runtime preference path.
-    ///
-    /// Process-default entry: reads the ambient runtime storage host registered by
-    /// `OperitApplication`. Production callers that hold a host pass it to [`Self::withStorage`].
-    pub fn getInstance() -> Self {
-        Self::withStorage(defaultRuntimeStorageHost())
-    }
 
     /// Opens application language backed by an explicit runtime storage host.
     pub fn withStorage(storage: Arc<dyn RuntimeStorageHost>) -> Self {
@@ -179,13 +170,6 @@ impl UserPreferencesManager {
 }
 
 impl PreferencesManager {
-    /// Opens the preferences facade backed by user preferences.
-    ///
-    /// Process-default entry: see [`UserPreferencesManager::getInstance`].
-    pub fn getInstance() -> Self {
-        Self::withStorage(defaultRuntimeStorageHost())
-    }
-
     /// Opens the preferences facade backed by an explicit runtime storage host.
     pub fn withStorage(storage: Arc<dyn RuntimeStorageHost>) -> Self {
         Self {
