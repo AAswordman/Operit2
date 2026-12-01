@@ -110,7 +110,7 @@ impl OperitFlutterBridge {
             "OperitFlutterBridge",
             "attached to the identity gateway as a control client",
         );
-        let gatewayClient = Arc::new(SwitchingGatewayClient::new(client));
+        let gatewayClient = Arc::new(SwitchingGatewayClient::new(Arc::new(client)));
         Ok(Self {
             localCore: gatewayClient.clone(),
             localCoreProxy: None,
@@ -267,35 +267,26 @@ pub(crate) fn current_time_millis_u64() -> u64 {
 /// in-flight calls and streams keep the client they were created with.
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) struct SwitchingGatewayClient {
-    current: std::sync::RwLock<
-        Arc<operit_host_native_common::GatewayControlClient::GatewayCoreLinkClient>,
-    >,
+    current: std::sync::RwLock<Arc<dyn CoreLinkSharedClient + Send + Sync>>,
 }
 
 #[cfg(not(target_arch = "wasm32"))]
 impl SwitchingGatewayClient {
-    pub(crate) fn new(
-        client: operit_host_native_common::GatewayControlClient::GatewayCoreLinkClient,
-    ) -> Self {
+    pub(crate) fn new(inner: Arc<dyn CoreLinkSharedClient + Send + Sync>) -> Self {
         Self {
-            current: std::sync::RwLock::new(Arc::new(client)),
+            current: std::sync::RwLock::new(inner),
         }
     }
 
     /// Swaps every later dispatch to `next`.
-    pub(crate) fn replace(
-        &self,
-        next: Arc<operit_host_native_common::GatewayControlClient::GatewayCoreLinkClient>,
-    ) {
+    pub(crate) fn replace(&self, next: Arc<dyn CoreLinkSharedClient + Send + Sync>) {
         *self
             .current
             .write()
             .expect("gateway client lock must not be poisoned") = next;
     }
 
-    fn currentClient(
-        &self,
-    ) -> Arc<operit_host_native_common::GatewayControlClient::GatewayCoreLinkClient> {
+    fn currentClient(&self) -> Arc<dyn CoreLinkSharedClient + Send + Sync> {
         self.current
             .read()
             .expect("gateway client lock must not be poisoned")
@@ -334,5 +325,83 @@ impl CoreLinkSharedClient for SwitchingGatewayClient {
     ) -> Result<Box<dyn operit_link::CoreLinkPushSession>, operit_link::CoreLinkError> {
         let current = self.currentClient();
         current.openPush(request).await
+    }
+}
+
+#[cfg(all(test, unix, not(target_env = "ohos")))]
+mod switching_gateway_client_bench {
+    use super::SwitchingGatewayClient;
+    use operit_link::{
+        CoreCallRequest, CoreCallResponse, CoreEvent, CoreEventStream, CoreLinkError,
+        CoreLinkPushSession, CoreLinkSharedClient, CorePushRequest, CoreValue, CoreWatchRequest,
+    };
+    use std::sync::Arc;
+    use std::time::Instant;
+
+    /// Returns immediately; isolates the wrapper's own cost from any transport.
+    struct InstantClient;
+
+    #[async_trait::async_trait(?Send)]
+    impl CoreLinkSharedClient for InstantClient {
+        async fn call(&self, request: CoreCallRequest) -> CoreCallResponse {
+            CoreCallResponse::ok(request.requestId, CoreValue::Null)
+        }
+
+        #[allow(non_snake_case)]
+        async fn watchSnapshot(
+            &self,
+            _request: CoreWatchRequest,
+        ) -> Result<CoreEvent, CoreLinkError> {
+            Err(CoreLinkError::new("BENCH", "unused"))
+        }
+
+        async fn watch(
+            &self,
+            _request: CoreWatchRequest,
+        ) -> Result<CoreEventStream, CoreLinkError> {
+            Err(CoreLinkError::new("BENCH", "unused"))
+        }
+
+        async fn openPush(
+            &self,
+            _request: CorePushRequest,
+        ) -> Result<Box<dyn CoreLinkPushSession>, CoreLinkError> {
+            Err(CoreLinkError::new("BENCH", "unused"))
+        }
+    }
+
+    fn bench_request() -> CoreCallRequest {
+        let target = operit_proxy_local::LocalCoreProxy::generatedTargetForSchema("application")
+            .expect("generated application target");
+        CoreCallRequest::new(
+            "bench-call".to_string(),
+            target,
+            "getAiPermissionMode".to_string(),
+            CoreValue::emptyMap(),
+        )
+    }
+
+    #[tokio::test]
+    #[ignore = "wrapper overhead benchmark; run explicitly with --ignored --nocapture"]
+    async fn switching_wrapper_overhead_bench() {
+        let rounds = 200_000;
+        let request = bench_request();
+        let direct = Arc::new(InstantClient) as Arc<dyn CoreLinkSharedClient + Send + Sync>;
+        let started = Instant::now();
+        for _ in 0..rounds {
+            let _ = direct.call(request.clone()).await;
+        }
+        let direct_ns = started.elapsed().as_nanos() as f64 / rounds as f64;
+
+        let wrapper = SwitchingGatewayClient::new(Arc::new(InstantClient));
+        let started = Instant::now();
+        for _ in 0..rounds {
+            let _ = wrapper.call(request.clone()).await;
+        }
+        let wrapped_ns = started.elapsed().as_nanos() as f64 / rounds as f64;
+
+        println!("direct dyn-client call    {direct_ns:7.1} ns/call");
+        println!("through SwitchingGateway  {wrapped_ns:7.1} ns/call");
+        println!("wrapper overhead          {:7.1} ns/call", wrapped_ns - direct_ns);
     }
 }
