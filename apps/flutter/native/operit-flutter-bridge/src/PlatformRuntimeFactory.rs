@@ -180,8 +180,8 @@ pub(crate) fn rescue_secret_store(
 
 /// Builds the identity gateway client, starting the gateway when it is not
 /// running yet. Dart passes the identity's runtime root (`...
-/// /identities/<identityId>`), which names the per-identity control endpoint;
-/// a gateway started for another identity is never attached.
+/// /identities/<identityId>`), which names the identity; one device gateway
+/// serves every identity and routes each request by its identity id.
 #[cfg(all(
     unix,
     not(any(target_os = "android", target_os = "ios", target_env = "ohos"))
@@ -199,9 +199,9 @@ fn ensure_identity_gateway_client(
         .map(|name| name.to_string_lossy().into_owned())
         .filter(|identity_id| !identity_id.is_empty())
         .ok_or_else(|| "identity runtime root does not name an identity".to_string())?;
-    let socket_path = gateway_control_socket_path(identity_runtime_root);
+    let socket_path = gateway_control_socket_path();
     if !gateway_control_probe(&socket_path, &identity_id) {
-        start_identity_gateway(&identity_id)?;
+        start_identity_gateway()?;
         let deadline = Instant::now() + Duration::from_secs(20);
         loop {
             if gateway_control_probe(&socket_path, &identity_id) {
@@ -209,8 +209,8 @@ fn ensure_identity_gateway_client(
             }
             if Instant::now() >= deadline {
                 return Err(format!(
-                    "the gateway for identity {identity_id} did not become ready within 20s; check the daemon log under {}",
-                    identity_runtime_root.join("daemon").display()
+                    "the gateway did not become ready for identity {identity_id} within 20s; \
+                     check the gateway output under the device runtime directory"
                 ));
             }
             std::thread::sleep(Duration::from_millis(200));
@@ -219,23 +219,22 @@ fn ensure_identity_gateway_client(
     Ok(GatewayCoreLinkClient::new(socket_path, identity_id))
 }
 
-/// Launches the installed CLI gateway for one identity and waits until it
-/// reports readiness. `OPERIT_ACTIVE_IDENTITY` pins the CLI to this identity
-/// even when its stored selection points somewhere else.
+/// Launches the installed CLI gateway and waits until it reports readiness.
+/// The gateway is identity-agnostic: it hosts every device identity and each
+/// request carries its own identity id.
 #[cfg(all(
     unix,
     not(any(target_os = "android", target_os = "ios", target_env = "ohos"))
 ))]
-fn start_identity_gateway(identity_id: &str) -> Result<(), String> {
+fn start_identity_gateway() -> Result<(), String> {
     let executable = gateway_executable_path()?;
     let output = std::process::Command::new(&executable)
         .args(["gateway", "start"])
-        .env("OPERIT_ACTIVE_IDENTITY", identity_id)
         .stdin(std::process::Stdio::null())
         .output()
         .map_err(|error| {
             format!(
-                "cannot launch the identity gateway ({}): {error}",
+                "cannot launch the gateway ({}): {error}",
                 executable.display()
             )
         })?;
@@ -249,7 +248,7 @@ fn start_identity_gateway(identity_id: &str) -> Result<(), String> {
         .collect::<Vec<_>>()
         .join(" | ");
         return Err(format!(
-            "the identity gateway refused to start ({} gateway start): {}",
+            "the gateway refused to start ({} gateway start): {}",
             executable.display(),
             if detail.is_empty() {
                 format!("exit code {:?}", output.status.code())

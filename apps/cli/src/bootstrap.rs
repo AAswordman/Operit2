@@ -61,8 +61,22 @@ compile_error!("operit2 CLI host is implemented for Windows, Linux, and macOS.")
 
 /// Creates the CLI host manager with the configured runtime and workspace roots.
 pub(crate) fn create_cli_host_manager() -> HostManager {
-    create_cli_host_manager_with_toast_host(Arc::new(console_toast))
+    let (_, runtimeRoot, workspaceRoot) = active_cli_identity();
+    create_cli_host_manager_for_roots_with_toast_host(runtimeRoot, workspaceRoot, Arc::new(console_toast))
         .withClipboardHost(Arc::new(console_clipboard))
+}
+
+/// Creates the CLI host manager for one explicit identity's storage roots.
+///
+/// The gateway uses this to assemble additional identities in one process;
+/// each identity owns a fully independent host tree.
+#[allow(non_snake_case)]
+pub(crate) fn create_cli_host_manager_for_identity(identityId: &str) -> Result<HostManager, String> {
+    let (_, runtimeRoot, workspaceRoot) = resolve_cli_identity(identityId)?;
+    Ok(
+        create_cli_host_manager_for_roots_with_toast_host(runtimeRoot, workspaceRoot, Arc::new(console_toast))
+            .withClipboardHost(Arc::new(console_clipboard)),
+    )
 }
 
 /// Installs the Host scheduler used by generated clients without starting a Core.
@@ -140,11 +154,20 @@ fn cli_plugin_sdk_instance_name(stable: &str, ownerProcess: bool) -> String {
 
 /// Creates the CLI host manager with frontend-owned toast presentation.
 fn create_cli_host_manager_with_toast_host(toastHost: Arc<dyn ToastHost>) -> HostManager {
+    let (_, runtimeRoot, workspaceRoot) = active_cli_identity();
+    create_cli_host_manager_for_roots_with_toast_host(runtimeRoot, workspaceRoot, toastHost)
+}
+
+/// Creates the CLI host manager for explicit storage roots; every caller that
+/// resolves roots through the active identity funnels through here.
+fn create_cli_host_manager_for_roots_with_toast_host(
+    runtimeRoot: PathBuf,
+    workspaceRoot: PathBuf,
+    toastHost: Arc<dyn ToastHost>,
+) -> HostManager {
     static LEASE: std::sync::OnceLock<operit_host_data_rescue::StorageLease> = std::sync::OnceLock::new();
     LEASE.get_or_init(|| operit_host_data_rescue::StorageLease::acquire(&NativeRuntimeStorageHost::defaultRuntimeRoot(), false)
         .unwrap_or_else(|error| panic!("Storage access denied: {error}")));
-    let storageConfig = CliStorageConfig::read();
-    let (runtimeRoot, workspaceRoot) = storageConfig.activeRoots();
     let pluginSdkIpcHost = create_cli_plugin_sdk_ipc_host(&runtimeRoot);
     let archiveStagingHost = Arc::new(operit_host_native_common::NativeArchiveStagingHost::new(
         runtimeRoot.clone(),
@@ -303,6 +326,24 @@ pub(crate) async fn create_cli_core_application_configured(
     .await
 }
 
+/// Starts one explicit identity's Core tree. The gateway calls this lazily
+/// when the first request for an identity arrives; each identity owns a fully
+/// independent host and storage tree inside the same process.
+#[allow(non_snake_case)]
+pub(crate) async fn create_cli_core_application_for_identity(
+    identityId: &str,
+    configurator: impl FnOnce(&mut LocalCoreProxy) -> Result<(), String> + Send + 'static,
+) -> Result<CoreApplication, String> {
+    CoreApplication::start(
+        CoreApplicationConfig::new(
+            create_cli_host_manager_for_identity(identityId)?,
+            cliDeviceInfo("client"),
+        )
+        .withLocalClientConfigurator(configurator),
+    )
+    .await
+}
+
 /// Starts the CLI Core tree with a frontend toast host and local-client configuration.
 pub(crate) async fn create_cli_core_application_configured_with_toast_host(
     deviceName: &str,
@@ -390,21 +431,13 @@ impl CliStorageConfig {
     }
 
     /// Returns the active identity after validating the persisted selection.
-    ///
-    /// `OPERIT_ACTIVE_IDENTITY` pins the selection to one configured identity,
-    /// so a UI surface can launch a gateway for its own identity without
-    /// rewriting the stored selection.
     #[allow(non_snake_case)]
     fn activeIdentity(&self) -> &CliIdentity {
-        let requested = env::var("OPERIT_ACTIVE_IDENTITY")
-            .ok()
-            .map(|identityId| identityId.trim().to_string())
-            .filter(|identityId| !identityId.is_empty());
-        let identityId = requested.unwrap_or_else(|| self.activeIdentityId.clone());
+        let identityId = self.activeIdentityId.clone();
         self.identities
             .iter()
             .find(|identity| identity.id == identityId)
-            .unwrap_or_else(|| panic!("requested CLI identity does not exist: {identityId}"))
+            .unwrap_or_else(|| panic!("active CLI identity does not exist: {identityId}"))
     }
 
     /// Resolves runtime and workspace roots owned by the active identity.
@@ -422,6 +455,36 @@ impl CliStorageConfig {
 pub(crate) fn cli_identities() -> (Vec<CliIdentity>, String) {
     let config = CliStorageConfig::read();
     (config.identities, config.activeIdentityId)
+}
+
+/// Resolves one identity by id with the storage roots it owns, for the
+/// gateway's lazy per-identity assembly.
+///
+/// Identities created by other frontends (for example the Flutter app) may not
+/// be registered in the CLI configuration; any existing identity directory
+/// under the configured runtime root is accepted so one gateway can host every
+/// identity on the device.
+#[allow(non_snake_case)]
+pub(crate) fn resolve_cli_identity(identityId: &str) -> Result<(CliIdentity, PathBuf, PathBuf), String> {
+    let config = CliStorageConfig::read();
+    let runtimeRoot = identityRoot(&config.runtimeRoot, identityId);
+    let workspaceRoot = identityRoot(&config.workspaceRoot, identityId);
+    let configured = config.identities.iter().find(|identity| identity.id == identityId);
+    if let Some(identity) = configured {
+        return Ok((identity.clone(), runtimeRoot, workspaceRoot));
+    }
+    if runtimeRoot.is_dir() {
+        return Ok((
+            CliIdentity {
+                id: identityId.to_string(),
+                name: identityId.to_string(),
+                createdAt: 0,
+            },
+            runtimeRoot,
+            workspaceRoot,
+        ));
+    }
+    Err(format!("identity does not exist on this device: {identityId}"))
 }
 
 /// Returns the selected identity and the runtime/workspace roots it owns.

@@ -1,10 +1,13 @@
 //! Headless Core gateway: single-instance lock, gateway lifecycle, and the
 //! local control channel shared by the gateway, TUI and Link listeners.
 
+use std::cell::RefCell;
+use std::collections::HashMap;
 use std::fs::{self, File, OpenOptions};
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
@@ -98,11 +101,15 @@ impl GatewayPaths {
     }
 
     /// Builds persistent paths and the host-owned endpoint for one identity.
+    ///
+    /// The per-identity socket is a legacy endpoint: it now only serves
+    /// standalone owners such as `link listen`. The device gateway binds one
+    /// shared socket instead and routes by request identity.
     fn at(identity_root: &Path, identity: &CliIdentity) -> Self {
         let daemon_dir = identity_root.join("daemon");
-        // The control endpoint is scoped per identity so parallel identities
-        // on one device never bind or probe each other's Core.
-        let socket_dir = operit_host_native_common::GatewayControlClient::gateway_control_socket_dir(&identity.id);
+        let socket_dir = operit_host_native_common::GatewayControlClient::gateway_control_socket_dir()
+            .join("identities")
+            .join(&identity.id);
         Self {
             identity_id: identity.id.clone(),
             identity_name: identity.name.clone(),
@@ -124,14 +131,14 @@ fn write_manual_stop_marker(paths: &GatewayPaths) -> Result<(), String> {
 }
 
 /// Clears the manual-stop intent; called when a gateway becomes owner.
-fn clear_manual_stop_marker(paths: &GatewayPaths) {
+fn clear_manual_stop_marker(paths: &GatewayDevicePaths) {
     let _ = fs::remove_file(&paths.stop_marker_path);
 }
 
 /// Returns whether the user manually stopped the gateway and no gateway has
 /// become owner since (any owner start clears the marker).
 pub(crate) fn manual_stop_requested() -> bool {
-    GatewayPaths::for_active_identity()
+    GatewayDevicePaths::resolve()
         .map(|paths| paths.stop_marker_path.exists())
         .unwrap_or(false)
 }
@@ -241,14 +248,374 @@ impl Drop for OwnerGuard {
     }
 }
 
-/// Accepts control connections while the owning Core is alive. Every command
-/// gets its own generated proxy over the same local Core handle.
-pub(crate) struct ControlServer {
-    listener: ControlListener,
+/// One snapshot of the device gateway, shared by status queries and responses.
+#[derive(Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct GatewayDeviceStatus {
+    pub pid: u32,
+    pub mode: String,
+    /// `starting` until the device socket has bound, then `ready`.
+    pub state: String,
+    pub started_at: u64,
+    pub socket: String,
+    pub log_path: String,
+    pub output_log: String,
+    pub version: String,
+    /// Commands routed through the device control channel.
+    #[serde(default)]
+    pub commands: u64,
+    /// Assembled identity Cores hosted by this gateway.
+    #[serde(default)]
+    pub identities: Vec<GatewayIdentityStatus>,
+}
+
+/// One identity's assembled Core as reported by device status.
+#[derive(Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct GatewayIdentityStatus {
+    pub identity_id: String,
+    pub identity_name: String,
+    pub state: String,
+    pub started_at: u64,
+    #[serde(default)]
+    pub commands: u64,
+}
+
+/// Device-level gateway paths: one socket, one status file, one owner lock per
+/// machine. The gateway process is identity-agnostic at startup; identities
+/// are resolved per request and their Cores are assembled lazily.
+#[derive(Clone, Debug)]
+pub(crate) struct GatewayDevicePaths {
+    pub dir: PathBuf,
+    pub lock_path: PathBuf,
+    pub status_path: PathBuf,
+    pub socket_path: PathBuf,
+    pub output_log_path: PathBuf,
+    pub stop_marker_path: PathBuf,
+}
+
+impl GatewayDevicePaths {
+    /// Resolves the device gateway paths under the shared runtime directory.
+    pub(crate) fn resolve() -> Result<Self, String> {
+        let dir = operit_host_native_common::GatewayControlClient::gateway_control_socket_dir();
+        Ok(Self {
+            socket_path: GatewayHost::control_endpoint(&dir, ""),
+            status_path: dir.join("status.json"),
+            lock_path: dir.join("gateway.lock"),
+            output_log_path: dir.join("gateway.out"),
+            stop_marker_path: dir.join("stop-requested"),
+            dir,
+        })
+    }
+}
+
+/// Shared mutable device status; the owner guard and the control server both
+/// publish snapshots to the status file through this handle.
+#[derive(Clone)]
+struct DeviceStatusHandle {
+    paths: GatewayDevicePaths,
+    status: Arc<std::sync::Mutex<GatewayDeviceStatus>>,
+}
+
+impl DeviceStatusHandle {
+    fn new(paths: GatewayDevicePaths, status: GatewayDeviceStatus) -> Self {
+        Self {
+            paths,
+            status: Arc::new(std::sync::Mutex::new(status)),
+        }
+    }
+
+    /// Returns the latest in-memory device status.
+    fn snapshot(&self) -> GatewayDeviceStatus {
+        self.status.lock().unwrap().clone()
+    }
+
+    /// Applies one update and republishes the status file atomically.
+    fn mutate(&self, update: impl FnOnce(&mut GatewayDeviceStatus)) -> Result<(), String> {
+        let mut status = self.status.lock().unwrap();
+        update(&mut status);
+        write_status(&self.paths.status_path, &*status)
+    }
+}
+
+/// Holds the device-level gateway lock. Only one gateway process may serve a
+/// device: the lock makes any second binder fail loudly instead of silently
+/// replacing the endpoint that every identity's frontends attach to.
+struct GatewayDeviceGuard {
+    paths: GatewayDevicePaths,
+    _lock: File,
+    status: DeviceStatusHandle,
+}
+
+impl GatewayDeviceGuard {
+    /// Acquires exclusive device gateway ownership and publishes the starting status.
+    fn acquire(mode: &str) -> Result<Self, String> {
+        let paths = GatewayDevicePaths::resolve()?;
+        ensure_private_dir(&paths.dir)?;
+        let mut options = GatewayHost::private_open_options();
+        options.read(true).write(true).create(true);
+        let lock = options
+            .open(&paths.lock_path)
+            .map_err(|error| format!("cannot open {}: {error}", paths.lock_path.display()))?;
+        match lock.try_lock_exclusive() {
+            Ok(()) => {}
+            Err(error) if error.raw_os_error() == fs2::lock_contended_error().raw_os_error() => {
+                let detail = read_status(&paths.status_path)
+                    .map(|status| format!(" (pid {}, state {})", status.pid, status.state))
+                    .unwrap_or_default();
+                return Err(format!(
+                    "a gateway is already running on this device{detail}; \
+                     stop it with 'operit2 gateway stop'"
+                ));
+            }
+            Err(error) => {
+                return Err(format!(
+                    "cannot lock {}: {error}",
+                    paths.lock_path.display()
+                ))
+            }
+        }
+        let status = DeviceStatusHandle::new(
+            paths.clone(),
+            GatewayDeviceStatus {
+                pid: std::process::id(),
+                mode: mode.to_string(),
+                state: "starting".to_string(),
+                started_at: now_millis(),
+                socket: paths.socket_path.display().to_string(),
+                log_path: AppLogger::get_log_file_path().unwrap_or_default(),
+                output_log: paths.output_log_path.display().to_string(),
+                version: env!("CARGO_PKG_VERSION").to_string(),
+                commands: 0,
+                identities: Vec::new(),
+            },
+        );
+        status.mutate(|_| ())?;
+        OWNER_PROCESS.store(true, Ordering::Relaxed);
+        Ok(Self {
+            paths,
+            _lock: lock,
+            status,
+        })
+    }
+
+    /// Returns the paths protected by the device lock.
+    fn paths(&self) -> &GatewayDevicePaths {
+        &self.paths
+    }
+
+    /// Shares the device status handle with the control server.
+    fn status(&self) -> DeviceStatusHandle {
+        self.status.clone()
+    }
+
+    /// Captures the runtime log path once an assembled Core has bound the logger.
+    fn refresh_log_path(&self) -> Result<(), String> {
+        self.status
+            .mutate(|status| status.log_path = AppLogger::get_log_file_path().unwrap_or_default())
+    }
+
+    /// Publishes readiness after the device control endpoint has bound.
+    fn mark_ready(&self) -> Result<(), String> {
+        self.status.mutate(|status| status.state = "ready".to_string())
+    }
+}
+
+impl Drop for GatewayDeviceGuard {
+    /// Removes device metadata before releasing the gateway lock.
+    fn drop(&mut self) {
+        OWNER_PROCESS.store(false, Ordering::Relaxed);
+        let _ = GatewayHost::cleanup_endpoint(&self.paths.socket_path);
+        let _ = fs::remove_file(&self.paths.status_path);
+    }
+}
+
+/// Holds one identity's core-ownership lock while the gateway hosts its Core.
+/// The same lock arbitrates against standalone owners (`link listen`, legacy
+/// binaries), so an identity never has two live Cores on one device.
+struct IdentityCoreGuard {
+    _lock: File,
+}
+
+impl IdentityCoreGuard {
+    /// Locks the identity's daemon directory before assembling its Core.
+    fn acquire(identity: &CliIdentity, identity_root: &Path) -> Result<Self, String> {
+        let paths = GatewayPaths::at(identity_root, identity);
+        ensure_private_dir(&paths.daemon_dir)?;
+        let mut options = GatewayHost::private_open_options();
+        options.read(true).write(true).create(true);
+        let lock = options
+            .open(&paths.lock_path)
+            .map_err(|error| format!("cannot open {}: {error}", paths.lock_path.display()))?;
+        match lock.try_lock_exclusive() {
+            Ok(()) => {}
+            Err(error) if error.raw_os_error() == fs2::lock_contended_error().raw_os_error() => {
+                let detail = read_status(&paths.status_path)
+                    .map(|status| {
+                        format!(
+                            " (pid {}, mode {}, state {})",
+                            status.pid, status.mode, status.state
+                        )
+                    })
+                    .unwrap_or_default();
+                return Err(format!(
+                    "another Core owner is already running for identity '{}'{detail}; \
+                     stop it or close its terminal interface before the gateway can host it",
+                    identity.name
+                ));
+            }
+            Err(error) => {
+                return Err(format!(
+                    "cannot lock {}: {error}",
+                    paths.lock_path.display()
+                ))
+            }
+        }
+        Ok(Self { _lock: lock })
+    }
+}
+
+/// One assembled identity Core plus everything needed to serve its requests.
+struct IdentityCore {
+    identity: CliIdentity,
     client: Arc<LocalCoreProxy>,
     link: crate::cli::link::LinkCommandContext,
-    status: Arc<GatewayStatus>,
     commands: Arc<AtomicU64>,
+    started_at: u64,
+    _guard: IdentityCoreGuard,
+}
+
+/// Everything needed to dispatch control operations for one identity's Core.
+#[derive(Clone)]
+struct CoreDispatch {
+    client: Arc<LocalCoreProxy>,
+    link: crate::cli::link::LinkCommandContext,
+    commands: Arc<AtomicU64>,
+}
+
+/// Per-identity assembled Cores inside the gateway process. Everything lives
+/// on the single-threaded LocalSet, so interior mutability needs no locking.
+/// The `CoreApplication` trees live outside the shared handles because
+/// `CoreApplication::shutdown` consumes the application.
+struct IdentityCores {
+    /// Serializes assemblies so concurrent first requests for different
+    /// identities assemble one after another instead of interleaving.
+    assembly: tokio::sync::Mutex<()>,
+    cores: RefCell<HashMap<String, Rc<IdentityCore>>>,
+    applications: RefCell<HashMap<String, operit_core_application::CoreApplication>>,
+}
+
+impl IdentityCores {
+    fn new() -> Self {
+        Self {
+            assembly: tokio::sync::Mutex::new(()),
+            cores: RefCell::new(HashMap::new()),
+            applications: RefCell::new(HashMap::new()),
+        }
+    }
+
+    /// Returns the identity's Core, assembling it on first use. The flag
+    /// reports whether this call performed the assembly.
+    async fn core_for(&self, identity_id: &str, options: &RunOptions) -> Result<(Rc<IdentityCore>, bool), String> {
+        if let Some(core) = self.cores.borrow().get(identity_id) {
+            return Ok((core.clone(), false));
+        }
+        let _serial = self.assembly.lock().await;
+        if let Some(core) = self.cores.borrow().get(identity_id) {
+            return Ok((core.clone(), false));
+        }
+        let (core, application) = assemble_identity_core(identity_id, options).await?;
+        self.applications
+            .borrow_mut()
+            .insert(identity_id.to_string(), application);
+        let core = Rc::new(core);
+        self.cores
+            .borrow_mut()
+            .insert(identity_id.to_string(), core.clone());
+        Ok((core, true))
+    }
+
+    /// Builds the identity list for device status snapshots.
+    fn statuses(&self) -> Vec<GatewayIdentityStatus> {
+        self.cores
+            .borrow()
+            .values()
+            .map(|core| GatewayIdentityStatus {
+                identity_id: core.identity.id.clone(),
+                identity_name: core.identity.name.clone(),
+                state: "ready".to_string(),
+                started_at: core.started_at,
+                commands: core.commands.load(Ordering::Relaxed),
+            })
+            .collect()
+    }
+
+    /// Shuts every assembled Core down and releases the per-identity locks.
+    async fn shutdown_all(&self) {
+        for (_, application) in self.applications.borrow_mut().drain() {
+            application.shutdown().await;
+        }
+        self.cores.borrow_mut().clear();
+    }
+}
+
+/// Assembles one identity's Core tree inside the gateway process, returning
+/// the shared serving handles and the owning application tree.
+///
+/// The identity's owner lock is taken first so a standalone owner (`link
+/// listen`, a legacy binary) keeps exclusive ownership; assembly failures and
+/// contended locks surface as request errors, never as gateway failures.
+async fn assemble_identity_core(
+    identity_id: &str,
+    options: &RunOptions,
+) -> Result<(IdentityCore, operit_core_application::CoreApplication), String> {
+    let (identity, identity_root, _) = crate::bootstrap::resolve_cli_identity(identity_id)?;
+    let guard = IdentityCoreGuard::acquire(&identity, &identity_root)?;
+    let assembled = async {
+        let application =
+            crate::bootstrap::create_cli_core_application_for_identity(identity_id, |local_core| {
+                install_chat_permission_requester(local_core);
+                Ok(())
+            })
+            .await?;
+        start_listeners(&application, options).await?;
+        join_gateway_paired_nodes(&application, &options.join_nodes).await;
+        let client = application.localClient();
+        let link = crate::cli::link::LinkCommandContext::new(&application);
+        AppLogger::i(
+            "Gateway",
+            &format!("core assembled identity={} storage={}", identity.id, identity_root.display()),
+        );
+        let core = IdentityCore {
+            identity,
+            client,
+            link,
+            commands: Arc::new(AtomicU64::new(0)),
+            started_at: now_millis(),
+            _guard: guard,
+        };
+        Ok((core, application))
+    }
+    .await;
+    if let Err(error) = &assembled {
+        AppLogger::e(
+            "Gateway",
+            &format!("identity {identity_id} assembly failed: {error}"),
+        );
+    }
+    assembled
+}
+
+/// Accepts control connections while the owning Core is alive. Every command
+/// gets its own generated proxy over the same local Core handle.
+///
+/// Legacy single-identity owner server, still used by standalone owners such
+/// as `link listen`. The multi-identity device gateway uses
+/// [`GatewayControlServer`].
+pub(crate) struct ControlServer {
+    listener: ControlListener,
+    dispatch: CoreDispatch,
+    status: Arc<GatewayStatus>,
     shutdown: watch::Sender<bool>,
 }
 
@@ -265,10 +632,12 @@ impl ControlServer {
         let (shutdown, _) = watch::channel(false);
         Ok(Self {
             listener,
-            client: application.localClient(),
-            link: crate::cli::link::LinkCommandContext::new(application),
+            dispatch: CoreDispatch {
+                client: application.localClient(),
+                link: crate::cli::link::LinkCommandContext::new(application),
+                commands: Arc::new(AtomicU64::new(0)),
+            },
             status: Arc::new(owner.status().clone()),
-            commands: Arc::new(AtomicU64::new(0)),
             shutdown,
         })
     }
@@ -290,10 +659,8 @@ impl ControlServer {
     async fn serve(self) {
         let Self {
             mut listener,
-            client,
-            link,
+            dispatch,
             status,
-            commands,
             shutdown,
         } = self;
         let mut stopped = shutdown.subscribe();
@@ -305,13 +672,11 @@ impl ControlServer {
                 accepted = listener.accept() => {
                     match accepted {
                         Ok(stream) => {
-                            let client = client.clone();
-                            let link = link.clone();
+                            let dispatch = dispatch.clone();
                             let status = status.clone();
-                            let commands = commands.clone();
                             let shutdown = shutdown.clone();
                             connections.spawn_local(async move {
-                                Box::pin(handle_connection(stream, client, link, status, commands, shutdown)).await;
+                                Box::pin(handle_connection(stream, dispatch, status, shutdown)).await;
                             });
                         }
                         Err(error) => {
@@ -333,6 +698,272 @@ impl ControlServer {
         {
             connections.abort_all();
         }
+    }
+}
+
+/// Serves every identity through the device control socket: requests carry
+/// their identity id, and the matching Core is assembled on first use.
+pub(crate) struct GatewayControlServer {
+    listener: ControlListener,
+    identities: Arc<IdentityCores>,
+    status: DeviceStatusHandle,
+    commands: Arc<AtomicU64>,
+    options: Arc<RunOptions>,
+    shutdown: watch::Sender<bool>,
+}
+
+impl GatewayControlServer {
+    /// Binds the device endpoint before any Core exists; the socket answers
+    /// immediately after startup and identities assemble lazily.
+    pub(crate) fn bind(status: DeviceStatusHandle, options: RunOptions) -> Result<Self, String> {
+        let paths = GatewayDevicePaths::resolve()?;
+        let listener = ControlListener::bind(&paths.socket_path)
+            .map_err(|error| format!("cannot bind {}: {error}", paths.socket_path.display()))?;
+        let (shutdown, _) = watch::channel(false);
+        Ok(Self {
+            listener,
+            identities: Arc::new(IdentityCores::new()),
+            status,
+            commands: Arc::new(AtomicU64::new(0)),
+            options: Arc::new(options),
+            shutdown,
+        })
+    }
+
+    /// Shares the assembled-identity registry with the gateway lifecycle.
+    pub(crate) fn identities(&self) -> Arc<IdentityCores> {
+        self.identities.clone()
+    }
+
+    /// Shares a persistent shutdown state with the owner and the accept loop.
+    pub(crate) fn shutdown_token(&self) -> watch::Sender<bool> {
+        self.shutdown.clone()
+    }
+
+    /// Spawns the accept loop on the current LocalSet; generated Core futures
+    /// are not Send, so this must not use the multi-threaded spawn.
+    pub(crate) fn spawn_local(self) -> JoinHandle<()> {
+        tokio::task::spawn_local(async move {
+            self.serve().await;
+        })
+    }
+
+    /// Accepts control requests until the shared shutdown state is set.
+    async fn serve(self) {
+        let Self {
+            mut listener,
+            identities,
+            status,
+            commands,
+            options,
+            shutdown,
+        } = self;
+        let mut stopped = shutdown.subscribe();
+        let mut connections = JoinSet::new();
+        loop {
+            tokio::select! {
+                biased;
+                _ = stopped.wait_for(|value| *value) => break,
+                accepted = listener.accept() => {
+                    match accepted {
+                        Ok(stream) => {
+                            let identities = identities.clone();
+                            let status = status.clone();
+                            let commands = commands.clone();
+                            let options = options.clone();
+                            let shutdown = shutdown.clone();
+                            connections.spawn_local(async move {
+                                Box::pin(serve_gateway_connection(
+                                    stream, identities, status, commands, options, shutdown,
+                                ))
+                                .await;
+                            });
+                        }
+                        Err(error) => {
+                            AppLogger::e(
+                                "GatewayControl",
+                                &format!("control channel accept failed: {error}"),
+                            );
+                            break;
+                        }
+                    }
+                }
+                Some(_) = connections.join_next(), if !connections.is_empty() => {}
+            }
+        }
+        let drain = async { while connections.join_next().await.is_some() {} };
+        if tokio::time::timeout(Duration::from_secs(3), drain)
+            .await
+            .is_err()
+        {
+            connections.abort_all();
+        }
+    }
+}
+
+/// Handles one framed request on the device socket. Gateway-level operations
+/// (ping/status/protocol/shutdown) need no identity; everything else routes
+/// through the request's identityId to its lazily assembled Core.
+async fn serve_gateway_connection(
+    stream: ControlStream,
+    identities: Arc<IdentityCores>,
+    status: DeviceStatusHandle,
+    commands: Arc<AtomicU64>,
+    options: Arc<RunOptions>,
+    shutdown: watch::Sender<bool>,
+) {
+    let mut line = String::new();
+    let mut stream = stream;
+    let read_result = {
+        let mut reader = BufReader::new(&mut stream);
+        tokio::time::timeout(Duration::from_secs(10), reader.read_line(&mut line)).await
+    };
+    let request = match read_result {
+        Ok(Ok(0)) | Ok(Err(_)) | Err(_) => return,
+        Ok(Ok(_)) if line.len() > MAX_CONTROL_BYTES => return,
+        Ok(Ok(_)) => match serde_json::from_str::<ControlRequest>(&line) {
+            Ok(request) => request,
+            Err(_) => return,
+        },
+    };
+    match request.op.as_str() {
+        "ping" => respond(stream, ControlResponse::ok()).await,
+        "status" => {
+            let mut snapshot = status.snapshot();
+            snapshot.commands = commands.load(Ordering::Relaxed);
+            snapshot.identities = identities.statuses();
+            respond(stream, ControlResponse::typed(snapshot)).await;
+        }
+        "protocol" => respond(stream, protocol_response(&request)).await,
+        "shutdown" => {
+            let result = GatewayDevicePaths::resolve().and_then(|paths| {
+                fs::write(&paths.stop_marker_path, std::process::id().to_string())
+                    .map_err(|error| format!("cannot record gateway stop: {error}"))
+            });
+            match result {
+                Ok(()) => {
+                    shutdown.send_replace(true);
+                    respond(stream, ControlResponse::ok()).await;
+                }
+                Err(error) => respond(stream, ControlResponse::error(error)).await,
+            }
+        }
+        "run-stream" => {
+            let dispatch = match resolve_dispatch(&identities, &request, &options, &status).await {
+                Ok(dispatch) => dispatch,
+                Err(response) => return respond(stream, response).await,
+            };
+            // Streamed command observation owns the connection; the stream is
+            // split here because the proxy stream arms below still need the
+            // raw socket.
+            let (read_half, mut write_half) = tokio::io::split(stream);
+            let _reader = BufReader::new(read_half);
+            if let Err(error) = serve_command_stream(&mut write_half, dispatch, request.argv).await {
+                AppLogger::e(
+                    "GatewayControl",
+                    &format!("command observation disconnected: {error}"),
+                );
+            }
+        }
+        "proxy-watch-open" | "proxy-push-open" => {
+            let dispatch = match resolve_dispatch(&identities, &request, &options, &status).await {
+                Ok(dispatch) => dispatch,
+                Err(response) => return respond(stream, response).await,
+            };
+            // Stream operations own the connection: frames flow after the ack.
+            handle_proxy_stream_connection(stream, request, dispatch.client).await;
+        }
+        "peer-connection-code" | "link" | "run" | "proxy-call" | "proxy-watch-snapshot" => {
+            let dispatch = match resolve_dispatch(&identities, &request, &options, &status).await {
+                Ok(dispatch) => dispatch,
+                Err(response) => return respond(stream, response).await,
+            };
+            commands.fetch_add(1, Ordering::Relaxed);
+            let response = dispatch_identity_operation(request, &dispatch).await;
+            respond(stream, response).await;
+        }
+        other => respond(
+            stream,
+            ControlResponse::error(format!("unknown control operation: {other}")),
+        )
+        .await,
+    }
+}
+
+/// Writes one bounded JSON response frame and flushes it.
+async fn respond(mut stream: ControlStream, response: ControlResponse) {
+    let text = serde_json::to_string(&response).unwrap_or_else(|_| {
+        "{\"ok\":false,\"error\":\"response serialization failed\"}".to_string()
+    });
+    let text = if text.len() <= MAX_CONTROL_BYTES {
+        text
+    } else {
+        serde_json::to_string(&ControlResponse::error(
+            "command output is too large to return over the control channel",
+        ))
+        .expect("error response must serialize")
+    };
+    let _ = stream.write_all(text.as_bytes()).await;
+    let _ = stream.write_all(b"\n").await;
+    let _ = stream.flush().await;
+}
+
+/// Resolves the request's identity to an assembled Core, assembling it on
+/// first use. Identity-scoped operations never touch a foreign identity, and
+/// an identity that does not exist on this device is rejected up front.
+async fn resolve_dispatch(
+    identities: &IdentityCores,
+    request: &ControlRequest,
+    options: &RunOptions,
+    status: &DeviceStatusHandle,
+) -> Result<CoreDispatch, ControlResponse> {
+    let identity_id = request
+        .identityId
+        .as_deref()
+        .map(str::trim)
+        .filter(|identity_id| !identity_id.is_empty())
+        .ok_or_else(|| {
+            ControlResponse::error(
+                "control request is missing identityId; upgrade this client to match the gateway",
+            )
+        })?;
+    let (core, assembled) = identities
+        .core_for(identity_id, options)
+        .await
+        .map_err(ControlResponse::error)?;
+    if assembled {
+        // The first assembled Core binds the process log files; publish the
+        // concrete log location for `gateway status` diagnostics.
+        let _ = status.mutate(|status| status.log_path = AppLogger::get_log_file_path().unwrap_or_default());
+        let _ = status.mutate(|status| status.identities = identities.statuses());
+    }
+    Ok(CoreDispatch {
+        client: core.client.clone(),
+        link: core.link.clone(),
+        commands: core.commands.clone(),
+    })
+}
+
+/// Answers the protocol probe: the device gateway echoes the requested
+/// identity after checking it exists, so clients can distinguish "gateway
+/// down" from "identity unknown".
+fn protocol_response(request: &ControlRequest) -> ControlResponse {
+    let Some(identity_id) = request
+        .identityId
+        .as_deref()
+        .map(str::trim)
+        .filter(|identity_id| !identity_id.is_empty())
+    else {
+        return ControlResponse::error(
+            "control request is missing identityId; upgrade this client to match the gateway",
+        );
+    };
+    match crate::bootstrap::resolve_cli_identity(identity_id) {
+        Ok(_) => ControlResponse::typed(serde_json::json!({
+            "controlProtocol": 3,
+            "identityId": identity_id,
+        })),
+        Err(error) => ControlResponse::error(error),
     }
 }
 
@@ -363,10 +994,8 @@ fn identity_rejection(line: &str, status: &GatewayStatus) -> Option<String> {
 /// Handles one framed request over the host control stream.
 async fn handle_connection(
     mut stream: ControlStream,
-    client: Arc<LocalCoreProxy>,
-    link: crate::cli::link::LinkCommandContext,
+    dispatch: CoreDispatch,
     status: Arc<GatewayStatus>,
-    commands: Arc<AtomicU64>,
     shutdown: watch::Sender<bool>,
 ) {
     let mut line = String::new();
@@ -398,7 +1027,7 @@ async fn handle_connection(
                     let (read_half, mut write_half) = tokio::io::split(stream);
                     let _reader = BufReader::new(read_half);
                     if let Err(error) =
-                        serve_command_stream(&mut write_half, client, commands, request.argv).await
+                        serve_command_stream(&mut write_half, dispatch, request.argv).await
                     {
                         AppLogger::e(
                             "GatewayControl",
@@ -409,14 +1038,13 @@ async fn handle_connection(
                 }
                 Ok(request) if request.op == "proxy-watch-open" || request.op == "proxy-push-open" => {
                     // Stream operations own the connection: frames flow after the ack.
-                    return Box::pin(handle_proxy_stream_connection(stream, request, client)).await;
+                    return Box::pin(handle_proxy_stream_connection(stream, request, dispatch.client)).await;
                 }
                 Ok(request) => {
                     let (read_half, mut write_half) = tokio::io::split(stream);
                     let _reader = BufReader::new(read_half);
                     let response =
-                        Box::pin(handle_request(request, client, link, status, commands, shutdown))
-                            .await;
+                        Box::pin(handle_request(request, dispatch, status, shutdown)).await;
                     let text = serde_json::to_string(&response).unwrap_or_else(|_| {
                         "{\"ok\":false,\"error\":\"response serialization failed\"}".to_string()
                     });
@@ -441,12 +1069,11 @@ async fn handle_connection(
 /// Relays the same generic command events used by in-process CLI callers.
 async fn serve_command_stream(
     writer: &mut (impl tokio::io::AsyncWrite + Unpin),
-    client: Arc<LocalCoreProxy>,
-    commands: Arc<AtomicU64>,
+    dispatch: CoreDispatch,
     argv: Vec<String>,
 ) -> Result<(), String> {
-    commands.fetch_add(1, Ordering::Relaxed);
-    let mut proxy = GeneratedCoreProxy::new(SharedLocalCore(client));
+    dispatch.commands.fetch_add(1, Ordering::Relaxed);
+    let mut proxy = GeneratedCoreProxy::new(SharedLocalCore(dispatch.client));
     let mut stream = match proxy.runCoreCommandStream(&argv).await {
         Ok(stream) => stream,
         Err(error) => return write_command_frame(writer, &CoreCommandEvent::Failed { error: error.to_string() }).await,
@@ -486,17 +1113,15 @@ async fn write_command_frame(
 /// Dispatches owner operations and commands against the shared Core.
 async fn handle_request(
     request: ControlRequest,
-    client: Arc<LocalCoreProxy>,
-    link: crate::cli::link::LinkCommandContext,
+    dispatch: CoreDispatch,
     status: Arc<GatewayStatus>,
-    commands: Arc<AtomicU64>,
     shutdown: watch::Sender<bool>,
 ) -> ControlResponse {
     match request.op.as_str() {
         "ping" => ControlResponse::ok(),
         "status" => {
             let mut status = (*status).clone();
-            status.commands = commands.load(Ordering::Relaxed);
+            status.commands = dispatch.commands.load(Ordering::Relaxed);
             ControlResponse::status(status)
         }
         "shutdown" => {
@@ -509,20 +1134,37 @@ async fn handle_request(
             shutdown.send_replace(true);
             ControlResponse::ok()
         }
+        "protocol" => ControlResponse::typed(serde_json::json!({
+            "controlProtocol": 3,
+            "identityId": status.identity_id,
+        })),
+        "peer-connection-code" | "link" | "run" | "proxy-call" | "proxy-watch-snapshot" => {
+            dispatch_identity_operation(request, &dispatch).await
+        }
+        other => ControlResponse::error(format!("unknown control operation: {other}")),
+    }
+}
+
+/// Dispatches identity-scoped operations against one assembled Core.
+async fn dispatch_identity_operation(
+    request: ControlRequest,
+    dispatch: &CoreDispatch,
+) -> ControlResponse {
+    match request.op.as_str() {
         "peer-connection-code" => {
-            let mut proxy = GeneratedCoreProxy::new(SharedLocalCore(client));
+            let mut proxy = GeneratedCoreProxy::new(SharedLocalCore(dispatch.client.clone()));
             match Box::pin(proxy.server_runtime_remote_link_service().peerConnectionCode()).await {
                 Ok(code) => ControlResponse::output(code, String::new()),
                 Err(error) => ControlResponse::error(error.to_string()),
             }
         }
         "link" => {
-            commands.fetch_add(1, Ordering::Relaxed);
+            dispatch.commands.fetch_add(1, Ordering::Relaxed);
             let json = request.argv.iter().any(|arg| arg == "--json");
             let args = request.argv.into_iter().filter(|arg| arg != "--json").collect::<Vec<_>>();
             // Management contains large Core state machines. Each connection owns
             // its heap-pinned command rather than embedding it in the listener future.
-            match Box::pin(crate::cli::link::execute_owned_link_command(&link, &args, json)).await {
+            match Box::pin(crate::cli::link::execute_owned_link_command(&dispatch.link, &args, json)).await {
                 Ok(output) => ControlResponse::output(output, String::new()),
                 Err(error) => ControlResponse::error(error),
             }
@@ -531,36 +1173,32 @@ async fn handle_request(
             if request.argv.is_empty() {
                 return ControlResponse::error("run requires argv");
             }
-            commands.fetch_add(1, Ordering::Relaxed);
-            let mut proxy = GeneratedCoreProxy::new(SharedLocalCore(client));
+            dispatch.commands.fetch_add(1, Ordering::Relaxed);
+            let mut proxy = GeneratedCoreProxy::new(SharedLocalCore(dispatch.client.clone()));
             match Box::pin(proxy.runCoreCommand(&request.argv)).await {
                 Ok(output) => ControlResponse::output(output.stdout, output.stderr),
                 Err(error) => ControlResponse::error(error.to_string()),
             }
         }
-        "protocol" => ControlResponse::typed(serde_json::json!({
-            "controlProtocol": 3,
-            "identityId": status.identity_id,
-        })),
         "proxy-call" => {
-            commands.fetch_add(1, Ordering::Relaxed);
+            dispatch.commands.fetch_add(1, Ordering::Relaxed);
             let request: CoreCallRequest = match parse_proxy_payload(&request) {
                 Ok(request) => request,
                 Err(response) => return response,
             };
-            let mut shared = SharedLocalCore(client);
+            let mut shared = SharedLocalCore(dispatch.client.clone());
             ControlResponse::typed(
                 encode_payload(&shared.call(request).await)
                     .unwrap_or(serde_json::Value::Null),
             )
         }
         "proxy-watch-snapshot" => {
-            commands.fetch_add(1, Ordering::Relaxed);
+            dispatch.commands.fetch_add(1, Ordering::Relaxed);
             let request: CoreWatchRequest = match parse_proxy_payload(&request) {
                 Ok(request) => request,
                 Err(response) => return response,
             };
-            let mut shared = SharedLocalCore(client);
+            let mut shared = SharedLocalCore(dispatch.client.clone());
             match shared.watchSnapshot(request).await {
                 Ok(event) => ControlResponse::typed(
                     encode_payload(&event).unwrap_or(serde_json::Value::Null),
@@ -780,19 +1418,31 @@ async fn serve_proxy_push(
     }
 }
 
-/// Attaches to the running gateway when it speaks the proxy protocol.
+/// Attaches to a control endpoint that speaks the proxy protocol for this
+/// identity: the device gateway first, then a legacy standalone per-identity
+/// owner (`link listen`).
 pub(crate) async fn attach_gateway_client() -> Option<GatewayCoreLinkClient> {
+    let (identity, _, _) = active_cli_identity();
+    let device_socket = operit_host_native_common::GatewayControlClient::gateway_control_socket_path();
+    let device = GatewayCoreLinkClient::with_connector(
+        device_socket,
+        Some(identity.id.clone()),
+        platform_gateway_connector(),
+    );
+    if device.protocol_version().await.unwrap_or(0) >= 2 {
+        return Some(device);
+    }
     let paths = GatewayPaths::for_active_identity().ok()?;
     if !owner_lock_held(&paths) {
         return None;
     }
-    let client = GatewayCoreLinkClient::with_connector(
+    let legacy = GatewayCoreLinkClient::with_connector(
         paths.socket_path,
         Some(paths.identity_id.clone()),
         platform_gateway_connector(),
     );
-    if client.protocol_version().await.unwrap_or(0) >= 2 {
-        Some(client)
+    if legacy.protocol_version().await.unwrap_or(0) >= 2 {
+        Some(legacy)
     } else {
         None
     }
@@ -800,6 +1450,11 @@ pub(crate) async fn attach_gateway_client() -> Option<GatewayCoreLinkClient> {
 
 /// Returns the running owner's pid for attach diagnostics.
 pub(crate) async fn attached_gateway_owner_pid() -> Option<u32> {
+    if let Ok(paths) = GatewayDevicePaths::resolve() {
+        if let Ok(Some(status)) = query_device_status(&paths).await {
+            return Some(status.pid);
+        }
+    }
     let paths = GatewayPaths::for_active_identity().ok()?;
     query_status_at(&paths).await.ok()?.map(|status| status.pid)
 }
@@ -817,9 +1472,8 @@ pub(crate) async fn owner_link_command(args: &[String], json: bool) -> Option<Re
         Ok(paths) => paths,
         Err(error) => return Some(Err(error)),
     };
-    if !owner_lock_held(&paths) { return None; }
     Some(async {
-        let stream = connect_with_retry(&paths).await.ok_or("The Core owner is unavailable; retry after it is ready")?;
+        let stream = connect_identity_stream(&paths).await.ok_or("The Core owner is unavailable; retry after it is ready")?;
         let mut argv = args.to_vec();
         if json { argv.push("--json".into()); }
         let response = exchange(stream, &ControlRequest { op: "link".into(), argv, identityId: Some(paths.identity_id.clone()), payload: None }).await?;
@@ -834,9 +1488,9 @@ pub(crate) async fn owner_peer_connection_code() -> Option<Result<String, String
         Ok(paths) => paths,
         Err(error) => return Some(Err(error)),
     };
-    if !owner_lock_held(&paths) { return None; }
     Some(async {
-        let response = request_at_with_timeout(&paths.socket_path, &ControlRequest {
+        let stream = connect_identity_stream(&paths).await.ok_or("The Core owner is unavailable; retry after it is ready")?;
+        let response = exchange_with_timeout(stream, &ControlRequest {
             op: "peer-connection-code".into(), argv: Vec::new(), identityId: Some(paths.identity_id.clone()), payload: None,
         }, Duration::from_secs(8)).await?;
         if !response.ok { return Err(response.error.unwrap_or_else(|| "Core could not share a connection code".into())); }
@@ -865,10 +1519,10 @@ pub(crate) async fn try_run_cli_command(args: &[String], json: bool) -> Option<R
         identityId: Some(paths.identity_id.clone()),
         payload: None,
     };
-    let stream = match connect_with_retry(&paths).await {
+    let stream = match connect_identity_stream(&paths).await {
         Some(stream) => stream,
         None => {
-            if owner_lock_held(&paths) {
+            if owner_lock_held(&paths) || device_owner_present() {
                 return Some(Err(format!(
                     "a Core owner is starting or unresponsive for identity '{}'; retry shortly \
                      or run 'operit2 gateway status'",
@@ -953,23 +1607,69 @@ fn route_supported(args: &[String]) -> bool {
     }
 }
 
-/// Waits for the locked owner to finish binding its control endpoint.
-async fn connect_with_retry(paths: &GatewayPaths) -> Option<ControlStream> {
+/// Waits for whichever endpoint can host this identity to finish binding:
+/// the device gateway first, then a legacy standalone owner's per-identity
+/// socket. Returns `None` quickly when no owner exists or is starting.
+async fn connect_identity_stream(paths: &GatewayPaths) -> Option<ControlStream> {
+    let device = operit_host_native_common::GatewayControlClient::gateway_control_socket_path();
     for _ in 0..20 {
-        if !owner_lock_held(paths) {
-            return None;
+        let legacy_owner = owner_lock_held(paths);
+        if device.exists() {
+            if let Ok(Ok(stream)) = tokio::time::timeout(
+                CONTROL_CONNECT_TIMEOUT,
+                GatewayHost::connect(&device),
+            )
+            .await
+            {
+                return Some(stream);
+            }
         }
-        if let Ok(Ok(stream)) = tokio::time::timeout(
-            CONTROL_CONNECT_TIMEOUT,
-            GatewayHost::connect(&paths.socket_path),
-        )
-        .await
-        {
-            return Some(stream);
+        if legacy_owner {
+            if let Ok(Ok(stream)) = tokio::time::timeout(
+                CONTROL_CONNECT_TIMEOUT,
+                GatewayHost::connect(&paths.socket_path),
+            )
+            .await
+            {
+                return Some(stream);
+            }
+        }
+        if !device.exists() && !legacy_owner && !device_owner_starting() {
+            return None;
         }
         tokio::time::sleep(Duration::from_millis(100)).await;
     }
     None
+}
+
+/// Checks whether an existing owner holds the given lock file.
+fn lock_held(lock_path: &Path) -> bool {
+    let Ok(file) = OpenOptions::new()
+        .read(true)
+        .write(true)
+        .open(lock_path)
+    else {
+        return false;
+    };
+    match file.try_lock_shared() {
+        Ok(()) => {
+            let _ = FileExt::unlock(&file);
+            false
+        }
+        Err(_) => true,
+    }
+}
+
+/// Returns whether the device gateway lock is held (running or starting).
+fn device_owner_starting() -> bool {
+    GatewayDevicePaths::resolve()
+        .map(|paths| lock_held(&paths.lock_path))
+        .unwrap_or(false)
+}
+
+/// Returns whether a device gateway currently advertises itself as running.
+fn device_owner_present() -> bool {
+    operit_host_native_common::GatewayControlClient::gateway_control_socket_path().exists()
 }
 
 /// Connects to one host endpoint and enforces response deadlines.
@@ -1065,20 +1765,7 @@ fn print_response(response: ControlResponse, json: bool) -> Result<(), String> {
 
 /// Checks whether an existing owner holds the identity lock.
 fn owner_lock_held(paths: &GatewayPaths) -> bool {
-    let Ok(file) = OpenOptions::new()
-        .read(true)
-        .write(true)
-        .open(&paths.lock_path)
-    else {
-        return false;
-    };
-    match file.try_lock_shared() {
-        Ok(()) => {
-            let _ = FileExt::unlock(&file);
-            false
-        }
-        Err(_) => true,
-    }
+    lock_held(&paths.lock_path)
 }
 
 /// Distinguishes stopped, starting, and responsive ready owners.
@@ -1108,6 +1795,49 @@ async fn query_status_at(paths: &GatewayPaths) -> Result<Option<GatewayStatus>, 
                 Ok(None)
             }
         }
+    }
+}
+
+/// Distinguishes stopped, starting, and responsive ready device gateways.
+async fn query_device_status(paths: &GatewayDevicePaths) -> Result<Option<GatewayDeviceStatus>, String> {
+    if !lock_held(&paths.lock_path) {
+        return Ok(None);
+    }
+    let bytes = match fs::read(&paths.status_path) {
+        Ok(bytes) => bytes,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(error) => return Err(format!("cannot read owner status: {error}")),
+    };
+    let status: GatewayDeviceStatus =
+        serde_json::from_slice(&bytes).map_err(|error| format!("invalid owner status: {error}"))?;
+    if status.state == "starting" {
+        return Ok(Some(status));
+    }
+    let response = request_at_with_timeout(
+        &paths.socket_path,
+        &ControlRequest {
+            op: "status".to_string(),
+            argv: Vec::new(),
+            identityId: None,
+            payload: None,
+        },
+        Duration::from_secs(2),
+    )
+    .await?;
+    if response.ok {
+        let payload = response
+            .payload
+            .ok_or_else(|| "status response carried no payload".to_string())?;
+        let status: GatewayDeviceStatus = serde_json::from_value(payload)
+            .map_err(|error| format!("invalid status payload: {error}"))?;
+        Ok(Some(status))
+    } else if lock_held(&paths.lock_path) {
+        Err(format!(
+            "control channel is unresponsive: {}",
+            response.error.unwrap_or_else(|| "status request failed".to_string())
+        ))
+    } else {
+        Ok(None)
     }
 }
 
@@ -1149,9 +1879,11 @@ fn print_usage() {
     println!("run      Run in the foreground (use this under systemd).");
     println!("start    Spawn a detached gateway and wait until it is ready.");
     println!("restart  Stop the running gateway (if any) and start a new one.");
-    println!("status   Show the current Core owner (gateway or TUI).");
-    println!("stop     Ask a running gateway to shut down.");
+    println!("status   Show the device gateway and its assembled identities.");
+    println!("stop     Ask the running gateway to shut down.");
     println!();
+    println!("One gateway hosts every identity on this device; identity Cores");
+    println!("assemble lazily when the first request for them arrives.");
     println!("Routed `operit2 cli ...` commands use the owner's control channel.");
     println!("'operit2 daemon ...' is a deprecated alias for 'operit2 gateway ...'.");
 }
@@ -1160,20 +1892,11 @@ fn print_usage() {
 async fn restart_command(args: &[String], json: bool) -> Result<(), String> {
     // Validate listener options before touching the running owner.
     RunOptions::parse(args)?;
-    let paths = GatewayPaths::for_active_identity()?;
-    if let Some(status) = query_status_at(&paths).await? {
-        if status.mode == "tui" {
-            return Err(format!(
-                "the TUI owns identity '{}' (pid {}); quit it before restarting the gateway",
-                paths.identity_name, status.pid
-            ));
-        }
+    let paths = GatewayDevicePaths::resolve()?;
+    if query_device_status(&paths).await?.is_some() {
         stop_command(json).await?;
-    } else if owner_lock_held(&paths) {
-        return Err(format!(
-            "a Core owner is already starting for identity '{}'; retry shortly",
-            paths.identity_name
-        ));
+    } else if lock_held(&paths.lock_path) {
+        return Err("a gateway is already starting on this device; retry shortly".to_string());
     }
     start_background(args, true).await
 }
@@ -1296,41 +2019,32 @@ fn tool_to_permission_payload(tool: &AITool) -> RuntimeHostInteractionToolPermis
     }
 }
 
-/// Owns a Core until a control or host shutdown request arrives.
+/// Owns the device gateway until a control or host shutdown request arrives.
+/// The socket binds before any Core exists; identity Cores assemble lazily on
+/// the first request that names them.
 async fn run_foreground(args: &[String]) -> Result<(), String> {
     let options = RunOptions::parse(args)?;
-    let mut owner = OwnerGuard::acquire("gateway")?;
+    let guard = GatewayDeviceGuard::acquire("gateway")?;
     // Becoming the owner revokes any earlier manual-stop intent: attached
     // TUIs may resume their auto-restart supervisor from here on.
-    clear_manual_stop_marker(owner.paths());
-    // Keep the historical "client" role so the default device label stays
-    // stable when the same identity switches between TUI and gateway.
-    let core_application = create_cli_core_application_configured(
-        "client",
-        |local_core| {
-            install_chat_permission_requester(local_core);
-            Ok(())
-        },
-    )
-    .await?;
-    let result = async {
-        start_listeners(&core_application, &options).await?;
-        join_gateway_paired_nodes(&core_application, &options.join_nodes).await;
-        owner.refresh_log_path()?;
-        let server = ControlServer::bind(&mut owner, &core_application)?;
-        AppLogger::i(
-            "Gateway",
-            &format!(
-                "gateway ready pid={} socket={}",
-                std::process::id(),
-                owner.paths().socket_path.display()
-            ),
-        );
-        println!(
-            "gateway ready (pid {}, socket {})",
+    clear_manual_stop_marker(guard.paths());
+    let server = GatewayControlServer::bind(guard.status(), options)?;
+    guard.mark_ready()?;
+    AppLogger::i(
+        "Gateway",
+        &format!(
+            "gateway ready pid={} socket={}",
             std::process::id(),
-            owner.paths().socket_path.display()
-        );
+            guard.paths().socket_path.display()
+        ),
+    );
+    println!(
+        "gateway ready (pid {}, socket {})",
+        std::process::id(),
+        guard.paths().socket_path.display()
+    );
+    let identities = server.identities();
+    let result = async {
         let shutdown = server.shutdown_token();
         let mut stopped = shutdown.subscribe();
 
@@ -1359,9 +2073,9 @@ async fn run_foreground(args: &[String]) -> Result<(), String> {
     }
     .await;
 
-    core_application.shutdown().await;
+    identities.shutdown_all().await;
     AppLogger::i("Gateway", "gateway stopped");
-    drop(owner);
+    drop(guard);
     result
 }
 
@@ -1455,17 +2169,11 @@ async fn start_listeners(
     }
 }
 
-/// Starts a detached Core owner and waits for its ready status.
+/// Starts a detached device gateway and waits for its ready status.
 async fn start_background(args: &[String], announce: bool) -> Result<(), String> {
     RunOptions::parse(args)?;
-    let paths = GatewayPaths::for_active_identity()?;
-    if let Some(status) = query_status_at(&paths).await? {
-        if status.mode == "tui" {
-            return Err(format!(
-                "the TUI owns identity '{}' (pid {}); quit it before starting the gateway",
-                paths.identity_name, status.pid
-            ));
-        }
+    let paths = GatewayDevicePaths::resolve()?;
+    if let Some(status) = query_device_status(&paths).await? {
         if announce {
             println!(
                 "gateway already running (pid {}, state {})",
@@ -1474,19 +2182,16 @@ async fn start_background(args: &[String], announce: bool) -> Result<(), String>
         }
         return Ok(());
     }
-    if owner_lock_held(&paths) {
-        return Err(format!(
-            "a Core owner is already starting for identity '{}'; retry shortly",
-            paths.identity_name
-        ));
+    if lock_held(&paths.lock_path) {
+        return Err("a gateway is already starting on this device; retry shortly".to_string());
     }
     spawn_detached(args, &paths)?;
     let started = Instant::now();
     loop {
-        if let Some(status) = query_status_at(&paths).await? {
+        if let Some(status) = query_device_status(&paths).await? {
             if status.state == "ready" {
                 if announce {
-                    print_status_human(&status);
+                    print_device_status_human(&status);
                 }
                 return Ok(());
             }
@@ -1541,7 +2246,7 @@ fn trim_gateway_output(path: &Path) {
 }
 
 /// Redirects gateway output and delegates process creation to the host.
-fn spawn_detached(args: &[String], paths: &GatewayPaths) -> Result<u32, String> {
+fn spawn_detached(args: &[String], paths: &GatewayDevicePaths) -> Result<u32, String> {
     if let Some(parent) = paths.output_log_path.parent() {
         ensure_private_dir(parent)?;
     }
@@ -1572,10 +2277,10 @@ fn spawn_detached(args: &[String], paths: &GatewayPaths) -> Result<u32, String> 
     Ok(child.id())
 }
 
-/// Prints the current identity owner status.
+/// Prints the current device gateway status.
 async fn status_command(json: bool) -> Result<(), String> {
-    let paths = GatewayPaths::for_active_identity()?;
-    let status = query_status_at(&paths).await?;
+    let paths = GatewayDevicePaths::resolve()?;
+    let status = query_device_status(&paths).await?;
     if json {
         println!(
             "{}",
@@ -1588,9 +2293,9 @@ async fn status_command(json: bool) -> Result<(), String> {
         return Ok(());
     }
     match status {
-        Some(status) => print_status_human(&status),
+        Some(status) => print_device_status_human(&status),
         None => {
-            if owner_lock_held(&paths) {
+            if lock_held(&paths.lock_path) {
                 if let Ok(status) = read_status(&paths.status_path) {
                     println!(
                         "gateway: starting (pid {}, mode {}, state {})",
@@ -1612,10 +2317,10 @@ async fn status_command(json: bool) -> Result<(), String> {
     Ok(())
 }
 
-/// Requests orderly shutdown and waits for the owner lock to release.
+/// Requests orderly shutdown and waits for the gateway lock to release.
 async fn stop_command(json: bool) -> Result<(), String> {
-    let paths = GatewayPaths::for_active_identity()?;
-    let Some(status) = query_status_at(&paths).await? else {
+    let paths = GatewayDevicePaths::resolve()?;
+    let Some(status) = query_device_status(&paths).await? else {
         if json {
             println!("{}", serde_json::json!({"running": false}));
         } else {
@@ -1623,15 +2328,12 @@ async fn stop_command(json: bool) -> Result<(), String> {
         }
         return Ok(());
     };
-    if status.mode == "tui" {
-        return Err("the TUI owns this identity; quit it from the TUI".to_string());
-    }
     let response = request_at_with_timeout(
         &paths.socket_path,
         &ControlRequest {
             op: "shutdown".to_string(),
             argv: Vec::new(),
-            identityId: Some(paths.identity_id.clone()),
+            identityId: None,
             payload: None,
         },
         Duration::from_secs(10),
@@ -1644,8 +2346,8 @@ async fn stop_command(json: bool) -> Result<(), String> {
     }
     // The owner persisted its stop intent before closing any client watches.
     let deadline = Instant::now() + Duration::from_secs(20);
-    while owner_lock_held(&paths) {
-        if let Ok(Some(new_status)) = query_status_at(&paths).await {
+    while lock_held(&paths.lock_path) {
+        if let Ok(Some(new_status)) = query_device_status(&paths).await {
             if new_status.pid != status.pid {
                 return Err(format!(
                     "gateway (pid {}) stopped, but a new instance (pid {}) is already running; \
@@ -1676,28 +2378,33 @@ async fn stop_command(json: bool) -> Result<(), String> {
     Ok(())
 }
 
-/// Prints the human-readable owner diagnostics.
-fn print_status_human(status: &GatewayStatus) {
-    let label = if status.mode == "tui" {
-        "owner"
-    } else {
-        "gateway"
-    };
+/// Prints the human-readable device gateway diagnostics.
+fn print_device_status_human(status: &GatewayDeviceStatus) {
     println!(
-        "{label}: running (pid {}, mode {}, state {})",
-        status.pid, status.mode, status.state
-    );
-    println!(
-        "identity: {} ({})",
-        status.identity_name, status.identity_id
+        "gateway: running (pid {}, state {})",
+        status.pid, status.state
     );
     println!("socket: {}", status.socket);
     println!("log: {}", status.log_path);
-    if status.mode == "gateway" {
-        println!("stdout: {}", status.output_log);
-    }
+    println!("stdout: {}", status.output_log);
     if status.commands > 0 {
         println!("routed commands: {}", status.commands);
+    }
+    if status.identities.is_empty() {
+        println!("identities: none assembled yet");
+    } else {
+        println!("identities:");
+        for identity in &status.identities {
+            let commands = if identity.commands > 0 {
+                format!(", {} commands", identity.commands)
+            } else {
+                String::new()
+            };
+            println!(
+                "  {} ({}) — {}{}",
+                identity.identity_name, identity.identity_id, identity.state, commands
+            );
+        }
     }
     println!("version: {}", status.version);
 }
@@ -1713,7 +2420,7 @@ fn ensure_private_dir(path: &Path) -> Result<(), String> {
 }
 
 /// Atomically publishes the complete status file with host permissions.
-fn write_status(path: &Path, status: &GatewayStatus) -> Result<(), String> {
+fn write_status<S: serde::Serialize>(path: &Path, status: &S) -> Result<(), String> {
     let temporary = path.with_extension("json.tmp");
     let bytes = serde_json::to_vec_pretty(status).map_err(|error| error.to_string())?;
     let mut options = GatewayHost::private_open_options();
@@ -1853,6 +2560,41 @@ mod tests {
         let third = OwnerGuard::acquire_at(paths, "test").expect("lock must be released");
         drop(third);
         let _ = fs::remove_dir_all(root);
+    }
+
+    /// Device status snapshots round-trip with the identity list, and status
+    /// files written before identities were tracked stay readable.
+    #[test]
+    fn device_status_round_trips_identities() {
+        let status = GatewayDeviceStatus {
+            pid: 42,
+            mode: "gateway".to_string(),
+            state: "ready".to_string(),
+            started_at: 7,
+            socket: "/run/user/1000/operit2/control.sock".to_string(),
+            log_path: "/tmp/operit.log".to_string(),
+            output_log: "/run/user/1000/operit2/gateway.out".to_string(),
+            version: "0.0.0".to_string(),
+            commands: 5,
+            identities: vec![GatewayIdentityStatus {
+                identity_id: "identity-a".to_string(),
+                identity_name: "A".to_string(),
+                state: "ready".to_string(),
+                started_at: 9,
+                commands: 3,
+            }],
+        };
+        let bytes = serde_json::to_vec(&status).unwrap();
+        let parsed: GatewayDeviceStatus = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(parsed.identities.len(), 1);
+        assert_eq!(parsed.identities[0].identity_id, "identity-a");
+        assert_eq!(parsed.commands, 5);
+        let legacy: GatewayDeviceStatus = serde_json::from_slice(
+            br#"{"pid":1,"mode":"gateway","state":"ready","startedAt":1,"socket":"s","logPath":"l","outputLog":"o","version":"v"}"#,
+        )
+        .unwrap();
+        assert!(legacy.identities.is_empty());
+        assert_eq!(legacy.commands, 0);
     }
 
     #[test]

@@ -688,27 +688,30 @@ impl CoreLinkSharedClient for GatewayCoreLinkClient {
     }
 }
 
-/// Runtime directory shared by every identity's control endpoint. Each
-/// identity owns its own socket so parallel identities on one device never
-/// bind, probe, or serve each other's Core.
-pub fn gateway_control_socket_dir(identity_id: &str) -> PathBuf {
+/// Device-level runtime directory shared by every gateway control endpoint on
+/// this machine. One gateway process serves every identity through one socket;
+/// requests carry their identity id, so a single endpoint stays unambiguous.
+pub fn gateway_control_socket_dir() -> PathBuf {
     std::env::var_os("XDG_RUNTIME_DIR")
         .map(PathBuf::from)
         .filter(|path| path.is_dir())
         .unwrap_or_else(std::env::temp_dir)
         .join("operit2")
-        .join("identities")
-        .join(identity_id)
 }
 
-/// The identity's gateway control endpoint, derived from its runtime root
-/// (which Dart passes as `.../identities/<identityId>`).
-pub fn gateway_control_socket_path(identity_runtime_root: &Path) -> PathBuf {
-    let identity_id = identity_runtime_root
-        .file_name()
-        .map(|name| name.to_string_lossy().into_owned())
-        .unwrap_or_default();
-    gateway_control_socket_dir(&identity_id).join("control.sock")
+/// The device gateway control endpoint. Identity scoping happens per request
+/// through `ControlRequest::identityId`, not through the socket path.
+pub fn gateway_control_socket_path() -> PathBuf {
+    gateway_control_socket_dir().join("control.sock")
+}
+
+/// The legacy per-identity control endpoint used by standalone core owners
+/// (`link listen` and pre-multi-identity binaries).
+pub fn legacy_identity_control_socket_path(identity_id: &str) -> PathBuf {
+    gateway_control_socket_dir()
+        .join("identities")
+        .join(identity_id)
+        .join("control.sock")
 }
 
 /// Probes one control endpoint synchronously for this identity's gateway
