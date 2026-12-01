@@ -22,12 +22,19 @@
     <Property Id="ARPNOMODIFY" Value="1" />
     <Property Id="OPERIT_RELEASE_VERSION" Value="$(var.ReleaseVersion)" />
     <Property Id="MsiLogging" Value="voicewarmup" />
+    <!-- Every private runtime and asset belongs to the selected release, regardless of
+         upstream DLL versions or modified files left in a custom destination. -->
+    <Property Id="REINSTALLMODE" Value="amus" />
     <Property Id="OPERIT_DELETE_USER_DATA" Secure="yes" />
     <Property Id="OPERIT_CLEANUP_PLAN" Hidden="yes" />
-    <Property Id="INSTALLFOLDER">
+    <Property Id="INSTALLFOLDER" Secure="yes" />
+    <Property Id="OPERIT_PREVIOUS_INSTALLFOLDER">
       <RegistrySearch Id="PreviousInstallFolder" Root="HKCU" Key="Software\Operit\Operit2\Installer"
                       Name="InstallLocation" Type="raw" />
     </Property>
+    <!-- Do not let registry discovery overwrite the destination selected by the user. -->
+    <SetProperty Id="INSTALLFOLDER" Value="[OPERIT_PREVIOUS_INSTALLFOLDER]" After="AppSearch" Sequence="both"
+                 Condition="NOT INSTALLFOLDER AND OPERIT_PREVIOUS_INSTALLFOLDER" />
     <CustomAction Id="OperitInstallCompleted" Property="OPERIT_INSTALL_COMPLETE" Value="1" />
     <Binary Id="OperitCleanupActions" SourceFile="$(var.CleanupActions)" />
     <CustomAction Id="OperitCloseApplications" BinaryRef="OperitCleanupActions" DllEntry="CloseApplications" Return="check" />

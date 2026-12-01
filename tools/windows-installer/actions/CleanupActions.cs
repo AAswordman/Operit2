@@ -1,4 +1,6 @@
 using System;
+using System.IO;
+using System.Linq;
 using System.Web.Script.Serialization;
 using WixToolset.Dtf.WindowsInstaller;
 
@@ -12,7 +14,15 @@ namespace Operit.Installer
         {
             try
             {
-                InstallerApplications.Close(session["INSTALLFOLDER"], message => session.Log(message));
+                var resources = session.Database.ExecuteStringQuery("SELECT `File` FROM `File`")
+                    .Select(id => session.Format("[#" + id + "]")).ToList();
+                string previous = session["OPERIT_PREVIOUS_INSTALLFOLDER"];
+                string selected = UserDataCleanup.Normalize(session["INSTALLFOLDER"]);
+                if (!string.IsNullOrEmpty(previous)
+                    && !string.Equals(UserDataCleanup.Normalize(previous), selected, StringComparison.OrdinalIgnoreCase))
+                    resources.AddRange(resources.ToArray().Where(path => UserDataCleanup.IsWithin(path, selected))
+                        .Select(path => Path.Combine(previous, path.Substring(selected.Length).TrimStart('\\', '/'))));
+                InstallerApplications.Close(resources, message => session.Log(message));
                 return ActionResult.Success;
             }
             catch (Exception error) { return ReportFailure(session, error); }
