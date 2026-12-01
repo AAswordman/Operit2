@@ -443,8 +443,8 @@ impl Channel {
 pub(super) struct MultiplexedChannel {
     connectionPermit: StdMutex<Option<tokio::sync::OwnedSemaphorePermit>>,
     activity: Arc<super::dispatch::LinkActivity>,
-    lastBusinessAt: std::sync::atomic::AtomicU64,
-    rttMs: std::sync::atomic::AtomicU64,
+    lastBusinessAt: operit_host_api::AtomicCounter::AtomicU64,
+    rttMs: operit_host_api::AtomicCounter::AtomicU64,
     pub(super) outgoingPushes: std::sync::atomic::AtomicUsize,
     peerNodeId: String,
     scheduler: Arc<dyn operit_host_api::HostRuntimeTaskSchedulerHost>,
@@ -485,8 +485,8 @@ impl MultiplexedChannel {
         let multiplexed = Arc::new(Self {
             connectionPermit: StdMutex::new(None),
             activity: inbound.activity.clone(),
-            lastBusinessAt: std::sync::atomic::AtomicU64::new(now),
-            rttMs: std::sync::atomic::AtomicU64::new(u64::MAX),
+            lastBusinessAt: operit_host_api::AtomicCounter::AtomicU64::new(now),
+            rttMs: operit_host_api::AtomicCounter::AtomicU64::new(u64::MAX),
             outgoingPushes: std::sync::atomic::AtomicUsize::new(0),
             peerNodeId: inbound.peerNodeId().to_owned(),
             scheduler: scheduler.clone(),

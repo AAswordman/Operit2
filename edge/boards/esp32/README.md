@@ -102,11 +102,11 @@ application image against the 3,997,696-byte app partition. It does not flash.
 container. Normal firmware updates preserve NVS and the reserved layout partition.
 Keep the matching ELF for crash address resolution.
 
-Measured on 2026-12-02 after rebasing onto upstream `99faf66b2`, the complete
-Core text/audio application is 3,052,240 bytes (2.91 MiB). The initial task-cat
+Measured on 2026-12-02 after rebasing onto upstream `0c6f51fcd`, the complete
+Core text/audio application is 3,216,400 bytes (3.07 MiB). The initial task-cat
 application measured 3,997,552 bytes at `26d27910c`: the current application is
-945,312 bytes smaller (23.65%). The unchanged 3,997,696-byte application partition
-has 945,456 bytes free, compared with 144 bytes initially. The 1 MiB application
+781,152 bytes smaller (19.54%). The unchanged 3,997,696-byte application partition
+has 781,296 bytes free, compared with 144 bytes initially. The 1 MiB application
 target remains unmet.
 The fixed 4 MiB flash container is not the application size.
 
@@ -134,14 +134,17 @@ string. Shared historical Space admission decoding and peer-record cleanup keep
 their upstream implementations. JSON Value conversion uses the existing Serde
 entry points; the firmware no longer selects a shared JSON round-trip policy.
 
-Verification on 2026-12-02 after rebasing onto upstream `99faf66b2`: Link default
-60 and compact 63 tests; peer-link 79; node runtime with HTTP directories 177 and
-without them 163; Core/Edge pairing and admission 46; firmware-module simulation
-58. All passed. The C/Wasm build, all 109 editor tests (including bounded heap,
-task stacks and simulator restart), two audio-driver regressions and TypeScript
-check passed. Package parsing passed all three production parsing/registration
-gate tests. Xtensa release, matching ELF ABI and partition checks passed; ELF
-SHA-256: `2b235660b1642b7ea1a2801e3594ee5eedf39cfdd320b874a88702a77cb15d8d`.
+Verification on 2026-12-02: on upstream `99faf66b2`, Link default 60 and
+compact 63 tests, peer-link 79, node runtime with HTTP directories 177 and
+without them 163, firmware modules 58, all 109 editor tests, C/Wasm build,
+two audio regressions and TypeScript checks passed. On `9e02befc6`, persistence
+passed 380 tests with three ignored after excluding the two upstream failures
+below. On the final `0c6f51fcd` baseline, Core/Edge TCP pairing and admission
+passed 46 tests. The 181-test runtime suite had intermittent relay handshake
+closures (180/181 and 179/181); all seven relay tests passed in isolation.
+The final runtime suite is not reported as fully passing. Two portable counter
+tests passed. Xtensa release, matching ELF ABI and partition checks passed;
+ELF SHA-256: `7906a38566fc23c2036273006003f3ccb8edea978c2fb9b354624904ba7be3de`.
 
 The complete persistence suite does not pass: the schema-parity test
 `fresh_and_migrated_current_version_have_identical_schema` fails on the column
