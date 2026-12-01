@@ -79,6 +79,7 @@ pub struct ServiceInfo {
     pub name: String,
     pub active: bool,
     pub ready: bool,
+    pub lastError: Option<String>,
     pub toolCount: usize,
     pub toolNames: Vec<String>,
 }
@@ -123,7 +124,9 @@ impl RemoteTransport {
             Some(name) if name.eq_ignore_ascii_case("streamable-http")
                 || name.eq_ignore_ascii_case("httpStream") => Ok(Self::StreamableHttp),
             Some(name) if name.eq_ignore_ascii_case("sse") => Ok(Self::Sse),
-            Some(name) => Err(format!("Unsupported MCP connection type: {name}")),
+            Some(name) => Err(format!(
+                "Unsupported MCP connection type: {name}. Valid values: streamable-http, httpStream, sse"
+            )),
         }
     }
 }
@@ -310,11 +313,14 @@ impl ActiveServiceHandle {
     fn snapshot(&self) -> ServiceSnapshot {
         self.snapshot
             .lock()
-            .expect("MCP metadata mutex poisoned")
+            .unwrap_or_else(|error| error.into_inner())
             .clone()
     }
     fn publish(&self, active: &ActiveService) {
-        *self.snapshot.lock().expect("MCP metadata mutex poisoned") = ServiceSnapshot {
+        *self
+            .snapshot
+            .lock()
+            .unwrap_or_else(|error| error.into_inner()) = ServiceSnapshot {
             ready: active.ready,
             tools: active.tools.clone(),
             logs: active.logs.clone(),
@@ -362,6 +368,14 @@ impl MCPBridge {
     #[allow(non_snake_case)]
     pub fn getInstance(_context: &HostManager) -> Self {
         Self
+    }
+
+    #[allow(non_snake_case)]
+    pub fn validateConnectionType(value: Option<&str>) -> Result<(), String> {
+        if value.is_some_and(|name| name.trim().is_empty()) {
+            return Ok(());
+        }
+        RemoteTransport::from_config(value).map(|_| ())
     }
 
     /// Registers a local MCP service process with command, arguments, environment, and working directory.
@@ -419,6 +433,9 @@ impl MCPBridge {
                 -32602,
                 "Invalid remote MCP service registration",
             );
+        }
+        if let Err(message) = Self::validateConnectionType(connectionType.as_deref()) {
+            return errorResponse("register", -32602, &message);
         }
         let mut state = bridgeState().lock().expect("mcp bridge mutex poisoned");
         if let Some(current) = state.services.get_mut(&name) {
@@ -488,6 +505,7 @@ impl MCPBridge {
                 "name": name,
                 "active": active.is_some(),
                 "ready": active.map(|service| service.snapshot().ready).unwrap_or(false),
+                "lastError": state.errors.get(name).cloned(),
                 "toolCount": tools.len(),
                 "tools": tools,
                 "description": registered.description,
@@ -517,6 +535,7 @@ impl MCPBridge {
             ready: active
                 .map(|service| service.snapshot().ready)
                 .unwrap_or(false),
+            lastError: state.errors.get(serviceName).cloned(),
             toolCount: toolNames.len(),
             toolNames,
         })

@@ -1,4 +1,5 @@
 use operit_store::ExtensionStore::ExtensionStore;
+use crate::tools::mcp_runtime::plugins::MCPBridge::MCPBridge;
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
@@ -254,6 +255,7 @@ impl MCPLocalServer {
         if parsedConfig.mcpServers.is_empty() {
             return Err("No mcpServers field or mcpServers is empty".to_string());
         }
+        Self::validateConnectionTypes(&parsedConfig)?;
         let sanitized = self.sanitizeMCPConfig(parsedConfig, "mergeConfigFromJson");
         if sanitized.config.mcpServers.is_empty() {
             return Err("mcpServers is empty".to_string());
@@ -508,6 +510,11 @@ impl MCPLocalServer {
         let Some(serverConfig) = parsedServerConfig else {
             return Ok(false);
         };
+        if Self::isRemoteConfig(&serverConfig) {
+            if let Err(message) = MCPBridge::validateConnectionType(serverConfig.r#type.as_deref()) {
+                return Err(format!("MCP server {pluginId}: {message}"));
+            }
+        }
         let Some(sanitizedServer) =
             self.sanitizeServerConfig(pluginId, serverConfig, "savePluginConfig")
         else {
@@ -541,6 +548,7 @@ impl MCPLocalServer {
         if let Some(configValue) = value.get("mcpConfig") {
             let rawConfig = serde_json::from_value::<MCPConfig>(configValue.clone())
                 .map_err(|error| error.to_string())?;
+            Self::validateConnectionTypes(&rawConfig)?;
             let sanitized = self.sanitizeMCPConfig(rawConfig, "importConfigFromJson");
             self.writeMCPConfig(&self.autoFillMissingMetadata(sanitized.config))?;
         }
@@ -578,6 +586,25 @@ impl MCPLocalServer {
             self.writeServerStatus(&status)?;
         }
         Ok(())
+    }
+
+    fn validateConnectionTypes(config: &MCPConfig) -> Result<(), String> {
+        for (serverId, serverConfig) in &config.mcpServers {
+            if !Self::isRemoteConfig(serverConfig) {
+                continue;
+            }
+            if let Err(message) = MCPBridge::validateConnectionType(serverConfig.r#type.as_deref()) {
+                return Err(format!("MCP server {serverId}: {message}"));
+            }
+        }
+        Ok(())
+    }
+
+    fn isRemoteConfig(serverConfig: &ServerConfig) -> bool {
+        serverConfig
+            .url
+            .as_deref()
+            .is_some_and(|url| !url.trim().is_empty())
     }
 
     #[allow(non_snake_case)]

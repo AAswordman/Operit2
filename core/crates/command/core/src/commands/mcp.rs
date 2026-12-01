@@ -75,16 +75,20 @@ fn list_mcp_servers(context: HostManager, output: &mut CoreCommandOutput) -> Res
     let mut items = Vec::new();
     output.push_stdout_line(format!("MCP servers: {}", servers.len()));
     for (serverId, serverConfig) in servers {
-        let enabled = server.isServerEnabled(&serverId);
+        let enabled = !serverConfig.disabled;
         let name = metadata.get(&serverId).map(|item| item.name.clone());
         let toolCount = status
             .get(&serverId)
             .and_then(|item| item.cachedTools.as_ref())
             .map(Vec::len);
+        let runtime = MCPBridge::getInstance(&context).getServiceInfo(&serverId);
+        let active = runtime.as_ref().map(|info| info.active).unwrap_or(false);
+        let lastError = runtime.as_ref().and_then(|info| info.lastError.clone());
         output.push_stdout_line(format!(
-            "- {} — {} — command: {} {} — name: {} — tools: {}",
+            "- {} — {} — active: {} — command: {} {} — name: {} — tools: {}",
             serverId,
             enabled,
+            active,
             serverConfig.command,
             serverConfig.args.join(" "),
             format_optional_string(name.as_ref()),
@@ -93,6 +97,8 @@ fn list_mcp_servers(context: HostManager, output: &mut CoreCommandOutput) -> Res
         items.push(serde_json::json!({
             "id": serverId,
             "enabled": enabled,
+            "active": active,
+            "lastError": lastError,
             "command": serverConfig.command,
             "args": serverConfig.args,
             "url": serverConfig.url,
@@ -141,6 +147,24 @@ fn show_mcp_server(
     ));
     print_optional_metadata(metadata.as_ref(), output);
     print_optional_status(status.as_ref(), output);
+    let runtime = MCPBridge::getInstance(&context).getServiceInfo(id);
+    let active = runtime.as_ref().map(|info| info.active).unwrap_or(false);
+    let ready = runtime.as_ref().map(|info| info.ready).unwrap_or(false);
+    let lastError = runtime.as_ref().and_then(|info| info.lastError.clone());
+    output.push_stdout_line(format!("Active: {active}"));
+    output.push_stdout_line(format!("Ready: {ready}"));
+    if let Some(message) = &lastError {
+        output.push_stdout_line(format!("Last error: {message}"));
+    }
+    if !active
+        && status
+            .as_ref()
+            .is_some_and(|value| value.lastStartTime > value.lastStopTime)
+    {
+        output.push_stdout_line(
+            "Warning: no active session and no stop record after the last start".to_string(),
+        );
+    }
     output.setJsonStdout(serde_json::json!({
         "id": id,
         "enabled": enabled,
@@ -153,6 +177,11 @@ fn show_mcp_server(
         "autoApprove": serverConfig.autoApprove,
         "metadata": metadata,
         "status": status,
+        "runtime": {
+            "active": active,
+            "ready": ready,
+            "lastError": lastError,
+        },
     }));
     Ok(())
 }
@@ -314,7 +343,14 @@ fn print_mcp_tools(
     let tools = mcp_local_server(&context)
         .getCachedTools(id)
         .ok_or_else(|| format!("MCP tools not cached: {id}"))?;
-    output.push_stdout_line(format!("MCP tools for {id}: {}", tools.len()));
+    let runtime = MCPBridge::getInstance(&context).getServiceInfo(id);
+    let active = runtime.as_ref().map(|info| info.active).unwrap_or(false);
+    let source = if active { "live session" } else { "cache, no active session" };
+    output.push_stdout_line(format!(
+        "MCP tools for {id}: {} — source: {}",
+        tools.len(),
+        source
+    ));
     for tool in &tools {
         output.push_stdout_line(format!(
             "- {} — {} — schema: {}",
@@ -324,6 +360,8 @@ fn print_mcp_tools(
     output.setJsonStdout(serde_json::json!({
         "id": id,
         "tools": tools,
+        "active": active,
+        "source": source,
     }));
     Ok(())
 }
