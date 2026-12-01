@@ -80,6 +80,7 @@ class AppNotificationService with WidgetsBindingObserver {
       case RuntimeHostInteractionKind.systemLanguageCode:
       case RuntimeHostInteractionKind.systemRecognizeText:
       case RuntimeHostInteractionKind.systemOperation:
+      case RuntimeHostInteractionKind.systemVideoRead:
       case RuntimeHostInteractionKind.fileOpen:
       case RuntimeHostInteractionKind.fileShare:
       case RuntimeHostInteractionKind.audioPlay:
