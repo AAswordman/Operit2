@@ -2129,6 +2129,53 @@ mod single_channel_tests {
         replied.unwrap();
     }
 
+    /// A stalled reply writer must not prevent ordered Watch cancellation on the same carrier.
+    #[tokio::test]
+    async fn blocked_writer_keeps_dispatching_ordered_control() {
+        use std::time::Duration;
+        let (_release_call, blocked) = std::sync::mpsc::channel();
+        let (_events, stream) = CoreEventStream::channel();
+        let closed = Arc::new(tokio::sync::Notify::new());
+        let signal = closed.clone();
+        let router = Arc::new(BlockingRouter {
+            entered: tokio::sync::Notify::new(), release: Mutex::new(blocked),
+            events: Mutex::new(Some(stream.withOnClose(move || signal.notify_one()))),
+        });
+        let mut service = service();
+        Arc::get_mut(&mut service.state).unwrap().router = Arc::downgrade(&(router.clone() as Arc<dyn PeerRouter>));
+        service.state.store.putRecord(RUNTIME_LINK_ACCESS_INBOUND_SESSIONS_PATH, "pairing", &StoredInbound { qrJoinConsent: None,
+            deviceId: "p1".into(), deviceInfo: service.state.info.clone(),
+            pairingServiceVersion: PAIRING_SERVICE_VERSION, sessionSecret: BASE64.encode([7; 32]),
+        }).unwrap();
+        let (requests, incoming) = tokio::sync::mpsc::unbounded_channel();
+        let writing = Arc::new(tokio::sync::Notify::new());
+        let gate = Arc::new(tokio::sync::Semaphore::new(0));
+        let started = writing.clone(); let paused = gate.clone();
+        let server = std::thread::spawn(move || {
+            tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap().block_on(
+                dispatch::serveIncoming(
+                    dispatch::InboundSide::new(service, "p1".into(), "pairing".into(), dispatch::Authorization::Inbound),
+                    futures_util::stream::unfold(incoming, |mut incoming| async move {
+                        incoming.recv().await.map(|request| (crypto::EncodedMessage::new(PeerMessage::Request(request)), incoming))
+                    }),
+                    move |_batch| { let started = started.clone(); let paused = paused.clone(); async move {
+                        started.notify_one(); paused.acquire().await.unwrap().forget(); Ok(())
+                    } },
+                )
+            ).unwrap();
+        });
+        let watch = CoreWatchRequest::new("events", "test", "events", CoreValue::Null);
+        requests.send(CoreLinkRequest::Watch(CoreLinkWatchRequest::Open(dispatch::routedWatch(RoutedCoreRequest {
+            spaceId: "test".into(), originNodeId: "p1".into(), targetNodeId: "self".into(),
+            ttl: 8, routeKind: RoutedCoreRequestKind::Target, payload: watch,
+        }).unwrap()))).unwrap();
+        tokio::time::timeout(Duration::from_secs(5), writing.notified()).await.unwrap();
+        requests.send(CoreLinkRequest::Watch(CoreLinkWatchRequest::Close { requestId: CoreRequestId::new("events") })).unwrap();
+        let cancelled = tokio::time::timeout(Duration::from_millis(500), closed.notified()).await;
+        drop(requests); gate.add_permits(64); server.join().unwrap();
+        assert!(cancelled.is_ok(), "slow output blocked incoming ordered cancellation");
+    }
+
     #[tokio::test]
     async fn forwarded_call_does_not_block_the_call_that_releases_it() {
         independentCallWhileWaiting(false).await;

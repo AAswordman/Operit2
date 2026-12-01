@@ -171,21 +171,28 @@ where
     // Stream ordering stays independent of Calls, including forwarded Calls that
     // release an opening Watch or a backpressured Push on this same carrier.
     let session = InboundSide::new(side.service.clone(), side.peer.clone(), side.sessionId.clone(), side.authorization);
-    let (requests, queue) = tokio::sync::mpsc::unbounded_channel::<EncodedMessage<CoreLinkRequest>>();
-    let sessions = stream::unfold((session, queue), |(mut session, mut queue)| async move {
+    let (requests, queue) = tokio::sync::mpsc::channel::<EncodedMessage<CoreLinkRequest>>(64);
+    let (watch_budget, budget) = tokio::sync::watch::channel(true);
+    let sessions = stream::unfold((session, queue, budget), |(mut session, mut queue, mut budget)| async move {
         enum Item { Request(Option<EncodedMessage<CoreLinkRequest>>), Event(Option<Vec<CoreLinkResponse>>) }
-        let item = if session.session.hasWatches() {
+        let item = loop {
+            if !session.session.hasWatches() { break Item::Request(queue.recv().await); }
+            let allow_watch = *budget.borrow_and_update();
             tokio::select! {
-                request = queue.recv() => Item::Request(request),
-                event = session.session.nextWatchBatch() => Item::Event(event),
+                biased;
+                request = queue.recv() => break Item::Request(request),
+                _ = budget.changed() => continue,
+                event = session.session.nextWatchBatch(), if allow_watch => break Item::Event(event),
             }
-        } else { Item::Request(queue.recv().await) };
+        };
         let response = match item {
             Item::Request(Some(request)) => match session.validate().and_then(|_| request.decodeWith(decodeLinkRequest)) {
                 Err(error) => Err(error),
                 Ok(request) => {
                     let mut responses = vec![session.session.dispatch(request).await];
-                    if let Some(Some(events)) = session.session.nextWatchBatch().now_or_never() { responses.extend(events); }
+                    if *budget.borrow() {
+                        if let Some(Some(events)) = session.session.nextWatchBatch().now_or_never() { responses.extend(events); }
+                    }
                     encodeResponses(responses)
                 }
             },
@@ -193,21 +200,36 @@ where
                 .and_then(|encoded| session.validate().map(|_| encoded)),
             _ => return None,
         };
-        Some((response, (session, queue)))
+        Some((response, (session, queue, budget)))
     });
     futures_util::pin_mut!(incoming, sessions);
     type Reply = Result<EncodedMessage<CoreLinkResponse>, CoreLinkError>;
     let mut calls = FuturesUnordered::<tokio::sync::oneshot::Receiver<Reply>>::new();
+    let mut writing = FuturesUnordered::new();
+    let mut pending = std::collections::VecDeque::<Vec<Vec<u8>>>::new();
+    let mut pending_bytes = 0usize;
     loop {
+        if writing.is_empty() {
+            if let Some(batch) = pending.pop_front() {
+                pending_bytes -= batch.iter().map(Vec::len).sum::<usize>();
+                writing.push(send(batch));
+            }
+        }
+        watch_budget.send_if_modified(|available| {
+            let next = pending_bytes < 256 * 1024 && pending.len() < 32;
+            let changed = *available != next; *available = next; changed
+        });
         enum Incoming {
             Message(Option<Result<EncodedMessage<PeerMessage>, CoreLinkError>>),
             Response(Result<Reply, tokio::sync::oneshot::error::RecvError>),
             Session(Option<Result<Vec<Vec<u8>>, CoreLinkError>>),
+            Written(Result<(), CoreLinkError>),
         }
         let item = tokio::select! {
             message = incoming.next() => Incoming::Message(message),
-            Some(response) = calls.next(), if !calls.is_empty() => Incoming::Response(response),
-            response = sessions.next() => Incoming::Session(response),
+            Some(response) = calls.next(), if !calls.is_empty() && pending.len() < 64 => Incoming::Response(response),
+            response = sessions.next(), if pending.len() < 64 => Incoming::Session(response),
+            Some(result) = writing.next(), if !writing.is_empty() => Incoming::Written(result),
         };
         // Queued messages retain only their encoded frame on every Host.
         // Recheck revocation at the original boundary, before any request entry
@@ -216,6 +238,7 @@ where
         let responses = match item {
             Incoming::Message(Some(Ok(mut message))) => {
                 if let Some(header) = message.callHeader()?.filter(|header| header.request) {
+                    if calls.len() >= 64 { return Err(error("Inbound Call capacity exceeded")); }
                     let service = side.service.clone();
                     let peer = side.peer.clone();
                     let sessionId = side.sessionId.clone();
@@ -248,16 +271,18 @@ where
                     continue;
                 }
                 if message.isResponse()? { return Err(error("Unexpected inbound Link response")); }
-                requests.send(EncodedMessage::fromBytes(message.intoBytes()))
-                    .map_err(|_| error("Inbound stream dispatcher stopped"))?;
+                requests.try_send(EncodedMessage::fromBytes(message.intoBytes()))
+                    .map_err(|_| error("Inbound stream dispatcher capacity exceeded"))?;
                 continue;
             },
             Incoming::Message(Some(Err(error))) | Incoming::Session(Some(Err(error))) => return Err(error),
             Incoming::Message(None) | Incoming::Session(None) => break,
+            Incoming::Written(result) => { result?; continue; },
             Incoming::Response(response) => vec![response.map_err(|_| error("Inbound Call task stopped"))??.intoBytes()],
             Incoming::Session(Some(Ok(responses))) => responses,
         };
-        send(responses).await?;
+        pending_bytes += responses.iter().map(Vec::len).sum::<usize>();
+        pending.push_back(responses);
     }
     Ok(())
 }
