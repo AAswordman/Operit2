@@ -109,7 +109,7 @@ export function renderManagement(ctx: ComposeDslContext, view: "characters" | "m
       case "binding": {
         const draft = panel.draft, snapshot = state.snapshot!;
         const query = draft.query.trim().toLocaleLowerCase();
-        const visible = draft.chats.filter(chat => (!draft.unbound || chat.selection === null) && (query === "" || [chat.title, chatBindingLabel(chat.selection, snapshot)].some(text => text.toLocaleLowerCase().includes(query))));
+        const visible = draft.chats.filter(chat => (!draft.unbound || chat.selection === null || chat.selection === "model:chat") && (query === "" || [chat.title, chatBindingLabel(chat.selection, snapshot)].some(text => text.toLocaleLowerCase().includes(query))));
         const selectable = visible.filter(chat => chat.selection !== draft.selection);
         const all = selectable.length > 0 && selectable.every(chat => draft.selected.includes(chat.id));
         return [ui.text("为已有对话指定角色卡或群组", true), ui.text("绑定后，对话将使用所选角色卡或群组继续交流。已有绑定会被替换。"),

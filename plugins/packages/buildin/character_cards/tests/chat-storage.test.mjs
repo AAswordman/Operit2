@@ -43,51 +43,17 @@ async function environment(t, count = 3) {
   return { disk, chats, messages, calls, repository, service, storage };
 }
 
-/** Role deletion verifies Core existence without rewriting genuine bindings. */
-test("binding CRUD persists in preferences and role deletion respects explicit bindings", async t => {
+/** Binding CRUD persists in preferences independently of character configuration. */
+test("binding CRUD persists in preferences", async t => {
   const h = await environment(t);
   const role = await h.service.dispatchDomain("character.create", { values: { name: "Bound role" } });
   const binding = { chatId: "chat-0", selection: "card:" + role.id };
   assert.deepEqual(plain(await h.service.dispatchDomain("chat.configuration.binding.write", binding)), binding);
   assert.deepEqual(plain(await h.storage.readChatBinding("chat-0")), binding);
-  await assert.rejects(h.service.dispatchDomain("character.delete", { id: role.id }), /Rebind or delete/);
-  assert.deepEqual(h.calls.map(call => call.method), ["findChat", "listChats"]);
-  assert.deepEqual(plain(await h.storage.readChatBinding("chat-0")), binding);
   assert.deepEqual(plain(await h.storage.deleteChatBinding("chat-0")), { chatId: "chat-0", deleted: true });
   assert.equal(await h.storage.findChatBinding("chat-0"), null);
   assert.deepEqual(plain(await h.service.dispatchDomain("character.delete", { id: role.id })), { id: role.id, deleted: true });
   h.disk.storage.inspectPreferences("chats", values => assert.equal(Object.keys(values).filter(key => key.startsWith("binding_")).length, 0));
-});
-
-/** Confirmed absent Core conversations cannot keep their former role or group undeletable. */
-test("role and group deletion ignore confirmed missing-chat bindings without rewriting them", async t => {
-  const h = await environment(t);
-  const role = await h.service.dispatchDomain("character.create", { values: { name: "Member role" } });
-  const group = await h.service.dispatchDomain("group.create", { values: { name: "Bound group", members: [{ characterCardId: role.id, orderIndex: 0 }] } });
-  const binding = { chatId: "chat-gone", selection: "group:" + group.id };
-  await h.storage.writeChatBinding(binding);
-  assert.deepEqual(plain(await h.service.dispatchDomain("character.delete", { id: role.id })), { id: role.id, deleted: true });
-  assert.deepEqual(plain(await h.service.dispatchDomain("group.delete", { id: group.id })), { id: group.id, deleted: true });
-  assert.deepEqual(h.calls.map(call => call.method), ["listChats", "listChats"]);
-  assert.deepEqual(plain(await h.storage.findChatBinding(binding.chatId)), binding);
-  assert.equal((await h.service.dispatchDomain("character.list", {})).some(card => card.id === role.id), false);
-  assert.equal((await h.service.dispatchDomain("group.list", {})).some(value => value.id === group.id), false);
-});
-
-/** A rejected deletion must preserve both missing and live bindings and the character snapshot. */
-test("bound group blocks member deletion without sweeping other bindings", async t => {
-  const h = await environment(t);
-  const role = await h.service.dispatchDomain("character.create", { values: { name: "Member role" } });
-  const group = await h.service.dispatchDomain("group.create", { values: { name: "Bound group", members: [{ characterCardId: role.id, orderIndex: 0 }] } });
-  const bindings = [{ chatId: "chat-gone", selection: "card:" + role.id }, { chatId: "chat-0", selection: "group:" + group.id }];
-  for (const binding of bindings) await h.storage.writeChatBinding(binding);
-  h.disk.clearCalls();
-  await assert.rejects(h.service.dispatchDomain("character.delete", { id: role.id }), /Rebind or delete/);
-  assert.deepEqual(h.calls.map(call => call.method), ["listChats", "listChats"]);
-  assert.equal(h.disk.calls.some(call => call.method === "storage.preferences.edit"), false);
-  assert.equal((await h.storage.listChatBindings()).length, bindings.length);
-  for (const binding of bindings) assert.deepEqual(plain(await h.storage.readChatBinding(binding.chatId)), binding);
-  assert.ok((await h.service.dispatchDomain("character.list", {})).some(card => card.id === role.id));
 });
 
 test("425 bound chats use three bounded metadata calls without listAll or extension reads", async t => {

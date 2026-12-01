@@ -62,3 +62,22 @@ test("registered model presentation avoids execution catalogs and shares ordinar
   await runtime.seedBinding("selector-chat", { version: 999, selection: "card:default" });
   await assert.rejects(runtime.api("chat.model.selection", { chatId: "selector-chat", defaultModelBinding: global }), /version/);
 });
+
+/** Exercises real send admission, execution, presentation and branching for missing role associations. */
+test("unbound and unavailable role bindings behave as model-only without rewriting history", async t => {
+  const runtime = await selectorEnvironment(t), global = (await runtime.tools.Models.listSummaries()).models[0];
+  const defaults = { providerId: global.providerId, modelId: global.modelId }, tts = (await runtime.tools.Tts.listConfigs()).configs[0].id;
+  const empty = await runtime.api("group.create", { values: { name: "Empty association", members: [] } });
+  for (const selection of [null, "card:missing", "group:missing", "group:" + empty.id]) {
+    if (selection !== null) await runtime.seedBinding("selector-chat", { version: 1, selection });
+    const before = await runtime.binding(), display = await runtime.api("chat.model.selection", { chatId: "selector-chat", defaultModelBinding: defaults });
+    const result = await runtime.api("chat.configuration.resolve", { purpose: "execution", chatId: "selector-chat", chatExtension: null, participantId: null, promptFunctionType: "CHAT", defaultModelBinding: defaults, defaultTtsConfigId: tts });
+    assert.equal(display.participants[0].id, "model:chat"); assert.equal(result.contextKey, "model:chat");
+    assert.equal(result.profile.introPrompt, ""); assert.equal(result.executionData.primaryOwnerKey, ""); assert.deepEqual(plain(result.profile.resources), []);
+    assert.equal((await runtime.api("chat.context.actions", { chatId: "selector-chat" })).identity, null);
+    assert.equal((await runtime.api("chat.presentation", { chatId: "selector-chat" })).kind, "model");
+    assert.equal(await runtime.chatInputHooks[0].function({ eventName: "submit_requested", eventPayload: { chatId: "selector-chat", source: "Classic", runtime: "main", text: "Continue", attachments: [], attachmentCount: 0 } }), null);
+    await runtime.tools.Chat.createNew({ sourceChatId: "selector-chat" });
+    assert.deepEqual(await runtime.binding(), before);
+  }
+});

@@ -1,8 +1,9 @@
 import type { JsonValue, ActivePrompt, Snapshot } from "./model";
 import type { DomainInput, DomainOperation, DomainOutput, ChatBindingRecord } from "./api";
 import { parseDomainPayload, record } from "./domain";
-import { parseChatSelection, selectionForActive } from "./chat-bindings";
-import { type EntityKind, type PresentationCancel, type PresentationComplete, type ScreenSession, type ScreenPresentation, type PresentedScreen, type SelectScreen, type ScreenResult, createScreenSession, parseScreenResult } from "./presentation";
+import { parseChatSelection, resolveChatSelection, selectionForActive as encodeSelection } from "./chat-bindings";
+export { encodeSelection };
+import { type PresentationCancel, type PresentationComplete, type ScreenSession, type ScreenPresentation, type PresentedScreen, type SelectScreen, type ScreenResult, createScreenSession, parseScreenResult } from "./presentation";
 import { getService } from "./service-runtime";
 import { findChatBinding, bindingsForChats, chatSelection } from "./chat-storage";
 import { chatUiRoutes } from "./definition";
@@ -158,42 +159,12 @@ export function requireUiCaller(caller: string): void {
   if (caller !== "host") throw new Error("Chat UI contributions require an authenticated host caller");
 }
 
-/** Resolves the plugin's deliberately opaque selection token using its exact declared grammar. */
-export function decodeSelection(selection: string, directory: Pick<Snapshot, "cards" | "groups">): { entity: EntityKind | "model"; id: string; prompt: ActivePrompt; title: string; avatarUri: string | null } {
-  const parsed = parseChatSelection(selection), id = parsed.id;
-  switch (parsed.kind) {
-    case "model": return { entity: "model", id, prompt: { Model: { id: "chat" } }, title: "仅使用模型", avatarUri: null };
-    case "card": {
-      const cards = directory.cards.filter(
-        /** Requires one exact persisted identity, not a replacement active actor. */
-        card => card.id === id,
-      );
-      if (cards.length !== 1) throw new Error("Selection does not identify exactly one character: " + id);
-      const card = cards[0];
-      return { entity: "card", id, prompt: { CharacterCard: { id } }, title: card.name, avatarUri: card.avatarUri };
-    }
-    case "group": {
-      const groups = directory.groups.filter(
-        /** Requires one exact persisted group identity. */
-        group => group.id === id,
-      );
-      if (groups.length !== 1) throw new Error("Selection does not identify exactly one group: " + id);
-      return { entity: "group", id, prompt: { CharacterGroup: { id } }, title: groups[0].name, avatarUri: groups[0].avatarUri ?? null };
-    }
-    default: throw new Error("Invalid plugin selection entity");
-  }
-}
-
-/** Encodes a UI-confirmed domain identity as the same persisted opaque token used by the service. */
-export function encodeSelection(selection: ActivePrompt): string {
-  return selectionForActive(selection);
-}
-
 /** Publishes chat identity and background independently of the plugin-rendered input menu. */
-export function contextActions(routes: ChatUiRoutes, target: ContextSelection, directory: Snapshot): ContextActions {
-  const selected = target.selection === null ? null : decodeSelection(target.selection, directory);
+export function contextActions(routes: ChatUiRoutes, target: ContextSelection, directory: Pick<Snapshot, "cards" | "groups">): ContextActions {
+  const selected = parseChatSelection(resolveChatSelection(target.selection, directory.cards, directory.groups));
+  const record = selected.kind === "model" ? null : (selected.kind === "card" ? directory.cards : directory.groups).find(record => record.id === selected.id)!;
   return {
-    identity: selected === null || selected.entity === "model" ? null : { title: selected.title, avatarUri: selected.avatarUri, avatarAction: previewAction(routes.editor, selected.entity, selected.id) },
+    identity: selected.kind === "model" || record === null ? null : { title: record.name, avatarUri: record.avatarUri ?? null, avatarAction: previewAction(routes.editor, selected.kind, selected.id) },
     backgroundUri: null,
   };
 }
@@ -208,22 +179,18 @@ export function listSections(routeId: string, directory: Snapshot, bindings: rea
   const byChat = new Map<string, string>();
   for (const binding of bindings) {
     if (byChat.has(binding.chatId)) throw new Error("Duplicate chat binding: " + binding.chatId);
-    decodeSelection(binding.selection, directory); byChat.set(binding.chatId, binding.selection);
+    byChat.set(binding.chatId, resolveChatSelection(binding.selection, directory.cards, directory.groups));
   }
   const sections: ListSections["sections"] = [];
-  for (const card of directory.cards) {
-    const selection = "card:" + card.id;
-    sections.push({ id: selection, title: card.name, avatarUri: card.avatarUri, selection, preview: previewAction(routeId, "card", card.id), chatIds: boundChats(selection) });
-  }
-  for (const group of directory.groups) {
-    const selection = "group:" + group.id;
-    sections.push({ id: selection, title: group.name, avatarUri: group.avatarUri ?? null, selection, preview: previewAction(routeId, "group", group.id), chatIds: boundChats(selection) });
+  for (const kind of ["card", "group"] as const) {
+    for (const record of kind === "card" ? directory.cards : directory.groups) {
+      const selection = kind + ":" + record.id;
+      sections.push({ id: selection, title: record.name, avatarUri: record.avatarUri ?? null, selection, preview: previewAction(routeId, kind, record.id), chatIds: boundChats(selection) });
+    }
   }
   /** Selects only the caller's actual chats that have this exact stored opaque selection. */
   function boundChats(selection: string): string[] {
-    const result: string[] = [];
-    for (const chatId of chatIds) if (byChat.get(chatId) === selection) result.push(chatId);
-    return result;
+    return chatIds.filter(chatId => (byChat.get(chatId) ?? "model:chat") === selection);
   }
   const modelChats = boundChats("model:chat");
   if (modelChats.length > 0) sections.push({ id: "model:chat", title: "仅使用模型", avatarUri: null, selection: "model:chat", preview: { routeId: chatUiRoutes.selection, input: { mode: "select", chatId: null, kind: "all", selected: { Model: { id: "chat" } } } }, chatIds: modelChats });
@@ -234,14 +201,12 @@ export function listSections(routeId: string, directory: Snapshot, bindings: rea
 export async function chatContextActionsApi(event: ToolPkg.PublicApiEvent<{ chatId: string | null }>): Promise<ContextActions> {
   requireUiCaller(event.callerPackage);
   const input = parseChatRequest(event.payload), service = await getService();
-  const directory = await service.snapshot();
+  const directory = await service.sidebarDirectory();
   const binding = input.chatId === null ? null : await findChatBinding(input.chatId);
   const selection = input.chatId === null ? encodeSelection(await service.dispatchDomain("activePrompt.get", {})) : binding?.selection ?? null;
   const actions = contextActions(chatUiRoutes, { chatId: input.chatId, selection }, directory);
-  if (selection !== null && actions.identity !== null) {
-    const selected = decodeSelection(selection, directory);
-    if (selected.entity === "group") actions.identity.avatarUri = await groupAvatarUri(directory.groups.find(group => group.id === selected.id)!, directory.cards);
-  }
+  const group = directory.groups.find(group => selection === "group:" + group.id);
+  if (actions.identity !== null && group !== undefined) actions.identity.avatarUri = await groupAvatarUri(group, directory.cards);
   return actions;
 }
 

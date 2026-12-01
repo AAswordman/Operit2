@@ -107,8 +107,7 @@ export function createCharacterCardsService(
     async activateChatSelection(chatId: string): Promise<void> {
       requireId(chatId, "chat id");
       const binding = await owner.chatBindings.findChatBinding(chatId);
-      if (binding === null) return;
-      const selection = parseChatSelection(binding.selection);
+      const selection = parseChatSelection(binding === null ? "model:chat" : binding.selection);
       switch (selection.kind) {
         case "card": await service.dispatchDomain("activePrompt.setCard", { id: selection.id }); break;
         case "group": await service.dispatchDomain("activePrompt.setGroup", { id: selection.id }); break;
