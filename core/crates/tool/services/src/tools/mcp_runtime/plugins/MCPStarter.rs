@@ -4,7 +4,7 @@ use serde_json::Value;
 
 use crate::tools::mcp_runtime::plugins::MCPBridge::MCPBridge;
 use crate::tools::mcp_runtime::plugins::MCPBridgeClient::MCPBridgeClient;
-use crate::tools::mcp_runtime::MCPLocalServer::{CachedToolInfo, MCPConfig, MCPLocalServer};
+use crate::tools::mcp_runtime::MCPLocalServer::{CachedToolInfo, MCPLocalServer};
 use crate::tools::PackageLoadingProgress::{
     appendPluginLoadingItemLog, ensurePluginLoadingItem, markPluginLoadingItemFailed,
     markPluginLoadingItemLoading, markPluginLoadingItemSuccess, pluginLoadingSessionActive,
@@ -134,185 +134,65 @@ impl MCPStarter {
         }).await
     }
 
-    /// Connects a server and publishes its discovered tools.
+    /// Reports one startup result and keeps detailed errors in the runtime owner.
     #[allow(non_snake_case)]
     async fn startPluginInternal<F>(&self, pluginId: &str, timeoutMs: u64, statusCallback: &mut F) -> bool
-    where
-        F: FnMut(StartStatus),
-    {
-        let localServer = MCPLocalServer::getInstance(&self.context);
-        let Some(pluginInfo) = localServer.getPluginMetadata(pluginId) else {
-            statusCallback(StartStatus::Error(format!(
-                "Plugin info not found: {pluginId}"
-            )));
-            return false;
-        };
-        if !localServer.isServerEnabled(pluginId) {
-            statusCallback(StartStatus::Error(format!(
-                "Plugin not enabled by user: {pluginId}"
-            )));
-            return false;
-        }
-
-        statusCallback(StartStatus::InProgress(format!(
-            "Starting plugin: {pluginId}"
-        )));
-        let bridge = MCPBridge::getInstance(&self.context);
-        let serverName = pluginId.to_string();
-        let mut actualServiceName = serverName.clone();
-        let serverConfig = localServer.getMCPServer(pluginId);
-        let registerResult = if serverConfig
-            .as_ref()
-            .and_then(|config| config.url.as_ref())
-            .map(|url| !url.trim().is_empty())
-            .unwrap_or(false)
-        {
-            let serverConfig = serverConfig.clone().unwrap();
-            let endpoint = serverConfig.url.clone().unwrap();
-            bridge.registerRemoteMcpService(
-                serverName.clone(),
-                endpoint,
-                serverConfig.r#type.clone(),
-                Some(format!("Remote MCP Server: {pluginId}")),
-                serverConfig.bearerToken.clone(),
-                serverConfig.headers.clone(),
-            )
-        } else {
-            let pluginConfig = localServer.getPluginConfig(pluginId);
-            let extractedServerName = extractServerNameFromConfig(&pluginConfig);
-            let config = parseConfigJson(&pluginConfig);
-            actualServiceName = match extractedServerName {
-                Some(value) => value,
-                None => serverName.clone(),
-            };
-            let serverConfig = config
-                .and_then(|config| config.mcpServers.get(&actualServiceName).cloned())
-                .or_else(|| localServer.getMCPServer(pluginId));
-            let Some(serverConfig) = serverConfig else {
-                statusCallback(StartStatus::Error(format!(
-                    "Invalid plugin config: {pluginId}"
-                )));
-                return false;
-            };
-            let runtimeDir = match localServer.preparePluginRuntimeDirectory(pluginId) {
-                Ok(directory) => directory,
-                Err(error) => {
-                    statusCallback(StartStatus::Error(error));
-                    return false;
+    where F: FnMut(StartStatus) {
+        let local = MCPLocalServer::getInstance(&self.context);
+        statusCallback(StartStatus::InProgress(format!("Starting plugin: {pluginId}")));
+        match self.startConfiguredPlugin(pluginId, timeoutMs, &local).await {
+            Ok(()) => {
+                statusCallback(StartStatus::Success(format!("Service {pluginId} started successfully")));
+                true
+            }
+            Err(mut error) => {
+                if let Err(storageError) = local.recordStartFailure(pluginId.into()) {
+                    error.push_str(&format!("; Failed to persist startup history: {storageError}"));
                 }
-            };
-            bridge.registerMcpService(
-                actualServiceName.clone(),
-                serverConfig.command.clone(),
-                serverConfig.args.clone(),
-                Some(format!("MCP Server: {pluginId}")),
-                serverConfig.env.clone(),
-                Some(runtimeDir),
-            )
+                MCPBridge::getInstance(&self.context).recordError(pluginId, error.clone());
+                statusCallback(StartStatus::Error(error));
+                false
+            }
+        }
+    }
+
+    /// Registers the configured identity before connecting, then publishes successful discovery.
+    async fn startConfiguredPlugin(&self, pluginId: &str, timeoutMs: u64, local: &MCPLocalServer) -> Result<(), String> {
+        let config = local.getMCPServer(pluginId).ok_or_else(|| format!("MCP server not found: {pluginId}"))?;
+        if config.disabled { return Err(format!("MCP server is disabled: {pluginId}")); }
+        let metadata = local.getPluginMetadata(pluginId).ok_or_else(|| format!("Plugin info not found: {pluginId}"))?;
+        let bridge = MCPBridge::getInstance(&self.context);
+        let registration = if let Some(endpoint) = config.url.as_ref().filter(|url| !url.trim().is_empty()) {
+            bridge.registerRemoteMcpService(pluginId.into(), endpoint.clone(), config.r#type.clone(),
+                Some(metadata.description.clone()), config.bearerToken.clone(), config.headers.clone())
+        } else {
+            let directory = local.preparePluginRuntimeDirectory(pluginId)?;
+            bridge.registerMcpService(pluginId.into(), config.command.clone(), config.args.clone(),
+                Some(metadata.description.clone()), config.env.clone(), Some(directory))
         };
-        if !registerResult
-            .get("success")
-            .and_then(Value::as_bool)
-            .unwrap_or(false)
-        {
-            let message = registerResult
-                .get("error")
-                .and_then(|error| error.get("message"))
-                .and_then(Value::as_str)
-                .unwrap_or("Failed to register MCP service")
-                .to_string();
-            statusCallback(StartStatus::Error(message));
-            return false;
+        if registration.get("success").and_then(Value::as_bool) != Some(true) {
+            return Err(registration["error"]["message"].as_str().unwrap_or("MCP registration failed").into());
         }
-
-        let client = MCPBridgeClient::new(self.context.clone(), actualServiceName.clone());
+        MCPManager::getInstance(self.context.clone()).registerServer(pluginId.into(), MCPServerConfig {
+            name: pluginId.into(),
+            endpoint: match config.url { Some(url) => url, None => format!("mcp://plugin/{pluginId}") },
+            description: metadata.description, capabilities: vec!["tools".into()], extraData: BTreeMap::new(),
+        });
+        let client = MCPBridgeClient::new(self.context.clone(), pluginId.into());
         if !client.connectWithSpawnTimeoutMs(timeoutMs).await {
-            statusCallback(StartStatus::Error(
-                client
-                    .getLastConnectionFailureDetail()
-                    .unwrap_or_else(|| "Failed to connect to MCP service".to_string()),
-            ));
-            return false;
+            return Err(client.getLastConnectionFailureDetail().unwrap_or_else(|| "Failed to connect to MCP service".into()));
         }
-
         let tools = client.getTools();
-        let cachedTools = tools
-            .iter()
-            .map(|tool| CachedToolInfo {
-                name: tool
-                    .get("name")
-                    .and_then(Value::as_str)
-                    .unwrap_or_default()
-                    .to_string(),
-                description: tool
-                    .get("description")
-                    .and_then(Value::as_str)
-                    .unwrap_or_default()
-                    .to_string(),
-                inputSchema: tool
-                    .get("inputSchema")
-                    .cloned()
-                    .unwrap_or_else(|| serde_json::json!({}))
-                    .to_string(),
-                cachedAt: currentTimeMillis(),
-            })
-            .collect::<Vec<_>>();
-        if let Err(error) = localServer.cacheServerTools(pluginId.to_string(), cachedTools) {
-            statusCallback(StartStatus::Error(format!(
-                "Failed to persist MCP tools: {error}"
-            )));
-            return false;
-        }
-        let _ = bridge.cacheTools(actualServiceName.clone(), tools);
-
-        MCPManager::getInstance(self.context.clone()).registerServer(
-            actualServiceName.clone(),
-            MCPServerConfig {
-                name: actualServiceName.clone(),
-                endpoint: if serverConfig
-                    .as_ref()
-                    .and_then(|config| config.url.as_ref())
-                    .map(|url| !url.trim().is_empty())
-                    .unwrap_or(false)
-                {
-                    serverConfig
-                        .and_then(|config| config.url)
-                        .unwrap_or_default()
-                } else {
-                    format!("mcp://plugin/{actualServiceName}")
-                },
-                description: pluginInfo.description,
-                capabilities: vec!["tools".to_string()],
-                extraData: BTreeMap::new(),
-            },
-        );
-        statusCallback(StartStatus::Success(format!(
-            "Service {pluginId} started successfully"
-        )));
-        true
+        let cachedTools = tools.iter().map(|tool| CachedToolInfo {
+            name: tool["name"].as_str().unwrap_or_default().into(),
+            description: tool["description"].as_str().unwrap_or_default().into(),
+            inputSchema: tool.get("inputSchema").cloned().unwrap_or_else(|| serde_json::json!({})).to_string(),
+            cachedAt: currentTimeMillis(),
+        }).collect();
+        local.recordStartSuccess(pluginId.into(), cachedTools)?;
+        bridge.cacheTools(pluginId.into(), tools);
+        Ok(())
     }
-}
-
-#[allow(non_snake_case)]
-fn extractServerNameFromConfig(configJson: &str) -> Option<String> {
-    if configJson.trim().is_empty() {
-        return None;
-    }
-    let value = serde_json::from_str::<Value>(configJson).ok()?;
-    value
-        .get("mcpServers")
-        .and_then(Value::as_object)?
-        .keys()
-        .next()
-        .cloned()
-}
-
-#[allow(non_snake_case)]
-fn parseConfigJson(configJson: &str) -> Option<MCPConfig> {
-    if configJson.trim().is_empty() {
-        return None;
-    }
-    serde_json::from_str::<MCPConfig>(configJson).ok()
 }
 
 #[allow(non_snake_case)]

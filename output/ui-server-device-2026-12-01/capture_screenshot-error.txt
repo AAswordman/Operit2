@@ -1,1 +1,0 @@
-{'success': False, 'error': 'java.lang.ClassNotFoundException: android.window.ScreenCapture$CaptureArgs'}

@@ -4833,7 +4833,7 @@ impl RuntimePackageManager {
         manager: &Arc<Mutex<Self>>,
         packageName: &str,
     ) -> Result<(), String> {
-        let mcpManager = {
+        let context = {
             let guard = manager.lock().expect("package manager mutex poisoned");
             if !guard.isRegisteredMCPServer(packageName) {
                 return Ok(());
@@ -4841,17 +4841,16 @@ impl RuntimePackageManager {
             if !MCPLocalServer::getInstance(&guard.context).isServerEnabled(packageName) {
                 return Err(format!("MCP server is disabled: {packageName}"));
             }
-            guard.mcpManager.clone()
+            guard.context.as_ref().clone()
         };
-        mcpManager
-            .getOrCreateClient(packageName)
-            .await
-            .ok_or_else(|| {
-                mcpManager
-                    .getLastConnectionFailureReason(packageName)
-                    .unwrap_or_else(|| format!("Cannot connect to MCP server: {packageName}"))
-            })?;
-        Ok(())
+        let bridge = crate::tools::mcp_runtime::plugins::MCPBridge::MCPBridge::getInstance(&context);
+        if bridge.getServiceInfo(packageName).is_some_and(|info| info.ready) { return Ok(()); }
+        let mut error = String::new();
+        let started = crate::tools::mcp_runtime::plugins::MCPStarter::MCPStarter::new(context)
+            .startPlugin(packageName, |status| {
+                if let crate::tools::mcp_runtime::plugins::MCPStarter::StartStatus::Error(message) = status { error = message; }
+            }).await;
+        if started { Ok(()) } else { Err(error) }
     }
 
     #[allow(non_snake_case)]
@@ -4893,8 +4892,9 @@ impl RuntimePackageManager {
     }
 
     #[allow(non_snake_case)]
+    /// Resolves persisted identity directly without scanning or initializing every MCP server.
     fn isRegisteredMCPServer(&self, serverName: &str) -> bool {
-        self.mcpManager.isServerRegistered(serverName)
+        ExtensionStore::default().record("mcp", serverName).is_ok()
     }
 
     #[allow(non_snake_case)]

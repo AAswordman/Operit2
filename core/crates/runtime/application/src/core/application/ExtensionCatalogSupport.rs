@@ -3,6 +3,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use operit_plugin_sdk::toolpkg::ToolPkgParser::ToolPkgSourceType;
 use operit_store::ExtensionStore;
 use operit_tools::tools::mcp_runtime::MCPLocalServer::MCPLocalServer;
+use operit_tools::tools::mcp_runtime::plugins::MCPBridge::MCPBridge;
 use operit_tools::tools::packTool::RuntimePackageManager::ToolPkgLoadIssue;
 use operit_tools::tools::AIToolHandler::AIToolHandler;
 use serde::{Deserialize, Serialize};
@@ -334,6 +335,7 @@ pub(super) fn snapshot(tools: &AIToolHandler) -> Result<ExtensionCatalogSnapshot
     let metadata = mcp.getAllPluginMetadata();
     let statuses = mcp.getAllServerStatus();
     for (server_id, server) in servers {
+        let runtime = MCPBridge::getInstance(&tools.getContext()).getServiceInfo(&server_id).unwrap_or_default();
         let display_metadata = metadata.get(&server_id);
         let status = statuses.get(&server_id);
         let market_marker = market_origins
@@ -363,19 +365,7 @@ pub(super) fn snapshot(tools: &AIToolHandler) -> Result<ExtensionCatalogSnapshot
                 "localOnly".into()
             },
             activation_state: if server.disabled { "disabled" } else { "enabled" }.into(),
-            runtime_state: if let Some(error) = status
-                .and_then(|value| value.errorMessage.as_ref())
-                .filter(|value| !value.trim().is_empty())
-            {
-                format!("error:{error}")
-            } else if status
-                .map(|value| value.lastStartTime > 0 && value.lastStartTime >= value.lastStopTime)
-                .unwrap_or(false)
-            {
-                "running".into()
-            } else {
-                "stopped".into()
-            },
+            runtime_state: runtime.runtimeState(),
             tool_count: status
                 .and_then(|value| value.cachedTools.as_ref())
                 .map(|tools| tools.len())

@@ -1445,6 +1445,17 @@ impl ModelConfigManager {
         .map_err(|error| error.to_string())
     }
 
+    /// Applies the same explicit retired-type migration to stored profiles and backups.
+    fn normalizeRemovedProviderTypes(record: &mut serde_json::Value) {
+        for field in ["providerTypeId", "providerType"] {
+            if record.get(field).and_then(serde_json::Value::as_str).is_some_and(|value|
+                Self::REMOVED_PROVIDER_TYPE_IDS.iter().any(|removed| value.trim().eq_ignore_ascii_case(removed)))
+            {
+                record[field] = serde_json::json!(ApiProviderType::OTHER.name());
+            }
+        }
+    }
+
     /// Imports provider profiles, assigning numeric name suffixes to resolve display-name collisions.
     pub fn importAllProvidersFromBackupContent(
         &self,
@@ -1453,8 +1464,13 @@ impl ModelConfigManager {
         if jsonContent.trim().is_empty() {
             return Err("模型配置备份内容不能为空".to_string());
         }
-        let mut providers = serde_json::from_str::<Vec<ProviderProfile>>(jsonContent)
+        let records = serde_json::from_str::<Vec<serde_json::Value>>(jsonContent)
             .map_err(|error| format!("模型配置备份 JSON 格式错误：{error}"))?;
+        let mut providers = records.into_iter().enumerate().map(|(index, mut record)| {
+            Self::normalizeRemovedProviderTypes(&mut record);
+            serde_json::from_value::<ProviderProfile>(record)
+                .map_err(|error| format!("模型配置备份第 {} 项无法解析：{error}", index + 1))
+        }).collect::<Result<Vec<_>, _>>()?;
         if providers.is_empty() {
             return Err("模型配置备份不包含任何配置".to_string());
         }
@@ -1763,20 +1779,7 @@ impl ModelConfigManager {
                         serde_json::Value::String(encoded) => serde_json::from_str(&encoded)?,
                         record => record,
                     };
-                    for field in ["providerTypeId", "providerType"] {
-                        let removed = record
-                            .get(field)
-                            .and_then(|value| value.as_str())
-                            .map(|value| {
-                                Self::REMOVED_PROVIDER_TYPE_IDS
-                                    .iter()
-                                    .any(|removed| value.trim().eq_ignore_ascii_case(removed))
-                            })
-                            .unwrap_or(false);
-                        if removed {
-                            record[field] = serde_json::json!(ApiProviderType::OTHER.name());
-                        }
-                    }
+                    Self::normalizeRemovedProviderTypes(&mut record);
                     let provider: ProviderProfile = serde_json::from_value(record.clone())?;
                     let id = key
                         .strip_prefix("provider_")
@@ -1804,20 +1807,7 @@ impl ModelConfigManager {
                     .collect::<Vec<_>>();
                 for (key, value) in records {
                     let mut record = value;
-                    for field in ["providerTypeId", "providerType"] {
-                        let removed = record
-                            .get(field)
-                            .and_then(|value| value.as_str())
-                            .map(|value| {
-                                Self::REMOVED_PROVIDER_TYPE_IDS
-                                    .iter()
-                                    .any(|removed| value.trim().eq_ignore_ascii_case(removed))
-                            })
-                            .unwrap_or(false);
-                        if removed {
-                            record[field] = serde_json::json!(ApiProviderType::OTHER.name());
-                        }
-                    }
+                    Self::normalizeRemovedProviderTypes(&mut record);
                     preferences.set(&stringPreferencesKey(&key), record);
                 }
                 Ok(())
@@ -2952,6 +2942,24 @@ mod tests {
             .expect("provider after model update");
         assert_eq!(provider.apiKey, "sk-latest");
 
+        let _ = fs::remove_dir_all(root);
+    }
+
+    /// Restores only explicitly retired provider types and rejects unknown types with an item index.
+    #[test]
+    fn import_all_providers_normalizes_retired_types_only() {
+        let root = unique_test_root("import_retired_provider");
+        setup_test_runtime(root.clone());
+        let manager = ModelConfigManager::default();
+        let mut provider = manager.getProviderProfile(ModelConfigManager::DEFAULT_PROVIDER_ID).unwrap();
+        provider.id = "restored-iflow".into();
+        let mut backup = serde_json::to_value(vec![provider]).unwrap();
+        backup[0]["providerType"] = serde_json::json!("IFLOW");
+        backup[0]["providerTypeId"] = serde_json::json!("IFLOW");
+        assert_eq!(manager.importAllProvidersFromBackupContent(&backup.to_string()).unwrap().new, 1);
+        assert_eq!(manager.getProviderProfile("restored-iflow").unwrap().providerType, ApiProviderType::OTHER);
+        backup[0]["providerType"] = serde_json::json!("UNKNOWN_PROVIDER");
+        assert!(manager.importAllProvidersFromBackupContent(&backup.to_string()).unwrap_err().contains("第 1 项"));
         let _ = fs::remove_dir_all(root);
     }
 

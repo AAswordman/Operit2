@@ -3048,6 +3048,53 @@ mod tests {
         bridge.unregisterMcpService(&id);
     }
 
+    /// Validates all config writers and preserves MCP identity and history after startup fails.
+    #[tokio::test(flavor = "current_thread")]
+    async fn mcp_failed_start_remains_configured_and_invalid_edits_are_atomic() {
+        use crate::tools::mcp_runtime::{MCPLocalServer::{MCPLocalServer, CachedToolInfo}, plugins::MCPBridge::MCPBridge};
+        let mut fixture = PipelineFixture::new();
+        let context = fixture.handler.getContext();
+        operit_store::RuntimeStorageHost::setDefaultRuntimeStorageHost(context.runtimeStorageHost.clone().unwrap());
+        operit_store::RuntimeStorageHost::setDefaultRuntimeSqliteHost(context.runtimeSqliteHost.clone().unwrap());
+        let local = MCPLocalServer::getInstance(&context);
+        let id = format!("mcp-config-{}", uuid::Uuid::new_v4());
+        let config = serde_json::json!({"mcpServers": { (id.clone()): {"url":"https://test.invalid/mcp", "type":"streamable_http"}}});
+        local.mergeConfigFromJsonWithScope(&config.to_string(), "device").unwrap();
+        let saved = local.getMCPServer(&id).unwrap();
+        assert_eq!(saved.r#type.as_deref(), Some("streamable-http"));
+        let invalid = serde_json::json!({"url":"https://test.invalid/mcp", "type":"invalid-transport"});
+        assert!(local.savePluginConfig(&id, &invalid.to_string()).unwrap_err().contains("Unsupported MCP connection type"));
+        assert_eq!(local.getMCPServer(&id).unwrap(), saved);
+        let invalidImport = serde_json::json!({"mcpServers": {"invalid-new-mcp":invalid}}).to_string();
+        assert!(local.mergeConfigFromJson(&invalidImport).is_err());
+        assert!(local.mergeConfigFromJsonWithScope(&invalidImport, "device").is_err());
+        assert!(local.getMCPServer("invalid-new-mcp").is_none());
+
+        local.recordStartSuccess(id.clone(), vec![CachedToolInfo { name:"old-tool".into(), ..Default::default() }]).unwrap();
+        let history = local.getServerStatus(&id).unwrap();
+        let manager = fixture.handler.getOrCreatePackageManager();
+        let bridge = MCPBridge::getInstance(&context);
+        for _ in 0..2 {
+            let error = fixture.handler.getToolExecutorOrActivate(&format!("{id}:old-tool")).await.unwrap_err();
+            assert_eq!(error, "HTTP host is not configured");
+            let runtime = bridge.getServiceInfo(&id).unwrap();
+            assert!(!runtime.active && !runtime.ready);
+            assert_eq!(runtime.lastError.as_deref(), Some(error.as_str()));
+            let failed = local.getServerStatus(&id).unwrap();
+            assert_eq!(failed.lastStartTime, history.lastStartTime);
+            assert_eq!(failed.cachedTools, history.cachedTools);
+            assert!(failed.errorMessage.is_some());
+            bridge.unregisterMcpService(&id);
+            MCPManager::getInstance(context.clone()).unregisterServer(&id);
+        }
+        local.recordStartSuccess(id.clone(), vec![]).unwrap();
+        let recovered = local.getServerStatus(&id).unwrap();
+        assert!(recovered.errorMessage.is_none());
+        assert_eq!(recovered.cachedTools, Some(vec![]));
+        local.setServerEnabled(&id, false).unwrap();
+        assert!(RuntimePackageManager::prepareMcpPackage(&manager, &id).await.unwrap_err().starts_with("MCP server is disabled:"));
+    }
+
     /// Discovery stays read-only, but executing any package tool requires approval in restricted AI modes.
     #[tokio::test(flavor = "current_thread")]
     async fn package_activation_is_read_only_but_package_execution_requires_write_approval() {

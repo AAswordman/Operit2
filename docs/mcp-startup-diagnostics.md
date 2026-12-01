@@ -4,6 +4,16 @@ MCP 启动顺序为注册服务、`initialize`、`notifications/initialized`、�
 `tools/list`。远程服务使用 Host 的流式 HTTP 能力；本地服务使用 Host 的托管进程能力。
 所有启动阶段共用用户设置的启动截止时间。
 
+远程传输类型统一由配置模型解析。`streamable-http` 为保存时的规范名，接受
+`streamable_http`、`streamableHttp`、`httpStream`、`http` 别名；省略或空白使用
+Streamable HTTP。非法类型在配置写入及会话替换前拒绝，等价别名不重建会话。
+
+CLI 和扩展管理页的当前状态统一读取 Bridge；磁盘上的启动时间和错误仅表示历史。
+`mcp tools` 明确返回缓存及缓存时间，不能用缓存工具数判断连接是否就绪。
+MCP 身份来自安装记录，首次启动失败或停止会话不会让已配置服务变成未知包。
+远程传输失败会清除就绪状态；下一次显式调用重新准备连接，不重放已经发送的工具调用。
+启动错误标明 `initialize`、`notifications/initialized` 或 `tools/list` 阶段。
+
 工具列表正常但调用报 `Tool not found: <server>:<tool>` 时，应检查发现后的执行器注册。
 MCP 工具的有效性由 MCP 配置的启用状态决定；普通脚本包的启用名单不包含 MCP，不能用来
 拦截 MCP 执行器注册。调用统一先异步准备连接，再复用或注册执行器；禁用的 MCP 在连接前拒绝。

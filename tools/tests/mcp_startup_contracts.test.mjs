@@ -43,7 +43,7 @@ test('imported MCP processes prepare their working directory through the host', 
   const local = source(`${base}MCPLocalServer.rs`);
   const prepare = section(local, 'pub fn preparePluginRuntimeDirectory(', 'pub fn getPluginConfig(');
   assert.match(prepare, /pluginDirectoryPath\(pluginId\)\?/);
-  assert.match(prepare, /\.fileSystemHost\s*\.makeDirectory\(&directory, true\)/);
+  assert.match(prepare, /\.filesystem\s*\.makeDirectory\(&directory, true\)/);
   assert.doesNotMatch(prepare, /std::fs|cfg\(|unwrap_or/);
 });
 
@@ -58,9 +58,9 @@ test('MCP bridge client sends each tool invocation once', () => {
 /** Keeps tool cache replacement unconditional, including empty discovery results. */
 test('empty MCP tool discovery replaces old cache', () => {
   const starter = source(`${base}plugins/MCPStarter.rs`);
-  const publish = section(starter, 'let tools = client.getTools();', 'MCPManager::getInstance');
+  const publish = section(starter, 'let tools = client.getTools();', 'Ok(())');
   assert.doesNotMatch(publish, /if !tools\.is_empty\(\)/);
-  assert.match(publish, /if let Err\(error\) = localServer\.cacheServerTools/);
+  assert.match(publish, /local\.recordStartSuccess\(pluginId\.into\(\), cachedTools\)\?/);
 });
 
 /** Ensures every initialization phase consumes the shared deadline. */

@@ -1250,6 +1250,7 @@ fn registerHttpTools(handler: &mut AIToolHandler, httpTools: StandardHttpTools) 
 }
 
 #[allow(non_snake_case)]
+/// Registers HTTP operations on the asynchronous invocation contract.
 fn registerHttpTool(
     handler: &mut AIToolHandler,
     httpTools: &StandardHttpTools,
@@ -1258,10 +1259,10 @@ fn registerHttpTool(
 ) {
     handler.registerBuiltinTool(
         name,
-        Box::new(HttpToolExecutor {
+        RegisteredToolExecutor::Asynchronous(Box::new(HttpToolExecutor {
             tools: httpTools.clone(),
             operation,
-        }),
+        })),
         ToolRegistrationVisibility::INTERNAL,
     );
 }
