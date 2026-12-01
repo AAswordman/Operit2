@@ -1,14 +1,23 @@
 // ignore_for_file: file_names
 import 'dart:async';
 import 'dart:collection';
-import 'dart:convert';
+import 'dart:ui' as ui;
 import 'package:flutter/foundation.dart';
 import 'package:fvp/fvp.dart';
 import '../bridge/ProxyCoreRuntimeBridge.dart';
 import '../link/CoreLinkProtocol.dart';
+import '../link/CoreLinkCodec.dart';
 import '../logging/ClientLogger.dart';
 import '../proxy/generated/CoreProxyClients.g.dart';
 import '../proxy/generated/CoreProxyModels.g.dart';
+
+/// Retains native cursor planes outside the video decoder and widget rebuild path.
+class DeviceSurfaceCursor {
+  /// Binds a source position to immutable color and inversion images.
+  const DeviceSurfaceCursor(this.state, this.image, this.invert);
+  final RuntimeDeviceVideoCursor state;
+  final ui.Image? image, invert;
+}
 
 /// Owns the video and manual input for one explicit target at a time.
 class DeviceSurfaceController extends ChangeNotifier {
@@ -30,6 +39,11 @@ class DeviceSurfaceController extends ChangeNotifier {
   final GeneratedServicesRuntimeDeviceSurfaceServiceCoreProxy _service;
   final FvpLiveVideo Function() _createPresenter;
   FvpLiveVideo? presenter;
+  final cursor = ValueNotifier<DeviceSurfaceCursor?>(null);
+  String cursorMode = 'embedded';
+  RuntimeDeviceVideoCursor? _sourceCursor;
+  ui.Image? _cursorImage, _cursorInvert;
+  int _cursorGeneration = 0;
   RuntimeDeviceSurfaceCapabilities? capabilities;
   int sourceWidth = 0, sourceHeight = 0;
   int maxWidth = 1600, maxFps = 30, bandwidthKbps = 4000;
@@ -45,11 +59,72 @@ class DeviceSurfaceController extends ChangeNotifier {
   StreamIterator<RuntimeDeviceVideoEvent>? _video;
   VoidCallback? _sendVideoFeedback;
   int _generation = 0;
-  StreamController<String>? _input;
+  StreamController<Uint8List>? _input;
   Future<void>? _controlCompletion;
   int _inputBatch = 0;
   final Stopwatch _motionLog = Stopwatch();
   String? _rejectedInputReason;
+
+  /// Decodes a bounded cursor plane without reading back the video texture.
+  Future<ui.Image> _cursorPlane(Uint8List bytes, int width, int height) {
+    final completion = Completer<ui.Image>();
+    ui.decodeImageFromPixels(
+      bytes,
+      width,
+      height,
+      ui.PixelFormat.rgba8888,
+      completion.complete,
+    );
+    return completion.future;
+  }
+
+  /// Keeps position events independent of shape decoding and session replacement.
+  Future<void> _updateCursor(RuntimeDeviceVideoCursor state) async {
+    _sourceCursor = state;
+    if (state.rgba.isNotEmpty) {
+      if (state.width <= 0 ||
+          state.height <= 0 ||
+          state.width > 256 ||
+          state.height > 256 ||
+          state.rgba.length != state.width * state.height * 4 ||
+          state.invert.length != state.rgba.length) {
+        throw StateError('Invalid source cursor shape');
+      }
+      final generation = ++_cursorGeneration;
+      final image = await _cursorPlane(state.rgba, state.width, state.height);
+      final inverted = await _cursorPlane(
+        state.invert,
+        state.width,
+        state.height,
+      );
+      if (_disposed || generation != _cursorGeneration) {
+        image.dispose();
+        inverted.dispose();
+        return;
+      }
+      _cursorImage?.dispose();
+      _cursorInvert?.dispose();
+      _cursorImage = image;
+      _cursorInvert = inverted;
+    }
+    if (!_disposed)
+      cursor.value = DeviceSurfaceCursor(
+        _sourceCursor!,
+        _cursorImage,
+        _cursorInvert,
+      );
+  }
+
+  /// Releases cursor images when the owning capture subscription ends.
+  void _clearCursor() {
+    ++_cursorGeneration;
+    _sourceCursor = null;
+    _cursorImage?.dispose();
+    _cursorImage = null;
+    _cursorInvert?.dispose();
+    _cursorInvert = null;
+    if (!_disposed) cursor.value = null;
+  }
 
   /// Identifies the owner and capture target consistently in input diagnostics.
   String get _inputTarget =>
@@ -198,6 +273,7 @@ class DeviceSurfaceController extends ChangeNotifier {
             );
             if (native.error != null) throw StateError(native.error!);
             if (!active()) break;
+            cursorMode = session.cursorMode;
             sourceWidth = session.sourceWidth;
             sourceHeight = session.sourceHeight;
             presenter = native;
@@ -207,6 +283,7 @@ class DeviceSurfaceController extends ChangeNotifier {
                 lastKey = false,
                 lastFps = 0,
                 lastBitrate = 0;
+            var lastProgress = native.progress;
             final updates = StreamController<RuntimeDeviceVideoFeedback>();
             feedback = updates;
 
@@ -233,12 +310,15 @@ class DeviceSurfaceController extends ChangeNotifier {
                 retired = pending.removeFirst().sequence;
               }
               final needsKey = waitingForKey || native.needsKeyFrame;
-              if (retired == lastRetired &&
+              final progress = native.progress;
+              if (progress == lastProgress &&
+                  retired == lastRetired &&
                   needsKey == lastKey &&
                   _effectiveFps == lastFps &&
                   _effectiveBitrateKbps == lastBitrate &&
                   clock.elapsedMilliseconds - lastSent < 1000)
                 return;
+              lastProgress = progress;
               lastRetired = retired;
               lastKey = needsKey;
               lastFps = _effectiveFps;
@@ -248,6 +328,12 @@ class DeviceSurfaceController extends ChangeNotifier {
                 RuntimeDeviceVideoFeedback(
                   ready: true,
                   retiredSequence: retired,
+                  decodedOutputs: native.progress.outputs,
+                  submittedOutputs: native.progress.submitted,
+                  coalescedOutputs: native.progress.coalesced,
+                  decoderResets: native.progress.resets,
+                  discardedOutputs: native.progress.dropped,
+                  decoderQueueMs: native.queuedMilliseconds,
                   requestKeyFrame: needsKey,
                   fps: lastFps,
                   bitrateKbps: lastBitrate,
@@ -257,6 +343,7 @@ class DeviceSurfaceController extends ChangeNotifier {
             updates.onListen = () => scheduleMicrotask(sendFeedback);
             updates.onResume = () => scheduleMicrotask(sendFeedback);
             _sendVideoFeedback = sendFeedback;
+            native.onProgress = sendFeedback;
             feedbackCompletion = _service
                 .submitDeviceVideoFeedback(
                   sessionId: session.sessionId,
@@ -272,7 +359,7 @@ class DeviceSurfaceController extends ChangeNotifier {
                   }
                 });
             feedbackTimer = Timer.periodic(
-              const Duration(milliseconds: 33),
+              const Duration(seconds: 1),
               (_) => sendFeedback(),
             );
             notifyListeners();
@@ -311,6 +398,9 @@ class DeviceSurfaceController extends ChangeNotifier {
                   ? 15
                   : maxFps,
             );
+            _sendVideoFeedback?.call();
+          case 'cursor':
+            await _updateCursor(event.cursor!);
           case 'failed':
             throw StateError(event.error ?? 'Device video failed');
           default:
@@ -326,6 +416,7 @@ class DeviceSurfaceController extends ChangeNotifier {
       }
     } finally {
       feedbackTimer?.cancel();
+      _clearCursor();
       _sendVideoFeedback = null;
       if (identical(_video, video)) {
         _video = null;
@@ -334,6 +425,7 @@ class DeviceSurfaceController extends ChangeNotifier {
       if (feedback != null) unawaited(feedback.close());
       if (identical(presenter, renderer)) presenter = null;
       if (renderer != null) {
+        renderer.onProgress = null;
         renderer.removeListener(_decoderChanged);
         try {
           await renderer.close();
@@ -371,8 +463,8 @@ class DeviceSurfaceController extends ChangeNotifier {
     _inputBatch = 0;
     _motionLog.reset();
     _rejectedInputReason = null;
-    late final StreamController<String> input;
-    input = StreamController<String>(
+    late final StreamController<Uint8List> input;
+    input = StreamController<Uint8List>(
       onListen: () => scheduleMicrotask(() {
         if (_disposed || !identical(_input, input)) return;
         ClientLogger.i(
@@ -479,6 +571,12 @@ class DeviceSurfaceController extends ChangeNotifier {
       unawaited(stopControl());
       return;
     }
+    if (_ordered.isNotEmpty) {
+      _inputTimer?.cancel();
+      _inputTimer = null;
+      _flush();
+      return;
+    }
     _inputTimer ??= Timer(const Duration(milliseconds: 8), () {
       _inputTimer = null;
       _flush();
@@ -521,7 +619,7 @@ class DeviceSurfaceController extends ChangeNotifier {
           ..reset()
           ..start();
       }
-      input.add(jsonEncode(events));
+      input.add(encodeCoreLink(events));
     }
   }
 
@@ -535,6 +633,8 @@ class DeviceSurfaceController extends ChangeNotifier {
     ++_generation;
     _cancelVideo();
     unawaited(stopControl());
+    _clearCursor();
+    cursor.dispose();
     super.dispose();
   }
 }

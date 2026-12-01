@@ -2,6 +2,7 @@ import 'dart:typed_data';
 
 import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/rendering.dart';
 import 'package:flutter_svg/flutter_svg.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:operit2/core/bridge/OperitRuntimeBridge.dart';
@@ -13,7 +14,6 @@ import 'package:operit2/l10n/generated/app_localizations.dart';
 import 'package:operit2/ui/features/settings/data/UsageBentoComponents.dart';
 import 'package:operit2/ui/features/settings/data/UsageQuotaCenterSection.dart';
 import 'package:operit2/ui/features/settings/data/UsageStatisticsDetailScreen.dart';
-import 'package:operit2/ui/main/MainLayoutController.dart';
 import 'package:operit2/ui/main/TopBarController.dart';
 import 'package:operit2/ui/theme/OperitTheme.dart';
 import 'package:operit_ui/operit_ui.dart';
@@ -543,7 +543,7 @@ void main() {
   testWidgets('reset dialog can target all devices in Space', (tester) async {
     final bridge = _UsageStatisticsBridge();
     await _pumpDashboard(tester, bridge: bridge, size: const Size(390, 844));
-    await tester.tap(find.byTooltip('Reset statistics'));
+    await _selectReportAction(tester, 'Reset statistics');
     await tester.pumpAndSettle();
     await tester.tap(find.text('All devices in Space'));
     await tester.pumpAndSettle();
@@ -733,51 +733,6 @@ void main() {
       await tester.tap(find.byKey(const ValueKey('quota-probe-all-button')));
       await tester.pumpAndSettle();
       expect(bridge.probeAllCount, 1);
-    },
-  );
-
-  testWidgets(
-    'keeps refresh and reset actions inline without modifying TopBarScope or rendering an AppBar',
-    (tester) async {
-      final topBarController = TopBarController();
-      addTearDown(topBarController.dispose);
-      final bridge = _UsageStatisticsBridge();
-      tester.view.devicePixelRatio = 1;
-      tester.view.physicalSize = const Size(1440, 1000);
-      addTearDown(tester.view.resetPhysicalSize);
-      addTearDown(tester.view.resetDevicePixelRatio);
-
-      await tester.pumpWidget(
-        OperitTheme(
-          initialThemePreferenceSnapshot:
-              UserPreferencesManager.defaultThemePreferenceSnapshot,
-          initialThemeIsReady: false,
-          unconfiguredChildEnabled: true,
-          hostInteractionHostsEnabled: false,
-          child: TopBarScope(
-            controller: topBarController,
-            child: MainScreenActivityScope(
-              isCurrentScreen: true,
-              child: UsageStatisticsDetailScreen(
-                clients: GeneratedCoreProxyClients(bridge),
-              ),
-            ),
-          ),
-        ),
-      );
-      await tester.pumpAndSettle();
-
-      expect(find.byType(AppBar), findsNothing);
-      expect(topBarController.actions, isNull);
-      final refreshBtn = find.byTooltip('Refresh');
-      final resetBtn = find.byTooltip('Reset statistics');
-      final analyticsTab = find.byKey(const ValueKey('usage-tab-analytics'));
-      expect(refreshBtn, findsOneWidget);
-      expect(resetBtn, findsOneWidget);
-      expect(
-        tester.getCenter(refreshBtn).dy,
-        moreOrLessEquals(tester.getCenter(analyticsTab).dy, epsilon: 8.0),
-      );
     },
   );
 }

@@ -39,6 +39,7 @@ self-contained, keep the `operit2` name, and retain their own update mechanism.
   OpenHarmony, and Windows.
 - `build_cli_<platform>.py`: CLI builds for Linux, macOS, and Windows.
 - `build_cli_current.py`: CLI build for the current host platform.
+- `build_relay.py`: standalone Windows x86_64 and static musl Linux x86_64 relay archives, using the shared release version. Run on the target host; Linux requires `rustup target add x86_64-unknown-linux-musl`. Deployment scripts, documentation and a build manifest are included; credentials are generated only when deployed.
 - `build_cli_linux_debian12.py`: glibc 2.36-compatible Linux CLI build inside a Debian 12 container (`containers/debian12/`). The image is provisioned through `podman run` + `commit`, avoiding kernel-overlayfs build-context mounts.
 - `build_local.py`: existing current-host App/CLI/ESP32 dispatcher.
 - `build_apple_release.py`: Apple release asset dispatcher.
@@ -106,6 +107,11 @@ CLI entry points call it before `cargo build`. CLI explicitly enables
 `operit-runtime/embedded-plugin-assets` to keep its bundled packages inside the
 executable. Flutter hooks also pass `--flutter-assets`, which stages the same
 prepared files in `apps/flutter/app/assets/operit/plugins/{buildin,external}`.
+Plugin compilation and archive creation run in parallel within each source group,
+using up to four workers by default. The sync script accepts
+`--jobs N` to set concurrency, including `--jobs 1` for serial execution. Each
+package installs its dependencies before building; SDK types are generated before
+the workers start, and parsing validation runs after all artifacts succeed.
 Flutter packages those files as application resources; its Rust bridge contains
 only their names, resource keys, byte lengths and SHA-256 fingerprints.
 `verify_cli_plugin_assets()` rejects a packaged CLI

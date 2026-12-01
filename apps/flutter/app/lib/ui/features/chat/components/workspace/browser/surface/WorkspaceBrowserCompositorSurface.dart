@@ -1,14 +1,13 @@
 // ignore_for_file: file_names
 
 import 'dart:async';
-import 'dart:ui' as ui;
-
+import 'package:flutter/foundation.dart';
 import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
+import 'package:operit2/core/browser/BrowserSurfaceImageController.dart';
 
 import '../WorkspaceBrowserViewStore.dart';
-import '../tabs/WorkspaceBrowserTabModels.dart';
 
 class WorkspaceBrowserCompositorSurface extends StatefulWidget {
   /// Creates a workspace view over the owner WebView composition surface.
@@ -28,14 +27,154 @@ class WorkspaceBrowserCompositorSurface extends StatefulWidget {
 }
 
 class _WorkspaceBrowserCompositorSurfaceState
-    extends State<WorkspaceBrowserCompositorSurface> {
+    extends State<WorkspaceBrowserCompositorSurface>
+    with WidgetsBindingObserver {
   final FocusNode _focusNode = FocusNode();
   Size? _reportedSize;
   double? _reportedScaleFactor;
+  ValueListenable<TickerModeData>? _visibility;
+  ValueNotifier<WorkspaceBrowserSurfaceFrame?>? _frames;
+  late final BrowserSurfaceImageController _images;
+  Timer? _heartbeat;
+  String? _viewerId;
+  int _viewerGeneration = 0, _retired = 0;
+  bool _foreground = true;
+
+  /// Creates one bounded image decoder for this mounted browser viewer.
+  @override
+  void initState() {
+    super.initState();
+    WidgetsBinding.instance.addObserver(this);
+    _images = BrowserSurfaceImageController(onRetired: _retire, onError: _fail);
+    widget.tab.addListener(_tabChanged);
+  }
+
+  /// Observes descriptors and readiness even outside browser chrome, such as web visits.
+  void _tabChanged() {
+    if (mounted) setState(() {});
+  }
+
+  /// Returns the old viewer lease before reusing this surface for another session.
+  @override
+  void didUpdateWidget(covariant WorkspaceBrowserCompositorSurface oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (!identical(widget.tab, oldWidget.tab) ||
+        !identical(widget.store, oldWidget.store)) {
+      _stopViewer(oldWidget.tab, oldWidget.store);
+      oldWidget.tab.removeListener(_tabChanged);
+      widget.tab.addListener(_tabChanged);
+      _reportedSize = null;
+      _reportedScaleFactor = null;
+    }
+  }
+
+  /// Observes retained-page visibility even when its build scope is parked.
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    final visibility = TickerMode.getValuesNotifier(context);
+    if (!identical(visibility, _visibility)) {
+      _visibility?.removeListener(_visibilityChanged);
+      _visibility = visibility;
+      visibility.addListener(_visibilityChanged);
+    }
+    scheduleMicrotask(_visibilityChanged);
+  }
+
+  /// Releases capture while the application is backgrounded.
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    _foreground =
+        state == AppLifecycleState.resumed ||
+        state == AppLifecycleState.inactive;
+    _visibilityChanged();
+  }
+
+  /// Starts a fresh viewer lease only while its pixels can be seen.
+  void _visibilityChanged() {
+    if (!mounted) return;
+    final active =
+        _foreground &&
+        (_visibility?.value.enabled ?? false) &&
+        !widget.tab.isDisposed &&
+        widget.tab.errorText == null &&
+        widget.tab.surfaceStreamReady;
+    if (active == (_viewerId != null)) return;
+    if (!active) {
+      _stopViewer(widget.tab, widget.store);
+      return;
+    }
+    final id =
+        '${widget.store.surfaceConsumerId}::${identityHashCode(this)}-${++_viewerGeneration}';
+    _viewerId = id;
+    _retired = 0;
+    _images.setActive(true);
+    _frames = widget.tab.attachSurfaceViewer(id)..addListener(_frameChanged);
+    widget.store.setSurfaceActive(widget.tab.id, id, true);
+    _heartbeat = Timer.periodic(
+      const Duration(seconds: 1),
+      (_) => _sendFeedback(),
+    );
+  }
+
+  /// Stops local work synchronously and cancels remote capture through the input stream.
+  void _stopViewer(
+    WorkspaceBrowserTabState tab,
+    WorkspaceBrowserViewStore store,
+  ) {
+    final id = _viewerId;
+    _viewerId = null;
+    _heartbeat?.cancel();
+    _heartbeat = null;
+    _images.setActive(false);
+    if (id == null) return;
+    if (!tab.isDisposed) {
+      _frames?.removeListener(_frameChanged);
+      tab.detachSurfaceViewer(id);
+      store.setSurfaceActive(tab.id, id, false);
+    }
+    _frames = null;
+  }
+
+  /// Sends only compressed JPEG to the single active decoder.
+  void _frameChanged() {
+    final frame = _frames?.value;
+    if (frame == null) return;
+    if (frame.codec != 'image/jpeg') {
+      _fail(StateError('Unexpected browser compositor codec: ${frame.codec}'));
+      return;
+    }
+    _images.offer(frame.data, frame.sequence);
+  }
+
+  /// Releases the complete prefix including superseded pending images.
+  void _retire(int sequence) {
+    _retired = sequence;
+    _sendFeedback();
+  }
+
+  /// Renews the static-page lease without claiming physical display completion.
+  void _sendFeedback() {
+    final id = _viewerId;
+    if (id != null && !widget.tab.isDisposed) {
+      widget.store.retireSurfaceFrame(widget.tab.id, id, _retired);
+    }
+  }
+
+  /// Surfaces decode errors and stops the failed source without automatic substitution.
+  void _fail(Object error) {
+    _stopViewer(widget.tab, widget.store);
+    if (!widget.tab.isDisposed) widget.tab.update(errorText: '$error');
+  }
 
   /// Releases local resources when the widget is destroyed.
   @override
   void dispose() {
+    _stopViewer(widget.tab, widget.store);
+    widget.tab.removeListener(_tabChanged);
+    _visibility?.removeListener(_visibilityChanged);
+    WidgetsBinding.instance.removeObserver(this);
+    _images.dispose();
     _focusNode.dispose();
     super.dispose();
   }
@@ -43,6 +182,7 @@ class _WorkspaceBrowserCompositorSurfaceState
   /// Builds the shared texture and forwards pointer input to the owner.
   @override
   Widget build(BuildContext context) {
+    scheduleMicrotask(_visibilityChanged);
     final errorText = widget.tab.errorText;
     if (errorText != null) {
       return Center(
@@ -93,11 +233,16 @@ class _WorkspaceBrowserCompositorSurfaceState
         if (streamId == null || streamId.isEmpty) {
           throw StateError('Invalid encoded browser surface descriptor');
         }
-        final frame = widget.tab.surfaceFrame;
-        if (frame == null) {
-          return const ColoredBox(color: Colors.black);
-        }
-        return _RawBrowserSurfaceFrame(frame: frame);
+        return ListenableBuilder(
+          listenable: _images,
+          builder: (context, _) => _images.image == null
+              ? const ColoredBox(color: Colors.black)
+              : RawImage(
+                  image: _images.image,
+                  fit: BoxFit.fill,
+                  filterQuality: FilterQuality.none,
+                ),
+        );
       default:
         throw StateError('Invalid browser surface transport');
     }
@@ -295,87 +440,4 @@ class _WorkspaceBrowserCompositorSurfaceState
         LogicalKeyboardKey.arrowDown: 0x28,
         LogicalKeyboardKey.delete: 0x2e,
       };
-}
-
-class _RawBrowserSurfaceFrame extends StatefulWidget {
-  /// Creates a widget that paints a raw browser compositor frame.
-  const _RawBrowserSurfaceFrame({required this.frame});
-
-  final WorkspaceBrowserSurfaceFrame frame;
-
-  /// Creates the raw frame painter state.
-  @override
-  State<_RawBrowserSurfaceFrame> createState() =>
-      _RawBrowserSurfaceFrameState();
-}
-
-class _RawBrowserSurfaceFrameState extends State<_RawBrowserSurfaceFrame> {
-  ui.Image? _image;
-  WorkspaceBrowserSurfaceFrame? _decodedFrame;
-
-  /// Decodes the first raw frame after mount.
-  @override
-  void initState() {
-    super.initState();
-    _decodeFrame();
-  }
-
-  /// Decodes a replacement raw frame when Link delivers a new one.
-  @override
-  void didUpdateWidget(_RawBrowserSurfaceFrame oldWidget) {
-    super.didUpdateWidget(oldWidget);
-    if (!identical(widget.frame, oldWidget.frame)) {
-      _decodeFrame();
-    }
-  }
-
-  /// Releases decoded image resources.
-  @override
-  void dispose() {
-    _image?.dispose();
-    super.dispose();
-  }
-
-  /// Builds the decoded image surface.
-  @override
-  Widget build(BuildContext context) {
-    final image = _image;
-    if (image == null) {
-      return const ColoredBox(color: Colors.black);
-    }
-    return RawImage(
-      image: image,
-      fit: BoxFit.fill,
-      filterQuality: FilterQuality.none,
-    );
-  }
-
-  /// Decodes one raw BGRA frame into a Flutter image.
-  void _decodeFrame() {
-    final frame = widget.frame;
-    if (frame.codec != 'raw/bgra') {
-      throw StateError('Invalid browser surface frame codec');
-    }
-    if (frame.width <= 0 || frame.height <= 0) {
-      throw StateError('Invalid browser surface frame dimensions');
-    }
-    _decodedFrame = frame;
-    ui.decodeImageFromPixels(
-      frame.data,
-      frame.width,
-      frame.height,
-      ui.PixelFormat.bgra8888,
-      (ui.Image image) {
-        if (!mounted || !identical(_decodedFrame, frame)) {
-          image.dispose();
-          return;
-        }
-        final oldImage = _image;
-        setState(() {
-          _image = image;
-        });
-        oldImage?.dispose();
-      },
-    );
-  }
 }

@@ -27,10 +27,11 @@ class _BrowserLiveVideo extends FvpLiveVideo {
   web.CanvasRenderingContext2D? _drawing;
   String? _error, _profile;
   bool _closed = false;
-  int _lastSubmitted = 0;
+  final Stopwatch _clock = Stopwatch()..start();
+  int _outputs = 0, _resets = 0, _dropped = 0;
   bool _needsKey = true;
   int _accepted = 0, _retired = 0;
-  final _pending = Queue<({int ticket, int pts})>();
+  final _pending = Queue<({int ticket, int pts, int arrived})>();
   @override
   int? get textureId => null;
   @override
@@ -61,11 +62,13 @@ class _BrowserLiveVideo extends FvpLiveVideo {
       output: ((web.VideoFrame frame) {
         try {
           if (!_closed) {
+            ++_outputs;
             _drawing!.drawImage(frame, 0, 0, canvas.width, canvas.height);
             while (
                 _pending.isNotEmpty && _pending.first.pts <= frame.timestamp) {
               _retired = _pending.removeFirst().ticket;
             }
+            onProgress?.call();
           }
         } finally {
           frame.close();
@@ -105,10 +108,11 @@ class _BrowserLiveVideo extends FvpLiveVideo {
     final native = _native;
     if (_closed || native == null)
       throw StateError('Video presenter is closed');
-    if (native.decodeQueueSize >= 8 || queuedMilliseconds > 32) reset();
+    if (_pending.length >= 8 || queuedMilliseconds > 250) reset();
     final ticket = ++_accepted;
     if (_needsKey && !keyFrame) {
       _retired = ticket;
+      onProgress?.call();
       return;
     }
     if (_profile == null) {
@@ -123,8 +127,8 @@ class _BrowserLiveVideo extends FvpLiveVideo {
           optimizeForLatency: true));
     }
     _needsKey = false;
-    _lastSubmitted = ptsUs;
-    _pending.add((ticket: ticket, pts: ptsUs));
+    _pending
+        .add((ticket: ticket, pts: ptsUs, arrived: _clock.elapsedMilliseconds));
     native.decode(web.EncodedVideoChunk(web.EncodedVideoChunkInit(
         type: keyFrame ? 'key' : 'delta', timestamp: ptsUs, data: bytes.toJS)));
   }
@@ -134,11 +138,13 @@ class _BrowserLiveVideo extends FvpLiveVideo {
   void reset() {
     if (_closed) return;
     _native?.reset();
+    ++_resets;
+    _dropped += _pending.length;
     _pending.clear();
     _retired = _accepted;
     _profile = null;
     _needsKey = true;
-    _lastSubmitted = 0;
+    onProgress?.call();
   }
 
   /// Exposes browser overload recovery to the remote feedback loop.
@@ -149,7 +155,16 @@ class _BrowserLiveVideo extends FvpLiveVideo {
   @override
   int get queuedMilliseconds => _pending.isEmpty
       ? 0
-      : ((_lastSubmitted - _pending.first.pts) ~/ 1000).clamp(0, 60000);
+      : (_clock.elapsedMilliseconds - _pending.first.arrived).clamp(0, 60000);
+
+  /// Reports output progress separately from explicit prediction-chain discards.
+  @override
+  ({int outputs, int resets, int dropped, int outstanding, int submitted, int coalesced}) get progress => (
+        outputs: _outputs,
+        resets: _resets,
+        dropped: _dropped,
+        outstanding: _pending.length, submitted: _outputs, coalesced: 0
+      );
 
   /// Reports actual browser output or explicit decoder discards as cumulative input retirement.
   @override
@@ -165,6 +180,7 @@ class _BrowserLiveVideo extends FvpLiveVideo {
   Future<void> close() async {
     if (_closed) return;
     _closed = true;
+    onProgress = null;
     if (_native != null && _native!.state != 'closed') _native!.close();
     _native = null;
     _surfaces.remove(_id);

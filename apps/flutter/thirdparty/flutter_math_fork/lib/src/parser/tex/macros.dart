@@ -55,11 +55,15 @@ class MacroExpansion {
     required this.tokens,
     required this.numArgs,
     this.argDelimiters,
+    this.defaultArgument,
     this.unexpandable = false,
   });
   final List<Token> tokens;
   final int numArgs;
   final List<List<String>>? argDelimiters;
+
+  /// Reversed tokens used when an optional first argument is omitted.
+  final List<Token>? defaultArgument;
 
   final bool unexpandable;
 
@@ -113,12 +117,18 @@ const digitToNumber = {
 };
 
 // ignore: avoid_positional_boolean_parameters
+/// Defines a LaTeX command, including its optional first argument and scope.
 String newcommand(MacroContext context, bool existsOK, bool nonexistsOK) {
+  context.consumeSpaces();
+  if (context.future().text == '*') context.popToken();
   var arg = context.consumeArgs(1)[0];
   if (arg.length != 1) {
     throw ParseException("\\newcommand's first argument must be a macro name");
   }
   final name = arg[0].text;
+  if (!name.startsWith('\\') || name.length < 2) {
+    throw ParseException('Expected a control sequence in \\newcommand');
+  }
 
   final exists = context.isDefined(name);
   if (exists && !existsOK) {
@@ -131,6 +141,7 @@ String newcommand(MacroContext context, bool existsOK, bool nonexistsOK) {
   }
 
   var numArgs = 0;
+  List<Token>? defaultArgument;
   arg = context.consumeArgs(1)[0];
   if (arg.length == 1 && arg[0].text == "[") {
     var argText = '';
@@ -140,27 +151,82 @@ String newcommand(MacroContext context, bool existsOK, bool nonexistsOK) {
       argText += token.text;
       token = context.expandNextToken();
     }
-    if (!RegExp(r'^\s*[0-9]+\s*$').hasMatch(argText)) {
+    if (!RegExp(r'^\s*[0-9]\s*$').hasMatch(argText) || token.text != ']') {
       throw ParseException('Invalid number of arguments: $argText');
     }
     numArgs = int.parse(argText);
+    context.consumeSpaces();
+    if (context.future().text == '[') {
+      if (numArgs == 0) {
+        throw ParseException(
+            'Optional argument requires at least one parameter');
+      }
+      defaultArgument = consumeOptionalMacroArgument(context);
+    }
     arg = context.consumeArgs(1)[0];
   }
 
+  _validateMacroParameters(arg, numArgs);
+  if (exists && existsOK && nonexistsOK) return '';
   // Final arg is the expansion of the macro
   context.macros.set(
       name,
       MacroDefinition.fromMacroExpansion(MacroExpansion(
         tokens: arg,
         numArgs: numArgs,
+        defaultArgument: defaultArgument,
       )));
   return '';
 }
 
-MacroExpansion _globalDefinition(MacroContext context) {
+/// Reads a bracket argument while respecting nested brace groups.
+List<Token> consumeOptionalMacroArgument(MacroContext context) {
+  final opening = context.popToken();
+  if (opening.text != '[') {
+    throw ParseException('Expected optional macro argument', opening);
+  }
+  final tokens = <Token>[];
+  var depth = 0;
+  while (true) {
+    final token = context.popToken();
+    if (token.text == 'EOF') {
+      throw ParseException('End of input in optional macro argument', opening);
+    }
+    if (token.text == ']' && depth == 0) return tokens.reversed.toList();
+    if (token.text == '{') depth++;
+    if (token.text == '}') {
+      if (depth == 0)
+        throw ParseException('Unexpected end of optional argument', token);
+      depth--;
+    }
+    tokens.add(token);
+  }
+}
+
+/// Rejects invalid placeholders before an invocation can index its arguments.
+void _validateMacroParameters(List<Token> body, int numArgs) {
+  for (var index = body.length - 1; index >= 0; index--) {
+    if (body[index].text != '#') continue;
+    if (index == 0) {
+      throw ParseException(
+          'Incomplete placeholder at end of macro body', body[index]);
+    }
+    final parameter = body[--index];
+    if (parameter.text != '#') {
+      final number = digitToNumber[parameter.text];
+      if (number == null || number < 1 || number > numArgs) {
+        throw ParseException('Not a valid argument number', parameter);
+      }
+    }
+  }
+}
+
+/// Parses local or global TeX definitions with delimited parameters.
+MacroExpansion _definition(MacroContext context, {required bool global}) {
+  final command = global ? r'\gdef' : r'\def';
   final name = context.popToken();
   if (!name.text.startsWith('\\') || name.text.length < 2) {
-    throw ParseException(r'Expected a control sequence after \gdef', name);
+    throw ParseException('Expected a control sequence after $command', name);
   }
 
   final delimiters = <List<String>>[[]];
@@ -168,7 +234,7 @@ MacroExpansion _globalDefinition(MacroContext context) {
   while (context.future().text != '{') {
     final token = context.popToken();
     if (token.text == 'EOF' || token.text == '}') {
-      throw ParseException(r'Expected a macro body for \gdef', token);
+      throw ParseException('Expected a macro body for $command', token);
     }
     if (token.text == '#') {
       final parameter = context.future();
@@ -190,22 +256,7 @@ MacroExpansion _globalDefinition(MacroContext context) {
 
   final body = context.consumeArgs(1).single;
   final numArgs = delimiters.length - 1;
-  for (var index = body.length - 1; index >= 0; index--) {
-    if (body[index].text != '#') {
-      continue;
-    }
-    if (index == 0) {
-      throw ParseException(
-          'Incomplete placeholder at end of macro body', body[index]);
-    }
-    final parameter = body[--index];
-    if (parameter.text != '#') {
-      final number = digitToNumber[parameter.text];
-      if (number == null || number < 1 || number > numArgs) {
-        throw ParseException('Not a valid argument number', parameter);
-      }
-    }
-  }
+  _validateMacroParameters(body, numArgs);
 
   context.macros.set(
     name.text,
@@ -214,7 +265,7 @@ MacroExpansion _globalDefinition(MacroContext context) {
       numArgs: numArgs,
       argDelimiters: delimiters,
     )),
-    global: true,
+    global: global,
   );
   return const MacroExpansion(tokens: [], numArgs: 0);
 }
@@ -298,7 +349,10 @@ const dotsByToken = {
 /// defineMacro\([\s\n]*"([^"]*)", -> '$1':
 
 final Map<String, MacroDefinition> builtinMacros = {
-  '\\gdef': MacroDefinition(_globalDefinition, unexpandable: true),
+  '\\gdef': MacroDefinition((context) => _definition(context, global: true),
+      unexpandable: true),
+  '\\def': MacroDefinition((context) => _definition(context, global: false),
+      unexpandable: true),
   '\\noexpand': MacroDefinition((context) {
     // The expansion is the token itself; but that token is interpreted
     // as if its meaning were ‘\relax’ if it is a control sequence that
@@ -417,7 +471,7 @@ final Map<String, MacroDefinition> builtinMacros = {
 
 // \newcommand{\macro}[args]{definition}
 // \renewcommand{\macro}[args]{definition}
-// TODO: Optional arguments: \newcommand{\macro}[args][default]{definition}
+// An optional first argument uses [args][default] before the definition.
 
   '\\newcommand': MacroDefinition.fromCtxString(
       (context) => newcommand(context, false, true)),
@@ -482,12 +536,6 @@ final Map<String, MacroDefinition> builtinMacros = {
 // The KaTeX fonts do not contain U+00B7. Instead, \cdotp displays
 // the dot at U+22C5 and gives it punct spacing.
   '\u00b7': MacroDefinition.fromString("\\cdotp"),
-
-  // wont support
-  // \llap and \rlap render their contents in text mode
-  // '\\llap': MacroDefinition.fromString("\\mathllap{\\textrm{#1}}"),
-  // '\\rlap': MacroDefinition.fromString("\\mathrlap{\\textrm{#1}}"),
-  // '\\clap': MacroDefinition.fromString("\\mathclap{\\textrm{#1}}"),
 
 // \not is defined by base/fontmath.ltx via
 // \DeclareMathSymbol{\not}{\mathrel}{symbols}{"36}
@@ -639,8 +687,8 @@ final Map<String, MacroDefinition> builtinMacros = {
 // \def\>{\mskip\medmuskip}
 // \renewcommand{\:}{\tmspace+\medmuskip{.2222em}}
   '\\>': MacroDefinition.fromString("\\mskip{4mu plus 2mu minus 4mu}"),
-  '\\:': MacroDefinition.fromString(
-      "\\tmspace+{4mu plus 2mu minus 4mu}{.2222em}"),
+  '\\:':
+      MacroDefinition.fromString("\\tmspace+{4mu plus 2mu minus 4mu}{.2222em}"),
 // \let\medspace\:
   '\\medspace': MacroDefinition.fromString("\\:"),
 // \renewcommand{\;}{\tmspace+\thickmuskip{.2777em}}
@@ -669,7 +717,7 @@ final Map<String, MacroDefinition> builtinMacros = {
   '\\qquad': MacroDefinition.fromString("\\hskip2em\\relax"),
 
 // \tag@in@display form of \tag
-// TODO tag
+// The parser lays out the stored explicit tag beside the formula.
   '\\tag': MacroDefinition.fromString("\\@ifstar\\tag@literal\\tag@paren"),
   '\\tag@paren': MacroDefinition.fromString("\\tag@literal{({#1})}"),
   '\\tag@literal': MacroDefinition.fromCtxString((context) {
@@ -741,7 +789,10 @@ final Map<String, MacroDefinition> builtinMacros = {
 // \def\@hspace#1{\hskip  #1\relax}
 // \def\@hspacer#1{\vrule \@width\z@\nobreak
 //                 \hskip #1\hskip \z@skip}
-  '\\hspace': MacroDefinition.fromString("\\hskip #1\\relax"),
+  '\\hspace': MacroDefinition.fromString("\\@ifstar\\@hspace\\@hspace"),
+  '\\@hspace': MacroDefinition.fromString("\\hskip #1\\relax"),
+  '\\strut': MacroDefinition.fromString("\\rule[-.3em]{0em}{1.2em}"),
+  '\\mathstrut': MacroDefinition.fromString("\\vphantom{(}"),
 
 //////////////////////////////////////////////////////////////////////
 // mathtools.sty migrated to extra_symbols

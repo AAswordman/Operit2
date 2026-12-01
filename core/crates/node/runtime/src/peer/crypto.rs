@@ -324,19 +324,21 @@ impl Channel {
     /// Sends one complete logical message through the shared ordered writer.
     pub async fn send(&self, message: PeerMessage) -> Result<(), CoreLinkError> { self.sendBatch(vec![message]).await }
 
-    /// Holds the authenticated writer for an entire burst so other operations cannot interleave it.
+    /// Yields writer ownership between complete messages while preserving fragment and nonce order.
     pub async fn sendBatch(&self, messages: Vec<PeerMessage>) -> Result<(), CoreLinkError> {
-        let mut writer = self.send.lock().await;
         for message in messages {
             let bytes = encodeLink(message).map_err(|e| error(e.to_string()))?;
+            let mut writer = self.send.lock().await;
             self.sendEncoded(&mut writer, bytes).await?;
         }
         Ok(())
     }
-    /// Preserves the same nonce order and indivisible burst for prepared replies.
+    /// Allows other logical streams to run between complete prepared replies.
     pub(super) async fn sendEncodedBatch(&self, messages: Vec<Vec<u8>>) -> Result<(), CoreLinkError> {
-        let mut writer = self.send.lock().await;
-        for bytes in messages { self.sendEncoded(&mut writer, bytes).await?; }
+        for bytes in messages {
+            let mut writer = self.send.lock().await;
+            self.sendEncoded(&mut writer, bytes).await?;
+        }
         Ok(())
     }
     /// Splits one logical message under the existing ordered writer; every header is authenticated.

@@ -1,5 +1,4 @@
 import 'dart:async';
-import 'dart:convert';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/gestures.dart';
@@ -11,12 +10,89 @@ import 'package:operit2/core/link/CoreLinkCodec.dart';
 import 'package:operit2/core/link/CoreLinkProtocol.dart';
 import 'package:operit2/core/logging/ClientLogger.dart';
 import 'package:operit2/core/proxy/generated/CoreProxyClients.g.dart';
+import 'package:operit2/core/proxy/generated/CoreProxyModels.g.dart';
 import 'package:operit2/ui/features/chat/components/workspace/device/DeviceSurfaceGeometry.dart';
 import 'package:operit2/ui/features/chat/components/workspace/device/WorkspaceDeviceSurfaceContent.dart';
 
 /// Verifies the coordinate and connection invariants that prevent cross-window input mistakes.
 void main() {
   setUpAll(ClientLogger.initialize);
+  test('owner video codec preserves binary data without text expansion', () {
+    final bytes = Uint8List.fromList([0, 0, 0, 1, 10, 13, 255, 26]);
+    final response = RuntimeHostInteractionSystemVideoReadResponse(data: bytes);
+    final encoded = encodeCoreLink(response.toJson());
+    final decoded = decodeCoreLink(
+      encoded,
+      decode: RuntimeHostInteractionSystemVideoReadResponse.fromMessagePack,
+    );
+    expect(decoded.data, bytes);
+    expect((decodeCoreLink(encoded) as Map)['data'], isA<Uint8List>());
+  });
+
+  testWidgets(
+    'source cursor updates without taking control or rebuilding video',
+    (tester) async {
+      final bridge = _VideoBridge();
+      final renderer = _Presenter();
+      final controller = DeviceSurfaceController(
+        nodeId: 'device-b',
+        windowId: null,
+        clients: GeneratedCoreProxyClients(bridge),
+        createPresenter: () => renderer,
+      );
+      controller.setActive(true);
+      await tester.pump();
+      var rebuilds = 0;
+      controller.addListener(() => rebuilds++);
+      final shape = <String, Object?>{
+        'revision': 1,
+        'x': 10,
+        'y': 20,
+        'width': 1,
+        'height': 1,
+        'hotspotX': 0,
+        'hotspotY': 0,
+        'visible': true,
+        'rgba': Uint8List.fromList([255, 0, 0, 255]),
+        'invert': Uint8List(4),
+      };
+      bridge.streams.last.add(
+        videoEvent(bridge.watches.last, 'cursor', cursor: shape),
+      );
+      await tester.pump();
+      for (var i = 0; i < 100 && controller.cursor.value?.image == null; i++) {
+        await tester.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 5)));
+        await tester.pump();
+      }
+      expect(controller.error, isNull);
+      expect(controller.cursor.value?.image?.width, 1);
+      final image = controller.cursor.value!.image;
+      bridge.streams.last.add(
+        videoEvent(
+          bridge.watches.last,
+          'cursor',
+          cursor: {
+            ...shape,
+            'x': 30,
+            'visible': false,
+            'rgba': Uint8List(0),
+            'invert': Uint8List(0),
+          },
+        ),
+      );
+      await tester.pump();
+      expect(controller.cursor.value!.state.x, 30);
+      expect(controller.cursor.value!.state.visible, isFalse);
+      expect(controller.cursor.value!.image, same(image));
+      expect(rebuilds, 0);
+      expect(bridge.pushRequest, isNull);
+      expect(renderer.timestamps, isEmpty);
+      controller.setActive(false);
+      await tester.pump();
+      expect(controller.cursor.value, isNull);
+      controller.dispose();
+    },
+  );
   for (final trackpad in [false, true]) {
     testWidgets(
       'parallel fingers scroll without moving or rebuilding video in trackpad=$trackpad',
@@ -79,7 +155,7 @@ void main() {
         await second.up();
         await tester.pump(const Duration(milliseconds: 16));
         final events = bridge.sink.items
-            .expand((item) => jsonDecode(item as String) as List)
+            .expand((item) => decodeCoreLink(item as Uint8List) as List)
             .toList();
         expect(events, isNotEmpty);
         expect(events.every((event) => event['type'] == 'scroll'), isTrue);
@@ -150,7 +226,7 @@ void main() {
       await finger.moveBy(const Offset(1, 0));
       await tester.pump(const Duration(milliseconds: 10));
       final move =
-          (jsonDecode(bridge.sink.items.single as String) as List).single
+          (decodeCoreLink(bridge.sink.items.single as Uint8List) as List).single
               as Map;
       expect(move['phase'], 'move');
       expect(move['x'], closeTo(960 + 1920 / rect.width, .001));
@@ -163,7 +239,8 @@ void main() {
       await finger.moveBy(const Offset(1, 0));
       await tester.pump(const Duration(milliseconds: 10));
       final resumed =
-          (jsonDecode(bridge.sink.items.last as String) as List).single as Map;
+          (decodeCoreLink(bridge.sink.items.last as Uint8List) as List).single
+              as Map;
       expect(resumed['x'], closeTo(960 + 3840 / rect.width, .001));
       await finger.up();
       await tester.pumpAndSettle();
@@ -252,7 +329,7 @@ void main() {
       await tester.testTextInput.receiveAction(TextInputAction.newline);
       await tester.pump(const Duration(milliseconds: 10));
       final events = bridge.sink.items
-          .expand((item) => jsonDecode(item as String) as List)
+          .expand((item) => decodeCoreLink(item as Uint8List) as List)
           .toList();
       expect(
         events.where((event) => event['type'] == 'text').single['text'],
@@ -294,7 +371,7 @@ void main() {
       await tester.tap(find.text('返回'));
       await tester.pump(const Duration(milliseconds: 10));
       final actions = bridge.sink.items
-          .expand((item) => jsonDecode(item as String) as List)
+          .expand((item) => decodeCoreLink(item as Uint8List) as List)
           .where((event) => event['type'] == 'action')
           .toList();
       expect(actions, hasLength(2));
@@ -366,23 +443,35 @@ void main() {
       await tester.tapAt(const Offset(240, 50));
       await tester.tapAt(start);
       await tester.pump(const Duration(milliseconds: 10));
-      final tap = jsonDecode(bridge.sink.items.single as String) as List;
+      final tap = bridge.sink.items
+          .expand((item) => decodeCoreLink(item as Uint8List) as List)
+          .toList();
       expect(tap.map((event) => event['phase']), ['down', 'up']);
       final drag = await tester.startGesture(start);
       await tester.pump(const Duration(milliseconds: 600));
       await drag.moveBy(const Offset(50, 0));
       await drag.moveBy(const Offset(20, 0));
       await tester.pump(const Duration(milliseconds: 10));
-      final moves = jsonDecode(bridge.sink.items.last as String) as List;
-      expect(moves.map((event) => event['phase']), ['down', 'move']);
-      expect(moves.first['x'], tap.first['x']);
-      expect(moves.last['x'], greaterThan(moves.first['x'] as num));
+      final moves = decodeCoreLink(bridge.sink.items.last as Uint8List) as List;
+      expect(moves.map((event) => event['phase']), ['move']);
+      final down =
+          (decodeCoreLink(bridge.sink.items[2] as Uint8List) as List).single;
+      expect(down['phase'], 'down');
+      expect(down['x'], tap.first['x']);
+      expect(moves.last['x'], greaterThan(down['x'] as num));
 
       await drag.up();
       await tester.pump(const Duration(milliseconds: 10));
-      final released = jsonDecode(bridge.sink.items.last as String) as List;
+      final released =
+          decodeCoreLink(bridge.sink.items.last as Uint8List) as List;
       expect(released.map((event) => event['phase']), ['up']);
-      expect(bridge.sink.items, hasLength(3));
+      final dragPhases = bridge.sink.items
+          .expand((item) => decodeCoreLink(item as Uint8List) as List)
+          .map((event) => event['phase']).toList();
+      expect(dragPhases.take(3), ['down', 'up', 'down']);
+      expect(dragPhases.sublist(3, dragPhases.length - 1), everyElement('move'));
+      expect(dragPhases.last, 'up');
+      final beforeLocalGestures = bridge.sink.items.length;
 
       final beforePinch = tester.getRect(video);
       const focal = Offset(300, 300);
@@ -416,7 +505,7 @@ void main() {
       expect(afterPan.topLeft - beforePan.topLeft, const Offset(40, 20));
       await left.up();
       await tester.pump(const Duration(milliseconds: 10));
-      expect(bridge.sink.items, hasLength(3));
+      expect(bridge.sink.items, hasLength(beforeLocalGestures));
 
       await tester.tap(find.byTooltip('远控操作（控制中）'));
       await tester.pumpAndSettle();
@@ -665,7 +754,7 @@ void main() {
     controller.setInteractive(false);
     controller.send({'type': 'key', 'usage': 5, 'down': true});
     await tester.pump(const Duration(milliseconds: 10));
-    expect(jsonDecode(bridge.sink.items.single as String), [
+    expect(decodeCoreLink(bridge.sink.items.single as Uint8List), [
       {'type': 'release'},
     ]);
     expect(controller.presenter, isNotNull);
@@ -780,6 +869,7 @@ void main() {
             'sessionId': 'video-1',
             'codec': 'h264',
             'encoder': 'test-hardware',
+            'cursorMode': 'embedded',
             'width': 1280,
             'height': 720,
             'sourceWidth': 1920,
@@ -827,7 +917,8 @@ void main() {
       await tester.pump();
       controller.send({'type': 'key', 'usage': 5, 'down': true});
       await tester.pump(const Duration(milliseconds: 10));
-      final events = jsonDecode(bridge.sink.items.single as String) as List;
+      final events =
+          decodeCoreLink(bridge.sink.items.single as Uint8List) as List;
       expect(events.single['usage'], 5);
       controller.setActive(false);
       await tester.pump();
@@ -869,7 +960,10 @@ void main() {
       controller.send({'type': 'key', 'usage': 224, 'down': true});
       controller.send({'type': 'key', 'usage': 224, 'down': false});
       await tester.pump(const Duration(milliseconds: 10));
-      final batch = jsonDecode(bridge.sink.items.single as String) as List;
+      final batch = bridge.sink.items
+          .expand((item) => decodeCoreLink(item as Uint8List) as List)
+          .toList();
+      expect(bridge.sink.items, hasLength(3));
       expect(batch.map((e) => e['type']), ['pointer', 'pointer', 'key', 'key']);
       expect(batch.first['x'], 50);
       expect((bridge.pushRequest!.args as Map)['targetNodeId'], 'device-b');
@@ -894,8 +988,24 @@ class _Presenter extends FvpLiveVideo {
   bool closed = false;
   int resets = 0;
   int builds = 0;
-  bool requireKey = false;
-  bool failed = false;
+  bool _requireKey = false;
+  bool get requireKey => _requireKey;
+
+  /// Publishes key-frame recovery changes through the production progress contract.
+  set requireKey(bool value) {
+    _requireKey = value;
+    onProgress?.call();
+  }
+
+  bool _failed = false;
+  bool get failed => _failed;
+
+  /// Signals native failure through the progress event instead of a polling timer.
+  set failed(bool value) {
+    _failed = value;
+    onProgress?.call();
+  }
+
   @override
   String? get decoder => 'test-hardware';
   @override
@@ -904,7 +1014,15 @@ class _Presenter extends FvpLiveVideo {
   int? get textureId => 1;
   @override
   int get queuedMilliseconds => 0;
-  int? consumed;
+  int? _consumed;
+  int? get consumed => _consumed;
+
+  /// Publishes asynchronous decoder retirement without waiting for the lease heartbeat.
+  set consumed(int? value) {
+    _consumed = value;
+    onProgress?.call();
+  }
+
   @override
   int get retiredPackets {
     if (failed) throw StateError('test hardware failure');
@@ -988,6 +1106,7 @@ CoreEvent videoEvent(
   Map<String, Object?>? packet,
   int epoch = 0,
   Map<String, Object?>? session,
+  Map<String, Object?>? cursor,
 }) => CoreEvent.raw(
   requestId: request.requestId,
   target: request.target,
@@ -1001,6 +1120,7 @@ CoreEvent videoEvent(
                 'sessionId': 'video-1',
                 'codec': 'h264',
                 'encoder': 'test-hardware',
+                'cursorMode': 'embedded',
                 'width': 1280,
                 'height': 720,
                 'sourceWidth': 1920,
@@ -1009,6 +1129,7 @@ CoreEvent videoEvent(
         : null,
     'feedbackToken': kind == 'opened' ? 'viewer-token' : null,
     'packet': packet,
+    'cursor': cursor,
     'sourceWidth': 1920,
     'sourceHeight': 1080,
     'epoch': epoch,

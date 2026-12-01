@@ -738,7 +738,7 @@ class _DeviceSurfaceViewerState extends State<_DeviceSurfaceViewer>
                   onChanged: (v) =>
                       update(() => controller.maxWidth = v.round()),
                 ),
-                Text('带宽预算 ${controller.bandwidthKbps} kbps'),
+                Text('码率上限 ${controller.bandwidthKbps} kbps'),
                 Slider(
                   value: controller.bandwidthKbps.toDouble(),
                   min: 500,
@@ -748,7 +748,7 @@ class _DeviceSurfaceViewerState extends State<_DeviceSurfaceViewer>
                       update(() => controller.bandwidthKbps = v.round()),
                 ),
                 const Text(
-                  '实际帧率受设备采集能力、网络和画面大小影响。',
+                  '码率随传输拥塞自动调整，最高不超过此上限。实际帧率受设备采集能力、网络和画面大小影响。',
                   style: TextStyle(fontSize: 12),
                 ),
               ],
@@ -972,13 +972,14 @@ class _DeviceSurfaceViewerState extends State<_DeviceSurfaceViewer>
     }
   }
 
-  /// Places remote content above a compact bar of frequently used controls.
+  /// Overlays frequent controls on the bottom of the remote picture.
   @override
   Widget build(BuildContext context) {
-    final content = Column(
+    final content = Stack(
+      fit: StackFit.expand,
       children: [
-        Expanded(child: _buildPicture()),
-        _buildControls(),
+        _buildPicture(),
+        Positioned(left: 0, right: 0, bottom: 0, child: _buildControls()),
       ],
     );
     if (widget.onOpenPage != null) {
@@ -1019,7 +1020,7 @@ class _DeviceSurfaceViewerState extends State<_DeviceSurfaceViewer>
               controller.connectingControl ||
               (controller.presenter != null && controller.error == null));
       return Material(
-        color: theme.colorScheme.surface,
+        color: theme.colorScheme.surface.withValues(alpha: 0.75),
         child: SafeArea(
           top: false,
           child: Padding(
@@ -1266,9 +1267,17 @@ class _DeviceSurfaceViewerState extends State<_DeviceSurfaceViewer>
                             child: CustomPaint(
                               key: const ValueKey('device-pointer-overlay'),
                               painter: _DeviceFramePainter(
-                                changes: _viewChanges,
+                                changes: Listenable.merge([
+                                  _viewChanges,
+                                  controller.cursor,
+                                ]),
                                 geometry: () => _geometry,
-                                cursor: () => _trackpad ? _cursor : null,
+                                remoteCursor: () => controller.cursor.value,
+                                cursor: () =>
+                                    _trackpad &&
+                                        controller.cursorMode != 'separate'
+                                    ? _cursor
+                                    : null,
                               ),
                             ),
                           ),
@@ -1349,11 +1358,14 @@ class _DeviceFramePainter extends CustomPainter {
     required Listenable changes,
     required DeviceSurfaceGeometry? Function() geometry,
     required Offset? Function() cursor,
-  }) : _geometry = geometry,
+    required DeviceSurfaceCursor? Function() remoteCursor,
+  }) : _remoteCursor = remoteCursor,
+       _geometry = geometry,
        _cursor = cursor,
        super(repaint: changes);
   final DeviceSurfaceGeometry? Function() _geometry;
   final Offset? Function() _cursor;
+  final DeviceSurfaceCursor? Function() _remoteCursor;
 
   /// Exposes the current cursor without retaining an obsolete gesture snapshot.
   Offset? get cursor => _cursor();
@@ -1363,6 +1375,43 @@ class _DeviceFramePainter extends CustomPainter {
   void paint(Canvas canvas, Size size) {
     final source = cursor;
     final geometry = _geometry();
+    final remote = _remoteCursor();
+    if (geometry != null &&
+        remote != null &&
+        remote.state.visible &&
+        remote.image != null) {
+      final state = remote.state;
+      final origin = geometry.toViewer(
+        Offset(
+          (state.x - state.hotspotX).toDouble(),
+          (state.y - state.hotspotY).toDouble(),
+        ),
+      );
+      final scale = geometry.rect.width / geometry.source.width;
+      final rect = Rect.fromLTWH(
+        origin.dx,
+        origin.dy,
+        state.width * scale,
+        state.height * scale,
+      );
+      final imageRect = Rect.fromLTWH(
+        0,
+        0,
+        state.width.toDouble(),
+        state.height.toDouble(),
+      );
+      canvas.save();
+      canvas.clipRect(geometry.rect);
+      canvas.drawImageRect(remote.image!, imageRect, rect, Paint());
+      if (remote.invert != null)
+        canvas.drawImageRect(
+          remote.invert!,
+          imageRect,
+          rect,
+          Paint()..blendMode = BlendMode.difference,
+        );
+      canvas.restore();
+    }
     if (source != null && geometry != null) {
       final point = geometry.toViewer(source);
       canvas.drawCircle(point, 8, Paint()..color = Colors.black54);

@@ -7,8 +7,7 @@ import 'package:webview_flutter_platform_interface/webview_flutter_platform_inte
 
 void main() {
   test('run code executes snippets as an async function body', () async {
-    final platform = _Controller()
-      ..pollStates.add(_settled({'ok': 1}));
+    final platform = _Controller()..pollStates.add(_settled({'ok': 1}));
     final browser = _browser(platform);
     expect(await browser.runCode('return { ok: 1 };'), {'ok': 1});
     final kickoff = platform.scripts[1];
@@ -21,10 +20,7 @@ void main() {
       ..pollStates.add({'pending': true})
       ..pollStates.add(_settled(7));
     final browser = _browser(platform);
-    expect(
-      await browser.runCode('await Promise.resolve(); return 7;'),
-      7,
-    );
+    expect(await browser.runCode('await Promise.resolve(); return 7;'), 7);
     expect(platform.evaluations, hasLength(2));
   });
 
@@ -32,7 +28,10 @@ void main() {
     final platform = _Controller()
       ..pollStates.add({'pending': false, 'error': 'boom'});
     final browser = _browser(platform);
-    await expectLater(browser.runCode('throw new Error("boom");'), throwsStateError);
+    await expectLater(
+      browser.runCode('throw new Error("boom");'),
+      throwsStateError,
+    );
   });
 
   test('run code reports non-serializable results', () async {
@@ -73,7 +72,8 @@ void main() {
 RuntimeBrowserAutomationController _browser(_Controller platform) {
   return RuntimeBrowserAutomationController(
     controller: WebViewController.fromPlatform(platform),
-    onSurfaceFrameRequested: () async {},
+    onSurfaceFrame: (_, _, _) async {},
+    onSurfaceError: (_, _) async {},
   );
 }
 

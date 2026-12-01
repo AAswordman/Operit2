@@ -36,13 +36,14 @@ class _AccessUnitLiveVideo extends FvpLiveVideo {
   _AccessUnitLiveVideo() : super.platform();
   mdk.Player? _player;
   int? _texture;
-  String? _decoder;
+  String? _decoder, _error;
+  NativeCallable<Void Function()>? _progressCallback;
   bool _closed = false;
   Future<void>? _opening, _closing;
   @override
   int? get textureId => _texture;
   @override
-  String? get error => null;
+  String? get error => _error;
   @override
   String? get decoder => _decoder;
 
@@ -68,6 +69,17 @@ class _AccessUnitLiveVideo extends FvpLiveVideo {
     // No media URL, demuxer, playback clock or MDK decoder is started.
     if (!Libfvp.liveCreate(player.nativeHandle))
       throw StateError('Could not allocate the access-unit receiver');
+    _progressCallback = NativeCallable<Void Function()>.listener(() {
+      if (_closed) return;
+      Libfvp.liveAcknowledge(player.nativeHandle);
+      if (Libfvp.liveQueued(player.nativeHandle) < 0) {
+        _error = 'Native hardware video decoder failed';
+        notifyListeners();
+      } else {
+        onProgress?.call();
+      }
+    });
+    Libfvp.liveObserve(player.nativeHandle, _progressCallback!.nativeFunction);
     // The negotiated size is already known; waiting for decoded pixels would deadlock feeding.
     _texture = await FvpPlatform.instance
         .createTexture(player.nativeHandle, width, height, Platform.isAndroid);
@@ -117,6 +129,20 @@ class _AccessUnitLiveVideo extends FvpLiveVideo {
     return Libfvp.liveRetired(_player!.nativeHandle);
   }
 
+  /// Reads codec-output health independently of compressed input retirement.
+  @override
+  ({int outputs, int resets, int dropped, int outstanding, int submitted, int coalesced}) get progress {
+    final handle = _player?.nativeHandle;
+    if (_closed || handle == null) return super.progress;
+    return (
+      outputs: Libfvp.liveMetric(handle, 0),
+      resets: Libfvp.liveMetric(handle, 1),
+      dropped: Libfvp.liveMetric(handle, 2),
+      outstanding: Libfvp.liveMetric(handle, 3),
+      submitted: Libfvp.liveMetric(handle, 4), coalesced: Libfvp.liveMetric(handle, 5)
+    );
+  }
+
   /// Exposes decoder backlog without reading back a rendered image.
   @override
   int get queuedMilliseconds {
@@ -143,7 +169,13 @@ class _AccessUnitLiveVideo extends FvpLiveVideo {
       await _opening;
     } catch (_) {/* Release partially initialized resources below. */}
     final player = _player;
-    if (player != null) Libfvp.liveClose(player.nativeHandle);
+    if (player != null) {
+      Libfvp.liveObserve(player.nativeHandle, nullptr);
+      Libfvp.liveClose(player.nativeHandle);
+    }
+    _progressCallback?.close();
+    _progressCallback = null;
+    onProgress = null;
     if (player != null && _texture != null) {
       await FvpPlatform.instance.releaseTexture(player.nativeHandle, _texture!);
       _texture = null;

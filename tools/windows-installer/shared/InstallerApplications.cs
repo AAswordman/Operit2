@@ -1,6 +1,8 @@
 using System;
 using System.ComponentModel;
+using System.Collections.Generic;
 using System.IO;
+using System.Linq;
 using System.Runtime.InteropServices;
 using System.Text;
 
@@ -8,17 +10,17 @@ namespace Operit.Installer
 {
     public static class InstallerApplications
     {
-        /// <summary>Uses Windows Restart Manager to close processes holding this installation's executable before file validation.</summary>
-        public static void Close(string installFolder, Action<string> log)
+        /// <summary>Closes processes holding MSI payload files, including DLL-only consumers outside the installation.</summary>
+        public static void Close(IEnumerable<string> resources, Action<string> log)
         {
-            string executable = Path.Combine(UserDataCleanup.Normalize(installFolder), "operit2.exe");
-            if (!File.Exists(executable)) return;
+            string[] files = resources.Where(File.Exists).Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
+            if (files.Length == 0) return;
             var key = new StringBuilder(33);
             Check(RmStartSession(out uint session, 0, key));
             try
             {
-                Check(RmRegisterResources(session, 1, new[] { executable }, 0, IntPtr.Zero, 0, null));
-                log("正在关闭占用此安装副本的进程：" + executable);
+                Check(RmRegisterResources(session, (uint)files.Length, files, 0, IntPtr.Zero, 0, null));
+                log("正在关闭占用此安装副本文件的进程，登记文件数：" + files.Length);
                 // RmForceShutdown lets Windows close applications that do not respond to session shutdown.
                 Check(RmShutdown(session, 1, IntPtr.Zero));
                 log("Windows Restart Manager 已完成关闭应用。");
@@ -38,7 +40,7 @@ namespace Operit.Installer
         [DllImport("rstrtmgr.dll", CharSet = CharSet.Unicode)]
         private static extern uint RmStartSession(out uint session, uint flags, StringBuilder key);
 
-        /// <summary>Registers the exact executable resource rather than matching process names.</summary>
+        /// <summary>Registers exact package resource paths rather than matching process names.</summary>
         [DllImport("rstrtmgr.dll", CharSet = CharSet.Unicode)]
         private static extern uint RmRegisterResources(uint session, uint fileCount, string[] files,
             uint applicationCount, IntPtr applications, uint serviceCount, string[] services);

@@ -179,6 +179,7 @@ pub struct UiVideoSession {
     pub session_id: String,
     pub codec: String,
     pub encoder: String,
+    pub cursor_mode: String,
     pub width: u32,
     pub height: u32,
     pub source_width: u32,
@@ -192,6 +193,8 @@ pub struct UiVideoFeedback {
     pub acknowledged_sequence: u64,
     pub request_key_frame: bool,
     pub discard_pending: bool,
+    /// Stops raw conversion and encoder submission while downstream admission is full.
+    pub paused: bool,
     pub fps: u32,
     pub bitrate_kbps: u32,
 }
@@ -206,10 +209,28 @@ pub struct UiVideoPacket {
     pub key_frame: bool,
 }
 
+/// Carries independent source cursor state in capture coordinates; pixels are straight RGBA.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UiVideoCursor {
+    pub revision: u64,
+    pub x: i32,
+    pub y: i32,
+    pub width: u32,
+    pub height: u32,
+    pub hotspot_x: u32,
+    pub hotspot_y: u32,
+    pub visible: bool,
+    pub rgba: Vec<u8>,
+    /// White alpha pixels invert the destination after painting the color plane.
+    pub invert: Vec<u8>,
+}
+
 /// Bounds native output instead of accumulating a frame event queue on the receiver.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct UiVideoBatch {
+    pub cursor: Option<UiVideoCursor>,
     pub packets: Vec<UiVideoPacket>,
     pub source_width: u32,
     pub source_height: u32,
@@ -354,31 +375,6 @@ impl UiAutomationHost for OwnerUiAutomationHost {
             .expect("UiAction operation is a string");
         (self.invoke)(operation, envelope["parameters"].clone()).map(|_| ())
     }
-}
-
-/// Converts local helper base64 into bounded binary packets before they enter Link.
-pub fn decode_video_batch(value: serde_json::Value) -> HostResult<UiVideoBatch> {
-    use base64::Engine;
-    #[derive(Deserialize)]
-    #[serde(rename_all = "camelCase")]
-    struct LocalPacket { data_base64: String, pts_us: u64, sequence: u64, key_frame: bool }
-    #[derive(Deserialize)]
-    #[serde(rename_all = "camelCase")]
-    struct LocalBatch { packets: Vec<LocalPacket>, source_width: u32, source_height: u32, epoch: u64, thermal_status: u32 }
-    let local: LocalBatch = serde_json::from_value(value).map_err(|e| crate::HostError::new(e.to_string()))?;
-    let packets = local.packets;
-    if packets.len() > 120 { return Err(crate::HostError::new("Video batch exceeds 120 access units")); }
-    let mut total = 0usize;
-    let mut decoded = Vec::with_capacity(packets.len());
-    for packet in packets {
-        let encoded = &packet.data_base64;
-        if encoded.len() > 12 * 1024 * 1024 { return Err(crate::HostError::new("Video packet exceeds its byte limit")); }
-        let bytes = base64::engine::general_purpose::STANDARD.decode(encoded).map_err(|e| crate::HostError::new(e.to_string()))?;
-        total += bytes.len();
-        if total > 8 * 1024 * 1024 { return Err(crate::HostError::new("Video batch exceeds 8 MiB")); }
-        decoded.push(UiVideoPacket { data: bytes, pts_us: packet.pts_us, sequence: packet.sequence, key_frame: packet.key_frame });
-    }
-    Ok(UiVideoBatch { packets: decoded, source_width: local.source_width, source_height: local.source_height, epoch: local.epoch, thermal_status: local.thermal_status })
 }
 
 /// Decodes a provider PNG without accepting an empty or unrelated file as a screenshot.

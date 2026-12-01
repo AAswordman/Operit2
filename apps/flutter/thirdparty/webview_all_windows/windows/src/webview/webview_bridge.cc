@@ -166,6 +166,22 @@ WebviewBridge::WebviewBridge(flutter::BinaryMessenger *messenger,
               });
           return;
         }
+        if (call.method_name() == "startSurfaceStream" ||
+            call.method_name() == "ackSurfaceStream" ||
+            call.method_name() == "stopSurfaceStream") {
+          const auto* parameters = call.arguments() ? std::get_if<std::string>(call.arguments()) : nullptr;
+          if (!parameters) { result->Error("invalid_arguments", "Expected stream parameters"); return; }
+          const auto command = call.method_name() == "startSurfaceStream" ? "Page.startScreencast" :
+              call.method_name() == "ackSurfaceStream" ? "Page.screencastFrameAck" : "Page.stopScreencast";
+          auto reply = std::make_shared<std::unique_ptr<flutter::MethodResult<flutter::EncodableValue>>>(std::move(result));
+          webview_->SurfaceStreamCommand(command, *parameters, [reply](bool success) {
+            auto result = std::move(*reply);
+            if (!result) return;
+            if (success) result->Success();
+            else result->Error("surface_stream_failed", "Browser compositor stream command failed");
+          });
+          return;
+        }
         if (call.method_name() == "setCaptureEnabled") {
           const auto arguments = call.arguments();
           const auto enabled =
@@ -346,6 +362,12 @@ void WebviewBridge::RegisterEventHandlers() {
          flutter::EncodableValue("securityStateChanged")},
         {flutter::EncodableValue(kEventValue), flutter::EncodableValue(json)}});
     EmitEvent(event);
+  });
+
+  webview_->OnSurfaceStreamFrame([this](const std::string& json) {
+    EmitEvent(flutter::EncodableValue(flutter::EncodableMap{
+        {flutter::EncodableValue(kEventType), flutter::EncodableValue("surfaceStreamFrame")},
+        {flutter::EncodableValue(kEventValue), flutter::EncodableValue(json)}}));
   });
 
   webview_->OnDocumentTitleChanged([this](const std::string &title) {

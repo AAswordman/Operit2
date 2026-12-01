@@ -24,9 +24,14 @@
 part of katex_base;
 
 const _ruleEntries = {
-  ['\\rule']:
-      FunctionSpec(numArgs: 2, numOptionalArgs: 1, handler: _ruleHandler),
+  ['\\rule']: FunctionSpec(
+      numArgs: 2,
+      numOptionalArgs: 1,
+      allowedInText: true,
+      handler: _ruleHandler),
 };
+
+/// Builds a colored rule with the same dimensions in math and text modes.
 GreenNode _ruleHandler(TexParser parser, FunctionContext context) {
   final shift = parser.parseArgSize(optional: true) ?? Measurement.zero;
   final width = parser.parseArgSize(optional: false) ?? Measurement.zero;
@@ -38,6 +43,6 @@ GreenNode _ruleHandler(TexParser parser, FunctionContext context) {
     shift: shift,
     fill: true,
     // background: Colors.black,
-    mode: Mode.math,
+    mode: parser.mode,
   );
 }

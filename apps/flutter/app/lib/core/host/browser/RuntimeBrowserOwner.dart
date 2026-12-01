@@ -22,6 +22,7 @@ import 'package:operit2/ui/features/chat/components/workspace/browser/userscript
 import 'package:operit2/ui/features/chat/components/workspace/html_preview/WorkspaceHtmlPreviewServer.dart';
 
 import 'RuntimeBrowserAutomationController.dart';
+import 'RuntimeBrowserSurfaceStream.dart';
 import 'RuntimeBrowserPageDownloads.dart';
 import 'RuntimeBrowserExternalNavigation.dart';
 import 'RuntimeBrowserSessionRegistry.dart';
@@ -454,7 +455,7 @@ class RuntimeBrowserOwner extends ChangeNotifier {
     final downloads = _pageDownloads.remove(tab.id);
     if (downloads != null) unawaited(downloads.close());
     stores.downloads.closeEngineSession(tab.id);
-    _automation.remove(tab.id)?.dialogs.close();
+    unawaited(_automation.remove(tab.id)?.dispose());
     _defaultUserAgents.remove(tab.id);
     _sessionRegistry.unregister(tab.id);
     _workspaceSurfaceSessionClaims.remove(tab.id);
@@ -720,11 +721,22 @@ class RuntimeBrowserOwner extends ChangeNotifier {
       preferredUserAgent: userAgent,
       requestHeaders: Map<String, String>.unmodifiable(headers),
     );
-    late final RuntimeBrowserAutomationController automationController;
-    automationController = RuntimeBrowserAutomationController(
+    final automationController = RuntimeBrowserAutomationController(
       controller: tab.controller,
-      onSurfaceFrameRequested: () =>
-          _publishSurfaceFrame(tab.id, automationController),
+      onSurfaceFrame: (packet, sequence, viewers) =>
+          _publishSurfaceFrame(tab.id, packet, sequence, viewers),
+      onSurfaceError: (error, viewers) => _publishBrowserSessionEvent(
+        sessionId: tab.id,
+        eventType: 'surfaceStreamError',
+        resultJson: jsonEncode({
+          'viewers': viewers,
+          'consumers': viewers
+              .map((id) => id.split('::').first)
+              .toSet()
+              .toList(),
+        }),
+        error: '$error',
+      ),
     );
     _automation[tab.id] = automationController;
     tab.controller.getUserAgent().then((value) {
@@ -988,7 +1000,6 @@ class RuntimeBrowserOwner extends ChangeNotifier {
           if (!isWorkspaceHtmlPreviewUrl(tab.url)) {
             stores.history.add(url: logicalUrl, title: tab.title);
           }
-          _automation[tab.id]?.requestSurfaceFrame();
         },
         onUrlChange: (change) {
           if (tab.isDisposed) {
@@ -1398,16 +1409,22 @@ class RuntimeBrowserOwner extends ChangeNotifier {
   /// Captures and publishes one frame from the real owner WebView surface.
   Future<void> _publishSurfaceFrame(
     String sessionId,
-    RuntimeBrowserAutomationController controller,
+    RuntimeBrowserSurfacePacket frame,
+    int sequence,
+    List<String> viewers,
   ) async {
-    final frame = await controller.captureSurfaceFrame();
     await _publishBrowserSessionEvent(
       sessionId: sessionId,
       eventType: 'surfaceFrame',
+      resultJson: jsonEncode({
+        'frameId': sequence,
+        'viewers': viewers,
+        'consumers': viewers.map((id) => id.split('::').first).toSet().toList(),
+      }),
       frameData: frame.data,
-      frameCodec: frame.codec,
-      frameWidth: frame.width.round(),
-      frameHeight: frame.height.round(),
+      frameCodec: 'image/jpeg',
+      frameWidth: frame.width,
+      frameHeight: frame.height,
     );
   }
 

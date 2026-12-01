@@ -22,7 +22,6 @@ import android.os.Handler
 import android.os.IBinder
 import android.os.Looper
 import android.os.SystemClock
-import android.util.Base64
 import android.view.Surface
 import android.view.SurfaceHolder
 import android.view.SurfaceView
@@ -32,6 +31,8 @@ import android.widget.ProgressBar
 import org.json.JSONObject
 import org.json.JSONArray
 import java.io.File
+import java.nio.ByteBuffer
+import java.nio.ByteOrder
 import app.operit.windowserver.IUiServer
 
 /** Exercises production projection/GPU/codec classes without rebuilding or replacing the user's app. */
@@ -203,12 +204,11 @@ private object VideoSmoke {
             val start = SystemClock.uptimeMillis()
             var encoded = 0; var rendered = 0; var sequence = 0L
             while (SystemClock.uptimeMillis() - start < 5000) {
-                encoder.update(JSONObject().put("acknowledgedSequence", sequence).put("discardPending", false)
+                encoder.update(JSONObject().put("acknowledgedSequence", sequence).put("discardPending", false).put("paused", false)
                     .put("requestKeyFrame", encoded == 0).put("fps", 30).put("bitrateKbps", 2000))
                 val batch = encoder.next()
-                val packets = batch.getJSONArray("packets")
-                for (index in 0 until packets.length()) {
-                    val packet = packets.getJSONObject(index); sequence = packet.getLong("sequence")
+                for (packet in packets(batch)) {
+                    sequence = packet.sequence
                     rendered += feed(codec, packet); encoded++
                 }
             }
@@ -248,13 +248,33 @@ private object VideoSmoke {
         }
     }
 
+    private data class Packet(val data: ByteArray, val pts: Long, val sequence: Long, val key: Boolean)
+
+    /** Decodes the production ODV2 framing without text or Base64 transformations. */
+    private fun packets(bytes: ByteArray): List<Packet> {
+        val input = ByteBuffer.wrap(bytes).order(ByteOrder.LITTLE_ENDIAN)
+        check(input.int == 0x3256444f && input.int == 1)
+        check(input.int == bytes.size - 12)
+        input.position(32)
+        val count = input.int
+        check(count in 0..1)
+        val packets = List(count) {
+            val sequence = input.long; val pts = input.long; val flags = input.int; val size = input.int
+            check(flags in 0..1 && size > 0 && size <= input.remaining())
+            val data = ByteArray(size); input.get(data)
+            Packet(data, pts, sequence, flags == 1)
+        }
+        check(!input.hasRemaining())
+        return packets
+    }
+
     /** Feeds one encoded access unit and renders every available decoded output frame. */
-    private fun feed(codec: MediaCodec, packet: JSONObject): Int {
-        val bytes = Base64.decode(packet.getString("dataBase64"), Base64.DEFAULT)
+    private fun feed(codec: MediaCodec, packet: Packet): Int {
+        val bytes = packet.data
         val input = codec.dequeueInputBuffer(500_000)
         check(input >= 0) { "Hardware decoder input stalled" }
         checkNotNull(codec.getInputBuffer(input)).put(bytes)
-        codec.queueInputBuffer(input, 0, bytes.size, packet.getLong("ptsUs"), 0)
+        codec.queueInputBuffer(input, 0, bytes.size, packet.pts, 0)
         var count = 0
         val info = MediaCodec.BufferInfo()
         while (true) {
@@ -270,21 +290,19 @@ private object VideoSmoke {
         val session = manager.openVideo(null, JSONObject().put("maxWidth", 960).put("fps", 30).put("bitrateKbps", 2500))
         val codec = decoder(session.getInt("width"), session.getInt("height"))
         val start = SystemClock.uptimeMillis()
-        val recorded = JSONArray()
+        val recorded = java.io.ByteArrayOutputStream()
         var frames = 0; var encoded = 0; var keys = 0; var sequence = 0L; var lastPts = -1L; var snapshot = false
         try {
             while (SystemClock.uptimeMillis() - start < 6000) {
-                manager.updateVideo(session.getString("sessionId"), JSONObject().put("acknowledgedSequence", sequence).put("discardPending", false)
+                manager.updateVideo(session.getString("sessionId"), JSONObject().put("acknowledgedSequence", sequence).put("discardPending", false).put("paused", false)
                     .put("requestKeyFrame", encoded == 0 || encoded == 35).put("fps", 30)
                     .put("bitrateKbps", if (encoded < 35) 2500 else 1200))
                 val batch = manager.nextVideo(session.getString("sessionId"))
-                val packets = batch.getJSONArray("packets")
-                for (index in 0 until packets.length()) {
-                    val packet = packets.getJSONObject(index)
-                    recorded.put(packet)
-                    check(packet.getLong("ptsUs") > lastPts) { "Encoder timestamps did not advance" }; lastPts = packet.getLong("ptsUs")
-                    check(packet.getLong("sequence") > sequence); sequence = packet.getLong("sequence")
-                    if (packet.getBoolean("keyFrame")) keys++
+                recorded.write(batch)
+                for (packet in packets(batch)) {
+                    check(packet.pts > lastPts) { "Encoder timestamps did not advance" }; lastPts = packet.pts
+                    check(packet.sequence > sequence); sequence = packet.sequence
+                    if (packet.key) keys++
                     frames += feed(codec, packet); encoded++
                 }
                 if (!snapshot && encoded >= 10) {
@@ -293,7 +311,8 @@ private object VideoSmoke {
                 }
             }
             check(encoded >= 35 && frames >= 30 && keys >= 2 && snapshot) { "Insufficient real video output: encoded=$encoded decoded=$frames keyframes=$keys snapshot=$snapshot" }
-            File(context.filesDir, "android-video.json").writeText(JSONObject().put("session", session).put("packets", recorded).toString())
+            File(context.filesDir, "android-video.odv").writeBytes(recorded.toByteArray())
+            File(context.filesDir, "android-video-session.json").writeText(session.toString())
             report(context, JSONObject().put("passed", true).put("mode", "android-capture-decode").put("session", session)
                 .put("decoder", codec.name).put("encodedFrames", encoded).put("renderedFrames", frames)
                 .put("keyFrames", keys).put("snapshotDuringVideo", snapshot).put("elapsedMs", SystemClock.uptimeMillis() - start))
@@ -303,15 +322,34 @@ private object VideoSmoke {
     /** Verifies Windows hardware-encoded packets on Android's hardware decoder and native display. */
     fun runDecode(context: Context) {
         try {
-            val data = JSONObject(File(context.filesDir, "windows-video.json").readText())
-            val session = data.getJSONObject("session"); val packets = data.getJSONArray("packets")
+            val input = ByteBuffer.wrap(File(context.filesDir, "windows-video.odv").readBytes()).order(ByteOrder.LITTLE_ENDIAN)
+            check(input.int == 0x3256444f && input.int == 0)
+            val metadata = ByteArray(input.int); input.get(metadata)
+            val session = JSONObject(String(metadata, Charsets.UTF_8)).getJSONObject("result")
+            val packets = mutableListOf<Packet>()
+            while (input.hasRemaining()) {
+                val start = input.position()
+                check(input.int == 0x3256444f)
+                val kind = input.int
+                val size = input.int
+                check(size >= 0 && size <= input.remaining())
+                if (kind == 2) {
+                    check(size in 64..(64 + 256 * 256 * 8))
+                    input.position(input.position() + size)
+                    continue
+                }
+                check(kind == 1)
+                input.position(start)
+                val frame = ByteArray(12 + size); input.get(frame)
+                packets.addAll(packets(frame))
+            }
             val codec = decoder(session.getInt("width"), session.getInt("height"))
             var rendered = 0
             try {
-                for (index in 0 until packets.length()) rendered += feed(codec, packets.getJSONObject(index))
+                for (packet in packets) rendered += feed(codec, packet)
                 check(rendered >= 10) { "Windows stream produced only $rendered Android output frames" }
                 report(context, JSONObject().put("passed", true).put("mode", "windows-to-android").put("encoder", session.getString("encoder"))
-                    .put("decoder", codec.name).put("renderedFrames", rendered).put("packetCount", packets.length()))
+                    .put("decoder", codec.name).put("renderedFrames", rendered).put("packetCount", packets.size))
             } finally { codec.stop(); codec.release() }
         } catch (failure: Throwable) { report(context, JSONObject().put("error", android.util.Log.getStackTraceString(failure))) }
     }

@@ -12,7 +12,8 @@ void main() {
       final platform = _Controller()..results.addAll([false, 'true']);
       final browser = RuntimeBrowserAutomationController(
         controller: WebViewController.fromPlatform(platform),
-        onSurfaceFrameRequested: () async {},
+        onSurfaceFrame: (_, _, _) async {},
+        onSurfaceError: (_, _) async {},
       );
       final wait = browser.waitForText('Text');
       await tester.pump();
@@ -28,7 +29,8 @@ void main() {
     final platform = _Controller()..results.add(true);
     final browser = RuntimeBrowserAutomationController(
       controller: WebViewController.fromPlatform(platform),
-      onSurfaceFrameRequested: () async {},
+      onSurfaceFrame: (_, _, _) async {},
+      onSurfaceError: (_, _) async {},
     );
     expect(await browser.waitForTextGone('Loading'), isTrue);
     expect(platform.calls, 1);
@@ -40,7 +42,8 @@ void main() {
       final platform = _Controller()..stalled = Completer<Object>();
       final browser = RuntimeBrowserAutomationController(
         controller: WebViewController.fromPlatform(platform),
-        onSurfaceFrameRequested: () async {},
+        onSurfaceFrame: (_, _, _) async {},
+        onSurfaceError: (_, _) async {},
       );
       final wait = browser.waitForText('Text');
       await tester.pump(const Duration(seconds: 11));

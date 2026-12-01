@@ -510,7 +510,11 @@ class _SttProviderSectionState extends State<SttProviderSection> {
     _reload();
   }
 
+  /// Refreshes provider data only while this settings section is mounted.
   void _reload() {
+    if (!mounted) {
+      return;
+    }
     setState(() {
       _future = _loadData();
     });
@@ -631,15 +635,15 @@ class _SttProviderSectionState extends State<SttProviderSection> {
     });
   }
 
-  /// Runs one STT mutation and reports its exact runtime error.
+  /// Persists STT changes independently of the section's UI lifecycle.
   Future<void> _runSttOperation(Future<void> Function() operation) async {
-    final l10n = AppLocalizations.of(context)!;
     try {
       await operation();
     } catch (error) {
       if (!mounted) {
         return;
       }
+      final l10n = AppLocalizations.of(context)!;
       ScaffoldMessenger.of(
         context,
       ).showSnackBar(SnackBar(content: Text(l10n.speechSttFailed(error.toString()))));

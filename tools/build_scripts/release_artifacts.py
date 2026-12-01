@@ -32,6 +32,8 @@ RELEASE_TARGETS = (
     ("cli", "macos", "aarch64", "tar.gz"),
     ("app", "macos", "universal", "pkg"),
     ("firmware", "esp32", "2432s028", "zip"),
+    ("relay", "windows", "x86_64", "zip"),
+    ("relay", "linux", "x86_64", "tar.gz"),
 )
 RELEASE_VERSION_PATTERN = re.compile(
     r"(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)"

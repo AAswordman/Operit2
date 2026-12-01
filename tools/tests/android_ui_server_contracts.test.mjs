@@ -6,6 +6,17 @@ const root = new URL('../../', import.meta.url);
 const android = 'apps/flutter/app/android/app/src/main/kotlin/app/operit/';
 const payload = 'tools/android-ui-server/';
 
+test('floating windows bound their input layer to the card and expose the entire top drag strip', () => {
+  const window = source(payload + 'src/main/java/app/operit/uiserver/DisplayWindow.java');
+  const chrome = source(payload + 'src/main/java/app/operit/uiserver/WindowChrome.java');
+  assert.match(window, /layout\.width = frame\.width\(\) \+ 2 \* shadow/);
+  assert.match(window, /layout\.height = frame\.height\(\) \+ 2 \* shadow/);
+  assert.match(window, /side < 0 \? Gravity\.RIGHT : Gravity\.LEFT/);
+  assert.match(window, /manager\.updateViewLayout\(chrome\.root, layout\)/);
+  assert.doesNotMatch(window, /new WindowManager\.LayoutParams\(screen\.width\(\)/);
+  assert.match(chrome, /addView\(grip, new FrameLayout\.LayoutParams\(-1, dp\(28\), Gravity\.TOP\)\)/);
+});
+
 /** Reads each side of an Android build, Binder or JNI contract. */
 function source(path) { return readFileSync(new URL(path, root), 'utf8'); }
 
@@ -204,11 +215,27 @@ test('device smoke coverage can exercise the privileged endpoint with no install
   assert.doesNotMatch(driver, /accessibilityCompanion\/generated/);
 });
 
-test('shell semantics wait for initial windows and preserve the current editor caret', () => {
+test('shell semantics accept existing window snapshots without requiring a change event', () => {
   const shell = source(payload + 'src/main/java/app/operit/uiserver/ShellUiAutomation.java');
   assert.match(shell, /AccessibilityEvent\.TYPE_WINDOWS_CHANGED\) windowsReady\.countDown\(\)/);
-  assert.match(shell, /windowsReady\.await\(5, TimeUnit\.SECONDS\)/);
+  assert.match(shell, /if \(!hasWindows\(created\)\) windowsReady\.await\(5, TimeUnit\.SECONDS\)/);
   assert.ok(shell.indexOf('windowsReady.await(') < shell.indexOf('automation = created;'));
+  assert.doesNotMatch(shell, /Android did not publish the initial interactive window set/);
+  assert.match(shell, /connection\.getWindowsOnAllDisplays\(\)/);
+  const snapshot = shell.slice(shell.indexOf('private static boolean hasWindows('), shell.indexOf('/** Dispatches'));
+  assert.match(snapshot, /window\.recycle\(\)/);
+});
+
+test('shell framework services receive a container-free application context with shell app-op identity', () => {
+  const context = source(payload + 'src/main/java/app/operit/uiserver/ShellContext.java');
+  assert.match(context, /getDeclaredMethod\("createAppContext", threadClass,/);
+  assert.match(context, /createAppContext\.invoke\(null, thread, packageInfo\.get\(shellPackage\)\)/);
+  assert.match(context, /!"com\.android\.shell"\.equals\(shell\.getOpPackageName\(\)\)/);
+  assert.ok(context.indexOf('createAppContext.invoke(') < context.indexOf('shell.createDisplayContext('));
+});
+
+test('shell semantics preserve the current editor caret', () => {
+  const shell = source(payload + 'src/main/java/app/operit/uiserver/ShellUiAutomation.java');
   assert.match(shell, /node\.isShowingHintText\(\) \? "" : text\(node\.getText\(\)\)/);
   assert.match(shell, /int start = current\.isEmpty\(\) \? 0/);
   assert.match(shell, /if \(!node\.refresh\(\)\)/);
@@ -221,9 +248,9 @@ test('failed privilege bootstrap does not deploy or clean an uncreated directory
   assert.ok(client.indexOf('command(target, "mkdir') < client.indexOf('directoryCreated = true'));
   assert.match(client, /if \(directoryCreated\) try \{/);
   const transport = source(android + 'AndroidTerminalPrivileges.kt');
-  assert.match(transport, /if \(ready\.isDone\) return/);
   assert.match(transport, /ready\.cancel\(false\)/);
-  assert.match(transport, /UI server deployment has not started/);
+  assert.match(transport, /pending\.remove\(nonce\)/);
+  assert.match(transport, /\.newProcess\(/);
 });
 
 test('authorized physical display video reaches the GPU through shell without projection consent', () => {

@@ -31,7 +31,7 @@ bool exists(int64_t handle);
 /// Installs a platform decoder before its first compressed frame arrives.
 bool attach(int64_t handle, std::unique_ptr<Decoder> decoder);
 /// Records output progress without moving decoded pixels across FFI.
-void presented(int64_t handle, int64_t pts);
+void presented(int64_t handle, int64_t pts, bool submitted = true);
 /// Propagates an asynchronous GPU presentation failure to the receiver owner.
 void failed(int64_t handle);
 /// Stops the decoder before its platform surface is destroyed.
@@ -50,7 +50,7 @@ FVP_LIVE_EXPORT uint8_t* FvpLiveAllocate(int size);
 FVP_LIVE_EXPORT int FvpLivePushOwned(int64_t handle, uint8_t* data, int size, int64_t pts, bool key);
 /// Requests a reference-picture reset and a fresh key frame.
 FVP_LIVE_EXPORT void FvpLiveReset(int64_t handle);
-/// Returns pending media duration, or a negative value after a codec failure.
+/// Returns the local age of unresolved decoder input, or a negative value after a codec failure.
 FVP_LIVE_EXPORT int FvpLiveQueued(int64_t handle);
 /// Returns cumulative retired compressed inputs, including discarded prediction chains.
 FVP_LIVE_EXPORT int64_t FvpLiveRetired(int64_t handle);
@@ -60,3 +60,10 @@ FVP_LIVE_EXPORT bool FvpLiveNeedsKey(int64_t handle);
 FVP_LIVE_EXPORT const char* FvpLiveBackend(int64_t handle);
 /// Joins the worker and removes receiver state before texture release.
 FVP_LIVE_EXPORT void FvpLiveClose(int64_t handle);
+
+/// Installs a nonblocking callback; null unregisters before callback-owner destruction.
+FVP_LIVE_EXPORT void FvpLiveObserve(int64_t handle, void (*callback)());
+/// Rearms the coalesced callback before reading the current receiver state.
+FVP_LIVE_EXPORT void FvpLiveAcknowledge(int64_t handle);
+/// Reads output, reset, discarded-output and outstanding-input counters by index.
+FVP_LIVE_EXPORT int64_t FvpLiveMetric(int64_t handle, int kind);

@@ -277,6 +277,24 @@ class WindowsWebViewController extends PlatformWebViewController {
     );
   }
 
+  /// Exposes browser-produced compressed frames to the owner Host.
+  Stream<String> get browserSurfaceStreamFrames =>
+      _webviewController.surfaceStreamFrames;
+
+  /// Starts capture only after the real WebView is initialized.
+  Future<void> startBrowserSurfaceStream() async {
+    await _ensureInitialized();
+    await _webviewController.startSurfaceStream();
+  }
+
+  /// Acknowledges local compositor output independently of remote presentation.
+  Future<void> acknowledgeBrowserSurfaceStream(int sessionId) =>
+      _webviewController.ackSurfaceStream(sessionId);
+
+  /// Releases continuous capture while preserving the browser session.
+  Future<void> stopBrowserSurfaceStream() =>
+      _webviewController.stopSurfaceStream();
+
   /// Encodes an on-demand WebView2 viewport capture as PNG.
   @override
   Future<Uint8List> captureScreenshot() async {
@@ -1152,7 +1170,6 @@ class WindowsWebViewController extends PlatformWebViewController {
     _onJavaScriptTextInputDialogCallback = onJavaScriptTextInputDialog;
     await _updateJavaScriptDialogCallbacksEnabled();
   }
-
 
   @override
   Future<void> setOverScrollMode(WebViewOverScrollMode mode) async {

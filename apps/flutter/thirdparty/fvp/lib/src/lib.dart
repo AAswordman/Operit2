@@ -82,6 +82,15 @@ abstract class Libfvp {
   static final liveBackend = instance.lookupFunction<
       Pointer<Char> Function(Int64),
       Pointer<Char> Function(int)>('FvpLiveBackend');
+  static final liveObserve = instance.lookupFunction<
+      Void Function(Int64, Pointer<NativeFunction<Void Function()>>),
+      void Function(
+          int, Pointer<NativeFunction<Void Function()>>)>('FvpLiveObserve');
+  static final liveAcknowledge =
+      instance.lookupFunction<Void Function(Int64), void Function(int)>(
+          'FvpLiveAcknowledge');
+  static final liveMetric = instance.lookupFunction<Int64 Function(Int64, Int),
+      int Function(int, int)>('FvpLiveMetric');
   static final liveClose = instance
       .lookupFunction<Void Function(Int64), void Function(int)>('FvpLiveClose');
   static final setKey = instance.lookupFunction<Void Function(Pointer<Char>),

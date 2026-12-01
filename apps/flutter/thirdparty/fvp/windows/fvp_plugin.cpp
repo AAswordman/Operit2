@@ -7,6 +7,8 @@
 #include "fvp_plugin.h"
 #include "../lib/src/callbacks.h"
 #include "live_decoder_mf.h"
+#include "latest_frame.h"
+#include <array>
 #include <flutter/standard_method_codec.h>
 
 #pragma comment(lib, "dxgi.lib")
@@ -17,7 +19,6 @@ using namespace std;
 #define MS_ENSURE(f, ...) MS_CHECK(f, return __VA_ARGS__;)
 #define MS_WARN(f) MS_CHECK(f)
 #define MS_CHECK(f, ...)  do { \
-        while (FAILED(GetLastError())) {} \
         HRESULT __ms_hr__ = (f); \
         if (FAILED(__ms_hr__)) { \
             std::clog << #f "  ERROR@" << __LINE__ << __FUNCTION__ << ": (" << std::hex << __ms_hr__ << std::dec << ") " << std::error_code(__ms_hr__, std::system_category()).message() << std::endl << std::flush; \
@@ -43,8 +44,16 @@ public:
         D3D11_TEXTURE2D_DESC desc;
         rt->GetDesc(&desc);
         desc.MiscFlags |= D3D11_RESOURCE_MISC_SHARED;
-        if (directVideo) tex = rt;
-        else MS_ENSURE(dev->CreateTexture2D(&desc, nullptr, &tex));
+        MS_ENSURE(dev->CreateTexture2D(&desc, nullptr, &tex));
+        if (directVideo) {
+            // Private conversion surfaces never cross into Flutter's graphics device.
+            desc.MiscFlags = 0;
+            converted[0] = rt;
+            for (unsigned index = 1; index < converted.size(); ++index)
+                MS_ENSURE(dev->CreateTexture2D(&desc, nullptr, &converted[index]));
+            MS_ENSURE(dev.As(&videoDevice));
+            MS_ENSURE(ctx.As(&videoContext));
+        }
 
         ComPtr<IDXGIResource> res;
         MS_ENSURE(tex.As(&res));
@@ -61,20 +70,19 @@ public:
         flt_tex = make_unique<flutter::TextureVariant>(flutter::GpuSurfaceTexture(
             kFlutterDesktopGpuSurfaceTypeDxgiSharedHandle
             //kFlutterDesktopGpuSurfaceTypeD3d11Texture2D
-            , [pflt_surface_desc = flt_surface_desc.get(), this, handle](size_t width, size_t height) {
-                //printf("ObtainDescriptorCallback %llux%llu. shared_handle_ %p\n", width, height, shared_handle_); fflush(nullptr);
-                //player.renderVideo(); // stutter
-                scoped_lock lock(mtx);
+            , [pflt_surface_desc = flt_surface_desc.get(), this](size_t width, size_t height) {
                 if (directVideo) {
-                    if (latestSample && !convertSample(latestSample.Get())) {
-                        fvp::live::failed(handle);
-                        return static_cast<const FlutterDesktopGpuSurfaceDescriptor*>(nullptr);
+                    if (frames.consume()) {
+                        // Both threads use this device's protected immediate command stream.
+                        // Queue the read before this slot can be returned to the producer.
+                        ctx->CopyResource(tex.Get(), converted[frames.readable()].Get());
+                        ctx->Flush();
                     }
-                    latestSample.Reset();
                 } else {
+                    scoped_lock lock(mtx);
                     ctx->CopyResource(tex.Get(), rt.Get());
+                    ctx->Flush();
                 }
-                ctx->Flush();
                 return static_cast<const FlutterDesktopGpuSurfaceDescriptor*>(pflt_surface_desc);
             }));
         textureId = texRegistrar->RegisterTexture(flt_tex.get());
@@ -100,34 +108,29 @@ public:
 
     int64_t textureId;
 
-    /// Keeps the newest decoded surface until Flutter requests its next raster frame.
+    /// Converts decoded output on its worker and publishes only the latest ready slot.
     bool present(IMFSample* sample, flutter::TextureRegistrar* registrar) {
-        scoped_lock lock(mtx);
-        latestSample = sample;
+        if (!convertSample(sample, frames.writable())) return false;
+        frames.publish();
         registrar->MarkTextureFrameAvailable(textureId);
         return true;
     }
 
-    /// Converts the latest DXGI sample directly into the shared texture during raster acquisition.
-    bool convertSample(IMFSample* sample) {
+    /// Keeps processor setup and NV12 conversion off Flutter's raster thread.
+    bool convertSample(IMFSample* sample, unsigned slot) {
         ComPtr<IMFMediaBuffer> buffer;
         ComPtr<IMFDXGIBuffer> dxgi;
         ComPtr<ID3D11Texture2D> source;
         UINT slice = 0;
         if (FAILED(sample->GetBufferByIndex(0, &buffer)) || FAILED(buffer.As(&dxgi)) ||
             FAILED(dxgi->GetResource(IID_PPV_ARGS(&source))) || FAILED(dxgi->GetSubresourceIndex(&slice))) return false;
-        ComPtr<ID3D11Device> device;
-        rt->GetDevice(&device);
-        ComPtr<ID3D11VideoDevice> videoDevice;
-        ComPtr<ID3D11VideoContext> videoContext;
-        if (FAILED(device.As(&videoDevice)) || FAILED(ctx.As(&videoContext))) return false;
         D3D11_TEXTURE2D_DESC input{}, target{};
         source->GetDesc(&input);
         rt->GetDesc(&target);
         if (!processor || input.Width != inputWidth || input.Height != inputHeight) {
             processor.Reset();
             enumerator.Reset();
-            outputView.Reset();
+            for (auto& view : outputViews) view.Reset();
             D3D11_VIDEO_PROCESSOR_CONTENT_DESC content{};
             content.InputFrameFormat = D3D11_VIDEO_FRAME_FORMAT_PROGRESSIVE;
             content.InputWidth = input.Width;
@@ -140,7 +143,10 @@ public:
                 FAILED(videoDevice->CreateVideoProcessor(enumerator.Get(), 0, &processor))) return false;
             D3D11_VIDEO_PROCESSOR_OUTPUT_VIEW_DESC view{};
             view.ViewDimension = D3D11_VPOV_DIMENSION_TEXTURE2D;
-            if (FAILED(videoDevice->CreateVideoProcessorOutputView(tex.Get(), enumerator.Get(), &view, &outputView))) return false;
+            for (unsigned index = 0; index < converted.size(); ++index) {
+                if (FAILED(videoDevice->CreateVideoProcessorOutputView(converted[index].Get(), enumerator.Get(),
+                                                                      &view, &outputViews[index]))) return false;
+            }
             inputWidth = input.Width;
             inputHeight = input.Height;
             videoContext->VideoProcessorSetStreamAutoProcessingMode(processor.Get(), 0, FALSE);
@@ -151,21 +157,21 @@ public:
             color.RGB_Range = 0;
             color.Nominal_Range = 2;
             videoContext->VideoProcessorSetOutputColorSpace(processor.Get(), &color);
+            RECT destination{0, 0, LONG(target.Width), LONG(target.Height)};
+            videoContext->VideoProcessorSetOutputTargetRect(processor.Get(), TRUE, &destination);
+            videoContext->VideoProcessorSetStreamDestRect(processor.Get(), 0, TRUE, &destination);
+            // The negotiated dimensions exclude decoder surface alignment padding.
+            videoContext->VideoProcessorSetStreamSourceRect(processor.Get(), 0, TRUE, &destination);
         }
         ComPtr<ID3D11VideoProcessorInputView> inputView;
         D3D11_VIDEO_PROCESSOR_INPUT_VIEW_DESC view{};
         view.ViewDimension = D3D11_VPIV_DIMENSION_TEXTURE2D;
         view.Texture2D.ArraySlice = slice;
         if (FAILED(videoDevice->CreateVideoProcessorInputView(source.Get(), enumerator.Get(), &view, &inputView))) return false;
-        RECT destination{0, 0, LONG(target.Width), LONG(target.Height)};
-        videoContext->VideoProcessorSetOutputTargetRect(processor.Get(), TRUE, &destination);
-        videoContext->VideoProcessorSetStreamDestRect(processor.Get(), 0, TRUE, &destination);
-        // The negotiated dimensions exclude decoder surface alignment padding.
-        videoContext->VideoProcessorSetStreamSourceRect(processor.Get(), 0, TRUE, &destination);
         D3D11_VIDEO_PROCESSOR_STREAM stream{};
         stream.Enable = TRUE;
         stream.pInputSurface = inputView.Get();
-        if (FAILED(videoContext->VideoProcessorBlt(processor.Get(), outputView.Get(), 0, 1, &stream))) return false;
+        if (FAILED(videoContext->VideoProcessorBlt(processor.Get(), outputViews[slot].Get(), 0, 1, &stream))) return false;
         return true;
     }
 
@@ -175,11 +181,14 @@ private:
     ComPtr<ID3D11Texture2D> tex;
     ComPtr<ID3D11Texture2D> rt;
     ComPtr<ID3D11DeviceContext> ctx;
-    ComPtr<IMFSample> latestSample;
+    std::array<ComPtr<ID3D11Texture2D>, 3> converted;
+    LatestFrame frames;
     mutex mtx;
+    ComPtr<ID3D11VideoDevice> videoDevice;
+    ComPtr<ID3D11VideoContext> videoContext;
     ComPtr<ID3D11VideoProcessorEnumerator> enumerator;
     ComPtr<ID3D11VideoProcessor> processor;
-    ComPtr<ID3D11VideoProcessorOutputView> outputView;
+    std::array<ComPtr<ID3D11VideoProcessorOutputView>, 3> outputViews;
     UINT inputWidth = 0, inputHeight = 0;
     bool directVideo = false;
 };

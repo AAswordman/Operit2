@@ -82,6 +82,7 @@ class MacroExpander implements MacroContext {
     this.macros.endGroup();
   }
 
+  /// Expands one macro, applying optional defaults or delimited arguments.
   Token? expandOnce([bool expandableOnly = false]) {
     final topToken = this.popToken();
     final name = topToken.text;
@@ -109,9 +110,18 @@ class MacroExpander implements MacroContext {
     var tokens = expansion.tokens;
     final delimiters = expansion.argDelimiters;
     if (expansion.numArgs != 0 || delimiters != null) {
-      final args = delimiters == null
-          ? this.consumeArgs(expansion.numArgs)
-          : this._consumeDelimitedArgs(delimiters);
+      final List<List<Token>> args;
+      if (expansion.defaultArgument != null) {
+        this.consumeSpaces();
+        final optional = this.future().text == '['
+            ? consumeOptionalMacroArgument(this)
+            : expansion.defaultArgument!;
+        args = [optional, ...this.consumeArgs(expansion.numArgs - 1)];
+      } else {
+        args = delimiters == null
+            ? this.consumeArgs(expansion.numArgs)
+            : this._consumeDelimitedArgs(delimiters);
+      }
       // Make a copy to avoid modify to be sure.
       // Actually not needed with current implementation.
       // But who knows for the future?

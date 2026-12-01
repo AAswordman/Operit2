@@ -2,12 +2,15 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:typed_data';
 
+import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:operit2/core/browser/BrowserSessions.dart';
 import 'package:operit2/core/logging/ClientLogger.dart';
 import 'package:operit2/core/proxy/generated/CoreProxyModels.g.dart';
 import 'package:operit2/ui/features/chat/components/workspace/browser/WorkspaceBrowserViewStore.dart';
 import 'package:operit2/ui/features/chat/components/workspace/WorkspaceArtifactOwner.dart';
+import 'package:operit2/ui/features/chat/components/workspace/browser/surface/WorkspaceBrowserCompositorSurface.dart';
+import 'package:operit2/ui/common/components/RetainedPage.dart';
 
 void main() {
   setUpAll(ClientLogger.initialize);
@@ -30,6 +33,110 @@ void main() {
     store.dispose();
     sessions.events.close();
   });
+
+  testWidgets(
+    'remote surface waits for its watch and stops while retained offscreen',
+    (tester) async {
+      final tab = store.currentTab!;
+      tab.updateSurfaceDescriptor(
+        const WorkspaceBrowserSurfaceDescriptor(
+          transport: 'encodedStream',
+          platform: 'windows',
+          streamId: 'browser',
+          codec: 'image/jpeg',
+        ),
+      );
+      var active = true;
+      late StateSetter rebuild;
+      await tester.pumpWidget(
+        MaterialApp(
+          home: StatefulBuilder(
+            builder: (context, setState) {
+              rebuild = setState;
+              return RetainedPage(
+                active: active,
+                child: WorkspaceBrowserCompositorSurface(
+                  tab: tab,
+                  store: store,
+                ),
+              );
+            },
+          ),
+        ),
+      );
+      await tester.pump();
+      expect(
+        sessions.interactions.where((item) => item['type'] == 'surfaceStart'),
+        isEmpty,
+      );
+      tab.markSurfaceStreamReady();
+      await tester.pump();
+      await tester.pump();
+      final starts = sessions.interactions.where(
+        (item) => item['type'] == 'surfaceStart',
+      );
+      expect(starts, hasLength(1));
+      final firstId = starts.single['viewerId'];
+      rebuild(() => active = false);
+      await tester.pump();
+      await tester.pump();
+      expect(
+        sessions.interactions
+            .where((item) => item['type'] == 'surfaceStop')
+            .single['viewerId'],
+        firstId,
+      );
+      rebuild(() => active = true);
+      await tester.pump();
+      await tester.pump();
+      expect(starts, hasLength(2));
+      expect(starts.last['viewerId'], isNot(firstId));
+      await tester.pumpWidget(const SizedBox.shrink());
+      expect(
+        sessions.interactions.where((item) => item['type'] == 'surfaceStop'),
+        hasLength(2),
+      );
+    },
+  );
+
+  test(
+    'compressed pixels update only their admitted viewer without rebuilding chrome',
+    () {
+      final tab = store.currentTab!;
+      final frame = tab.attachSurfaceViewer('consumer::visible');
+      final other = tab.attachSurfaceViewer('consumer::hidden');
+      var storeChanges = 0, tabChanges = 0, frameChanges = 0;
+      store.addListener(() => storeChanges++);
+      tab.addListener(() => tabChanges++);
+      frame.addListener(() => frameChanges++);
+      sessions.events.add(
+        RuntimeBrowserStreamEvent(
+          sequence: 10,
+          sessionId: tab.id,
+          eventType: 'surfaceFrame',
+          session: _session('changed'),
+          resultJson: jsonEncode({
+            'frameId': 4,
+            'viewers': ['consumer::visible'],
+            'consumers': ['consumer'],
+          }),
+          frameData: Uint8List.fromList([1, 2, 3]),
+          frameCodec: 'image/jpeg',
+          frameWidth: 1280,
+          frameHeight: 720,
+          error: null,
+        ),
+      );
+      expect(frame.value!.sequence, 4);
+      expect(frameChanges, 1);
+      expect(other.value, isNull);
+      expect(storeChanges, 0);
+      expect(tabChanges, 0);
+      expect(tab.title, 'first');
+      tab.detachSurfaceViewer('consumer::visible');
+      tab.detachSurfaceViewer('consumer::hidden');
+    },
+  );
 
   test(
     'equal session ids on separate devices retain distinct browser state',
@@ -266,6 +373,14 @@ RuntimeBrowserSessionInfo _session(String id) => RuntimeBrowserSessionInfo(
 );
 
 class _RecordingBrowserSessions extends BrowserSessions {
+  final interactions = <Map<String, Object?>>[];
+
+  /// Records viewer lifecycle without opening a production reverse stream.
+  @override
+  Future<void> interact(String sessionId, Map<String, Object?> payload) async {
+    interactions.add(payload);
+  }
+
   final activations = <String>[];
   final pending = <String, Completer<RuntimeBrowserCommandResult>>{};
   final events = StreamController<BrowserSessionEvent>.broadcast(sync: true);

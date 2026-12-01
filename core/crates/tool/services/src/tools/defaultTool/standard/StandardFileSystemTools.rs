@@ -1302,9 +1302,10 @@ impl StandardFileSystemTools {
                 return toolError(
                     tool,
                     fileOperationDataToString(&format!(
-                        "Download failed for {destPath}: Invalid visit key."
+                        "Download failed for {destPath}: {}",
+                        StandardWebVisitTool::VISIT_KEY_EXPIRED_MESSAGE
                     )),
-                    "Invalid visit key.".to_string(),
+                    StandardWebVisitTool::VISIT_KEY_EXPIRED_MESSAGE.to_string(),
                 );
             };
             resolvedUrl = if let Some(index) = linkNumber {

@@ -12,12 +12,14 @@ import sys
 import zipfile
 import urllib.parse
 import urllib.request
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from pathlib import Path
 
 MANIFEST_FILENAMES = ("manifest.hjson", "manifest.json")
 SYNCABLE_SUFFIXES = {".js", ".toolpkg"}
 HOT_RELOAD_STATE_FILE = ".sync_hot_reload_state.json"
+DEFAULT_JOBS = 4
 XCODE_CROSS_ENVIRONMENT_KEYS = {
     "ARCHS",
     "AR",
@@ -594,24 +596,23 @@ def _toolpkg_output_signature(folder: Path) -> str | None:
 
 
 # Builds ToolPkg sources before their synchronization operations run.
-def _prebuild_plans(repo_root: Path, source_dir: Path, plans: list[SyncPlanItem], *, dry_run: bool) -> None:
+def _prebuild_plans(
+    repo_root: Path, source_dir: Path, plans: list[SyncPlanItem], *,
+    dry_run: bool, jobs: int = DEFAULT_JOBS,
+) -> None:
     state_file = source_dir / ".sync_state.json"
     state = _load_state(state_file)
-    changed = False
-    typescript_command: str | None = None
 
     # Compiles one TypeScript project using the repository toolchain.
     def run_typescript(tsconfig: Path) -> None:
-        nonlocal typescript_command
-        if typescript_command is None:
-            typescript_command = _typescript_command(repo_root, dry_run=dry_run)
         _run_checked_command(
-            [typescript_command, "-p", str(tsconfig)],
+            [_typescript_command(repo_root, dry_run=dry_run), "-p", str(tsconfig)],
             repo_root,
             dry_run=dry_run,
         )
 
-    if any(plan.mode == "compile-ts" for plan in plans):
+    # Builds root scripts without sharing mutable cache state with other workers.
+    def prebuild_root() -> dict[str, str]:
         tsconfig = source_dir / "tsconfig.json"
         if not tsconfig.is_file():
             raise ValueError(f"Missing tsconfig.json for TypeScript plugins: {source_dir}")
@@ -625,16 +626,12 @@ def _prebuild_plans(repo_root: Path, source_dir: Path, plans: list[SyncPlanItem]
         )
         if state.get(key) == signature and compiled_outputs_exist:
             print(f"SKIP-PREBUILD: {source_dir}")
-        else:
-            run_typescript(tsconfig)
-            state[key] = signature
-            changed = True
+            return {}
+        run_typescript(tsconfig)
+        return {key: signature}
 
-    child_dirs = sorted(
-        {plan.source for plan in plans if plan.source.is_dir()},
-        key=lambda path: path.name.lower(),
-    )
-    for child_dir in child_dirs:
+    # Keeps dependency installation and packaging ordered within each independent package.
+    def prebuild_child(child_dir: Path) -> dict[str, str]:
         if _is_script_packed_toolpkg(child_dir):
             build_environment = _plugin_build_environment()
             corepack_command = shutil.which("corepack", path=build_environment.get("PATH"))
@@ -654,11 +651,11 @@ def _prebuild_plans(repo_root: Path, source_dir: Path, plans: list[SyncPlanItem]
                 dry_run=dry_run,
                 env=build_environment,
             )
-            continue
+            return {}
 
         tsconfig = child_dir / "tsconfig.json"
         if not tsconfig.is_file():
-            continue
+            return {}
         signature = _compute_paths_signature(repo_root, _collect_prebuild_inputs(source_dir, child_dir))
         key = f"prebuild:{child_dir.relative_to(source_dir).as_posix()}"
         output_key = f"{key}:outputs"
@@ -666,18 +663,29 @@ def _prebuild_plans(repo_root: Path, source_dir: Path, plans: list[SyncPlanItem]
         if (state.get(key) == signature and output_signature is not None
                 and state.get(output_key) == output_signature):
             print(f"SKIP-PREBUILD: {child_dir}")
-        else:
-            run_typescript(tsconfig)
-            if dry_run:
-                continue
-            output_signature = _toolpkg_output_signature(child_dir)
-            if output_signature is None:
-                raise RuntimeError(f"TypeScript build produced no ToolPkg JavaScript under {child_dir / 'dist'}")
-            state[key] = signature
-            state[output_key] = output_signature
-            changed = True
+            return {}
+        run_typescript(tsconfig)
+        if dry_run:
+            return {}
+        output_signature = _toolpkg_output_signature(child_dir)
+        if output_signature is None:
+            raise RuntimeError(f"TypeScript build produced no ToolPkg JavaScript under {child_dir / 'dist'}")
+        return {key: signature, output_key: output_signature}
 
-    if changed and not dry_run:
+    child_dirs = sorted(
+        {plan.source for plan in plans if plan.source.is_dir()},
+        key=lambda path: path.name.lower(),
+    )
+    with ThreadPoolExecutor(max_workers=jobs) as executor:
+        futures = []
+        if any(plan.mode == "compile-ts" for plan in plans):
+            futures.append(executor.submit(prebuild_root))
+        futures.extend(executor.submit(prebuild_child, child_dir) for child_dir in child_dirs)
+        updates = [future.result() for future in futures]
+    # Commit cache changes only after every worker succeeds, on the coordinating thread.
+    for update in updates:
+        state.update(update)
+    if any(updates) and not dry_run:
         _save_state(state_file, state)
 
 
@@ -766,25 +774,26 @@ def _delete_unplanned_outputs(output_dir: Path, planned_names: set[str], *, dry_
 
 
 # Synchronizes one plugin source directory into its runtime output directory.
-def _sync(source_dir: Path, output_dir: Path, *, dry_run: bool) -> tuple[int, int, int]:
+def _sync(
+    source_dir: Path, output_dir: Path, *, dry_run: bool, jobs: int = DEFAULT_JOBS,
+) -> tuple[int, int, int]:
     repo_root = _repo_root()
     plans = _collect_sync_plan(source_dir)
-    _prebuild_plans(repo_root, source_dir, plans, dry_run=dry_run)
+    _prebuild_plans(repo_root, source_dir, plans, dry_run=dry_run, jobs=jobs)
 
     if not dry_run:
         output_dir.mkdir(parents=True, exist_ok=True)
 
     planned_names = {plan.destination_name for plan in plans}
     deleted = _delete_unplanned_outputs(output_dir, planned_names, dry_run=dry_run)
-    copied = 0
-    packed = 0
-    for plan in plans:
+    # Writes each independent artifact to its own destination after successful prebuilds.
+    def sync_plan(plan: SyncPlanItem) -> tuple[int, int]:
         destination = output_dir / plan.destination_name
         if plan.mode == "copy":
             print(f"{'DRY-COPY' if dry_run else 'COPY'}: {plan.source} -> {destination}")
             if not dry_run:
                 shutil.copy2(plan.source, destination)
-            copied += 1
+            return 1, 0
         elif plan.mode == "compile-ts":
             compiled = _plugins_root() / ".out" / source_dir.name / f"{plan.source.stem}.js"
             print(f"{'DRY-COPY' if dry_run else 'COPY'}: {compiled} -> {destination}")
@@ -792,7 +801,7 @@ def _sync(source_dir: Path, output_dir: Path, *, dry_run: bool) -> tuple[int, in
                 if not compiled.is_file():
                     raise FileNotFoundError(f"Compiled JavaScript not found: {compiled}")
                 shutil.copy2(compiled, destination)
-            copied += 1
+            return 1, 0
         elif plan.mode == "copy-script-toolpkg":
             archive = plan.source / "dist" / plan.destination_name
             print(f"{'DRY-COPY' if dry_run else 'COPY'}: {archive} -> {destination}")
@@ -800,12 +809,16 @@ def _sync(source_dir: Path, output_dir: Path, *, dry_run: bool) -> tuple[int, in
                 if not archive.is_file():
                     raise FileNotFoundError(f"Script-packed ToolPkg not found: {archive}")
                 shutil.copy2(archive, destination)
-            packed += 1
+            return 0, 1
         else:
             print(f"{'DRY-PACK' if dry_run else 'PACK'}: {plan.source} -> {destination}")
             if not dry_run:
                 _pack_toolpkg_folder(repo_root, plan.source, destination)
-            packed += 1
+            return 0, 1
+    with ThreadPoolExecutor(max_workers=jobs) as executor:
+        results = list(executor.map(sync_plan, plans))
+    copied = sum(result[0] for result in results)
+    packed = sum(result[1] for result in results)
     return copied, packed, deleted
 
 
@@ -824,6 +837,15 @@ def _stage_flutter_assets(source_dir: Path, output_dir: Path, *, dry_run: bool) 
             shutil.copy2(source, destination)
 
 
+# Parses a positive concurrency limit before starting any build commands.
+def _positive_jobs(value: str) -> int:
+    jobs = int(value)
+    if jobs < 1:
+        raise argparse.ArgumentTypeError("jobs must be at least 1")
+    return jobs
+
+
+# Builds and validates all requested packages before publishing application resources.
 def main() -> int:
     plugins_root = _plugins_root()
     repo_root = _repo_root()
@@ -834,6 +856,8 @@ def main() -> int:
         default="all",
     )
     parser.add_argument("--dry-run", action="store_true")
+    parser.add_argument("--jobs", type=_positive_jobs, default=DEFAULT_JOBS,
+                        help=f"Maximum parallel package jobs (default: {DEFAULT_JOBS}); use 1 for serial builds.")
     parser.add_argument(
         "--buildin-output",
         default=str(repo_root / "core" / "crates" / "runtime" / "application" / "assets" / "plugins" / "buildin"),
@@ -867,7 +891,7 @@ def main() -> int:
         jobs.append((_plugin_packages_root() / "examples", Path(args.examples_output)))
 
     for source_dir, output_dir in jobs:
-        copied, packed, deleted = _sync(source_dir, output_dir, dry_run=args.dry_run)
+        copied, packed, deleted = _sync(source_dir, output_dir, dry_run=args.dry_run, jobs=args.jobs)
         total_copied += copied
         total_packed += packed
         total_deleted += deleted

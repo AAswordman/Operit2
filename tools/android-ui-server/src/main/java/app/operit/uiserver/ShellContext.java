@@ -6,6 +6,7 @@ import android.app.Instrumentation;
 import android.content.AttributionSource;
 import android.content.Context;
 import android.content.ContextWrapper;
+import android.content.ContentResolver;
 import android.content.pm.ApplicationInfo;
 import android.content.res.Configuration;
 import android.graphics.Insets;
@@ -40,11 +41,13 @@ final class ShellContext extends ContextWrapper {
     private final ApplicationInfo applicationInfo = new ApplicationInfo();
     private final int userId;
     private final Context windowContext;
+    private final ShellContentResolver contentResolver;
 
     /** Wraps the framework's primary display with the shell attribution identity. */
     private ShellContext(Context base, int ownerUid, String ownerPackage) throws Exception {
         super(base);
         userId = (Integer) UserHandle.class.getMethod("getIdentifier").invoke(UserHandle.getUserHandleForUid(ownerUid));
+        contentResolver = new ShellContentResolver(this, userId);
         applicationInfo.packageName = "com.android.shell";
         applicationInfo.processName = PROCESS_NAME;
         applicationInfo.uid = 2000;
@@ -115,8 +118,21 @@ final class ShellContext extends ContextWrapper {
         Context system = (Context) threadClass.getMethod("getSystemContext").invoke(thread);
         Display primary = system.getSystemService(DisplayManager.class).getDisplay(Display.DEFAULT_DISPLAY);
         if (primary == null) throw new IllegalStateException("Primary Android display is unavailable");
-        Context shell = (Context) Context.class.getMethod("createPackageContextAsUser", String.class, int.class, UserHandle.class)
+        Context shellPackage = (Context) Context.class.getMethod("createPackageContextAsUser", String.class, int.class, UserHandle.class)
                 .invoke(system, "com.android.shell", 0, UserHandle.getUserHandleForUid(ownerUid));
+        // A package context derived from the system context retains its container's app-op identity.
+        // Build an application context without that container so framework services use shell too.
+        Class<?> contextClass = Class.forName("android.app.ContextImpl");
+        Field packageInfo = contextClass.getDeclaredField("mPackageInfo");
+        packageInfo.setAccessible(true);
+        Method createAppContext = contextClass.getDeclaredMethod("createAppContext", threadClass,
+                Class.forName("android.app.LoadedApk"));
+        createAppContext.setAccessible(true);
+        Context shell = (Context) createAppContext.invoke(null, thread, packageInfo.get(shellPackage));
+        if (!"com.android.shell".equals(shell.getPackageName())
+                || !"com.android.shell".equals(shell.getOpPackageName())) {
+            throw new SecurityException("Android framework context has an invalid shell attribution");
+        }
         Context displayContext = shell.createDisplayContext(primary);
         DisplayMetrics metrics = new DisplayMetrics();
         primary.getRealMetrics(metrics);
@@ -246,6 +262,12 @@ final class ShellContext extends ContextWrapper {
 
     /** Keeps application-scoped services inside the standalone process. */
     @Override public Context getApplicationContext() { return this; }
+
+    /** Uses external shell provider handles because app_process has no registered application thread. */
+    @Override public ContentResolver getContentResolver() { return contentResolver; }
+
+    /** Releases framework provider handles with their owning UI server. */
+    void closeProviders() { contentResolver.close(); }
 
     /** Exposes shell application metadata to native framework Views. */
     @Override public ApplicationInfo getApplicationInfo() { return applicationInfo; }

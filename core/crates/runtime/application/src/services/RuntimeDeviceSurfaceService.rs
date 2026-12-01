@@ -10,6 +10,9 @@ use serde::{Deserialize, Serialize};
 use std::sync::{Arc, Mutex, OnceLock, Weak, atomic::{AtomicBool, Ordering}};
 use std::collections::{HashMap, VecDeque};
 use operit_util::stream::Stream::{CollectFuture, Stream};
+#[path = "DeviceVideoRate.rs"]
+mod video_rate;
+use video_rate::VideoRate;
 
 /// Identifies a native window or display:<native display ID>; absence denotes the primary screen.
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -37,6 +40,7 @@ pub struct RuntimeDeviceVideoSession {
     pub sessionId: String,
     pub codec: String,
     pub encoder: String,
+    pub cursorMode: String,
     pub width: u32,
     pub height: u32,
     pub sourceWidth: u32,
@@ -60,6 +64,7 @@ pub struct RuntimeDeviceVideoEvent {
     pub session: Option<RuntimeDeviceVideoSession>,
     pub feedbackToken: Option<String>,
     pub packet: Option<RuntimeDeviceVideoPacket>,
+    pub cursor: Option<RuntimeDeviceVideoCursor>,
     pub sourceWidth: u32,
     pub sourceHeight: u32,
     pub epoch: u64,
@@ -67,11 +72,34 @@ pub struct RuntimeDeviceVideoEvent {
     pub error: Option<String>,
 }
 
-/// Reports cumulative native input retirement independently of video delivery.
+/// Shares cursor state independently of video prediction chains and input ownership.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct RuntimeDeviceVideoCursor {
+    pub revision: u64,
+    pub x: i32,
+    pub y: i32,
+    pub width: u32,
+    pub height: u32,
+    pub hotspotX: u32,
+    pub hotspotY: u32,
+    pub visible: bool,
+    #[serde(with = "serde_bytes")]
+    pub rgba: Vec<u8>,
+    #[serde(with = "serde_bytes")]
+    pub invert: Vec<u8>,
+}
+
+/// Reports native input retirement and viewer ceilings; the source adapts encoder bitrate.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct RuntimeDeviceVideoFeedback {
     pub ready: bool,
     pub retiredSequence: u64,
+    pub decodedOutputs: u64,
+    pub submittedOutputs: u64,
+    pub coalescedOutputs: u64,
+    pub decoderResets: u64,
+    pub discardedOutputs: u64,
+    pub decoderQueueMs: u32,
     pub requestKeyFrame: bool,
     pub fps: u32,
     pub bitrateKbps: u32,
@@ -127,25 +155,32 @@ impl Drop for ManualControlGuard {
     }
 }
 
-const VIDEO_WINDOW_PACKETS: usize = 12;
+const VIDEO_WINDOW_PACKETS: usize = 32;
 const VIDEO_WINDOW_BYTES: usize = 4 * 1024 * 1024;
 
 /// Retains only admitted access units, including those already queued in reliable Link transport.
-#[derive(Default)]
 struct VideoWindow {
     ready: bool,
     fps: u32,
-    bitrate_kbps: u32,
+    rate: VideoRate,
     last_sent: u64,
     retired: u64,
     bytes: usize,
     outstanding: VecDeque<(u64, usize)>,
+    decoder_resets: u64,
+    discarded_outputs: u64,
 }
 
 impl VideoWindow {
+    /// Keeps bitrate adaptation in the source session alongside its existing credit window.
+    fn new(bitrate_kbps: u32, now_ms: u64) -> Self {
+        Self { ready: false, fps: 0, rate: VideoRate::new(bitrate_kbps, now_ms),
+            last_sent: 0, retired: 0, bytes: 0, outstanding: VecDeque::new(), decoder_resets: 0, discarded_outputs: 0 }
+    }
+
     /// Releases credits exactly once and rejects progress for packets that were never admitted.
-    fn retire(&mut self, sequence: u64) -> Result<(), String> {
-        if sequence <= self.retired { return Ok(()); }
+    fn retire(&mut self, sequence: u64, now_ms: u64) -> Result<(), String> {
+        if sequence <= self.retired { self.rate.tick(now_ms); return Ok(()); }
         if !self.outstanding.iter().any(|(sent, _)| *sent == sequence) {
             return Err("Video feedback acknowledges an unsent packet".into());
         }
@@ -153,18 +188,26 @@ impl VideoWindow {
             self.bytes -= self.outstanding.pop_front().expect("front exists").1;
         }
         self.retired = sequence;
+        self.rate.acknowledged(sequence, now_ms);
         Ok(())
     }
 
+    /// Keeps enough credits for the settled path while refusing to absorb a growing queue.
+    fn full(&self) -> bool {
+        self.outstanding.len() >= self.rate.window_packets(self.fps).min(VIDEO_WINDOW_PACKETS)
+            || self.bytes >= VIDEO_WINDOW_BYTES
+    }
+
     /// Reserves both frame and byte credits before a packet enters any Link queue.
-    fn admit(&mut self, sequence: u64, bytes: usize) -> Result<bool, String> {
+    fn admit(&mut self, sequence: u64, bytes: usize, now_ms: u64) -> Result<bool, String> {
         if bytes == 0 || bytes > VIDEO_WINDOW_BYTES || sequence <= self.last_sent {
             return Err("Invalid or oversized native video packet".into());
         }
-        if !self.ready || self.outstanding.len() >= VIDEO_WINDOW_PACKETS || self.bytes + bytes > VIDEO_WINDOW_BYTES { return Ok(false); }
+        if !self.ready || self.full() || self.bytes + bytes > VIDEO_WINDOW_BYTES { return Ok(false); }
         self.outstanding.push_back((sequence, bytes));
         self.last_sent = sequence;
         self.bytes += bytes;
+        self.rate.sent(sequence, now_ms);
         Ok(true)
     }
 }
@@ -174,6 +217,7 @@ struct VideoSubscriptionState {
     host: Weak<dyn UiAutomationHost>,
     token: String,
     window: Mutex<VideoWindow>,
+    controls: tokio::sync::Mutex<()>,
     writer: AtomicBool,
     closed: AtomicBool,
     changed: tokio::sync::Notify,
@@ -227,7 +271,7 @@ pub struct RuntimeDeviceVideoStream {
 impl RuntimeDeviceVideoEvent {
     /// Constructs bounded metadata without embedding empty packet allocations.
     fn metadata(kind: &str) -> Self {
-        Self { kind: kind.into(), session: None, feedbackToken: None, packet: None,
+        Self { kind: kind.into(), session: None, feedbackToken: None, packet: None, cursor: None,
             sourceWidth: 0, sourceHeight: 0, epoch: 0, thermalStatus: 0, error: None }
     }
 }
@@ -240,15 +284,17 @@ impl RuntimeDeviceVideoStream {
         let config = self.config.clone();
         let window_id = self.window_id.clone();
         let owner = self.service.clone();
+        let scheduler = self.service.scheduler.as_ref().ok_or("This device has no Host task scheduler")?;
+        let opened_ms = scheduler.monotonicTimeMillis().map_err(|error| error.message)?;
         let guard = service.execute(move |host| {
             let session = host.open_surface_video(window_id.as_deref(), &config).map_err(|error| error.message)?;
             let state = Arc::new(VideoSubscriptionState {
                 host: Arc::downgrade(&host), token: uuid::Uuid::new_v4().to_string(),
-                window: Mutex::new(VideoWindow::default()), writer: AtomicBool::new(false),
+                window: Mutex::new(VideoWindow::new(config.bitrate_kbps, opened_ms)), controls: tokio::sync::Mutex::new(()), writer: AtomicBool::new(false),
                 closed: AtomicBool::new(false), changed: tokio::sync::Notify::new(), ended: tokio::sync::Notify::new(),
             });
             let guard = VideoSubscriptionGuard { service: owner, session: RuntimeDeviceVideoSession {
-                sessionId: session.session_id, codec: session.codec, encoder: session.encoder,
+                sessionId: session.session_id, codec: session.codec, encoder: session.encoder, cursorMode: session.cursor_mode,
                 width: session.width, height: session.height, sourceWidth: session.source_width, sourceHeight: session.source_height,
             }, state };
             video_sessions().lock().map_err(|_| "Video registry is poisoned")?.insert(guard.session.sessionId.clone(), guard.state.clone());
@@ -258,7 +304,6 @@ impl RuntimeDeviceVideoStream {
         opened.session = Some(guard.session.clone());
         opened.feedbackToken = Some(guard.state.token.clone());
         collector(opened);
-        let scheduler = self.service.scheduler.as_ref().ok_or("This device has no Host task scheduler")?;
         loop {
             let changed = guard.state.changed.notified();
             if guard.state.closed.load(Ordering::Acquire) { return Ok(()); }
@@ -279,6 +324,13 @@ impl RuntimeDeviceVideoStream {
                 _ = changed => continue,
                 result = output.recv() => result.ok_or("Native video output closed")?.map_err(|error| error.message)?,
             };
+            if let Some(cursor) = batch.cursor {
+                let mut event = RuntimeDeviceVideoEvent::metadata("cursor");
+                event.cursor = Some(RuntimeDeviceVideoCursor { revision: cursor.revision, x: cursor.x, y: cursor.y,
+                    width: cursor.width, height: cursor.height, hotspotX: cursor.hotspot_x, hotspotY: cursor.hotspot_y,
+                    visible: cursor.visible, rgba: cursor.rgba, invert: cursor.invert });
+                collector(event);
+            }
             if let Some(epoch) = reset_after_epoch {
                 if batch.epoch <= epoch { continue; }
                 reset_after_epoch = None;
@@ -289,8 +341,9 @@ impl RuntimeDeviceVideoStream {
                 loop {
                     let changed = guard.state.changed.notified();
                     if guard.state.closed.load(Ordering::Acquire) { return Ok(()); }
-                    if guard.state.window.lock().map_err(|_| "Video window is poisoned")?.admit(packet.sequence, packet.data.len())? { break; }
-                    let elapsed = scheduler.monotonicTimeMillis().map_err(|error| error.message)?.saturating_sub(waiting_since);
+                    let now_ms = scheduler.monotonicTimeMillis().map_err(|error| error.message)?;
+                    if guard.state.window.lock().map_err(|_| "Video window is poisoned")?.admit(packet.sequence, packet.data.len(), now_ms)? { break; }
+                    let elapsed = now_ms.saturating_sub(waiting_since);
                     if elapsed >= 200 { stale = true; break; }
                     tokio::select! {
                         _ = changed => {},
@@ -299,14 +352,7 @@ impl RuntimeDeviceVideoStream {
                 }
                 if stale {
                     // Discard only unsent work; already admitted reliable bytes retain their credits.
-                    let (fps, bitrate_kbps) = {
-                        let window = guard.state.window.lock().map_err(|_| "Video window is poisoned")?;
-                        (window.fps, window.bitrate_kbps)
-                    };
-                    let id = guard.session.sessionId.clone();
-                    self.service.execute(move |host| host.update_surface_video(&id, &UiVideoFeedback {
-                        acknowledged_sequence: 0, request_key_frame: true, discard_pending: true, fps, bitrate_kbps,
-                    }).map_err(|error| error.message)).await?;
+                    self.service.update_video_encoder(&guard.state, &guard.session.sessionId, true, true).await?;
                     reset_after_epoch = Some(batch.epoch);
                     break;
                 }
@@ -315,6 +361,8 @@ impl RuntimeDeviceVideoStream {
                 event.sourceWidth = batch.source_width; event.sourceHeight = batch.source_height;
                 event.epoch = batch.epoch; event.thermalStatus = batch.thermal_status;
                 collector(event);
+                let full = guard.state.window.lock().map_err(|_| "Video window is poisoned")?.full();
+                if full { self.service.update_video_encoder(&guard.state, &guard.session.sessionId, false, false).await?; }
             }
         }
     }
@@ -333,6 +381,20 @@ impl Stream for RuntimeDeviceVideoStream {
 }
 
 impl RuntimeDeviceSurfaceService {
+    /// Serializes Host controls and computes pause state after acquiring ownership to avoid stale resumes.
+    async fn update_video_encoder(&self, state: &VideoSubscriptionState, session_id: &str, discard_pending: bool, request_key_frame: bool) -> Result<(), String> {
+        let _control = state.controls.lock().await;
+        let feedback = {
+            let mut window = state.window.lock().map_err(|_| "Video window is poisoned")?;
+            let now = self.scheduler.as_ref().ok_or("Host scheduler is not installed")?.monotonicTimeMillis().map_err(|error| error.message)?;
+            window.rate.tick(now);
+            UiVideoFeedback { acknowledged_sequence: window.retired, request_key_frame, discard_pending,
+                paused: !window.ready || window.full(), fps: window.fps, bitrate_kbps: window.rate.bitrate() }
+        };
+        let id = session_id.to_owned();
+        self.execute(move |host| host.update_surface_video(&id, &feedback).map_err(|error| error.message)).await
+    }
+
     /// Creates a cold owner-routed subscription; native capture belongs to its collection lifetime.
     #[operit_route_macros::operit_core_route(target = targetNodeId, permission = "target:runtime.execute", stream)]
     pub fn watchDeviceVideo(&self, windowId: Option<String>, maxWidth: u32, fps: u32, bitrateKbps: u32, targetNodeId: Option<String>) -> RuntimeDeviceVideoStream {
@@ -361,18 +423,30 @@ impl RuntimeDeviceSurfaceService {
                     update = feedback.recv() => match update { Some(update) => update, None => return Ok(()) },
                 };
                 validate_video_budget(640, update.fps, update.bitrateKbps)?;
-                {
+                let now_ms = service.scheduler.as_ref().ok_or("This device has no Host task scheduler")?
+                    .monotonicTimeMillis().map_err(|error| error.message)?;
+                let (previous_bitrate, bitrate_kbps) = {
                     let mut window = state.window.lock().map_err(|_| "Video window is poisoned")?;
-                    window.retire(update.retiredSequence)?;
+                    let previous = window.rate.bitrate();
+                    window.rate.set_limit(update.bitrateKbps);
+                    if update.decoderResets < window.decoder_resets || update.discardedOutputs < window.discarded_outputs {
+                        return Err("Decoder health counters moved backwards".into());
+                    }
+                    if update.decoderResets > window.decoder_resets || update.discardedOutputs > window.discarded_outputs {
+                        window.rate.decoder_overload(now_ms);
+                    }
+                    window.decoder_resets = update.decoderResets;
+                    window.discarded_outputs = update.discardedOutputs;
+                    window.retire(update.retiredSequence, now_ms)?;
                     window.ready |= update.ready;
-                    window.fps = update.fps; window.bitrate_kbps = update.bitrateKbps;
+                    window.fps = update.fps;
+                    (previous, window.rate.bitrate())
+                };
+                if bitrate_kbps != previous_bitrate {
+                    AppLogger::i("DeviceSurface", &format!("video.bitrate session={sessionId} targetKbps={bitrate_kbps} capKbps={}", update.bitrateKbps));
                 }
                 state.changed.notify_one();
-                let id = sessionId.clone();
-                service.execute(move |host| host.update_surface_video(&id, &UiVideoFeedback {
-                    acknowledged_sequence: update.retiredSequence, request_key_frame: update.requestKeyFrame, discard_pending: false,
-                    fps: update.fps, bitrate_kbps: update.bitrateKbps,
-                }).map_err(|error| error.message)).await?;
+                service.update_video_encoder(&state, &sessionId, false, update.requestKeyFrame).await?;
             }
         }
     }
@@ -507,7 +581,7 @@ impl RuntimeDeviceSurfaceService {
     pub fn submitDeviceInputs(
         &self,
         windowId: Option<String>,
-        mut batches: ReverseStream<String>,
+        mut batches: ReverseStream<Vec<u8>>,
         targetNodeId: Option<String>,
     ) -> impl std::future::Future<Output = Result<(), String>> + 'static {
         let _ = targetNodeId;
@@ -556,7 +630,7 @@ impl RuntimeDeviceSurfaceService {
                         return Err("Device input batch exceeds 64 KiB".to_string());
                     }
                     let inputs: Vec<UiSurfaceInput> =
-                        serde_json::from_str(&batch).map_err(|e| e.to_string())?;
+                        rmp_serde::from_slice(&batch).map_err(|e| e.to_string())?;
                     if inputs.len() > 128 {
                         return Err("Device input batch exceeds 128 events".to_string());
                     }
@@ -715,6 +789,7 @@ mod tests {
         targets: Mutex<Vec<Option<String>>>,
         video_sink: Mutex<Option<operit_host_api::UiAutomation::UiVideoSink>>,
         video_opened: AtomicBool,
+        video_controls: Mutex<Vec<UiVideoFeedback>>,
         video_closed: tokio::sync::Notify,
         video_started: tokio::sync::Notify,
         video_open_started: tokio::sync::Notify,
@@ -728,7 +803,7 @@ mod tests {
             self.video_open_started.notify_one();
             if let Some(release) = self.open_release.lock().unwrap().take() { release.recv().unwrap(); }
             Ok(operit_host_api::UiAutomation::UiVideoSession { session_id: uuid::Uuid::new_v4().to_string(),
-                codec: "h264".into(), encoder: "test".into(), width: 640, height: 480, source_width: 640, source_height: 480 })
+                codec: "h264".into(), encoder: "test".into(), cursor_mode: "embedded".into(), width: 640, height: 480, source_width: 640, source_height: 480 })
         }
         /// Retains the native notification endpoint independently of receiver feedback.
         fn start_surface_video(&self, _: &str, sink: operit_host_api::UiAutomation::UiVideoSink) -> HostResult<()> {
@@ -737,7 +812,7 @@ mod tests {
             Ok(())
         }
         /// Accepts native controls without requiring a matching output event.
-        fn update_surface_video(&self, _: &str, _: &UiVideoFeedback) -> HostResult<()> { Ok(()) }
+        fn update_surface_video(&self, _: &str, feedback: &UiVideoFeedback) -> HostResult<()> { self.video_controls.lock().unwrap().push(feedback.clone()); Ok(()) }
         /// Publishes cancellation cleanup independently of the source's next frame.
         fn close_surface_video(&self, _: &str) -> HostResult<()> {
             self.video_opened.store(false, Ordering::SeqCst);
@@ -804,22 +879,53 @@ mod tests {
     /// Prevents duplicates, invalid progress and epoch changes from minting sender credits.
     #[test]
     fn video_window_bounds_frames_and_bytes_until_native_retirement() {
-        let mut window = VideoWindow::default();
-        assert!(!window.admit(1, 64).unwrap());
+        let mut window = VideoWindow::new(4000, 0);
+        assert!(!window.admit(1, 64, 0).unwrap());
         window.ready = true;
-        for sequence in 1..=12 { assert!(window.admit(sequence, 64).unwrap()); }
-        assert!(!window.admit(13, 64).unwrap());
-        assert!(window.retire(13).is_err());
-        window.retire(6).unwrap();
-        window.retire(6).unwrap();
-        window.retire(3).unwrap();
-        assert_eq!((window.outstanding.len(), window.bytes), (6, 6 * 64));
-        assert!(window.admit(13, 64).unwrap());
-        assert!(window.admit(13, 64).is_err());
-        window.retire(13).unwrap();
-        assert!(window.admit(14, VIDEO_WINDOW_BYTES).unwrap());
-        assert!(!window.admit(15, 1).unwrap());
-        assert!(window.admit(15, VIDEO_WINDOW_BYTES + 1).is_err());
+        window.fps = 120;
+        let limit = window.rate.window_packets(window.fps) as u64;
+        for sequence in 1..=limit { assert!(window.admit(sequence, 64, 0).unwrap()); }
+        assert!(!window.admit(limit + 1, 64, 0).unwrap());
+        assert!(window.retire(limit + 1, 0).is_err());
+        window.retire(limit, 0).unwrap();
+        window.retire(limit, 0).unwrap();
+        window.retire(1, 0).unwrap();
+        assert_eq!((window.outstanding.len(), window.bytes), (0, 0));
+        assert!(window.admit(limit + 1, 64, 0).unwrap());
+        assert!(window.admit(limit + 1, 64, 0).is_err());
+        window.retire(limit + 1, 0).unwrap();
+        assert!(window.admit(limit + 2, VIDEO_WINDOW_BYTES, 0).unwrap());
+        assert!(!window.admit(limit + 3, 1, 0).unwrap());
+        assert!(window.admit(limit + 3, VIDEO_WINDOW_BYTES + 1, 0).is_err());
+    }
+
+    /// Samples only admitted, authenticated progress and preserves credit bounds across rate cuts.
+    #[test]
+    fn video_window_adapts_from_retirement_without_minting_credits() {
+        let mut window = VideoWindow::new(4000, 0);
+        window.ready = true;
+        window.fps = 120;
+        assert!(window.admit(1, 100, 0).unwrap());
+        window.retire(1, 30).unwrap();
+        assert!(window.admit(2, 100, 1000).unwrap());
+        window.retire(2, 1600).unwrap();
+        assert_eq!(window.rate.bitrate(), 4000);
+        // Invalid progress cannot contribute a second congestion sample.
+        assert!(window.retire(3, 3600).is_err());
+        assert_eq!(window.rate.bitrate(), 4000);
+        assert!(window.admit(3, 100, 4000).unwrap());
+        window.retire(3, 4600).unwrap();
+        assert_eq!(window.rate.bitrate(), 3200);
+        assert_eq!((window.bytes, window.outstanding.len()), (0, 0));
+        window.rate.set_limit(4000);
+        window.retire(3, 5000).unwrap();
+        assert_eq!(window.rate.bitrate(), 3200);
+        let limit = window.rate.window_packets(window.fps) as u64;
+        for sequence in 4..4 + limit { assert!(window.admit(sequence, 100, 5000).unwrap()); }
+        assert!(!window.admit(4 + limit, 100, 5000).unwrap());
+        window.rate.set_limit(2000);
+        assert_eq!(window.rate.bitrate(), 2000);
+        assert_eq!((window.bytes, window.outstanding.len()), (limit as usize * 100, limit as usize));
     }
 
     /// Closes a native open that completes after its Watch was cancelled.
@@ -864,7 +970,7 @@ mod tests {
             let token = opened.feedbackToken.unwrap();
             let (mut input, updates) = ReverseStream::channel();
             let feedback = tokio::task::spawn_local(service.submitDeviceVideoFeedback(session_id.clone(), token.clone(), updates, None));
-            input.send(RuntimeDeviceVideoFeedback { ready: true, retiredSequence: 0, requestKeyFrame: true, fps: 30, bitrateKbps: 2000 }).await.unwrap();
+            input.send(RuntimeDeviceVideoFeedback { decodedOutputs: 0, submittedOutputs: 0, coalescedOutputs: 0, decoderResets: 0, discardedOutputs: 0, decoderQueueMs: 0, ready: true, retiredSequence: 0, requestKeyFrame: true, fps: 30, bitrateKbps: 2000 }).await.unwrap();
             await_notification(&host.video_started, scheduler.as_ref()).await;
             let (_duplicate, updates) = ReverseStream::channel();
             assert!(service.submitDeviceVideoFeedback(session_id, token, updates, None).await.is_err());
@@ -873,17 +979,19 @@ mod tests {
             let count = produced.clone();
             let producer = std::thread::spawn(move || {
                 for sequence in 1..=100 {
-                    if !sink(Ok(UiVideoBatch { packets: vec![UiVideoPacket { data: vec![0, 0, 0, 1], pts_us: sequence * 33333, sequence, key_frame: sequence == 1 }],
+                    if !sink(Ok(UiVideoBatch { cursor: None, packets: vec![UiVideoPacket { data: vec![0, 0, 0, 1], pts_us: sequence * 33333, sequence, key_frame: sequence == 1 }],
                         source_width: 640, source_height: 480, epoch: 1, thermal_status: 0 })) { break; }
                     count.fetch_add(1, Ordering::SeqCst);
                 }
             });
-            for sequence in 1..=12 { assert_eq!(events.recv().await.unwrap().packet.unwrap().sequence, sequence); }
+            for sequence in 1..=6 { assert_eq!(events.recv().await.unwrap().packet.unwrap().sequence, sequence); }
             scheduler.waitForHostRuntimeDelay(20).await;
             assert!(events.try_recv().is_err());
-            assert!(produced.load(Ordering::SeqCst) <= 14);
-            input.send(RuntimeDeviceVideoFeedback { ready: true, retiredSequence: 6, requestKeyFrame: false, fps: 30, bitrateKbps: 2000 }).await.unwrap();
-            for sequence in 13..=18 { assert_eq!(events.recv().await.unwrap().packet.unwrap().sequence, sequence); }
+            assert!(produced.load(Ordering::SeqCst) <= 8);
+            assert!(host.video_controls.lock().unwrap().iter().any(|update| update.paused));
+            input.send(RuntimeDeviceVideoFeedback { decodedOutputs: 0, submittedOutputs: 0, coalescedOutputs: 0, decoderResets: 0, discardedOutputs: 0, decoderQueueMs: 0, ready: true, retiredSequence: 6, requestKeyFrame: false, fps: 30, bitrateKbps: 2000 }).await.unwrap();
+            for sequence in 7..=9 { assert_eq!(events.recv().await.unwrap().packet.unwrap().sequence, sequence); }
+            assert!(host.video_controls.lock().unwrap().iter().filter(|update| !update.paused).count() >= 2);
             collection.abort();
             let _ = collection.await;
             await_notification(&host.video_closed, scheduler.as_ref()).await;
@@ -913,7 +1021,7 @@ mod tests {
                 await_notification(&host.began, scheduler.as_ref()).await;
                 assert!(host.controlled.load(Ordering::SeqCst));
                 sender
-                    .send(r#"[{"type":"key","usage":224,"down":true}]"#.to_string())
+                    .send(rmp_serde::to_vec_named(&vec![UiSurfaceInput::Key { usage: 224, down: true }]).unwrap())
                     .await
                     .unwrap();
                 sender.close();

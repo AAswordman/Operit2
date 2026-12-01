@@ -42,6 +42,8 @@ pub enum RuntimeHostInteractionKind {
     SystemRecognizeText,
     #[serde(rename = "system_operation")]
     SystemOperation,
+    #[serde(rename = "system_video_read")]
+    SystemVideoRead,
     #[serde(rename = "file_open")]
     FileOpen,
     #[serde(rename = "file_share")]
@@ -77,6 +79,7 @@ pub struct RuntimeHostInteractionRequest {
     pub systemLanguageCode: Option<RuntimeHostInteractionSystemLanguageCodePayload>,
     pub systemRecognizeText: Option<RuntimeHostInteractionSystemRecognizeTextPayload>,
     pub systemOperation: Option<RuntimeHostInteractionSystemOperationPayload>,
+    pub systemVideoRead: Option<RuntimeHostInteractionSystemVideoReadPayload>,
     pub fileOpen: Option<RuntimeHostInteractionFileOpenPayload>,
     pub fileShare: Option<RuntimeHostInteractionFileSharePayload>,
     pub audioPlay: Option<RuntimeHostInteractionAudioPlayPayload>,
@@ -169,6 +172,13 @@ impl RuntimeHostInteractionRequest {
         request
     }
 
+    /// Requests a bounded binary output from the capture owner.
+    fn systemVideoRead(payload: RuntimeHostInteractionSystemVideoReadPayload) -> Self {
+        let mut request = Self::empty(RuntimeHostInteractionKind::SystemVideoRead);
+        request.systemVideoRead = Some(payload);
+        request
+    }
+
     fn fileOpen(payload: RuntimeHostInteractionFileOpenPayload) -> Self {
         let mut request = Self::empty(RuntimeHostInteractionKind::FileOpen);
         request.fileOpen = Some(payload);
@@ -241,6 +251,7 @@ impl RuntimeHostInteractionRequest {
             systemLanguageCode: None,
             systemRecognizeText: None,
             systemOperation: None,
+            systemVideoRead: None,
             fileOpen: None,
             fileShare: None,
             audioPlay: None,
@@ -326,6 +337,12 @@ pub struct RuntimeHostInteractionSystemRecognizeTextPayload {
 pub struct RuntimeHostInteractionSystemOperationPayload {
     pub operation: String,
     pub paramsJson: String,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+/// Binary video read request sent to the capture owner.
+pub struct RuntimeHostInteractionSystemVideoReadPayload {
+    pub sessionId: String,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -459,6 +476,7 @@ pub struct RuntimeHostInteractionResponse {
     pub systemLanguageCode: Option<RuntimeHostInteractionSystemLanguageCodeResponse>,
     pub systemRecognizeText: Option<RuntimeHostInteractionSystemRecognizeTextResponse>,
     pub systemOperation: Option<RuntimeHostInteractionSystemOperationResponse>,
+    pub systemVideoRead: Option<RuntimeHostInteractionSystemVideoReadResponse>,
     pub fileOpen: Option<RuntimeHostInteractionFileOperationResponse>,
     pub fileShare: Option<RuntimeHostInteractionFileOperationResponse>,
     pub audioPlay: Option<RuntimeHostInteractionAudioPlayResponse>,
@@ -615,6 +633,7 @@ impl RuntimeHostInteractionResponse {
             systemLanguageCode: None,
             systemRecognizeText: None,
             systemOperation: None,
+            systemVideoRead: None,
             fileOpen: None,
             fileShare: None,
             audioPlay: None,
@@ -716,6 +735,13 @@ pub struct RuntimeHostInteractionSystemRecognizeTextResponse {
 /// Generic system operation response returned by the owner host.
 pub struct RuntimeHostInteractionSystemOperationResponse {
     pub resultJson: String,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+/// Complete ODV2 binary envelope returned by the capture owner.
+pub struct RuntimeHostInteractionSystemVideoReadResponse {
+    #[serde(with = "serde_bytes")]
+    pub data: Vec<u8>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -1534,6 +1560,19 @@ pub fn requestOwnerSystemOperation(
     response
         .systemOperation
         .ok_or_else(|| "system operation response payload is missing".to_string())
+}
+
+/// Reads binary video directly from the owner without generic JSON system operations.
+pub fn requestOwnerSystemVideoRead(
+    payload: RuntimeHostInteractionSystemVideoReadPayload,
+    timeout: Duration,
+) -> Result<RuntimeHostInteractionSystemVideoReadResponse, String> {
+    let response = runtimeHostInteractionBroker().request(
+        RuntimeHostInteractionTarget::OwnerHost,
+        RuntimeHostInteractionRequest::systemVideoRead(payload),
+        timeout,
+    )?;
+    response.systemVideoRead.ok_or_else(|| "system video read response payload is missing".to_string())
 }
 
 /// Awaits a system operation on the owner event loop, including single-threaded hosts.

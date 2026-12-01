@@ -309,9 +309,8 @@ async fn host_deadline_closes_a_stalled_probe() {
         .context
         .clone()
         .withHttpHost(host.clone())
-        .withHostRuntimeTaskSchedulerHost(Arc::new(
-            operit_host_native_scheduler::NativeHostRuntimeTaskSchedulerHost::new(),
-        ));
+        .withHostRuntimeTaskSchedulerHost(host.clock.clone());
+    host.clock.expire();
     let error =
         crate::UpdateSources::ranked(&url, NAME, &context, HttpDownloadControl::new(), false)
             .await
@@ -322,4 +321,226 @@ async fn host_deadline_closes_a_stalled_probe() {
         host.opened.load(Ordering::SeqCst),
         host.closed.load(Ordering::SeqCst)
     );
+}
+
+/// A valid package header followed by a deadline must never qualify a source for download.
+#[tokio::test]
+async fn timed_out_partial_200_sample_is_excluded_from_ranked_sources() {
+    let fixture = Fixture::new();
+    let url = packageUrl();
+    let mirror = format!("https://ghfast.top/{url}");
+    let host = Arc::new(SourcesHost {
+        sources: BTreeMap::from([
+            (
+                url.clone(),
+                Source {
+                    sample: None,
+                    delay: 0,
+                    reply: Reply::Interrupted,
+                },
+            ),
+            (mirror.clone(), source(10, Reply::Bytes(MSI.to_vec()))),
+        ]),
+        ..Default::default()
+    });
+    let context = fixture
+        .context
+        .clone()
+        .withHttpHost(host.clone())
+        .withHostRuntimeTaskSchedulerHost(host.clock.clone());
+    let mut pending = Box::pin(crate::UpdateSources::ranked(
+        &url,
+        NAME,
+        &context,
+        HttpDownloadControl::new(),
+        false,
+    ));
+    assertPending(pending.as_mut());
+    let callbacks = host
+        .pending
+        .lock()
+        .unwrap()
+        .values()
+        .next()
+        .unwrap()
+        .clone();
+    (callbacks.head)(head(65536));
+    (callbacks.bytes)(MSI[..8].to_vec());
+    host.clock.expire();
+    assert_eq!(pending.await.unwrap(), [mirror]);
+    assert!(host.pending.lock().unwrap().is_empty());
+    assert!(host.downloads.lock().unwrap().is_empty());
+    assert_eq!(
+        host.opened.load(Ordering::SeqCst),
+        host.closed.load(Ordering::SeqCst)
+    );
+}
+
+/// Even a clean EOF cannot validate an HTTP 200 sample shorter than its declared size.
+#[tokio::test]
+async fn truncated_200_sample_is_rejected_before_a_package_download() {
+    let fixture = Fixture::new();
+    let url = packageUrl();
+    let host = Arc::new(SourcesHost {
+        sources: BTreeMap::from([(
+            url.clone(),
+            Source {
+                sample: None,
+                delay: 0,
+                reply: Reply::Interrupted,
+            },
+        )]),
+        ..Default::default()
+    });
+    let context = fixture
+        .context
+        .clone()
+        .withHttpHost(host.clone())
+        .withHostRuntimeTaskSchedulerHost(host.clock.clone());
+    let mut pending = Box::pin(crate::UpdateSources::ranked(
+        &url,
+        NAME,
+        &context,
+        HttpDownloadControl::new(),
+        false,
+    ));
+    assertPending(pending.as_mut());
+    let callbacks = host
+        .pending
+        .lock()
+        .unwrap()
+        .values()
+        .next()
+        .unwrap()
+        .clone();
+    (callbacks.head)(head(65536));
+    (callbacks.bytes)(MSI[..8].to_vec());
+    (callbacks.closed)(Ok(()));
+    assert!(pending
+        .await
+        .unwrap_err()
+        .starts_with("Incomplete download source sample"));
+    assert!(host.downloads.lock().unwrap().is_empty());
+    assert!(host.pending.lock().unwrap().is_empty());
+}
+
+/// A slow HTTP 200 response that ignores Range qualifies after delivering the entire bounded sample.
+#[tokio::test]
+async fn complete_200_sample_is_accepted_without_waiting_for_the_full_package() {
+    let fixture = Fixture::new();
+    let url = packageUrl();
+    let host = Arc::new(SourcesHost {
+        sources: BTreeMap::from([(
+            url.clone(),
+            Source {
+                sample: None,
+                delay: 0,
+                reply: Reply::Interrupted,
+            },
+        )]),
+        ..Default::default()
+    });
+    let context = fixture
+        .context
+        .clone()
+        .withHttpHost(host.clone())
+        .withHostRuntimeTaskSchedulerHost(host.clock.clone());
+    let mut pending = Box::pin(crate::UpdateSources::ranked(
+        &url,
+        NAME,
+        &context,
+        HttpDownloadControl::new(),
+        false,
+    ));
+    assertPending(pending.as_mut());
+    let callbacks = host
+        .pending
+        .lock()
+        .unwrap()
+        .values()
+        .next()
+        .unwrap()
+        .clone();
+    host.clock.0.fetch_add(9_000, Ordering::SeqCst);
+    (callbacks.head)(head(1024 * 1024));
+    let mut sample = MSI.to_vec();
+    sample.resize(65536, 0);
+    (callbacks.bytes)(sample);
+    assert_eq!(pending.await.unwrap(), [url]);
+    assert!(host.pending.lock().unwrap().is_empty());
+    assert_eq!(
+        host.opened.load(Ordering::SeqCst),
+        host.closed.load(Ordering::SeqCst)
+    );
+}
+
+/// Downloads the public Android preview.48 delta through production ranking and checks its release hash.
+#[tokio::test]
+#[ignore = "downloads a public 14 MB release asset over the real network"]
+async fn public_preview48_android_update_uses_real_http_and_verified_patch() {
+    let fixture = Fixture::new();
+    let context = fixture
+        .context
+        .clone()
+        .withHttpHost(Arc::new(operit_host_native_http::NativeHttpHost::new()))
+        .withHostRuntimeTaskSchedulerHost(Arc::new(
+            operit_host_native_scheduler::NativeHostRuntimeTaskSchedulerHost::new(),
+        ));
+    let base = "https://github.com/AAswordman/Operit2-nightly/releases/download/v2.0.0-preview.48/";
+    let manifestName = "operit2-app-android-arm64-v8a-2.0.0-preview.48.apk.update.json";
+    let manifestUrl = format!("{base}{manifestName}");
+    let sources = crate::UpdateSources::ranked(
+        &manifestUrl,
+        manifestName,
+        &context,
+        HttpDownloadControl::new(),
+        false,
+    )
+    .await
+    .unwrap();
+    eprintln!("Reachable real manifest sources: {sources:#?}");
+    let manifest = Arc::new(Mutex::new(Vec::new()));
+    let sink = manifest.clone();
+    crate::UpdateHttp::request(
+        context.httpHost.clone().unwrap(),
+        updateHttpRequest(&sources[0], "GET"),
+        HttpDownloadControl::new(),
+        move |event| {
+            match event {
+                UpdateHttpEvent::Head(head) => {
+                    eprintln!("Real manifest GET status: {}", head.statusCode);
+                    assert_eq!(head.statusCode, 200);
+                }
+                UpdateHttpEvent::Bytes(bytes) => sink.lock().unwrap().extend(bytes),
+            }
+            Ok(())
+        },
+    )
+    .await
+    .unwrap();
+    let manifest: serde_json::Value = serde_json::from_slice(&manifest.lock().unwrap()).unwrap();
+    assert_eq!(manifest["version"], "2.0.0-preview.48");
+    let patch = &manifest["patches"][0];
+    let name = patch["assetName"].as_str().unwrap();
+    let hash = patch["sha256"].as_str().unwrap();
+    assert_eq!(
+        hash,
+        "65942315bf2ab468f2019ccbc354bd8e4e5a823f7e1b4d2aa729a49bc34aafe7"
+    );
+    let output = format!("{RUNTIME_APPLICATION_UPDATES_DIR_PATH}/live-source-test/{name}");
+    downloadUpdatePackage(
+        &format!("{base}{name}"),
+        &output,
+        name,
+        &context,
+        HttpDownloadControl::new(),
+        Some(hash),
+        |_| {},
+    )
+    .await
+    .unwrap();
+    let bytes = fixture.storage.readBytes(&output).unwrap();
+    assert_eq!(bytes.len() as u64, patch["size"].as_u64().unwrap());
+    assert_eq!(format!("{:x}", Sha256::digest(&bytes)), hash);
+    eprintln!("Verified real patch: {} bytes, SHA-256 {hash}", bytes.len());
 }

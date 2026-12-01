@@ -35,6 +35,7 @@ internal class ProjectionGpuSurface(private val width: Int, private val height: 
     private var videoHeight = 0
     private var crop = Rect(0, 0, width, height)
     private var fps = 30
+    private var admitVideo: (() -> Boolean)? = null
     private var lastFrameNs = 0L
     private var ready = false
     private var failure: Throwable? = null
@@ -99,7 +100,7 @@ internal class ProjectionGpuSurface(private val width: Int, private val height: 
                     check(EGL14.eglMakeCurrent(display, parking, parking, context))
                     updateTexImage(); getTransformMatrix(matrix); ready = true
                     val output = video
-                    if (output != null && timestamp - lastFrameNs >= 1_000_000_000L / fps) {
+                    if (output != null && timestamp - lastFrameNs >= 1_000_000_000L / fps && admitVideo?.invoke() == true) {
                         draw(output, videoWidth, videoHeight, crop)
                         EGLExt.eglPresentationTimeANDROID(display, output, timestamp)
                         check(EGL14.eglSwapBuffers(display, output)) { "Encoder surface submission failed" }
@@ -130,11 +131,12 @@ internal class ProjectionGpuSurface(private val width: Int, private val height: 
     }
 
     /** Attaches exactly one encoder without creating another MediaProjection virtual display. */
-    fun attach(output: Surface, outputWidth: Int, outputHeight: Int, bounds: Rect, rate: Int) = call {
+    fun attach(output: Surface, outputWidth: Int, outputHeight: Int, bounds: Rect, rate: Int, admit: () -> Boolean) = call {
         check(video == null) { "Another video session owns this projection" }
         check(Rect(0, 0, width, height).contains(bounds)) { "Selected window is outside this projection" }
         video = EGL14.eglCreateWindowSurface(display, config, output, intArrayOf(EGL14.EGL_NONE), 0)
         check(video != EGL14.EGL_NO_SURFACE) { "Could not bind hardware encoder surface" }
+        admitVideo = admit
         videoWidth = outputWidth; videoHeight = outputHeight; crop = Rect(bounds); fps = rate; lastFrameNs = 0
     }
 
@@ -144,7 +146,7 @@ internal class ProjectionGpuSurface(private val width: Int, private val height: 
     /** Detaches the encoder before its input Surface is released. */
     fun detach() = call {
         check(EGL14.eglMakeCurrent(display, parking, parking, context))
-        video?.let { EGL14.eglDestroySurface(display, it) }; video = null
+        video?.let { EGL14.eglDestroySurface(display, it) }; video = null; admitVideo = null
     }
 
     /** Reads pixels only for an explicitly requested AI screenshot, never for video frames. */
@@ -167,7 +169,7 @@ internal class ProjectionGpuSurface(private val width: Int, private val height: 
     /** Releases capture input, encoder output and EGL resources on their owning thread. */
     fun close() {
         try { call {
-            video?.let { EGL14.eglDestroySurface(display, it) }; video = null
+            video?.let { EGL14.eglDestroySurface(display, it) }; video = null; admitVideo = null
             surface.release(); texture.release(); GLES20.glDeleteProgram(program)
             GLES20.glDeleteTextures(1, intArrayOf(textureId), 0)
             EGL14.eglMakeCurrent(display, EGL14.EGL_NO_SURFACE, EGL14.EGL_NO_SURFACE, EGL14.EGL_NO_CONTEXT)

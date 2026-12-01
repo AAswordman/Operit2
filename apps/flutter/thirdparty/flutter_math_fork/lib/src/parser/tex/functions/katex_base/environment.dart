@@ -24,8 +24,11 @@
 part of katex_base;
 
 const _environmentEntries = {
-  ['\\begin', '\\end']: FunctionSpec(numArgs: 1, handler: _enviromentHandler)
+  ['\\begin', '\\end']:
+      FunctionSpec(numArgs: 1, allowedInText: true, handler: _enviromentHandler)
 };
+
+/// Parses a math environment, including those embedded in text or color boxes.
 GreenNode _enviromentHandler(TexParser parser, FunctionContext context) {
   final nameGroup = parser.parseArgNode(mode: Mode.text, optional: false)!;
   if (nameGroup.children.any((element) => element is! SymbolNode)) {
@@ -42,23 +45,29 @@ GreenNode _enviromentHandler(TexParser parser, FunctionContext context) {
     // Build the environment object. Arguments and other information will
     // be made available to the begin and end methods using properties.
     final env = environments[envName]!;
-    final result = env.handler(
-      parser,
-      EnvContext(
-        mode: parser.mode,
-        envName: envName,
-      ),
-    );
-    parser.expect('\\end', consume: false);
-    final endNameToken = parser.nextToken;
-    final end = assertNodeType<_EndEnvironmentNode>(
-        parser.parseFunction(null, null, null));
-    if (end.name != envName) {
-      throw ParseException(
-          'Mismatch: \\begin{$envName} matched by \\end{${end.name}}',
-          endNameToken);
+    final outerMode = parser.mode;
+    parser.switchMode(Mode.math);
+    try {
+      final result = env.handler(
+        parser,
+        EnvContext(
+          mode: parser.mode,
+          envName: envName,
+        ),
+      );
+      parser.expect('\\end', consume: false);
+      final endNameToken = parser.nextToken;
+      final end = assertNodeType<_EndEnvironmentNode>(
+          parser.parseFunction(null, null, null));
+      if (end.name != envName) {
+        throw ParseException(
+            'Mismatch: \\begin{$envName} matched by \\end{${end.name}}',
+            endNameToken);
+      }
+      return result;
+    } finally {
+      parser.switchMode(outerMode);
     }
-    return result;
   } else {
     return _EndEnvironmentNode(
       name: envName,

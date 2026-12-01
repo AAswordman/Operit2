@@ -311,6 +311,9 @@ bool Webview::SetLocalResourceHandler(LocalResourceCallback callback) {
 
 // Closes the browser controller before destroying its native parent.
 Webview::~Webview() {
+  if (surface_stream_receiver_) {
+    surface_stream_receiver_->remove_DevToolsProtocolEventReceived(surface_stream_token_);
+  }
   while (!downloads_.empty()) {
     const auto id = downloads_.begin()->first;
     CancelDownload(id);
@@ -330,13 +333,13 @@ bool Webview::AttachVisual(IUnknown* visual) {
 // Shows or hides native browser content without suspending page state.
 void Webview::SetVisible(bool visible) {
   content_visible_ = visible;
-  webview_controller_->put_IsVisible(content_visible_ && host_visible_);
+  webview_controller_->put_IsVisible(surface_stream_active_ || (content_visible_ && host_visible_));
 }
 
 /// Applies native window visibility independently of Flutter surface ownership.
 void Webview::SetHostVisible(bool visible) {
   host_visible_ = visible;
-  webview_controller_->put_IsVisible(content_visible_ && host_visible_);
+  webview_controller_->put_IsVisible(surface_stream_active_ || (content_visible_ && host_visible_));
 }
 
 // Gives native IME support to the browser only while Flutter grants focus.
@@ -392,6 +395,35 @@ void Webview::CaptureSurfaceFrame(
                                        stream.Get(), callback.Get()))) {
     result(false, {}, 0, 0);
   }
+}
+
+/// Subscribes before starting capture and reports asynchronous protocol failures.
+void Webview::SurfaceStreamCommand(const std::string& command,
+                                  const std::string& parameters,
+                                  OperationCompletedCallback result) {
+  if (command == "Page.startScreencast" || command == "Page.stopScreencast") {
+    surface_stream_active_ = command == "Page.startScreencast";
+    webview_controller_->put_IsVisible(surface_stream_active_ || (content_visible_ && host_visible_));
+  }
+  if (!surface_stream_receiver_) {
+    auto error = webview_->GetDevToolsProtocolEventReceiver(
+        L"Page.screencastFrame", surface_stream_receiver_.put());
+    if (FAILED(error)) { result(false); return; }
+    error = surface_stream_receiver_->add_DevToolsProtocolEventReceived(
+        Callback<ICoreWebView2DevToolsProtocolEventReceivedEventHandler>(
+            [this](ICoreWebView2*, ICoreWebView2DevToolsProtocolEventReceivedEventArgs* args) {
+              wil::unique_cotaskmem_string json;
+              if (surface_stream_callback_ && SUCCEEDED(args->get_ParameterObjectAsJson(&json))) {
+                surface_stream_callback_(util::Utf8FromUtf16(json.get()));
+              }
+              return S_OK;
+            }).Get(), &surface_stream_token_);
+    if (FAILED(error)) { surface_stream_receiver_.reset(); result(false); return; }
+  }
+  auto completion = Callback<ICoreWebView2CallDevToolsProtocolMethodCompletedHandler>(
+      [result](HRESULT error, LPCWSTR) { result(SUCCEEDED(error)); return S_OK; });
+  if (FAILED(webview_->CallDevToolsProtocolMethod(util::Utf16FromUtf8(command).c_str(),
+          util::Utf16FromUtf8(parameters).c_str(), completion.Get()))) result(false);
 }
 
 void Webview::EnableSecurityUpdates() {

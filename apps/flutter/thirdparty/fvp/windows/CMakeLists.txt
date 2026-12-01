@@ -20,6 +20,7 @@ set(PLUGIN_NAME "fvp_plugin")
 list(APPEND PLUGIN_SOURCES
   "fvp_plugin.cpp"
   "fvp_plugin.h"
+  "latest_frame.h"
 )
 
 string(TIMESTAMP COPYRIGHT_YEAR "%Y")

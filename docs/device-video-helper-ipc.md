@@ -1,24 +1,26 @@
-# Desktop video helper binary IPC
+# Native video binary IPC
 
 Windows, macOS and Linux video helpers use one binary stdout contract decoded by
-`hosts/common/device_video.rs`. This replaces the desktop video payload's base64
+the shared Host-contract `UiVideoWire` reader. Desktop workers use it through
+`hosts/common/device_video.rs`; Android uses it through the typed owner video read. This replaces the desktop video payload's base64
 encoding, per-packet JSON objects, JSON parsing/cloning and base64 decoding.
 Commands on stdin stay JSONL because they contain only small control metadata.
 The startup command is `video_worker`; no protocol guessing or legacy payload
 conversion is performed. Capture/input/snapshot `surface_worker` processes keep
 their separate contract. ODV2 adds continuous output with independent feedback;
 the associated Watch/Push routes are documented in [video push](device-video-push-design.md)
-and advance the peer protocol to v36.
+and use a versioned peer protocol. Binary input batches and the new owner
+video response are recorded in protocol revision 40.
 
 ## Response format
 
-All integers are unsigned little-endian and written field by field, without
+All integers are little-endian (cursor x/y are signed i32) and written field by field, without
 native struct padding. Each response starts with:
 
 | Field | Size | Meaning |
 | --- | --- | --- |
 | magic | 4 bytes | ASCII `ODV2` |
-| kind | u32 | 0: control JSON; 1: binary video batch |
+| kind | u32 | 0: control JSON; 1: binary video batch; 2: cursor state |
 | body length | u32 | Exact number of bytes following this header |
 
 Control bodies contain the existing UTF-8 `{"result": ...}` or `{"error": ...}`
@@ -44,19 +46,20 @@ access-unit bytes:
 | payload length | u32 |
 | H.264 access unit | `payload length` bytes |
 
-The reader permits at most 120 packets and 8 MiB total compressed bytes per
+The reader permits at most one packet and 8 MiB total compressed bytes per
 batch, validates all lengths before payload allocation, and rejects empty packets,
 unknown flags, extra bytes, unsupported versions and truncated responses. Native
-encoder queues retain their existing 60-packet/8-MiB budgets and epoch/IDR recovery.
+encoder queues bound pending encoding plus output to three frames and 8 MiB;
+output older than 200 ms resets the whole prediction chain and requests IDR.
 Sequence numbers and timestamps retain full u64 precision instead of crossing
 JSON floating-point numbers in the Windows helper.
 
 ## Ownership and synchronization
 
-The Windows helper swaps its output deque into a returned batch under the queue
-mutex, then writes the retained vector allocations after releasing that mutex.
-macOS retains compressed `Data` in typed packets and writes a drained batch;
-Linux retains compressed `bytes` and writes them directly after draining its
+The Windows helper moves one output packet under its queue mutex, then writes
+its retained allocation after releasing that mutex.
+macOS retains compressed `Data` in typed packets and writes one retained packet;
+Linux retains compressed `bytes` and writes one packet directly after leaving its
 condition-protected queue. None constructs a base64 video string or a complete
 serialized batch payload buffer. Windows stdout is explicitly in binary CRT
 mode, preventing newline translation from changing encoded bytes.
@@ -76,8 +79,19 @@ direct native AU receiver path still exist. Cross-process shared memory would
 require a separate lifetime, ownership and synchronization design. No such
 mechanism is needed to remove text encoding from compressed video.
 
-Android's callback/JNI provider and on-demand AI snapshots use different Host
-boundaries and retain their existing representation in this change.
+Android's hardware callback queues compressed ByteArrays. A dedicated owner
+video read waits on a services worker, constructs the same ODV2 envelope outside
+the queue lock and returns a ByteArray through MethodChannel. Dart retains it as
+Uint8List and the generated owner response uses MessagePack binary bytes. The
+Rust owner adapter validates exactly one ODV2 envelope with no trailing bytes;
+there is no JSON or Base64 video payload or legacy decoder. Small configuration
+controls and on-demand AI snapshots keep their separate Host contracts.
+
+Cursor kind 2 uses the common 24-byte batch header with packet count zero, then
+revision u64, x/y i32, width/height/hotspotX/hotspotY u32, visibility u32 and payload
+length u32. A shape has RGBA color followed by an equally sized RGBA inversion
+mask (8 bytes/pixel total, at most 256×256). Position-only events have zero shape
+bytes. The reader validates lengths, visibility and shape hotspots before delivery.
 
 ## Verification
 

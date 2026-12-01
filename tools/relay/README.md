@@ -24,7 +24,21 @@ The output is `tools/relay/target/release/operit-relay` on Linux/macOS and
 the relevant files from `tools/relay` to the deployment machine. Rust and the
 repository sources are needed for building; running an already built executable
 does not require Rust. A binary must match the target system's architecture and
-runtime libraries. Prebuilt release downloads are not published by this change.
+runtime libraries.
+
+Versioned deployment archives are created with the project Python environment:
+
+```text
+python tools/build_scripts/build_relay.py
+```
+
+Run this on Windows x86_64 or Linux x86_64. Linux requires the Rust target
+`x86_64-unknown-linux-musl` and produces a static binary. Archives are staged as
+`tools/release/dist/operit2-relay-<platform>-x86_64-<release-version>.zip` (Windows)
+or `.tar.gz` (Linux), using the shared App/CLI release version. Extract the archive
+and follow `START-HERE.txt`; deployment requires no Rust installation. Each archive
+includes the executable, platform deployment scripts, documentation and a build
+manifest. Private server credentials are generated at deployment and are never packaged.
 
 ### Linux: install as a systemd service
 

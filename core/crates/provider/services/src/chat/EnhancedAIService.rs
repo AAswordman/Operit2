@@ -2971,20 +2971,8 @@ impl EnhancedAIService {
 
             let continuation = match self.completeResponseRound(collector, context, disableWarning) {
                 ResponseRoundAction::Complete => return Ok(()),
-                ResponseRoundAction::Continue(continuation) => {
-                    if context.roundManager.roundIndex >= 100 {
-                        return Err(AiServiceError::RequestFailed(
-                            "Maximum of 100 model rounds reached before the turn completed".into(),
-                        ));
-                    }
-                    continuation
-                },
+                ResponseRoundAction::Continue(continuation) => continuation,
                 ResponseRoundAction::ExecuteTools(invocations) => {
-                    if context.roundManager.roundIndex >= 100 {
-                        return Err(AiServiceError::RequestFailed(
-                            "Maximum of 100 model rounds reached before the turn completed".into(),
-                        ));
-                    }
                     if runtime.textOnly { return Err(AiServiceError::RequestFailed("Text-only replies cannot execute tools".into())); }
                     let Some(continuation) = self
                         .handleToolInvocation(

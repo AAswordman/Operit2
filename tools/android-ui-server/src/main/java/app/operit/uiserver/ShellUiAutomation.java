@@ -77,8 +77,8 @@ final class ShellUiAutomation implements AutoCloseable {
             });
             try {
                 created.setServiceInfo(info);
-                if (!windowsReady.await(5, TimeUnit.SECONDS))
-                    throw new IllegalStateException("Android did not publish the initial interactive window set");
+                // Window snapshots can already be available without a new TYPE_WINDOWS_CHANGED event.
+                if (!hasWindows(created)) windowsReady.await(5, TimeUnit.SECONDS);
             } finally { created.setOnAccessibilityEventListener(null); }
             automation = created;
             return created;
@@ -88,6 +88,19 @@ final class ShellUiAutomation implements AutoCloseable {
             callbacks.quitSafely();
             throw error;
         }
+    }
+
+    /** Checks the actual initial snapshot and releases every temporary framework window handle. */
+    private static boolean hasWindows(UiAutomation connection) {
+        SparseArray<List<AccessibilityWindowInfo>> displays = connection.getWindowsOnAllDisplays();
+        boolean present = false;
+        for (int i = 0; i < displays.size(); i++) {
+            for (AccessibilityWindowInfo window : displays.valueAt(i)) {
+                present = true;
+                window.recycle();
+            }
+        }
+        return present;
     }
 
     /** Dispatches the existing Host operations, keeping native injection independent of semantic reads. */
