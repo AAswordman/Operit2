@@ -87,6 +87,7 @@ class _ChatContextStatsTopBarButtonState
       }
       unawaited(_loadAllData());
     });
+    AppVisibilityService.instance.addListener(_onVisibilityChanged);
   }
 
   @override
@@ -128,6 +129,7 @@ class _ChatContextStatsTopBarButtonState
   void dispose() {
     _requestEpoch++;
     widget.processingStateListenable?.removeListener(_onProcessingStateChanged);
+    AppVisibilityService.instance.removeListener(_onVisibilityChanged);
     _refreshTimer?.cancel();
     _compactBannerTimer?.cancel();
     _routeBannerTimer?.cancel();
@@ -142,6 +144,14 @@ class _ChatContextStatsTopBarButtonState
     if (tag == 'Completed' || tag == 'Idle') {
       unawaited(_loadSummary());
     }
+  }
+
+  void _onVisibilityChanged() {
+    if (!mounted) return;
+    if (AppVisibilityService.instance.value == AppVisibility.hidden) {
+      return;
+    }
+    unawaited(_loadAllData());
   }
 
   void _bindRouteStatus() {
