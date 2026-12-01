@@ -83,6 +83,8 @@ npm run test:space --prefix edge/boards/esp32/editor
 `test:device-space` 覆盖发现、配对输入、保留凭据替换、取消、审批和重启恢复；
 `test:space` 覆盖 Core / Binding 文本转发、Core 执行插件以及双向语音协议。
 模型和语音服务使用确定性本地 fixture。
+`npm run test:audio-driver --prefix edge/boards/esp32/editor` 使用本机 C/Rust 编译器检查真实音频适配层：
+PDM 采样、I²S 互斥切换、初始化失败清理、播放衰减及跨包 PCM 连续性。该检查不验证实际声音或 DMA 时序。
 可通过 `OPERIT_SIM_TEST_CLI` 指定已构建的兼容 CLI，避免每次重建 Core。
 
 一次运行固定设备预算的验收入口：

@@ -59,8 +59,7 @@ pub fn snapshot() -> serde_json::Value {
     };
     let s = d.state.lock().unwrap();
     serde_json::json!({"available":true,"busy":d.busy.load(Ordering::Acquire),
-        "phase":s.phase,"error":s.error,
-        "wiring":"INMP441 BCLK27/WS22/SD35 left; DAC26"})
+        "phase":s.phase,"error":s.error})
 }
 pub fn takeResult() -> Option<Result<(), String>> {
     let d = driver().ok()?;
@@ -157,7 +156,7 @@ async fn record(d: &Driver) -> Result<(), String> {
     let mut microphone = Microphone::open()?;
     let mut filter = MicrophonePcm::default();
     let deadline = Instant::now() + Duration::from_secs(300);
-    let mut discard = 8; // INMP441 startup settling: 2048 samples at 16 kHz.
+    let mut discard = 8; // PDM startup settling: 2048 samples at 16 kHz.
     while Instant::now() < deadline && !d.stop.load(Ordering::Acquire) {
         if !d.speech.isRecording(&id) {
             return Err("Speech capture cancelled or disconnected".into());
@@ -178,6 +177,7 @@ async fn record(d: &Driver) -> Result<(), String> {
             .map_err(|_| "Microphone transport stalled")??;
         tokio::task::yield_now().await;
     }
+    drop(microphone); // Stop PDM DMA before transport completion or a mode switch.
     tokio::time::timeout(Duration::from_secs(1), d.speech.finishRecognitionFor(&id))
         .await
         .map_err(|_| "Speech completion stalled")?

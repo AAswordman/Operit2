@@ -221,6 +221,7 @@ async function buildFirmware(): Promise<string> {
     ...await filesWithSuffix(ui, '.c'), ...await filesWithSuffix(ui, '.h'),
     ...await filesWithSuffix(path.join(root, 'edge/boards/esp32/board/operit_board_audio'), '.c'),
     path.join(root, 'edge/boards/esp32/board/operit_board_audio/CMakeLists.txt'),
+    path.join(root, 'edge/boards/esp32/board/operit_board_audio/Kconfig'),
     path.join(ui, 'CMakeLists.txt'), path.join(firmwareRoot, 'Cargo.toml'),
     path.join(firmwareRoot, '.cargo/config.toml'),
     path.join(firmwareRoot, 'sdkconfig.defaults'),

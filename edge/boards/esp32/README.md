@@ -244,53 +244,53 @@ symbols, stack realignment and incorrect offsets remain build failures.
 A successful build alone is not a replacement for hardware pairing and chat
 regression tests.
 
-## Native INMP441 and onboard speaker
+## External PDM microphone and I2S amplifier
 
-The board audio adapter uses the existing speech protocol, not a second speech
-service. The supported wiring is INMP441 VDD=3.3V, GND=GND, L/R=GND (left),
-SCK/BCLK=GPIO27, WS=GPIO22, SD=GPIO35. GPIO21 remains the display backlight;
-do not connect the microphone clock there. The passive speaker uses the board's
-two-pin amplified speaker connector driven by DAC GPIO26.
+The purple AMP&MIC module uses the existing Core speech service. Connect VCC to
+3.3V and GND to GND; connect both microphone CLK and amplifier BCLK to GPIO22,
+DATA to GPIO35, DIN to GPIO27, and LRC to GPIO21. The speaker connects to the
+module's speaker output. GPIO35 is input only. The onboard DAC amplifier and
+an additional I2S microphone are not used.
 
-Capture runs on I2S1 at 16 kHz, with 32-bit stereo slots (64 bit clocks/frame).
-Only the left slot is converted to mono PCM16, with DC removal, bounded gain and
-saturation. A priority-10 native task drains DMA independently of Host workflows.
-Its fixed 32-block queue retains 512 ms of high-16-bit mono input in 16,384 bytes.
-The original PCM filter uses exactly those same high bits, so conversion is unchanged. Its 3 KiB stack, queue and scratch storage are
-released on close. Four DMA descriptors of 256 stereo frames provide a fixed
-8 KiB / 64 ms hardware ring. The ISR and its callback remain in IRAM during
-Flash cache suspension. DMA and PCM queue overflow fail capture explicitly.
-Audio also shares the existing device-work guard with background Space/NVS
-materialization. The existing Host worker sends PCM incrementally through
-`DeviceSpeech` with backpressure and request identity; there is no second Rust
-runtime or full-recording buffer. Statistics are published once per block and
-speech phase updates remain responsive. Completed text waits for local state
-work to finish before entering chat. Press the
-chat microphone again to stop; capture is limited to 300 seconds. Recognition
-requires a connected Core speech processor, and its completed text enters the
-existing chat send path once.
+The audio component's Kconfig owns the wiring, PDM slot selection and output
+attenuation. Defaults match this connection and apply -10 dB digital gain to
+Core-provided PCM. This gain does not specify acoustic loudness or normalize
+individual recordings. There are no embedded phrases, tone generators, automatic
+playback or local synthesis providers in the firmware.
 
-Playback uses the GPIO26 DAC continuous driver / I2S0 and starts as PCM arrives.
-The initial gain is one quarter. Supported Core output is uncompressed PCM16 WAV,
-8–48 kHz, mono or stereo (downmixed). WAV headers, metadata and sample frames may
-cross transport blocks; only fixed parser/sample buffers are retained. MP3, Opus,
-and other compressed audio are rejected explicitly rather than sent as PCM noise.
-The Core provider must be configured to return a supported WAV format.
+Capture and playback acquire I2S0 exclusively and release it before switching
+modes. PDM capture runs at 16 kHz, retains the configured slot as PCM16, and
+removes DC without extra microphone gain. A priority-10 task drains four DMA
+descriptors into a bounded 16-block PCM queue. DMA is allocated before the
+queue; failed initialization releases every acquired resource. Overruns and
+transport stalls fail explicitly. Capture streams 512-byte blocks through the
+existing DeviceSpeech transport and device-work guard. Recording is limited to
+300 seconds; recognition requires an admitted Core speech processor.
 
-The firmware application owns WAV parsing in `src/wav.rs` and speech/session
-orchestration in `src/audio.rs` and `src/device_speech.rs`. The streaming decoder
-emits mono PCM16 independently of hardware; the simulator tests this same source.
-`edge/boards/esp32/board` owns native I2S/DAC resources, acquisition buffering and signal
-conversion, including the final PCM16-to-DAC8 conversion. It does not parse WAV
-or Core speech packets.
+Playback accepts PCM16 WAV at 8–48 kHz, downmixes stereo input, applies configured
+attenuation, and sends matching samples in both I2S slots. Packet boundaries do
+not insert silence. TX clears stale DMA data during transport pauses and drains
+with silence before releasing the channel. Compressed audio is rejected by the
+existing streaming WAV parser. Only bounded PCM and parser buffers are retained.
 
-Microphone acquisition uploads bounded PCM blocks to Core; playback consumes
-Core-provided WAV segments. Production capture does not compute diagnostic
-peaks, clipping counts or sums, and the local tone/capture self-test has been
-removed. DMA overrun detection, backpressure, cancellation and driver errors
-remain. USB `audio --text status|record|stop` exposes the same transport state.
-With an admitted Core speech processor attached, USB `audio --text "speak 你好"`
-requests Core synthesis and plays the returned PCM16 WAV.
+GPIO21 also controls this board's panel backlight. Audio holds LRC and DIN low
+during recording, uses GPIO21 as LRC during playback, and restores GPIO21 high
+when closing either mode or unwinding an initialization error. The screen may
+dim or flicker during audio. Independent backlight control requires different
+wiring; changing only software cannot remove this physical connection.
+
+`src/wav.rs` owns WAV parsing; `src/audio.rs` and `src/device_speech.rs` own
+speech sessions and cancellation. The board audio component owns pins, I2S,
+buffering and signal conversion. USB `audio --text status|record|stop` exposes
+the existing state. With an admitted Core speech processor, `audio --text
+"speak <text>"` requests synthesis from Core and plays the returned WAV.
+
+On 2026-12-01 a temporary hardware probe captured PDM data, switched to I2S
+playback, and captured again without driver errors. The user confirmed audible
+playback of a synthesized phrase at -10 dBFS peak. This validates the tested
+module and wiring; it does not establish recognition quality or a complete
+Core speech round trip. Probe recordings and generated speech stay outside
+tracked production sources.
 
 Firmware release builds omit Rust console log formatting and IDF info/warning
 logs that are disabled at runtime once Link owns UART; early startup failures,
