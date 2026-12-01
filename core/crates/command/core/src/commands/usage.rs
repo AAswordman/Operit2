@@ -57,7 +57,7 @@ struct UsageMeasurementCoverage {
 
 /// Runs token usage commands.
 pub fn run_usage_command(
-    _application: &mut OperitApplication,
+    application: &mut OperitApplication,
     args: &[String],
     output: &mut CoreCommandOutput,
 ) -> Result<(), String> {
@@ -65,7 +65,7 @@ pub fn run_usage_command(
         Some("summary") => print_summary(parse_chat_filter(&args[1..])?, output),
         Some("records") => print_records(parse_chat_filter(&args[1..])?, output),
         Some("requests") => print_requests(&args[1..], output),
-        Some("models") if args.len() == 1 => print_models(output),
+        Some("models") if args.len() == 1 => print_models(application, output),
         Some("clear") if args.len() == 1 => clear_records(output),
         Some("models" | "clear") => Err("usage models/clear accepts no arguments".to_string()),
         _ => {
@@ -290,8 +290,17 @@ fn print_records(chat_id: Option<&str>, output: &mut CoreCommandOutput) -> Resul
 }
 
 /// Prints current resolved model pricing and separately identified imported ledger pricing.
-fn print_models(output: &mut CoreCommandOutput) -> Result<(), String> {
-    let mut models = ModelConfigManager::default()
+fn print_models(
+    application: &OperitApplication,
+    output: &mut CoreCommandOutput,
+) -> Result<(), String> {
+    let mut models = ModelConfigManager::withStorage(
+        application
+            .hostManager
+            .runtimeStorageHost
+            .clone()
+            .expect("usage models requires runtime storage"),
+    )
         .getAllModelSummaries()
         .map_err(|error| error.to_string())?
         .iter()

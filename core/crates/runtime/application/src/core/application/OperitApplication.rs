@@ -234,11 +234,12 @@ impl OperitApplication {
         let storage = hostManager.runtimeStorageHost.clone()
             .expect("Provider runtime requires runtime storage");
         ToolPkgAiProviderRegistry::bind(&storage, &packageManager);
-        let toolPkgProviderAuthService = ToolPkgProviderAuthService::new(packageManager, storage);
+        let toolPkgProviderAuthService = ToolPkgProviderAuthService::new(packageManager, storage.clone());
         ToolPkgProviderAuthService::registerShared(&toolPkgProviderAuthService);
         let providerRuntimeContext = ProviderRuntimeSupportService::create(
             toolHandler.clone(),
             toolPkgProviderAuthService.clone(),
+            storage.clone(),
         );
         runtimeToolSupport
             .bindRuntimeServices(toolHandler.clone(), providerRuntimeContext.clone())
@@ -532,7 +533,7 @@ impl OperitApplication {
                     .runtimeStorageHost
                     .clone()
                     .expect("Plugin startup requires the runtime storage host");
-                let starter = MCPStarter::new(hostManager);
+                let starter = MCPStarter::new(hostManager.clone());
                 let timeoutSeconds = ApiPreferences::withStorage(mcpStorage)
                     .getMcpStartupTimeoutSeconds()
                     .expect("api preferences must provide mcp startup timeout seconds");
@@ -547,7 +548,7 @@ impl OperitApplication {
                 ));
                 completePluginLoadingSession(loadingGeneration);
                 // Vendor check-ins (签到) need the plugin registry, so the loop starts once it is ready.
-                if let Err(error) = ProviderCheckinService::getInstance().startAutoLoop() {
+                if let Err(error) = ProviderCheckinService::getInstance(&hostManager).startAutoLoop(&hostManager) {
                     AppLogger::e("ProviderCheckin", &format!("auto check-in loop failed to start: {error}"));
                 }
             }) as std::pin::Pin<Box<dyn std::future::Future<Output = ()>>>

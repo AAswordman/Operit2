@@ -451,6 +451,11 @@ impl ChatServiceCore {
         FunctionalConfigManager::withStorage(self.storageHost.clone())
     }
 
+    /// Opens model configuration through this runtime's explicit storage host.
+    fn modelConfigManager(&self) -> ModelConfigManager {
+        ModelConfigManager::withStorage(self.storageHost.clone())
+    }
+
     /// Opens API preferences through this core's explicit storage host.
     fn apiPreferences(&self) -> ApiPreferences {
         ApiPreferences::withStorage(self.storageHost.clone())
@@ -1314,7 +1319,7 @@ impl ChatServiceCore {
     #[operit_route_macros::operit_core_route(binding = chatId)]
     pub fn chatModelBinding(&self, chatId: String) -> Result<FunctionModelBinding, String> {
         self.chatHistoryDelegate.requireChatExists(&chatId)?;
-        let models = ModelConfigManager::default();
+        let models = self.modelConfigManager();
         if let Some(binding) = ChatModelBindingService::read(
             &self.chatHistoryDelegate.chatHistoryManager,
             &models,
@@ -1343,7 +1348,7 @@ impl ChatServiceCore {
         });
         ChatModelBindingService::write(
             &self.chatHistoryDelegate.chatHistoryManager,
-            &ModelConfigManager::default(),
+            &self.modelConfigManager(),
             &chatId,
             binding,
         )
@@ -3223,9 +3228,10 @@ impl ChatServiceCore {
         let history = self.chatHistoryDelegate.clone_for_core();
         let statistics = self.getTokenStatisticsDelegate().cloned();
         let service = chatId.as_ref().and_then(|id| self.newEnhancedAiServiceForChat(id));
+        let models = self.modelConfigManager();
         async move {
             let binding = binding?;
-            let config = ModelConfigManager::default()
+            let config = models
                 .getResolvedModelConfig(&binding.providerId, &binding.modelId)
                 .map_err(|e| e.to_string())?;
             let chat = match &chatId {

@@ -166,6 +166,13 @@ pub struct ChatHistoryDelegate {
 }
 
 impl ChatHistoryDelegate {
+    /// Opens model configuration through this delegate's storage host when present.
+    pub fn modelConfigManager(&self) -> crate::data::preferences::ModelConfigManager::ModelConfigManager {
+        match self.storageHost.clone() {
+            Some(storage) => crate::data::preferences::ModelConfigManager::ModelConfigManager::withStorage(storage),
+            None => crate::data::preferences::ModelConfigManager::ModelConfigManager::default(),
+        }
+    }
     /// Creates a chat history delegate for the requested selection mode.
     ///
     /// Process-default entry: opens the shared manager through the ambient runtime hosts
@@ -1454,7 +1461,7 @@ impl ChatHistoryDelegate {
                     if current.workspaceId == draft.workspaceId
                         && crate::services::ChatModelBindingService::ChatModelBindingService::read(
                             &self.chatHistoryManager,
-                            &crate::data::preferences::ModelConfigManager::ModelConfigManager::default(),
+                            &self.modelConfigManager(),
                             &currentId,
                         )?.is_none()
                         && !self

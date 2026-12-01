@@ -32,6 +32,7 @@ using BridgeDestroy = void (*)(BridgeHandle);
 using BridgeFreeString = void (*)(char*);
 using BridgeRuntimeBootstrapRead = char* (*)(const char*);
 using BridgeRuntimeBootstrapWrite = char* (*)(const char*, const char*);
+using BridgeSwitchIdentity = char* (*)(BridgeHandle, const char*, const char*);
 
 std::vector<FlMethodChannel*> g_operit_runtime_channels;
 
@@ -229,6 +230,48 @@ class OperitRuntimeLibrary {
     std::string descriptor;
     if (!TakeBridgeString(connect(handle_), &descriptor, error)) return false;
     response->assign(descriptor.begin(), descriptor.end());
+    return true;
+  }
+
+  /// Re-points the attached gateway client at another identity without
+  /// restarting the frontend process. Returns the raw bridge JSON envelope;
+  /// the caller's Dart side decodes it.
+  bool SwitchIdentity(const std::string& runtime_root,
+                      const std::string& workspace_root,
+                      std::string* response,
+                      std::string* error) {
+    if (!EnsureReady(error)) return false;
+    const auto switch_identity =
+        reinterpret_cast<BridgeSwitchIdentity>(dlsym(
+            library_, "operit_flutter_bridge_switch_identity"));
+    if (switch_identity == nullptr) {
+      AssignError(error,
+                  "operit flutter bridge identity switch export is missing");
+      return false;
+    }
+    std::string resolved_runtime_root;
+    std::string resolved_workspace_root;
+    if (!normalize_linux_storage_root(runtime_root, "runtimeRoot",
+                                      &resolved_runtime_root, error) ||
+        !normalize_linux_storage_root(workspace_root, "workspaceRoot",
+                                      &resolved_workspace_root, error)) {
+      return false;
+    }
+    if (!TakeBridgeString(switch_identity(handle_, resolved_runtime_root.c_str(),
+                                         resolved_workspace_root.c_str()), response, error)) return false;
+    // The bridge returns a structured result; update owner metadata only on success.
+    g_autoptr(FlJsonMessageCodec) codec = fl_json_message_codec_new();
+    g_autoptr(GBytes) bytes = g_bytes_new(response->data(), response->size());
+    g_autoptr(GError) parse_error = nullptr;
+    g_autoptr(FlValue) value = fl_message_codec_decode_message(FL_MESSAGE_CODEC(codec), bytes, &parse_error);
+    if (value != nullptr && fl_value_get_type(value) == FL_VALUE_TYPE_MAP) {
+      FlValue* ok = fl_value_lookup_string(value, "ok");
+      if (ok != nullptr && fl_value_get_type(ok) == FL_VALUE_TYPE_BOOL && fl_value_get_bool(ok)) {
+        std::lock_guard<std::mutex> lock(mutex_);
+        configured_runtime_root_ = resolved_runtime_root;
+        configured_workspace_root_ = resolved_workspace_root;
+      }
+    }
     return true;
   }
 
@@ -675,6 +718,30 @@ void operit_runtime_method_call_cb(FlMethodChannel* channel,
       return;
     }
     respond_success_value(method_call, nullptr);
+    return;
+  }
+  if (strcmp(method, "switchRuntimeIdentity") == 0) {
+    FlValue* args = fl_method_call_get_args(method_call);
+    const gchar* runtime_root = nullptr;
+    const gchar* workspace_root = nullptr;
+    if (args != nullptr && fl_value_get_type(args) == FL_VALUE_TYPE_MAP) {
+      runtime_root = string_map_value(args, "runtimeRoot");
+      workspace_root = string_map_value(args, "workspaceRoot");
+    }
+    if (runtime_root == nullptr || workspace_root == nullptr) {
+      respond_error(
+          method_call, "INVALID_ARGS",
+          "switchRuntimeIdentity expects runtimeRoot and workspaceRoot");
+      return;
+    }
+    std::string response;
+    if (!g_operit_runtime_library->SwitchIdentity(runtime_root, workspace_root,
+                                                  &response, &error)) {
+      respond_error(method_call, "RUNTIME_IDENTITY_SWITCH_ERROR", error);
+      return;
+    }
+    g_autoptr(FlValue) result = fl_value_new_string(response.c_str());
+    respond_success_value(method_call, result);
     return;
   }
   if (strcmp(method, "connectCoreFfi") == 0) {

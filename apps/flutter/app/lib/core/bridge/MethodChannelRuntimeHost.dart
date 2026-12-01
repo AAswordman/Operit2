@@ -110,4 +110,28 @@ class MethodChannelRuntimeHost implements PlatformRuntimeHost {
   Future<void> restartApplication() {
     return _channel.invokeMethod<void>('restartApplication');
   }
+
+  /// Re-points the attached gateway client at another identity in-process.
+  @override
+  Future<String?> switchRuntimeIdentity(
+    String runtimeRoot,
+    String workspaceRoot,
+  ) async {
+    final encoded = await _channel.invokeMethod<String>(
+      'switchRuntimeIdentity',
+      <String, Object?>{
+        'runtimeRoot': runtimeRoot,
+        'workspaceRoot': workspaceRoot,
+      },
+    );
+    if (encoded == null) {
+      throw StateError('runtime identity switch response is empty');
+    }
+    final response = jsonDecode(encoded) as Map<String, Object?>;
+    if (response['ok'] != true) {
+      throw StateError(response['error'] as String);
+    }
+    if (response['restartRequired'] == true) return null;
+    return response['identityId'] as String;
+  }
 }

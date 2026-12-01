@@ -18,7 +18,7 @@ storage = ["dep:operit-host-native-storage"]
 terminal = ["dep:operit-host-native-terminal"]
 tcp = ["dep:async-trait", "dep:tokio", "dep:operit-host-native-ice"]
 serial = ["dep:async-trait", "dep:tokio", "dep:serial2", "dep:libc", "dep:windows-sys"]
-gateway-client = ["daemon", "dep:async-trait", "dep:tokio", "dep:serde", "dep:serde_json", "dep:operit-link", "dep:operit-util", "dep:futures-util"]
+gateway-client = ["daemon", "dep:async-trait", "dep:tokio", "dep:serde", "dep:serde_json", "dep:operit-link", "dep:operit-util", "dep:futures-util", "dep:sha2"]
 
 [dependencies]
 fs2 = { version = "0.4", optional = true }

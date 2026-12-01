@@ -135,27 +135,105 @@ pub struct GatewayStatus {
     pub commands: u64,
 }
 
-/// Runtime directory shared by every identity's control endpoint. Each
-/// identity owns its own socket so parallel identities on one device never
-/// bind, probe, or serve each other's Core.
-pub fn gateway_control_socket_dir(identity_id: &str) -> PathBuf {
+/// Namespaces endpoints by their complete storage ownership rather than identity names alone.
+fn endpoint_namespace(parts: &[&Path]) -> PathBuf {
+    use sha2::{Digest, Sha256};
+    let mut digest = Sha256::new();
+    for part in parts {
+        let bytes = part.as_os_str().as_encoded_bytes();
+        digest.update((bytes.len() as u64).to_be_bytes());
+        digest.update(bytes);
+    }
+    let key = format!("{:x}", digest.finalize());
     std::env::var_os("XDG_RUNTIME_DIR")
         .map(PathBuf::from)
         .filter(|path| path.is_dir())
         .unwrap_or_else(std::env::temp_dir)
         .join("operit2")
-        .join("identities")
-        .join(identity_id)
+        .join(&key[..20])
 }
 
-/// The identity's gateway control endpoint, derived from its runtime root
-/// (which Dart passes as `.../identities/<identityId>`).
+/// Returns the one gateway directory for the explicitly selected storage profile.
+pub fn gateway_device_socket_dir(runtime_base: &Path, workspace_base: &Path) -> PathBuf {
+    endpoint_namespace(&[runtime_base, workspace_base]).join("device")
+}
+
+/// Returns an identity's binary and standalone management endpoint directory.
+pub fn gateway_identity_socket_dir(identity_runtime_root: &Path) -> PathBuf {
+    endpoint_namespace(&[identity_runtime_root]).join("identity")
+}
+
+/// Returns the identity's standalone management endpoint.
 pub fn gateway_control_socket_path(identity_runtime_root: &Path) -> PathBuf {
-    let identity_id = identity_runtime_root
-        .file_name()
-        .map(|name| name.to_string_lossy().into_owned())
-        .unwrap_or_default();
-    gateway_control_socket_dir(&identity_id).join("control.sock")
+    gateway_identity_socket_dir(identity_runtime_root).join("control.sock")
+}
+
+#[cfg(test)]
+mod endpoint_tests {
+    use super::*;
+
+    /// Identical identity names in separate storage profiles must never share an endpoint.
+    #[test]
+    fn gatewayEndpointNamespacesIncludeTheirStorageOwnership() {
+        assert_ne!(
+            gateway_identity_socket_dir(Path::new("/a/identities/identity-one")),
+            gateway_identity_socket_dir(Path::new("/b/identities/identity-one"))
+        );
+        assert_ne!(
+            gateway_device_socket_dir(Path::new("/runtime"), Path::new("/work-a")),
+            gateway_device_socket_dir(Path::new("/runtime"), Path::new("/work-b"))
+        );
+        assert_eq!(
+            gateway_device_socket_dir(Path::new("/runtime"), Path::new("/work-a")),
+            gateway_device_socket_dir(Path::new("/runtime"), Path::new("/work-a"))
+        );
+    }
+}
+
+/// Admits an identity before the client starts sending standard binary Link frames.
+#[cfg(unix)]
+pub fn gateway_attach(socket: &Path, identity: &str) -> Result<PathBuf, String> {
+    use std::io::{BufRead, Read, Write};
+    let mut stream = std::os::unix::net::UnixStream::connect(socket)
+        .map_err(|error| format!("Gateway admission connection failed: {error}"))?;
+    stream
+        .set_read_timeout(Some(Duration::from_secs(60)))
+        .map_err(|error| error.to_string())?;
+    stream
+        .set_write_timeout(Some(CONTROL_CONNECT_TIMEOUT))
+        .map_err(|error| error.to_string())?;
+    let request = ControlRequest {
+        op: "attach".into(),
+        argv: Vec::new(),
+        identityId: Some(identity.into()),
+    };
+    let encoded = serde_json::to_string(&request).map_err(|error| error.to_string())?;
+    writeln!(stream, "{encoded}").map_err(|error| error.to_string())?;
+    let mut response = String::new();
+    std::io::BufReader::new(stream)
+        .take(65536)
+        .read_line(&mut response)
+        .map_err(|error| error.to_string())?;
+    let response: ControlResponse =
+        serde_json::from_str(&response).map_err(|error| error.to_string())?;
+    if !response.ok {
+        return Err(response
+            .error
+            .ok_or("Gateway admission failed without an error")?);
+    }
+    let metadata = response
+        .payload
+        .ok_or("Gateway admission omitted its metadata")?;
+    if metadata["controlProtocol"].as_u64() != Some(CONTROL_PROTOCOL_VERSION as u64)
+        || metadata["identityId"].as_str() != Some(identity)
+    {
+        return Err("Gateway admission identity or protocol mismatch".into());
+    }
+    Ok(PathBuf::from(
+        metadata["linkEndpoint"]
+            .as_str()
+            .ok_or("Gateway admission omitted its Link endpoint")?,
+    ))
 }
 
 /// Probes one control endpoint synchronously for this identity's gateway

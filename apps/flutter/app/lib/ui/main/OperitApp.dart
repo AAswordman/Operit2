@@ -32,6 +32,7 @@ class _OperitAppState extends State<OperitApp> {
   void Function()? _unregisterComposeWebViewController;
   String? _startupWebAccessError;
   bool _lastRuntimeConfigured = false;
+  String? _lastActiveIdentityId;
   int _startupRouteEpoch = 0;
 
   /// Subscribes to runtime state and process-level startup errors.
@@ -39,6 +40,7 @@ class _OperitAppState extends State<OperitApp> {
   void initState() {
     super.initState();
     _lastRuntimeConfigured = _runtimeManager.runtimeConfigured;
+    _lastActiveIdentityId = _runtimeManager.activeIdentity.id;
     _runtimeManager.addListener(_handleRuntimeBootstrapChanged);
     _startupErrorSubscription = CoreApplicationService.instance.startupErrors
         .listen(_handleStartupError);
@@ -67,6 +69,14 @@ class _OperitAppState extends State<OperitApp> {
       _startupRouteEpoch++;
     }
     _lastRuntimeConfigured = runtimeConfigured;
+    final activeIdentityId = _runtimeManager.activeIdentity.id;
+    if (_lastActiveIdentityId != null &&
+        activeIdentityId != _lastActiveIdentityId) {
+      // A live identity switch re-pointed the gateway client; rebuild every
+      // identity-scoped screen state without restarting the process.
+      _startupRouteEpoch++;
+    }
+    _lastActiveIdentityId = activeIdentityId;
     if (mounted) {
       setState(() {});
     }
@@ -190,6 +200,7 @@ class _AppDialogHostState extends State<_AppDialogHost> {
 
   @override
   Widget build(BuildContext context) => AppPeerDialogHost(
+    key: ValueKey<String>(_runtimeManager.activeIdentity.id),
     clients: _coreClients,
     enabled: _runtimeManager.runtimeConfigured,
     child: widget.child,

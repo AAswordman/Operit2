@@ -11,8 +11,67 @@ import shutil
 import subprocess
 import tempfile
 import uuid
+import socket
+import fcntl
+from concurrent.futures import ThreadPoolExecutor
 
 ROOT = Path(__file__).resolve().parents[1]
+
+
+def control(endpoint: str, identity: str, operation: str = "attach") -> dict:
+    """Exchange one bounded admission request; application data stays on standard Link."""
+    with socket.socket(socket.AF_UNIX) as stream:
+        stream.settimeout(60)
+        stream.connect(endpoint)
+        stream.sendall((json.dumps({"op": operation, "identityId": identity}) + "\n").encode())
+        with stream.makefile("rb") as reader:
+            return json.loads(reader.readline(65536))
+
+
+def validate_identities(binary: Path, environment: dict, endpoint: str, identity: str) -> dict:
+    """Check concurrent admission, real chat-store isolation and independent identity ownership."""
+    profile = json.loads(environment["OPERIT_GATEWAY_PROFILE"])
+    second = "identity-" + uuid.uuid4().hex
+    with ThreadPoolExecutor(max_workers=8) as workers:
+        admitted = list(workers.map(lambda _: control(endpoint, second), range(8)))
+    assert all(result["ok"] for result in admitted), admitted
+    endpoints = {result["payload"]["linkEndpoint"] for result in admitted}
+    assert len(endpoints) == 1, "Concurrent first admission must create exactly one identity Core"
+    primary = control(endpoint, identity)
+    assert primary["ok"], primary
+    assert primary["payload"]["linkEndpoint"] not in endpoints
+    rejected = control(endpoint, "identity-../escape")
+    assert not rejected["ok"], "Identity paths must not escape their configured storage"
+    locked_identity = "identity-" + uuid.uuid4().hex
+    lock_directory = Path(profile["runtimeRoot"]) / "identities" / locked_identity / "daemon"
+    lock_directory.mkdir(parents=True)
+    with (lock_directory / "owner.lock").open("wb") as ownership:
+        fcntl.flock(ownership, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        blocked = control(endpoint, locked_identity)
+        assert not blocked["ok"], "An existing identity owner must block lazy Core assembly"
+
+    def command(selected: str, *args: str) -> object:
+        """Dispatch a real generated Core command through the selected identity's Link."""
+        selected_profile = dict(profile, activeIdentityId=selected)
+        # Admission also supports fresh identities that are absent from the App bootstrap registry.
+        selected_profile["identities"] = [*profile["identities"], {"id": second, "name": "Second", "createdAt": 2}]
+        child_environment = dict(environment, OPERIT_GATEWAY_PROFILE=json.dumps(selected_profile))
+        return json.loads(subprocess.check_output([str(binary.resolve()), "cli", *args, "--json"], env=child_environment))
+
+    first_id = command(identity, "chat", "new")["chatId"]
+    second_id = command(second, "chat", "new")["chatId"]
+    first_chats = json.dumps(command(identity, "chat", "list"))
+    second_chats = json.dumps(command(second, "chat", "list"))
+    assert first_id in first_chats and second_id not in first_chats, first_chats
+    assert second_id in second_chats and first_id not in second_chats, second_chats
+    command(identity, "chat", "delete", first_id)
+    command(second, "chat", "delete", second_id)
+    status = control(endpoint, identity, "status")["payload"]
+    hosted = [entry["identityId"] for entry in status["identities"]]
+    assert hosted.count(identity) == hosted.count(second) == 1, hosted
+    return {"hostedIdentities": len(hosted), "concurrentAdmissions": 8,
+            "chatStoresIsolated": True, "unsafeIdentityRejected": True,
+            "existingOwnerRejected": True}
 
 
 @contextmanager
@@ -114,8 +173,11 @@ def main() -> None:
         try:
             subprocess.run([str(args.binary.resolve()), "gateway", "start", "--no-listen"],
                            env=environment, check=True, timeout=120)
-            status = json.loads((runtime / "identities" / identity / "daemon/status.json").read_text())
+            status = json.loads(subprocess.check_output(
+                [str(args.binary.resolve()), "gateway", "status", "--json"], env=environment))["status"]
             assert status["state"] == "ready"
+            identity_validation = validate_identities(args.binary, environment, status["socket"], identity)
+            args.output.with_suffix(".identities.json").write_text(json.dumps(identity_validation, indent=2))
             assert not (root / "config/storage.json").exists(), "App profile must not rewrite standalone CLI configuration"
             environment.update(OPERIT_BENCH_GATEWAY_SOCKET=status["socket"],
                                OPERIT_BENCH_GATEWAY_IDENTITY=identity,

@@ -62,7 +62,9 @@ pub(crate) fn startBridge(startup: BridgeStartup) -> Result<OperitFlutterBridge,
         .withBrowserAutomationHost(Arc::new(browserAutomationHost))
         .withBrowserSessionHost(Arc::new(FlutterBrowserSessionBridge::new()))
         .withComposeDslWebViewHost(Arc::new(composeDslHost))
-        .withFloatingWindowHost(Arc::new(crate::FlutterOwnerCapabilities::floatingWindowCommand))
+        .withFloatingWindowHost(Arc::new(
+            crate::FlutterOwnerCapabilities::floatingWindowCommand,
+        ))
         .withToastHost(Arc::new(
             crate::FlutterOwnerCapabilities::presentFlutterToast,
         ))
@@ -70,7 +72,6 @@ pub(crate) fn startBridge(startup: BridgeStartup) -> Result<OperitFlutterBridge,
             crate::FlutterOwnerCapabilities::setFlutterClipboardText,
         ));
     platform::start_core(&startup, context)
-
 }
 
 /// Resolves storage roots through the selected platform host module.
@@ -81,6 +82,15 @@ pub(crate) fn default_native_storage_roots() -> Result<(PathBuf, PathBuf), Strin
 /// Releases registrations owned by the selected platform host module.
 pub(crate) fn release_host() {
     platform::release_host();
+}
+
+/// Applies an identity change through the selected platform Host contract.
+pub(crate) fn switch_gateway_identity(
+    bridge: &OperitFlutterBridge,
+    runtime: &std::path::Path,
+    workspace: &std::path::Path,
+) -> Result<String, String> {
+    platform::switch_gateway_identity(bridge, runtime, workspace)
 }
 
 /// Builds one event request shared by blocking and Promise ABI adapters.
@@ -152,3 +162,9 @@ pub(crate) fn rescue_secret_store(
     platform::rescue_secret_store(root)
 }
 
+/// Captures the selected dispatch client through the platform distribution boundary.
+pub(crate) fn dispatch_client(
+    bridge: &OperitFlutterBridge,
+) -> Arc<dyn operit_link::CoreLinkSharedClient + Send + Sync> {
+    platform::dispatch_client(bridge)
+}

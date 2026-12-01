@@ -1,6 +1,6 @@
 //! Browser hosts forwarding through the runtime owner interaction broker.
 use super::RuntimeHostInteractionService::{
-    requestOwnerBrowserAutomation, requestOwnerBrowserSessionAsync,
+    requestOwnerBrowserAutomationScoped, requestOwnerBrowserSessionAsyncScoped,
     RuntimeHostInteractionBrowserAutomationPayload, RuntimeHostInteractionBrowserSessionPayload,
 };
 use async_trait::async_trait;
@@ -15,6 +15,7 @@ use std::time::Duration;
 /// Adapts browser automation operations to the Flutter owner transport.
 #[derive(Clone)]
 pub struct OwnerBrowserAutomationHost {
+    scope: String,
     fileSystem: VisualFileSystem,
     storage: Arc<dyn operit_host_api::RuntimeStorageHost>,
 }
@@ -23,6 +24,7 @@ impl OwnerBrowserAutomationHost {
     /// Creates the owner bridge with the VFS and storage of its runtime.
     pub fn new(context: &operit_host_api::HostManager::HostManager) -> HostResult<Self> {
         Ok(Self {
+            scope: context.ownerInteractionScope.clone(),
             fileSystem: (context).vfs().map_err(HostError::new)?,
             storage: context
                 .runtimeStorageHost
@@ -115,7 +117,7 @@ impl OwnerBrowserAutomationHost {
             requestedAtMillis: operit_host_api::TimeUtils::currentTimeMillisU128()
                 .min(u64::MAX as u128) as u64,
         };
-        let response = requestOwnerBrowserAutomation(pending, Duration::from_secs(60))
+        let response = requestOwnerBrowserAutomationScoped(&self.scope, pending, Duration::from_secs(60))
             .map_err(HostError::new)?;
         if response.requestId != requestId {
             return Err(HostError::new(format!(
@@ -220,12 +222,17 @@ impl BrowserUploadFile {
 
 /// Forwards browser session commands from the runtime to the Flutter owner.
 #[derive(Clone)]
-pub struct OwnerBrowserSessionHost {}
+pub struct OwnerBrowserSessionHost { scope: String }
 
 impl OwnerBrowserSessionHost {
     /// Creates a browser session bridge that delegates to the owner app.
     pub fn new() -> Self {
-        Self {}
+        Self { scope: String::new() }
+    }
+
+    /// Creates a session host bound to its runtime's owner namespace.
+    pub fn withContext(context: &operit_host_api::HostManager::HostManager) -> Self {
+        Self { scope: context.ownerInteractionScope.clone() }
     }
 
     /// Sends one browser session command to the owner app and waits without
@@ -239,7 +246,7 @@ impl OwnerBrowserSessionHost {
                 "browser session command encode failed: {error}"
             ))
         })?;
-        let response = requestOwnerBrowserSessionAsync(
+        let response = requestOwnerBrowserSessionAsyncScoped(&self.scope,
             RuntimeHostInteractionBrowserSessionPayload { commandJson },
             Duration::from_secs(60),
         )

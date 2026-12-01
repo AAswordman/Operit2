@@ -186,5 +186,17 @@ class WorkActivityPresentationService with WidgetsBindingObserver {
     await _updates?.cancel();
     await _actions?.cancel();
     await _presentationErrors?.cancel();
+    _updates = null;
+    _actions = null;
+    _presentationErrors = null;
+  }
+
+  /// Resubscribes identity-scoped work updates after an identity switch.
+  Future<void> rebindIdentity() async {
+    await dispose();
+    snapshot.value = null;
+    error.value = null;
+    _initialization = null;
+    await initialize();
   }
 }

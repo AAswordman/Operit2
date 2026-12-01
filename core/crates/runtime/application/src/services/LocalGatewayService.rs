@@ -45,10 +45,10 @@ pub(crate) fn requireOwner(
     let node = CoreNodeIdentityStore::new(storage.clone())
         .initialize()?
         .nodeId;
-    if CoreNodeBindingStore::new(storage)?.binding(binding)?.nodeId != node {
+    if CoreNodeBindingStore::new(storage.clone())?.binding(binding)?.nodeId != node {
         return Err("Local gateway device is unavailable; start its Core route connection".into());
     }
-    let provider = crate::data::preferences::ModelConfigManager::ModelConfigManager::default()
+    let provider = crate::data::preferences::ModelConfigManager::ModelConfigManager::withStorage(storage.clone())
         .getProviderProfile(binding)
         .map_err(|error| error.to_string())?;
     if provider.providerType != ApiProviderType::LOCAL_GATEWAY {

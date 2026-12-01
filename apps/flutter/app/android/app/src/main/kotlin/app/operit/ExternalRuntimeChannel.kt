@@ -47,7 +47,7 @@ class ExternalRuntimeChannel(private val activity: MainActivity, private val hos
     fun handle(call: MethodCall, result: MethodChannel.Result): Boolean {
         if (call.method !in setOf("connectCoreFfi", "dataRescue", "runtimeBootstrapRead", "runtimeBootstrapWrite",
                 "localRuntimeStorageDefaults", "localRuntimeStoragePaths", "setLocalRuntimeStorage",
-                "startLocalCoreService", "localRuntimeStartupStatus", "restartApplication", "terminateApplication",
+                "startLocalCoreService", "localRuntimeStartupStatus", "switchRuntimeIdentity", "restartApplication", "terminateApplication",
                 "hostEventScheduleFailures")) return false
         host.runBackground {
             try {
@@ -74,6 +74,7 @@ class ExternalRuntimeChannel(private val activity: MainActivity, private val hos
                     "startLocalCoreService" -> { endpoint(); null }
                     "localRuntimeStartupStatus" -> mapOf("state" to "connecting", "message" to "正在连接模块核心")
                     "hostEventScheduleFailures" -> emptyList<Any>()
+                    "switchRuntimeIdentity" -> "{\"ok\":true,\"restartRequired\":true}"
                     "restartApplication", "terminateApplication" -> {
                         activity.runOnUiThread { activity.finishAndRemoveTask(); Process.killProcess(Process.myPid()) }
                         null

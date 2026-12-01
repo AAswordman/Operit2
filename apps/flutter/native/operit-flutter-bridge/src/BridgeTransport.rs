@@ -49,6 +49,7 @@ pub(crate) enum StreamAction {
 }
 
 struct Command {
+    core: Client,
     action: StreamAction,
     reply: Reply,
 }
@@ -62,6 +63,7 @@ pub(crate) struct WatchDelivery {
 
 /// Submits stream operations without owning sockets, threads, or source futures.
 pub(crate) struct BridgeStreams {
+    core: Client,
     commands: mpsc::Sender<Command>,
     shutdown: watch::Sender<bool>,
     admission: Arc<Mutex<()>>,
@@ -79,7 +81,6 @@ struct WatchRegistration {
 }
 
 struct StreamOwner<T = WatchDelivery> {
-    core: Client,
     scheduler: Arc<dyn HostRuntimeTaskSchedulerHost>,
     commands: mpsc::Receiver<Command>,
     events: mpsc::Sender<T>,
@@ -121,7 +122,6 @@ impl BridgeStreams {
         let (shutdown, stopped) = watch::channel(false);
         let (complete, completed) = mpsc::channel(COMMAND_CAPACITY);
         let owner = StreamOwner {
-            core,
             scheduler,
             commands: receiver,
             events,
@@ -134,6 +134,7 @@ impl BridgeStreams {
         };
         (
             Self {
+                core,
                 commands,
                 shutdown,
                 admission: Arc::new(Mutex::new(())),
@@ -144,6 +145,11 @@ impl BridgeStreams {
 
     /// Orders native ingress before scheduling, waiting for capacity rather than failing a session.
     pub(crate) fn enqueue(&self, action: StreamAction) -> StreamSubmission {
+        self.enqueueForClient(action, self.core.clone())
+    }
+
+    /// Freezes the identity client at ingress while sharing the connection's ordered stream mailbox.
+    pub(crate) fn enqueueForClient(&self, action: StreamAction, core: Client) -> StreamSubmission {
         let (reply, response) = oneshot::channel();
         // Poll the fair lock once at ingress so Host task scheduling cannot reorder waiters.
         // Disabling cooperative budgeting here ensures even a busy caller registers its place.
@@ -163,7 +169,7 @@ impl BridgeStreams {
                     None => admission.await,
                 };
                 commands
-                    .send(Command { action, reply })
+                    .send(Command { core, action, reply })
                     .await
                     .map_err(|_| closed())
             };
@@ -185,7 +191,7 @@ impl BridgeStreams {
         }
         let (reply, response) = oneshot::channel();
         self.commands
-            .try_send(Command { action, reply })
+            .try_send(Command { core: self.core.clone(), action, reply })
             .map_err(|error| match error {
                 mpsc::error::TrySendError::Full(_) => CoreLinkError::new(
                     "STREAM_BACKPRESSURE",
@@ -247,7 +253,7 @@ impl<T: Send + 'static> StreamOwner<T> {
 
     /// Registers operations in ingress order while independent streams keep making progress.
     fn dispatch(&mut self, command: Command) {
-        let Command { action, reply } = command;
+        let Command { core, action, reply } = command;
         match action {
             StreamAction::OpenWatch { id, request, tag } => {
                 if self.watches.contains_key(&id) {
@@ -267,7 +273,6 @@ impl<T: Send + 'static> StreamOwner<T> {
                         cancel,
                     },
                 );
-                let core = self.core.clone();
                 let events = self.events.clone();
                 let encode = self.encode;
                 let name = format!("operit-bridge-watch id={id} tag={tag} target={} property={}", request.target, request.propertyName);
@@ -301,7 +306,6 @@ impl<T: Send + 'static> StreamOwner<T> {
                         commands,
                     },
                 );
-                let core = self.core.clone();
                 let name = format!("operit-bridge-push id={id} target={} method={}", request.target, request.methodName);
                 self.spawn(&name, StreamKey::Push(id.clone()), generation, reply,
                     move || Box::pin(async move { core.openPush(request).await }),
@@ -321,7 +325,7 @@ impl<T: Send + 'static> StreamOwner<T> {
                     )));
                     return;
                 };
-                match entry.commands.try_send(Command { action, reply }) {
+                match entry.commands.try_send(Command { core, action, reply }) {
                     Ok(()) => {
                         if closing {
                             self.pushes.remove(&id);
@@ -475,7 +479,7 @@ async fn run_push(
         return;
     }
     let mut next_sequence = 0u64;
-    while let Some(Command { action, reply }) = commands.recv().await {
+    while let Some(Command { action, reply, .. }) = commands.recv().await {
         match action {
             StreamAction::PushItem(item) => {
                 if item.sequence != next_sequence {

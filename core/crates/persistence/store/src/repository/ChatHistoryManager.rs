@@ -574,6 +574,12 @@ impl ChatHistoryManager {
         chatEntity.toChatHistory(Vec::new())
     }
 
+    /// Returns the runtime storage host backing this manager, so callers in
+    /// higher crates can open their own stores against the same identity root.
+    pub fn storageHost(&self) -> Arc<dyn RuntimeStorageHost> {
+        self.storageHost.clone()
+    }
+
     /// Loads the current chat history list directly from persistent storage.
     pub fn loadChatHistories(&self) -> ChatHistoryManagerResult<Vec<ChatHistory>> {
         Ok(attachWorkspaceNames(

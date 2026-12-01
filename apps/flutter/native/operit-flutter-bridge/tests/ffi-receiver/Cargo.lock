@@ -733,6 +733,7 @@ dependencies = [
  "operit-util",
  "serde",
  "serde_json",
+ "sha2",
  "tokio",
 ]
 

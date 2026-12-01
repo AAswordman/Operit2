@@ -39,6 +39,7 @@ class CoreApplicationService with WidgetsBindingObserver {
   KeepAliveLease? _coreResidency;
   Future<void>? _runtimeServicesStart;
   Object? _pendingStartupError;
+  String? _activeIdentityId;
 
   Stream<Object> get startupErrors => _startupErrors.stream;
 
@@ -75,6 +76,9 @@ class CoreApplicationService with WidgetsBindingObserver {
     AppVisibilityService.instance.addListener(_handleVisibilityChanged);
     unawaited(AppVisibilityService.instance.initialize());
     _runtimeManager.addListener(_handleRuntimeBootstrapChanged);
+    _activeIdentityId = _runtimeManager.activeIdentity.id;
+    _runtimeManager.prepareIdentitySwitch = _prepareIdentitySwitch;
+    _runtimeManager.finishIdentitySwitch = _finishIdentitySwitch;
     unawaited(_syncHostSubscriber());
     unawaited(_startRuntimeServices());
     ClientLogger.v(
@@ -219,7 +223,47 @@ class CoreApplicationService with WidgetsBindingObserver {
       'runtime bootstrap changed configured=${_runtimeManager.runtimeConfigured}',
       tag: _logTag,
     );
+    _rebindIdentityScopedServices();
     unawaited(_startRuntimeServices());
+  }
+
+  /// Resubscribes the memoized identity-scoped services after an in-process
+  /// identity switch re-points the gateway client. The first notification only
+  /// records the baseline; subsequent ones rebind on an actual identity change.
+  void _rebindIdentityScopedServices() {
+    final activeIdentityId = _runtimeManager.activeIdentity.id;
+    if (_activeIdentityId == null) {
+      _activeIdentityId = activeIdentityId;
+      return;
+    }
+    if (activeIdentityId == _activeIdentityId) {
+      return;
+    }
+    _activeIdentityId = activeIdentityId;
+    ClientLogger.i(
+      'identity switched in process targetIdentityId=$activeIdentityId; rebinding identity-scoped services',
+      tag: _logTag,
+    );
+    _lastEmittedLifecycleState = null;
+    _lastEmittedVisibility = null;
+  }
+
+  /// Retires old owner deliveries before the shared dispatch client changes identities.
+  Future<void> _prepareIdentitySwitch() async {
+    await _runtimeServicesStart;
+    await RuntimeHostInteractionSubscriber.retireIdentity();
+    await AppNotificationService.instance.dispose();
+    await WorkActivityPresentationService.instance.dispose();
+  }
+
+  /// Restores subscriptions against whichever identity owns dispatch after the transaction.
+  Future<void> _finishIdentitySwitch() async {
+    if (!_runtimeManager.runtimeConfigured) return;
+    RuntimeHostInteractionSubscriber.install();
+    AppNotificationService.instance.initialize();
+    if (_ownsRuntime) {
+      await WorkActivityPresentationService.instance.rebindIdentity();
+    }
   }
 
   /// Serializes process-level Core service startup.

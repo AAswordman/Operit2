@@ -100,7 +100,7 @@ impl ProviderQuotaService {
             }
         }
 
-        let checkins = match ProviderCheckinService::getInstance().listStates() {
+        let checkins = match ProviderCheckinService::listStatesForStorage(self.storageHost.clone()) {
             Ok(states) => states,
             Err(_) => Vec::new(),
         };
@@ -149,7 +149,7 @@ impl ProviderQuotaService {
         let local_device_name = resolve_local_device_name();
 
         if effective_protocol == ProviderBalanceProtocol::TOOLPKG_PLUGIN {
-            let outcome = ToolPkgProviderUsageService::getInstance().probe(&profile).await;
+            let outcome = ToolPkgProviderUsageService::withStorage(self.storageHost.clone()).probe(&profile).await;
             let snapshot = ProviderQuotaSnapshot {
                 providerId: profile.id.clone(),
                 providerName: profile.name.clone(),

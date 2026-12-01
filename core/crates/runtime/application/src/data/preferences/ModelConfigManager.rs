@@ -153,6 +153,11 @@ pub struct ModelConfigManager {
 }
 
 impl ModelConfigManager {
+    /// Returns the runtime storage host this manager is bound to, so callers
+    /// can rebuild related managers against the same identity root.
+    pub(crate) fn storageHost(&self) -> Arc<dyn operit_host_api::RuntimeStorageHost> {
+        self.storage.clone()
+    }
     /// Opens this owner's versioned store through the supplied runtime storage host.
     pub(crate) fn preferenceStore(
         storage: std::sync::Arc<dyn operit_host_api::RuntimeStorageHost>,

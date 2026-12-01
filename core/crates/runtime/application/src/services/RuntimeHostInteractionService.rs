@@ -800,7 +800,7 @@ struct RuntimeHostInteractionState {
     nextSequence: u64,
 }
 
-struct RuntimeHostInteractionBroker {
+pub(crate) struct RuntimeHostInteractionBroker {
     state: Mutex<RuntimeHostInteractionState>,
     changed: Condvar,
     asyncChanged: Notify,
@@ -816,7 +816,7 @@ impl Default for RuntimeHostInteractionBroker {
     }
 }
 
-static RUNTIME_HOST_INTERACTIONS: OnceLock<RuntimeHostInteractionBroker> = OnceLock::new();
+
 
 #[derive(Default)]
 struct ChatToolPermissionState {
@@ -1005,6 +1005,7 @@ impl ChatToolPermissionBroker {
 
 /// Service facade for publishing and responding to host interaction requests.
 pub struct RuntimeHostInteractionService {
+    broker: Arc<RuntimeHostInteractionBroker>,
     systemOperationHost: Option<Arc<dyn SystemOperationHost>>,
     httpHost: Option<Arc<dyn operit_host_api::HttpHost>>,
 }
@@ -1255,9 +1256,10 @@ pub struct RuntimeMediaPoolData {
     pub height: i32,
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone)]
 /// Blocking stream of pending host interaction requests for selected kinds.
 pub struct RuntimeHostInteractionEventStream {
+    broker: Arc<RuntimeHostInteractionBroker>,
     kinds: Vec<RuntimeHostInteractionKind>,
 }
 
@@ -1267,7 +1269,7 @@ impl Stream for RuntimeHostInteractionEventStream {
     /// Collects matching pending interactions in broker insertion order.
     fn collect<'a>(&'a mut self, collector: &'a mut dyn FnMut(Self::Item)) -> CollectFuture<'a> {
         Box::pin(async move {
-            let broker = runtimeHostInteractionBroker();
+            let broker = self.broker.clone();
             let mut delivered = BTreeSet::<String>::new();
             loop {
                 // Register before scanning: notify_waiters does not retain a
@@ -1302,6 +1304,7 @@ impl RuntimeHostInteractionService {
     /// Creates the host interaction service facade.
     pub fn getInstance(context: &HostManager) -> Self {
         Self {
+            broker: scopedBroker(&context.ownerInteractionScope),
             systemOperationHost: context.systemOperationHost.clone(),
             httpHost: context.httpHost.clone(),
         }
@@ -1396,12 +1399,12 @@ impl RuntimeHostInteractionService {
         requestId: String,
         response: RuntimeHostInteractionResponse,
     ) -> Result<(), String> {
-        runtimeHostInteractionBroker().respond(&requestId, response)
+        self.broker.respond(&requestId, response)
     }
 
     /// Acknowledges a non-blocking owner-host notification after it is consumed.
     pub fn acknowledgeOwnerHostInteraction(&self, requestId: String) -> Result<(), String> {
-        runtimeHostInteractionBroker().acknowledge(&requestId)
+        self.broker.acknowledge(&requestId)
     }
 
     /// Creates an event stream for owner-host interaction requests of selected kinds.
@@ -1409,7 +1412,7 @@ impl RuntimeHostInteractionService {
         &self,
         kinds: Vec<RuntimeHostInteractionKind>,
     ) -> RuntimeHostInteractionEventStream {
-        RuntimeHostInteractionEventStream { kinds }
+        RuntimeHostInteractionEventStream { kinds, broker: self.broker.clone() }
     }
 }
 
@@ -1418,14 +1421,7 @@ pub fn requestOwnerBrowserAutomation(
     payload: RuntimeHostInteractionBrowserAutomationPayload,
     timeout: Duration,
 ) -> Result<RuntimeHostInteractionBrowserAutomationResponse, String> {
-    let response = runtimeHostInteractionBroker().request(
-        RuntimeHostInteractionTarget::OwnerHost,
-        RuntimeHostInteractionRequest::browserAutomation(payload),
-        timeout,
-    )?;
-    response
-        .browserAutomation
-        .ok_or_else(|| "browser automation response payload is missing".to_string())
+    requestOwnerBrowserAutomationScoped("", payload, timeout)
 }
 
 /// Requests a browser session command from the owner host and waits without
@@ -1434,16 +1430,7 @@ pub async fn requestOwnerBrowserSessionAsync(
     payload: RuntimeHostInteractionBrowserSessionPayload,
     timeout: Duration,
 ) -> Result<RuntimeHostInteractionBrowserSessionResponse, String> {
-    let response = runtimeHostInteractionBroker()
-        .requestAsync(
-            RuntimeHostInteractionTarget::OwnerHost,
-            RuntimeHostInteractionRequest::browserSession(payload),
-            timeout,
-        )
-        .await?;
-    response
-        .browserSession
-        .ok_or_else(|| "browser session response payload is missing".to_string())
+    requestOwnerBrowserSessionAsyncScoped("", payload, timeout).await
 }
 
 /// Requests a web visit from the owner host and waits for a response.
@@ -1466,14 +1453,7 @@ pub fn requestOwnerComposeWebViewController(
     payload: RuntimeHostInteractionComposeWebViewControllerPayload,
     timeout: Duration,
 ) -> Result<RuntimeHostInteractionComposeWebViewControllerResponse, String> {
-    let response = runtimeHostInteractionBroker().request(
-        RuntimeHostInteractionTarget::OwnerHost,
-        RuntimeHostInteractionRequest::composeWebViewController(payload),
-        timeout,
-    )?;
-    response
-        .composeWebViewController
-        .ok_or_else(|| "compose webview response payload is missing".to_string())
+    requestOwnerComposeWebViewControllerScoped("", payload, timeout)
 }
 
 /// Requests one Compose DSL file-picker interaction from the owner host.
@@ -1481,14 +1461,7 @@ pub fn requestOwnerComposeFilePicker(
     payload: RuntimeHostInteractionComposeFilePickerPayload,
     timeout: Duration,
 ) -> Result<RuntimeHostInteractionComposeFilePickerResponse, String> {
-    let response = runtimeHostInteractionBroker().request(
-        RuntimeHostInteractionTarget::OwnerHost,
-        RuntimeHostInteractionRequest::composeFilePicker(payload),
-        timeout,
-    )?;
-    response
-        .composeFilePicker
-        .ok_or_else(|| "compose file picker response payload is missing".to_string())
+    requestOwnerComposeFilePickerScoped("", payload, timeout)
 }
 
 /// Requests an export through the owner host file-save selector.
@@ -1496,12 +1469,7 @@ pub fn requestOwnerComposeFileSave(
     payload: RuntimeHostInteractionComposeFileSavePayload,
     timeout: Duration,
 ) -> Result<RuntimeHostInteractionComposeFileSaveResponse, String> {
-    let response = runtimeHostInteractionBroker().request(
-        RuntimeHostInteractionTarget::OwnerHost,
-        RuntimeHostInteractionRequest::composeFileSave(payload),
-        timeout,
-    )?;
-    response.composeFileSave.ok_or_else(|| "compose file save response payload is missing".to_string())
+    requestOwnerComposeFileSaveScoped("", payload, timeout)
 }
 
 /// Requests a screenshot capture from the owner host.
@@ -1758,14 +1726,19 @@ pub async fn requestChatToolPermissionAsync(
 
 /// Publishes one application notification event to the owner host.
 pub fn publishOwnerAppNotification(payload: RuntimeHostInteractionAppNotificationPayload) {
-    runtimeHostInteractionBroker().publish(
-        RuntimeHostInteractionTarget::OwnerHost,
-        RuntimeHostInteractionRequest::appNotification(payload),
-    );
+    publishOwnerAppNotificationScoped("", payload)
 }
 
-fn runtimeHostInteractionBroker() -> &'static RuntimeHostInteractionBroker {
-    RUNTIME_HOST_INTERACTIONS.get_or_init(RuntimeHostInteractionBroker::default)
+/// Returns the embedded frontend's explicit process interaction namespace.
+fn runtimeHostInteractionBroker() -> Arc<RuntimeHostInteractionBroker> {
+    scopedBroker("")
+}
+
+/// Shares a broker only between hosts carrying the same explicit owner namespace.
+pub(crate) fn scopedBroker(scope: &str) -> Arc<RuntimeHostInteractionBroker> {
+    static BROKERS: OnceLock<Mutex<BTreeMap<String, Arc<RuntimeHostInteractionBroker>>>> = OnceLock::new();
+    BROKERS.get_or_init(Default::default).lock().expect("Owner broker registry poisoned")
+        .entry(scope.into()).or_default().clone()
 }
 
 impl RuntimeHostInteractionEventStream {
@@ -1785,7 +1758,7 @@ impl RuntimeHostInteractionBroker {
     }
 
     /// Enqueues one interaction and waits for its response or timeout.
-    fn request(
+    pub(crate) fn request(
         &self,
         target: RuntimeHostInteractionTarget,
         request: RuntimeHostInteractionRequest,
@@ -1991,6 +1964,23 @@ impl RuntimeHostInteractionBroker {
 mod tests {
     use super::*;
 
+    /// Prevents another identity from observing, acknowledging or answering owner requests.
+    #[test]
+    fn ownerInteractionScopesAreIsolated() {
+        let first = scopedBroker("identity-broker-test-first");
+        let second = scopedBroker("identity-broker-test-second");
+        assert!(!Arc::ptr_eq(&first, &second));
+        assert!(Arc::ptr_eq(&first, &scopedBroker("identity-broker-test-first")));
+        let request = RuntimeHostInteractionRequest::fileOpen(RuntimeHostInteractionFileOpenPayload { path: "/operitapp/data/test".into() });
+        let id = request.requestId.clone();
+        first.publish(RuntimeHostInteractionTarget::OwnerHost, request);
+        assert!(first.state.lock().unwrap().pending.contains_key(&id));
+        assert!(!second.state.lock().unwrap().pending.contains_key(&id));
+        assert!(second.acknowledge(&id).is_err());
+        assert!(second.respond(&id, RuntimeHostInteractionResponse::empty()).is_err());
+        first.acknowledge(&id).unwrap();
+    }
+
     /// Creates an isolated broker snapshot with requests in two different chats.
     fn permissionBroker() -> ChatToolPermissionBroker {
         let broker = ChatToolPermissionBroker::default();
@@ -2178,4 +2168,87 @@ mod tests {
 
         assert_eq!(error, "owner tts failed");
     }
+}
+
+/// Dispatches an owner operation within the explicitly selected runtime namespace.
+pub fn requestOwnerBrowserAutomationScoped(scope: &str,
+    payload: RuntimeHostInteractionBrowserAutomationPayload,
+    timeout: Duration,
+) -> Result<RuntimeHostInteractionBrowserAutomationResponse, String> {
+    let response = scopedBroker(scope).request(
+        RuntimeHostInteractionTarget::OwnerHost,
+        RuntimeHostInteractionRequest::browserAutomation(payload),
+        timeout,
+    )?;
+    response
+        .browserAutomation
+        .ok_or_else(|| "browser automation response payload is missing".to_string())
+}
+
+/// Dispatches an owner operation within the explicitly selected runtime namespace.
+pub async fn requestOwnerBrowserSessionAsyncScoped(scope: &str,
+    payload: RuntimeHostInteractionBrowserSessionPayload,
+    timeout: Duration,
+) -> Result<RuntimeHostInteractionBrowserSessionResponse, String> {
+    let response = scopedBroker(scope)
+        .requestAsync(
+            RuntimeHostInteractionTarget::OwnerHost,
+            RuntimeHostInteractionRequest::browserSession(payload),
+            timeout,
+        )
+        .await?;
+    response
+        .browserSession
+        .ok_or_else(|| "browser session response payload is missing".to_string())
+}
+
+/// Dispatches an owner operation within the explicitly selected runtime namespace.
+pub fn requestOwnerComposeWebViewControllerScoped(scope: &str,
+    payload: RuntimeHostInteractionComposeWebViewControllerPayload,
+    timeout: Duration,
+) -> Result<RuntimeHostInteractionComposeWebViewControllerResponse, String> {
+    let response = scopedBroker(scope).request(
+        RuntimeHostInteractionTarget::OwnerHost,
+        RuntimeHostInteractionRequest::composeWebViewController(payload),
+        timeout,
+    )?;
+    response
+        .composeWebViewController
+        .ok_or_else(|| "compose webview response payload is missing".to_string())
+}
+
+/// Dispatches an owner operation within the explicitly selected runtime namespace.
+pub fn requestOwnerComposeFilePickerScoped(scope: &str,
+    payload: RuntimeHostInteractionComposeFilePickerPayload,
+    timeout: Duration,
+) -> Result<RuntimeHostInteractionComposeFilePickerResponse, String> {
+    let response = scopedBroker(scope).request(
+        RuntimeHostInteractionTarget::OwnerHost,
+        RuntimeHostInteractionRequest::composeFilePicker(payload),
+        timeout,
+    )?;
+    response
+        .composeFilePicker
+        .ok_or_else(|| "compose file picker response payload is missing".to_string())
+}
+
+/// Dispatches an owner operation within the explicitly selected runtime namespace.
+pub fn requestOwnerComposeFileSaveScoped(scope: &str,
+    payload: RuntimeHostInteractionComposeFileSavePayload,
+    timeout: Duration,
+) -> Result<RuntimeHostInteractionComposeFileSaveResponse, String> {
+    let response = scopedBroker(scope).request(
+        RuntimeHostInteractionTarget::OwnerHost,
+        RuntimeHostInteractionRequest::composeFileSave(payload),
+        timeout,
+    )?;
+    response.composeFileSave.ok_or_else(|| "compose file save response payload is missing".to_string())
+}
+
+/// Dispatches an owner operation within the explicitly selected runtime namespace.
+pub fn publishOwnerAppNotificationScoped(scope: &str, payload: RuntimeHostInteractionAppNotificationPayload) {
+    scopedBroker(scope).publish(
+        RuntimeHostInteractionTarget::OwnerHost,
+        RuntimeHostInteractionRequest::appNotification(payload),
+    );
 }

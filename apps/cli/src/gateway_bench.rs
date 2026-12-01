@@ -259,7 +259,7 @@ impl BenchGateway {
         // Resolve the control endpoint exactly the way attached clients do.
         let gateway_paths =
             crate::gateway::GatewayPaths::for_active_identity().expect("bench gateway paths");
-        let control_socket = gateway_paths.socket_path;
+        let control_socket = crate::gateway::GatewayDevicePaths::resolve().expect("device gateway paths").socket_path;
         let identity_id = gateway_paths.identity_id;
         let socket_deadline = Instant::now() + Duration::from_secs(10);
         while !control_socket.exists() {

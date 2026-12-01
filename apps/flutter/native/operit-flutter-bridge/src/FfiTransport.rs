@@ -29,6 +29,7 @@ pub struct FfiSession {
 }
 
 struct CallSubmission {
+    core: Arc<dyn CoreLinkSharedClient + Send + Sync>,
     operation: u32,
     request: i64,
     bytes: Box<[u8]>,
@@ -141,8 +142,8 @@ impl FfiSession {
                             for submission in submissions {
                                 let Some(session) = weak.upgrade() else { return; };
                                 active.push(Box::pin(async move {
-                                    let CallSubmission { operation, request, bytes, length, buffers } = submission;
-                                    std::panic::AssertUnwindSafe(session.dispatch(operation, request, &bytes[..length], buffers))
+                                    let CallSubmission { core, operation, request, bytes, length, buffers } = submission;
+                                    std::panic::AssertUnwindSafe(session.dispatch(core, operation, request, &bytes[..length], buffers))
                                         .catch_unwind().await.unwrap_or_else(|payload| NativeFrame::error(
                                             0, request, "FATAL_CORE_PANIC", BridgeExports::panic_payload_message(payload.as_ref()),
                                         ))
@@ -248,6 +249,7 @@ impl FfiSession {
                 .get()
                 .expect("FFI calls attached")
                 .try_send(CallSubmission {
+                    core: self.bridge.dispatchClient(),
                     operation,
                     request,
                     bytes,
@@ -302,12 +304,13 @@ impl FfiSession {
             .streams
             .get()
             .expect("FFI stream session must be attached")
-            .enqueue(action))
+            .enqueueForClient(action, self.bridge.dispatchClient()))
     }
 
     /// Executes independent calls and snapshots without blocking the stream owner's mailbox.
     async fn dispatch(
         &self,
+        core: Arc<dyn CoreLinkSharedClient + Send + Sync>,
         operation: u32,
         request: i64,
         bytes: &[u8],
@@ -322,7 +325,7 @@ impl FfiSession {
                     let request = operit_link::codec::withLinkBuffers(buffers, || {
                         decode_native_call_request(bytes)
                     })?;
-                    self.bridge.prepareCall(request).execute().await.result
+                    core.call(request).await.result
                 }
                 .await;
                 NativeFrame::result(0, request, result)
@@ -332,7 +335,7 @@ impl FfiSession {
                     let request = operit_link::codec::withLinkBuffers(buffers, || {
                         decode_native_watch_snapshot_request(bytes)
                     })?;
-                    CoreLinkSharedClient::watchSnapshot(self.bridge.localCore.as_ref(), request)
+                    CoreLinkSharedClient::watchSnapshot(core.as_ref(), request)
                         .await
                 }
                 .await;

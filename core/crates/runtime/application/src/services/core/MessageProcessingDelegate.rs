@@ -18,7 +18,7 @@ use crate::data::preferences::ModelConfigManager::ModelConfigManager;
 use crate::services::core::ChatHistoryDelegate::ChatHistoryDelegate;
 use crate::services::core::MessageCoordinationDelegate::{MessageCoordinationDelegate, SummaryContinuationRequest};
 use crate::services::RuntimeHostInteractionService::{
-    publishOwnerAppNotification, RuntimeHostInteractionAppNotificationPayload,
+    publishOwnerAppNotificationScoped, RuntimeHostInteractionAppNotificationPayload,
 };
 use crate::ui::features::chat::webview::workspace::WorkspaceBackupManager::{
     WorkspaceBackupManager, WorkspaceToolHookDropGuard, WorkspaceToolHookRegistration,
@@ -3203,7 +3203,8 @@ impl MessageProcessingDelegate {
         self.turnCompleteCounterByChatIdFlow.set_value(counters);
         }
         if shouldNotifyReply {
-            publishOwnerAppNotification(RuntimeHostInteractionAppNotificationPayload {
+            let handler = self.toolPkgHandler.as_ref().expect("Message notifications require their runtime tool handler");
+            publishOwnerAppNotificationScoped(&handler.getContext().ownerInteractionScope, RuntimeHostInteractionAppNotificationPayload {
                 notificationType: "ai_message_completed".to_string(),
                 title: "Operit".to_string(),
                 message: aiMessageNotificationPreview(&aiMessage.parts),
@@ -3241,7 +3242,8 @@ impl MessageProcessingDelegate {
             self.turnCompleteCounterByChatIdFlow.set_value(counters);
             if *status == ChatSequenceStatus::Completed && notifyReply {
                 if let Some(assistant) = assistant {
-                    publishOwnerAppNotification(RuntimeHostInteractionAppNotificationPayload {
+                    let handler = self.toolPkgHandler.as_ref().expect("Message notifications require their runtime tool handler");
+            publishOwnerAppNotificationScoped(&handler.getContext().ownerInteractionScope, RuntimeHostInteractionAppNotificationPayload {
                         notificationType: "ai_message_completed".to_string(), title: "Operit".to_string(),
                         message: aiMessageNotificationPreview(&assistant.parts), chatId: Some(chatId.to_string()),
                         messageTimestamp: Some(assistant.timestamp),

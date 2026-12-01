@@ -1098,6 +1098,10 @@ void RegisterOperitRuntimeChannel(flutter::FlutterEngine* engine, HWND window) {
           result->Success();
           return;
         }
+        if (method_call.method_name().compare("switchRuntimeIdentity") == 0) {
+          result->Success(flutter::EncodableValue("{\"ok\":true,\"restartRequired\":true}"));
+          return;
+        }
         if (method_call.method_name().compare("restartApplication") == 0) {
           if (!RequestOperitApplicationExit(g_operit_runtime_platform_thread_id)) {
             result->Error("APPLICATION_TERMINATION_ERROR",

@@ -6,7 +6,9 @@ use serde_json::Value;
 
 use operit_host_api::HostManager::defaultHostRuntimeTaskSchedulerHost;
 use operit_model::ModelConfigData::ApiProviderType;
-use operit_model::ProviderQuota::{ProviderCheckinOutcome, ProviderCheckinRecord, ProviderCheckinState};
+use operit_model::ProviderQuota::{
+    ProviderCheckinOutcome, ProviderCheckinRecord, ProviderCheckinState,
+};
 use operit_plugin_sdk::toolpkg::ToolPkgCommonPluginConstants::TOOLPKG_EVENT_AI_PROVIDER_CHECKIN;
 
 use crate::data::preferences::ModelConfigManager::ModelConfigManager;
@@ -23,23 +25,76 @@ const RETRY_MILLIS: i64 = 30 * 60_000;
 /// Gives up asking the same day after this many unanswered tries.
 const MAX_TRIES: u32 = 8;
 const MAX_MESSAGE_CHARS: usize = 300;
-const OUTCOMES: [&str; 7] = ["claimed", "done", "ineligible", "inactive", "captcha", "failed", "own_app"];
-
-static LOOP_RUNNING: AtomicBool = AtomicBool::new(false);
-static RUN_IN_FLIGHT: AtomicBool = AtomicBool::new(false);
+const OUTCOMES: [&str; 7] = [
+    "claimed",
+    "done",
+    "ineligible",
+    "inactive",
+    "captcha",
+    "failed",
+    "own_app",
+];
 
 /// Presses plugin providers' vendor daily check-ins (签到), by hand or once a vendor day.
-pub struct ProviderCheckinService;
+pub struct ProviderCheckinService {
+    context: operit_host_api::HostManager::HostManager,
+    state: std::sync::Arc<CheckinRuntimeState>,
+}
+
+#[derive(Default)]
+struct CheckinRuntimeState {
+    loopRunning: AtomicBool,
+    runInFlight: AtomicBool,
+}
+
+/// Shares automatic-loop ownership only among facades of the same runtime storage.
+fn runtimeState(
+    context: &operit_host_api::HostManager::HostManager,
+) -> std::sync::Arc<CheckinRuntimeState> {
+    static STATES: std::sync::OnceLock<
+        std::sync::Mutex<std::collections::BTreeMap<usize, std::sync::Arc<CheckinRuntimeState>>>,
+    > = std::sync::OnceLock::new();
+    let storage = context
+        .runtimeStorageHost
+        .as_ref()
+        .expect("Check-in requires runtime storage");
+    let key = std::sync::Arc::as_ptr(storage) as *const () as usize;
+    STATES
+        .get_or_init(Default::default)
+        .lock()
+        .expect("Check-in state lock poisoned")
+        .entry(key)
+        .or_default()
+        .clone()
+}
 
 impl ProviderCheckinService {
     /// Returns the runtime-managed singleton.
-    pub fn getInstance() -> Self {
-        Self
+    pub fn getInstance(context: &operit_host_api::HostManager::HostManager) -> Self {
+        Self {
+            context: context.clone(),
+            state: runtimeState(context),
+        }
     }
 
     /// Lists the check-in state of every ToolPkg provider profile.
     pub fn listStates(&self) -> Result<Vec<ProviderCheckinState>, String> {
-        let profiles: Vec<_> = ModelConfigManager::default()
+        let hostManager = self.context.clone();
+        Self::listStatesWith(&hostManager)
+    }
+
+    /// Lists check-in states bound to one application runtime's storage.
+    fn listStatesWith(
+        hostManager: &operit_host_api::HostManager::HostManager,
+    ) -> Result<Vec<ProviderCheckinState>, String> {
+        Self::listStatesForStorage(Self::preferencesStorage(hostManager))
+    }
+
+    /// Reads only the provider catalog and check-in records owned by this storage.
+    pub(crate) fn listStatesForStorage(
+        storage: std::sync::Arc<dyn operit_host_api::RuntimeStorageHost>,
+    ) -> Result<Vec<ProviderCheckinState>, String> {
+        let profiles: Vec<_> = ModelConfigManager::withStorage(storage.clone())
             .getProviderProfiles()
             .map_err(|error| error.to_string())?
             .into_iter()
@@ -48,7 +103,7 @@ impl ProviderCheckinService {
                     && ApiProviderType::isToolPkgProviderTypeId(&profile.providerTypeId)
             })
             .collect();
-        let prefs = ProviderQuotaPreferences::default();
+        let prefs = ProviderQuotaPreferences::withStorage(storage.clone());
         let autos: std::collections::BTreeMap<String, bool> =
             prefs.listCheckinAuto()?.into_iter().collect();
         let records: std::collections::BTreeMap<String, ProviderCheckinRecord> = prefs
@@ -56,7 +111,7 @@ impl ProviderCheckinService {
             .into_iter()
             .map(|record| (record.providerId.clone(), record))
             .collect();
-        let auth = ToolPkgProviderAuthService::shared().ok();
+        let auth = ToolPkgProviderAuthService::sharedFor(&storage).ok();
         Ok(profiles
             .into_iter()
             .map(|profile| ProviderCheckinState {
@@ -72,7 +127,11 @@ impl ProviderCheckinService {
     }
 
     /// Saves whether Core presses this provider's check-in once a vendor day by itself.
-    pub fn setAutoCheckin(&self, providerId: String, enabled: bool) -> Result<ProviderCheckinState, String> {
+    pub fn setAutoCheckin(
+        &self,
+        providerId: String,
+        enabled: bool,
+    ) -> Result<ProviderCheckinState, String> {
         let state = self
             .listStates()?
             .into_iter()
@@ -81,7 +140,7 @@ impl ProviderCheckinService {
         if enabled && !state.supportsCheckin {
             return Err("This plugin does not provide a check-in".to_string());
         }
-        let prefs = ProviderQuotaPreferences::default();
+        let prefs = ProviderQuotaPreferences::withStorage(Self::preferencesStorage(&self.context));
         if enabled {
             prefs.saveCheckinAuto(&providerId, true)?;
         } else {
@@ -96,21 +155,33 @@ impl ProviderCheckinService {
 
     /// Presses one provider's check-in now and keeps what came of it.
     #[operit_route_macros::operit_core_route(target = targetNodeId, permission = "target:runtime.execute")]
-    pub fn checkinProvider(&self, providerId: String, targetNodeId: Option<String>)
-        -> impl std::future::Future<Output = Result<ProviderCheckinState, String>> + 'static {
+    pub fn checkinProvider(
+        &self,
+        providerId: String,
+        targetNodeId: Option<String>
+    ) -> impl std::future::Future<Output = Result<ProviderCheckinState, String>> + 'static {
+        let service = Self::getInstance(&self.context);
         async move {
             let _ = targetNodeId;
-            let state = Self::getInstance()
+            let state = service
                 .listStates()?
                 .into_iter()
                 .find(|state| state.providerId == providerId)
-                .ok_or_else(|| format!("Provider profile is not a ToolPkg provider: {providerId}"))?;
+                .ok_or_else(|| {
+                    format!("Provider profile is not a ToolPkg provider: {providerId}")
+                })?;
             if !state.supportsCheckin {
                 return Err("This plugin does not provide a check-in".to_string());
             }
-            let record = Self::getInstance().press(&providerId, state.last.as_ref()).await;
-            Self::getInstance().refreshAllowance(&providerId, &record).await;
-            let mut states = Self::getInstance().listStates()?;
+            let hostManager = service.context.clone();
+            let record = service
+                .press(&hostManager, &providerId, state.last.as_ref())
+                .await;
+            let hostManager = service.context.clone();
+            service
+                .refreshAllowance(&hostManager, &providerId, &record)
+                .await;
+            let mut states = service.listStates()?;
             states
                 .into_iter()
                 .find(|state| state.providerId == providerId)
@@ -119,8 +190,19 @@ impl ProviderCheckinService {
     }
 
     /// Presses every provider whose day is not settled yet and returns their states.
+    /// Presses every provider whose day is not settled yet and returns their states.
     pub async fn checkinAll(&self) -> Result<Vec<ProviderCheckinState>, String> {
-        let states = self.listStates()?;
+        let hostManager = self.context.clone();
+        self.checkinAllWith(&hostManager).await
+    }
+
+    /// Presses every provider whose day is not settled yet, bound to one
+    /// application runtime's storage.
+    async fn checkinAllWith(
+        &self,
+        hostManager: &operit_host_api::HostManager::HostManager,
+    ) -> Result<Vec<ProviderCheckinState>, String> {
+        let states = Self::listStatesWith(hostManager)?;
         let due: Vec<ProviderCheckinState> = states
             .into_iter()
             .filter(|state| state.supportsCheckin)
@@ -132,73 +214,120 @@ impl ProviderCheckinService {
                 pressed.push(state);
                 continue;
             }
-            let record = self.press(&state.providerId, state.last.as_ref()).await;
-            self.refreshAllowance(&state.providerId, &record).await;
+            let record = self
+                .press(hostManager, &state.providerId, state.last.as_ref())
+                .await;
+            self.refreshAllowance(hostManager, &state.providerId, &record)
+                .await;
             let mut states = self.listStates()?;
-            pressed.extend(states.drain(..).find(|item| item.providerId == state.providerId));
+            pressed.extend(
+                states
+                    .drain(..)
+                    .find(|item| item.providerId == state.providerId),
+            );
         }
         Ok(pressed)
     }
 
     /// Presses every switched-on provider whose day is not settled; one run at a time.
+    /// Presses every switched-on provider whose day is not settled; one run at a time.
     pub async fn runDueCheckins(&self) {
-        if RUN_IN_FLIGHT.swap(true, Ordering::SeqCst) {
+        let hostManager = self.context.clone();
+        self.runDueCheckinsWith(&hostManager).await;
+    }
+
+    /// Presses every switched-on provider against one application runtime.
+    async fn runDueCheckinsWith(&self, hostManager: &operit_host_api::HostManager::HostManager) {
+        if self.state.runInFlight.swap(true, Ordering::SeqCst) {
             return;
         }
-        let states = match self.listStates() {
+        let states = match Self::listStatesWith(hostManager) {
             Ok(states) => states,
             Err(_) => {
-                RUN_IN_FLIGHT.store(false, Ordering::SeqCst);
+                self.state.runInFlight.store(false, Ordering::SeqCst);
                 return;
             }
         };
-        for state in states.into_iter().filter(|state| state.supportsCheckin && state.autoEnabled) {
+        for state in states
+            .into_iter()
+            .filter(|state| state.supportsCheckin && state.autoEnabled)
+        {
             let now = operit_host_api::TimeUtils::currentTimeMillis();
             if !isDue(now, state.last.as_ref()) {
                 continue;
             }
-            let record = self.press(&state.providerId, state.last.as_ref()).await;
-            self.refreshAllowance(&state.providerId, &record).await;
+            let record = self
+                .press(hostManager, &state.providerId, state.last.as_ref())
+                .await;
+            self.refreshAllowance(hostManager, &state.providerId, &record)
+                .await;
         }
-        RUN_IN_FLIGHT.store(false, Ordering::SeqCst);
+        self.state.runInFlight.store(false, Ordering::SeqCst);
     }
 
     /// Starts the once-a-day automatic loop; it is a no-op when already running.
-    pub fn startAutoLoop(&self) -> Result<(), String> {
-        if LOOP_RUNNING.swap(true, Ordering::SeqCst) {
+    pub fn startAutoLoop(
+        &self,
+        hostManager: &operit_host_api::HostManager::HostManager,
+    ) -> Result<(), String> {
+        if self.state.loopRunning.swap(true, Ordering::SeqCst) {
             return Ok(());
         }
-        let scheduler = defaultHostRuntimeTaskSchedulerHost();
+        let scheduler = hostManager
+            .hostRuntimeTaskSchedulerHost
+            .clone()
+            .ok_or("Check-in requires runtime scheduler")?;
+        let loopState = self.state.clone();
         let loopScheduler = scheduler.clone();
+        let loopHostManager = hostManager.clone();
         scheduler
             .scheduleHostRuntimeAsyncTask(
                 "operit-provider-checkin-loop",
                 Box::new(move || {
                     let scheduler = loopScheduler.clone();
                     Box::pin(async move {
-                        if scheduler.waitForHostRuntimeDelay(FIRST_LOOK_MILLIS).await.is_err() {
-                            LOOP_RUNNING.store(false, Ordering::SeqCst);
+                        if scheduler
+                            .waitForHostRuntimeDelay(FIRST_LOOK_MILLIS)
+                            .await
+                            .is_err()
+                        {
+                            loopState.loopRunning.store(false, Ordering::SeqCst);
                             return;
                         }
                         loop {
-                            ProviderCheckinService::getInstance().runDueCheckins().await;
-                            if scheduler.waitForHostRuntimeDelay(EVERY_MILLIS).await.is_err() {
-                                LOOP_RUNNING.store(false, Ordering::SeqCst);
+                            ProviderCheckinService::getInstance(&loopHostManager)
+                                .runDueCheckinsWith(&loopHostManager)
+                                .await;
+                            if scheduler
+                                .waitForHostRuntimeDelay(EVERY_MILLIS)
+                                .await
+                                .is_err()
+                            {
+                                loopState.loopRunning.store(false, Ordering::SeqCst);
                                 return;
                             }
                         }
-                    }) as std::pin::Pin<Box<dyn std::future::Future<Output = ()>>>
+                    })
+                        as std::pin::Pin<Box<dyn std::future::Future<Output = ()>>>
                 }),
             )
             .map_err(|error| {
-                LOOP_RUNNING.store(false, Ordering::SeqCst);
+                self.state.loopRunning.store(false, Ordering::SeqCst);
                 error.to_string()
             })
     }
 
-    async fn press(&self, providerId: &str, previous: Option<&ProviderCheckinRecord>) -> ProviderCheckinRecord {
+    /// Invokes a check-in hook with this runtime's authorization and preferences.
+    async fn press(
+        &self,
+        hostManager: &operit_host_api::HostManager::HostManager,
+        providerId: &str,
+        previous: Option<&ProviderCheckinRecord>,
+    ) -> ProviderCheckinRecord {
         let now = operit_host_api::TimeUtils::currentTimeMillis();
-        let tries = previous.filter(|record| record.day == beijing_day(now)).map_or(0, |record| record.tries);
+        let tries = previous
+            .filter(|record| record.day == beijing_day(now))
+            .map_or(0, |record| record.tries);
         let mut record = ProviderCheckinRecord {
             providerId: providerId.to_string(),
             day: beijing_day(now),
@@ -210,28 +339,36 @@ impl ProviderCheckinService {
             untilMs: None,
             tries: tries + 1,
         };
-        let answered = match ToolPkgProviderAuthService::shared() {
-            Err(error) => Err(error),
-            Ok(auth) => match auth.activeRegistration(providerId).and_then(|registration| {
-                registration
-                    .definition
-                    .checkinHandler
-                    .clone()
-                    .map(|handler| (registration, handler))
-                    .ok_or_else(|| "This plugin does not provide a check-in".to_string())
-            }) {
+        let answered =
+            match ToolPkgProviderAuthService::sharedFor(&Self::preferencesStorage(hostManager)) {
                 Err(error) => Err(error),
-                Ok((_, handler)) => {
-                    let payload = match auth.binding_base_payload(providerId) {
-                        Ok(payload) => payload,
-                        Err(error) => return Self::failed(record, error),
-                    };
-                    auth.invokeProviderHook(providerId, &handler, TOOLPKG_EVENT_AI_PROVIDER_CHECKIN, payload)
+                Ok(auth) => match auth
+                    .activeRegistration(providerId)
+                    .and_then(|registration| {
+                        registration
+                            .definition
+                            .checkinHandler
+                            .clone()
+                            .map(|handler| (registration, handler))
+                            .ok_or_else(|| "This plugin does not provide a check-in".to_string())
+                    }) {
+                    Err(error) => Err(error),
+                    Ok((_, handler)) => {
+                        let payload = match auth.binding_base_payload(providerId) {
+                            Ok(payload) => payload,
+                            Err(error) => return Self::failed(hostManager, record, error),
+                        };
+                        auth.invokeProviderHook(
+                            providerId,
+                            &handler,
+                            TOOLPKG_EVENT_AI_PROVIDER_CHECKIN,
+                            payload,
+                        )
                         .await
                         .and_then(|value| parseCheckinAnswer(&value))
-                }
-            },
-        };
+                    }
+                },
+            };
         match answered {
             Ok(answer) => {
                 record.outcome = answer.outcome;
@@ -240,33 +377,56 @@ impl ProviderCheckinService {
                 record.message = answer.message;
                 record.untilMs = answer.untilMs;
             }
-            Err(error) => return Self::failed(record, error),
+            Err(error) => return Self::failed(hostManager, record, error),
         }
-        let _ = ProviderQuotaPreferences::default().saveCheckinRecord(&record);
+        Self::quotaPreferences(hostManager).saveCheckinRecord(&record);
         record
     }
 
-    fn failed(mut record: ProviderCheckinRecord, error: String) -> ProviderCheckinRecord {
+    /// Persists a failed attempt in the requesting runtime.
+    fn failed(
+        hostManager: &operit_host_api::HostManager::HostManager,
+        mut record: ProviderCheckinRecord,
+        error: String,
+    ) -> ProviderCheckinRecord {
         record.outcome = ProviderCheckinOutcome::FAILED;
         record.message = Some(error.chars().take(MAX_MESSAGE_CHARS).collect());
-        let _ = ProviderQuotaPreferences::default().saveCheckinRecord(&record);
+        Self::quotaPreferences(hostManager).saveCheckinRecord(&record);
         record
     }
 
     /// Re-reads the allowance after a check-in that may have changed it.
-    async fn refreshAllowance(&self, providerId: &str, record: &ProviderCheckinRecord) {
+    async fn refreshAllowance(
+        &self,
+        hostManager: &operit_host_api::HostManager::HostManager,
+        providerId: &str,
+        record: &ProviderCheckinRecord,
+    ) {
         if matches!(
             record.outcome,
             ProviderCheckinOutcome::CLAIMED | ProviderCheckinOutcome::DONE
         ) {
-            // Process-default entry: the check-in loop runs inside the first
-            // application runtime registered for this process.
-            let hostManager =
-                crate::core::application::OperitApplication::OperitApplication::hostManager();
-            let _ = ProviderQuotaService::getInstance(&hostManager)
+            let _ = ProviderQuotaService::getInstance(hostManager)
                 .probeLocalProviderQuota(providerId.to_string())
                 .await;
         }
+    }
+
+    /// Opens check-in preferences bound to one application runtime's storage.
+    fn quotaPreferences(
+        hostManager: &operit_host_api::HostManager::HostManager,
+    ) -> ProviderQuotaPreferences {
+        ProviderQuotaPreferences::withStorage(Self::preferencesStorage(hostManager))
+    }
+
+    /// Resolves the runtime storage host behind one application runtime.
+    fn preferencesStorage(
+        hostManager: &operit_host_api::HostManager::HostManager,
+    ) -> std::sync::Arc<dyn operit_host_api::RuntimeStorageHost> {
+        hostManager
+            .runtimeStorageHost
+            .clone()
+            .expect("Check-in requires its explicit runtime storage host")
     }
 }
 
@@ -331,7 +491,9 @@ fn parseCheckinAnswer(value: &Value) -> Result<CheckinAnswer, String> {
         Some("failed") => ProviderCheckinOutcome::FAILED,
         Some("own_app") => ProviderCheckinOutcome::OWN_APP,
         Some(other) => {
-            return Err(format!("the plugin answered {other:?} for the check-in outcome"))
+            return Err(format!(
+                "the plugin answered {other:?} for the check-in outcome"
+            ))
         }
         None => return Err("ToolPkg provider check-in outcome is missing".to_string()),
     };
@@ -351,7 +513,10 @@ fn parseCheckinAnswer(value: &Value) -> Result<CheckinAnswer, String> {
     })
 }
 
-fn optionalNumber(object: &serde_json::Map<String, Value>, name: &str) -> Result<Option<f64>, String> {
+fn optionalNumber(
+    object: &serde_json::Map<String, Value>,
+    name: &str,
+) -> Result<Option<f64>, String> {
     match object.get(name) {
         None | Some(Value::Null) => Ok(None),
         Some(value) => value
@@ -390,24 +555,37 @@ mod tests {
         };
         assert!(!isDue(DAY + 1, Some(&settled)));
         assert!(isDue(DAY + 86_400_000, Some(&settled)));
-        let failed = ProviderCheckinRecord { outcome: ProviderCheckinOutcome::FAILED, ..settled.clone() };
+        let failed = ProviderCheckinRecord {
+            outcome: ProviderCheckinOutcome::FAILED,
+            ..settled.clone()
+        };
         assert!(!isDue(DAY + 1, Some(&failed)));
         assert!(isDue(DAY + RETRY_MILLIS, Some(&failed)));
-        let held = ProviderCheckinRecord { untilMs: Some(DAY + 60_000), ..settled.clone() };
+        let held = ProviderCheckinRecord {
+            untilMs: Some(DAY + 60_000),
+            ..settled.clone()
+        };
         assert!(!isDue(DAY + 1, Some(&held)));
         assert!(isDue(DAY + 60_000, Some(&held)));
-        let exhausted = ProviderCheckinRecord { tries: MAX_TRIES, ..failed.clone() };
+        let exhausted = ProviderCheckinRecord {
+            tries: MAX_TRIES,
+            ..failed.clone()
+        };
         assert!(!isDue(DAY + RETRY_MILLIS, Some(&exhausted)));
     }
 
     #[test]
     fn checkinAnswersAreReadStrictly() {
-        let claimed = parseCheckinAnswer(&serde_json::json!({"outcome": "claimed", "credit": 10, "streak": 3.0}))
-            .expect("answer");
+        let claimed = parseCheckinAnswer(
+            &serde_json::json!({"outcome": "claimed", "credit": 10, "streak": 3.0}),
+        )
+        .expect("answer");
         assert_eq!(claimed.outcome, ProviderCheckinOutcome::CLAIMED);
         assert_eq!(claimed.streak, Some(3));
         assert_eq!(
-            parseCheckin_answer_outcome(&serde_json::json!({"outcome": "own_app", "message": " use the app "})),
+            parseCheckin_answer_outcome(
+                &serde_json::json!({"outcome": "own_app", "message": " use the app "})
+            ),
             Some(ProviderCheckinOutcome::OWN_APP)
         );
         assert!(parseCheckinAnswer(&serde_json::json!({"outcome": "yes"})).is_err());

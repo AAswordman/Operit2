@@ -1,10 +1,13 @@
 //! Desktop process boundary for one explicitly configured identity gateway.
 use super::BridgeStartup;
 use operit_host_native_common::GatewayControlClient::{
-    gateway_control_probe, gateway_control_socket_path,
+    gateway_attach, gateway_control_probe, gateway_device_socket_dir,
 };
-use operit_host_native_common::GatewayLinkClient::{gateway_link_socket_path, GatewayCoreLinkClient};
+use operit_host_native_common::GatewayLinkClient::{
+    gateway_link_socket_path, GatewayCoreLinkClient,
+};
 use std::path::PathBuf;
+use std::sync::Arc;
 
 /// Starts the bundled gateway against the exact roots selected by the App.
 pub(super) fn connect(
@@ -18,7 +21,7 @@ pub(super) fn connect(
         .ok_or("Identity runtime root must name an identity")?;
     let runtime = identity_base(&startup.runtimeRoot, identity)?;
     let workspace = identity_base(&startup.workspaceRoot, identity)?;
-    let socket = gateway_control_socket_path(&startup.runtimeRoot);
+    let socket = gateway_device_socket_dir(&runtime, &workspace).join("control.sock");
     if !gateway_control_probe(&socket, identity) {
         let profile = serde_json::json!({
             "runtimeRoot": runtime, "workspaceRoot": workspace,
@@ -28,7 +31,6 @@ pub(super) fn connect(
         let output = std::process::Command::new(&executable)
             .args(["gateway", "start"])
             .env("OPERIT_GATEWAY_PROFILE", profile.to_string())
-            .env("OPERIT_ACTIVE_IDENTITY", identity)
             .stdin(std::process::Stdio::null())
             .output()
             .map_err(|error| {
@@ -51,7 +53,48 @@ pub(super) fn connect(
             ));
         }
     }
-    Ok(GatewayCoreLinkClient::new(gateway_link_socket_path(&socket)))
+    Ok(GatewayCoreLinkClient::new(gateway_attach(
+        &socket, identity,
+    )?))
+}
+
+/// Admits another identity within the same explicit storage profile before switching dispatch.
+pub(super) fn switch_identity(
+    bridge: &crate::OperitFlutterBridge,
+    runtime: &std::path::Path,
+    workspace: &std::path::Path,
+) -> Result<String, String> {
+    let identity = runtime
+        .file_name()
+        .and_then(|name| name.to_str())
+        .ok_or("Identity runtime root must name an identity")?;
+    let runtime_base = identity_base(runtime, identity)?;
+    let workspace_base = identity_base(workspace, identity)?;
+    let roots = bridge
+        .gatewayRoots
+        .as_ref()
+        .ok_or("Runtime is not attached to a gateway")?;
+    let initial_runtime = roots
+        .0
+        .parent()
+        .and_then(|path| path.parent())
+        .ok_or("Initial runtime base missing")?;
+    let initial_workspace = roots
+        .1
+        .parent()
+        .and_then(|path| path.parent())
+        .ok_or("Initial workspace base missing")?;
+    if runtime_base != initial_runtime || workspace_base != initial_workspace {
+        return Err("Live identity switching must retain its configured storage profile".into());
+    }
+    let client = bridge
+        .gatewayClient
+        .as_ref()
+        .ok_or("Runtime is not attached to a gateway")?;
+    let socket = gateway_device_socket_dir(&runtime_base, &workspace_base).join("control.sock");
+    let endpoint = gateway_attach(&socket, identity)?;
+    client.replace(Arc::new(GatewayCoreLinkClient::new(endpoint)));
+    Ok(identity.into())
 }
 
 /// Requires an identity root rather than deriving or guessing alternate storage locations.

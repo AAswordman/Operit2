@@ -36,6 +36,10 @@ pub struct OperitFlutterBridge {
 }
 
 impl OperitFlutterBridge {
+    /// Captures the selected source before work enters the production FFI mailbox.
+    fn dispatchClient(&self) -> Arc<dyn CoreLinkSharedClient + Send + Sync> {
+        self.localCore.clone()
+    }
     /// Uses the production multithreaded Host scheduler for requests and delivery.
     fn runtimeTaskScheduler(&self) -> Arc<dyn HostRuntimeTaskSchedulerHost> {
         Arc::new(NativeHostRuntimeTaskSchedulerHost::new())
@@ -196,7 +200,7 @@ pub unsafe extern "C" fn ffi_gateway_connect(
         std::path::Path::new(socket), identity,
     ), "Gateway must support standard Link for the requested identity");
     let client = operit_host_native_common::GatewayLinkClient::GatewayCoreLinkClient::new(
-        operit_host_native_common::GatewayLinkClient::gateway_link_socket_path(std::path::Path::new(socket)),
+        operit_host_native_common::GatewayControlClient::gateway_attach(std::path::Path::new(socket), identity).expect("Gateway benchmark admission must succeed"),
     );
     let bridge = Arc::new(OperitFlutterBridge {
         localCore: Arc::new(client),
