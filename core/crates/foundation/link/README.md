@@ -36,6 +36,8 @@ Constrained endpoints can enable `compact-codec` to share the MessagePack
 value decoder across typed routes. This keeps the same wire representation and
 retains owned binary slices. It rejects duplicate map keys, incomplete values,
 trailing data and nesting beyond 64 containers before typed conversion.
+The constrained visitor is isolated in `compact_value_codec.rs`; builds without
+this feature keep the original typed visitor and encoding implementation.
 
 ## Carriers
 

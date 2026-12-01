@@ -1668,8 +1668,11 @@ dependencies = [
  "http-body-util",
  "operit-host-api",
  "operit-link",
+ "operit-relay-protocol",
  "serde",
+ "serde_json",
  "tokio",
+ "url",
  "uuid",
 ]
 
@@ -1682,6 +1685,16 @@ dependencies = [
  "operit-host-api",
  "operit-link",
  "serde",
+]
+
+[[package]]
+name = "operit-relay-protocol"
+version = "0.1.0"
+dependencies = [
+ "serde",
+ "serde_json",
+ "sha2",
+ "url",
 ]
 
 [[package]]

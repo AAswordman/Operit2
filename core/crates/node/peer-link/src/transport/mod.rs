@@ -81,6 +81,16 @@ impl HostPeerLink {
 
 #[async_trait]
 impl PeerLink for HostPeerLink {
+    async fn connectRelay(
+        &self,
+        host: Arc<HostManager>,
+        source: PeerEndpoint,
+        target: PeerEndpoint,
+        config: &crate::relay_protocol::RelayConfig,
+    ) -> Result<Arc<dyn PeerConnection>, String> {
+        HostPeerLink::connectRelay(self, host, source, target, config).await
+    }
+
     async fn connect(
         &self,
         host: Arc<HostManager>,

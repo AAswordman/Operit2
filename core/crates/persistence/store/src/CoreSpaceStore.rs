@@ -421,14 +421,14 @@ impl CoreSpaceStore {
             .delete().map_err(|error| error.to_string())?;
         self.writeMemberRecord(&member)?;
         if let Err(error) = self.writeDeviceProfile(&profile) {
-            operit_util::app_log!(w, "CoreSpaceStore", &format!("Exit Space: local profile: {error}"));
+            operit_util::AppLogger::AppLogger::w("CoreSpaceStore", &format!("Exit Space: local profile: {error}"));
         }
         for directory in [RUNTIME_SPACE_MEMBERS_DIR_PATH, RUNTIME_SPACE_TOPOLOGY_DIR_PATH,
             RUNTIME_SPACE_DEVICE_PROFILES_DIR_PATH, RUNTIME_SPACE_DEVICE_PRESENCE_DIR_PATH] {
             let entries = match self.storage.list(directory) {
                 Ok(entries) => entries,
                 Err(error) => {
-                    operit_util::app_log!(w, "CoreSpaceStore", &format!("Exit Space: list {directory}: {error}"));
+                    operit_util::AppLogger::AppLogger::w("CoreSpaceStore", &format!("Exit Space: list {directory}: {error}"));
                     continue;
                 }
             };
@@ -438,7 +438,7 @@ impl CoreSpaceStore {
                     continue;
                 }
                 if let Err(error) = CoreNodeStateStore::newWithStorage(self.storage.clone(), entry.path.clone()).delete() {
-                    operit_util::app_log!(w, "CoreSpaceStore", &format!("Exit Space: delete {}: {error}", entry.path));
+                    operit_util::AppLogger::AppLogger::w("CoreSpaceStore", &format!("Exit Space: delete {}: {error}", entry.path));
                 }
             }
         }
@@ -1240,7 +1240,7 @@ impl CoreSpaceStore {
                 Err(error) => {
                     let error = format!("Space record {}: {error}", entry.path);
                     if localPath.as_deref() == Some(entry.path.as_str()) { return Err(error); }
-                    operit_util::app_log!(w, "CoreSpaceStore", &error);
+                    operit_util::AppLogger::AppLogger::w("CoreSpaceStore", &error);
                 }
             }
         }
@@ -1371,7 +1371,7 @@ impl CoreSpaceStore {
             })();
             match record {
                 Ok(record) => { records.insert(record.nodeId.clone(), record); },
-                Err(error) => { operit_util::app_log!(w, "CoreSpaceStore", &format!("Space record {}: {error}", entry.path)); },
+                Err(error) => { operit_util::AppLogger::AppLogger::w("CoreSpaceStore", &format!("Space record {}: {error}", entry.path)); },
             }
         }
         Ok(records)
@@ -1485,8 +1485,8 @@ impl CoreSpaceStore {
         let key = stringPreferencesKey(CORE_SPACE_RECORD_KEY);
         if let Some(value) = values.get(&key) {
             let record: serde_json::Map<String, serde_json::Value> = match value {
-                serde_json::Value::String(encoded) => serde_json::from_slice((encoded).as_bytes())?,
-                value => operit_util::SerializationSetup::fromJsonValue(value.clone())?,
+                serde_json::Value::String(encoded) => serde_json::from_str(encoded)?,
+                value => serde_json::from_value(value.clone())?,
             };
             values.set(&key, serde_json::Value::Object(record));
         }
@@ -2099,7 +2099,7 @@ mod tests {
         assert_eq!(profile.coreVersion.as_deref(), Some("99.0.0"));
         let mut legacy = serde_json::to_value(profile).unwrap();
         legacy.as_object_mut().unwrap().remove("protocolVersion");
-        assert_eq!(operit_util::SerializationSetup::fromJsonValue::<CoreSpaceDeviceProfile>(legacy).unwrap().protocolVersion, None);
+        assert_eq!(serde_json::from_value::<CoreSpaceDeviceProfile>(legacy).unwrap().protocolVersion, None);
         store.writeLocalProtocol(4).unwrap();
         let identity = CoreNodeIdentityStore::new(store.storage.clone()).initialize().unwrap();
         assert_eq!(store.deviceProfiles().unwrap()[&identity.nodeId].protocolVersion, Some(4));
@@ -2843,9 +2843,9 @@ mod tests {
         assert!(receiverPolicy.projectControlOperations(&commands).is_err());
         assert_eq!(receiver.readBytes("runtime/link_access/space_policy.preferences.json").unwrap(), before);
         let mut forgedRoot = sourcePolicy.currentSpaceOperations().unwrap().into_iter()
-            .find(|operation| matches!(operit_util::SerializationSetup::fromJsonValue::<NetworkControlCommandRecord>(operation.payload.clone()).unwrap().command,
+            .find(|operation| matches!(serde_json::from_value::<NetworkControlCommandRecord>(operation.payload.clone()).unwrap().command,
                 NetworkControlCommand::Bootstrap { .. })).unwrap();
-        let mut forged: NetworkControlCommandRecord = operit_util::SerializationSetup::fromJsonValue(forgedRoot.payload.clone()).unwrap();
+        let mut forged: NetworkControlCommandRecord = serde_json::from_value(forgedRoot.payload.clone()).unwrap();
         forged.commandId = "forged-root".into(); forged.issuerNodeId = "projection-member".into();
         forged.command = NetworkControlCommand::Bootstrap { initialAdminNodeId: "projection-member".into() };
         forgedRoot.opId = "forged-root".into(); forgedRoot.entityId = "forged-root".into();

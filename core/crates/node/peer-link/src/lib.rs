@@ -139,6 +139,17 @@ pub trait PeerLink: Send + Sync {
         HostPeerLink::listenerCapabilities(host)
     }
 
+    /// Supplies node-local credentials only to carriers that support relay dialing.
+    async fn connectRelay(
+        &self,
+        _host: Arc<HostManager>,
+        _source: PeerEndpoint,
+        _target: PeerEndpoint,
+        _config: &relay_protocol::RelayConfig,
+    ) -> Result<Arc<dyn PeerConnection>, String> {
+        Err("Selected Link does not support relay connections".into())
+    }
+
     async fn connect(
         &self,
         host: Arc<HostManager>,

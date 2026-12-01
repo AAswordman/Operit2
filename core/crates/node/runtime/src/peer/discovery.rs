@@ -175,7 +175,7 @@ impl HostRuntimePeerService {
         })) {
             Ok(subscription) => Some(subscription),
             Err(error) => {
-                operit_util::app_log!(w, "RuntimePeerService", &format!("Automatic LAN discovery unavailable: {error}"));
+                operit_util::AppLogger::AppLogger::w("RuntimePeerService", &format!("Automatic LAN discovery unavailable: {error}"));
                 None
             }
         }
@@ -183,32 +183,31 @@ impl HostRuntimePeerService {
 
     /// Interactive and background callers use identical source and partial-failure semantics.
     pub(super) async fn refreshDiscovery(&self, timeoutMs: u64, retrySubscription: bool) -> DiscoveryRefresh {
-<<<<<<< HEAD
-        let (lan, directory, relay) = tokio::join!(
-=======
         #[cfg(feature = "peer-directory")]
-        let (lan, directory) = tokio::join!(
->>>>>>> b62f2ca3f (refactor(edge): share compact decoding and remove redundant display cache)
+        let (lan, directory, relay) = tokio::join!(
             self.refreshLanDiscovery(timeoutMs, retrySubscription),
             self.refreshDirectory(timeoutMs),
             self.refreshRelayDiscovery(timeoutMs)
         );
         #[cfg(not(feature = "peer-directory"))]
-        let lan = self.refreshLanDiscovery(timeoutMs, retrySubscription).await;
+        let (lan, relay) = tokio::join!(
+            self.refreshLanDiscovery(timeoutMs, retrySubscription),
+            self.refreshRelayDiscovery(timeoutMs)
+        );
         #[allow(unused_mut)]
         let mut refresh = lan.unwrap_or_else(|failure| DiscoveryRefresh {
             subscription: None,
             scan: Err(failure),
         });
         if let Err(failure) = &refresh.scan {
-            operit_util::app_log!(w, "RuntimePeerService", &format!("LAN discovery unavailable: {failure}"));
+            operit_util::AppLogger::AppLogger::w("RuntimePeerService", &format!("LAN discovery unavailable: {failure}"));
         }
         #[cfg(feature = "peer-directory")]
         match directory {
             Ok(true) => refresh.scan = Ok(()),
             Ok(false) => {}
             Err(failure) => {
-                operit_util::app_log!(w,
+                operit_util::AppLogger::AppLogger::w(
                     "RuntimePeerService",
                     &format!("Directory discovery failed: {failure}"),
                 );
@@ -261,7 +260,7 @@ impl HostRuntimePeerService {
         let records = receiver.await.map_err(|_| error("Background discovery cancelled"))?;
         let scan = records.map_err(|failure| error(failure.to_string())).map(|records| {
             self.rememberDiscoveryRecords(&records);
-            operit_util::app_log!(trace_detail, "RuntimePeerService", &format!(
+            operit_util::AppLogger::AppLogger::trace_detail("RuntimePeerService", &format!(
                 "Background LAN discovery refreshed records={}", records.len()));
         });
         Ok(DiscoveryRefresh { subscription, scan })
@@ -313,7 +312,7 @@ impl HostRuntimePeerService {
         let endpoint = OperatorEndpoint { rendered: address.into(), transport: Some(transport) };
         self.updateOutboundEndpointLocked(node, &endpoint, None)?;
         drop(_guard);
-        operit_util::app_log!(i, "RuntimePeerService", &format!(
+        operit_util::AppLogger::AppLogger::i("RuntimePeerService", &format!(
             "Authenticated pairing endpoint refreshed peer={node} endpoint={address}"));
         self.changed();
         Ok(())

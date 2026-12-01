@@ -42,6 +42,8 @@ reserved sequence floor before allocating any new transaction IDs.
   conversion helpers.
 - `src/PreferencesDataStore.rs`: observable preference storage and state flow
   abstractions.
+- `src/NodePreferencesStore.rs`: node-local state, secrets and encoded record
+  access, re-exported through `PreferencesDataStore` for API compatibility.
 - `src/PreferencesEncryption.rs`: encrypted preference payload support.
 - `src/SqliteStore.rs`: host-backed SQLite access utilities.
 - `src/ObjectBoxStore.rs`: ObjectBox-style collection persistence.

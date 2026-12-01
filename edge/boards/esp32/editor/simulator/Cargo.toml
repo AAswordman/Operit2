@@ -8,7 +8,7 @@ publish = false
 
 [features]
 # Cross-kind protocol tests link the full Core only when explicitly requested.
-core-integration-tests = ["dep:operit-node-runtime", "operit-node-runtime/full", "dep:operit-tools"]
+core-integration-tests = ["dep:operit-node-runtime", "operit-node-runtime/full", "dep:operit-tools", "operit-host-native-common/tcp"]
 
 [[test]]
 name = "space_admission"
@@ -22,14 +22,14 @@ operit-edge-sdk = { path = "../../../../sdk", default-features = false, features
 operit-host-native-storage = { path = "../../../../../hosts/common/operit-host-native-storage" }
 linked_list_allocator = "0.10.6"
 uuid = { version = "1", features = ["v4"] }
-operit-host-native-common = { path = "../../../../../hosts/common/operit-host-native-common", features = ["tcp", "storage"] }
+operit-host-native-common = { path = "../../../../../hosts/common/operit-host-native-common", features = ["storage"] }
 operit-host-native-scheduler = { path = "../../../../../hosts/common/operit-host-native-scheduler", default-features = false, features = ["esp32-compat"] }
 operit-peer-link = { path = "../../../../../core/crates/node/peer-link" }
 async-trait = "0.1"
 log = "0.4"
 base64 = "0.22"
 operit-host-api = { path = "../../../../../core/crates/foundation/host-api" }
-operit-util = { path = "../../../../../core/crates/foundation/util", default-features = false, features = ["compact-json"] }
+operit-util = { path = "../../../../../core/crates/foundation/util", default-features = false }
 operit-link = { path = "../../../../../core/crates/foundation/link", features = ["compact-codec"] }
 serde_json = "1"
 serde = { version = "1", features = ["derive"] }

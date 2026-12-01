@@ -151,8 +151,8 @@ impl PeerStateStore {
                         if key == PREFERENCES_SCHEMA_VERSION_KEY_NAME {
                             continue;
                         }
-                        let encoded = operit_util::SerializationSetup::fromJsonValue::<String>(value)?;
-                        let record: Value = serde_json::from_slice((&encoded).as_bytes())?;
+                        let encoded = serde_json::from_value::<String>(value)?;
+                        let record: Value = serde_json::from_str(&encoded)?;
                         preferences.set(&stringPreferencesKey(&key), record);
                     }
                     Ok(())
@@ -206,7 +206,7 @@ impl PeerStateStore {
                             key.name
                         ))
                     })?;
-                    preferences.set(&key, serde_json::from_slice::<Value>((&encoded).as_bytes())?);
+                    preferences.set(&key, serde_json::from_str::<Value>(&encoded)?);
                 }
                 decodeHostConfig(preferences).map_err(PreferencesDataStoreError::Message)?;
                 Ok(())
@@ -250,9 +250,9 @@ impl PeerStateStore {
                     if key == PREFERENCES_SCHEMA_VERSION_KEY_NAME {
                         continue;
                     }
-                    let encoded = operit_util::SerializationSetup::fromJsonValue::<String>(value)?;
-                    let record: Value = serde_json::from_slice((&encoded).as_bytes())?;
-                    operit_util::SerializationSetup::fromJsonValue::<StoredOutbound>(record.clone())?;
+                    let encoded = serde_json::from_value::<String>(value)?;
+                    let record: Value = serde_json::from_str(&encoded)?;
+                    serde_json::from_value::<StoredOutbound>(record.clone())?;
                     preferences.set(&stringPreferencesKey(&key), record);
                 }
                 Ok(())
@@ -270,7 +270,7 @@ impl PeerStateStore {
                 continue;
             }
             let mut record: Value =
-                serde_json::from_slice((&operit_util::SerializationSetup::fromJsonValue::<String>(encoded)?).as_bytes())?;
+                serde_json::from_str(&serde_json::from_value::<String>(encoded)?)?;
             let fields = record.as_object_mut().ok_or_else(|| {
                 PreferencesDataStoreError::Message(format!("Invalid outbound record: {name}"))
             })?;
@@ -291,7 +291,7 @@ impl PeerStateStore {
             fields
                 .entry("transport")
                 .or_insert_with(|| Value::String("http".into()));
-            operit_util::SerializationSetup::fromJsonValue::<StoredOutbound>(record.clone())?;
+            serde_json::from_value::<StoredOutbound>(record.clone())?;
             preferences.set(
                 &stringPreferencesKey(&name),
                 serde_json::to_string(&record)?,
@@ -334,13 +334,15 @@ impl PeerStateStore {
         if errors.is_empty() { Ok(()) } else { Err(errors.join("; ")) }
     }
 
+    /// Reads only the requested record; another broken request has no bearing on this one.
+
     /// Read-only enumeration isolates malformed rows. Security cleanup uses the strict reader below.
     pub(crate) fn independentRecords<T: DeserializeOwned>(&self, path: &str) -> Result<BTreeMap<String, T>, String> {
         let mut records = BTreeMap::new();
         self.store(path).visitEncodedEntries(|name, encoded| {
-            match serde_json::from_slice((encoded.get()).as_bytes()) {
+            match serde_json::from_str(encoded.get()) {
                 Ok(record) => { records.insert(name.to_owned(), record); },
-                Err(error) => { operit_util::app_log!(w, "PeerStateStore",
+                Err(error) => { operit_util::AppLogger::AppLogger::w("PeerStateStore",
                     &format!("Invalid peer state record at {path}, key {name}: {error}")); },
             }
             Ok(())
@@ -355,6 +357,13 @@ impl PeerStateStore {
         self.store(path).typedEntries::<T>()
             .map(|entries| entries.into_iter().collect())
             .map_err(|error| format!("Invalid peer state records at {path}: {error}"))
+    }
+
+    /// Decode a scan without the oversized tree nodes of large typed records.
+    pub(crate) fn recordValues<T: DeserializeOwned>(&self, path: &str) -> Result<Vec<T>, String> {
+        self.store(path).typedEntries::<T>()
+            .map(|entries| entries.into_iter().map(|(_, record)| record).collect())
+            .map_err(|error| error.to_string())
     }
 
     /// Re-read one authorization from the current snapshot without decoding
@@ -417,7 +426,7 @@ impl PeerStateStore {
                     if name == PREFERENCES_SCHEMA_VERSION_KEY_NAME {
                         continue;
                     }
-                    if let Ok(header) = operit_util::SerializationSetup::fromJsonValueRef::<Header>(record) {
+                    if let Ok(header) = Header::deserialize(record) {
                         if header.version == PAIRING_SERVICE_VERSION && header.expires <= now {
                             expired.push(name.to_owned());
                             continue;
@@ -465,7 +474,7 @@ impl PeerStateStore {
                             if name == PREFERENCES_SCHEMA_VERSION_KEY_NAME {
                                 return None;
                             }
-                            let header = operit_util::SerializationSetup::fromJsonValueRef::<Header>(record).ok()?;
+                            let header = Header::deserialize(record).ok()?;
                             (header.version == Some(PAIRING_SERVICE_VERSION))
                                 .then(|| name.to_owned())
                         })
@@ -518,7 +527,7 @@ impl PeerStateStore {
                 let encoded = preferences.get(&key).ok_or_else(|| {
                     PreferencesDataStoreError::Message("Node identity is missing".into())
                 })?;
-                let mut record: Value = operit_util::SerializationSetup::fromJsonValue(encoded.clone())?;
+                let mut record: Value = serde_json::from_value(encoded.clone())?;
                 if record.get("deviceId").and_then(Value::as_str) != Some(identity.nodeId.as_str())
                 {
                     return Err(PreferencesDataStoreError::Message(
@@ -528,7 +537,7 @@ impl PeerStateStore {
                 let persisted = record
                     .get("deviceInfo")
                     .cloned()
-                    .map(operit_util::SerializationSetup::fromJsonValue::<LinkDeviceInfo>)
+                    .map(serde_json::from_value::<LinkDeviceInfo>)
                     .transpose()?;
                 let mut current = supplied.clone();
                 if !replace {
@@ -581,7 +590,7 @@ impl PeerStateStore {
             Ok(Some(generation)) => info.pairingIncarnation = Some(generation),
             Ok(None) => {}
             Err(error) => {
-                operit_util::app_log!(w,
+                operit_util::AppLogger::AppLogger::w(
                     "PeerStateStore",
                     &format!("Pairing generation read failed error={error}"),
                 );
@@ -636,7 +645,7 @@ impl PeerStateStore {
                 let encoded = preferences.get(&key).ok_or_else(|| {
                     PreferencesDataStoreError::Message("Node identity is missing".into())
                 })?;
-                let mut record: Value = operit_util::SerializationSetup::fromJsonValue(encoded.clone())?;
+                let mut record: Value = serde_json::from_value(encoded.clone())?;
                 if record.get("deviceId").and_then(Value::as_str) != Some(identity.nodeId.as_str())
                 {
                     return Err(PreferencesDataStoreError::Message(
@@ -794,7 +803,17 @@ impl PeerStateStore {
         Ok(())
     }
 
-
+    /// Reads pending records without bypassing pairing-code confirmation.
+    /// 不向 UI 返回这些原始数据：旧出站状态可能包含临时密钥。
+    pub(crate) fn pendingRecords(
+        &self,
+        direction: StoredDirection,
+    ) -> Result<BTreeMap<String, Value>, String> {
+        self.records(match direction {
+            StoredDirection::Inbound => RUNTIME_LINK_ACCESS_PENDING_PAIRINGS_PATH,
+            StoredDirection::Outbound => RUNTIME_LINK_ACCESS_PENDING_OUTBOUND_PAIRINGS_PATH,
+        })
+    }
 }
 /// Writes listener fields into the existing node-local preference snapshot.
 fn writeHostConfigPreferences(
@@ -830,7 +849,7 @@ fn decodeHostConfig(preferences: &Preferences) -> Result<PeerHostConfig, String>
         fields.insert(key.to_owned(), value.clone());
     }
     fields.insert("discovery".into(), preferences.get(&stringPreferencesKey("networkDiscovery")).cloned().unwrap_or(Value::Null));
-    operit_util::SerializationSetup::fromJsonValue(Value::Object(fields)).map_err(|error| error.to_string())
+    serde_json::from_value(Value::Object(fields)).map_err(|error| error.to_string())
 }
 
 fn validateCredential(version: u32, secret: &str) -> Result<(), String> {
@@ -964,12 +983,13 @@ mod tests {
             store.putRecord(path, &id.to_string(),
                 &serde_json::json!({"id": id, "payload": {"evidence": ["x".repeat(2048)]}})).unwrap();
         }
-        let records = store.records::<Projection>(path).unwrap().into_values().collect::<Vec<_>>();
+        let mut records = store.recordValues::<Projection>(path).unwrap();
+        records.sort_by_key(|record| record.id);
         assert_eq!(records, (0..8).map(|id| Projection { id }).collect::<Vec<_>>());
-        assert!(store.records::<FullRecord>(path).is_err());
+        assert!(store.recordValues::<FullRecord>(path).is_err());
         store.putRecord(path, "z-broken", &serde_json::json!({"payload": "evidence"})).unwrap();
         let before = storage.0.lock().unwrap().clone();
-        assert!(store.records::<Projection>(path).is_err());
+        assert!(store.recordValues::<Projection>(path).is_err());
         assert_eq!(*storage.0.lock().unwrap(), before);
     }
 
@@ -2017,7 +2037,16 @@ mod tests {
         CoreNodeStateStore::newWithStorage(storage.clone(), RUNTIME_LINK_ACCESS_HOST_CONFIG_PATH)
             .replace(p)
             .unwrap();
-        for path in [RUNTIME_LINK_ACCESS_PENDING_PAIRINGS_PATH, RUNTIME_LINK_ACCESS_PENDING_OUTBOUND_PAIRINGS_PATH] {
+        for (direction, path) in [
+            (
+                StoredDirection::Inbound,
+                RUNTIME_LINK_ACCESS_PENDING_PAIRINGS_PATH,
+            ),
+            (
+                StoredDirection::Outbound,
+                RUNTIME_LINK_ACCESS_PENDING_OUTBOUND_PAIRINGS_PATH,
+            ),
+        ] {
             writeRecord(
                 &store,
                 path,
@@ -2025,7 +2054,7 @@ mod tests {
                 serde_json::json!({"old-state":"retained"}),
             );
             assert_eq!(
-                store.records::<Value>(path).unwrap()["pending"]["old-state"],
+                store.pendingRecords(direction).unwrap()["pending"]["old-state"],
                 "retained"
             );
         }

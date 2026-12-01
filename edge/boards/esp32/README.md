@@ -102,19 +102,23 @@ application image against the 3,997,696-byte app partition. It does not flash.
 container. Normal firmware updates preserve NVS and the reserved layout partition.
 Keep the matching ELF for crash address resolution.
 
-Measured on 2026-11-27, the complete Core text/audio application is
-2,549,424 bytes (2.43 MiB), down 5,712 bytes from the previous
-2,555,136-byte image. The unchanged application partition has 1,448,272 bytes
-free. The 1 MiB target remains unmet by 1,500,848 bytes. Further size work is
-paused; this revision retains the verified implementation. The fixed 4 MiB flash
-container is not the application size.
+Measured on 2026-12-02 after rebasing onto upstream `99faf66b2`, the complete
+Core text/audio application is 3,052,240 bytes (2.91 MiB). The initial task-cat
+application measured 3,997,552 bytes at `26d27910c`: the current application is
+945,312 bytes smaller (23.65%). The unchanged 3,997,696-byte application partition
+has 945,456 bytes free, compared with 144 bytes initially. The 1 MiB application
+target remains unmet.
+The fixed 4 MiB flash container is not the application size.
 
-Node-local preferences reject transaction commit records and omit the replica
-codec. Shared immutable replay views avoid copying metadata with every snapshot.
-Ordered preference maps eliminate sorting copies before encoding. The storage
-edit and timeout paths share their implementations across callers. Link values
-use the existing MessagePack scanner with a bounded container stack; successful
-Call payloads move through metadata validation without rebuilding their trees.
+Node-local state and secret APIs live in `operit-store/NodePreferencesStore.rs`.
+They retain the shared schema, atomic-write and notification contracts without
+opening a business transaction journal. Ordinary preferences keep their original
+HashMap container and transaction replay ownership. The common timeout, route
+metadata and TCP implementations also retain their upstream behavior.
+ESP32 explicitly enables Link's optional `compact-codec`; its typed visitor lives
+in `compact_value_codec.rs`, separate from the default visitor. It uses the
+MessagePack scanner with a bounded container stack; successful Call payloads move
+through metadata validation without rebuilding their trees.
 The simulator reuses the board TCP adapter and its fallible 512-byte read buffer,
 including cancellation and close behavior, instead of a desktop 16 KiB buffer.
 Typed Link visitors decode only their requested data shapes; ignored fields
@@ -124,21 +128,27 @@ temporary arrays in the local UI. Private stream identifiers stay off the UI API
 Startup connects directly to the configured SSID, without an extra full scan
 whose results served only disabled logs. Unused device log calls, logger setup
 and UI metric queries have been removed; UI errors and USB health remain.
-Timeouts share one poll routine without boxing the operation or erasing its Send
-property across await; full Core HTTP directory builds remain supported. Historical
-Space admission decoding belongs to its enum variant, removing the duplicate
-command enum. Status JSON serializes the existing record directly; UI diagnostics
-parse C bytes without an intermediate string. Call, Watch and Push share the
-route metadata codec while preserving their typed payloads and original argument
-storage. Peer record cleanup validates all request files before deleting outcomes
-and requests, using a fixed array instead of iterator and set allocations.
+Full Core HTTP directory builds remain supported. Status JSON serializes the
+existing record directly; UI diagnostics parse C bytes without an intermediate
+string. Shared historical Space admission decoding and peer-record cleanup keep
+their upstream implementations. JSON Value conversion uses the existing Serde
+entry points; the firmware no longer selects a shared JSON round-trip policy.
 
-Verification: final Xtensa release, ELF ABI, partition and C/Wasm packaging
-passed. Runtime without HTTP directories: 151 passed; Core/Edge admission: 46 passed;
-persistence: 373 passed (3 ignored); editor: 109 passed; firmware-module simulation:
-58 passed; TypeScript checks passed. The editor, firmware-module and TypeScript
-results precede the final shared-route cleanup; runtime, persistence and Core/Edge
-admission were rerun for it. Link's 62 passes are from the preceding revision.
+Verification on 2026-12-02 after rebasing onto upstream `99faf66b2`: Link default
+60 and compact 63 tests; peer-link 79; node runtime with HTTP directories 177 and
+without them 163; Core/Edge pairing and admission 46; firmware-module simulation
+58. All passed. The C/Wasm build, all 109 editor tests (including bounded heap,
+task stacks and simulator restart), two audio-driver regressions and TypeScript
+check passed. Package parsing passed all three production parsing/registration
+gate tests. Xtensa release, matching ELF ABI and partition checks passed; ELF
+SHA-256: `2b235660b1642b7ea1a2801e3594ee5eedf39cfdd320b874a88702a77cb15d8d`.
+
+The complete persistence suite does not pass: the schema-parity test
+`fresh_and_migrated_current_version_have_identical_schema` fails on the column
+order of `usage_request_records`, and
+`detailed_usage_record_roundtrips_and_sync_watermark_clears` fails on a usage
+record count. These failures poison a shared test lock. Both reproduce in tests
+built from clean upstream `99faf66b2`; this PR does not change their source files.
 
 The Linux simulator passed a targeted real-TCP transport workflow against Core:
 pairing and approval, storage-full/interrupted-write recovery, 65-second PCM byte

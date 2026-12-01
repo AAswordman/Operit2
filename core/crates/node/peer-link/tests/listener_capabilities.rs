@@ -220,7 +220,7 @@ async fn stream_link_exposes_only_tcp_and_serial_without_acquiring_other_hosts()
     assert_eq!(capabilities.transports, vec![PeerTransport::Tcp, PeerTransport::Serial]);
     assert!(capabilities.discoveryAdvertisement);
     let endpoint = PeerEndpoint { nodeId: "local".into(), address: "unused".into() };
-    for transport in [PeerTransport::Http, PeerTransport::WebSocket, PeerTransport::Bluetooth] {
+    for transport in [PeerTransport::Http, PeerTransport::WebSocket, PeerTransport::Bluetooth, PeerTransport::Relay] {
         assert!(!link.supportsTransport(transport));
         assert!(link.connect(host.clone(), endpoint.clone(), endpoint.clone(), transport).await.is_err());
         assert!(link.listen(host.clone(), endpoint.clone(), transport).await.is_err());
