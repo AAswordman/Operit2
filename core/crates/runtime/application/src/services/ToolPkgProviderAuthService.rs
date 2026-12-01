@@ -1075,27 +1075,60 @@ fn validateAuthorizationUrl(value: &str) -> Result<(), String> {
     {
         return Err("ToolPkg provider authorization URL must not target a local host".to_string());
     }
-    if let Ok(address) = host.parse::<std::net::IpAddr>() {
-        let local = match address {
-            std::net::IpAddr::V4(address) => {
-                address.is_loopback()
-                    || address.is_private()
-                    || address.is_link_local()
-                    || address.is_unspecified()
-                    || address.is_multicast()
-            }
-            std::net::IpAddr::V6(address) => {
-                address.is_loopback()
-                    || address.is_unspecified()
-                    || address.is_multicast()
-                    || address.is_unique_local()
-            }
-        };
-        if local {
-            return Err("ToolPkg provider authorization URL must target a public host".to_string());
-        }
+    if isNonPublicIpLiteral(&normalizedHost) {
+        return Err("ToolPkg provider authorization URL must target a public host".to_string());
     }
     Ok(())
+}
+
+/// Reports whether a URL host is an IP literal that never routes to the public Internet.
+/// Works on the textual form because the host boundary rejects `std::net`; the `url`
+/// crate has already normalized literals to dotted-quad IPv4 or bracketed, compressed IPv6.
+fn isNonPublicIpLiteral(host: &str) -> bool {
+    if let Some(v6) = host.strip_prefix('[').and_then(|h| h.strip_suffix(']')) {
+        return isNonPublicIpv6(v6);
+    }
+    let octets: Vec<u8> = host
+        .split('.')
+        .map(|part| part.parse::<u8>())
+        .collect::<Result<_, _>>()
+        .unwrap_or_default();
+    match octets.as_slice() {
+        [a, b, _, _] => {
+            *a == 0
+                || *a == 10
+                || *a == 127
+                || *a >= 224
+                || (*a == 169 && *b == 254)
+                || (*a == 172 && (16..=31).contains(b))
+                || (*a == 192 && *b == 168)
+        }
+        _ => false,
+    }
+}
+
+/// Loopback `::1`, unspecified `::`, multicast `ff00::/8`, unique-local `fc00::/7` and
+/// link-local `fe80::/10`.
+fn isNonPublicIpv6(text: &str) -> bool {
+    let text = text.to_ascii_lowercase();
+    if text == "::1" || text == "::" {
+        return true;
+    }
+    if text.starts_with(':') {
+        return false;
+    }
+    let first_hextet = text
+        .split([':', '.'])
+        .find(|segment| !segment.is_empty())
+        .unwrap_or_default();
+    match u16::from_str_radix(first_hextet, 16) {
+        Ok(hextet) => {
+            hextet & 0xff00 == 0xff00
+                || hextet & 0xfe00 == 0xfc00
+                || hextet & 0xffc0 == 0xfe80
+        }
+        Err(_) => false,
+    }
 }
 
 fn parseAuthorizationResult(value: &Value) -> Result<HookAuthorizationResult, String> {
