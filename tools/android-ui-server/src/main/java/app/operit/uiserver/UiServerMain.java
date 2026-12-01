@@ -127,6 +127,7 @@ public final class UiServerMain {
                     if (stopping || owner == null || !owner.isBinderAlive()) throw new IllegalStateException("UI server owner disconnected");
                     dispatch(new JSONObject(encoded), result);
                 } catch (Exception error) {
+                    error.printStackTrace(System.err);
                     Log.e("OperitUiServer", "Native window request failed", error);
                     result.completeExceptionally(error);
                 }
@@ -302,6 +303,8 @@ public final class UiServerMain {
             try { window.close(); }
             catch (Exception error) { Log.e("OperitUiServer", "Window cleanup failed", error); }
         }
+        try { context.closeProviders(); }
+        catch (Exception error) { Log.e("OperitUiServer", "Shell provider cleanup failed", error); }
         if (owner != null) owner.unlinkToDeath(death, 0);
         Looper.getMainLooper().quitSafely();
     }
