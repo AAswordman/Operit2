@@ -100,25 +100,9 @@ pub(crate) fn start_core(
 pub(crate) fn start_core(
     startup: &BridgeStartup,
 ) -> Result<crate::OperitFlutterBridge, String> {
-    use crate::FlutterHostAdapters::{FlutterBrowserAutomationBridge, FlutterBrowserSessionBridge, FlutterComposeDslWebViewBridge};
-    let mut context = selected::create_host_context(startup)?;
-    let composeDslHost =
-        FlutterComposeDslWebViewBridge::new(&context).map_err(|error| error.to_string())?;
-    let browserAutomationHost =
-        FlutterBrowserAutomationBridge::new(&context).map_err(|error| error.to_string())?;
-    context = context
-        .withBrowserAutomationHost(Arc::new(browserAutomationHost))
-        .withBrowserSessionHost(Arc::new(FlutterBrowserSessionBridge::new()))
-        .withComposeDslWebViewHost(Arc::new(composeDslHost))
-        .withFloatingWindowHost(Arc::new(
-            crate::FlutterOwnerCapabilities::floatingWindowCommand,
-        ))
-        .withToastHost(Arc::new(
-            crate::FlutterOwnerCapabilities::presentFlutterToast,
-        ))
-        .withClipboardHost(Arc::new(
-            crate::FlutterOwnerCapabilities::setFlutterClipboardText,
-        ));
+    let context = operit_runtime::services::OwnerViewHosts::installOwnerViewHosts(
+        selected::create_host_context(startup)?,
+    ).map_err(|error| error.to_string())?;
     let device = selected::startup_device_info(&context, &startup.metadata)?;
     crate::OperitFlutterBridge::start(
         operit_proxy_local::LocalCoreProxy::new(

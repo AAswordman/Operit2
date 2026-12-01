@@ -45,7 +45,7 @@ pub(crate) fn rescue_secret_store(default_runtime: &std::path::Path) -> Result<O
 
 /// Resolves the tiny bundled launcher that loads this App's existing Core library.
 pub(crate) fn gateway_executable() -> Result<PathBuf, String> {
-    let path = std::env::current_exe().map_err(|error| error.to_string())?.with_file_name("operit2-cli.exe");
+    let path = std::env::current_exe().map_err(|error| error.to_string())?.with_file_name("operit-core.exe");
     if !path.is_file() { return Err(format!("The App gateway executable is missing: {}", path.display())); }
     Ok(path)
 }

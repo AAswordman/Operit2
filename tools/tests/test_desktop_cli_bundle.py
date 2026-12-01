@@ -19,7 +19,8 @@ class DesktopCliBundleTests(unittest.TestCase):
             root = Path(temporary)
             installer = root / "app.msi"
             files = {"operit2.exe": b"GUI", "operit2-cli.exe": b"small launcher",
-                     "operit2-cli.runtime": b".\n", "operit_flutter_bridge.dll": b"shared Core"}
+                     "operit2-cli.runtime": b".\n", "operit-core.exe": b"small launcher",
+                     "operit-core.runtime": b".\n", "operit_flutter_bridge.dll": b"shared Core"}
 
             # Model the CMake install component containing both launchers and one Core.
             def install_payload(command):

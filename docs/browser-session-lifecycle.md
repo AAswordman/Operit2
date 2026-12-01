@@ -12,7 +12,7 @@
 ```text
 browser_* 工具
   → StandardBrowserAutomationTools / BrowserAutomationHost
-  → FlutterHostAdapters → RuntimeHostInteractionService
+  → OwnerBrowserHosts / OwnerViewHosts → RuntimeHostInteractionService
   → RuntimeHostInteractionSubscriber → BrowserAutomationBridge
   → RuntimeBrowserOwnerHost → RuntimeBrowserSessionRegistry
   → RuntimeBrowserOwner 持有的 WebViewController
@@ -23,7 +23,7 @@ visit_web 工具
   → PlatformWebVisitHost 观察状态并借用同一个 WebView 给工作区
 
 其他宿主及 Android 独立模块发起的 visit_web
-  → FlutterHostAdapters → RuntimeHostInteractionService
+  → OwnerBrowserHosts / OwnerViewHosts → RuntimeHostInteractionService
   → RuntimeHostInteractionSubscriber → WebVisitBridge
   → RuntimeBrowserOwnerHost → RuntimeWebVisitRegistry / RuntimeWebVisitSession
   → BrowserSessions（现有 create / evaluate / events / close 协议）

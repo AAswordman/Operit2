@@ -2,9 +2,10 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 
-use operit_runtime::services::RuntimeHostInteractionService::{
-    requestOwnerComposeFilePicker,
-    requestOwnerComposeFileSave, requestOwnerComposeWebViewController, requestOwnerWebVisit,
+use super::RuntimeHostInteractionService::{
+    requestOwnerSystemOperation, requestOwnerSystemOperationAsync, RuntimeHostInteractionSystemOperationPayload,
+    requestOwnerComposeFilePickerScoped,
+    requestOwnerComposeFileSaveScoped, requestOwnerComposeWebViewControllerScoped, requestOwnerWebVisit,
     RuntimeHostInteractionComposeFilePickerPayload,
     RuntimeHostInteractionComposeFileSavePayload,
     RuntimeHostInteractionComposeWebViewControllerPayload, RuntimeHostInteractionWebVisitHeader,
@@ -13,32 +14,29 @@ use operit_runtime::services::RuntimeHostInteractionService::{
 
 use base64::engine::general_purpose::STANDARD;
 use base64::Engine;
-use async_trait::async_trait;
 use operit_host_api::{
     HostError, HostResult,
 };
 
 use operit_vfs::{VfsPath, VisualFileSystem::VisualFileSystem};
 
-use crate::current_time_millis_u64;
-
-pub(crate) use operit_runtime::services::OwnerBrowserHosts::{
-    OwnerBrowserAutomationHost as FlutterBrowserAutomationBridge,
-    OwnerBrowserSessionHost as FlutterBrowserSessionBridge,
-};
+/// Reads the Host clock without selecting process-global storage or capabilities.
+fn current_time_millis_u64() -> u64 {
+    operit_host_api::TimeUtils::currentTimeMillisU128().min(u64::MAX as u128) as u64
+}
 
 /// Forwards web visits from the runtime to the Flutter owner.
 #[derive(Clone)]
-pub(crate) struct FlutterWebVisitBridge {}
+pub struct OwnerWebVisitHost { scope: String }
 
-impl FlutterWebVisitBridge {
+impl OwnerWebVisitHost {
     /// Creates the web visit owner bridge.
-    pub(crate) fn new() -> Self {
-        Self {}
+    pub fn new(scope: String) -> Self {
+        Self { scope }
     }
 }
 
-impl operit_host_api::WebVisitHost for FlutterWebVisitBridge {
+impl operit_host_api::WebVisitHost for OwnerWebVisitHost {
     /// Visits one web page through the Flutter owner.
     fn visitWeb(
         &self,
@@ -62,7 +60,7 @@ impl operit_host_api::WebVisitHost for FlutterWebVisitBridge {
             includeImageLinks: request.includeImageLinks,
             requestedAtMillis: current_time_millis_u64(),
         };
-        let response = requestOwnerWebVisit(pending, Duration::from_secs(60))
+        let response = requestOwnerWebVisit(&self.scope, pending, Duration::from_secs(60))
             .map_err(operit_host_api::HostError::new)?;
         if response.requestId != requestId {
             return Err(operit_host_api::HostError::new(format!(
@@ -107,15 +105,17 @@ impl operit_host_api::WebVisitHost for FlutterWebVisitBridge {
 
 /// Forwards Compose DSL view commands from the runtime to the Flutter owner.
 #[derive(Clone)]
-pub(crate) struct FlutterComposeDslWebViewBridge {
+pub struct OwnerComposeDslWebViewHost {
     vfs: VisualFileSystem,
+    scope: String,
 }
 
-impl FlutterComposeDslWebViewBridge {
+impl OwnerComposeDslWebViewHost {
     /// Binds Compose host responses to the owning runtime's VFS capabilities.
-    pub(crate) fn new(host: &operit_host_api::HostManager::HostManager) -> HostResult<Self> {
+    pub fn new(host: &operit_host_api::HostManager::HostManager) -> HostResult<Self> {
         Ok(Self {
             vfs: (host).vfs().map_err(HostError::new)?,
+            scope: host.ownerInteractionScope.clone(),
         })
     }
 
@@ -172,13 +172,13 @@ impl FlutterComposeDslWebViewBridge {
     }
 }
 
-impl operit_host_api::ComposeDslWebViewHost for FlutterComposeDslWebViewBridge {
+impl operit_host_api::ComposeDslWebViewHost for OwnerComposeDslWebViewHost {
     /// Handles one Compose DSL controller command through the Flutter owner.
     fn handleControllerCommand(
         &self,
         payload: &serde_json::Value,
     ) -> operit_host_api::HostResult<serde_json::Value> {
-        let response = requestOwnerComposeWebViewController(
+        let response = requestOwnerComposeWebViewControllerScoped(&self.scope,
             RuntimeHostInteractionComposeWebViewControllerPayload {
                 commandJson: payload.to_string(),
             },
@@ -202,7 +202,7 @@ impl operit_host_api::ComposeDslWebViewHost for FlutterComposeDslWebViewBridge {
                 "Compose DSL file picker request encode failed: {error}"
             ))
         })?;
-        let response = requestOwnerComposeFilePicker(
+        let response = requestOwnerComposeFilePickerScoped(&self.scope,
             RuntimeHostInteractionComposeFilePickerPayload { requestJson },
             Duration::from_secs(600),
         )
@@ -223,7 +223,7 @@ impl operit_host_api::ComposeDslWebViewHost for FlutterComposeDslWebViewBridge {
         let requestJson = serde_json::to_string(&request).map_err(|error| {
             HostError::new(format!("Compose DSL file save request encode failed: {error}"))
         })?;
-        let response = requestOwnerComposeFileSave(
+        let response = requestOwnerComposeFileSaveScoped(&self.scope,
             RuntimeHostInteractionComposeFileSavePayload { requestJson },
             Duration::from_secs(600),
         ).map_err(HostError::new)?;
@@ -231,4 +231,98 @@ impl operit_host_api::ComposeDslWebViewHost for FlutterComposeDslWebViewBridge {
             HostError::new(format!("Invalid Compose file-save owner response: {error}"))
         })
     }
+}
+
+/// Executes one owner system operation with its exact expected response schema.
+pub fn ownerSystemOperation<T: serde::de::DeserializeOwned>(
+    scope: &str,
+    operation: &str,
+    params: serde_json::Value,
+) -> HostResult<T> {
+    let response = requestOwnerSystemOperation(scope,
+        RuntimeHostInteractionSystemOperationPayload {
+            operation: operation.to_string(),
+            paramsJson: serde_json::to_string(&params).map_err(|error| {
+                HostError::new(format!("{operation} request encode failed: {error}"))
+            })?,
+        },
+        Duration::from_secs(120),
+    )
+    .map_err(HostError::new)?;
+    if operation == "ui_automation" {
+        return operit_host_api::UiAutomation::decode_ui_json(response.resultJson.as_bytes());
+    }
+    serde_json::from_str(&response.resultJson)
+        .map_err(|error| HostError::new(format!("{operation} response decode failed: {error}")))
+}
+
+/// Forwards a floating window command without blocking the owner event loop.
+pub async fn floatingWindowCommand(scope: String, request: serde_json::Value) -> HostResult<serde_json::Value> {
+    let response = requestOwnerSystemOperationAsync(&scope,
+        RuntimeHostInteractionSystemOperationPayload {
+            operation: "floating_window".to_string(),
+            paramsJson: request.to_string(),
+        },
+        Duration::from_secs(120),
+    ).await.map_err(HostError::new)?;
+    serde_json::from_str(&response.resultJson)
+        .map_err(|error| HostError::new(format!("floating_window response decode failed: {error}")))
+}
+
+/// Requires an explicit success acknowledgement from an owner operation.
+pub fn ownerConfirmed(scope: &str, operation: &str, params: serde_json::Value) -> HostResult<()> {
+    #[derive(serde::Deserialize)]
+    struct Confirmation {
+        success: bool,
+    }
+    let response: Confirmation = ownerSystemOperation(scope, operation, params)?;
+    if !response.success {
+        return Err(HostError::new(format!(
+            "{operation} was not confirmed by the owner"
+        )));
+    }
+    Ok(())
+}
+
+/// Presents an application toast through the existing owner interaction boundary.
+pub fn presentOwnerToast(scope: &str, message: &str) -> HostResult<()> {
+    ownerConfirmed(scope, "toast", serde_json::json!({ "message": message }))
+}
+
+/// Writes system clipboard text through the owner interaction boundary.
+pub fn setOwnerClipboardText(scope: &str, text: &str) -> HostResult<String> {
+    #[derive(serde::Deserialize)]
+    struct ClipboardWrite {
+        success: bool,
+        text: String,
+    }
+    let response: ClipboardWrite = ownerSystemOperation(scope,
+        "set_clipboard_text",
+        serde_json::json!({ "text": text }),
+    )?;
+    if !response.success {
+        return Err(HostError::new(
+            "set_clipboard_text was not confirmed by the owner",
+        ));
+    }
+    Ok(response.text)
+}
+
+
+/// Installs App-owned presentation capabilities on the runtime's explicit owner scope.
+pub fn installOwnerViewHosts(mut context: operit_host_api::HostManager::HostManager) -> HostResult<operit_host_api::HostManager::HostManager> {
+    use super::OwnerBrowserHosts::{OwnerBrowserAutomationHost, OwnerBrowserSessionHost};
+    let browser = OwnerBrowserAutomationHost::new(&context)?;
+    let session = OwnerBrowserSessionHost::withContext(&context);
+    let compose = OwnerComposeDslWebViewHost::new(&context)?;
+    let scope = context.ownerInteractionScope.clone();
+    let toast_scope = scope.clone();
+    let clipboard_scope = scope.clone();
+    let floating_scope = scope.clone();
+    context.webVisitHost = Some(Arc::new(OwnerWebVisitHost::new(scope)));
+    Ok(context.withBrowserAutomationHost(Arc::new(browser)).withBrowserSessionHost(Arc::new(session))
+        .withComposeDslWebViewHost(Arc::new(compose))
+        .withFloatingWindowHost(Arc::new(move |request| floatingWindowCommand(floating_scope.clone(), request)))
+        .withToastHost(Arc::new(move |message: &str| presentOwnerToast(&toast_scope, message)))
+        .withClipboardHost(Arc::new(move |text: &str| setOwnerClipboardText(&clipboard_scope, text))))
 }

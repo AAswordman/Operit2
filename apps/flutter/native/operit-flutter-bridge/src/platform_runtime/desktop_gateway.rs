@@ -151,6 +151,26 @@ mod tests {
         let request = |id: String, method, args| CoreCallRequest::new(id,
             operit_proxy_local::LocalCoreProxy::generatedTargetForSchema("permissions.toolPermissionSystem").unwrap(), method, operit_link::toCoreValue(args).unwrap());
         let first = bridge.dispatchClient();
+        #[cfg(windows)]
+        for (method, args) in [
+            ("deviceSurfaceCapabilities", serde_json::json!({"targetNodeId":null})),
+            ("listDeviceSurfaces", serde_json::json!({"targetNodeId":null})),
+            ("captureDeviceFrame", serde_json::json!({"windowId":null,"maxWidth":640,"quality":50,"targetNodeId":null})),
+        ] {
+            let result = first.call(CoreCallRequest::new(method,
+                operit_proxy_local::LocalCoreProxy::generatedTargetForSchema("services.runtimeDeviceSurfaceService").unwrap(),
+                method, operit_link::toCoreValue(args).unwrap())).await.result;
+            assert!(result.is_ok(), "{method}: {result:?}");
+            println!("gateway device capability verified: {method}");
+        }
+        #[cfg(windows)]
+        {
+            let mut input = first.openPush(operit_link::CorePushRequest::new("device-input",
+                operit_proxy_local::LocalCoreProxy::generatedTargetForSchema("services.runtimeDeviceSurfaceService").unwrap(),
+                "submitDeviceInputs").withArgs(operit_link::toCoreValue(serde_json::json!({"windowId":null,"targetNodeId":null})).unwrap())).await.unwrap();
+            input.send(operit_link::CoreValue::Bytes(operit_link::encodeLink([serde_json::json!({"type":"release"})]).unwrap().into())).await.unwrap();
+            input.close().await.unwrap();
+        }
         first.call(request("write".into(), "saveAiPermissionMode", serde_json::json!({"mode":"Full"}))).await.result.unwrap();
         let expected = first.call(request("read".into(), "getAiPermissionMode", serde_json::json!({}))).await.result.unwrap();
         switch_identity(&bridge, &root.join("runtime/identities/identity-second"), &root.join("workspaces/identities/identity-second")).unwrap();

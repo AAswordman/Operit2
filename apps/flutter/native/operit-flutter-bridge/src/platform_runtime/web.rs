@@ -16,7 +16,7 @@ pub(crate) fn create_host_context(_startup: &BridgeStartup) -> Result<HostManage
     ));
     let mut context = operit_host_web::createRuntimeHostManager();
     context.webVisitHost = Some(std::sync::Arc::new(
-        crate::FlutterHostAdapters::FlutterWebVisitBridge::new(),
+        operit_runtime::services::OwnerViewHosts::OwnerWebVisitHost::new(String::new()),
     ));
     Ok(context)
 }

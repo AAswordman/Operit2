@@ -9,46 +9,34 @@ use operit_host_api::HostManager::HostManager;
 use operit_host_api::{ClipboardHost, HostError, HostResult, ToastHost};
 #[cfg(target_os = "linux")]
 use operit_host_linux_native::{
-    LinuxAudioPlaybackHost as NativeAudioPlaybackHost, LinuxBluetoothHost as NativeBluetoothHost,
+    createRuntimeHostManager,
     LinuxBrowserAutomationHost as NativeBrowserAutomationHost,
     LinuxFileSystemHost as NativeFileSystemHost,
     LinuxHostRuntimeEventHost as NativeHostRuntimeEventHost,
-    LinuxHostRuntimeEventSchedulerHost as NativeHostRuntimeEventSchedulerHost,
     LinuxHostRuntimeTaskSchedulerHost as NativeHostRuntimeTaskSchedulerHost,
-    LinuxHttpHost as NativeHttpHost, LinuxManagedRuntimeHost as NativeManagedRuntimeHost,
     LinuxPluginSdkIpcHost as NativePluginSdkIpcHost,
     LinuxRuntimeStorageHost as NativeRuntimeStorageHost,
-    LinuxServiceDiscoveryHost as NativeServiceDiscoveryHost,
-    LinuxSystemOperationHost as NativeSystemOperationHost, LinuxTerminalHost as NativeTerminalHost,
+    LinuxTerminalHost as NativeTerminalHost,
 };
 #[cfg(target_os = "macos")]
 use operit_host_macos_native::{
+    createRuntimeHostManager,
     MacosBrowserAutomationHost as NativeBrowserAutomationHost,
     MacosFileSystemHost as NativeFileSystemHost,
-    MacosHostRuntimeEventHost as NativeHostRuntimeEventHost,
-    MacosHostRuntimeEventSchedulerHost as NativeHostRuntimeEventSchedulerHost,
     MacosHostRuntimeTaskSchedulerHost as NativeHostRuntimeTaskSchedulerHost,
-    MacosHttpHost as NativeHttpHost, MacosManagedRuntimeHost as NativeManagedRuntimeHost,
     MacosPluginSdkIpcHost as NativePluginSdkIpcHost,
     MacosRuntimeStorageHost as NativeRuntimeStorageHost,
-    MacosServiceDiscoveryHost as NativeServiceDiscoveryHost,
-    MacosSystemOperationHost as NativeSystemOperationHost, MacosTerminalHost as NativeTerminalHost,
+    MacosTerminalHost as NativeTerminalHost,
 };
-use operit_host_native_common::{NativeHostJavaScriptRuntimeHost, NativeHttpWebVisitHost};
+use operit_host_native_common::NativeHttpWebVisitHost;
 #[cfg(windows)]
 use operit_host_windows_native::{
-    WindowsAudioPlaybackHost as NativeAudioPlaybackHost,
-    WindowsBluetoothHost as NativeBluetoothHost,
+    createRuntimeHostManager,
     WindowsBrowserAutomationHost as NativeBrowserAutomationHost,
     WindowsFileSystemHost as NativeFileSystemHost,
-    WindowsHostRuntimeEventHost as NativeHostRuntimeEventHost,
-    WindowsHostRuntimeEventSchedulerHost as NativeHostRuntimeEventSchedulerHost,
     WindowsHostRuntimeTaskSchedulerHost as NativeHostRuntimeTaskSchedulerHost,
-    WindowsHttpHost as NativeHttpHost, WindowsManagedRuntimeHost as NativeManagedRuntimeHost,
     WindowsPluginSdkIpcHost as NativePluginSdkIpcHost,
     WindowsRuntimeStorageHost as NativeRuntimeStorageHost,
-    WindowsServiceDiscoveryHost as NativeServiceDiscoveryHost,
-    WindowsSystemOperationHost as NativeSystemOperationHost,
     WindowsTerminalHost as NativeTerminalHost,
 };
 use operit_proxy_local::LocalCoreProxy;
@@ -63,7 +51,6 @@ compile_error!("operit2 CLI host is implemented for Windows, Linux, and macOS.")
 pub(crate) fn create_cli_host_manager() -> HostManager {
     let (_, runtimeRoot, workspaceRoot) = active_cli_identity();
     create_cli_host_manager_for_roots_with_toast_host(runtimeRoot, workspaceRoot, Arc::new(console_toast))
-        .withClipboardHost(Arc::new(console_clipboard))
 }
 
 /// Creates the CLI host manager for one explicit identity's storage roots.
@@ -74,8 +61,7 @@ pub(crate) fn create_cli_host_manager() -> HostManager {
 pub(crate) fn create_cli_host_manager_for_identity(identityId: &str) -> Result<HostManager, String> {
     let (_, runtimeRoot, workspaceRoot) = resolve_cli_identity(identityId)?;
     Ok(
-        create_cli_host_manager_for_roots_with_toast_host(runtimeRoot, workspaceRoot, Arc::new(console_toast))
-            .withClipboardHost(Arc::new(console_clipboard)),
+        create_cli_host_manager_for_roots_with_toast_host(runtimeRoot, workspaceRoot, Arc::new(console_toast)),
     )
 }
 
@@ -161,45 +147,16 @@ fn create_cli_host_manager_for_roots_with_toast_host(
     LEASE.get_or_init(|| operit_host_data_rescue::StorageLease::acquire(&NativeRuntimeStorageHost::defaultRuntimeRoot(), false)
         .unwrap_or_else(|error| panic!("Storage access denied: {error}")));
     let pluginSdkIpcHost = create_cli_plugin_sdk_ipc_host(&runtimeRoot);
-    let archiveStagingHost = Arc::new(operit_host_native_common::NativeArchiveStagingHost::new(
-        runtimeRoot.clone(),
-    ));
-    let runtimeStorageHost = Arc::new(NativeRuntimeStorageHost::new(
+    let mut context = createRuntimeHostManager(
         runtimeRoot.clone(),
         workspaceRoot,
-    ));
-    let runtimeStorageWriteHost = runtimeStorageHost.clone();
-    let runtimeSqliteHost = runtimeStorageHost.clone();
-    let hostSecretStore: Arc<dyn operit_host_api::HostSecretStore> =
-        if env::var("OPERIT_CLI_SECRET_STORE").as_deref() == Ok("file") {
-            Arc::new(operit_host_native_common::NativeFileSecretStore(
-                runtimeRoot.join("secrets"),
-            ))
-        } else {
-            runtimeStorageHost.clone()
-        };
-    let mut context = HostManager::withFileSystemWebVisitSystemOperationAndManagedRuntimeHosts(
-        Arc::new(NativeFileSystemHost::new()),
         Arc::new(NativeHttpWebVisitHost::new()),
-        Arc::new(NativeHttpHost::new()),
-        Arc::new(NativeSystemOperationHost::new()),
-        Arc::new(NativeManagedRuntimeHost::new()),
-        runtimeStorageHost,
-        runtimeSqliteHost,
-    )
-    .withLocalInferenceHost(Arc::new(operit_host_local_inference::NativeLocalInferenceHost::new()))
-    .withToastHost(toastHost)
-    .withHostSecretStore(hostSecretStore)
-    .withTcpHost(Arc::new(operit_host_native_common::NativeTcpHost))
-    .withIceHost(Arc::new(operit_host_native_common::NativeIceHost))
-    .withHttpServerHost(Arc::new(operit_host_native_common::NativeHttpServerHost))
-    .withWebSocketHost(Arc::new(NativeHttpHost::new()))
-    .withSerialPortHost(Arc::new(operit_host_native_common::NativeSerialPortHost))
-    .withArchiveStagingHost(archiveStagingHost)
-    .withRuntimeStorageWriteHost(runtimeStorageWriteHost)
-    .withServiceDiscoveryHost(Arc::new(
-        NativeServiceDiscoveryHost::default(),
-    ));
+    ).withToastHost(toastHost);
+    if env::var("OPERIT_CLI_SECRET_STORE").as_deref() == Ok("file") {
+        context = context.withHostSecretStore(Arc::new(
+            operit_host_native_common::NativeFileSecretStore(runtimeRoot.join("secrets")),
+        ));
+    }
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     {
         context = context.withTerminalHost(Arc::new(NativeTerminalHost::new()));
@@ -213,31 +170,17 @@ fn create_cli_host_manager_for_roots_with_toast_host(
         };
         context = context.withTerminalHost(Arc::new(terminal));
     }
-    #[cfg(any(target_os = "linux", windows))]
-    {
-        context = context.withAudioPlaybackHost(Arc::new(NativeAudioPlaybackHost::new()));
-        context = context.withBluetoothHost(Arc::new(NativeBluetoothHost::new()));
-    }
     #[cfg(target_os = "linux")]
     { context = context.withHostRuntimeEventHost(Arc::new(NativeHostRuntimeEventHost::headless())); }
-    #[cfg(not(target_os = "linux"))]
-    { context = context.withHostRuntimeEventHost(Arc::new(NativeHostRuntimeEventHost::new())); }
-    context = context
-        .withHostRuntimeEventSchedulerHost(Arc::new(NativeHostRuntimeEventSchedulerHost::new()));
-    context = context
-        .withHostRuntimeTaskSchedulerHost(Arc::new(NativeHostRuntimeTaskSchedulerHost::new()));
-    context =
-        context.withHostJavaScriptRuntimeHost(Arc::new(NativeHostJavaScriptRuntimeHost::new()));
     context.ownerInteractionScope = runtimeRoot.display().to_string();
-    use operit_runtime::services::OwnerBrowserHosts::{OwnerBrowserAutomationHost, OwnerBrowserSessionHost};
-    let browserSession = OwnerBrowserSessionHost::withContext(&context);
-    context = context.withBrowserSessionHost(Arc::new(browserSession));
-    if env::var_os("OPERIT_GATEWAY_PROFILE").is_some() {
-        let browser = OwnerBrowserAutomationHost::new(&context)
-            .expect("App gateway browser owner requires runtime VFS and storage");
-        context = context.withBrowserAutomationHost(Arc::new(browser));
+    if crate::desktop_app_root().is_some() {
+        context = operit_runtime::services::OwnerViewHosts::installOwnerViewHosts(context)
+            .expect("App gateway requires its owner presentation hosts");
     } else {
-        context = context.withBrowserAutomationHost(Arc::new(NativeBrowserAutomationHost::new()));
+        let browserSession = operit_runtime::services::OwnerBrowserHosts::OwnerBrowserSessionHost::withContext(&context);
+        context = context.withBrowserSessionHost(Arc::new(browserSession))
+            .withBrowserAutomationHost(Arc::new(NativeBrowserAutomationHost::new()))
+            .withClipboardHost(Arc::new(console_clipboard));
     }
     context = context.withPluginSdkIpcHost(pluginSdkIpcHost);
     let commandContext = context.clone();

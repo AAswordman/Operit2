@@ -18,7 +18,7 @@ use operit_host_api::{
 use operit_runtime::services::RuntimeHostInteractionService::{
     requestOwnerAudioPlay, requestOwnerBluetooth, requestOwnerFileOpen, requestOwnerFileShare,
     requestOwnerLocalInference, requestOwnerMusicPlayback, requestOwnerSystemCaptureScreenshot,
-    requestOwnerSystemOperation, requestOwnerSystemOperationAsync, requestOwnerSystemRecognizeText, requestOwnerTtsPlayback,
+    requestOwnerSystemRecognizeText, requestOwnerTtsPlayback,
     requestOwnerTtsSynthesis, RuntimeHostInteractionAudioPlayPayload,
     RuntimeHostInteractionBluetoothPayload, RuntimeHostInteractionFileOpenPayload,
     RuntimeHostInteractionFileSharePayload, RuntimeHostInteractionLocalInferencePayload,
@@ -45,78 +45,14 @@ pub(crate) fn ownerSystemVideoRead(session_id: &str) -> HostResult<operit_host_a
     Ok(batch)
 }
 
-/// Executes one owner system operation with its exact expected response schema.
-pub(crate) fn ownerSystemOperation<T: serde::de::DeserializeOwned>(
-    operation: &str,
-    params: serde_json::Value,
-) -> HostResult<T> {
-    let response = requestOwnerSystemOperation(
-        RuntimeHostInteractionSystemOperationPayload {
-            operation: operation.to_string(),
-            paramsJson: serde_json::to_string(&params).map_err(|error| {
-                HostError::new(format!("{operation} request encode failed: {error}"))
-            })?,
-        },
-        Duration::from_secs(120),
-    )
-    .map_err(HostError::new)?;
-    if operation == "ui_automation" {
-        return operit_host_api::UiAutomation::decode_ui_json(response.resultJson.as_bytes());
-    }
-    serde_json::from_str(&response.resultJson)
-        .map_err(|error| HostError::new(format!("{operation} response decode failed: {error}")))
+/// Executes an operation for an embedded owner whose interaction scope is empty.
+pub(crate) fn ownerSystemOperation<T: serde::de::DeserializeOwned>(operation: &str, params: serde_json::Value) -> HostResult<T> {
+    operit_runtime::services::OwnerViewHosts::ownerSystemOperation("", operation, params)
 }
 
-/// Forwards a floating window command without blocking the owner event loop.
-pub(crate) async fn floatingWindowCommand(request: serde_json::Value) -> HostResult<serde_json::Value> {
-    let response = requestOwnerSystemOperationAsync(
-        RuntimeHostInteractionSystemOperationPayload {
-            operation: "floating_window".to_string(),
-            paramsJson: request.to_string(),
-        },
-        Duration::from_secs(120),
-    ).await.map_err(HostError::new)?;
-    serde_json::from_str(&response.resultJson)
-        .map_err(|error| HostError::new(format!("floating_window response decode failed: {error}")))
-}
-
-/// Requires an explicit success acknowledgement from an owner operation.
+/// Requires explicit acknowledgement from an embedded owner's operation.
 pub(crate) fn ownerConfirmed(operation: &str, params: serde_json::Value) -> HostResult<()> {
-    #[derive(serde::Deserialize)]
-    struct Confirmation {
-        success: bool,
-    }
-    let response: Confirmation = ownerSystemOperation(operation, params)?;
-    if !response.success {
-        return Err(HostError::new(format!(
-            "{operation} was not confirmed by the owner"
-        )));
-    }
-    Ok(())
-}
-
-/// Presents an application toast through the existing owner interaction boundary.
-pub(crate) fn presentFlutterToast(message: &str) -> HostResult<()> {
-    ownerConfirmed("toast", serde_json::json!({ "message": message }))
-}
-
-/// Writes system clipboard text through the owner interaction boundary.
-pub(crate) fn setFlutterClipboardText(text: &str) -> HostResult<String> {
-    #[derive(serde::Deserialize)]
-    struct ClipboardWrite {
-        success: bool,
-        text: String,
-    }
-    let response: ClipboardWrite = ownerSystemOperation(
-        "set_clipboard_text",
-        serde_json::json!({ "text": text }),
-    )?;
-    if !response.success {
-        return Err(HostError::new(
-            "set_clipboard_text was not confirmed by the owner",
-        ));
-    }
-    Ok(response.text)
+    operit_runtime::services::OwnerViewHosts::ownerConfirmed("", operation, params)
 }
 
 /// Reads a location from the owner that can display its authorization UI.

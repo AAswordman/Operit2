@@ -11,7 +11,7 @@ use operit_host_api::SystemOperationHost;
 use operit_link::LinkDeviceInfo;
 
 use super::{install_owner_media, BridgeStartup, StartupMetadata};
-use crate::FlutterHostAdapters::FlutterWebVisitBridge;
+use operit_runtime::services::OwnerViewHosts::OwnerWebVisitHost as FlutterWebVisitBridge;
 use crate::FlutterOwnerCapabilities::{
     ownerBluetooth, ownerDeviceInfo, ownerFileOpen, ownerFileShare, ownerGetSystemSetting, ownerLocation,
     ownerModifySystemSetting, ownerNotifications, ownerRecognizeText, ownerScreenshot,
@@ -44,7 +44,7 @@ pub(crate) fn create_host_context(startup: &BridgeStartup) -> Result<HostManager
             startup.runtimeRoot.clone(),
             startup.workspaceRoot.clone(),
             secretRoot.clone(),
-            Arc::new(FlutterWebVisitBridge::new()),
+            Arc::new(FlutterWebVisitBridge::new(String::new())),
             Arc::new(AndroidSystemOperationHost::forPrivilegedRuntime(
                 language.clone(),
                 Arc::new(ownerGetSystemSetting),

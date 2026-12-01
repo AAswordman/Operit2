@@ -51,7 +51,7 @@ target_include_directories(${BINARY_NAME} PRIVATE "${CMAKE_SOURCE_DIR}")
 set(OPERIT_REPO_ROOT "${CMAKE_CURRENT_SOURCE_DIR}/../../../../../")
 add_subdirectory("${OPERIT_REPO_ROOT}/hosts/desktop-cli-launcher"
   "${CMAKE_CURRENT_BINARY_DIR}/desktop-cli-launcher")
-set_target_properties(operit2-cli PROPERTIES
+set_target_properties(operit2-cli operit-core PROPERTIES
   RUNTIME_OUTPUT_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/$<CONFIG>")
 set(OPERIT_PLUGIN_SYNC_PYTHON "${OPERIT_REPO_ROOT}/.venv/Scripts/python.exe")
 set(OPERIT_PLUGIN_SYNC_SCRIPT "${OPERIT_REPO_ROOT}/plugins/tools/sync_plugin_packages.py")
@@ -217,6 +217,7 @@ add_custom_target(operit_flutter_bridge
 add_dependencies(operit_flutter_bridge sync_operit_plugins)
 add_dependencies(${BINARY_NAME} operit_flutter_bridge)
 add_dependencies(operit2-cli operit_flutter_bridge)
+add_dependencies(operit-core operit_flutter_bridge)
 
 # Run the Flutter tool portions of the build. This must not be removed.
 # Rust's build script generates the Dart proxy contract consumed by assembly.

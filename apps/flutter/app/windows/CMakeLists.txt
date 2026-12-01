@@ -133,8 +133,9 @@ install(FILES ${CMAKE_INSTALL_SYSTEM_RUNTIME_LIBS}
 
 install(TARGETS ${BINARY_NAME} RUNTIME DESTINATION "."
   COMPONENT Runtime)
-install(TARGETS operit2-cli RUNTIME DESTINATION "." COMPONENT Runtime)
+install(TARGETS operit2-cli operit-core RUNTIME DESTINATION "." COMPONENT Runtime)
 install(FILES "${CMAKE_CURRENT_BINARY_DIR}/runner/desktop-cli-launcher/operit2-cli.runtime"
+  "${CMAKE_CURRENT_BINARY_DIR}/runner/desktop-cli-launcher/operit-core.runtime"
   DESTINATION "." COMPONENT Runtime)
 
 install(FILES "${FLUTTER_ICU_DATA_FILE}" DESTINATION "${INSTALL_BUNDLE_DATA_DIR}"

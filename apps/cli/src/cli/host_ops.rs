@@ -277,7 +277,7 @@ function Stop-OperitProcesses {
     $CurrentPid = $PID
     $Processes = Get-CimInstance Win32_Process | Where-Object {
         $_.ProcessId -ne $CurrentPid -and
-        ($_.Name -ieq 'operit.exe' -or $_.Name -ieq 'operit2.exe' -or $_.Name -ieq 'operit2-cli.exe')
+        ($_.Name -ieq 'operit.exe' -or $_.Name -ieq 'operit2.exe' -or $_.Name -ieq 'operit2-cli.exe' -or $_.Name -ieq 'operit-core.exe')
     }
     foreach ($Process in $Processes) {
         try {
@@ -390,6 +390,7 @@ stop_operit_processes() {
   pkill -x operit 2>/dev/null || true
   pkill -x operit2 2>/dev/null || true
   pkill -x operit2-cli 2>/dev/null || true
+  pkill -x operit-core 2>/dev/null || true
 }
 
 copy_operit_file() {

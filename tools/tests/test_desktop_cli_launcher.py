@@ -23,6 +23,7 @@ class DesktopCliLauncherTests(unittest.TestCase):
         cls.root = Path(cls.temporary.name)
         artifacts = cls.root / "artifacts"
         cls.launcher = artifacts / ("operit2-cli.exe" if os.name == "nt" else "operit2-cli")
+        cls.core = artifacts / ("operit-core.exe" if os.name == "nt" else "operit-core")
         cls.library = artifacts / ("abi_fixture.dll" if os.name == "nt" else "libabi_fixture.so")
         (cls.root / "CMakeLists.txt").write_text(f'''
 cmake_minimum_required(VERSION 3.14)
@@ -33,7 +34,7 @@ target_compile_features(abi_fixture PRIVATE cxx_std_17)
 if(WIN32)
   target_link_libraries(abi_fixture PRIVATE shell32)
 endif()
-set_target_properties(operit2-cli abi_fixture PROPERTIES
+set_target_properties(operit2-cli operit-core abi_fixture PROPERTIES
   RUNTIME_OUTPUT_DIRECTORY "{artifacts.as_posix()}/$<0:>"
   LIBRARY_OUTPUT_DIRECTORY "{artifacts.as_posix()}/$<0:>")
 ''', encoding="utf-8")
@@ -56,6 +57,9 @@ set_target_properties(operit2-cli abi_fixture PROPERTIES
         self.runtime = self.app / ("operit_flutter_bridge.dll" if os.name == "nt" else "lib/liboperit_flutter_bridge.so")
         self.runtime.parent.mkdir(parents=True, exist_ok=True)
         shutil.copy2(self.library, self.runtime)
+        self.core_executable = self.app / self.core.name
+        shutil.copy2(self.core, self.core_executable)
+        self.core_executable.with_suffix(".runtime").write_text(".\n", encoding="utf-8")
 
     # Launch outside the App directory with inherited pipes and exact argument bytes.
     def invoke(self, executable=None):
@@ -82,6 +86,13 @@ set_target_properties(operit2-cli abi_fixture PROPERTIES
             result = self.invoke(executable)
             self.assertEqual(result.returncode, 23, result.stderr)
             self.assertEqual(result.stdout.splitlines()[0], str(self.app.resolve()))
+
+    # The Core must load the shared library even when the CLI executable is absent.
+    def test_core_runs_independently_of_cli_launcher(self):
+        self.executable.unlink()
+        result = self.invoke(self.core_executable)
+        self.assertEqual(result.returncode, 23, result.stderr)
+        self.assertEqual(result.stdout.splitlines()[0], str(self.app.resolve()))
 
     # Missing configuration must report failure instead of loading another distribution.
     def test_missing_binding_fails(self):

@@ -22,9 +22,10 @@ include hashes in the existing build manifest.
 
 The standalone CLI executable and installed command remain `operit2` (`operit`
 is also installed). Linux and Windows App bundles include a small native console
-launcher named `operit2-cli`. It loads the existing Flutter bridge library's
+launcher named `operit2-cli` and a dedicated `operit-core` gateway launcher. Both load the existing Flutter bridge library's
 `operit_desktop_cli_main` export; it does not link another Core or start Flutter.
-Desktop runners forward headless subcommands to this launcher. CMake builds the
+Desktop runners forward headless subcommands to the CLI launcher; App startup and
+desktop CLI/TUI gateway launches use `operit-core`. CMake builds the
 bridge with `desktop-cli`, which links the shared CLI library without embedding
 another copy of plugin assets. The CLI uses `data/flutter_assets` in the App.
 
@@ -35,13 +36,14 @@ on that App installation; update it through the desktop settings. Moving the App
 requires reinstalling the command bindings. Standalone CLI archives remain
 self-contained, keep the `operit2` name, and retain their own update mechanism.
 
-Linux and macOS desktop frontends attach to the identity gateway. Startup uses
+Windows, Linux and macOS desktop frontends attach to the identity gateway. Startup uses
 the entry point shipped in the same App and passes `OPERIT_GATEWAY_PROFILE`
 with the exact identity and runtime/workspace base roots. This launch profile
 is process-local and does not rewrite the standalone CLI's `storage.json`.
 On macOS, the App's linked Core handles `gateway` before Flutter initialization;
-no second statically linked CLI Core is packaged. Windows retains its embedded
-Core startup. Latency measurements and reproduction instructions are in
+no second statically linked CLI Core is packaged. Gateway host assembly reuses
+the platform's complete native Host bundle, including screen capture and input.
+Latency measurements and reproduction instructions are in
 `docs/pr599-runtime-gateway-validation.md`.
 
 - `build_flutter_<platform>.py`: Flutter builds for Android, iOS, Linux, macOS,

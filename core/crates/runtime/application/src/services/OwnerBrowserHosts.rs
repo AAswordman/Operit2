@@ -225,11 +225,6 @@ impl BrowserUploadFile {
 pub struct OwnerBrowserSessionHost { scope: String }
 
 impl OwnerBrowserSessionHost {
-    /// Creates a browser session bridge that delegates to the owner app.
-    pub fn new() -> Self {
-        Self { scope: String::new() }
-    }
-
     /// Creates a session host bound to its runtime's owner namespace.
     pub fn withContext(context: &operit_host_api::HostManager::HostManager) -> Self {
         Self { scope: context.ownerInteractionScope.clone() }

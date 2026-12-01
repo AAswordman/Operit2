@@ -613,7 +613,7 @@ async fn nativeNotification(operation: &'static str, entry: &Entry) -> Result<()
     });
     params["id"] = nativeNotificationId(&entry.owner, &entry.request.id).into();
     let response = tokio::task::spawn_blocking(move || {
-        requestOwnerSystemOperation(
+        requestOwnerSystemOperation("",
             RuntimeHostInteractionSystemOperationPayload {
                 operation: operation.into(),
                 paramsJson: params.to_string(),

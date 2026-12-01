@@ -1419,14 +1419,6 @@ impl RuntimeHostInteractionService {
     }
 }
 
-/// Requests browser automation from the owner host and waits for a response.
-pub fn requestOwnerBrowserAutomation(
-    payload: RuntimeHostInteractionBrowserAutomationPayload,
-    timeout: Duration,
-) -> Result<RuntimeHostInteractionBrowserAutomationResponse, String> {
-    requestOwnerBrowserAutomationScoped("", payload, timeout)
-}
-
 /// Requests a browser session command from the owner host and waits without
 /// blocking the calling runtime worker.
 pub async fn requestOwnerBrowserSessionAsync(
@@ -1437,11 +1429,11 @@ pub async fn requestOwnerBrowserSessionAsync(
 }
 
 /// Requests a web visit from the owner host and waits for a response.
-pub fn requestOwnerWebVisit(
+pub fn requestOwnerWebVisit(scope: &str,
     payload: RuntimeHostInteractionWebVisitPayload,
     timeout: Duration,
 ) -> Result<RuntimeHostInteractionWebVisitResponse, String> {
-    let response = runtimeHostInteractionBroker().request(
+    let response = scopedBroker(scope).request(
         RuntimeHostInteractionTarget::OwnerHost,
         RuntimeHostInteractionRequest::webVisit(payload),
         timeout,
@@ -1449,30 +1441,6 @@ pub fn requestOwnerWebVisit(
     response
         .webVisit
         .ok_or_else(|| "web visit response payload is missing".to_string())
-}
-
-/// Requests a Compose WebView controller action from the owner host.
-pub fn requestOwnerComposeWebViewController(
-    payload: RuntimeHostInteractionComposeWebViewControllerPayload,
-    timeout: Duration,
-) -> Result<RuntimeHostInteractionComposeWebViewControllerResponse, String> {
-    requestOwnerComposeWebViewControllerScoped("", payload, timeout)
-}
-
-/// Requests one Compose DSL file-picker interaction from the owner host.
-pub fn requestOwnerComposeFilePicker(
-    payload: RuntimeHostInteractionComposeFilePickerPayload,
-    timeout: Duration,
-) -> Result<RuntimeHostInteractionComposeFilePickerResponse, String> {
-    requestOwnerComposeFilePickerScoped("", payload, timeout)
-}
-
-/// Requests an export through the owner host file-save selector.
-pub fn requestOwnerComposeFileSave(
-    payload: RuntimeHostInteractionComposeFileSavePayload,
-    timeout: Duration,
-) -> Result<RuntimeHostInteractionComposeFileSaveResponse, String> {
-    requestOwnerComposeFileSaveScoped("", payload, timeout)
 }
 
 /// Requests a screenshot capture from the owner host.
@@ -1519,11 +1487,11 @@ pub fn requestOwnerSystemRecognizeText(
 }
 
 /// Requests a system operation from the owner host.
-pub fn requestOwnerSystemOperation(
+pub fn requestOwnerSystemOperation(scope: &str,
     payload: RuntimeHostInteractionSystemOperationPayload,
     timeout: Duration,
 ) -> Result<RuntimeHostInteractionSystemOperationResponse, String> {
-    let response = runtimeHostInteractionBroker().request(
+    let response = scopedBroker(scope).request(
         RuntimeHostInteractionTarget::OwnerHost,
         RuntimeHostInteractionRequest::systemOperation(payload),
         timeout,
@@ -1547,11 +1515,11 @@ pub fn requestOwnerSystemVideoRead(
 }
 
 /// Awaits a system operation on the owner event loop, including single-threaded hosts.
-pub async fn requestOwnerSystemOperationAsync(
+pub async fn requestOwnerSystemOperationAsync(scope: &str,
     payload: RuntimeHostInteractionSystemOperationPayload,
     timeout: Duration,
 ) -> Result<RuntimeHostInteractionSystemOperationResponse, String> {
-    let response = runtimeHostInteractionBroker().requestAsync(
+    let response = scopedBroker(scope).requestAsync(
         RuntimeHostInteractionTarget::OwnerHost,
         RuntimeHostInteractionRequest::systemOperation(payload),
         timeout,
@@ -2006,6 +1974,22 @@ mod tests {
         assert!(second.acknowledge(&id).is_err());
         assert!(second.respond(&id, RuntimeHostInteractionResponse::empty()).is_err());
         first.acknowledge(&id).unwrap();
+        let request = std::thread::spawn(|| requestOwnerSystemOperation("identity-broker-test-first",
+            RuntimeHostInteractionSystemOperationPayload { operation: "toast".into(), paramsJson: "{}".into() },
+            Duration::from_secs(5)));
+        let mut state = first.state.lock().unwrap();
+        while state.pending.is_empty() {
+            let (next, timeout) = first.changed.wait_timeout(state, Duration::from_secs(5)).unwrap();
+            assert!(!timeout.timed_out(), "Scoped owner operation was not published");
+            state = next;
+        }
+        let id = state.pending.keys().next().unwrap().clone();
+        assert!(!second.state.lock().unwrap().pending.contains_key(&id));
+        drop(state);
+        let mut response = RuntimeHostInteractionResponse::empty();
+        response.systemOperation = Some(RuntimeHostInteractionSystemOperationResponse { resultJson: "{\"success\":true}".into() });
+        first.respond(&id, response).unwrap();
+        assert_eq!(request.join().unwrap().unwrap().resultJson, "{\"success\":true}");
     }
 
     /// Creates an isolated broker snapshot with requests in two different chats.

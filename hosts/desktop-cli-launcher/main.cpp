@@ -133,11 +133,7 @@ int main(int argc, char** argv) {
       throw std::runtime_error("Desktop CLI runtime binding is empty");
     }
     const fs::path root = fs::canonical(executable.parent_path() / fs::u8path(configured_root));
-#ifdef _WIN32
-    const fs::path app_launcher = root / "operit2-cli.exe";
-#else
-    const fs::path app_launcher = root / "operit2-cli";
-#endif
+    const fs::path app_launcher = root / OPERIT_DESKTOP_LAUNCHER;
     if (!fs::equivalent(executable, app_launcher)) {
       return RunAppLauncher(app_launcher, argc, argv);
     }

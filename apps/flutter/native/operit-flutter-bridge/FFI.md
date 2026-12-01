@@ -162,7 +162,7 @@ and ABI-v3 port envelopes remain within the native host boundary.
 | `BridgeRuntime` | One local Core lifecycle, permission requester, and runtime-owned scheduler |
 | `BridgeTransport` | Shared push registration, sequence validation, browser watch opening, cancellation, and registration generations |
 | `BridgeCodec` | Compact MessagePack requests/results, shared binary capture, and event frames |
-| `FlutterHostAdapters` | Browser automation, browser sessions, web visits, and Compose owner boundaries |
+| `OwnerBrowserHosts` / `OwnerViewHosts` | Browser automation, browser sessions, web visits, and Compose owner boundaries |
 | `FlutterOwnerCapabilities` | Typed media, inference, system, and terminal host adapters |
 | `PlatformRuntimeFactory` | Common startup pipeline without target selection |
 | `platform_runtime/*` | Platform host assembly selected at the host boundary |

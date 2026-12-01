@@ -2075,8 +2075,7 @@ fn spawn_detached(args: &[String], paths: &GatewayDevicePaths) -> Result<u32, St
         ensure_private_dir(parent)?;
     }
     trim_gateway_output(&paths.output_log_path);
-    let executable = std::env::current_exe()
-        .map_err(|error| format!("cannot resolve the current executable: {error}"))?;
+    let executable = crate::host::gateway_executable()?;
     let mut options = GatewayHost::private_open_options();
     options.create(true).append(true);
     let log = options.open(&paths.output_log_path).map_err(|error| {

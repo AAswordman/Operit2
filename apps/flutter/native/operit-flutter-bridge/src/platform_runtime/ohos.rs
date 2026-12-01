@@ -11,7 +11,7 @@ use operit_host_ohos_native::{
 use operit_link::LinkDeviceInfo;
 
 use super::{install_owner_media, BridgeStartup, StartupMetadata};
-use crate::FlutterHostAdapters::FlutterWebVisitBridge;
+use operit_runtime::services::OwnerViewHosts::OwnerWebVisitHost as FlutterWebVisitBridge;
 use crate::FlutterOwnerCapabilities::{
     ownerBluetooth, ownerFileOpen, ownerFileShare, ownerScreenshot, ownerSystemOperation,
 };
@@ -38,7 +38,7 @@ pub(crate) fn create_host_context(startup: &BridgeStartup) -> Result<HostManager
     let context = createRuntimeHostManager(
         startup.runtimeRoot.clone(),
         startup.workspaceRoot.clone(),
-        Arc::new(FlutterWebVisitBridge::new()),
+        Arc::new(FlutterWebVisitBridge::new(String::new())),
         Arc::new(ownerFileOpen),
         Arc::new(ownerFileShare),
         Arc::new(move || Ok(language.clone())),

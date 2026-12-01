@@ -84,7 +84,7 @@ The Flutter owner implementation is under:
 apps/flutter/app/lib/core/host/browser
 ```
 
-`FlutterBrowserSessionBridge` implements the Rust `BrowserSessionHost` trait,
+`OwnerBrowserSessionHost` implements the Rust `BrowserSessionHost` trait,
 then requests the concrete WebView operation through
 `RuntimeHostInteractionService`. The bridge is not a browser backend. Network,
 JavaScript, cookies, forms, media, permissions, and page lifecycle remain owned
