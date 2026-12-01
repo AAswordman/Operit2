@@ -2,7 +2,6 @@
 
 import 'dart:math' as math;
 
-import 'package:flutter/foundation.dart' show listEquals;
 import 'package:flutter/material.dart';
 
 import '../../../../core/proxy/generated/CoreProxyModels.g.dart' as generated;
@@ -11,7 +10,6 @@ import '../../../common/device/DeviceSphere.dart';
 
 part 'DeviceSpaceGraphLayout.dart';
 part 'DeviceSpaceGraphPainter.dart';
-part 'DeviceSpaceGraphViewport.dart';
 
 /// One continuous scene: space membership unfolds into recorded connections.
 class DeviceSpaceGraph extends StatefulWidget {
@@ -55,47 +53,6 @@ class _DeviceSpaceGraphState extends State<DeviceSpaceGraph>
   String? _selectedId;
   String? _hoveredId;
   String? _focusedId;
-  _GraphLayout? _layout;
-  Size? _layoutViewport;
-  bool? _layoutMode;
-  List<String> _layoutIds = const [];
-  List<(String, String)> _layoutEdges = const [];
-
-  /// Reuses geometry across status and RTT updates while refreshing the device metadata.
-  _GraphLayout _sceneLayout(Size viewport, bool compact) {
-    final ids =
-        widget.topology.devices.map((device) => device.deviceId).toList()
-          ..sort();
-    final edges =
-        widget.topology.connections
-            .map((edge) {
-              final pair = [edge.firstDeviceId, edge.secondDeviceId]..sort();
-              return (pair.first, pair.last);
-            })
-            .toSet()
-            .toList()
-          ..sort((a, b) {
-            final first = a.$1.compareTo(b.$1);
-            return first == 0 ? a.$2.compareTo(b.$2) : first;
-          });
-    if (_layoutViewport != viewport ||
-        _layoutMode != _topologyMode ||
-        !listEquals(_layoutIds, ids) ||
-        !listEquals(_layoutEdges, edges)) {
-      _layout = _GraphLayout.create(
-        viewport,
-        widget.topology,
-        metrics: _GraphNodeMetrics.of(viewport, compact: compact),
-        topologyMode: _topologyMode,
-      );
-      _layoutViewport = viewport;
-      _layoutMode = _topologyMode;
-      _layoutIds = ids;
-      _layoutEdges = edges;
-    }
-    return _layout!.withDevices(widget.topology);
-  }
-
   @override
   void didChangeDependencies() {
     super.didChangeDependencies();
@@ -190,12 +147,6 @@ class _DeviceSpaceGraphState extends State<DeviceSpaceGraph>
     _syncOrbitMotion();
   }
 
-  /// Selects a search result without toggling an already selected device closed.
-  void _locateDevice(String deviceId) {
-    setState(() => _selectedId = deviceId);
-    _syncOrbitMotion();
-  }
-
   @override
   Widget build(BuildContext context) {
     final scheme = Theme.of(context).colorScheme;
@@ -241,19 +192,13 @@ class _DeviceSpaceGraphState extends State<DeviceSpaceGraph>
                       final title = Row(
                         mainAxisSize: MainAxisSize.min,
                         children: <Widget>[
-                          IconButton(
-                            tooltip: _topologyMode
-                                ? copy.showRelationships
-                                : copy.showTopology,
-                            onPressed: _toggleMode,
-                            icon: AnimatedRotation(
-                              turns: _topologyMode ? 0.25 : 0,
-                              duration: duration,
-                              child: Icon(
-                                Icons.hub_outlined,
-                                size: 19,
-                                color: scheme.primary,
-                              ),
+                          AnimatedRotation(
+                            turns: _topologyMode ? 0.25 : 0,
+                            duration: duration,
+                            child: Icon(
+                              Icons.hub_outlined,
+                              size: 19,
+                              color: scheme.primary,
                             ),
                           ),
                           const SizedBox(width: 9),
@@ -315,8 +260,7 @@ class _DeviceSpaceGraphState extends State<DeviceSpaceGraph>
                           ),
                         ],
                       );
-                      if (compact ||
-                          constraints.maxWidth < (copy.zh ? 260 : 400) ||
+                      if (constraints.maxWidth < (copy.zh ? 260 : 400) ||
                           MediaQuery.textScalerOf(context).scale(14) > 18) {
                         return Column(
                           crossAxisAlignment: CrossAxisAlignment.start,
@@ -343,29 +287,28 @@ class _DeviceSpaceGraphState extends State<DeviceSpaceGraph>
                     final pageHeight = MediaQuery.sizeOf(context).height;
                     final viewport = Size(
                       constraints.maxWidth,
-                      (pageHeight * (compact ? 0.5 : 0.6)).clamp(320.0, 620.0),
+                      (constraints.maxWidth * (compact ? 0.78 : 0.58)).clamp(
+                        pageHeight * 0.26,
+                        pageHeight * 0.46,
+                      ),
                     );
-                    final layout = _sceneLayout(viewport, compact);
+                    final layout = _GraphLayout.create(
+                      viewport,
+                      widget.topology,
+                      metrics: _GraphNodeMetrics.of(viewport, compact: compact),
+                    );
                     return SizedBox(
                       height: viewport.height,
                       width: viewport.width,
-                      child: _topologyMode
-                          ? _GraphViewport(
-                              layout: layout,
-                              topology: widget.topology,
-                              selectedId: _selectedId,
-                              onSelect: _locateDevice,
-                              child: _buildScene(context, layout),
-                            )
-                          : ClipRect(
-                              child: FittedBox(
-                                fit: BoxFit.contain,
-                                child: SizedBox.fromSize(
-                                  size: layout.size,
-                                  child: _buildScene(context, layout),
-                                ),
-                              ),
-                            ),
+                      child: ClipRect(
+                        child: FittedBox(
+                          fit: BoxFit.contain,
+                          child: SizedBox.fromSize(
+                            size: layout.size,
+                            child: _buildScene(context, layout),
+                          ),
+                        ),
+                      ),
                     );
                   },
                 ),
@@ -465,7 +408,6 @@ class _DeviceSpaceGraphState extends State<DeviceSpaceGraph>
                   frames[device.deviceId]!,
                   layout.metrics,
                   layout.devices.indexOf(device),
-                  device.deviceName,
                   nodes[device.deviceId]!,
                 ),
             ],
@@ -480,7 +422,6 @@ class _DeviceSpaceGraphState extends State<DeviceSpaceGraph>
     _GraphNodeFrame frame,
     _GraphNodeMetrics metrics,
     int index,
-    String name,
     Widget child,
   ) {
     final start = math.min(index * 0.065, 0.4);
@@ -497,61 +438,14 @@ class _DeviceSpaceGraphState extends State<DeviceSpaceGraph>
       width: metrics.extent,
       height: metrics.extent,
       child: Opacity(
-        opacity:
-            entry *
-            frame.opacity *
-            (_topologyMode && !_isSelectedNeighbor(id) ? 0.35 : 1),
+        opacity: entry * frame.opacity,
         child: Transform.scale(
           scale: (0.8 + 0.2 * entry) * frame.scale,
-          child: Stack(
-            clipBehavior: Clip.none,
-            children: [
-              Positioned.fill(child: child),
-              if (_topologyMode)
-                Positioned(
-                  left: (metrics.extent - 124) / 2,
-                  top: metrics.extent - 8,
-                  width: 124,
-                  child: IgnorePointer(
-                    child: DecoratedBox(
-                      decoration: BoxDecoration(
-                        color: Theme.of(
-                          context,
-                        ).colorScheme.surface.withValues(alpha: 0.9),
-                        borderRadius: BorderRadius.circular(6),
-                      ),
-                      child: Padding(
-                        padding: const EdgeInsets.symmetric(
-                          horizontal: 5,
-                          vertical: 2,
-                        ),
-                        child: Text(
-                          name,
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                          textAlign: TextAlign.center,
-                          style: Theme.of(context).textTheme.labelSmall,
-                        ),
-                      ),
-                    ),
-                  ),
-                ),
-            ],
-          ),
+          child: child,
         ),
       ),
     );
   }
-
-  /// Keeps the selected device and its immediate neighbors legible during inspection.
-  bool _isSelectedNeighbor(String id) =>
-      _selectedId == null ||
-      _selectedId == id ||
-      widget.topology.connections.any(
-        (edge) =>
-            (edge.firstDeviceId == _selectedId && edge.secondDeviceId == id) ||
-            (edge.secondDeviceId == _selectedId && edge.firstDeviceId == id),
-      );
 
   Widget _buildNode(_GraphLayout layout, int index, Listenable motion) {
     final device = layout.devices[index];
@@ -1128,15 +1022,6 @@ class _GraphCopy {
     : zh = Localizations.localeOf(context).languageCode == 'zh';
 
   final bool zh;
-  String get searchDevices => zh ? '搜索设备' : 'Search devices';
-  String get searchHint => zh ? '名称、设备标识或平台' : 'Name, device ID or platform';
-  String get noMatches => zh ? '没有匹配的设备' : 'No matching devices';
-  String get zoomIn => zh ? '放大' : 'Zoom in';
-  String get zoomOut => zh ? '缩小' : 'Zoom out';
-  String get fitGraph => zh ? '查看全图' : 'Fit network';
-  String get locateLocal => zh ? '定位本机' : 'Locate this device';
-  String get canvasHint =>
-      zh ? '拖动画布 · 双指或滚轮缩放' : 'Drag to pan · Pinch or scroll to zoom';
   String get relationships => zh ? '设备关系' : 'Device relationships';
   String get topology => zh ? '连接拓扑' : 'Connection topology';
   String get showTopology => zh ? '点击展开拓扑' : 'Explore connections';
@@ -1152,7 +1037,7 @@ class _GraphCopy {
   String get automaticConnection =>
       zh ? '空间自动连接' : 'Automatic Space connection';
   String activeConnections(int count) =>
-      zh ? '$count 条本机连接' : '$count local links';
+      zh ? '$count 条本机直连' : '$count local links';
   String get empty => zh
       ? '空间已就绪，连接另一台设备，让协作从这里开始'
       : 'Your space is ready. Connect another device to get started.';

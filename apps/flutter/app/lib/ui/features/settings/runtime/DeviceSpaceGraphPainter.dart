@@ -257,6 +257,7 @@ class _GraphPainter extends CustomPainter {
         edge.status == generated.RuntimeDeviceSpaceConnectionStatus.online;
     final relevant =
         selectedId == null ||
+        selectedId == topology.currentDeviceId ||
         edge.firstDeviceId == selectedId ||
         edge.secondDeviceId == selectedId;
     final opacity = mode * arrival * (relevant ? 1 : 0.2);
