@@ -1,6 +1,7 @@
 // ignore_for_file: file_names
 
 import 'dart:async';
+import 'dart:convert';
 import 'dart:typed_data';
 
 import 'package:flutter_test/flutter_test.dart';
@@ -17,6 +18,39 @@ import 'package:operit2/ui/features/chat/components/workspace/terminal/Workspace
 
 /// Verifies generated reverse-stream clients serialize structured item values.
 void main() {
+  test(
+    'paused browser input coalesces decode feedback until the writer resumes',
+    () async {
+      final bridge = _PausedBrowserBridge();
+      final browser = BrowserSessions(
+        clients: GeneratedCoreProxyClients(bridge),
+      );
+      await browser.interact('session', {
+        'type': 'surfaceFeedback',
+        'viewerId': 'viewer',
+        'sequence': 1,
+      });
+      await bridge.sink.entered.future;
+      for (var sequence = 2; sequence <= 100; sequence++) {
+        await browser.interact('session', {
+          'type': 'surfaceFeedback',
+          'viewerId': 'viewer',
+          'sequence': sequence,
+        });
+      }
+      expect(bridge.sink.items, hasLength(1));
+      bridge.sink.resume.complete();
+      await bridge.sink.second.future;
+      expect(bridge.sink.items, hasLength(2));
+      expect(
+        jsonDecode(
+          (bridge.sink.items.last as Map)['payloadJson'] as String,
+        )['sequence'],
+        100,
+      );
+    },
+  );
+
   test(
     'device session clients preserve node targets across call watch and push',
     () async {
@@ -317,6 +351,33 @@ class _RecordingPushSink implements CorePushSink {
   @override
   Future<void> close() async {
     closed = true;
+  }
+}
+
+/// Gives the browser's real generated reverse-stream writer a blocked first send.
+class _PausedBrowserBridge extends _RecordingBridge {
+  final _pausedSink = _PausedBrowserSink();
+
+  /// Exposes the transport gate with its concrete test controls.
+  @override
+  _PausedBrowserSink get sink => _pausedSink;
+}
+
+class _PausedBrowserSink extends _RecordingPushSink {
+  final entered = Completer<void>();
+  final resume = Completer<void>();
+  final second = Completer<void>();
+
+  /// Blocks transport capacity while preserving the actual async input subscription.
+  @override
+  Future<void> add(Object? args) async {
+    items.add(args);
+    if (items.length == 1) {
+      entered.complete();
+      await resume.future;
+    } else if (!second.isCompleted) {
+      second.complete();
+    }
   }
 }
 

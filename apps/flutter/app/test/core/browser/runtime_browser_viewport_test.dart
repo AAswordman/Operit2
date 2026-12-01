@@ -3,6 +3,7 @@ import 'dart:convert';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:operit2/core/host/browser/RuntimeBrowserAutomationController.dart';
+import 'package:operit2/core/host/browser/RuntimeBrowserSurfaceStream.dart';
 import 'package:webview_all/webview_all.dart';
 import 'package:webview_all_windows/src/windows_webview_api.g.dart';
 import 'package:webview_all_windows/src/windows_webview_constants.dart';
@@ -11,13 +12,87 @@ import 'package:webview_flutter_platform_interface/webview_flutter_platform_inte
 
 /// Verifies headless viewport defaults and automation resize on Windows.
 void main() {
+  testWidgets(
+    'compositor events publish compressed bytes without input or raw capture',
+    (tester) async {
+      await tester.runAsync(() async {
+        await _mockWindowsSurface(tester);
+        final calls = <MethodCall>[];
+        tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
+          const MethodChannel('$windowsWebViewChannelPrefix/123'),
+          (call) async {
+            calls.add(call);
+            return null;
+          },
+        );
+        final frames = <RuntimeBrowserSurfacePacket>[];
+        final audiences = <List<String>>[];
+        final errors = <Object>[];
+        final browser = RuntimeBrowserAutomationController(
+          controller: WebViewController(),
+          onSurfaceFrame: (packet, _, viewers) async {
+            frames.add(packet);
+            audiences.add(viewers);
+          },
+          onSurfaceError: (error, _) async {
+            errors.add(error);
+          },
+        );
+        await browser.applyDefaultSurfaceSize();
+        final descriptor =
+            jsonDecode(
+                  await browser.browserSurfaceDescriptor(
+                    jsonEncode({
+                      'transport': 'encodedStream',
+                      'acceptedCodecs': ['image/jpeg'],
+                    }),
+                  ),
+                )
+                as Map<String, Object?>;
+        expect(descriptor['codec'], 'image/jpeg');
+        await browser.dispatchSurfaceInteraction(
+          jsonEncode({'type': 'surfaceStart', 'viewerId': 'consumer::viewer'}),
+        );
+        expect(calls.single.method, 'startSurfaceStream');
+        await tester.binding.defaultBinaryMessenger.handlePlatformMessage(
+          '$windowsWebViewChannelPrefix/123/events',
+          const StandardMethodCodec().encodeSuccessEnvelope({
+            'type': 'surfaceStreamFrame',
+            'value': jsonEncode({
+              'sessionId': 17,
+              'data': base64Encode([1, 2, 3]),
+              'metadata': {'deviceWidth': 1280, 'deviceHeight': 720},
+            }),
+          }),
+          (_) {},
+        );
+        await Future<void>.delayed(Duration.zero);
+        expect(frames.single.data, [1, 2, 3]);
+        expect(frames.single.width, 1280);
+        expect(audiences.single, ['consumer::viewer']);
+        expect(errors, isEmpty);
+        expect(calls.map((call) => call.method), [
+          'startSurfaceStream',
+          'ackSurfaceStream',
+        ]);
+        await browser.dispatchSurfaceInteraction(
+          jsonEncode({'type': 'surfaceStop', 'viewerId': 'consumer::viewer'}),
+        );
+        expect(calls.last.method, 'stopSurfaceStream');
+        await browser.dispose();
+      });
+    },
+    timeout: const Timeout(Duration(seconds: 20)),
+  );
+
   testWidgets('headless sessions get a default viewport exactly once', (
     tester,
   ) async {
     final sizes = await _mockWindowsSurface(tester);
     final browser = RuntimeBrowserAutomationController(
       controller: WebViewController(),
-      onSurfaceFrameRequested: () async {},
+      onSurfaceFrame: (_, _, _) async {},
+      onSurfaceError: (_, _) async {},
     );
     await browser.applyDefaultSurfaceSize();
     expect(sizes, hasLength(1));
@@ -34,7 +109,8 @@ void main() {
     final sizes = await _mockWindowsSurface(tester);
     final browser = RuntimeBrowserAutomationController(
       controller: WebViewController(),
-      onSurfaceFrameRequested: () async {},
+      onSurfaceFrame: (_, _, _) async {},
+      onSurfaceError: (_, _) async {},
     );
     await browser.dispatchSurfaceInteraction(
       jsonEncode({
@@ -55,7 +131,8 @@ void main() {
     final platform = _NonWindowsController();
     final browser = RuntimeBrowserAutomationController(
       controller: WebViewController.fromPlatform(platform),
-      onSurfaceFrameRequested: () async {},
+      onSurfaceFrame: (_, _, _) async {},
+      onSurfaceError: (_, _) async {},
     );
     await browser.applyDefaultSurfaceSize();
     expect(platform.calls, 0);

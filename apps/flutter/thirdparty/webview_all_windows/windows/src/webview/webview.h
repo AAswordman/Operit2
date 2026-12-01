@@ -229,6 +229,14 @@ public:
   void CaptureSurfaceFrame(std::function<void(bool, const std::vector<uint8_t>&,
                                               size_t, size_t)> result);
 
+  /// Runs the browser's compressed compositor stream protocol on its owning STA.
+  void SurfaceStreamCommand(const std::string& command, const std::string& parameters,
+                            OperationCompletedCallback result);
+  /// Receives compressed compositor frames without PNG decoding or pixel readback.
+  void OnSurfaceStreamFrame(DevtoolsProtocolEventCallback callback) {
+    surface_stream_callback_ = std::move(callback);
+  }
+
 
   using LocalResourceReply = std::function<void(int, const std::string&,
       const std::map<std::string, std::string>&, const std::vector<uint8_t>&)>;
@@ -384,12 +392,16 @@ private:
   bool is_valid_ = false;
   bool content_visible_ = true;
   bool host_visible_ = true;
+  bool surface_stream_active_ = false;
   float scale_factor_ = 1.0;
   wil::com_ptr<ICoreWebView2CompositionController> composition_controller_;
   wil::com_ptr<ICoreWebView2Controller3> webview_controller_;
   wil::com_ptr<ICoreWebView2> webview_;
   wil::com_ptr<ICoreWebView2DevToolsProtocolEventReceiver>
       devtools_protocol_event_receiver_;
+  wil::com_ptr<ICoreWebView2DevToolsProtocolEventReceiver> surface_stream_receiver_;
+  EventRegistrationToken surface_stream_token_{};
+  DevtoolsProtocolEventCallback surface_stream_callback_;
   wil::com_ptr<ICoreWebView2Settings> settings_;
   wil::com_ptr<ICoreWebView2Settings2> settings2_;
   std::string default_user_agent_;

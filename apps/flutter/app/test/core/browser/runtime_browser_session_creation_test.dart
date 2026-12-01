@@ -139,7 +139,8 @@ void _register(RuntimeBrowserSessionRegistry registry, String id, String url) {
     sessionId: id,
     controller: RuntimeBrowserAutomationController(
       controller: WebViewController.fromPlatform(_Controller()),
-      onSurfaceFrameRequested: () async {},
+      onSurfaceFrame: (_, _, _) async {},
+      onSurfaceError: (_, _) async {},
     ),
     title: id,
     url: url,

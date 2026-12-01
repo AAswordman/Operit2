@@ -33,10 +33,14 @@ class BrowserSessions {
 
   final GeneratedCoreProxyClients _clients;
   final String? targetNodeId;
+  late final String surfaceConsumerId =
+      '${DateTime.now().microsecondsSinceEpoch}-${identityHashCode(this)}';
   StreamController<RuntimeBrowserCommand>? _interactionInput;
   final Queue<_BrowserSurfaceInteraction> _orderedInteractions =
       Queue<_BrowserSurfaceInteraction>();
   _BrowserSurfaceInteraction? _pendingPointerMoveInteraction;
+  final _pendingSurfaceFeedback =
+      <(String, String), _BrowserSurfaceInteraction>{};
   bool _interactionDraining = false;
 
   GeneratedServicesRuntimeBrowserServiceCoreProxy get _browser =>
@@ -91,6 +95,7 @@ class BrowserSessions {
   Stream<BrowserSessionEvent> watchEvents(String sessionId) {
     return _browser.browserSessionEvents(
       sessionId: sessionId,
+      consumerId: surfaceConsumerId,
       targetNodeId: targetNodeId,
     );
   }
@@ -221,7 +226,10 @@ class BrowserSessions {
     if (current != null) {
       return current;
     }
-    final input = StreamController<RuntimeBrowserCommand>();
+    final input = StreamController<RuntimeBrowserCommand>(
+      onListen: () => scheduleMicrotask(_scheduleInteractionDrain),
+      onResume: _scheduleInteractionDrain,
+    );
     unawaited(
       _browser.submitBrowserInteractions(
         commands: input.stream,
@@ -234,9 +242,22 @@ class BrowserSessions {
 
   /// Enqueues one browser interaction with pointer movement compaction.
   void _enqueueInteraction(_BrowserSurfaceInteraction interaction) {
-    if (_isPointerMoveInteraction(interaction)) {
+    final payload = interaction.payload;
+    if (payload['type'] == 'surfaceFeedback') {
+      _pendingSurfaceFeedback[(
+            interaction.sessionId,
+            payload['viewerId'] as String,
+          )] =
+          interaction;
+    } else if (_isPointerMoveInteraction(interaction)) {
       _pendingPointerMoveInteraction = interaction;
     } else {
+      if (payload['type'] == 'surfaceStop') {
+        _pendingSurfaceFeedback.remove((
+          interaction.sessionId,
+          payload['viewerId'] as String,
+        ));
+      }
       _flushPendingPointerMoveInteraction();
       _orderedInteractions.add(interaction);
     }
@@ -245,7 +266,7 @@ class BrowserSessions {
 
   /// Schedules the browser interaction drain.
   void _scheduleInteractionDrain() {
-    if (_interactionDraining) {
+    if (_interactionDraining || (_interactionInput?.isPaused ?? false)) {
       return;
     }
     _interactionDraining = true;
@@ -256,6 +277,7 @@ class BrowserSessions {
   Future<void> _drainInteractions() async {
     try {
       while (true) {
+        if (_interactionStream().isPaused) return;
         final interaction = _takeInteraction();
         if (interaction == null) {
           return;
@@ -264,7 +286,7 @@ class BrowserSessions {
       }
     } finally {
       _interactionDraining = false;
-      if (_hasQueuedInteractions) {
+      if (_hasQueuedInteractions && !(_interactionInput?.isPaused ?? false)) {
         _scheduleInteractionDrain();
       }
     }
@@ -289,12 +311,17 @@ class BrowserSessions {
 
   /// Returns whether any browser interaction is waiting to be sent.
   bool get _hasQueuedInteractions =>
-      _orderedInteractions.isNotEmpty || _pendingPointerMoveInteraction != null;
+      _orderedInteractions.isNotEmpty ||
+      _pendingPointerMoveInteraction != null ||
+      _pendingSurfaceFeedback.isNotEmpty;
 
   /// Takes the next browser interaction for transmission.
   _BrowserSurfaceInteraction? _takeInteraction() {
     if (_orderedInteractions.isNotEmpty) {
       return _orderedInteractions.removeFirst();
+    }
+    if (_pendingSurfaceFeedback.isNotEmpty) {
+      return _pendingSurfaceFeedback.remove(_pendingSurfaceFeedback.keys.first);
     }
     final interaction = _pendingPointerMoveInteraction;
     _pendingPointerMoveInteraction = null;
