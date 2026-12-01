@@ -46,7 +46,7 @@ const MIRRORS: &[&str] = &[
     "https://gh.xx9527.cn/",
 ];
 const SAMPLE_BYTES: usize = 64 * 1024;
-const PROBE_TIMEOUT_MS: u64 = 3_000;
+const PROBE_TIMEOUT_MS: u64 = 15_000;
 const SAMPLE_COMPLETE: &str = "UPDATE_SOURCE_SAMPLE_COMPLETE";
 
 /// Derives candidates for a caller-validated public GitHub release asset URL.
@@ -89,11 +89,11 @@ async fn probe(
         .clone()
         .ok_or("Host clock is required for updates")?;
     let started = clock.monotonicTimeMillis().map_err(|e| e.to_string())?;
-    let sample = Arc::new(Mutex::new((Vec::with_capacity(8), 0usize)));
+    let sample = Arc::new(Mutex::new((Vec::with_capacity(8), 0usize, SAMPLE_BYTES)));
     let sink = sample.clone();
     let mut request = updateHttpRequest(url, "GET");
-    request.connectTimeoutSeconds = 3;
-    request.readTimeoutSeconds = 3;
+    request.connectTimeoutSeconds = 8;
+    request.readTimeoutSeconds = PROBE_TIMEOUT_MS / 1000;
     request.headers.extend([
         ("Range".into(), format!("bytes=0-{}", SAMPLE_BYTES - 1)),
         ("Accept-Encoding".into(), "identity".into()),
@@ -103,10 +103,14 @@ async fn probe(
             UpdateHttpEvent::Head(head) => {
                 if let Some(total) = expectedRangeTotal {
                     let range = format!("bytes 0-{}/{total}", SAMPLE_BYTES - 1);
-                    if head.statusCode != 206 || !head.headers.iter().any(|(key, value)| {
-                        key.eq_ignore_ascii_case("content-range") && value == &range
-                    }) {
-                        return Err("Download source does not serve the expected archive byte range".into());
+                    if head.statusCode != 206
+                        || !head.headers.iter().any(|(key, value)| {
+                            key.eq_ignore_ascii_case("content-range") && value == &range
+                        })
+                    {
+                        return Err(
+                            "Download source does not serve the expected archive byte range".into(),
+                        );
                     }
                 }
                 if !matches!(head.statusCode, 200 | 206) {
@@ -124,13 +128,26 @@ async fn probe(
                 }) {
                     return Err("Download source returned HTML".into());
                 }
+                let length = head
+                    .headers
+                    .iter()
+                    .find(|(key, _)| key.eq_ignore_ascii_case("content-length"))
+                    .ok_or("Download source has no Content-Length")?
+                    .1
+                    .parse::<u64>()
+                    .map_err(|error| error.to_string())?;
+                if length == 0 {
+                    return Err("Download source Content-Length must be positive".into());
+                }
+                sink.lock().map_err(|e| e.to_string())?.2 =
+                    length.min(SAMPLE_BYTES as u64) as usize;
             }
             UpdateHttpEvent::Bytes(bytes) => {
                 let mut sample = sink.lock().map_err(|e| e.to_string())?;
                 let length = bytes.len().min(8 - sample.0.len());
                 sample.0.extend_from_slice(&bytes[..length]);
-                sample.1 = sample.1.saturating_add(bytes.len()).min(SAMPLE_BYTES);
-                if sample.1 == SAMPLE_BYTES {
+                sample.1 = sample.1.saturating_add(bytes.len()).min(sample.2);
+                if sample.1 == sample.2 {
                     return Err(SAMPLE_COMPLETE.into());
                 }
             }
@@ -142,11 +159,7 @@ async fn probe(
         result = pending => result,
         result = clock.waitForHostRuntimeDelay(PROBE_TIMEOUT_MS) => {
             result.map_err(|e| e.to_string())?;
-            if sample.lock().map_err(|e| e.to_string())?.1 >= 8 {
-                Err(SAMPLE_COMPLETE.into())
-            } else {
-                Err("Download source timed out".into())
-            }
+            Err("Download source timed out".into())
         }
     };
     ensureDownloadActive(&control)?;
@@ -156,6 +169,12 @@ async fn probe(
         _ => {}
     }
     let sample = sample.lock().map_err(|e| e.to_string())?;
+    if sample.1 != sample.2 {
+        return Err(format!(
+            "Incomplete download source sample: expected {} bytes, received {}",
+            sample.2, sample.1
+        ));
+    }
     validate(&sample.0)?;
     let elapsed = clock
         .monotonicTimeMillis()
@@ -175,7 +194,10 @@ pub(crate) async fn ranked(
 ) -> Result<Vec<String>, String> {
     validateUpdatePackageSource(url, name)?;
     let name = name.to_owned();
-    rankSources(url, context, control, optional, None, move |prefix| validateSample(prefix, &name)).await
+    rankSources(url, context, control, optional, None, move |prefix| {
+        validateSample(prefix, &name)
+    })
+    .await
 }
 
 /// Selects the fastest range-capable source for a host-pinned Termux XZ release asset.
@@ -185,14 +207,33 @@ pub async fn fastestTermuxRootfsSource(
     context: &HostManager,
     control: HttpDownloadControl,
 ) -> Result<String, String> {
-    let path = url.strip_prefix("https://github.com/termux/proot-distro/releases/download/")
+    let path = url
+        .strip_prefix("https://github.com/termux/proot-distro/releases/download/")
         .ok_or("Rootfs URL must reference a Termux GitHub release asset")?;
-    if expectedBytes < SAMPLE_BYTES as u64 || !path.ends_with(".tar.xz") || path.contains(['?', '#']) {
+    if expectedBytes < SAMPLE_BYTES as u64
+        || !path.ends_with(".tar.xz")
+        || path.contains(['?', '#'])
+    {
         return Err("Invalid Termux rootfs release asset".into());
     }
-    rankSources(url, context, control, false, Some(expectedBytes), |prefix| {
-        if prefix.starts_with(b"\xfd7zXZ\0") { Ok(()) } else { Err("Download source did not return an XZ archive".into()) }
-    }).await?.into_iter().next().ok_or_else(|| "No reachable rootfs download source".into())
+    rankSources(
+        url,
+        context,
+        control,
+        false,
+        Some(expectedBytes),
+        |prefix| {
+            if prefix.starts_with(b"\xfd7zXZ\0") {
+                Ok(())
+            } else {
+                Err("Download source did not return an XZ archive".into())
+            }
+        },
+    )
+    .await?
+    .into_iter()
+    .next()
+    .ok_or_else(|| "No reachable rootfs download source".into())
 }
 
 /// Measures all candidates concurrently and ranks their effective throughput.
@@ -225,14 +266,20 @@ async fn rankSources(
                 absent = true;
                 originalError = "HTTP 404/410: update asset is unavailable".into();
             }
-            Err(error) if source == url => originalError = error,
+            Err(error) => {
+                crate::AppLogger::AppLogger::w(
+                    "ApplicationUpdate",
+                    &format!("Download source probe failed: {source}: {error}"),
+                );
+                if source == url {
+                    originalError = error;
+                }
+            }
             _ => {}
         }
     }
     if available.is_empty() && !(optional && absent) {
-        return Err(format!(
-            "{originalError}; no reachable download source"
-        ));
+        return Err(format!("{originalError}; no reachable download source"));
     }
     available.sort_by_key(|(_, speed)| std::cmp::Reverse(*speed));
     Ok(available.into_iter().map(|(source, _)| source).collect())
