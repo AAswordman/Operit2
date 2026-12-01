@@ -134,6 +134,15 @@ impl ProviderCheckinService {
     }
 
     /// Presses every provider whose day is not settled yet and returns their states.
+    /// Presses every provider whose day is not settled yet and returns their states.
+    pub async fn checkinAll(&self) -> Result<Vec<ProviderCheckinState>, String> {
+        let hostManager =
+            crate::core::application::OperitApplication::OperitApplication::hostManager();
+        self.checkinAllWith(&hostManager).await
+    }
+
+    /// Presses every provider whose day is not settled yet, bound to one
+    /// application runtime's storage.
     async fn checkinAllWith(&self, hostManager: &operit_host_api::HostManager::HostManager) -> Result<Vec<ProviderCheckinState>, String> {
         let states = Self::listStatesWith(hostManager)?;
         let due: Vec<ProviderCheckinState> = states
@@ -156,6 +165,14 @@ impl ProviderCheckinService {
     }
 
     /// Presses every switched-on provider whose day is not settled; one run at a time.
+    /// Presses every switched-on provider whose day is not settled; one run at a time.
+    pub async fn runDueCheckins(&self) {
+        let hostManager =
+            crate::core::application::OperitApplication::OperitApplication::hostManager();
+        self.runDueCheckinsWith(&hostManager).await;
+    }
+
+    /// Presses every switched-on provider against one application runtime.
     async fn runDueCheckinsWith(&self, hostManager: &operit_host_api::HostManager::HostManager) {
         if RUN_IN_FLIGHT.swap(true, Ordering::SeqCst) {
             return;
