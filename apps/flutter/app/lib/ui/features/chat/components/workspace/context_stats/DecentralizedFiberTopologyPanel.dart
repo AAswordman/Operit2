@@ -5,6 +5,7 @@ import 'dart:math' as math;
 
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/rendering.dart';
 
 import '../../../../../../core/proxy/generated/CoreProxyModels.g.dart'
     as core_proxy;
@@ -63,6 +64,7 @@ class _DecentralizedFiberTopologyPanelState
   Timer? _tickerTimer;
   int _tickerPhase = 0;
   String? _hoveredDeviceId;
+  bool _offlineExpanded = false;
 
   bool get _hasActiveFiberMotion {
     if (widget.switchingDeviceId != null || _hoveredDeviceId != null) {
@@ -144,6 +146,55 @@ class _DecentralizedFiberTopologyPanelState
     super.dispose();
   }
 
+  Color _onlineColor(ColorScheme colors) =>
+      colors.brightness == Brightness.dark
+      ? Colors.green.shade400
+      : Colors.green.shade700;
+
+  bool _isDeviceOnline(core_proxy.RuntimeDeviceSpaceDevice device) {
+    final isExec = device.deviceId == widget.ownerDeviceId;
+    return isExec
+        ? (widget.bindingStatus?.ownerReachable ?? device.online)
+        : device.online;
+  }
+
+  int _comparePrimaryDevices(
+    core_proxy.RuntimeDeviceSpaceDevice a,
+    core_proxy.RuntimeDeviceSpaceDevice b,
+  ) {
+    final aExec = a.deviceId == widget.ownerDeviceId;
+    final bExec = b.deviceId == widget.ownerDeviceId;
+    if (aExec != bExec) return aExec ? -1 : 1;
+
+    final aSwitch = a.deviceId == widget.switchingDeviceId;
+    final bSwitch = b.deviceId == widget.switchingDeviceId;
+    if (aSwitch != bSwitch) return aSwitch ? -1 : 1;
+
+    final aOnline = _isDeviceOnline(a);
+    final bOnline = _isDeviceOnline(b);
+    if (aOnline != bOnline) return aOnline ? -1 : 1;
+
+    final aSelectable = widget.canSelectDevice(a);
+    final bSelectable = widget.canSelectDevice(b);
+    if (aSelectable != bSelectable) return aSelectable ? -1 : 1;
+
+    final aHops = a.relayHops ?? 0;
+    final bHops = b.relayHops ?? 0;
+    if (aHops != bHops) return aHops.compareTo(bHops);
+
+    return _compareDeviceNames(a, b);
+  }
+
+  int _compareDeviceNames(
+    core_proxy.RuntimeDeviceSpaceDevice a,
+    core_proxy.RuntimeDeviceSpaceDevice b,
+  ) {
+    final byName = a.deviceName.toLowerCase().compareTo(
+      b.deviceName.toLowerCase(),
+    );
+    return byName != 0 ? byName : a.deviceId.compareTo(b.deviceId);
+  }
+
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
@@ -153,6 +204,9 @@ class _DecentralizedFiberTopologyPanelState
     final ownerInList = topology?.devices.any(
       (device) => device.deviceId == widget.ownerDeviceId,
     );
+    final onlineColor = _onlineColor(colors);
+    final onlineCount =
+        topology?.devices.where(_isDeviceOnline).length ?? 0;
 
     return Column(
       mainAxisSize: MainAxisSize.min,
@@ -161,13 +215,32 @@ class _DecentralizedFiberTopologyPanelState
         Row(
           children: <Widget>[
             Expanded(
-              child: Text(
-                '节点与路由',
-                maxLines: 1,
-                overflow: TextOverflow.ellipsis,
-                style: theme.textTheme.labelLarge?.copyWith(
-                  fontWeight: FontWeight.w600,
-                ),
+              child: Row(
+                children: <Widget>[
+                  Text(
+                    '节点与路由',
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: theme.textTheme.labelLarge?.copyWith(
+                      fontWeight: FontWeight.w600,
+                    ),
+                  ),
+                  if (topology != null &&
+                      topology.devices.isNotEmpty) ...<Widget>[
+                    const SizedBox(width: 6),
+                    Flexible(
+                      child: FittedBox(
+                        fit: BoxFit.scaleDown,
+                        alignment: AlignmentDirectional.centerStart,
+                        child: _OnlineSummaryPill(
+                          onlineCount: onlineCount,
+                          totalCount: topology.devices.length,
+                          onlineColor: onlineColor,
+                        ),
+                      ),
+                    ),
+                  ],
+                ],
               ),
             ),
             const SizedBox(width: 6),
@@ -272,41 +345,94 @@ class _DecentralizedFiberTopologyPanelState
       }
     }
 
+    final primaryRemoteDevices = <core_proxy.RuntimeDeviceSpaceDevice>[];
+    final offlineRemoteDevices = <core_proxy.RuntimeDeviceSpaceDevice>[];
+    for (final device in remoteDevices) {
+      final isExec = device.deviceId == widget.ownerDeviceId;
+      final isSwitching = device.deviceId == widget.switchingDeviceId;
+      if (_isDeviceOnline(device) || isExec || isSwitching) {
+        primaryRemoteDevices.add(device);
+      } else {
+        offlineRemoteDevices.add(device);
+      }
+    }
+    primaryRemoteDevices.sort(_comparePrimaryDevices);
+    offlineRemoteDevices.sort(_compareDeviceNames);
+
     if (localDevice == null || remoteDevices.isEmpty) {
       return Column(
         mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.stretch,
         children: <Widget>[
-          for (var i = 0; i < topology.devices.length; i++) ...<Widget>[
-            if (i > 0) const SizedBox(height: 4),
+          if (localDevice != null)
             _buildPeerCapsule(
-              device: topology.devices[i],
-              isLocal: topology.devices[i].deviceId == topology.currentDeviceId,
-              isExecuting: topology.devices[i].deviceId == widget.ownerDeviceId,
-            ),
+              device: localDevice,
+              isLocal: true,
+              isExecuting: localDevice.deviceId == widget.ownerDeviceId,
+            )
+          else if (primaryRemoteDevices.isNotEmpty)
+            for (var i = 0; i < primaryRemoteDevices.length; i++) ...<Widget>[
+              if (i > 0) const SizedBox(height: 4),
+              _buildPeerCapsule(
+                device: primaryRemoteDevices[i],
+                isLocal: false,
+                isExecuting:
+                    primaryRemoteDevices[i].deviceId == widget.ownerDeviceId,
+              ),
+            ],
+          if (offlineRemoteDevices.isNotEmpty) ...<Widget>[
+            if (localDevice != null || primaryRemoteDevices.isNotEmpty)
+              const SizedBox(height: 6),
+            _buildOfflineSection(theme, colors, offlineRemoteDevices),
           ],
         ],
       );
     }
 
     final local = localDevice;
-    final fiberLinks = remoteDevices
+    final onlineColor = _onlineColor(colors);
+    final textDirection = Directionality.of(context);
+    final fiberLinks = primaryRemoteDevices
         .map((device) => _resolveFiberSpec(device))
         .toList(growable: false);
 
-    return Container(
-      padding: const EdgeInsets.all(6),
-      decoration: BoxDecoration(
-        color: colors.onSurface.withValues(alpha: 0.035),
-        borderRadius: BorderRadius.circular(11),
-        border: Border.all(color: colors.outlineVariant.withValues(alpha: 0.5)),
-      ),
-      child: IntrinsicHeight(
+    Widget buildMainCanvas() {
+      if (primaryRemoteDevices.isEmpty) {
+        return Row(
+          children: <Widget>[
+            _buildLocalOrb(colors, local),
+            SizedBox(
+              width: 22,
+              height: 24,
+              child: CustomPaint(
+                painter: _IdleStubPainter(
+                  color: colors.outlineVariant.withValues(alpha: 0.6),
+                  textDirection: textDirection,
+                ),
+              ),
+            ),
+            Expanded(
+              child: Text(
+                '其它设备均离线',
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: theme.textTheme.bodySmall?.copyWith(
+                  fontSize: 11.5,
+                  color: colors.onSurfaceVariant,
+                ),
+              ),
+            ),
+          ],
+        );
+      }
+
+      final row = IntrinsicHeight(
         child: Row(
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: <Widget>[
             Center(child: _buildLocalOrb(colors, local)),
             SizedBox(
-              width: 40,
+              width: 34,
               child: AnimatedBuilder(
                 animation: _fiberController,
                 builder: (context, _) {
@@ -316,9 +442,11 @@ class _DecentralizedFiberTopologyPanelState
                       t: _fiberController.value,
                       primary: colors.primary,
                       secondary: colors.tertiary,
+                      onlineColor: onlineColor,
                       errorColor: colors.error,
-                      idleColor: colors.onSurface.withValues(alpha: 0.22),
+                      idleColor: colors.onSurface.withValues(alpha: 0.24),
                       cardSurface: colors.surfaceContainer,
+                      textDirection: textDirection,
                     ),
                   );
                 },
@@ -328,13 +456,18 @@ class _DecentralizedFiberTopologyPanelState
               child: Column(
                 mainAxisSize: MainAxisSize.min,
                 children: <Widget>[
-                  for (var i = 0; i < remoteDevices.length; i++) ...<Widget>[
+                  for (
+                    var i = 0;
+                    i < primaryRemoteDevices.length;
+                    i++
+                  ) ...<Widget>[
                     if (i > 0) const SizedBox(height: 4),
                     _buildPeerCapsule(
-                      device: remoteDevices[i],
+                      device: primaryRemoteDevices[i],
                       isLocal: false,
                       isExecuting:
-                          remoteDevices[i].deviceId == widget.ownerDeviceId,
+                          primaryRemoteDevices[i].deviceId ==
+                          widget.ownerDeviceId,
                     ),
                   ],
                 ],
@@ -342,15 +475,142 @@ class _DecentralizedFiberTopologyPanelState
             ),
           ],
         ),
-      ),
+      );
+
+      if (primaryRemoteDevices.length <= 6) {
+        return row;
+      }
+      return ConstrainedBox(
+        constraints: const BoxConstraints(maxHeight: 220),
+        child: SingleChildScrollView(primary: false, child: row),
+      );
+    }
+
+    return Column(
+      mainAxisSize: MainAxisSize.min,
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: <Widget>[
+        Container(
+          padding: const EdgeInsets.all(6),
+          decoration: BoxDecoration(
+            color: colors.onSurface.withValues(alpha: 0.035),
+            borderRadius: BorderRadius.circular(11),
+            border: Border.all(
+              color: colors.outlineVariant.withValues(alpha: 0.5),
+            ),
+          ),
+          child: buildMainCanvas(),
+        ),
+        if (offlineRemoteDevices.isNotEmpty) ...<Widget>[
+          const SizedBox(height: 6),
+          _buildOfflineSection(theme, colors, offlineRemoteDevices),
+        ],
+      ],
+    );
+  }
+
+  Widget _buildOfflineSection(
+    ThemeData theme,
+    ColorScheme colors,
+    List<core_proxy.RuntimeDeviceSpaceDevice> offlineDevices,
+  ) {
+    return Column(
+      mainAxisSize: MainAxisSize.min,
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: <Widget>[
+        Semantics(
+          button: true,
+          toggled: _offlineExpanded,
+          label: '离线设备，${offlineDevices.length} 台',
+          child: InkWell(
+            onTap: () => setState(() => _offlineExpanded = !_offlineExpanded),
+            borderRadius: BorderRadius.circular(8),
+            child: Container(
+              padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 5),
+              decoration: BoxDecoration(
+                color: colors.onSurface.withValues(alpha: 0.03),
+                borderRadius: BorderRadius.circular(8),
+                border: Border.all(
+                  color: colors.outlineVariant.withValues(alpha: 0.35),
+                ),
+              ),
+              child: Row(
+                children: <Widget>[
+                  AnimatedRotation(
+                    turns: _offlineExpanded ? 0.25 : 0.0,
+                    duration: const Duration(milliseconds: 180),
+                    curve: Curves.easeOutCubic,
+                    child: Icon(
+                      Icons.chevron_right_rounded,
+                      size: 15,
+                      color: colors.onSurfaceVariant,
+                    ),
+                  ),
+                  const SizedBox(width: 4),
+                  Expanded(
+                    child: Text(
+                      '离线设备 (${offlineDevices.length})',
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: theme.textTheme.labelSmall?.copyWith(
+                        fontSize: 11.5,
+                        color: colors.onSurfaceVariant,
+                        fontWeight: FontWeight.w500,
+                      ),
+                    ),
+                  ),
+                  Text(
+                    _offlineExpanded ? '收起' : '展开',
+                    style: theme.textTheme.labelSmall?.copyWith(
+                      fontSize: 10.5,
+                      color: colors.onSurfaceVariant.withValues(alpha: 0.72),
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ),
+        ),
+        AnimatedSize(
+          duration: const Duration(milliseconds: 180),
+          curve: Curves.easeOutCubic,
+          alignment: Alignment.topCenter,
+          child: _offlineExpanded
+              ? Padding(
+                  padding: const EdgeInsets.only(top: 4),
+                  child: ConstrainedBox(
+                    constraints: const BoxConstraints(maxHeight: 164),
+                    child: SingleChildScrollView(
+                      primary: false,
+                      child: Column(
+                        mainAxisSize: MainAxisSize.min,
+                        children: <Widget>[
+                          for (
+                            var i = 0;
+                            i < offlineDevices.length;
+                            i++
+                          ) ...<Widget>[
+                            if (i > 0) const SizedBox(height: 3),
+                            _buildPeerCapsule(
+                              device: offlineDevices[i],
+                              isLocal: false,
+                              isExecuting: false,
+                            ),
+                          ],
+                        ],
+                      ),
+                    ),
+                  ),
+                )
+              : const SizedBox.shrink(),
+        ),
+      ],
     );
   }
 
   _FiberLinkSpec _resolveFiberSpec(core_proxy.RuntimeDeviceSpaceDevice device) {
     final isExec = device.deviceId == widget.ownerDeviceId;
-    final online = isExec
-        ? (widget.bindingStatus?.ownerReachable ?? device.online)
-        : device.online;
+    final online = _isDeviceOnline(device);
     final isSwitchingTo = widget.switchingDeviceId == device.deviceId;
     final isRouteHandoff =
         isExec &&
@@ -387,9 +647,7 @@ class _DecentralizedFiberTopologyPanelState
   ) {
     final isExecuting = local.deviceId == widget.ownerDeviceId;
     final isSwitching = widget.switchingDeviceId == local.deviceId;
-    final online = isExecuting
-        ? (widget.bindingStatus?.ownerReachable ?? local.online)
-        : local.online;
+    final online = _isDeviceOnline(local);
     final canSelect = widget.canSelectDevice(local);
     final connection = _connectionLabel(local, online);
     final status = <String>[
@@ -398,9 +656,7 @@ class _DecentralizedFiberTopologyPanelState
       if (isSwitching) '正在切换',
       connection,
     ].join('，');
-    final onlineColor = colors.brightness == Brightness.dark
-        ? Colors.green.shade400
-        : Colors.green.shade700;
+    final onlineColor = _onlineColor(colors);
 
     return Semantics(
       container: true,
@@ -495,9 +751,7 @@ class _DecentralizedFiberTopologyPanelState
     final theme = Theme.of(context);
     final colors = theme.colorScheme;
     final isSwitching = widget.switchingDeviceId == device.deviceId;
-    final online = isExecuting
-        ? (widget.bindingStatus?.ownerReachable ?? device.online)
-        : device.online;
+    final online = _isDeviceOnline(device);
     final canSelect = widget.canSelectDevice(device);
     final connection = _connectionLabel(device, online);
     final status = <String>[
@@ -507,17 +761,23 @@ class _DecentralizedFiberTopologyPanelState
       connection,
     ].join('，');
 
-    final onlineColor = theme.brightness == Brightness.dark
-        ? Colors.green.shade400
-        : Colors.green.shade700;
+    final onlineColor = _onlineColor(colors);
     final isHovered = _hoveredDeviceId == device.deviceId && canSelect;
     final activeCall = _isExecutingCall(widget.processingState);
+    final isOfflineIdle = !online && !isExecuting;
+    final isBrokenExec = !online && isExecuting;
+    final isActiveExec = online && (isExecuting || isSwitching);
+    final isRelay = device.relayHops != null && device.relayHops! > 0;
 
     final String dynamicLabel;
     final Color labelColor;
+    var useMiddleEllipsis = false;
     if (!online) {
-      dynamicLabel = '${device.deviceName} · 离线';
-      labelColor = colors.error;
+      dynamicLabel = device.deviceName;
+      labelColor = isExecuting
+          ? colors.error
+          : colors.onSurfaceVariant.withValues(alpha: 0.72);
+      useMiddleEllipsis = true;
     } else if (isSwitching) {
       dynamicLabel = '交接 → ${device.deviceName}';
       labelColor = colors.primary;
@@ -533,7 +793,20 @@ class _DecentralizedFiberTopologyPanelState
     } else {
       dynamicLabel = device.deviceName;
       labelColor = colors.onSurface;
+      useMiddleEllipsis = true;
     }
+
+    final textStyle = DefaultTextStyle.of(context).style
+        .merge(theme.textTheme.bodySmall)
+        .copyWith(
+          fontSize: 12,
+          color: labelColor,
+          fontWeight: isExecuting
+              ? FontWeight.w600
+              : isOfflineIdle
+              ? FontWeight.w400
+              : FontWeight.w500,
+        );
 
     return Semantics(
       container: true,
@@ -553,22 +826,34 @@ class _DecentralizedFiberTopologyPanelState
             borderRadius: BorderRadius.circular(9),
             child: AnimatedContainer(
               duration: const Duration(milliseconds: 180),
-              constraints: const BoxConstraints(minHeight: 30),
-              padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+              constraints: BoxConstraints(minHeight: isOfflineIdle ? 28 : 30),
+              padding: EdgeInsets.symmetric(
+                horizontal: 7,
+                vertical: isOfflineIdle ? 3.5 : 4,
+              ),
               decoration: BoxDecoration(
-                color: !online
-                    ? colors.error.withValues(alpha: 0.08)
-                    : isExecuting || isSwitching
+                color: isBrokenExec
+                    ? colors.error.withValues(alpha: 0.10)
+                    : isOfflineIdle
+                    ? colors.onSurface.withValues(alpha: 0.025)
+                    : isActiveExec
                     ? colors.primary.withValues(alpha: 0.13)
+                    : isHovered
+                    ? Color.alphaBlend(
+                        colors.primary.withValues(alpha: 0.06),
+                        colors.surfaceContainer,
+                      )
                     : colors.surfaceContainer,
                 borderRadius: BorderRadius.circular(9),
                 border: Border.all(
-                  color: !online
-                      ? colors.error.withValues(alpha: 0.45)
-                      : isExecuting || isSwitching
+                  color: isBrokenExec
+                      ? colors.error.withValues(alpha: 0.48)
+                      : isOfflineIdle
+                      ? colors.outlineVariant.withValues(alpha: 0.28)
+                      : isActiveExec
                       ? colors.primary.withValues(alpha: 0.65)
                       : isHovered
-                      ? colors.primary.withValues(alpha: 0.5)
+                      ? colors.primary.withValues(alpha: 0.55)
                       : colors.outlineVariant.withValues(alpha: 0.55),
                 ),
               ),
@@ -579,22 +864,36 @@ class _DecentralizedFiberTopologyPanelState
                     height: 6,
                     decoration: BoxDecoration(
                       shape: BoxShape.circle,
-                      color: !online
+                      color: isOfflineIdle
+                          ? Colors.transparent
+                          : isBrokenExec
                           ? colors.error
-                          : isExecuting || isSwitching
+                          : isActiveExec
                           ? colors.primary
                           : onlineColor,
+                      border: isOfflineIdle
+                          ? Border.all(
+                              color: colors.onSurfaceVariant.withValues(
+                                alpha: 0.45,
+                              ),
+                              width: 1.2,
+                            )
+                          : null,
                     ),
                   ),
-                  const SizedBox(width: 6),
+                  const SizedBox(width: 5.5),
                   Icon(
                     devicePlatformIcon(device.platform),
                     size: 13.5,
-                    color: isExecuting || isSwitching
+                    color: isBrokenExec
+                        ? colors.error
+                        : isActiveExec || isHovered
                         ? colors.primary
+                        : isOfflineIdle
+                        ? colors.onSurfaceVariant.withValues(alpha: 0.52)
                         : colors.onSurfaceVariant,
                   ),
-                  const SizedBox(width: 6),
+                  const SizedBox(width: 5.5),
                   Expanded(
                     child: AnimatedSwitcher(
                       duration: const Duration(milliseconds: 200),
@@ -604,24 +903,43 @@ class _DecentralizedFiberTopologyPanelState
                           '${device.deviceId}-$dynamicLabel',
                         ),
                         alignment: AlignmentDirectional.centerStart,
-                        child: Text(
-                          dynamicLabel,
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                          style: theme.textTheme.bodySmall?.copyWith(
-                            fontSize: 12,
-                            color: labelColor,
-                            fontWeight: isExecuting
-                                ? FontWeight.w600
-                                : FontWeight.w500,
-                          ),
-                        ),
+                        child: useMiddleEllipsis
+                            ? _MiddleEllipsisText(
+                                text: dynamicLabel,
+                                style: textStyle,
+                              )
+                            : Text(
+                                dynamicLabel,
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: textStyle,
+                              ),
                       ),
                     ),
                   ),
                   if (isSwitching) ...<Widget>[
                     const SizedBox(width: 5),
                     const M3LoadingIndicator(size: 13),
+                  ] else if (isBrokenExec) ...<Widget>[
+                    const SizedBox(width: 5),
+                    Container(
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 5,
+                        vertical: 1,
+                      ),
+                      decoration: BoxDecoration(
+                        color: colors.error.withValues(alpha: 0.16),
+                        borderRadius: BorderRadius.circular(999),
+                      ),
+                      child: Text(
+                        '离线',
+                        style: theme.textTheme.labelSmall?.copyWith(
+                          fontSize: 10,
+                          color: colors.error,
+                          fontWeight: FontWeight.w600,
+                        ),
+                      ),
+                    ),
                   ] else if (isExecuting) ...<Widget>[
                     const SizedBox(width: 5),
                     Container(
@@ -650,6 +968,29 @@ class _DecentralizedFiberTopologyPanelState
                         fontSize: 10.5,
                         color: colors.primary,
                         fontWeight: FontWeight.w600,
+                      ),
+                    ),
+                  ] else if (online && isRelay) ...<Widget>[
+                    const SizedBox(width: 5),
+                    Container(
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 4.5,
+                        vertical: 1,
+                      ),
+                      decoration: BoxDecoration(
+                        color: colors.onSurface.withValues(alpha: 0.06),
+                        borderRadius: BorderRadius.circular(999),
+                      ),
+                      child: Text(
+                        '${device.relayHops}跳',
+                        style: theme.textTheme.labelSmall?.copyWith(
+                          fontSize: 9.5,
+                          color: colors.onSurfaceVariant,
+                          fontWeight: FontWeight.w500,
+                          fontFeatures: const <FontFeature>[
+                            FontFeature.tabularFigures(),
+                          ],
+                        ),
                       ),
                     ),
                   ],
@@ -728,33 +1069,47 @@ class _CurvedFiberBundlePainter extends CustomPainter {
     required this.t,
     required this.primary,
     required this.secondary,
+    required this.onlineColor,
     required this.errorColor,
     required this.idleColor,
     required this.cardSurface,
+    required this.textDirection,
   });
 
   final List<_FiberLinkSpec> links;
   final double t;
   final Color primary;
   final Color secondary;
+  final Color onlineColor;
   final Color errorColor;
   final Color idleColor;
   final Color cardSurface;
+  final TextDirection textDirection;
 
   @override
   void paint(Canvas canvas, Size size) {
     if (links.isEmpty || size.isEmpty) return;
-    final start = Offset(0, size.height * 0.5);
-    const gap = 6.0;
+    final isRtl = textDirection == TextDirection.rtl;
+    final startX = isRtl ? size.width : 0.0;
+    final endX = isRtl ? 0.0 : size.width;
+
+    const gap = 4.0;
     final totalGaps = gap * math.max(0, links.length - 1);
     final itemHeight = (size.height - totalGaps) / links.length;
+    final portSpan = links.length <= 1
+        ? 0.0
+        : math.min(12.0, (links.length - 1) * 2.5);
 
     for (var i = 0; i < links.length; i++) {
       final link = links[i];
+      final portOffset = links.length <= 1
+          ? 0.0
+          : ((i / (links.length - 1)) - 0.5) * portSpan;
+      final start = Offset(startX, size.height * 0.5 + portOffset);
       final yEnd = i * (itemHeight + gap) + itemHeight * 0.5;
-      final end = Offset(size.width, yEnd);
-      final c1 = Offset(size.width * 0.44, start.dy);
-      final c2 = Offset(size.width * 0.56, end.dy);
+      final end = Offset(endX, yEnd);
+      final c1 = Offset(start.dx + (end.dx - start.dx) * 0.45, start.dy);
+      final c2 = Offset(start.dx + (end.dx - start.dx) * 0.55, end.dy);
 
       final path = Path()
         ..moveTo(start.dx, start.dy)
@@ -762,11 +1117,11 @@ class _CurvedFiberBundlePainter extends CustomPainter {
 
       switch (link.state) {
         case FiberLinkState.broken:
-          _paintBrokenCurve(canvas, size, start, end);
+          _paintBrokenCurve(canvas, path);
         case FiberLinkState.handoff:
           _paintHandoffCurve(canvas, path, start, c1, c2, end);
         case FiberLinkState.bidirectional:
-          _paintBidirectionalCurves(canvas, size, start, end);
+          _paintBidirectionalCurves(canvas, start, end);
         case FiberLinkState.preview:
           _paintLitCurve(canvas, path, glowAlpha: 0.28, animated: true);
         case FiberLinkState.active:
@@ -775,22 +1130,26 @@ class _CurvedFiberBundlePainter extends CustomPainter {
           canvas.drawPath(
             path,
             Paint()
-              ..color = idleColor
+              ..color = Color.lerp(idleColor, onlineColor, 0.55)!
+                  .withValues(alpha: 0.44)
               ..style = PaintingStyle.stroke
-              ..strokeWidth = 1.6
+              ..strokeWidth = 1.45
               ..strokeCap = StrokeCap.round,
           );
       }
 
       if (link.hasRelay && link.state != FiberLinkState.broken) {
-        final metric = path.computeMetrics().first;
-        final tangent = metric.getTangentForOffset(metric.length * 0.5);
-        if (tangent != null) {
-          _paintRelayDiamond(
-            canvas,
-            tangent.position,
-            lit: link.state != FiberLinkState.idle,
-          );
+        final metrics = path.computeMetrics().toList(growable: false);
+        if (metrics.isNotEmpty) {
+          final metric = metrics.first;
+          final tangent = metric.getTangentForOffset(metric.length * 0.5);
+          if (tangent != null) {
+            _paintRelayDiamond(
+              canvas,
+              tangent.position,
+              lit: link.state != FiberLinkState.idle,
+            );
+          }
         }
       }
     }
@@ -807,13 +1166,13 @@ class _CurvedFiberBundlePainter extends CustomPainter {
       Paint()
         ..color = primary.withValues(alpha: glowAlpha)
         ..style = PaintingStyle.stroke
-        ..strokeWidth = 4.2
+        ..strokeWidth = 4.0
         ..strokeCap = StrokeCap.round,
     );
     canvas.drawPath(
       path,
       Paint()
-        ..color = primary.withValues(alpha: 0.85)
+        ..color = primary.withValues(alpha: 0.88)
         ..style = PaintingStyle.stroke
         ..strokeWidth = 1.6
         ..strokeCap = StrokeCap.round,
@@ -837,10 +1196,11 @@ class _CurvedFiberBundlePainter extends CustomPainter {
     Offset c2,
     Offset end,
   ) {
+    final altC1x = start.dx + (c1.dx - start.dx) * 0.85;
     final altPath = Path()
       ..moveTo(start.dx, start.dy)
       ..cubicTo(
-        c1.dx * 0.85,
+        altC1x,
         start.dy + 10,
         c2.dx,
         end.dy - 10,
@@ -890,27 +1250,28 @@ class _CurvedFiberBundlePainter extends CustomPainter {
 
   void _paintBidirectionalCurves(
     Canvas canvas,
-    Size size,
     Offset start,
     Offset end,
   ) {
+    final x1 = start.dx + (end.dx - start.dx) * 0.40;
+    final x2 = start.dx + (end.dx - start.dx) * 0.60;
     final upper = Path()
       ..moveTo(start.dx, start.dy - 2)
       ..cubicTo(
-        size.width * 0.40,
-        start.dy - 14,
-        size.width * 0.60,
-        end.dy - 14,
+        x1,
+        start.dy - 12,
+        x2,
+        end.dy - 12,
         end.dx,
         end.dy - 2,
       );
     final lower = Path()
       ..moveTo(end.dx, end.dy + 2)
       ..cubicTo(
-        size.width * 0.60,
-        end.dy + 14,
-        size.width * 0.40,
-        start.dy + 14,
+        x2,
+        end.dy + 12,
+        x1,
+        start.dy + 12,
         start.dx,
         start.dy + 2,
       );
@@ -938,40 +1299,56 @@ class _CurvedFiberBundlePainter extends CustomPainter {
     }
   }
 
-  void _paintBrokenCurve(Canvas canvas, Size size, Offset start, Offset end) {
-    final mid = Offset.lerp(start, end, 0.5)!;
-    final left = Path()
-      ..moveTo(start.dx, start.dy)
-      ..quadraticBezierTo(
-        size.width * 0.24,
-        start.dy + 6,
-        mid.dx - 7,
-        mid.dy + 5,
-      );
-    final right = Path()
-      ..moveTo(mid.dx + 7, mid.dy - 5)
-      ..quadraticBezierTo(size.width * 0.76, end.dy - 6, end.dx, end.dy);
+  void _paintBrokenCurve(Canvas canvas, Path path) {
+    final metrics = path.computeMetrics().toList(growable: false);
+    if (metrics.isEmpty || metrics.first.length <= 0) return;
+    final metric = metrics.first;
+    final total = metric.length;
     final errPaint = Paint()
-      ..color = errorColor.withValues(alpha: 0.85)
+      ..color = errorColor.withValues(alpha: 0.72)
       ..style = PaintingStyle.stroke
-      ..strokeWidth = 1.7
+      ..strokeWidth = 1.4
       ..strokeCap = StrokeCap.round;
-    canvas.drawPath(left, errPaint);
-    canvas.drawPath(right, errPaint);
-    canvas.drawLine(
-      mid + const Offset(-3.5, -3.5),
-      mid + const Offset(3.5, 3.5),
-      errPaint,
-    );
-    canvas.drawLine(
-      mid + const Offset(3.5, -3.5),
-      mid + const Offset(-3.5, 3.5),
-      errPaint,
-    );
+
+    final breakStart = total * 0.40;
+    final breakEnd = total * 0.60;
+    const dashLen = 4.0;
+    const dashGap = 3.2;
+
+    void drawDashedRange(double from, double to) {
+      for (var d = from; d < to; d += dashLen + dashGap) {
+        final segEnd = math.min(d + dashLen, to);
+        if (segEnd > d) {
+          canvas.drawPath(metric.extractPath(d, segEnd), errPaint);
+        }
+      }
+    }
+
+    drawDashedRange(0, breakStart);
+    drawDashedRange(breakEnd, total);
+
+    final tangent = metric.getTangentForOffset(total * 0.5);
+    if (tangent != null && tangent.vector.distance > 0) {
+      final unit = tangent.vector / tangent.vector.distance;
+      final normal = Offset(-unit.dy, unit.dx);
+      final tickPaint = Paint()
+        ..color = errorColor.withValues(alpha: 0.85)
+        ..style = PaintingStyle.stroke
+        ..strokeWidth = 1.4
+        ..strokeCap = StrokeCap.round;
+      for (final sign in const <double>[-1.0, 1.0]) {
+        final anchor = tangent.position + unit * (sign * 1.9);
+        canvas.drawLine(
+          anchor - normal * 2.8,
+          anchor + normal * 2.8,
+          tickPaint,
+        );
+      }
+    }
   }
 
   void _paintRelayDiamond(Canvas canvas, Offset center, {required bool lit}) {
-    const r = 4.2;
+    const r = 4.0;
     final diamond = Path()
       ..moveTo(center.dx, center.dy - r)
       ..lineTo(center.dx + r, center.dy)
@@ -979,14 +1356,17 @@ class _CurvedFiberBundlePainter extends CustomPainter {
       ..lineTo(center.dx - r, center.dy)
       ..close();
     canvas.drawPath(diamond, Paint()..color = cardSurface);
+    final strokeColor = lit
+        ? primary
+        : Color.lerp(idleColor, onlineColor, 0.55)!.withValues(alpha: 0.75);
     canvas.drawPath(
       diamond,
       Paint()
-        ..color = lit ? primary : idleColor
+        ..color = strokeColor
         ..style = PaintingStyle.stroke
         ..strokeWidth = 1.3,
     );
-    canvas.drawCircle(center, 1.4, Paint()..color = lit ? primary : idleColor);
+    canvas.drawCircle(center, 1.3, Paint()..color = strokeColor);
   }
 
   @override
@@ -994,5 +1374,304 @@ class _CurvedFiberBundlePainter extends CustomPainter {
       oldDelegate.t != t ||
       !listEquals(oldDelegate.links, links) ||
       oldDelegate.primary != primary ||
-      oldDelegate.secondary != secondary;
+      oldDelegate.secondary != secondary ||
+      oldDelegate.onlineColor != onlineColor ||
+      oldDelegate.errorColor != errorColor ||
+      oldDelegate.idleColor != idleColor ||
+      oldDelegate.cardSurface != cardSurface ||
+      oldDelegate.textDirection != textDirection;
+}
+
+class _OnlineSummaryPill extends StatelessWidget {
+  const _OnlineSummaryPill({
+    required this.onlineCount,
+    required this.totalCount,
+    required this.onlineColor,
+  });
+
+  final int onlineCount;
+  final int totalCount;
+  final Color onlineColor;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final colors = theme.colorScheme;
+    final hasOnline = onlineCount > 0;
+    return Tooltip(
+      message: '当前 $onlineCount / $totalCount 台设备在线',
+      child: Container(
+        padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 1.5),
+        decoration: BoxDecoration(
+          color: hasOnline
+              ? onlineColor.withValues(alpha: 0.12)
+              : colors.onSurface.withValues(alpha: 0.06),
+          borderRadius: BorderRadius.circular(999),
+        ),
+        child: Row(
+          mainAxisSize: MainAxisSize.min,
+          children: <Widget>[
+            Container(
+              width: 5,
+              height: 5,
+              decoration: BoxDecoration(
+                shape: BoxShape.circle,
+                color: hasOnline
+                    ? onlineColor
+                    : colors.onSurfaceVariant.withValues(alpha: 0.55),
+              ),
+            ),
+            const SizedBox(width: 4),
+            Text(
+              '$onlineCount/$totalCount',
+              style: theme.textTheme.labelSmall?.copyWith(
+                fontSize: 10,
+                fontWeight: FontWeight.w600,
+                color: hasOnline ? onlineColor : colors.onSurfaceVariant,
+                fontFeatures: const <FontFeature>[FontFeature.tabularFigures()],
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+class _IdleStubPainter extends CustomPainter {
+  const _IdleStubPainter({required this.color, required this.textDirection});
+
+  final Color color;
+  final TextDirection textDirection;
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    if (size.isEmpty) return;
+    final y = size.height * 0.5;
+    final isRtl = textDirection == TextDirection.rtl;
+    final startX = isRtl ? size.width : 0.0;
+    final endX = isRtl ? 0.0 : size.width;
+    final dir = isRtl ? -1.0 : 1.0;
+    final paint = Paint()
+      ..color = color
+      ..style = PaintingStyle.stroke
+      ..strokeWidth = 1.4
+      ..strokeCap = StrokeCap.round;
+    var x = startX;
+    while ((isRtl && x > endX) || (!isRtl && x < endX)) {
+      final next = x + dir * 3.5;
+      final clamped = isRtl ? math.max(next, endX) : math.min(next, endX);
+      canvas.drawLine(Offset(x, y), Offset(clamped, y), paint);
+      x += dir * 6.5;
+    }
+  }
+
+  @override
+  bool shouldRepaint(covariant _IdleStubPainter oldDelegate) =>
+      oldDelegate.color != color || oldDelegate.textDirection != textDirection;
+}
+
+/// Renders single-line text using middle ellipsis when it overflows its width,
+/// keeping both identifying prefixes and distinguishing suffixes visible.
+class _MiddleEllipsisText extends LeafRenderObjectWidget {
+  const _MiddleEllipsisText({required this.text, required this.style});
+
+  final String text;
+  final TextStyle style;
+
+  @override
+  RenderObject createRenderObject(BuildContext context) {
+    return _RenderMiddleEllipsisText(
+      text: text,
+      style: style,
+      textDirection: Directionality.of(context),
+      textScaler: MediaQuery.textScalerOf(context),
+    );
+  }
+
+  @override
+  void updateRenderObject(
+    BuildContext context,
+    covariant _RenderMiddleEllipsisText renderObject,
+  ) {
+    renderObject
+      ..text = text
+      ..style = style
+      ..textDirection = Directionality.of(context)
+      ..textScaler = MediaQuery.textScalerOf(context);
+  }
+}
+
+class _RenderMiddleEllipsisText extends RenderBox {
+  _RenderMiddleEllipsisText({
+    required String text,
+    required TextStyle style,
+    required TextDirection textDirection,
+    required TextScaler textScaler,
+  }) : _text = text,
+       _style = style,
+       _textDirection = textDirection,
+       _textScaler = textScaler,
+       _painter = TextPainter(
+         textDirection: textDirection,
+         textScaler: textScaler,
+         maxLines: 1,
+       );
+
+  String _text;
+  TextStyle _style;
+  TextDirection _textDirection;
+  TextScaler _textScaler;
+  final TextPainter _painter;
+
+  set text(String value) {
+    if (_text == value) return;
+    _text = value;
+    markNeedsLayout();
+    markNeedsPaint();
+    markNeedsSemanticsUpdate();
+  }
+
+  set style(TextStyle value) {
+    if (_style == value) return;
+    _style = value;
+    markNeedsLayout();
+    markNeedsPaint();
+  }
+
+  set textDirection(TextDirection value) {
+    if (_textDirection == value) return;
+    _textDirection = value;
+    _painter.textDirection = value;
+    markNeedsLayout();
+    markNeedsPaint();
+    markNeedsSemanticsUpdate();
+  }
+
+  set textScaler(TextScaler value) {
+    if (_textScaler == value) return;
+    _textScaler = value;
+    _painter.textScaler = value;
+    markNeedsLayout();
+    markNeedsPaint();
+  }
+
+  @override
+  void dispose() {
+    _painter.dispose();
+    super.dispose();
+  }
+
+  void _layoutFullText() {
+    _painter
+      ..text = TextSpan(text: _text, style: _style)
+      ..ellipsis = null
+      ..layout();
+  }
+
+  @override
+  double computeMinIntrinsicWidth(double height) => 0;
+
+  @override
+  double computeMaxIntrinsicWidth(double height) {
+    _layoutFullText();
+    return _painter.width;
+  }
+
+  @override
+  double computeMinIntrinsicHeight(double width) {
+    _layoutFullText();
+    return _painter.height;
+  }
+
+  @override
+  double computeMaxIntrinsicHeight(double width) =>
+      computeMinIntrinsicHeight(width);
+
+  @override
+  Size computeDryLayout(BoxConstraints constraints) {
+    _layoutFullText();
+    final width = constraints.hasBoundedWidth
+        ? math.min(_painter.width, constraints.maxWidth)
+        : _painter.width;
+    return constraints.constrain(Size(width, _painter.height));
+  }
+
+  @override
+  void performLayout() {
+    _layoutFullText();
+    final maxWidth = constraints.maxWidth;
+    if (!maxWidth.isFinite || _painter.width <= maxWidth) {
+      size = constraints.constrain(Size(_painter.width, _painter.height));
+      return;
+    }
+
+    if (maxWidth <= 0) {
+      size = constraints.constrain(Size(0, _painter.height));
+      return;
+    }
+
+    final runes = _text.runes.toList(growable: false);
+    if (runes.length <= 4) {
+      _painter
+        ..text = TextSpan(text: _text, style: _style)
+        ..ellipsis = '…'
+        ..layout(maxWidth: maxWidth);
+      size = constraints.constrain(Size(_painter.width, _painter.height));
+      return;
+    }
+
+    var low = 2;
+    var high = runes.length - 1;
+    String? bestText;
+    while (low <= high) {
+      final mid = (low + high) >> 1;
+      var prefixCount = math.max(1, (mid * 0.56).ceil());
+      var suffixCount = mid - prefixCount;
+      if (suffixCount <= 0 && prefixCount > 1) {
+        prefixCount -= 1;
+        suffixCount = 1;
+      }
+      final candidate =
+          '${String.fromCharCodes(runes.sublist(0, prefixCount))}…'
+          '${String.fromCharCodes(runes.sublist(runes.length - suffixCount))}';
+      _painter
+        ..text = TextSpan(text: candidate, style: _style)
+        ..ellipsis = null
+        ..layout();
+      if (_painter.width <= maxWidth) {
+        bestText = candidate;
+        low = mid + 1;
+      } else {
+        high = mid - 1;
+      }
+    }
+
+    if (bestText != null) {
+      _painter
+        ..text = TextSpan(text: bestText, style: _style)
+        ..ellipsis = null
+        ..layout(maxWidth: maxWidth);
+    } else {
+      _painter
+        ..text = TextSpan(text: _text, style: _style)
+        ..ellipsis = '…'
+        ..layout(maxWidth: maxWidth);
+    }
+    size = constraints.constrain(Size(_painter.width, _painter.height));
+  }
+
+  @override
+  void paint(PaintingContext context, Offset offset) {
+    if (_text.isEmpty || size.isEmpty) return;
+    _painter.paint(context.canvas, offset);
+  }
+
+  @override
+  void describeSemanticsConfiguration(SemanticsConfiguration config) {
+    super.describeSemanticsConfiguration(config);
+    config
+      ..label = _text
+      ..textDirection = _textDirection;
+  }
 }
