@@ -1445,6 +1445,38 @@ impl ModelConfigManager {
         .map_err(|error| error.to_string())
     }
 
+    fn parseProviderBackup(jsonContent: &str) -> Result<Vec<ProviderProfile>, String> {
+        let records = serde_json::from_str::<Vec<serde_json::Value>>(jsonContent)
+            .map_err(|error| format!("模型配置备份 JSON 格式错误：{error}"))?;
+        let mut providers = Vec::with_capacity(records.len());
+        for (index, mut record) in records.into_iter().enumerate() {
+            if let Some(fields) = record.as_object_mut() {
+                for field in ["providerTypeId", "providerType"] {
+                    let removed = fields
+                        .get(field)
+                        .and_then(|value| value.as_str())
+                        .map(|value| {
+                            Self::REMOVED_PROVIDER_TYPE_IDS
+                                .iter()
+                                .any(|removed| value.trim().eq_ignore_ascii_case(removed))
+                        })
+                        .unwrap_or(false);
+                    if removed {
+                        fields.insert(
+                            field.to_string(),
+                            serde_json::json!(ApiProviderType::OTHER.name()),
+                        );
+                    }
+                }
+            }
+            let provider = serde_json::from_value::<ProviderProfile>(record).map_err(|error| {
+                format!("模型配置备份中的第 {} 项无法解析：{error}", index + 1)
+            })?;
+            providers.push(provider);
+        }
+        Ok(providers)
+    }
+
     /// Imports provider profiles, assigning numeric name suffixes to resolve display-name collisions.
     pub fn importAllProvidersFromBackupContent(
         &self,
@@ -1453,8 +1485,7 @@ impl ModelConfigManager {
         if jsonContent.trim().is_empty() {
             return Err("模型配置备份内容不能为空".to_string());
         }
-        let mut providers = serde_json::from_str::<Vec<ProviderProfile>>(jsonContent)
-            .map_err(|error| format!("模型配置备份 JSON 格式错误：{error}"))?;
+        let mut providers = Self::parseProviderBackup(jsonContent)?;
         if providers.is_empty() {
             return Err("模型配置备份不包含任何配置".to_string());
         }
@@ -3004,6 +3035,34 @@ mod tests {
         let exported = exported.iter().find(|provider| provider.id == "restored_provider").unwrap();
         assert_eq!(exported.models[0].summary, restored.models[0].summary);
 
+        let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn import_all_providers_normalizes_removed_provider_type() {
+        let root = unique_test_root("import_all_providers_normalizes_removed_provider_type");
+        setup_test_runtime(root.clone());
+        let manager = ModelConfigManager::default();
+        let mut provider = manager
+            .getProviderProfile(ModelConfigManager::DEFAULT_PROVIDER_ID)
+            .expect("default provider");
+        provider.id = "legacy_iflow".to_string();
+        provider.name = "Legacy iFlow".to_string();
+        let mut backup = serde_json::to_value(vec![provider]).expect("serialize backup");
+        backup[0]["providerTypeId"] = serde_json::json!("IFLOW");
+        backup[0]["providerType"] = serde_json::json!("IFLOW");
+        let result = manager
+            .importAllProvidersFromBackupContent(&backup.to_string())
+            .expect("import backup with removed provider type");
+        assert_eq!(result.new, 1);
+        assert_eq!(result.total, 1);
+        assert_eq!(
+            manager
+                .getProviderProfile("legacy_iflow")
+                .expect("imported provider")
+                .providerTypeId,
+            ApiProviderType::OTHER.name()
+        );
         let _ = fs::remove_dir_all(root);
     }
 
