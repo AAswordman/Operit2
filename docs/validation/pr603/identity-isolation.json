@@ -1,0 +1,7 @@
+{
+  "hostedIdentities": 2,
+  "concurrentAdmissions": 8,
+  "chatStoresIsolated": true,
+  "unsafeIdentityRejected": true,
+  "existingOwnerRejected": true
+}
