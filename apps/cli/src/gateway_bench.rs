@@ -155,6 +155,32 @@ async fn raw_request(
     serde_json::from_str(line.trim()).map_err(|error| format!("bench response parse: {error}"))
 }
 
+/// Writes one prebuilt newline-framed request over a fresh connection and
+/// reads one response line, without re-encoding the request per sample.
+async fn raw_send_line(socket: &Path, request: &str) -> Result<(), String> {
+    let mut stream = UnixStream::connect(socket)
+        .await
+        .map_err(|error| format!("bench connect failed: {error}"))?;
+    stream
+        .write_all(request.as_bytes())
+        .await
+        .map_err(|error| format!("bench write failed: {error}"))?;
+    stream
+        .flush()
+        .await
+        .map_err(|error| format!("bench flush failed: {error}"))?;
+    let mut reader = BufReader::new(stream);
+    let mut line = String::new();
+    let read = tokio::time::timeout(Duration::from_secs(30), reader.read_line(&mut line))
+        .await
+        .map_err(|_| "bench response timed out".to_string())?
+        .map_err(|error| format!("bench read failed: {error}"))?;
+    if read == 0 {
+        return Err("bench connection closed without a response".to_string());
+    }
+    Ok(())
+}
+
 /// Reads one newline-framed JSON response from an open stream connection.
 async fn raw_read_frame<R>(reader: &mut BufReader<R>) -> Option<serde_json::Value>
 where
@@ -344,8 +370,13 @@ async fn measure_push_latency(
         "chatHistoriesFlow",
         CoreValue::emptyMap(),
     );
-    let open_request =
-        serde_json::json!({ "op": "proxy-watch-open", "payload": watch }).to_string() + "\n";
+    let open_request = serde_json::json!({
+        "op": "proxy-watch-open",
+        "identityId": gateway.identity_id,
+        "payload": watch,
+    })
+    .to_string()
+        + "\n";
     if stream.write_all(open_request.as_bytes()).await.is_err() {
         println!("push latency skipped: open write failed");
         return;
@@ -493,6 +524,43 @@ async fn gateway_roundtrip_latency_bench() {
 
     // 7: watch push latency - mutate chat state and time the pushed event.
     measure_push_latency(&gateway, &mut proxy).await;
+
+    // 8: sustained sequential proxy-calls in batches — per-batch percentiles
+    // must stay flat, proving O(n) total with no per-call degradation over time.
+    println!("sustained proxy-calls, 5 batches of 1000:");
+    for batch in 0..5 {
+        let mut samples = Vec::with_capacity(1000);
+        for _ in 0..1000 {
+            let started = Instant::now();
+            let _ = proxy
+                .permissions_tool_permission_system()
+                .getAiPermissionMode()
+                .await;
+            samples.push(started.elapsed());
+        }
+        print_stats(&format!("  batch {} / 5", batch + 1), samples);
+    }
+
+    // 9: payload scaling — one prebuilt request per size, fresh connection per
+    // sample; RTT must grow linearly with frame size (transport O(n)).
+    for size in [1_024usize, 16_384, 131_072, 524_288] {
+        let request = serde_json::json!({
+            "op": "ping",
+            "argv": Vec::<String>::new(),
+            "identityId": gateway.identity_id,
+            "payload": serde_json::Value::String("x".repeat(size)),
+        })
+        .to_string()
+            + "\n";
+        let samples = measure(60, || {
+            raw_send_line(&gateway.control_socket, &request)
+        })
+        .await;
+        print_stats(
+            &format!("ping RTT, frame ≈ {} KiB", request.len() / 1024),
+            samples,
+        );
+    }
 
     gateway.shutdown().await;
 }
