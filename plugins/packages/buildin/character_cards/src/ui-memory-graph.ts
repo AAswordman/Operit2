@@ -5,6 +5,8 @@ export interface MemoryGraphDisplay { data: { graph: MemoryGraph; items: { uuid:
 
 /** Hosts only the graph canvas; all persistence, forms and navigation stay in DSL. */
 export function renderMemoryGraph(ctx: ComposeDslContext, key: string, display: MemoryGraphDisplay, select: (kind: "memory" | "edge", id: string) => void, fail: (error: string) => void): ComposeNode {
+  const [locale] = ctx.useState("locale", "zh");
+  const en = locale.startsWith("en");
   const controller = ctx.createWebViewController(key + ":controller");
   const [path, setPath] = ctx.useState(key + ":path", "");
   // The canvas needs identities and geometry, never complete memory bodies.
@@ -50,7 +52,7 @@ export function renderMemoryGraph(ctx: ComposeDslContext, key: string, display: 
   }
   return ctx.UI.Box({ key: "memory-graph-display", fillMaxSize: true }, [
 
-    ctx.UI.Box({ key: "memory-graph-loader", fillMaxSize: true, onLoad: initialize }, path === "" ? ctx.UI.Text({ text: "正在加载记忆图谱…" }) : ctx.UI.WebView({ key, controller, fillMaxSize: true, url: origin, javaScriptEnabled: true, domStorageEnabled: false, supportZoom: false,
+    ctx.UI.Box({ key: "memory-graph-loader", fillMaxSize: true, onLoad: initialize }, path === "" ? ctx.UI.Text({ text: en ? "Loading memory graph…" : "正在加载记忆图谱…" }) : ctx.UI.WebView({ key, controller, fillMaxSize: true, url: origin, javaScriptEnabled: true, domStorageEnabled: false, supportZoom: false,
       /** Allows only the offline graph document to navigate this view. */
       onShouldOverrideUrlLoading: request => ({ action: request.url === origin ? "allow" : "cancel" }),
       /** Serves a single local resource and blocks all other requests. */
@@ -59,7 +61,7 @@ export function renderMemoryGraph(ctx: ComposeDslContext, key: string, display: 
       onLifecycleEvent: event => { if (event.type === "Disposed") ready.current = false; },
     })),
     ctx.UI.Box({ modifier: ctx.Modifier.align("bottomStart"), padding: 12 }, ctx.UI.Surface({ shape: { cornerRadius: 12 }, color: ctx.MaterialTheme.colorScheme.surfaceContainerHigh }, ctx.UI.Row({}, [
-      ...([ ["in", "放大", "Add"], ["out", "缩小", "Remove"], ["fit", "适应画布", "FitScreen"] ] as const).map(([command, label, icon]) => ctx.UI.IconButton({ key: "graph-" + command, tooltip: label, width: 36, height: 36, icon, onClick: () => camera(command) })),
+      ...([ ["in", en ? "Zoom in" : "放大", "Add"], ["out", en ? "Zoom out" : "缩小", "Remove"], ["fit", en ? "Fit to canvas" : "适应画布", "FitScreen"] ] as const).map(([command, label, icon]) => ctx.UI.IconButton({ key: "graph-" + command, tooltip: label, width: 36, height: 36, icon, onClick: () => camera(command) })),
     ]))),
   ]);
 }

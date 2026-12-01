@@ -46,6 +46,10 @@ export function uiDate(value: string, end: boolean): number | null {
 /** Builds shared Material controls with wrapping actions and bounded lazy bodies. */
 export function nativeUi(ctx: ComposeDslContext, enabled = true) {
   const colors = ctx.MaterialTheme.colorScheme;
+  const [locale] = ctx.useState("locale", "zh");
+  const en = locale.startsWith("en");
+  /** Resolves the current-selection capsule text once so badge detection matches its rendered label. */
+  const activeLabel = en ? "In use" : "当前使用";
   const [size, setSize] = ctx.useState("character-ui-size", { width: 0, height: 0 });
   const measure = ctx.Modifier.onSizeChanged(value => { if (value.width !== size.width || value.height !== size.height) setSize(value); });
   /** Creates readable text in the current Material palette. */
@@ -85,9 +89,10 @@ export function nativeUi(ctx: ComposeDslContext, enabled = true) {
   }
   /** Gives metadata and current-selection badges matching dimensions and padding. */
   function badge(label: string): ComposeNode {
-    const active = label === "当前使用", shape = { cornerRadius: 6 };
+    // Callers pass the stable Chinese capsule token; only the visible text resolves the locale.
+    const active = label === "当前使用", caption = active ? activeLabel : label, shape = { cornerRadius: 6 };
     const modifier = ctx.Modifier.clip(shape).background((active ? colors.primary : colors.onSurfaceVariant).copy({ alpha: 0.08 }));
-    return ctx.UI.Box({ height: 20, paddingHorizontal: 7, contentAlignment: "center", modifier: active ? modifier.border(1, colors.primary.copy({ alpha: 0.32 }), shape) : modifier }, ctx.UI.Text({ text: label, fontSize: 11, fontWeight: active ? "600" : "400", color: active ? colors.primary : colors.onSurfaceVariant, maxLines: 1 }));
+    return ctx.UI.Box({ height: 20, paddingHorizontal: 7, contentAlignment: "center", modifier: active ? modifier.border(1, colors.primary.copy({ alpha: 0.32 }), shape) : modifier }, ctx.UI.Text({ text: caption, fontSize: 11, fontWeight: active ? "600" : "400", color: active ? colors.primary : colors.onSurfaceVariant, maxLines: 1 }));
   }
   /** Marks the current selection with the same compact badge used in metadata rows. */
   function activePill(): ComposeNode { return badge("当前使用"); }
@@ -137,7 +142,7 @@ export function nativeUi(ctx: ComposeDslContext, enabled = true) {
     const width = Math.max(0, Math.min(variant === "compact" ? 500 : variant === "graph" ? 1400 : 760, size.width - margin));
     const height = Math.max(0, Math.min(desiredHeight ?? (variant === "compact" ? 240 : variant === "normal" ? 620 : variant === "large" ? 820 : size.height), size.height - margin));
     return ctx.UI.Dialog({ key, onLoad, closeOnDismissRequest: false, onDismissRequest: () => { if (enabled) close(); }, containerColor: colors.surface.copy({ alpha: 0 }), properties: { fullscreen: true, usePlatformDefaultWidth: false, dismissOnClickOutside: false } }, ctx.UI.Surface({ width, height, color: variant === "graph" ? colors.surface : colors.surfaceContainerHigh, shape: { cornerRadius: phone && variant === "graph" ? 0 : phone ? 20 : 24 } }, ctx.UI.Column({ fillMaxSize: true }, [
-      header ?? ctx.UI.Row({ fillMaxWidth: true, paddingStart: phone ? 18 : 22, paddingTop: phone ? 16 : 18, paddingEnd: 12, paddingBottom: 10, verticalAlignment: "center" }, [ctx.UI.Text({ text: title, fontSize: phone ? 18 : 20, fontWeight: "700", weight: 1 }), iconButton(key + "-close", "关闭", "Close", close)]),
+      header ?? ctx.UI.Row({ fillMaxWidth: true, paddingStart: phone ? 18 : 22, paddingTop: phone ? 16 : 18, paddingEnd: 12, paddingBottom: 10, verticalAlignment: "center" }, [ctx.UI.Text({ text: title, fontSize: phone ? 18 : 20, fontWeight: "700", weight: 1 }), iconButton(key + "-close", en ? "Close" : "关闭", "Close", close)]),
       ...(enabled ? [] : [ctx.UI.LinearProgressIndicator({ fillMaxWidth: true })]),
       ctx.UI.Box({ weight: 1, fillMaxWidth: true }, body),
       ...(footer.length === 0 ? [] : [ctx.UI.FlowRow({ fillMaxWidth: true, paddingHorizontal: 18, paddingTop: 12, paddingBottom: 18, horizontalArrangement: "end", spacing: 8, runSpacing: 8 }, footer)]),

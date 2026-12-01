@@ -1,6 +1,6 @@
 import type { ActivePrompt } from "./model";
 import type { PresentationCancel, PresentationComplete, SelectScreen } from "./presentation";
-import { createUiScreenSession, chatIdentity, type UiPresentation, type UiScreenSession, callMainDomain, encodeSelection } from "./ui-contributions";
+import { createUiScreenSession, chatIdentity, type UiPresentation, type UiScreenSession, callMainDomain, encodeSelection, isEnglishUi } from "./ui-contributions";
 import { resolveChatSelection } from "./chat-bindings";
 import type { ToolPkg as ToolPkgTypes } from "../../../../types/toolpkg";
 import type { ComposeDslContext, ComposeNode } from "../../../../types/compose-dsl";
@@ -50,7 +50,7 @@ export async function readSelectorData(input: SelectorInput): Promise<SelectorDa
   }
   selected = resolveChatSelection(selected, cards, groups);
   const options: SelectorOption[] = [];
-  if (input.kind === "card" || input.kind === "all") options.push({ key: "model:chat", token: "model:chat", kind: "model", id: "chat", title: "仅使用模型", description: "不使用角色卡提示词和角色记忆", selection: { Model: { id: "chat" } }, avatar: { type: "model" } });
+  if (input.kind === "card" || input.kind === "all") options.push({ key: "model:chat", token: "model:chat", kind: "model", id: "chat", title: isEnglishUi() ? "Model only" : "仅使用模型", description: isEnglishUi() ? "Uses no character prompt or character memory" : "不使用角色卡提示词和角色记忆", selection: { Model: { id: "chat" } }, avatar: { type: "model" } });
   if (input.kind === "card" || input.kind === "all") {
     for (const card of cards) {
       let avatar: SelectorOption["avatar"];
@@ -155,6 +155,8 @@ export function selectorAvatar(ctx: ComposeDslContext, option: SelectorOption): 
 
 /** Reproduces the compact original avatar/name/description/current-check row and disables every row while switching. */
 export function selectorRow(ctx: ComposeDslContext, option: SelectorOption, state: SelectorState, controller: SelectorController): ComposeNode {
+  const [locale] = ctx.useState("locale", "zh");
+  const en = locale.startsWith("en");
   if (state.data === null) throw new Error("A selector row requires its actual loaded catalog");
   const active = option.token === state.data.selected, switching = state.switchingKey === option.key;
   const enabled = state.switchingKey === null && !state.finished, colors = ctx.MaterialTheme.colorScheme;
@@ -169,7 +171,7 @@ export function selectorRow(ctx: ComposeDslContext, option: SelectorOption, stat
     ]),
     ctx.UI.Box({ width: 20, height: 20, contentAlignment: "center" }, switching
       ? ctx.UI.CircularProgressIndicator({ width: 16, height: 16, strokeWidth: 2 })
-      : ctx.UI.Icon({ name: active ? "Check" : "CircleOutlined", size: active ? 18 : 16, tint: active ? colors.primary : colors.onSurfaceVariant.copy({ alpha: 0.45 }), contentDescription: active ? "当前选中" : "未选中" })),
+      : ctx.UI.Icon({ name: active ? "Check" : "CircleOutlined", size: active ? 18 : 16, tint: active ? colors.primary : colors.onSurfaceVariant.copy({ alpha: 0.45 }), contentDescription: active ? (en ? "Selected" : "当前选中") : (en ? "Not selected" : "未选中") })),
   ];
   if (!enabled) return ctx.UI.Row(props, contents);
   return ctx.UI.Row({ ...props,
@@ -180,20 +182,22 @@ export function selectorRow(ctx: ComposeDslContext, option: SelectorOption, stat
 
 /** Reproduces the original fixed-height, width-bounded popup while keeping loading, errors and close inside this modal. */
 export function selectorView(ctx: ComposeDslContext, input: SelectorInput, state: SelectorState, controller: SelectorController): ComposeNode {
-  const title = input.kind === "card" ? "切换角色卡" : input.kind === "group" ? "切换群组" : "切换角色卡或群组";
+  const [locale] = ctx.useState("locale", "zh");
+  const en = locale.startsWith("en");
+  const title = input.kind === "card" ? (en ? "Switch character card" : "切换角色卡") : input.kind === "group" ? (en ? "Switch group" : "切换群组") : (en ? "Switch character card or group" : "切换角色卡或群组");
   const colors = ctx.MaterialTheme.colorScheme;
   const header = ctx.UI.Row({ fillMaxWidth: true, paddingStart: 16, paddingTop: 8, paddingEnd: 8, paddingBottom: 4, verticalAlignment: "center" }, [
     ctx.UI.Text({ text: title, style: "titleSmall", fontWeight: "700", weight: 1 }),
-    ...(state.data === null ? [] : [ctx.UI.Text({ text: state.data.options.length + " 个", style: "labelSmall", color: colors.onSurfaceVariant }), ctx.UI.Spacer({ width: 2 })]),
+    ...(state.data === null ? [] : [ctx.UI.Text({ text: en ? state.data.options.length + " items" : state.data.options.length + " 个", style: "labelSmall", color: colors.onSurfaceVariant }), ctx.UI.Spacer({ width: 2 })]),
     ctx.UI.IconButton({ key: "selector-close", enabled: state.switchingKey === null && !state.finished, width: 32, height: 32,
       /** Emits the explicit cancellation discriminator, not a route pop that bypasses the plugin session. */
       onClick: () => selectorResultJson(controller.cancel()),
-    }, ctx.UI.Icon({ name: "Close", size: 18, contentDescription: "关闭" })),
+    }, ctx.UI.Icon({ name: "Close", size: 18, contentDescription: en ? "Close" : "关闭" })),
   ]);
   let body: ComposeNode;
   if (state.loading) body = ctx.UI.Box({ weight: 1, fillMaxWidth: true, contentAlignment: "center" }, ctx.UI.CircularProgressIndicator({ width: 20, height: 20, strokeWidth: 2 }));
   else if (state.data === null) body = ctx.UI.Text({ key: "selector-load-error", text: state.error, color: colors.error, paddingHorizontal: 16, paddingVertical: 18, weight: 1 });
-  else if (state.data.options.length === 0) body = ctx.UI.Text({ text: input.kind === "group" ? "暂无群组" : "暂无角色卡", style: "bodySmall", color: colors.onSurfaceVariant, paddingStart: 16, paddingTop: 18, paddingEnd: 16, paddingBottom: 20, weight: 1 });
+  else if (state.data.options.length === 0) body = ctx.UI.Text({ text: input.kind === "group" ? (en ? "No groups yet" : "暂无群组") : (en ? "No character cards yet" : "暂无角色卡"), style: "bodySmall", color: colors.onSurfaceVariant, paddingStart: 16, paddingTop: 18, paddingEnd: 16, paddingBottom: 20, weight: 1 });
   else {
     const options = state.data.options;
     const items = ctx.lazyItems({ key: "selector-records", itemCount: options.length, itemExtent: 56, initialItemCount: 24 },

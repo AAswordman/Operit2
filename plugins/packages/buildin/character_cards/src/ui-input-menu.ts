@@ -20,11 +20,11 @@ function selectedOption(data: SelectorData): SelectorOption | null {
 }
 
 /** Reproduces the original circular 32-pixel avatar using actual resource or stored image data. */
-function menuAvatar(ctx: ComposeDslContext, option: SelectorOption | null, unboundAvatar: string | null): ComposeNode {
+function menuAvatar(ctx: ComposeDslContext, option: SelectorOption | null, unboundAvatar: string | null, en: boolean): ComposeNode {
   const props = { width: 32, height: 32, contentScale: "crop" as const, modifier: ctx.Modifier.clip({ type: "circle" }) };
   if (option === null) {
     if (unboundAvatar === null) return ctx.UI.Box({ width: 32, height: 32, contentAlignment: "center" }, ctx.UI.Icon({ name: "Person", size: 24, tint: ctx.MaterialTheme.colorScheme.onSurfaceVariant }));
-    return ctx.UI.Image({ ...props, path: unboundAvatar, contentDescription: "未绑定" });
+    return ctx.UI.Image({ ...props, path: unboundAvatar, contentDescription: en ? "Unbound" : "未绑定" });
   }
   switch (option.avatar.type) {
     case "uri": return ctx.UI.Image({ ...props, uri: option.avatar.uri, contentDescription: option.title });
@@ -38,6 +38,8 @@ function menuAvatar(ctx: ComposeDslContext, option: SelectorOption | null, unbou
 
 /** Loads and draws the sole menu row in TypeScript, delegating only generic route presentation to the host. */
 export function renderChatInputMenu(ctx: ComposeDslContext): ComposeNode {
+  const [locale] = ctx.useState("locale", "zh");
+  const en = locale.startsWith("en");
   const [chatId] = ctx.useState<string | null>("chatId", null);
   if (chatId !== null) chatIdentity(chatId, "input menu chatId");
   const owner = ctx.useRef("input-menu-chat", chatId);
@@ -83,10 +85,10 @@ export function renderChatInputMenu(ctx: ComposeDslContext): ComposeNode {
         input: { mode: "select", chatId, openLatestChat: true, kind: "all", selected: option?.selection ?? null } };
     },
   }, [
-    menuAvatar(ctx, option, state.unboundAvatar), ctx.UI.Spacer({ width: 10 }),
+    menuAvatar(ctx, option, state.unboundAvatar, en), ctx.UI.Spacer({ width: 10 }),
     ctx.UI.Column({ weight: 1 }, [
-      ctx.UI.Text({ text: "当前角色 / 群组", style: "labelSmall", color: colors.onSurfaceVariant }),
-      ctx.UI.Text({ text: option === null ? "未绑定" : option.title, style: "bodySmall", color: colors.onSurface, fontWeight: "600", maxLines: 1, overflow: "ellipsis" }),
+      ctx.UI.Text({ text: en ? "Current character / group" : "当前角色 / 群组", style: "labelSmall", color: colors.onSurfaceVariant }),
+      ctx.UI.Text({ text: option === null ? (en ? "Unbound" : "未绑定") : option.title, style: "bodySmall", color: colors.onSurface, fontWeight: "600", maxLines: 1, overflow: "ellipsis" }),
     ]),
     ctx.UI.Icon({ name: "ChevronRight", size: 20, tint: colors.onSurfaceVariant }),
   ]);

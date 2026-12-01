@@ -30,9 +30,12 @@ type SidebarRowBuilder = () => ComposeNode;
 
 /** Builds the visible hierarchy for the host-owned sidebar scroll surface. */
 function sidebarRowBuilders(ctx: ComposeDslContext, current: CurrentSidebar, state: SidebarLayoutState,
-  actions: SidebarLayoutActions, defaultAvatar: string | null): SidebarRowBuilder[] {
+  actions: SidebarLayoutActions, defaultAvatar: string | null, en: boolean): SidebarRowBuilder[] {
   const colors = ctx.MaterialTheme.colorScheme, m = legacySidebarMetrics;
   const query = state.query.trim().toLocaleLowerCase();
+  const ungroupedName = en ? 'Ungrouped' : '未分组';
+  /** Matches the already lower-cased query against the localized group name. */
+  const ungroupedSearch = ungroupedName.toLocaleLowerCase();
   const collapsed = new Set(state.collapsed), expandedGroups = new Set(state.expandedGroups);
   const streaming = new Set(current.chatSidebar.activeStreamingChatIds);
   const muted = colors.onSurfaceVariant.copy({ alpha: 0.80 });
@@ -71,7 +74,7 @@ function sidebarRowBuilders(ctx: ComposeDslContext, current: CurrentSidebar, sta
       content.push(ctx.UI.IconButton({ key: 'sidebar-children-' + chat.id,
         content: ctx.UI.Icon({ name: expanded ? 'KeyboardArrowUp' : 'KeyboardArrowDown', size: 16, tint: colors.onSurfaceVariant.copy({ alpha: 0.78 }) }),
         width: 22, height: 22, shape: { cornerRadius: 6 },
-        tooltip: expanded ? '收起子会话' : '展开子会话（' + children.length + '）',
+        tooltip: expanded ? (en ? 'Collapse sub-chats' : '收起子会话') : (en ? 'Expand sub-chats (' + children.length + ')' : '展开子会话（' + children.length + '）'),
         /** Changes presentation without interrupting any running conversation. */
         onClick: () => actions.toggleGroup('children:' + chat.id),
       }));
@@ -141,7 +144,7 @@ function sidebarRowBuilders(ctx: ComposeDslContext, current: CurrentSidebar, sta
       height: 34, verticalAlignment: 'center', spacing: 8,
       onClick: () => actions.toggleGroup('preview:' + id),
     }, [ctx.UI.Icon({ name: expanded ? 'ExpandLess' : 'ExpandMore', size: 18, tint: colors.onSurfaceVariant.copy({ alpha: 0.72 }) }),
-      ctx.UI.Text({ text: expanded ? '收起' : '展开更多 ' + hidden, style: 'labelMedium', fontWeight: '600', color: colors.onSurfaceVariant.copy({ alpha: 0.72 }) })]));
+      ctx.UI.Text({ text: expanded ? (en ? 'Show less' : '收起') : (en ? 'Show more ' + hidden : '展开更多 ' + hidden), style: 'labelMedium', fontWeight: '600', color: colors.onSurfaceVariant.copy({ alpha: 0.72 }) })]));
     return result;
   }
 
@@ -208,23 +211,25 @@ function sidebarRowBuilders(ctx: ComposeDslContext, current: CurrentSidebar, sta
       rows.push(() => groupRow(group, section));
       if (!collapsed.has('group:' + group.id)) rows.push(...chats(group.chats, group.id, section, group.id, categoryMatches || group.name.toLocaleLowerCase().includes(query)));
     }
-    if (ungrouped.length > 0 && (categoryMatches || '未分组'.includes(query) || ungrouped.some(chat => matching.has(chat.id)))) {
+    if (ungrouped.length > 0 && (categoryMatches || ungroupedSearch.includes(query) || ungrouped.some(chat => matching.has(chat.id)))) {
       const id = 'ungrouped:' + section.id;
-      rows.push(() => groupRow({ id, name: '未分组', pinned: ungrouped.every(chat => chat.pinned), displayOrder: 0, chats: ungrouped }, section, true));
-      if (!collapsed.has('group:' + id)) rows.push(...chats(ungrouped, id, section, null, categoryMatches || '未分组'.includes(query)));
+      rows.push(() => groupRow({ id, name: ungroupedName, pinned: ungrouped.every(chat => chat.pinned), displayOrder: 0, chats: ungrouped }, section, true));
+      if (!collapsed.has('group:' + id)) rows.push(...chats(ungrouped, id, section, null, categoryMatches || ungroupedSearch.includes(query)));
     }
   }
-  if (rows.length === 0) rows.push(() => ctx.UI.Text({ text: query === '' ? '暂无会话' : '没有匹配的会话', height: m.chatHeight, color: muted, fontSize: 12, paddingHorizontal: 20 }));
+  if (rows.length === 0) rows.push(() => ctx.UI.Text({ text: query === '' ? (en ? 'No chats yet' : '暂无会话') : (en ? 'No matching chats' : '没有匹配的会话'), height: m.chatHeight, color: muted, fontSize: 12, paddingHorizontal: 20 }));
   return rows;
 }
 
 /** Retains lightweight row factories and materializes only the viewport's buffered window. */
 export function nativeSidebarItems(ctx: ComposeDslContext, current: CurrentSidebar, state: SidebarLayoutState,
   actions: SidebarLayoutActions, defaultAvatar: string | null): ComposeLazyItems {
+  const [locale] = ctx.useState("locale", "zh");
+  const en = locale.startsWith("en");
   const rows = ctx.useMemo('native-sidebar-row-builders',
-    () => sidebarRowBuilders(ctx, current, state, actions, defaultAvatar),
+    () => sidebarRowBuilders(ctx, current, state, actions, defaultAvatar, en),
     [current.chatSidebar, state.data, state.query, state.collapsed, state.expandedGroups, state.busy,
-      defaultAvatar, ctx.MaterialTheme.colorScheme]);
+      defaultAvatar, ctx.MaterialTheme.colorScheme, en]);
   return ctx.lazyItems({ key: 'native-sidebar-rows', itemCount: rows.length,
     itemExtent: legacySidebarMetrics.chatHeight, initialItemCount: 24, variableExtent: true },
     /** Creates controls and callbacks only for rows entering the live window. */

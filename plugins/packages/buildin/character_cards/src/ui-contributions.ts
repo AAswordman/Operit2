@@ -15,13 +15,16 @@ import { createChatInput } from "./chat-lifecycle";
 import { traceCharacterLoad } from "./diagnostics";
 import { groupAvatarUri } from "./group-avatar-image";
 
+/** Selects user-facing contribution titles from the host-injected plugin locale. */
+export function isEnglishUi(): boolean { return !getLang().startsWith("zh"); }
+
 /** Describes every possible sender's model without choosing a group executor. */
 export interface ModelSelection { participants: { id: string; name: string; binding: ChatModelBinding; followsGlobal: boolean }[] }
 
 /** Projects the same model binding rules used for actual requests from an explicit selection. */
 export async function modelSelection(selection: string, service: Pick<ChatConfigurationService, "getCharacter" | "getGroup">, global: ChatModelBinding): Promise<ModelSelection> {
   const selected = parseChatSelection(selection);
-  if (selected.kind === "model") return { participants: [{ id: "model:chat", name: "仅使用模型", binding: { ...global }, followsGlobal: true }] };
+  if (selected.kind === "model") return { participants: [{ id: "model:chat", name: isEnglishUi() ? "Model only" : "仅使用模型", binding: { ...global }, followsGlobal: true }] };
   let ids: string[];
   if (selected.kind === "card") ids = [selected.id];
   else {
@@ -159,6 +162,7 @@ export function requireUiCaller(caller: string): void {
   if (caller !== "host") throw new Error("Chat UI contributions require an authenticated host caller");
 }
 
+
 /** Publishes chat identity and background independently of the plugin-rendered input menu. */
 export function contextActions(routes: ChatUiRoutes, target: ContextSelection, directory: Pick<Snapshot, "cards" | "groups">): ContextActions {
   const selected = parseChatSelection(resolveChatSelection(target.selection, directory.cards, directory.groups));
@@ -193,7 +197,7 @@ export function listSections(routeId: string, directory: Snapshot, bindings: rea
     return chatIds.filter(chatId => (byChat.get(chatId) ?? "model:chat") === selection);
   }
   const modelChats = boundChats("model:chat");
-  if (modelChats.length > 0) sections.push({ id: "model:chat", title: "仅使用模型", avatarUri: null, selection: "model:chat", preview: { routeId: chatUiRoutes.selection, input: { mode: "select", chatId: null, kind: "all", selected: { Model: { id: "chat" } } } }, chatIds: modelChats });
+  if (modelChats.length > 0) sections.push({ id: "model:chat", title: isEnglishUi() ? "Model only" : "仅使用模型", avatarUri: null, selection: "model:chat", preview: { routeId: chatUiRoutes.selection, input: { mode: "select", chatId: null, kind: "all", selected: { Model: { id: "chat" } } } }, chatIds: modelChats });
   return { sections };
 }
 
@@ -302,7 +306,7 @@ export function createUiScreenSession(presentation: UiPresentation | null): UiSc
           }
           case "memory-attachment": {
             const complete = session.completeScreen(result);
-            completion = { ...complete, value: { type: "text", name: "记忆附件", content: result.content, mediaType: "text/plain" } };
+            completion = { ...complete, value: { type: "text", name: isEnglishUi() ? "Memory attachment" : "记忆附件", content: result.content, mediaType: "text/plain" } };
             break;
           }
           case "preview":
