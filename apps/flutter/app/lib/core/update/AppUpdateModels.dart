@@ -7,12 +7,14 @@ class AppUpdateRelease {
     required this.version,
     required this.releasePageUrl,
     this.releaseNotes = '',
+    this.fullAvailable = true,
   });
 
   final String currentVersion;
   final String version;
   final Uri releasePageUrl;
   final String releaseNotes;
+  final bool fullAvailable;
 }
 
 enum AppUpdatePhase {
@@ -106,6 +108,15 @@ class AppUpdatePreparationProgress {
 
 /// Always operates on this installed client, independently of selected devices.
 abstract class AppUpdateBackend {
+  /// Lists the Core-owned identifiers accepted by manual source selection.
+  Future<List<String>> downloadSources();
+
+  /// Pins one source or enables automatic selection for subsequent transfers.
+  Future<void> selectSource(String? source);
+
+  /// Resolves the matching full installer for an external browser download.
+  Future<Uri> fullDownloadUrl(AppUpdateRelease release, String? source);
+
   /// Emits connectivity and cost from the installed client's normalized Host events.
   Stream<AppUpdateNetwork> get backgroundNetwork => const Stream.empty();
 

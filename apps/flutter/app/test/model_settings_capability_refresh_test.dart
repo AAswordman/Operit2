@@ -33,6 +33,88 @@ Map<String, Object?> _participantModel({required bool followsGlobal}) => {
 };
 
 void main() {
+  for (final initialSize in [const Size(600, 900), const Size(900, 600)]) {
+    testWidgets('provider actions survive rotation from $initialSize', (
+      tester,
+    ) async {
+      tester.view.devicePixelRatio = 1;
+      tester.view.physicalSize = initialSize;
+      addTearDown(tester.view.resetDevicePixelRatio);
+      addTearDown(tester.view.resetPhysicalSize);
+      final bridge = _ObservableModelSettingsBridge();
+      addTearDown(bridge.close);
+      bridge.overrideModels = [
+        bridge.buildModel('test-model'),
+        bridge.buildModel('second-model'),
+      ];
+      await tester.pumpWidget(
+        _themed(
+          LayoutBuilder(
+            builder: (context, constraints) {
+              final panel = ModelSettingsPanel(
+                clients: GeneratedCoreProxyClients(bridge),
+              );
+              // SettingsScreen reparents its detail pane at this breakpoint.
+              return constraints.maxWidth >= 760
+                  ? Row(children: [Expanded(child: panel)])
+                  : panel;
+            },
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      final original = tester.state<ModelSettingsPanelState>(
+        find.byType(ModelSettingsPanel),
+      );
+      final l10n = AppLocalizations.of(original.context)!;
+      final closeTooltip = MaterialLocalizations.of(
+        original.context,
+      ).closeButtonTooltip;
+      await tester.tap(find.text('Test Provider'));
+      await tester.pumpAndSettle();
+
+      tester.view.physicalSize = Size(initialSize.height, initialSize.width);
+      await tester.pumpAndSettle();
+      expect(original.mounted, isFalse);
+      await tester.tap(find.text(l10n.settingsModelSetCurrentActive));
+      await tester.pumpAndSettle();
+      expect(bridge.chatBinding.modelId, 'second-model');
+      expect(bridge.modelSelectionWrites, 1);
+      expect(tester.takeException(), isNull);
+      expect(find.byType(Dialog), findsOneWidget);
+      final replacement = tester.state<ModelSettingsPanelState>(
+        find.byType(ModelSettingsPanel, skipOffstage: false),
+      );
+      expect(
+        (await replacement.loadFuture).chatBinding.modelId,
+        'second-model',
+      );
+
+      // Exercise another context-dependent action on the same surviving route.
+      await tester.tap(find.text(l10n.settingsModelCustomModel).last);
+      await tester.pumpAndSettle();
+      await tester.enterText(find.byType(TextFormField), 'rotated-model');
+      await tester.tap(find.text(l10n.save));
+      await tester.pumpAndSettle();
+      expect(bridge.createdCustomModels, [('test-provider', 'rotated-model')]);
+      expect(find.text('Rotated Model'), findsOneWidget);
+      expect(
+        (await replacement.loadFuture).providers.single.models.map(
+          (model) => model.id,
+        ),
+        contains('rotated-model'),
+      );
+      expect(tester.takeException(), isNull);
+
+      await tester.tap(find.byTooltip(closeTooltip).last);
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Test Provider'));
+      await tester.pumpAndSettle();
+      expect(find.text('Rotated Model'), findsOneWidget);
+      expect(tester.takeException(), isNull);
+    });
+  }
+
   testWidgets(
     'local gateway can be selected and saved with its device routing hint',
     (tester) async {
@@ -1014,6 +1096,59 @@ Future<void> _pumpModelSettings(
 }
 
 class _ModelSettingsBridge extends OperitRuntimeBridge {
+  /// Releases fixture streams after each test that creates this bridge.
+  _ModelSettingsBridge() {
+    addTearDown(close);
+  }
+
+  final _bindings = StreamController<Object?>.broadcast();
+  final _profiles = StreamController<Object?>.broadcast();
+
+  /// Reports whether a mounted consumer still observes model settings.
+  bool get hasListeners => _bindings.hasListener || _profiles.hasListener;
+
+  /// Publishes a binding update with the runtime's initial snapshot shape.
+  void emitBindings(
+    Map<core.FunctionType, core.FunctionModelBinding> bindings,
+  ) {
+    missingChatBinding = !bindings.containsKey(core.FunctionType.chat);
+    if (!missingChatBinding) chatBinding = bindings[core.FunctionType.chat]!;
+    _bindings.add({
+      for (final entry in bindings.entries)
+        entry.key.toJson(): entry.value.toJson(),
+    });
+  }
+
+  /// Publishes the latest provider models after a settings write.
+  void emitProfiles() => _profiles.add([provider.toJson()]);
+
+  /// Closes the fixture's persisted-settings update streams.
+  Future<void> close() async {
+    await _bindings.close();
+    await _profiles.close();
+  }
+
+  /// Gives each subscriber its own cancellable snapshot and subsequent updates.
+  Stream<CoreEvent> _observe(
+    CoreWatchRequest request,
+    Object? initial,
+    Stream<Object?> changes,
+  ) async* {
+    /// Encodes one settings snapshot using the watched property identity.
+    CoreEvent snapshot(Object? value) => CoreEvent.raw(
+      requestId: request.requestId,
+      target: request.target,
+      propertyName: request.propertyName,
+      kind: 'Snapshot',
+      valueBytes: encodeCoreLink(value),
+      decodeValue: (bytes) => decodeCoreLink<Object?>(bytes),
+    );
+    yield snapshot(initial);
+    await for (final value in changes) {
+      yield snapshot(value);
+    }
+  }
+
   final Map<String, core.FunctionModelBinding> chatBindings = {};
   core.ProviderProfile? savedProvider;
   (String providerId, String apiKey)? addedAccount;
@@ -1265,8 +1400,6 @@ class _ModelSettingsBridge extends OperitRuntimeBridge {
         result = null;
       case 'getProviderProfiles':
         result = [provider.toJson()];
-      case 'getProviderCatalogEntries':
-        result = <Object?>[];
       case 'getAllModelSummaries':
         result = [
           for (final item in provider.models)
@@ -1450,6 +1583,19 @@ class _ModelSettingsBridge extends OperitRuntimeBridge {
       default:
         throw UnsupportedError('Unexpected Core call: ${request.methodName}');
     }
+    switch (request.methodName) {
+      case 'setModelForFunction':
+        emitBindings({
+          for (final type in core.FunctionType.values) type: chatBinding,
+        });
+      case 'createProviderModel':
+      case 'updateProviderProfile':
+      case 'updateCapabilitiesForModel':
+      case 'updateContextForModel':
+      case 'updateSummaryForModel':
+      case 'updateBuiltinToolsForModel':
+        emitProfiles();
+    }
     return encodeCoreLink(<Object?>[0, result]);
   }
 
@@ -1460,10 +1606,12 @@ class _ModelSettingsBridge extends OperitRuntimeBridge {
       case 'chatHistoriesFlow':
         value = <Object?>[];
       case 'functionModelBindingFlow':
-        value = {
+        return _observe(request, {
           for (final type in core.FunctionType.values)
             type.toJson(): chatBinding.toJson(),
-        };
+        }, _bindings.stream);
+      case 'getProviderProfilesFlow':
+        return _observe(request, [provider.toJson()], _profiles.stream);
       case 'maxImageHistoryUserTurnsFlow':
       case 'maxMediaHistoryUserTurnsFlow':
         value = 5;
@@ -1494,8 +1642,6 @@ class _ModelSettingsBridge extends OperitRuntimeBridge {
 }
 
 class _ObservableModelSettingsBridge extends _ModelSettingsBridge {
-  final _bindings = StreamController<Object?>.broadcast();
-  final _profiles = StreamController<Object?>.broadcast();
   core.ThinkingLevel thinkingLevel = core.ThinkingLevel.low;
 
   /// Describes the model's editable levels and its latest persisted selection.
@@ -1539,62 +1685,5 @@ class _ObservableModelSettingsBridge extends _ModelSettingsBridge {
       default:
         return super.callBytes(request);
     }
-  }
-
-  bool get hasListeners => _bindings.hasListener || _profiles.hasListener;
-  void emitBindings(
-    Map<core.FunctionType, core.FunctionModelBinding> bindings,
-  ) {
-    missingChatBinding = !bindings.containsKey(core.FunctionType.chat);
-    if (!missingChatBinding) chatBinding = bindings[core.FunctionType.chat]!;
-    _bindings.add({
-      for (final entry in bindings.entries)
-        entry.key.toJson(): entry.value.toJson(),
-    });
-  }
-
-  void emitProfiles() => _profiles.add([provider.toJson()]);
-  Future<void> close() async {
-    await _bindings.close();
-    await _profiles.close();
-  }
-
-  @override
-  Stream<CoreEvent> watchStream(CoreWatchRequest request) {
-    switch (request.propertyName) {
-      case 'functionModelBindingFlow':
-        return _observe(request, {
-          for (final type in core.FunctionType.values)
-            type.toJson(): chatBinding.toJson(),
-        }, _bindings.stream);
-      case 'getProviderProfilesFlow':
-        return _observe(request, [provider.toJson()], _profiles.stream);
-      default:
-        return super.watchStream(request);
-    }
-  }
-
-  Stream<CoreEvent> _observe(
-    CoreWatchRequest request,
-    Object? initial,
-    Stream<Object?> changes,
-  ) {
-    CoreEvent snapshot(Object? value) => CoreEvent.raw(
-      requestId: request.requestId,
-      target: request.target,
-      propertyName: request.propertyName,
-      kind: 'Snapshot',
-      valueBytes: encodeCoreLink(value),
-      decodeValue: (bytes) => decodeCoreLink<Object?>(bytes),
-    );
-    return Stream<CoreEvent>.multi((events) {
-      final subscription = changes.listen(
-        (value) => events.add(snapshot(value)),
-        onError: events.addError,
-        onDone: events.close,
-      );
-      events.add(snapshot(initial));
-      events.onCancel = subscription.cancel;
-    });
   }
 }

@@ -1424,6 +1424,8 @@ fn buildAndroidChrootCommand(rootfs: &Path, workingDir: &str, mounts: &[Terminal
 /// Passes launch mode and script literally across the root and mount namespace boundary.
 fn buildAndroidChrootProcess(rootfs: &Path, workingDir: &str, mounts: &[TerminalMount], script: Option<&str>, managedPrompt: bool) -> HostResult<AndroidPtyCommand> {
     let rootArguments = crate::terminal_privilege::requireRootArguments()?;
+    let systemPath = env::var("PATH")
+        .map_err(|error| HostError::new(format!("Android terminal PATH is required: {error}")))?;
     let shell = "/system/bin/sh";
     let mut arguments = vec![
         "/system/bin/unshare".to_string(), "-m".into(), shell.into(), "-c".into(),
@@ -1456,7 +1458,8 @@ fn buildAndroidChrootProcess(rootfs: &Path, workingDir: &str, mounts: &[Terminal
     Ok(AndroidPtyCommand {
         executable: argv[0].clone(),
         argv,
-        envp: ["PATH=/system/bin:/system/xbin", "TERM=xterm-256color"].into_iter().map(cstring).collect::<HostResult<Vec<_>>>()?,
+        // Keep the host search path used by the approved su probe until entering the guest.
+        envp: [format!("PATH={systemPath}"), "TERM=xterm-256color".into()].iter().map(|value| cstring(value)).collect::<HostResult<Vec<_>>>()?,
         cwd: cstring("/")?,
         shizuku: false,
         dropRootToShell: false,

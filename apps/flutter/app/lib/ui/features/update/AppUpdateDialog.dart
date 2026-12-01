@@ -29,7 +29,10 @@ Future<void> showAppUpdateDialog(
       barrierDismissible: false,
       builder: (_) => AppUpdateDialog(
         controller: selectedController,
-        requireConfirmation: automatic,
+        requireConfirmation:
+            automatic ||
+            (selectedController.phase == AppUpdatePhase.available &&
+                selectedController.packageReceipt == null),
       ),
     );
   } finally {
@@ -52,6 +55,7 @@ class AppUpdateDialog extends StatefulWidget {
 
 class _AppUpdateDialogState extends State<AppUpdateDialog> {
   late bool _awaitingConfirmation;
+  bool _browserDownloadOpened = false;
 
   /// Start after a visible dialog frame, so a tap always gets immediate feedback.
   @override
@@ -74,6 +78,7 @@ class _AppUpdateDialogState extends State<AppUpdateDialog> {
       final controller = widget.controller;
       final release = controller.release;
       if (release == null) return const SizedBox.shrink();
+      if (_browserDownloadOpened) return _buildBrowserDownload(context);
       if (_awaitingConfirmation) return _buildUpdatePrompt(context, release);
       final colors = Theme.of(context).colorScheme;
       final phase = controller.phase;
@@ -94,7 +99,10 @@ class _AppUpdateDialogState extends State<AppUpdateDialog> {
               ),
             ],
             child: Text(
-              l10n.appUpdateUnavailableHelp(release.version, controller.plan?.baseVersion ?? release.currentVersion),
+              l10n.appUpdateUnavailableHelp(
+                release.version,
+                controller.plan?.baseVersion ?? release.currentVersion,
+              ),
             ),
           ),
         );
@@ -122,24 +130,36 @@ class _AppUpdateDialogState extends State<AppUpdateDialog> {
               : l10n.appUpdateDownloadingFull,
         AppUpdatePhase.reconstructing =>
           switch (controller.preparation?.phase) {
-            AppUpdatePreparationPhase.verifyingBase => l10n.appUpdateVerifyingBase,
-            AppUpdatePreparationPhase.verifyingPatch => l10n.appUpdateVerifyingPatch,
-            AppUpdatePreparationPhase.expandingBase => l10n.appUpdateExpandingBase,
-            AppUpdatePreparationPhase.verifyingExpandedBase => l10n.appUpdateVerifyingExpandedBase,
-            AppUpdatePreparationPhase.applyingPatch => l10n.appUpdateApplyingPatch,
-            AppUpdatePreparationPhase.restoringPackage => l10n.appUpdateRestoringPackage,
-            AppUpdatePreparationPhase.verifyingPackage => l10n.appUpdateVerifyingPackage,
-            AppUpdatePreparationPhase.savingPackage => l10n.appUpdateSavingPackage,
+            AppUpdatePreparationPhase.verifyingBase =>
+              l10n.appUpdateVerifyingBase,
+            AppUpdatePreparationPhase.verifyingPatch =>
+              l10n.appUpdateVerifyingPatch,
+            AppUpdatePreparationPhase.expandingBase =>
+              l10n.appUpdateExpandingBase,
+            AppUpdatePreparationPhase.verifyingExpandedBase =>
+              l10n.appUpdateVerifyingExpandedBase,
+            AppUpdatePreparationPhase.applyingPatch =>
+              l10n.appUpdateApplyingPatch,
+            AppUpdatePreparationPhase.restoringPackage =>
+              l10n.appUpdateRestoringPackage,
+            AppUpdatePreparationPhase.verifyingPackage =>
+              l10n.appUpdateVerifyingPackage,
+            AppUpdatePreparationPhase.savingPackage =>
+              l10n.appUpdateSavingPackage,
             null => l10n.appUpdatePreparingFiles,
           },
         AppUpdatePhase.ready => l10n.appUpdateReady,
         AppUpdatePhase.preparing => l10n.appUpdatePreparingInstall,
         AppUpdatePhase.installing => l10n.appUpdateInstalling,
         AppUpdatePhase.awaitingInstall =>
-          controller.restartRequired ? l10n.appUpdateRestartRequired : l10n.appUpdateInstallSubmitted,
+          controller.restartRequired
+              ? l10n.appUpdateRestartRequired
+              : l10n.appUpdateInstallSubmitted,
         AppUpdatePhase.awaitingPermission => l10n.appUpdatePermissionRequired,
         AppUpdatePhase.failed =>
-          controller.packageReceipt == null ? l10n.appUpdateUpdateIncomplete : l10n.appUpdateInstallIncomplete,
+          controller.packageReceipt == null
+              ? l10n.appUpdateUpdateIncomplete
+              : l10n.appUpdateInstallIncomplete,
         _ => l10n.appUpdatePreparingDownload,
       };
       return PopScope(
@@ -195,7 +215,9 @@ class _AppUpdateDialogState extends State<AppUpdateDialog> {
                       : controller.confirmInstall(),
                 ),
                 child: Text(
-                  controller.packageReceipt == null ? l10n.appUpdateRetry : l10n.appUpdateReinstall,
+                  controller.packageReceipt == null
+                      ? l10n.appUpdateRetry
+                      : l10n.appUpdateReinstall,
                 ),
               ),
             if (awaiting)
@@ -210,7 +232,11 @@ class _AppUpdateDialogState extends State<AppUpdateDialog> {
                       ? Icons.restart_alt
                       : Icons.open_in_new,
                 ),
-                label: Text(controller.restartRequired ? l10n.appUpdateRestartInstall : l10n.appUpdateReopenInstaller),
+                label: Text(
+                  controller.restartRequired
+                      ? l10n.appUpdateRestartInstall
+                      : l10n.appUpdateReopenInstaller,
+                ),
               ),
             if (ready)
               FilledButton.icon(
@@ -237,7 +263,9 @@ class _AppUpdateDialogState extends State<AppUpdateDialog> {
               const SizedBox(height: 24),
               if (needsBase || validatingBase) ...[
                 Text(
-                  l10n.appUpdateOriginalVersionPrompt(controller.plan!.baseVersion.toString()),
+                  l10n.appUpdateOriginalVersionPrompt(
+                    controller.plan!.baseVersion.toString(),
+                  ),
                   style: Theme.of(context).textTheme.titleMedium,
                 ),
                 const SizedBox(height: 10),
@@ -248,7 +276,9 @@ class _AppUpdateDialogState extends State<AppUpdateDialog> {
                 if (controller.plan!.incrementalBytes != null) ...[
                   const SizedBox(height: 8),
                   Text(
-                    l10n.appUpdatePatchSize(formatUpdateBytes(controller.plan!.incrementalBytes!)),
+                    l10n.appUpdatePatchSize(
+                      formatUpdateBytes(controller.plan!.incrementalBytes!),
+                    ),
                   ),
                 ],
                 const SizedBox(height: 18),
@@ -307,7 +337,9 @@ class _AppUpdateDialogState extends State<AppUpdateDialog> {
                         ),
                       ),
                     Text(
-                      l10n.appUpdateElapsed(formatUpdateDuration(controller.preparationElapsed)),
+                      l10n.appUpdateElapsed(
+                        formatUpdateDuration(controller.preparationElapsed),
+                      ),
                       style: TextStyle(
                         color: colors.onSurfaceVariant,
                         fontSize: 12,
@@ -330,7 +362,9 @@ class _AppUpdateDialogState extends State<AppUpdateDialog> {
                     Expanded(
                       child: Text(
                         controller.totalBytes == null
-                            ? l10n.appUpdateDownloadSizePending(formatUpdateBytes(controller.receivedBytes))
+                            ? l10n.appUpdateDownloadSizePending(
+                                formatUpdateBytes(controller.receivedBytes),
+                              )
                             : '${formatUpdateBytes(controller.receivedBytes)} / ${formatUpdateBytes(controller.totalBytes!)}',
                         style: TextStyle(
                           color: colors.onSurfaceVariant,
@@ -392,6 +426,13 @@ class _AppUpdateDialogState extends State<AppUpdateDialog> {
                   ),
                 ],
               ],
+              if (controller.packageReceipt == null &&
+                  (needsBase ||
+                      selectingSource ||
+                      downloading ||
+                      failed ||
+                      phase == AppUpdatePhase.available))
+                _buildDownloadOptions(context),
               if (release.releaseNotes.trim().isNotEmpty) ...[
                 const SizedBox(height: 18),
                 ExpansionTile(
@@ -412,6 +453,7 @@ class _AppUpdateDialogState extends State<AppUpdateDialog> {
     },
   );
 
+  /// Keeps the normal update action prominent while offering optional transports below.
   Widget _buildUpdatePrompt(BuildContext context, AppUpdateRelease release) {
     final l10n = AppLocalizations.of(context)!;
     final theme = Theme.of(context);
@@ -438,16 +480,18 @@ class _AppUpdateDialogState extends State<AppUpdateDialog> {
           child: Text(l10n.cancel),
         ),
         FilledButton.icon(
-          onPressed: () {
-            setState(() => _awaitingConfirmation = false);
-            final controller = widget.controller;
-            if (controller.phase == AppUpdatePhase.ready) {
-              unawaited(controller.confirmInstall());
-            } else if (controller.phase == AppUpdatePhase.available ||
-                controller.phase == AppUpdatePhase.failed) {
-              unawaited(controller.start());
-            }
-          },
+          onPressed: widget.controller.changingDownloadOptions
+              ? null
+              : () {
+                  setState(() => _awaitingConfirmation = false);
+                  final controller = widget.controller;
+                  if (controller.phase == AppUpdatePhase.ready) {
+                    unawaited(controller.confirmInstall());
+                  } else if (controller.phase == AppUpdatePhase.available ||
+                      controller.phase == AppUpdatePhase.failed) {
+                    unawaited(controller.start());
+                  }
+                },
           icon: Icon(
             ready ? Icons.restart_alt : Icons.system_update_alt_rounded,
           ),
@@ -484,13 +528,22 @@ class _AppUpdateDialogState extends State<AppUpdateDialog> {
               runSpacing: 12,
               crossAxisAlignment: WrapCrossAlignment.center,
               children: [
-                _versionLabel(context, l10n.appUpdateCurrentVersion, release.currentVersion),
+                _versionLabel(
+                  context,
+                  l10n.appUpdateCurrentVersion,
+                  release.currentVersion,
+                ),
                 Icon(
                   Icons.arrow_forward_rounded,
                   color: colors.onSurfaceVariant,
                   size: 20,
                 ),
-                _versionLabel(context, l10n.appUpdateLatestVersion, release.version, latest: true),
+                _versionLabel(
+                  context,
+                  l10n.appUpdateLatestVersion,
+                  release.version,
+                  latest: true,
+                ),
               ],
             ),
           ),
@@ -518,11 +571,212 @@ class _AppUpdateDialogState extends State<AppUpdateDialog> {
               color: colors.onSurfaceVariant,
             ),
           ),
+          if (!ready) _buildDownloadOptions(context),
         ],
       ),
     );
   }
 
+  /// Hides manual controls behind a compact, neutral disclosure.
+  Widget _buildDownloadOptions(BuildContext context) {
+    final l10n = AppLocalizations.of(context)!;
+    final theme = Theme.of(context);
+    final controller = widget.controller;
+    final muted = theme.colorScheme.onSurfaceVariant;
+    final enabled =
+        !controller.changingDownloadOptions &&
+        (!controller.busy ||
+            controller.phase == AppUpdatePhase.selectingSource ||
+            controller.phase == AppUpdatePhase.downloading);
+    return Padding(
+      padding: const EdgeInsets.only(top: 12),
+      child: ExpansionTile(
+        key: const ValueKey('app-update-download-options'),
+        tilePadding: EdgeInsets.zero,
+        childrenPadding: EdgeInsets.zero,
+        dense: true,
+        visualDensity: VisualDensity.compact,
+        shape: const Border(),
+        collapsedShape: const Border(),
+        iconColor: muted,
+        collapsedIconColor: muted,
+        title: Text(
+          l10n.appUpdateDownloadOptions,
+          style: theme.textTheme.bodySmall?.copyWith(color: muted),
+        ),
+        children: [
+          ListTile(
+            contentPadding: EdgeInsets.zero,
+            dense: true,
+            title: Text(l10n.appUpdateDownloadSource),
+            subtitle: Text(_sourceLabel(context, controller.downloadSource)),
+            trailing: const Icon(Icons.chevron_right, size: 20),
+            onTap: enabled ? () => unawaited(_chooseDownloadSource()) : null,
+          ),
+          Align(
+            alignment: AlignmentDirectional.centerStart,
+            child: Text(
+              l10n.appUpdateSourceHelp,
+              style: theme.textTheme.bodySmall?.copyWith(color: muted),
+            ),
+          ),
+          if (controller.release!.fullAvailable) ...[
+            const SizedBox(height: 8),
+            ListTile(
+              contentPadding: EdgeInsets.zero,
+              dense: true,
+              leading: Icon(Icons.open_in_new, size: 18, color: muted),
+              title: Text(
+                l10n.appUpdateBrowserDownload,
+                style: theme.textTheme.bodySmall?.copyWith(color: muted),
+              ),
+              subtitle: Text(
+                controller.downloadSource == null
+                    ? l10n.appUpdateBrowserDirectHelp
+                    : l10n.appUpdateBrowserSourceHelp,
+                style: theme.textTheme.bodySmall?.copyWith(color: muted),
+              ),
+              onTap: enabled ? () => unawaited(_openBrowserDownload()) : null,
+            ),
+          ],
+        ],
+      ),
+    );
+  }
+
+  /// Names source identifiers without guessing transport behavior from error strings.
+  String _sourceLabel(BuildContext context, String? source) {
+    final l10n = AppLocalizations.of(context)!;
+    return switch (source) {
+      null => l10n.appUpdateSourceAutomatic,
+      'direct' => l10n.appUpdateSourceDirect,
+      _ => Uri.parse(source).host,
+    };
+  }
+
+  /// Loads the Core catalog before presenting the optional manual source picker.
+  Future<void> _chooseDownloadSource() async {
+    try {
+      final sources = await widget.controller.downloadSources();
+      if (!mounted) return;
+      final l10n = AppLocalizations.of(context)!;
+      await showDialog<void>(
+        context: context,
+        builder: (pickerContext) => OperitDialogScaffold(
+          title: l10n.appUpdateDownloadSource,
+          maxWidth: 440,
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.of(pickerContext).pop(),
+              child: Text(l10n.cancel),
+            ),
+          ],
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text(
+                l10n.appUpdateSourceHelp,
+                style: Theme.of(context).textTheme.bodySmall,
+              ),
+              const SizedBox(height: 12),
+              for (final source in <String?>[null, ...sources])
+                ListTile(
+                  contentPadding: EdgeInsets.zero,
+                  title: Text(_sourceLabel(context, source)),
+                  trailing: source == widget.controller.downloadSource
+                      ? Icon(
+                          Icons.check,
+                          color: Theme.of(context).colorScheme.primary,
+                        )
+                      : null,
+                  onTap: () {
+                    Navigator.of(pickerContext).pop();
+                    unawaited(_applyDownloadSource(source));
+                  },
+                ),
+            ],
+          ),
+        ),
+      );
+    } catch (error) {
+      _showDownloadError(error);
+    }
+  }
+
+  /// Applies a source and reports cancellation or transport errors visibly.
+  Future<void> _applyDownloadSource(String? source) async {
+    try {
+      await widget.controller.changeDownloadSource(source);
+    } catch (error) {
+      _showDownloadError(error);
+    }
+  }
+
+  /// Hands the verified target URL to the external browser and explains manual installation.
+  Future<void> _openBrowserDownload() async {
+    try {
+      final url = await widget.controller.prepareBrowserDownload();
+      final opened = await launchUrl(url, mode: LaunchMode.externalApplication);
+      if (!mounted) return;
+      if (!opened) {
+        throw StateError(
+          AppLocalizations.of(context)!.appUpdateOpenReleaseFailed,
+        );
+      }
+      setState(() => _browserDownloadOpened = true);
+    } catch (error) {
+      _showDownloadError(error);
+    }
+  }
+
+  /// Leaves launch and catalog errors in the current dialog for another attempt.
+  void _showDownloadError(Object error) {
+    if (!mounted) return;
+    ScaffoldMessenger.of(
+      context,
+    ).showSnackBar(SnackBar(content: Text('$error')));
+  }
+
+  /// Shows the external-download handoff without pretending the app can track browser progress.
+  Widget _buildBrowserDownload(BuildContext context) {
+    final l10n = AppLocalizations.of(context)!;
+    return OperitDialogScaffold(
+      title: l10n.appUpdateBrowserOpened,
+      icon: const Icon(Icons.open_in_new),
+      maxWidth: 480,
+      actions: [
+        TextButton(
+          onPressed: () {
+            setState(() {
+              _browserDownloadOpened = false;
+              _awaitingConfirmation = false;
+            });
+            unawaited(widget.controller.start());
+          },
+          child: Text(l10n.appUpdateDownloadInApp),
+        ),
+        FilledButton(
+          onPressed: () => Navigator.of(context).pop(),
+          child: Text(l10n.close),
+        ),
+      ],
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Text(
+            l10n.appUpdateAvailableVersion(widget.controller.release!.version),
+            style: Theme.of(context).textTheme.titleMedium,
+          ),
+          const SizedBox(height: 12),
+          Text(l10n.appUpdateBrowserOpenedHelp),
+        ],
+      ),
+    );
+  }
+
+  /// Renders a labeled version within the update confirmation.
   Widget _versionLabel(
     BuildContext context,
     String label,

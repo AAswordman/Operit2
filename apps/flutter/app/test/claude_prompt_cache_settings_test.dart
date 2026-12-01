@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:typed_data';
 
 import 'package:flutter/material.dart';
@@ -95,7 +96,12 @@ void main() {
 }
 
 class _ClaudeSettingsBridge extends OperitRuntimeBridge {
-  _ClaudeSettingsBridge(this.providerType);
+  /// Closes the provider update stream after the settings test.
+  _ClaudeSettingsBridge(this.providerType) {
+    addTearDown(_profileChanges.close);
+  }
+
+  final _profileChanges = StreamController<void>.broadcast();
 
   final core.ApiProviderType providerType;
   core.ModelRequestSpec requestSettings = const core.ModelRequestSpec(
@@ -221,8 +227,6 @@ class _ClaudeSettingsBridge extends OperitRuntimeBridge {
         result = binding.toJson();
       case 'getProviderProfiles':
         result = [provider.toJson()];
-      case 'getProviderCatalogEntries':
-        result = <Object?>[];
       case 'getAllModelSummaries':
         result = [
           core.ProviderModelSummary(
@@ -268,6 +272,7 @@ class _ClaudeSettingsBridge extends OperitRuntimeBridge {
           (request.args as Map)['request'] as Map<String, Object?>,
         );
         requestSaves += 1;
+        _profileChanges.add(null);
         result = model.toJson();
       case 'updateContextForModel':
       case 'updateSummaryForModel':
@@ -327,6 +332,8 @@ class _ClaudeSettingsBridge extends OperitRuntimeBridge {
       case 'maxImageHistoryUserTurnsFlow':
       case 'maxMediaHistoryUserTurnsFlow':
         value = 5;
+      case 'getProviderProfilesFlow':
+        return _observeProfiles(request);
       default:
         throw UnsupportedError(
           'Unexpected Core watch: ${request.propertyName}',
@@ -342,6 +349,23 @@ class _ClaudeSettingsBridge extends OperitRuntimeBridge {
         decodeValue: (bytes) => decodeCoreLink<Object?>(bytes),
       ),
     );
+  }
+
+  /// Publishes the initial profiles and each persisted request change.
+  Stream<CoreEvent> _observeProfiles(CoreWatchRequest request) async* {
+    /// Encodes the currently persisted provider profiles.
+    CoreEvent snapshot() => CoreEvent.raw(
+      requestId: request.requestId,
+      target: request.target,
+      propertyName: request.propertyName,
+      kind: 'Snapshot',
+      valueBytes: encodeCoreLink([provider.toJson()]),
+      decodeValue: (bytes) => decodeCoreLink<Object?>(bytes),
+    );
+    yield snapshot();
+    await for (final _ in _profileChanges.stream) {
+      yield snapshot();
+    }
   }
 
   @override

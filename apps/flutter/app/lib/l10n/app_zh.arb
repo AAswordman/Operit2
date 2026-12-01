@@ -3672,5 +3672,16 @@
   "peerRelayDevice": "通过中继器发现",
   "peerRelayDiscoveryToken": "发现组 token",
   "peerRelayDiscoveryTokenHint": "自己填写一个值，其他设备填相同值即可互相发现，无需在服务器登记。",
-  "peerRelayDiscoveryTokenInvalid": "请填写发现组 token（1～256 字节）。"
+  "peerRelayDiscoveryTokenInvalid": "请填写发现组 token（1～256 字节）。",
+  "appUpdateDownloadOptions": "下载选项",
+  "appUpdateDownloadSource": "下载来源",
+  "appUpdateSourceAutomatic": "自动选择（推荐）",
+  "appUpdateSourceDirect": "GitHub 直连",
+  "appUpdateSourceHelp": "手动选择后只使用该来源。下载中切换会重新下载。",
+  "appUpdateBrowserDownload": "在浏览器中下载完整安装包",
+  "appUpdateBrowserDirectHelp": "使用 GitHub 直连，在浏览器中下载并手动安装。",
+  "appUpdateBrowserSourceHelp": "使用所选来源，在浏览器中下载并手动安装。",
+  "appUpdateBrowserOpened": "已打开浏览器下载",
+  "appUpdateBrowserOpenedHelp": "请在浏览器中完成下载，然后打开安装包进行安装。应用内下载已停止，浏览器中的进度不会显示在这里。",
+  "appUpdateDownloadInApp": "改用应用内下载"
 }

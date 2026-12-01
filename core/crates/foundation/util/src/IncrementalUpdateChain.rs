@@ -34,6 +34,7 @@ pub(super) async fn discover(
     current: &str,
     context: &HostManager,
     control: HttpDownloadControl,
+    source: Option<&str>,
 ) -> Result<Vec<ChainPackage>, String> {
     let Some(manifest) = manifest else {
         return Ok(Vec::new());
@@ -73,7 +74,7 @@ pub(super) async fn discover(
                 GithubReleaseUtil::fetchPatchRelease(&version, &asset, context, control.clone())
                     .await?
             {
-                if let Some(manifest) = fetchManifest(&historical, context, control.clone()).await?
+                if let Some(manifest) = fetchManifest(&historical, context, control.clone(), source).await?
                 {
                     packages.push(ChainPackage {
                         release: historical,

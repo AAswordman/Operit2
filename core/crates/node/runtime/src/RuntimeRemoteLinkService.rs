@@ -1,7 +1,7 @@
 use operit_host_api::HostManager::defaultHostRuntimeTaskSchedulerHost;
 use operit_host_api::TimeUtils::currentTimeMillis;
 use operit_link::protocol::LinkDeviceInfo;
-use operit_link::{fromCoreValue, toCoreValue, CoreCallRequest, CoreValue, CORE_INTERNAL_TARGET};
+use operit_link::{fromCoreValue, toCoreValue, CoreCallRequest, CoreLinkError, CoreValue, CORE_INTERNAL_TARGET};
 use operit_store::CoreNodeBindingStore::CoreNodeBindingStore;
 use operit_store::CoreSpaceStore::{CoreSpace, CoreSpaceDeviceConnection, CoreSpaceDeviceProfile, CoreSpaceRoutePlan, CoreSpaceStore};
 use operit_store::NetworkControlStore::{
@@ -167,11 +167,11 @@ impl RuntimeRemoteLinkService {
         self.nodeServices()?.peers().discoverPeers(timeoutMs).await.map_err(|error| error.to_string())
     }
     /// Exports a short-lived pairing invitation for the current Space and live listeners.
-    pub async fn peerConnectionCode(&self) -> Result<String, String> {
-        let addresses = self.nodeServices()?.peers().pairingAddresses().await
-            .map_err(|error| error.to_string())?;
+    pub async fn peerConnectionCode(&self) -> Result<String, CoreLinkError> {
+        let peers = self.nodeServices().map_err(CoreLinkError::internal)?.peers();
+        let addresses = peers.pairingAddresses().await?;
         let info = crate::NodeServices::PeerConnectionInfo {
-            version: if self.nodeServices()?.peers().relayServer().map_err(|error| error.to_string())?.is_empty() {
+            version: if peers.relayServer()?.is_empty() {
                 crate::PeerConnectionCode::VERSION
             } else { crate::PeerConnectionCode::RELAY_VERSION },
             nodeId: self.nodeRouter.localNodeId(),
@@ -180,16 +180,13 @@ impl RuntimeRemoteLinkService {
                 .map(|profile| profile.displayName).unwrap_or_default(),
             addresses,
         };
-        let (invitationId, secret) = self.nodeServices()?.peers().pairingInvitation(&self.spaceStore.initialize()?.spaceId)
-            .map_err(|error| error.to_string())?;
+        let (invitationId, secret) = peers.pairingInvitation(&self.spaceStore.initialize().map_err(CoreLinkError::internal)?.spaceId)?;
         crate::PeerConnectionCode::encode(&crate::PeerConnectionCode::ConnectionInvitation { info, invitationId, secret })
-            .map_err(|error| error.to_string())
     }
 
     /// Parses untrusted input without opening a connection or changing local state.
-    pub fn inspectPeerConnectionCode(&self, code: String) -> Result<crate::NodeServices::PeerConnectionInfo, String> {
+    pub fn inspectPeerConnectionCode(&self, code: String) -> Result<crate::NodeServices::PeerConnectionInfo, CoreLinkError> {
         crate::PeerConnectionCode::decode(&code, &self.nodeRouter.localNodeId()).map(|invitation| invitation.info)
-            .map_err(|error| error.to_string())
     }
 
     /// Returns the saved relay origin without exporting deployment credentials.
@@ -208,13 +205,13 @@ impl RuntimeRemoteLinkService {
     }
 
     /// Completes identity-bound QR pairing using the invitation secret without manual code entry.
-    pub async fn startPairingFromCode(&self, code: String) -> Result<crate::NodeServices::PairedPeer, String> {
-        let invitation = crate::PeerConnectionCode::decode(&code, &self.nodeRouter.localNodeId()).map_err(|error| error.to_string())?;
+    pub async fn startPairingFromCode(&self, code: String) -> Result<crate::NodeServices::PairedPeer, CoreLinkError> {
+        let invitation = crate::PeerConnectionCode::decode(&code, &self.nodeRouter.localNodeId())?;
         let info = &invitation.info;
-        let peers = self.nodeServices()?.peers();
+        let peers = self.nodeServices().map_err(CoreLinkError::internal)?.peers();
         let mut errors = Vec::new();
         for address in &info.addresses {
-            let transport = crate::PeerConnectionCode::endpointTransport(address).map_err(|error| error.to_string())?;
+            let transport = crate::PeerConnectionCode::endpointTransport(address)?;
             let attempt = peers.startQrPairing(crate::NodeServices::PeerEndpoint {
                 nodeId: info.nodeId.clone(), address: address.clone(),
             }, transport, &invitation.invitationId);
@@ -225,13 +222,18 @@ impl RuntimeRemoteLinkService {
             match result {
                 Ok(pairing) => {
                     let result = peers.finishPairing(&pairing.pairingId, &invitation.secret).await;
-                    if result.is_err() { peers.cancelPairing(&pairing.pairingId).await.map_err(|error| error.to_string())?; }
-                    return result.map_err(|error| error.to_string());
+                    if result.is_err() { peers.cancelPairing(&pairing.pairingId).await?; }
+                    return result;
                 },
-                Err(error) => errors.push(format!("{address}: {error}")),
+                Err(error) => errors.push((address.clone(), error)),
             }
         }
-        Err(format!("No address in the connection code could be paired:\n{}", errors.join("\n")))
+        let code = if !errors.is_empty() && errors.iter().all(|(_, error)| matches!(error.code.as_str(), "PAIRING_TIMEOUT" | "PEER_CONNECT_TIMEOUT")) {
+            "PAIRING_TIMEOUT"
+        } else { "PEER_PAIRING_FAILED" };
+        let message = errors.iter().map(|(address, error)| format!("{address}: {error}")).collect::<Vec<_>>().join("\n");
+        Err(CoreLinkError::withDetails(code, format!("No address in the connection code could be paired:\n{message}"),
+            toCoreValue(errors).map_err(|error| CoreLinkError::internal(error.to_string()))?))
     }
 
     /// Updates the local outbound pairing endpoint and probes the device through its sole channel.
@@ -248,16 +250,18 @@ impl RuntimeRemoteLinkService {
     /// Creates pending pairing for subsequent code confirmation.
     pub async fn startPairing(&self, nodeId: String, address: String,
         transport: Option<operit_peer_link::PeerTransport>,
-    ) -> Result<crate::NodeServices::PendingPairing, String> {
-        self.nodeServices()?.peers().startPairing(crate::NodeServices::PeerEndpoint { nodeId, address },
-            transport).await.map_err(|error| error.to_string())
+    ) -> Result<crate::NodeServices::PendingPairing, CoreLinkError> {
+        self.nodeServices().map_err(CoreLinkError::internal)?.peers().startPairing(crate::NodeServices::PeerEndpoint { nodeId, address },
+            transport).await
     }
+    /// Confirms pairing while preserving the peer's structured failure.
     pub async fn finishPairing(&self, pairingId: String, confirmationCode: String)
-        -> Result<crate::NodeServices::PairedPeer, String> {
-        self.nodeServices()?.peers().finishPairing(&pairingId, &confirmationCode).await.map_err(|error| error.to_string())
+        -> Result<crate::NodeServices::PairedPeer, CoreLinkError> {
+        self.nodeServices().map_err(CoreLinkError::internal)?.peers().finishPairing(&pairingId, &confirmationCode).await
     }
-    pub async fn cancelPairing(&self, pairingId: String) -> Result<(), String> {
-        self.nodeServices()?.peers().cancelPairing(&pairingId).await.map_err(|error| error.to_string())
+    /// Cancels pending pairing without flattening its error metadata.
+    pub async fn cancelPairing(&self, pairingId: String) -> Result<(), CoreLinkError> {
+        self.nodeServices().map_err(CoreLinkError::internal)?.peers().cancelPairing(&pairingId).await
     }
     pub fn pairingPrompts(&self) -> Result<Vec<crate::NodeServices::PairingPrompt>, String> {
         self.nodeServices()?.peers().pairingPrompts().map_err(|error| error.to_string())

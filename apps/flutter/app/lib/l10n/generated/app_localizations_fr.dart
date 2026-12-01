@@ -8263,4 +8263,43 @@ class AppLocalizationsFr extends AppLocalizations {
   @override
   String get peerRelayDiscoveryTokenInvalid =>
       'Saisissez un jeton de groupe (1 à 256 octets).';
+
+  @override
+  String get appUpdateDownloadOptions => 'Options de téléchargement';
+
+  @override
+  String get appUpdateDownloadSource => 'Source de téléchargement';
+
+  @override
+  String get appUpdateSourceAutomatic => 'Automatique (recommandé)';
+
+  @override
+  String get appUpdateSourceDirect => 'GitHub direct';
+
+  @override
+  String get appUpdateSourceHelp =>
+      'Le choix manuel utilise uniquement cette source. Changer de source relance le téléchargement.';
+
+  @override
+  String get appUpdateBrowserDownload =>
+      'Télécharger le programme complet dans le navigateur';
+
+  @override
+  String get appUpdateBrowserDirectHelp =>
+      'Téléchargez directement depuis GitHub dans votre navigateur, puis installez manuellement.';
+
+  @override
+  String get appUpdateBrowserSourceHelp =>
+      'Téléchargez depuis la source choisie dans votre navigateur, puis installez manuellement.';
+
+  @override
+  String get appUpdateBrowserOpened =>
+      'Téléchargement ouvert dans le navigateur';
+
+  @override
+  String get appUpdateBrowserOpenedHelp =>
+      'Terminez le téléchargement dans votre navigateur, puis ouvrez le programme d’installation. Le téléchargement dans l’application est arrêté ; sa progression dans le navigateur ne s’affiche pas ici.';
+
+  @override
+  String get appUpdateDownloadInApp => 'Télécharger dans l’application';
 }

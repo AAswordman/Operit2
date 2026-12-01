@@ -13,6 +13,11 @@ Operit modifications: private backend selection and publication, shell startup
 identity, native supervisor, Android 17 framework enumeration compatibility,
 bounded ADB I/O, in-app activation and opt-in recovery scheduling.
 
+ADB TLS uses the bundled org.conscrypt:conscrypt-android:2.10.0 provider and its
+public TLS key exporter instead of the Android system's hidden Conscrypt API.
+Conscrypt source: https://github.com/google/conscrypt/tree/2.10.0
+License: Apache License 2.0 with bundled third-party notices (Conscrypt-LICENSE.txt)
+
 The original Shizuku manager card layouts, styles, icons, English/Chinese strings,
 app bar, pairing tutorial and notification RemoteInput service are also included.
 Card and guide layouts retain the upstream design; the status card adds an explicit

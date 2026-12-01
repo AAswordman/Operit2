@@ -13,6 +13,10 @@ fn fixture_object() -> SourceObject {
             },
         ),
         ("touch", false, CallProtocol::Unit),
+        ("linkFail", true, CallProtocol::ResultUnit { error_type: "operit_link::CoreLinkError".into() }),
+        ("linkFailSync", false, CallProtocol::ResultUnit { error_type: "operit_link::protocol::CoreLinkError".into() }),
+        ("linkValueFail", true, CallProtocol::ResultValue { value_type: "String".into(), error_type: "operit_link::CoreLinkError".into() }),
+        ("linkValueFailSync", false, CallProtocol::ResultValue { value_type: "String".into(), error_type: "operit_link::CoreLinkError".into() }),
     ]
     .into_iter()
     .map(|(name, owned, protocol)| SourceMethod {

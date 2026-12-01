@@ -21,6 +21,8 @@ App 的 `OperitApplication` 提供以下代理接口：
 - `supplyApplicationUpdateBase(version, sourcePath)`：按已保存方案中的基包大小和 SHA-256 验证用户选中的旧安装包，校验成功才允许下载补丁。
 - `selectApplicationUpdateFull(version)`：处理用户没有旧包的选择；存在完整包则选全量，否则返回不可更新状态。
 - `downloadApplicationUpdate(version)`：执行保存的方案，返回不透明凭证。
+- `applicationUpdateSources` / `selectApplicationUpdateSource(source)`：从共享镜像目录提供手动选择；`null` 表示自动测速，`direct` 表示 GitHub 直连，镜像标识必须匹配 Core 目录。手动选择后，完整包和补丁只请求所选来源，不会再测速或切换其他来源。
+- `applicationUpdateDownloadUrl(version, source)`：仅在发布了当前安装目标的完整包时，返回经校验的完整包 URL，供外部浏览器下载。自动模式在浏览器中使用 GitHub 直连，手动模式使用指定来源。
 - `cancelApplicationUpdateDownload`：取消当前 Host HTTP 下载。
 - `installApplicationUpdate(receipt)`：更新模块验证凭证，通过 VFS 检查文件并取得文件引用，再调用通用的 `SystemOperationHost::installApp(source, timing)`。安装执行时机由 Host 报告的安装身份决定，Windows 更新要求当前进程退出后执行。版本选择、凭证、重试和安装状态复用属于更新模块，VFS 不包含任何安装或更新业务入口。
 
@@ -28,6 +30,8 @@ Flutter 使用本机 `ProxyCoreRuntimeBridge`，不受当前对话所选设备�
 
 应用不常驻显示安装包导入卡片。发现新版后，Operit Logo 和关于页的更新操作进入同一个弹窗。
 仅在计划需要旧包时显示“选择”和“我没安装包了”；没有旧包且没有完整包时，显示无法完成更新的说明，只有“知道了”操作。
+
+更新提示与下载窗口中的“下载选项”默认折叠，以次要文字显示；展开后可选择来源，或在有完整包时交给浏览器下载。下载中切换来源会等待原任务取消并释放 Core 操作所有权，再从头下载；浏览器接管同样会停止应用内任务。外部下载完成后由用户打开安装包，应用不会显示浏览器进度或将其标记为已完成安装。
 
 CLI/TUI 保留命令行和终端交互，其检查/下载继续调用同一共享实现。VFS 只负责路径映射和文件访问；解析结果实现通用 `FileSource` 文件引用接口，系统安装器和 CLI 原生 Host 消费这个引用，在 Host 内部取得本机路径。普通 `install_app` 复用 `PathMapper::resolveFileResourcePath` 接受绝对路径兼容输入，再通过 VFS 取得文件引用。`AppInstallTiming` 只描述立即执行或当前进程退出后执行，不包含更新版本、下载凭证或升级校验。无法处理延迟安装的 provider 明确报错。
 

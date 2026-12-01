@@ -16,6 +16,26 @@ class CoreAppUpdateBackend extends AppUpdateBackend {
   }) : _clients = clients;
   final GeneratedCoreProxyClients _clients;
 
+  /// Reads the shared source catalog instead of duplicating mirrors in Flutter.
+  @override
+  Future<List<String>> downloadSources() =>
+      _clients.application.applicationUpdateSources();
+
+  /// Applies transport selection only after the controller has stopped the transfer.
+  @override
+  Future<void> selectSource(String? source) =>
+      _clients.application.selectApplicationUpdateSource(source: source);
+
+  /// Uses Core's exact platform and architecture match for external downloads.
+  @override
+  Future<Uri> fullDownloadUrl(AppUpdateRelease release, String? source) async =>
+      Uri.parse(
+        await _clients.application.applicationUpdateDownloadUrl(
+          version: release.version,
+          source: source,
+        ),
+      );
+
   /// Watches the local Host's network cost and transport through Core.
   @override
   Stream<AppUpdateNetwork> get backgroundNetwork =>
@@ -87,6 +107,7 @@ class CoreAppUpdateBackend extends AppUpdateBackend {
       version: update.version,
       releasePageUrl: Uri.parse(update.releasePageUrl),
       releaseNotes: update.releaseNotes,
+      fullAvailable: update.fullAvailable,
     );
   }
 

@@ -1314,6 +1314,16 @@ async fn qr_pairing_authenticates_invitation_and_auto_approves_on_admin() {
         info, invitationId: invitationId.clone(), secret: secret.clone(),
     }).unwrap();
     let result = tokio::time::timeout(Duration::from_secs(25), async {
+        let mut timedOut = connectionInfo.clone();
+        timedOut.addresses = vec![connectionInfo.addresses[1].clone()];
+        let failure = client.startPairingFromCode(codeFor(timedOut)).await.unwrap_err();
+        assert_eq!(failure.code, "PAIRING_TIMEOUT");
+        let attempts: Vec<(String, CoreLinkError)> = operit_link::fromCoreValue(failure.details.unwrap()).unwrap();
+        assert_eq!(attempts.len(), 1);
+        assert_eq!(attempts[0].0, connectionInfo.addresses[1]);
+        assert_eq!(attempts[0].1.code, "PAIRING_TIMEOUT");
+        mappedHost.attempts.lock().unwrap().clear();
+
         let mut wrongIdentity = connectionInfo.clone();
         wrongIdentity.nodeId = "wrong-device".into();
         wrongIdentity.addresses = vec![connectionInfo.addresses[3].clone()];

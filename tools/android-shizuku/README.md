@@ -22,6 +22,12 @@ Android 17 user enumeration; owner-only Binder publication;
 in-app activation and saved ADB credentials. Reboot recovery reactivates a service;
 it cannot preserve a process across power loss or bypass Android's ADB policy.
 
+ADB pairing and activation use the bundled Conscrypt 2.10.0 provider, selected
+explicitly for the ADB TLS context without global provider registration. Pairing
+exports TLS key material through `org.conscrypt.Conscrypt`; it does not call the
+system's hidden `com.android.org.conscrypt` API. The provider and key exporter must
+come from the same Conscrypt distribution. Its license ships in Android assets.
+
 Root activation leaves the application's memory cgroup, sets supplementary groups,
 GID/UID 2000 and the shell SELinux context before starting ART. Identity or cgroup
 transition failures reject activation. The supervisor closes inherited descriptors,

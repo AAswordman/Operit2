@@ -7,14 +7,15 @@ use operit_util::GithubReleaseUtil::{
     FullUpdateProgressEvent, FullUpdateStage, FullUpdateStatus, FullUpdateTarget,
     GithubReleaseUtil, ReleaseInfo,
 };
-use operit_util::IncrementalUpdate::{executeUpdate, planUpdate, UpdatePlan};
+use operit_util::IncrementalUpdate::{executeUpdate, planUpdateFromSource, UpdatePlan};
 use operit_vfs::VisualFileSystem::VisualFileSystem;
 use serde::{Deserialize, Serialize};
 use std::sync::{Arc, Mutex};
 
-/// Presentation metadata only; the native download URL/path is never sent to the UI.
+/// Release presentation metadata without native package paths.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ApplicationUpdateInfo {
+    pub fullAvailable: bool,
     pub currentVersion: String,
     pub version: String,
     pub releasePageUrl: String,
@@ -83,6 +84,7 @@ impl ApplicationUpdateInstallResult {
 }
 #[derive(Default)]
 struct UpdateState {
+    source: Option<String>,
     busy: bool,
     checkedAt: Option<u64>,
     release: Option<ReleaseInfo>,
@@ -136,6 +138,7 @@ impl ApplicationUpdateManager {
     /// Exposes presentation metadata without leaking package paths or URLs.
     fn info(release: &ReleaseInfo) -> ApplicationUpdateInfo {
         ApplicationUpdateInfo {
+            fullAvailable: release.fullPackageAvailable,
             currentVersion: crate::CORE_VERSION.into(),
             version: release.version.clone(),
             releasePageUrl: release.releasePageUrl.clone(),
@@ -211,7 +214,7 @@ impl ApplicationUpdateManager {
         context: HostManager,
     ) -> Result<ApplicationUpdatePlan, String> {
         let _busy = self.begin()?;
-        let (release, currentAsset, control) = {
+        let (release, currentAsset, control, source) = {
             let mut state = self.state.lock().map_err(|e| e.to_string())?;
             let release = state
                 .release
@@ -226,9 +229,9 @@ impl ApplicationUpdateManager {
             let control = HttpDownloadControl::new();
             state.download = Some(control.clone());
             state.plan = None;
-            (release, currentAsset, control)
+            (release, currentAsset, control, state.source.clone())
         };
-        let plan = planUpdate(release, currentAsset, &context, control).await?;
+        let plan = planUpdateFromSource(release, currentAsset, &context, control, source).await?;
         let result = ApplicationUpdatePlan::fromPlan(&plan);
         self.state.lock().map_err(|e| e.to_string())?.plan = Some(plan);
         Ok(result)
@@ -271,6 +274,30 @@ impl ApplicationUpdateManager {
         Ok(ApplicationUpdatePlan::fromPlan(plan))
     }
 
+    /// Pins the user's transport for subsequent package and patch transfers.
+    pub(super) fn selectSource(&self, source: Option<String>) -> Result<(), String> {
+        operit_util::UpdateSources::validateSource(source.as_deref())?;
+        let mut state = self.state.lock().map_err(|e| e.to_string())?;
+        if state.busy {
+            return Err("Stop the current update before changing its source".into());
+        }
+        state.source = source;
+        Ok(())
+    }
+
+    /// Resolves the exact installed-client full package for an external browser.
+    pub(super) fn downloadUrl(&self, version: String, source: Option<String>) -> Result<String, String> {
+        let state = self.state.lock().map_err(|e| e.to_string())?;
+        let release = state.release.as_ref().filter(|r| r.version == version)
+            .ok_or("Update selection expired; check again")?;
+        if !release.fullPackageAvailable {
+            return Err("No full installer was published for this update".into());
+        }
+        operit_util::UpdateSources::selectedUrl(
+            &release.downloadUrl, &release.assetName, source.as_deref().unwrap_or("direct"),
+        )
+    }
+
     /// Executes the stored Core decision and retains the result behind an opaque receipt.
     pub(super) async fn download(
         &self,
@@ -293,10 +320,11 @@ impl ApplicationUpdateManager {
                     return Ok(prepared.receipt.clone());
                 }
             }
-            let plan = state
+            let mut plan = state
                 .plan
                 .take()
                 .ok_or("Update must be planned before downloading")?;
+            plan.source = state.source.clone();
             let control = HttpDownloadControl::new();
             state.download = Some(control.clone());
             (plan, control)

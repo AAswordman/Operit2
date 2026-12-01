@@ -6,6 +6,44 @@ enum Reply {
     Interrupted,
 }
 
+/// Explicit transport selection bypasses probes and never contacts another source on failure.
+#[tokio::test]
+async fn manual_source_is_exclusive_even_when_another_source_is_faster() {
+    for (selected, interrupted) in [("direct", false), ("https://ghfast.top/", false), ("https://ghfast.top/", true)] {
+        let fixture = Fixture::new();
+        let original = packageUrl();
+        let mirror = format!("https://ghfast.top/{original}");
+        let host = Arc::new(SourcesHost {
+            sources: BTreeMap::from([
+                (original.clone(), source(1, Reply::Bytes(MSI.to_vec()))),
+                (mirror.clone(), source(100, if interrupted { Reply::Interrupted } else { Reply::Bytes(MSI.to_vec()) })),
+            ]),
+            ..Default::default()
+        });
+        let context = fixture.context.clone().withHttpHost(host.clone())
+            .withHostRuntimeTaskSchedulerHost(host.clock.clone());
+        let output = format!("{RUNTIME_APPLICATION_UPDATES_DIR_PATH}/manual-test/{NAME}");
+        let hash = format!("{:x}", Sha256::digest(MSI));
+        let result = downloadUpdatePackageFromSource(
+            &original, &output, NAME, &context, HttpDownloadControl::new(), Some(&hash),
+            Some(selected), |_| {},
+        ).await;
+        assert_eq!(result.is_err(), interrupted);
+        assert_eq!(*host.downloads.lock().unwrap(), [if selected == "direct" { original } else { mirror }]);
+        assert_eq!(host.opened.load(Ordering::SeqCst), 1);
+        assert_eq!(fixture.storage.pending.load(Ordering::SeqCst), 0);
+    }
+}
+
+/// Only catalog identifiers can form browser or in-app package URLs.
+#[test]
+fn manual_sources_reject_unknown_proxies_and_non_release_assets() {
+    let url = packageUrl();
+    assert!(crate::UpdateSources::selectedUrl(&url, NAME, "https://unknown.example/").is_err());
+    assert!(crate::UpdateSources::selectedUrl("https://example.com/package.msi", NAME, "direct").is_err());
+    assert_eq!(crate::UpdateSources::selectedUrl(&url, NAME, "direct").unwrap(), url);
+}
+
 struct Source {
     sample: Option<Vec<u8>>,
     delay: usize,

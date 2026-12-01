@@ -8079,4 +8079,41 @@ class AppLocalizationsEn extends AppLocalizations {
   @override
   String get peerRelayDiscoveryTokenInvalid =>
       'Enter a discovery group token (1–256 bytes).';
+
+  @override
+  String get appUpdateDownloadOptions => 'Download options';
+
+  @override
+  String get appUpdateDownloadSource => 'Download source';
+
+  @override
+  String get appUpdateSourceAutomatic => 'Automatic (recommended)';
+
+  @override
+  String get appUpdateSourceDirect => 'GitHub direct';
+
+  @override
+  String get appUpdateSourceHelp =>
+      'A manual choice uses only that source. Switching during a download starts it again.';
+
+  @override
+  String get appUpdateBrowserDownload => 'Download full installer in browser';
+
+  @override
+  String get appUpdateBrowserDirectHelp =>
+      'Download directly from GitHub in your browser, then install manually.';
+
+  @override
+  String get appUpdateBrowserSourceHelp =>
+      'Download from the selected source in your browser, then install manually.';
+
+  @override
+  String get appUpdateBrowserOpened => 'Browser download opened';
+
+  @override
+  String get appUpdateBrowserOpenedHelp =>
+      'Finish downloading in your browser, then open the installer. The in-app download has stopped; browser progress is not shown here.';
+
+  @override
+  String get appUpdateDownloadInApp => 'Download in app';
 }

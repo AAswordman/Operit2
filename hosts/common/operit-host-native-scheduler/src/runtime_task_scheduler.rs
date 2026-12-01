@@ -279,6 +279,11 @@ fn spawnTaskPool(prefix: &'static str, count: usize) -> Result<RuntimeTaskQueue,
     spawnTaskPoolWithOptions(prefix, count, 16 * 1024 * 1024, true)
 }
 
+/// Runs affine computation and Host waits without reserving per-worker I/O descriptors.
+fn spawnTimerTaskPool(prefix: &'static str, count: usize) -> Result<RuntimeTaskQueue, String> {
+    spawnTaskPoolWithOptions(prefix, count, 16 * 1024 * 1024, false)
+}
+
 /// Creates bounded affine workers with the stack and I/O policy selected by the Host.
 pub(crate) fn spawnTaskPoolWithOptions(
     prefix: &'static str,
@@ -809,7 +814,7 @@ impl NativeHostRuntimeTaskSchedulerHost {
     pub fn scheduleOwnerTask(&self, name: &str, task: HostRuntimeTask) -> HostResult<()> {
         static OWNERS: OnceLock<Result<RuntimeTaskQueue, String>> = OnceLock::new();
         let queue = OWNERS
-            .get_or_init(|| spawnTaskPool("operit-own", 8))
+            .get_or_init(|| spawnTimerTaskPool("operit-own", 8))
             .as_ref()
             .map_err(|error| HostError::new(format!("create owner task pool failed: {error}")))?;
         queue
@@ -832,10 +837,10 @@ impl NativeHostRuntimeTaskSchedulerHost {
         static COMPILERS: OnceLock<Result<RuntimeTaskQueue, String>> = OnceLock::new();
         let queue = match kind {
             operit_host_api::HostJavaScriptRuntimeStateKind::Execution => {
-                ENGINES.get_or_init(|| spawnTaskPool("operit-js", JAVASCRIPT_WORKER_COUNT))
+                ENGINES.get_or_init(|| spawnTimerTaskPool("operit-js", JAVASCRIPT_WORKER_COUNT))
             }
             operit_host_api::HostJavaScriptRuntimeStateKind::Compilation => {
-                COMPILERS.get_or_init(|| spawnTaskPool("operit-jsc", JAVASCRIPT_WORKER_COUNT))
+                COMPILERS.get_or_init(|| spawnTimerTaskPool("operit-jsc", JAVASCRIPT_WORKER_COUNT))
             }
         }
         .as_ref()
@@ -871,7 +876,7 @@ impl NativeHostRuntimeTaskSchedulerHost {
                 #[cfg(feature = "esp32-compat")]
                 { spawnTaskPoolWithOptions("operit-svc", SERVICE_WORKER_COUNT, 128 * 1024, false) }
                 #[cfg(not(feature = "esp32-compat"))]
-                { spawnTaskPool("operit-svc", SERVICE_WORKER_COUNT) }
+                { spawnTimerTaskPool("operit-svc", SERVICE_WORKER_COUNT) }
             })
             .as_ref()
             .map_err(|error| HostError::new(format!("create service task pool failed: {error}")))?;
@@ -903,7 +908,7 @@ impl NativeHostRuntimeTaskSchedulerHost {
     ) -> HostResult<T> {
         static PLATFORM: OnceLock<Result<RuntimeTaskQueue, String>> = OnceLock::new();
         let queue = PLATFORM
-            .get_or_init(|| spawnTaskPool("operit-plat", 1))
+            .get_or_init(|| spawnTimerTaskPool("operit-plat", 1))
             .as_ref()
             .map_err(|error| {
                 HostError::new(format!("create platform task pool failed: {error}"))
