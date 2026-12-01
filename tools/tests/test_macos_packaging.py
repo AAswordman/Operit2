@@ -63,6 +63,37 @@ class MacosPackagingTests(unittest.TestCase):
         zip_check.assert_called_once_with(archive, "unsandbox")
         dmg.assert_called_once_with(self.app, self.image, "unsandbox")
 
+    def test_busy_volume_is_retried_without_losing_launch_error(self):
+        """Handle a transient busy mount while preserving the original failure."""
+        detaches = []
+
+        def run(command):
+            if command[:2] == ["hdiutil", "detach"]:
+                detaches.append(command)
+                if len(detaches) == 1:
+                    raise RuntimeError("Command failed with exit code 16: hdiutil detach: Resource busy")
+
+        with patch.object(validation, "run", side_effect=run), patch.object(validation, "verify_app_type"), patch.object(validation, "verify_app_launch", side_effect=RuntimeError("startup crash")), patch.object(validation.time, "sleep"):
+            with self.assertRaisesRegex(RuntimeError, "startup crash"):
+                validation.verify_macos_dmg(self.image, "unsandbox")
+        self.assertEqual(len(detaches), 2)
+        self.assertNotIn("-force", detaches[-1])
+
+    def test_persistently_busy_readonly_volume_is_force_detached(self):
+        """Clean the task's read-only mount after bounded normal detach attempts."""
+        detaches = []
+
+        def run(command):
+            if command[:2] == ["hdiutil", "detach"]:
+                detaches.append(command)
+                if "-force" not in command:
+                    raise RuntimeError("Command failed with exit code 16: hdiutil detach: Resource busy")
+
+        with patch.object(validation, "run", side_effect=run), patch.object(validation, "verify_app_type"), patch.object(validation, "verify_app_launch"), patch.object(validation.time, "sleep"):
+            validation.verify_macos_dmg(self.image, "unsandbox")
+        self.assertEqual(len(detaches), 4)
+        self.assertEqual(detaches[-1][2], "-force")
+
 
 if __name__ == "__main__":
     unittest.main()

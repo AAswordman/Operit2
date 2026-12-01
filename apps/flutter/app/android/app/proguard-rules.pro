@@ -9,8 +9,13 @@
     *;
 }
 
-# Shizuku instantiates this Binder service by its component class name.
--keep class app.operit.AndroidTerminalUserService {
+# Shizuku's direct process API launches this standalone terminal entry point by name.
+-keep class app.operit.AndroidTerminalProcess {
+    *;
+}
+
+# Root-backed Shizuku launches this class directly through app_process without a UserService.
+-keep class app.operit.AndroidShellCommand {
     *;
 }
 

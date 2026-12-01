@@ -4,6 +4,7 @@ import android.os.DeadObjectException
 import android.os.IBinder
 import android.os.Parcel
 import java.util.concurrent.ConcurrentHashMap
+import moe.shizuku.server.IRemoteProcess
 import org.json.JSONObject
 import org.junit.Assert.*
 import org.junit.Test
@@ -36,8 +37,19 @@ class AndroidTerminalPrivilegesTest {
         }
 
         var cachedService: IBinder?
-            get() = serviceField.get(client) as IBinder?
-            set(value) = serviceField.set(client, value)
+            get() = serviceField.get(client)?.let { remote ->
+                remote.javaClass.getDeclaredField("binder").apply { isAccessible = true }.get(remote) as IBinder
+            }
+            set(value) {
+                val remote = value?.let {
+                    AndroidTerminalPrivileges::class.java.declaredClasses
+                        .single { it.simpleName == "RemoteService" }
+                        .getDeclaredConstructor(IBinder::class.java, IBinder::class.java, IRemoteProcess::class.java)
+                        .apply { isAccessible = true }
+                        .newInstance(mock(IBinder::class.java), it, mock(IRemoteProcess::class.java))
+                }
+                serviceField.set(client, remote)
+            }
 
         fun failTransaction() {
             `when`(binder.transact(1, data, reply, 0))

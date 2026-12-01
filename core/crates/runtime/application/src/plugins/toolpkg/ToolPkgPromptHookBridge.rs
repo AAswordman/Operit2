@@ -161,7 +161,6 @@ pub fn bindApplicationChatHookBridges(
     super::ToolPkgChatComposerSlotBridge::ToolPkgChatComposerSlotBridge::register(runtime.clone());
     super::ToolPkgXmlRenderBridge::ToolPkgXmlRenderBridge::register(runtime.clone());
     super::ToolPkgMessageProcessingBridge::ToolPkgMessageProcessingBridge::register(runtime.clone());
-    super::ToolPkgAiProviderRegistry::ToolPkgAiProviderRegistry::register(runtime.clone());
     super::ToolPkgAppLifecycleHookBridge::ToolPkgAppLifecycleHookBridge::register(runtime.clone());
     super::ToolPkgHostEventHookBridge::ToolPkgHostEventHookBridge::register(runtime.clone());
     super::ToolPkgManifestExtensionBridge::ToolPkgManifestExtensionBridge::register(runtime.clone());
@@ -203,10 +202,6 @@ pub fn bindApplicationChatHookBridges(
             &activeContainers,
         );
         super::ToolPkgMessageProcessingBridge::ToolPkgMessageProcessingBridge::syncToolPkgRegistrations(
-            &handler,
-            &activeContainers,
-        );
-        super::ToolPkgAiProviderRegistry::ToolPkgAiProviderRegistry::syncToolPkgRegistrations(
             &handler,
             &activeContainers,
         );
@@ -513,7 +508,7 @@ mod payload_tests {
             ..PromptHookContext::default()
         };
         let payload = prompt_context_to_value(&context);
-        let mutation = parse_prompt_object_result(payload.as_object().unwrap());
+        let mutation = parse_prompt_object_result(payload.as_object().unwrap(), false);
         assert_eq!(mutation.chat_history.unwrap(), context.chat_history);
         assert_eq!(mutation.prepared_history.unwrap(), context.prepared_history);
         assert!(payload.get("promptFunctionType").is_none());
@@ -549,17 +544,33 @@ mod payload_tests {
     fn explicit_empty_prompt_replacements_are_not_omissions() {
         let empty = parse_prompt_object_result(&serde_json::json!({
             "rawInput": "", "processedInput": "", "systemPrompt": "", "toolPrompt": " \n"
-        }).as_object().unwrap());
+        }).as_object().unwrap(), false);
         assert_eq!(empty.raw_input.as_deref(), Some(""));
         assert_eq!(empty.processed_input.as_deref(), Some(""));
         assert_eq!(empty.system_prompt.as_deref(), Some(""));
         assert_eq!(empty.tool_prompt.as_deref(), Some(" \n"));
-        let omitted = parse_prompt_object_result(&serde_json::Map::new());
+        let omitted = parse_prompt_object_result(&serde_json::Map::new(), false);
         assert!(omitted.processed_input.is_none());
         for event in [TOOLPKG_EVENT_PROMPT_INPUT, TOOLPKG_EVENT_PROMPT_FINALIZE,
             TOOLPKG_EVENT_PROMPT_ESTIMATE_FINALIZE] {
             assert_eq!(parse_prompt_string_result(event, "").unwrap().processed_input.as_deref(), Some(""));
         }
+    }
+
+    /// Accepts request parameter replacements only from finalize-stage results.
+    #[test]
+    fn model_params_replace_only_finalize_results() {
+        let object = serde_json::json!({
+            "modelParams": [ { "id": "temperature", "currentValue": 0.7 } ]
+        });
+        let finalize = parse_prompt_object_result(object.as_object().unwrap(), true);
+        let replaced = finalize.model_parameters.expect("finalize keeps modelParams");
+        assert_eq!(replaced.len(), 1);
+        assert_eq!(replaced[0]["id"], "temperature");
+        assert_eq!(replaced[0]["currentValue"], 0.7);
+
+        let ignored = parse_prompt_object_result(object.as_object().unwrap(), false);
+        assert!(ignored.model_parameters.is_none());
     }
 }
 
@@ -572,7 +583,15 @@ fn parse_prompt_hook_result(
     match decoded? {
         Value::String(value) => parse_prompt_string_result(event, value),
         Value::Array(values) => parse_prompt_array_result(event, values, context),
-        Value::Object(object) => Some(parse_prompt_object_result(object)),
+        Value::Object(object) => {
+            // Only finalize stages own the request parameter override so other
+            // hook families cannot claim an edit that never reaches the request.
+            let allow_model_parameters = matches!(
+                event,
+                TOOLPKG_EVENT_PROMPT_FINALIZE | TOOLPKG_EVENT_PROMPT_ESTIMATE_FINALIZE
+            );
+            Some(parse_prompt_object_result(object, allow_model_parameters))
+        }
         _ => None,
     }
 }
@@ -621,7 +640,10 @@ fn parse_prompt_array_result(
 }
 
 /// Distinguishes omitted fields from explicitly cleared fields.
-fn parse_prompt_object_result(object: &serde_json::Map<String, Value>) -> PromptHookMutation {
+fn parse_prompt_object_result(
+    object: &serde_json::Map<String, Value>,
+    allow_model_parameters: bool,
+) -> PromptHookMutation {
     let mut mutation = PromptHookMutation::default();
     if let Some(value) = object
         .get("rawInput")
@@ -661,6 +683,17 @@ fn parse_prompt_object_result(object: &serde_json::Map<String, Value>) -> Prompt
                 .map(|object| object.into_iter().collect())
                 .collect(),
         );
+    }
+    if allow_model_parameters {
+        if let Some(Value::Array(values)) = object.get("modelParams") {
+            mutation.model_parameters = Some(
+                values
+                    .iter()
+                    .filter_map(|value| value.as_object().cloned())
+                    .map(|object| object.into_iter().collect())
+                    .collect(),
+            );
+        }
     }
     if let Some(Value::Object(metadata)) = object.get("metadata") {
         mutation.metadata.extend(metadata.clone());
@@ -742,6 +775,9 @@ fn merge_prompt_mutation(target: &mut PromptHookMutation, mutation: PromptHookMu
     if mutation.available_tools.is_some() {
         target.available_tools = mutation.available_tools;
     }
+    if mutation.model_parameters.is_some() {
+        target.model_parameters = mutation.model_parameters;
+    }
     if !mutation.metadata.is_empty() {
         target.metadata.extend(mutation.metadata);
     }
@@ -768,6 +804,9 @@ fn apply_prompt_mutation(current: &mut PromptHookContext, mutation: PromptHookMu
     }
     if let Some(available_tools) = mutation.available_tools {
         current.available_tools = available_tools;
+    }
+    if let Some(model_parameters) = mutation.model_parameters {
+        current.model_parameters = model_parameters;
     }
     if !mutation.metadata.is_empty() {
         current.metadata.extend(mutation.metadata);

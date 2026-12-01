@@ -81,7 +81,7 @@ fn print_requests(args: &[String], output: &mut CoreCommandOutput) -> Result<(),
     let mut limit = None;
     let mut index = 0;
     while index < args.len() {
-        let value = args.get(index + 1).ok_or("usage: operit2-cli usage requests [--chat <chat-id>] [--limit <positive-number>]")?;
+        let value = args.get(index + 1).ok_or("usage: operit2 usage requests [--chat <chat-id>] [--limit <positive-number>]")?;
         match args[index].as_str() {
             "--chat" if chat_id.is_none() && !value.trim().is_empty() && !value.starts_with('-') => chat_id = Some(value.as_str()),
             "--limit" if limit.is_none() => {
@@ -89,7 +89,7 @@ fn print_requests(args: &[String], output: &mut CoreCommandOutput) -> Result<(),
                 if parsed == 0 { return Err("limit must be a positive number".into()); }
                 limit = Some(parsed);
             }
-            _ => return Err("usage: operit2-cli usage requests [--chat <chat-id>] [--limit <positive-number>]".into()),
+            _ => return Err("usage: operit2 usage requests [--chat <chat-id>] [--limit <positive-number>]".into()),
         }
         index += 2;
     }
@@ -119,7 +119,7 @@ fn parse_chat_filter(args: &[String]) -> Result<Option<&str>, String> {
         {
             Ok(Some(chat_id.as_str()))
         }
-        _ => Err("usage: operit2-cli usage <summary|records> [--chat <chat-id>]".to_string()),
+        _ => Err("usage: operit2 usage <summary|records> [--chat <chat-id>]".to_string()),
     }
 }
 
@@ -441,11 +441,11 @@ fn format_optional_string(value: Option<&String>) -> String {
 /// Prints token usage command usage.
 fn print_usage_usage(output: &mut CoreCommandOutput) {
     let lines = vec![
-        "operit2-cli usage summary [--chat <chat-id>]",
-        "operit2-cli usage records [--chat <chat-id>]",
-        "operit2-cli usage requests [--chat <chat-id>] [--limit <positive-number>]",
-        "operit2-cli usage models",
-        "operit2-cli usage clear",
+        "operit2 usage summary [--chat <chat-id>]",
+        "operit2 usage records [--chat <chat-id>]",
+        "operit2 usage requests [--chat <chat-id>] [--limit <positive-number>]",
+        "operit2 usage models",
+        "operit2 usage clear",
     ];
     for line in &lines {
         output.push_stdout_line(line);

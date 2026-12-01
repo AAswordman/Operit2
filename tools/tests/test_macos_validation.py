@@ -45,12 +45,24 @@ class MacosValidationTests(unittest.TestCase):
     def test_surviving_process_is_stopped_and_reaped(self):
         """Bound the launch check and leave no main application process running."""
         process = MagicMock()
-        process.wait.side_effect = [subprocess.TimeoutExpired([], 15), -9]
+        process.wait.side_effect = [subprocess.TimeoutExpired([], 15), -15, -15]
         process.poll.return_value = None
         with patch.object(validation.subprocess, "Popen", return_value=process) as launch:
             validation.verify_app_launch(self.app)
         self.assertEqual(launch.call_args.args[0], [str(self.executable)])
         self.assertEqual(launch.call_args.kwargs["cwd"], self.root)
+        process.terminate.assert_called_once_with()
+        process.kill.assert_not_called()
+        self.assertEqual(process.wait.call_args_list[-1].kwargs, {"timeout": 10})
+
+    def test_unresponsive_process_is_killed_after_termination_timeout(self):
+        """Reap an app that ignores graceful termination during the launch check."""
+        process = MagicMock()
+        process.wait.side_effect = [subprocess.TimeoutExpired([], 15), subprocess.TimeoutExpired([], 5), -9]
+        process.poll.return_value = None
+        with patch.object(validation.subprocess, "Popen", return_value=process):
+            validation.verify_app_launch(self.app)
+        process.terminate.assert_called_once_with()
         process.kill.assert_called_once_with()
         self.assertEqual(process.wait.call_args_list[-1].kwargs, {"timeout": 10})
 

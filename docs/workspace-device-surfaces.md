@@ -11,10 +11,28 @@ the artifact page and native Flutter texture. See
 implementation findings and remaining acceptance criteria.
 
 Device interfaces are workspace artifacts alongside terminals and browser pages.
-The main action opens the local desktop; the dropdown discovers desktops and
+The main action opens the local primary screen; the dropdown discovers all attached screens and
 native windows on online members of the device space. Each artifact retains its
-execution owner and an explicit window ID. An absent window ID means the whole
-desktop, independently of the UI automation Host's selected window.
+execution owner and an explicit window ID. An absent window ID means only the
+system primary screen, independently of the UI automation Host's selected window.
+Explicit screens use `display:<native display ID>` in the existing target field;
+window identities retain their native format. The Host enumerates screens through
+`list_displays`, and `listDeviceSurfaces` returns these alongside the native windows.
+The picker offers “选择屏幕” with one entry per screen, its name and dimensions,
+while the viewer's “切换屏幕” menu reuses that inventory on the current owner.
+Selecting another screen releases the old input and video lifetimes before
+binding capture and input to the new screen. A disconnected selected screen
+reports an error and requires a new selection.
+The picker, workspace tab and return action label this target as “主屏幕”.
+Windows resolves a display device name to one WGC monitor; macOS resolves one
+ScreenCaptureKit display ID; Linux/X11 uses native XRandR 1.5 monitor identities
+and physical rectangles. The absent target selects each system's primary screen.
+Android uses `DisplayManager` IDs; secondary displays require the existing
+authorized shell/Root capability, and output-only video mirror displays are
+excluded from discovery.
+Video, on-demand surface snapshots and pointer coordinates use that same
+single-screen geometry. Additional monitors are not joined into the video or
+included in its resolution and bitrate budget.
 
 An artifact can move between workspace panes or open in a dedicated Flutter
 page. The dedicated page uses the same controller and target, without starting
@@ -22,7 +40,7 @@ another capture task. Closing a page detaches its viewer; closing an artifact
 does not close the captured application, window, virtual display or desktop.
 Navigation state follows the existing process-local workspace session store.
 The viewer menu can lock both video and input to another window on the same
-owner or return to the full desktop. Changing the target ends the old input
+owner, switch to another attached screen, or return to the primary screen. Changing the target ends the old input
 lease before opening the new target.
 
 ## Architecture
@@ -166,7 +184,7 @@ when control opens. The native error retains the HWND and Win32 code.
 
 | Owner | Capture | Input and current limits |
 | --- | --- | --- |
-| Windows | WGC HWND/monitors, D3D11 NV12 conversion and hardware Media Foundation AVC; capture adapter matched by LUID | Full desktop uses native physical input. Locked windows receive pointer, wheel, key and text messages within the selected window hierarchy without activating it or moving the local cursor. Pointer coordinates match the captured DWM frame. Window message delivery covers the client area. Apps and shortcuts that require physical input or foreground state use full desktop control. Protected/secure desktops are outside the supported scope. |
+| Windows | WGC HWND or primary monitor, D3D11 NV12 conversion and hardware Media Foundation AVC; capture adapter matched by LUID | Primary-screen control uses native physical input. Locked windows receive pointer, wheel, key and text messages within the selected window hierarchy without activating it or moving the local cursor. Pointer coordinates match the captured DWM frame. Window message delivery covers the client area. Apps and shortcuts that require physical input or foreground state use primary-screen control. Protected/secure desktops are outside the supported scope. |
 | macOS 12.3+ | ScreenCaptureKit, Metal/CoreImage composition and hardware-required VideoToolbox AVC | Quartz physical keys/pointer and Unicode insertion. Requires Screen Recording, Accessibility and applicable Automation grants. New video path has not been compiled or device tested on macOS. |
 | Linux/X11 | XComposite capture to bounded GStreamer appsrc; VA/NVIDIA GPU conversion and AVC encode | Physical XTest keyboard/pointer and explicit X11 focus. X11 pixels currently cross CPU memory; this is not zero-copy capture. New video path has syntax coverage only. Native Wayland remains unsupported. |
 | Android 11+ | One authorized MediaProjection VirtualDisplay, EGL GPU fan-out to a hardware AVC Surface encoder; AI snapshots read pixels only on demand. Hosted displays have a separate native mirror consumer on Android 12+. | Authorized shell/Root uses exact-display native input and advertises physical keyboard injection; the ordinary app capability uses accessibility touch/navigation. Shell automation integration has source checks only. Qualcomm capture/decode and exact hosted-display mirror tested on Android 14. Rotation lifecycle still requires device validation. |

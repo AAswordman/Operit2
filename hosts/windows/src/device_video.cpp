@@ -31,6 +31,8 @@
 #include <memory>
 #include <thread>
 #include <vector>
+#include <string>
+#include <utility>
 
 using namespace winrt;
 using namespace winrt::Windows::Data::Json;
@@ -38,6 +40,15 @@ using namespace winrt::Windows::Graphics::Capture;
 using namespace winrt::Windows::Graphics::DirectX;
 using namespace winrt::Windows::Graphics::DirectX::Direct3D11;
 using namespace std::chrono_literals;
+
+/// Resolves the exact display device name returned by the Host inventory.
+static BOOL CALLBACK findDisplay(HMONITOR monitor, HDC, LPRECT, LPARAM value) {
+    auto& selection = *reinterpret_cast<std::pair<std::wstring, HMONITOR>*>(value);
+    MONITORINFOEXW info{}; info.cbSize = sizeof(info);
+    if (!GetMonitorInfoW(monitor, reinterpret_cast<MONITORINFO*>(&info))) return TRUE;
+    if (selection.first == info.szDevice) { selection.second = monitor; return FALSE; }
+    return TRUE;
+}
 
 /// Reads an explicitly required unsigned JSON field.
 static uint32_t number(JsonObject const& object, wchar_t const* name) {
@@ -97,17 +108,6 @@ static void writeBatch(VideoBatch const& batch) {
 
 /// Owns the native graphics device, capture pool and hardware encoder as one session.
 class DeviceVideo : public std::enable_shared_from_this<DeviceVideo> {
-    /// Retains one additional native monitor without copying its pixels through CPU memory.
-    struct MonitorSource {
-        GraphicsCaptureItem item{nullptr};
-        Direct3D11CaptureFramePool pool{nullptr};
-        GraphicsCaptureSession capture{nullptr};
-        Direct3D11CaptureFrame newest{nullptr};
-        event_token token{};
-        event_token closedToken{};
-        RECT bounds{};
-        bool initialized = false;
-    };
     com_ptr<ID3D11Device> device;
     com_ptr<ID3D11DeviceContext> context;
     com_ptr<ID3D11VideoDevice> videoDevice;
@@ -122,11 +122,6 @@ class DeviceVideo : public std::enable_shared_from_this<DeviceVideo> {
     GraphicsCaptureItem item{nullptr};
     Direct3D11CaptureFramePool pool{nullptr};
     GraphicsCaptureSession capture{nullptr};
-    std::vector<std::shared_ptr<MonitorSource>> monitors;
-    com_ptr<ID3D11Texture2D> desktopTexture;
-    RECT desktopBounds{}, primaryBounds{};
-    bool primaryInitialized = false;
-    uint32_t primaryWidth = 0, primaryHeight = 0;
     std::mutex frameMutex, outputMutex;
     std::condition_variable outputReady;
     Direct3D11CaptureFrame newest{nullptr};
@@ -144,38 +139,6 @@ class DeviceVideo : public std::enable_shared_from_this<DeviceVideo> {
     uint64_t sequence = 0, epoch = 1;
     size_t queuedBytes = 0;
     bool awaitingKey = true;
-
-    /// Collects physical monitor identities before creating any graphics capture resources.
-    static BOOL CALLBACK enumerateMonitor(HMONITOR monitor, HDC, LPRECT bounds, LPARAM opaque) {
-        reinterpret_cast<std::vector<std::pair<HMONITOR, RECT>>*>(opaque)->push_back({monitor, *bounds});
-        return TRUE;
-    }
-
-    /// Copies only newly captured monitor surfaces into a GPU desktop canvas.
-    bool updateDesktop() {
-        bool changed = false;
-        std::lock_guard lock(frameMutex);
-        auto copy = [&](Direct3D11CaptureFrame& frame, RECT bounds, uint32_t expectedWidth, uint32_t expectedHeight, bool& initialized) {
-            if (!frame) return;
-            auto size = frame.ContentSize();
-            if (size.Width != expectedWidth || size.Height != expectedHeight) throw hresult_error(E_CHANGED_STATE, L"Surface geometry changed; reopen the video session");
-            auto access = frame.Surface().as<::Windows::Graphics::DirectX::Direct3D11::IDirect3DDxgiInterfaceAccess>();
-            com_ptr<ID3D11Texture2D> texture;
-            check_hresult(access->GetInterface(__uuidof(ID3D11Texture2D), texture.put_void()));
-            D3D11_BOX source{0, 0, 0, expectedWidth, expectedHeight, 1};
-            context->CopySubresourceRegion(desktopTexture.get(), 0, bounds.left - desktopBounds.left,
-                bounds.top - desktopBounds.top, 0, texture.get(), 0, &source);
-            frame.Close(); frame = nullptr; initialized = true; changed = true;
-        };
-        copy(newest, primaryBounds, primaryWidth, primaryHeight, primaryInitialized);
-        bool initialized = primaryInitialized;
-        for (auto& monitor : monitors) {
-            auto size = monitor->item.Size();
-            copy(monitor->newest, monitor->bounds, size.Width, size.Height, monitor->initialized);
-            initialized = initialized && monitor->initialized;
-        }
-        return changed && initialized;
-    }
 
     /// Configures one native codec property without hiding a rejected configuration.
     void property(GUID const& name, uint32_t value) {
@@ -346,19 +309,6 @@ class DeviceVideo : public std::enable_shared_from_this<DeviceVideo> {
                 if (forceKey.exchange(false)) property(CODECAPI_AVEncVideoForceKeyFrame, 1);
                 auto now = std::chrono::steady_clock::now();
                 if (inputCredits && now >= next) {
-                    if (desktopTexture) {
-                        if (updateDesktop()) {
-                            uint64_t pts = std::chrono::duration_cast<std::chrono::microseconds>(now - start).count();
-                            auto sample = convert(desktopTexture.get(), pts);
-                            check_hresult(encoder->ProcessInput(0, sample.get(), 0));
-                            --inputCredits;
-                            const auto interval = std::chrono::microseconds(1000000 / fps.load());
-                            next += interval;
-                            if (next <= now) next = now + interval;
-                        }
-                        std::this_thread::sleep_for(1ms);
-                        continue;
-                    }
                     Direct3D11CaptureFrame frame{nullptr};
                     { std::lock_guard lock(frameMutex); frame = newest; newest = nullptr; }
                     if (frame) {
@@ -395,13 +345,6 @@ class DeviceVideo : public std::enable_shared_from_this<DeviceVideo> {
             if (item) item.Closed(closedToken);
             if (capture) { capture.Close(); capture = nullptr; }
             if (pool) { pool.FrameArrived(frameToken); pool.Close(); pool = nullptr; }
-            for (auto& monitor : monitors) {
-                monitor->item.Closed(monitor->closedToken);
-                if (monitor->capture) monitor->capture.Close();
-                if (monitor->pool) { monitor->pool.FrameArrived(monitor->token); monitor->pool.Close(); }
-                if (monitor->newest) monitor->newest.Close();
-            }
-            monitors.clear(); desktopTexture = nullptr;
             { std::lock_guard lock(frameMutex); if (newest) { newest.Close(); newest = nullptr; } }
         } catch (hresult_error const& error) { std::cerr << "Video capture cleanup: " << to_string(error.message()) << std::endl; }
         if (encoder) encoder->ProcessMessage(MFT_MESSAGE_NOTIFY_END_STREAMING, 0);
@@ -411,11 +354,11 @@ class DeviceVideo : public std::enable_shared_from_this<DeviceVideo> {
     }
 
 public:
-    /// Starts one explicit desktop/window capture with a verified hardware-only encoder.
+    /// Starts one primary-monitor or explicit-window capture with a verified hardware-only encoder.
     JsonObject open(JsonObject const& parameters) {
         auto config = parameters.GetNamedObject(L"config");
         fps = number(config, L"fps"); bitrate = number(config, L"bitrateKbps");
-        GUID id{}; check_hresult(CoCreateGuid(&id)); wchar_t identity[40]{}; StringFromGUID2(id, identity, 40); sessionId = identity;
+        GUID id{}; check_hresult(CoCreateGuid(&id)); wchar_t sessionIdentity[40]{}; StringFromGUID2(id, sessionIdentity, 40); sessionId = sessionIdentity;
         UINT flags = D3D11_CREATE_DEVICE_BGRA_SUPPORT | D3D11_CREATE_DEVICE_VIDEO_SUPPORT;
         check_hresult(D3D11CreateDevice(nullptr, D3D_DRIVER_TYPE_HARDWARE, nullptr, flags, nullptr, 0, D3D11_SDK_VERSION, device.put(), nullptr, context.put()));
         auto multithread = context.as<ID3D10Multithread>(); multithread->SetMultithreadProtected(TRUE);
@@ -423,36 +366,23 @@ public:
         UINT token = 0; check_hresult(MFCreateDXGIDeviceManager(&token, manager.put())); check_hresult(manager->ResetDevice(device.get(), token));
         auto factory = get_activation_factory<GraphicsCaptureItem, IGraphicsCaptureItemInterop>();
         auto target = parameters.GetNamedValue(L"target_window_id");
-        if (target.ValueType() == JsonValueType::Null) {
-            std::vector<std::pair<HMONITOR, RECT>> displays;
-            if (!EnumDisplayMonitors(nullptr, nullptr, enumerateMonitor, reinterpret_cast<LPARAM>(&displays)) || displays.empty())
-                throw hresult_error(E_FAIL, L"No desktop monitor is available");
-            primaryBounds = displays[0].second; desktopBounds = primaryBounds;
-            check_hresult(factory->CreateForMonitor(displays[0].first, guid_of<GraphicsCaptureItem>(), put_abi(item)));
-            for (size_t index = 1; index < displays.size(); ++index) {
-                auto source = std::make_shared<MonitorSource>(); source->bounds = displays[index].second;
-                check_hresult(factory->CreateForMonitor(displays[index].first, guid_of<GraphicsCaptureItem>(), put_abi(source->item)));
-                RECT combined{}; UnionRect(&combined, &desktopBounds, &source->bounds); desktopBounds = combined;
-                monitors.push_back(std::move(source));
+        const auto identity = target.ValueType() == JsonValueType::Null ? std::wstring{} : std::wstring(target.GetString());
+        if (target.ValueType() == JsonValueType::Null || identity.starts_with(L"display:")) {
+            HMONITOR monitor = nullptr;
+            if (target.ValueType() == JsonValueType::Null) monitor = MonitorFromPoint(POINT{0, 0}, MONITOR_DEFAULTTONULL);
+            else {
+                std::pair<std::wstring, HMONITOR> selection{identity.substr(8), nullptr};
+                EnumDisplayMonitors(nullptr, nullptr, findDisplay, reinterpret_cast<LPARAM>(&selection));
+                monitor = selection.second;
             }
+            if (!monitor) throw hresult_error(E_INVALIDARG, L"The selected monitor is unavailable; refresh the screen list");
+            check_hresult(factory->CreateForMonitor(monitor, guid_of<GraphicsCaptureItem>(), put_abi(item)));
         } else {
             HWND window = reinterpret_cast<HWND>(std::stoull(to_string(target.GetString())));
             if (!IsWindow(window) || IsIconic(window)) throw hresult_error(E_INVALIDARG, L"The requested window is missing or minimized");
             check_hresult(factory->CreateForWindow(window, guid_of<GraphicsCaptureItem>(), put_abi(item)));
         }
         auto size = item.Size(); sourceWidth = size.Width; sourceHeight = size.Height;
-        primaryWidth = sourceWidth; primaryHeight = sourceHeight;
-        if (!monitors.empty()) {
-            sourceWidth = desktopBounds.right - desktopBounds.left; sourceHeight = desktopBounds.bottom - desktopBounds.top;
-            D3D11_TEXTURE2D_DESC canvas{}; canvas.Width = sourceWidth; canvas.Height = sourceHeight;
-            canvas.MipLevels = 1; canvas.ArraySize = 1; canvas.Format = DXGI_FORMAT_B8G8R8A8_UNORM;
-            canvas.SampleDesc.Count = 1; canvas.Usage = D3D11_USAGE_DEFAULT;
-            canvas.BindFlags = D3D11_BIND_RENDER_TARGET | D3D11_BIND_SHADER_RESOURCE;
-            check_hresult(device->CreateTexture2D(&canvas, nullptr, desktopTexture.put()));
-            com_ptr<ID3D11RenderTargetView> view;
-            check_hresult(device->CreateRenderTargetView(desktopTexture.get(), nullptr, view.put()));
-            float black[4]{0, 0, 0, 1}; context->ClearRenderTargetView(view.get(), black);
-        }
         width = std::min(sourceWidth, number(config, L"maxWidth")) & ~1u;
         height = std::max(2u, static_cast<uint32_t>(static_cast<uint64_t>(sourceHeight) * width / sourceWidth) & ~1u);
         D3D11_VIDEO_PROCESSOR_CONTENT_DESC conversion{};
@@ -495,26 +425,6 @@ public:
         };
         closedToken = item.Closed(closed);
         capture.IsCursorCaptureEnabled(true); capture.StartCapture();
-        for (auto& source : monitors) {
-            auto monitor = source;
-            monitor->pool = Direct3D11CaptureFramePool::CreateFreeThreaded(directDevice.as<IDirect3DDevice>(),
-                DirectXPixelFormat::B8G8R8A8UIntNormalized, 3, monitor->item.Size());
-            monitor->token = monitor->pool.FrameArrived([this, monitor, owner = weak_from_this()](auto const& sender, auto const&) {
-                auto lifetime = owner.lock(); if (!lifetime) return;
-                try {
-                    if (stopping) return;
-                    auto frame = sender.TryGetNextFrame();
-                    std::lock_guard lock(frameMutex);
-                    if (stopping) { if (frame) frame.Close(); return; }
-                    if (monitor->newest) monitor->newest.Close(); monitor->newest = frame;
-                } catch (hresult_error const& error) {
-                    if (!stopping) { std::lock_guard lock(outputMutex); failure = to_string(error.message()); outputReady.notify_all(); }
-                }
-            });
-            monitor->capture = monitor->pool.CreateCaptureSession(monitor->item);
-            monitor->closedToken = monitor->item.Closed(closed);
-            monitor->capture.IsCursorCaptureEnabled(true); monitor->capture.StartCapture();
-        }
         lastReadMs = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now().time_since_epoch()).count();
         worker = std::jthread([this](std::stop_token stop) { run(stop); });
         JsonObject reply; reply.Insert(L"sessionId", JsonValue::CreateStringValue(sessionId));

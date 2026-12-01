@@ -26,7 +26,11 @@ use thiserror::Error;
 use crate::data::preferences::ApiPreferences::ApiPreferences;
 use crate::data::preferences::FunctionalConfigManager::FunctionalConfigManager;
 use crate::data::preferences::ModelSpecResolver::{ModelSpecResolver, ResolvedThinking};
+use crate::plugins::toolpkg::ToolPkgAiProviderRegistry::{
+    RegisteredToolPkgAiProvider, ToolPkgAiProviderRegistry,
+};
 use crate::services::ModelCatalogService;
+use crate::services::ToolPkgProviderAuthService::ToolPkgProviderAuthService;
 use operit_local_models::LocalEngineManifest::LocalPlatformTarget;
 use operit_local_models::LocalModelManifest::LocalModelKind;
 use operit_local_models::LocalModelRegistryStore::LocalModelRegistryStore;
@@ -36,7 +40,8 @@ use operit_model::ModelConfigData::{
     AvailableProviderModel, AvailableProviderModelSource, ModelBindingAdjustment,
     ModelCapabilities, ModelCapabilityOverrides, ModelCatalogStatus, ModelConfigDefaults,
     ModelContextSpec, ModelProfile, ModelRequestSpec, ModelSummarySettings,
-    ProviderModelSummary, ProviderModelSyncResult, ProviderProfile, ResolvedModelConfig,
+    ProviderCatalogEntry, ProviderModelSummary, ProviderModelSyncResult, ProviderProfile,
+    ResolvedModelConfig,
 };
 use operit_model::ModelParameter::ModelParameter;
 use operit_model::ModelThinking::{
@@ -45,6 +50,8 @@ use operit_model::ModelThinking::{
 use operit_providers::chat::llmprovider::ModelConfigConnectionTester::{
     ModelConfigConnectionTester, ModelConnectionTestReport,
 };
+use operit_providers::chat::enhance::MultiServiceManager::MultiServiceManager;
+use operit_providers::chat::llmprovider::AIService::AIService;
 use operit_providers::chat::llmprovider::ModelListFetcher::ModelListFetcher;
 use operit_providers::chat::llmprovider::ThinkingDialect::ThinkingDialect;
 use operit_providers::runtime_support::ProviderRuntimeContext;
@@ -77,6 +84,14 @@ pub enum ModelConfigError {
     MissingModelRequestSpec(String),
     #[error("invalid provider type: {0}")]
     InvalidProviderType(String),
+    #[error("dynamic provider is unavailable: {0}")]
+    DynamicProviderUnavailable(String),
+    #[error("invalid provider auth method for {providerTypeId}: {authMethodId}")]
+    InvalidProviderAuthMethod { providerTypeId: String, authMethodId: String },
+    #[error("provider {0} keeps a single account")]
+    ProviderAccountPoolUnsupported(String),
+    #[error("ToolPkg provider credential cleanup failed: {0}")]
+    ToolPkgProviderAuth(String),
     #[error("model list fetch error: {0}")]
     ModelListFetch(String),
     #[error("model capability catalog error: {0}")]
@@ -101,6 +116,15 @@ pub struct ModelConfigImportResult {
     pub updated: i32,
     pub skipped: i32,
     pub total: i32,
+}
+
+fn toolPkgAuthIdentityChanged(left: &ProviderProfile, right: &ProviderProfile) -> bool {
+    (ApiProviderType::isToolPkgProviderTypeId(&left.providerTypeId)
+        || ApiProviderType::isToolPkgProviderTypeId(&right.providerTypeId))
+        && (!left.providerTypeId.trim().eq_ignore_ascii_case(right.providerTypeId.trim())
+            || left.providerType != right.providerType
+            || left.authMethodId != right.authMethodId
+            || left.endpoint != right.endpoint)
 }
 
 /// The last completed connection check, including errors that prevented it from running.
@@ -291,54 +315,165 @@ impl ModelConfigManager {
         Ok(summaries)
     }
 
-    /// Reads provider catalog entries from the built-in catalog.
+    /// Reads the built-in provider catalog used by onboarding.
     pub fn getProviderCatalogEntries(
         &self,
-    ) -> Result<Vec<operit_model::ModelConfigData::ProviderCatalogEntry>, ModelConfigError> {
+    ) -> Result<Vec<ProviderCatalogEntry>, ModelConfigError> {
         ModelCatalog::providers().map_err(ModelConfigError::ModelListFetch)
     }
 
-    /// Creates a new provider profile and stores it in provider order.
+    /// Validates the selected authentication method against the active package declaration.
+    fn validateActiveToolPkgProvider(
+        &self,
+        providerTypeId: &str,
+        authMethodId: Option<&str>,
+    ) -> Result<RegisteredToolPkgAiProvider, ModelConfigError> {
+        let entry = ToolPkgAiProviderRegistry::entry(&self.storage, providerTypeId).ok_or_else(|| {
+            ModelConfigError::DynamicProviderUnavailable(providerTypeId.to_string())
+        })?;
+        let methods = &entry.definition.authMethods;
+        if methods.is_empty()
+            || !authMethodId.is_some_and(|method| {
+                methods.iter().any(|candidate| candidate.id == method)
+            })
+        {
+            return Err(ModelConfigError::InvalidProviderAuthMethod {
+                providerTypeId: providerTypeId.to_string(),
+                authMethodId: authMethodId.unwrap_or("").to_string(),
+            });
+        }
+        Ok(entry)
+    }
+
+    /// Validates the compatibility enum and dynamic id without accepting a built-in OTHER
+    /// adapter for a ToolPkg provider.
+    fn validateDynamicProfile(&self, provider: &ProviderProfile) -> Result<(), ModelConfigError> {
+        if !ApiProviderType::isToolPkgProviderTypeId(&provider.providerTypeId) {
+            return Ok(());
+        }
+        if provider.providerType != ApiProviderType::OTHER {
+            return Err(ModelConfigError::InvalidProviderType(
+                provider.providerTypeId.clone(),
+            ));
+        }
+        self.validateActiveToolPkgProvider(&provider.providerTypeId, provider.authMethodId.as_deref())?;
+        Ok(())
+    }
+
+    /// Creates a built-in provider profile through the legacy preferences route.
     pub fn createProvider(
         &self,
         name: String,
         providerTypeId: String,
         endpoint: String,
     ) -> Result<String, ModelConfigError> {
+        if ApiProviderType::isToolPkgProviderTypeId(&providerTypeId) {
+            return Err(ModelConfigError::InvalidProviderType(providerTypeId));
+        }
         let providerType = ApiProviderType::fromProviderTypeId(&providerTypeId)
             .ok_or_else(|| ModelConfigError::InvalidProviderType(providerTypeId.clone()))?;
-        let endpoint = if providerType == ApiProviderType::OPENAI_CODEX {
-            "https://chatgpt.com/backend-api/codex/responses".to_string()
-        } else {
-            endpoint
-        };
-        let providerId = self.createProviderId();
-        let provider = ProviderProfile::new(providerId.clone(), name, providerType, endpoint);
-        self.modelConfigDataStore.try_edit_result(|preferences| {
+        let provider = ProviderProfile::new(String::new(), name, providerType, endpoint);
+        self.createProviderProfile(provider).map(|provider| provider.id)
+    }
+
+    /// Saves a fully configured new provider in a single profile write; Core owns the new ID.
+    pub fn createProviderProfile(&self, mut provider: ProviderProfile) -> Result<ProviderProfile, ModelConfigError> {
+        self.normalizeProviderProfile(&mut provider)?;
+        provider.id = self.createProviderId();
+        provider.currentKeyIndex = 0;
+        provider.models.clear();
+
+        // A Local Gateway binding is a second durable store, so do not create it from inside
+        // the preference transaction. Create it first and compensate if the profile commit
+        // fails; this prevents a committed gateway profile from becoming runnable without its
+        // node-scoped owner binding, while also avoiding side effects during a failed edit.
+        let requiresGatewayBinding = provider.providerType == ApiProviderType::LOCAL_GATEWAY;
+        if requiresGatewayBinding {
+            crate::services::LocalGatewayService::createBinding(self.storage.clone(), &provider)
+                .map_err(ModelConfigError::LocalGateway)?;
+        }
+        let persisted = self.modelConfigDataStore.try_edit_result(|preferences| {
             Self::assertProviderNameUniqueInPreferences(preferences, &provider.name, None)?;
-            if provider.providerType == ApiProviderType::LOCAL_GATEWAY {
-                crate::services::LocalGatewayService::createBinding(self.storage.clone(), &provider)
-                    .map_err(ModelConfigError::LocalGateway)?;
-            }
             Self::writeProvider(preferences, &provider)?;
             Ok::<(), ModelConfigError>(())
-        })?;
-        Ok(providerId)
+        });
+        if let Err(error) = persisted {
+            if requiresGatewayBinding {
+                let cleanup = operit_store::CoreNodeBindingStore::CoreNodeBindingStore::new(
+                    self.storage.clone(),
+                )
+                .and_then(|store| store.delete(&provider.id));
+                if let Err(cleanupError) = cleanup {
+                    return Err(ModelConfigError::LocalGateway(format!(
+                        "provider creation failed: {error}; gateway binding cleanup failed: {cleanupError}"
+                    )));
+                }
+            }
+            return Err(error);
+        }
+        Ok(provider)
+    }
+
+    /// Checks the selected definition and prevents non-API-key methods from storing API keys.
+    fn normalizeProviderProfile(&self, provider: &mut ProviderProfile) -> Result<(), ModelConfigError> {
+        if ApiProviderType::isToolPkgProviderTypeId(&provider.providerTypeId) {
+            let entry = self.validateActiveToolPkgProvider(
+                &provider.providerTypeId,
+                provider.authMethodId.as_deref(),
+            )?;
+            provider.providerTypeId = entry.providerTypeId;
+            provider.providerType = ApiProviderType::OTHER;
+            if entry.definition.authMethods.iter().any(|method| {
+                Some(method.id.as_str()) == provider.authMethodId.as_deref() && method.kind != "api_key"
+            }) {
+                provider.apiKey.clear();
+                provider.apiKeyPool.clear();
+                provider.useMultipleApiKeys = false;
+                provider.currentKeyIndex = 0;
+            }
+        } else {
+            let providerType = ApiProviderType::fromProviderTypeId(&provider.providerTypeId)
+                .ok_or_else(|| ModelConfigError::InvalidProviderType(provider.providerTypeId.clone()))?;
+            if providerType != provider.providerType {
+                return Err(ModelConfigError::InvalidProviderType(provider.providerTypeId.clone()));
+            }
+            provider.providerTypeId = providerType.name().to_string();
+            provider.authMethodId = None;
+            if providerType == ApiProviderType::OPENAI_CODEX {
+                provider.endpoint = "https://chatgpt.com/backend-api/codex/responses".to_string();
+            }
+        }
+        provider.keyRotationMode = "STICKY_FAILOVER".to_string();
+        Ok(())
     }
 
     /// Replaces an existing provider profile after validation.
     pub fn updateProviderProfile(
         &self,
-        provider: ProviderProfile,
+        mut provider: ProviderProfile,
     ) -> Result<ProviderProfile, ModelConfigError> {
-        let mut provider = provider;
-        if provider.providerType == ApiProviderType::OPENAI_CODEX {
-            provider.endpoint = "https://chatgpt.com/backend-api/codex/responses".to_string();
-        }
-        provider.keyRotationMode = "STICKY_FAILOVER".to_string();
-        self.modelConfigDataStore.try_edit_result(|preferences| {
+        self.normalizeProviderProfile(&mut provider)?;
+        self.editProviderProfiles(|preferences| {
             self.assertProviderExistsInPreferences(preferences, &provider.id)?;
             let current = self.readProviderFromPreferences(preferences, &provider.id)?;
+            let clearToolPkgCredential = toolPkgAuthIdentityChanged(&current, &provider);
+            // Credentials belong to the selected provider type/auth method. Never let an
+            // editor switch carry a key from the previous dynamic registration into the new
+            // one (or into a built-in provider).
+            if clearToolPkgCredential
+                || !current.providerTypeId.trim().eq_ignore_ascii_case(&provider.providerTypeId)
+                || current.authMethodId != provider.authMethodId
+            {
+                if provider.apiKey == current.apiKey {
+                    provider.apiKey.clear();
+                }
+                provider.apiKeyPool.retain(|entry| {
+                    !current.apiKeyPool.iter().any(|saved| saved.key == entry.key)
+                });
+                if provider.apiKeyPool.is_empty() {
+                    provider.useMultipleApiKeys = false;
+                }
+            }
             if provider.providerType == ApiProviderType::LOCAL_GATEWAY {
                 operit_providers::chat::llmprovider::LocalGatewayTransport::protocol(&provider.endpoint)
                     .map_err(ModelConfigError::LocalGateway)?;
@@ -372,9 +507,20 @@ impl ModelConfigManager {
                 Some(&provider.id),
             )?;
             Self::writeProvider(preferences, &provider)?;
-            Ok::<(), ModelConfigError>(())
+            let staleIds = clearToolPkgCredential.then(|| provider.id.clone()).into_iter().collect();
+            Ok(((), staleIds))
         })?;
         Ok(provider)
+    }
+
+    /// Orders profile identity changes and secret cleanup against the node's auth operations.
+    fn editProviderProfiles<T>(
+        &self,
+        edit: impl FnOnce(&mut Preferences) -> Result<(T, Vec<String>), ModelConfigError>,
+    ) -> Result<T, ModelConfigError> {
+        ToolPkgProviderAuthService::editProviderProfiles(&self.storage, || {
+            self.modelConfigDataStore.try_edit_result(edit)
+        })
     }
 
     /// Reserves and persists one credential under the preference store's atomic edit lock.
@@ -412,14 +558,23 @@ impl ModelConfigManager {
     /// Replaces the default provider profile and preserves its id.
     pub fn replaceDefaultProviderProfile(
         &self,
-        provider: ProviderProfile,
+        mut provider: ProviderProfile,
     ) -> Result<ProviderProfile, ModelConfigError> {
         if provider.id != Self::DEFAULT_PROVIDER_ID {
             return Err(ModelConfigError::ProviderNotFound(provider.id));
         }
-        self.modelConfigDataStore.try_edit_result(|preferences| {
+        if ApiProviderType::isToolPkgProviderTypeId(&provider.providerTypeId) {
+            self.normalizeProviderProfile(&mut provider)?;
+        }
+        self.editProviderProfiles(|preferences| {
+            let clearToolPkgCredential = match self.readProviderFromPreferences(preferences, &provider.id) {
+                Ok(current) => toolPkgAuthIdentityChanged(&current, &provider),
+                Err(ModelConfigError::ProviderNotFound(_)) => false,
+                Err(error) => return Err(error),
+            };
             Self::writeProvider(preferences, &provider)?;
-            Ok::<(), ModelConfigError>(())
+            let staleIds = clearToolPkgCredential.then(|| provider.id.clone()).into_iter().collect();
+            Ok(((), staleIds))
         })?;
         Ok(provider)
     }
@@ -427,10 +582,13 @@ impl ModelConfigManager {
     /// Deletes one provider profile and removes it from provider order.
     pub fn deleteProvider(&self, providerId: &str) -> Result<(), ModelConfigError> {
         let providerKey = self.providerKey(providerId);
-        self.modelConfigDataStore.try_edit_result(|preferences| {
+        self.editProviderProfiles(|preferences| {
             self.assertProviderExistsInPreferences(preferences, providerId)?;
+            let provider = self.readProviderFromPreferences(preferences, providerId)?;
             preferences.remove(&providerKey);
-            Ok::<(), ModelConfigError>(())
+            let staleIds = ApiProviderType::isToolPkgProviderTypeId(&provider.providerTypeId)
+                .then(|| providerId.to_string()).into_iter().collect();
+            Ok(((), staleIds))
         })?;
         for (key, stored) in self
             .connectionTestDataStore
@@ -441,6 +599,63 @@ impl ModelConfigManager {
             }
         }
         Ok(())
+    }
+
+    /// Adds another account to a saved profile by joining its API key pool.
+    pub fn addProviderAccount(
+        &self,
+        providerId: &str,
+        apiKey: String,
+    ) -> Result<ProviderProfile, ModelConfigError> {
+        let apiKey = apiKey.trim().to_string();
+        if apiKey.is_empty() {
+            return Err(ModelConfigError::ApiKeyPool("API key is empty".to_string()));
+        }
+        self.editProviderProfiles(|preferences| {
+            self.assertProviderExistsInPreferences(preferences, providerId)?;
+            let mut provider = self.readProviderFromPreferences(preferences, providerId)?;
+            if ApiProviderType::isToolPkgProviderTypeId(&provider.providerTypeId) {
+                // Interactive methods keep one node credential per profile; only key methods pool.
+                let keyMethod = ToolPkgAiProviderRegistry::entry(&self.storage, &provider.providerTypeId)
+                    .ok_or_else(|| ModelConfigError::DynamicProviderUnavailable(provider.providerTypeId.clone()))?
+                    .definition
+                    .authMethods
+                    .iter()
+                    .any(|method| method.kind == "api_key" && Some(&method.id) == provider.authMethodId.as_ref());
+                if !keyMethod {
+                    return Err(ModelConfigError::ProviderAccountPoolUnsupported(provider.name.clone()));
+                }
+            }
+            if provider.apiKey.trim() == apiKey
+                || provider.apiKeyPool.iter().any(|entry| entry.key.trim() == apiKey)
+            {
+                return Err(ModelConfigError::ApiKeyPool(
+                    "API key is already in this provider".to_string(),
+                ));
+            }
+            if !provider.useMultipleApiKeys {
+                let primary = provider.apiKey.trim().to_string();
+                provider.apiKeyPool.retain(|entry| entry.key.trim() != primary);
+                if !primary.is_empty() {
+                    provider.apiKeyPool.insert(
+                        0,
+                        operit_model::ApiKeyInfo::ApiKeyInfo::new(
+                            uuid::Uuid::new_v4().to_string(),
+                            primary,
+                        ),
+                    );
+                }
+                provider.useMultipleApiKeys = true;
+                provider.currentKeyIndex = 0;
+            }
+            provider.apiKeyPool.push(operit_model::ApiKeyInfo::ApiKeyInfo::new(
+                uuid::Uuid::new_v4().to_string(),
+                apiKey,
+            ));
+            Self::writeProvider(preferences, &provider)?;
+            Ok(((), Vec::new()))
+        })?;
+        self.getProviderProfile(providerId)
     }
 
     /// Creates a custom model profile under an existing provider from a user-entered model id.
@@ -479,6 +694,11 @@ impl ModelConfigManager {
         let providerId = providerId.to_string();
         async move {
             let provider = manager.getProviderProfile(&providerId)?;
+            if ApiProviderType::isToolPkgProviderTypeId(&provider.providerTypeId) {
+                return Err(ModelConfigError::DynamicProviderUnavailable(
+                    provider.providerTypeId,
+                ));
+            }
             if provider.providerType == ApiProviderType::LOCAL_GATEWAY {
                 return operit_providers::chat::llmprovider::LocalGatewayTransport::call(
                     "listLocalGatewayModels", serde_json::json!({"bindingKey": provider.id}),
@@ -488,10 +708,68 @@ impl ModelConfigManager {
         }
     }
 
+    /// Discovers models through an active ToolPkg provider's runtime service. Built-in
+    /// providers deliberately return through the existing HTTP/local entry point so their
+    /// behavior and credential rotation remain unchanged.
+    pub(crate) async fn getAvailableProviderModelsWithRuntime(
+        &self,
+        providerId: &str,
+        providerRuntimeContext: ProviderRuntimeContext,
+    ) -> Result<Vec<AvailableProviderModel>, ModelConfigError> {
+        let provider = self.getProviderProfile(providerId)?;
+        if !ApiProviderType::isToolPkgProviderTypeId(&provider.providerTypeId) {
+            return self.getAvailableProviderModels(providerId).await;
+        }
+        self.validateDynamicProfile(&provider)?;
+        let resolver = ModelSpecResolver::new(&provider)?;
+        let discoveryModel = ModelProfile::new(String::new());
+        let config = self.resolveFromProfiles(&provider, &discoveryModel)?;
+        let mut service = MultiServiceManager::new(providerRuntimeContext)
+            .createServiceForConfig(config)
+            .map_err(|error| ModelConfigError::ModelListFetch(error.to_string()))?;
+        let remoteModels = service
+            .get_models_list()
+            .await
+            .map_err(|error| ModelConfigError::ModelListFetch(error.to_string()))?;
+        service.release();
+        let mut seenModelIds = HashSet::new();
+        let mut models = Vec::new();
+        for remoteModel in remoteModels {
+            let modelId = remoteModel.id.trim();
+            if modelId.is_empty() || !seenModelIds.insert(modelId.to_ascii_lowercase()) {
+                continue;
+            }
+            models.push(resolver.available(
+                modelId.to_string(),
+                AvailableProviderModelSource::Remote,
+                ModelSpecResolver::listedSpec(&AvailableProviderModel {
+                    modelId: modelId.to_string(),
+                    source: AvailableProviderModelSource::Remote,
+                    catalogModelId: None,
+                    pricing: remoteModel.listed.pricing.clone(),
+                    context: remoteModel.listed.context.clone(),
+                    capabilities: remoteModel.listed.capabilities.clone(),
+                    builtinTools: Vec::new(),
+                    request: remoteModel.listed.supportsStructuredTools.map(|supportsStructuredTools| ModelRequestSpec {
+                        supportsStructuredTools,
+                        enableClaude1hPromptCache: false,
+                    }),
+                    listed: Some(remoteModel.listed.clone()),
+                }),
+            ));
+        }
+        Ok(models)
+    }
+
     /// Fetches model inventory only after the gateway route has selected its owner.
     pub(crate) fn availableProviderModelsLocal(&self, providerId: &str)
         -> Result<Vec<AvailableProviderModel>, ModelConfigError> {
         let provider = self.getProviderProfile(providerId)?;
+        if ApiProviderType::isToolPkgProviderTypeId(&provider.providerTypeId) {
+            return Err(ModelConfigError::DynamicProviderUnavailable(
+                provider.providerTypeId,
+            ));
+        }
         let resolver = ModelSpecResolver::new(&provider)?;
         if provider.providerType == ApiProviderType::LOCAL_MODEL {
             return Ok(provider
@@ -554,6 +832,11 @@ impl ModelConfigManager {
         providerId: &str,
     ) -> Result<ProviderModelSyncResult, ModelConfigError> {
         let provider = self.getProviderProfile(providerId)?;
+        if ApiProviderType::isToolPkgProviderTypeId(&provider.providerTypeId) {
+            return Err(ModelConfigError::DynamicProviderUnavailable(
+                provider.providerTypeId,
+            ));
+        }
         if provider.providerType == ApiProviderType::LOCAL_MODEL {
             return Err(ModelConfigError::ModelListFetch(
                 "local model provider uses installed local models".to_string(),
@@ -561,6 +844,23 @@ impl ModelConfigManager {
         }
         let resolver = ModelSpecResolver::new(&provider)?;
         let liveModels = self.fetchRemoteProviderModels(&provider, &resolver, true)?;
+        self.syncProviderModelsWithFetched(providerId, liveModels)
+    }
+
+    /// Discovers and syncs a provider through its active ToolPkg runtime service. Built-in
+    /// providers reuse the original synchronous HTTP/local implementation.
+    pub(crate) async fn syncProviderModelsWithRuntime(
+        &self,
+        providerId: &str,
+        providerRuntimeContext: ProviderRuntimeContext,
+    ) -> Result<ProviderModelSyncResult, ModelConfigError> {
+        let provider = self.getProviderProfile(providerId)?;
+        if !ApiProviderType::isToolPkgProviderTypeId(&provider.providerTypeId) {
+            return self.syncProviderModels(providerId);
+        }
+        let liveModels = self
+            .getAvailableProviderModelsWithRuntime(providerId, providerRuntimeContext)
+            .await?;
         self.syncProviderModelsWithFetched(providerId, liveModels)
     }
 
@@ -1011,7 +1311,7 @@ impl ModelConfigManager {
             else {
                 continue;
             };
-            if stored.fingerprint == Self::connectionTestFingerprint(&provider, model, stream)? {
+            if stored.fingerprint == self.connectionTestFingerprint(&provider, model, stream)? {
                 results.push(stored.result);
             }
         }
@@ -1026,6 +1326,7 @@ impl ModelConfigManager {
     /// Hash response mode and credentials without copying secrets into the diagnostic record. Key usage
     /// counters and rotation position are deliberately excluded from configuration identity.
     fn connectionTestFingerprint(
+        &self,
         provider: &ProviderProfile,
         model: &ModelProfile,
         stream: bool,
@@ -1035,9 +1336,27 @@ impl ModelConfigManager {
             .iter()
             .map(|key| (&key.key, key.isEnabled))
             .collect::<Vec<_>>();
+        let toolPkgRuntime = if ApiProviderType::isToolPkgProviderTypeId(&provider.providerTypeId) {
+            ToolPkgAiProviderRegistry::entry(&self.storage, &provider.providerTypeId)
+                .map(|entry| {
+                    serde_json::json!({
+                        "package": entry.containerPackageName,
+                        "version": entry.version,
+                        "listModels": [entry.definition.listModelsHandler.function, entry.definition.listModelsHandler.functionSource],
+                        "sendMessage": [entry.definition.sendMessageHandler.function, entry.definition.sendMessageHandler.functionSource],
+                        "testConnection": [entry.definition.testConnectionHandler.function, entry.definition.testConnectionHandler.functionSource],
+                        "calculateInputTokens": [entry.definition.calculateInputTokensHandler.function, entry.definition.calculateInputTokensHandler.functionSource],
+                    })
+                })
+                .unwrap_or_else(|| serde_json::json!("inactive"))
+        } else {
+            serde_json::Value::Null
+        };
         let connection = serde_json::json!({
             "providerTypeId": provider.providerTypeId,
             "providerType": provider.providerType,
+            "authMethodId": provider.authMethodId,
+            "toolPkgRuntime": toolPkgRuntime,
             "endpoint": provider.endpoint,
             "apiKey": provider.apiKey,
             "useMultipleApiKeys": provider.useMultipleApiKeys,
@@ -1063,7 +1382,7 @@ impl ModelConfigManager {
         outcome: &Result<ModelConnectionTestReport, String>,
     ) -> Result<(), ModelConfigError> {
         let stored = StoredModelConnectionTest {
-            fingerprint: Self::connectionTestFingerprint(provider, model, stream)?,
+            fingerprint: self.connectionTestFingerprint(provider, model, stream)?,
             result: ModelConnectionTestResult {
                 providerId: provider.id.clone(),
                 modelId: model.id.clone(),
@@ -1091,6 +1410,7 @@ impl ModelConfigManager {
         providerRuntimeContext: ProviderRuntimeContext,
     ) -> Result<ModelConnectionTestReport, ModelConfigError> {
         let (provider, model) = self.findModel(providerId, modelId)?;
+        self.validateDynamicProfile(&provider)?;
         let stream = Self::connectionTestStreamOutput()?;
         let outcome = ModelConfigConnectionTester::run(
             providerId,
@@ -1110,6 +1430,7 @@ impl ModelConfigManager {
         keyId: &str,
         providerRuntimeContext: ProviderRuntimeContext,
     ) -> Result<operit_model::ApiKeyInfo::ApiKeyInfo, ModelConfigError> {
+        self.validateDynamicProfile(&provider)?;
         let entry = provider.apiKeyPool.iter().find(|entry| entry.id == keyId)
             .ok_or_else(|| ModelConfigError::ApiKeyPool("API key entry not found".to_string()))?.clone();
         if entry.key.trim().is_empty() { return Err(ModelConfigError::ApiKeyPool("API key is empty".to_string())); }
@@ -1136,7 +1457,7 @@ impl ModelConfigManager {
         if jsonContent.trim().is_empty() {
             return Err("模型配置备份内容不能为空".to_string());
         }
-        let providers = serde_json::from_str::<Vec<ProviderProfile>>(jsonContent)
+        let mut providers = serde_json::from_str::<Vec<ProviderProfile>>(jsonContent)
             .map_err(|error| format!("模型配置备份 JSON 格式错误：{error}"))?;
         if providers.is_empty() {
             return Err("模型配置备份不包含任何配置".to_string());
@@ -1144,12 +1465,12 @@ impl ModelConfigManager {
 
         let mut importedProviderIds = HashSet::new();
         let mut importedProviderNames = HashSet::new();
-        for provider in &providers {
+        for provider in &mut providers {
             let providerId = provider.id.trim();
             if providerId.is_empty() {
                 return Err("模型配置备份包含缺少 ID 的配置".to_string());
             }
-            if !importedProviderIds.insert(providerId) {
+            if !importedProviderIds.insert(providerId.to_string()) {
                 return Err(format!("模型配置备份包含重复 ID：{providerId}"));
             }
 
@@ -1159,7 +1480,18 @@ impl ModelConfigManager {
             }
             importedProviderNames.insert(providerName.to_string());
 
-            if provider.providerTypeId != provider.providerType.name() {
+            if ApiProviderType::isToolPkgProviderTypeId(&provider.providerTypeId) {
+                if provider.providerType != ApiProviderType::OTHER {
+                    return Err(format!(
+                        "模型配置备份中的配置「{providerName}」动态类型必须使用 OTHER 兼容编码"
+                    ));
+                }
+                // A backup can restore a dormant profile. Canonicalize registrations that
+                // exist here, and let execution validate availability and auth as usual.
+                if let Some(entry) = ToolPkgAiProviderRegistry::entry(&self.storage, &provider.providerTypeId) {
+                    provider.providerTypeId = entry.providerTypeId;
+                }
+            } else if provider.providerTypeId != provider.providerType.name() {
                 return Err(format!(
                     "模型配置备份中的配置「{providerName}」类型不一致：{} 与 {}",
                     provider.providerTypeId,
@@ -1183,52 +1515,59 @@ impl ModelConfigManager {
             }
         }
 
-        self.modelConfigDataStore
-            .try_edit_result(|preferences| {
-                let providerIds = Self::readProviderList(preferences)?;
-                let currentProviderIds = providerIds.iter().cloned().collect::<HashSet<_>>();
-                let mut occupiedNames = HashSet::new();
-                for currentProviderId in &providerIds {
-                    if importedProviderIds.contains(currentProviderId.as_str()) {
-                        continue;
-                    }
-                    let currentProvider =
-                        self.readProviderFromPreferences(preferences, currentProviderId)?;
-                    occupiedNames.insert(currentProvider.name.trim().to_string());
+        self.editProviderProfiles(|preferences| {
+            let providerIds = Self::readProviderList(preferences)?;
+            let currentProviderIds = providerIds.iter().cloned().collect::<HashSet<_>>();
+            let mut occupiedNames = HashSet::new();
+            for currentProviderId in &providerIds {
+                if importedProviderIds.contains(currentProviderId.as_str()) {
+                    continue;
                 }
+                let currentProvider = self.readProviderFromPreferences(preferences, currentProviderId)?;
+                occupiedNames.insert(currentProvider.name.trim().to_string());
+            }
 
-                let mut newCount = 0;
-                let mut updatedCount = 0;
-                for provider in &providers {
-                    let mut provider = provider.clone();
-                    let originalName = provider.name.trim().to_string();
-                    if !occupiedNames.insert(originalName.clone()) {
-                        for suffix in 1u64.. {
-                            let candidate = format!("{originalName}{suffix}");
-                            if !importedProviderNames.contains(&candidate)
-                                && occupiedNames.insert(candidate.clone())
-                            {
-                                provider.name = candidate;
-                                break;
-                            }
+            let mut staleAuthProviderIds = Vec::new();
+            let mut newCount = 0;
+            let mut updatedCount = 0;
+            for provider in &providers {
+                let mut provider = provider.clone();
+                let originalName = provider.name.trim().to_string();
+                if !occupiedNames.insert(originalName.clone()) {
+                    for suffix in 1u64.. {
+                        let candidate = format!("{originalName}{suffix}");
+                        if !importedProviderNames.contains(&candidate)
+                            && occupiedNames.insert(candidate.clone())
+                        {
+                            provider.name = candidate;
+                            break;
                         }
                     }
-                    if currentProviderIds.contains(&provider.id) {
-                        updatedCount += 1;
-                    } else {
-                        newCount += 1;
-                    }
-                    Self::writeProvider(preferences, &provider)?;
                 }
+                if currentProviderIds.contains(&provider.id) {
+                    let current = self.readProviderFromPreferences(preferences, &provider.id)?;
+                    if toolPkgAuthIdentityChanged(&current, &provider) {
+                        staleAuthProviderIds.push(provider.id.clone());
+                    }
+                    updatedCount += 1;
+                } else {
+                    newCount += 1;
+                }
+                Self::writeProvider(preferences, &provider)?;
+            }
 
-                Ok(ModelConfigImportResult {
-                    new: newCount,
-                    updated: updatedCount,
-                    skipped: 0,
-                    total: newCount + updatedCount,
-                })
-            })
-            .map_err(|error: ModelConfigError| format!("模型配置备份恢复失败：{error}"))
+            Ok((ModelConfigImportResult {
+                new: newCount,
+                updated: updatedCount,
+                skipped: 0,
+                total: newCount + updatedCount,
+            }, staleAuthProviderIds))
+        }).map_err(|error| match error {
+            ModelConfigError::ToolPkgProviderAuth(error) => {
+                format!("模型配置备份恢复成功，但本地授权凭据清理失败：{error}")
+            }
+            error => format!("模型配置备份恢复失败：{error}"),
+        })
     }
 
     /// Resolves a model profile against its owning provider profile and the model catalog.
@@ -1237,6 +1576,9 @@ impl ModelConfigManager {
         provider: &ProviderProfile,
         model: &ModelProfile,
     ) -> Result<ResolvedModelConfig, ModelConfigError> {
+        // Dynamic profiles may remain saved after uninstall. Execution still requires a
+        // live registration and a valid auth selection.
+        self.validateDynamicProfile(provider)?;
         let resolved = ModelSpecResolver::new(provider)?.resolve(model);
         let pricing = resolved.pricing;
         let context = resolved.context;
@@ -1591,6 +1933,7 @@ impl ModelConfigManager {
                 for (key, record) in records {
                     let mut provider: ProviderProfile = serde_json::from_value(record)?;
                     if provider.providerType == ApiProviderType::LOCAL_MODEL
+                        || ApiProviderType::isToolPkgProviderTypeId(&provider.providerTypeId)
                         || provider.models.is_empty()
                     {
                         continue;
@@ -2096,10 +2439,11 @@ mod tests {
         );
         provider.apiKeyPool = vec![ApiKeyInfo::new("key-id".into(), "secret".into())];
         let mut model = ModelProfile::new("model".into());
-        let original = ModelConfigManager::connectionTestFingerprint(&provider, &model, true).unwrap();
+        let manager = ModelConfigManager::default();
+        let original = manager.connectionTestFingerprint(&provider, &model, true).unwrap();
         assert_ne!(
             original,
-            ModelConfigManager::connectionTestFingerprint(&provider, &model, false).unwrap(),
+            manager.connectionTestFingerprint(&provider, &model, false).unwrap(),
         );
         provider.name = "Renamed".into();
         provider.currentKeyIndex = 1;
@@ -2111,18 +2455,18 @@ mod tests {
         model.summary.enableSummary = false;
         assert_eq!(
             original,
-            ModelConfigManager::connectionTestFingerprint(&provider, &model, true).unwrap(),
+            manager.connectionTestFingerprint(&provider, &model, true).unwrap(),
         );
         provider.apiKeyPool[0].key = "changed-secret".into();
         assert_ne!(
             original,
-            ModelConfigManager::connectionTestFingerprint(&provider, &model, true).unwrap(),
+            manager.connectionTestFingerprint(&provider, &model, true).unwrap(),
         );
         provider.apiKeyPool[0].key = "secret".into();
         provider.apiKeyPool[0].isEnabled = false;
         assert_ne!(
             original,
-            ModelConfigManager::connectionTestFingerprint(&provider, &model, true).unwrap(),
+            manager.connectionTestFingerprint(&provider, &model, true).unwrap(),
         );
         assert_ne!(
             ModelConfigManager::connectionTestKey("a:b", "c"),
@@ -3604,6 +3948,25 @@ mod tests {
             let codex = manager.getProviderProfile(&codexId).expect("codex profile");
             assert!(codex.models.iter().any(|m| m.id == "custom-codex" && m.custom));
             assert!(codex.models.iter().any(|m| !m.custom));
+
+            let pooled = manager
+                .addProviderAccount(&codexId, "first-account".to_string())
+                .expect("add first account");
+            assert!(pooled.useMultipleApiKeys);
+            let pooled = manager
+                .addProviderAccount(&codexId, "second-account".to_string())
+                .expect("add second account");
+            assert_eq!(pooled.apiKeyPool.len(), 2);
+            assert_eq!(pooled.apiKeyPool[0].key, "first-account");
+            assert_eq!(pooled.apiKeyPool[1].key, "second-account");
+            assert!(matches!(
+                manager.addProviderAccount(&codexId, "second-account".to_string()),
+                Err(ModelConfigError::ApiKeyPool(_))
+            ));
+            assert!(matches!(
+                manager.addProviderAccount(&codexId, "  ".to_string()),
+                Err(ModelConfigError::ApiKeyPool(_))
+            ));
         }
         let _ = fs::remove_dir_all(root);
     }

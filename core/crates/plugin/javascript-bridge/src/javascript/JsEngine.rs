@@ -103,6 +103,12 @@ enum JsAsyncCallback {
         timing: JsIpcTiming,
         successful: bool,
     },
+    /// Delivers one response-stream event to the callback registered by OkHttp3.
+    HttpIntermediate {
+        callId: String,
+        streamId: String,
+        event: Value,
+    },
     Promise {
         requestId: u64,
         result: Result<Value, String>,
@@ -135,6 +141,7 @@ enum JsIntermediateCallback {
 struct JsCallContext {
     interrupt: HostJavaScriptExecutionInterrupt,
     executionHost: Option<Arc<dyn JsExecutionHost>>,
+    runtimeKind: Option<String>,
     intermediateCallback: JsIntermediateCallback,
     executionListener: Option<JsExecutionListenerRef>,
     envOverrides: Arc<Mutex<BTreeMap<String, String>>>,
@@ -1349,6 +1356,10 @@ impl JsEngineState {
         let context = JsCallContext {
             interrupt,
             executionHost,
+            runtimeKind: params
+                .get("__operit_toolpkg_runtime_kind")
+                .and_then(Value::as_str)
+                .map(str::to_ascii_lowercase),
             intermediateCallback: onIntermediateResult,
             executionListener,
             envOverrides: Arc::new(Mutex::new(envOverrides)),
@@ -1446,6 +1457,10 @@ impl JsEngineState {
         let context = JsCallContext {
             interrupt: HostJavaScriptExecutionInterrupt::unlimited(),
             executionHost: self.executionHost.clone(),
+            runtimeKind: params
+                .get("__operit_toolpkg_runtime_kind")
+                .and_then(Value::as_str)
+                .map(str::to_ascii_lowercase),
             intermediateCallback: JsIntermediateCallback::Text(on_intermediate_result),
             executionListener,
             envOverrides: Arc::new(Mutex::new(envOverrides.clone())),
@@ -1588,6 +1603,10 @@ impl JsEngineState {
             let context = JsCallContext {
                 interrupt: HostJavaScriptExecutionInterrupt::unlimited(),
                 executionHost: self.executionHost.clone(),
+                runtimeKind: registrationParams
+                    .get("__operit_toolpkg_runtime_kind")
+                    .and_then(Value::as_str)
+                    .map(str::to_ascii_lowercase),
                 intermediateCallback: JsIntermediateCallback::Text(None),
                 executionListener: None,
                 envOverrides: Arc::new(Mutex::new(BTreeMap::new())),
@@ -1982,6 +2001,12 @@ impl JsEngineState {
                 timing.log(successful && settled.is_ok());
                 settled
             }
+            JsAsyncCallback::HttpIntermediate { callId, streamId, event } => {
+                self.runtime.callHostJavaScriptFunction(
+                    "__operitDispatchHttpStreamEvent",
+                    &[Value::String(callId), Value::String(streamId), event],
+                ).map(|_| ())
+            }
             JsAsyncCallback::CancelScope { scope } => self.runtime.cancelHostJavaScriptPromises(&scope),
         }.map_err(|error| error.to_string())
     }
@@ -2009,6 +2034,12 @@ impl JsEngineState {
                 timing.mark("callbackSettleMs").map_err(|error| error.to_string())?;
                 timing.log(successful && settled.is_ok());
                 settled
+            }
+            JsAsyncCallback::HttpIntermediate { callId, streamId, event } => {
+                self.runtime.executeHostJavaScriptCommand(HostJavaScriptCommand::Call(
+                    "__operitDispatchHttpStreamEvent",
+                    &[Value::String(callId), Value::String(streamId), event],
+                )).await
             }
             JsAsyncCallback::CancelScope { scope } => self.runtime.executeHostJavaScriptCommand(HostJavaScriptCommand::Cancel(&scope)).await,
         }.map(|_| ()).map_err(|error| error.to_string())
@@ -2173,6 +2204,7 @@ impl JsEngineState {
         let permissionSink = asyncCallbackSink.clone();
         let toolSink = asyncCallbackSink.clone();
         let timerSink = asyncCallbackSink.clone();
+        let httpSink = asyncCallbackSink.clone();
         let ipcBinding = self.packageBinding.clone();
         let ipcSink = asyncCallbackSink.clone();
         let dependencyBinding = self.packageBinding.clone();
@@ -2216,6 +2248,13 @@ impl JsEngineState {
                         requestId,
                         arguments,
                     );
+                    Ok(())
+                }),
+            ),
+            (
+                "__operitNativeHttpRequestStructured",
+                Arc::new(move |requestId, arguments| {
+                    dispatchStructuredHttpRequest(httpSink.clone(), requestId, arguments);
                     Ok(())
                 }),
             ),
@@ -2425,6 +2464,98 @@ fn hostJavaScriptStringArgument(value: Value) -> HostResult<String> {
 }
 
 type CoreRouteCompletion = Box<dyn FnOnce() -> JsExecutionFuture<Result<Value, String>> + Send>;
+
+/// Opens a provider-owned HTTP stream without routing it through ordinary tool calls.
+/// The callback queue is the only path that re-enters the affine JavaScript worker;
+/// the network host itself remains independently cancellable through the call interrupt.
+#[allow(non_snake_case)]
+fn dispatchStructuredHttpRequest(
+    callbackSink: JsAsyncCallbackSink,
+    requestId: u64,
+    arguments: Vec<Value>,
+) {
+    let fail = |message: String| {
+        callbackSink(JsAsyncCallback::Promise {
+            requestId,
+            result: Ok(serde_json::json!({"success": false, "message": message})),
+        })
+    };
+    let [streamId, request, callId]: [Value; 3] = match arguments.try_into() {
+        Ok(arguments) => arguments,
+        Err(_) => {
+            fail("Streaming HTTP requires stream ID, request, and owning call ID".to_string());
+            return;
+        }
+    };
+    let (Some(clientStreamId), Some(callId)) = (streamId.as_str(), callId.as_str()) else {
+        fail("Streaming HTTP stream ID and owning call ID must be strings".to_string());
+        return;
+    };
+    if clientStreamId.trim().is_empty() || callId.trim().is_empty() {
+        fail("Streaming HTTP stream ID and owning call ID must be nonblank".to_string());
+        return;
+    }
+    let context = CURRENT_ACTIVE_CALL_CONTEXTS.with(|contexts| contexts.borrow().get(callId).cloned());
+    let Some(context) = context else {
+        fail("Streaming HTTP requires an active owning call".to_string());
+        return;
+    };
+    if context.runtimeKind.as_deref() != Some("provider") {
+        fail("Streaming HTTP is only available to registered provider runtimes".to_string());
+        return;
+    }
+    if context.interrupt.shouldInterrupt() {
+        fail("Streaming HTTP was cancelled before it started".to_string());
+        return;
+    }
+    let Some(executionHost) = context.executionHost.clone() else {
+        fail("JavaScript execution host is unavailable".to_string());
+        return;
+    };
+    let clientStreamId = clientStreamId.to_string();
+    let callId = callId.to_string();
+    let streamId = format!("operit_http_{}", Uuid::new_v4().simple());
+    let eventSink = callbackSink.clone();
+    let eventCallId = callId.clone();
+    let eventStreamId = clientStreamId;
+    let onIntermediateResult: Arc<dyn Fn(Value) + Send + Sync> = Arc::new(move |event| {
+        eventSink(JsAsyncCallback::HttpIntermediate {
+            callId: eventCallId.clone(),
+            streamId: eventStreamId.clone(),
+            event,
+        });
+    });
+    let closeHost = executionHost.clone();
+    let closeStreamId = streamId.clone();
+    let interruptSubscription = context.interrupt.onInterrupt(Arc::new(move || {
+        let _ = closeHost.close_http_request_stream(&closeStreamId);
+    }));
+    let completion = executionHost.execute_http_request_stream(streamId.clone(), request, onIntermediateResult);
+    // The interrupt may win between the preflight check and stream registration.
+    // Close again after registration so that race cannot leave an HTTP source alive.
+    if context.interrupt.shouldInterrupt() {
+        let _ = executionHost.close_http_request_stream(&streamId);
+    }
+    let sink = callbackSink.clone();
+    let scheduled = defaultHostRuntimeTaskSchedulerHost().scheduleHostRuntimeAsyncTask(
+        "operit-js-http-stream",
+        Box::new(move || {
+            Box::pin(async move {
+                let result = completion.await;
+                drop(interruptSubscription);
+                let result = match result {
+                    Ok(value) => Ok(serde_json::json!({"success": true, "data": value})),
+                    Err(error) => Err(error),
+                };
+                sink(JsAsyncCallback::Promise { requestId, result });
+            })
+        }),
+    );
+    if let Err(error) = scheduled {
+        let _ = executionHost.close_http_request_stream(&streamId);
+        fail(format!("Schedule streaming HTTP request failed: {error}"));
+    }
+}
 
 /// Executes a validated structured request; only owned Rust values cross task boundaries.
 /// Tools retain the ordinary executor: they may block or use exclusive TLS.

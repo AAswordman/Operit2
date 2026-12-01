@@ -213,7 +213,56 @@ class X11:
             raise RuntimeError("The exact AT-SPI window cannot be matched to one X11 drawable; refresh list_windows")
         return matches.pop()
 
-    def image(self, drawable, width, height, visual_window):
+    def displays(self):
+        """Read RandR monitor identities and physical rectangles without launching a process."""
+        class Monitor(C.Structure):
+            """Expose the XRandR 1.5 monitor ABI used for exact native output discovery."""
+            _fields_ = [("name", C.c_ulong), ("primary", C.c_int), ("automatic", C.c_int),
+                        ("noutput", C.c_int), ("x", C.c_int), ("y", C.c_int),
+                        ("width", C.c_int), ("height", C.c_int), ("mwidth", C.c_int),
+                        ("mheight", C.c_int), ("outputs", C.POINTER(C.c_ulong))]
+        randr = C.CDLL("libXrandr.so.2")
+        randr.XRRGetMonitors.argtypes = [C.c_void_p, C.c_ulong, C.c_int, C.POINTER(C.c_int)]
+        randr.XRRGetMonitors.restype = C.POINTER(Monitor)
+        randr.XRRFreeMonitors.argtypes = [C.POINTER(Monitor)]
+        randr.XRRFreeMonitors.restype = None
+        self.lib.XGetAtomName.argtypes = [C.c_void_p, C.c_ulong]
+        self.lib.XGetAtomName.restype = C.c_void_p
+        count = C.c_int()
+        monitors = randr.XRRGetMonitors(self.display, self.root, 1, C.byref(count))
+        try:
+            self.sync()
+            displays = []
+            for index in range(count.value):
+                monitor = monitors[index]
+                name = self.lib.XGetAtomName(self.display, monitor.name)
+                if not name:
+                    raise RuntimeError("X11 returned an unnamed display")
+                try:
+                    title = C.string_at(name).decode("utf-8")
+                finally:
+                    self.lib.XFree(name)
+                displays.append(dict(displayId=title, title=title, width=monitor.width, height=monitor.height,
+                                     x=monitor.x, y=monitor.y, isPrimary=bool(monitor.primary)))
+            if not displays:
+                raise RuntimeError("No active X11 displays are available")
+            if len(displays) == 1:
+                displays[0]["isPrimary"] = True
+            return displays
+        finally:
+            if monitors:
+                randr.XRRFreeMonitors(monitors)
+
+    def display_frame(self, identity=None):
+        """Resolve one exact output, or the declared primary, in physical root coordinates."""
+        from types import SimpleNamespace
+        matches = [display for display in self.displays()
+                   if (display["isPrimary"] if identity is None else display["displayId"] == identity)]
+        if len(matches) != 1:
+            raise RuntimeError("The selected X11 display is unavailable; refresh the screen list")
+        return SimpleNamespace(**matches[0])
+
+    def image(self, drawable, width, height, visual_window, x=0, y=0):
         """Read native pixels directly without a desktop screenshot or per-frame PNG encoding."""
         import cairo
         attributes = WindowAttributes()
@@ -222,7 +271,7 @@ class X11:
         if not status or not attributes.visual or attributes.map_state != 2:
             raise RuntimeError("The selected native window is no longer viewable")
         visual = attributes.visual.contents
-        pointer = self.lib.XGetImage(self.display, drawable, 0, 0, width, height, C.c_ulong(-1).value, 2)
+        pointer = self.lib.XGetImage(self.display, drawable, x, y, width, height, C.c_ulong(-1).value, 2)
         try:
             self.sync()
             if not pointer:

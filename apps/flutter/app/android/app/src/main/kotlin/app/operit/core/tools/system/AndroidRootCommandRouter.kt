@@ -9,6 +9,17 @@ data class AndroidRootExecutionSettings(
     val mode: AndroidRootExecutionMode = AndroidRootExecutionMode.Auto,
     val suCommand: String = "su",
 ) {
+    companion object {
+        /** Encodes a literal executable path so spaces and quotes never become arguments. */
+        fun forSuPath(path: String): AndroidRootExecutionSettings {
+            val executable = path.trim()
+            require(executable.isNotEmpty()) { "su path must not be blank" }
+            return AndroidRootExecutionSettings(suCommand = "'${executable.replace("'", "'\\''")}'").also {
+                it.suArguments()
+            }
+        }
+    }
+
     /** Parse argv, not a shell expression: quoted paths/arguments are supported safely. */
     fun suArguments(): List<String> {
         val command = suCommand.trim().ifEmpty { "su" }
@@ -35,6 +46,9 @@ data class AndroidRootExecutionSettings(
         require(!escaped && quote == null) { "su command has an unfinished quote or escape" }
         if (started) result.add(token.toString())
         require(result.isNotEmpty() && result.first().isNotBlank()) { "su executable must not be blank" }
+        require(mode != AndroidRootExecutionMode.ForceLibsu || result == listOf("su")) {
+            "libsu does not support a custom su command; select Auto or Direct su"
+        }
         return result
     }
 }
@@ -94,7 +108,10 @@ internal class AndroidRootCommandRouter(private val backend: AndroidRootCommandB
         }
         // Do not fail over after starting a command: it may already have side effects.
         return when (actualTarget) {
-            AndroidPrivilegedCommandTarget.RootLibsu -> backend.executeLibsu(command, deadline.remainingMillis())
+            AndroidPrivilegedCommandTarget.RootLibsu -> {
+                require(settings.suArguments() == listOf("su")) { "libsu does not support a custom su command" }
+                backend.executeLibsu(command, deadline.remainingMillis())
+            }
             AndroidPrivilegedCommandTarget.RootExec -> {
                 val arguments = if (settings == selectedSettings) selectedSuArguments else null
                 val guardedCommand = "if [ \"\$(id -u)\" != 0 ]; then echo 'Root identity verification failed' >&2; exit 126; fi\n$command"
@@ -109,6 +126,7 @@ internal class AndroidRootCommandRouter(private val backend: AndroidRootCommandB
 
     private fun probe(settings: AndroidRootExecutionSettings, deadline: AndroidCommandDeadline): AndroidRootAccessStatus {
         val configuredArguments = settings.suArguments()
+        val customSu = configuredArguments != listOf("su")
         val diagnostics = mutableListOf<String>()
         val sameSettings = settings == selectedSettings
         val cachedTarget = if (sameSettings) selectedTarget else null
@@ -120,7 +138,7 @@ internal class AndroidRootCommandRouter(private val backend: AndroidRootCommandB
         val existingPaths = knownSuPaths.filter { File(it).canExecute() }
         var deviceRooted = existingPaths.isNotEmpty()
         var preferExec = cachedTarget == AndroidPrivilegedCommandTarget.RootExec
-        if (settings.mode == AndroidRootExecutionMode.Auto && cachedTarget == null) {
+        if (settings.mode == AndroidRootExecutionMode.Auto && !customSu && cachedTarget == null) {
             attempt(diagnostics, "su version") {
                 val version = backend.executeProcess(configuredArguments + "--version", minOf(1_500, deadline.remainingMillis()))
                 val text = version.stdoutText() + version.stderrText()
@@ -132,7 +150,9 @@ internal class AndroidRootCommandRouter(private val backend: AndroidRootCommandB
         val targets = when (settings.mode) {
             AndroidRootExecutionMode.ForceLibsu -> listOf(AndroidPrivilegedCommandTarget.RootLibsu)
             AndroidRootExecutionMode.ForceExec -> listOf(AndroidPrivilegedCommandTarget.RootExec)
-            AndroidRootExecutionMode.Auto -> if (preferExec) {
+            AndroidRootExecutionMode.Auto -> if (customSu) {
+                listOf(AndroidPrivilegedCommandTarget.RootExec)
+            } else if (preferExec) {
                 listOf(AndroidPrivilegedCommandTarget.RootExec, AndroidPrivilegedCommandTarget.RootLibsu)
             } else listOf(AndroidPrivilegedCommandTarget.RootLibsu, AndroidPrivilegedCommandTarget.RootExec)
         }

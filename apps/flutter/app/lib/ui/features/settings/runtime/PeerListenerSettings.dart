@@ -9,10 +9,12 @@ import 'package:flutter/services.dart';
 import '../../../../core/proxy/generated/CoreProxyClients.g.dart';
 import '../../../../core/proxy/generated/CoreProxyModels.g.dart';
 import '../../../../l10n/generated/app_localizations.dart';
+import '../../../common/components/OperitDialog.dart';
 import '../../../theme/OperitFormStyles.dart';
 
 /// Keeps connection settings and their single save action in the same dialog.
 class PeerListenerSettingsDialog extends StatefulWidget {
+  /// Creates the settings dialog for the current device.
   const PeerListenerSettingsDialog({
     super.key,
     required this.clients,
@@ -22,6 +24,7 @@ class PeerListenerSettingsDialog extends StatefulWidget {
   final GeneratedCoreProxyClients clients;
   final ValueChanged<bool>? onBusyChanged;
 
+  /// Creates the state that coordinates form loading and saving.
   @override
   State<PeerListenerSettingsDialog> createState() =>
       _PeerListenerSettingsDialogState();
@@ -32,42 +35,45 @@ class _PeerListenerSettingsDialogState
   final _formKey = GlobalKey<_PeerListenerSettingsState>();
   bool _busy = true;
 
+  /// Keeps the dialog actions in sync with the form's busy state.
   void _busyChanged(bool busy) {
     if (!mounted) return;
     setState(() => _busy = busy);
     widget.onBusyChanged?.call(busy);
   }
 
+  /// Closes the dialog after the form successfully saves its settings.
   Future<void> _save() async {
     final saved = await _formKey.currentState?._apply() ?? false;
     if (mounted && saved) Navigator.pop(context);
   }
 
+  /// Builds the shared dialog shell and its save action.
   @override
   Widget build(BuildContext context) {
     final l10n = AppLocalizations.of(context)!;
     return PopScope(
       canPop: !_busy,
-      child: AlertDialog(
-        title: Text(l10n.deviceSpaceConnectionSettings),
-        content: SizedBox(
-          width: 440,
-          child: SingleChildScrollView(
-            child: PeerListenerSettings(
-              key: _formKey,
-              clients: widget.clients,
-              onBusyChanged: _busyChanged,
-            ),
-          ),
-        ),
+      child: OperitDialogScaffold(
+        title: l10n.deviceSpaceConnectionSettings,
+        icon: const Icon(Icons.tune_rounded),
+        maxWidth: 488,
+        contentPadding: const EdgeInsets.fromLTRB(20, 0, 20, 16),
+        showCloseButton: true,
+        closeButtonEnabled: !_busy,
         actions: [
-          TextButton(
+          FilledButton(
             onPressed: !_busy && _formKey.currentState?._loaded == true
                 ? _save
                 : null,
             child: Text(l10n.save),
           ),
         ],
+        child: PeerListenerSettings(
+          key: _formKey,
+          clients: widget.clients,
+          onBusyChanged: _busyChanged,
+        ),
       ),
     );
   }
@@ -150,7 +156,10 @@ class _PeerListenerSettingsState extends State<PeerListenerSettings> {
       final discovery = config.discovery;
       final relayServer = await widget.clients.server.runtimeRemoteLinkService
           .relayServer();
-      final relayDiscoveryToken = await widget.clients.server.runtimeRemoteLinkService
+      final relayDiscoveryToken = await widget
+          .clients
+          .server
+          .runtimeRemoteLinkService
           .relayDiscoveryToken();
       if (!mounted) return;
       setState(() {
@@ -178,7 +187,8 @@ class _PeerListenerSettingsState extends State<PeerListenerSettings> {
     if (_busy || !_loaded || !widget.enabled) return false;
     final l10n = AppLocalizations.of(context)!;
     if (_relayServer.text.trim().isNotEmpty &&
-        (_relayDiscoveryToken.text.isEmpty || utf8.encode(_relayDiscoveryToken.text).length > 256)) {
+        (_relayDiscoveryToken.text.isEmpty ||
+            utf8.encode(_relayDiscoveryToken.text).length > 256)) {
       setState(() => _error = l10n.peerRelayDiscoveryTokenInvalid);
       return false;
     }
@@ -325,303 +335,326 @@ class _PeerListenerSettingsState extends State<PeerListenerSettings> {
     return capabilities != null && capabilities.transports.contains(transport);
   }
 
-  /// Builds authentication controls and the explicit listener settings form.
+  /// Builds the shared field styling and allows help text to wrap on phones.
+  InputDecoration _fieldDecoration(
+    String label, {
+    String? hint,
+    String? help,
+    Widget? suffixIcon,
+  }) {
+    return InputDecoration(
+      labelText: label,
+      hintText: hint,
+      helper: help == null ? null : Text(help),
+      suffixIcon: suffixIcon,
+      isDense: true,
+      contentPadding: const EdgeInsets.symmetric(horizontal: 12, vertical: 14),
+      border: const OutlineInputBorder(
+        borderRadius: BorderRadius.all(Radius.circular(10)),
+      ),
+    );
+  }
+
+  /// Builds the common expandable header and its padded form body.
+  Widget _expandableSection({
+    required String title,
+    required IconData icon,
+    required List<Widget> children,
+  }) {
+    return ExpansionTile(
+      leading: Icon(icon, size: 20),
+      title: Text(title),
+      children: [
+        Column(
+          spacing: 12,
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: children,
+        ),
+      ],
+    );
+  }
+
+  /// Builds the relay address and access fields.
+  Widget _relaySection(
+    AppLocalizations l10n,
+    bool enabled,
+    TextStyle? helpStyle,
+  ) {
+    return _expandableSection(
+      title: l10n.peerRelayReceiving,
+      icon: Icons.hub_outlined,
+      children: [
+        Text(l10n.peerRelayReceivingHint, style: helpStyle),
+        TextField(
+          key: const ValueKey('peer-relay-server'),
+          controller: _relayServer,
+          enabled: enabled,
+          keyboardType: TextInputType.url,
+          decoration: _fieldDecoration(
+            l10n.peerRelayServer,
+            hint: '192.0.2.1:37197',
+          ),
+        ),
+        TextField(
+          key: const ValueKey('peer-relay-token'),
+          controller: _relayToken,
+          enabled: enabled,
+          obscureText: true,
+          autocorrect: false,
+          enableSuggestions: false,
+          decoration: _fieldDecoration(
+            l10n.peerRelayRegistrationToken,
+            help: l10n.peerRelayRegistrationTokenHint,
+          ),
+        ),
+        TextField(
+          key: const ValueKey('peer-relay-discovery-token'),
+          controller: _relayDiscoveryToken,
+          enabled: enabled,
+          autocorrect: false,
+          enableSuggestions: false,
+          decoration: _fieldDecoration(
+            l10n.peerRelayDiscoveryToken,
+            help: l10n.peerRelayDiscoveryTokenHint,
+          ),
+        ),
+      ],
+    );
+  }
+
+  /// Builds the discovery directory, transports, and listener address fields.
+  Widget _advancedSection(
+    BuildContext context,
+    AppLocalizations l10n,
+    bool enabled,
+    TextStyle? helpStyle,
+  ) {
+    return _expandableSection(
+      title: l10n.settingsPeerAdvanced,
+      icon: Icons.tune_outlined,
+      children: [
+        Text(l10n.settingsPeerNetworkDiscoveryHelp, style: helpStyle),
+        TextField(
+          key: const ValueKey('peer-discovery-directory'),
+          controller: _directoryUrl,
+          enabled: enabled,
+          keyboardType: TextInputType.url,
+          decoration: _fieldDecoration(
+            l10n.settingsPeerDiscoveryDirectory,
+            hint: 'http://192.168.1.2:37196',
+          ),
+        ),
+        TextField(
+          key: const ValueKey('peer-discovery-group'),
+          controller: _groupKey,
+          enabled: enabled,
+          obscureText: true,
+          autocorrect: false,
+          enableSuggestions: false,
+          decoration: _fieldDecoration(
+            l10n.settingsPeerDiscoveryGroup,
+            suffixIcon: IconButton(
+              tooltip: l10n.settingsPeerDiscoveryGenerateKey,
+              onPressed: enabled
+                  ? () {
+                      final random = Random.secure();
+                      _groupKey.text = base64UrlEncode(
+                        List<int>.generate(24, (_) => random.nextInt(256)),
+                      );
+                    }
+                  : null,
+              icon: const Icon(Icons.refresh),
+            ),
+          ),
+        ),
+        Align(
+          alignment: AlignmentDirectional.centerEnd,
+          child: TextButton.icon(
+            onPressed: enabled
+                ? () async {
+                    await Clipboard.setData(
+                      ClipboardData(text: _groupKey.text),
+                    );
+                  }
+                : null,
+            icon: const Icon(Icons.copy, size: 16),
+            label: Text(l10n.settingsPeerDiscoveryCopyKey),
+          ),
+        ),
+        TextField(
+          key: const ValueKey('peer-discovery-port'),
+          controller: _discoveryPort,
+          enabled: enabled,
+          keyboardType: TextInputType.number,
+          inputFormatters: [FilteringTextInputFormatter.digitsOnly],
+          decoration: _fieldDecoration(
+            l10n.settingsPeerDiscoveryPort,
+            help: l10n.settingsPeerDiscoveryPortHelp,
+          ),
+        ),
+        Text(l10n.settingsPeerTransportHelp, style: helpStyle),
+        Wrap(
+          spacing: 8,
+          runSpacing: 8,
+          children: [
+            for (final entry in {
+              PeerTransport.tcp: 'TCP',
+              PeerTransport.bluetooth: 'Bluetooth',
+              PeerTransport.serial: 'Serial',
+              PeerTransport.http: 'HTTP',
+              PeerTransport.webSocket: 'WebSocket',
+            }.entries)
+              FilterChip(
+                visualDensity: VisualDensity.compact,
+                label: Text(entry.value),
+                tooltip: _supports(entry.key)
+                    ? null
+                    : l10n.settingsPeerTransportUnavailable(entry.value),
+                selected: _transports.contains(entry.key),
+                onSelected: enabled && _supports(entry.key)
+                    ? (selected) => setState(() {
+                        if (selected) {
+                          _transports.add(entry.key);
+                        } else {
+                          _transports.remove(entry.key);
+                        }
+                      })
+                    : null,
+              ),
+          ],
+        ),
+        OperitFormStyles.dropdownButtonFormField<PeerHostPortMode>(
+          context,
+          initialValue: _portMode,
+          isExpanded: true,
+          items: [
+            DropdownMenuItem(
+              value: PeerHostPortMode.automatic,
+              child: Text(l10n.settingsPeerPortModeAutomatic),
+            ),
+            DropdownMenuItem(
+              value: PeerHostPortMode.fixed,
+              child: Text(l10n.settingsPeerPortModeFixed),
+            ),
+          ],
+          onChanged: enabled
+              ? (value) {
+                  if (value != null) {
+                    setState(() {
+                      _portMode = value;
+                      if (value == PeerHostPortMode.automatic) {
+                        _bindPort.text = '0';
+                      }
+                    });
+                  }
+                }
+              : null,
+          decoration: _fieldDecoration(
+            l10n.settingsPeerPortMode,
+            help: l10n.settingsPeerPortModeHelp,
+          ),
+        ),
+        TextField(
+          key: const ValueKey('peer-bind-host'),
+          controller: _bindHost,
+          enabled: enabled,
+          decoration: _fieldDecoration(
+            l10n.settingsPeerBindAddress,
+            help: l10n.settingsPeerBindAddressHelp,
+          ),
+        ),
+        TextField(
+          key: const ValueKey('peer-bind-port'),
+          controller: _bindPort,
+          enabled: enabled && _portMode != PeerHostPortMode.automatic,
+          keyboardType: TextInputType.number,
+          inputFormatters: [FilteringTextInputFormatter.digitsOnly],
+          decoration: _fieldDecoration(
+            l10n.settingsPeerBindPort,
+            help: _portMode == PeerHostPortMode.automatic
+                ? l10n.settingsPeerBindPortAutomaticHelp
+                : l10n.settingsPeerBindPortHelp,
+          ),
+        ),
+      ],
+    );
+  }
+
+  /// Renders every settings section with matching card and header styling.
   @override
   Widget build(BuildContext context) {
     final l10n = AppLocalizations.of(context)!;
+    final theme = Theme.of(context);
+    final colors = theme.colorScheme;
     final enabled = widget.enabled && _loaded && !_busy;
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.stretch,
-      children: [
-        ExpansionTile(
-          tilePadding: EdgeInsets.zero,
-          title: Text(l10n.peerRelayReceiving),
-          subtitle: Text(l10n.peerRelayReceivingHint),
-          children: [
-            const SizedBox(height: 12),
-            TextField(
-              key: const ValueKey('peer-relay-server'),
-              controller: _relayServer,
-              enabled: enabled,
-              keyboardType: TextInputType.url,
-              decoration: InputDecoration(
-                labelText: l10n.peerRelayServer,
-                hintText: '192.0.2.1:37197',
-                border: const OutlineInputBorder(),
-              ),
-            ),
-            const SizedBox(height: 12),
-            TextField(
-              key: const ValueKey('peer-relay-token'),
-              controller: _relayToken,
-              enabled: enabled,
-              obscureText: true,
-              autocorrect: false,
-              enableSuggestions: false,
-              decoration: InputDecoration(
-                labelText: l10n.peerRelayRegistrationToken,
-                helperText: l10n.peerRelayRegistrationTokenHint,
-                helperMaxLines: 3,
-                border: const OutlineInputBorder(),
-              ),
-            ),
-            const SizedBox(height: 12),
-            TextField(
-              key: const ValueKey('peer-relay-discovery-token'),
-              controller: _relayDiscoveryToken,
-              enabled: enabled,
-              autocorrect: false,
-              enableSuggestions: false,
-              decoration: InputDecoration(
-                labelText: l10n.peerRelayDiscoveryToken,
-                helperText: l10n.peerRelayDiscoveryTokenHint,
-                helperMaxLines: 3,
-                border: const OutlineInputBorder(),
-              ),
-            ),
-            const SizedBox(height: 12),
-          ],
-        ),
-        SwitchListTile(
-          contentPadding: EdgeInsets.zero,
-          dense: true,
-          visualDensity: VisualDensity.compact,
-          title: Text(l10n.settingsRuntimeEnableDiscovery),
-          subtitle: Text(
-            _loaded && !_capabilities!.discoveryAdvertisement
-                ? l10n.settingsPeerDiscoveryUnavailable
-                : l10n.settingsRuntimeEnableDiscoveryDescription,
-          ),
-          value: _discoverable && _capabilities?.discoveryAdvertisement == true,
-          onChanged: enabled && _capabilities!.discoveryAdvertisement
-              ? (value) => setState(() => _discoverable = value)
-              : null,
-        ),
-        ExpansionTile(
-          dense: true,
-          tilePadding: EdgeInsets.zero,
+    final helpStyle = theme.textTheme.bodySmall?.copyWith(
+      color: colors.onSurfaceVariant,
+    );
+    return ListTileTheme(
+      data: ListTileThemeData(
+        contentPadding: const EdgeInsets.symmetric(horizontal: 14),
+        horizontalTitleGap: 12,
+        minLeadingWidth: 20,
+        minTileHeight: 56,
+        minVerticalPadding: 12,
+        visualDensity: VisualDensity.standard,
+        iconColor: colors.onSurfaceVariant,
+        titleTextStyle: theme.textTheme.titleSmall,
+        subtitleTextStyle: helpStyle,
+      ),
+      child: ExpansionTileTheme(
+        data: ExpansionTileThemeData(
           shape: const Border(),
           collapsedShape: const Border(),
-          leading: const Icon(Icons.tune_outlined, size: 20),
-          title: Text(l10n.settingsPeerAdvanced),
+          textColor: colors.onSurface,
+          collapsedTextColor: colors.onSurface,
+          iconColor: colors.onSurfaceVariant,
+          collapsedIconColor: colors.onSurfaceVariant,
+          childrenPadding: const EdgeInsets.fromLTRB(14, 0, 14, 14),
+        ),
+        child: Column(
+          spacing: 8,
+          crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
-            Padding(
-              padding: const EdgeInsets.only(top: 8, bottom: 12),
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.stretch,
-                children: [
-                  Text(
-                    l10n.settingsPeerNetworkDiscoveryHelp,
-                    style: Theme.of(context).textTheme.bodySmall,
-                  ),
-                  const SizedBox(height: 12),
-                  TextField(
-                    key: const ValueKey('peer-discovery-directory'),
-                    controller: _directoryUrl,
-                    enabled: enabled,
-                    keyboardType: TextInputType.url,
-                    decoration: InputDecoration(
-                      labelText: l10n.settingsPeerDiscoveryDirectory,
-                      hintText: 'http://192.168.1.2:37196',
-                      isDense: true,
-                      border: const OutlineInputBorder(),
-                    ),
-                  ),
-                  const SizedBox(height: 12),
-                  TextField(
-                    key: const ValueKey('peer-discovery-group'),
-                    controller: _groupKey,
-                    enabled: enabled,
-                    obscureText: true,
-                    autocorrect: false,
-                    enableSuggestions: false,
-                    decoration: InputDecoration(
-                      labelText: l10n.settingsPeerDiscoveryGroup,
-                      isDense: true,
-                      border: const OutlineInputBorder(),
-                      suffixIcon: IconButton(
-                        tooltip: l10n.settingsPeerDiscoveryGenerateKey,
-                        onPressed: enabled
-                            ? () {
-                                final random = Random.secure();
-                                _groupKey.text = base64UrlEncode(
-                                  List<int>.generate(
-                                    24,
-                                    (_) => random.nextInt(256),
-                                  ),
-                                );
-                              }
-                            : null,
-                        icon: const Icon(Icons.refresh),
-                      ),
-                    ),
-                  ),
-                  const SizedBox(height: 8),
-                  Align(
-                    alignment: Alignment.centerRight,
-                    child: TextButton.icon(
-                      onPressed: enabled
-                          ? () async {
-                              await Clipboard.setData(
-                                ClipboardData(text: _groupKey.text),
-                              );
-                            }
-                          : null,
-                      icon: const Icon(Icons.copy, size: 16),
-                      label: Text(l10n.settingsPeerDiscoveryCopyKey),
-                    ),
-                  ),
-                  TextField(
-                    key: const ValueKey('peer-discovery-port'),
-                    controller: _discoveryPort,
-                    enabled: enabled,
-                    keyboardType: TextInputType.number,
-                    inputFormatters: [FilteringTextInputFormatter.digitsOnly],
-                    decoration: InputDecoration(
-                      labelText: l10n.settingsPeerDiscoveryPort,
-                      helperText: l10n.settingsPeerDiscoveryPortHelp,
-                      helperMaxLines: 3,
-                      isDense: true,
-                      border: const OutlineInputBorder(),
-                    ),
-                  ),
-                  const SizedBox(height: 20),
-                  Text(
-                    l10n.settingsPeerTransportHelp,
-                    style: Theme.of(context).textTheme.bodySmall?.copyWith(
-                      color: Theme.of(context).colorScheme.onSurfaceVariant,
-                    ),
-                  ),
-                  const SizedBox(height: 8),
-                  Wrap(
-                    spacing: 8,
-                    runSpacing: 8,
-                    children: [
-                      for (final entry in {
-                        PeerTransport.tcp: 'TCP',
-                        PeerTransport.bluetooth: 'Bluetooth',
-                        PeerTransport.serial: 'Serial',
-                        PeerTransport.http: 'HTTP',
-                        PeerTransport.webSocket: 'WebSocket',
-                      }.entries)
-                        FilterChip(
-                          visualDensity: VisualDensity.compact,
-                          label: Text(entry.value),
-                          tooltip: _supports(entry.key)
-                              ? null
-                              : l10n.settingsPeerTransportUnavailable(
-                                  entry.value,
-                                ),
-                          selected: _transports.contains(entry.key),
-                          onSelected: enabled && _supports(entry.key)
-                              ? (selected) => setState(() {
-                                  if (selected) {
-                                    _transports.add(entry.key);
-                                  } else {
-                                    _transports.remove(entry.key);
-                                  }
-                                })
-                              : null,
-                        ),
-                    ],
-                  ),
-                  const SizedBox(height: 12),
-                  OperitFormStyles.dropdownButtonFormField<PeerHostPortMode>(
-                    context,
-                    initialValue: _portMode,
-                    isExpanded: true,
-                    items: [
-                      DropdownMenuItem(
-                        value: PeerHostPortMode.automatic,
-                        child: Text(l10n.settingsPeerPortModeAutomatic),
-                      ),
-                      DropdownMenuItem(
-                        value: PeerHostPortMode.fixed,
-                        child: Text(l10n.settingsPeerPortModeFixed),
-                      ),
-                    ],
-                    onChanged: enabled
-                        ? (value) {
-                            if (value != null) {
-                              setState(() {
-                                _portMode = value;
-                                if (value == PeerHostPortMode.automatic) {
-                                  _bindPort.text = '0';
-                                }
-                              });
-                            }
-                          }
-                        : null,
-                    decoration: InputDecoration(
-                      labelText: l10n.settingsPeerPortMode,
-                      helperText: l10n.settingsPeerPortModeHelp,
-                      helperMaxLines: 3,
-                      isDense: true,
-                      border: const OutlineInputBorder(),
-                    ),
-                  ),
-                  const SizedBox(height: 12),
-                  Row(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Expanded(
-                        flex: 3,
-                        child: TextField(
-                          key: const ValueKey('peer-bind-host'),
-                          controller: _bindHost,
-                          enabled: enabled,
-                          decoration: InputDecoration(
-                            labelText: l10n.settingsPeerBindAddress,
-                            helperText: l10n.settingsPeerBindAddressHelp,
-                            helperMaxLines: 2,
-                            isDense: true,
-                            border: const OutlineInputBorder(),
-                          ),
-                        ),
-                      ),
-                      const SizedBox(width: 12),
-                      Expanded(
-                        flex: 2,
-                        child: TextField(
-                          key: const ValueKey('peer-bind-port'),
-                          controller: _bindPort,
-                          enabled:
-                              enabled &&
-                              _portMode != PeerHostPortMode.automatic,
-                          keyboardType: TextInputType.number,
-                          inputFormatters: [
-                            FilteringTextInputFormatter.digitsOnly,
-                          ],
-                          decoration: InputDecoration(
-                            labelText: l10n.settingsPeerBindPort,
-                            helperText: _portMode == PeerHostPortMode.automatic
-                                ? l10n.settingsPeerBindPortAutomaticHelp
-                                : l10n.settingsPeerBindPortHelp,
-                            helperMaxLines: 2,
-                            isDense: true,
-                            border: const OutlineInputBorder(),
-                          ),
-                        ),
-                      ),
-                    ],
-                  ),
-                ],
+            for (final section in [
+              _relaySection(l10n, enabled, helpStyle),
+              SwitchListTile(
+                secondary: const Icon(Icons.wifi_find_rounded, size: 20),
+                title: Text(l10n.settingsRuntimeEnableDiscovery),
+                subtitle: Text(
+                  _loaded && !_capabilities!.discoveryAdvertisement
+                      ? l10n.settingsPeerDiscoveryUnavailable
+                      : l10n.settingsRuntimeEnableDiscoveryDescription,
+                ),
+                value:
+                    _discoverable &&
+                    _capabilities?.discoveryAdvertisement == true,
+                onChanged: enabled && _capabilities!.discoveryAdvertisement
+                    ? (value) => setState(() => _discoverable = value)
+                    : null,
               ),
-            ),
+              _advancedSection(context, l10n, enabled, helpStyle),
+            ])
+              Card.outlined(
+                margin: EdgeInsets.zero,
+                color: colors.surfaceContainerLow,
+                clipBehavior: Clip.antiAlias,
+                child: section,
+              ),
+            if (_busy) const LinearProgressIndicator(),
+            if (_error != null)
+              Padding(
+                padding: const EdgeInsets.all(12),
+                child: SelectableText(
+                  _error!,
+                  style: TextStyle(color: colors.error),
+                ),
+              ),
+            if (!_loaded && !_busy)
+              TextButton(onPressed: _load, child: Text(l10n.retry)),
           ],
         ),
-        if (_busy) const LinearProgressIndicator(),
-        if (_error != null)
-          Padding(
-            padding: const EdgeInsets.all(16),
-            child: SelectableText(
-              _error!,
-              style: TextStyle(color: Theme.of(context).colorScheme.error),
-            ),
-          ),
-        if (!_loaded && !_busy)
-          TextButton(onPressed: _load, child: Text(l10n.retry)),
-      ],
+      ),
     );
   }
 }

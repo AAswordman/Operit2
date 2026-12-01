@@ -26,6 +26,9 @@ import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
+import android.view.accessibility.AccessibilityEvent;
 import org.json.JSONArray;
 import org.json.JSONObject;
 
@@ -38,6 +41,7 @@ final class ShellUiAutomation implements AutoCloseable {
     private UiAutomation automation;
     private Exception semanticFailure;
     private volatile boolean stopping;
+    private final Map<String, VideoSource> videoSources = new LinkedHashMap<>();
     private int pointerDisplay, pointerButtons;
     private long pointerDown;
     private float pointerX, pointerY;
@@ -67,7 +71,15 @@ final class ShellUiAutomation implements AutoCloseable {
             info.flags |= AccessibilityServiceInfo.FLAG_REPORT_VIEW_IDS
                     | AccessibilityServiceInfo.FLAG_RETRIEVE_INTERACTIVE_WINDOWS
                     | AccessibilityServiceInfo.FLAG_INCLUDE_NOT_IMPORTANT_VIEWS;
-            created.setServiceInfo(info);
+            CountDownLatch windowsReady = new CountDownLatch(1);
+            created.setOnAccessibilityEventListener(event -> {
+                if (event.getEventType() == AccessibilityEvent.TYPE_WINDOWS_CHANGED) windowsReady.countDown();
+            });
+            try {
+                created.setServiceInfo(info);
+                if (!windowsReady.await(5, TimeUnit.SECONDS))
+                    throw new IllegalStateException("Android did not publish the initial interactive window set");
+            } finally { created.setOnAccessibilityEventListener(null); }
             automation = created;
             return created;
         } catch (Exception error) {
@@ -83,7 +95,9 @@ final class ShellUiAutomation implements AutoCloseable {
         if (stopping) throw new IllegalStateException("Android UI server is stopping");
         String operation = request.getString("operation");
         JSONObject parameters = request.getJSONObject("parameters");
+        if (operation.equals("check_surface_video")) { checkVideoSurface(parameters.getString("source_id")); return new JSONObject(); }
         if (operation.equals("release_surface_input")) { releaseInput(); return new JSONObject(); }
+        if (operation.equals("list_displays")) return listDisplays();
         if (operation.equals("interact_surface")) {
             JSONArray events = parameters.getJSONArray("inputs");
             // A release-only preflight must not create a semantic connection.
@@ -123,6 +137,7 @@ final class ShellUiAutomation implements AutoCloseable {
         }
         Target target = target(parameters);
         switch (operation) {
+            case "prepare_surface_video": return prepareVideo(target);
             case "get_window_frame": return new JSONObject().put("left", target.bounds.left).put("top", target.bounds.top)
                     .put("width", target.bounds.width()).put("height", target.bounds.height());
             case "get_page_info": {
@@ -162,6 +177,90 @@ final class ShellUiAutomation implements AutoCloseable {
             default: throw new IllegalArgumentException("Unknown UI operation: " + operation);
         }
         return new JSONObject();
+    }
+
+    /** Enumerates attached source displays while excluding this session's output-only mirror. */
+    private synchronized JSONObject listDisplays() throws Exception {
+        JSONArray result = new JSONArray();
+        for (Display display : context.getSystemService(DisplayManager.class).getDisplays()) {
+            boolean mirror = false;
+            for (VideoSource source : videoSources.values()) {
+                if (source.mirror != null && source.mirror.outputDisplayId() == display.getDisplayId()) { mirror = true; break; }
+            }
+            if (mirror) continue;
+            DisplayMetrics metrics = new DisplayMetrics(); display.getRealMetrics(metrics);
+            result.put(new JSONObject().put("displayId", Integer.toString(display.getDisplayId())).put("title", display.getName())
+                .put("width", metrics.widthPixels).put("height", metrics.heightPixels)
+                .put("isPrimary", display.getDisplayId() == Display.DEFAULT_DISPLAY));
+        }
+        return new JSONObject().put("displays", result);
+    }
+
+    /** Retains the exact display geometry separately from the GPU mirror lifecycle. */
+    private static final class VideoSource {
+        final Target target;
+        final int width, height;
+        ShellDisplayMirror mirror;
+        /** Pins source dimensions for the lifetime of one hardware encoder. */
+        VideoSource(Target target, int width, int height) { this.target = target; this.width = width; this.height = height; }
+    }
+
+    /** Resolves a video target once without requesting projection or creating a pixel readback loop. */
+    private synchronized JSONObject prepareVideo(Target target) throws Exception {
+        if (stopping) throw new IllegalStateException("Android UI server is stopping");
+        if (!videoSources.isEmpty()) throw new IllegalStateException("Another shell display video is active");
+        Display screen = context.getSystemService(DisplayManager.class).getDisplay(target.display);
+        if (screen == null) throw new IllegalStateException("The captured Android display has closed");
+        DisplayMetrics metrics = new DisplayMetrics(); screen.getRealMetrics(metrics);
+        Rect bounds = target.bounds;
+        if (bounds.isEmpty() || !new Rect(0, 0, metrics.widthPixels, metrics.heightPixels).contains(bounds))
+            throw new IllegalStateException("The captured window is outside the selected display");
+        String id = java.util.UUID.randomUUID().toString();
+        JSONObject result = new JSONObject().put("windowId", id).put("shellVideo", true).put("displayId", target.display)
+                .put("sourceWidth", metrics.widthPixels).put("sourceHeight", metrics.heightPixels)
+                .put("left", bounds.left).put("top", bounds.top).put("width", bounds.width()).put("height", bounds.height());
+        videoSources.put(id, new VideoSource(target, metrics.widthPixels, metrics.heightPixels));
+        return result;
+    }
+
+    /** Attaches one transferred GPU Surface to a previously resolved shell capture target. */
+    synchronized void attachVideoSurface(String id, android.view.Surface output) throws Exception {
+        VideoSource source = videoSources.get(id);
+        if (source == null) throw new IllegalStateException("The shell capture target has ended");
+        if (stopping || source.mirror != null) throw new IllegalStateException("The shell video source is unavailable");
+        source.mirror = new ShellDisplayMirror(context, source.target.display, source.width, source.height, output);
+    }
+
+    /** Releases only the named mirror, including targets whose encoder failed during initialization. */
+    synchronized void detachVideoSurface(String id) throws Exception {
+        VideoSource source = videoSources.remove(id);
+        if (source != null && source.mirror != null) source.mirror.close();
+    }
+
+    /** Validates pinned source geometry before returning more encoded frames. */
+    synchronized void checkVideoSurface(String id) throws Exception {
+        VideoSource source = videoSources.get(id);
+        if (source == null || source.mirror == null) throw new IllegalStateException("The shell video source has ended");
+        Display screen = context.getSystemService(DisplayManager.class).getDisplay(source.target.display);
+        if (screen == null) throw new IllegalStateException("The captured Android display has closed");
+        DisplayMetrics metrics = new DisplayMetrics(); screen.getRealMetrics(metrics);
+        if (metrics.widthPixels != source.width || metrics.heightPixels != source.height)
+            throw new IllegalStateException("The captured display changed size; reopen device video");
+        if (source.target.id != null) {
+            Target current = semanticTarget(source.target.id, source.target.display);
+            if (current.display != source.target.display || !current.bounds.equals(source.target.bounds))
+                throw new IllegalStateException("The captured window changed geometry; reopen device video");
+        }
+    }
+
+    /** Releases all remaining GPU mirrors when the owner dies, even if semantic cleanup stalls. */
+    synchronized void closeVideoSurfaces() throws Exception {
+        Exception failure = null;
+        for (String id : new ArrayList<>(videoSources.keySet())) {
+            try { detachVideoSurface(id); }
+            catch (Exception error) { if (failure == null) failure = error; else failure.addSuppressed(error); }
+        }
+        if (failure != null) throw failure;
     }
 
     /** Retains only immutable geometry after recycling Android's window descriptors. */
@@ -477,13 +576,20 @@ final class ShellUiAutomation implements AutoCloseable {
             if (node == null) throw new IllegalStateException("Select an editable field on the controlled device");
             try {
                 if (!node.isEditable() || node.isPassword()) throw new IllegalStateException("The focused field does not expose an editable text selection");
-                String current = text(node.getText()); int start = Math.min(node.getTextSelectionStart(), node.getTextSelectionEnd());
-                int end = Math.max(node.getTextSelectionStart(), node.getTextSelectionEnd());
+                String current = node.isShowingHintText() ? "" : text(node.getText());
+                // Empty editors expose no caret on some Android implementations; their insertion point is unambiguous.
+                int start = current.isEmpty() ? 0 : Math.min(node.getTextSelectionStart(), node.getTextSelectionEnd());
+                int end = current.isEmpty() ? 0 : Math.max(node.getTextSelectionStart(), node.getTextSelectionEnd());
                 if (start < 0 || end > current.length()) throw new IllegalStateException("Android did not expose the focused text selection");
                 setText(node, current.substring(0, start) + value + current.substring(end));
-                Bundle selection = new Bundle(); selection.putInt(AccessibilityNodeInfo.ACTION_ARGUMENT_SELECTION_START_INT, start + value.length());
-                selection.putInt(AccessibilityNodeInfo.ACTION_ARGUMENT_SELECTION_END_INT, start + value.length());
-                if (!node.performAction(AccessibilityNodeInfo.ACTION_SET_SELECTION, selection)) throw new IllegalStateException("Android rejected the updated text selection");
+                if (!node.refresh()) throw new IllegalStateException("The edited Android field is no longer available");
+                int caret = start + value.length();
+                if (node.getTextSelectionStart() != caret || node.getTextSelectionEnd() != caret) {
+                    Bundle selection = new Bundle(); selection.putInt(AccessibilityNodeInfo.ACTION_ARGUMENT_SELECTION_START_INT, caret);
+                    selection.putInt(AccessibilityNodeInfo.ACTION_ARGUMENT_SELECTION_END_INT, caret);
+                    if (!node.performAction(AccessibilityNodeInfo.ACTION_SET_SELECTION, selection))
+                        throw new IllegalStateException("Android rejected the updated text selection");
+                }
             } finally { node.recycle(); }
         } finally { root.recycle(); }
     }

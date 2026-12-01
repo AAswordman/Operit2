@@ -37,7 +37,9 @@ use operit_model::ContextWindowBreakdown::ContextWindowBreakdown;
 use operit_model::FunctionType::FunctionType;
 use operit_model::InputProcessingState::InputProcessingState;
 use operit_model::ModelConfigData::ResolvedModelConfig;
-use operit_model::ModelParameter::ModelParameter;
+use operit_model::ModelParameter::{
+    ModelParameter, ParameterCategory, ParameterValueType,
+};
 use operit_model::PromptFunctionType::PromptFunctionType;
 use operit_model::PromptTurn::{PromptTurn, PromptTurnKind};
 use operit_model::ToolPrompt::{ToolParameterSchema, ToolPrompt};
@@ -542,6 +544,7 @@ pub enum SendMessageLifecycleStage {
     GetAvailableToolsForFunction,
     BeforeFinalizePromptHook,
     BeforeSendToModelHook,
+    ApplyPromptHookModelParameters,
     StripGeminiThoughtSignatureMeta,
     ApplyFinalizedCurrentUserTurn,
     SyncRequestHistoryToExecutionContext,
@@ -2132,6 +2135,16 @@ impl EnhancedAIService {
         }
         finalPreparedHistory = beforeSendContext.prepared_history.clone();
 
+        // Finalize hooks own the request parameter override: the base list is
+        // serialized into their payload, mutations replace it as a whole, and
+        // the rebuilt list is written back so later tool rounds reuse it.
+        lifecycle.push(SendMessageLifecycleStage::ApplyPromptHookModelParameters);
+        let modelParameters = deserialize_prompt_hook_model_parameters(
+            &beforeSendContext.model_parameters,
+        )
+        .map_err(AiServiceError::RequestFailed)?;
+        runtime.modelParameters = modelParameters.clone();
+
         lifecycle.push(SendMessageLifecycleStage::StripGeminiThoughtSignatureMeta);
 
         lifecycle.push(SendMessageLifecycleStage::ApplyFinalizedCurrentUserTurn);
@@ -3717,6 +3730,143 @@ fn serializePromptHookModelParameters(
             ])
         })
         .collect()
+}
+
+/// Rebuilds request parameters from a finalize-stage prompt hook result.
+///
+/// Hooks receive every parameter through `serializePromptHookModelParameters`
+/// and return the complete edited list, so this strict round trip replaces
+/// `runtime.modelParameters` for the request and every later tool round.
+fn deserialize_prompt_hook_model_parameters(
+    modelParameters: &[HashMap<String, Value>],
+) -> Result<Vec<ModelParameter<Value>>, String> {
+    fn field<'a>(
+        parameter: &'a HashMap<String, Value>,
+        name: &str,
+    ) -> Result<&'a Value, String> {
+        parameter
+            .get(name)
+            .ok_or_else(|| format!("Prompt-hook model parameter field {name} is missing"))
+    }
+    let text = |parameter: &HashMap<String, Value>, name: &str| -> Result<String, String> {
+        serde_json::from_value(field(parameter, name)?.clone())
+            .map_err(|error| format!("Prompt-hook model parameter field {name}: {error}"))
+    };
+    let value = |parameter: &HashMap<String, Value>, name: &str| -> Result<Value, String> {
+        Ok(field(parameter, name)?.clone())
+    };
+    let flag = |parameter: &HashMap<String, Value>, name: &str| -> Result<bool, String> {
+        serde_json::from_value(field(parameter, name)?.clone())
+            .map_err(|error| format!("Prompt-hook model parameter field {name}: {error}"))
+    };
+    let optional_value =
+        |parameter: &HashMap<String, Value>, name: &str| -> Result<Option<Value>, String> {
+            Ok(match field(parameter, name)? {
+                Value::Null => None,
+                value => Some(value.clone()),
+            })
+        };
+    let mut parsed = Vec::with_capacity(modelParameters.len());
+    for parameter in modelParameters {
+        parsed.push(ModelParameter {
+            id: text(parameter, "id")?,
+            name: text(parameter, "name")?,
+            apiName: text(parameter, "apiName")?,
+            description: text(parameter, "description")?,
+            defaultValue: value(parameter, "defaultValue")?,
+            currentValue: value(parameter, "currentValue")?,
+            isEnabled: flag(parameter, "isEnabled")?,
+            valueType: parse_prompt_hook_parameter_value_type(&text(parameter, "valueType")?)?,
+            minValue: optional_value(parameter, "minValue")?,
+            maxValue: optional_value(parameter, "maxValue")?,
+            category: parse_prompt_hook_parameter_category(&text(parameter, "category")?)?,
+            isCustom: flag(parameter, "isCustom")?,
+        });
+    }
+    Ok(parsed)
+}
+
+/// Maps one serialized parameter value type back to its enum form without accepting unknown names.
+fn parse_prompt_hook_parameter_value_type(value: &str) -> Result<ParameterValueType, String> {
+    match value {
+        "INT" => Ok(ParameterValueType::INT),
+        "FLOAT" => Ok(ParameterValueType::FLOAT),
+        "STRING" => Ok(ParameterValueType::STRING),
+        "BOOLEAN" => Ok(ParameterValueType::BOOLEAN),
+        "OBJECT" => Ok(ParameterValueType::OBJECT),
+        _ => Err(format!(
+            "Prompt-hook model parameter value type is unknown: {value}"
+        )),
+    }
+}
+
+/// Maps one serialized parameter category back to its enum form without accepting unknown names.
+fn parse_prompt_hook_parameter_category(value: &str) -> Result<ParameterCategory, String> {
+    match value {
+        "GENERATION" => Ok(ParameterCategory::GENERATION),
+        "CREATIVITY" => Ok(ParameterCategory::CREATIVITY),
+        "REPETITION" => Ok(ParameterCategory::REPETITION),
+        "OTHER" => Ok(ParameterCategory::OTHER),
+        _ => Err(format!(
+            "Prompt-hook model parameter category is unknown: {value}"
+        )),
+    }
+}
+
+#[cfg(test)]
+mod prompt_hook_model_parameter_tests {
+    use super::{deserialize_prompt_hook_model_parameters, serializePromptHookModelParameters};
+    use operit_model::ModelParameter::{
+        ModelParameter, ParameterCategory, ParameterValueType,
+    };
+    use serde_json::{json, Value};
+
+    fn sample() -> ModelParameter<Value> {
+        ModelParameter {
+            id: "temperature".into(),
+            name: "Temperature".into(),
+            apiName: "temperature".into(),
+            description: "Sampling temperature".into(),
+            defaultValue: Value::from(1.0),
+            currentValue: Value::from(0.7),
+            isEnabled: true,
+            valueType: ParameterValueType::FLOAT,
+            minValue: Some(Value::from(0.0)),
+            maxValue: Some(Value::from(2.0)),
+            category: ParameterCategory::CREATIVITY,
+            isCustom: false,
+        }
+    }
+
+    /// Round-trips every serialized field so hook edits survive the rebuild.
+    #[test]
+    fn model_parameters_round_trip_through_hook_payload() {
+        let temperature = sample();
+        let serialized = serializePromptHookModelParameters(&[temperature.clone()]);
+        let rebuilt = deserialize_prompt_hook_model_parameters(&serialized).unwrap();
+        assert_eq!(rebuilt.len(), 1);
+        assert_eq!(rebuilt[0], temperature);
+    }
+
+    /// Rejects unknown enum names and missing fields instead of silently dropping parameters.
+    #[test]
+    fn model_parameter_rebuild_rejects_unknown_enums_and_missing_fields() {
+        let serialized = serializePromptHookModelParameters(&[sample()]);
+        let mut corrupted = serialized.clone();
+        corrupted[0].insert("valueType".into(), json!("DECIMAL"));
+        assert!(deserialize_prompt_hook_model_parameters(&corrupted).is_err());
+
+        let mut incomplete = serialized;
+        incomplete[0].remove("currentValue");
+        assert!(deserialize_prompt_hook_model_parameters(&incomplete).is_err());
+
+        let mut unbounded = serializePromptHookModelParameters(&[sample()]);
+        unbounded[0].insert("minValue".into(), Value::Null);
+        unbounded[0].insert("maxValue".into(), Value::Null);
+        let rebuilt = deserialize_prompt_hook_model_parameters(&unbounded).unwrap();
+        assert_eq!(rebuilt[0].minValue, None);
+        assert_eq!(rebuilt[0].maxValue, None);
+    }
 }
 
 fn serializePromptHookToolPrompts(toolPrompts: &[ToolPrompt]) -> Vec<HashMap<String, Value>> {

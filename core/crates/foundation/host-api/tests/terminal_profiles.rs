@@ -74,6 +74,7 @@ struct TestTerminal {
     installations: Arc<Mutex<std::collections::BTreeSet<String>>>,
     closeAttempts: AtomicUsize,
     failClose: AtomicBool,
+    failRemoval: AtomicBool,
 }
 
 impl TerminalHost for TestTerminal {
@@ -87,7 +88,7 @@ impl TerminalHost for TestTerminal {
         _: TerminalInstallProgressCallback,
     ) -> HostResult<TerminalProfile> {
         assert!(self.installations.lock().unwrap().insert(instanceId.into()));
-        let mut installed = profile("/downloaded-rootfs");
+        let mut installed = profile(&format!("/downloaded-rootfs/{instanceId}"));
         installed.id = instanceId.into();
         installed.name = name.into();
         installed.terminalType = "shell".into();
@@ -95,6 +96,21 @@ impl TerminalHost for TestTerminal {
     }
     /// Records rollback so storage failures cannot leave an unregistered installed instance.
     fn discardTerminalDistribution(&self, instanceId: &str) -> HostResult<()> {
+        assert!(self.installations.lock().unwrap().remove(instanceId));
+        Ok(())
+    }
+    /// Resolves deterministic fixture paths without adding native IO to registry tests.
+    fn terminalDistributionProfileIds(&self, instanceId: &str, profiles: &[TerminalProfile]) -> HostResult<Vec<String>> {
+        if !self.installations.lock().unwrap().contains(instanceId) {
+            return Err(HostError::new("Unknown managed instance"));
+        }
+        let rootfs = format!("/downloaded-rootfs/{instanceId}");
+        Ok(profiles.iter().filter(|profile| profile.options.get("rootfs") == Some(&rootfs))
+            .map(|profile| profile.id.clone()).collect())
+    }
+    /// Models a failed filesystem deletion independently of durable profile writes.
+    fn removeTerminalDistribution(&self, instanceId: &str) -> HostResult<()> {
+        if self.failRemoval.load(Ordering::Relaxed) { return Err(HostError::new("Filesystem is busy")); }
         assert!(self.installations.lock().unwrap().remove(instanceId));
         Ok(())
     }
@@ -139,6 +155,7 @@ impl TerminalHost for TestTerminal {
             installations: self.installations.clone(),
             closeAttempts: AtomicUsize::new(0),
             failClose: AtomicBool::new(false),
+            failRemoval: AtomicBool::new(false),
         }))
     }
     /// Labels directory resolution with the exact configured environment.
@@ -612,6 +629,54 @@ fn installation_registration_is_transactional_and_does_not_change_default() {
         *host.installations.lock().unwrap(),
         std::collections::BTreeSet::from(["instance_a".to_string()])
     );
+}
+
+/// Refuses default and live-session deletion, including a session whose profile has already been removed.
+#[test]
+fn uninstall_protects_default_and_orphaned_running_sessions() {
+    let host = Arc::new(TestTerminal::default());
+    let registry = ProfileTerminalHost::new(host.clone(), Arc::new(MemoryStorage::default()));
+    registry.installTerminalDistribution("ubuntu", "instance_a", "Ubuntu", HttpDownloadControl::new(), Arc::new(|_| {})).unwrap();
+    let mut settings = registry.terminalProfileSettings().unwrap();
+    let original_default = settings.defaultProfileId.clone();
+    settings.defaultProfileId = "instance_a".into();
+    registry.saveTerminalProfileSettings(settings).unwrap();
+    assert!(registry.removeTerminalDistribution("instance_a").unwrap_err().message.contains("default"));
+    let mut settings = registry.terminalProfileSettings().unwrap();
+    settings.defaultProfileId = original_default;
+    registry.saveTerminalProfileSettings(settings).unwrap();
+    let session = registry.createOrGetProfileSession("work", "instance_a").unwrap();
+    let mut settings = registry.terminalProfileSettings().unwrap();
+    settings.profiles.retain(|profile| profile.id != "instance_a");
+    registry.saveTerminalProfileSettings(settings).unwrap();
+    assert!(registry.removeTerminalDistribution("instance_a").unwrap_err().message.contains("Close all"));
+    assert!(host.installations.lock().unwrap().contains("instance_a"));
+    registry.closePtySession(&session.sessionId).unwrap();
+    registry.removeTerminalDistribution("instance_a").unwrap();
+    assert!(host.installations.lock().unwrap().is_empty());
+}
+
+/// Preserves files on registry write failure and leaves failed physical cleanup discoverable for retry.
+#[test]
+fn uninstall_persists_references_before_deletion_and_allows_cleanup_retry() {
+    let host = Arc::new(TestTerminal::default());
+    let storage = Arc::new(MemoryStorage::default());
+    let registry = ProfileTerminalHost::new(host.clone(), storage.clone());
+    registry.installTerminalDistribution("ubuntu", "instance_a", "Ubuntu", HttpDownloadControl::new(), Arc::new(|_| {})).unwrap();
+    let installed = registry.terminalProfileSettings().unwrap();
+    storage.1.store(true, Ordering::Relaxed);
+    assert!(registry.removeTerminalDistribution("instance_a").is_err());
+    assert_eq!(registry.terminalProfileSettings().unwrap(), installed);
+    assert!(host.installations.lock().unwrap().contains("instance_a"));
+    storage.1.store(false, Ordering::Relaxed);
+    host.failRemoval.store(true, Ordering::Relaxed);
+    assert!(registry.removeTerminalDistribution("instance_a").unwrap_err().message.contains("cleanup failed"));
+    let settings = registry.terminalProfileSettings().unwrap();
+    assert!(!settings.profiles.iter().any(|profile| profile.id == "instance_a"));
+    assert!(host.installations.lock().unwrap().contains("instance_a"));
+    host.failRemoval.store(false, Ordering::Relaxed);
+    registry.removeTerminalDistribution("instance_a").unwrap();
+    assert!(host.installations.lock().unwrap().is_empty());
 }
 
 /// Localization identity survives arbitrary changes to host description prose.

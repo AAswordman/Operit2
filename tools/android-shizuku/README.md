@@ -33,7 +33,10 @@ independent manager manifest, publishing plugin or separate APK build. The app's
 management UI and lifecycle components are grouped under `app.operit.shizuku`.
 Standalone-manager app lists, third-party authorization/configuration storage,
 legacy client protocol handling and the unused rish CLI/native library are removed.
-Operit's existing UserService/JNI terminal transport executes commands.
+The library retains its UserService implementation for compatibility, but Operit does
+not bind it. Interactive terminals launch directly with `IShizukuService.newProcess`
+and publish a nonce-bound Binder to the owning app provider. One-shot commands also
+use the direct process API. Neither path calls the external manager provider.
 
 The native Host setup screen supports Root, Android 11+ local ADB pairing/connection,
 computer ADB activation and direct external authorization cards. Recovery is enabled

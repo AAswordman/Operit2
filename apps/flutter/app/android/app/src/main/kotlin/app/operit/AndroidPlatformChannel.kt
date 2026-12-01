@@ -28,6 +28,7 @@ class AndroidPlatformChannel(
     private val storageAccess = AndroidStorageAccess(activity)
     private val localDirectories = AndroidLocalDirectoryAccess(activity, storageAccess::isGranted)
     private val accessibilitySetup = AndroidAccessibilitySetup(activity)
+    private val rootSetup = AndroidRootSetup(activity)
     private var pendingPermissionResult: MethodChannel.Result? = null
 
     fun handle(call: MethodCall, result: MethodChannel.Result): Boolean {
@@ -444,10 +445,17 @@ class AndroidPlatformChannel(
 
     /** Verifies and records the user's explicit Root authorization. */
     private fun requestRootAuthorization(call: MethodCall, result: MethodChannel.Result) {
-        runtimeHost.runBackground {
-            try {
-                val current = AndroidPrivilegeAuthorization.rootExecutionSettings(activity)
-                val mode = call.argument<String>("rootExecutionMode")?.let {
+        try {
+            val current = AndroidPrivilegeAuthorization.rootExecutionSettings(activity)
+            val requestedMode = call.argument<String>("rootExecutionMode")
+            val requestedCommand = call.argument<String>("suCommand")
+            if (requestedMode == null && requestedCommand == null) {
+                rootSetup.request(current) { settings ->
+                    if (settings == null) result.success(null)
+                    else authorizeRootSettings(settings, result)
+                }
+            } else {
+                val mode = requestedMode?.let {
                     when (it) {
                         "auto" -> AndroidRootExecutionMode.Auto
                         "libsu" -> AndroidRootExecutionMode.ForceLibsu
@@ -455,9 +463,19 @@ class AndroidPlatformChannel(
                         else -> throw IllegalArgumentException("unsupported Root execution mode: $it")
                     }
                 } ?: current.mode
-                val command = call.argument<String>("suCommand") ?: current.suCommand
+                authorizeRootSettings(AndroidRootExecutionSettings(mode, requestedCommand ?: current.suCommand), result)
+            }
+        } catch (error: Exception) {
+            result.error("ROOT_PERMISSION_REQUEST_ERROR", error.message, null)
+        }
+    }
+
+    /** Saves validated settings and verifies their Root identity on a Host worker. */
+    private fun authorizeRootSettings(settings: AndroidRootExecutionSettings, result: MethodChannel.Result) {
+        runtimeHost.runBackground {
+            try {
                 AndroidPrivilegeAuthorization.configureRootExecution(
-                    activity, AndroidRootExecutionSettings(mode, command),
+                    activity, settings,
                 )
                 verifyRootAuthorization()
                 activity.runOnUiThread { result.success(null) }
@@ -494,8 +512,11 @@ class AndroidPlatformChannel(
     fun onActivityResult(requestCode: Int): Boolean =
         accessibilitySetup.onActivityResult(requestCode) || storageAccess.onActivityResult(requestCode)
 
-    /** Releases pending accessibility setup when the runtime channel is detached. */
-    fun clear() = accessibilitySetup.release()
+    /** Releases pending authorization setup when the runtime channel is detached. */
+    fun clear() {
+        accessibilitySetup.release()
+        rootSetup.release()
+    }
 
     /** Requests notification posting access required by Android task status surfaces. */
     private fun requestNotificationPermission(result: MethodChannel.Result) {

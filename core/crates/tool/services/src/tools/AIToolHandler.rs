@@ -3,7 +3,12 @@ use std::sync::{Arc, Mutex};
 
 use uuid::Uuid;
 
-use operit_host_api::HostEnvironmentDescriptor;
+use base64::engine::general_purpose::STANDARD as BASE64_STANDARD;
+use base64::Engine;
+use operit_host_api::{
+    HostEnvironmentDescriptor, HttpHost, HttpResponseHead, HttpStreamChunkCallback,
+    HttpStreamClosedCallback, HttpStreamHost, HttpStreamResponseCallback,
+};
 use operit_host_api::HostManager::HostManager;
 use operit_link::{CoreCallRequest, CoreEventStream, CoreWatchRequest};
 use operit_plugin_sdk::javascript::{
@@ -81,6 +86,9 @@ fn toolPkgRouteArguments(
     operit_link::toCoreValue(Value::Object(args)).map_err(|error| error.to_string())
 }
 
+const MAX_JS_HTTP_RESPONSE_BYTES: usize = 64 * 1024 * 1024;
+const MAX_JS_HTTP_STREAM_CHUNKS: i32 = 65_536;
+
 #[derive(Clone)]
 pub struct AIToolHandler {
     inner: Arc<Mutex<AIToolHandlerState>>,
@@ -92,6 +100,7 @@ pub struct AIToolHandler {
     pub(crate) chatObservations: Arc<Mutex<BTreeMap<String, JsAsyncIterable<ChatSendEvent>>>>,
     pub(crate) coreRoutePushes: Arc<Mutex<BTreeMap<String, Arc<CoreRoutePush>>>>,
     pub(crate) coreRouteWatches: Arc<Mutex<BTreeMap<String, Arc<CoreRouteWatch>>>>,
+    httpResponseStreams: Arc<Mutex<BTreeMap<String, Arc<Mutex<JsHttpStreamState>>>>>,
     pub(crate) invocationSnapshot: crate::ToolExecutionManager::ToolInvocationSnapshot,
 }
 
@@ -118,6 +127,19 @@ pub struct AIToolHandlerState {
     hooks: Vec<Arc<dyn AIToolHook>>,
     toolPermissionSystem: ToolPermissionSystem,
     packageManager: Option<Arc<Mutex<RuntimePackageManager>>>,
+}
+
+/// Owns one provider-only HTTP response stream until its terminal Host callback.
+struct JsHttpStreamState {
+    httpHost: Arc<dyn HttpHost>,
+    responseHead: Option<HttpResponseHead>,
+    body: Vec<u8>,
+    pendingUtf8: Vec<u8>,
+    chunkIndex: i32,
+    receivedBytes: i64,
+    terminal: bool,
+    completion: Option<tokio::sync::oneshot::Sender<Result<Value, String>>>,
+    onIntermediateResult: Arc<dyn Fn(Value) + Send + Sync>,
 }
 
 impl AIToolHandler {
@@ -223,6 +245,7 @@ impl AIToolHandler {
             invocationSnapshot: crate::ToolExecutionManager::ToolInvocationSnapshot::default(),
             deviceTransportScope: Default::default(),
             chatObservations: Arc::new(Mutex::new(BTreeMap::new())),
+            httpResponseStreams: Arc::new(Mutex::new(BTreeMap::new())),
             coreRoutePushes: Default::default(),
             coreRouteWatches: Arc::new(Mutex::new(BTreeMap::new())),
             webSocketSession: Default::default(),
@@ -1210,6 +1233,114 @@ impl AIToolHandlerState {
     }
 }
 
+/// Converts the structured OkHttp request snapshot into the same legacy parameter
+/// shape consumed by StandardHttpTools, without entering ordinary tool admission.
+fn jsHttpRequestTool(request: Value) -> Result<AITool, String> {
+    let object = request
+        .as_object()
+        .ok_or_else(|| "Streaming HTTP request must be a JSON object".to_string())?;
+    let parameters = object
+        .iter()
+        .filter(|(name, value)| name.as_str() != "stream" && !value.is_null())
+        .map(|(name, value)| ToolParameter {
+            name: name.clone(),
+            value: value
+                .as_str()
+                .map(ToString::to_string)
+                .unwrap_or_else(|| value.to_string()),
+        })
+        .collect();
+    Ok(AITool {
+        name: "http_request".to_string(),
+        parameters,
+    })
+}
+
+fn jsHttpHeaders(headers: &[(String, String)]) -> Value {
+    let mut object = serde_json::Map::new();
+    for (name, value) in headers {
+        object.insert(name.clone(), Value::String(value.clone()));
+    }
+    Value::Object(object)
+}
+
+fn jsHttpContentType(headers: &[(String, String)]) -> String {
+    headers
+        .iter()
+        .find(|(name, _)| name.eq_ignore_ascii_case("content-type"))
+        .map(|(_, value)| value.clone())
+        .unwrap_or_default()
+}
+
+fn jsHttpResponseHeadEvent(head: &HttpResponseHead) -> Value {
+    serde_json::json!({
+        "type": "response_started",
+        "url": head.finalUrl,
+        "statusCode": head.statusCode,
+        "statusMessage": head.statusMessage,
+        "headers": jsHttpHeaders(&head.headers),
+        "contentType": jsHttpContentType(&head.headers),
+    })
+}
+
+fn jsHttpChunkEvent(head: &HttpResponseHead, chunk: String, chunk_index: i32, received_bytes: i64) -> Value {
+    serde_json::json!({
+        "type": "chunk",
+        "url": head.finalUrl,
+        "statusCode": head.statusCode,
+        "statusMessage": head.statusMessage,
+        "headers": jsHttpHeaders(&head.headers),
+        "contentType": jsHttpContentType(&head.headers),
+        "chunk": chunk,
+        "chunkIndex": chunk_index,
+        "receivedBytes": received_bytes,
+    })
+}
+
+/// Decodes only complete UTF-8 sequences, retaining a split code point for the next Host chunk.
+fn decodeJsHttpChunk(pending: &mut Vec<u8>, bytes: &[u8]) -> Result<Option<String>, String> {
+    pending.extend_from_slice(bytes);
+    let data = std::mem::take(pending);
+    match String::from_utf8(data) {
+        Ok(text) => Ok(Some(text)),
+        Err(error) => {
+            let utf8_error = error.utf8_error();
+            let bytes = error.into_bytes();
+            let valid = utf8_error.valid_up_to();
+            if utf8_error.error_len().is_none() {
+                pending.extend_from_slice(&bytes[valid..]);
+                String::from_utf8(bytes[..valid].to_vec())
+                    .map(Some)
+                    .map_err(|error| format!("HTTP response UTF-8 decoding failed: {error}"))
+            } else {
+                Err(format!("HTTP response is not valid UTF-8: {utf8_error}"))
+            }
+        }
+    }
+}
+
+fn jsHttpResponseValue(head: &HttpResponseHead, body: Vec<u8>) -> Result<Value, String> {
+    let content = String::from_utf8(body.clone())
+        .map_err(|error| format!("HTTP response is not valid UTF-8: {error}"))?;
+    Ok(serde_json::json!({
+        "url": head.finalUrl,
+        "statusCode": head.statusCode,
+        "statusMessage": head.statusMessage,
+        "headers": jsHttpHeaders(&head.headers),
+        "contentType": jsHttpContentType(&head.headers),
+        "content": content,
+        "contentBase64": BASE64_STANDARD.encode(&body),
+        "size": body.len(),
+        "cookies": {},
+    }))
+}
+
+fn finishJsHttpStream(state: &mut JsHttpStreamState, result: Result<Value, String>) {
+    state.terminal = true;
+    if let Some(sender) = state.completion.take() {
+        let _ = sender.send(result);
+    }
+}
 
 impl JsExecutionHost for AIToolHandler {
     /// Delegates the v1 migrator request to this runtime's chat import service.
@@ -1401,6 +1532,207 @@ impl JsExecutionHost for AIToolHandler {
                 error: result.error,
             }
         })
+    }
+
+    /// Streams provider HTTP through the Host response-stream contract, not the ordinary tool path.
+    fn execute_http_request_stream(
+        &self,
+        stream_id: String,
+        request: Value,
+        on_intermediate_result: Arc<dyn Fn(Value) + Send + Sync>,
+    ) -> operit_plugin_sdk::javascript::JsExecutionCompletion<Result<Value, String>> {
+        let prepared = (|| {
+            let context = self.getContext();
+            let http_host = context
+                .httpHost
+                .clone()
+                .ok_or_else(|| "HTTP host is unavailable".to_string())?;
+            let file_system = context.vfs()?;
+            let storage = context
+                .runtimeStorageHost
+                .clone()
+                .ok_or_else(|| "Runtime storage host is unavailable".to_string())?;
+            let tool = jsHttpRequestTool(request)?;
+            let tools = super::defaultTool::standard::StandardHttpTools::StandardHttpTools::new(
+                http_host.clone(), file_system, storage,
+            );
+            let request = tools.prepareHttpRequest(&tool)?;
+            Ok::<_, String>((http_host, request))
+        })();
+        let (http_host, request) = match prepared {
+            Ok(value) => value,
+            Err(error) => return Box::pin(async move { Err(error) }),
+        };
+        let (sender, receiver) = tokio::sync::oneshot::channel();
+        let state = Arc::new(Mutex::new(JsHttpStreamState {
+            httpHost: http_host.clone(),
+            responseHead: None,
+            body: Vec::new(),
+            pendingUtf8: Vec::new(),
+            chunkIndex: 0,
+            receivedBytes: 0,
+            terminal: false,
+            completion: Some(sender),
+            onIntermediateResult: on_intermediate_result,
+        }));
+        {
+            let mut streams = match self.httpResponseStreams.lock() {
+                Ok(streams) => streams,
+                Err(_) => {
+                    return Box::pin(async {
+                        Err("JS HTTP stream registry mutex poisoned".to_string())
+                    });
+                }
+            };
+            if streams.contains_key(&stream_id) {
+                return Box::pin(async { Err("HTTP response stream id is already active".to_string()) });
+            }
+            streams.insert(stream_id.clone(), state.clone());
+        }
+        let head_state = state.clone();
+        let chunk_state = state.clone();
+        let close_state = state.clone();
+        let head_streams = self.httpResponseStreams.clone();
+        let chunk_streams = self.httpResponseStreams.clone();
+        let close_streams = self.httpResponseStreams.clone();
+        let head_stream_id = stream_id.clone();
+        let chunk_stream_id = stream_id.clone();
+        let close_stream_id = stream_id.clone();
+        let head_host = http_host.clone();
+        let chunk_host = http_host.clone();
+        let stream_for_open = stream_id.clone();
+        let response_callback: HttpStreamResponseCallback = Arc::new(move |head| {
+            let mut state = head_state.lock().expect("JS HTTP stream mutex poisoned");
+            if state.terminal {
+                return;
+            }
+            if state.responseHead.is_some() {
+                finishJsHttpStream(&mut state, Err("HTTP Host sent duplicate response headers".into()));
+                drop(state);
+                head_streams.lock().expect("JS HTTP stream registry mutex poisoned").remove(&head_stream_id);
+                let _ = head_host.closeHttpByteStream(&head_stream_id);
+                return;
+            }
+            state.responseHead = Some(head.clone());
+            (state.onIntermediateResult)(jsHttpResponseHeadEvent(&head));
+        });
+        let chunk_callback: HttpStreamChunkCallback = Arc::new(move |bytes| {
+            let mut state = chunk_state.lock().expect("JS HTTP stream mutex poisoned");
+            if state.terminal {
+                return;
+            }
+            if state.responseHead.is_none() {
+                finishJsHttpStream(&mut state, Err("HTTP Host sent bytes before response headers".into()));
+                drop(state);
+                chunk_streams.lock().expect("JS HTTP stream registry mutex poisoned").remove(&chunk_stream_id);
+                let _ = chunk_host.closeHttpByteStream(&chunk_stream_id);
+                return;
+            }
+            if state.body.len().saturating_add(bytes.len()) > MAX_JS_HTTP_RESPONSE_BYTES {
+                finishJsHttpStream(
+                    &mut state,
+                    Err("HTTP response exceeds the provider stream size limit".into()),
+                );
+                drop(state);
+                chunk_streams.lock().expect("JS HTTP stream registry mutex poisoned").remove(&chunk_stream_id);
+                let _ = chunk_host.closeHttpByteStream(&chunk_stream_id);
+                return;
+            }
+            state.body.extend_from_slice(&bytes);
+            state.receivedBytes = state
+                .receivedBytes
+                .saturating_add(i64::try_from(bytes.len()).unwrap_or(i64::MAX));
+            match decodeJsHttpChunk(&mut state.pendingUtf8, &bytes) {
+                Ok(Some(chunk)) if !chunk.is_empty() => {
+                    if state.chunkIndex >= MAX_JS_HTTP_STREAM_CHUNKS {
+                        finishJsHttpStream(
+                            &mut state,
+                            Err("HTTP response exceeds the provider stream event limit".into()),
+                        );
+                        drop(state);
+                        chunk_streams.lock().expect("JS HTTP stream registry mutex poisoned").remove(&chunk_stream_id);
+                        let _ = chunk_host.closeHttpByteStream(&chunk_stream_id);
+                        return;
+                    }
+                    let head = state.responseHead.as_ref().expect("response head is present");
+                    let event = jsHttpChunkEvent(head, chunk, state.chunkIndex, state.receivedBytes);
+                    state.chunkIndex = state.chunkIndex.saturating_add(1);
+                    (state.onIntermediateResult)(event);
+                }
+                Ok(_) => {}
+                Err(error) => {
+                    finishJsHttpStream(&mut state, Err(error));
+                    drop(state);
+                    chunk_streams.lock().expect("JS HTTP stream registry mutex poisoned").remove(&chunk_stream_id);
+                    let _ = chunk_host.closeHttpByteStream(&chunk_stream_id);
+                }
+            }
+        });
+        let closed_callback: HttpStreamClosedCallback = Arc::new(move |result| {
+            let mut state = close_state.lock().expect("JS HTTP stream mutex poisoned");
+            if !state.terminal {
+                match result {
+                    Err(error) => finishJsHttpStream(&mut state, Err(error)),
+                    Ok(()) if state.responseHead.is_none() => {
+                        finishJsHttpStream(&mut state, Err("HTTP Host closed without response headers".into()));
+                    }
+                    Ok(()) if !state.pendingUtf8.is_empty() => {
+                        finishJsHttpStream(&mut state, Err("HTTP response ended in an incomplete UTF-8 sequence".into()));
+                    }
+                    Ok(()) => {
+                        let head = state.responseHead.clone().expect("response head is present");
+                        let body = std::mem::take(&mut state.body);
+                        finishJsHttpStream(&mut state, jsHttpResponseValue(&head, body));
+                    }
+                }
+            }
+            drop(state);
+            close_streams.lock().expect("JS HTTP stream registry mutex poisoned").remove(&close_stream_id);
+        });
+        let opened = http_host.openHttpResponseStream(
+            stream_for_open,
+            request,
+            response_callback,
+            chunk_callback,
+            closed_callback,
+        );
+        if let Err(error) = opened {
+            let mut state = state.lock().expect("JS HTTP stream mutex poisoned");
+            finishJsHttpStream(&mut state, Err(error.to_string()));
+            drop(state);
+            self.httpResponseStreams
+                .lock()
+                .expect("JS HTTP stream registry mutex poisoned")
+                .remove(&stream_id);
+        }
+        Box::pin(async move {
+            receiver
+                .await
+                .map_err(|_| "HTTP stream completion channel disconnected".to_string())?
+        })
+    }
+
+    /// Closes only the provider-owned HTTP stream identified by the JS call.
+    fn close_http_request_stream(&self, stream_id: &str) -> Result<(), String> {
+        let state = self
+            .httpResponseStreams
+            .lock()
+            .map_err(|_| "JS HTTP stream registry mutex poisoned".to_string())?
+            .remove(stream_id);
+        let Some(state) = state else {
+            return Ok(());
+        };
+        let http_host = {
+            let mut state = state
+                .lock()
+                .map_err(|_| "JS HTTP stream mutex poisoned".to_string())?;
+            let http_host = state.httpHost.clone();
+            finishJsHttpStream(&mut state, Err("HTTP response stream was cancelled".to_string()));
+            http_host
+        };
+        http_host
+            .closeHttpByteStream(stream_id)
+            .map_err(|error| error.to_string())
     }
 
     /// Returns the current host language.
@@ -2239,7 +2571,7 @@ mod tests {
                 })),
                     authenticatedExtensionOwner: Some("engine-owner".into()),
                 invocationSnapshot: Default::default(),
-                webSocketSession: Default::default(), storageSession: Default::default(), chatObservations: Default::default(), coreRouteWatches: Default::default(), coreRoutePushes: Default::default(), deviceTransportScope: Default::default(),
+                webSocketSession: Default::default(), storageSession: Default::default(), chatObservations: Default::default(), coreRouteWatches: Default::default(), coreRoutePushes: Default::default(), httpResponseStreams: Default::default(), deviceTransportScope: Default::default(),
             };
             Self { handler, root: root.clone(), _cleanup: PipelineCleanup(root) }
         }
@@ -4040,7 +4372,7 @@ mod tests {
         let output = first["output"].as_array().into_iter().flatten()
             .chain(progress["output"].as_array().into_iter().flatten()).collect::<Vec<_>>();
         assert_eq!(output.len(), 1);
-        assert_eq!(serde_json::from_str::<Value>(output[0]["value"].as_str().unwrap()).unwrap(), json!({"phase":"first"}));
+        assert_eq!(serde_json::from_str::<Value>(output[0].as_str().unwrap()).unwrap(), json!({"phase":"first"}));
         let wait = ToolCall { parameters: BTreeMap::from([
             ("execution_id".into(), first["execution_id"].clone()),
         ]), ..wait };
@@ -4058,7 +4390,7 @@ mod tests {
         assert_eq!(completed["status"], "completed", "{completed}");
         assert_eq!(completed["result"], "finished");
         assert_eq!(later.len(), 1);
-        assert_eq!(serde_json::from_str::<Value>(later[0]["value"].as_str().unwrap()).unwrap(), json!({"phase":"last"}));
+        assert_eq!(serde_json::from_str::<Value>(later[0].as_str().unwrap()).unwrap(), json!({"phase":"last"}));
     }
 
     /// Package proxy calls preserve typed JSON objects and legacy JSON text.

@@ -5,7 +5,9 @@ import '../../../../l10n/generated/app_localizations.dart';
 
 /// Applies Magpie's 100ms streaming minimum when deciding whether a request yields valid `tok/s`.
 bool isSpeedSampleEligible(core.UsageRequestRecord record) {
-  return record.stream && record.outputDurationMs >= 100 && record.outputTokens > 0;
+  return record.stream &&
+      record.outputDurationMs >= 100 &&
+      record.outputTokens > 0;
 }
 
 /// Computes individual generation speed in tokens/second when `isSpeedSampleEligible` holds.
@@ -15,7 +17,9 @@ double? recordTokensPerSecond(core.UsageRequestRecord record) {
 }
 
 /// Computes weighted average tokens/second across all eligible streamed requests.
-double? weightedAverageTokensPerSecond(Iterable<core.UsageRequestRecord> records) {
+double? weightedAverageTokensPerSecond(
+  Iterable<core.UsageRequestRecord> records,
+) {
   var totalOutput = 0;
   var totalMs = 0;
   for (final record in records) {
@@ -78,8 +82,9 @@ String formatCurrencyWithCode(String currency, num amount, {int decimals = 2}) {
 String formatCountdownFromWindow(core.QuotaWindow window) {
   int? secs = window.resetSecs;
   if (secs == null && window.resetsAtMs != null) {
-    final diff = ((window.resetsAtMs! - DateTime.now().millisecondsSinceEpoch) / 1000)
-        .floor();
+    final diff =
+        ((window.resetsAtMs! - DateTime.now().millisecondsSinceEpoch) / 1000)
+            .floor();
     secs = diff < 0 ? 0 : diff;
   }
   if (secs == null) return '';
@@ -90,6 +95,21 @@ String formatCountdownFromWindow(core.QuotaWindow window) {
   if (days > 0) return '${days}d ${hours}h';
   if (hours > 0) return '${hours}h ${minutes}m';
   return '${minutes.clamp(1, 59)}m';
+}
+
+/// A credit count as a window says it: at most two decimals, grouped, with its
+/// unit ("1,044.45 credits").
+String formatQuotaAmount(double amount, String? unit) {
+  final value = amount == amount.roundToDouble()
+      ? amount.round().toString()
+      : amount.toStringAsFixed(2).replaceFirst(RegExp(r'\.?0+$'), '');
+  // At most two decimals, so the lookahead never reaches past the point.
+  final grouped = value.replaceAllMapped(
+    RegExp(r'(\d)(?=(\d{3})+(?!\d))'),
+    (match) => "${match[1]},",
+  );
+  final name = unit?.trim() ?? "";
+  return name.isEmpty ? grouped : "$grouped $name";
 }
 
 String formatShortTimestamp(int ms) {

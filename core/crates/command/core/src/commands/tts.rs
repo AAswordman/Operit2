@@ -32,7 +32,7 @@ pub fn run_tts_command(
                     [flag, value] if flag == "--text" && text.is_none() => text = Some(value),
                     _ => {
                         return Err(
-                            "usage: operit2-cli tts synthesize --config <id> --text <text>".into()
+                            "usage: operit2 tts synthesize --config <id> --text <text>".into()
                         )
                     }
                 }
@@ -46,16 +46,16 @@ pub fn run_tts_command(
         }
         [] => {
             let usage = [
-                "operit2-cli tts provider-list",
-                "operit2-cli tts voices <provider-config-id>",
-                "operit2-cli tts voice-add <provider-config-id> <model> <voice>",
-                "operit2-cli tts voice-custom <provider-config-id> <model> <voice>",
-                "operit2-cli tts config <list|show <id>|current|use <id>|delete <id>>",
-                "operit2-cli tts config create <name> <endpoint> <api-key> <model> <voice> <response-format> <speed>",
-                "operit2-cli tts config create-local <name> <model-id> <version> <voice> <speed>",
-                "operit2-cli tts config update <id> <name|endpoint|api-key|model|voice|response-format|speed|http-method|request-body|content-type> <value>",
-                "operit2-cli tts config <create-json|save> <config-json|@vfs-file>",
-                "operit2-cli tts synthesize --config <id> --text <text>",
+                "operit2 tts provider-list",
+                "operit2 tts voices <provider-config-id>",
+                "operit2 tts voice-add <provider-config-id> <model> <voice>",
+                "operit2 tts voice-custom <provider-config-id> <model> <voice>",
+                "operit2 tts config <list|show <id>|current|use <id>|delete <id>>",
+                "operit2 tts config create <name> <endpoint> <api-key> <model> <voice> <response-format> <speed>",
+                "operit2 tts config create-local <name> <model-id> <version> <voice> <speed>",
+                "operit2 tts config update <id> <name|endpoint|api-key|model|voice|response-format|speed|http-method|request-body|content-type> <value>",
+                "operit2 tts config <create-json|save> <config-json|@vfs-file>",
+                "operit2 tts synthesize --config <id> --text <text>",
             ];
             for line in usage {
                 output.push_stdout_line(line);
@@ -63,7 +63,7 @@ pub fn run_tts_command(
             output.setJsonStdout(json!({"usage": usage}));
             return Ok(());
         }
-        _ => return Err("Invalid TTS arguments; use 'operit2-cli tts'".into()),
+        _ => return Err("Invalid TTS arguments; use 'operit2 tts'".into()),
     };
     let mut display = value.clone();
     redact_keys(&mut display);
@@ -164,7 +164,7 @@ fn config(
                 speed
             )?)?)
         }
-        _ => return Err("Invalid TTS config arguments; use 'operit2-cli tts'".into()),
+        _ => return Err("Invalid TTS config arguments; use 'operit2 tts'".into()),
     })
 }
 

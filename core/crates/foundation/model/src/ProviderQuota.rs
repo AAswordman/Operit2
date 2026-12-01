@@ -71,6 +71,8 @@ pub enum ProviderBalanceProtocol {
     OPENAI_LEGACY_BILLING,
     CUSTOM_HTTP_JSON,
     LOCAL_COMPUTE,
+    /// The allowance is read through a ToolPkg AI provider's `usage` hook.
+    TOOLPKG_PLUGIN,
     UNSUPPORTED,
 }
 
@@ -78,6 +80,75 @@ impl Default for ProviderBalanceProtocol {
     fn default() -> Self {
         Self::AUTO
     }
+}
+
+/// What came of one vendor daily check-in (签到), modelled after Magpie's check-in outcomes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum ProviderCheckinOutcome {
+    /// Checked in now and the credits were granted.
+    CLAIMED,
+    /// Today's was already in, here or in the vendor's app.
+    DONE,
+    /// The account cannot take part.
+    INELIGIBLE,
+    /// No check-in event is running now.
+    INACTIVE,
+    /// The vendor wants a captcha; the user checks in in its own app.
+    CAPTCHA,
+    /// The vendor refuses every client but its own app for this check-in.
+    OWN_APP,
+    /// No answer; asked again later.
+    FAILED,
+}
+
+impl Default for ProviderCheckinOutcome {
+    fn default() -> Self {
+        Self::FAILED
+    }
+}
+
+impl ProviderCheckinOutcome {
+    /// Whether the outcome settles the vendor's day (asked again only after that day turns).
+    pub fn settlesDay(&self) -> bool {
+        !matches!(self, Self::FAILED | Self::INACTIVE)
+    }
+}
+
+/// What came of one provider's check-in on one vendor day.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct ProviderCheckinRecord {
+    #[serde(default)]
+    pub providerId: String,
+    /// The vendor day the check-in counts in ("YYYY-MM-DD", UTC+8).
+    #[serde(default)]
+    pub day: String,
+    #[serde(default)]
+    pub atMs: i64,
+    pub outcome: ProviderCheckinOutcome,
+    #[serde(default)]
+    pub credit: Option<f64>,
+    #[serde(default)]
+    pub streak: Option<i64>,
+    #[serde(default)]
+    pub message: Option<String>,
+    /// When this answer must be checked again even on the same day.
+    #[serde(default)]
+    pub untilMs: Option<i64>,
+    #[serde(default)]
+    pub tries: u32,
+}
+
+/// A provider's check-in support, automatic switch, and today's answer.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct ProviderCheckinState {
+    #[serde(default)]
+    pub providerId: String,
+    /// The active plugin declares a `checkin` hook.
+    pub supportsCheckin: bool,
+    /// Whether Core presses the vendor's check-in once a vendor day by itself.
+    pub autoEnabled: bool,
+    #[serde(default)]
+    pub last: Option<ProviderCheckinRecord>,
 }
 
 /// Defines whether clearing usage history affects only this node or the entire Space.
@@ -136,6 +207,21 @@ pub struct QuotaWindow {
     pub model: Option<String>,
     #[serde(default)]
     pub unit: Option<String>,
+    /// Using the window up doesn't stop the account: credits held apart from the plan
+    /// (a vendor's extra credits, on-demand spending past the allowance).
+    #[serde(default)]
+    pub aside: bool,
+    /// When the soonest credits left in the window are lost, apart from its reset
+    /// (packages that end on their own day).
+    #[serde(default)]
+    pub runsOutAtMs: Option<i64>,
+    /// How many, in `unit`, are lost then.
+    #[serde(default)]
+    pub runsOut: Option<f64>,
+    /// What is left, in `unit`, of a wallet with no total to take a share of (a prepaid
+    /// balance): no share is told, and a window with it and no count is a text row.
+    #[serde(default)]
+    pub balance: Option<f64>,
 }
 
 /// Represents normalized currency or credit balance fields returned by pay-as-you-go providers.
@@ -271,6 +357,8 @@ pub struct ProviderQuotaCenterState {
     pub budgets: Vec<ProviderLocalBudget>,
     #[serde(default)]
     pub probeConfigs: Vec<ProviderQuotaProbeConfig>,
+    #[serde(default)]
+    pub checkins: Vec<ProviderCheckinState>,
 }
 
 /// Normalized local balance/key probe response produced by `operit-providers`.

@@ -8,16 +8,20 @@ import '../WorkspaceArtifactPicker.dart';
 
 const _coreClients = GeneratedCoreProxyClients(ProxyCoreRuntimeBridge());
 
+/// Distinguishes display targets from native windows in the shared surface inventory.
+bool isDeviceDisplaySurface(RuntimeDeviceSurface surface) =>
+    surface.windowId == null || surface.windowId!.startsWith('display:');
+
 /// Retains both owner and native target when opening a device interface artifact.
 class WorkspaceDeviceSurfaceSelection {
   /// Describes an existing desktop/window without taking ownership of its lifetime.
   const WorkspaceDeviceSurfaceSelection(this.owner, this.surface);
 
-  /// Selects the device's desktop independently of native window discovery.
+  /// Selects the device's primary screen independently of native window discovery.
   const WorkspaceDeviceSurfaceSelection.desktop(this.owner)
     : surface = const RuntimeDeviceSurface(
         windowId: null,
-        title: '全屏幕',
+        title: '主屏幕',
         packageName: '',
         active: false,
       );
@@ -45,6 +49,22 @@ Future<RuntimeDeviceSurface?> showWorkspaceDeviceWindowPicker(
   context: context,
   builder: (_) =>
       _DeviceWindowPicker(clients: clients, nodeId: nodeId, windowId: windowId),
+);
+
+/// Lists each attached screen independently on the current artifact owner.
+Future<RuntimeDeviceSurface?> showWorkspaceDeviceScreenPicker(
+  BuildContext context, {
+  required String? nodeId,
+  required String? windowId,
+  GeneratedCoreProxyClients clients = _coreClients,
+}) => showDialog<RuntimeDeviceSurface>(
+  context: context,
+  builder: (_) => _DeviceWindowPicker(
+    clients: clients,
+    nodeId: nodeId,
+    windowId: windowId,
+    screens: true,
+  ),
 );
 
 class _DeviceSurfacePicker extends StatefulWidget {
@@ -134,7 +154,7 @@ class _DeviceSurfacePickerState extends State<_DeviceSurfacePicker> {
 }
 
 class _DeviceGroup extends StatelessWidget {
-  /// Groups a device's desktop and optional window list under its identity.
+  /// Groups a device's primary screen, screen inventory and windows under its identity.
   const _DeviceGroup({
     super.key,
     required this.owner,
@@ -148,7 +168,7 @@ class _DeviceGroup extends StatelessWidget {
   void _select(BuildContext context, RuntimeDeviceSurface surface) =>
       Navigator.pop(context, WorkspaceDeviceSurfaceSelection(owner, surface));
 
-  /// Shows the desktop first and expands native windows only when requested.
+  /// Keeps the primary shortcut visible while screen and window inventories load on demand.
   @override
   Widget build(BuildContext context) {
     final desktop = WorkspaceDeviceSurfaceSelection.desktop(owner);
@@ -159,6 +179,23 @@ class _DeviceGroup extends StatelessWidget {
           icon: Icons.desktop_windows_outlined,
           label: desktop.surface.title,
           onTap: () => Navigator.pop(context, desktop),
+        ),
+        ExpansionTile(
+          shape: const Border(),
+          collapsedShape: const Border(),
+          leading: const Icon(Icons.monitor_outlined),
+          title: const Text('选择屏幕'),
+          childrenPadding: const EdgeInsetsDirectional.only(
+            start: 12,
+            bottom: 4,
+          ),
+          children: [
+            _WindowList(
+              loadSurfaces: loadSurfaces,
+              screens: true,
+              onSelect: (screen) => _select(context, screen),
+            ),
+          ],
         ),
         ExpansionTile(
           shape: const Border(),
@@ -188,11 +225,13 @@ class _DeviceWindowPicker extends StatefulWidget {
     required this.clients,
     required this.nodeId,
     required this.windowId,
+    this.screens = false,
   });
 
   final GeneratedCoreProxyClients clients;
   final String? nodeId;
   final String? windowId;
+  final bool screens;
 
   /// Retains one window query per refresh.
   @override
@@ -205,7 +244,7 @@ class _DeviceWindowPickerState extends State<_DeviceWindowPicker> {
   /// Offers exact native window targets for locking.
   @override
   Widget build(BuildContext context) => WorkspaceArtifactPicker(
-    title: '锁定窗口',
+    title: widget.screens ? '切换屏幕' : '锁定窗口',
     closeLabel: '关闭',
     onRefresh: () => setState(() => _refreshRevision++),
     child: _WindowList(
@@ -213,23 +252,26 @@ class _DeviceWindowPickerState extends State<_DeviceWindowPicker> {
       loadSurfaces: () => widget.clients.servicesRuntimeDeviceSurfaceService
           .listDeviceSurfaces(targetNodeId: widget.nodeId),
       selectedId: widget.windowId,
+      screens: widget.screens,
       onSelect: (window) => Navigator.pop(context, window),
     ),
   );
 }
 
 class _WindowList extends StatefulWidget {
-  /// Displays native windows and their discovery state in either picker.
+  /// Displays the requested screen or window inventory and its discovery state.
   const _WindowList({
     super.key,
     required this.loadSurfaces,
     required this.onSelect,
     this.selectedId,
+    this.screens = false,
   });
 
   final Future<List<RuntimeDeviceSurface>> Function() loadSurfaces;
   final ValueChanged<RuntimeDeviceSurface> onSelect;
   final String? selectedId;
+  final bool screens;
 
   /// Starts discovery when the user first opens the window list.
   @override
@@ -240,7 +282,7 @@ class _WindowListState extends State<_WindowList> {
   late final Future<List<RuntimeDeviceSurface>> _surfaces = widget
       .loadSurfaces();
 
-  /// Reports window discovery without affecting the independent desktop action.
+  /// Reports target discovery without affecting the independent primary-screen action.
   @override
   Widget build(BuildContext context) =>
       FutureBuilder<List<RuntimeDeviceSurface>>(
@@ -248,17 +290,23 @@ class _WindowListState extends State<_WindowList> {
         builder: (context, snapshot) {
           if (snapshot.hasError) {
             return WorkspaceArtifactPickerStatus(
-              '无法读取窗口列表',
+              widget.screens ? '无法读取屏幕列表' : '无法读取窗口列表',
               error: snapshot.error,
             );
           }
           final targets = snapshot.data;
           if (targets == null) {
-            return const WorkspaceArtifactPickerStatus('正在读取窗口…');
+            return WorkspaceArtifactPickerStatus(
+              widget.screens ? '正在读取屏幕…' : '正在读取窗口…',
+            );
           }
-          final windows = targets.where((surface) => surface.windowId != null);
+          final windows = targets.where(
+            (surface) => isDeviceDisplaySurface(surface) == widget.screens,
+          );
           if (windows.isEmpty) {
-            return const WorkspaceArtifactPickerStatus('这台设备没有可用的窗口');
+            return WorkspaceArtifactPickerStatus(
+              widget.screens ? '这台设备没有可用的屏幕' : '这台设备没有可用的窗口',
+            );
           }
           return Column(
             children: [
@@ -301,7 +349,11 @@ class _SurfaceTile extends StatelessWidget {
       if (surface.active && !selected) '当前窗口',
     ].join(' · ');
     return ListTile(
-      leading: const Icon(Icons.web_asset_outlined),
+      leading: Icon(
+        isDeviceDisplaySurface(surface)
+            ? Icons.monitor_outlined
+            : Icons.web_asset_outlined,
+      ),
       title: Text(label, maxLines: 1, overflow: TextOverflow.ellipsis),
       subtitle: subtitle.isEmpty
           ? null

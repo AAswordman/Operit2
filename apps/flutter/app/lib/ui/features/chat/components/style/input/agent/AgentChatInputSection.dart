@@ -13,6 +13,7 @@ import '../../../../../../common/contributions/ToolPkgChatUiCatalog.dart';
 import '../../../../../../main/navigation/ToolPkgCatalogChangeBus.dart';
 import '../../../../../../../core/proxy/generated/CoreProxyModels.g.dart'
     as core_proxy;
+import '../../../../../../../core/proxy/generated/CoreProxyClients.g.dart';
 import '../../../../../../../l10n/generated/app_localizations.dart';
 import '../../../../../../common/layout/OverlayGeometry.dart';
 import '../../../../../../theme/OperitTheme.dart';
@@ -626,11 +627,12 @@ class _AgentChatInputSectionState extends State<AgentChatInputSection>
     return overlayTargetRectOf(context, renderObject);
   }
 
-  void _dismissModelSettingsPopup() {
+  void _dismissModelSettingsPopup({bool rebuild = true}) {
     final wasOpen = _modelPopupEntry != null;
     _modelPopupEntry?.remove();
     _modelPopupEntry = null;
-    if (wasOpen && mounted) {
+    // During dispose() the element is already defunct, so a rebuild must not be requested.
+    if (rebuild && wasOpen && mounted) {
       setState(() {});
     }
   }
@@ -695,7 +697,7 @@ class _AgentChatInputSectionState extends State<AgentChatInputSection>
     _modelCatalogSubscription?.cancel();
     PluginHotReload.revision.removeListener(_requestModelRefresh);
     _modelLabelGeneration++;
-    _dismissModelSettingsPopup();
+    _dismissModelSettingsPopup(rebuild: false);
     _removeInputMenuPopupImmediately(notify: false);
     _dismissAttachmentPopup();
     super.dispose();
@@ -778,6 +780,7 @@ class _AgentChatInputSectionState extends State<AgentChatInputSection>
                       focusNode: widget.focusNode,
                       inputState: widget.inputState,
                       modelLabel: _modelLabel,
+                      clients: widget.viewModel.clients,
                       modelProviderTypeId: _modelProviderTypeId,
                       modelProviderName: _modelProviderName,
                       modelSelectorOpen: _modelPopupEntry != null,
@@ -835,6 +838,8 @@ class _ModelSelectorIdentity extends StatelessWidget {
     required this.style,
     required this.providerTypeId,
     required this.fallbackName,
+    required this.clients,
+    required this.pluginPackageName,
     required this.chevronColor,
     required this.expanded,
   });
@@ -843,6 +848,11 @@ class _ModelSelectorIdentity extends StatelessWidget {
   final TextStyle style;
   final String providerTypeId;
   final String fallbackName;
+
+  /// The Core connection a plugin package's logo is read through, and the package
+  /// behind the provider when a plugin registers it.
+  final GeneratedCoreProxyClients clients;
+  final String? pluginPackageName;
   final Color chevronColor;
   final bool expanded;
   @override
@@ -857,6 +867,8 @@ class _ModelSelectorIdentity extends StatelessWidget {
             fallbackName: fallbackName,
             size: size,
             showBackdrop: false,
+            clients: clients,
+            pluginPackageName: pluginPackageName,
           )
         : null,
   );
@@ -868,6 +880,7 @@ class _InputBody extends StatelessWidget {
     required this.controller,
     required this.focusNode,
     required this.inputState,
+    required this.clients,
     required this.modelLabel,
     required this.modelProviderTypeId,
     required this.modelProviderName,
@@ -910,6 +923,7 @@ class _InputBody extends StatelessWidget {
   final TextEditingController controller;
   final FocusNode focusNode;
   final core_proxy.InputProcessingState inputState;
+  final GeneratedCoreProxyClients clients;
   final String modelLabel;
   final String modelProviderTypeId;
   final String modelProviderName;
@@ -1017,6 +1031,10 @@ class _InputBody extends StatelessWidget {
             fallbackName: modelProviderName.isNotEmpty
                 ? modelProviderName
                 : modelLabel,
+            clients: clients,
+            pluginPackageName: ProviderLogo.pluginPackageOf(
+              modelProviderTypeId,
+            ),
             chevronColor: colorScheme.onSurfaceVariant,
             expanded: modelSelectorOpen,
           ),

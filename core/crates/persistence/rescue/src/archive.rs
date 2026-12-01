@@ -27,27 +27,25 @@ pub fn write_archive<W: Write + Seek>(
     let options = SimpleFileOptions::default()
         .large_file(true)
         .compression_method(CompressionMethod::Deflated);
-    let mut progress = RescueProgress::new("export", Some(payload_bytes(&files)?), "bytes");
+    let mut progress = RescueProgress::new("export", None, "bytes");
     report(progress.clone());
     for file in &mut files {
-        let source_length = file.byte_length;
         zip.start_file(format!("payload/{}", file.path), options)
             .map_err(text)?;
         if let Some(plaintext) = preferences(file)? {
             file.byte_length = plaintext.len() as u64;
             file.sha256 = format!("{:x}", Sha256::digest(&plaintext));
             zip.write_all(&plaintext).map_err(text)?;
-            progress.completed += source_length;
+            progress.completed += file.byte_length;
             report(progress.clone());
             continue;
         }
         let mut offset = 0;
         let mut hash = Sha256::new();
-        while offset < file.byte_length {
-            let count = (file.byte_length - offset).min(CHUNK_BYTES as u64) as usize;
-            let bytes = read(&file.path, offset, count)?;
-            if bytes.len() != count {
-                return Err(format!("Source changed or was truncated: {}", file.path));
+        loop {
+            let bytes = read(&file.path, offset, CHUNK_BYTES)?;
+            if bytes.is_empty() {
+                break;
             }
             hash.update(&bytes);
             zip.write_all(&bytes).map_err(text)?;
@@ -55,9 +53,7 @@ pub fn write_archive<W: Write + Seek>(
             progress.completed += bytes.len() as u64;
             report(progress.clone());
         }
-        if !read(&file.path, offset, 1)?.is_empty() {
-            return Err(format!("Source grew while exporting: {}", file.path));
-        }
+        file.byte_length = offset;
         file.sha256 = format!("{:x}", hash.finalize());
     }
     let manifest = RescueManifest {
@@ -201,4 +197,59 @@ pub fn read_payload<R: Read + Seek>(
         return Err(format!("Payload integrity check failed: {}", file.path));
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::io::Cursor;
+
+    /// Copies to EOF despite stale sizes and short reads, with a restorable manifest.
+    #[test]
+    fn export_records_copied_bytes_for_growing_shrinking_and_empty_sources() {
+        for (scanned_length, actual_length) in [
+            (1, 2 * CHUNK_BYTES + 17),
+            (2 * CHUNK_BYTES + 17, 9),
+            (CHUNK_BYTES, 0),
+            (0, CHUNK_BYTES + 1),
+        ] {
+            let bytes = vec![42; actual_length];
+            let mut output = Cursor::new(Vec::new());
+            let mut completed = 0;
+            write_archive(
+                &mut output,
+                "test",
+                Value::Null,
+                vec![RescueFile {
+                    path: "runtime/file".into(),
+                    byte_length: scanned_length as u64,
+                    sha256: String::new(),
+                }],
+                |_, offset, length| {
+                    assert_eq!(length, CHUNK_BYTES);
+                    let start = (offset as usize).min(bytes.len());
+                    let end = (start + length.min(8191)).min(bytes.len());
+                    Ok(bytes[start..end].to_vec())
+                },
+                |_| Ok(None),
+                |progress| {
+                    if progress.phase == "export" {
+                        completed = progress.completed;
+                    }
+                },
+            )
+            .unwrap();
+            assert_eq!(completed, actual_length as u64);
+            let mut zip = ZipArchive::new(Cursor::new(output.into_inner())).unwrap();
+            let manifest = inspect_archive(&mut zip, "test", |_| {}).unwrap();
+            assert_eq!(manifest.files[0].byte_length, actual_length as u64);
+            let mut restored = Vec::new();
+            read_payload(&mut zip, &manifest.files[0], |chunk| {
+                restored.extend_from_slice(chunk);
+                Ok(())
+            })
+            .unwrap();
+            assert_eq!(restored, bytes);
+        }
+    }
 }

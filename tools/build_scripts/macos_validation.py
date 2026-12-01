@@ -5,6 +5,7 @@ from pathlib import Path
 import plistlib
 import subprocess
 import tempfile
+import time
 
 from common import run
 from macos_distribution import verify_app_type
@@ -42,7 +43,11 @@ def verify_app_launch(app: Path, startup_seconds: float = 15.0) -> None:
             )
         finally:
             if process.poll() is None:
-                process.kill()
+                process.terminate()
+                try:
+                    process.wait(timeout=5)
+                except subprocess.TimeoutExpired:
+                    process.kill()
             process.wait(timeout=10)
 
 
@@ -60,7 +65,7 @@ def verify_macos_archive(archive: Path, build_type: str) -> None:
 def verify_macos_dmg(image: Path, build_type: str) -> None:
     """Verify and mount the final disk image, then check the app distributed inside it."""
     run(["hdiutil", "verify", str(image.resolve())])
-    with tempfile.TemporaryDirectory(prefix="operit-macos-dmg-check-") as directory:
+    with tempfile.TemporaryDirectory(prefix="operit-macos-dmg-check-", ignore_cleanup_errors=True) as directory:
         mount = Path(directory) / "mounted"
         mount.mkdir()
         run(["hdiutil", "attach", "-readonly", "-nobrowse", "-mountpoint", str(mount), str(image.resolve())])
@@ -70,4 +75,13 @@ def verify_macos_dmg(image: Path, build_type: str) -> None:
             verify_app_type(app, build_type)
             verify_app_launch(app)
         finally:
-            run(["hdiutil", "detach", str(mount)])
+            # Disk Arbitration can briefly keep a launched app's volume busy.
+            for attempt in range(3):
+                try:
+                    run(["hdiutil", "detach", str(mount)])
+                    break
+                except RuntimeError:
+                    if attempt == 2:
+                        run(["hdiutil", "detach", "-force", str(mount)])
+                    else:
+                        time.sleep(1)

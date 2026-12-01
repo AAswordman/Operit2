@@ -172,17 +172,17 @@ Run from the repository root:
 
 ```powershell
 cargo check --manifest-path apps/cli/Cargo.toml
-cargo run --manifest-path apps/cli/Cargo.toml --bin operit2-cli -- --help
-cargo run --manifest-path apps/cli/Cargo.toml --bin operit2-cli -- cli version
-cargo run --manifest-path apps/cli/Cargo.toml --bin operit2-cli -- tui
+cargo run --manifest-path apps/cli/Cargo.toml --bin operit2 -- --help
+cargo run --manifest-path apps/cli/Cargo.toml --bin operit2 -- cli version
+cargo run --manifest-path apps/cli/Cargo.toml --bin operit2 -- tui
 ```
 
-With no arguments, `operit2-cli` enters the TUI by default. View more entry points with:
+With no arguments, `operit2` enters the TUI by default. View more entry points with:
 
 ```powershell
-cargo run --manifest-path apps/cli/Cargo.toml --bin operit2-cli -- cli
-cargo run --manifest-path apps/cli/Cargo.toml --bin operit2-cli -- cli link
-cargo run --manifest-path apps/cli/Cargo.toml --bin operit2-cli -- cli web open
+cargo run --manifest-path apps/cli/Cargo.toml --bin operit2 -- cli
+cargo run --manifest-path apps/cli/Cargo.toml --bin operit2 -- cli link
+cargo run --manifest-path apps/cli/Cargo.toml --bin operit2 -- cli web open
 ```
 
 ### Flutter App

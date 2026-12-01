@@ -370,21 +370,21 @@ fn readAudioInput(
 /// Prints speech-to-text provider command usage.
 fn print_stt_usage(output: &mut CoreCommandOutput) {
     let lines = vec![
-        "operit2-cli stt provider-list",
-        "operit2-cli stt provider-model-list <provider-type-id>",
-        "operit2-cli stt config list",
-        "operit2-cli stt config show <id>",
-        "operit2-cli stt config current",
-        "operit2-cli stt config use <id>",
-        "operit2-cli stt config create-local <name> <model-id> <version>",
-        "operit2-cli stt config create-remote <name> <provider-type-id> <endpoint> <api-key> <model>",
-        "operit2-cli stt config update <id> <field> <value>",
-        "operit2-cli stt config delete <id>",
-        "operit2-cli stt config <create-json|save> <config-json|@vfs-file>",
-        "operit2-cli stt transcribe <audio-path>",
-        "operit2-cli stt transcribe <audio-path> --language <language>",
-        "operit2-cli stt transcribe-config <config-id> <audio-path>",
-        "operit2-cli stt transcribe-config <config-id> <audio-path> --language <language>",
+        "operit2 stt provider-list",
+        "operit2 stt provider-model-list <provider-type-id>",
+        "operit2 stt config list",
+        "operit2 stt config show <id>",
+        "operit2 stt config current",
+        "operit2 stt config use <id>",
+        "operit2 stt config create-local <name> <model-id> <version>",
+        "operit2 stt config create-remote <name> <provider-type-id> <endpoint> <api-key> <model>",
+        "operit2 stt config update <id> <field> <value>",
+        "operit2 stt config delete <id>",
+        "operit2 stt config <create-json|save> <config-json|@vfs-file>",
+        "operit2 stt transcribe <audio-path>",
+        "operit2 stt transcribe <audio-path> --language <language>",
+        "operit2 stt transcribe-config <config-id> <audio-path>",
+        "operit2 stt transcribe-config <config-id> <audio-path> --language <language>",
     ];
     for line in &lines {
         output.push_stdout_line(line);

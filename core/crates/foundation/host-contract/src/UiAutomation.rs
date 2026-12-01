@@ -48,6 +48,17 @@ pub struct UiWindow {
     pub is_minimized: bool,
 }
 
+/// Identifies one attached display in its native capture coordinate space.
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct UiDisplay {
+    pub display_id: String,
+    pub title: String,
+    pub width: u32,
+    pub height: u32,
+    pub is_primary: bool,
+}
+
 /// Captures one bounded snapshot without embedding platform transport details.
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
@@ -102,7 +113,11 @@ pub enum UiAction {
 
 /// Owns accessibility collection and input within the platform boundary.
 pub trait UiAutomationHost: Send + Sync {
-    /// Opens a continuous native hardware video session for an explicit surface.
+    /// Lists displays independently of application windows; explicit targets use display:<display_id>.
+    fn list_displays(&self) -> HostResult<Vec<UiDisplay>> {
+        Err(crate::HostError::new("This host does not provide display discovery"))
+    }
+    /// Opens native video for a window or display:<native ID>, or the primary screen when absent.
     fn open_surface_video(&self, _window_id: Option<&str>, _config: &UiVideoConfig) -> HostResult<UiVideoSession> {
         Err(crate::HostError::new("This host does not provide hardware device video"))
     }
@@ -126,11 +141,11 @@ pub trait UiAutomationHost: Send + Sync {
     fn capture_screenshot(&self) -> HostResult<Vec<u8>>;
     /// Executes one validated input operation using the platform provider.
     fn perform_action(&self, action: &UiAction) -> HostResult<()>;
-    /// Captures an explicit desktop/window independently of the automation selection.
+    /// Captures an explicit window/display or the primary screen independently of automation selection.
     fn capture_surface(&self, _window_id: Option<&str>, _max_width: u32, _quality: u8) -> HostResult<UiSurfaceFrame> {
         Err(crate::HostError::new("This host does not provide remote device surfaces"))
     }
-    /// Delivers ordered input to an explicit desktop/window without changing selection.
+    /// Delivers input relative to an explicit window/display or the primary screen without changing selection.
     fn interact_surface(&self, _control_id: &str, _window_id: Option<&str>, _inputs: &[UiSurfaceInput]) -> HostResult<()> {
         Err(crate::HostError::new("This host does not provide remote device input"))
     }
@@ -303,6 +318,11 @@ impl UiAutomationHost for OwnerUiAutomationHost {
     /// Uses the same native provider as automation with an explicit input target.
     fn interact_surface(&self, control_id: &str, window_id: Option<&str>, inputs: &[UiSurfaceInput]) -> HostResult<()> {
         (self.invoke)("interact_surface", serde_json::json!({"control_id": control_id, "target_window_id": window_id, "inputs": inputs})).map(|_| ())
+    }
+    /// Decodes attached displays exposed by the application owner.
+    fn list_displays(&self) -> HostResult<Vec<UiDisplay>> {
+        serde_json::from_value((self.invoke)("list_displays", serde_json::json!({}))?["displays"].clone())
+            .map_err(|error| crate::HostError::new(format!("Invalid display list: {error}")))
     }
     /// Decodes the native windows exposed by the application owner.
     fn list_windows(&self) -> HostResult<Vec<UiWindow>> {

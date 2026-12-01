@@ -63,7 +63,7 @@ pub async fn run_workspace_command(
         "delete-unbound" => {
             let names = match &args[1..] {
                 [flag, names @ ..] if flag == "--yes" && !names.is_empty() => names.to_vec(),
-                _ => return Err("usage: operit2-cli workspace delete-unbound --yes <workspace-name> [names...]".into()),
+                _ => return Err("usage: operit2 workspace delete-unbound --yes <workspace-name> [names...]".into()),
             };
             let deleted = application.workspaceService().deleteUnboundWorkspaces(names.clone())?;
             output.push_stdout_line(format!("Deleted {deleted} unbound workspaces"));
@@ -76,7 +76,7 @@ pub async fn run_workspace_command(
         "exec" => execute_workspace_program(application, &args[1..], output),
         "resolve-path" => resolve_workspace_path(application, &args[1..], output),
         "open-path" => open_workspace_path(application, &args[1..], output),
-        _ => Err(format!("Unknown workspace command or invalid arguments: {}. Run operit2-cli cli workspace for usage.", args[0])),
+        _ => Err(format!("Unknown workspace command or invalid arguments: {}. Run operit2 cli workspace for usage.", args[0])),
     }
 }
 
@@ -91,7 +91,7 @@ fn open_workspace_path(
         [path, action] if action == "terminal" => (path, RuntimePathAction::Terminal),
         [path, action, program, arguments @ ..] if action == "program" && !program.is_empty() =>
             (path, RuntimePathAction::Application { program: program.clone(), args: arguments.to_vec() }),
-        _ => return Err("usage: operit2-cli workspace open-path <vfs-path> <reveal|terminal|program <name> [args...]>".to_string()),
+        _ => return Err("usage: operit2 workspace open-path <vfs-path> <reveal|terminal|program <name> [args...]>".to_string()),
     };
     let vfs = application.hostManager.vfs()?;
     let file = vfs.file(path)?;
@@ -120,7 +120,7 @@ fn resolve_workspace_path(
         }
         _ => {
             return Err(
-                "usage: operit2-cli workspace resolve-path [--native | --from <workspace>] <path>"
+                "usage: operit2 workspace resolve-path [--native | --from <workspace>] <path>"
                     .to_string(),
             )
         }
@@ -141,7 +141,7 @@ fn execute_workspace_program(
     let workspace = args
         .first()
         .filter(|value| !value.is_empty())
-        .ok_or("usage: operit2-cli workspace exec <workspace-id> <program> [args...]")?;
+        .ok_or("usage: operit2 workspace exec <workspace-id> <program> [args...]")?;
     let program = args
         .get(1)
         .filter(|value| !value.is_empty())
@@ -193,7 +193,7 @@ async fn create_workspace(
                 (name, Some((kind.as_str(), path.as_str())))
             }
             _ => return Err(
-                "usage: operit2-cli workspace create <name> [--native <directory> | --vfs <directory>]"
+                "usage: operit2 workspace create <name> [--native <directory> | --vfs <directory>]"
                     .into(),
             ),
         };
@@ -260,7 +260,7 @@ fn show_workspace(
     output: &mut CoreCommandOutput,
 ) -> Result<(), String> {
     let [workspaceId] = args else {
-        return Err("usage: operit2-cli workspace show <workspace-id>".into());
+        return Err("usage: operit2 workspace show <workspace-id>".into());
     };
     print_workspace(&get_workspace(application, workspaceId)?, output);
     Ok(())
@@ -357,7 +357,7 @@ async fn mount_workspace(
     let (workspaceId, name, kind, path, primary) = match args {
         [id, name, kind, path] => (id, name, kind, path, false),
         [id, name, kind, path, flag] if flag == "--primary" => (id, name, kind, path, true),
-        _ => return Err("usage: operit2-cli workspace mount <workspace-id> <folder-name> <--native|--vfs> <directory> [--primary]".into()),
+        _ => return Err("usage: operit2 workspace mount <workspace-id> <folder-name> <--native|--vfs> <directory> [--primary]".into()),
     };
     let path = qualify_folder_path(application, &folder_source_path(kind, path)?)?;
     validate_folder(application, &path).await?;
@@ -396,7 +396,7 @@ fn unmount_workspace(
     output: &mut CoreCommandOutput,
 ) -> Result<(), String> {
     let [workspaceId, name] = args else {
-        return Err("usage: operit2-cli workspace unmount <workspace-id> <folder-name>".into());
+        return Err("usage: operit2 workspace unmount <workspace-id> <folder-name>".into());
     };
     let workspace = edit_workspace(application, |manager| {
         manager.removeWorkspaceFolder(workspaceId.clone(), name.clone())
@@ -412,7 +412,7 @@ fn set_primary_folder(
     output: &mut CoreCommandOutput,
 ) -> Result<(), String> {
     let [workspaceId, name] = args else {
-        return Err("usage: operit2-cli workspace primary <workspace-id> <folder-name>".into());
+        return Err("usage: operit2 workspace primary <workspace-id> <folder-name>".into());
     };
     let workspace = edit_workspace(application, |manager| {
         manager.setPrimaryWorkspaceFolder(workspaceId.clone(), name.clone())
@@ -428,10 +428,10 @@ fn delete_workspace(
     output: &mut CoreCommandOutput,
 ) -> Result<(), String> {
     let [flag, workspaceId] = args else {
-        return Err("usage: operit2-cli workspace delete --yes <workspace-id>".into());
+        return Err("usage: operit2 workspace delete --yes <workspace-id>".into());
     };
     if flag != "--yes" {
-        return Err("usage: operit2-cli workspace delete --yes <workspace-id>".into());
+        return Err("usage: operit2 workspace delete --yes <workspace-id>".into());
     }
     with_main_chat_core(application, |core| {
         core.deleteWorkspace(workspaceId.clone())
@@ -463,7 +463,7 @@ fn bind_workspace(
     output: &mut CoreCommandOutput,
 ) -> Result<(), String> {
     let [chatId, workspaceId] = args else {
-        return Err("usage: operit2-cli workspace bind <chat-id> <workspace-id>".into());
+        return Err("usage: operit2 workspace bind <chat-id> <workspace-id>".into());
     };
     with_main_chat_core(application, |core| {
         core.moveChatToWorkspace(chatId.clone(), workspaceId.clone())
@@ -485,7 +485,7 @@ fn unbind_workspace(
     output: &mut CoreCommandOutput,
 ) -> Result<(), String> {
     let [chatId] = args else {
-        return Err("usage: operit2-cli workspace unbind <chat-id>".into());
+        return Err("usage: operit2 workspace unbind <chat-id>".into());
     };
     with_main_chat_core(application, |core| {
         core.unbindChatFromWorkspace(chatId.clone())
@@ -538,7 +538,7 @@ fn list_workspace_chats(
     output: &mut CoreCommandOutput,
 ) -> Result<(), String> {
     let [workspaceId] = args else {
-        return Err("usage: operit2-cli workspace chats <workspace-id>".into());
+        return Err("usage: operit2 workspace chats <workspace-id>".into());
     };
     get_workspace(application, workspaceId)?;
     let chats = with_main_chat_core(application, |core| core.chatHistoriesFlow().value())?
@@ -564,7 +564,7 @@ fn list_workspace_commands(
     output: &mut CoreCommandOutput,
 ) -> Result<(), String> {
     let [workspaceId] = args else {
-        return Err("usage: operit2-cli workspace commands <workspace-id>".into());
+        return Err("usage: operit2 workspace commands <workspace-id>".into());
     };
     let workspace = get_workspace(application, workspaceId)?;
     let workspacePath = local_workspace_path(&workspace.primaryFolder().path)?;
@@ -583,7 +583,7 @@ async fn run_workspace_shortcut(
     output: &mut CoreCommandOutput,
 ) -> Result<(), String> {
     let [workspaceId, commandId] = args else {
-        return Err("usage: operit2-cli workspace run <workspace-id> <command-id>".into());
+        return Err("usage: operit2 workspace run <workspace-id> <command-id>".into());
     };
     let workspace = get_workspace(application, workspaceId)?;
     let workspacePath = local_workspace_path(&workspace.primaryFolder().path)?;
@@ -946,31 +946,31 @@ fn nonBlankString(value: String) -> Option<String> {
 /// Prints workspace command usage.
 fn print_workspace_usage(output: &mut CoreCommandOutput) {
     let lines = [
-        "operit2-cli workspace create <name> [--native <directory> | --vfs <directory>]",
-        "operit2-cli workspace show <workspace-id>",
-        "operit2-cli workspace mount <workspace-id> <folder-name> <--native|--vfs> <directory> [--primary]",
-        "operit2-cli workspace unmount <workspace-id> <folder-name>",
-        "operit2-cli workspace primary <workspace-id> <folder-name>",
-        "operit2-cli workspace bind <chat-id> <workspace-id>",
-        "operit2-cli workspace unbind <chat-id>",
-        "operit2-cli workspace list",
-        "operit2-cli workspace summary",
-        "operit2-cli workspace delete-unbound --yes <workspace-name> [names...]",
-        "operit2-cli workspace delete --yes <workspace-id>",
-        "operit2-cli workspace chats <workspace-id>",
-        "operit2-cli workspace commands <workspace-id>",
-        "operit2-cli workspace run <workspace-id> <command-id>",
-        "operit2-cli workspace exec <workspace-id> <program> [args...]",
-        "operit2-cli workspace resolve-path [--native | --from <workspace>] <path>",
-        "operit2-cli workspace open-path <vfs-path> <reveal|terminal|program <name> [args...]>",
+        "operit2 workspace create <name> [--native <directory> | --vfs <directory>]",
+        "operit2 workspace show <workspace-id>",
+        "operit2 workspace mount <workspace-id> <folder-name> <--native|--vfs> <directory> [--primary]",
+        "operit2 workspace unmount <workspace-id> <folder-name>",
+        "operit2 workspace primary <workspace-id> <folder-name>",
+        "operit2 workspace bind <chat-id> <workspace-id>",
+        "operit2 workspace unbind <chat-id>",
+        "operit2 workspace list",
+        "operit2 workspace summary",
+        "operit2 workspace delete-unbound --yes <workspace-name> [names...]",
+        "operit2 workspace delete --yes <workspace-id>",
+        "operit2 workspace chats <workspace-id>",
+        "operit2 workspace commands <workspace-id>",
+        "operit2 workspace run <workspace-id> <command-id>",
+        "operit2 workspace exec <workspace-id> <program> [args...]",
+        "operit2 workspace resolve-path [--native | --from <workspace>] <path>",
+        "operit2 workspace open-path <vfs-path> <reveal|terminal|program <name> [args...]>",
     ];
     for line in lines {
         output.push_stdout_line(line);
     }
     let examples = [
-        "operit2-cli workspace create project --native <absolute-directory>",
-        "operit2-cli chat new --workspace <workspace-id>",
-        "operit2-cli workspace mount <workspace-id> assets --vfs <vfs-directory> --primary",
+        "operit2 workspace create project --native <absolute-directory>",
+        "operit2 chat new --workspace <workspace-id>",
+        "operit2 workspace mount <workspace-id> assets --vfs <vfs-directory> --primary",
     ];
     output.push_stdout_line(
         "Create a workspace, mount its folders, then bind chats by workspace ID.",

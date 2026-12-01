@@ -27,6 +27,9 @@ pub(crate) fn storage_target_native_path(path: &str) -> Result<PathBuf, String> 
 
 /// Resolves the CLI release target at the existing native Host dispatch boundary.
 pub(crate) fn cli_update_target() -> Result<FullUpdateTarget, String> {
+    if crate::desktop_app_root().is_some() {
+        return Err("This CLI uses the desktop App runtime. Update Operit2 from the desktop App settings.".to_string());
+    }
     FullUpdateTarget::new(
         "cli",
         std::env::consts::OS,
@@ -133,7 +136,7 @@ impl CliHostOperations for UnixCliHostOperations {
     fn runtime_directories(&self) -> &'static [&'static str] {
         &[]
     }
-    /// Unix CLI builds embed the native inference implementation statically.
+    /// Unix standalone executables embed their native dependencies; desktop launchers bind the App.
     fn runtime_libraries(&self) -> &'static [&'static str] {
         &[]
     }
@@ -167,9 +170,10 @@ fn schedule_windows_cli_update(
         .iter()
         .map(|target| {
             format!(
-                "Copy-OperitFile '{}' '{}'\n",
+                "Copy-OperitFile '{}' '{}'\nRemove-OperitFile '{}'\n",
                 ps_single_quote(source),
-                ps_single_quote(target)
+                ps_single_quote(target),
+                ps_single_quote(&target.with_extension("runtime"))
             )
         })
         .collect::<String>();
@@ -214,9 +218,10 @@ fn schedule_windows_cli_uninstall(
 ) -> Result<(), String> {
     let command_removals = targets
         .iter()
-        .map(|target| format!("Remove-OperitFile '{}'\n", ps_single_quote(target)))
+        .map(|target| format!("Remove-OperitFile '{}'\nRemove-OperitFile '{}'\n",
+            ps_single_quote(target), ps_single_quote(&target.with_extension("runtime"))))
         .collect::<String>();
-    let runtime_removals = WINDOWS_CLI_RUNTIME_LIBRARIES
+    let runtime_removals = cli_runtime_libraries()
         .iter()
         .map(|name| {
             format!(
@@ -335,9 +340,10 @@ fn schedule_unix_cli_update(
         .iter()
         .map(|target| {
             format!(
-                "copy_operit_file '{}' '{}'\n",
+                "copy_operit_file '{}' '{}'\nremove_operit_file '{}'\n",
                 shell_single_quote(source),
-                shell_single_quote(target)
+                shell_single_quote(target),
+                shell_single_quote(&target.with_extension("runtime"))
             )
         })
         .collect::<String>();
@@ -359,13 +365,18 @@ fn schedule_unix_cli_uninstall(
 ) -> Result<(), String> {
     let command_removals = targets
         .iter()
-        .map(|target| format!("remove_operit_file '{}'\n", shell_single_quote(target)))
+        .map(|target| format!("remove_operit_file '{}'\nremove_operit_file '{}'\n",
+            shell_single_quote(target), shell_single_quote(&target.with_extension("runtime"))))
+        .collect::<String>();
+    let runtime_removals = cli_runtime_libraries()
+        .iter()
+        .map(|name| format!("remove_operit_file '{}'\n", shell_single_quote(&install_dir.join(name))))
         .collect::<String>();
     let script = format!(
         r#"set -eu
 sleep 0.8
 stop_operit_processes
-{command_removals}remove_operit_path '{}'
+{command_removals}{runtime_removals}remove_operit_path '{}'
 "#,
         shell_single_quote(install_dir),
     );
@@ -511,34 +522,21 @@ fn extract_cli_binary_from_package(
 }
 
 /// The executable name shipped in current CLI release packages.
-pub(super) const CLI_PACKAGE_EXECUTABLE: &str = "operit2-cli";
-/// Executable names accepted in packages, newest first.
-const CLI_PACKAGE_EXECUTABLE_NAMES: &[&str] = &["operit2-cli", "operit2"];
+pub(super) const CLI_PACKAGE_EXECUTABLE: &str = "operit2";
 /// The Windows executable name shipped in current CLI release packages.
-const CLI_PACKAGE_EXECUTABLE_WINDOWS: &str = "operit2-cli.exe";
-/// Windows executable names accepted in packages, newest first.
-const CLI_PACKAGE_EXECUTABLE_NAMES_WINDOWS: &[&str] = &[CLI_PACKAGE_EXECUTABLE_WINDOWS, "operit2.exe"];
+const CLI_PACKAGE_EXECUTABLE_WINDOWS: &str = "operit2.exe";
 
 /// Extracts the Windows executable together with its required runtime libraries.
 pub(super) fn extract_cli_binary_from_zip(package_path: &Path, extract_dir: &Path) -> Result<PathBuf, String> {
     let file = fs::File::open(package_path).map_err(|error| error.to_string())?;
     let mut archive = ZipArchive::new(file).map_err(|error| error.to_string())?;
-    let package_executable = CLI_PACKAGE_EXECUTABLE_NAMES_WINDOWS
-        .iter()
-        .copied()
-        .find(|name| archive.by_name(name).is_ok())
-        .ok_or_else(|| format!("CLI executable not found in {}", package_path.display()))?;
-    for name in std::iter::once(package_executable)
+    for name in std::iter::once(CLI_PACKAGE_EXECUTABLE_WINDOWS)
         .chain(WINDOWS_CLI_RUNTIME_LIBRARIES.iter().copied())
     {
         let mut entry = archive
             .by_name(name)
             .map_err(|error| format!("{name} not found in {}: {error}", package_path.display()))?;
-        let destination = if name == package_executable {
-            extract_dir.join(CLI_PACKAGE_EXECUTABLE_WINDOWS)
-        } else {
-            extract_dir.join(name)
-        };
+        let destination = extract_dir.join(name);
         let mut output = fs::File::create(&destination).map_err(|error| error.to_string())?;
         io::copy(&mut entry, &mut output).map_err(|error| error.to_string())?;
     }
@@ -598,10 +596,7 @@ fn extract_cli_binary_from_tar_gz(
     for entry in archive.entries().map_err(|error| error.to_string())? {
         let mut entry = entry.map_err(|error| error.to_string())?;
         let path = entry.path().map_err(|error| error.to_string())?;
-        if CLI_PACKAGE_EXECUTABLE_NAMES
-            .iter()
-            .any(|name| archive_path_is_exact_file(&path, name))
-        {
+        if archive_path_is_exact_file(&path, CLI_PACKAGE_EXECUTABLE) {
             let destination = extract_dir.join(CLI_PACKAGE_EXECUTABLE);
             entry
                 .unpack(&destination)
@@ -620,7 +615,7 @@ fn extract_cli_binary_from_tar_gz(
     }
     Err(format!(
         "CLI executable ({}) not found in {}",
-        CLI_PACKAGE_EXECUTABLE_NAMES.join(" or "),
+        CLI_PACKAGE_EXECUTABLE,
         package_path.display()
     ))
 }

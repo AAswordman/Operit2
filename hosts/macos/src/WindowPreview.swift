@@ -461,7 +461,7 @@ private final class DeviceHardwareVideo {
         try check(VTSessionSetProperty(session!, key: name, value: value))
     }
 
-    /// Composes desktop displays or one exact window into an encoder-owned GPU pixel buffer.
+    /// Renders one primary display or exact window into an encoder-owned GPU pixel buffer.
     private func encode() {
         lock.lock()
         if stopped || failure != nil || pending >= 2 { lock.unlock(); return }
@@ -602,18 +602,33 @@ private final class DeviceHardwareVideo {
         }
         let content = try await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: false)
         var targets: [(DeviceFrameOutput, CGRect)] = [], frame = CGRect.null
-        if let identity = parameters["target_window_id"] as? String {
+        let identity = parameters["target_window_id"] as? String
+        if let identity = identity, !identity.hasPrefix("display:") {
             let (output, size) = try await source(identity, display: nil, content: content)
             frame = CGRect(origin: .zero, size: size); targets.append((output, frame))
         } else {
-            for display in content.displays {
-                let (output, _) = try await source(nil, display: display, content: content)
-                frame = frame.union(display.frame); targets.append((output, display.frame))
-            }
+            let display = try selectedDisplay(identity, content: content)
+            let (output, _) = try await source(nil, display: display, content: content)
+            frame = display.frame; targets.append((output, frame))
         }
         guard !targets.isEmpty else { throw NSError(domain: "DeviceVideo", code: 6, userInfo: [NSLocalizedDescriptionKey: "No authorized desktop display is available"]) }
         let encoder = try DeviceHardwareVideo(sources: targets, frame: frame, config: config)
         video = encoder; videoOwner = true; return encoder.description()
+    }
+
+    /// Resolves an explicit display or the primary display without joining surfaces.
+    private func selectedDisplay(_ identity: String?, content: SCShareableContent) throws -> SCDisplay {
+        let id: CGDirectDisplayID
+        if let identity = identity {
+            guard identity.hasPrefix("display:"), let parsed = UInt32(identity.dropFirst(8)) else {
+                throw NSError(domain: "DeviceSurface", code: 10, userInfo: [NSLocalizedDescriptionKey: "Invalid display identity"])
+            }
+            id = parsed
+        } else { id = CGMainDisplayID() }
+        guard let display = content.displays.first(where: { $0.displayID == id }) else {
+            throw NSError(domain: "DeviceSurface", code: 10, userInfo: [NSLocalizedDescriptionKey: "The selected display is unavailable; refresh the screen list"])
+        }
+        return display
     }
 
     /// Resolves the exact AX window identity without matching a window title.
@@ -669,25 +684,25 @@ private final class DeviceHardwareVideo {
         return (output, size)
     }
 
-    /// Composes all native displays in top-left desktop coordinates and encodes one bounded JPEG.
+    /// Captures one selected display or explicit window and encodes one bounded JPEG.
     func capture(_ parameters: [String: Any]) async throws -> [String: Any] {
         guard CGPreflightScreenCaptureAccess() else { throw NSError(domain: "DeviceSurface", code: 6, userInfo: [NSLocalizedDescriptionKey: "Grant Screen Recording permission to Operit"]) }
         let identity = parameters["target_window_id"] as? String
         let content = try await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: false)
         var sources: [(DeviceFrameOutput, CGRect)] = []
         var frame = CGRect.null
-        let wanted: Set<String> = identity.map { Set([$0]) } ?? Set(content.displays.map { "display-\($0.displayID)" })
+        let isWindow = identity != nil && !identity!.hasPrefix("display:")
+        let display: SCDisplay? = try (isWindow ? nil : selectedDisplay(identity, content: content))
+        let wanted: Set<String> = isWindow ? Set([identity!]) : Set(["display-\(display!.displayID)"])
         for key in Array(streams.keys) where !wanted.contains(key) {
             if let removed = streams.removeValue(forKey: key) { try await removed.0.stopCapture() }
         }
-        if let identity = identity {
+        if let identity = identity, isWindow {
             let (output,size) = try await source(identity, display: nil, content: content)
             frame = CGRect(origin: .zero, size: size); sources.append((output,frame))
         } else {
-            for display in content.displays {
-                let (output,_) = try await source(nil, display: display, content: content)
-                frame = frame.union(display.frame); sources.append((output,display.frame))
-            }
+            let (output,_) = try await source(nil, display: display!, content: content)
+            frame = display!.frame; sources.append((output,frame))
         }
         guard !sources.isEmpty, frame.width > 0, frame.height > 0,
               let maxWidth = parameters["max_width"] as? Int, let quality = parameters["quality"] as? Int else {
@@ -727,6 +742,13 @@ private final class DeviceHardwareVideo {
             guard let data=line.data(using:.utf8), let request=try JSONSerialization.jsonObject(with:data) as? [String:Any],
                   let operation=request["operation"] as? String else { throw NSError(domain:"DeviceSurface",code:10,userInfo:[NSLocalizedDescriptionKey:"Invalid capture request"]) }
             switch operation {
+            case "list_displays":
+                let content = try await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: false)
+                reply = ["result": ["displays": content.displays.map { display -> [String: Any] in
+                    ["displayId": String(display.displayID), "title": "Display \(display.displayID)",
+                     "width": Int(display.frame.width.rounded()), "height": Int(display.frame.height.rounded()),
+                     "isPrimary": display.displayID == CGMainDisplayID()]
+                }]]
             case "open_surface_video": reply = ["result": try await openVideo(request["parameters"] as? [String: Any] ?? [:])]
             case "start_surface_video":
                 guard binaryVideo, !outputStarted, let video = video,

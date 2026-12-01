@@ -9,6 +9,7 @@ pub struct ProfileTerminalHost {
     base: Arc<dyn TerminalHost>,
     storage: Arc<dyn RuntimeStorageHost>,
     state: Mutex<ProfileState>,
+    lifecycle: Mutex<()>,
 }
 
 #[derive(Default)]
@@ -26,6 +27,7 @@ impl ProfileTerminalHost {
             base,
             storage,
             state: Mutex::new(ProfileState::default()),
+            lifecycle: Mutex::new(()),
         }
     }
 
@@ -34,6 +36,11 @@ impl ProfileTerminalHost {
         self.state
             .lock()
             .map_err(|_| HostError::new("Terminal profile registry mutex poisoned"))
+    }
+
+    /// Serializes session creation, registry edits, and destructive filesystem management.
+    fn lifecycle(&self) -> HostResult<std::sync::MutexGuard<'_, ()>> {
+        self.lifecycle.lock().map_err(|_| HostError::new("Terminal lifecycle mutex poisoned"))
     }
 
     /// Initializes untouched devices from host registrations; persisted errors remain visible.
@@ -206,6 +213,11 @@ impl ProfileTerminalHost {
 
     /// Opens a named session in its exact configured implementation.
     fn create(&self, name: &str, profile: TerminalProfile) -> HostResult<TerminalSessionInfo> {
+        let _lifecycle = self.lifecycle()?;
+        // Recheck after acquiring the lifecycle lock so an uninstall cannot race a stale selection.
+        if !profile.id.is_empty() && !self.settings()?.profiles.iter().any(|entry| entry == &profile) {
+            return Err(HostError::new("Terminal profile changed; select it again"));
+        }
         let host = self.host(&profile)?;
         let prefix = format!("profile_{}:", profile.id);
         let mut result = host.createOrGetTerminalSession(
@@ -225,6 +237,7 @@ impl ProfileTerminalHost {
 impl TerminalHost for ProfileTerminalHost {
     /// Resolves the immutable launch profile and remembers the actual process owner.
     fn openTerminalSession(&self, request: &TerminalSessionRequest) -> HostResult<TerminalSessionInfo> {
+        let _lifecycle = self.lifecycle()?;
         let profile = self.profile(&request.terminal, &request.terminalType)?;
         let host = self.host(&profile)?;
         let prefix = format!("profile_{}:", profile.id);
@@ -240,6 +253,64 @@ impl TerminalHost for ProfileTerminalHost {
     /// Returns the host's architecture-compatible downloadable distribution catalog.
     fn terminalDistributions(&self) -> HostResult<Vec<TerminalDistribution>> {
         self.base.terminalDistributions()
+    }
+
+    /// Lists installed files independently of whether their launch entries still exist.
+    fn terminalDistributionStorage(&self) -> HostResult<Option<TerminalDistributionStorage>> {
+        let _lifecycle = self.lifecycle()?;
+        let settings = self.settings()?;
+        let mut storage = self.base.terminalDistributionStorage()?;
+        if let Some(storage) = &mut storage {
+            for instance in &mut storage.instances {
+                instance.profileIds = self.base.terminalDistributionProfileIds(&instance.instanceId, &settings.profiles)?;
+            }
+        }
+        Ok(storage)
+    }
+
+    /// Forwards native reference resolution for managed instances.
+    fn terminalDistributionProfileIds(&self, instanceId: &str, profiles: &[TerminalProfile]) -> HostResult<Vec<String>> {
+        self.base.terminalDistributionProfileIds(instanceId, profiles)
+    }
+
+    /// Removes launch references durably before deleting a managed rootfs, retaining failed cleanup as an orphan.
+    fn removeTerminalDistribution(&self, instanceId: &str) -> HostResult<()> {
+        let _lifecycle = self.lifecycle()?;
+        let mut settings = self.settings()?;
+        let references = self.base.terminalDistributionProfileIds(instanceId, &settings.profiles)?;
+        if references.contains(&settings.defaultProfileId) {
+            return Err(HostError::new("Select another default terminal before uninstalling this distribution"));
+        }
+        // Closing every terminal also covers profiles deleted or edited while their old hosts stayed alive.
+        for session in self.listSessions()? {
+            if self.session(&session.sessionId)?.pollPtyExitCode(&session.sessionId)?.is_none() {
+                return Err(HostError::new("Close all terminal sessions before uninstalling a Linux distribution"));
+            }
+        }
+        if !references.is_empty() {
+            settings.profiles.retain(|profile| !references.contains(&profile.id));
+            settings.revision = settings.revision.checked_add(1)
+                .ok_or_else(|| HostError::new("Terminal profile revision exhausted"))?;
+            settings.validate()?;
+            self.storage.writeBytesAtomically(TERMINAL_PROFILES_PATH, &settings.toBytes()?)?;
+            let mut state = self.state()?;
+            state.settings = Some(settings);
+            state.hosts.retain(|profile, _| !references.contains(&profile.id));
+        }
+        self.base.removeTerminalDistribution(instanceId).map_err(|error| HostError::new(format!(
+            "Terminal filesystem cleanup failed; the remaining instance can be removed again: {}", error.message,
+        )))
+    }
+
+    /// Preserves the installer's cross-process cache locks.
+    fn clearTerminalDistributionCache(&self) -> HostResult<()> {
+        self.base.clearTerminalDistributionCache()
+    }
+
+    /// Opens a managed directory on its owning device.
+    fn openTerminalDistributionDirectory(&self, instanceId: &str) -> HostResult<()> {
+        let _lifecycle = self.lifecycle()?;
+        self.base.openTerminalDistributionDirectory(instanceId)
     }
 
     /// Registers a fully installed instance without changing the user's default selection.
@@ -260,6 +331,7 @@ impl TerminalHost for ProfileTerminalHost {
             progress,
         )?;
         let registration: HostResult<()> = (|| {
+            let _lifecycle = self.lifecycle()?;
             self.base.configuredTerminal(&profile)?;
             let mut state = self.state()?;
             let mut settings = state
@@ -316,6 +388,7 @@ impl TerminalHost for ProfileTerminalHost {
     }
     /// Validates the whole registry before atomically publishing its durable replacement.
     fn saveTerminalProfileSettings(&self, mut settings: TerminalProfileSettings) -> HostResult<()> {
+        let _lifecycle = self.lifecycle()?;
         settings.validate()?;
         let support = self.base.terminalProfileSupport()?;
         let info = self.base.terminalInfo()?;
@@ -455,6 +528,7 @@ impl TerminalHost for ProfileTerminalHost {
         rows: u16,
         cols: u16,
     ) -> HostResult<String> {
+        let _lifecycle = self.lifecycle()?;
         let profile = self.profile(terminal, kind)?;
         let host = self.host(&profile)?;
         let id = host.startPtySession(name, &profile.terminal, kind, directory, rows, cols)?;

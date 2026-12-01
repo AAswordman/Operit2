@@ -117,7 +117,7 @@ pub(crate) async fn run_tui_command(args: &[String]) -> Result<(), String> {
     }
     crate::gateway::ensure_started(&gateway_args).await?;
     let Some(client) = crate::gateway::attach_gateway_client().await else {
-        return Err("gateway did not become ready; run 'operit2-cli gateway status'".to_string());
+        return Err("gateway did not become ready; run 'operit2 gateway status'".to_string());
     };
     let gateway_pid = crate::gateway::attached_gateway_owner_pid()
         .await
@@ -218,7 +218,7 @@ fn tui_toast_host(sender: mpsc::Sender<String>) -> Arc<dyn operit_host_api::Toas
 /// Returns the TUI startup usage text, shared by `tui --help` and argument
 /// parsing errors.
 fn tui_usage_text() -> &'static str {
-    "usage: operit2-cli tui [--link-listen <http|ws|tcp|serial|bluetooth>[,<transport>...]] [--no-listen] [--link-join <node-id>] [--chat <chat-id>] [--resume] [--source <chat-id>] [--input <json-object>] [--update-current-version <version>]"
+    "usage: operit2 tui [--link-listen <http|ws|tcp|serial|bluetooth>[,<transport>...]] [--no-listen] [--link-join <node-id>] [--chat <chat-id>] [--resume] [--source <chat-id>] [--input <json-object>] [--update-current-version <version>]"
 }
 
 /// Splits TUI Link startup arguments from normal shell startup arguments.
@@ -296,9 +296,13 @@ pub(crate) fn mark_startup_install_prompt_declined() -> Result<(), String> {
     fs::write(path, b"declined\n").map_err(|error| error.to_string())
 }
 
+/// Checks independent CLI releases only for the standalone CLI distribution.
 async fn build_startup_update_prompt(
     current_version_override: Option<&str>,
 ) -> Result<Option<StartupUpdatePrompt>, String> {
+    if crate::desktop_app_root().is_some() {
+        return Ok(None);
+    }
     let target = crate::cli::host_ops::cli_update_target()?;
     let current_version = current_version_override.unwrap_or(env!("CARGO_PKG_VERSION"));
     let status = match GithubReleaseUtil::checkForFullUpdate(current_version, target).await {

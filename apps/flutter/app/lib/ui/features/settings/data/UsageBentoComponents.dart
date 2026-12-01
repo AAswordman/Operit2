@@ -58,8 +58,9 @@ class BentoSurfaceCard extends StatefulWidget {
   const BentoSurfaceCard({
     super.key,
     required this.child,
-    this.padding = const EdgeInsets.all(16),
-    this.radius = 18,
+    this.padding = const EdgeInsets.all(12),
+    this.radius = 14,
+    this.width,
     this.accent,
     this.active = false,
     this.hoverable = true,
@@ -69,6 +70,7 @@ class BentoSurfaceCard extends StatefulWidget {
   final Widget child;
   final EdgeInsetsGeometry padding;
   final double radius;
+  final double? width;
   final Color? accent;
   final bool active;
   final bool hoverable;
@@ -88,6 +90,7 @@ class _BentoSurfaceCardState extends State<BentoSurfaceCard> {
     final interactive = widget.onTap != null;
     if (!interactive && !widget.hoverable) {
       return Container(
+        width: widget.width,
         padding: widget.padding,
         decoration: bentoSurfaceDecoration(
           colors,
@@ -104,6 +107,7 @@ class _BentoSurfaceCardState extends State<BentoSurfaceCard> {
       duration: const Duration(milliseconds: 110),
       curve: Curves.easeOutCubic,
       child: AnimatedContainer(
+        width: widget.width,
         duration: const Duration(milliseconds: 180),
         curve: Curves.easeOutCubic,
         padding: widget.padding,
@@ -243,10 +247,10 @@ class BentoSegmentedControl<T> extends StatelessWidget {
         : colors.surfaceContainerHigh.withValues(alpha: 0.78);
 
     final track = Container(
-      padding: EdgeInsets.all(compact ? 3 : 4),
+      padding: EdgeInsets.all(compact ? 2.5 : 3),
       decoration: BoxDecoration(
         color: trackColor,
-        borderRadius: BorderRadius.circular(compact ? 11 : 13),
+        borderRadius: BorderRadius.circular(compact ? 9 : 11),
         border: Border.all(
           color: colors.outlineVariant.withValues(alpha: isDark ? 0.25 : 0.45),
         ),
@@ -344,11 +348,11 @@ class _BentoSegmentItemState<T> extends State<_BentoSegmentItem<T>> {
               duration: const Duration(milliseconds: 200),
               curve: Curves.easeOutCubic,
               padding: EdgeInsets.symmetric(
-                horizontal: widget.compact ? 10 : 12,
-                vertical: widget.compact ? 6 : 8,
+                horizontal: widget.compact ? 8 : 10,
+                vertical: widget.compact ? 4.5 : 6,
               ),
               decoration: BoxDecoration(
-                borderRadius: BorderRadius.circular(widget.compact ? 8 : 10),
+                borderRadius: BorderRadius.circular(widget.compact ? 7 : 8.5),
                 color: selected
                     ? (isDark
                         ? Color.alphaBlend(
@@ -381,16 +385,16 @@ class _BentoSegmentItemState<T> extends State<_BentoSegmentItem<T>> {
                   if (widget.option.icon != null) ...[
                     Icon(
                       widget.option.icon,
-                      size: widget.compact ? 14 : 15,
+                      size: widget.compact ? 12.5 : 14,
                       color: selected ? colors.primary : fg,
                     ),
-                    const SizedBox(width: 6),
+                    const SizedBox(width: 4.5),
                   ],
                   Flexible(
                     child: AnimatedDefaultTextStyle(
                       duration: const Duration(milliseconds: 160),
                       style:
-                          (widget.compact ? text.labelMedium : text.labelLarge)
+                          (widget.compact ? text.labelSmall : text.labelMedium)
                               ?.copyWith(
                                 color: fg,
                                 fontWeight: selected
@@ -405,10 +409,10 @@ class _BentoSegmentItemState<T> extends State<_BentoSegmentItem<T>> {
                     ),
                   ),
                   if (widget.option.badge != null) ...[
-                    const SizedBox(width: 6),
+                    const SizedBox(width: 5),
                     Container(
                       padding: const EdgeInsets.symmetric(
-                        horizontal: 5,
+                        horizontal: 4.5,
                         vertical: 1,
                       ),
                       decoration: BoxDecoration(
@@ -419,6 +423,7 @@ class _BentoSegmentItemState<T> extends State<_BentoSegmentItem<T>> {
                         widget.option.badge!,
                         style: tabularTextStyle(
                           text.labelSmall?.copyWith(
+                            fontSize: 10,
                             color: colors.primary,
                             fontWeight: FontWeight.w700,
                           ),
@@ -444,6 +449,7 @@ class BentoInteractivePill extends StatefulWidget {
     this.trailingIcon,
     this.accent,
     this.selected = false,
+    this.compact = false,
     this.onTap,
     this.tooltip,
   });
@@ -453,6 +459,7 @@ class BentoInteractivePill extends StatefulWidget {
   final IconData? trailingIcon;
   final Color? accent;
   final bool selected;
+  final bool compact;
   final VoidCallback? onTap;
   final String? tooltip;
 
@@ -497,9 +504,12 @@ class _BentoInteractivePillState extends State<BentoInteractivePill> {
           child: AnimatedContainer(
             duration: const Duration(milliseconds: 170),
             curve: Curves.easeOutCubic,
-            padding: const EdgeInsets.symmetric(horizontal: 11, vertical: 7),
+            padding: EdgeInsets.symmetric(
+              horizontal: widget.compact ? 8 : 9,
+              vertical: widget.compact ? 4 : 5,
+            ),
             decoration: BoxDecoration(
-              borderRadius: BorderRadius.circular(11),
+              borderRadius: BorderRadius.circular(widget.compact ? 8 : 9),
               color: widget.selected
                   ? accent.withValues(alpha: isDark ? 0.18 : 0.12)
                   : (_hovered
@@ -517,14 +527,19 @@ class _BentoInteractivePillState extends State<BentoInteractivePill> {
               mainAxisSize: MainAxisSize.min,
               children: [
                 if (widget.icon != null) ...[
-                  Icon(widget.icon, size: 15, color: fg),
-                  const SizedBox(width: 6),
+                  Icon(
+                    widget.icon,
+                    size: widget.compact ? 12.5 : 13.5,
+                    color: fg,
+                  ),
+                  const SizedBox(width: 4.5),
                 ],
                 Flexible(
                   child: Text(
                     widget.label,
                     style: tabularTextStyle(
-                      text.labelMedium?.copyWith(
+                      text.labelSmall?.copyWith(
+                        fontSize: widget.compact ? 11.2 : 12.0,
                         color: fg,
                         fontWeight: FontWeight.w600,
                       ),
@@ -532,8 +547,12 @@ class _BentoInteractivePillState extends State<BentoInteractivePill> {
                   ),
                 ),
                 if (widget.trailingIcon != null) ...[
-                  const SizedBox(width: 4),
-                  Icon(widget.trailingIcon, size: 14, color: fg),
+                  const SizedBox(width: 3),
+                  Icon(
+                    widget.trailingIcon,
+                    size: widget.compact ? 12 : 13,
+                    color: fg,
+                  ),
                 ],
               ],
             ),
@@ -722,7 +741,7 @@ class BentoDeltaBadge extends StatelessWidget {
   Widget build(BuildContext context) {
     final text = Theme.of(context).textTheme;
     return Container(
-      padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 3),
+      padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
       decoration: BoxDecoration(
         color: color.withValues(alpha: 0.13),
         borderRadius: BorderRadius.circular(999),
@@ -732,13 +751,14 @@ class BentoDeltaBadge extends StatelessWidget {
         mainAxisSize: MainAxisSize.min,
         children: [
           if (icon != null) ...[
-            Icon(icon, size: 11, color: color),
-            const SizedBox(width: 4),
+            Icon(icon, size: 10, color: color),
+            const SizedBox(width: 3),
           ],
           Text(
             label,
             style: tabularTextStyle(
               text.labelSmall?.copyWith(
+                fontSize: 10.5,
                 color: color,
                 fontWeight: FontWeight.w700,
               ),

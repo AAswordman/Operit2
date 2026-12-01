@@ -140,6 +140,17 @@ impl ProviderRuntimeSupport for HookSupport {
         Err("cancel fixture does not expose API key pools".to_string())
     }
 
+    fn toolPkgProviderCredential(
+        &self,
+        _providerTypeId: &str,
+        _providerId: &str,
+        _endpoint: &str,
+    ) -> std::pin::Pin<
+        Box<dyn std::future::Future<Output = Result<Option<String>, String>> + Send + '_>,
+    > {
+        Box::pin(async { Ok(None) })
+    }
+
     fn hasToolPkgAiProvider(&self, _providerId: &str) -> bool {
         true
     }
@@ -209,6 +220,7 @@ impl ProviderRuntimeSupport for HookSupport {
 fn registration() -> ProviderToolPkgAiProviderRegistration {
     ProviderToolPkgAiProviderRegistration {
         containerPackageName: "com.example.provider".to_string(),
+        containerVersion: "1.0.0".to_string(),
         providerId: "example".to_string(),
         displayName: "Example".to_string(),
         description: "Example plugin provider".to_string(),

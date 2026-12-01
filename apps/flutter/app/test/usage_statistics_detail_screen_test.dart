@@ -2,7 +2,7 @@ import 'dart:typed_data';
 
 import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
-import 'package:flutter/rendering.dart';
+import 'package:flutter_svg/flutter_svg.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:operit2/core/bridge/OperitRuntimeBridge.dart';
 import 'package:operit2/core/link/CoreLinkCodec.dart';
@@ -11,7 +11,9 @@ import 'package:operit2/core/proxy/generated/CoreProxyClients.g.dart';
 import 'package:operit2/data/preferences/UserPreferencesManager.dart';
 import 'package:operit2/l10n/generated/app_localizations.dart';
 import 'package:operit2/ui/features/settings/data/UsageBentoComponents.dart';
+import 'package:operit2/ui/features/settings/data/UsageQuotaCenterSection.dart';
 import 'package:operit2/ui/features/settings/data/UsageStatisticsDetailScreen.dart';
+import 'package:operit2/ui/main/MainLayoutController.dart';
 import 'package:operit2/ui/main/TopBarController.dart';
 import 'package:operit2/ui/theme/OperitTheme.dart';
 import 'package:operit_ui/operit_ui.dart';
@@ -541,7 +543,8 @@ void main() {
   testWidgets('reset dialog can target all devices in Space', (tester) async {
     final bridge = _UsageStatisticsBridge();
     await _pumpDashboard(tester, bridge: bridge, size: const Size(390, 844));
-    await _selectReportAction(tester, 'Reset statistics');
+    await tester.tap(find.byTooltip('Reset statistics'));
+    await tester.pumpAndSettle();
     await tester.tap(find.text('All devices in Space'));
     await tester.pumpAndSettle();
     await tester.tap(find.widgetWithText(TextButton, 'Reset statistics'));
@@ -598,6 +601,61 @@ void main() {
     },
   );
 
+  testWidgets('a plugin account draws each of its windows as its facts say', (
+    tester,
+  ) async {
+    await _pumpDashboard(
+      tester,
+      bridge: _UsageStatisticsBridge(),
+      size: const Size(1440, 2400),
+    );
+    await tester.tap(find.byKey(const ValueKey('usage-tab-quotas')));
+    await tester.pumpAndSettle();
+
+    final card = find.byKey(const ValueKey('quota-card-p-workbuddy'));
+    expect(card, findsOneWidget);
+    await tester.ensureVisible(card);
+    await tester.pumpAndSettle();
+    for (final name in [
+      'Credits',
+      'Extra credits',
+      'Total credits',
+      'Prepaid credits',
+    ]) {
+      expect(
+        find.descendant(of: card, matching: find.text(name)),
+        findsOneWidget,
+      );
+    }
+    // a wallet with no total is said as what is left; the lapse of the extra credits as a line
+    expect(
+      find.descendant(of: card, matching: find.text('37.83 credits left')),
+      findsOneWidget,
+    );
+    expect(
+      find.descendant(
+        of: card,
+        matching: find.textContaining('77.23 credits expire'),
+      ),
+      // the extra credits' line and the whole's, each saying its own
+      findsNWidgets(2),
+    );
+    // only the three windows with a share get a bar
+    expect(
+      find.descendant(
+        of: card,
+        matching: find.byType(BentoAnimatedProgressBar),
+      ),
+      findsNWidgets(3),
+    );
+    // the package's logo stands for the provider, as the catalog names the package
+    expect(
+      find.descendant(of: card, matching: find.byType(SvgPicture)),
+      findsOneWidget,
+    );
+    expect(tester.takeException(), isNull);
+  });
+
   testWidgets(
     'switches to quota center tab, filters categories, expands key pool and probes',
     (tester) async {
@@ -608,8 +666,24 @@ void main() {
         await tester.tap(find.byKey(const ValueKey('usage-tab-quotas')));
         await tester.pumpAndSettle();
 
-        final deepseekCard = find.byKey(const ValueKey('quota-card-p-deepseek'));
+        final deepseekCard = find.byKey(
+          const ValueKey('quota-card-p-deepseek'),
+        );
         expect(deepseekCard, findsOneWidget);
+        final summaryBanner = find.byKey(
+          const ValueKey('quota-probe-all-button'),
+        );
+        final summaryCard = find.ancestor(
+          of: summaryBanner,
+          matching: find.byType(BentoSurfaceCard),
+        );
+        final quotaSectionWidth = tester
+            .getSize(find.byType(UsageQuotaCenterSection))
+            .width;
+        expect(
+          tester.getSize(summaryCard.first).width,
+          moreOrLessEquals(quotaSectionWidth, epsilon: 1.0),
+        );
         expect(
           find.descendant(of: deepseekCard, matching: find.text('¥42.50')),
           findsOneWidget,
@@ -621,7 +695,10 @@ void main() {
         expect(find.textContaining('Primary (sk-d...1111)'), findsOneWidget);
 
         await _scrollToText(tester, 'Ollama Local');
-        expect(find.byKey(const ValueKey('quota-card-p-ollama')), findsOneWidget);
+        expect(
+          find.byKey(const ValueKey('quota-card-p-ollama')),
+          findsOneWidget,
+        );
 
         await tester.ensureVisible(
           find.byKey(const ValueKey('quota-filter-subscription')),
@@ -631,8 +708,14 @@ void main() {
           find.byKey(const ValueKey('quota-filter-subscription')),
         );
         await tester.pumpAndSettle();
-        expect(find.byKey(const ValueKey('quota-card-p-zhipu')), findsOneWidget);
-        expect(find.byKey(const ValueKey('quota-card-p-deepseek')), findsNothing);
+        expect(
+          find.byKey(const ValueKey('quota-card-p-zhipu')),
+          findsOneWidget,
+        );
+        expect(
+          find.byKey(const ValueKey('quota-card-p-deepseek')),
+          findsNothing,
+        );
 
         await tester.ensureVisible(
           find.byKey(const ValueKey('quota-filter-all')),
@@ -650,6 +733,51 @@ void main() {
       await tester.tap(find.byKey(const ValueKey('quota-probe-all-button')));
       await tester.pumpAndSettle();
       expect(bridge.probeAllCount, 1);
+    },
+  );
+
+  testWidgets(
+    'keeps refresh and reset actions inline without modifying TopBarScope or rendering an AppBar',
+    (tester) async {
+      final topBarController = TopBarController();
+      addTearDown(topBarController.dispose);
+      final bridge = _UsageStatisticsBridge();
+      tester.view.devicePixelRatio = 1;
+      tester.view.physicalSize = const Size(1440, 1000);
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+
+      await tester.pumpWidget(
+        OperitTheme(
+          initialThemePreferenceSnapshot:
+              UserPreferencesManager.defaultThemePreferenceSnapshot,
+          initialThemeIsReady: false,
+          unconfiguredChildEnabled: true,
+          hostInteractionHostsEnabled: false,
+          child: TopBarScope(
+            controller: topBarController,
+            child: MainScreenActivityScope(
+              isCurrentScreen: true,
+              child: UsageStatisticsDetailScreen(
+                clients: GeneratedCoreProxyClients(bridge),
+              ),
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      expect(find.byType(AppBar), findsNothing);
+      expect(topBarController.actions, isNull);
+      final refreshBtn = find.byTooltip('Refresh');
+      final resetBtn = find.byTooltip('Reset statistics');
+      final analyticsTab = find.byKey(const ValueKey('usage-tab-analytics'));
+      expect(refreshBtn, findsOneWidget);
+      expect(resetBtn, findsOneWidget);
+      expect(
+        tester.getCenter(refreshBtn).dy,
+        moreOrLessEquals(tester.getCenter(analyticsTab).dy, epsilon: 8.0),
+      );
     },
   );
 }
@@ -969,6 +1097,111 @@ class _UsageStatisticsBridge extends OperitRuntimeBridge {
           'probedByDeviceName': 'Workstation',
         },
         <String, Object?>{
+          'providerId': 'p-workbuddy',
+          'providerName': 'WorkBuddy',
+          'providerType': 'OTHER',
+          'providerTypeId': 'toolpkg:com.operit.workbuddy:workbuddy',
+          'accountKind': 'SUBSCRIPTION',
+          'protocol': 'TOOLPKG_PLUGIN',
+          'status': 'OK',
+          'plan': 'Pro',
+          'accountLabel': '田螺姑娘',
+          'balance': null,
+          'windows': <Object?>[
+            <String, Object?>{
+              'name': 'Credits',
+              'kind': 'MONTH',
+              'display': '1000 / 1000',
+              'used': 1000.0,
+              'remaining': 0.0,
+              'limit': 1000.0,
+              'usedPercent': 100.0,
+              'unlimited': false,
+              'resetsAtMs': DateTime.now()
+                  .add(const Duration(days: 20))
+                  .millisecondsSinceEpoch,
+              'resetSecs': 2592000,
+              'spanLabel': null,
+              'model': null,
+              'unit': 'credits',
+              'aside': true,
+              'runsOutAtMs': null,
+              'runsOut': null,
+              'balance': null,
+            },
+            <String, Object?>{
+              'name': 'Extra credits',
+              'kind': 'CUSTOM',
+              'display': '4955.55 / 6000',
+              'used': 4955.55,
+              'remaining': 1044.45,
+              'limit': 6000.0,
+              'usedPercent': 82.6,
+              'unlimited': false,
+              'resetsAtMs': null,
+              'resetSecs': null,
+              'spanLabel': null,
+              'model': null,
+              'unit': 'credits',
+              'aside': true,
+              'runsOutAtMs': DateTime.now()
+                  .add(const Duration(days: 3, hours: 4))
+                  .millisecondsSinceEpoch,
+              'runsOut': 77.23,
+              'balance': null,
+            },
+            <String, Object?>{
+              'name': 'Total credits',
+              'kind': 'TOTAL',
+              'display': '5955.55 / 7000',
+              'used': 5955.55,
+              'remaining': 1044.45,
+              'limit': 7000.0,
+              'usedPercent': 85.1,
+              'unlimited': false,
+              'resetsAtMs': DateTime.now()
+                  .add(const Duration(days: 20))
+                  .millisecondsSinceEpoch,
+              'resetSecs': 2592000,
+              'spanLabel': null,
+              'model': null,
+              'unit': 'credits',
+              'aside': false,
+              'runsOutAtMs': DateTime.now()
+                  .add(const Duration(days: 3, hours: 4))
+                  .millisecondsSinceEpoch,
+              'runsOut': 77.23,
+              'balance': null,
+            },
+            <String, Object?>{
+              'name': 'Prepaid credits',
+              'kind': 'BALANCE',
+              'display': '',
+              'used': null,
+              'remaining': null,
+              'limit': null,
+              'usedPercent': null,
+              'unlimited': false,
+              'resetsAtMs': null,
+              'resetSecs': null,
+              'spanLabel': null,
+              'model': null,
+              'unit': 'credits',
+              'aside': false,
+              'runsOutAtMs': null,
+              'runsOut': null,
+              'balance': 37.83,
+            },
+          ],
+          'keySnapshots': const <Object?>[],
+          'consoleUrl': null,
+          'error': null,
+          'held': false,
+          'asOfMs': 1700000000000,
+          'probedByNodeId': 'node-desktop',
+          'probedByDeviceName': 'Workstation',
+        },
+        <String, Object?>{
           'providerId': 'p-zhipu',
           'providerName': 'Zhipu GLM',
           'providerType': 'ZHIPU',
@@ -1029,6 +1262,22 @@ class _UsageStatisticsBridge extends OperitRuntimeBridge {
   /// Returns deterministic token, quota, and Space snapshots through the generated bridge codec.
   @override
   Future<Uint8List> callBytes(CoreCallRequest request) async {
+    if (request.methodName == 'readToolPkgLogoBytes') {
+      expect((request.args as Map)['packageName'], 'com.operit.workbuddy');
+      return encodeCoreLink(<Object?>[
+        0,
+        <String, Object?>{
+          'resourceKey': 'package_logo',
+          'mimeType': 'image/svg+xml',
+          'fileName': 'logo.svg',
+          'bytes': Uint8List.fromList(
+            '<svg xmlns="http://www.w3.org/2000/svg" width="8" height="8">'
+                    '<rect width="8" height="8" fill="#0EC7A8"/></svg>'
+                .codeUnits,
+          ),
+        },
+      ]);
+    }
     switch (request.methodName) {
       case 'getAllRequestRecords':
         return encodeCoreLink(<Object?>[
@@ -1047,6 +1296,26 @@ class _UsageStatisticsBridge extends OperitRuntimeBridge {
             : Map<String, Object?>.from(request.args! as Map);
         lastResetScope = args['scope'] as String?;
         return encodeCoreLink(<Object?>[0, null]);
+      case 'getProviderCatalogEntries':
+        return encodeCoreLink(<Object?>[
+          0,
+          <Object?>[
+            <String, Object?>{
+              'providerTypeId': 'toolpkg:com.operit.workbuddy:workbuddy',
+              'displayName': 'WorkBuddy-国内版',
+              'category': 'plugin',
+              'displayNames': <String, String>{'en': 'WorkBuddy (China)'},
+              'logoAsset': null,
+              'logoColored': false,
+              'pluginPackageName': 'com.operit.workbuddy',
+              'authMethods': <Object?>[],
+              'defaultEndpoint': '',
+              'endpointOptions': <Object?>[],
+              'operations': <Object?>[],
+              'models': <Object?>[],
+            },
+          ],
+        ]);
       case 'getQuotaCenterState':
         return encodeCoreLink(<Object?>[
           0,

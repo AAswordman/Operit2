@@ -19,27 +19,36 @@ test('Rust owns priority selection and only the non-proot shell reads privileges
   assert.match(terminal, /fn buildAndroidShellPtyCommand[\s\S]*?terminal_privilege::privileges\(\)\?\.select\(\)\?/);
 });
 
-test('native bridge exposes the same terminal method and keeps Shizuku service names', () => {
+test('native bridge exposes the same terminal method and keeps direct process entry points', () => {
   const rust = source('hosts/android/src/terminal_privilege.rs');
   assert.match(rust, /"terminalPrivilegeOperation"/);
   assert.match(source(android + 'AndroidRuntimeHost.kt'), /fun terminalPrivilegeOperation\(request: String\): String = terminalPrivileges.execute\(request\)/);
   assert.match(source(android + 'OperitRuntimeNative.kt'), /external fun privilegedPtyOperation\(request: String\): String/);
   assert.match(source('apps/flutter/native/operit-flutter-bridge/src/AndroidJni.rs'), /Java_app_operit_OperitRuntimeNative_privilegedPtyOperation/);
-  assert.match(source('apps/flutter/app/android/app/proguard-rules.pro'), /-keep class app\.operit\.AndroidTerminalUserService/);
+  assert.match(source('apps/flutter/app/android/app/proguard-rules.pro'), /-keep class app\.operit\.AndroidTerminalProcess/);
 });
 
 test('Shizuku owns the PTY and transports ordinary pipes with the same process lifecycle', () => {
   const client = source(android + 'AndroidTerminalPrivileges.kt');
-  const service = source(android + 'AndroidTerminalUserService.kt');
+  const service = source(android + 'AndroidTerminalProcess.kt');
   assert.match(client, /hasRootConsent\(context\)/);
   assert.doesNotMatch(client, /requestPermission\(/);
   assert.match(client, /"readFd", first\.detachFd\(\)/);
   assert.match(client, /"writeFd", second\.detachFd\(\)/);
   assert.match(client, /RemoteSession\(binder, response\.getInt\("pid"\)\)/);
-  assert.match(client, /session\?\.binder \?: bindService\(\)/);
+  assert.match(client, /session\?\.binder \?: terminalBinder\(\)/);
   assert.match(client, /it\.server === server && it\.binder\.isBinderAlive/);
-  assert.match(client, /RemoteService\(server, binder\)/);
-  assert.match(client, /tag\("operit-terminal-\$\{nextBinding\.getAndIncrement\(\)\}"\)/);
+  assert.match(client, /RemoteService\(server, binder, process\)/);
+  assert.doesNotMatch(client, /Shizuku\.(?:bindUserService|unbindUserService)|UserServiceArgs|ServiceConnection/);
+  assert.match(client, /IShizukuService\.Stub\.asInterface\(server\)\.newProcess\(/);
+  assert.match(client, /pending\[nonce\] = Pending\(server, uid, ready\)/);
+  assert.match(client, /Binder\.getCallingUid\(\) == launch\.uid/);
+  assert.match(client, /pending\.remove\(nonce\)/);
+  assert.match(service, /DirectProcessBinder\.publish/);
+  const bootstrap = source('tools/android-shizuku/src/main/java/app/operit/embeddedshizuku/DirectProcessBinder.java');
+  assert.match(bootstrap, /ownerUid \/ 100000/);
+  assert.match(bootstrap, /packageName \+ "\.shizuku"/);
+  assert.match(bootstrap, /"sendTerminalBinder"/);
   assert.match(service, /ParcelFileDescriptor\.adoptFd/);
   assert.match(service, /ParcelFileDescriptor\.createPipe\(\)/);
   assert.match(service, /HostTaskScheduler\.executeServices/);
@@ -77,18 +86,35 @@ test('a root-started Shizuku drops PTY children to the shell identity before exe
   assert.doesNotMatch(appBuilders, /dropRootToShell: true/, 'app-side and Root transports keep their explicitly authorized identity');
 });
 
-test('one-shot Shizuku commands reuse the identity-enforcing service instead of newProcess', () => {
+test('one-shot commands and PTYs launch directly without UserService binding', () => {
   const executor = source(android + 'core/tools/system/AndroidPrivilegedCommandExecutor.kt');
   assert.doesNotMatch(executor, /newProcess\(/);
   assert.match(executor, /AndroidTerminalPrivileges\.shared\(context\)\.executePiped\(command, deadline\.remainingMillis\(\)\)/);
   const client = source(android + 'AndroidTerminalPrivileges.kt');
   assert.match(client, /fun shared\(context: Context\): AndroidTerminalPrivileges/);
-  assert.match(client, /One client per process: the privileged service accepts a single owner token/);
+  assert.match(client, /One client per process owns the direct terminal process and session handles/);
   assert.match(client, /"stdoutFd", first\.detachFd\(\)/);
   assert.match(client, /"stderrFd", second\.detachFd\(\)/);
   assert.match(client, /fun executePiped\(command: String, timeoutMillis: Long\): AndroidPrivilegedCommandResult/);
   assert.match(client, /AndroidCommandProcessRunner\.collect/);
-  const service = source(android + 'AndroidTerminalUserService.kt');
+  const commands = client.slice(client.indexOf('fun executePiped('), client.indexOf('/** Drops a Root-backed'));
+  assert.doesNotMatch(commands, /Shizuku\.newProcess\(/);
+  assert.match(commands, /checkNotNull\(Shizuku\.getBinder\(\)\)/);
+  assert.match(commands, /IShizukuService\.Stub\.asInterface\(server\)\.newProcess\(/);
+  assert.match(commands, /ParcelFileDescriptor\.AutoCloseInputStream\(process\.inputStream\)\.use/);
+  assert.match(commands, /ParcelFileDescriptor\.AutoCloseInputStream\(process\.errorStream\)\.use/);
+  assert.doesNotMatch(commands, /remoteOperation\(|bindService\(|Thread\.sleep|"operation", "exec"/);
+  assert.match(commands, /process\.outputStream\.close\(\)/);
+  assert.match(commands, /awaitExit = \{ process\.waitFor\(\) \}/);
+  assert.match(commands, /destroy = \{ process\.destroy\(\) \}/);
+  assert.match(commands, /when \(val uid = Shizuku\.getUid\(\)\)/);
+  assert.match(commands, /2000 -> arrayOf\("\/system\/bin\/sh"/);
+  assert.match(commands, /"app\.operit\.AndroidShellCommand"/);
+  assert.match(client, /execAsShell\(arrayOf\("\/system\/bin\/sh", "-c", arguments\[1\]\)\)/);
+  const jni = source('apps/flutter/native/operit-flutter-bridge/src/AndroidJni.rs');
+  assert.match(jni, /Java_app_operit_AndroidShellCommand_execAsShell[\s\S]*?Java_app_operit_uiserver_UiServerMain_restartAsShell\(env, class, arguments\)/);
+  assert.match(source('apps/flutter/app/android/app/proguard-rules.pro'), /-keep class app\.operit\.AndroidShellCommand/);
+  const service = source(android + 'AndroidTerminalProcess.kt');
   assert.match(service, /"start", "exec" ->/);
   assert.match(service, /private fun startExecSession/);
   assert.match(service, /val descriptor: ParcelFileDescriptor\?/);
@@ -106,4 +132,12 @@ test('one-shot Shizuku commands reuse the identity-enforcing service instead of 
   assert.match(parser, /dropRootToShell: true/);
   const dispatch = terminal.slice(terminal.indexOf('pub fn androidPrivilegedPtyOperation('), terminal.indexOf('#[cfg(test)]'));
   assert.match(dispatch, /Some\("exec"\) => \{\s*let command = privilegedPtyCommand\(&request\)\?;\s*let \(pid, stdoutFd, stderrFd\) = forkPipeExecve\(&command\)\?;/);
+});
+
+test('embedded ADB pairing and activation never resolve the endpoint port on an unconnected Socket', () => {
+  for (const name of ['AdbClient.kt', 'AdbPairingClient.kt']) {
+    const client = source('tools/android-shizuku/upstream/adb/' + name);
+    assert.doesNotMatch(client, /Socket\(\)\.(?:apply|run)\s*\{/);
+    assert.match(client, /socket = Socket\(\)\s+socket\.connect\(java\.net\.InetSocketAddress\(host, port\), 10000\)/);
+  }
 });

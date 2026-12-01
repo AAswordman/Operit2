@@ -35,7 +35,7 @@ Rust CLI：
 
 ```powershell
 cargo check --manifest-path apps/cli/Cargo.toml
-cargo run --manifest-path apps/cli/Cargo.toml --bin operit2-cli -- cli version
+cargo run --manifest-path apps/cli/Cargo.toml --bin operit2 -- cli version
 ```
 
 Flutter 应用：

@@ -278,6 +278,32 @@ pub fn buildToolPkgRegistrationBridgeScript(restrictHostCapabilities: bool) -> S
             ].forEach(function(fieldName) {
                 normalized[fieldName] = normalizeNestedFunctionField(definition, fieldName, label);
             });
+            ['usage', 'checkin'].forEach(function(fieldName) {
+                if (definition[fieldName] !== undefined) {
+                    normalized[fieldName] = normalizeNestedFunctionField(definition, fieldName, label);
+                }
+            });
+            if (definition.authMethods !== undefined) {
+                if (!Array.isArray(definition.authMethods)) {
+                    throw new Error(label + '.authMethods must be an array');
+                }
+                normalized.authMethods = definition.authMethods.map(function(method, methodIndex) {
+                    if (!method || typeof method !== 'object' || Array.isArray(method)) {
+                        throw new Error(label + '.authMethods[' + methodIndex + '] expects an object');
+                    }
+                    var normalizedMethod = copyObject(method, '');
+                    ['start', 'complete', 'refresh'].forEach(function(fieldName) {
+                        if (method[fieldName] !== undefined) {
+                            normalizedMethod[fieldName] = normalizeNestedFunctionField(
+                                method,
+                                fieldName,
+                                label + '.authMethods[' + methodIndex + ']'
+                            );
+                        }
+                    });
+                    return normalizedMethod;
+                });
+            }
             return normalized;
         }
 

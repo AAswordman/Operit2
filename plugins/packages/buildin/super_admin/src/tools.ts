@@ -1,6 +1,5 @@
 import { manageSessions } from "./sessions";
 import { TerminalProgress } from "./progress";
-import type { TerminalExecEvent } from "../../../../types/system";
 
 type SuperAdminParams = Record<string, unknown>;
 
@@ -21,8 +20,6 @@ type TerminalInputParams = TerminalSessionParams & {
 type PersistedTerminalOutput = {
     output_saved_to: string;
     output_chars: number;
-    operit_clean_on_exit_dir: string;
-    hint: string;
 };
 
 /* METADATA
@@ -323,8 +320,6 @@ const superAdmin = (function () {
         return {
             output_saved_to: filePath,
             output_chars: outputStr.length,
-            operit_clean_on_exit_dir: OPERIT_CLEAN_ON_EXIT_DIR,
-            hint: "Output is large and saved to file. Use read_file_part or grep_code to inspect it.",
         };
     }
     /** Returns completion metadata without repeating output already published as stream events. */
@@ -332,15 +327,8 @@ const superAdmin = (function () {
         const persisted = await persistTerminalOutputIfTooLong(result.output);
         return {
             sessionId: result.sessionId,
-            platform: result.platform,
-            terminal: result.terminal,
-            terminalType: result.terminalType,
             ...persisted,
             exitCode: result.exitCode,
-            timedOut: false,
-            background: false, commandRunning: false, started: true,
-            status: "completed", context_preserved: false,
-            message: "命令已完成。"
         };
     }
 
@@ -349,14 +337,9 @@ const superAdmin = (function () {
         let acquiredFamily: string | undefined;
         let activeSession: string | undefined;
         const progress = new TerminalProgress();
-        let lastChunk: Extract<TerminalExecEvent, { type: "chunk" }> | undefined;
-        /** Publishes compacted text with the native stream identity and source position. */
+        /** Publishes only command text; the execution runtime owns identity and delivery order. */
         function emitChunk(chunk: string): void {
-            if (chunk && lastChunk) sendIntermediateResult({
-                type: "chunk", sessionId: lastChunk.sessionId,
-                platform: lastChunk.platform, terminal: lastChunk.terminal, terminalType: lastChunk.terminalType,
-                chunk, chunkIndex: lastChunk.chunkIndex, receivedChars: lastChunk.receivedChars,
-            });
+            if (chunk) sendIntermediateResult(chunk);
         }
         try {
             if (!params.command) {
@@ -380,14 +363,9 @@ const superAdmin = (function () {
             })) {
                 if (event.type === "completed") {
                     emitChunk(progress.finish());
-                    const result = event.result;
-                    return {
-                        ...await commandResult(result),
-                        terminalEnvironment: { ...terminalInfo, platform: result.platform, terminal: result.terminal, terminalType: result.terminalType },
-                    };
+                    return await commandResult(event.result);
                 }
                 if (event.type === "chunk") {
-                    lastChunk = event;
                     emitChunk(progress.write(event.chunk, Date.now()));
                     continue;
                 }
@@ -397,10 +375,7 @@ const superAdmin = (function () {
                     await manageSessions({ action: "release_family", sessionName: sessionFamily });
                     acquiredFamily = undefined;
                 }
-                sendIntermediateResult({
-                    type: event.type, sessionId: event.sessionId,
-                    platform: event.platform, terminal: event.terminal, terminalType: event.terminalType,
-                });
+                sendIntermediateResult({ sessionId: event.sessionId });
             }
             throw new Error("Terminal stream ended without a completion result");
         }

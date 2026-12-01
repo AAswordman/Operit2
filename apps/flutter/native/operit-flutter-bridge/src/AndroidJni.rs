@@ -11,6 +11,16 @@ use std::sync::Arc;
 #[path = "AndroidJniTaskScheduler.rs"]
 mod task_scheduler;
 
+/// Runs a direct Shizuku command through the existing shell identity boundary without a UserService.
+#[no_mangle]
+pub unsafe extern "system" fn Java_app_operit_AndroidShellCommand_execAsShell(
+    env: JNIEnv,
+    class: JClass,
+    arguments: JObjectArray,
+) {
+    Java_app_operit_uiserver_UiServerMain_restartAsShell(env, class, arguments);
+}
+
 /// Reuses the terminal identity boundary and replaces the Root VM with a shell-owned VM.
 #[no_mangle]
 pub unsafe extern "system" fn Java_app_operit_uiserver_UiServerMain_restartAsShell(
@@ -39,7 +49,7 @@ pub unsafe extern "system" fn Java_app_operit_uiserver_UiServerMain_restartAsShe
     }
 }
 
-/// Runs process primitives in the privileged service without creating a Core runtime.
+/// Runs process primitives in the directly launched terminal process without creating a Core runtime.
 #[no_mangle]
 pub unsafe extern "system" fn Java_app_operit_OperitRuntimeNative_privilegedPtyOperation(
     mut env: JNIEnv,

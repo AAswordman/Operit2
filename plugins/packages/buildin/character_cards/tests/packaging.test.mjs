@@ -9,6 +9,8 @@ import { fileURLToPath } from "node:url";
 import path from "node:path";
 import vm from "node:vm";
 import { buildMainScript, buildUiScreenScripts, buildRuntimeToolsScript, createHtmlDocument, createPackageArchive } from "../scripts/build.mjs";
+import { createDiskHarness } from "./disk-files.mjs";
+import { packageRuntime } from "./package-runtime.mjs";
 
 const require = createRequire(import.meta.url);
 const { unzipSync } = require("fflate");
@@ -174,6 +176,35 @@ test("single Core production archive exactly matches the packaged plugin and its
   const mainSource = Buffer.from(entries["src/main.ts"]).toString("utf8");
   assert.equal([...mainSource.matchAll(/registerMemoryJobHooks\(\)/g)].length, 1);
   assert.match(mainSource, /connectDirectorySources\(/);
+});
+
+/** Exercises rollback on the actual shipped entry without initializing character or group storage. */
+test("production archives accept history truncation for an ordinary conversation without business IO", async t => {
+  const disk = await createDiskHarness(t);
+  for (const file of [
+    "dist/character_cards.toolpkg",
+    "../../../../core/crates/runtime/application/assets/plugins/buildin/character_cards.toolpkg",
+    "../../../../apps/flutter/app/assets/operit/plugins/buildin/character_cards.toolpkg",
+  ]) {
+    const modules = unzipSync(await readFile(path.resolve(root, file)));
+    const manifest = JSON.parse(Buffer.from(modules["manifest.json"]).toString("utf8"));
+    const channels = new Map();
+    const runtime = packageRuntime(modules, {
+      ...disk.globals,
+      ToolPkg: { ...disk.globals.ToolPkg, ipc: {
+        /** Captures lazy request handlers without invoking storage or domain operations. */
+        on(name, handler) { assert.equal(channels.has(name), false); channels.set(name, handler); },
+      } },
+    }, true);
+    const main = runtime.load(manifest.main);
+    const result = await main.beforeChatCreate({
+      event: "before_history_truncate", eventName: "before_history_truncate",
+      toolPkgId: manifest.toolpkg_id,
+      eventPayload: { eventName: "before_history_truncate", chatId: "ordinary-chat", firstDeletedMessageTimestamp: 10 },
+    });
+    assert.deepEqual(JSON.parse(JSON.stringify(result)), { extension: null }, file);
+    assert.equal(disk.calls.length, 0, "Ordinary rollback must not initialize plugin storage: " + file);
+  }
 });
 
 /** Guards the complete manifest contract exercised eagerly by the native JS runtime at startup. */

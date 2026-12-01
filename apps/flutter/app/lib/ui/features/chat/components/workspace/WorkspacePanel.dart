@@ -1243,7 +1243,7 @@ class _WorkspacePanelState extends State<WorkspacePanel> {
           WorkspaceTab(
             kind: WorkspaceTabKind.deviceSurface,
             title: chosen.surface.windowId == null
-                ? '全屏幕'
+                ? '主屏幕'
                 : chosen.surface.title,
             icon: Icons.desktop_windows,
             owner: chosen.owner,

@@ -290,6 +290,35 @@ impl TerminalHost for AndroidTerminalHost {
         Ok(operit_host_native_common::TerminalRootfs::distributions())
     }
 
+    /// Lists private downloaded systems independently of the selected runtime storage.
+    fn terminalDistributionStorage(&self) -> HostResult<Option<operit_host_api::TerminalDistributionStorage>> {
+        Ok(Some(operit_host_native_common::TerminalRootfs::storage(&androidTerminalRootfsDirectory()?, true)?))
+    }
+
+    /// Removes only an explicitly selected managed private rootfs.
+    fn removeTerminalDistribution(&self, instanceId: &str) -> HostResult<()> {
+        operit_host_native_common::TerminalRootfs::remove(&androidTerminalRootfsDirectory()?, instanceId)
+    }
+
+    /// Includes aliases and alternate terminal profiles that reference the same private filesystem.
+    fn terminalDistributionProfileIds(&self, instanceId: &str, profiles: &[operit_host_api::TerminalProfile]) -> HostResult<Vec<String>> {
+        operit_host_native_common::TerminalRootfs::profileIds(&androidTerminalRootfsDirectory()?, instanceId, profiles)
+    }
+
+    /// Clears retained archives under the installer's shared download locks.
+    fn clearTerminalDistributionCache(&self) -> HostResult<()> {
+        operit_host_native_common::TerminalRootfs::clearCache(&androidTerminalRootfsDirectory()?)
+    }
+
+    /// Opens the exact managed instance through Android's private-data document provider.
+    fn openTerminalDistributionDirectory(&self, instanceId: &str) -> HostResult<()> {
+        let directory = operit_host_native_common::TerminalRootfs::instanceDirectory(&androidTerminalRootfsDirectory()?, instanceId)?;
+        crate::document_filesystem::call(serde_json::json!({
+            "operation": "openTerminalDirectory", "path": directory.to_string_lossy(),
+        }))?;
+        Ok(())
+    }
+
     /// Installs distributions below private storage, independently of the selected data runtime.
     fn installTerminalDistribution(
         &self,
@@ -1863,7 +1892,7 @@ fn resizeAndroidPtyProcess(
     }
 }
 
-/// A root-started Shizuku (e.g. KernelSU) leaks uid 0 into its UserService
+/// A root-started Shizuku (e.g. KernelSU) passes uid 0 to directly launched processes
 /// children; the terminal promises shell identity, so drop before exec or die.
 /// Mirrors Operit1's shell_identity_launcher: groups → gid → uid → setcon.
 #[cfg(target_os = "android")]

@@ -101,11 +101,12 @@ take an immediate snapshot. Each response collects one execution.
 `pending_execution_count` reports how many selected executions still need reads,
 and is included only when another execution besides the returned one needs a read.
 This keeps unrelated completed results from being merged into an oversized tool
-response. Each output entry has a monotonically increasing `sequence`, UTF-8 byte
-`offset`, textual `value` and `complete` flag. Large intermediate events are
-split into Unicode-safe fragments under a 20 KB serialized JSON output budget;
-concatenate fragments with the same sequence before interpreting structured JSON
-text. `has_more_output: true` indicates retained fragments that can be read if
+response. Ordinary output entries are strings, without per-entry delivery metadata.
+Large intermediate events are split into Unicode-safe fragments under a 20 KB
+serialized JSON output budget. Only split entries carry `sequence`, UTF-8 byte
+`offset`, textual `value` and `complete`; concatenate fragments with the same
+sequence before interpreting structured JSON text. `has_more_output: true`
+indicates retained fragments that can be read if
 needed. Subsequent reads consume
 only new output; final results remain available through an explicit ID. Completed
 executions disappear from the implicit snapshot only after all their output and
@@ -133,13 +134,15 @@ background execution through the same execution manager as every package tool.
 reserves an available named session and streams until actual command completion.
 It has no foreground deadline. The start event contains `sessionId` for input,
 screen and close; chunks carry live output; the completion event carries the
-actual final receipt. Super Admin projects start and chunk events without their
-submitted command or internal metadata, forwards them to its package execution
+actual final receipt. Super Admin emits only `{sessionId}` at startup and plain
+text for output chunks, forwards them to its package execution
 and retains its function and session lease until completion or failure. Closing an output
 iterator detaches observation while the session still owns the running command.
 The final AI terminal result omits the SDK receipt's cumulative `output`: chunk
 events are the sole delivery channel for command output. Completion returns exit
-status, session metadata and any large-output file reference. Unread chunks
+code, session ID and any large-output file reference and character count. Terminal
+environment catalogs, platform details, duplicate completion flags, wait durations
+and repeated paging hints are omitted. Unread chunks
 remain available through the existing execution cursor and `has_more_output`,
 so receiving completion does not discard pending output. Repeated text in
 distinct chunks is preserved without content-based deduplication.

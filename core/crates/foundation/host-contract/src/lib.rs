@@ -21,7 +21,7 @@ pub mod TerminalPtyOutput;
 pub type TerminalPtyOutputFuture<'a> = Pin<Box<dyn Future<Output = HostResult<Option<Vec<u8>>>> + 'a>>;
 pub mod TerminalControl;
 pub mod TerminalProfiles;
-pub use TerminalProfiles::{TerminalDistribution, TerminalInstallProgress, TerminalInstallProgressCallback, TerminalProfile, TerminalProfileSettings, TerminalProfileSupport};
+pub use TerminalProfiles::{TerminalDistribution, TerminalDistributionInstance, TerminalDistributionStorage, TerminalInstallProgress, TerminalInstallProgressCallback, TerminalProfile, TerminalProfileSettings, TerminalProfileSupport};
 pub mod TimeUtils;
 pub mod JavaScriptExecutionInterrupt;
 pub use JavaScriptExecutionInterrupt::{
@@ -929,11 +929,11 @@ fn androidOnboardingRequirements() -> Vec<HostOnboardingRequirement> {
         HostOnboardingRequirement {
             id: "android.root".to_string(),
             title: "Root".to_string(),
-            description: "可选。授权后 Operit 可以使用需要 Root 的 Android 系统能力。".to_string(),
+            description: "可选。支持自定义 su 可执行文件路径，授权后 Operit 可以使用需要 Root 的 Android 系统能力。".to_string(),
             capabilityIds: vec!["host.privilege".to_string()],
             isRequired: false,
             status: HostRequirementStatus::Missing,
-            action: HostRequirementAction::HostManaged,
+            action: HostRequirementAction::OpenSystemSettings,
         },
     ]
 }
@@ -1932,6 +1932,26 @@ pub trait TerminalHost: Send + Sync {
     /// Lists archives executable by this host; an empty catalog means installation is unsupported.
     fn terminalDistributions(&self) -> HostResult<Vec<TerminalDistribution>> {
         Ok(Vec::new())
+    }
+    /// Describes installed host-owned instances, independently of saved launch profiles.
+    fn terminalDistributionStorage(&self) -> HostResult<Option<TerminalDistributionStorage>> {
+        Ok(None)
+    }
+    /// Uninstalls a managed instance after the registry has checked references and live sessions.
+    fn removeTerminalDistribution(&self, _instanceId: &str) -> HostResult<()> {
+        Err(HostError::new("This host does not support terminal distribution removal"))
+    }
+    /// Resolves profile references using the owning host's native path semantics.
+    fn terminalDistributionProfileIds(&self, _instanceId: &str, _profiles: &[TerminalProfile]) -> HostResult<Vec<String>> {
+        Err(HostError::new("This host does not support terminal distribution references"))
+    }
+    /// Clears retained download bytes while excluding concurrent installers.
+    fn clearTerminalDistributionCache(&self) -> HostResult<()> {
+        Err(HostError::new("This host does not support terminal download cache cleanup"))
+    }
+    /// Opens one managed instance in the owning device's file manager.
+    fn openTerminalDistributionDirectory(&self, _instanceId: &str) -> HostResult<()> {
+        Err(HostError::new("This host does not expose a terminal directory file manager"))
     }
     /// Downloads and installs a new independent rootfs instance without replacing existing instances.
     fn installTerminalDistribution(

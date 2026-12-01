@@ -7,7 +7,7 @@ import { join, resolve } from 'node:path';
 import { randomUUID } from 'node:crypto';
 
 assert.equal(process.platform, 'win32', 'This acceptance test requires the real Windows terminal Host');
-const binary = resolve(process.argv[2] ?? 'apps/cli/target/debug/operit2-cli.exe');
+const binary = resolve(process.argv[2] ?? 'apps/cli/target/debug/operit2.exe');
 const profile = mkdtempSync(join(tmpdir(), 'operit-terminal-cli-'));
 const config = join(profile, 'config');
 mkdirSync(config);

@@ -31,9 +31,9 @@ implementations do not acquire attempt tracking from this change.
 Credential rotation inside one transport call is outside these retry-loop counts.
 
 Package calls and `package_wait` retain running work after their wait deadline.
-Wait receipts report `status`, newly collected output, and `waited_ms` for the
-current wait; completion and failure have distinct statuses. For terminal
-commands, save the `sessionId` in the start event and call `super_admin:close`
+Wait receipts report `status` and newly collected output; completion and failure
+have distinct statuses. For terminal commands, save the `sessionId` in the
+initial output entry and call `super_admin:close`
 when abandoning work. A wait timeout alone does not stop the process. Running
 commands remain protected from idle cleanup, so unattended commands must be
 closed explicitly before a benchmark hands its environment to a verifier.

@@ -692,7 +692,7 @@ class _DataSettingsPanelState extends State<DataSettingsPanel> {
                   onPressed: _busy || service.backingUp
                       ? null
                       : () => _runBackupAction(() async {
-                          await service.checkAndBackup();
+                          await service.backupNow();
                           if (mounted && service.error == null) {
                             _showMessage(l10n.settingsDataBackupSaved);
                           }

@@ -2,6 +2,7 @@ package app.operit.shizuku
 
 import android.os.Binder
 import android.os.Bundle
+import app.operit.AndroidTerminalPrivileges
 import moe.shizuku.api.BinderContainer
 import rikka.shizuku.Shizuku
 import rikka.shizuku.ShizukuProvider
@@ -26,6 +27,9 @@ class EmbeddedShizukuProvider : ShizukuProvider() {
 
     /** Accepts the private service only from shell and attaches its owned UserService. */
     override fun call(method: String, arg: String?, extras: Bundle?): Bundle? {
+        if (method == "sendTerminalBinder") {
+            return AndroidTerminalPrivileges.receiveProcess(checkNotNull(extras))
+        }
         val app = checkNotNull(context)
         val embedded = EmbeddedShizuku.selected(app)
         if (method == "sendEmbeddedBinder") {

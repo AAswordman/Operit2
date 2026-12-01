@@ -203,3 +203,46 @@ test('device smoke coverage can exercise the privileged endpoint with no install
   assert.match(driver, /parser\.add_argument\("--automation", action="store_true"\)/);
   assert.doesNotMatch(driver, /accessibilityCompanion\/generated/);
 });
+
+test('shell semantics wait for initial windows and preserve the current editor caret', () => {
+  const shell = source(payload + 'src/main/java/app/operit/uiserver/ShellUiAutomation.java');
+  assert.match(shell, /AccessibilityEvent\.TYPE_WINDOWS_CHANGED\) windowsReady\.countDown\(\)/);
+  assert.match(shell, /windowsReady\.await\(5, TimeUnit\.SECONDS\)/);
+  assert.ok(shell.indexOf('windowsReady.await(') < shell.indexOf('automation = created;'));
+  assert.match(shell, /node\.isShowingHintText\(\) \? "" : text\(node\.getText\(\)\)/);
+  assert.match(shell, /int start = current\.isEmpty\(\) \? 0/);
+  assert.match(shell, /if \(!node\.refresh\(\)\)/);
+  assert.match(shell, /if \(node\.getTextSelectionStart\(\) != caret \|\| node\.getTextSelectionEnd\(\) != caret\)/);
+});
+
+test('failed privilege bootstrap does not deploy or clean an uncreated directory', () => {
+  const client = source(android + 'AndroidUiServer.kt');
+  assert.match(client, /var directoryCreated = false/);
+  assert.ok(client.indexOf('command(target, "mkdir') < client.indexOf('directoryCreated = true'));
+  assert.match(client, /if \(directoryCreated\) try \{/);
+  const transport = source(android + 'AndroidTerminalPrivileges.kt');
+  assert.match(transport, /if \(ready\.isDone\) return/);
+  assert.match(transport, /ready\.cancel\(false\)/);
+  assert.match(transport, /UI server deployment has not started/);
+});
+
+test('authorized physical display video reaches the GPU through shell without projection consent', () => {
+  const owner = source(android + 'AndroidUiAutomation.kt');
+  const selection = owner.slice(owner.indexOf('val hosted = target?.let'), owner.indexOf('"update_surface_video" ->'));
+  assert.match(selection, /hosted != null \|\| uiServer\.isAuthorized\(\)/);
+  assert.ok(selection.indexOf('uiServer.prepareVideo(target)') < selection.indexOf('val manager = projection()'));
+  assert.match(selection, /uiServer\.detachVideoSurface\(source\.getString\("windowId"\)\)/);
+  const video = source(android + 'AndroidDisplayVideo.kt');
+  assert.match(video, /server\.attachVideoSurface\(windowId, gpu\.surface\)/);
+  assert.match(video, /ProjectionVideoEncoder\(context, gpu, bounds, config\)/);
+  assert.match(video, /if \(shellVideo\) server\.checkVideo\(windowId\)/);
+  const mirror = source(payload + 'src/main/java/app/operit/uiserver/ShellDisplayMirror.java');
+  assert.doesNotMatch(mirror, /import .*MediaProjection|ImageReader|Bitmap|captureLayers|captureDisplay/);
+  assert.match(mirror, /setDisplayIdToMirror", int\.class\)\.invoke\(builder, displayId\)/);
+  assert.match(mirror, /setDisplayLayerStack/);
+  assert.match(mirror, /destroyDisplay/);
+  const shell = source(payload + 'src/main/java/app/operit/uiserver/ShellUiAutomation.java');
+  assert.match(shell, /current\.display != source\.target\.display \|\| !current\.bounds\.equals\(source\.target\.bounds\)/);
+  const main = source(payload + 'src/main/java/app/operit/uiserver/UiServerMain.java');
+  assert.match(main, /automation\.closeVideoSurfaces\(\)/);
+});

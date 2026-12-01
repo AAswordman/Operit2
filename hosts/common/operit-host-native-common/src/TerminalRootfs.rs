@@ -8,7 +8,8 @@ use std::sync::Arc;
 
 use operit_host_api::{
     HostError, HostResult, HttpDownloadControl, HttpDownloadFileRequest, HttpDownloadRequest,
-    HttpHost, TerminalDistribution, TerminalInstallProgress, TerminalInstallProgressCallback,
+    HttpHost, TerminalDistribution, TerminalDistributionInstance, TerminalDistributionStorage,
+    TerminalInstallProgress, TerminalInstallProgressCallback,
     TerminalProfile,
 };
 use sha2::{Digest, Sha256};
@@ -19,6 +20,151 @@ use crate::NativeHttpHost;
 const MAX_ROOTFS_BYTES: u64 = 8 * 1024 * 1024 * 1024;
 const MAX_ROOTFS_ENTRIES: usize = 500_000;
 const ROOTFS_UPSTREAM: &str = "https://github.com/termux/proot-distro/releases/download";
+
+/// Recognizes installer-generated identities without treating arbitrary directories as managed systems.
+fn managedInstanceId(value: &str) -> bool {
+    value.strip_prefix("rootfs_").is_some_and(|suffix| {
+        suffix.len() == 32 && suffix.bytes().all(|byte| byte.is_ascii_hexdigit())
+    })
+}
+
+/// Measures regular file bytes without following guest links into other filesystems.
+fn storageBytes(path: &Path) -> HostResult<u64> {
+    let metadata = fs::symlink_metadata(path)?;
+    if metadata.is_symlink() { return Ok(0); }
+    if !metadata.is_dir() { return Ok(metadata.len()); }
+    let mut bytes = 0u64;
+    for entry in fs::read_dir(path)? {
+        bytes = bytes.checked_add(storageBytes(&entry?.path())?)
+            .ok_or_else(|| HostError::new("Terminal storage size overflow"))?;
+    }
+    Ok(bytes)
+}
+
+/// Lists installed instances even after their launch profiles were removed.
+pub fn storage(root: &Path, canOpenDirectory: bool) -> HostResult<TerminalDistributionStorage> {
+    let mut snapshot = TerminalDistributionStorage {
+        directory: root.to_string_lossy().into_owned(),
+        cacheBytes: 0,
+        canOpenDirectory,
+        instances: Vec::new(),
+    };
+    let entries = match fs::read_dir(root) {
+        Ok(entries) => entries,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(snapshot),
+        Err(error) => return Err(error.into()),
+    };
+    for entry in entries {
+        let entry = entry?;
+        let name = entry.file_name();
+        let Some(name) = name.to_str() else { continue; };
+        if !entry.file_type()?.is_dir() { continue; }
+        if name == ".downloads" {
+            snapshot.cacheBytes = storageBytes(&entry.path())?;
+        } else if managedInstanceId(name) {
+            snapshot.instances.push(TerminalDistributionInstance {
+                instanceId: name.into(),
+                rootfsPath: entry.path().to_string_lossy().into_owned(),
+                sizeBytes: storageBytes(&entry.path())?,
+                profileIds: Vec::new(),
+            });
+        }
+    }
+    snapshot.instances.sort_by(|left, right| left.instanceId.cmp(&right.instanceId));
+    Ok(snapshot)
+}
+
+/// Resolves only a real direct-child managed instance below the host's canonical installation root.
+pub fn instanceDirectory(root: &Path, instanceId: &str) -> HostResult<PathBuf> {
+    if !managedInstanceId(instanceId) {
+        return Err(HostError::new("Invalid managed terminal instance identifier"));
+    }
+    let root = root.canonicalize()?;
+    let target = root.join(instanceId);
+    if !fs::symlink_metadata(&target)?.is_dir() {
+        return Err(HostError::new("Terminal instance must be a real directory"));
+    }
+    let resolved = target.canonicalize()?;
+    if resolved.parent() != Some(root.as_path()) {
+        return Err(HostError::new("Terminal instance escapes its installation directory"));
+    }
+    Ok(resolved)
+}
+
+/// Deletes real guest directories with owner access and unlinks nested links without traversing them.
+fn removeTree(path: &Path) -> HostResult<()> {
+    let metadata = fs::symlink_metadata(path)?;
+    if metadata.is_dir() {
+        makeDirectoryRemovable(path, &metadata)?;
+        for entry in fs::read_dir(path)? { removeTree(&entry?.path())?; }
+        fs::remove_dir(path)?;
+    } else {
+        fs::remove_file(path)?;
+    }
+    Ok(())
+}
+
+/// Restores owner access before traversing Linux directories with read-only guest permissions.
+#[cfg(unix)]
+fn makeDirectoryRemovable(path: &Path, metadata: &fs::Metadata) -> HostResult<()> {
+    use std::os::unix::fs::PermissionsExt;
+    fs::set_permissions(path, fs::Permissions::from_mode(metadata.permissions().mode() | 0o700))?;
+    Ok(())
+}
+
+/// Uses native directory permissions on hosts that do not install Unix guest filesystems.
+#[cfg(not(unix))]
+fn makeDirectoryRemovable(_path: &Path, _metadata: &fs::Metadata) -> HostResult<()> { Ok(()) }
+
+/// Removes an explicitly selected managed system, preserving every sibling instance.
+pub fn remove(root: &Path, instanceId: &str) -> HostResult<()> {
+    removeTree(&instanceDirectory(root, instanceId)?)
+}
+
+/// Finds every launch profile whose resolved rootfs belongs to the selected managed instance.
+pub fn profileIds(root: &Path, instanceId: &str, profiles: &[TerminalProfile]) -> HostResult<Vec<String>> {
+    let directory = instanceDirectory(root, instanceId)?;
+    let mut ids = Vec::new();
+    for profile in profiles {
+        let Some(path) = profile.options.get("rootfs") else { continue; };
+        let resolved = match Path::new(path).canonicalize() {
+            Ok(resolved) => resolved,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
+            Err(error) => return Err(error.into()),
+        };
+        if resolved.starts_with(&directory) { ids.push(profile.id.clone()); }
+    }
+    Ok(ids)
+}
+
+/// Locks every advertised download before deleting retained archive bytes, preserving lock inodes.
+pub fn clearCache(root: &Path) -> HostResult<()> {
+    let downloads = root.join(".downloads");
+    let entries = match fs::read_dir(&downloads) {
+        Ok(entries) => entries,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Err(error) => return Err(error.into()),
+    };
+    if !fs::symlink_metadata(&downloads)?.is_dir() {
+        return Err(HostError::new("Terminal download cache must be a real directory"));
+    }
+    let mut locks = Vec::new();
+    for distribution in distributions() {
+        let lock = File::options().write(true).create(true).truncate(false)
+            .open(downloads.join(format!("{}.lock", distribution.id)))?;
+        fs2::FileExt::try_lock_exclusive(&lock)
+            .map_err(|_| HostError::new("A terminal distribution is being installed; wait before clearing its cache"))?;
+        locks.push(lock);
+    }
+    for entry in entries {
+        let entry = entry?;
+        if entry.path().extension().is_some_and(|extension| extension == "lock") { continue; }
+        if entry.file_type()?.is_file() || entry.file_type()?.is_symlink() {
+            fs::remove_file(entry.path())?;
+        }
+    }
+    Ok(())
+}
 
 /// Uses the application's update mirror catalog and sample-throughput ranking on this host.
 fn fastestSource(distribution: &TerminalDistribution, control: HttpDownloadControl) -> HostResult<String> {
@@ -231,7 +377,7 @@ pub fn install(
         })
     })();
     // Both paths are literal children of a canonical host-owned directory; never accept user paths here.
-    let cleanup = fs::remove_dir_all(&staging);
+    let cleanup = removeTree(&staging);
     match (result, cleanup) {
         (Err(error), Ok(())) => Err(error),
         (Err(error), Err(cleanup)) => Err(HostError::new(format!(
@@ -275,7 +421,7 @@ pub fn discard(root: &Path, instanceId: &str) -> HostResult<()> {
             "Terminal rollback target escapes the rootfs directory",
         ));
     }
-    fs::remove_dir_all(resolved).map_err(Into::into)
+    removeTree(&resolved)
 }
 
 /// Verifies the complete archive incrementally before parsing its compressed contents.
@@ -495,6 +641,89 @@ fn setMode(_path: &Path, _mode: u32) -> HostResult<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    const INSTANCE_A: &str = "rootfs_0123456789abcdef0123456789abcdef";
+    const INSTANCE_B: &str = "rootfs_abcdef0123456789abcdef0123456789";
+
+    /// Enumerates orphaned instances and archive bytes without exposing arbitrary or in-progress directories.
+    #[test]
+    fn storage_lists_only_managed_instances_and_cache() {
+        let directory = tempfile::tempdir().unwrap();
+        let missing = directory.path().join("missing");
+        assert!(storage(&missing, true).unwrap().instances.is_empty());
+        assert!(!missing.exists());
+        for name in [INSTANCE_A, INSTANCE_B, "custom", ".rootfs_pending.installing", ".downloads"] {
+            fs::create_dir(directory.path().join(name)).unwrap();
+        }
+        fs::write(directory.path().join(INSTANCE_A).join("data"), b"user files").unwrap();
+        fs::write(directory.path().join(".downloads/archive.partial"), b"partial").unwrap();
+        let snapshot = storage(directory.path(), true).unwrap();
+        assert_eq!(snapshot.instances.len(), 2);
+        assert_eq!(snapshot.instances.iter().find(|entry| entry.instanceId == INSTANCE_A).unwrap().sizeBytes, 10);
+        assert_eq!(snapshot.cacheBytes, 7);
+        assert!(remove(directory.path(), "../custom").is_err());
+        assert!(remove(directory.path(), "custom").is_err());
+        remove(directory.path(), INSTANCE_A).unwrap();
+        assert!(directory.path().join(INSTANCE_B).is_dir());
+        assert!(directory.path().join("custom").is_dir());
+    }
+
+    /// Keeps resumable bytes untouched while an installer holds its lock, then preserves lock files on cleanup.
+    #[test]
+    fn cache_cleanup_excludes_active_installs() {
+        let directory = tempfile::tempdir().unwrap();
+        let downloads = directory.path().join(".downloads");
+        fs::create_dir(&downloads).unwrap();
+        let archive = downloads.join("ubuntu.partial");
+        fs::write(&archive, b"resume me").unwrap();
+        let lock = File::options().write(true).create(true).truncate(false)
+            .open(downloads.join("ubuntu-24_04.lock")).unwrap();
+        fs2::FileExt::try_lock_exclusive(&lock).unwrap();
+        assert!(clearCache(directory.path()).is_err());
+        assert_eq!(fs::read(&archive).unwrap(), b"resume me");
+        fs2::FileExt::unlock(&lock).unwrap();
+        clearCache(directory.path()).unwrap();
+        assert!(!archive.exists());
+        assert!(downloads.join("ubuntu-24_04.lock").is_file());
+    }
+
+    /// Deletes read-only guest directories without following live or dangling symbolic links outside the instance.
+    #[cfg(unix)]
+    #[test]
+    fn uninstall_handles_readonly_directories_and_never_follows_links() {
+        let directory = tempfile::tempdir().unwrap();
+        let outside = tempfile::tempdir().unwrap();
+        fs::write(outside.path().join("keep"), b"outside").unwrap();
+        let instance = directory.path().join(INSTANCE_A);
+        fs::create_dir_all(instance.join("readonly" )).unwrap();
+        fs::write(instance.join("readonly/data"), b"guest").unwrap();
+        std::os::unix::fs::symlink(outside.path(), instance.join("outside")).unwrap();
+        std::os::unix::fs::symlink("/missing/guest/target", instance.join("dangling")).unwrap();
+        setMode(&instance.join("readonly"), 0o500).unwrap();
+        assert_eq!(storage(directory.path(), false).unwrap().instances[0].sizeBytes, 5);
+        remove(directory.path(), INSTANCE_A).unwrap();
+        assert_eq!(fs::read(outside.path().join("keep")).unwrap(), b"outside");
+        std::os::unix::fs::symlink(outside.path(), &instance).unwrap();
+        assert!(remove(directory.path(), INSTANCE_A).is_err());
+        fs::remove_file(instance).unwrap();
+    }
+
+    /// Resolves alias profiles before uninstall and never attributes unrelated filesystems to the selected system.
+    #[cfg(unix)]
+    #[test]
+    fn references_include_rootfs_aliases() {
+        let directory = tempfile::tempdir().unwrap();
+        fs::create_dir(directory.path().join(INSTANCE_A)).unwrap();
+        fs::create_dir(directory.path().join(INSTANCE_B)).unwrap();
+        let alias = directory.path().join("alias");
+        std::os::unix::fs::symlink(directory.path().join(INSTANCE_A), &alias).unwrap();
+        let profiles: Vec<_> = [("direct", directory.path().join(INSTANCE_A)), ("alias", alias), ("other", directory.path().join(INSTANCE_B))]
+            .into_iter().map(|(id, root)| TerminalProfile {
+                id: id.into(), name: id.into(), nameKey: None, terminal: "proot".into(), terminalType: "bash".into(),
+                options: BTreeMap::from([("rootfs".into(), root.to_string_lossy().into_owned())]),
+            }).collect();
+        assert_eq!(profileIds(directory.path(), INSTANCE_A, &profiles).unwrap(), ["direct", "alias"]);
+    }
 
     /// Builds a small real tar filesystem with a caller-selected ELF machine identifier.
     fn archive(machine: u16) -> Vec<u8> {

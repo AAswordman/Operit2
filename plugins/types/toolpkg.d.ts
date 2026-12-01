@@ -280,9 +280,29 @@ export namespace ToolPkg {
   export type AiProviderCalculateInputTokensEventBaseType1 = "ToolpkgAiProviderCalculateInputTokens";
 
   /**
+   * Carries the fixed discriminator for AI provider usage events.
+   */
+  export type AiProviderUsageEventBaseType1 = "ToolpkgAiProviderUsage";
+
+  /**
+   * Carries the fixed discriminator for AI provider check-in events.
+   */
+  export type AiProviderCheckinEventBaseType1 = "ToolpkgAiProviderCheckin";
+
+  /**
+   * Categorizes a registered AI provider for host presentation.
+   */
+  export type AiProviderCategory = "vendor" | "relay" | "local" | "custom";
+
+  /**
+   * Identifies one supported AI provider authentication method.
+   */
+  export type AiProviderAuthKind = "api_key" | "none" | "oauth" | "device_code";
+
+  /**
    * Selects one of the callbacks supported by an AI provider registration.
    */
-  export type AiProviderHandlerRegistrationFunction = AiProviderListModelsHandler | AiProviderSendMessageHandler | AiProviderTestConnectionHandler | AiProviderCalculateInputTokensHandler;
+  export type AiProviderHandlerRegistrationFunction = AiProviderListModelsHandler | AiProviderSendMessageHandler | AiProviderTestConnectionHandler | AiProviderCalculateInputTokensHandler | AiProviderUsageHandler | AiProviderCheckinHandler;
 
   /**
    * Maps every standard broadcast topic to its one canonical payload type.
@@ -558,6 +578,26 @@ export namespace ToolPkg {
      * Provides the callback invoked for this AI provider registration.
      */
     function: AiProviderCalculateInputTokensHandler;
+  }
+
+  /**
+   * Associates an AI provider with its allowance-reading callback.
+   */
+  export interface AiProviderRegistrationUsage {
+    /**
+     * Provides the callback invoked for this AI provider registration.
+     */
+    function: AiProviderUsageHandler;
+  }
+
+  /**
+   * Associates an AI provider with its vendor daily check-in callback.
+   */
+  export interface AiProviderRegistrationCheckin {
+    /**
+     * Provides the callback invoked for this AI provider registration.
+     */
+    function: AiProviderCheckinHandler;
   }
 
   /**
@@ -1151,6 +1191,12 @@ export namespace ToolPkg {
      * Lists the tools currently available for model invocation.
      */
     availableTools?: ToolPromptItem[];
+    /**
+     * Replaces the sampling and request parameters for this send. Copy the
+     * entries from the event's modelParameters and edit their values; only
+     * before_finalize_prompt and before_send_to_model results apply it.
+     */
+    modelParams?: JsonObject[];
     /**
      * Carries structured context for later hook stages.
      */
@@ -2417,7 +2463,11 @@ export namespace ToolPkg {
     /**
      * Identifies the model selected for this provider request.
      */
-    modelName: string;
+    modelId: string;
+    /**
+     * Legacy model name alias retained for released provider packages.
+     */
+    modelName?: string;
     /**
      * Adds provider-specific HTTP headers to requests.
      */
@@ -2570,6 +2620,38 @@ export namespace ToolPkg {
      * Provides the stable or user-facing name of this AI provider model option.
      */
     name: string;
+    /**
+     * The model's input context window in tokens, when the vendor's list says it.
+     */
+    contextTokens?: number;
+    /**
+     * The model's output limit in tokens, when the vendor's list says it.
+     */
+    outputTokens?: number;
+    /**
+     * Whether the model reads images, audio or video itself and calls tools.
+     */
+    capabilities?: AiProviderModelCapabilities;
+    /**
+     * Effort levels the model takes, weakest first; `none` when it takes no reasoning.
+     */
+    efforts?: string[];
+    /**
+     * Whether reasoning can be turned off, when the list says it can be.
+     */
+    canDisableThinking?: boolean;
+    /**
+     * The multiple of the plan's credits a request costs; 0 for a model the plan serves free.
+     */
+    creditRate?: number;
+  }
+
+  /**
+   * What a model does itself, as the vendor's list says.
+   */
+  export interface AiProviderModelCapabilities extends JsonObject {
+    imageInput?: boolean;
+    toolCall?: boolean;
   }
 
   /**
@@ -2681,6 +2763,294 @@ export namespace ToolPkg {
    * Callback that calculates token usage for an AI provider input.
    */
   export type AiProviderCalculateInputTokensHandler = (arg0: AiProviderCalculateInputTokensEvent) => AiProviderCalculateInputTokensReturn;
+
+  /**
+   * The signed-in facts every usage and check-in hook receives beside the access token.
+   */
+  export interface AiProviderAuthContext extends JsonObject {
+    authMethodId: string;
+    accountLabel?: string;
+    /**
+     * The opaque object the plugin stored at sign-in (`pluginData`), if any.
+     */
+    pluginData?: JsonObject;
+  }
+
+  export interface AiProviderUsageEventPayload {
+    providerId: string;
+    authMethodId: string;
+    endpoint: string;
+    /**
+     * `apiKey` carries the access token (or the profile's API key).
+     */
+    config?: AiProviderConfig;
+    auth?: AiProviderAuthContext;
+  }
+
+  export interface AiProviderUsageEvent {
+    event: string;
+    eventName: string;
+    eventPayload: AiProviderUsageEventPayload;
+  }
+
+  export interface AiProviderCheckinEvent {
+    event: string;
+    eventName: string;
+    eventPayload: AiProviderUsageEventPayload;
+  }
+
+  /**
+   * One cyclical quota window or ledger limit, as the Usage & Quota page shows it.
+   */
+  export interface AiProviderQuotaWindow extends JsonObject {
+    name?: string;
+    kind?: AiProviderQuotaWindowKind;
+    display?: string;
+    used?: number;
+    remaining?: number;
+    limit?: number;
+    usedPercent?: number;
+    unlimited?: boolean;
+    resetsAtMs?: number;
+    resetSecs?: number;
+    spanLabel?: string;
+    model?: string;
+    unit?: string;
+    /**
+     * Using the window up doesn't stop the account: credits held apart from the plan
+     * (a vendor's extra credits, on-demand spending past the allowance).
+     */
+    aside?: boolean;
+    /**
+     * Epoch milliseconds when the soonest credits left in the window are lost, apart
+     * from its reset (packages that end on their own day).
+     */
+    runsOutAtMs?: number;
+    /**
+     * How many, in `unit`, are lost then.
+     */
+    runsOut?: number;
+    /**
+     * What is left, in `unit`, of a wallet with no total to take a share of (a prepaid
+     * balance). Sent without `used`, the window is a text row saying what is left.
+     */
+    balance?: number;
+  }
+
+  /**
+   * Identifies the rolling reset cadence of one quota window.
+   */
+  export type AiProviderQuotaWindowKind = "HOUR_5" | "DAY_1" | "DAY_7" | "MONTH" | "BALANCE" | "TOTAL" | "CUSTOM";
+
+  /**
+   * Normalized currency or credit balance fields of a pay-as-you-go account.
+   */
+  export interface AiProviderQuotaBalance extends JsonObject {
+    currency?: string;
+    totalBalance?: number;
+    cashBalance?: number;
+    grantedBalance?: number;
+    usedAmount?: number;
+    dailyUsed?: number;
+    monthlyUsed?: number;
+    isAvailable?: boolean;
+    isFreeTier?: boolean;
+  }
+
+  /**
+   * Classifies how the account's allowance is billed.
+   */
+  export type AiProviderAccountKind = "BALANCE" | "SUBSCRIPTION" | "LOCAL_COMPUTE" | "UNSUPPORTED";
+
+  /**
+   * Reports the latest allowance probe status.
+   */
+  export type AiProviderQuotaStatus = "ok" | "unauthorized" | "unsupported" | "error";
+
+  /**
+   * The allowance a `usage` hook reports for one account.
+   */
+  export interface AiProviderUsageResult extends JsonObject {
+    accountKind?: AiProviderAccountKind;
+    status?: AiProviderQuotaStatus;
+    plan?: string;
+    accountLabel?: string;
+    balance?: AiProviderQuotaBalance;
+    windows?: AiProviderQuotaWindow[];
+    consoleUrl?: string;
+    error?: string;
+  }
+
+  /**
+   * What came of a vendor daily check-in (签到).
+   */
+  export type AiProviderCheckinOutcome = "claimed" | "done" | "ineligible" | "inactive" | "captcha" | "failed" | "own_app";
+
+  export interface AiProviderCheckinResult extends JsonObject {
+    outcome: AiProviderCheckinOutcome;
+    credit?: number;
+    streak?: number;
+    message?: string;
+    /**
+     * Epoch milliseconds after which the host asks again, even on the same vendor day.
+     */
+    until?: number;
+  }
+
+  export type AiProviderUsageReturn = AiProviderUsageResult | Promise<AiProviderUsageResult>;
+
+  export type AiProviderCheckinReturn = AiProviderCheckinResult | Promise<AiProviderCheckinResult>;
+
+  export type AiProviderUsageHandler = (arg0: AiProviderUsageEvent) => AiProviderUsageReturn;
+
+  export type AiProviderCheckinHandler = (arg0: AiProviderCheckinEvent) => AiProviderCheckinReturn;
+
+  /**
+   * Describes one selectable API endpoint for an AI provider.
+   */
+  export interface AiProviderEndpointOption {
+    endpoint: string;
+    label: string;
+  }
+
+  /**
+   * Carries shared identity and endpoint data for a provider auth event.
+   */
+  export interface AiProviderAuthBasePayload extends JsonObject {
+    providerId: string;
+    authMethodId: string;
+    endpoint: string;
+  }
+
+  /**
+   * Carries the private state and authorization code used to complete an auth flow.
+   */
+  export interface AiProviderAuthCompletePayload extends JsonObject {
+    providerId: string;
+    authMethodId: string;
+    endpoint: string;
+    state?: string;
+    code: string | null;
+  }
+
+  /**
+   * Carries the refresh token supplied to a provider auth refresh hook.
+   */
+  export interface AiProviderAuthRefreshPayload extends JsonObject {
+    providerId: string;
+    authMethodId: string;
+    endpoint: string;
+    refreshToken: string;
+    /**
+     * The stored account facts, so a refresh keeps the same `pluginData`.
+     */
+    auth?: AiProviderAuthContext;
+  }
+
+  /**
+   * Wraps an auth hook payload in the provider auth event shape.
+   */
+  export interface AiProviderAuthHookEvent<TPayload> {
+    event: string;
+    eventName: string;
+    eventPayload: TPayload;
+  }
+
+  /**
+   * Returns the URL and optional user guidance for the start phase of an auth flow.
+   */
+  export interface AiProviderAuthStartResult extends JsonObject {
+    url: string;
+    instructions?: string;
+    userCode?: string;
+    state?: string;
+    expiresInSeconds?: number;
+    intervalSeconds?: number;
+  }
+
+  /**
+   * Identifies the pending state of a provider auth completion.
+   */
+  export type AiProviderAuthPendingStatus = "pending";
+
+  /**
+   * Identifies the authorized state of a provider auth completion.
+   */
+  export type AiProviderAuthAuthorizedStatus = "authorized";
+
+  /**
+   * Returns authorized credentials and optional account details.
+   */
+  export interface AiProviderAuthAuthorizedResult extends JsonObject {
+    status: AiProviderAuthAuthorizedStatus;
+    accessToken: string;
+    refreshToken?: string;
+    expiresAtMillis?: number;
+    accountLabel?: string;
+    /**
+     * Opaque account facts the host keeps with the credential and hands back to the
+     * provider's hooks as `auth.pluginData` (a vendor user id, a tenant domain).
+     */
+    pluginData?: JsonObject;
+  }
+
+  /**
+   * Indicates that an auth flow is still waiting for user action.
+   */
+  export interface AiProviderAuthPendingResult extends JsonObject {
+    status: AiProviderAuthPendingStatus;
+  }
+
+  /**
+   * Returns either a pending flow or completed provider authorization.
+   */
+  export type AiProviderAuthCompleteResult = AiProviderAuthPendingResult | AiProviderAuthAuthorizedResult;
+
+  /**
+   * Allows auth start to complete immediately or asynchronously.
+   */
+  export type AiProviderAuthStartReturn = AiProviderAuthStartResult | Promise<AiProviderAuthStartResult>;
+
+  /**
+   * Allows auth completion to complete immediately or asynchronously.
+   */
+  export type AiProviderAuthCompleteReturn = AiProviderAuthCompleteResult | Promise<AiProviderAuthCompleteResult>;
+
+  /**
+   * Allows auth refresh to complete immediately or asynchronously.
+   */
+  export type AiProviderAuthRefreshReturn = AiProviderAuthAuthorizedResult | Promise<AiProviderAuthAuthorizedResult>;
+
+  export type AiProviderAuthStartHandler = (arg0: AiProviderAuthHookEvent<AiProviderAuthBasePayload>) => AiProviderAuthStartReturn;
+
+  export type AiProviderAuthCompleteHandler = (arg0: AiProviderAuthHookEvent<AiProviderAuthCompletePayload>) => AiProviderAuthCompleteReturn;
+
+  export type AiProviderAuthRefreshHandler = (arg0: AiProviderAuthHookEvent<AiProviderAuthRefreshPayload>) => AiProviderAuthRefreshReturn;
+
+  export interface AiProviderAuthStartRegistration {
+    function: AiProviderAuthStartHandler;
+  }
+
+  export interface AiProviderAuthCompleteRegistration {
+    function: AiProviderAuthCompleteHandler;
+  }
+
+  export interface AiProviderAuthRefreshRegistration {
+    function: AiProviderAuthRefreshHandler;
+  }
+
+  /**
+   * Describes one provider auth method and its optional lifecycle callbacks.
+   */
+  export interface AiProviderAuthMethodRegistration {
+    id: string;
+    kind: AiProviderAuthKind;
+    label: string;
+    labels?: Record<string, string>;
+    start?: AiProviderAuthStartRegistration;
+    complete?: AiProviderAuthCompleteRegistration;
+    refresh?: AiProviderAuthRefreshRegistration;
+  }
 
   /**
    * Collects settings and callbacks used to register AI provider handler.
@@ -3857,9 +4227,29 @@ export namespace ToolPkg {
      */
     displayName?: string;
     /**
+     * Provides localized provider names keyed by language tag.
+     */
+    displayNames?: Record<string, string>;
+    /**
+     * Groups this provider in the Core catalog.
+     */
+    category?: AiProviderCategory;
+    /**
      * Provides explanatory text for users or model-facing metadata.
      */
     description?: string;
+    /**
+     * Supplies the default endpoint shown during configuration.
+     */
+    defaultEndpoint?: string;
+    /**
+     * Supplies selectable endpoint presets.
+     */
+    endpointOptions?: AiProviderEndpointOption[];
+    /**
+     * Supplies the provider's supported authorization methods.
+     */
+    authMethods?: AiProviderAuthMethodRegistration[];
     /**
      * Supplies the callback used to enumerate provider models.
      */
@@ -3872,6 +4262,14 @@ export namespace ToolPkg {
      * Supplies the callback used to verify provider connectivity.
      */
     testConnection: AiProviderRegistrationTestConnection;
+    /**
+     * Supplies the callback the Usage & Quota page reads the account's allowance through.
+     */
+    usage?: AiProviderRegistrationUsage;
+    /**
+     * Supplies the callback that presses the vendor's daily check-in (签到).
+     */
+    checkin?: AiProviderRegistrationCheckin;
     /**
      * Supplies the callback used to count input tokens.
      */

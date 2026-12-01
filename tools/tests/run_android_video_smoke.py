@@ -12,8 +12,8 @@ def run(arguments, **options):
     return subprocess.run([str(value) for value in arguments], check=True, **options)
 
 
-def build(root, sdk):
-    """Compiles only the device fixture and actual production capture classes without replacing Operit."""
+def compiler_jars():
+    """Locates the cached Kotlin compiler and its explicit runtime dependencies."""
     cache = Path.home() / ".gradle/caches/modules-2/files-2.1"
 
     def jar(group, name, version):
@@ -24,6 +24,41 @@ def build(root, sdk):
                 ["kotlin-compiler-embeddable", "kotlin-stdlib", "kotlin-script-runtime", "kotlin-daemon-embeddable"]]
     compiler += [jar("org.jetbrains.kotlin", "kotlin-reflect", "1.6.10"), jar("org.jetbrains", "annotations", "13.0"),
                  jar("org.jetbrains.kotlinx", "kotlinx-coroutines-core-jvm", "1.8.0")]
+    return compiler
+
+
+def lifecycle(root, sdk):
+    """Runs real production codec shutdown races on Android without installing an application."""
+    compiler = compiler_jars()
+    output = root / "core/target/device-surface-codegen/android-video-lifecycle"
+    output.mkdir(parents=True, exist_ok=True)
+    production = root / "apps/flutter/app/android/app/src/main/kotlin/app/operit/core/tools/system"
+    platform = sdk / "platforms/android-36/android.jar"
+    classes = output / "lifecycle.jar"
+    run(["java", "-cp", os.pathsep.join(map(str, compiler)), "org.jetbrains.kotlin.cli.jvm.K2JVMCompiler",
+         "-no-stdlib", "-no-reflect", "-jvm-target", "17", "-classpath",
+         os.pathsep.join(map(str, [platform, compiler[1], compiler[-2]])), "-d", classes,
+         root / "tools/tests/fixtures/android_video_smoke/VideoEncoderLifecycleSmoke.kt",
+         production / "ProjectionGpuSurface.kt", production / "ProjectionVideoEncoder.kt"])
+    dex = output / "lifecycle-dex.jar"
+    run([sdk / "build-tools/36.0.0/d8.bat", "--lib", platform, "--min-api", "29",
+         "--output", dex, classes, compiler[1], compiler[-2]])
+    remote = "/data/local/tmp/operit-video-lifecycle.jar"
+    run(["adb", "push", dex, remote])
+    try:
+        result = subprocess.run(["adb", "shell", f"CLASSPATH={remote}", "app_process", "/system/bin",
+                                 "app.operit.core.tools.system.VideoEncoderLifecycleSmoke"],
+                                capture_output=True, text=True, timeout=90)
+        print(result.stdout)
+        if result.returncode != 0 or "VIDEO_LIFECYCLE_PASSED:" not in result.stdout:
+            raise RuntimeError(result.stderr)
+    finally:
+        run(["adb", "shell", "rm", remote])
+
+
+def build(root, sdk):
+    """Compiles only the device fixture and actual production capture classes without replacing Operit."""
+    compiler = compiler_jars()
     output = root / "core/target/device-surface-codegen/android-video"
     output.mkdir(parents=True, exist_ok=True)
     fixture = root / "tools/tests/fixtures/android_video_smoke"
@@ -60,12 +95,14 @@ def main():
     """Builds, launches or reads one explicit hardware video device test."""
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--sdk", type=Path, default=Path("D:/ProgramData/AndroidSDK"))
-    parser.add_argument("--mode", choices=["build", "capture", "decode", "mirror", "result"], default="build")
+    parser.add_argument("--mode", choices=["build", "capture", "decode", "mirror", "result", "lifecycle"], default="build")
     parser.add_argument("--windows-packets", type=Path)
     arguments = parser.parse_args()
     root = Path(__file__).resolve().parents[2]
     package = "app.operit.videosmoke"
-    if arguments.mode == "build":
+    if arguments.mode == "lifecycle":
+        lifecycle(root, arguments.sdk)
+    elif arguments.mode == "build":
         build(root, arguments.sdk)
     elif arguments.mode == "result":
         result = subprocess.check_output(["adb", "exec-out", "run-as", package, "cat", "files/result.json"])

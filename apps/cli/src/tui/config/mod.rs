@@ -1,21 +1,17 @@
 use ratatui::layout::{Constraint, Direction, Layout, Rect};
 use ratatui::style::{Modifier, Style};
 use ratatui::text::{Line, Span};
-use ratatui::widgets::{Block, Borders, Clear, List, ListItem, ListState, Paragraph};
+use ratatui::widgets::{Clear, List, ListItem, ListState, Paragraph};
 use ratatui::Frame;
 
-use crossterm::event::{KeyCode, KeyEvent};
+use crossterm::event::{KeyEvent, KeyModifiers};
 
 use operit_runtime::data::preferences::ModelConfigManager::ModelConfigManager;
 
-use operit_model::ModelConfigData::{
-    ModelCapabilities, ModelContextSpec, ProviderModelSummary, ProviderProfile,
-    ResolvedModelConfig,
-};
-
+use operit_model::ModelConfigData::{ProviderModelSummary, ProviderProfile};
 
 use super::helpers::{centered_rect, clear_popup_area};
-use super::i18n::{TuiLanguage, TuiText};
+use super::i18n::TuiText;
 use super::link_proxy_rs::TuiCore;
 use super::theme;
 
@@ -24,6 +20,7 @@ pub(crate) mod provider_edit;
 
 pub(crate) use model_editor::{EditorChanges, EditorState};
 pub(crate) use provider_edit::FormState;
+use provider_edit::ProviderSelector;
 
 pub(crate) enum ConfigState {
     ProviderList,
@@ -39,6 +36,9 @@ impl ConfigState {
     fn title(&self, text: TuiText) -> &str {
         match self {
             ConfigState::ProviderList => text.model_config_title(),
+            ConfigState::ProviderForm(form) if form.editing_provider_id.is_some() => {
+                text.model_config_edit_provider()
+            }
             ConfigState::ProviderForm(_) => text.model_config_new_provider(),
             ConfigState::ModelList { .. } => text.model_config_models_title(),
             ConfigState::ModelEditor(_) => text.model_config_edit_model(),
@@ -116,6 +116,7 @@ impl ConfigUi {
     }
 
     pub(crate) async fn refresh_providers(&mut self, core: &mut TuiCore) {
+        self.error_message = None;
         match core
             .preferences_model_config_manager()
             .getProviderProfiles()
@@ -224,13 +225,17 @@ impl ConfigUi {
         self.selection_rect = Some(inner);
         frame.render_widget(block, popup);
 
+        let show_auth_guidance = matches!(
+            &self.state,
+            ConfigState::ProviderForm(form) if form.shows_interactive_auth()
+        );
         let areas = Layout::default()
             .direction(Direction::Vertical)
             .constraints([
                 Constraint::Length(1),
                 Constraint::Length(1),
                 Constraint::Min(0),
-                Constraint::Length(3),
+                Constraint::Length(if show_auth_guidance { 4 } else { 3 }),
             ])
             .split(inner);
 
@@ -265,7 +270,7 @@ impl ConfigUi {
             ConfigState::ProviderList => self.render_provider_list(areas[2], frame, text),
             ConfigState::ModelList { .. } => self.render_model_list(areas[2], frame, text),
             ConfigState::ProviderForm(form) => {
-                form.render(areas[2], frame);
+                form.render(areas[2], frame, text);
             }
             ConfigState::ModelEditor(editor) => {
                 editor.render(areas[2], frame, text);
@@ -273,7 +278,12 @@ impl ConfigUi {
         }
 
         // Footer help / status
-        let footer = if let Some(msg) = &self.status_message {
+        let mut footer = if let Some(error) = &self.error_message {
+            ratatui::text::Text::from(Span::styled(
+                text.config_error(error),
+                Style::default().fg(theme::ERROR),
+            ))
+        } else if let Some(msg) = &self.status_message {
             ratatui::text::Text::from(Span::styled(
                 msg.clone(),
                 Style::default().fg(theme::TEXT_SUBTLE),
@@ -281,6 +291,12 @@ impl ConfigUi {
         } else {
             self.footer_text(text)
         };
+        if show_auth_guidance {
+            footer.lines.push(Line::from(Span::styled(
+                text.config_auth_flutter(),
+                Style::default().fg(theme::TEXT_SUBTLE),
+            )));
+        }
         frame.render_widget(
             Paragraph::new(footer).wrap(ratatui::widgets::Wrap { trim: false }),
             areas[3],
@@ -301,11 +317,17 @@ impl ConfigUi {
             .iter()
             .map(|&i| {
                 let p = &self.providers[i];
+                let authMethod = p
+                    .authMethodId
+                    .as_deref()
+                    .map(|method| format!("  auth:{method}"))
+                    .unwrap_or_default();
                 ListItem::new(vec![
                     Line::from(vec![
                         Span::styled(&p.name, Style::default().add_modifier(Modifier::BOLD)),
                         Span::raw("  "),
                         Span::styled(&p.providerTypeId, Style::default().fg(theme::ACCENT)),
+                        Span::styled(authMethod, Style::default().fg(theme::TEXT_SUBTLE)),
                     ]),
                     Line::from(vec![
                         Span::styled(&p.endpoint, Style::default().fg(theme::TEXT_SUBTLE)),
@@ -469,38 +491,37 @@ impl ConfigUi {
                 ))]
             }
             ConfigState::ProviderForm(form) => {
-                if form.show_type_selector {
-                    vec![Line::from(Span::styled(
-                        text.config_type_selector_footer(),
-                        Style::default().fg(theme::TEXT_SUBTLE),
-                    ))]
-                } else if form.editing_field {
-                    vec![Line::from(Span::styled(
-                        text.config_form_editing_footer(),
-                        Style::default().fg(theme::TEXT_SUBTLE),
-                    ))]
-                } else if form.advanced {
-                    vec![
-                        Line::from(Span::styled(
-                            text.config_form_nav_footer(),
-                            Style::default().fg(theme::TEXT_SUBTLE),
-                        )),
-                        Line::from(Span::styled(
-                            text.config_form_advanced_footer(),
-                            Style::default().fg(theme::TEXT_SUBTLE),
-                        )),
-                    ]
-                } else {
-                    vec![
-                        Line::from(Span::styled(
-                            text.config_form_nav_footer(),
-                            Style::default().fg(theme::TEXT_SUBTLE),
-                        )),
-                        Line::from(Span::styled(
-                            text.config_form_simple_footer(),
-                            Style::default().fg(theme::TEXT_SUBTLE),
-                        )),
-                    ]
+                let style = Style::default().fg(theme::TEXT_SUBTLE);
+                match form.selector {
+                    Some(ProviderSelector::Type) => {
+                        vec![Line::from(Span::styled(
+                            text.config_type_selector_footer(),
+                            style,
+                        ))]
+                    }
+                    Some(ProviderSelector::AuthMethod) => {
+                        vec![Line::from(Span::styled(
+                            text.config_auth_selector_footer(),
+                            style,
+                        ))]
+                    }
+                    None if form.editing_field => {
+                        vec![Line::from(Span::styled(
+                            text.config_form_editing_footer(),
+                            style,
+                        ))]
+                    }
+                    None => {
+                        let actions = if form.advanced {
+                            text.config_form_advanced_footer()
+                        } else {
+                            text.config_form_simple_footer()
+                        };
+                        vec![
+                            Line::from(Span::styled(text.config_form_nav_footer(), style)),
+                            Line::from(Span::styled(actions, style)),
+                        ]
+                    }
                 }
             }
             ConfigState::ModelEditor(editor) => match editor.level {
@@ -717,19 +738,7 @@ impl ConfigUi {
                 self.update_filter();
             }
             ConfigState::ProviderForm(form) => {
-                if form.show_type_selector {
-                    form.type_selector_filter.push_str(&text);
-                    form.update_type_filter();
-                } else if form.editing_field {
-                    if let Some(field) = form.fields.get_mut(form.focus_index) {
-                        let mut cursor = field.cursor;
-                        while cursor > 0 && !field.value.is_char_boundary(cursor) {
-                            cursor -= 1;
-                        }
-                        field.value.insert_str(cursor, &text);
-                        field.cursor = cursor + text.len();
-                    }
-                }
+                form.insert_text(&text);
             }
             ConfigState::ModelEditor(editor) => {
                 if !editor.editing_field {
@@ -761,6 +770,7 @@ impl ConfigUi {
     ) -> Result<bool, String> {
         use crossterm::event::KeyCode as KC;
 
+        self.error_message = None;
         match (&mut self.state, key.code) {
             // Modal overlays must win over the state-specific arms below, otherwise the
             // underlying list/form keeps consuming keys while the overlay is visible.
@@ -908,7 +918,13 @@ impl ConfigUi {
                 }
             }
             (ConfigState::ProviderList, KC::Char('n')) => {
-                self.state = ConfigState::ProviderForm(provider_edit::FormState::new_create());
+                self.status_message = None;
+                match core.application().getProviderCatalogEntries().await {
+                    Ok(catalog) => {
+                        self.state = ConfigState::ProviderForm(FormState::new_create(catalog));
+                    }
+                    Err(error) => self.error_message = Some(error.to_string()),
+                }
             }
             (ConfigState::ProviderList, KC::Enter) => {
                 if let Some(provider) = self.selected_provider().cloned() {
@@ -925,8 +941,14 @@ impl ConfigUi {
             }
             (ConfigState::ProviderList, KC::Char('e')) => {
                 if let Some(provider) = self.selected_provider().cloned() {
-                    self.state =
-                        ConfigState::ProviderForm(provider_edit::FormState::new_edit(&provider));
+                    self.status_message = None;
+                    match core.application().getProviderCatalogEntries().await {
+                        Ok(catalog) => {
+                            self.state =
+                                ConfigState::ProviderForm(FormState::new_edit(&provider, catalog));
+                        }
+                        Err(error) => self.error_message = Some(error.to_string()),
+                    }
                 }
             }
             (ConfigState::ProviderList, KC::Char('d')) => {
@@ -1066,8 +1088,8 @@ impl ConfigUi {
                     _ => return Ok(false),
                 };
                 match core
-                    .preferences_model_config_manager()
-                    .syncProviderModels(&pid)
+                    .application()
+                    .syncProviderModels(pid.clone())
                     .await
                 {
                     Ok(result) => {
@@ -1108,8 +1130,8 @@ impl ConfigUi {
                     })
                     .unwrap_or_default();
                 match core
-                    .preferences_model_config_manager()
-                    .getAvailableProviderModels(&pid)
+                    .application()
+                    .getAvailableProviderModels(pid.clone())
                     .await
                 {
                     Ok(available) => {
@@ -1156,120 +1178,63 @@ impl ConfigUi {
 
             // Provider form
             (ConfigState::ProviderForm(form), KC::Esc) => {
-                if form.show_type_selector {
-                    form.show_type_selector = false;
+                if form.selector.is_some() {
+                    form.selector = None;
                 } else if form.editing_field {
                     form.editing_field = false;
                 } else {
                     self.state = ConfigState::ProviderList;
-                    self.status_message = None;
                 }
+                self.status_message = None;
             }
-            (ConfigState::ProviderForm(form), KC::Up) => {
-                if form.show_type_selector {
-                    if form.type_selector_index > 0 {
-                        form.type_selector_index -= 1;
-                    }
-                } else if !form.editing_field && form.focus_index > 0 {
-                    form.focus_index -= 1;
-                }
+            (ConfigState::ProviderForm(form), KC::Up | KC::Down) => {
+                form.move_focus(if key.code == KC::Up { -1 } else { 1 });
+                self.status_message = None;
             }
-            (ConfigState::ProviderForm(form), KC::Down) => {
-                if form.show_type_selector {
-                    if form.type_selector_index + 1 < form.type_selector_filtered.len() {
-                        form.type_selector_index += 1;
+            (ConfigState::ProviderForm(form), KC::Char('j'))
+                if key.modifiers.contains(KeyModifiers::CONTROL)
+                    && form.selector.is_none()
+                    && !form.editing_field =>
+            {
+                form.toggle_advanced();
+                self.status_message = None;
+            }
+            (ConfigState::ProviderForm(form), code)
+                if (code == KC::Enter && form.editing_field)
+                    || (code == KC::Char('s')
+                        && key.modifiers.contains(KeyModifiers::CONTROL)
+                        && form.selector.is_none()) =>
+            {
+                form.editing_field = false;
+                self.status_message = None;
+                let was_editing = form.editing_provider_id.is_some();
+                match Self::save_provider_form(core, form).await {
+                    Ok(provider) => {
+                        form.load_profile(&provider);
+                        self.status_message = Some(if was_editing {
+                            text.config_provider_updated().to_string()
+                        } else {
+                            text.config_provider_created(&provider.id)
+                        });
+                        self.refresh_providers(core).await;
                     }
-                } else if !form.editing_field {
-                    let visible = if form.advanced { form.fields.len() } else { 4 };
-                    if form.focus_index + 1 < visible {
-                        form.focus_index += 1;
-                    }
+                    Err(error) => self.error_message = Some(error),
                 }
             }
             (ConfigState::ProviderForm(form), KC::Enter) => {
-                if form.show_type_selector {
-                    form.confirm_type_selection();
-                } else if form.focus_index == 1 {
-                    form.open_type_selector();
-                } else if form.editing_field {
-                    form.editing_field = false;
-                    let msg = Self::save_provider_form(core, form, text).await;
-                    if let Some(m) = msg {
-                        self.status_message = Some(m);
-                    }
-                    self.refresh_providers(core).await;
-                } else {
-                    form.editing_field = true;
-                }
+                form.activate_field();
+                self.status_message = None;
             }
             (ConfigState::ProviderForm(form), KC::Char(c))
-                if key.modifiers.is_empty()
-                    || key.modifiers == crossterm::event::KeyModifiers::SHIFT =>
+                if key.modifiers.is_empty() || key.modifiers == KeyModifiers::SHIFT =>
             {
-                if form.show_type_selector {
-                    form.type_selector_filter.push(c);
-                    form.update_type_filter();
-                } else if form.editing_field {
-                    if let Some(field) = form.fields.get_mut(form.focus_index) {
-                        field.value.insert(field.cursor, c);
-                        field.cursor += 1;
-                    }
-                }
+                let mut encoded = [0; 4];
+                form.insert_text(c.encode_utf8(&mut encoded));
             }
-            (ConfigState::ProviderForm(form), KC::Backspace) => {
-                if form.show_type_selector {
-                    form.type_selector_filter.pop();
-                    form.update_type_filter();
-                } else if form.editing_field {
-                    if let Some(field) = form.fields.get_mut(form.focus_index) {
-                        if field.cursor > 0 {
-                            field.value.remove(field.cursor - 1);
-                            field.cursor -= 1;
-                        }
-                    }
-                }
-            }
-            (ConfigState::ProviderForm(form), KC::Delete) => {
-                if form.editing_field {
-                    if let Some(field) = form.fields.get_mut(form.focus_index) {
-                        if field.cursor < field.value.len() {
-                            field.value.remove(field.cursor);
-                        }
-                    }
-                }
-            }
-            (ConfigState::ProviderForm(form), KC::Left) => {
-                if form.editing_field {
-                    if let Some(field) = form.fields.get_mut(form.focus_index) {
-                        if field.cursor > 0 {
-                            field.cursor -= 1;
-                        }
-                    }
-                }
-            }
-            (ConfigState::ProviderForm(form), KC::Right) => {
-                if form.editing_field {
-                    if let Some(field) = form.fields.get_mut(form.focus_index) {
-                        if field.cursor < field.value.len() {
-                            field.cursor += 1;
-                        }
-                    }
-                }
-            }
-            (ConfigState::ProviderForm(form), KC::Home) => {
-                if form.editing_field {
-                    if let Some(field) = form.fields.get_mut(form.focus_index) {
-                        field.cursor = 0;
-                    }
-                }
-            }
-            (ConfigState::ProviderForm(form), KC::End) => {
-                if form.editing_field {
-                    if let Some(field) = form.fields.get_mut(form.focus_index) {
-                        field.cursor = field.value.len();
-                    }
-                }
-            }
+            (
+                ConfigState::ProviderForm(form),
+                code @ (KC::Backspace | KC::Delete | KC::Left | KC::Right | KC::Home | KC::End),
+            ) => form.edit_text(code),
 
             // Model editor — Main level
             (ConfigState::ModelEditor(editor), KC::Esc) => {
@@ -1491,94 +1456,25 @@ impl ConfigUi {
 
     async fn save_provider_form(
         core: &mut TuiCore,
-        form: &provider_edit::FormState,
-        text: super::i18n::TuiText,
-    ) -> Option<String> {
-        let name = form.fields[0].value.clone();
-        let provider_type_id = form.fields[1].value.clone();
-        let endpoint = form.fields[2].value.clone();
-        let api_key = form.fields[3].value.clone();
-        let custom_headers = form
-            .fields
-            .get(4)
-            .map(|f| f.value.clone())
-            .unwrap_or_else(|| "{}".to_string());
-        let req_limit = form
-            .fields
-            .get(5)
-            .and_then(|f| f.value.parse().ok())
-            .unwrap_or(0);
-        let max_concurrent = form
-            .fields
-            .get(6)
-            .and_then(|f| f.value.parse().ok())
-            .unwrap_or(0);
-
-        match &form.editing_provider_id {
-            None => {
-                match core
-                    .preferences_model_config_manager()
-                    .createProvider(name.clone(), provider_type_id.clone(), endpoint.clone())
-                    .await
-                {
-                    Ok(provider_id) => {
-                        if !api_key.is_empty()
-                            || !custom_headers.is_empty()
-                            || req_limit > 0
-                            || max_concurrent > 0
-                        {
-                            if let Ok(profile) = core
-                                .preferences_model_config_manager()
-                                .getProviderProfile(&provider_id)
-                                .await
-                            {
-                                let _ = core
-                                    .preferences_model_config_manager()
-                                    .updateProviderProfile(
-                                        operit_model::ModelConfigData::ProviderProfile {
-                                            apiKey: api_key,
-                                            customHeaders: custom_headers,
-                                            requestLimitPerMinute: req_limit,
-                                            maxConcurrentRequests: max_concurrent,
-                                            ..profile
-                                        },
-                                    )
-                                    .await;
-                            }
-                        }
-                        Some(text.config_provider_created(&provider_id))
-                    }
-                    Err(e) => Some(text.config_error(&e.to_string())),
-                }
-            }
-            Some(pid) => {
-                if let Ok(profile) = core
-                    .preferences_model_config_manager()
-                    .getProviderProfile(pid)
-                    .await
-                {
-                    let updated = operit_model::ModelConfigData::ProviderProfile {
-                        name,
-                        providerTypeId: provider_type_id,
-                        endpoint,
-                        apiKey: api_key,
-                        customHeaders: custom_headers,
-                        requestLimitPerMinute: req_limit,
-                        maxConcurrentRequests: max_concurrent,
-                        ..profile
-                    };
-                    match core
-                        .preferences_model_config_manager()
-                        .updateProviderProfile(updated)
-                        .await
-                    {
-                        Ok(_) => Some(text.config_provider_updated().to_string()),
-                        Err(e) => Some(text.config_error(&e.to_string())),
-                    }
-                } else {
-                    None
-                }
-            }
+        form: &FormState,
+    ) -> Result<ProviderProfile, String> {
+        if let Some(id) = &form.editing_provider_id {
+            let mut manager = core.preferences_model_config_manager();
+            let profile = manager
+                .getProviderProfile(id)
+                .await
+                .map_err(|error| error.to_string())?;
+            let draft = form.draft_profile(Some(profile))?;
+            manager
+                .updateProviderProfile(draft)
+                .await
+                .map_err(|error| error.to_string())
+        } else {
+            let draft = form.draft_profile(None)?;
+            core.application()
+                .createProviderProfile(draft)
+                .await
+                .map_err(|error| error.to_string())
         }
     }
 }

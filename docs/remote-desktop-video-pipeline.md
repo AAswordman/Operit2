@@ -261,3 +261,21 @@ set from the native spike and device class; none have been measured yet.
 Native device smoke tests establish codec interoperability, actual hardware
 codec identities and real Surface output. They do not establish full-app routing,
 Flutter texture lifecycle or the sustained latency/power acceptance above.
+
+## Local viewport gestures
+
+The viewer handles local canvas motion independently of decoded video frames.
+Direct touch uses one finger to pan the canvas; trackpad mode uses one finger to
+move the remote cursor. In both modes, parallel two-finger movement scrolls the
+remote target through the existing input stream. Separating or converging fingers
+zooms the local canvas. Movement is sampled together at frame cadence before
+classifying the gesture, because individual pointer packets arrive separately.
+Once selected, scroll or pinch ownership remains fixed until the pointer count
+changes. A scroll does not translate the canvas or synthesize a remote button drag.
+
+The fitted video child retains its layout size and repaint boundary. A `Flow`
+paint transform applies local pan and zoom; cursor painting has a repaint listener.
+Gesture motion and elastic return update only these paint listeners and input
+geometry, avoiding viewer builds and repeated video layout. Scroll diagnostics
+use the same log rate limit as pointer motion. These changes remove work from the
+gesture path; actual 60/120 Hz presentation still requires device frame timings.

@@ -11,7 +11,7 @@ use std::sync::{Arc, Mutex, OnceLock, Weak, atomic::{AtomicBool, Ordering}};
 use std::collections::{HashMap, VecDeque};
 use operit_util::stream::Stream::{CollectFuture, Stream};
 
-/// Identifies a native window; an absent window ID denotes the complete desktop.
+/// Identifies a native window or display:<native display ID>; absence denotes the primary screen.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct RuntimeDeviceSurface {
     pub windowId: Option<String>,
@@ -446,13 +446,18 @@ impl RuntimeDeviceSurfaceService {
         async move {
             service
                 .execute(|host| {
+                    let displays = host.list_displays().map_err(|e| e.message)?;
                     let windows = host.list_windows().map_err(|e| e.message)?;
-                    let mut result = vec![RuntimeDeviceSurface {
-                        windowId: None,
-                        title: "Desktop".into(),
+                    let mut displays = displays;
+                    displays.sort_by_key(|display| !display.is_primary);
+                    let mut result: Vec<_> = displays.into_iter().enumerate().map(|(index, display)| RuntimeDeviceSurface {
+                        windowId: if display.is_primary { None } else { Some(format!("display:{}", display.display_id)) },
+                        title: format!("{} · {} ({} × {})",
+                            if display.is_primary { "主屏幕".to_string() } else { format!("屏幕 {}", index + 1) },
+                            display.title, display.width, display.height),
                         packageName: String::new(),
                         active: false,
-                    }];
+                    }).collect();
                     result.extend(windows.into_iter().map(|w| RuntimeDeviceSurface {
                         windowId: Some(w.window_id),
                         title: w.title,

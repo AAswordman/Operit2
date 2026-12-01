@@ -3,6 +3,7 @@ import 'dart:async';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/scheduler.dart';
 import 'package:flutter/services.dart';
 import 'package:operit2/core/device/DeviceSurfaceController.dart';
 import 'package:operit2/core/host/AppToastController.dart';
@@ -153,8 +154,11 @@ class _WorkspaceDeviceSurfaceContentState
   }
 }
 
+enum _TwoFingerGesture { pending, scroll, pinch }
+
 enum _DeviceSurfaceAction {
   control,
+  screen,
   lockWindow,
   desktop,
   trackpad,
@@ -200,9 +204,17 @@ class _DeviceSurfaceViewerState extends State<_DeviceSurfaceViewer>
       _gestureOrigin = Offset.zero,
       _cursor = Offset.zero;
   DeviceSurfaceGeometry? _geometry;
+  final ValueNotifier<int> _viewChanges = ValueNotifier(0);
+  _TwoFingerGesture _twoFingerGesture = _TwoFingerGesture.pending;
+  Offset _scrollPosition = Offset.zero;
+  double _gestureScale = 1;
+  int _gesturePointers = 0;
+  ScaleUpdateDetails? _pendingScale;
+  bool _scaleFrameScheduled = false;
   final Map<int, int> _buttons = {};
   final Set<PhysicalKeyboardKey> _imeKeys = {};
   final Map<int, Offset> _touches = {};
+  final Map<int, Offset> _gestureTouches = {};
   Offset _touchAnchor = Offset.zero;
   Offset? _touchOrigin;
   Offset? _heldOrigin;
@@ -239,10 +251,9 @@ class _DeviceSurfaceViewerState extends State<_DeviceSurfaceViewer>
   /// Returns an undersized picture smoothly to its minimum viewing scale.
   void _springTick() {
     final progress = Curves.easeOutCubic.transform(_spring.value);
-    setState(() {
-      _zoom = _springZoom + (1 - _springZoom) * progress;
-      _pan = Offset.lerp(_springPan, _springTargetPan, progress)!;
-    });
+    _zoom = _springZoom + (1 - _springZoom) * progress;
+    _pan = Offset.lerp(_springPan, _springTargetPan, progress)!;
+    _updateView();
   }
 
   /// Releases physical modifiers before keyboard focus moves back to local application UI.
@@ -308,11 +319,9 @@ class _DeviceSurfaceViewerState extends State<_DeviceSurfaceViewer>
     final point = _geometry?.toSource(local, clamp: clamp);
     if (point == null) return;
     if (phase == 'down') _keyboard.reset();
-    if (_trackpad && _cursor != point) {
-      setState(() => _cursor = point);
-    } else {
-      _cursor = point;
-    }
+    final changed = _cursor != point;
+    _cursor = point;
+    if (_trackpad && changed) _viewChanges.value++;
     controller.send({
       'type': 'pointer',
       'x': point.dx,
@@ -326,14 +335,13 @@ class _DeviceSurfaceViewerState extends State<_DeviceSurfaceViewer>
   void _moveCursor(Offset delta) {
     final geometry = _geometry;
     if (geometry == null || !controller.controlling) return;
-    setState(() {
-      _cursor = Offset(
-        (_cursor.dx + delta.dx * geometry.source.width / geometry.rect.width)
-            .clamp(0, geometry.source.width - 1),
-        (_cursor.dy + delta.dy * geometry.source.height / geometry.rect.height)
-            .clamp(0, geometry.source.height - 1),
-      );
-    });
+    _cursor = Offset(
+      (_cursor.dx + delta.dx * geometry.source.width / geometry.rect.width)
+          .clamp(0, geometry.source.width - 1),
+      (_cursor.dy + delta.dy * geometry.source.height / geometry.rect.height)
+          .clamp(0, geometry.source.height - 1),
+    );
+    _viewChanges.value++;
     controller.send({
       'type': 'pointer',
       'x': _cursor.dx,
@@ -349,6 +357,9 @@ class _DeviceSurfaceViewerState extends State<_DeviceSurfaceViewer>
       _spring.stop();
       final firstTouch = _touches.isEmpty;
       _touches[event.pointer] = event.localPosition;
+      _gestureTouches
+        ..clear()
+        ..addAll(_touches);
       _touchAnchor =
           _touches.values.reduce((a, b) => a + b) / _touches.length.toDouble();
       _touchOrigin = firstTouch ? event.localPosition : null;
@@ -373,6 +384,9 @@ class _DeviceSurfaceViewerState extends State<_DeviceSurfaceViewer>
   /// Clears touch tracking and releases mouse buttons even outside the picture.
   void _pointerUp(PointerUpEvent event) {
     _touches.remove(event.pointer);
+    _gestureTouches
+      ..clear()
+      ..addAll(_touches);
     if (_touches.isEmpty) {
       scheduleMicrotask(_returnToMinimum);
     } else {
@@ -466,53 +480,134 @@ class _DeviceSurfaceViewerState extends State<_DeviceSurfaceViewer>
     });
   }
 
-  /// Anchors a viewport gesture at the actual finger position.
-  void _scaleStart(ScaleStartDetails details) {
-    _gestureZoom = _zoom;
-    _gesturePan = _pan;
-    _gestureOrigin = _touchAnchor;
+  /// Updates input geometry and paint listeners without rebuilding or laying out the viewer.
+  void _updateView() {
+    final previous = _geometry;
+    if (previous != null) {
+      _geometry = DeviceSurfaceGeometry(
+        viewport: previous.viewport,
+        source: previous.source,
+        zoom: _zoom,
+        pan: _pan,
+      );
+    }
+    _viewChanges.value++;
   }
 
-  /// Pans with one finger and keeps the source pixel under the pinch centroid fixed.
+  /// Rebases whenever fingers enter or leave so neither the canvas nor cursor jumps.
+  void _beginGesture(Offset focalPoint, int pointers, double scale) {
+    _gestureZoom = _zoom;
+    _gesturePan = _pan;
+    _gestureOrigin = focalPoint;
+    _scrollPosition = focalPoint;
+    _gestureScale = scale;
+    _gesturePointers = pointers;
+    _twoFingerGesture = _TwoFingerGesture.pending;
+  }
+
+  /// Anchors the gesture before the first movement is claimed by a recognizer.
+  void _scaleStart(ScaleStartDetails details) {
+    _beginGesture(_touchAnchor, details.pointerCount, 1);
+  }
+
+  /// Locks parallel fingers to remote scrolling and separating fingers to local zoom.
   void _scaleUpdate(ScaleUpdateDetails details) {
-    if (details.pointerCount >= 2) {
-      if (_trackpad &&
-          (details.scale - 1).abs() < 0.08 &&
-          controller.controlling) {
-        controller.send({
-          'type': 'scroll',
-          'x': _cursor.dx,
-          'y': _cursor.dy,
-          'dx': -details.focalPointDelta.dx,
-          'dy': -details.focalPointDelta.dy,
-        });
-      } else {
-        final geometry = _geometry;
-        if (geometry == null) return;
-        setState(() {
-          final startingZoom = _gestureZoom < 1
-              ? 1 - (1 - _gestureZoom) / .3
-              : _gestureZoom;
-          final requested = startingZoom * details.scale;
-          _zoom = requested < 1
-              ? 1 - (1 - requested).clamp(0, 1) * .3
-              : requested.clamp(1, 5);
-          final center = geometry.viewport.center(Offset.zero);
-          _pan =
-              details.localFocalPoint -
-              center -
-              (_gestureOrigin - center - _gesturePan) * (_zoom / _gestureZoom);
-        });
-      }
-    } else if (!_trackpad) {
-      setState(() {
-        _pan = _gesturePan + details.localFocalPoint - _gestureOrigin;
-      });
+    if (details.pointerCount < 2) {
+      _pendingScale = null;
+      _applyScaleUpdate(details);
+      return;
     }
+    // Judge simultaneous finger movement together, independent of packet arrival order.
+    _pendingScale = details;
+    if (_scaleFrameScheduled) return;
+    _scaleFrameScheduled = true;
+    SchedulerBinding.instance.scheduleFrameCallback((_) {
+      _scaleFrameScheduled = false;
+      final pending = _pendingScale;
+      _pendingScale = null;
+      if (mounted && _touches.length >= 2 && pending != null) {
+        _applyScaleUpdate(pending);
+      }
+    });
+  }
+
+  /// Applies one coherent sample after the frame has received both finger positions.
+  void _applyScaleUpdate(ScaleUpdateDetails details) {
+    if (details.pointerCount != _gesturePointers) {
+      _beginGesture(
+        details.localFocalPoint,
+        details.pointerCount,
+        details.scale,
+      );
+      return;
+    }
+    if (details.pointerCount < 2) {
+      if (!_trackpad) {
+        _pan = _gesturePan + details.localFocalPoint - _gestureOrigin;
+        _updateView();
+      }
+      return;
+    }
+    final scale = details.scale / _gestureScale;
+    if (_twoFingerGesture == _TwoFingerGesture.pending) {
+      // Compare both fingers after their separately delivered packets are combined.
+      final movement = [
+        for (final entry in _gestureTouches.entries)
+          if (_touches[entry.key] case final Offset position)
+            position - entry.value,
+      ];
+      if (movement.length != 2) return;
+      final bothMoving = movement.every((delta) => delta.distance >= 3);
+      final parallel =
+          bothMoving &&
+          (movement[0].dx * movement[1].dx + movement[0].dy * movement[1].dy) /
+                  (movement[0].distance * movement[1].distance) >
+              .7;
+      if (parallel &&
+          (details.localFocalPoint - _gestureOrigin).distance >= kTouchSlop) {
+        _twoFingerGesture = _TwoFingerGesture.scroll;
+      } else if (!parallel && (scale - 1).abs() >= .08) {
+        _twoFingerGesture = _TwoFingerGesture.pinch;
+      } else {
+        return;
+      }
+    }
+    if (_twoFingerGesture == _TwoFingerGesture.scroll) {
+      final delta = details.localFocalPoint - _scrollPosition;
+      _scrollPosition = details.localFocalPoint;
+      final point = _trackpad ? _cursor : _geometry?.toSource(_gestureOrigin);
+      if (!controller.controlling || point == null || delta == Offset.zero) {
+        return;
+      }
+      controller.send({
+        'type': 'scroll',
+        'x': point.dx,
+        'y': point.dy,
+        'dx': -delta.dx,
+        'dy': -delta.dy,
+      });
+      return;
+    }
+    final geometry = _geometry;
+    if (geometry == null) return;
+    final startingZoom = _gestureZoom < 1
+        ? 1 - (1 - _gestureZoom) / .3
+        : _gestureZoom;
+    final requested = startingZoom * scale;
+    _zoom = requested < 1
+        ? 1 - (1 - requested).clamp(0, 1) * .3
+        : requested.clamp(1, 5);
+    final center = geometry.viewport.center(Offset.zero);
+    _pan =
+        _gestureOrigin -
+        center -
+        (_gestureOrigin - center - _gesturePan) * (_zoom / _gestureZoom);
+    _updateView();
   }
 
   /// Releases remote input and springs back after the last finger leaves the picture.
   void _scaleEnd(ScaleEndDetails details) {
+    _pendingScale = null;
     _endTouchDrag();
   }
 
@@ -573,7 +668,7 @@ class _DeviceSurfaceViewerState extends State<_DeviceSurfaceViewer>
         'x': _cursor.dx,
         'y': _cursor.dy,
       });
-      setState(() {});
+      _viewChanges.value++;
     } else {
       _pointer(details.localPosition, 'move', 0, clamp: true);
     }
@@ -671,6 +766,18 @@ class _DeviceSurfaceViewerState extends State<_DeviceSurfaceViewer>
     controller.applyVideoSettings(previousWidth: previousWidth);
   }
 
+  /// Switches video and input together to one attached screen on the same owner.
+  Future<void> _selectScreen() async {
+    final target = await showWorkspaceDeviceScreenPicker(
+      context,
+      nodeId: controller.nodeId,
+      windowId: controller.windowId,
+    );
+    if (target != null && mounted) {
+      await _switchTarget(target.windowId, target.title);
+    }
+  }
+
   /// Pins video and input to a window on this artifact's existing owner.
   Future<void> _lockWindow() async {
     final target = await showWorkspaceDeviceWindowPicker(
@@ -687,6 +794,9 @@ class _DeviceSurfaceViewerState extends State<_DeviceSurfaceViewer>
   Future<void> _switchTarget(String? windowId, String title) async {
     if (controller.windowId == windowId) return;
     _keyboard.close();
+    _pendingScale = null;
+    _touches.clear();
+    _gestureTouches.clear();
     _geometry = null;
     _buttons.clear();
     _touchDown = false;
@@ -700,10 +810,9 @@ class _DeviceSurfaceViewerState extends State<_DeviceSurfaceViewer>
   /// Restores the full fitted picture after a local zoom or target change.
   void _resetZoom() {
     _spring.stop();
-    setState(() {
-      _zoom = 1;
-      _pan = Offset.zero;
-    });
+    _zoom = 1;
+    _pan = Offset.zero;
+    _updateView();
   }
 
   /// Keeps repeated navigation and modifier shortcuts within thumb reach.
@@ -838,10 +947,12 @@ class _DeviceSurfaceViewerState extends State<_DeviceSurfaceViewer>
         } else {
           controller.startControl();
         }
+      case _DeviceSurfaceAction.screen:
+        await _selectScreen();
       case _DeviceSurfaceAction.lockWindow:
         await _lockWindow();
       case _DeviceSurfaceAction.desktop:
-        await _switchTarget(null, '全屏幕');
+        await _switchTarget(null, '主屏幕');
       case _DeviceSurfaceAction.trackpad:
         controller.releaseInput();
         _touchDown = false;
@@ -989,14 +1100,23 @@ class _DeviceSurfaceViewerState extends State<_DeviceSurfaceViewer>
       onSelected: _selectAction,
       position: PopupMenuPosition.over,
       itemBuilder: (_) => [
+        const PopupMenuItem(
+          value: _DeviceSurfaceAction.screen,
+          child: Text('切换屏幕'),
+        ),
         PopupMenuItem(
           value: _DeviceSurfaceAction.lockWindow,
-          child: Text(controller.windowId == null ? '锁定窗口' : '更换锁定窗口'),
+          child: Text(
+            controller.windowId == null ||
+                    controller.windowId!.startsWith('display:')
+                ? '锁定窗口'
+                : '更换锁定窗口',
+          ),
         ),
         if (controller.windowId != null)
           const PopupMenuItem(
             value: _DeviceSurfaceAction.desktop,
-            child: Text('返回全屏幕'),
+            child: Text('返回主屏幕'),
           ),
         if (widget.onOpenPage != null)
           const PopupMenuItem(
@@ -1126,17 +1246,29 @@ class _DeviceSurfaceViewerState extends State<_DeviceSurfaceViewer>
                         const Positioned.fill(
                           child: ColoredBox(color: Color(0xff121212)),
                         ),
-                        Positioned.fromRect(
-                          rect: geometry.rect,
-                          child: presenter.buildView(),
+                        Positioned.fill(
+                          child: Flow(
+                            delegate: _DeviceViewportFlow(
+                              changes: _viewChanges,
+                              geometry: () => _geometry,
+                              fittedSize: DeviceSurfaceGeometry(
+                                viewport: geometry.viewport,
+                                source: geometry.source,
+                              ).rect.size,
+                            ),
+                            children: [
+                              RepaintBoundary(child: presenter.buildView()),
+                            ],
+                          ),
                         ),
                         Positioned.fill(
                           child: IgnorePointer(
                             child: CustomPaint(
                               key: const ValueKey('device-pointer-overlay'),
                               painter: _DeviceFramePainter(
-                                geometry,
-                                _trackpad ? _cursor : null,
+                                changes: _viewChanges,
+                                geometry: () => _geometry,
+                                cursor: () => _trackpad ? _cursor : null,
                               ),
                             ),
                           ),
@@ -1160,30 +1292,85 @@ class _DeviceSurfaceViewerState extends State<_DeviceSurfaceViewer>
     controller.releaseInput();
     _keyboard.dispose();
     _spring.dispose();
+    _viewChanges.dispose();
     _focus.dispose();
     super.dispose();
   }
 }
 
+/// Keeps the texture's layout fixed while composing viewport motion at display refresh cadence.
+class _DeviceViewportFlow extends FlowDelegate {
+  /// Listens only for local paint changes, independently of the network and video decoder.
+  _DeviceViewportFlow({
+    required Listenable changes,
+    required this.geometry,
+    required this.fittedSize,
+  }) : super(repaint: changes);
+  final DeviceSurfaceGeometry? Function() geometry;
+  final Size fittedSize;
+
+  /// Allocates the fitted texture once per viewport or source-size change.
+  @override
+  BoxConstraints getConstraintsForChild(int i, BoxConstraints constraints) =>
+      BoxConstraints.tight(fittedSize);
+
+  /// Translates and scales the retained child layer without repeating video layout or builds.
+  @override
+  void paintChildren(FlowPaintingContext context) {
+    final current = geometry();
+    if (current == null) return;
+    final rect = current.rect;
+    context.paintChild(
+      0,
+      transform: Matrix4.identity()
+        ..translateByDouble(rect.left, rect.top, 0, 1)
+        ..scaleByDouble(
+          rect.width / fittedSize.width,
+          rect.height / fittedSize.height,
+          1,
+          1,
+        ),
+    );
+  }
+
+  /// Recomputes fitted constraints only when the viewport or source aspect ratio changes.
+  @override
+  bool shouldRelayout(covariant _DeviceViewportFlow oldDelegate) =>
+      oldDelegate.fittedSize != fittedSize;
+
+  /// Refreshes the transform when the controller replaces presentation or geometry.
+  @override
+  bool shouldRepaint(covariant _DeviceViewportFlow oldDelegate) => true;
+}
+
 class _DeviceFramePainter extends CustomPainter {
-  /// Overlays only the local trackpad cursor on the native video texture.
-  const _DeviceFramePainter(this.geometry, this.cursor);
-  final DeviceSurfaceGeometry geometry;
-  final Offset? cursor;
+  /// Repaints the cursor independently of video layout and viewing controls.
+  _DeviceFramePainter({
+    required Listenable changes,
+    required DeviceSurfaceGeometry? Function() geometry,
+    required Offset? Function() cursor,
+  }) : _geometry = geometry,
+       _cursor = cursor,
+       super(repaint: changes);
+  final DeviceSurfaceGeometry? Function() _geometry;
+  final Offset? Function() _cursor;
+
+  /// Exposes the current cursor without retaining an obsolete gesture snapshot.
+  Offset? get cursor => _cursor();
 
   /// Paints source pixels in exactly the rectangle used for input coordinate conversion.
   @override
   void paint(Canvas canvas, Size size) {
-    if (cursor != null) {
-      final point = geometry.toViewer(cursor!);
+    final source = cursor;
+    final geometry = _geometry();
+    if (source != null && geometry != null) {
+      final point = geometry.toViewer(source);
       canvas.drawCircle(point, 8, Paint()..color = Colors.black54);
       canvas.drawCircle(point, 4, Paint()..color = Colors.white);
     }
   }
 
-  /// Repaints only for a new decoded frame, viewport transform or cursor position.
+  /// Refreshes visibility when the viewing mode or presentation changes.
   @override
-  bool shouldRepaint(covariant _DeviceFramePainter oldDelegate) =>
-      oldDelegate.geometry.rect != geometry.rect ||
-      oldDelegate.cursor != cursor;
+  bool shouldRepaint(covariant _DeviceFramePainter oldDelegate) => true;
 }

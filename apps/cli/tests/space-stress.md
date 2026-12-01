@@ -7,7 +7,7 @@
 在仓库根目录执行：
 
 ```sh
-cargo build --locked --manifest-path apps/cli/Cargo.toml --bin operit2-cli --target-dir apps/cli/target
+cargo build --locked --manifest-path apps/cli/Cargo.toml --bin operit2 --target-dir apps/cli/target
 python3 apps/cli/tests/space_stress_session.py --transport tcp --rounds 3 --operations 30 --stall-seconds 25
 python3 apps/cli/tests/space_stress_session.py --transport mixed --replicas --rounds 3 --operations 30 --stall-seconds 25
 ```

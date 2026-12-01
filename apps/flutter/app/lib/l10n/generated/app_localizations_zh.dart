@@ -63,6 +63,18 @@ class AppLocalizationsZh extends AppLocalizations {
   }
 
   @override
+  String get settingsModelProviderAccounts => '账号';
+
+  @override
+  String get settingsModelProviderAccountsHint => '每个账号一把 Key，请求在启用的账号间轮换使用。';
+
+  @override
+  String get settingsModelPoolStopUsing => '停用这个 Key';
+
+  @override
+  String get settingsModelPoolUseToo => '也使用这个 Key';
+
+  @override
   String terminalBuiltinMacSandbox(String interpreter) {
     return 'macOS 沙箱 $interpreter 终端';
   }
@@ -124,7 +136,49 @@ class AppLocalizationsZh extends AppLocalizations {
 
   @override
   String get terminalProfileDeleteDescription =>
-      '删除后不能再用此配置新建终端。已经运行的会话会继续保留。默认配置需要先切换到其他配置才能删除。';
+      '仅删除启动配置，保留 Linux 系统及其中的文件，不会释放系统占用的空间。已经运行的会话会继续保留。默认配置需要先切换到其他配置才能删除。';
+
+  @override
+  String get terminalDistributionStorageTitle => '已安装的 Linux 发行版';
+
+  @override
+  String get terminalDistributionStorageDescription =>
+      '管理当前设备下载的 Linux 系统。删除终端配置后保留的系统也会显示在这里。';
+
+  @override
+  String get terminalDistributionStorageEmpty => '没有已下载的 Linux 系统。';
+
+  @override
+  String get terminalDistributionOrphan => '未关联终端配置的 Linux 系统';
+
+  @override
+  String get terminalDistributionOpenDirectory => '打开系统目录';
+
+  @override
+  String get terminalDistributionUninstall => '卸载并释放空间';
+
+  @override
+  String get terminalDistributionUninstallDescription =>
+      '将永久删除这个 Linux 系统及其中的用户文件，并移除所有关联的终端配置。卸载前请关闭所有终端会话。';
+
+  @override
+  String terminalDistributionLinkedProfiles(String names) {
+    return '关联的终端配置：$names';
+  }
+
+  @override
+  String get terminalDistributionChangeDefault =>
+      '这个系统正在用作默认终端。请先选择其他默认配置，再卸载。';
+
+  @override
+  String get terminalDistributionDownloadCache => '下载缓存';
+
+  @override
+  String get terminalDistributionClearCache => '清理缓存';
+
+  @override
+  String get terminalDistributionClearCacheDescription =>
+      '删除失败或取消后保留的下载文件，已安装的系统不受影响。再次安装时需要重新下载。正在安装时无法清理缓存。';
 
   @override
   String get terminalProfileName => '配置名称';
@@ -1609,19 +1663,9 @@ class AppLocalizationsZh extends AppLocalizations {
   }
 
   @override
-  String get settingsModelApiKeyPool => 'API Key 池';
-
-  @override
-  String get settingsModelApiKeyPoolDescription =>
-      '持续使用健康的 Key；遇到鉴权、额度、限流或临时故障时切换，并跳过冷却中的 Key。';
-
-  @override
   String settingsModelApiKeyPoolCount(int count) {
     return '$count 个 Key';
   }
-
-  @override
-  String get settingsModelApiKeyPoolEmpty => 'Key 池为空，请添加 Key 后再启用。';
 
   @override
   String get settingsModelAddApiKey => '添加 Key';
@@ -1634,9 +1678,6 @@ class AppLocalizationsZh extends AppLocalizations {
 
   @override
   String get settingsModelApiKeyEnabled => '启用这个 Key';
-
-  @override
-  String get settingsModelPoolAddSingle => '添加当前单 Key';
 
   @override
   String get settingsModelPoolPaste => '每行粘贴一个 Key，可批量添加。';
@@ -1670,6 +1711,130 @@ class AppLocalizationsZh extends AppLocalizations {
 
   @override
   String get settingsModelProviderType => '供应商类型';
+
+  @override
+  String get settingsModelProviderCategorySubscription => '订阅';
+
+  @override
+  String get settingsModelProviderCategoryPlugin => '来自插件';
+
+  @override
+  String get settingsModelProviderCategoryPluginEmpty =>
+      '安装并启用提供 AI 供应商的插件后，供应商会显示在这里。';
+
+  @override
+  String get settingsModelProviderCategoryVendor => '供应商';
+
+  @override
+  String get settingsModelProviderCategoryRelay => '中转';
+
+  @override
+  String get settingsModelProviderCategoryLocal => '本地';
+
+  @override
+  String get settingsModelProviderCategoryCustom => '自定义';
+
+  @override
+  String get settingsModelProviderSearch => '搜索供应商';
+
+  @override
+  String get settingsModelProviderSearchEmpty => '没有匹配的供应商';
+
+  @override
+  String get settingsModelProviderAlreadyAdded => '已添加';
+
+  @override
+  String settingsModelProviderAlreadyAddedTitle(Object provider) {
+    return '$provider 已添加';
+  }
+
+  @override
+  String get settingsModelProviderAddAnotherAccount => '添加另一个账号';
+
+  @override
+  String settingsModelProviderAddAnotherAccountHint(Object provider) {
+    return '新 Key 会加入「$provider」的密钥池，和已有账号一起轮换使用。';
+  }
+
+  @override
+  String get settingsModelProviderOpenExisting => '打开已有配置';
+
+  @override
+  String get settingsModelProviderAddAccountKey => '另一个账号的 API Key';
+
+  @override
+  String settingsModelProviderUnavailable(Object provider) {
+    return '供应商类型 $provider 不可用，因为对应的 ToolPkg 未启用。';
+  }
+
+  @override
+  String get settingsModelProviderAuthMethodUnavailable =>
+      '已保存的登录方式不再可用。请选择可用的登录方式并保存供应商。';
+
+  @override
+  String get settingsModelProviderInvalidNumber => '请输入整数。';
+
+  @override
+  String settingsModelProviderAuthTitle(Object provider) {
+    return '登录 $provider';
+  }
+
+  @override
+  String get settingsModelProviderAuthStarting => '正在准备登录…';
+
+  @override
+  String get settingsModelProviderAuthBrowserStep => '打开授权页面，然后粘贴供应商返回的代码。';
+
+  @override
+  String get settingsModelProviderAuthDeviceStep =>
+      '打开验证页面并输入设备码。Operit 会等待授权完成。';
+
+  @override
+  String get settingsModelProviderAuthPending => '等待授权…';
+
+  @override
+  String get settingsModelProviderAuthPasteCode => '授权代码';
+
+  @override
+  String get settingsModelProviderAuthConfirm => '完成登录';
+
+  @override
+  String get settingsModelProviderAuthCopyCode => '复制设备码';
+
+  @override
+  String get settingsModelProviderAuthCodeCopied => '设备码已复制';
+
+  @override
+  String get settingsModelProviderAuthExpired => '此授权会话已过期。';
+
+  @override
+  String get settingsModelProviderAuthOpenFailed => '无法打开授权页面。';
+
+  @override
+  String get settingsModelProviderAuthMethod => '登录方式';
+
+  @override
+  String get settingsModelProviderAuthSignedIn => '已登录';
+
+  @override
+  String settingsModelProviderAuthSignedInAs(Object account) {
+    return '已登录为 $account';
+  }
+
+  @override
+  String get settingsModelProviderAuthSignedOut => '未登录';
+
+  @override
+  String get settingsModelProviderAuthSignIn => '登录';
+
+  @override
+  String get settingsModelProviderAuthSignInAgain => '重新登录';
+
+  @override
+  String get settingsModelProviderAuthSignOut => '退出登录';
+
+  @override
+  String get settingsModelProviderSaveAndSignIn => '保存并登录';
 
   @override
   String settingsModelProviderTypeOption(String name, String original) {
@@ -2088,6 +2253,17 @@ class AppLocalizationsZh extends AppLocalizations {
 
   @override
   String get settingsModelCustomBadge => '自定义';
+
+  @override
+  String get settingsModelFreeBadge => '免费';
+
+  @override
+  String get settingsModelFreePlan => '免费：不消耗套餐积分';
+
+  @override
+  String settingsModelCreditRate(String rate) {
+    return '每次请求消耗 $rate× 积分';
+  }
 
   @override
   String settingsModelSyncUpToDate(int total) {
@@ -4003,7 +4179,7 @@ class AppLocalizationsZh extends AppLocalizations {
 
   @override
   String get settingsDataDatabaseBackupDescription =>
-      '每天保存一份数据库文件，保留最近 10 份自动备份。附件和工作区文件单独存放。';
+      '每天自动保存一份数据库文件，也可随时手动备份，保留最近 10 份备份。附件和工作区文件单独存放。';
 
   @override
   String get settingsDataBackupScheduled => '每日备份已开启';
@@ -7246,6 +7422,67 @@ class AppLocalizationsZh extends AppLocalizations {
 
   @override
   String get settingsQuotaProbeAll => '全部刷新';
+
+  @override
+  String get settingsQuotaCheckinAll => '全部签到';
+
+  @override
+  String settingsQuotaCheckinAllDone(Object count) {
+    return '已为 $count 个供应商签到';
+  }
+
+  @override
+  String settingsQuotaRunsOut(String amount, String when) {
+    return '$amount 将于 $when 过期';
+  }
+
+  @override
+  String settingsQuotaLeftAmount(String amount) {
+    return '剩余 $amount';
+  }
+
+  @override
+  String get settingsQuotaAside => '套餐外积分：用完不会停用账号';
+
+  @override
+  String get settingsQuotaCheckin => '签到';
+
+  @override
+  String get settingsQuotaCheckinAuto => '自动签到';
+
+  @override
+  String get settingsQuotaCheckinNever => '还没有签到';
+
+  @override
+  String get settingsQuotaCheckinClaimed => '已签到';
+
+  @override
+  String get settingsQuotaCheckinDone => '今天已签到';
+
+  @override
+  String get settingsQuotaCheckinIneligible => '该账号无法参与签到';
+
+  @override
+  String get settingsQuotaCheckinInactive => '当前没有签到活动';
+
+  @override
+  String get settingsQuotaCheckinCaptcha => '需要验证码，请在官方应用里签到';
+
+  @override
+  String get settingsQuotaCheckinOwnApp => '只能在官方应用里签到';
+
+  @override
+  String get settingsQuotaCheckinFailed => '没有拿到结果，稍后会再试';
+
+  @override
+  String settingsQuotaCheckinCredit(Object credit) {
+    return '+$credit 积分';
+  }
+
+  @override
+  String settingsQuotaCheckinStreak(Object count) {
+    return '连续 $count 天';
+  }
 
   @override
   String get settingsQuotaProbeSingle => '刷新余额';

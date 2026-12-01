@@ -16,7 +16,6 @@ import '../../../common/ApiErrorText.dart';
 import '../../../common/ThinkingLevelText.dart';
 import '../../../common/ModelDisplayName.dart';
 import '../../../common/components/M3LoadingIndicator.dart';
-import '../../../theme/OperitFormStyles.dart';
 import '../../../theme/OperitGlassSurface.dart';
 import '../components/ApiKeyTextField.dart';
 import '../components/SettingsControlStyles.dart';
@@ -24,6 +23,8 @@ import 'CodexLoginDialog.dart';
 import 'ApiKeyPoolEditor.dart';
 import 'ModelConnectionTestCapabilities.dart';
 import 'ProviderLogo.dart';
+import 'ProviderPluginAuthDialog.dart';
+import 'ProviderTypePicker.dart';
 import '../tts/TtsSettingsPanel.dart';
 
 class ModelSettingsPanel extends StatefulWidget {
@@ -58,6 +59,8 @@ class ModelSettingsPanelState extends State<ModelSettingsPanel> {
     final providers = await modelManager.getProviderProfiles();
     final summaries = await modelManager.getAllModelSummaries();
     core_proxy.ResolvedModelConfig? currentConfig;
+    String? unavailableProviderTypeId;
+    var providerAuthMethodUnavailable = false;
     if (summaries.any(
       (model) =>
           model.providerId == chatBinding.providerId &&
@@ -69,12 +72,22 @@ class ModelSettingsPanelState extends State<ModelSettingsPanel> {
           modelId: chatBinding.modelId,
         );
       } on CoreLinkError catch (error) {
-        // A sync batch may change provider profiles after the summaries call.
-        // Keep the configuration page accessible so a dangling binding can
-        // be repaired. Unrelated runtime errors must still be reported.
-        if (error.code != 'COMMAND_ERROR' ||
-            !(error.message.startsWith('model not found: ') ||
-                error.message.startsWith('provider not found: '))) {
+        // A missing binding or changed ToolPkg definition should still let
+        // users reach settings to repair the profile or switch models.
+        if (error.code != 'COMMAND_ERROR') {
+          rethrow;
+        }
+        const unavailablePrefix = 'dynamic provider is unavailable: ';
+        if (error.message.startsWith(unavailablePrefix)) {
+          unavailableProviderTypeId = error.message.substring(
+            unavailablePrefix.length,
+          );
+        } else if (error.message.startsWith(
+          'invalid provider auth method for ',
+        )) {
+          providerAuthMethodUnavailable = true;
+        } else if (!error.message.startsWith('model not found: ') &&
+            !error.message.startsWith('provider not found: ')) {
           rethrow;
         }
       }
@@ -84,6 +97,8 @@ class ModelSettingsPanelState extends State<ModelSettingsPanel> {
       summaries: summaries,
       chatBinding: chatBinding,
       currentConfig: currentConfig,
+      unavailableProviderTypeId: unavailableProviderTypeId,
+      providerAuthMethodUnavailable: providerAuthMethodUnavailable,
       functionBindings: await functionManager.functionModelBindingFlow().first,
       maxImageHistoryUserTurns: await apiPreferences
           .maxImageHistoryUserTurnsFlow()
@@ -130,6 +145,7 @@ class ModelSettingsPanelState extends State<ModelSettingsPanel> {
     final l10n = AppLocalizations.of(context)!;
     final selected = await _FunctionModelSelectorDialog.show(
       context: context,
+      clients: widget.clients,
       functionType: functionType,
       summaries: data.summaries,
       currentBinding: _resolveFunctionBinding(data, functionType),
@@ -173,50 +189,64 @@ class ModelSettingsPanelState extends State<ModelSettingsPanel> {
 
   /// Creates a provider after rejecting names already used by other profiles.
   Future<void> _createProvider() async {
-    final data = await _future!;
-    final providers = data.providers;
-    final catalogEntries = await widget.clients.preferencesModelConfigManager
-        .getProviderCatalogEntries();
-    if (!mounted) {
-      return;
-    }
-    final result = await _ProviderEditorDialog.show(
-      context: context,
-      catalogEntries: catalogEntries,
-      occupiedProviderNames: _occupiedProviderNames(providers, null),
-      clients: widget.clients,
-    );
-    if (result == null || result is! _ProviderEditSaveResult) {
-      return;
-    }
     try {
-      final providerId = await widget.clients.preferencesModelConfigManager
-          .createProvider(
-            name: result.name,
-            providerTypeId: result.providerTypeId,
-            endpoint: result.endpoint,
+      final providers = (await _future!).providers;
+      final catalogEntries = await widget.clients.application
+          .getProviderCatalogEntries();
+      if (!mounted) {
+        return;
+      }
+      final result = await _ProviderEditorDialog.show(
+        context: context,
+        catalogEntries: catalogEntries,
+        occupiedProviderNames: _occupiedProviderNames(providers, null),
+        configuredProviderTypeIds: providers
+            .map((provider) => provider.providerTypeId)
+            .toSet(),
+        configuredProfiles: <String, core_proxy.ProviderProfile>{
+          for (final provider in providers)
+            _providerCatalogKey(provider.providerTypeId): provider,
+        },
+        clients: widget.clients,
+      );
+      if (!mounted || result is! _ProviderEditSaveResult) {
+        if (result is _ProviderEditOpenResult) {
+          await _editProvider(
+            providers.firstWhere(
+              (provider) => provider.id == result.providerId,
+            ),
+            providers,
           );
-      final provider = await widget.clients.preferencesModelConfigManager
-          .getProviderProfile(providerId: providerId);
-      await widget.clients.preferencesModelConfigManager.updateProviderProfile(
+        } else if (result is _ProviderEditAddAccountResult) {
+          await widget.clients.preferencesModelConfigManager.addProviderAccount(
+            providerId: result.providerId,
+            apiKey: result.apiKey,
+          );
+          _reload();
+        }
+        return;
+      }
+      final provider = await widget.clients.application.createProviderProfile(
         provider: core_proxy.ProviderProfile(
-          id: provider.id,
-          name: provider.name,
-          providerTypeId: provider.providerTypeId,
-          providerType: provider.providerType,
-          endpoint: provider.endpoint,
+          id: '',
+          name: result.name,
+          providerTypeId: result.providerTypeId,
+          providerType: _apiProviderTypeForId(result.providerTypeId),
+          authMethodId: result.authMethodId,
+          endpoint: result.endpoint,
           apiKey: result.apiKey,
           useMultipleApiKeys: result.useMultipleApiKeys,
           apiKeyPool: result.apiKeyPool,
           currentKeyIndex: 0,
-          keyRotationMode: provider.keyRotationMode,
+          keyRotationMode: 'STICKY_FAILOVER',
           customHeaders: result.customHeaders,
           requestLimitPerMinute: result.requestLimitPerMinute,
           maxConcurrentRequests: result.maxConcurrentRequests,
-          models: provider.models,
+          models: const <core_proxy.ModelProfile>[],
         ),
       );
       _reload();
+      await _authorizeProviderAfterSave(provider.id, result);
     } on CoreLinkError catch (error) {
       if (!mounted) {
         return;
@@ -234,35 +264,50 @@ class ModelSettingsPanelState extends State<ModelSettingsPanel> {
     core_proxy.ProviderProfile provider,
     List<core_proxy.ProviderProfile> providers,
   ) async {
-    final catalogEntries = await widget.clients.preferencesModelConfigManager
-        .getProviderCatalogEntries();
-    if (!mounted) {
-      return;
-    }
-    final result = await _ProviderEditorDialog.show(
-      context: context,
-      catalogEntries: catalogEntries,
-      occupiedProviderNames: _occupiedProviderNames(providers, provider.id),
-      clients: widget.clients,
-      provider: provider,
-    );
-    if (result == null) {
-      return;
-    }
-    if (result is _ProviderEditDeleteResult) {
-      await _deleteProvider(provider);
-      return;
-    }
-    final saveResult = result as _ProviderEditSaveResult;
     try {
+      final catalogEntries = await widget.clients.application
+          .getProviderCatalogEntries();
+      if (!mounted) {
+        return;
+      }
+      if (_findProviderCatalogEntry(catalogEntries, provider.providerTypeId) ==
+          null) {
+        final l10n = AppLocalizations.of(context)!;
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text(
+              l10n.settingsModelProviderUnavailable(provider.providerTypeId),
+            ),
+          ),
+        );
+        await _deleteProvider(provider);
+        return;
+      }
+      final result = await _ProviderEditorDialog.show(
+        context: context,
+        catalogEntries: catalogEntries,
+        occupiedProviderNames: _occupiedProviderNames(providers, provider.id),
+        configuredProviderTypeIds: providers
+            .map((provider) => provider.providerTypeId)
+            .toSet(),
+        clients: widget.clients,
+        provider: provider,
+      );
+      if (!mounted || result == null) {
+        return;
+      }
+      if (result is _ProviderEditDeleteResult) {
+        await _deleteProvider(provider);
+        return;
+      }
+      final saveResult = result as _ProviderEditSaveResult;
       await widget.clients.preferencesModelConfigManager.updateProviderProfile(
         provider: core_proxy.ProviderProfile(
           id: provider.id,
           name: saveResult.name,
           providerTypeId: saveResult.providerTypeId,
-          providerType: core_proxy.ApiProviderType.fromJson(
-            saveResult.providerTypeId,
-          ),
+          providerType: _apiProviderTypeForId(saveResult.providerTypeId),
+          authMethodId: saveResult.authMethodId,
           endpoint: saveResult.endpoint,
           apiKey: saveResult.apiKey,
           useMultipleApiKeys: saveResult.useMultipleApiKeys,
@@ -276,6 +321,7 @@ class ModelSettingsPanelState extends State<ModelSettingsPanel> {
         ),
       );
       _reload();
+      await _authorizeProviderAfterSave(provider.id, saveResult);
     } on CoreLinkError catch (error) {
       if (!mounted) {
         return;
@@ -285,6 +331,23 @@ class ModelSettingsPanelState extends State<ModelSettingsPanel> {
         error: error,
       );
     }
+  }
+
+  Future<void> _authorizeProviderAfterSave(
+    String providerId,
+    _ProviderEditSaveResult result,
+  ) async {
+    final kind = result.signInAfterSave;
+    if (kind == null || !mounted) {
+      return;
+    }
+    await showProviderPluginAuthDialog(
+      context: context,
+      clients: widget.clients,
+      providerId: providerId,
+      providerName: result.name,
+      deviceCode: kind == 'device_code',
+    );
   }
 
   /// Collects trimmed provider names already taken by other profiles.
@@ -298,7 +361,7 @@ class ModelSettingsPanelState extends State<ModelSettingsPanel> {
     };
   }
 
-  /// Shows the runtime error returned while creating or updating a provider.
+  /// Shows a provider catalog or profile error.
   Future<void> _showProviderConfigError({
     required String title,
     required CoreLinkError error,
@@ -455,8 +518,9 @@ class ModelSettingsPanelState extends State<ModelSettingsPanel> {
     core_proxy.ProviderProfile provider,
   ) async {
     try {
-      final result = await widget.clients.preferencesModelConfigManager
-          .syncProviderModels(providerId: provider.id);
+      final result = await widget.clients.application.syncProviderModels(
+        providerId: provider.id,
+      );
       _reload();
       return result;
     } on CoreLinkError catch (error) {
@@ -564,10 +628,16 @@ class ModelSettingsPanelState extends State<ModelSettingsPanel> {
           children: <Widget>[
             if (data.currentConfig == null) ...<Widget>[
               CommonNetworkErrorView(
-                errorText: l10n.settingsModelFunctionMappingsMissing(
-                  data.chatBinding.providerId,
-                  data.chatBinding.modelId,
-                ),
+                errorText: switch (data.unavailableProviderTypeId) {
+                  final providerTypeId? =>
+                    l10n.settingsModelProviderUnavailable(providerTypeId),
+                  null when data.providerAuthMethodUnavailable =>
+                    l10n.settingsModelProviderAuthMethodUnavailable,
+                  null => l10n.settingsModelFunctionMappingsMissing(
+                    data.chatBinding.providerId,
+                    data.chatBinding.modelId,
+                  ),
+                },
               ),
               const SizedBox(height: 12),
             ],
@@ -584,6 +654,7 @@ class ModelSettingsPanelState extends State<ModelSettingsPanel> {
                   providers: data.providers,
                   summaries: data.summaries,
                   chatBinding: data.chatBinding,
+                  clients: widget.clients,
                   onOpenProvider: _openProviderDetail,
                 ),
               ],
@@ -603,6 +674,7 @@ class ModelSettingsPanelState extends State<ModelSettingsPanel> {
               children: <Widget>[
                 _FunctionMappingGroups(
                   data: data,
+                  clients: widget.clients,
                   onSelectFunction: _selectFunctionModel,
                   onFollowAll: _setAllFunctionsFollowChat,
                 ),
@@ -622,6 +694,8 @@ class ModelSettingsData {
     required this.summaries,
     required this.chatBinding,
     required this.currentConfig,
+    this.unavailableProviderTypeId,
+    this.providerAuthMethodUnavailable = false,
     required this.functionBindings,
     required this.maxImageHistoryUserTurns,
     required this.maxMediaHistoryUserTurns,
@@ -631,6 +705,8 @@ class ModelSettingsData {
   final List<core_proxy.ProviderModelSummary> summaries;
   final core_proxy.FunctionModelBinding chatBinding;
   final core_proxy.ResolvedModelConfig? currentConfig;
+  final String? unavailableProviderTypeId;
+  final bool providerAuthMethodUnavailable;
   final Map<core_proxy.FunctionType, core_proxy.FunctionModelBinding>
   functionBindings;
   final int maxImageHistoryUserTurns;
@@ -650,6 +726,23 @@ class ModelSettingsData {
   }
 }
 
+String _providerCatalogKey(String id) => id.trim().toLowerCase();
+
+core_proxy.ProviderCatalogEntry? _findProviderCatalogEntry(
+  List<core_proxy.ProviderCatalogEntry> entries,
+  String providerTypeId,
+) {
+  final key = _providerCatalogKey(providerTypeId);
+  return entries
+      .where((entry) => _providerCatalogKey(entry.providerTypeId) == key)
+      .firstOrNull;
+}
+
+core_proxy.ApiProviderType _apiProviderTypeForId(String id) =>
+    id.toLowerCase().startsWith('toolpkg:')
+    ? core_proxy.ApiProviderType.other
+    : core_proxy.ApiProviderType.fromJson(id);
+
 sealed class _ProviderEditResult {
   const _ProviderEditResult();
 }
@@ -658,6 +751,8 @@ class _ProviderEditSaveResult extends _ProviderEditResult {
   const _ProviderEditSaveResult({
     required this.name,
     required this.providerTypeId,
+    required this.authMethodId,
+    required this.signInAfterSave,
     required this.endpoint,
     required this.apiKey,
     required this.useMultipleApiKeys,
@@ -669,6 +764,8 @@ class _ProviderEditSaveResult extends _ProviderEditResult {
 
   final String name;
   final String providerTypeId;
+  final String? authMethodId;
+  final String? signInAfterSave;
   final String endpoint;
   final String apiKey;
   final bool useMultipleApiKeys;
@@ -682,16 +779,40 @@ class _ProviderEditDeleteResult extends _ProviderEditResult {
   const _ProviderEditDeleteResult();
 }
 
+/// Opens the profile that already serves the selected provider type.
+class _ProviderEditOpenResult extends _ProviderEditResult {
+  const _ProviderEditOpenResult(this.providerId);
+
+  final String providerId;
+}
+
+/// Joins a new key to an existing profile's key pool.
+class _ProviderEditAddAccountResult extends _ProviderEditResult {
+  const _ProviderEditAddAccountResult({
+    required this.providerId,
+    required this.apiKey,
+  });
+
+  final String providerId;
+  final String apiKey;
+}
+
 class _ProviderEditorDialog extends StatefulWidget {
   const _ProviderEditorDialog({
     required this.catalogEntries,
     required this.occupiedProviderNames,
+    required this.configuredProviderTypeIds,
     required this.clients,
+    this.configuredProfiles = const <String, core_proxy.ProviderProfile>{},
     this.provider,
   });
 
   final List<core_proxy.ProviderCatalogEntry> catalogEntries;
   final Set<String> occupiedProviderNames;
+  final Set<String> configuredProviderTypeIds;
+
+  /// Saved profiles keyed by lowercase provider type id, for types added already.
+  final Map<String, core_proxy.ProviderProfile> configuredProfiles;
   final GeneratedCoreProxyClients clients;
   final core_proxy.ProviderProfile? provider;
 
@@ -699,7 +820,10 @@ class _ProviderEditorDialog extends StatefulWidget {
     required BuildContext context,
     required List<core_proxy.ProviderCatalogEntry> catalogEntries,
     required Set<String> occupiedProviderNames,
+    required Set<String> configuredProviderTypeIds,
     required GeneratedCoreProxyClients clients,
+    Map<String, core_proxy.ProviderProfile> configuredProfiles =
+        const <String, core_proxy.ProviderProfile>{},
     core_proxy.ProviderProfile? provider,
   }) {
     return showDialog<_ProviderEditResult>(
@@ -707,6 +831,8 @@ class _ProviderEditorDialog extends StatefulWidget {
       builder: (context) => _ProviderEditorDialog(
         catalogEntries: catalogEntries,
         occupiedProviderNames: occupiedProviderNames,
+        configuredProviderTypeIds: configuredProviderTypeIds,
+        configuredProfiles: configuredProfiles,
         clients: clients,
         provider: provider,
       ),
@@ -727,17 +853,28 @@ class _ProviderEditorDialogState extends State<_ProviderEditorDialog> {
   late final TextEditingController _requestLimitController;
   late final TextEditingController _maxConcurrentController;
   String? _selectedProviderTypeId;
+  String? _authMethodId;
+  int _pluginAuthStatusGeneration = 0;
+  core_proxy.ToolPkgProviderAuthStatus? _pluginAuthStatus;
+  String? _pluginAuthError;
+  bool _pluginAuthBusy = false;
+  bool _providerNameEdited = false;
+  late bool _selectingProvider;
   core_proxy.CodexSessionStatus? _codexStatus;
-  late bool _useKeyPool;
+
+  /// Every account of the draft provider, one key each; the first is the primary key.
   late List<core_proxy.ApiKeyInfo> _keyPool;
   bool _keyTesting = false;
+
+  /// The saved profile a new key joins instead of creating another profile.
+  core_proxy.ProviderProfile? _accountTarget;
 
   @override
   void initState() {
     super.initState();
     final provider = widget.provider;
-    _useKeyPool = provider?.useMultipleApiKeys ?? false;
-    _keyPool = List.of(provider?.apiKeyPool ?? const <core_proxy.ApiKeyInfo>[]);
+    _selectingProvider = provider == null;
+    _keyPool = _accountsOf(provider);
     _nameController = TextEditingController(text: provider?.name ?? '');
     _endpointController = TextEditingController(text: provider?.endpoint ?? '');
     _apiKeyController = TextEditingController(text: provider?.apiKey ?? '');
@@ -751,17 +888,22 @@ class _ProviderEditorDialogState extends State<_ProviderEditorDialog> {
       text: (provider?.maxConcurrentRequests ?? 1).toString(),
     );
     if (provider != null) {
-      _selectedProviderTypeId = provider.providerTypeId;
-      if (provider.providerTypeId == 'OPENAI_CODEX') {
+      final catalog = _findProviderCatalogEntry(
+        widget.catalogEntries,
+        provider.providerTypeId,
+      )!;
+      _selectedProviderTypeId = catalog.providerTypeId;
+      _authMethodId = catalog.authMethods
+          .where((method) => method.id == provider.authMethodId)
+          .firstOrNull
+          ?.id;
+      if (_matchesSavedPluginAuth) {
+        unawaited(_refreshPluginAuthStatus());
+      }
+      if (_isCodexProvider) {
         _endpointController.text =
             'https://chatgpt.com/backend-api/codex/responses';
         unawaited(_refreshCodexStatus());
-      }
-    } else {
-      _selectedProviderTypeId = _catalogDeepseek()?.providerTypeId;
-      final catalog = _selectedCatalog();
-      if (catalog != null) {
-        _endpointController.text = catalog.defaultEndpoint;
       }
     }
   }
@@ -778,15 +920,6 @@ class _ProviderEditorDialogState extends State<_ProviderEditorDialog> {
     super.dispose();
   }
 
-  core_proxy.ProviderCatalogEntry? _catalogDeepseek() {
-    for (final entry in widget.catalogEntries) {
-      if (entry.providerTypeId == 'DEEPSEEK') {
-        return entry;
-      }
-    }
-    return null;
-  }
-
   /// Finds the provider catalog entry for a provider type identifier.
   core_proxy.ProviderCatalogEntry? _catalogByProviderTypeId(
     String? providerTypeId,
@@ -794,12 +927,7 @@ class _ProviderEditorDialogState extends State<_ProviderEditorDialog> {
     if (providerTypeId == null) {
       return null;
     }
-    for (final entry in widget.catalogEntries) {
-      if (entry.providerTypeId == providerTypeId) {
-        return entry;
-      }
-    }
-    return null;
+    return _findProviderCatalogEntry(widget.catalogEntries, providerTypeId);
   }
 
   /// Returns the catalog entry for the selected provider type.
@@ -816,23 +944,285 @@ class _ProviderEditorDialogState extends State<_ProviderEditorDialog> {
     return catalog.endpointOptions;
   }
 
-  /// Applies a provider type selection and its catalog endpoint.
-  void _onProviderTypeChanged(String? providerTypeId) {
-    final catalog = _catalogByProviderTypeId(providerTypeId);
+  /// Reads a saved profile as an account list: a single key is the first account.
+  List<core_proxy.ApiKeyInfo> _accountsOf(
+    core_proxy.ProviderProfile? provider,
+  ) {
+    if (provider == null) {
+      return <core_proxy.ApiKeyInfo>[];
+    }
+    final accounts = List.of(provider.apiKeyPool);
+    final primary = provider.apiKey.trim();
+    if (primary.isNotEmpty &&
+        !accounts.any((entry) => entry.key.trim() == primary)) {
+      accounts.insert(
+        0,
+        core_proxy.ApiKeyInfo(
+          id: 'primary',
+          key: primary,
+          name: '',
+          isEnabled: true,
+          availabilityStatus: core_proxy.ApiKeyAvailabilityStatus.untested,
+          usageCount: 0,
+          lastUsed: 0,
+          errorCount: 0,
+        ),
+      );
+    }
+    return accounts;
+  }
+
+  /// The first account's key, which stays in the profile's single-key field.
+  String get _primaryKey => _keyPool.firstOrNull?.key.trim() ?? '';
+
+  /// Asks how to use a provider type added already, as the Magpie add sheet does.
+  Future<_ExistingAccountChoice?> _chooseExistingAccount(
+    core_proxy.ProviderCatalogEntry entry,
+    core_proxy.ProviderProfile existing,
+  ) async {
+    final l10n = AppLocalizations.of(context)!;
+    final name = providerCatalogDisplayName(context, entry);
+    final keyMethod =
+        entry.pluginPackageName == null ||
+        entry.authMethods.any(
+          (method) =>
+              method.id == existing.authMethodId && method.kind == 'api_key',
+        );
+    final poolsKeys =
+        keyMethod &&
+        entry.providerTypeId != 'OPENAI_CODEX' &&
+        entry.providerTypeId != 'LOCAL_MODEL';
+    if (!poolsKeys) {
+      return _ExistingAccountChoice.openExisting;
+    }
+    return showDialog<_ExistingAccountChoice>(
+      context: context,
+      builder: (dialogContext) => AlertDialog(
+        title: Text(l10n.settingsModelProviderAlreadyAddedTitle(name)),
+        content: Text(l10n.settingsModelProviderAddAnotherAccountHint(name)),
+        actions: <Widget>[
+          TextButton(
+            onPressed: () => Navigator.of(dialogContext).pop(),
+            child: Text(l10n.cancel),
+          ),
+          TextButton(
+            onPressed: () => Navigator.of(
+              dialogContext,
+            ).pop(_ExistingAccountChoice.openExisting),
+            child: Text(l10n.settingsModelProviderOpenExisting),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.of(
+              dialogContext,
+            ).pop(_ExistingAccountChoice.addAccount),
+            child: Text(l10n.settingsModelProviderAddAnotherAccount),
+          ),
+        ],
+      ),
+    );
+  }
+
+  bool get _addingAccount => _accountTarget != null;
+
+  /// Applies the selected definition while retaining the draft for the current type.
+  Future<void> _onProviderTypeChanged(
+    core_proxy.ProviderCatalogEntry entry,
+  ) async {
+    if (widget.provider == null) {
+      final existing =
+          widget.configuredProfiles[_providerCatalogKey(entry.providerTypeId)];
+      if (existing != null) {
+        final choice = await _chooseExistingAccount(entry, existing);
+        if (!mounted || choice == null) {
+          return;
+        }
+        if (choice == _ExistingAccountChoice.openExisting) {
+          Navigator.of(context).pop(_ProviderEditOpenResult(existing.id));
+          return;
+        }
+        _accountTarget = existing;
+      }
+    }
+    final accountTarget = _accountTarget;
+    final typeChanged = _selectedProviderTypeId != entry.providerTypeId;
     setState(() {
-      _selectedProviderTypeId = providerTypeId;
-      if (catalog != null) {
-        _endpointController.text = catalog.defaultEndpoint;
+      if (typeChanged) {
+        _resetCredentialDraft();
+        _endpointController.text =
+            accountTarget?.endpoint ?? entry.defaultEndpoint;
+        _authMethodId = entry.authMethods.firstOrNull?.id;
+      }
+      _selectedProviderTypeId = entry.providerTypeId;
+      _selectingProvider = false;
+      if (accountTarget != null) {
+        _nameController.text = accountTarget.name;
+        _authMethodId = accountTarget.authMethodId;
+      } else if (widget.provider == null && !_providerNameEdited) {
+        final baseName = providerCatalogDisplayName(context, entry);
+        var name = baseName;
+        var suffix = 2;
+        while (widget.occupiedProviderNames.contains(name)) {
+          name = '$baseName $suffix';
+          suffix += 1;
+        }
+        _nameController.text = name;
       }
     });
-    if (providerTypeId == 'OPENAI_CODEX') {
+    if (typeChanged) {
+      unawaited(_refreshPluginAuthStatus());
+    }
+    if (_isCodexProvider) {
       unawaited(_refreshCodexStatus());
     }
+  }
+
+  void _onAuthMethodChanged(String? methodId) {
+    if (methodId == null || methodId == _authMethodId) {
+      return;
+    }
+    setState(() {
+      _authMethodId = methodId;
+      _resetCredentialDraft();
+    });
+    unawaited(_refreshPluginAuthStatus());
   }
 
   bool get _isCodexProvider => _selectedProviderTypeId == 'OPENAI_CODEX';
 
   bool get _isLocalProvider => _selectedProviderTypeId == 'LOCAL_MODEL';
+
+  String _authMethodLabel(core_proxy.ProviderAuthMethod method) {
+    final language = Localizations.localeOf(context).languageCode;
+    return method.labels[language] ?? method.label;
+  }
+
+  core_proxy.ProviderAuthMethod? get _selectedAuthMethod {
+    final entry = _selectedCatalog();
+    if (entry != null) {
+      for (final method in entry.authMethods) {
+        if (method.id == _authMethodId) {
+          return method;
+        }
+      }
+    }
+    return null;
+  }
+
+  bool get _usesApiKey {
+    final catalog = _selectedCatalog();
+    if (catalog == null || _isCodexProvider) {
+      return false;
+    }
+    return catalog.pluginPackageName == null ||
+        _selectedAuthMethod?.kind == 'api_key';
+  }
+
+  String? get _interactiveAuthKind {
+    if (_selectedCatalog()?.pluginPackageName == null) {
+      return null;
+    }
+    final kind = _selectedAuthMethod?.kind;
+    return kind == 'oauth' || kind == 'device_code' ? kind : null;
+  }
+
+  String get _draftEndpoint => _endpointController.text.trim();
+
+  // Catalog lookup is normalized, but Core binds auth to the exact saved tuple.
+  bool get _matchesSavedPluginAuth {
+    final provider = widget.provider;
+    return provider != null &&
+        _interactiveAuthKind != null &&
+        provider.providerTypeId == _selectedProviderTypeId &&
+        provider.authMethodId == _authMethodId &&
+        provider.endpoint == _draftEndpoint;
+  }
+
+  bool _isCurrentPluginAuthStatus(int generation) =>
+      mounted &&
+      generation == _pluginAuthStatusGeneration &&
+      _matchesSavedPluginAuth;
+
+  void _resetCredentialDraft() {
+    _apiKeyController.clear();
+    _keyPool = <core_proxy.ApiKeyInfo>[];
+
+    _customHeadersController.text = '{}';
+  }
+
+  Future<void> _refreshPluginAuthStatus() async {
+    final provider = widget.provider;
+    if (provider == null) {
+      return;
+    }
+    // Invalidate in-flight replies even when the draft leaves the saved tuple.
+    final generation = ++_pluginAuthStatusGeneration;
+    setState(() {
+      _pluginAuthStatus = null;
+      _pluginAuthError = null;
+    });
+    if (!_matchesSavedPluginAuth) {
+      return;
+    }
+    try {
+      final status = await widget.clients.application
+          .getToolPkgProviderAuthStatus(providerId: provider.id);
+      if (_isCurrentPluginAuthStatus(generation)) {
+        setState(() => _pluginAuthStatus = status);
+      }
+    } on CoreLinkError catch (error) {
+      if (_isCurrentPluginAuthStatus(generation)) {
+        setState(() => _pluginAuthError = error.message);
+      }
+    }
+  }
+
+  Future<void> _openPluginAuth() async {
+    final provider = widget.provider;
+    if (provider == null || !_matchesSavedPluginAuth || _pluginAuthBusy) {
+      return;
+    }
+    setState(() => _pluginAuthBusy = true);
+    try {
+      await showProviderPluginAuthDialog(
+        context: context,
+        clients: widget.clients,
+        providerId: provider.id,
+        providerName: _nameController.text.trim(),
+        deviceCode: _interactiveAuthKind == 'device_code',
+      );
+      if (mounted && _matchesSavedPluginAuth) {
+        await _refreshPluginAuthStatus();
+      }
+    } finally {
+      if (mounted) {
+        setState(() => _pluginAuthBusy = false);
+      }
+    }
+  }
+
+  Future<void> _signOutPluginAuth() async {
+    final provider = widget.provider;
+    if (provider == null || !_matchesSavedPluginAuth || _pluginAuthBusy) {
+      return;
+    }
+    setState(() => _pluginAuthBusy = true);
+    try {
+      await widget.clients.application.clearToolPkgProviderAuth(
+        providerId: provider.id,
+      );
+      if (mounted && _matchesSavedPluginAuth) {
+        await _refreshPluginAuthStatus();
+      }
+    } on CoreLinkError catch (error) {
+      if (mounted && _matchesSavedPluginAuth) {
+        setState(() => _pluginAuthError = error.message);
+      }
+    } finally {
+      if (mounted) {
+        setState(() => _pluginAuthBusy = false);
+      }
+    }
+  }
 
   Future<void> _refreshCodexStatus() async {
     try {
@@ -868,7 +1258,7 @@ class _ProviderEditorDialogState extends State<_ProviderEditorDialog> {
     if (options.isEmpty) {
       return;
     }
-    final selectedEndpoint = _endpointController.text.trim();
+    final selectedEndpoint = _draftEndpoint;
     await showDialog<void>(
       context: context,
       builder: (dialogContext) {
@@ -896,9 +1286,10 @@ class _ProviderEditorDialogState extends State<_ProviderEditorDialog> {
                         ? null
                         : Text(option.label),
                     onTap: () {
-                      setState(() {
+                      if (_draftEndpoint != option.endpoint) {
                         _endpointController.text = option.endpoint;
-                      });
+                        unawaited(_refreshPluginAuthStatus());
+                      }
                       Navigator.of(dialogContext).pop();
                     },
                   );
@@ -920,26 +1311,39 @@ class _ProviderEditorDialogState extends State<_ProviderEditorDialog> {
   /// Probes a draft credential using the current endpoint, headers, and first model.
   Future<core_proxy.ApiKeyInfo> _testPoolEntry(core_proxy.ApiKeyInfo entry) {
     if (!_validateProviderForm()) {
-      return Future.error(FormatException(AppLocalizations.of(context)!.settingsAdvanced));
+      return Future.error(
+        FormatException(AppLocalizations.of(context)!.settingsAdvanced),
+      );
     }
     final provider = widget.provider!;
+    final requestLimit = int.tryParse(_requestLimitController.text, radix: 10);
+    final maxConcurrent = int.tryParse(
+      _maxConcurrentController.text,
+      radix: 10,
+    );
+    if (requestLimit == null || maxConcurrent == null) {
+      throw FormatException(
+        AppLocalizations.of(context)!.settingsModelProviderInvalidNumber,
+      );
+    }
     return widget.clients.application.testProviderApiKey(
       provider: core_proxy.ProviderProfile(
         id: provider.id,
         name: _nameController.text.trim(),
         providerTypeId: _selectedProviderTypeId!,
-        providerType: core_proxy.ApiProviderType.fromJson(
-          _selectedProviderTypeId,
-        ),
-        endpoint: _endpointController.text.trim(),
-        apiKey: _apiKeyController.text,
-        useMultipleApiKeys: _useKeyPool,
-        apiKeyPool: _keyPool,
+        providerType: _apiProviderTypeForId(_selectedProviderTypeId!),
+        authMethodId: _authMethodId,
+        endpoint: _draftEndpoint,
+        apiKey: _isLocalProvider ? _apiKeyController.text : _primaryKey,
+        useMultipleApiKeys: !_isLocalProvider && _keyPool.length > 1,
+        apiKeyPool: _isLocalProvider
+            ? const <core_proxy.ApiKeyInfo>[]
+            : _keyPool,
         currentKeyIndex: provider.currentKeyIndex,
         keyRotationMode: provider.keyRotationMode,
         customHeaders: _customHeadersController.text,
-        requestLimitPerMinute: int.parse(_requestLimitController.text.trim()),
-        maxConcurrentRequests: int.parse(_maxConcurrentController.text.trim()),
+        requestLimitPerMinute: requestLimit,
+        maxConcurrentRequests: maxConcurrent,
         models: provider.models,
       ),
       keyId: entry.id,
@@ -958,28 +1362,56 @@ class _ProviderEditorDialogState extends State<_ProviderEditorDialog> {
     )) {
       _advancedController.expand();
     }
-    return invalidFields.isEmpty && _selectedProviderTypeId != null;
+    return invalidFields.isEmpty && _selectedCatalog() != null;
   }
 
   /// Saves provider settings from the dialog form.
-  void _save() {
+  void _save({bool authorize = false}) {
     if (!_validateProviderForm()) {
+      return;
+    }
+    final catalog = _selectedCatalog()!;
+    if (catalog.pluginPackageName != null && _selectedAuthMethod == null) {
+      return;
+    }
+    final accountTarget = _accountTarget;
+    if (accountTarget != null) {
+      Navigator.of(context).pop(
+        _ProviderEditAddAccountResult(
+          providerId: accountTarget.id,
+          apiKey: _apiKeyController.text,
+        ),
+      );
       return;
     }
     Navigator.of(context).pop(
       _ProviderEditSaveResult(
         name: _nameController.text.trim(),
-        providerTypeId: _selectedProviderTypeId!,
+        providerTypeId: catalog.providerTypeId,
+        authMethodId: _authMethodId,
+        signInAfterSave: authorize ? _interactiveAuthKind : null,
         endpoint: _isCodexProvider
             ? 'https://chatgpt.com/backend-api/codex/responses'
-            : _endpointController.text.trim(),
-        apiKey: _apiKeyController.text,
+            : _draftEndpoint,
+        apiKey: !_usesApiKey
+            ? ''
+            : _isLocalProvider
+            ? _apiKeyController.text
+            : _primaryKey,
         useMultipleApiKeys:
-            !_isCodexProvider && !_isLocalProvider && _useKeyPool,
-        apiKeyPool: _keyPool,
+            _usesApiKey && !_isLocalProvider && _keyPool.length > 1,
+        apiKeyPool: _usesApiKey && !_isLocalProvider
+            ? _keyPool
+            : const <core_proxy.ApiKeyInfo>[],
         customHeaders: _customHeadersController.text,
-        requestLimitPerMinute: int.parse(_requestLimitController.text.trim()),
-        maxConcurrentRequests: int.parse(_maxConcurrentController.text.trim()),
+        requestLimitPerMinute: int.parse(
+          _requestLimitController.text,
+          radix: 10,
+        ),
+        maxConcurrentRequests: int.parse(
+          _maxConcurrentController.text,
+          radix: 10,
+        ),
       ),
     );
   }
@@ -989,12 +1421,79 @@ class _ProviderEditorDialogState extends State<_ProviderEditorDialog> {
   Widget build(BuildContext context) {
     final l10n = AppLocalizations.of(context)!;
     final editing = widget.provider != null;
+    if (_selectingProvider) {
+      final configuredKeys = widget.configuredProviderTypeIds
+          .map(_providerCatalogKey)
+          .toSet();
+      final availableHeight =
+          MediaQuery.sizeOf(context).height -
+          MediaQuery.viewInsetsOf(context).bottom;
+      return AlertDialog(
+        insetPadding: const EdgeInsets.symmetric(horizontal: 16, vertical: 24),
+        title: Text(
+          editing
+              ? l10n.settingsModelProviderType
+              : l10n.settingsModelCreateProvider,
+        ),
+        contentPadding: const EdgeInsets.fromLTRB(16, 16, 16, 0),
+        content: SizedBox(
+          width: 960,
+          height: (availableHeight * 0.65).clamp(160.0, 600.0),
+          child: ProviderTypePicker(
+            entries: widget.catalogEntries,
+            configuredProviderTypeIds: <String>{
+              for (final entry in widget.catalogEntries)
+                if (configuredKeys.contains(
+                  _providerCatalogKey(entry.providerTypeId),
+                ))
+                  entry.providerTypeId,
+            },
+            selectedProviderTypeId: _selectedProviderTypeId,
+            onSelected: _onProviderTypeChanged,
+          ),
+        ),
+        actions: <Widget>[
+          TextButton(
+            onPressed: () {
+              if (_selectedProviderTypeId == null) {
+                Navigator.of(context).pop();
+              } else {
+                setState(() => _selectingProvider = false);
+              }
+            },
+            child: Text(l10n.cancel),
+          ),
+        ],
+      );
+    }
+    final selectedCatalog = _selectedCatalog()!;
     final endpointOptions = _selectedEndpointOptions;
+    final requiresAuthSelection =
+        selectedCatalog.pluginPackageName != null && _authMethodId == null;
     return AlertDialog(
-      title: Text(
-        editing
-            ? l10n.settingsModelEditProvider
-            : l10n.settingsModelCreateProvider,
+      title: Row(
+        children: <Widget>[
+          if (!editing)
+            IconButton(
+              tooltip: l10n.back,
+              onPressed: _keyTesting || _pluginAuthBusy
+                  ? null
+                  : () => setState(() {
+                      _selectingProvider = true;
+                      _accountTarget = null;
+                    }),
+              icon: const Icon(Icons.arrow_back_rounded),
+            ),
+          Expanded(
+            child: Text(
+              editing
+                  ? l10n.settingsModelEditProvider
+                  : _addingAccount
+                  ? l10n.settingsModelProviderAddAnotherAccount
+                  : l10n.settingsModelCreateProvider,
+            ),
+          ),
+        ],
       ),
       content: SizedBox(
         width: 680,
@@ -1006,156 +1505,225 @@ class _ProviderEditorDialogState extends State<_ProviderEditorDialog> {
               mainAxisSize: MainAxisSize.min,
               crossAxisAlignment: CrossAxisAlignment.stretch,
               children: <Widget>[
-                _DialogTextField(
-                  controller: _nameController,
-                  label: l10n.settingsModelProfileName,
-                  requiredField: true,
-                  validator: (value) {
-                    final isDuplicate = widget.occupiedProviderNames.contains(
-                      value!.trim(),
-                    );
-                    return isDuplicate
-                        ? l10n.settingsModelDuplicateProviderName
-                        : null;
-                  },
-                ),
+                if (!_addingAccount)
+                  _DialogTextField(
+                    controller: _nameController,
+                    label: l10n.settingsModelProfileName,
+                    requiredField: true,
+                    onChanged: (_) => _providerNameEdited = true,
+                    validator: (value) {
+                      final isDuplicate = widget.occupiedProviderNames.contains(
+                        value!.trim(),
+                      );
+                      return isDuplicate
+                          ? l10n.settingsModelDuplicateProviderName
+                          : null;
+                    },
+                  ),
                 Padding(
                   padding: const EdgeInsets.only(bottom: 12),
-                  child: OperitFormStyles.dropdownButtonFormField<String>(
-                    context,
-                    isExpanded: true,
-                    initialValue: _selectedProviderTypeId,
-                    style: OperitFormStyles.dropdownTextStyle(context),
-                    decoration: InputDecoration(
-                      labelText: l10n.settingsModelProviderType,
+                  child: Semantics(
+                    button: true,
+                    child: InkWell(
+                      borderRadius: BorderRadius.circular(12),
+                      onTap: _keyTesting || _pluginAuthBusy || _addingAccount
+                          ? null
+                          : () => setState(() => _selectingProvider = true),
+                      child: InputDecorator(
+                        decoration: InputDecoration(
+                          labelText: l10n.settingsModelProviderType,
+                        ),
+                        child: Row(
+                          children: <Widget>[
+                            ProviderBrandLogo(
+                              asset: selectedCatalog.logoAsset,
+                              colored: selectedCatalog.logoColored,
+                              name: providerCatalogDisplayName(
+                                context,
+                                selectedCatalog,
+                              ),
+                              size: 22,
+                            ),
+                            const SizedBox(width: 12),
+                            Expanded(
+                              child: Text(
+                                providerCatalogDisplayName(
+                                  context,
+                                  selectedCatalog,
+                                ),
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                              ),
+                            ),
+                            const Icon(Icons.unfold_more_rounded, size: 20),
+                          ],
+                        ),
+                      ),
                     ),
-                    items: widget.catalogEntries
-                        .map(
-                          (entry) => DropdownMenuItem<String>(
-                            value: entry.providerTypeId,
-                            child: Text(_providerCatalogLabel(l10n, entry)),
-                          ),
-                        )
-                        .toList(growable: false),
-                    onChanged: _onProviderTypeChanged,
-                    validator: (value) {
-                      if (value == null || value.isEmpty) {
-                        return l10n.settingsModelProviderType;
-                      }
-                      return null;
-                    },
                   ),
                 ),
                 _DialogTextField(
                   controller: _endpointController,
                   label: l10n.settingsModelApiEndpoint,
                   requiredField: !_isLocalProvider,
-                  readOnly: _isCodexProvider,
+                  readOnly:
+                      _isCodexProvider || _pluginAuthBusy || _addingAccount,
                   keyboardType: TextInputType.url,
+                  onChanged: (_) => unawaited(_refreshPluginAuthStatus()),
                   inputFormatters: <TextInputFormatter>[
                     FilteringTextInputFormatter.deny(RegExp(r'\s')),
                   ],
-                  suffixIcon: _isCodexProvider
+                  suffixIcon: _isCodexProvider || _addingAccount
                       ? const Icon(Icons.lock_outline, size: 20)
                       : (endpointOptions.isEmpty
                             ? null
                             : IconButton(
                                 tooltip: l10n.settingsModelApiEndpoint,
                                 icon: const Icon(Icons.arrow_drop_down_rounded),
-                                onPressed: _showEndpointOptionsDialog,
+                                onPressed: _pluginAuthBusy
+                                    ? null
+                                    : _showEndpointOptionsDialog,
                               )),
                 ),
-                if (_selectedProviderTypeId == 'LOCAL_GATEWAY')
+                if (!_addingAccount &&
+                    selectedCatalog.pluginPackageName != null &&
+                    (selectedCatalog.authMethods.length > 1 ||
+                        requiresAuthSelection))
                   Padding(
                     padding: const EdgeInsets.only(bottom: 12),
-                    child: Text(l10n.settingsModelLocalGatewayHint),
+                    child: DropdownButtonFormField<String>(
+                      key: ValueKey(selectedCatalog.providerTypeId),
+                      initialValue: _authMethodId,
+                      isExpanded: true,
+                      decoration: InputDecoration(
+                        labelText: l10n.settingsModelProviderAuthMethod,
+                        helperText: requiresAuthSelection
+                            ? l10n.settingsModelProviderAuthMethodUnavailable
+                            : null,
+                        helperMaxLines: 4,
+                        errorMaxLines: 4,
+                      ),
+                      validator: (value) => value == null
+                          ? l10n.settingsModelProviderAuthMethodUnavailable
+                          : null,
+                      items: <DropdownMenuItem<String>>[
+                        for (final method in selectedCatalog.authMethods)
+                          DropdownMenuItem<String>(
+                            value: method.id,
+                            child: Text(_authMethodLabel(method)),
+                          ),
+                      ],
+                      onChanged: _pluginAuthBusy ? null : _onAuthMethodChanged,
+                    ),
                   ),
                 if (_isCodexProvider)
                   _CodexLoginField(
                     status: _codexStatus,
                     onLogin: _openCodexLogin,
                   )
-                else if (!_useKeyPool || _isLocalProvider)
+                else if (_interactiveAuthKind != null)
+                  _ProviderPluginAuthField(
+                    method: _selectedAuthMethod!,
+                    status: _pluginAuthStatus,
+                    error: _pluginAuthError,
+                    busy: _pluginAuthBusy,
+                    canAuthenticate: _matchesSavedPluginAuth,
+                    onLogin: _openPluginAuth,
+                    onLogout: _signOutPluginAuth,
+                  )
+                else if (selectedCatalog.pluginPackageName != null &&
+                    _selectedAuthMethod?.kind == 'none')
+                  Padding(
+                    padding: const EdgeInsets.only(bottom: 12),
+                    child: Row(
+                      children: <Widget>[
+                        Icon(
+                          Icons.lock_open_outlined,
+                          size: 18,
+                          color: Theme.of(context).colorScheme.onSurfaceVariant,
+                        ),
+                        const SizedBox(width: 8),
+                        Text(_authMethodLabel(_selectedAuthMethod!)),
+                      ],
+                    ),
+                  )
+                else if (_usesApiKey && (_isLocalProvider || _addingAccount))
                   Padding(
                     padding: const EdgeInsets.only(bottom: 12),
                     child: ApiKeyTextField(
                       key: ValueKey<String?>(_selectedProviderTypeId),
                       controller: _apiKeyController,
-                      labelText: l10n.settingsModelApiKey,
+                      labelText: _addingAccount
+                          ? l10n.settingsModelProviderAddAccountKey
+                          : selectedCatalog.pluginPackageName == null
+                          ? l10n.settingsModelApiKey
+                          : _authMethodLabel(_selectedAuthMethod!),
                     ),
+                  )
+                else if (_usesApiKey)
+                  ApiKeyPoolEditor(
+                    onResetHealth: widget.provider == null
+                        ? null
+                        : () => widget.clients.preferencesModelConfigManager
+                              .clearProviderApiKeyFailures(
+                                providerId: widget.provider!.id,
+                              ),
+                    entries: _keyPool,
+                    onChanged: (entries) => setState(() => _keyPool = entries),
+                    onTestingChanged: (value) =>
+                        setState(() => _keyTesting = value),
+                    onTestEntry: widget.provider?.models.isNotEmpty == true
+                        ? _testPoolEntry
+                        : null,
                   ),
-                Theme(
-                  data: Theme.of(context).copyWith(
-                    dividerColor: Colors.transparent,
-                    dividerTheme: const DividerThemeData(
-                      color: Colors.transparent,
-                    ),
-                  ),
-                  child: ExpansionTile(
-                    controller: _advancedController,
-                    maintainState: true,
-                    tilePadding: EdgeInsets.zero,
-                    childrenPadding: const EdgeInsets.only(top: 8),
-                    shape: const Border(),
-                    collapsedShape: const Border(),
-                    title: Text(
-                      l10n.settingsAdvanced,
-                      style: Theme.of(context).textTheme.titleMedium?.copyWith(
-                        fontWeight: FontWeight.w700,
+                if (!_addingAccount)
+                  Theme(
+                    data: Theme.of(context).copyWith(
+                      dividerColor: Colors.transparent,
+                      dividerTheme: const DividerThemeData(
+                        color: Colors.transparent,
                       ),
                     ),
-                    children: <Widget>[
-                      _DialogTextField(
-                        controller: _customHeadersController,
-                        label: l10n.settingsModelCustomHeaders,
-                        maxLines: 4,
+                    child: ExpansionTile(
+                      controller: _advancedController,
+                      maintainState: true,
+                      tilePadding: EdgeInsets.zero,
+                      childrenPadding: const EdgeInsets.only(top: 8),
+                      shape: const Border(),
+                      collapsedShape: const Border(),
+                      title: Text(
+                        l10n.settingsAdvanced,
+                        style: Theme.of(context).textTheme.titleMedium
+                            ?.copyWith(fontWeight: FontWeight.w700),
                       ),
-                      Row(
-                        children: <Widget>[
-                          Expanded(
-                            child: _DialogTextField(
-                              controller: _requestLimitController,
-                              label: l10n.settingsModelRequestLimit,
-                              numberOnly: true,
-                            ),
-                          ),
-                          const SizedBox(width: 12),
-                          Expanded(
-                            child: _DialogTextField(
-                              controller: _maxConcurrentController,
-                              label: l10n.settingsModelMaxConcurrent,
-                              numberOnly: true,
-                            ),
-                          ),
-                        ],
-                      ),
-                      if (!_isCodexProvider && !_isLocalProvider)
-                        ApiKeyPoolEditor(
-                          singleKey: _apiKeyController.text,
-                          onResetHealth: widget.provider == null
-                              ? null
-                              : () => widget
-                                    .clients
-                                    .preferencesModelConfigManager
-                                    .clearProviderApiKeyFailures(
-                                      providerId: widget.provider!.id,
-                                    ),
-                          enabled: _useKeyPool,
-                          entries: _keyPool,
-                          onEnabledChanged: (value) =>
-                              setState(() => _useKeyPool = value),
-                          onChanged: (entries) =>
-                              setState(() => _keyPool = entries),
-                          onTestingChanged: (value) =>
-                              setState(() => _keyTesting = value),
-                          onTestEntry:
-                              widget.provider?.models.isNotEmpty == true
-                              ? _testPoolEntry
-                              : null,
+                      children: <Widget>[
+                        _DialogTextField(
+                          controller: _customHeadersController,
+                          label: l10n.settingsModelCustomHeaders,
+                          maxLines: 4,
                         ),
-                    ],
+                        Row(
+                          children: <Widget>[
+                            Expanded(
+                              child: _DialogTextField(
+                                controller: _requestLimitController,
+                                label: l10n.settingsModelRequestLimit,
+                                numberOnly: true,
+                              ),
+                            ),
+                            const SizedBox(width: 12),
+                            Expanded(
+                              child: _DialogTextField(
+                                controller: _maxConcurrentController,
+                                label: l10n.settingsModelMaxConcurrent,
+                                numberOnly: true,
+                              ),
+                            ),
+                          ],
+                        ),
+                      ],
+                    ),
                   ),
-                ),
               ],
             ),
           ),
@@ -1173,14 +1741,27 @@ class _ProviderEditorDialogState extends State<_ProviderEditorDialog> {
           onPressed: () => Navigator.of(context).pop(),
           child: Text(l10n.cancel),
         ),
+        if (_interactiveAuthKind != null)
+          FilledButton.tonal(
+            onPressed: _keyTesting || _pluginAuthBusy
+                ? null
+                : () => _save(authorize: true),
+            child: Text(l10n.settingsModelProviderSaveAndSignIn),
+          ),
         FilledButton(
-          onPressed: _keyTesting ? null : _save,
-          child: Text(l10n.save),
+          onPressed: _keyTesting || _pluginAuthBusy ? null : _save,
+          child: Text(
+            _addingAccount
+                ? l10n.settingsModelProviderAddAnotherAccount
+                : l10n.save,
+          ),
         ),
       ],
     );
   }
 }
+
+enum _ExistingAccountChoice { openExisting, addAccount }
 
 sealed class _AvailableModelSelection {
   const _AvailableModelSelection();
@@ -2370,7 +2951,6 @@ class _CustomModelActionCard extends StatelessWidget {
   }
 }
 
-
 class _TextInputDialog extends StatefulWidget {
   const _TextInputDialog({
     required this.title,
@@ -2449,12 +3029,14 @@ class _ProviderCardList extends StatelessWidget {
     required this.providers,
     required this.summaries,
     required this.chatBinding,
+    required this.clients,
     required this.onOpenProvider,
   });
 
   final List<core_proxy.ProviderProfile> providers;
   final List<core_proxy.ProviderModelSummary> summaries;
   final core_proxy.FunctionModelBinding chatBinding;
+  final GeneratedCoreProxyClients clients;
   final void Function(core_proxy.ProviderProfile provider) onOpenProvider;
 
   @override
@@ -2471,6 +3053,10 @@ class _ProviderCardList extends StatelessWidget {
             provider: providers[index],
             summaries: summaries,
             chatBinding: chatBinding,
+            clients: clients,
+            pluginPackageName: ProviderLogo.pluginPackageOf(
+              providers[index].providerTypeId,
+            ),
             onOpen: () => onOpenProvider(providers[index]),
           ),
         ],
@@ -2484,12 +3070,16 @@ class _ProviderCard extends StatelessWidget {
     required this.provider,
     required this.summaries,
     required this.chatBinding,
+    required this.clients,
+    required this.pluginPackageName,
     required this.onOpen,
   });
 
   final core_proxy.ProviderProfile provider;
   final List<core_proxy.ProviderModelSummary> summaries;
   final core_proxy.FunctionModelBinding chatBinding;
+  final GeneratedCoreProxyClients clients;
+  final String? pluginPackageName;
   final VoidCallback onOpen;
 
   @override
@@ -2532,6 +3122,8 @@ class _ProviderCard extends StatelessWidget {
                 providerTypeId: provider.providerTypeId,
                 fallbackName: provider.name,
                 size: 30,
+                clients: clients,
+                pluginPackageName: pluginPackageName,
               ),
               const SizedBox(width: 12),
               Expanded(
@@ -2622,10 +3214,14 @@ class _ProviderHeaderCapsule extends StatelessWidget {
   const _ProviderHeaderCapsule({
     required this.provider,
     required this.modelCountLabel,
+    required this.clients,
+    required this.pluginPackageName,
   });
 
   final core_proxy.ProviderProfile provider;
   final String modelCountLabel;
+  final GeneratedCoreProxyClients clients;
+  final String? pluginPackageName;
 
   @override
   Widget build(BuildContext context) {
@@ -2650,6 +3246,8 @@ class _ProviderHeaderCapsule extends StatelessWidget {
             fallbackName: provider.name,
             size: 22,
             contentScale: 0.66,
+            clients: clients,
+            pluginPackageName: pluginPackageName,
           ),
           const SizedBox(width: 8),
           Flexible(
@@ -3486,6 +4084,10 @@ class _ProviderDetailScreenState extends State<_ProviderDetailScreen> {
                                 .settingsModelProviderModelCount(
                                   provider.models.length,
                                 ),
+                            clients: widget.clients,
+                            pluginPackageName: ProviderLogo.pluginPackageOf(
+                              provider.providerTypeId,
+                            ),
                           ),
                         ),
                       ),
@@ -3503,7 +4105,9 @@ class _ProviderDetailScreenState extends State<_ProviderDetailScreen> {
                               ? null
                               : () => unawaited(_syncModels(provider)),
                         ),
-                      ] else if (_providerSupportsCustomModel(provider)) ...<Widget>[
+                      ] else if (_providerSupportsCustomModel(
+                        provider,
+                      )) ...<Widget>[
                         const SizedBox(width: 8),
                         _CapsuleActionButton(
                           label: l10n.settingsModelCustomModel,
@@ -3613,8 +4217,8 @@ class _ProviderDetailScreenState extends State<_ProviderDetailScreen> {
                                             : () => unawaited(
                                                 _syncModels(provider),
                                               ),
-                                        style: SettingsControlStyles
-                                            .sectionFilledButton(),
+                                        style:
+                                            SettingsControlStyles.sectionFilledButton(),
                                         icon: _syncingModels
                                             ? const SizedBox.square(
                                                 dimension: 16,
@@ -4451,15 +5055,17 @@ class _ProviderModelTile extends StatelessWidget {
                       ],
                     ),
                     if (_hasModelCapabilities(
-                      summary.capabilities,
-                      contextLabel,
-                      model.custom,
-                    )) ...<Widget>[
+                          summary.capabilities,
+                          contextLabel,
+                          model.custom,
+                        ) ||
+                        _creditRateOf(model) != null) ...<Widget>[
                       const SizedBox(height: 4),
                       _ModelCapabilityCapsules(
                         capabilities: summary.capabilities,
                         contextLengthLabel: contextLabel,
                         custom: model.custom,
+                        model: model,
                       ),
                     ],
                   ],
@@ -6939,18 +7545,32 @@ bool _hasModelCapabilities(
             capabilities.directAudio ||
             capabilities.directVideo));
 
-enum _CapsuleTint { neutral, primary }
+enum _CapsuleTint { neutral, primary, free }
+
+/// The multiple of the plan's credits a listed model costs, `null` when the list says none.
+double? _creditRateOf(core_proxy.ModelProfile? model) =>
+    model?.listed?.creditRate;
+
+/// Whether the provider's list says the plan serves this model free (a 0× credit rate).
+bool _isFreeModel(core_proxy.ModelProfile? model) => _creditRateOf(model) == 0;
+
+String _rateLabel(double rate) =>
+    rate < 0.01 ? '<0.01×' : '${rate.toStringAsFixed(2)}×';
 
 class _ModelCapabilityCapsules extends StatelessWidget {
   const _ModelCapabilityCapsules({
     required this.capabilities,
     this.contextLengthLabel,
     this.custom = false,
+    this.model,
   });
 
   final core_proxy.ModelCapabilities capabilities;
   final String? contextLengthLabel;
   final bool custom;
+
+  /// The configured model, whose listed facts say whether the plan serves it free and at what rate.
+  final core_proxy.ModelProfile? model;
 
   @override
   Widget build(BuildContext context) {
@@ -6958,7 +7578,21 @@ class _ModelCapabilityCapsules extends StatelessWidget {
     final isZh =
         Localizations.localeOf(context).languageCode.toLowerCase() == 'zh';
 
+    final creditRate = _creditRateOf(model);
     final capsules = <Widget>[
+      if (_isFreeModel(model))
+        _CapabilityCapsule(
+          label: l10n.settingsModelFreeBadge,
+          tooltip: l10n.settingsModelFreePlan,
+          tint: _CapsuleTint.free,
+        )
+      else if (creditRate != null)
+        _CapabilityCapsule(
+          key: ValueKey('model-rate-${model?.id}'),
+          label: _rateLabel(creditRate),
+          tooltip: l10n.settingsModelCreditRate(creditRate.toStringAsFixed(2)),
+          tint: _CapsuleTint.neutral,
+        ),
       if (custom)
         _CapabilityCapsule(
           label: l10n.settingsModelCustomBadge,
@@ -7012,6 +7646,7 @@ class _ModelCapabilityCapsules extends StatelessWidget {
 
 class _CapabilityCapsule extends StatelessWidget {
   const _CapabilityCapsule({
+    super.key,
     required this.label,
     required this.tooltip,
     this.tint = _CapsuleTint.neutral,
@@ -7043,6 +7678,11 @@ class _CapabilityCapsule extends StatelessWidget {
         colorScheme.onSurfaceVariant,
         colorScheme.outlineVariant.withValues(alpha: isDark ? 0.6 : 0.8),
       ),
+      _CapsuleTint.free => (
+        const Color(0xFF10B981).withValues(alpha: isDark ? 0.26 : 0.16),
+        isDark ? const Color(0xFF6EE7B7) : const Color(0xFF047857),
+        const Color(0xFF10B981).withValues(alpha: isDark ? 0.6 : 0.45),
+      ),
     };
 
     return Tooltip(
@@ -7072,11 +7712,13 @@ class _CapabilityCapsule extends StatelessWidget {
 class _FunctionMappingGroups extends StatefulWidget {
   const _FunctionMappingGroups({
     required this.data,
+    required this.clients,
     required this.onSelectFunction,
     required this.onFollowAll,
   });
 
   final ModelSettingsData data;
+  final GeneratedCoreProxyClients clients;
   final Future<void> Function(
     core_proxy.FunctionType functionType,
     ModelSettingsData data,
@@ -7162,6 +7804,14 @@ class _FunctionMappingGroupsState extends State<_FunctionMappingGroups> {
         for (final functionType in _coreTypes)
           _FunctionMappingRow(
             functionType: functionType,
+            clients: widget.clients,
+            pluginPackageName: ProviderLogo.pluginPackageOf(
+              widget.data
+                  .summaryForBinding(
+                    _resolveFunctionBinding(widget.data, functionType),
+                  )
+                  ?.providerTypeId,
+            ),
             displayBinding: _resolveFunctionBinding(widget.data, functionType),
             followsChat:
                 functionType != core_proxy.FunctionType.chat &&
@@ -7232,6 +7882,14 @@ class _FunctionMappingGroupsState extends State<_FunctionMappingGroups> {
           for (final functionType in _advancedTypes)
             _FunctionMappingRow(
               functionType: functionType,
+              clients: widget.clients,
+              pluginPackageName: ProviderLogo.pluginPackageOf(
+                widget.data
+                    .summaryForBinding(
+                      _resolveFunctionBinding(widget.data, functionType),
+                    )
+                    ?.providerTypeId,
+              ),
               displayBinding: _resolveFunctionBinding(
                 widget.data,
                 functionType,
@@ -7254,6 +7912,8 @@ class _FunctionMappingGroupsState extends State<_FunctionMappingGroups> {
 class _FunctionMappingRow extends StatelessWidget {
   const _FunctionMappingRow({
     required this.functionType,
+    required this.clients,
+    required this.pluginPackageName,
     required this.displayBinding,
     required this.followsChat,
     required this.summary,
@@ -7261,6 +7921,8 @@ class _FunctionMappingRow extends StatelessWidget {
   });
 
   final core_proxy.FunctionType functionType;
+  final GeneratedCoreProxyClients clients;
+  final String? pluginPackageName;
   final core_proxy.FunctionModelBinding displayBinding;
   final bool followsChat;
   final core_proxy.ProviderModelSummary? summary;
@@ -7326,6 +7988,8 @@ class _FunctionMappingRow extends StatelessWidget {
                                 displayBinding.providerId,
                             size: 16,
                             contentScale: 0.72,
+                            clients: clients,
+                            pluginPackageName: pluginPackageName,
                           ),
                           const SizedBox(width: 6),
                           Flexible(
@@ -7456,6 +8120,7 @@ class _ProviderModelGroupEntry {
 
 class _FunctionModelSelectorDialog extends StatefulWidget {
   const _FunctionModelSelectorDialog({
+    required this.clients,
     required this.functionType,
     required this.summaries,
     required this.currentBinding,
@@ -7463,6 +8128,7 @@ class _FunctionModelSelectorDialog extends StatefulWidget {
     required this.followsChat,
   });
 
+  final GeneratedCoreProxyClients clients;
   final core_proxy.FunctionType functionType;
   final List<core_proxy.ProviderModelSummary> summaries;
   final core_proxy.FunctionModelBinding currentBinding;
@@ -7471,6 +8137,7 @@ class _FunctionModelSelectorDialog extends StatefulWidget {
 
   static Future<_FunctionModelSelectionResult?> show({
     required BuildContext context,
+    required GeneratedCoreProxyClients clients,
     required core_proxy.FunctionType functionType,
     required List<core_proxy.ProviderModelSummary> summaries,
     required core_proxy.FunctionModelBinding currentBinding,
@@ -7480,6 +8147,7 @@ class _FunctionModelSelectorDialog extends StatefulWidget {
     return showDialog<_FunctionModelSelectionResult>(
       context: context,
       builder: (context) => _FunctionModelSelectorDialog(
+        clients: clients,
         functionType: functionType,
         summaries: summaries,
         currentBinding: currentBinding,
@@ -7593,6 +8261,10 @@ class _FunctionModelSelectorDialogState
                           _FunctionModelGroupHeader(
                             providerName: group.providerName,
                             providerTypeId: group.providerTypeId,
+                            pluginPackageName: ProviderLogo.pluginPackageOf(
+                              group.providerTypeId,
+                            ),
+                            clients: widget.clients,
                             count: group.models.length,
                           ),
                           for (final summary in group.models)
@@ -7689,11 +8361,15 @@ class _FunctionModelGroupHeader extends StatelessWidget {
   const _FunctionModelGroupHeader({
     required this.providerName,
     required this.providerTypeId,
+    required this.pluginPackageName,
+    required this.clients,
     required this.count,
   });
 
   final String providerName;
   final String providerTypeId;
+  final String? pluginPackageName;
+  final GeneratedCoreProxyClients clients;
   final int count;
 
   @override
@@ -7708,6 +8384,8 @@ class _FunctionModelGroupHeader extends StatelessWidget {
             fallbackName: providerName,
             size: 20,
             contentScale: 0.72,
+            clients: clients,
+            pluginPackageName: pluginPackageName,
           ),
           const SizedBox(width: 7),
           Expanded(
@@ -8146,6 +8824,84 @@ class _SectionCard extends StatelessWidget {
   }
 }
 
+class _ProviderPluginAuthField extends StatelessWidget {
+  const _ProviderPluginAuthField({
+    required this.method,
+    required this.status,
+    required this.error,
+    required this.busy,
+    required this.canAuthenticate,
+    required this.onLogin,
+    required this.onLogout,
+  });
+
+  final core_proxy.ProviderAuthMethod method;
+  final core_proxy.ToolPkgProviderAuthStatus? status;
+  final String? error;
+  final bool busy;
+  final bool canAuthenticate;
+  final VoidCallback onLogin;
+  final VoidCallback onLogout;
+
+  @override
+  Widget build(BuildContext context) {
+    final l10n = AppLocalizations.of(context)!;
+    final language = Localizations.localeOf(context).languageCode;
+    final label = method.labels[language] ?? method.label;
+    final signedIn = status?.signedIn == true;
+    final account = status?.accountLabel?.trim() ?? '';
+    return Padding(
+      padding: const EdgeInsets.only(bottom: 12),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: <Widget>[
+          Text(label, style: Theme.of(context).textTheme.titleSmall),
+          if (canAuthenticate) ...<Widget>[
+            const SizedBox(height: 6),
+            Wrap(
+              spacing: 8,
+              crossAxisAlignment: WrapCrossAlignment.center,
+              children: <Widget>[
+                if (status != null)
+                  Text(
+                    signedIn
+                        ? (account.isEmpty
+                              ? l10n.settingsModelProviderAuthSignedIn
+                              : l10n.settingsModelProviderAuthSignedInAs(
+                                  account,
+                                ))
+                        : l10n.settingsModelProviderAuthSignedOut,
+                  )
+                else if (error == null)
+                  Text(l10n.loading),
+                FilledButton.tonal(
+                  onPressed: busy ? null : onLogin,
+                  child: Text(
+                    signedIn
+                        ? l10n.settingsModelProviderAuthSignInAgain
+                        : l10n.settingsModelProviderAuthSignIn,
+                  ),
+                ),
+                if (signedIn)
+                  IconButton(
+                    tooltip: l10n.settingsModelProviderAuthSignOut,
+                    onPressed: busy ? null : onLogout,
+                    icon: const Icon(Icons.logout_rounded),
+                  ),
+              ],
+            ),
+            if (error case final message?)
+              Text(
+                apiErrorText(message, l10n),
+                style: TextStyle(color: Theme.of(context).colorScheme.error),
+              ),
+          ],
+        ],
+      ),
+    );
+  }
+}
+
 class _CodexLoginField extends StatelessWidget {
   const _CodexLoginField({required this.status, required this.onLogin});
 
@@ -8200,6 +8956,7 @@ class _DialogTextField extends StatelessWidget {
     this.inputFormatters,
     this.suffixIcon,
     this.validator,
+    this.onChanged,
   });
 
   final TextEditingController controller;
@@ -8213,6 +8970,7 @@ class _DialogTextField extends StatelessWidget {
   final List<TextInputFormatter>? inputFormatters;
   final Widget? suffixIcon;
   final String? Function(String? value)? validator;
+  final ValueChanged<String>? onChanged;
 
   /// Builds a text field with the dialog's standard validation rules.
   @override
@@ -8223,23 +8981,24 @@ class _DialogTextField extends StatelessWidget {
       child: TextFormField(
         controller: controller,
         style: textStyle,
+        onChanged: onChanged,
         readOnly: readOnly,
         obscureText: obscureText,
         maxLines: obscureText ? 1 : maxLines,
         keyboardType:
             keyboardType ??
             (numberOnly ? TextInputType.number : TextInputType.text),
-        inputFormatters: [
-          ...?inputFormatters,
-        ],
+        inputFormatters: [...?inputFormatters],
         decoration: InputDecoration(labelText: label, suffixIcon: suffixIcon),
         validator: (value) {
           final text = value?.trim() ?? '';
           if (requiredField && text.isEmpty) {
             return label;
           }
-          if (numberOnly && int.tryParse(text) == null) {
-            return label;
+          if (numberOnly && int.tryParse(text, radix: 10) == null) {
+            return AppLocalizations.of(
+              context,
+            )!.settingsModelProviderInvalidNumber;
           }
           return validator?.call(value);
         },
@@ -8300,62 +9059,6 @@ String _functionTypeTitle(
       l10n.settingsModelFunctionAudioRecognition,
     core_proxy.FunctionType.videoRecognition =>
       l10n.settingsModelFunctionVideoRecognition,
-  };
-}
-
-String _providerCatalogLabel(
-  AppLocalizations l10n,
-  core_proxy.ProviderCatalogEntry entry,
-) {
-  return l10n.settingsModelProviderTypeOption(
-    _providerTypeLocalName(l10n, entry.providerTypeId),
-    entry.displayName,
-  );
-}
-
-String _providerTypeLocalName(AppLocalizations l10n, String providerTypeId) {
-  return switch (providerTypeId) {
-    'OPENAI' => l10n.settingsModelProviderTypeOpenai,
-    'XAI' => l10n.settingsModelProviderTypeXai,
-    'OPENAI_RESPONSES' => l10n.settingsModelProviderTypeOpenaiResponses,
-    'OPENAI_CODEX' => l10n.settingsModelProviderTypeOpenaiCodex,
-    'OPENAI_RESPONSES_GENERIC' =>
-      l10n.settingsModelProviderTypeOpenaiResponsesGeneric,
-    'OPENAI_GENERIC' => l10n.settingsModelProviderTypeOpenaiGeneric,
-    'ANTHROPIC' => l10n.settingsModelProviderTypeAnthropic,
-    'ANTHROPIC_GENERIC' => l10n.settingsModelProviderTypeAnthropicGeneric,
-    'GOOGLE' => l10n.settingsModelProviderTypeGoogle,
-    'GEMINI_GENERIC' => l10n.settingsModelProviderTypeGeminiGeneric,
-    'BAIDU' => l10n.settingsModelProviderTypeBaidu,
-    'ALIYUN' => l10n.settingsModelProviderTypeAliyun,
-    'XUNFEI' => l10n.settingsModelProviderTypeXunfei,
-    'ZHIPU' => l10n.settingsModelProviderTypeZhipu,
-    'BAICHUAN' => l10n.settingsModelProviderTypeBaichuan,
-    'MOONSHOT' => l10n.settingsModelProviderTypeMoonshot,
-    'MIMO' => l10n.settingsModelProviderTypeMimo,
-    'DEEPSEEK' => l10n.settingsModelProviderTypeDeepseek,
-    'MISTRAL' => l10n.settingsModelProviderTypeMistral,
-    'SILICONFLOW' => l10n.settingsModelProviderTypeSiliconflow,
-    'OPENROUTER' => l10n.settingsModelProviderTypeOpenrouter,
-    'OPENCODE' => l10n.settingsModelProviderTypeOpencode,
-    'FOUR_ROUTER' => l10n.settingsModelProviderTypeFourRouter,
-    'NOUS_PORTAL' => l10n.settingsModelProviderTypeNousPortal,
-    'INFINIAI' => l10n.settingsModelProviderTypeInfiniai,
-    'ALIPAY_BAILING' => l10n.settingsModelProviderTypeAlipayBailing,
-    'DOUBAO' => l10n.settingsModelProviderTypeDoubao,
-    'NVIDIA' => l10n.settingsModelProviderTypeNvidia,
-    'LMSTUDIO' => l10n.settingsModelProviderTypeLmstudio,
-    'OLLAMA' => l10n.settingsModelProviderTypeOllama,
-    'OPENAI_LOCAL' => l10n.settingsModelProviderTypeOpenaiLocal,
-    'LOCAL_MODEL' => l10n.settingsModelProviderTypeLocalModel,
-    'LOCAL_GATEWAY' => l10n.settingsModelProviderTypeLocalGateway,
-    'MNN' => l10n.settingsModelProviderTypeMnn,
-    'LLAMA_CPP' => l10n.settingsModelProviderTypeLlamaCpp,
-    'PPINFRA' => l10n.settingsModelProviderTypePpinfra,
-    'NOVITA' => l10n.settingsModelProviderTypeNovita,
-    'MINIMAX' => l10n.settingsModelProviderTypeMinimax,
-    'OTHER' => l10n.settingsModelProviderTypeOther,
-    _ => providerTypeId,
   };
 }
 
@@ -8526,4 +9229,3 @@ String _availableModelSubtitle(
   }
   return labels.isEmpty ? '-' : labels.join(' · ');
 }
-

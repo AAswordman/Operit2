@@ -107,8 +107,9 @@ void main() {
     WidgetTester tester,
     TestBridge bridge, {
     bool settle = true,
+    Size viewport = const Size(800, 1000),
   }) async {
-    tester.view.physicalSize = const Size(800, 1000);
+    tester.view.physicalSize = viewport;
     tester.view.devicePixelRatio = 1;
     addTearDown(tester.view.resetPhysicalSize);
     addTearDown(tester.view.resetDevicePixelRatio);
@@ -150,6 +151,36 @@ void main() {
     await tester.tap(find.text('Save'));
     await tester.pumpAndSettle();
   }
+
+  testWidgets('settings cards scroll below a fixed save button on phones', (
+    tester,
+  ) async {
+    await mount(tester, TestBridge(), viewport: const Size(360, 640));
+    expect(find.byType(Card), findsNWidgets(3));
+
+    await tester.tap(find.text('Relay'));
+    await tester.pumpAndSettle();
+    await tester.ensureVisible(find.text('Advanced options'));
+    await tester.tap(find.text('Advanced options'));
+    await tester.pumpAndSettle();
+
+    final saveButton = find.widgetWithText(FilledButton, 'Save');
+    final footerPosition = tester.getTopLeft(saveButton);
+    final relayField = find.byKey(const ValueKey('peer-relay-server'));
+    final hostField = find.byKey(const ValueKey('peer-bind-host'));
+    final portField = find.byKey(const ValueKey('peer-bind-port'));
+    await tester.ensureVisible(portField);
+    await tester.pumpAndSettle();
+    expect(tester.getSize(relayField).width, tester.getSize(portField).width);
+    expect(tester.getSize(hostField).width, tester.getSize(portField).width);
+    expect(
+      tester.getTopLeft(portField).dy,
+      greaterThan(tester.getTopLeft(hostField).dy),
+    );
+    expect(tester.getTopLeft(saveButton), footerPosition);
+    expect(portField.hitTestable(), findsOneWidget);
+    expect(tester.takeException(), isNull);
+  });
 
   testWidgets('client-only Host saves a shared discovery directory', (
     tester,
@@ -360,7 +391,7 @@ void main() {
     await mount(tester, bridge, settle: false);
     expect(
       tester
-          .widget<TextButton>(find.widgetWithText(TextButton, 'Save'))
+          .widget<FilledButton>(find.widgetWithText(FilledButton, 'Save'))
           .onPressed,
       isNull,
     );
@@ -368,7 +399,7 @@ void main() {
     await tester.pumpAndSettle();
     expect(
       tester
-          .widget<TextButton>(find.widgetWithText(TextButton, 'Save'))
+          .widget<FilledButton>(find.widgetWithText(FilledButton, 'Save'))
           .onPressed,
       isNotNull,
     );
@@ -383,7 +414,7 @@ void main() {
     await tester.pump();
     expect(
       tester
-          .widget<TextButton>(find.widgetWithText(TextButton, 'Save'))
+          .widget<FilledButton>(find.widgetWithText(FilledButton, 'Save'))
           .onPressed,
       isNull,
     );
@@ -696,7 +727,7 @@ void main() {
     expect(tester.widget<Switch>(find.byType(Switch)).onChanged, isNull);
     expect(
       tester
-          .widget<TextButton>(find.widgetWithText(TextButton, 'Save'))
+          .widget<FilledButton>(find.widgetWithText(FilledButton, 'Save'))
           .onPressed,
       isNull,
     );

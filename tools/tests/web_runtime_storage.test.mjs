@@ -173,6 +173,20 @@ test('startup shrinks a historical 20 GiB container to its live bytes and preser
   reopened.close();
 });
 
+/** Matches file EOF semantics when a live source shrinks between bounded reads. */
+test('runtime ranges return EOF after a source is truncated', async () => {
+  const storage = await production.RuntimeWorkerStorage.open(new Volume());
+  storage.write('database', encoder.encode('original data'));
+  assert.equal(decoder.decode(storage.readRange('database', 0, 8)), 'original');
+  storage.write('database', encoder.encode('short'));
+  assert.deepEqual(storage.readRange('database', 8, 65536), new Uint8Array());
+  assert.deepEqual(storage.readRange('database', 5, 65536), new Uint8Array());
+  assert.equal(decoder.decode(storage.readRange('database', 0, 65536)), 'short');
+  assert.throws(() => storage.readRange('database', -1, 1), /range is invalid/);
+  assert.throws(() => storage.readRange('database', 0, -1), /range is invalid/);
+  storage.close();
+});
+
 test('repeated database replacements keep obsolete storage bounded', async () => {
   const volume = new Volume();
   const storage = await production.RuntimeWorkerStorage.open(volume);

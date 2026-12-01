@@ -29,7 +29,7 @@ pub fn run_prefs_command(
     match args[0].as_str() {
         "show" => print_api_preferences(&preferences, storage.clone(), output),
         "stream" => {
-            let enabled = parse_on_off_arg(args.get(1), "usage: operit2-cli prefs stream <on|off>")?;
+            let enabled = parse_on_off_arg(args.get(1), "usage: operit2 prefs stream <on|off>")?;
             preferences
                 .saveDisableStreamOutput(!enabled)
                 .map_err(|error| error.to_string())?;
@@ -44,11 +44,11 @@ pub fn run_prefs_command(
         "media-history" => {
             let maxImageHistoryUserTurns = parse_i32_arg(
                 args.get(1),
-                "usage: operit2-cli prefs media-history <image-user-turns> <media-user-turns>",
+                "usage: operit2 prefs media-history <image-user-turns> <media-user-turns>",
             )?;
             let maxMediaHistoryUserTurns = parse_i32_arg(
                 args.get(2),
-                "usage: operit2-cli prefs media-history <image-user-turns> <media-user-turns>",
+                "usage: operit2 prefs media-history <image-user-turns> <media-user-turns>",
             )?;
             preferences
                 .updateMediaHistorySettings(maxImageHistoryUserTurns, maxMediaHistoryUserTurns)
@@ -63,7 +63,7 @@ pub fn run_prefs_command(
             Ok(())
         }
         "mcp-timeout" => {
-            let seconds = parse_i32_arg(args.get(1), "usage: operit2-cli prefs mcp-timeout <seconds>")?;
+            let seconds = parse_i32_arg(args.get(1), "usage: operit2 prefs mcp-timeout <seconds>")?;
             if seconds < 1 {
                 return Err("mcp-timeout seconds must be at least 1".to_string());
             }
@@ -142,17 +142,17 @@ fn on_off(enabled: bool) -> &'static str {
 /// Prints preference command usage.
 fn print_prefs_usage(output: &mut CoreCommandOutput) {
     let lines = vec![
-        "operit2-cli prefs show",
-        "operit2-cli prefs stream <on|off>",
-        "operit2-cli prefs media-history <image-user-turns> <media-user-turns>",
-        "operit2-cli prefs mcp-timeout <seconds>",
-        "operit2-cli prefs pre-hook-timeout <seconds>",
-        "operit2-cli prefs tools <on|off>",
-        "operit2-cli prefs preference-description <on|off>",
-        "operit2-cli prefs feature <key> <on|off>",
-        "operit2-cli prefs tool-visible <name> <on|off>",
-        "operit2-cli prefs language [system|zh-CN|en|ko|es|ms|id|pt-BR]",
-        "operit2-cli prefs input [enter-send <on|off|auto>|long-paste <on|off> <1000..20000>]",
+        "operit2 prefs show",
+        "operit2 prefs stream <on|off>",
+        "operit2 prefs media-history <image-user-turns> <media-user-turns>",
+        "operit2 prefs mcp-timeout <seconds>",
+        "operit2 prefs pre-hook-timeout <seconds>",
+        "operit2 prefs tools <on|off>",
+        "operit2 prefs preference-description <on|off>",
+        "operit2 prefs feature <key> <on|off>",
+        "operit2 prefs tool-visible <name> <on|off>",
+        "operit2 prefs language [system|zh-CN|en|ko|es|ms|id|pt-BR]",
+        "operit2 prefs input [enter-send <on|off|auto>|long-paste <on|off> <1000..20000>]",
     ];
     for line in &lines {
         output.push_stdout_line(line);
@@ -226,7 +226,7 @@ fn run_extended_preferences(
                     .iter()
                     .any(|entry| entry.code == *language)
                 {
-                    return Err("Unknown language code; use 'operit2-cli prefs'".into());
+                    return Err("Unknown language code; use 'operit2 prefs'".into());
                 }
                 UserPreferencesManager::withStorage(storage.clone())
                     .saveAppLanguage(language.clone())
@@ -275,7 +275,7 @@ fn run_extended_preferences(
                     .map_err(|error| error.to_string())?;
                 json!(values)
             }
-            _ => return Err("Invalid preference arguments; use 'operit2-cli prefs'".into()),
+            _ => return Err("Invalid preference arguments; use 'operit2 prefs'".into()),
         };
         output.push_stdout_line(
             serde_json::to_string_pretty(&value).map_err(|error| error.to_string())?,

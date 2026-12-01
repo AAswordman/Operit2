@@ -15,18 +15,18 @@ pub fn run_theme_command(
 ) -> Result<(), String> {
     if args.is_empty() {
         let usage = [
-            "operit2-cli theme list",
-            "operit2-cli theme show <id>",
-            "operit2-cli theme active",
-            "operit2-cli theme create <name> <snapshot-json|@vfs-file>",
-            "operit2-cli theme update <id> <name> <snapshot-json|@vfs-file>",
-            "operit2-cli theme rename <id> <name>",
-            "operit2-cli theme delete <id>",
-            "operit2-cli theme apply <id>",
-            "operit2-cli theme appearance",
-            "operit2-cli theme appearance-save <snapshot-json|@vfs-file>",
-            "operit2-cli theme appearance-patch <initial-snapshot-json|@vfs-file> <preference-values-json|@vfs-file> [remove-keys-json]",
-            "operit2-cli theme custom <snapshot-json|@vfs-file>",
+            "operit2 theme list",
+            "operit2 theme show <id>",
+            "operit2 theme active",
+            "operit2 theme create <name> <snapshot-json|@vfs-file>",
+            "operit2 theme update <id> <name> <snapshot-json|@vfs-file>",
+            "operit2 theme rename <id> <name>",
+            "operit2 theme delete <id>",
+            "operit2 theme apply <id>",
+            "operit2 theme appearance",
+            "operit2 theme appearance-save <snapshot-json|@vfs-file>",
+            "operit2 theme appearance-patch <initial-snapshot-json|@vfs-file> <preference-values-json|@vfs-file> [remove-keys-json]",
+            "operit2 theme custom <snapshot-json|@vfs-file>",
         ];
         for line in usage {
             output.push_stdout_line(line);
@@ -100,7 +100,7 @@ pub fn run_theme_command(
                 .map_err(|error| error.to_string())?;
             json!({"customAppearance": true})
         }
-        _ => return Err("Invalid theme arguments; use 'operit2-cli theme'".into()),
+        _ => return Err("Invalid theme arguments; use 'operit2 theme'".into()),
     };
     output
         .push_stdout_line(serde_json::to_string_pretty(&value).map_err(|error| error.to_string())?);

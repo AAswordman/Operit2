@@ -20,6 +20,8 @@ use crate::data::preferences::CodexAuthPreferences::CodexAuthPreferences;
 use crate::data::preferences::ModelConfigManager::ModelConfigManager;
 use crate::data::preferences::ProviderQuotaPreferences::ProviderQuotaPreferences;
 use crate::services::CodexOAuthService::CodexOAuthService;
+use crate::services::ProviderCheckinService::ProviderCheckinService;
+use crate::services::ToolPkgProviderUsageService::ToolPkgProviderUsageService;
 
 /// Manages provider balance/quant probing, local spending budgets, and usage reset operations.
 pub struct ProviderQuotaService {
@@ -98,10 +100,15 @@ impl ProviderQuotaService {
             }
         }
 
+        let checkins = match ProviderCheckinService::getInstance().listStates() {
+            Ok(states) => states,
+            Err(_) => Vec::new(),
+        };
         Ok(ProviderQuotaCenterState {
             snapshots,
             budgets,
             probeConfigs: probe_configs,
+            checkins,
         })
     }
 
@@ -126,7 +133,7 @@ impl ProviderQuotaService {
     }
 
     /// Queries credentials owned by this node after route authorization.
-    async fn probeLocalProviderQuota(&self, providerId: String) -> Result<ProviderQuotaSnapshot, String> {
+    pub(crate) async fn probeLocalProviderQuota(&self, providerId: String) -> Result<ProviderQuotaSnapshot, String> {
         let profile = self.modelConfig()
             .getProviderProfile(&providerId)
             .map_err(|error| error.to_string())?;
@@ -140,6 +147,32 @@ impl ProviderQuotaService {
         let now_ms = currentTimeMillis();
         let local_node_id = CoreNodeIdentityStore::localNodeId().unwrap_or_default();
         let local_device_name = resolve_local_device_name();
+
+        if effective_protocol == ProviderBalanceProtocol::TOOLPKG_PLUGIN {
+            let outcome = ToolPkgProviderUsageService::getInstance().probe(&profile).await;
+            let snapshot = ProviderQuotaSnapshot {
+                providerId: profile.id.clone(),
+                providerName: profile.name.clone(),
+                providerType: profile.providerType,
+                providerTypeId: profile.providerTypeId.clone(),
+                accountKind: outcome.accountKind,
+                protocol: effective_protocol,
+                status: outcome.status,
+                plan: outcome.plan,
+                accountLabel: outcome.accountLabel,
+                balance: outcome.balance,
+                windows: outcome.windows,
+                keySnapshots: Vec::new(),
+                consoleUrl: outcome.consoleUrl,
+                error: outcome.error,
+                held: false,
+                asOfMs: now_ms,
+                probedByNodeId: local_node_id,
+                probedByDeviceName: local_device_name,
+            };
+            prefs.saveSnapshot(&snapshot)?;
+            return Ok(snapshot);
+        }
 
         if effective_protocol == ProviderBalanceProtocol::LOCAL_COMPUTE {
             let records = UsageStatisticsStore::new().getAllRequestRecords().unwrap_or_default();
@@ -526,6 +559,10 @@ fn build_local_compute_snapshot(
         accountLabel: Some(format!("{req_count} requests")),
         balance: None,
         windows: vec![QuotaWindow {
+            aside: false,
+            runsOutAtMs: None,
+            runsOut: None,
+            balance: None,
             name: "Local Tokens Processed".to_string(),
             kind: QuotaWindowKind::TOTAL,
             display: format!("{total_tokens} tok"),
@@ -561,7 +598,10 @@ fn initial_unprobed_snapshot(
     } else {
         QuotaProbeStatus::STALE
     };
-    let key_snapshots = collect_probe_keys(profile)
+    let key_snapshots = if protocol == ProviderBalanceProtocol::TOOLPKG_PLUGIN {
+        Vec::new()
+    } else {
+        collect_probe_keys(profile)
         .into_iter()
         .filter(|(_, _, raw, _)| !raw.trim().is_empty())
         .map(|(key_id, key_name, raw, enabled)| KeyQuotaSnapshot {
@@ -575,7 +615,8 @@ fn initial_unprobed_snapshot(
             error: None,
             asOfMs: 0,
         })
-        .collect();
+        .collect()
+    };
     ProviderQuotaSnapshot {
         providerId: profile.id.clone(),
         providerName: profile.name.clone(),
@@ -616,6 +657,7 @@ fn account_kind_for_protocol(protocol: ProviderBalanceProtocol) -> QuotaAccountK
         | ProviderBalanceProtocol::NEW_API_TOKEN
         | ProviderBalanceProtocol::OPENAI_LEGACY_BILLING
         | ProviderBalanceProtocol::CUSTOM_HTTP_JSON => QuotaAccountKind::BALANCE,
+        ProviderBalanceProtocol::TOOLPKG_PLUGIN => QuotaAccountKind::UNSUPPORTED,
         ProviderBalanceProtocol::ZHIPU_CODING_PLAN
         | ProviderBalanceProtocol::MINIMAX_TOKEN_PLAN
         | ProviderBalanceProtocol::KIMI_CODING_USAGES

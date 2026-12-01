@@ -26,7 +26,7 @@ object AndroidPrivilegedCommandExecutor {
         }
     }
 
-    /** Shizuku children must pass the same shell-identity drop as terminal PTYs. */
+    /** Runs one-shot commands through Shizuku's authorized direct process API. */
     private fun executeWithShizuku(context: Context, command: String, timeoutMillis: Long): AndroidPrivilegedCommandResult {
         val deadline = AndroidCommandDeadline(timeoutMillis)
         check(Shizuku.pingBinder()) { "Shizuku service is not running" }

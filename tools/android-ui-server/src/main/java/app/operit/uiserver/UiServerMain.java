@@ -191,10 +191,13 @@ public final class UiServerMain {
                 if (stopping || owner == null || !owner.isBinderAlive()) throw new IllegalStateException("UI server owner disconnected");
                 DisplayWindow selected = null;
                 for (DisplayWindow candidate : windows.values()) if (candidate.windowId.equals(windowId)) { selected = candidate; break; }
-                if (selected == null && surface == null) { result.complete(new JSONObject()); return; }
-                if (selected == null) throw new IllegalStateException("The captured native display has closed");
-                if (surface == null) selected.detachVideoSurface(); else selected.attachVideoSurface(surface);
-                if (!result.complete(new JSONObject()) && surface != null) selected.detachVideoSurface();
+                if (selected == null) {
+                    if (surface == null) automation.detachVideoSurface(windowId); else automation.attachVideoSurface(windowId, surface);
+                    if (!result.complete(new JSONObject()) && surface != null) automation.detachVideoSurface(windowId);
+                } else {
+                    if (surface == null) selected.detachVideoSurface(); else selected.attachVideoSurface(surface);
+                    if (!result.complete(new JSONObject()) && surface != null) selected.detachVideoSurface();
+                }
             } catch (Exception error) {
                 if (surface != null) surface.release(); result.completeExceptionally(error);
             }
@@ -285,6 +288,8 @@ public final class UiServerMain {
         if (stopping) return;
         stopping = true;
         automation.requestStop();
+        try { automation.closeVideoSurfaces(); }
+        catch (Exception error) { Log.e("OperitUiServer", "Shell video cleanup failed", error); }
         captureWorker.shutdownNow();
         try {
             automationWorker.submit(() -> {

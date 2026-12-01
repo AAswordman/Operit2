@@ -21,7 +21,7 @@ identity on Android, iOS, Windows, macOS and Linux.
 | Web | `fvm flutter run -d edge` or `fvm flutter run -d web-server` | Debug runs on `http://127.0.0.1:4835` by default, with browser storage and install scope isolated by origin |
 
 On Windows and Linux, keep the Debug bundle in its own directory. Flutter runs
-the `operit2-cli` executable from its Debug output directory. To connect a local
+the `operit2` executable from its Debug output directory. To connect a local
 Plugin SDK client to an already running Debug app on desktop, start the client
 with `OPERIT_PLUGIN_SDK_INSTANCE=debug` in its environment.
 

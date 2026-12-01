@@ -1,5 +1,11 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
+    <string name="root_setup_title">Root 授权</string>
+    <string name="root_setup_description">指定设备上的 su 可执行文件，保存后将验证 Root 权限。</string>
+    <string name="root_su_path">su 路径</string>
+    <string name="root_su_path_hint">默认值为 su，填写路径时无需加引号。</string>
+    <string name="root_su_path_error">请输入有效的 su 路径，不能包含换行。</string>
+    <string name="root_save_authorize">保存并授权</string>
     <string name="operit_shared_storage">内部存储空间</string>
     <string name="operit_documents_private">Operit2 应用数据</string>
     <string name="operit_documents_runtime">Operit2 运行数据</string>

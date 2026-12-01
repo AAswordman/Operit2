@@ -1,0 +1,33 @@
+{
+  "schema": 1,
+  "repository": "AAswordman/OperitNativePrebuilts",
+  "artifacts": {
+    "90f7f99180ef708a829dad6998be2014616fcbe006a8d08601ed6e150d5147d4": {
+      "configuration": {
+        "recipe": 1,
+        "version": "152.2.0",
+        "target": "aarch64-linux-android",
+        "gn": {
+          "target_os": "android",
+          "target_cpu": "arm64",
+          "v8_target_cpu": "arm64",
+          "use_sysroot": true,
+          "treat_warnings_as_errors": false,
+          "android_ndk_api_level": 24,
+          "android_ndk_version": "28.2.13676358",
+          "v8_jitless": false,
+          "v8_enable_webassembly": true,
+          "v8_enable_sandbox": false,
+          "v8_enable_pointer_compression": false,
+          "cppgc_enable_caged_heap": false,
+          "v8_enable_temporal_support": false,
+          "use_custom_libcxx": true,
+          "android_static_analysis": "off"
+        }
+      },
+      "url": "https://github.com/AAswordman/OperitNativePrebuilts/releases/download/rusty-v8-152.2.0-android-r1/rusty-v8-152.2.0-aarch64-linux-android-90f7f99180ef708a.tar.gz",
+      "sha256": "f7e47dad11cc27ae5b210f4fad7a1016793e8c32518a50a738a2a92babc09343",
+      "size": 93836516
+    }
+  }
+}

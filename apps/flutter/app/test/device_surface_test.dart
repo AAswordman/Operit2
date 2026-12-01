@@ -17,6 +17,101 @@ import 'package:operit2/ui/features/chat/components/workspace/device/WorkspaceDe
 /// Verifies the coordinate and connection invariants that prevent cross-window input mistakes.
 void main() {
   setUpAll(ClientLogger.initialize);
+  for (final trackpad in [false, true]) {
+    testWidgets(
+      'parallel fingers scroll without moving or rebuilding video in trackpad=$trackpad',
+      (tester) async {
+        final bridge = _VideoBridge();
+        late DeviceSurfaceController controller;
+        late _Presenter presenter;
+        await tester.pumpWidget(
+          MaterialApp(
+            home: Scaffold(
+              body: WorkspaceDeviceSurfaceContent(
+                owner: null,
+                windowId: 'window-7',
+                title: 'Test window',
+                createController: (nodeId, windowId) =>
+                    controller = DeviceSurfaceController(
+                      nodeId: nodeId,
+                      windowId: windowId,
+                      clients: GeneratedCoreProxyClients(bridge),
+                      createPresenter: () => presenter = _Presenter(),
+                    ),
+              ),
+            ),
+          ),
+        );
+        await tester.pump();
+        bridge.complete(epoch: 1, key: true, sequence: 1);
+        await tester.pumpAndSettle();
+        controller.startControl();
+        await tester.pumpAndSettle();
+        if (trackpad) {
+          await tester.tap(find.byTooltip('远控操作（控制中）'));
+          await tester.pumpAndSettle();
+          await tester.tap(find.text('切换为触控板'));
+          await tester.pumpAndSettle();
+        }
+        final video = find.byKey(const ValueKey('device-video'));
+        final before = tester.getRect(video);
+        final layout = tester.getSize(video);
+        final builds = presenter.builds;
+        bridge.sink.items.clear();
+        // Move along the fingers' separation axis: the first packet alone looks like a pinch.
+        final first = await tester.startGesture(
+          before.center - const Offset(0, 50),
+        );
+        final second = await tester.startGesture(
+          before.center + const Offset(0, 50),
+          pointer: 2,
+        );
+        for (var sample = 0; sample < 4; sample++) {
+          await first.moveBy(const Offset(0, 24));
+          await second.moveBy(const Offset(0, 24));
+          await tester.pump(const Duration(milliseconds: 16));
+        }
+        // Once scrolling is claimed, uneven finger movement must not change the viewport.
+        await first.moveBy(const Offset(0, 30));
+        await second.moveBy(const Offset(0, 10));
+        await tester.pump(const Duration(milliseconds: 16));
+        await first.up();
+        await second.up();
+        await tester.pump(const Duration(milliseconds: 16));
+        final events = bridge.sink.items
+            .expand((item) => jsonDecode(item as String) as List)
+            .toList();
+        expect(events, isNotEmpty);
+        expect(events.every((event) => event['type'] == 'scroll'), isTrue);
+        expect(
+          events.fold<double>(
+            0,
+            (sum, event) => sum + (event['dy'] as num).toDouble(),
+          ),
+          lessThan(0),
+        );
+        expect(tester.getRect(video), before);
+        expect(tester.getSize(video), layout);
+        expect(presenter.builds, builds);
+        if (!trackpad) {
+          final drag = await tester.startGesture(before.center);
+          for (var sample = 0; sample < 8; sample++) {
+            await drag.moveBy(const Offset(4, 2));
+            await tester.pump(const Duration(milliseconds: 8));
+          }
+          await drag.up();
+          await tester.pump();
+          expect(tester.getRect(video).topLeft, isNot(before.topLeft));
+          expect(tester.getSize(video), layout);
+          expect(presenter.builds, builds);
+        }
+        await tester.pumpWidget(const SizedBox());
+        bridge.complete(epoch: 1);
+        await tester.pumpAndSettle();
+        expect(tester.takeException(), isNull);
+      },
+    );
+  }
   testWidgets(
     'locked-window trackpad moves before drag recognition and repaints hover',
     (tester) async {
@@ -798,6 +893,7 @@ class _Presenter extends FvpLiveVideo {
   final timestamps = <int>[];
   bool closed = false;
   int resets = 0;
+  int builds = 0;
   bool requireKey = false;
   bool failed = false;
   @override
@@ -837,7 +933,10 @@ class _Presenter extends FvpLiveVideo {
 
   /// Supplies a test-only presentation surface.
   @override
-  Widget buildView() => const SizedBox(key: ValueKey('device-video'));
+  Widget buildView() {
+    builds++;
+    return const SizedBox(key: ValueKey('device-video'));
+  }
 
   /// Confirms release when a viewer hides or changes target.
   @override

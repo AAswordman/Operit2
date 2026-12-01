@@ -154,6 +154,24 @@ pub struct TerminalDistribution {
     pub notice: String,
 }
 
+/// One installed filesystem owned by the terminal host, including unregistered instances.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TerminalDistributionInstance {
+    pub instanceId: String,
+    pub rootfsPath: String,
+    pub sizeBytes: u64,
+    pub profileIds: Vec<String>,
+}
+
+/// Host-owned installation storage and the operations supported by its file manager.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TerminalDistributionStorage {
+    pub directory: String,
+    pub cacheBytes: u64,
+    pub canOpenDirectory: bool,
+    pub instances: Vec<TerminalDistributionInstance>,
+}
+
 /// Reports streaming download and installation phases without retaining archive bytes.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TerminalInstallProgress {

@@ -13,6 +13,7 @@ use crate::chat::llmprovider::OpenAIProvider::OpenAIProvider;
 use crate::chat::llmprovider::OpenAIResponsesProvider::OpenAIResponsesProvider;
 use crate::runtime_support::ProviderRuntimeContext;
 use operit_model::ModelConfigData::{ApiProviderType, ModelBuiltinTool};
+use operit_model::ModelConfigData::ModelListedSpec;
 use operit_model::OpenAIModels::ModelOption;
 use operit_util::stream::RevisableTextStream::RevisableTextStreamLike;
 
@@ -345,6 +346,7 @@ impl OpenCodeProvider {
                 Ok(ModelOption {
                     id: id.to_string(),
                     name: id.to_string(),
+                    listed: ModelListedSpec::default(),
                 })
             })
             .collect()

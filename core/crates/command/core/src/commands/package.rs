@@ -41,12 +41,12 @@ pub async fn run_package_command(
         "show" => {
             let name = args
                 .get(1)
-                .ok_or_else(|| "usage: operit2-cli package show <name>".to_string())?;
+                .ok_or_else(|| "usage: operit2 package show <name>".to_string())?;
             show_package(tool_handler, name, output)
         }
         "import" => {
             let path = args.get(1).ok_or_else(|| {
-                "usage: operit2-cli package import <js-ts-hjson-toolpkg-path>".to_string()
+                "usage: operit2 package import <js-ts-hjson-toolpkg-path>".to_string()
             })?;
             let package_manager = package_manager(&tool_handler);
             let import = package_manager.lock().expect("package manager mutex poisoned")
@@ -61,7 +61,7 @@ pub async fn run_package_command(
         "load" => {
             let name = args
                 .get(1)
-                .ok_or_else(|| "usage: operit2-cli package load <name>".to_string())?;
+                .ok_or_else(|| "usage: operit2 package load <name>".to_string())?;
             load_more_package(tool_handler, name, output)
         }
         "issues" => list_package_load_issues(tool_handler, output),
@@ -69,7 +69,7 @@ pub async fn run_package_command(
         "delete" | "remove" => {
             let name = args
                 .get(1)
-                .ok_or_else(|| "usage: operit2-cli package delete <name>".to_string())?;
+                .ok_or_else(|| "usage: operit2 package delete <name>".to_string())?;
             delete_package(tool_handler, name, output)
         }
         "enable" => set_package_enabled(tool_handler, args.get(1), true, output).await,
@@ -77,7 +77,7 @@ pub async fn run_package_command(
         "use" => {
             let name = args
                 .get(1)
-                .ok_or_else(|| "usage: operit2-cli package use <name>".to_string())?;
+                .ok_or_else(|| "usage: operit2 package use <name>".to_string())?;
             let package_manager = package_manager(&tool_handler);
             operit_tools::tools::packTool::RuntimePackageManager::RuntimePackageManager::prepareMcpPackage(&package_manager, name).await?;
             let mut guard = package_manager
@@ -95,10 +95,10 @@ pub async fn run_package_command(
         }
         "exec" => {
             let tool_name = args.get(1).ok_or_else(|| {
-                "usage: operit2-cli package exec <package:tool> <params-json>".to_string()
+                "usage: operit2 package exec <package:tool> <params-json>".to_string()
             })?;
             let params_json = args.get(2).ok_or_else(|| {
-                "usage: operit2-cli package exec <package:tool> <params-json>".to_string()
+                "usage: operit2 package exec <package:tool> <params-json>".to_string()
             })?;
             let package_name = tool_name
                 .split_once(':')
@@ -437,7 +437,7 @@ fn delete_package_load_issue(
     output: &mut CoreCommandOutput,
 ) -> Result<(), String> {
     const USAGE: &str =
-        "usage: operit2-cli package delete-issue <source-path> <package-kind> <code> [package-name]";
+        "usage: operit2 package delete-issue <source-path> <package-kind> <code> [package-name]";
     let source_path = args.get(1).ok_or_else(|| USAGE.to_string())?;
     let package_kind = args.get(2).ok_or_else(|| USAGE.to_string())?;
     let code = args.get(3).ok_or_else(|| USAGE.to_string())?;
@@ -492,9 +492,9 @@ async fn set_package_enabled(
 ) -> Result<(), String> {
     let name = name.ok_or_else(|| {
         if enabled {
-            "usage: operit2-cli package enable <name>".to_string()
+            "usage: operit2 package enable <name>".to_string()
         } else {
-            "usage: operit2-cli package disable <name>".to_string()
+            "usage: operit2 package disable <name>".to_string()
         }
     })?;
     let package_manager = package_manager(&tool_handler);
@@ -562,20 +562,20 @@ fn enabled_status(enabled: bool) -> &'static str {
 /// Prints package command usage.
 fn print_package_usage(output: &mut CoreCommandOutput) {
     let lines = vec![
-        "operit2-cli package help",
-        "operit2-cli package dir                                  Show user package directory.",
-        "operit2-cli package list                                 List loaded standalone script packages.",
-        "operit2-cli package more                                 List app-bundled official extras not loaded yet; type=script/toolpkg.",
-        "operit2-cli package load <name>                          Load one item from 'package more' into the user package directory.",
-        "operit2-cli package show <name>                          Show a loaded package.",
-        "operit2-cli package import <js-ts-hjson-toolpkg-path>    Import a package file.",
-        "operit2-cli package issues                               List package load and import failures.",
-        "operit2-cli package delete-issue <source-path> <kind> <code> [package-name]  Delete one failed source.",
-        "operit2-cli package delete <name>                        Delete an external package.",
-        "operit2-cli package enable <name>                        Enable a loaded package.",
-        "operit2-cli package disable <name>                       Disable a loaded package.",
-        "operit2-cli package use <name>                           Enable a package for execution.",
-        "operit2-cli package exec <package:tool> <params-json>    Execute one package tool.",
+        "operit2 package help",
+        "operit2 package dir                                  Show user package directory.",
+        "operit2 package list                                 List loaded standalone script packages.",
+        "operit2 package more                                 List app-bundled official extras not loaded yet; type=script/toolpkg.",
+        "operit2 package load <name>                          Load one item from 'package more' into the user package directory.",
+        "operit2 package show <name>                          Show a loaded package.",
+        "operit2 package import <js-ts-hjson-toolpkg-path>    Import a package file.",
+        "operit2 package issues                               List package load and import failures.",
+        "operit2 package delete-issue <source-path> <kind> <code> [package-name]  Delete one failed source.",
+        "operit2 package delete <name>                        Delete an external package.",
+        "operit2 package enable <name>                        Enable a loaded package.",
+        "operit2 package disable <name>                       Disable a loaded package.",
+        "operit2 package use <name>                           Enable a package for execution.",
+        "operit2 package exec <package:tool> <params-json>    Execute one package tool.",
     ];
     for line in &lines {
         output.push_stdout_line(line);

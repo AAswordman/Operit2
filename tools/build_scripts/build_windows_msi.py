@@ -21,7 +21,8 @@ WORK_DIR = INSTALLER_DIR / "build"
 WIX_NAMESPACE = "http://wixtoolset.org/schemas/v4/wxs"
 COMPONENT_NAMESPACE = uuid.UUID("849bac31-cbcb-4ef2-a5a4-b33a9bc7ed58")
 REQUIRED_FILES = (
-    "operit2.exe", "flutter_windows.dll", "operit_flutter_bridge.dll",
+    "operit2.exe", "operit2-cli.exe", "operit2-cli.runtime",
+    "flutter_windows.dll", "operit_flutter_bridge.dll",
     "operit_local_llm.dll", "msvcp140.dll", "vcruntime140.dll",
     "data/icudtl.dat", "data/app.so", "data/flutter_assets/AssetManifest.bin",
     "Operit2DataCleanup.exe", "README-Windows.txt",

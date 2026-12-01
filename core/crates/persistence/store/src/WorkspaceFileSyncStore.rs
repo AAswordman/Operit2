@@ -112,14 +112,6 @@ impl WorkspaceFileSyncStore {
         self.scanUnlocked()
     }
 
-    /// Keeps the inventory and pending recovery intents stable during the copy.
-    pub fn captureSnapshotInventory(&self, mut capture: impl FnMut(&str) -> Result<(), String>) -> Result<(), String> {
-        let _guard = self.lock.scan.lock().map_err(|e| e.to_string())?;
-        let _mutation = self.lock.mutation.lock().map_err(|e| e.to_string())?;
-        capture(&self.statePath())?;
-        capture(&self.dirtyPath())
-    }
-
     /// Joining a Space makes old local operation logs unexportable. Retain local
     /// files, but inventory them again so files unique to this device are not stranded.
     pub fn prepareSpaceJoin(&self) -> Result<(), String> {

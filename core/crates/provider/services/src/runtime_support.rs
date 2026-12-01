@@ -365,6 +365,17 @@ pub trait ProviderRuntimeSupport: Send + Sync {
     fn reportProviderApiKey(&self, providerId: &str, key: &str, startedAt: i64,
         outcome: crate::chat::llmprovider::ApiKeyProvider::ApiKeyOutcome) -> Result<(), String>;
 
+    /// Resolves the Core-owned ToolPkg credential at request time.
+    ///
+    /// `None` selects the existing API-key getter, `Some("")` selects a declared
+    /// keyless method, and a non-empty value is the provider's access token.
+    fn toolPkgProviderCredential(
+        &self,
+        providerTypeId: &str,
+        providerId: &str,
+        endpoint: &str,
+    ) -> Pin<Box<dyn Future<Output = Result<Option<String>, String>> + Send + '_>>;
+
     /// Returns whether a tool package AI provider is registered.
     fn hasToolPkgAiProvider(&self, providerId: &str) -> bool;
 

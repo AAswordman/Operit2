@@ -4,7 +4,7 @@ use std::future::Future;
 use std::sync::{Arc, Mutex, OnceLock};
 
 use operit_host_api::TerminalProfiles::{
-    TerminalDistribution, TerminalInstallProgressCallback, TerminalProfileSettings,
+    TerminalDistribution, TerminalDistributionStorage, TerminalInstallProgressCallback, TerminalProfileSettings,
     TerminalProfileSupport,
 };
 use operit_host_api::{HostRuntimeTaskSchedulerHost, TerminalHost, TerminalSessionListEntry};
@@ -355,6 +355,44 @@ impl RuntimeTerminalService {
         self.terminalHost
             .terminalDistributions()
             .map_err(|error| error.message)
+    }
+
+    /// Runs filesystem scans and deletion outside the proxy and UI request locks.
+    fn distributionStorageTask<T: Send + 'static>(
+        &self,
+        name: &'static str,
+        operation: impl FnOnce(Arc<dyn TerminalHost>) -> operit_host_api::HostResult<T> + Send + 'static,
+    ) -> impl Future<Output = Result<T, String>> + 'static {
+        let host = self.terminalHost.clone();
+        let scheduler = self.context.hostRuntimeTaskSchedulerHost.clone();
+        async move {
+            let scheduler = scheduler.ok_or("Terminal storage requires a host task scheduler")?;
+            let (send, receive) = tokio::sync::oneshot::channel();
+            scheduler.scheduleHostRuntimeTask(name, Box::new(move || {
+                let _ = send.send(operation(host).map_err(|error| error.message));
+            })).map_err(|error| error.message)?;
+            receive.await.map_err(|_| "Terminal storage worker stopped".to_string())?
+        }
+    }
+
+    /// Lists installed and orphaned Linux filesystems with retained download byte counts.
+    pub fn terminalDistributionStorage(&self) -> impl Future<Output = Result<Option<TerminalDistributionStorage>, String>> + 'static {
+        self.distributionStorageTask("terminal-distribution-storage", |host| host.terminalDistributionStorage())
+    }
+
+    /// Removes a selected managed instance after host-owned reference and session checks.
+    pub fn removeTerminalDistribution(&self, instanceId: String) -> impl Future<Output = Result<(), String>> + 'static {
+        self.distributionStorageTask("remove-terminal-distribution", move |host| host.removeTerminalDistribution(&instanceId))
+    }
+
+    /// Clears resumable archive bytes without removing installed systems.
+    pub fn clearTerminalDistributionCache(&self) -> impl Future<Output = Result<(), String>> + 'static {
+        self.distributionStorageTask("clear-terminal-distribution-cache", |host| host.clearTerminalDistributionCache())
+    }
+
+    /// Opens the Core device's file manager at the exact managed instance.
+    pub fn openTerminalDistributionDirectory(&self, instanceId: String) -> impl Future<Output = Result<(), String>> + 'static {
+        self.distributionStorageTask("open-terminal-distribution-directory", move |host| host.openTerminalDistributionDirectory(&instanceId))
     }
 
     /// Starts a cancellable installation on the host pool and immediately returns its progress handle.

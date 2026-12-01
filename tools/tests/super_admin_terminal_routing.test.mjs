@@ -216,7 +216,7 @@ test('default and explicit profiles select separate same-interpreter sessions', 
   const again = await f.tools.terminal({command:'pwd',profileId:'ubuntu_a'});
   assert.notEqual(a.sessionId,b.sessionId);
   assert.notEqual(a.sessionId,again.sessionId);
-  assert.equal(again.context_preserved,false);
+  assert.deepEqual(Object.keys(again).sort(), ['exitCode', 'sessionId']);
   f.terminalInfo.defaultProfileId = 'ubuntu_b';
   assert.notEqual((await f.tools.terminal({command:'pwd'})).sessionId,b.sessionId);
   assert.deepEqual(f.calls.filter(call => call.operation === 'selectedProfile').map(call => call.profileId),
@@ -255,11 +255,11 @@ test('invalid profile selection fails without starting a command', async () => {
 test('profile execution streams session identity and output without a terminal wait budget', async () => {
   const f = managedFixture({output:'x'.repeat(12001)});
   const first = await f.tools.terminal({command:'printf large'});
-  assert.equal(first.status, 'completed');
+  assert.equal(first.exitCode, 0);
   assert.equal(Object.hasOwn(first, 'output'), false);
   assert.equal(f.files.get(first.output_saved_to).length,12001);
   const system = await f.tools.terminal({command:'id',profileId:'system'});
-  assert.equal(system.terminal,'android-system');
+  assert.equal(f.sessions.get(system.sessionId).terminal,'android-system');
   assert.ok(f.calls.filter(call => call.operation === 'observe').every(call =>
     call.observation.op === 'runStream' && !Object.hasOwn(call.observation, 'waitMs')));
   const result = await f.tools.close({sessionId:first.sessionId});
@@ -275,13 +275,13 @@ test('a running command streams progress and completes without another terminal 
   await new Promise(setImmediate);
   assert.equal(settled, false);
   const {sessionId} = f.intermediate[0];
-  assert.equal(f.intermediate[0].type, 'start');
-  assert.equal(f.intermediate[1].type, 'chunk');
+  assert.deepEqual(f.intermediate[0], {sessionId});
+  assert.equal(f.intermediate[1], 'ok\n');
   assert.equal((await f.tools.get_screen({sessionId})).commandRunning, true);
   await f.tools.input({sessionId,input:'answer',control:'enter'});
   f.sessions.get(sessionId).finish();
   const completed = await running;
-  assert.equal(completed.status, 'completed');
+  assert.deepEqual(Object.keys(completed).sort(), ['exitCode', 'sessionId']);
   assert.equal(completed.exitCode, 0);
   assert.equal(f.calls.filter(call => call.operation === 'observe').length, 1);
 });
@@ -294,26 +294,24 @@ test('terminal AI results project execution data instead of forwarding SDK recei
     const first = await f.tools.terminal({command});
     const session = f.sessions.get(first.sessionId);
     assert.equal(session.receipt.command, command, 'The SDK receipt must retain the original script');
-    for (const result of [first, ...f.intermediate]) {
+    for (const result of [first, ...f.intermediate.filter(event => typeof event === 'object')]) {
       assert.equal(Object.hasOwn(result, 'command'), false);
       assert.equal(Object.hasOwn(result, 'internalMetadata'), false);
       assert.equal(JSON.stringify(result).includes('PRIVATE_SCRIPT_BODY'), false);
       assert.equal(result.sessionId, first.sessionId);
-      assert.equal(result.platform, session.platform);
-      assert.equal(result.terminal, session.terminal);
-      assert.equal(result.terminalType, session.terminalType);
-      if (result.type) continue;
+      assert.deepEqual(Object.keys(result).sort(), result === first
+        ? ['exitCode', ...(output.length > 12000 ? ['output_chars', 'output_saved_to'] : []), 'sessionId']
+        : ['sessionId']);
+      if (result !== first) continue;
       assert.equal(Object.hasOwn(result, 'output'), false);
       if (output.length > 12000) {
         assert.equal(result.output_chars, output.length);
         assert.equal(f.files.get(result.output_saved_to), output);
       }
     }
-    assert.equal(f.intermediate.filter(event => event.type === 'chunk').map(event => event.chunk).join(''), output);
+    assert.equal(f.intermediate.filter(event => typeof event === 'string').join(''), output);
     assert.equal(session.receipt.output, output, 'The SDK receipt must retain its complete output');
-    assert.equal(first.status, 'completed');
     assert.equal(first.exitCode, 0);
-    assert.equal(first.timedOut, false);
     assert.equal(f.calls.filter(call => call.operation === 'observe').length, 1);
   }
 });
@@ -341,11 +339,10 @@ test('completion metadata does not replay streamed output before or after foregr
     session.finish();
     const result = await running;
     const delivered = [...receivedBeforeCompletion, ...f.intermediate];
-    assert.equal(delivered.filter(event => event.type === 'chunk').map(event => event.chunk).join(''), output);
-    assert.deepEqual(delivered.filter(event => event.type === 'chunk').map(event => event.chunkIndex), chunks.map((_, index) => index));
+    assert.equal(delivered.filter(event => typeof event === 'string').join(''), output);
+    assert.deepEqual(delivered.filter(event => typeof event === 'object'), [{sessionId:result.sessionId}]);
     assert.equal(Object.hasOwn(result, 'output'), false);
     assert.equal(session.receipt.output, output);
-    assert.equal(result.status, 'completed');
     assert.equal(result.exitCode, 0);
   }
 });
@@ -370,14 +367,14 @@ test('terminal progress is throttled across chunks while logs and final progress
       }
     };
     const result = await f.tools.terminal({command:'git clone fixture'});
-    const compacted = f.intermediate.filter(event => event.type === 'chunk').map(event => event.chunk).join('');
+    const compacted = f.intermediate.filter(event => typeof event === 'string').join('');
     assert.match(compacted, /diagnostic 雪🌍\r\n/);
     assert.match(compacted, /warning: keep this\nsame\nsame\n/);
     assert.match(compacted, /Receiving objects: 100%/);
     assert.match(compacted, /Final phase: 100%/);
     assert.ok((compacted.match(/Receiving objects:/g) ?? []).length <= 6, compacted);
     assert.ok(compacted.length < output.length / 5);
-    assert.equal(result.status, 'completed');
+    assert.equal(result.exitCode, 0);
     assert.equal(f.sessions.get(result.sessionId).receipt.output, output);
   }
 });
@@ -395,7 +392,7 @@ test('terminal progress handles split controls and flushes before a stream failu
     }
   };
   await assert.rejects(f.tools.terminal({command:'fixture'}), /fixture stream failed/);
-  const text = f.intermediate.filter(event => event.type === 'chunk').map(event => event.chunk).join('');
+  const text = f.intermediate.filter(event => typeof event === 'string').join('');
   assert.match(text, /^log 雪🌍\r\n/);
   assert.match(text, /progress 99%/);
 });
@@ -439,7 +436,7 @@ test('terminal projection does not strip script text from actual stdout', async 
   const f = managedFixture({output:command});
   const result = await f.tools.terminal({command});
   assert.equal(Object.hasOwn(result, 'output'), false);
-  assert.equal(f.intermediate.find(event => event.type === 'chunk').chunk, command);
+  assert.equal(f.intermediate.find(event => typeof event === 'string'), command);
   assert.equal(Object.hasOwn(result, 'command'), false);
 });
 
@@ -457,7 +454,7 @@ test('input and screen remain independent from a pending command result wait', a
   await f.tools.get_screen({sessionId});
   await f.tools.input({sessionId,input:'answer',control:'enter'});
   for (const session of f.sessions.values()) session.finish();
-  assert.equal((await running).status, 'completed');
+  assert.equal((await running).exitCode, 0);
   await other;
 });
 
