@@ -1565,12 +1565,11 @@ impl JsExecutionHost for AIToolHandler {
         &self,
         payload: &serde_json::Value,
     ) -> Result<serde_json::Value, String> {
-        self.getContext()
-            .composeDslWebViewHost
-            .as_ref()
-            .ok_or_else(|| "ComposeDslWebViewHost is not registered".to_string())?
-            .handleControllerCommand(payload)
-            .map_err(|error| error.to_string())
+        if let Some(host) = self.getContext().composeDslWebViewHost.as_ref() {
+            return host.handleControllerCommand(payload).map_err(|error| error.to_string());
+        }
+        // Gateway-owned Core: forward the command to the attached UI owner.
+        self.runtimeSupport().composeWebViewControllerCommand(payload.clone())
     }
 
     /// Validates and forwards one structured file-picker request to the registered host owner.
@@ -1580,12 +1579,10 @@ impl JsExecutionHost for AIToolHandler {
     ) -> Result<serde_json::Value, String> {
         let request = operit_host_api::ComposeDslFilePickerRequest::fromValue(payload.clone())
             .map_err(|error| error.to_string())?;
-        self.getContext()
-            .composeDslWebViewHost
-            .as_ref()
-            .ok_or_else(|| "ComposeDslWebViewHost is not registered".to_string())?
-            .openFilePicker(request)
-            .map_err(|error| error.to_string())
+        if let Some(host) = self.getContext().composeDslWebViewHost.as_ref() {
+            return host.openFilePicker(request).map_err(|error| error.to_string());
+        }
+        self.runtimeSupport().composeFilePickerCommand(request)
     }
 
     /// Authenticates surface ownership and resolves only this package's enabled UI routes.
@@ -1638,12 +1635,10 @@ impl JsExecutionHost for AIToolHandler {
     fn save_compose_file(&self, payload: &serde_json::Value) -> Result<serde_json::Value, String> {
         let request = operit_host_api::ComposeDslFileSaveRequest::fromValue(payload.clone())
             .map_err(|error| error.to_string())?;
-        self.getContext()
-            .composeDslWebViewHost
-            .as_ref()
-            .ok_or_else(|| "ComposeDslWebViewHost is not registered".to_string())?
-            .saveFile(request)
-            .map_err(|error| error.to_string())
+        if let Some(host) = self.getContext().composeDslWebViewHost.as_ref() {
+            return host.saveFile(request).map_err(|error| error.to_string());
+        }
+        self.runtimeSupport().composeFileSaveCommand(request)
     }
 
     /// Returns whether one package is imported.

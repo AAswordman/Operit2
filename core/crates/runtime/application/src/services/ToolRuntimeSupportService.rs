@@ -101,6 +101,49 @@ impl RuntimeToolSupport {
         )
     }
 
+    /// Applies the same owner-response contract as the embedded WebView host adapter.
+    fn validateComposeFilePickerResult(
+        &self,
+        result: serde_json::Value,
+        directory: bool,
+    ) -> Result<serde_json::Value, String> {
+        let cancelled = result
+            .get("cancelled")
+            .and_then(serde_json::Value::as_bool)
+            .ok_or("File-picker response requires a cancellation flag")?;
+        let files = result
+            .get("files")
+            .and_then(serde_json::Value::as_array)
+            .ok_or("File-picker response requires a files array")?;
+        if cancelled != files.is_empty() {
+            return Err("File-picker cancellation does not match its selection".into());
+        }
+        let vfs = self.hostManager.vfs().map_err(|error| error.to_string())?;
+        for file in files {
+            let path = file
+                .get("path")
+                .and_then(serde_json::Value::as_str)
+                .ok_or("Selected resource requires a VFS path")?;
+            if file.get("uri").and_then(serde_json::Value::as_str) != Some(path) {
+                return Err("Selected resource URI must identify its VFS path".into());
+            }
+            let canonical = operit_vfs::VfsPath::canonicalizeVfsPath(path)?;
+            if canonical != path {
+                return Err("Selected resource requires a canonical VFS path".into());
+            }
+            let entry = vfs.fileExists(path).map_err(|error| error.to_string())?;
+            if !entry.exists || entry.isDirectory != directory {
+                return Err("Selected resource is not accessible through its VFS path".into());
+            }
+            if !directory
+                && file.get("size").and_then(serde_json::Value::as_i64) != Some(entry.size)
+            {
+                return Err("Selected file size does not match its VFS resource".into());
+            }
+        }
+        Ok(result)
+    }
+
     /// Starts one host-owned delivery worker. It survives plugin unload and restores persisted plans.
     pub fn startScheduledChatDelivery(self: &Arc<Self>) -> Result<(), String> {
         if self.hostManager.runtimeStorageHost.is_none() { return Ok(()); }
@@ -213,6 +256,53 @@ impl ToolRuntimeSupport for RuntimeToolSupport {
     /// Imports the v1 migrator's archive through the runtime's bound chat store.
     fn importV1MigratorArchive(&self, path: String) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<serde_json::Value, String>> + Send + '_>> {
         Box::pin(v1_chat_archive::import(self, path))
+    }
+
+    /// Executes one Compose DSL WebView controller command through the attached UI owner.
+    fn composeWebViewControllerCommand(&self, payload: serde_json::Value) -> Result<serde_json::Value, String> {
+        use crate::services::RuntimeHostInteractionService::{
+            requestOwnerComposeWebViewController, RuntimeHostInteractionComposeWebViewControllerPayload,
+        };
+        let response = requestOwnerComposeWebViewController(
+            RuntimeHostInteractionComposeWebViewControllerPayload {
+                commandJson: payload.to_string(),
+            },
+            std::time::Duration::from_secs(60),
+        )?;
+        serde_json::from_str(&response.result)
+            .map_err(|error| format!("Invalid Compose controller owner response: {error}"))
+    }
+
+    /// Opens one Compose DSL file picker through the attached UI owner.
+    fn composeFilePickerCommand(&self, request: operit_host_api::ComposeDslFilePickerRequest) -> Result<serde_json::Value, String> {
+        use crate::services::RuntimeHostInteractionService::{
+            requestOwnerComposeFilePicker, RuntimeHostInteractionComposeFilePickerPayload,
+        };
+        let directory = request.picker == operit_host_api::ComposeDslFilePickerMode::Directory;
+        let requestJson = serde_json::to_string(&request)
+            .map_err(|error| format!("Compose DSL file picker request encode failed: {error}"))?;
+        let response = requestOwnerComposeFilePicker(
+            RuntimeHostInteractionComposeFilePickerPayload { requestJson },
+            std::time::Duration::from_secs(600),
+        )?;
+        let result: serde_json::Value = serde_json::from_str(&response.resultJson)
+            .map_err(|error| format!("Invalid Compose file-picker owner response: {error}"))?;
+        self.validateComposeFilePickerResult(result, directory)
+    }
+
+    /// Saves a Compose DSL export through the attached UI owner.
+    fn composeFileSaveCommand(&self, request: operit_host_api::ComposeDslFileSaveRequest) -> Result<serde_json::Value, String> {
+        use crate::services::RuntimeHostInteractionService::{
+            requestOwnerComposeFileSave, RuntimeHostInteractionComposeFileSavePayload,
+        };
+        let requestJson = serde_json::to_string(&request)
+            .map_err(|error| format!("Compose DSL file save request encode failed: {error}"))?;
+        let response = requestOwnerComposeFileSave(
+            RuntimeHostInteractionComposeFileSavePayload { requestJson },
+            std::time::Duration::from_secs(600),
+        )?;
+        serde_json::from_str(&response.resultJson)
+            .map_err(|error| format!("Invalid Compose file-save owner response: {error}"))
     }
 
     fn bindDeviceToolRuntime(&self, runtime: Arc<dyn operit_tools::tools::DeviceTools::DeviceToolRuntime>) -> Result<(), String> {

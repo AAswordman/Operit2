@@ -381,6 +381,21 @@ pub trait ToolRuntimeSupport: Send + Sync {
         Err("Tool permission presentation is unavailable".into())
     }
 
+    /// Executes one Compose DSL WebView controller command through the UI owner.
+    fn composeWebViewControllerCommand(&self, _payload: serde_json::Value) -> Result<serde_json::Value, String> {
+        Err("Compose DSL WebView host is unavailable".into())
+    }
+
+    /// Opens one Compose DSL file picker through the UI owner.
+    fn composeFilePickerCommand(&self, _request: operit_host_api::ComposeDslFilePickerRequest) -> Result<serde_json::Value, String> {
+        Err("Compose DSL file picker host is unavailable".into())
+    }
+
+    /// Saves a Compose DSL export through the UI owner.
+    fn composeFileSaveCommand(&self, _request: operit_host_api::ComposeDslFileSaveRequest) -> Result<serde_json::Value, String> {
+        Err("Compose DSL file save host is unavailable".into())
+    }
+
     /// Runs the v1 migrator import with the current runtime's file and chat services.
     fn importV1MigratorArchive(&self, _path: String) -> Pin<Box<dyn Future<Output = Result<serde_json::Value, String>> + Send + '_>> {
         Box::pin(async { Err("The v1 chat archive importer is unavailable in this runtime".into()) })
