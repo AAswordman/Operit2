@@ -151,6 +151,25 @@ impl ProviderRuntimeSupport for HookSupport {
         Box::pin(async { Ok(None) })
     }
 
+    fn toolPkgProviderAuthContext(
+        &self,
+        _providerTypeId: &str,
+        _providerId: &str,
+        _endpoint: &str,
+    ) -> std::pin::Pin<
+        Box<
+            dyn std::future::Future<
+                    Output = Result<
+                        Option<crate::runtime_support::ProviderToolPkgAuthContext>,
+                        String,
+                    >,
+            > + Send
+            + '_,
+        >,
+    > {
+        Box::pin(async { Ok(None) })
+    }
+
     fn hasToolPkgAiProvider(&self, _providerId: &str) -> bool {
         true
     }
@@ -232,6 +251,10 @@ fn registration() -> ProviderToolPkgAiProviderRegistration {
         testConnectionFunctionSource: None,
         calculateInputTokensFunctionName: "calculateInputTokens".to_string(),
         calculateInputTokensFunctionSource: None,
+        usageFunctionName: None,
+        usageFunctionSource: None,
+        checkinFunctionName: None,
+        checkinFunctionSource: None,
     }
 }
 
