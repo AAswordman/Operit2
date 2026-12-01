@@ -39,6 +39,7 @@ class CoreApplicationService with WidgetsBindingObserver {
   KeepAliveLease? _coreResidency;
   Future<void>? _runtimeServicesStart;
   Object? _pendingStartupError;
+  String? _activeIdentityId;
 
   Stream<Object> get startupErrors => _startupErrors.stream;
 
@@ -219,7 +220,29 @@ class CoreApplicationService with WidgetsBindingObserver {
       'runtime bootstrap changed configured=${_runtimeManager.runtimeConfigured}',
       tag: _logTag,
     );
+    _rebindIdentityScopedServices();
     unawaited(_startRuntimeServices());
+  }
+
+  /// Resubscribes the memoized identity-scoped services after an in-process
+  /// identity switch re-points the gateway client. The first notification only
+  /// records the baseline; subsequent ones rebind on an actual identity change.
+  void _rebindIdentityScopedServices() {
+    final activeIdentityId = _runtimeManager.activeIdentity.id;
+    if (_activeIdentityId == null) {
+      _activeIdentityId = activeIdentityId;
+      return;
+    }
+    if (activeIdentityId == _activeIdentityId) {
+      return;
+    }
+    _activeIdentityId = activeIdentityId;
+    ClientLogger.i(
+      'identity switched in process targetIdentityId=$activeIdentityId; rebinding identity-scoped services',
+      tag: _logTag,
+    );
+    unawaited(AppNotificationService.instance.rebindIdentity());
+    unawaited(WorkActivityPresentationService.instance.rebindIdentity());
   }
 
   /// Serializes process-level Core service startup.

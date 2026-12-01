@@ -266,7 +266,11 @@ class RuntimeBootstrapManager extends ChangeNotifier {
     }
   }
 
-  /// Persists one identity selection and restarts before runtime state can diverge.
+  /// Persists one identity selection and re-points the runtime without a
+  /// restart when the process is a gateway client; every later request then
+  /// carries the new identity id while the gateway lazily assembles its core.
+  /// Runtimes without live switching keep the restart contract so runtime
+  /// state can never diverge across identities.
   Future<void> switchIdentity(String identityId) async {
     await _serializeBootstrapWrite(() async {
       _requireIdentity(identityId);
@@ -283,11 +287,31 @@ class RuntimeBootstrapManager extends ChangeNotifier {
       );
       _nextIdentityId = identityId;
     });
+    final resolved = await LocalRuntimeStorageBridge.pathsForConfig(
+      _config.copyWith(activeIdentityId: identityId),
+    );
+    try {
+      await platformCoreProxy.switchRuntimeIdentity(
+        resolved.runtimeRoot,
+        resolved.workspaceRoot,
+      );
+    } catch (error, stackTrace) {
+      ClientLogger.i(
+        'switch identity fell back to application exit targetIdentityId=$identityId error=$error',
+        tag: _logTag,
+      );
+      await platformCoreProxy.restartApplication();
+      return;
+    }
+    _config = _config.copyWith(
+      activeIdentityId: identityId,
+      updatedAt: DateTime.now().millisecondsSinceEpoch,
+    );
     ClientLogger.i(
-      'switch identity persisted targetIdentityId=$identityId; requesting required application exit',
+      'switch identity applied in process targetIdentityId=$identityId',
       tag: _logTag,
     );
-    await platformCoreProxy.restartApplication();
+    notifyListeners();
   }
 
   /// Confirms and persists the local runtime and workspace roots.

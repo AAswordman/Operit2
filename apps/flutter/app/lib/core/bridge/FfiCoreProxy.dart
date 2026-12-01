@@ -63,6 +63,13 @@ class FfiCoreProxy extends CoreProxy {
   @override
   Future<void> restartApplication() => _host.restartApplication();
 
+  /// Re-points the attached gateway client at another identity in-process.
+  @override
+  Future<String> switchRuntimeIdentity(
+    String runtimeRoot,
+    String workspaceRoot,
+  ) => _host.switchRuntimeIdentity(runtimeRoot, workspaceRoot);
+
   /// Sends one call directly to Rust without platform-channel serialization.
   @override
   Future<Uint8List> callBytes(CoreCallRequest request) => _transport.request(

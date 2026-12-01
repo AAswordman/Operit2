@@ -569,6 +569,15 @@ class _GeneratedFlowCoreProxy extends CoreProxy {
     throw UnimplementedError();
   }
 
+  /// Rejects identity switches because this test only exercises watch streams.
+  @override
+  Future<String> switchRuntimeIdentity(
+    String runtimeRoot,
+    String workspaceRoot,
+  ) {
+    throw UnimplementedError();
+  }
+
   /// Rejects encoded calls because this test only exercises generated watches.
   @override
   Future<Uint8List> callBytes(CoreCallRequest request) {

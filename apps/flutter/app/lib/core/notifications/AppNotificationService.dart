@@ -130,6 +130,12 @@ class AppNotificationService with WidgetsBindingObserver {
     _subscription = null;
   }
 
+  /// Resubscribes identity-scoped event delivery after an identity switch.
+  Future<void> rebindIdentity() async {
+    await dispose();
+    initialize();
+  }
+
   /// Resolves notification wording against the selected application language.
   AppLocalizations _localizations() =>
       lookupAppLocalizations(UserPreferencesManager.resolvedAppLocale);
