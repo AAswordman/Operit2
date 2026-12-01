@@ -463,26 +463,28 @@ pub(crate) fn cli_identities() -> (Vec<CliIdentity>, String) {
 /// Identities created by other frontends (for example the Flutter app) may not
 /// be registered in the CLI configuration; any existing identity directory
 /// under the configured runtime root is accepted so one gateway can host every
-/// identity on the device.
+/// identity on the device. A canonical identity id that has no directory yet
+/// is also accepted: creating a new identity must assemble its Core before
+/// anything exists on disk, and the Core's first bootstrap materializes the
+/// storage (the fresh-initialization flow).
 #[allow(non_snake_case)]
 pub(crate) fn resolve_cli_identity(identityId: &str) -> Result<(CliIdentity, PathBuf, PathBuf), String> {
     let config = CliStorageConfig::read();
     let runtimeRoot = identityRoot(&config.runtimeRoot, identityId);
     let workspaceRoot = identityRoot(&config.workspaceRoot, identityId);
-    let configured = config.identities.iter().find(|identity| identity.id == identityId);
-    if let Some(identity) = configured {
-        return Ok((identity.clone(), runtimeRoot, workspaceRoot));
+    let identity = CliIdentity {
+        id: identityId.to_string(),
+        name: identityId.to_string(),
+        createdAt: 0,
+    };
+    if let Some(configured) = config.identities.iter().find(|identity| identity.id == identityId) {
+        return Ok((configured.clone(), runtimeRoot, workspaceRoot));
     }
     if runtimeRoot.is_dir() {
-        return Ok((
-            CliIdentity {
-                id: identityId.to_string(),
-                name: identityId.to_string(),
-                createdAt: 0,
-            },
-            runtimeRoot,
-            workspaceRoot,
-        ));
+        return Ok((identity, runtimeRoot, workspaceRoot));
+    }
+    if identityId.starts_with("identity-") && identityId.len() > "identity-".len() {
+        return Ok((identity, runtimeRoot, workspaceRoot));
     }
     Err(format!("identity does not exist on this device: {identityId}"))
 }
