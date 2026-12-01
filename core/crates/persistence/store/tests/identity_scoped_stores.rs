@@ -88,3 +88,35 @@ fn two_identities_get_separate_database_handles() {
 
     AppDatabase::closeDatabase();
 }
+
+/// Keeps request accounting, reset operations and their journals on the owning identity.
+#[test]
+fn usage_accounting_and_reset_stay_with_their_owner() {
+    use operit_model::ProviderQuota::UsageResetScope;
+    use operit_store::CoreNodeIdentityStore::CoreNodeIdentityStore;
+    use operit_store::repository::UsageStatisticsStore::{UsageRequestCapture, UsageStatisticsStore};
+
+    let first = isolatedHost("usage-first");
+    let second = isolatedHost("usage-second");
+    let firstId = CoreNodeIdentityStore::new(first.clone()).initialize().unwrap().nodeId;
+    let secondId = CoreNodeIdentityStore::new(second.clone()).initialize().unwrap().nodeId;
+    let firstStore = UsageStatisticsStore::new(first.clone(), first.clone());
+    let secondStore = UsageStatisticsStore::new(second.clone(), second.clone());
+    let capture: UsageRequestCapture = serde_json::from_value(serde_json::json!({
+        "providerModel": "OPENAI:test", "functionType": "CHAT", "source": "CHAT_RESPONSE",
+        "chatId": "same-chat-id", "reportedUsage": {"totalInputTokens": 23, "outputTokens": 7}
+    })).unwrap();
+    let firstRecord = firstStore.recordProviderModelRequestDetailed(capture.clone()).unwrap();
+    assert!(secondStore.getAllRequestRecords().unwrap().is_empty());
+    let secondRecord = secondStore.recordProviderModelRequestDetailed(capture).unwrap();
+    assert_eq!(firstRecord.originNodeId, firstId);
+    assert_eq!(secondRecord.originNodeId, secondId);
+    assert_eq!(firstStore.getRequestRecordsByChat("same-chat-id").unwrap(), vec![firstRecord.clone()]);
+    assert_eq!(secondStore.getRequestRecordsByChat("same-chat-id").unwrap(), vec![secondRecord]);
+
+    secondStore.clearUsageStatistics(UsageResetScope::LOCAL_ONLY).unwrap();
+    assert!(secondStore.getAllRequestRecords().unwrap().is_empty());
+    assert_eq!(firstStore.getAllRequestRecords().unwrap(), vec![firstRecord]);
+    assert_eq!(firstStore.getAllTokenUsageRecords().unwrap().len(), 1);
+    assert!(secondStore.getAllTokenUsageRecords().unwrap().is_empty());
+}

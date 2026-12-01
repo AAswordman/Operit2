@@ -14,7 +14,6 @@ use operit_host_api::HttpRequestData;
 use operit_host_api::TimeUtils::currentTimeMillis;
 use operit_model::ModelConfigData::ModelCatalogStatus;
 use operit_model::ModelsDevCatalog::ModelsDevCatalog;
-use operit_store::RuntimeStorageHost::defaultRuntimeStorageHost;
 use operit_util::AppLogger::AppLogger;
 use operit_util::RuntimeStorageLayout::RUNTIME_MODELS_DEV_CACHE_DIR_PATH;
 
@@ -65,31 +64,29 @@ fn state() -> &'static Mutex<CatalogState> {
 ///
 /// The first runtime to reach the cache keeps ownership; later runtimes in the same process
 /// reuse the already-downloaded copy instead of overwriting another identity's files.
-fn bindCatalogStorage(
+pub(crate) fn bindCatalogStorage(
     storageHost: Arc<dyn operit_host_api::RuntimeStorageHost>,
 ) -> Arc<dyn operit_host_api::RuntimeStorageHost> {
     let mut state = state().lock().expect("model catalog state lock poisoned");
-    state
-        .storageHost
-        .get_or_insert(storageHost)
-        .clone()
+    if state.storageHost.is_none() { state.loaded = false; }
+    state.storageHost.get_or_insert(storageHost).clone()
 }
 
-/// Returns the host bound to the catalog cache, falling back to the process default.
+/// Returns the explicitly bound owner of the device catalog cache.
 fn catalogStorage() -> Arc<dyn operit_host_api::RuntimeStorageHost> {
     let bound = state()
         .lock()
         .expect("model catalog state lock poisoned")
         .storageHost
         .clone();
-    bound.unwrap_or_else(defaultRuntimeStorageHost)
+    bound.expect("Model catalog storage owner must be bound before disk access")
 }
 
 /// Loads the bundled snapshot and any complete device download on first use, without HTTP.
 pub(crate) fn currentCatalog() -> Option<Arc<ModelsDevCatalog>> {
     let mut state = state().lock().expect("model catalog state lock poisoned");
     if !state.loaded {
-        loadStoredCatalog(&mut state);
+        if state.storageHost.is_some() { loadStoredCatalog(&mut state); }
         state
             .catalog
             .get_or_insert_with(|| Arc::new(bundledCatalog()));
@@ -279,7 +276,7 @@ fn loadStoredCatalog(state: &mut CatalogState) {
     let storage = state
         .storageHost
         .clone()
-        .unwrap_or_else(defaultRuntimeStorageHost);
+        .expect("Model catalog storage owner must be bound before disk access");
     let stampPath = cachePath(STAMP_FILE);
     let stored = storage
         .exists(&stampPath)

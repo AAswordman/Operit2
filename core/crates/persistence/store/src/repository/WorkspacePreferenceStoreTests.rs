@@ -20,7 +20,7 @@ fn workspaceFixture(id: &str, name: &str) -> Workspace {
 fn workspace_addresses_round_trip_without_renaming() {
     let _guard = DATABASE_MUTEX.lock().unwrap();
     let (paths, _, _) = openTestStore("workspace-vfs-roots");
-    let store = WorkspacePreferenceStore::new(paths);
+    let store = WorkspacePreferenceStore::withStorage(crate::RuntimeStorageHost::defaultRuntimeStorageHost());
     for (index, path) in ["/app/workspaces/project", "/operitapp/workspaces/project", "/mnt/local/folders/id", "/virtual/local/folders/id"].into_iter().enumerate() {
         let mut workspace = workspaceFixture(&format!("workspace-root-{index}"), "Project");
         workspace.folders[0].path = path.into();
@@ -34,7 +34,7 @@ fn workspace_addresses_round_trip_without_renaming() {
 fn workspace_records_are_visible_when_the_legacy_index_omits_their_ids() {
     let _guard = DATABASE_MUTEX.lock().unwrap();
     let (paths, _, _) = openTestStore("workspace-stale-index");
-    let store = WorkspacePreferenceStore::new(paths);
+    let store = WorkspacePreferenceStore::withStorage(crate::RuntimeStorageHost::defaultRuntimeStorageHost());
     let first = workspaceFixture("workspace-test", "Test");
     let second = workspaceFixture("workspace-other", "Other");
     store.upsert(first.clone()).unwrap();
@@ -71,7 +71,7 @@ fn workspace_records_are_visible_when_the_legacy_index_omits_their_ids() {
 fn workspace_upserts_and_deletes_do_not_write_a_shared_index() {
     let _guard = DATABASE_MUTEX.lock().unwrap();
     let (paths, _, _) = openTestStore("workspace-independent-records");
-    let store = WorkspacePreferenceStore::new(paths);
+    let store = WorkspacePreferenceStore::withStorage(crate::RuntimeStorageHost::defaultRuntimeStorageHost());
     let first = workspaceFixture("workspace-a", "A");
     let second = workspaceFixture("workspace-b", "B");
     store.upsert(first.clone()).unwrap();
@@ -106,7 +106,7 @@ fn workspace_upserts_and_deletes_do_not_write_a_shared_index() {
 fn invalid_workspace_records_are_errors_for_both_catalog_and_id_reads() {
     let _guard = DATABASE_MUTEX.lock().unwrap();
     let (paths, _, _) = openTestStore("workspace-invalid-records");
-    let store = WorkspacePreferenceStore::new(paths);
+    let store = WorkspacePreferenceStore::withStorage(crate::RuntimeStorageHost::defaultRuntimeStorageHost());
     let workspace = workspaceFixture("workspace-valid", "Valid");
     for json in [
         "{".to_string(),
@@ -137,7 +137,7 @@ fn invalid_workspace_records_are_errors_for_both_catalog_and_id_reads() {
 fn workspace_schema_one_migration_preserves_unindexed_records() {
     let _guard = DATABASE_MUTEX.lock().unwrap();
     let (paths, _, _) = openTestStore("workspace-schema-one-native-json");
-    let legacy = PreferencesDataStore::new(paths.workspaces_preferences_path());
+    let legacy = PreferencesDataStore::newWithStoragePath(crate::RuntimeStorageHost::defaultRuntimeStorageHost(), paths.workspaces_preferences_path());
     let workspace = workspaceFixture("workspace-unindexed", "Preserved");
     legacy
         .edit(|preferences| {
@@ -154,7 +154,7 @@ fn workspace_schema_one_migration_preserves_unindexed_records() {
             );
         })
         .unwrap();
-    let store = WorkspacePreferenceStore::new(paths);
+    let store = WorkspacePreferenceStore::withStorage(crate::RuntimeStorageHost::defaultRuntimeStorageHost());
     assert_eq!(store.getAll().unwrap(), vec![workspace.clone()]);
     let migrated = store.dataStore.data().unwrap();
     assert_eq!(
@@ -171,7 +171,7 @@ fn workspace_schema_one_migration_preserves_unindexed_records() {
 fn workspace_schema_one_failure_preserves_the_entire_previous_snapshot() {
     let _guard = DATABASE_MUTEX.lock().unwrap();
     let (paths, _, _) = openTestStore("workspace-schema-one-invalid-json");
-    let legacy = PreferencesDataStore::new(paths.workspaces_preferences_path());
+    let legacy = PreferencesDataStore::newWithStoragePath(crate::RuntimeStorageHost::defaultRuntimeStorageHost(), paths.workspaces_preferences_path());
     let workspace = workspaceFixture("workspace-valid", "Valid");
     legacy
         .edit(|preferences| {
@@ -196,6 +196,6 @@ fn workspace_schema_one_failure_preserves_the_entire_previous_snapshot() {
         })
         .unwrap();
     let before = legacy.data().unwrap();
-    assert!(WorkspacePreferenceStore::new(paths).getAll().is_err());
+    assert!(WorkspacePreferenceStore::withStorage(crate::RuntimeStorageHost::defaultRuntimeStorageHost()).getAll().is_err());
     assert_eq!(legacy.data().unwrap(), before);
 }

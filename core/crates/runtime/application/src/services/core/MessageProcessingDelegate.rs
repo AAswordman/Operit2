@@ -1514,6 +1514,7 @@ impl MessageProcessingDelegate {
         let buildUserMessageStartTime = messageTimingNow();
         let finalMessageContent =
             AIMessageManager::buildUserMessageContent(BuildUserMessageContentRequest {
+                localNodeId: operit_store::CoreNodeIdentityStore::CoreNodeIdentityStore::new(self.functionalConfigManager.storageHost()).identity().ok().map(|identity| identity.nodeId),
                 messageText: request.messageText,
                 proxySenderName: request.proxySenderNameOverride,
                 attachments: request.attachments,

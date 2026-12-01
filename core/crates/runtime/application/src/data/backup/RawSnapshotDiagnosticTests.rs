@@ -118,7 +118,7 @@ fn diagnose_external_raw_snapshot_in_isolated_storage() {
         assert_eq!(integrity, "ok", "database integrity: {path}");
         eprintln!("Database integrity OK: {path}");
     }
-    let database = operit_store::db::AppDatabase::AppDatabase::default().expect("open restored Core database");
+    let database = operit_store::db::AppDatabase::AppDatabase::getDatabaseWithStorage(operit_store::RuntimeStorageHost::defaultRuntimeSqliteHost(), operit_store::RuntimeStorePaths::RuntimeStorePaths::default()).expect("open restored Core database");
     for table in ["chats", "messages", "message_parts"] {
         let count: i64 = database.store().queryScalar(&format!("SELECT COUNT(*) FROM {table}"), Vec::new()).unwrap();
         eprintln!("Core {table}={count}");

@@ -148,7 +148,6 @@ struct AuthState {
 
 type AuthStateRegistry = Vec<(Weak<dyn RuntimeStorageHost>, Weak<Mutex<AuthState>>)>;
 
-static SHARED_SERVICE: OnceLock<Mutex<Option<ToolPkgProviderAuthService>>> = OnceLock::new();
 
 impl AuthState {
     fn start(&mut self, sessionId: String, binding: AuthBinding, now: i64) {
@@ -387,10 +386,6 @@ impl ToolPkgProviderAuthService {
 
     /// Publishes the application's service for preference-only callers (quota, check-in).
     pub fn registerShared(service: &Self) {
-        let mut shared = SHARED_SERVICE.get_or_init(|| Mutex::new(None))
-            .lock()
-            .expect("ToolPkg provider auth shared service poisoned");
-        *shared = Some(service.clone());
         sharedServices().lock().expect("Provider runtime registry poisoned")
             .insert(storageKey(&service.storage), service.clone());
     }
@@ -400,15 +395,6 @@ impl ToolPkgProviderAuthService {
         sharedServices().lock().expect("Provider runtime registry poisoned")
             .get(&storageKey(storage)).cloned()
             .ok_or_else(|| "Provider authorization is not initialized for this runtime".into())
-    }
-
-    /// Returns the application's published service.
-    pub fn shared() -> Result<Self, String> {
-        SHARED_SERVICE.get_or_init(|| Mutex::new(None))
-            .lock()
-            .expect("ToolPkg provider auth shared service poisoned")
-            .clone()
-            .ok_or_else(|| "ToolPkg provider authorization service is not initialized".to_string())
     }
 
     /// Builds a service for callers that already own the application's ToolPkg handler.

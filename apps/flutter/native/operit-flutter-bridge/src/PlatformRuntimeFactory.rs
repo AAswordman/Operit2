@@ -6,12 +6,8 @@
 
 use std::path::PathBuf;
 use std::sync::Arc;
-
 use operit_proxy_local::LocalCoreProxy;
 
-use crate::FlutterHostAdapters::{
-    FlutterBrowserAutomationBridge, FlutterBrowserSessionBridge, FlutterComposeDslWebViewBridge,
-};
 use crate::{current_time_millis_u64, OperitFlutterBridge};
 
 #[path = "PlatformRuntimeExecution.rs"]
@@ -53,30 +49,7 @@ pub(crate) fn startBridge(startup: BridgeStartup) -> Result<OperitFlutterBridge,
     if startup.runtimeRoot.as_os_str().is_empty() || startup.workspaceRoot.as_os_str().is_empty() {
         return Err("Runtime and workspace storage roots must be explicit".to_string());
     }
-    let mut context = platform::create_host_context(&startup)?;
-    let composeDslHost =
-        FlutterComposeDslWebViewBridge::new(&context).map_err(|error| error.to_string())?;
-    let browserAutomationHost =
-        FlutterBrowserAutomationBridge::new(&context).map_err(|error| error.to_string())?;
-    context = context
-        .withBrowserAutomationHost(Arc::new(browserAutomationHost))
-        .withBrowserSessionHost(Arc::new(FlutterBrowserSessionBridge::new()))
-        .withComposeDslWebViewHost(Arc::new(composeDslHost))
-        .withFloatingWindowHost(Arc::new(
-            crate::FlutterOwnerCapabilities::floatingWindowCommand,
-        ))
-        .withToastHost(Arc::new(
-            crate::FlutterOwnerCapabilities::presentFlutterToast,
-        ))
-        .withClipboardHost(Arc::new(
-            crate::FlutterOwnerCapabilities::setFlutterClipboardText,
-        ));
-    platform::start_core(&startup, context)
-}
-
-/// Resolves storage roots through the selected platform host module.
-pub(crate) fn default_native_storage_roots() -> Result<(PathBuf, PathBuf), String> {
-    platform::default_native_storage_roots()
+    platform::start_core(&startup)
 }
 
 /// Releases registrations owned by the selected platform host module.

@@ -310,7 +310,7 @@ mod tests {
                "variants":[{"variantIndex":1,"content":"revised answer","modelName":"legacy-model","outputTokens":33}]}
             ]}]
         }"#).unwrap();
-        let manager = ChatHistoryManager::default().unwrap();
+        let manager = ChatHistoryManager::getInstanceWithStorage(operit_store::RuntimeStorageHost::defaultRuntimeStorageHost(), operit_store::RuntimeStorageHost::defaultRuntimeSqliteHost(), operit_store::RuntimeStorePaths::RuntimeStorePaths::default()).unwrap();
         let initial = manager
             .importChatArchiveWithProgress(archive.clone(), |_, _, _| {})
             .unwrap();

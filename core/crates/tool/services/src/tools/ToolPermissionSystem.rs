@@ -8,7 +8,6 @@ use serde::{Deserialize, Serialize};
 use operit_store::PreferencesDataStore::{
     stringPreferencesKey, PreferencesDataStore, PreferencesDataStoreError,
 };
-use operit_store::RuntimeStorePaths::RuntimeStorePaths;
 
 use operit_tools::ToolExecutionManager::{AITool, ToolEffect};
 
@@ -79,32 +78,25 @@ pub struct ToolPermissionSystem {
 }
 
 impl ToolPermissionSystem {
-    /// Creates a permission system backed by the runtime preferences path.
-    pub fn new(paths: RuntimeStorePaths) -> Self {
-        Self {
-            dataStore: PreferencesDataStore::new(paths.tool_permissions_preferences_path()),
-            operationDescriptionRegistry: Arc::new(Mutex::new(BTreeMap::new())),
-            asyncPermissionRequester: Arc::new(Mutex::new(None)),
-            sessionApprovedTools: Arc::new(Mutex::new(BTreeSet::new())),
+    /// Shares policy and session approvals only within the explicitly supplied storage owner.
+    pub fn withStorage(storage: Arc<dyn operit_host_api::RuntimeStorageHost>) -> Self {
+        type Systems = Vec<(std::sync::Weak<dyn operit_host_api::RuntimeStorageHost>, ToolPermissionSystem)>;
+        static SYSTEMS: std::sync::OnceLock<Mutex<Systems>> = std::sync::OnceLock::new();
+        let owner = Arc::downgrade(&storage);
+        let mut systems = SYSTEMS.get_or_init(Default::default).lock().expect("Permission systems poisoned");
+        if let Some((_, system)) = systems.iter().find(|(key, _)| std::sync::Weak::ptr_eq(key, &owner)) {
+            return system.clone();
         }
-    }
-
-    /// Creates an isolated permission system backed by the explicitly supplied runtime storage Host.
-    pub fn newWithStorage(storage: Arc<dyn operit_host_api::RuntimeStorageHost>) -> Self {
-        Self {
+        let system = Self {
             dataStore: PreferencesDataStore::newWithStorage(
                 storage, operit_util::RuntimeStorageLayout::TOOL_PERMISSIONS_PREFERENCES_PATH,
             ),
             operationDescriptionRegistry: Arc::new(Mutex::new(BTreeMap::new())),
             asyncPermissionRequester: Arc::new(Mutex::new(None)),
             sessionApprovedTools: Arc::new(Mutex::new(BTreeSet::new())),
-        }
-    }
-
-    /// Creates a permission system using the default runtime store paths.
-    #[allow(non_snake_case)]
-    pub fn getInstance() -> Self {
-        Self::new(RuntimeStorePaths::default())
+        };
+        systems.push((owner, system.clone()));
+        system
     }
 
     /// Returns the preferences key used for the global tool permission setting.
@@ -255,5 +247,29 @@ impl ToolPermissionSystem {
                 Ok(true)
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod owner_tests {
+    use super::*;
+
+    /// Reuses the owning runtime's callbacks and session grants without sharing another identity's state.
+    #[test]
+    fn permission_handles_share_only_with_their_storage_owner() {
+        let root = std::env::temp_dir().join(format!("operit-permission-owners-{}", uuid::Uuid::new_v4()));
+        let first: Arc<dyn operit_host_api::RuntimeStorageHost> = Arc::new(
+            operit_host_native_storage::NativeRuntimeStorageHost::new(root.join("first"), root.join("first-workspaces")),
+        );
+        let second: Arc<dyn operit_host_api::RuntimeStorageHost> = Arc::new(
+            operit_host_native_storage::NativeRuntimeStorageHost::new(root.join("second"), root.join("second-workspaces")),
+        );
+        let firstSystem = ToolPermissionSystem::withStorage(first.clone());
+        let firstAgain = ToolPermissionSystem::withStorage(first);
+        let secondSystem = ToolPermissionSystem::withStorage(second);
+        assert!(Arc::ptr_eq(&firstSystem.asyncPermissionRequester, &firstAgain.asyncPermissionRequester));
+        firstSystem.sessionApprovedTools.lock().unwrap().insert("write_file".into());
+        assert!(firstAgain.sessionApprovedTools.lock().unwrap().contains("write_file"));
+        assert!(secondSystem.sessionApprovedTools.lock().unwrap().is_empty());
     }
 }

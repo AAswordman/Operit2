@@ -2,8 +2,9 @@ use crate::output::CoreCommandOutput;
 use operit_host_api::HostManager::HostManager;
 use operit_tools::tools::ToolPermissionSystem::{AiPermissionMode, ToolPermissionSystem};
 
+/// Reads and writes approval policy through the command owner's runtime storage.
 pub fn run_approval_command(
-    _context: HostManager,
+    context: HostManager,
     args: &[String],
     output: &mut CoreCommandOutput,
 ) -> Result<(), String> {
@@ -11,7 +12,7 @@ pub fn run_approval_command(
         print_approval_usage(output);
         return Ok(());
     }
-    let permissionSystem = ToolPermissionSystem::getInstance();
+    let permissionSystem = ToolPermissionSystem::withStorage(context.runtimeStorageHost.clone().ok_or("Approval commands require runtime storage")?);
     match args[0].as_str() {
         "status" => {
             let mode = permissionSystem

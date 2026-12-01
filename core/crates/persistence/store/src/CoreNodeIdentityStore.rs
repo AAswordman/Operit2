@@ -9,7 +9,6 @@ use uuid::Uuid;
 use crate::PreferencesDataStore::{
     stringPreferencesKey, CoreNodeStateStore, PreferencesDataStoreError,
 };
-use crate::RuntimeStorageHost::{defaultRuntimeStorageHost, defaultRuntimeStorageHostOption};
 
 const CORE_NODE_IDENTITY_RECORD_KEY: &str = "record";
 
@@ -46,23 +45,6 @@ impl CoreNodeIdentityStore {
     /// Creates an identity store over an explicit runtime storage host.
     pub fn new(storage: Arc<dyn RuntimeStorageHost>) -> Self {
         Self { storage }
-    }
-
-    /// Creates an identity store over the process-wide runtime storage host.
-    ///
-    /// Process-default entry: resolves the ambient runtime storage host installed by `OperitApplication::newWithContext`. Callers that hold an explicit host must use the explicit constructor.
-    pub fn native() -> Self {
-        Self::new(defaultRuntimeStorageHost())
-    }
-
-    /// Reads the local source identity without initializing storage or inventing a node.
-    #[allow(non_snake_case)]
-    pub fn localNodeId() -> Option<String> {
-        let storage = defaultRuntimeStorageHostOption()?;
-        Self::new(storage)
-            .identity()
-            .ok()
-            .map(|identity| identity.nodeId)
     }
 
     /// Reads the persisted CoreNode identity.

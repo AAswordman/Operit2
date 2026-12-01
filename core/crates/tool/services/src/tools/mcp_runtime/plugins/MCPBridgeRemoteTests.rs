@@ -346,7 +346,7 @@ struct RegisteredFixture {
 
 impl RegisteredFixture {
     fn new(host: Arc<StreamingHost>) -> Self {
-        let mut context = HostManager::default().withHostRuntimeTaskSchedulerHost(testScheduler());
+        let mut context = super::startup_tests::testOwnerContext().withHostRuntimeTaskSchedulerHost(testScheduler());
         context.httpHost = Some(host);
         let bridge = MCPBridge::getInstance(&context);
         let name = format!("async-fixture-{}", uuid::Uuid::new_v4());

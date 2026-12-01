@@ -4,7 +4,6 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use operit_host_api::HostManager::HostManager;
-use operit_link::LinkDeviceInfo;
 
 use super::{BridgeStartup, StartupMetadata};
 
@@ -38,24 +37,6 @@ use web as selected;
 #[cfg(target_os = "windows")]
 use windows as selected;
 
-/// Creates the host bundle for the one target selected by the compiler.
-pub(crate) fn create_host_context(startup: &BridgeStartup) -> Result<HostManager, String> {
-    selected::create_host_context(startup)
-}
-
-/// Reads startup identity from the selected host or owner boundary.
-pub(crate) fn startup_device_info(
-    context: &HostManager,
-    metadata: &StartupMetadata,
-) -> Result<LinkDeviceInfo, String> {
-    selected::startup_device_info(context, metadata)
-}
-
-/// Resolves storage roots through the selected host contract.
-pub(crate) fn default_native_storage_roots() -> Result<(PathBuf, PathBuf), String> {
-    selected::default_native_storage_roots()
-}
-
 /// Installs owner media capabilities shared by mobile owner integrations.
 pub(crate) fn install_owner_media(context: HostManager, system_speech: bool) -> HostManager {
     use crate::FlutterOwnerCapabilities::{FlutterAudioPlaybackHost, FlutterTtsPlaybackHost};
@@ -79,17 +60,11 @@ pub(crate) fn rescue_secret_store(
     selected::rescue_secret_store(root)
 }
 
-#[cfg(all(
-    unix,
-    not(any(target_os = "android", target_os = "ios", target_env = "ohos"))
-))]
+#[cfg(any(windows, target_os = "macos", all(target_os = "linux", not(target_env = "ohos"))))]
 mod desktop_gateway;
 
 /// Admits and switches a desktop identity while preserving the bridge transport.
-#[cfg(all(
-    unix,
-    not(any(target_os = "android", target_os = "ios", target_env = "ohos"))
-))]
+#[cfg(any(windows, target_os = "macos", all(target_os = "linux", not(target_env = "ohos"))))]
 pub(crate) fn switch_gateway_identity(
     bridge: &crate::OperitFlutterBridge,
     runtime: &std::path::Path,
@@ -99,10 +74,7 @@ pub(crate) fn switch_gateway_identity(
 }
 
 /// Rejects live switching for embedded runtimes whose lifecycle requires a restart.
-#[cfg(not(all(
-    unix,
-    not(any(target_os = "android", target_os = "ios", target_env = "ohos"))
-)))]
+#[cfg(not(any(windows, target_os = "macos", all(target_os = "linux", not(target_env = "ohos")))))]
 pub(crate) fn switch_gateway_identity(
     _bridge: &crate::OperitFlutterBridge,
     _runtime: &std::path::Path,
@@ -111,32 +83,42 @@ pub(crate) fn switch_gateway_identity(
     Err("This runtime uses restart-based identity switching".into())
 }
 
-/// Attaches Unix desktop frontends to the App-owned identity gateway.
-#[cfg(all(
-    unix,
-    not(any(target_os = "android", target_os = "ios", target_env = "ohos"))
-))]
+/// Attaches desktop frontends to the App-owned identity gateway.
+#[cfg(any(windows, target_os = "macos", all(target_os = "linux", not(target_env = "ohos"))))]
 pub(crate) fn start_core(
     startup: &BridgeStartup,
-    context: HostManager,
 ) -> Result<crate::OperitFlutterBridge, String> {
     let client = desktop_gateway::connect(startup, selected::gateway_executable()?)?;
     crate::OperitFlutterBridge::start_gateway_client(
         client,
-        context,
         (startup.runtimeRoot.clone(), startup.workspaceRoot.clone()),
     )
 }
 
 /// Constructs the embedded Core on platforms without desktop gateway attachment.
-#[cfg(not(all(
-    unix,
-    not(any(target_os = "android", target_os = "ios", target_env = "ohos"))
-)))]
+#[cfg(not(any(windows, target_os = "macos", all(target_os = "linux", not(target_env = "ohos")))))]
 pub(crate) fn start_core(
     startup: &BridgeStartup,
-    context: HostManager,
 ) -> Result<crate::OperitFlutterBridge, String> {
+    use crate::FlutterHostAdapters::{FlutterBrowserAutomationBridge, FlutterBrowserSessionBridge, FlutterComposeDslWebViewBridge};
+    let mut context = selected::create_host_context(startup)?;
+    let composeDslHost =
+        FlutterComposeDslWebViewBridge::new(&context).map_err(|error| error.to_string())?;
+    let browserAutomationHost =
+        FlutterBrowserAutomationBridge::new(&context).map_err(|error| error.to_string())?;
+    context = context
+        .withBrowserAutomationHost(Arc::new(browserAutomationHost))
+        .withBrowserSessionHost(Arc::new(FlutterBrowserSessionBridge::new()))
+        .withComposeDslWebViewHost(Arc::new(composeDslHost))
+        .withFloatingWindowHost(Arc::new(
+            crate::FlutterOwnerCapabilities::floatingWindowCommand,
+        ))
+        .withToastHost(Arc::new(
+            crate::FlutterOwnerCapabilities::presentFlutterToast,
+        ))
+        .withClipboardHost(Arc::new(
+            crate::FlutterOwnerCapabilities::setFlutterClipboardText,
+        ));
     let device = selected::startup_device_info(&context, &startup.metadata)?;
     crate::OperitFlutterBridge::start(
         operit_proxy_local::LocalCoreProxy::new(

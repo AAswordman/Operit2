@@ -58,10 +58,10 @@ fn deleted_selected_chat_is_cleared_after_upgrade_without_hiding_unknown_missing
     setDefaultRuntimeSqliteHost(host);
     setDefaultHostRuntimeTaskSchedulerHost(Arc::new(StartupScheduler));
     let paths = RuntimeStorePaths::default();
-    let database = AppDatabase::getDatabase(paths.clone()).unwrap();
+    let database = AppDatabase::getDatabaseWithStorage(operit_store::RuntimeStorageHost::defaultRuntimeSqliteHost(), paths.clone()).unwrap();
     database.chatDao().insertChat(ChatEntity::new("deleted-chat".into(), "Old selection".into(), 1)).unwrap();
     database.chatDao().insertChat(ChatEntity::new("live-chat".into(), "Keep this".into(), 2)).unwrap();
-    let sync = SqlChatSyncStore::new(paths.clone(), &database).unwrap();
+    let sync = SqlChatSyncStore::newWithStorage(operit_store::RuntimeStorageHost::defaultRuntimeStorageHost(), paths.clone(), &database).unwrap();
     assert!(sync.deleteChat("deleted-chat").unwrap());
     // Recreate the exact pre-fix inconsistency: a retained deletion plus its resurrected business row.
     database.store().executeBatch("INSERT INTO chats(id,title,createdAt,updatedAt) VALUES('deleted-chat','Legacy resurrection',1,1); DROP INDEX index_sync_sql_deletions_chat_lifecycle; PRAGMA user_version=28;").unwrap();
@@ -69,7 +69,7 @@ fn deleted_selected_chat_is_cleared_after_upgrade_without_hiding_unknown_missing
     drop(database);
     AppDatabase::closeDatabase();
 
-    let preferences = PreferencesDataStore::new(paths.current_chat_id_preferences_path());
+    let preferences = PreferencesDataStore::newWithStoragePath(operit_store::RuntimeStorageHost::defaultRuntimeStorageHost(), paths.current_chat_id_preferences_path());
     let currentKey = stringPreferencesKey("current_chat_id");
     let untouchedKey = stringPreferencesKey("startup-fixture-pref");
     preferences.edit(|values| {
@@ -77,13 +77,13 @@ fn deleted_selected_chat_is_cleared_after_upgrade_without_hiding_unknown_missing
         values.set(&untouchedKey, "keep-setting".to_string());
     }).unwrap();
 
-    let journal = operit_store::SyncOperationStore::SyncOperationStore::native(paths.clone());
+    let journal = operit_store::SyncOperationStore::SyncOperationStore::new(operit_store::RuntimeStorageHost::defaultRuntimeStorageHost(), operit_store::RuntimeStorageHost::runtimeStoragePath(&paths.clone().sync_dir()));
     let selectionHistory = || journal.preferenceHistory().unwrap().into_iter()
         .filter(|operation| operation.payload["storagePath"] == operit_util::RuntimeStorageLayout::CURRENT_CHAT_ID_PREFERENCES_PATH)
         .collect::<Vec<_>>();
     let originalSelectionHistory = selectionHistory();
 
-    let mut delegate = ChatHistoryDelegate::withManager(ChatSelectionMode::FOLLOW_GLOBAL, operit_store::repository::ChatHistoryManager::ChatHistoryManager::default().unwrap());
+    let mut delegate = ChatHistoryDelegate::withManager(ChatSelectionMode::FOLLOW_GLOBAL, operit_store::repository::ChatHistoryManager::ChatHistoryManager::getInstanceWithStorage(operit_store::RuntimeStorageHost::defaultRuntimeStorageHost(), operit_store::RuntimeStorageHost::defaultRuntimeSqliteHost(), operit_store::RuntimeStorePaths::RuntimeStorePaths::default()).unwrap());
     delegate.initialize().unwrap();
     assert!(delegate.isInitialized);
     assert!(delegate.currentChatIdFlow.value().is_none());
@@ -92,24 +92,24 @@ fn deleted_selected_chat_is_cleared_after_upgrade_without_hiding_unknown_missing
     assert!(delegate.chatHistoryManager.chatIsDeleted("deleted-chat").unwrap());
     assert!(!delegate.chatHistoryManager.chatExists("deleted-chat".into()).unwrap());
     assert!(delegate.chatHistoryManager.chatExists("live-chat".into()).unwrap());
-    assert_eq!(AppDatabase::getDatabase(paths.clone()).unwrap().store().getUserVersion().unwrap(), DATABASE_VERSION);
+    assert_eq!(AppDatabase::getDatabaseWithStorage(operit_store::RuntimeStorageHost::defaultRuntimeSqliteHost(), paths.clone()).unwrap().store().getUserVersion().unwrap(), DATABASE_VERSION);
     assert_eq!(preferences.dataFlow().first().unwrap().get(&untouchedKey), Some(&serde_json::json!("keep-setting")));
     assert_eq!(selectionHistory(), originalSelectionHistory);
     let clearedBytes = fs::read(paths.current_chat_id_preferences_path()).unwrap();
-    let mut restarted = ChatHistoryDelegate::withManager(ChatSelectionMode::FOLLOW_GLOBAL, operit_store::repository::ChatHistoryManager::ChatHistoryManager::default().unwrap());
+    let mut restarted = ChatHistoryDelegate::withManager(ChatSelectionMode::FOLLOW_GLOBAL, operit_store::repository::ChatHistoryManager::ChatHistoryManager::getInstanceWithStorage(operit_store::RuntimeStorageHost::defaultRuntimeStorageHost(), operit_store::RuntimeStorageHost::defaultRuntimeSqliteHost(), operit_store::RuntimeStorePaths::RuntimeStorePaths::default()).unwrap());
     restarted.initialize().unwrap();
     assert_eq!(fs::read(paths.current_chat_id_preferences_path()).unwrap(), clearedBytes);
 
     delegate.chatHistoryManager.setCurrentChatId("unknown-chat".into()).unwrap();
     let invalidBytes = fs::read(paths.current_chat_id_preferences_path()).unwrap();
-    let mut invalid = ChatHistoryDelegate::withManager(ChatSelectionMode::FOLLOW_GLOBAL, operit_store::repository::ChatHistoryManager::ChatHistoryManager::default().unwrap());
+    let mut invalid = ChatHistoryDelegate::withManager(ChatSelectionMode::FOLLOW_GLOBAL, operit_store::repository::ChatHistoryManager::ChatHistoryManager::getInstanceWithStorage(operit_store::RuntimeStorageHost::defaultRuntimeStorageHost(), operit_store::RuntimeStorageHost::defaultRuntimeSqliteHost(), operit_store::RuntimeStorePaths::RuntimeStorePaths::default()).unwrap());
     assert_eq!(invalid.initialize().unwrap_err(), "Chat does not exist: unknown-chat");
     assert!(!invalid.isInitialized);
     assert_eq!(fs::read(paths.current_chat_id_preferences_path()).unwrap(), invalidBytes);
 
     delegate.chatHistoryManager.setCurrentChatId("live-chat".into()).unwrap();
     let validBytes = fs::read(paths.current_chat_id_preferences_path()).unwrap();
-    let mut valid = ChatHistoryDelegate::withManager(ChatSelectionMode::FOLLOW_GLOBAL, operit_store::repository::ChatHistoryManager::ChatHistoryManager::default().unwrap());
+    let mut valid = ChatHistoryDelegate::withManager(ChatSelectionMode::FOLLOW_GLOBAL, operit_store::repository::ChatHistoryManager::ChatHistoryManager::getInstanceWithStorage(operit_store::RuntimeStorageHost::defaultRuntimeStorageHost(), operit_store::RuntimeStorageHost::defaultRuntimeSqliteHost(), operit_store::RuntimeStorePaths::RuntimeStorePaths::default()).unwrap());
     valid.initialize().unwrap();
     assert_eq!(valid.currentChatIdFlow.value().as_deref(), Some("live-chat"));
     assert_eq!(fs::read(paths.current_chat_id_preferences_path()).unwrap(), validBytes);

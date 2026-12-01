@@ -121,8 +121,8 @@ class _StoreMarketListingState extends State<StoreMarketListing> {
   int _generation = 0;
   final Set<String> _revealed = <String>{};
 
-  GeneratedProvidersMarketStatsApiServiceCoreProxy get _market =>
-      widget.clients.providersMarketStatsApiService;
+  GeneratedApplicationMarketStatsApiServiceCoreProxy get _market =>
+      widget.clients.application.marketStatsApiService();
 
   @override
   void initState() {

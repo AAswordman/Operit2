@@ -610,7 +610,8 @@ fn render_factory_constructible_dispatch(object: &SourceObject, mode: DispatchMo
 /// Constructs service objects independently of the protocol dispatch operation.
 fn render_object_constructor(object: &SourceObject) -> String {
     match &object.access {
-        ObjectAccess::RuntimeStorageConstruct | ObjectAccess::StorePathsRuntimeStorageConstruct => {
+        ObjectAccess::RuntimeStorageConstruct | ObjectAccess::StorePathsRuntimeStorageConstruct
+        | ObjectAccess::RuntimeStorageSqliteConstruct | ObjectAccess::ResultRuntimeStorageSqlitePathsConstruct => {
             render_object_constructor_for_access("object", &object.full_type, &object.access)
         }
         ObjectAccess::DefaultConstruct => {
@@ -787,10 +788,14 @@ fn render_object_constructor_for_access(
     access: &ObjectAccess,
 ) -> String {
     match access {
-        ObjectAccess::RuntimeStorageConstruct | ObjectAccess::StorePathsRuntimeStorageConstruct => {
+        ObjectAccess::RuntimeStorageConstruct | ObjectAccess::StorePathsRuntimeStorageConstruct
+        | ObjectAccess::RuntimeStorageSqliteConstruct | ObjectAccess::ResultRuntimeStorageSqlitePathsConstruct => {
             let storage = "proxy.hostManager.runtimeStorageHost.clone().ok_or_else(|| operit_link::CoreLinkError::internal(\"Runtime storage host is required\"))?";
+            let sqlite = "proxy.hostManager.runtimeSqliteHost.clone().ok_or_else(|| operit_link::CoreLinkError::internal(\"Runtime SQLite host is required\"))?";
             let constructor = match access {
                 ObjectAccess::RuntimeStorageConstruct => format!("withStorage({storage})"),
+                ObjectAccess::RuntimeStorageSqliteConstruct => format!("new({storage}, {sqlite})"),
+                ObjectAccess::ResultRuntimeStorageSqlitePathsConstruct => format!("getInstanceWithStorage({storage}, {sqlite}, operit_store::RuntimeStorePaths::RuntimeStorePaths::default()).map_err(|error| operit_link::CoreLinkError::internal(error.to_string()))?"),
                 ObjectAccess::StorePathsRuntimeStorageConstruct => format!("newWithStorage(operit_store::RuntimeStorePaths::RuntimeStorePaths::default(), {storage})"),
                 _ => unreachable!(),
             };

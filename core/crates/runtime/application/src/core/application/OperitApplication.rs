@@ -33,9 +33,7 @@ use operit_host_api::{HostRuntimeEventRegistration, HostRuntimeTaskSchedulerHost
 #[cfg(feature = "javascript")]
 use operit_js_bridge::javascript::JsExecutionProvider::HostJsExecutionProvider;
 use operit_providers::chat::llmprovider::ModelConfigConnectionTester::ModelConnectionTestReport;
-use operit_providers::market::MarketStatsApiService::{
-    setDefaultGitHubTokenSource, GitHubTokenSource,
-};
+use operit_providers::market::MarketStatsApiService::MarketStatsApiService;
 use operit_providers::runtime_support::ProviderRuntimeContext;
 use operit_store::sync::SqlChatSyncStore::{SqlChatSyncStore, CHAT_SYNC_DOMAIN};
 use operit_store::CoreNodeBindingStore::{CoreNodeBindingStore, BINDING_SYNC_DOMAIN};
@@ -48,7 +46,7 @@ use operit_store::RuntimeFileSyncStore::{
 };
 use operit_plugin_theme::ThemeValidationReceipt;
 use operit_store::RuntimeStorageHost::{
-    defaultRuntimeStorageHost, installDefaultHostSecretStoreIfAbsent,
+    installDefaultHostSecretStoreIfAbsent,
     installDefaultRuntimeSqliteHostIfAbsent, installDefaultRuntimeStorageHostIfAbsent,
 };
 use operit_store::RuntimeStorePaths::RuntimeStorePaths;
@@ -73,7 +71,7 @@ pub use operit_tools::tools::PackageLoadingProgress::{PluginLoadingItem, PluginL
 use operit_util::RuntimeStorageLayout::RUNTIME_SYNC_DIR_PATH;
 
 use std::collections::BTreeMap;
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::{Arc, Mutex};
 use tokio::sync::Mutex as AsyncMutex;
 
 /// One in-memory asset handed to the preview surface. It is not a library
@@ -104,21 +102,6 @@ pub struct ThemePreviewReceipt {
 use operit_util::AppLogger::AppLogger;
 use operit_util::OperitPaths;
 
-static HOST_MANAGER: OnceLock<Mutex<Option<HostManager>>> = OnceLock::new();
-
-/// Binds the process-wide marketplace token source to its initializing runtime.
-struct GitHubLoginTokenSource {
-    preferences: GitHubAuthPreferences,
-}
-
-impl GitHubTokenSource for GitHubLoginTokenSource {
-    /// Reads the token on every request so signing in or out applies immediately.
-    fn current_access_token(&self) -> Result<Option<String>, String> {
-        self.preferences
-            .getCurrentAccessToken()
-            .map_err(|error| error.to_string())
-    }
-}
 
 /// Owns process-wide runtime initialization and exposes host-facing application operations.
 pub struct OperitApplication {
@@ -138,9 +121,12 @@ pub struct OperitApplication {
 }
 
 impl OperitApplication {
-    /// Creates an application using the default Android-style host context.
-    pub fn new() -> Self {
-        Self::newWithContext(HostManager::new())
+    /// Creates a marketplace client that retains this application's credentials and HTTP owner.
+    pub fn marketStatsApiService(&self) -> MarketStatsApiService {
+        MarketStatsApiService::new(
+            Arc::new(GitHubAuthPreferences::withStorage(self.hostManager.runtimeStorageHost.clone().expect("Marketplace requires runtime storage"))),
+            self.hostManager.httpHost.clone().expect("Marketplace requires HTTP"),
+        )
     }
 
     /// Creates an application around a supplied host manager and installs shared host defaults.
@@ -188,12 +174,6 @@ impl OperitApplication {
         if let Some(httpHost) = hostManager.httpHost.clone() {
             setDefaultHttpHost(httpHost);
         }
-        setDefaultGitHubTokenSource(Arc::new(GitHubLoginTokenSource {
-            preferences: GitHubAuthPreferences::withStorage(
-                hostManager.runtimeStorageHost.clone()
-                    .expect("Marketplace authorization requires runtime storage"),
-            ),
-        }));
         if let Some(webSocketHost) = hostManager.webSocketHost.clone() {
             setDefaultWebSocketHost(webSocketHost);
         }
@@ -335,7 +315,6 @@ impl OperitApplication {
     pub fn onCreate(&mut self) -> Result<(), String> {
         self.appStartupTimeMs = currentTimeMillis();
         AppLogger::v("OperitApplication", "runtime initialization start");
-        setHostManager(self.hostManager.clone());
         if let Some(storage) = self.hostManager.runtimeStorageHost.clone() {
             if let Err(error) = PreferenceSpaceMerge::prepareLayout(storage) {
                 AppLogger::e(
@@ -364,14 +343,12 @@ impl OperitApplication {
             self.hostManager
                 .runtimeSqliteHost
                 .clone()
-                .unwrap_or_else(operit_store::RuntimeStorageHost::defaultRuntimeSqliteHost),
+                .ok_or("Application runtime SQLite is unavailable")?,
             RuntimeStorePaths::default(),
         )
         .map_err(|error| error.to_string())?;
         crate::data::preferences::ThemeAppearanceMigration::migrate(
-            self.hostManager.runtimeStorageHost.clone().unwrap_or_else(
-                operit_store::RuntimeStorageHost::defaultRuntimeStorageHost,
-            ),
+            self.hostManager.runtimeStorageHost.clone().ok_or("Application runtime storage is unavailable")?,
         )
         .map_err(|error| error.to_string())?;
         self.preloadDatabase();
@@ -400,7 +377,6 @@ impl OperitApplication {
             self.toolPkgBridgeRuntime.clone(),
             &self.providerRuntimeContext,
         );
-        crate::plugins::toolpkg::ToolPkgChatLifecycleHookBridge::ToolPkgChatLifecycleHookBridge::register(self.toolPkgBridgeRuntime.clone())?;
         self.dispatchPluginLoading()?;
         self.scheduledChatDelivery.startScheduledChatDelivery()?;
         AppLogger::v(
@@ -699,9 +675,9 @@ impl OperitApplication {
                 .setPackageScope(&id, &scope),
             "skill" => {
                 self.skillRepository().getAvailableSkillPackages();
-                self.extensionStore().moveScope(&kind, &id, &scope)
+                self.extensionStore().moveScope(&kind, &id, &scope, self.hostManager.runtimeSqliteHost.clone().ok_or("Extension mutation requires runtime SQLite")?)
             }
-            "mcp" | "a2a" => self.extensionStore().moveScope(&kind, &id, &scope),
+            "mcp" | "a2a" => self.extensionStore().moveScope(&kind, &id, &scope, self.hostManager.runtimeSqliteHost.clone().ok_or("Extension mutation requires runtime SQLite")?),
             _ => Err(format!("Unknown extension kind: {kind}")),
         }
     }
@@ -1064,17 +1040,6 @@ impl OperitApplication {
         AppLogger::reset_log_file();
     }
 
-    /// Returns the globally registered host manager after startup has completed.
-    #[allow(non_snake_case)]
-    pub fn hostManager() -> HostManager {
-        HOST_MANAGER
-            .get_or_init(|| Mutex::new(None))
-            .lock()
-            .expect("HostManager context mutex poisoned")
-            .clone()
-            .expect("HostManager context must be initialized")
-    }
-
     /// Advertises exact durable receipts and separately reports unapplied data.
     #[allow(non_snake_case)]
     pub fn syncClock(&self) -> Result<serde_json::Value, String> {
@@ -1095,7 +1060,7 @@ impl OperitApplication {
         let schema = PreferenceSpaceMerge::schema();
         let pending_owners = store.pendingOperations().map_err(|e|e.to_string())?;
         let registry = self.transactionRegistry(&schema,&pending_owners)?;
-        let summary = store.synchronizationSummary().map_err(|e|e.to_string())?;
+        let summary = store.synchronizationSummary(self.runtimeChatSyncStore().and_then(|store| store.localClock().map_err(|error| error.to_string()))).map_err(|e|e.to_string())?;
         let (receipt,failures) = registry.receipt()?;
         errors.extend(failures);
         let pending = store.applicationOperations().map_err(|e|e.to_string())?;
@@ -1172,7 +1137,7 @@ impl OperitApplication {
     /// Returns the same change boundary carried by the ordinary synchronization receipt.
     #[allow(non_snake_case)]
     pub fn syncClockDigest(&self) -> Result<serde_json::Value, String> {
-        let digest = self.runtimeSyncOperationStore()?.synchronizationSummary().map_err(|e|e.to_string())?;
+        let digest = self.runtimeSyncOperationStore()?.synchronizationSummary(self.runtimeChatSyncStore().and_then(|store| store.localClock().map_err(|error| error.to_string()))).map_err(|e|e.to_string())?;
         Ok(serde_json::json!({"digest":digest}))
     }
 
@@ -1285,10 +1250,26 @@ impl OperitApplication {
         Ok(serde_json::json!({ "applied": true }))
     }
 
+    /// Opens the database owned by this application, independent of process defaults.
+    pub(super) fn runtimeDatabase(&self) -> Result<Arc<operit_store::db::AppDatabase::AppDatabase>, String> {
+        operit_store::db::AppDatabase::AppDatabase::getDatabaseWithStorage(
+            self.hostManager.runtimeSqliteHost.clone().ok_or("Application runtime SQLite is unavailable")?,
+            RuntimeStorePaths::default(),
+        ).map_err(|error| error.to_string())
+    }
+
+    /// Opens synchronization against this application's own database and storage.
+    pub(super) fn runtimeChatSyncStore(&self) -> Result<SqlChatSyncStore, String> {
+        SqlChatSyncStore::newWithStorage(
+            self.hostManager.runtimeStorageHost.clone().ok_or("Application runtime storage is unavailable")?,
+            RuntimeStorePaths::default(), self.runtimeDatabase()?.as_ref(),
+        ).map_err(|error| error.to_string())
+    }
+
     /// Consumes committed chat changes through the runtime queue, independently of sync results.
     fn dispatchSynchronizedChatChanges(&self, chatIds: std::collections::BTreeSet<String>) -> Result<(), String> {
         if chatIds.is_empty() { return Ok(()); }
-        let store = SqlChatSyncStore::default().map_err(|error| error.to_string())?;
+        let store = self.runtimeChatSyncStore()?;
         let changes = chatIds.into_iter().map(|id|store.chatIsDeleted(&id).map(|deleted|(id,deleted)))
             .collect::<Result<Vec<_>,_>>().map_err(|e|e.to_string())?;
         let scheduler = self.hostManager.hostRuntimeTaskSchedulerHost.clone().ok_or("Runtime scheduler is required for synchronized chat changes")?;
@@ -1490,33 +1471,13 @@ impl OperitApplication {
             (domain, _, _)
                 if domain == operit_store::repository::UsageStatisticsStore::USAGE_SYNC_DOMAIN =>
             {
-                operit_store::repository::UsageStatisticsStore::applySyncedUsageOperation(operation)
+                operit_store::repository::UsageStatisticsStore::applySyncedUsageOperation(self.runtimeDatabase()?.as_ref(), operation)
             }
             (domain, entityType, operationName) => Err(format!(
                 "unsupported sync operation: {domain}/{entityType}/{operationName}"
             )),
         }
     }
-}
-
-/// Stores the host manager for code paths that need process-wide access.
-///
-/// First registration wins: a later `onCreate` in the same process never replaces the
-/// registered manager, matching the process-default storage registration semantics.
-#[allow(non_snake_case)]
-fn setHostManager(hostManager: HostManager) {
-    let mut registered = HOST_MANAGER
-        .get_or_init(|| Mutex::new(None))
-        .lock()
-        .expect("HostManager context mutex poisoned");
-    if registered.is_some() {
-        AppLogger::w(
-            "OperitApplication",
-            "another application already owns the process default HostManager; keeping the first registration",
-        );
-        return;
-    }
-    *registered = Some(hostManager);
 }
 
 /// Resolves each owner's declared durable commit boundary for ordered failure isolation.
@@ -1542,12 +1503,6 @@ fn synchronizedChatId(operation: &SyncOperation) -> Option<String> {
             .split_once(':')
             .map(|(chatId, _)| chatId.to_string()),
         _ => None,
-    }
-}
-
-impl Default for OperitApplication {
-    fn default() -> Self {
-        Self::new()
     }
 }
 

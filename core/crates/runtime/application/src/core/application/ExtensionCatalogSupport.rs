@@ -440,7 +440,7 @@ pub(super) fn check_updates(
 ) -> Result<Vec<ExtensionCatalogUpdateCheck>, String> {
     let mut results = Vec::new();
     let mut checked_entry_ids = BTreeSet::new();
-    let api = operit_providers::market::MarketStatsApiService::MarketStatsApiService::new();
+    let api = operit_providers::market::MarketStatsApiService::MarketStatsApiService::new(std::sync::Arc::new(crate::data::preferences::GitHubAuthPreferences::GitHubAuthPreferences::withStorage(tools.getContext().runtimeStorageHost.clone().ok_or("Marketplace requires runtime storage")?)), tools.getContext().httpHost.clone().ok_or("Marketplace requires HTTP")?);
     for marker in MarketInstallSupport::installed_marker_origins(tools)?.into_values()
         .filter(|marker| checked_entry_ids.insert(marker.entry_id.clone()))
     {

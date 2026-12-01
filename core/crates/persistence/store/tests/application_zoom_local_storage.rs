@@ -16,7 +16,7 @@ fn application_zoom_is_persistent_and_does_not_create_a_sync_log() {
         runtime.clone(),
         root.join("workspaces"),
     )));
-    let store = RuntimeStorageRepository::new();
+    let store = RuntimeStorageRepository::withStorage(operit_store::RuntimeStorageHost::defaultRuntimeStorageHost());
     let path = store.applicationZoomPath();
     assert_eq!(path, RUNTIME_APPLICATION_ZOOM_PATH);
     assert_eq!(
@@ -26,7 +26,7 @@ fn application_zoom_is_persistent_and_does_not_create_a_sync_log() {
     assert_eq!(store.readText(path.clone()).unwrap(), None);
     store.writeText(path.clone(), "1.3".into()).unwrap();
     assert_eq!(
-        RuntimeStorageRepository::new()
+        RuntimeStorageRepository::withStorage(operit_store::RuntimeStorageHost::defaultRuntimeStorageHost())
             .readText(path.clone())
             .unwrap(),
         Some("1.3".into())

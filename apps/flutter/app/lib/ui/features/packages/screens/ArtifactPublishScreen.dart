@@ -107,7 +107,7 @@ class _ArtifactPublishScreenState extends State<ArtifactPublishScreen> {
       _errorMessage = null;
     });
     try {
-      final manifest = await widget.clients.providersMarketStatsApiService
+      final manifest = await widget.clients.application.marketStatsApiService()
           .getManifest();
       final loadedSources = await _loadPublishablePackageSources(
         widget.clients,
@@ -1241,7 +1241,7 @@ Future<_PublishResult> _publishArtifact({
   final cleanVersion = _normalizeArtifactVersion(version);
 
   onProgress('正在读取 GitHub 账号');
-  final currentUser = await clients.providersMarketStatsApiService
+  final currentUser = await clients.application.marketStatsApiService()
       .getCurrentGithubUser();
   final normalizedRuntimePackageId = _normalizeMarketArtifactId(
     source.packageName,
@@ -1646,7 +1646,7 @@ Future<core_proxy.MarketPublishResponse> _registerMarketEntry({
   final apiVersion = _emptyToNull(payload['apiVersion']?.toString());
   if (publishContext != null) {
     final canPatchEntry = publishContext.canEditEntry;
-    return clients.providersMarketStatsApiService.publishArtifactVersion(
+    return clients.application.marketStatsApiService().publishArtifactVersion(
       entryId: publishContext.entryId,
       version: version,
       formatVer: _artifactMarketFormatVersion(type),
@@ -1672,7 +1672,7 @@ Future<core_proxy.MarketPublishResponse> _registerMarketEntry({
       apiVersion: apiVersion,
     );
   }
-  return clients.providersMarketStatsApiService.publishArtifact(
+  return clients.application.marketStatsApiService().publishArtifact(
     type: type,
     title: title,
     description: description,
@@ -1732,7 +1732,7 @@ Future<List<core_proxy.MarketEntrySummary>> _loadPublishedEntriesByType(
   GeneratedCoreProxyClients clients,
   String type,
 ) async {
-  final market = clients.providersMarketStatsApiService;
+  final market = clients.application.marketStatsApiService();
   final entries = <core_proxy.MarketEntrySummary>[];
   var page = 1;
   while (true) {

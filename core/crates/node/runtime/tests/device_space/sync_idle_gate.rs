@@ -65,7 +65,7 @@ impl GateTestApplicationClient {
     /// Uses the production boundary for both probe and final receipt acknowledgements.
     fn gateSummary(&self) -> Result<String,String> {
         operit_store::SyncOperationStore::SyncOperationStore::new(self.storage.clone(),operit_util::RuntimeStorageLayout::RUNTIME_SYNC_DIR_PATH)
-            .synchronizationSummary().map_err(|e|e.to_string())
+            .synchronizationSummary(Ok(operit_store::SyncOperationStore::SyncClock::empty())).map_err(|e|e.to_string())
     }
 
     /// Returns exact receipt intervals for the gate fixture.

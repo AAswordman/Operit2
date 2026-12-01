@@ -21,18 +21,9 @@ impl WorkspacePreferenceStore {
             .withMigration(Self::PREFERENCES_VERSION, Self::migration)
     }
 
-    /// Creates a workspace preference store from explicit runtime paths.
-    pub fn new(paths: RuntimeStorePaths) -> Self {
-        Self {
-            dataStore: PreferencesDataStore::new(paths.workspaces_preferences_path())
-                .withMigration(Self::PREFERENCES_VERSION, Self::migration),
-        }
-    }
-
     /// Creates a workspace preference store over the explicitly supplied runtime storage host.
-    pub fn newWithStorage(
+    pub fn withStorage(
         storage: std::sync::Arc<dyn operit_host_api::RuntimeStorageHost>,
-        paths: RuntimeStorePaths,
     ) -> Self {
         Self {
             dataStore: PreferencesDataStore::newWithStorage(
@@ -41,11 +32,6 @@ impl WorkspacePreferenceStore {
             )
             .withMigration(Self::PREFERENCES_VERSION, Self::migration),
         }
-    }
-
-    /// Creates a workspace preference store from the default runtime paths.
-    pub fn getInstance() -> Self {
-        Self::new(RuntimeStorePaths::default())
     }
 
     /// Returns the independently synchronized record key for one workspace.

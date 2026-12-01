@@ -376,6 +376,11 @@ pub trait CoreNodeToolRuntime: Send + Sync {
 
 /// Provides runtime-owned services that the tools crate must not own.
 pub trait ToolRuntimeSupport: Send + Sync {
+    /// Returns the chat repository captured by this runtime owner.
+    fn chatHistoryManager(&self) -> Result<operit_store::repository::ChatHistoryManager::ChatHistoryManager, String> {
+        Err("Chat history is unavailable in this runtime".into())
+    }
+
     /// Handles an approval presentation command after native plugin authentication.
     fn toolPermissionCommand(&self, _payload: serde_json::Value) -> Result<serde_json::Value, String> {
         Err("Tool permission presentation is unavailable".into())

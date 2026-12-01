@@ -147,7 +147,7 @@ async fn verify_decorated_goal_routes(
     watch_router: &operit_node_runtime::CoreNodeRouter::CoreNodeRouter,
     chat: &str,
 ) {
-    operit_store::CoreNodeBindingStore::CoreNodeBindingStore::default()
+    operit_store::CoreNodeBindingStore::CoreNodeBindingStore::new(operit_store::RuntimeStorageHost::defaultRuntimeStorageHost())
         .unwrap()
         .create(chat, &router.localNodeId())
         .unwrap();

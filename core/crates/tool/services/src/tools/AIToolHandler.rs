@@ -229,6 +229,7 @@ impl AIToolHandler {
 
     /// Creates an isolated tool handler with explicit runtime dependencies.
     pub fn new(context: HostManager, runtimeDependencies: ToolRuntimeDependencies) -> Self {
+        let toolPermissionSystem = ToolPermissionSystem::withStorage(context.runtimeStorageHost.clone().expect("Tool permissions require runtime storage"));
         Self {
             inner: Arc::new(Mutex::new(AIToolHandlerState {
                 packageExecutions: Default::default(),
@@ -238,7 +239,7 @@ impl AIToolHandler {
                 context,
                 runtimeDependencies,
                 hooks: Vec::new(),
-                toolPermissionSystem: ToolPermissionSystem::getInstance(),
+                toolPermissionSystem,
                 packageManager: None,
             })),
             authenticatedExtensionOwner: None,
@@ -2552,7 +2553,7 @@ mod tests {
             let storage = Arc::new(operit_host_native_storage::NativeRuntimeStorageHost::new(
                 root.join("runtime"), root.join("workspaces"),
             ));
-            let permissions = ToolPermissionSystem::newWithStorage(storage.clone());
+            let permissions = ToolPermissionSystem::withStorage(storage.clone());
             permissions.saveAiPermissionMode(AiPermissionMode::ReadOnly).unwrap();
             let handler = AIToolHandler {
                 inner: Arc::new(Mutex::new(AIToolHandlerState {

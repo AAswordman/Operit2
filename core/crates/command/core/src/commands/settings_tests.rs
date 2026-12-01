@@ -251,9 +251,9 @@ async fn exercise_usage_clear(app: &mut OperitApplication) {
     use operit_store::sqliteParams;
     use operit_store::CoreNodeIdentityStore::CoreNodeIdentityStore;
 
-    let local_node = CoreNodeIdentityStore::native().initialize().unwrap().nodeId;
-    let db = AppDatabase::default().unwrap();
-    let store = UsageStatisticsStore::new();
+    let local_node = CoreNodeIdentityStore::new(operit_store::RuntimeStorageHost::defaultRuntimeStorageHost()).initialize().unwrap().nodeId;
+    let db = AppDatabase::getDatabaseWithStorage(operit_store::RuntimeStorageHost::defaultRuntimeSqliteHost(), operit_store::RuntimeStorePaths::RuntimeStorePaths::default()).unwrap();
+    let store = UsageStatisticsStore::new(operit_store::RuntimeStorageHost::defaultRuntimeStorageHost(), operit_store::RuntimeStorageHost::defaultRuntimeSqliteHost());
     for (id, origin) in [
         ("clear-local", local_node.as_str()),
         ("clear-legacy", ""),
@@ -753,7 +753,7 @@ async fn exercise_model_options(app: &mut OperitApplication, root: &std::path::P
             .unwrap();
     let rate = resolved.pricing.as_ref().unwrap();
     let cost = operit_model::ProviderQuota::calculate_model_cost(rate, 1_000_000, 0, 0, 1_000_000);
-    operit_store::repository::UsageStatisticsStore::UsageStatisticsStore::new()
+    operit_store::repository::UsageStatisticsStore::UsageStatisticsStore::new(operit_store::RuntimeStorageHost::defaultRuntimeStorageHost(), operit_store::RuntimeStorageHost::defaultRuntimeSqliteHost())
         .recordProviderModelRequestDetailed(
             serde_json::from_value(json!({
                 "providerModel": resolved.providerModelLabel(), "providerId": provider,

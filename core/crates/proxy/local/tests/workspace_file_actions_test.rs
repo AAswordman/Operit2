@@ -118,7 +118,7 @@ async fn workspace_file_actions_worker() {
         let application = OperitApplication::newWithContext(context.clone());
         let handler = application.aiToolHandler();
         let proxy = LocalCoreProxy::new(application);
-        let local_node = operit_store::CoreNodeIdentityStore::CoreNodeIdentityStore::native().identity().unwrap().nodeId;
+        let local_node = operit_store::CoreNodeIdentityStore::CoreNodeIdentityStore::new(operit_store::RuntimeStorageHost::defaultRuntimeStorageHost()).identity().unwrap().nodeId;
         let routes = Arc::new(RouteState(Mutex::new(RuntimeCoreNodeRouteState {
             currentNodeId: local_node.clone(), nodes: vec![device(&local_node), device("core-remote"), device("core-chat")],
         })));
@@ -227,7 +227,7 @@ async fn workspace_file_actions_worker() {
             .await.result.unwrap();
         let remote_name = mount_path.rsplit('/').next().unwrap();
         let remote_path = |child: &str| format!("{remote_name}/{child}");
-        let bindings = operit_store::CoreNodeBindingStore::CoreNodeBindingStore::default().unwrap();
+        let bindings = operit_store::CoreNodeBindingStore::CoreNodeBindingStore::new(operit_store::RuntimeStorageHost::defaultRuntimeStorageHost()).unwrap();
         bindings.compareAndSet(&chat_id, &local_node, "core-chat").unwrap();
 
         let entries: Vec<WorkspaceFileEntry> = fromCoreValue(CoreLinkSharedClient::call(&proxy,

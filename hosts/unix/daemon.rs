@@ -85,3 +85,6 @@ pub async fn termination_signal() -> io::Result<()> {
 #[cfg(test)]
 #[path = "../tests/daemon.rs"]
 mod transport_tests;
+
+/// Unix management commands inherit their caller's explicit stdio configuration.
+pub fn configure_hidden_command(_command: &mut Command) {}

@@ -183,6 +183,7 @@ impl ModelConfigManager {
 
     /// Opens model configuration backed by an explicit runtime storage host.
     pub fn withStorage(storage: std::sync::Arc<dyn operit_host_api::RuntimeStorageHost>) -> Self {
+        ModelCatalogService::bindCatalogStorage(storage.clone());
         Self {
             keyPoolState: keyPoolState(&storage),
             modelConfigDataStore: Self::preferenceStore(storage.clone(), operit_util::RuntimeStorageLayout::MODEL_CONFIGS_PREFERENCES_PATH),

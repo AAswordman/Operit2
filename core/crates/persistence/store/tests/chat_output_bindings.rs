@@ -83,7 +83,7 @@ fn output_bindings_survive_branches_promotion_deletion_and_workspace_changes() {
         .writeNodeId("output-source".into())
         .unwrap();
     setDefaultHostRuntimeTaskSchedulerHost(Arc::new(NativeHostRuntimeTaskSchedulerHost::new()));
-    let manager = ChatHistoryManager::default().unwrap();
+    let manager = ChatHistoryManager::getInstanceWithStorage(operit_store::RuntimeStorageHost::defaultRuntimeStorageHost(), operit_store::RuntimeStorageHost::defaultRuntimeSqliteHost(), operit_store::RuntimeStorePaths::RuntimeStorePaths::default()).unwrap();
     let outputs = ChatOutputStore::new(host.clone());
     let time = 1793740800123;
     let parent = manager

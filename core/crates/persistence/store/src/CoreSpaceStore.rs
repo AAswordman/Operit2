@@ -12,7 +12,6 @@ use uuid::Uuid;
 
 use crate::CoreNodeIdentityStore::CoreNodeIdentityStore;
 use crate::PreferencesDataStore::{emptyPreferences, stringPreferencesKey, CoreNodeStateStore, Preferences, PreferencesDataStore, PreferencesDataStoreError, PreferencesSyncedEntry};
-use crate::RuntimeStorageHost::defaultRuntimeStorageHost;
 
 const CORE_SPACE_RECORD_KEY: &str = "record";
 const CORE_SPACE_RECORD_VERSION: u32 = 3;
@@ -179,13 +178,6 @@ impl CoreSpaceStore {
     #[allow(non_snake_case)]
     pub fn newNodeLocal(storage: Arc<dyn RuntimeStorageHost>) -> Self {
         Self { storage, recordSyncOperations: false }
-    }
-
-    /// Creates a Space store over the process-wide runtime storage host.
-    ///
-    /// Process-default entry: resolves the ambient runtime storage host installed by `OperitApplication::newWithContext`. Callers that hold an explicit host must use the explicit constructor.
-    pub fn native() -> Self {
-        Self::new(defaultRuntimeStorageHost())
     }
 
     /// Creates the local singleton Space membership and returns the converged state.

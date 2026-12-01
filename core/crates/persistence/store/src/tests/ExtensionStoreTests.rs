@@ -206,7 +206,7 @@ fn scope_move_syncs_real_files_and_settings_without_embedded_bundles() {
         operations(&source, &SyncClock::empty()).is_empty(),
         "device content must stay local"
     );
-    store.moveScope("skill", "demo", "space").unwrap();
+    store.moveScope("skill", "demo", "space", Arc::new(crate::transaction_test_host::TransactionJournalHost::default())).unwrap();
     let ops = operations(&source, &SyncClock::empty());
     assert!(ops
         .iter()
@@ -242,7 +242,7 @@ fn concurrent_settings_choose_one_atomic_installation_record() {
     let a = host();
     let b = host();
     let store_a = skill(&a);
-    store_a.moveScope("skill", "demo", "space").unwrap();
+    store_a.moveScope("skill", "demo", "space", Arc::new(crate::transaction_test_host::TransactionJournalHost::default())).unwrap();
     transfer(&a, &b, &operations(&a, &SyncClock::empty())).unwrap();
     let initial_a = clock(&a);
     let initial_b = clock(&b);
@@ -276,7 +276,7 @@ fn failed_file_apply_retries_even_after_descriptor_was_received() {
     let source = host();
     let target = host();
     let store = skill(&source);
-    store.moveScope("skill", "demo", "space").unwrap();
+    store.moveScope("skill", "demo", "space", Arc::new(crate::transaction_test_host::TransactionJournalHost::default())).unwrap();
     let mut ops = operations(&source, &SyncClock::empty());
     ops.sort_by_key(|op| !op.entityId.contains("/records/"));
     *target.fail_write.lock().unwrap() =
@@ -296,10 +296,10 @@ fn moving_back_to_device_removes_remote_files_through_generic_tombstones() {
     let source = host();
     let target = host();
     let store = skill(&source);
-    store.moveScope("skill", "demo", "space").unwrap();
+    store.moveScope("skill", "demo", "space", Arc::new(crate::transaction_test_host::TransactionJournalHost::default())).unwrap();
     transfer(&source, &target, &operations(&source, &SyncClock::empty())).unwrap();
     let before = clock(&source);
-    store.moveScope("skill", "demo", "device").unwrap();
+    store.moveScope("skill", "demo", "device", Arc::new(crate::transaction_test_host::TransactionJournalHost::default())).unwrap();
     let ops = operations(&source, &before);
     assert!(ops
         .iter()
@@ -320,11 +320,11 @@ fn interrupted_scope_move_keeps_source_and_can_resume() {
     let source = host();
     let store = skill(&source);
     *source.fail_write.lock().unwrap() = Some(recordPath("skill", "demo", "space").unwrap());
-    assert!(store.moveScope("skill", "demo", "space").is_err());
+    assert!(store.moveScope("skill", "demo", "space", Arc::new(crate::transaction_test_host::TransactionJournalHost::default())).is_err());
     assert!(source
         .exists("runtime/extensions/device/skills/demo/SKILL.md")
         .unwrap());
-    store.moveScope("skill", "demo", "space").unwrap();
+    store.moveScope("skill", "demo", "space", Arc::new(crate::transaction_test_host::TransactionJournalHost::default())).unwrap();
     assert_eq!(store.record("skill", "demo").unwrap().scope, "space");
     assert!(!source
         .exists("runtime/extensions/device/skills/demo/SKILL.md")
@@ -343,7 +343,7 @@ fn local_mcp_cannot_be_shared_and_creates_no_sync_operations() {
             json!({"server": {"command": "node"}, "metadata": {}}),
         )
         .unwrap();
-    assert!(store.moveScope("mcp", "local", "space").is_err());
+    assert!(store.moveScope("mcp", "local", "space", Arc::new(crate::transaction_test_host::TransactionJournalHost::default())).is_err());
     assert_eq!(store.record("mcp", "local").unwrap().scope, "device");
     assert!(operations(&source, &SyncClock::empty()).is_empty());
 }
@@ -352,7 +352,7 @@ fn local_mcp_cannot_be_shared_and_creates_no_sync_operations() {
 fn generic_file_tracking_only_publishes_changed_files_and_recursive_tombstones() {
     let source = host();
     let store = skill(&source);
-    store.moveScope("skill", "demo", "space").unwrap();
+    store.moveScope("skill", "demo", "space", Arc::new(crate::transaction_test_host::TransactionJournalHost::default())).unwrap();
     let before = clock(&source);
     let path = "runtime/extensions/space/skills/demo/scripts/helper.py";
     RuntimeFileSyncStore::new(source.clone(), RUNTIME_SYNC_DIR_PATH)
@@ -491,7 +491,7 @@ fn applied_notifications_are_storage_scoped_and_detach_on_drop() {
     });
     let source = host();
     let store = skill(&source);
-    store.moveScope("skill", "demo", "space").unwrap();
+    store.moveScope("skill", "demo", "space", Arc::new(crate::transaction_test_host::TransactionJournalHost::default())).unwrap();
     let ops = operations(&source, &SyncClock::empty());
     crate::SyncAppliedChanges::publish(&b, &ops);
     assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 0);
@@ -558,8 +558,8 @@ fn legacy_layout_migration_preserves_files_visibility_and_mcp_without_sharing_se
         .exists("runtime/extensions/skills/old/SKILL.md")
         .unwrap());
     assert!(operations(&source, &before).is_empty());
-    store.delete("skill", "old").unwrap();
-    store.delete("mcp", "remote").unwrap();
+    store.delete("skill", "old", Arc::new(crate::transaction_test_host::TransactionJournalHost::default())).unwrap();
+    store.delete("mcp", "remote", Arc::new(crate::transaction_test_host::TransactionJournalHost::default())).unwrap();
     store.migrateLegacyLayout().unwrap();
     assert!(store.records("mcp").unwrap().is_empty());
     assert!(!source
@@ -585,7 +585,7 @@ fn broken_mcp_record_does_not_break_skill_catalog() {
 fn observer_panic_cannot_undo_a_committed_sync_or_prevent_other_observers() {
     let source = host();
     let store = skill(&source);
-    store.moveScope("skill", "demo", "space").unwrap();
+    store.moveScope("skill", "demo", "space", Arc::new(crate::transaction_test_host::TransactionJournalHost::default())).unwrap();
     let storage: Arc<dyn RuntimeStorageHost> = source.clone();
     let _broken = crate::SyncAppliedChanges::subscribe(storage.clone(), |_| {
         panic!("broken business observer")
@@ -605,7 +605,7 @@ fn shared_mcp_definition_and_flags_roundtrip_via_installation_record() {
     let target = host();
     let store = ExtensionStore::new(source.clone());
     store.registerDevice("mcp", "remote", "", json!({"server": {"url": "https://example.test/mcp", "disabled": false}, "metadata": {"name": "Remote"}})).unwrap();
-    store.moveScope("mcp", "remote", "space").unwrap();
+    store.moveScope("mcp", "remote", "space", Arc::new(crate::transaction_test_host::TransactionJournalHost::default())).unwrap();
     transfer(&source, &target, &operations(&source, &SyncClock::empty())).unwrap();
     let before = clock(&source);
     let mut settings = store.record("mcp", "remote").unwrap().settings;
@@ -637,7 +637,7 @@ fn package_config_changes_do_not_republish_archive_or_installation_record() {
     store.registerDevice("package", "demo", "demo.toolpkg", json!({"members": ["demo"], "enabledNames": [], "disabledNames": [], "subpackageStates": {}, "order": 0, "builtin": false, "installationId": "00000000000000000000000000000000"})).unwrap();
     let config = format!("{}/env.json", store.configPath("demo").unwrap());
     source.writeBytes(&config, b"original config").unwrap();
-    store.moveScope("package", "demo", "space").unwrap();
+    store.moveScope("package", "demo", "space", Arc::new(crate::transaction_test_host::TransactionJournalHost::default())).unwrap();
     transfer(&source, &target, &operations(&source, &SyncClock::empty())).unwrap();
     let before = clock(&source);
     let shared = format!("{}/env.json", store.configPath("demo").unwrap());
@@ -838,7 +838,7 @@ fn package_owner_tracks_scope_moves() {
         .unwrap();
     register_package_owner(&store, "demo", &["demo", "demo.tools"]);
     assert_eq!(store.packageOwner("demo.tools").unwrap().scope, "device");
-    store.moveScope("package", "demo", "space").unwrap();
+    store.moveScope("package", "demo", "space", Arc::new(crate::transaction_test_host::TransactionJournalHost::default())).unwrap();
     assert_eq!(store.packageOwner("demo.tools").unwrap().scope, "space");
 }
 
@@ -939,7 +939,7 @@ fn fixed_package_installation_scope_rejects_registration_and_moves_atomically() 
         let path = format!("{}/fixed.toolpkg", ExtensionStore::root("package", scope).unwrap());
         storage.writeBytes(&path, b"original-package").unwrap();
         let original = store.record("package", "fixed").unwrap();
-        assert!(store.moveScope("package", "fixed", other).is_err());
+        assert!(store.moveScope("package", "fixed", other, Arc::new(crate::transaction_test_host::TransactionJournalHost::default())).is_err());
         assert_eq!(store.record("package", "fixed").unwrap(), original);
         assert_eq!(storage.readBytes(&path).unwrap(), b"original-package");
         assert!(!storage.exists(&format!("{}/fixed.toolpkg", ExtensionStore::root("package", other).unwrap())).unwrap());
@@ -966,8 +966,8 @@ fn deleting_failed_package_removes_conflicting_owners_and_preserves_other_packag
     }
     assert_eq!(store.record("package", "broken").unwrap().scope, "space");
     let before = clock(&storage);
-    assert!(store.deleteFailedPackageInstallations("broken").unwrap());
-    assert!(!store.deleteFailedPackageInstallations("broken").unwrap());
+    assert!(store.deleteFailedPackageInstallations("broken", Arc::new(crate::transaction_test_host::TransactionJournalHost::default())).unwrap());
+    assert!(!store.deleteFailedPackageInstallations("broken", Arc::new(crate::transaction_test_host::TransactionJournalHost::default())).unwrap());
     assert_eq!(store.records("package").unwrap().len(), 1);
     assert_eq!(store.record("package", "healthy").unwrap().id, "healthy");
     for scope in ["device", "space"] {
@@ -1249,7 +1249,7 @@ fn builtin_sync_preserves_shadowed_state_and_rejects_move_over_local() {
     source.writeBytes(&local_config, b"shared configuration").unwrap();
     target.writeBytes(&local_config, b"old local configuration").unwrap();
     target.writeBytes(&private_data, b"private device data").unwrap();
-    store.moveScope("package", "demo", "space").unwrap();
+    store.moveScope("package", "demo", "space", Arc::new(crate::transaction_test_host::TransactionJournalHost::default())).unwrap();
     transfer(&source, &target, &operations(&source, &SyncClock::empty())).unwrap();
     let before_adoption = clock(&target);
     assert!(peer.acceptsBuiltinPackage("demo").unwrap());
@@ -1265,9 +1265,9 @@ fn builtin_sync_preserves_shadowed_state_and_rejects_move_over_local() {
     store.setSettings("package", "demo", updated).unwrap();
     transfer(&source, &target, &operations(&source, &before_toggle)).unwrap();
     assert_eq!(peer.record("package", "demo").unwrap().settings["subpackageStates"]["demo_tools"], true);
-    assert!(peer.moveScope("package", "demo", "device").is_err());
+    assert!(peer.moveScope("package", "demo", "device", Arc::new(crate::transaction_test_host::TransactionJournalHost::default())).is_err());
     let before_delete = clock(&target);
-    peer.delete("package", "demo").unwrap();
+    peer.delete("package", "demo", Arc::new(crate::transaction_test_host::TransactionJournalHost::default())).unwrap();
     transfer(&target, &source, &operations(&target, &before_delete)).unwrap();
     assert!(!store.acceptsBuiltinPackage("demo").unwrap());
     assert!(store.record("package", "demo").is_err());
@@ -1278,7 +1278,7 @@ fn builtin_sync_preserves_shadowed_state_and_rejects_move_over_local() {
     assert_eq!(local.scope, "device");
     assert_eq!(local.settings["subpackageStates"]["demo_tools"], true);
     assert_eq!(local.settings["order"], 7);
-    peer.delete("package", "demo").unwrap();
+    peer.delete("package", "demo", Arc::new(crate::transaction_test_host::TransactionJournalHost::default())).unwrap();
     assert!(peer.record("package", "demo").is_err());
     assert!(!peer.acceptsBuiltinPackage("demo").unwrap());
     assert!(!target.exists(&local_config).unwrap());
@@ -1316,10 +1316,10 @@ fn builtin_deletion_retires_installations_and_syncs_shared_removal() {
             }
             let before_delete = clock(&source);
             if failed {
-                assert!(store.deleteFailedPackageInstallations("demo").unwrap());
-                assert!(!store.deleteFailedPackageInstallations("demo").unwrap());
+                assert!(store.deleteFailedPackageInstallations("demo", Arc::new(crate::transaction_test_host::TransactionJournalHost::default())).unwrap());
+                assert!(!store.deleteFailedPackageInstallations("demo", Arc::new(crate::transaction_test_host::TransactionJournalHost::default())).unwrap());
             } else {
-                store.delete("package", "demo").unwrap();
+                store.delete("package", "demo", Arc::new(crate::transaction_test_host::TransactionJournalHost::default())).unwrap();
             }
             assert!(store.record("package", "demo").is_err());
             assert!(!ExtensionStore::new(source.clone()).acceptsBuiltinPackage("demo").unwrap());
@@ -1340,7 +1340,7 @@ fn builtin_deletion_retires_installations_and_syncs_shared_removal() {
                     assert_eq!(source.readBytes(path).unwrap(), *bytes, "Reinstallation changed plugin data: {path}");
                 }
                 assert!(store.acceptsBuiltinPackage("demo").unwrap());
-                store.delete("package", "demo").unwrap();
+                store.delete("package", "demo", Arc::new(crate::transaction_test_host::TransactionJournalHost::default())).unwrap();
                 assert!(!store.acceptsBuiltinPackage("demo").unwrap());
             }
         }
@@ -1419,7 +1419,7 @@ fn package_environment_follows_installation_scope_and_subpackage_ownership() {
         "local-token"
     );
 
-    store.moveScope("package", "shared", "space").unwrap();
+    store.moveScope("package", "shared", "space", Arc::new(crate::transaction_test_host::TransactionJournalHost::default())).unwrap();
     transfer(&source, &target, &operations(&source, &SyncClock::empty())).unwrap();
     let remote = ExtensionStore::new(target.clone());
     assert_eq!(
@@ -1460,7 +1460,7 @@ fn package_environment_follows_installation_scope_and_subpackage_ownership() {
     );
 
     let before = clock(&source);
-    store.moveScope("package", "shared", "device").unwrap();
+    store.moveScope("package", "shared", "device", Arc::new(crate::transaction_test_host::TransactionJournalHost::default())).unwrap();
     transfer(&source, &target, &operations(&source, &before)).unwrap();
     assert!(remote.packageEnvironment("shared").is_err());
     let before = clock(&source);
@@ -1489,7 +1489,7 @@ fn package_environment_edits_preserve_other_values_and_skip_unchanged_snapshots(
         )
         .unwrap();
     register_package_owner(&store, "demo", &["demo"]);
-    store.moveScope("package", "demo", "space").unwrap();
+    store.moveScope("package", "demo", "space", Arc::new(crate::transaction_test_host::TransactionJournalHost::default())).unwrap();
     store
         .editPackageEnvironment(
             "demo",
@@ -1579,7 +1579,7 @@ fn package_environment_migration_is_once_only_and_respects_explicit_space_edits(
         )
         .unwrap();
     register_package_owner(&local, "demo", &["demo"]);
-    local.moveScope("package", "demo", "space").unwrap();
+    local.moveScope("package", "demo", "space", Arc::new(crate::transaction_test_host::TransactionJournalHost::default())).unwrap();
     transfer(&source, &target, &operations(&source, &SyncClock::empty())).unwrap();
     for (storage, token) in [(&source, "legacy-source"), (&target, "legacy-target")] {
         let legacy = CoreNodeStateStore::newWithStorage(

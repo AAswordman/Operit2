@@ -131,7 +131,7 @@ void main() {
           3: [_entry('last page', days: 3)],
         };
       final entries = await loadMarketPeriodEntries(
-        GeneratedCoreProxyClients(bridge).providersMarketStatsApiService,
+        GeneratedCoreProxyClients(bridge).application.marketStatsApiService(),
         filters: const MarketFilters(
           sort: MarketSortOption.likes,
           timeRange: MarketTimeRange.month,

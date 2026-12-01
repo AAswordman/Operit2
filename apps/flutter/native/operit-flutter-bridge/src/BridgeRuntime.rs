@@ -93,15 +93,9 @@ impl OperitFlutterBridge {
     #[cfg(not(target_arch = "wasm32"))]
     pub(crate) fn start_gateway_client(
         client: operit_host_native_common::GatewayLinkClient::GatewayCoreLinkClient,
-        context: operit_host_api::HostManager::HostManager,
         roots: (std::path::PathBuf, std::path::PathBuf),
     ) -> Result<Self, String> {
-        let taskScheduler = context
-            .hostRuntimeTaskSchedulerHost
-            .clone()
-            .ok_or_else(|| {
-                "Flutter bridge requires its runtime's task scheduler host".to_string()
-            })?;
+        let taskScheduler = Arc::new(operit_host_native_common::NativeHostRuntimeTaskSchedulerHost::new());
         operit_util::AppLogger::AppLogger::i(
             "OperitFlutterBridge",
             "attached to the identity gateway through standard CoreLink",
@@ -158,15 +152,19 @@ impl Drop for OperitFlutterBridge {
 /// Installs the asynchronous controller permission requester for every runtime.
 fn install_permission_requester(core: &mut LocalCoreProxy) {
     let handler = core.localApplicationMut().toolHandler.clone();
+    let scope = handler.getContext().ownerInteractionScope;
     handler
         .getToolPermissionSystem()
-        .setAsyncPermissionRequester(move |tool, description, chatId| async move {
+        .setAsyncPermissionRequester(move |tool, description, chatId| {
+            let scope = scope.clone();
+            async move {
             let Some(chatId) = chatId else {
                 return PermissionRequestResult::ERROR(
                     "Tool approval requires a chat context.".into(),
                 );
             };
             let response = requestChatToolPermissionAsync(
+                &scope,
                 chatId,
                 tool_to_permission_payload(&tool),
                 description,
@@ -197,7 +195,7 @@ fn install_permission_requester(core: &mut LocalCoreProxy) {
                     ))
                 }
             }
-        });
+        }});
 }
 
 /// Converts a typed tool into the owner permission request schema.

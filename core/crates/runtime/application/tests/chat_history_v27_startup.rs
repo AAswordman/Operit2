@@ -45,7 +45,7 @@ fn version27_selected_unbound_history_starts_and_remains_browsable() {
         27
     );
     drop(old);
-    let preferences = PreferencesDataStore::new(paths.current_chat_id_preferences_path());
+    let preferences = PreferencesDataStore::newWithStoragePath(operit_store::RuntimeStorageHost::defaultRuntimeStorageHost(), paths.current_chat_id_preferences_path());
     let currentKey = stringPreferencesKey("current_chat_id");
     let untouchedKey = stringPreferencesKey("startup-fixture-pref");
     preferences
@@ -55,14 +55,14 @@ fn version27_selected_unbound_history_starts_and_remains_browsable() {
         })
         .unwrap();
     let preferenceBytes = fs::read(&preferencesPath).unwrap();
-    let journal = operit_store::SyncOperationStore::SyncOperationStore::native(paths.clone());
+    let journal = operit_store::SyncOperationStore::SyncOperationStore::new(operit_store::RuntimeStorageHost::defaultRuntimeStorageHost(), operit_store::RuntimeStorageHost::runtimeStoragePath(&paths.clone().sync_dir()));
     let selectionHistory = || journal.preferenceHistory().unwrap().into_iter()
         .filter(|operation| operation.payload["storagePath"] == operit_util::RuntimeStorageLayout::CURRENT_CHAT_ID_PREFERENCES_PATH)
         .collect::<Vec<_>>();
     let originalSelectionHistory = selectionHistory();
 
     // This integration test process installs no plugin API, hook or AI runtime; startup must only read real history.
-    let mut delegate = ChatHistoryDelegate::withManager(ChatSelectionMode::FOLLOW_GLOBAL, operit_store::repository::ChatHistoryManager::ChatHistoryManager::default().unwrap());
+    let mut delegate = ChatHistoryDelegate::withManager(ChatSelectionMode::FOLLOW_GLOBAL, operit_store::repository::ChatHistoryManager::ChatHistoryManager::getInstanceWithStorage(operit_store::RuntimeStorageHost::defaultRuntimeStorageHost(), operit_store::RuntimeStorageHost::defaultRuntimeSqliteHost(), operit_store::RuntimeStorePaths::RuntimeStorePaths::default()).unwrap());
     delegate.initialize().unwrap();
     assert!(delegate.isInitialized);
     assert_eq!(
@@ -74,7 +74,7 @@ fn version27_selected_unbound_history_starts_and_remains_browsable() {
         fs::read(&preferencesPath).unwrap(),
         preferenceBytes
     );
-    let database = AppDatabase::getDatabase(paths.clone()).unwrap();
+    let database = AppDatabase::getDatabaseWithStorage(operit_store::RuntimeStorageHost::defaultRuntimeSqliteHost(), paths.clone()).unwrap();
     assert_eq!(database.store().getUserVersion().unwrap(), DATABASE_VERSION);
     let history = delegate
         .chatHistoryManager

@@ -80,7 +80,7 @@ fn shared_skill_shadows_local_content_before_parsing() {
     assert_eq!(fixture.import(&[("demo/SKILL.md", "---\nname: demo\n---\n# Local")], None),
         "Imported skill: demo");
     assert!(fixture.manager.getAvailableSkills().contains_key("demo"));
-    let store = ExtensionStore::default();
+    let store = ExtensionStore::new(operit_store::RuntimeStorageHost::defaultRuntimeStorageHost());
     let mut record = store.record("skill", "demo").unwrap();
     record.scope = "space".into();
     let shared = fixture.root.join("runtime/extensions/space/skills/demo");
@@ -293,7 +293,7 @@ fn imports_named_flat_archive_without_registering_staging_content() {
     assert!(fixture
         .installed_file("neat-freak/evals/example/SKILL.md")
         .is_file());
-    let records = ExtensionStore::default().records("skill").unwrap();
+    let records = ExtensionStore::new(operit_store::RuntimeStorageHost::defaultRuntimeStorageHost()).records("skill").unwrap();
     assert_eq!(records.len(), 1);
     assert_eq!(records[0].sourceName, "neat-freak");
     assert_eq!(
@@ -318,7 +318,7 @@ fn ignores_legacy_import_directories_even_when_they_contain_named_skills() {
     let (skills, errors) = fixture.manager.getAvailableSkillsSnapshot();
     assert!(skills.is_empty());
     assert!(errors.is_empty(), "{errors:?}");
-    assert!(ExtensionStore::default()
+    assert!(ExtensionStore::new(operit_store::RuntimeStorageHost::defaultRuntimeStorageHost())
         .records("skill")
         .unwrap()
         .is_empty());
@@ -329,7 +329,7 @@ fn ignores_legacy_import_directories_even_when_they_contain_named_skills() {
 fn recovers_copied_skill_from_missing_temporary_owner_and_preserves_settings() {
     use operit_store::ExtensionStore::ExtensionStore;
     let fixture = Fixture::new();
-    let store = ExtensionStore::default();
+    let store = ExtensionStore::new(operit_store::RuntimeStorageHost::defaultRuntimeStorageHost());
     let settings = serde_json::json!({"visible": false, "custom": "preserved"});
     store
         .registerDevice("skill", "demo", ".import_tmp_123", settings.clone())
@@ -359,7 +359,7 @@ fn recovers_copied_skill_from_missing_temporary_owner_and_preserves_settings() {
 fn retries_import_after_removing_only_the_missing_temporary_registration() {
     use operit_store::ExtensionStore::ExtensionStore;
     let fixture = Fixture::new();
-    let store = ExtensionStore::default();
+    let store = ExtensionStore::new(operit_store::RuntimeStorageHost::defaultRuntimeStorageHost());
     store
         .registerDevice(
             "skill",
@@ -389,7 +389,7 @@ fn retries_import_after_removing_only_the_missing_temporary_registration() {
 fn preserves_unrelated_broken_registration_and_rejects_replacement() {
     use operit_store::ExtensionStore::ExtensionStore;
     let fixture = Fixture::new();
-    let store = ExtensionStore::default();
+    let store = ExtensionStore::new(operit_store::RuntimeStorageHost::defaultRuntimeStorageHost());
     store
         .registerDevice(
             "skill",
@@ -413,7 +413,7 @@ fn preserves_unrelated_broken_registration_and_rejects_replacement() {
 fn does_not_recover_a_temporary_registration_while_its_source_still_exists() {
     use operit_store::ExtensionStore::ExtensionStore;
     let fixture = Fixture::new();
-    let store = ExtensionStore::default();
+    let store = ExtensionStore::new(operit_store::RuntimeStorageHost::defaultRuntimeStorageHost());
     let temporary = fixture.installed_file(".import_tmp_123");
     std::fs::create_dir_all(&temporary).unwrap();
     std::fs::write(
@@ -451,7 +451,7 @@ fn rolls_back_copied_content_when_registration_fails_and_allows_retry() {
     let result = fixture.import(&entries, None);
     assert!(result.starts_with("Failed to import skill:"), "{result}");
     assert!(!fixture.installed_file("demo").exists());
-    assert!(ExtensionStore::default()
+    assert!(ExtensionStore::new(operit_store::RuntimeStorageHost::defaultRuntimeStorageHost())
         .records("skill")
         .unwrap()
         .is_empty());
@@ -472,7 +472,7 @@ fn rejects_reserved_temporary_skill_names_without_installing_or_registering_them
         None,
     );
     assert_eq!(result, "Invalid skill name: .import_tmp_123");
-    assert!(ExtensionStore::default()
+    assert!(ExtensionStore::new(operit_store::RuntimeStorageHost::defaultRuntimeStorageHost())
         .records("skill")
         .unwrap()
         .is_empty());

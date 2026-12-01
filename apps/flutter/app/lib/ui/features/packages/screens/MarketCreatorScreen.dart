@@ -60,8 +60,8 @@ class _MarketCreatorScreenState extends State<MarketCreatorScreen> {
   List<core_proxy.MarketNotification> _notifications =
       const <core_proxy.MarketNotification>[];
 
-  GeneratedProvidersMarketStatsApiServiceCoreProxy get _market =>
-      widget.clients.providersMarketStatsApiService;
+  GeneratedApplicationMarketStatsApiServiceCoreProxy get _market =>
+      widget.clients.application.marketStatsApiService();
 
   @override
   void initState() {

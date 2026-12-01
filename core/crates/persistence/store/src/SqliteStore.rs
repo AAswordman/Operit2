@@ -4,7 +4,7 @@ use std::sync::{Arc, Mutex};
 use operit_host_api::{HostError, RuntimeSqliteConnection, RuntimeSqliteTransaction};
 use thiserror::Error;
 
-use crate::RuntimeStorageHost::{defaultRuntimeSqliteHost, runtimeStoragePath};
+use crate::RuntimeStorageHost::runtimeStoragePath;
 
 pub use operit_host_api::{SqliteRow, SqliteValue};
 
@@ -69,15 +69,6 @@ impl SqliteStore {
         Ok(LockedConnection(guard))
     }
 
-    /// Opens a runtime-hosted SQLite database and enables foreign keys.
-    ///
-    /// Process-default entry: resolves the ambient runtime storage host installed by `OperitApplication::newWithContext`. Callers that hold an explicit host must use the explicit constructor.
-    pub fn open(path: PathBuf) -> Result<Self, SqliteStoreError> {
-        let storagePath = runtimeStoragePath(&path);
-        let mut store = Self::openWithHost(defaultRuntimeSqliteHost(), &storagePath)?;
-        store.path = path;
-        Ok(store)
-    }
 
     /// Opens an explicitly validated host path without platform-specific filesystem access.
     pub fn openWithHost(host: Arc<dyn operit_host_api::RuntimeSqliteHost>, storagePath: &str) -> Result<Self, SqliteStoreError> {

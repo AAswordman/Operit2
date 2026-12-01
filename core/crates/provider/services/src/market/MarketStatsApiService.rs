@@ -1,5 +1,5 @@
 use std::collections::BTreeMap;
-use std::sync::{Arc, OnceLock};
+use std::sync::Arc;
 
 use operit_host_api::{HttpHost, HttpRequestData, HttpResponseData, TimeUtils::currentTimeMillis};
 use operit_util::AppLogger::AppLogger;
@@ -514,25 +514,19 @@ pub trait GitHubTokenSource: Send + Sync {
     fn current_access_token(&self) -> Result<Option<String>, String>;
 }
 
-static GITHUB_TOKEN_SOURCE: OnceLock<Arc<dyn GitHubTokenSource>> = OnceLock::new();
-
-/// Installs the process-wide GitHub token source shared by every marketplace client.
-#[allow(non_snake_case)]
-pub fn setDefaultGitHubTokenSource(source: Arc<dyn GitHubTokenSource>) {
-    let _ = GITHUB_TOKEN_SOURCE.set(source);
-}
-
 #[derive(Clone)]
 /// Client for static marketplace metadata and authenticated marketplace APIs.
 pub struct MarketStatsApiService {
     http_host: Arc<dyn HttpHost>,
+    token_source: Arc<dyn GitHubTokenSource>,
 }
 
 impl MarketStatsApiService {
-    /// Creates a marketplace API client that signs requests with the installed GitHub login.
-    pub fn new() -> Self {
+    /// Creates a marketplace API client with its runtime-owned login and HTTP capability.
+    pub fn new(token_source: Arc<dyn GitHubTokenSource>, http_host: Arc<dyn HttpHost>) -> Self {
         Self {
-            http_host: operit_host_api::HostManager::defaultHttpHost(),
+            http_host,
+            token_source,
         }
     }
 
@@ -1195,10 +1189,7 @@ impl MarketStatsApiService {
 
     /// Reads the signed-in GitHub account's access token from the installed source.
     fn github_token(&self) -> Result<Option<String>, String> {
-        let source = GITHUB_TOKEN_SOURCE
-            .get()
-            .ok_or_else(|| "GitHub token source is not installed".to_string())?;
-        Ok(source
+        Ok(self.token_source
             .current_access_token()?
             .filter(|token| !token.trim().is_empty()))
     }
@@ -1536,7 +1527,7 @@ pub use MarketStatsApiService as MarketStatsApiServiceModule;
 
 #[cfg(test)]
 mod tests {
-    use super::{entry_shard, market_comment_body, parse_my_entries, MarketStatsApiService};
+    use super::{entry_shard, market_comment_body, parse_my_entries, GitHubTokenSource, MarketStatsApiService};
     use operit_host_api::HostManager::setDefaultHttpHost;
     use operit_host_api::{
         HostError, HostResult, HttpHost, HttpRequestData, HttpResponseData,
@@ -1569,6 +1560,30 @@ mod tests {
     }
 
     struct ReqwestTestHttpHost;
+
+    /// Reads mutable credentials without installing any process-wide authentication state.
+    struct TestTokenSource(std::sync::Mutex<Option<String>>);
+
+    impl GitHubTokenSource for TestTokenSource {
+        /// Returns the current credential of exactly this test identity.
+        fn current_access_token(&self) -> Result<Option<String>, String> {
+            Ok(self.0.lock().unwrap().clone())
+        }
+    }
+
+    /// Keeps two accounts separate while existing clients observe sign-out immediately.
+    #[test]
+    fn marketplace_credentials_remain_with_the_client_owner() {
+        let first = Arc::new(TestTokenSource(std::sync::Mutex::new(Some("first-token".into()))));
+        let second = Arc::new(TestTokenSource(std::sync::Mutex::new(Some("second-token".into()))));
+        let firstClient = MarketStatsApiService::new(first.clone(), Arc::new(ReqwestTestHttpHost));
+        let secondClient = MarketStatsApiService::new(second, Arc::new(ReqwestTestHttpHost));
+        assert_eq!(firstClient.github_token().unwrap().as_deref(), Some("first-token"));
+        assert_eq!(secondClient.github_token().unwrap().as_deref(), Some("second-token"));
+        *first.0.lock().unwrap() = None;
+        assert_eq!(firstClient.github_token().unwrap(), None);
+        assert_eq!(secondClient.github_token().unwrap().as_deref(), Some("second-token"));
+    }
 
     impl HttpStreamHost for ReqwestTestHttpHost {
         /// Rejects byte streams because market tests only exercise buffered requests.
@@ -1684,7 +1699,12 @@ mod tests {
     #[ignore = "hits api.operit.app"]
     fn online_market_v2_manifest_list_and_shard_are_readable() {
         setDefaultHttpHost(Arc::new(ReqwestTestHttpHost));
-        let api = MarketStatsApiService::new();
+        struct Anonymous;
+        impl GitHubTokenSource for Anonymous {
+            /// Declares that this public-metadata fixture has no signed-in account.
+            fn current_access_token(&self) -> Result<Option<String>, String> { Ok(None) }
+        }
+        let api = MarketStatsApiService::new(Arc::new(Anonymous), Arc::new(ReqwestTestHttpHost));
         let manifest = api.get_manifest().expect("manifest should load");
         assert_eq!(manifest.market_version, 2);
 

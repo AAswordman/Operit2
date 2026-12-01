@@ -7,7 +7,6 @@ use operit_util::RuntimeStorageLayout::RUNTIME_SYNC_DIR_PATH;
 use serde::{Deserialize, Serialize};
 
 use crate::CoreNodeIdentityStore::CoreNodeIdentityStore;
-use crate::RuntimeStorageHost::defaultRuntimeStorageHost;
 use crate::SyncOperationStore::{
     NewSyncOperation, SyncClock, SyncOperation, SyncOperationOrder, SyncOperationSemantics,
     SyncOperationStore,
@@ -114,13 +113,6 @@ impl CoreNodeBindingStore {
             localNodeId,
             sharedState,
         })
-    }
-
-    /// Opens the Binding store over the configured default runtime storage capability.
-    ///
-    /// Process-default entry: resolves the ambient runtime storage host installed by `OperitApplication::newWithContext`. Callers that hold an explicit host must use the explicit constructor.
-    pub fn default() -> Result<Self, String> {
-        Self::new(defaultRuntimeStorageHost())
     }
 
     /// Reads the current CoreNode selection for one opaque Binding key.

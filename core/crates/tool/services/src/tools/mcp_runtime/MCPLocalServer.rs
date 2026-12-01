@@ -13,6 +13,7 @@ pub struct MCPLocalServer {
     storePaths: RuntimeStorePaths,
     filesystem: Arc<VisualFileSystem>,
     storageHost: Arc<dyn operit_host_api::RuntimeStorageHost>,
+    sqliteHost: Arc<dyn operit_host_api::RuntimeSqliteHost>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -123,6 +124,7 @@ impl MCPLocalServer {
                 .runtimeStorageHost
                 .clone()
                 .expect("MCPLocalServer requires the runtime storage host"),
+            context.runtimeSqliteHost.clone().expect("MCP requires runtime SQLite"),
         )
     }
 
@@ -132,11 +134,13 @@ impl MCPLocalServer {
         storePaths: RuntimeStorePaths,
         filesystem: Arc<VisualFileSystem>,
         storageHost: Arc<dyn operit_host_api::RuntimeStorageHost>,
+        sqliteHost: Arc<dyn operit_host_api::RuntimeSqliteHost>,
     ) -> Self {
         let server = Self {
             storePaths,
             filesystem,
             storageHost,
+            sqliteHost,
         };
         let _ = server.ensureMcpPluginsDirectory();
         let _ = server.loadAllConfigurations();
@@ -749,7 +753,7 @@ impl MCPLocalServer {
         }
         for record in &records {
             if !config.mcpServers.contains_key(&record.id) {
-                store.delete("mcp", &record.id)?;
+                store.delete("mcp", &record.id, self.sqliteHost.clone())?;
             }
         }
         Ok(())
@@ -794,7 +798,7 @@ impl MCPLocalServer {
         self.writeMCPConfig(&merged)?;
         for id in config.mcpServers.keys() {
             if scope == "space" {
-                self.extensionStore().moveScope("mcp", id, scope)?;
+                self.extensionStore().moveScope("mcp", id, scope, self.sqliteHost.clone())?;
             }
         }
         self.initializeMissingServerStatus()?;

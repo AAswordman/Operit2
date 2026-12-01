@@ -690,7 +690,7 @@ fn plugin_scope_moves_preserve_data_scopes_and_database_handles() {
     let before = f.export();
     assert_eq!(before.len(), 1);
     for scope in ["space", "device", "space"] {
-        extensions.moveScope("package", "storage_test", scope).unwrap();
+        extensions.moveScope("package", "storage_test", scope, f.host.clone()).unwrap();
         assert_eq!(extensions.record("package", "storage_test").unwrap().scope, scope);
         assert!(f.host.exists(&localPath).unwrap());
         assert!(f.host.exists(&f.path).unwrap());
@@ -768,14 +768,14 @@ fn plugin_uninstall_preserves_independent_local_and_shared_databases() {
     let f = Fixture::new("first");
     let extensions = operit_store::ExtensionStore::ExtensionStore::new(f.host.clone());
     extensions.registerDevice("package","storage_test","",json!({"members":["storage_test"],"enabledNames":["storage_test"],"disabledNames":[],"subpackageStates":{},"order":0,"builtin":false,"installationId":"0123456789abcdef0123456789abcdef"})).unwrap();
-    extensions.moveScope("package", "storage_test", "space").unwrap();
+    extensions.moveScope("package", "storage_test", "space", f.host.clone()).unwrap();
     let sharedHandle = f.open("objects");
     f.call(json!({"op":"commit","handle":sharedHandle,"mutations":[put("memory",json!(1))]})).unwrap();
     let local = operit_store::ExtensionStore::ExtensionStore::localDataPath("storage_test").unwrap();
     let localPath = format!("{local}/cache.sqlite");
     let localHandle = f.call(json!({"op":"open","path":localPath,"kind":"objects"})).unwrap()["handle"].as_str().unwrap().to_string();
     f.call(json!({"op":"commit","handle":localHandle,"mutations":[put("cached",json!(9))]})).unwrap();
-    extensions.delete("package", "storage_test").unwrap();
+    extensions.delete("package", "storage_test", f.host.clone()).unwrap();
     assert!(extensions.records("package").unwrap().is_empty());
     assert!(f.host.exists(&localPath).unwrap());
     assert!(f.host.exists(&f.path).unwrap());

@@ -12,7 +12,7 @@ use serde_json::Value;
 use thiserror::Error;
 
 use crate::PreferencesEncryption::PreferencesEncryption;
-use crate::RuntimeStorageHost::{defaultRuntimeStorageHost, runtimeStoragePath};
+use crate::RuntimeStorageHost::runtimeStoragePath;
 use crate::SyncOperationStore::{
     NewSyncOperation, SyncOperation, SyncOperationSemantics, SyncOperationStore,
     SyncOperationStoreError,
@@ -2418,21 +2418,6 @@ impl CoreNodeSecretStore {
         self
     }
 
-    /// Opens plaintext node-local secrets through the default runtime storage host.
-    ///
-    /// Process-default entry: resolves the ambient runtime storage host installed by `OperitApplication::newWithContext`. Callers that hold an explicit host must use the explicit constructor.
-    pub fn new(path: PathBuf) -> Self {
-        let storageHost = defaultRuntimeStorageHost();
-        let storagePath = runtimeStoragePath(&path);
-        Self {
-            inner: PreferencesDataStore::newNodeLocalWithResolvedPath(
-                storageHost,
-                path,
-                storagePath,
-                false,
-            ),
-        }
-    }
 
     /// Opens plaintext node-local secrets through an explicit runtime storage host.
     #[allow(non_snake_case)]
@@ -2950,12 +2935,6 @@ impl Drop for PreferencesDataStoreFlowSubscription {
 }
 
 impl PreferencesDataStore {
-    /// Creates a preferences store backed by the default runtime storage host.
-    pub fn new(path: PathBuf) -> Self {
-        let storageHost = defaultRuntimeStorageHost();
-        let storagePath = runtimeStoragePath(&path);
-        Self::newSpaceWithResolvedPath(storageHost, path, storagePath, false)
-    }
 
     /// Creates a preferences store over the explicitly supplied runtime storage
     /// host at one physical runtime path.
@@ -2967,15 +2946,6 @@ impl PreferencesDataStore {
         Self::newSpaceWithResolvedPath(storageHost, path, storagePath, false)
     }
 
-    #[allow(non_snake_case)]
-    /// Creates an encrypted Space preferences store backed by the default runtime storage host.
-    ///
-    /// Process-default entry: resolves the ambient runtime storage host installed by `OperitApplication::newWithContext`. Callers that hold an explicit host must use the explicit constructor.
-    pub fn newEncrypted(path: PathBuf) -> Self {
-        let storageHost = defaultRuntimeStorageHost();
-        let storagePath = runtimeStoragePath(&path);
-        Self::newSpaceWithResolvedPath(storageHost, path, storagePath, true)
-    }
 
     #[allow(non_snake_case)]
     /// Creates a Space preferences store backed by an explicit storage host and path.

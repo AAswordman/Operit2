@@ -83,17 +83,6 @@ pub struct SqlChatSyncStore {
 }
 
 impl SqlChatSyncStore {
-    /// Creates a SQL chat sync store for a database and runtime path set.
-    ///
-    /// Process-default entry: sync operations record through the ambient runtime storage
-    /// host. Callers holding an explicit host use [`Self::newWithStorage`].
-    pub fn new(
-        paths: RuntimeStorePaths,
-        database: &AppDatabase,
-    ) -> Result<Self, SqlChatSyncStoreError> {
-        Self::newWithStorage(crate::RuntimeStorageHost::defaultRuntimeStorageHost(), paths, database)
-    }
-
     /// Creates a SQL chat sync store recording through an explicit runtime storage host.
     pub fn newWithStorage(
         storageHost: std::sync::Arc<dyn RuntimeStorageHost>,
@@ -122,12 +111,6 @@ impl SqlChatSyncStore {
             syncOperationStore,
             originDeviceId: format!("{deviceId}:sql"),
         })
-    }
-
-    /// Creates a sync store from the default database and runtime paths.
-    pub fn default() -> Result<Self, SqlChatSyncStoreError> {
-        let database = AppDatabase::default()?;
-        Self::new(RuntimeStorePaths::default(), &database)
     }
 
     fn dataset(&self) -> crate::Transaction::SqlDataset<'_> {

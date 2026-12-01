@@ -86,3 +86,10 @@ impl HostSecretStore for MemorySecretStore {
         Ok(())
     }
 }
+
+impl operit_host_api::RuntimeSqliteHost for TransactionJournalHost {
+    /// Opens the test database through the same native SQLite test adapter.
+    fn openSqliteDatabase(&self, path: &str) -> operit_host_api::HostResult<Box<dyn operit_host_api::RuntimeSqliteConnection>> {
+        self.open(path)
+    }
+}

@@ -28,8 +28,9 @@ fn testPaths(name: &str) -> RuntimeStorePaths {
 pub(crate) fn openTestStore(name: &str) -> (RuntimeStorePaths, Arc<AppDatabase>, SqlChatSyncStore) {
     AppDatabase::closeDatabase();
     let paths = testPaths(name);
-    let database = AppDatabase::getDatabase(paths.clone()).unwrap();
-    let syncStore = SqlChatSyncStore::new(paths.clone(), &database).unwrap();
+    crate::CoreNodeIdentityStore::CoreNodeIdentityStore::new(crate::RuntimeStorageHost::defaultRuntimeStorageHost()).initialize().unwrap();
+    let database = AppDatabase::getDatabaseWithStorage(crate::RuntimeStorageHost::defaultRuntimeSqliteHost(), paths.clone()).unwrap();
+    let syncStore = SqlChatSyncStore::newWithStorage(crate::RuntimeStorageHost::defaultRuntimeStorageHost(), paths.clone(), &database).unwrap();
     (paths, database, syncStore)
 }
 
@@ -239,8 +240,8 @@ fn chat_deletion_survives_rejoin_and_late_writes_on_three_replicas() {
     assert_eq!(c.operationsSince(&SyncClock::empty(), &[], 100).unwrap().into_iter().find(|op| op.opId == late.opId).unwrap(), late,
         "ignored materializations must still relay their original operation");
     AppDatabase::closeDatabase();
-    let reopened = AppDatabase::getDatabase(cPaths.clone()).unwrap();
-    let reopenedSync = SqlChatSyncStore::new(cPaths, &reopened).unwrap();
+    let reopened = AppDatabase::getDatabaseWithStorage(crate::RuntimeStorageHost::defaultRuntimeSqliteHost(), cPaths.clone()).unwrap();
+    let reopenedSync = SqlChatSyncStore::newWithStorage(crate::RuntimeStorageHost::defaultRuntimeStorageHost(), cPaths, &reopened).unwrap();
     assert!(reopenedSync.chatIsDeleted("deleted-chat").unwrap());
     reopenedSync.applyOperation(&late).unwrap();
     assert!(reopened.chatDao().getChatById("deleted-chat").unwrap().is_none());
@@ -549,7 +550,7 @@ fn migrates_version_22_messages_to_final_structured_parts() {
     AppDatabase::closeDatabase();
     let paths = testPaths("structured-message-migration");
     {
-        let store = SqliteStore::open(paths.sqlite_database_path()).unwrap();
+        let store = SqliteStore::openWithHost(crate::RuntimeStorageHost::defaultRuntimeSqliteHost(), &crate::RuntimeStorageHost::runtimeStoragePath(&paths.sqlite_database_path())).unwrap();
         store
             .executeBatch(
                 r#"
@@ -667,7 +668,7 @@ fn migrates_version_22_messages_to_final_structured_parts() {
         store.setUserVersion(22).unwrap();
     }
 
-    let database = AppDatabase::getDatabase(paths).unwrap();
+    let database = AppDatabase::getDatabaseWithStorage(crate::RuntimeStorageHost::defaultRuntimeSqliteHost(), paths).unwrap();
     assert_eq!(database.store().getUserVersion().unwrap(), DATABASE_VERSION);
     let baseParts = database
         .messagePartDao()
@@ -707,7 +708,7 @@ fn migrates_version_23_message_revisions_to_canonical_visible_parts() {
     let chatId = "chat-23";
     let timestamp = 23_000;
     {
-        let store = SqliteStore::open(paths.sqlite_database_path()).unwrap();
+        let store = SqliteStore::openWithHost(crate::RuntimeStorageHost::defaultRuntimeSqliteHost(), &crate::RuntimeStorageHost::runtimeStoragePath(&paths.sqlite_database_path())).unwrap();
         store
             .executeBatch(
                 r#"
@@ -819,7 +820,7 @@ fn migrates_version_23_message_revisions_to_canonical_visible_parts() {
         store.setUserVersion(23).unwrap();
     }
 
-    let database = AppDatabase::getDatabase(paths).unwrap();
+    let database = AppDatabase::getDatabaseWithStorage(crate::RuntimeStorageHost::defaultRuntimeSqliteHost(), paths).unwrap();
     let parts = database
         .messagePartDao()
         .getPartsForMessage(chatId, timestamp, 0)
@@ -848,7 +849,7 @@ fn migrates_version_25_execution_generation_columns() {
     AppDatabase::closeDatabase();
     let paths = testPaths("execution-generation-migration");
     {
-        let store = SqliteStore::open(paths.sqlite_database_path()).unwrap();
+        let store = SqliteStore::openWithHost(crate::RuntimeStorageHost::defaultRuntimeSqliteHost(), &crate::RuntimeStorageHost::runtimeStoragePath(&paths.sqlite_database_path())).unwrap();
         store
             .executeBatch(include_str!("../../db/fixtures/version27-chat-records.sql"))
             .unwrap();
@@ -867,7 +868,7 @@ fn migrates_version_25_execution_generation_columns() {
         store.setUserVersion(25).unwrap();
     }
 
-    let database = AppDatabase::getDatabase(paths).unwrap();
+    let database = AppDatabase::getDatabaseWithStorage(crate::RuntimeStorageHost::defaultRuntimeSqliteHost(), paths).unwrap();
 
     assert_eq!(database.store().getUserVersion().unwrap(), DATABASE_VERSION);
     assert_eq!(
@@ -1295,7 +1296,7 @@ fn large_sql_export_uses_bounded_entity_lookups_after_reopen() {
     let (paths, database, store) = openTestStore("export-index");
     database.store().executeBatch("DROP INDEX sync_sql_operations_entity_state").unwrap();
     drop(store);
-    let _reopened = SqlChatSyncStore::new(paths, &database).unwrap();
+    let _reopened = SqlChatSyncStore::newWithStorage(crate::RuntimeStorageHost::defaultRuntimeStorageHost(), paths, &database).unwrap();
     let connection = rusqlite::Connection::open_in_memory().unwrap();
     for row in database.store().queryRows("SELECT sql FROM sqlite_master WHERE tbl_name='sync_sql_operations' AND sql IS NOT NULL ORDER BY type DESC",vec![]).unwrap() {
         connection.execute_batch(&row.get::<_,String>(0).unwrap()).unwrap();
@@ -1386,8 +1387,8 @@ fn chat_correction_keeps_scoped_versions_after_restart() {
     assert!(target.repairSyncedSnapshot(&captured.token().unwrap(), &authoritative).unwrap());
     assert_eq!(target.syncSnapshot().unwrap().data, authoritative.data);
     drop(target);drop(database);AppDatabase::closeDatabase();
-    let database = AppDatabase::getDatabase(target_paths.clone()).unwrap();
-    let target = SqlChatSyncStore::new(target_paths, &database).unwrap();
+    let database = AppDatabase::getDatabaseWithStorage(crate::RuntimeStorageHost::defaultRuntimeSqliteHost(), target_paths.clone()).unwrap();
+    let target = SqlChatSyncStore::newWithStorage(crate::RuntimeStorageHost::defaultRuntimeStorageHost(), target_paths, &database).unwrap();
     assert_eq!(target.syncCoverage().unwrap(), target.syncSnapshot().unwrap().covered);
     let mut older_x = upsertOperation(1, "stale");
     older_x.originDeviceId = "delayed-device".into();

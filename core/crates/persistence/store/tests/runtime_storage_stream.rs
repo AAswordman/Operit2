@@ -71,7 +71,7 @@ fn bounded_uploads_and_reads_preserve_complete_fonts_and_reject_incomplete_write
     CoreNodeIdentityStore::new(host.clone())
         .writeNodeId("font-source".into())
         .unwrap();
-    let store = RuntimeStorageRepository::new();
+    let store = RuntimeStorageRepository::withStorage(operit_store::RuntimeStorageHost::defaultRuntimeStorageHost());
     let path = format!("{}/large.ttf", store.themeAssetsDirPath());
     let content = vec![0x5a; 1024 * 1024 + 29];
     upload(

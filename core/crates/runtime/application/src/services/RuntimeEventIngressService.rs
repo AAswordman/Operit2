@@ -117,7 +117,7 @@ impl RuntimeEventIngressService {
             );
         }
         if lifecycleEvent == Some(TOOLPKG_EVENT_APPLICATION_ON_FOREGROUND) {
-            ToolPkgToolPermissionBridge::notify();
+            ToolPkgToolPermissionBridge::notify(&self.toolpkg_runtime.host_manager().ownerInteractionScope);
         }
         // Main UI state belongs to registerAppLifecycleHook; do not create a
         // second public subscription for the host's internal normalization.

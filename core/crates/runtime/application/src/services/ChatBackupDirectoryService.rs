@@ -23,12 +23,18 @@ pub struct ChatBackupSnapshot {
 pub struct ChatBackupDirectoryService {
     storage: Arc<dyn RuntimeStorageHost>,
     files: VisualFileSystem,
+    database: Arc<AppDatabase>,
 }
 
 impl ChatBackupDirectoryService {
     /// Binds directory operations to the local runtime's storage and VFS.
     pub fn getInstance(host: &HostManager) -> Result<Self, String> {
+        let database = AppDatabase::getDatabaseWithStorage(
+            host.runtimeSqliteHost.clone().ok_or("Backup SQLite Host is unavailable")?,
+            RuntimeStorePaths::default(),
+        ).map_err(|error| error.to_string())?;
         Ok(Self {
+            database,
             storage: host
                 .runtimeStorageHost
                 .clone()
@@ -68,7 +74,7 @@ impl ChatBackupDirectoryService {
         if self.files.fileExists(&destination)?.exists {
             return Err("Backup filename already exists".into());
         }
-        let database = AppDatabase::default().map_err(|e| e.to_string())?;
+        let database = &self.database;
         let path = RuntimeStorePaths::default().sqlite_database_path();
         let result = database.store().withDatabaseFile(|| {
             self.files
@@ -104,8 +110,8 @@ impl ChatBackupDirectoryService {
         validateName(&name)?;
         let info = snapshot(name.clone())?;
         let source = format!("{}/{}", self.directory(&directory)?, name);
-        let database = AppDatabase::default().map_err(|e| e.to_string())?;
-        let previous = SqlChatSyncStore::default()
+        let database = &self.database;
+        let previous = SqlChatSyncStore::newWithStorage(self.storage.clone(), RuntimeStorePaths::default(), database)
             .map_err(|e| e.to_string())?
             .restoration()
             .map_err(|e| e.to_string())?;
@@ -126,7 +132,7 @@ impl ChatBackupDirectoryService {
             self.files.deleteFile(&temporary, false)?;
         }
         result?;
-        SqlChatSyncStore::default()
+        SqlChatSyncStore::newWithStorage(self.storage.clone(), RuntimeStorePaths::default(), database)
             .map_err(|e| e.to_string())?
             .establishRestoreBaseline(previous)
             .map_err(|e| e.to_string())?;

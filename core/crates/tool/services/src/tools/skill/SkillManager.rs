@@ -481,13 +481,13 @@ impl SkillManager {
 
     /// Deletes one installed skill directory.
     #[allow(non_snake_case)]
-    pub fn deleteSkill(&self, skillName: &str) -> bool {
+    pub fn deleteSkill(&self, skillName: &str, sqlite: Arc<dyn operit_host_api::RuntimeSqliteHost>) -> bool {
         let skills = self.getAvailableSkills();
         let Some(skill) = skills.get(skillName) else {
             return false;
         };
         self.extensionStore()
-            .delete("skill", &skill.name)
+            .delete("skill", &skill.name, sqlite)
             .is_ok()
     }
 

@@ -34,8 +34,8 @@
 namespace {
 
 using BridgeHandle = void*;
-using BridgeCreate = BridgeHandle (*)();
 using BridgeCreateWithStorageRoots = BridgeHandle (*)(const char*, const char*);
+using BridgeSwitchIdentity = char* (*)(BridgeHandle, const char*, const char*);
 using BridgeCreateError = char* (*)();
 using BridgeDestroy = void (*)(BridgeHandle);
 using BridgeFreeString = void (*)(char*);
@@ -681,8 +681,6 @@ class OperitRuntimeLibrary {
         AssignError(error, "operit_flutter_bridge.dll was not found");
         return false;
       }
-      create_ = reinterpret_cast<BridgeCreate>(
-          GetProcAddress(library_, "operit_flutter_bridge_create"));
       create_with_storage_roots_ =
           reinterpret_cast<BridgeCreateWithStorageRoots>(
               GetProcAddress(
@@ -695,7 +693,7 @@ class OperitRuntimeLibrary {
       free_string_ = reinterpret_cast<BridgeFreeString>(
           GetProcAddress(library_, "operit_flutter_bridge_free_string"));
 
-      if (create_ == nullptr || create_with_storage_roots_ == nullptr ||
+      if (create_with_storage_roots_ == nullptr ||
           destroy_ == nullptr ||
           free_string_ == nullptr) {
         AssignError(error, "operit flutter bridge exports are incomplete");
@@ -728,7 +726,21 @@ class OperitRuntimeLibrary {
     return TakeBridgeString(connect(handle_), response, error);
   }
 
-
+  /// Switches the retained Link client after the gateway admits the selected identity.
+  bool SwitchIdentity(const std::string& runtime_root,
+                      const std::string& workspace_root,
+                      std::string* response, std::string* error) {
+    std::lock_guard<std::mutex> lock(mutex_);
+    if (!EnsureReady(error)) return false;
+    const auto change = reinterpret_cast<BridgeSwitchIdentity>(
+        GetProcAddress(library_, "operit_flutter_bridge_switch_identity"));
+    if (change == nullptr) {
+      AssignError(error, "operit flutter identity switch export is missing");
+      return false;
+    }
+    return TakeBridgeString(change(handle_, runtime_root.c_str(), workspace_root.c_str()),
+                            response, error);
+  }
 
   /// Sets the runtime and workspace roots used when the runtime handle is created.
   bool SetStorageRoots(const std::string& runtime_root,
@@ -802,7 +814,6 @@ class OperitRuntimeLibrary {
   std::string configured_runtime_root_;
   std::string configured_workspace_root_;
   std::mutex mutex_;
-  BridgeCreate create_ = nullptr;
   BridgeCreateWithStorageRoots create_with_storage_roots_ = nullptr;
   BridgeCreateError create_error_ = nullptr;
   BridgeDestroy destroy_ = nullptr;
@@ -1099,7 +1110,17 @@ void RegisterOperitRuntimeChannel(flutter::FlutterEngine* engine, HWND window) {
           return;
         }
         if (method_call.method_name().compare("switchRuntimeIdentity") == 0) {
-          result->Success(flutter::EncodableValue("{\"ok\":true,\"restartRequired\":true}"));
+          const auto* runtime = StringMapValue(method_call, "runtimeRoot");
+          const auto* workspace = StringMapValue(method_call, "workspaceRoot");
+          if (runtime == nullptr || workspace == nullptr) {
+            result->Error("INVALID_ARGS", "Identity switch requires runtimeRoot and workspaceRoot");
+            return;
+          }
+          auto library = g_operit_runtime_library;
+          RespondRuntimeStringAsync(channel_owner,
+              [library, runtime = *runtime, workspace = *workspace](std::string* response, std::string* error) {
+                return library->SwitchIdentity(runtime, workspace, response, error);
+              }, std::move(result));
           return;
         }
         if (method_call.method_name().compare("restartApplication") == 0) {

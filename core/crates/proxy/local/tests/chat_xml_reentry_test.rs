@@ -230,7 +230,7 @@ async fn pending_xml_plugin_releases_chat_holder() {
         let holder = proxy.chatRuntimeHolder();
         let mut holder = holder.lock().await;
         let core = holder.getCore(operit_runtime::core::chat::ChatRuntimeSlot::ChatRuntimeSlot::MAIN);
-        operit_store::db::AppDatabase::AppDatabase::getDatabase(operit_store::RuntimeStorePaths::RuntimeStorePaths::default())
+        operit_store::db::AppDatabase::AppDatabase::getDatabaseWithStorage(operit_store::RuntimeStorageHost::defaultRuntimeSqliteHost(), operit_store::RuntimeStorePaths::RuntimeStorePaths::default())
             .unwrap().chatDao().insertChat(operit_model::ChatEntity::ChatEntity::new(
                 "estimate-chat".into(), "Estimate fixture".into(), 1,
             )).unwrap();

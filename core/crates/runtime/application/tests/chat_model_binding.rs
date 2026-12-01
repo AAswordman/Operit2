@@ -76,7 +76,7 @@ fn conversation_model_selection_is_isolated_and_removed_models_use_global() {
     setDefaultRuntimeStorageHost(host.clone());
     setDefaultRuntimeSqliteHost(host.clone());
     setDefaultHostRuntimeTaskSchedulerHost(Arc::new(SelectionScheduler::default()));
-    let database = AppDatabase::getDatabase(RuntimeStorePaths::default()).unwrap();
+    let database = AppDatabase::getDatabaseWithStorage(operit_store::RuntimeStorageHost::defaultRuntimeSqliteHost(), RuntimeStorePaths::default()).unwrap();
     for id in ["chat-a", "chat-b", "chat-c"] {
         database
             .chatDao()
@@ -165,7 +165,7 @@ fn conversation_model_selection_is_isolated_and_removed_models_use_global() {
         .unwrap();
     assert_eq!(core.chatModelBinding("chat-a".into()).unwrap(), fixed);
     assert!(database.store().beginChatExecution("chat-a").is_err());
-    let history = ChatHistoryManager::default().unwrap();
+    let history = ChatHistoryManager::getInstanceWithStorage(operit_store::RuntimeStorageHost::defaultRuntimeStorageHost(), operit_store::RuntimeStorageHost::defaultRuntimeSqliteHost(), operit_store::RuntimeStorePaths::RuntimeStorePaths::default()).unwrap();
     let target = PluginExtensionTarget::Chat { chatId: "chat-a".into() };
     models.deleteModel("provider-b", "shared-model").unwrap();
     assert_eq!(core.chatModelBinding("chat-a".into()).unwrap(), next);

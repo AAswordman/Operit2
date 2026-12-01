@@ -200,19 +200,6 @@ pub struct GatewayCoreLinkClient {
 }
 
 impl GatewayCoreLinkClient {
-    /// Attaches directly to the private binary Link endpoint selected by the owner.
-    #[cfg(unix)]
-    pub fn new(socket_path: PathBuf) -> Self {
-        Self::with_connector(
-            socket_path,
-            Arc::new(|path| {
-                Box::pin(async move {
-                    Ok(Box::new(tokio::net::UnixStream::connect(path).await?) as ControlStream)
-                })
-            }),
-        )
-    }
-
     /// Uses the same binary Link representation over the platform-selected carrier.
     pub fn with_connector(socket_path: PathBuf, connect: GatewayConnector) -> Self {
         Self {

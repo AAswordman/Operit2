@@ -90,7 +90,7 @@ int marketPageCount(MarketListPage page) => page.pageSize <= 0
 /// Keeps the server's ranking order and checks every page, including pages
 /// containing no matches. Static feeds currently have no period-count endpoint.
 Future<List<MarketEntrySummary>> loadMarketPeriodEntries(
-  GeneratedProvidersMarketStatsApiServiceCoreProxy market, {
+  GeneratedApplicationMarketStatsApiServiceCoreProxy market, {
   required MarketFilters filters,
   String? type,
   DateTime? now,
@@ -116,7 +116,7 @@ Future<List<MarketEntrySummary>> loadMarketPeriodEntries(
 }
 
 Future<MarketListPage> loadMarketPage(
-  GeneratedProvidersMarketStatsApiServiceCoreProxy market, {
+  GeneratedApplicationMarketStatsApiServiceCoreProxy market, {
   required MarketFilters filters,
   String? type,
   required int page,

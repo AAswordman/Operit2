@@ -119,7 +119,7 @@ impl SkillRepository {
     /// Deletes one installed skill directory.
     #[allow(non_snake_case)]
     pub fn deleteSkill(&self, skillName: &str) -> bool {
-        self.skillManager.deleteSkill(skillName)
+        self.skillManager.deleteSkill(skillName, self.context.runtimeSqliteHost.clone().expect("Skill deletion requires runtime SQLite"))
     }
 
     /// Returns whether one skill is visible to AI package activation.

@@ -655,9 +655,6 @@ async fn assemble_identity_core(
         );
         let paths = GatewayPaths::at(&identity_root, &identity);
         let link_path = gateway_link_socket_path(&paths.socket_path);
-        if let Some(parent) = link_path.parent() {
-            ensure_private_dir(parent)?;
-        }
         let listener = ControlListener::bind(&link_path)
             .map_err(|error| format!("cannot bind {}: {error}", link_path.display()))?;
         let link_task = tokio::task::spawn_local(serve_identity_link(listener, client.clone()));
@@ -1780,15 +1777,19 @@ fn parse_transport(value: &str) -> Result<PeerTransport, String> {
 /// the chat route.
 pub(crate) fn install_chat_permission_requester(core: &mut LocalCoreProxy) {
     let handler = core.localApplicationMut().toolHandler.clone();
+    let scope = handler.getContext().ownerInteractionScope;
     handler
         .getToolPermissionSystem()
-        .setAsyncPermissionRequester(move |tool, description, chatId| async move {
+        .setAsyncPermissionRequester(move |tool, description, chatId| {
+            let scope = scope.clone();
+            async move {
             let Some(chatId) = chatId else {
                 return PermissionRequestResult::ERROR(
                     "Tool approval requires a chat context.".into(),
                 );
             };
             let response = match requestChatToolPermissionAsync(
+                &scope,
                 chatId,
                 tool_to_permission_payload(&tool),
                 description,
@@ -1819,7 +1820,7 @@ pub(crate) fn install_chat_permission_requester(core: &mut LocalCoreProxy) {
                     ))
                 }
             }
-        });
+        }});
 }
 
 /// Converts a typed tool into the chat permission request schema.

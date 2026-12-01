@@ -50,6 +50,6 @@ fn syncToolPkgRegistrations(
 ) {
     ToolPkgAppLifecycleHookBridge::syncAndReplayToolPkgRegistrations(runtime, activeContainers);
     ToolPkgManifestExtensionBridge::syncAndDispatch(runtime, activeContainers);
-    super::ToolPkgToolPermissionBridge::ToolPkgToolPermissionBridge::sync(activeContainers);
+    super::ToolPkgToolPermissionBridge::ToolPkgToolPermissionBridge::sync(runtime, activeContainers);
     ToolPkgHostEventHookBridge::syncToolPkgRegistrations(runtime, activeContainers);
 }

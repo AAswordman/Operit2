@@ -497,10 +497,11 @@ mod tests {
     const ONE_PIXEL_PNG_BASE64: &str = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR4nGP4z8DQAAAEgQGALFXOsAAAAABJRU5ErkJggg==";
 
     fn executor() -> MCPToolExecutor {
-        MCPToolExecutor::new(
-            MCPManager::getInstance(HostManager::default()),
-            HostManager::default(),
-        )
+        let root = std::env::temp_dir().join(format!("operit-mcp-fixture-{}", uuid::Uuid::new_v4()));
+        let host = HostManager::default().withRuntimeStorageHost(Arc::new(
+            operit_host_native_storage::NativeRuntimeStorageHost::new(root.join("runtime"), root.join("workspaces")),
+        ));
+        MCPToolExecutor::new(MCPManager::getInstance(host.clone()), host)
     }
 
     /// Real native filesystem/storage hosts rooted in a unique temporary directory.

@@ -20,7 +20,7 @@ use windows_sys::Win32::Security::{
     TOKEN_USER,
 };
 use windows_sys::Win32::System::Threading::{
-    GetCurrentProcess, OpenProcessToken, CREATE_NEW_PROCESS_GROUP, DETACHED_PROCESS,
+    GetCurrentProcess, OpenProcessToken, CREATE_NEW_PROCESS_GROUP, DETACHED_PROCESS, CREATE_NO_WINDOW,
 };
 
 use operit_host_native_common::DaemonHost::ControlStream;
@@ -169,6 +169,11 @@ pub async fn connect(path: &Path) -> io::Result<ControlStream> {
             Err(error) => return Err(error),
         }
     }
+}
+
+/// Hides short-lived management commands launched by a desktop frontend.
+pub fn configure_hidden_command(command: &mut Command) {
+    command.creation_flags(CREATE_NO_WINDOW);
 }
 
 /// Starts the daemon without a console or attachment to the invoking process group.

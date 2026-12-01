@@ -150,7 +150,7 @@ fn execute_workspace_program(
     let workspacePath = workspaceRecord.primaryFolder().path.clone();
     let context = &application.hostManager;
     let vfs = context.vfs()?;
-    let cwd = vfs.file(&local_workspace_path(&workspacePath)?)?;
+    let cwd = vfs.file(&local_workspace_path(&application.hostManager, &workspacePath)?)?;
     let host = context
         .managedRuntimeHost
         .as_ref()
@@ -442,11 +442,11 @@ fn delete_workspace(
 }
 
 /// Restricts local process execution and config reads to folders owned by this node.
-fn local_workspace_path(path: &str) -> Result<String, String> {
+fn local_workspace_path(host: &HostManager, path: &str) -> Result<String, String> {
     match FileUtils::splitQualifiedVfsPath(path) {
         Some((node, path))
             if Some(node)
-                == operit_store::CoreNodeIdentityStore::CoreNodeIdentityStore::localNodeId()
+                == operit_store::CoreNodeIdentityStore::CoreNodeIdentityStore::new(host.runtimeStorageHost.clone().ok_or("Workspace requires runtime storage")?).identity().ok().map(|identity| identity.nodeId)
                     .as_deref() =>
         {
             Ok(path.to_owned())
@@ -567,7 +567,7 @@ fn list_workspace_commands(
         return Err("usage: operit2 workspace commands <workspace-id>".into());
     };
     let workspace = get_workspace(application, workspaceId)?;
-    let workspacePath = local_workspace_path(&workspace.primaryFolder().path)?;
+    let workspacePath = local_workspace_path(&application.hostManager, &workspace.primaryFolder().path)?;
     list_commands_at_path(
         &application.hostManager,
         workspaceId,
@@ -586,7 +586,7 @@ async fn run_workspace_shortcut(
         return Err("usage: operit2 workspace run <workspace-id> <command-id>".into());
     };
     let workspace = get_workspace(application, workspaceId)?;
-    let workspacePath = local_workspace_path(&workspace.primaryFolder().path)?;
+    let workspacePath = local_workspace_path(&application.hostManager, &workspace.primaryFolder().path)?;
     use operit_tools::ToolExecutionManager::{
         ToolExecutionManager, ToolRuntimeContext,
     };

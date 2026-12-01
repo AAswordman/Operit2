@@ -59,6 +59,7 @@ struct WorkState {
     controllers: BTreeMap<String, WorkController>,
     owners: BTreeMap<String, String>,
     permissions: Vec<RuntimeHostInteractionToolPermissionRequest>,
+    permissionScopes: BTreeMap<String, String>,
     permissionOwners: BTreeMap<String, String>,
 }
 
@@ -361,7 +362,8 @@ fn assignPermissions(
         if let Some(work) = state
             .works
             .values()
-            .find(|work| work.chatId == request.chatId && work.endedAtMillis.is_none())
+            .find(|work| work.chatId == request.chatId && work.endedAtMillis.is_none()
+                && state.owners.get(&work.workId) == state.permissionScopes.get(&request.requestId))
         {
             state
                 .permissionOwners
@@ -372,8 +374,14 @@ fn assignPermissions(
 }
 
 /// Updates human-attention information from the actual permission broker.
-pub(crate) fn permissionsChanged(requests: Vec<RuntimeHostInteractionToolPermissionRequest>) {
-    change(|state| assignPermissions(state, requests));
+pub(crate) fn permissionsChanged(scope: &str, mut requests: Vec<RuntimeHostInteractionToolPermissionRequest>) {
+    change(|state| {
+        let retained = state.permissions.iter().filter(|request| state.permissionScopes.get(&request.requestId).is_some_and(|owner| owner != scope)).cloned().collect::<Vec<_>>();
+        state.permissionScopes.retain(|_, owner| owner != scope);
+        for request in &requests { state.permissionScopes.insert(request.requestId.clone(), scope.into()); }
+        requests.extend(retained);
+        assignPermissions(state, requests);
+    });
 }
 
 /// Registers a native owner without requiring a Flutter event receiver.

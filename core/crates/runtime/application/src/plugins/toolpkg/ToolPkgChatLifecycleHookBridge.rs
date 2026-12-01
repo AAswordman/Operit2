@@ -1,5 +1,4 @@
 use std::collections::BTreeMap;
-use std::sync::Mutex;
 
 use operit_plugin_sdk::toolpkg::ToolPkgCommonPluginConstants::TOOLPKG_EVENT_CHAT_LIFECYCLE;
 use operit_plugin_sdk::toolpkg::ToolPkgHooks::ToolPkgChatLifecycleHookRegistration;
@@ -8,13 +7,8 @@ use operit_tools::tools::packTool::RuntimePackageManager::RuntimePackageManager;
 use serde::Serialize;
 use serde_json::{Map, Value};
 
-use super::ToolPkgHookBridgeSupport::ToolPkgBridgeRuntime;
 use super::ToolPkgPreHookTimeout::ToolPkgPreHookTimeout;
 use crate::data::preferences::ApiPreferences::ApiPreferences;
-
-// OperitApplication is the process-wide owner; main/floating/detached chat slots share its runtime.
-// A successful later application installation explicitly replaces the prior owner for restart, not hook registration.
-static CHAT_LIFECYCLE_RUNTIME: Mutex<Option<ToolPkgBridgeRuntime>> = Mutex::new(None);
 
 /// Identifies the sole supported creation lifecycle stage.
 pub const CHAT_LIFECYCLE_BEFORE_CREATE: &str = "before_create";
@@ -62,30 +56,9 @@ pub struct ToolPkgChatLifecycleDispatchContext {
 pub struct ToolPkgChatLifecycleHookBridge;
 
 impl ToolPkgChatLifecycleHookBridge {
-    /// Explicitly binds the process-owned application runtime, including a legitimate replacement on application restart.
-    pub fn register(runtime: ToolPkgBridgeRuntime) -> Result<(), String> {
-        let mut current = CHAT_LIFECYCLE_RUNTIME
-            .lock()
-            .map_err(|error| format!("Chat lifecycle runtime registration lock failed: {error}"))?;
-        *current = Some(runtime);
-        Ok(())
-    }
-
-    /// Awaits the canonical ready snapshot outside every runtime and package-manager lock before selecting hooks.
-    pub async fn snapshot() -> Result<ToolPkgChatLifecycleDispatchContext, String> {
-        let runtime = {
-            let current = CHAT_LIFECYCLE_RUNTIME
-                .lock()
-                .map_err(|error| format!("Chat lifecycle runtime snapshot lock failed: {error}"))?;
-            current
-                .as_ref()
-                .cloned()
-                .ok_or_else(|| "Chat lifecycle runtime is not registered".to_string())?
-        };
-        let manager = RuntimePackageManager::readySnapshot(
-            runtime.tool_handler().getOrCreatePackageManager(),
-        )
-        .await?;
+    /// Selects hooks from the tool handler that owns this chat operation.
+    pub async fn snapshot(toolHandler: &operit_tools::tools::AIToolHandler::AIToolHandler) -> Result<ToolPkgChatLifecycleDispatchContext, String> {
+        let manager = RuntimePackageManager::readySnapshot(toolHandler.getOrCreatePackageManager()).await?;
         let hooks = collectLifecycleHooks(&manager.getEnabledToolPkgContainerRuntimes())?;
         Ok(ToolPkgChatLifecycleDispatchContext { manager, hooks })
     }
@@ -143,11 +116,11 @@ impl ToolPkgChatLifecycleHookBridge {
 
     /// Awaits plugin-owned work disposal before the caller cancels native execution and truncates history.
     #[allow(non_snake_case)]
-    pub async fn dispatchBeforeHistoryTruncate(chatId: &str, firstDeletedMessageTimestamp: i64) -> Result<(), String> {
+    pub async fn dispatchBeforeHistoryTruncate(toolHandler: &operit_tools::tools::AIToolHandler::AIToolHandler, chatId: &str, firstDeletedMessageTimestamp: i64) -> Result<(), String> {
         if chatId.trim().is_empty() || firstDeletedMessageTimestamp < 1 {
             return Err("History truncation requires a chat and positive message timestamp".to_string());
         }
-        let context = Self::snapshot().await?;
+        let context = Self::snapshot(toolHandler).await?;
         let budget = ToolPkgPreHookTimeout::fromPreferences(&context.manager)?;
         for hook in &context.hooks {
             let raw = ToolPkgPreHookTimeout::runHook(

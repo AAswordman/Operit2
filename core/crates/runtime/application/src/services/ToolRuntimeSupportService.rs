@@ -250,6 +250,11 @@ impl RuntimeToolSupport {
 }
 
 impl ToolRuntimeSupport for RuntimeToolSupport {
+    /// Shares the same identity-bound repository used by chat execution.
+    fn chatHistoryManager(&self) -> Result<operit_store::repository::ChatHistoryManager::ChatHistoryManager, String> {
+        self.runtimeChatHistoryManager().cloned()
+    }
+
     /// Routes plugin approval decisions to the same broker used by inline chat controls.
     fn toolPermissionCommand(&self, payload: serde_json::Value) -> Result<serde_json::Value, String> {
         use crate::services::RuntimeHostInteractionService::{pendingToolPermissions, respondChatToolPermission};
@@ -262,14 +267,14 @@ impl ToolRuntimeSupport for RuntimeToolSupport {
             Respond { chat_id: String, request_id: String, result: operit_plugin_sdk::js_sdk::toolpkg::ToolPkgToolPermissionDecision },
         }
         match serde_json::from_value(payload).map_err(|error| error.to_string())? {
-            Command::List => serde_json::to_value(pendingToolPermissions()).map_err(|error| error.to_string()),
+            Command::List => serde_json::to_value(pendingToolPermissions(&self.hostManager.ownerInteractionScope)).map_err(|error| error.to_string()),
             Command::Respond { chat_id, request_id, result } => {
                 let decision = match result {
                     operit_plugin_sdk::js_sdk::toolpkg::ToolPkgToolPermissionDecision::Allow => "allow",
                     operit_plugin_sdk::js_sdk::toolpkg::ToolPkgToolPermissionDecision::Deny => "deny",
                     operit_plugin_sdk::js_sdk::toolpkg::ToolPkgToolPermissionDecision::AllowSession => "allow_session",
                 };
-                respondChatToolPermission(chat_id, request_id, decision.into())?;
+                respondChatToolPermission(&self.hostManager.ownerInteractionScope, chat_id, request_id, decision.into())?;
                 Ok(serde_json::Value::Null)
             }
         }
@@ -1169,7 +1174,7 @@ impl ToolRuntimeSupport for RuntimeToolSupport {
                     Some(cost) => cost,
                     None => (0.0, String::new()),
                 };
-                operit_store::repository::UsageStatisticsStore::UsageStatisticsStore::new()
+                operit_store::repository::UsageStatisticsStore::UsageStatisticsStore::new(self.hostManager.runtimeStorageHost.clone().ok_or("Runtime storage is unavailable")?, self.hostManager.runtimeSqliteHost.clone().ok_or("Runtime SQLite is unavailable")?)
                     .recordProviderModelRequestDetailed(
                         operit_store::repository::UsageStatisticsStore::UsageRequestCapture {
                             reportedUsage,

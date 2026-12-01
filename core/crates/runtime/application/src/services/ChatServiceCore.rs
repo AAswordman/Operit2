@@ -63,7 +63,6 @@ use operit_store::CoreNodeIdentityStore::CoreNodeIdentityStore;
 use operit_store::PreferencesDataStore::{
     combine2, combine4, combine5, mutableStateFlow, MutableStateFlow, StateFlow,
 };
-use operit_store::RuntimeStorageHost::defaultRuntimeStorageHost;
 use operit_vfs::VfsPath;
 
 use operit_tools::runtime_support::CoreRouteResumeContext;
@@ -838,7 +837,7 @@ impl ChatServiceCore {
         self.chatHistoryDelegate.requireChatExists(chatId)?;
         let reply = replyTimestamp.map(|timestamp| self.chatHistoryDelegate.chatHistoryManager
             .loadChatMessageVariant(chatId, timestamp, 0).map_err(|error| error.to_string())).transpose()?;
-        let content = AIMessageManager::buildRecordedUserMessageContent(text, attachments, reply.as_ref())?;
+        let content = AIMessageManager::buildRecordedUserMessageContent(text, attachments, reply.as_ref(), localAttachmentNodeId(self.runtimeStorageHost()).as_deref())?;
         let mut message = ChatMessage::new("user".to_string());
         message.roleName = "user".to_string();
         message.parts = vec![operit_model::MessagePart::MessagePart::markdown("part-0".to_string(), 0, content)];
@@ -2121,13 +2120,14 @@ impl ChatServiceCore {
                 Ok(message)
             });
         let workspace = self.resolveWorkspaceRewindTarget(chatId.clone(), messageTimestamp);
-        let context = self.runtimeToolHandler().getContext();
+        let toolHandler = self.runtimeToolHandler();
+        let context = toolHandler.getContext();
         let mut history = self.chatHistoryDelegate.clone_for_core();
         let mut processing = self.messageProcessingDelegate.clone_for_core();
         async move {
             let target = target?;
             let workspace = workspace?;
-            crate::plugins::toolpkg::ToolPkgChatLifecycleHookBridge::ToolPkgChatLifecycleHookBridge::dispatchBeforeHistoryTruncate(&chatId, messageTimestamp).await?;
+            crate::plugins::toolpkg::ToolPkgChatLifecycleHookBridge::ToolPkgChatLifecycleHookBridge::dispatchBeforeHistoryTruncate(&toolHandler, &chatId, messageTimestamp).await?;
             processing.cancelMessageForDestructiveMutation(chatId.clone()).await?;
             if let Some((workspaceChatId, workspacePath)) = workspace {
                 if matches!(WorkspaceBackupManager::getInstance(context)
@@ -2221,7 +2221,7 @@ impl ChatServiceCore {
 
     /// Clears the token counters associated with the current chat service.
     pub fn resetTokenStatistics(&mut self) {
-        if let Err(error) = UsageStatisticsStore::new()
+        if let Err(error) = UsageStatisticsStore::new(self.runtimeStorageHost(), self.runtimeSqliteHost())
             .clearUsageStatistics(operit_model::ProviderQuota::UsageResetScope::LOCAL_ONLY)
         {
             AppLogger::e(
@@ -2696,7 +2696,7 @@ impl ChatServiceCore {
         }
         super::AttachmentTransferManager::validateAttachmentFileName(&attachment.fileName)?;
         let chatId = self.attachmentChatId()?;
-        if attachment.nodeId != localAttachmentNodeId()
+        if attachment.nodeId != localAttachmentNodeId(self.runtimeStorageHost())
             || !attachment.content.is_empty()
         {
             return Err("Uploaded attachment does not belong to this runtime".to_string());
@@ -3159,7 +3159,7 @@ impl ChatServiceCore {
         let preferences = self.apiPreferences();
         let bridge = self.inputMenuBridge();
         Ok(ChatInputMenuSettings {
-            permissionMode: ToolPermissionSystem::getInstance()
+            permissionMode: ToolPermissionSystem::withStorage(self.runtimeStorageHost())
                 .getAiPermissionMode()
                 .map_err(|e| e.to_string())?,
             disableStreamOutput: preferences
@@ -3191,7 +3191,7 @@ impl ChatServiceCore {
         let _ = chatId;
         let preferences = self.apiPreferences();
         if let Some(value) = permissionMode {
-            ToolPermissionSystem::getInstance()
+            ToolPermissionSystem::withStorage(self.runtimeStorageHost())
                 .saveAiPermissionMode(value)
                 .map_err(|e| e.to_string())?;
         }
@@ -3355,7 +3355,7 @@ impl ChatServiceCore {
         requestId: String,
         result: String,
     ) -> Result<(), String> {
-        respondChatToolPermission(chatId, requestId, result)
+        respondChatToolPermission(&self.runtimeToolHandler().getContext().ownerInteractionScope, chatId, requestId, result)
     }
 
     /// Returns messages from this local Core for one explicit chat.
@@ -3411,7 +3411,7 @@ impl ChatServiceCore {
             }
         });
         let pendingQueueStateFlow = self.pendingQueueStateFlow().asStateFlow();
-        let toolPermissionRequestsFlow = chatToolPermissionRequestsFlow(selectedChatId.clone());
+        let toolPermissionRequestsFlow = chatToolPermissionRequestsFlow(&self.runtimeToolHandler().getContext().ownerInteractionScope, selectedChatId.clone());
         combine5(
             &executionStateFlow,
             &displayWindowStateFlow,
@@ -3750,8 +3750,8 @@ fn isXmlLikeTagNameChar(value: u8) -> bool {
 
 /// Reads the identity of the node that actually imported the file, without creating one.
 #[allow(non_snake_case)]
-fn localAttachmentNodeId() -> Option<String> {
-    CoreNodeIdentityStore::localNodeId()
+fn localAttachmentNodeId(storage: Arc<dyn operit_host_api::RuntimeStorageHost>) -> Option<String> {
+    CoreNodeIdentityStore::new(storage).identity().ok().map(|identity| identity.nodeId)
 }
 
 #[allow(non_snake_case)]
@@ -3928,7 +3928,7 @@ mod chat_deletion_tests {
         let host = Arc::new(NativeRuntimeStorageHost::new(runtimeRoot.clone(), workspaceRoot.clone()));
         setDefaultRuntimeStorageHost(host.clone());
         setDefaultRuntimeSqliteHost(host.clone());
-        let database = AppDatabase::getDatabase(RuntimeStorePaths::default()).unwrap();
+        let database = AppDatabase::getDatabaseWithStorage(operit_store::RuntimeStorageHost::defaultRuntimeSqliteHost(), RuntimeStorePaths::default()).unwrap();
         for (id, timestamp) in [("deleted-chat", 30), ("live-chat", 20), ("older-chat", 10)] {
             let mut chat = ChatEntity::new(id.into(), id.into(), timestamp);
             chat.pinned = id == "older-chat";
@@ -3967,7 +3967,7 @@ mod chat_deletion_tests {
         assert_eq!(core.activeStreamingChatIds().len(), 2);
         assert!(observer.isChatLoading("deleted-chat".into()));
         assert!(observer.isChatProcessing("deleted-chat"));
-        assert!(SqlChatSyncStore::default().unwrap().deleteChat("deleted-chat").unwrap());
+        assert!(SqlChatSyncStore::newWithStorage(operit_store::RuntimeStorageHost::defaultRuntimeStorageHost(), operit_store::RuntimeStorePaths::RuntimeStorePaths::default(), &operit_store::db::AppDatabase::AppDatabase::getDatabaseWithStorage(operit_store::RuntimeStorageHost::defaultRuntimeSqliteHost(), operit_store::RuntimeStorePaths::RuntimeStorePaths::default()).unwrap()).unwrap().deleteChat("deleted-chat").unwrap());
 
         core.applySynchronizedChatDeletion("deleted-chat".into()).await.unwrap();
         core.applySynchronizedChatDeletion("deleted-chat".into()).await.unwrap();
@@ -4014,23 +4014,23 @@ mod chat_deletion_tests {
         // A local selection follows deletion without changing the main selection.
         database.chatDao().insertChat(ChatEntity::new("local-next".into(), "Local successor".into(), 15)).unwrap();
         core.chatHistoryDelegate.openChatHistory("older-chat".into(), true).unwrap();
-        let mut local = ChatHistoryDelegate::withManager(ChatSelectionMode::LOCAL_ONLY, operit_store::repository::ChatHistoryManager::ChatHistoryManager::default().unwrap());
+        let mut local = ChatHistoryDelegate::withManager(ChatSelectionMode::LOCAL_ONLY, operit_store::repository::ChatHistoryManager::ChatHistoryManager::getInstanceWithStorage(operit_store::RuntimeStorageHost::defaultRuntimeStorageHost(), operit_store::RuntimeStorageHost::defaultRuntimeSqliteHost(), operit_store::RuntimeStorePaths::RuntimeStorePaths::default()).unwrap());
         local.openChatHistory("live-chat".into(), false).unwrap();
-        assert!(SqlChatSyncStore::default().unwrap().deleteChat("live-chat").unwrap());
+        assert!(SqlChatSyncStore::newWithStorage(operit_store::RuntimeStorageHost::defaultRuntimeStorageHost(), operit_store::RuntimeStorePaths::RuntimeStorePaths::default(), &operit_store::db::AppDatabase::AppDatabase::getDatabaseWithStorage(operit_store::RuntimeStorageHost::defaultRuntimeSqliteHost(), operit_store::RuntimeStorePaths::RuntimeStorePaths::default()).unwrap()).unwrap().deleteChat("live-chat").unwrap());
         local.clearDeletedChatState("live-chat".into()).unwrap();
         core.applySynchronizedChatDeletion("live-chat".into()).await.unwrap();
         assert_eq!(local.currentChatIdFlow.value().as_deref(), Some("local-next"));
         assert_eq!(core.chatHistoryDelegate.currentChatIdFlow.value().as_deref(), Some("older-chat"));
         assert_eq!(core.chatHistoryDelegate.chatHistoryManager.currentChatIdFlow().unwrap().as_deref(), Some("older-chat"));
 
-        assert!(SqlChatSyncStore::default().unwrap().deleteChat("local-next").unwrap());
+        assert!(SqlChatSyncStore::newWithStorage(operit_store::RuntimeStorageHost::defaultRuntimeStorageHost(), operit_store::RuntimeStorePaths::RuntimeStorePaths::default(), &operit_store::db::AppDatabase::AppDatabase::getDatabaseWithStorage(operit_store::RuntimeStorageHost::defaultRuntimeSqliteHost(), operit_store::RuntimeStorePaths::RuntimeStorePaths::default()).unwrap()).unwrap().deleteChat("local-next").unwrap());
         local.clearDeletedChatState("local-next".into()).unwrap();
         core.applySynchronizedChatDeletion("local-next".into()).await.unwrap();
         assert_eq!(local.currentChatIdFlow.value().as_deref(), Some("older-chat"));
         assert_eq!(core.chatHistoryDelegate.currentChatIdFlow.value().as_deref(), Some("older-chat"));
 
         // Removing the final chat leaves an empty selection in both runtimes.
-        assert!(SqlChatSyncStore::default().unwrap().deleteChat("older-chat").unwrap());
+        assert!(SqlChatSyncStore::newWithStorage(operit_store::RuntimeStorageHost::defaultRuntimeStorageHost(), operit_store::RuntimeStorePaths::RuntimeStorePaths::default(), &operit_store::db::AppDatabase::AppDatabase::getDatabaseWithStorage(operit_store::RuntimeStorageHost::defaultRuntimeSqliteHost(), operit_store::RuntimeStorePaths::RuntimeStorePaths::default()).unwrap()).unwrap().deleteChat("older-chat").unwrap());
         core.applySynchronizedChatDeletion("older-chat".into()).await.unwrap();
         local.clearDeletedChatState("older-chat".into()).unwrap();
         assert!(core.chatHistoryDelegate.currentChatIdFlow.value().is_none());
@@ -4250,7 +4250,7 @@ mod chat_input_menu_summary_tests {
             .setModelForFunction(FunctionType::CHAT, providerId, "summary-model".into())
             .unwrap();
 
-        let database = AppDatabase::getDatabase(RuntimeStorePaths::default()).unwrap();
+        let database = AppDatabase::getDatabaseWithStorage(operit_store::RuntimeStorageHost::defaultRuntimeSqliteHost(), RuntimeStorePaths::default()).unwrap();
         let mut stale = ChatEntity::new("summary-stale".into(), "Stale row".into(), 1);
         stale.inputTokens = 111;
         stale.outputTokens = 22;

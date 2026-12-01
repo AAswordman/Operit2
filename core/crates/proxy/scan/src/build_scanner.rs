@@ -496,6 +496,8 @@ fn discover_constructible_type(file: &syn::File) -> Option<(String, ObjectAccess
         let mut has_core_node_local_runtime_new = false;
         let mut has_result_core_node_local_runtime_new = false;
         let mut has_public_instance_method = false;
+        let mut has_runtime_storage_sqlite = false;
+        let mut has_result_runtime_storage_sqlite_paths = false;
         let mut has_runtime_storage = false;
         let mut has_store_paths_runtime_storage = false;
 
@@ -526,14 +528,21 @@ fn discover_constructible_type(file: &syn::File) -> Option<(String, ObjectAccess
                     FnArg::Typed(argument) => Some(argument.ty.as_ref()),
                     FnArg::Receiver(_) => None,
                 }).collect::<Vec<_>>();
+                has_runtime_storage_sqlite |= name == "new" && function_return_type(function) == "Self"
+                    && matches!(arguments.as_slice(), [storage, sqlite] if is_runtime_host_arc(storage, "RuntimeStorageHost") && is_runtime_host_arc(sqlite, "RuntimeSqliteHost"));
+                has_result_runtime_storage_sqlite_paths |= name == "getInstanceWithStorage"
+                    && function_return_type(function).starts_with("ChatHistoryManagerResult")
+                    && matches!(arguments.as_slice(), [storage, sqlite, Type::Path(paths)]
+                        if is_runtime_host_arc(storage, "RuntimeStorageHost") && is_runtime_host_arc(sqlite, "RuntimeSqliteHost")
+                            && paths.path.segments.last().is_some_and(|segment| segment.ident == "RuntimeStorePaths"));
                 if function_return_type(function) == "Self"
                     && function.sig.inputs.iter().all(|argument| matches!(argument, FnArg::Typed(_))) {
                     has_runtime_storage |= name == "withStorage"
-                        && matches!(arguments.as_slice(), [storage] if is_runtime_storage_arc(storage));
+                        && matches!(arguments.as_slice(), [storage] if is_runtime_host_arc(storage, "RuntimeStorageHost"));
                     has_store_paths_runtime_storage |= name == "newWithStorage"
                         && matches!(arguments.as_slice(), [Type::Path(paths), storage]
                             if paths.path.segments.last().is_some_and(|segment| segment.ident == "RuntimeStorePaths")
-                                && is_runtime_storage_arc(storage));
+                                && is_runtime_host_arc(storage, "RuntimeStorageHost"));
                 }
                 if function.sig.inputs.is_empty() {
                     has_default |= name == "default";
@@ -628,6 +637,12 @@ fn discover_constructible_type(file: &syn::File) -> Option<(String, ObjectAccess
         if has_context_ref_get_instance {
             return Some((type_name, ObjectAccess::ContextRefGetInstanceConstruct));
         }
+        if has_runtime_storage_sqlite {
+            return Some((type_name, ObjectAccess::RuntimeStorageSqliteConstruct));
+        }
+        if has_result_runtime_storage_sqlite_paths {
+            return Some((type_name, ObjectAccess::ResultRuntimeStorageSqlitePathsConstruct));
+        }
         if has_runtime_storage {
             return Some((type_name, ObjectAccess::RuntimeStorageConstruct));
         }
@@ -669,14 +684,14 @@ fn discover_constructible_type(file: &syn::File) -> Option<(String, ObjectAccess
 }
 
 /// Matches an explicit shared runtime storage dependency by its Rust type structure.
-fn is_runtime_storage_arc(ty: &Type) -> bool {
+fn is_runtime_host_arc(ty: &Type, host_name: &str) -> bool {
     let Type::Path(path) = ty else { return false; };
     let Some(segment) = path.path.segments.last() else { return false; };
     if segment.ident != "Arc" { return false; }
     let syn::PathArguments::AngleBracketed(arguments) = &segment.arguments else { return false; };
     let Some(syn::GenericArgument::Type(Type::TraitObject(storage))) = arguments.args.first() else { return false; };
     arguments.args.len() == 1 && storage.bounds.iter().any(|bound| matches!(bound,
-        syn::TypeParamBound::Trait(bound) if bound.path.segments.last().is_some_and(|segment| segment.ident == "RuntimeStorageHost")))
+        syn::TypeParamBound::Trait(bound) if bound.path.segments.last().is_some_and(|segment| segment.ident == host_name)))
 }
 
 /// Returns whether the function accepts exactly one argument with the requested terminal type name.
@@ -1110,6 +1125,15 @@ mod method_availability_tests {
     /// Discovers storage-owned services without requiring an ambient constructor for exposure.
     #[test]
     fn runtime_storage_factories_are_discovered_without_default_entries() {
+        let permissions = syn::parse_file(include_str!("../../../tool/services/src/tools/ToolPermissionSystem.rs")).unwrap();
+        assert_eq!(discover_constructible_type(&permissions), Some(("ToolPermissionSystem".into(), ObjectAccess::RuntimeStorageConstruct)));
+        for (source, name, access) in [
+            (include_str!("../../../persistence/store/src/repository/UsageStatisticsStore.rs"), "UsageStatisticsStore", ObjectAccess::RuntimeStorageSqliteConstruct),
+            (include_str!("../../../persistence/store/src/repository/ChatHistoryManager.rs"), "ChatHistoryManager", ObjectAccess::ResultRuntimeStorageSqlitePathsConstruct),
+            (include_str!("../../../persistence/store/src/repository/WorkspacePreferenceStore.rs"), "WorkspacePreferenceStore", ObjectAccess::RuntimeStorageConstruct),
+        ] {
+            assert_eq!(discover_constructible_type(&syn::parse_file(source).unwrap()), Some((name.into(), access)));
+        }
         for (constructor, expected) in [
             ("pub fn withStorage(storage: std::sync::Arc<dyn operit_host_api::RuntimeStorageHost>) -> Self { unimplemented!() }", ObjectAccess::RuntimeStorageConstruct),
             ("pub fn newWithStorage(paths: RuntimeStorePaths, storage: Arc<dyn RuntimeStorageHost>) -> Self { unimplemented!() }", ObjectAccess::StorePathsRuntimeStorageConstruct),

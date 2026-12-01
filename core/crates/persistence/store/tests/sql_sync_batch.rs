@@ -31,8 +31,8 @@ fn sql_batch_commits_once_replays_and_rolls_back_conflicts_with_initialization_b
     setDefaultRuntimeStorageHost(host.clone());
     setDefaultRuntimeSqliteHost(host.clone());
     CoreNodeIdentityStore::new(host).writeNodeId("batch-local".into()).unwrap();
-    let database = AppDatabase::getDatabase(RuntimeStorePaths::default()).unwrap();
-    let sync = SqlChatSyncStore::new(RuntimeStorePaths::default(), &database).unwrap();
+    let database = AppDatabase::getDatabaseWithStorage(operit_store::RuntimeStorageHost::defaultRuntimeSqliteHost(), RuntimeStorePaths::default()).unwrap();
+    let sync = SqlChatSyncStore::newWithStorage(operit_store::RuntimeStorageHost::defaultRuntimeStorageHost(), RuntimeStorePaths::default(), &database).unwrap();
     use operit_store::SqliteStore::SqliteRowGet;
     let plan = database.store().queryRows("EXPLAIN QUERY PLAN SELECT createdAt,origin,sequence FROM sync_sql_versions WHERE chatId='first'", vec![]).unwrap();
     assert!(plan.iter().any(|row| row.get::<_, String>("detail").unwrap().contains("sync_sql_versions_chat")));

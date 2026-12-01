@@ -398,3 +398,10 @@ mod tests {
         assert!(auth.getCurrentUserInfo().is_err());
     }
 }
+
+impl operit_providers::market::MarketStatsApiService::GitHubTokenSource for GitHubAuthPreferences {
+    /// Reads this identity's current token on each marketplace request, including after sign-out.
+    fn current_access_token(&self) -> Result<Option<String>, String> {
+        self.getCurrentAccessToken().map_err(|error| error.to_string())
+    }
+}

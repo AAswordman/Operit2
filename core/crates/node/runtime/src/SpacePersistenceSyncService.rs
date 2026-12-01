@@ -693,7 +693,9 @@ impl SpacePersistenceSyncService {
         let store = operit_store::SyncOperationStore::SyncOperationStore::new(
             self.state.localRuntime.runtimeStorageHost(), RUNTIME_SYNC_DIR_PATH);
         store.publishPreferenceOutboxes().map_err(|e|e.to_string())?;
-        store.synchronizationSummary().map(|digest|format!("digest:{digest}")).map_err(|e|e.to_string())
+        let value: Value = self.callLocal("syncClockDigest", serde_json::json!({})).await?;
+        let digest = value.get("digest").and_then(Value::as_str).ok_or("Local sync clock digest is missing")?;
+        Ok(format!("digest:{digest}"))
     }
 
     /// Checks pairing-authorized authority metadata before any Space-scoped clock probe.

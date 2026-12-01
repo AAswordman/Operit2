@@ -83,15 +83,6 @@ impl AppDatabase {
         MessageVariantDao::new(self.store.clone())
     }
 
-    /// Opens the shared database instance and applies required migrations.
-    ///
-    /// Process-default entry: opens through the ambient SQLite host registered by
-    /// `OperitApplication`. Callers holding an explicit host use
-    /// [`Self::getDatabaseWithStorage`].
-    pub fn getDatabase(paths: RuntimeStorePaths) -> Result<Arc<AppDatabase>, AppDatabaseError> {
-        Self::getDatabaseWithStorage(crate::RuntimeStorageHost::defaultRuntimeSqliteHost(), paths)
-    }
-
     /// Opens (or returns) the shared database for one explicit SQLite host.
     ///
     /// Instances are keyed by host identity plus the resolved database path, so hosts
@@ -123,11 +114,6 @@ impl AppDatabase {
         database.openWithMigrations()?;
         instances.insert(key, database.clone());
         Ok(database)
-    }
-
-    /// Opens the shared database using default runtime paths.
-    pub fn default() -> Result<Arc<AppDatabase>, AppDatabaseError> {
-        Self::getDatabase(RuntimeStorePaths::default())
     }
 
     /// Clears every process-wide database instance handle.

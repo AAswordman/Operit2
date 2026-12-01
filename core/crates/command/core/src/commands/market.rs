@@ -39,7 +39,7 @@ impl MarketCommand {
 
     /// Creates a marketplace service client signed with the application's GitHub login.
     fn api(&self) -> MarketStatsApiService {
-        MarketStatsApiService::new()
+        MarketStatsApiService::new(Arc::new(self.github_auth()), self.context.httpHost.clone().expect("Marketplace requires HTTP"))
     }
 
     /// Returns the GitHub auth preference service used by market writes.

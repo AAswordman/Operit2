@@ -148,6 +148,7 @@ fn bundled_catalog_is_immediate_and_downloaded_catalog_replaces_it() {
     storage
         .writeBytes(&format!("{cache}/api.json"), PROVIDERS)
         .unwrap();
+    catalog::bindCatalogStorage(storage.clone());
     let bundled = catalog::requireCatalog().unwrap();
     let facts = bundled.facts(&[], "gpt-5").unwrap();
     assert!(facts.capabilities.directImage);
@@ -233,6 +234,7 @@ fn bundled_catalog_is_immediate_and_downloaded_catalog_replaces_it() {
     assert!(status.lastError.is_none());
 
     // A new runtime reads the completed download instead of the embedded snapshot.
+    restartedCatalog::bindCatalogStorage(storage.clone());
     let persisted = restartedCatalog::requireCatalog().unwrap();
     assert!(persisted.facts(&[], "claude-sonnet-4-5").is_none());
     assert_eq!(

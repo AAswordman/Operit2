@@ -71,8 +71,8 @@ class _MarketEntryDetailScreenState extends State<MarketEntryDetailScreen> {
 
   bool get _installing => _installState.isInstalling(widget.entryId);
 
-  GeneratedProvidersMarketStatsApiServiceCoreProxy get _market =>
-      widget.clients.providersMarketStatsApiService;
+  GeneratedApplicationMarketStatsApiServiceCoreProxy get _market =>
+      widget.clients.application.marketStatsApiService();
 
   @override
   void initState() {

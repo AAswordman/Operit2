@@ -126,17 +126,12 @@ fn expectedVersion28Rows(
 fn schemaDefinitions(store: &SqliteStore) -> BTreeMap<String, Vec<SqliteRow>> {
     let mut definitions = BTreeMap::new();
     for table in tableNames(store) {
-        for (kind, pragma) in [
-            ("columns", "table_info"),
-            ("foreign-keys", "foreign_key_list"),
-        ] {
-            definitions.insert(
-                format!("{kind}:{table}"),
-                store
-                    .queryRows(&format!("PRAGMA {pragma}(\"{table}\")"), Vec::new())
-                    .unwrap(),
-            );
-        }
+        definitions.insert(format!("columns:{table}"), store.queryRows(
+            "SELECT name,type,\"notnull\",dflt_value,pk FROM pragma_table_info(?1) ORDER BY name",
+            crate::sqliteParams![table.as_str()],
+        ).unwrap());
+        definitions.insert(format!("foreign-keys:{table}"), store
+            .queryRows(&format!("PRAGMA foreign_key_list(\"{table}\")"), Vec::new()).unwrap());
     }
     let mut indexes = store.queryRows("SELECT name,tbl_name,sql FROM sqlite_master WHERE type='index' ORDER BY name", Vec::new()).unwrap();
     for row in &mut indexes {
@@ -220,7 +215,7 @@ fn opening_version27_atomically_upgrades_records_and_reopens_current_version() {
             Vec::new(),
         )
         .unwrap();
-    let preferences = PreferencesDataStore::new(paths.current_chat_id_preferences_path());
+    let preferences = PreferencesDataStore::newWithStoragePath(crate::RuntimeStorageHost::defaultRuntimeStorageHost(), paths.current_chat_id_preferences_path());
     let key = stringPreferencesKey("migration-test-pref");
     preferences
         .edit(|values| {
@@ -229,7 +224,7 @@ fn opening_version27_atomically_upgrades_records_and_reopens_current_version() {
         .unwrap();
     AppDatabase::closeDatabase();
     drop(old);
-    let database = AppDatabase::getDatabase(paths.clone()).unwrap();
+    let database = AppDatabase::getDatabaseWithStorage(crate::RuntimeStorageHost::defaultRuntimeSqliteHost(), paths.clone()).unwrap();
     assert_eq!(database.store.getUserVersion().unwrap(), DATABASE_VERSION);
     expected.insert("usage_reset_watermark".into(), Vec::new());
     assert_eq!(tableRows(&database.store), expected);
@@ -362,7 +357,7 @@ fn opening_version27_atomically_upgrades_records_and_reopens_current_version() {
     let schema = schemaDefinitions(&database.store);
     AppDatabase::closeDatabase();
     drop(database);
-    let reopened = AppDatabase::getDatabase(paths).unwrap();
+    let reopened = AppDatabase::getDatabaseWithStorage(crate::RuntimeStorageHost::defaultRuntimeSqliteHost(), paths).unwrap();
     assert_eq!(reopened.store.getUserVersion().unwrap(), DATABASE_VERSION);
     assert_eq!(tableRows(&reopened.store), expected);
     assert_eq!(schemaDefinitions(&reopened.store), schema);

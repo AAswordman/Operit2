@@ -1,75 +1,9 @@
-//! Windows host assembly for the Flutter bridge.
+//! windows frontend entry points; the gateway owns runtime hosts and Core services.
 
+pub(super) use operit_host_windows_native::daemon as gateway_host;
+use operit_host_windows_native::WindowsRuntimeStorageHost;
 use std::path::PathBuf;
-use std::sync::Arc;
-
-use operit_host_api::HostManager::HostManager;
-use operit_host_api::SystemOperationHost;
-use operit_host_windows_native::{
-    createRuntimeHostManager, WindowsRuntimeStorageHost, WindowsSystemOperationHost,
-    WindowsTerminalHost,
-};
-use operit_link::LinkDeviceInfo;
-
 use super::{BridgeStartup, StartupMetadata};
-use crate::FlutterHostAdapters::FlutterWebVisitBridge;
-use crate::FlutterOwnerCapabilities::{
-    ownerLocationForeground, FlutterSystemBindings, FlutterSystemOperationBridge,
-};
-
-/// Creates the Windows host bundle with the native terminal implementation.
-pub(crate) fn create_host_context(startup: &BridgeStartup) -> Result<HostManager, String> {
-    operit_host_api::HostManager::setDefaultBundledResourceHost(Arc::new(
-        operit_host_native_filesystem::DirectoryBundledResourceHost::besideExecutable(
-            "data/flutter_assets",
-        ).map_err(|error| error.to_string())?,
-    ));
-    let mut context = createRuntimeHostManager(
-        startup.runtimeRoot.clone(),
-        startup.workspaceRoot.clone(),
-        Arc::new(FlutterWebVisitBridge::new()),
-    )
-    .withTerminalHost(Arc::new(WindowsTerminalHost::with_on_demand_powershell(&startup.runtimeRoot)));
-    let system = context
-        .systemOperationHost
-        .clone()
-        .ok_or_else(|| "Flutter runtime requires its Windows system host".to_string())?;
-    let notifications = system.clone();
-    let device_info = system.clone();
-    let screenshot = system.clone();
-    let recognition = system.clone();
-    let notification_sender = system.clone();
-    context.systemOperationHost = Some(Arc::new(FlutterSystemOperationBridge::new(
-        system,
-        FlutterSystemBindings {
-            notificationSender: Arc::new(move |request| {
-                notification_sender.sendNotification(request)
-            }),
-            notifications: Arc::new(move |limit, ongoing| {
-                notifications.getNotifications(limit, ongoing)
-            }),
-            location: Arc::new(ownerLocationForeground),
-            deviceInfo: Arc::new(move || device_info.getDeviceInfo()),
-            screenshot: Arc::new(move || screenshot.captureScreenshot()),
-            recognition: Arc::new(move |path, language, quality| {
-                recognition.recognizeText(path, language, quality)
-            }),
-        },
-    )));
-    Ok(context)
-}
-
-/// Uses the Windows computer name as the startup device label.
-pub(crate) fn startup_device_info(
-    context: &HostManager,
-    _metadata: &StartupMetadata,
-) -> Result<LinkDeviceInfo, String> {
-    Ok(LinkDeviceInfo {
-        platform: context.hostEnvironment.id.clone(),
-        model: WindowsSystemOperationHost::deviceName().map_err(|error| error.to_string())?,
-        pairingIncarnation: None,
-    })
-}
 
 /// Resolves Windows storage roots from the native storage host.
 pub(crate) fn default_native_storage_roots() -> Result<(PathBuf, PathBuf), String> {
@@ -107,4 +41,11 @@ pub(crate) fn rescue_secret_store(default_runtime: &std::path::Path) -> Result<O
     Ok(Some(std::sync::Arc::new(operit_host_windows_native::WindowsRuntimeStorageHost::new(
         default_runtime.to_path_buf(), default_runtime.with_file_name("workspaces"),
     ))))
+}
+
+/// Resolves the tiny bundled launcher that loads this App's existing Core library.
+pub(crate) fn gateway_executable() -> Result<PathBuf, String> {
+    let path = std::env::current_exe().map_err(|error| error.to_string())?.with_file_name("operit2-cli.exe");
+    if !path.is_file() { return Err(format!("The App gateway executable is missing: {}", path.display())); }
+    Ok(path)
 }

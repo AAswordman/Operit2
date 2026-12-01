@@ -68,8 +68,8 @@ class _MarketPaneState extends State<MarketPane> {
 
   ExtensionCatalogController get _controller => widget.controller;
   GeneratedCoreProxyClients get _clients => widget.controller.clients;
-  GeneratedProvidersMarketStatsApiServiceCoreProxy get _market =>
-      _clients.providersMarketStatsApiService;
+  GeneratedApplicationMarketStatsApiServiceCoreProxy get _market =>
+      _clients.application.marketStatsApiService();
 
   @override
   void initState() {

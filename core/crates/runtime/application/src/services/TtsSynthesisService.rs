@@ -65,16 +65,6 @@ impl TtsSynthesisService {
         Self::newWithContext(paths, context.clone())
     }
 
-    /// Creates a synthesis service for explicit runtime paths.
-    ///
-    /// Process-default entry: synthesized audio is written through the ambient runtime
-    /// storage host. Production callers holding a host pass it to [`Self::newWithStorage`].
-    pub fn new(paths: RuntimeStorePaths) -> Self {
-        Self::newWithStorage(
-            paths,
-            operit_store::RuntimeStorageHost::defaultRuntimeStorageHost(),
-        )
-    }
 
     /// Creates a synthesis service backed by an explicit runtime storage host.
     pub fn newWithStorage(

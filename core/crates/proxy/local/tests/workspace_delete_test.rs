@@ -226,7 +226,7 @@ async fn workspace_deletion_preserves_chats_and_mounted_files() {
                         .updateChatWorkspaceId(chat.id.clone(), Some(missing.id.clone()))
                         .unwrap();
                 }
-                WorkspacePreferenceStore::getInstance().delete(&missing.id).unwrap();
+                WorkspacePreferenceStore::withStorage(operit_store::RuntimeStorageHost::defaultRuntimeStorageHost()).delete(&missing.id).unwrap();
                 assert!(manager.getWorkspace(&missing.id).unwrap().is_none());
                 for chat in &chats {
                     assert_eq!(

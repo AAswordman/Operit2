@@ -73,7 +73,7 @@ fn backup_directory_publication_and_missing_directory_checks() {
     let name = "operit-chats-source-2026-11-19-123.sqlite";
     std::fs::write(selected.join(name), b"incomplete database").unwrap();
     assert!(fixture.backup.createBackup(directory.clone(), name.into()).is_err());
-    let database = operit_store::db::AppDatabase::AppDatabase::default().unwrap();
+    let database = operit_store::db::AppDatabase::AppDatabase::getDatabaseWithStorage(operit_store::RuntimeStorageHost::defaultRuntimeSqliteHost(), operit_store::RuntimeStorePaths::RuntimeStorePaths::default()).unwrap();
     database.chatDao().insertChat(operit_model::ChatEntity::ChatEntity::new("backup-chat".into(),"Snapshot".into(),1)).unwrap();
     let valid = "operit-chats-source-2026-11-19-456.sqlite";
     let info = fixture.backup.createBackup(directory.clone(),valid.into()).unwrap();
@@ -88,7 +88,7 @@ fn backup_directory_publication_and_missing_directory_checks() {
     lease.release().unwrap();
     fixture.backup.restoreBackup(directory.clone(),valid.into()).unwrap();
     assert_eq!(database.store().queryScalar::<String>("SELECT title FROM chats", vec![]).unwrap(), "Snapshot");
-    assert!(operit_store::sync::SqlChatSyncStore::SqlChatSyncStore::default().unwrap().restoration().unwrap().is_some());
+    assert!(operit_store::sync::SqlChatSyncStore::SqlChatSyncStore::newWithStorage(operit_store::RuntimeStorageHost::defaultRuntimeStorageHost(), operit_store::RuntimeStorePaths::RuntimeStorePaths::default(), &operit_store::db::AppDatabase::AppDatabase::getDatabaseWithStorage(operit_store::RuntimeStorageHost::defaultRuntimeSqliteHost(), operit_store::RuntimeStorePaths::RuntimeStorePaths::default()).unwrap()).unwrap().restoration().unwrap().is_some());
     assert_eq!(database.store().queryScalar::<i64>("SELECT count(*) FROM _operit_transaction_initialization", vec![]).unwrap(), 0);
     assert!(fixture.backup.removeBackup(directory.clone(), "unrelated.txt".into()).is_err());
     assert!(fixture.backup.createBackup(directory.clone(), "operit-chats-../escape.sqlite".into()).is_err());

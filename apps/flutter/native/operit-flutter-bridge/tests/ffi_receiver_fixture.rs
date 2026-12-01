@@ -196,11 +196,14 @@ pub unsafe extern "C" fn ffi_gateway_connect(
 ) -> *mut c_char {
     let socket = std::ffi::CStr::from_ptr(socket).to_str().unwrap();
     let identity = std::ffi::CStr::from_ptr(identity).to_str().unwrap();
+    let connector: operit_host_native_common::GatewayControlClient::GatewayConnector = Arc::new(|path| Box::pin(async move {
+        Ok(Box::new(tokio::net::UnixStream::connect(path).await?) as operit_host_native_common::DaemonHost::ControlStream)
+    }));
     assert!(operit_host_native_common::GatewayControlClient::gateway_control_probe(
-        std::path::Path::new(socket), identity,
+        std::path::Path::new(socket), identity, &connector,
     ), "Gateway must support standard Link for the requested identity");
-    let client = operit_host_native_common::GatewayLinkClient::GatewayCoreLinkClient::new(
-        operit_host_native_common::GatewayControlClient::gateway_attach(std::path::Path::new(socket), identity).expect("Gateway benchmark admission must succeed"),
+    let client = operit_host_native_common::GatewayLinkClient::GatewayCoreLinkClient::with_connector(
+        operit_host_native_common::GatewayControlClient::gateway_attach(std::path::Path::new(socket), identity, &connector).expect("Gateway benchmark admission must succeed"), connector,
     );
     let bridge = Arc::new(OperitFlutterBridge {
         localCore: Arc::new(client),

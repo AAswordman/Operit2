@@ -99,7 +99,7 @@ async fn streamed_attachment_worker() {
     let target =
         LocalCoreProxy::generatedTargetForSchema("services.attachmentTransferManager").unwrap();
     let chat_id = {
-        let manager = operit_store::repository::ChatHistoryManager::ChatHistoryManager::default().unwrap();
+        let manager = operit_store::repository::ChatHistoryManager::ChatHistoryManager::getInstanceWithStorage(operit_store::RuntimeStorageHost::defaultRuntimeStorageHost(), operit_store::RuntimeStorageHost::defaultRuntimeSqliteHost(), operit_store::RuntimeStorePaths::RuntimeStorePaths::default()).unwrap();
         let draft = manager.newChatDraft("Streamed attachments".into(), Default::default(), None, None).unwrap();
         manager.commitChatDraft(draft, None).unwrap().id
     };

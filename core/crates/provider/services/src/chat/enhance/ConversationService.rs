@@ -642,8 +642,7 @@ impl ConversationService {
             Some(cost) => cost,
             None => (0.0, String::new()),
         };
-        UsageStatisticsStore::new()
-            .recordProviderModelRequestDetailed(UsageRequestCapture {
+        self.runtime_context.support().recordProviderModelRequest(UsageRequestCapture {
                 reportedUsage,
                 providerModel,
                 functionType: FunctionType::SUMMARY,
@@ -768,8 +767,7 @@ impl ConversationService {
             Some(cost) => cost,
             None => (0.0, String::new()),
         };
-        UsageStatisticsStore::new()
-            .recordProviderModelRequestDetailed(UsageRequestCapture {
+        self.runtime_context.support().recordProviderModelRequest(UsageRequestCapture {
                 reportedUsage,
                 providerModel: provider_model,
                 functionType: FunctionType::TITLE_GENERATION,

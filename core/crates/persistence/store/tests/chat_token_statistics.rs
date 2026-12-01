@@ -32,8 +32,8 @@ fn assistant_usage_updates_conversation_totals_once_with_or_without_a_window() {
         .writeNodeId("token-statistics-source".into())
         .unwrap();
     setDefaultHostRuntimeTaskSchedulerHost(Arc::new(NativeHostRuntimeTaskSchedulerHost::new()));
-    let database = AppDatabase::getDatabase(paths.clone()).unwrap();
-    let manager = ChatHistoryManager::new(paths.clone()).unwrap();
+    let database = AppDatabase::getDatabaseWithStorage(operit_store::RuntimeStorageHost::defaultRuntimeSqliteHost(), paths.clone()).unwrap();
+    let manager = ChatHistoryManager::getInstanceWithStorage(operit_store::RuntimeStorageHost::defaultRuntimeStorageHost(), operit_store::RuntimeStorageHost::defaultRuntimeSqliteHost(), paths.clone()).unwrap();
     for id in ["chat", "other"] {
         database
             .chatDao()
@@ -103,7 +103,7 @@ fn assistant_usage_updates_conversation_totals_once_with_or_without_a_window() {
         .unwrap();
     assert_totals(500, 90, 210);
 
-    let sync = SqlChatSyncStore::new(paths.clone(), &database).unwrap();
+    let sync = SqlChatSyncStore::newWithStorage(operit_store::RuntimeStorageHost::defaultRuntimeStorageHost(), paths.clone(), &database).unwrap();
     let operations = sync.operationsSince(&SyncClock::empty(), &[], 100).unwrap();
     let payload: ChatSyncPayload =
         serde_json::from_value(operations.last().unwrap().payload.clone()).unwrap();
@@ -122,7 +122,7 @@ fn assistant_usage_updates_conversation_totals_once_with_or_without_a_window() {
         (200, 40)
     );
     AppDatabase::closeDatabase();
-    let reopened = AppDatabase::getDatabase(paths).unwrap();
+    let reopened = AppDatabase::getDatabaseWithStorage(operit_store::RuntimeStorageHost::defaultRuntimeSqliteHost(), paths).unwrap();
     let chat = reopened.chatDao().getChatById("chat").unwrap().unwrap();
     assert_eq!(
         (chat.inputTokens, chat.outputTokens, chat.currentWindowSize),

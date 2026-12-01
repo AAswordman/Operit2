@@ -86,7 +86,7 @@ async fn exercise_workspaces() {
         hosts.runtimeSqliteHost.clone().unwrap(),
     );
     let mut app = OperitApplication::newWithContext(hosts);
-    let node_id = operit_store::CoreNodeIdentityStore::CoreNodeIdentityStore::native()
+    let node_id = operit_store::CoreNodeIdentityStore::CoreNodeIdentityStore::new(operit_store::RuntimeStorageHost::defaultRuntimeStorageHost())
         .identity()
         .unwrap()
         .nodeId;
@@ -94,9 +94,6 @@ async fn exercise_workspaces() {
         .runtimeSupport()
         .bindCoreNodeToolRuntime(Arc::new(LocalNodeRoute(node_id)))
         .unwrap();
-    operit_runtime::plugins::toolpkg::ToolPkgChatLifecycleHookBridge::ToolPkgChatLifecycleHookBridge::register(
-        app.toolPkgBridgeRuntime.clone(),
-    ).unwrap();
     operit_runtime::data::preferences::UserPreferencesManager::UserPreferencesManager::withStorage(operit_store::RuntimeStorageHost::defaultRuntimeStorageHost())
     .saveAppLanguage("en".into())
     .unwrap();

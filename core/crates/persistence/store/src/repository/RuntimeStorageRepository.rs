@@ -1,5 +1,4 @@
 use crate::RuntimeFileSyncStore::RuntimeFileSyncStore;
-use crate::RuntimeStorageHost::defaultRuntimeStorageHost;
 use operit_host_api::RuntimeStorageHost;
 use std::sync::Arc;
 use base64::engine::general_purpose::STANDARD;
@@ -20,14 +19,6 @@ pub struct RuntimeStorageRepository {
 }
 
 impl RuntimeStorageRepository {
-    /// Creates a repository that reads and writes through the runtime storage host.
-    ///
-    /// Process-default entry: resolves the ambient runtime storage host installed by
-    /// `OperitApplication`. Callers that hold an explicit host use [`Self::withStorage`].
-    pub fn new() -> Self {
-        Self::withStorage(defaultRuntimeStorageHost())
-    }
-
     /// Creates a repository bound to an explicit runtime storage host.
     pub fn withStorage(storageHost: Arc<dyn RuntimeStorageHost>) -> Self {
         Self { storageHost }

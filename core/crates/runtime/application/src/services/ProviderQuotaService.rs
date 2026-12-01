@@ -26,12 +26,14 @@ use crate::services::ToolPkgProviderUsageService::ToolPkgProviderUsageService;
 /// Manages provider balance/quant probing, local spending budgets, and usage reset operations.
 pub struct ProviderQuotaService {
     storageHost: std::sync::Arc<dyn operit_host_api::RuntimeStorageHost>,
+    sqliteHost: std::sync::Arc<dyn operit_host_api::RuntimeSqliteHost>,
 }
 
 impl ProviderQuotaService {
     /// Returns the quota service bound to the requesting runtime's storage host.
     pub fn getInstance(context: &operit_host_api::HostManager::HostManager) -> Self {
         Self {
+            sqliteHost: context.runtimeSqliteHost.clone().expect("Provider quota requires runtime SQLite"),
             storageHost: context
                 .runtimeStorageHost
                 .clone()
@@ -73,7 +75,7 @@ impl ProviderQuotaService {
                 ProviderBalanceProtocol::LOCAL_COMPUTE
             )
         }) {
-            UsageStatisticsStore::new().getAllRequestRecords().unwrap_or_default()
+            UsageStatisticsStore::new(self.storageHost.clone(), self.sqliteHost.clone()).getAllRequestRecords().unwrap_or_default()
         } else {
             Vec::new()
         };
@@ -83,7 +85,7 @@ impl ProviderQuotaService {
             let cfg = config_map.get(&profile.id);
             let effective_protocol = resolve_effective_protocol(profile, cfg);
             if effective_protocol == ProviderBalanceProtocol::LOCAL_COMPUTE {
-                snapshots.push(build_local_compute_snapshot(profile, &local_records));
+                snapshots.push(build_local_compute_snapshot(self.storageHost.clone(), profile, &local_records));
                 continue;
             }
             if let Some(mut saved) = stored_snapshots.get(&profile.id).cloned() {
@@ -117,6 +119,7 @@ impl ProviderQuotaService {
     pub fn probeProviderQuota(&self, providerId: String, targetNodeId: Option<String>)
         -> impl std::future::Future<Output = Result<ProviderQuotaSnapshot, String>> + 'static {
         let probe = ProviderQuotaService {
+            sqliteHost: self.sqliteHost.clone(),
             storageHost: self.storageHost.clone(),
         };
         async move {
@@ -145,8 +148,8 @@ impl ProviderQuotaService {
         let effective_protocol = resolve_effective_protocol(&profile, cfg.as_ref());
         let console_url = console_url_for_provider(&profile);
         let now_ms = currentTimeMillis();
-        let local_node_id = CoreNodeIdentityStore::localNodeId().unwrap_or_default();
-        let local_device_name = resolve_local_device_name();
+        let local_node_id = CoreNodeIdentityStore::new(self.storageHost.clone()).identity().ok().map(|identity| identity.nodeId).unwrap_or_default();
+        let local_device_name = resolve_local_device_name(self.storageHost.clone());
 
         if effective_protocol == ProviderBalanceProtocol::TOOLPKG_PLUGIN {
             let outcome = ToolPkgProviderUsageService::withStorage(self.storageHost.clone()).probe(&profile).await;
@@ -175,8 +178,8 @@ impl ProviderQuotaService {
         }
 
         if effective_protocol == ProviderBalanceProtocol::LOCAL_COMPUTE {
-            let records = UsageStatisticsStore::new().getAllRequestRecords().unwrap_or_default();
-            let mut snapshot = build_local_compute_snapshot(&profile, &records);
+            let records = UsageStatisticsStore::new(self.storageHost.clone(), self.sqliteHost.clone()).getAllRequestRecords().unwrap_or_default();
+            let mut snapshot = build_local_compute_snapshot(self.storageHost.clone(), &profile, &records);
             snapshot.probedByNodeId = local_node_id;
             snapshot.probedByDeviceName = local_device_name;
             prefs.saveSnapshot(&snapshot)?;
@@ -373,7 +376,7 @@ impl ProviderQuotaService {
 
     /// Clears usage statistics either locally on this device or synchronized across the Space.
     pub fn resetUsageStatistics(&self, scope: UsageResetScope) -> Result<(), String> {
-        UsageStatisticsStore::new().clearUsageStatistics(scope)
+        UsageStatisticsStore::new(self.storageHost.clone(), self.sqliteHost.clone()).clearUsageStatistics(scope)
     }
 }
 
@@ -534,6 +537,7 @@ fn sum_balances(ok_outcomes: &[&ProviderQuotaProbeOutcome]) -> Option<QuotaBalan
 }
 
 fn build_local_compute_snapshot(
+    storage: std::sync::Arc<dyn operit_host_api::RuntimeStorageHost>,
     profile: &ProviderProfile,
     records: &[UsageRequestRecord],
 ) -> ProviderQuotaSnapshot {
@@ -582,8 +586,8 @@ fn build_local_compute_snapshot(
         error: None,
         held: false,
         asOfMs: currentTimeMillis(),
-        probedByNodeId: CoreNodeIdentityStore::localNodeId().unwrap_or_default(),
-        probedByDeviceName: resolve_local_device_name(),
+        probedByNodeId: CoreNodeIdentityStore::new(storage.clone()).identity().ok().map(|identity| identity.nodeId).unwrap_or_default(),
+        probedByDeviceName: resolve_local_device_name(storage.clone()),
     }
 }
 
@@ -669,13 +673,10 @@ fn account_kind_for_protocol(protocol: ProviderBalanceProtocol) -> QuotaAccountK
     }
 }
 
-fn resolve_local_device_name() -> String {
-    let Ok(storage) = std::panic::catch_unwind(operit_store::RuntimeStorageHost::defaultRuntimeStorageHost)
-    else {
-        return "Local Node".to_string();
-    };
-    if let Some(local_id) = CoreNodeIdentityStore::localNodeId() {
-        if let Ok(Some(profile)) = operit_store::CoreSpaceStore::CoreSpaceStore::new(storage).deviceProfile(&local_id) {
+/// Reads the display name from the same identity that owns the quota ledger.
+fn resolve_local_device_name(storage: std::sync::Arc<dyn operit_host_api::RuntimeStorageHost>) -> String {
+    if let Ok(identity) = CoreNodeIdentityStore::new(storage.clone()).identity() {
+        if let Ok(Some(profile)) = operit_store::CoreSpaceStore::CoreSpaceStore::new(storage).deviceProfile(&identity.nodeId) {
             if !profile.displayName.trim().is_empty() {
                 return profile.displayName;
             }

@@ -1381,7 +1381,7 @@ impl ChatHistoryDelegate {
             .newChatDraft(title, BTreeMap::new(), workspaceId, parentChatId.clone())
             .map_err(|error| error.to_string())?;
         let mut api = ChatConfigurationApi::ready(&service.tool_handler).await;
-        let hooks = ToolPkgChatLifecycleHookBridge::snapshot().await?;
+        let hooks = ToolPkgChatLifecycleHookBridge::snapshot(&service.tool_handler).await?;
         let hookDraft = ToolPkgChatCreationDraft {
             creationKind,
             chat: ToolPkgChatCreationChat {
@@ -2004,7 +2004,7 @@ impl ChatHistoryDelegate {
             .map(|workspace| {
                 let path = &workspace.primaryFolder().path;
                 match operit_util::FileUtils::FileUtils::splitQualifiedVfsPath(path) {
-                    Some((owner, localPath)) if Some(owner) == operit_store::CoreNodeIdentityStore::CoreNodeIdentityStore::localNodeId().as_deref() => localPath.to_owned(),
+                    Some((owner, localPath)) if Some(owner) == operit_store::CoreNodeIdentityStore::CoreNodeIdentityStore::new(self.chatHistoryManager.storageHost()).identity().ok().map(|identity| identity.nodeId).as_deref() => localPath.to_owned(),
                     _ => path.clone(),
                 }
             })

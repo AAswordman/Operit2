@@ -262,11 +262,6 @@ fn proxy_with_loaded_packages(mut hosts: HostManager) -> LocalCoreProxy {
     manager.loadAvailablePackages();
     assert!(manager.getToolPkgLoadIssues().is_empty(), "embedded test packages must load");
     drop(manager);
-    let bridge = operit_runtime::plugins::toolpkg::ToolPkgHookBridgeSupport::ToolPkgBridgeRuntime::new(
-        app.aiToolHandler(), hosts,
-    );
-    operit_runtime::plugins::toolpkg::ToolPkgChatLifecycleHookBridge::ToolPkgChatLifecycleHookBridge::register(bridge)
-        .expect("chat lifecycle runtime must be registered");
     LocalCoreProxy::new(app)
 }
 

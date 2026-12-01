@@ -72,8 +72,8 @@ impl StartupDeadline {
     }
 }
 
-#[derive(Clone, Debug, Default)]
-pub struct MCPBridge;
+#[derive(Clone)]
+pub struct MCPBridge { state: Arc<Mutex<MCPBridgeState>> }
 
 #[derive(Clone, Debug, Default, serde::Serialize, serde::Deserialize)]
 pub struct ServiceInfo {
@@ -320,6 +320,7 @@ impl ActiveServiceHandle {
 
 /// A cancelled/dropped startup must not leave an initializing service or process registered.
 struct StartupLease {
+    state: Arc<Mutex<MCPBridgeState>>,
     name: String,
     handle: Arc<ActiveServiceHandle>,
     committed: bool,
@@ -330,7 +331,7 @@ impl Drop for StartupLease {
             return;
         }
         self.handle.cancel();
-        let mut state = bridgeState().lock().expect("mcp bridge mutex poisoned");
+        let mut state = self.state.lock().expect("mcp bridge mutex poisoned");
         if state
             .active
             .get(&self.name)
@@ -349,12 +350,21 @@ struct MCPBridgeState {
     errors: BTreeMap<String, String>,
 }
 
-static STATE: OnceLock<Mutex<MCPBridgeState>> = OnceLock::new();
+type RuntimeBridges = Vec<(std::sync::Weak<dyn operit_host_api::RuntimeStorageHost>, Arc<Mutex<MCPBridgeState>>)>;
+static STATES: OnceLock<Mutex<RuntimeBridges>> = OnceLock::new();
 
 impl MCPBridge {
+    /// Shares protocol sessions only between callers with the same explicit storage owner.
     #[allow(non_snake_case)]
-    pub fn getInstance(_context: &HostManager) -> Self {
-        Self
+    pub fn getInstance(context: &HostManager) -> Self {
+        let owner = Arc::downgrade(context.runtimeStorageHost.as_ref().expect("MCP bridge requires runtime storage"));
+        let mut states = STATES.get_or_init(Default::default).lock().expect("MCP bridge registry poisoned");
+        if let Some((_, state)) = states.iter().find(|(key, _)| std::sync::Weak::ptr_eq(key, &owner)) {
+            return Self { state: state.clone() };
+        }
+        let state = Arc::new(Mutex::new(MCPBridgeState::default()));
+        states.push((owner, state.clone()));
+        Self { state }
     }
 
     /// Registers a local MCP service process with command, arguments, environment, and working directory.
@@ -371,7 +381,7 @@ impl MCPBridge {
         if name.trim().is_empty() || command.trim().is_empty() {
             return errorResponse("register", -32602, "Invalid local MCP service registration");
         }
-        let mut state = bridgeState().lock().expect("mcp bridge mutex poisoned");
+        let mut state = self.state.lock().expect("mcp bridge mutex poisoned");
         state.errors.remove(&name);
         if let Some(current) = state.services.get_mut(&name) {
             if current.serviceType == "local" && current.command == command
@@ -429,7 +439,7 @@ impl MCPBridge {
                 return errorResponse("register", -32602, &error);
             }
         };
-        let mut state = bridgeState().lock().expect("mcp bridge mutex poisoned");
+        let mut state = self.state.lock().expect("mcp bridge mutex poisoned");
         state.errors.remove(&name);
         if let Some(current) = state.services.get_mut(&name) {
             if current.serviceType == "remote"
@@ -469,7 +479,7 @@ impl MCPBridge {
     /// Unregisters an MCP service and stops its active process or session.
     #[allow(non_snake_case)]
     pub fn unregisterMcpService(&self, name: &str) -> Value {
-        let mut state = bridgeState().lock().expect("mcp bridge mutex poisoned");
+        let mut state = self.state.lock().expect("mcp bridge mutex poisoned");
         state.services.remove(name);
         if let Some(active) = state.active.remove(name) {
             active.cancel();
@@ -482,7 +492,7 @@ impl MCPBridge {
     /// Lists registered MCP services with active state and discovered tools.
     #[allow(non_snake_case)]
     pub fn listMcpServices(&self, serviceName: Option<&str>) -> Value {
-        let state = bridgeState().lock().expect("mcp bridge mutex poisoned");
+        let state = self.state.lock().expect("mcp bridge mutex poisoned");
         let mut services = Vec::new();
         for (name, registered) in &state.services {
             if serviceName.map(|target| target != name).unwrap_or(false) {
@@ -510,7 +520,7 @@ impl MCPBridge {
     /// Returns compact runtime information for one MCP service.
     #[allow(non_snake_case)]
     pub fn getServiceInfo(&self, serviceName: &str) -> Option<ServiceInfo> {
-        let state = bridgeState().lock().expect("mcp bridge mutex poisoned");
+        let state = self.state.lock().expect("mcp bridge mutex poisoned");
         if !state.services.contains_key(serviceName) && !state.errors.contains_key(serviceName) { return None; }
         let active = state.active.get(serviceName);
         let snapshot = active.map(|service| service.snapshot()).unwrap_or_default();
@@ -531,7 +541,7 @@ impl MCPBridge {
 
     /// Stores the current operation failure without discarding a working session.
     pub fn recordError(&self, serviceName: &str, error: String) {
-        bridgeState().lock().expect("mcp bridge mutex poisoned").errors.insert(serviceName.into(), error);
+        self.state.lock().expect("mcp bridge mutex poisoned").errors.insert(serviceName.into(), error);
     }
 
     /// Starts a registered MCP service and initializes its tool list.
@@ -543,7 +553,7 @@ impl MCPBridge {
         timeoutMs: Option<u64>,
     ) -> Value {
         let registered = {
-            let state = bridgeState().lock().expect("mcp bridge mutex poisoned");
+            let state = self.state.lock().expect("mcp bridge mutex poisoned");
             match state.services.get(name).cloned() {
                 Some(service) => service,
                 None => return errorResponse("spawn", -32602, "Service is not registered"),
@@ -573,7 +583,7 @@ impl MCPBridge {
             }
         };
         {
-            let state = bridgeState().lock().expect("mcp bridge mutex poisoned");
+            let state = self.state.lock().expect("mcp bridge mutex poisoned");
             if !state
                 .services
                 .get(name)
@@ -608,7 +618,7 @@ impl MCPBridge {
         let active = match startResult {
             Ok(active) => active,
             Err(message) => {
-                bridgeState()
+                self.state
                     .lock()
                     .expect("mcp bridge mutex poisoned")
                     .errors
@@ -618,7 +628,7 @@ impl MCPBridge {
         };
         let handle = Arc::new(ActiveServiceHandle::new(active));
         {
-            let mut state = bridgeState().lock().expect("mcp bridge mutex poisoned");
+            let mut state = self.state.lock().expect("mcp bridge mutex poisoned");
             if !state
                 .services
                 .get(name)
@@ -631,6 +641,7 @@ impl MCPBridge {
             }
         }
         let mut lease = StartupLease {
+            state: self.state.clone(),
             name: name.into(),
             handle: handle.clone(),
             committed: false,
@@ -650,7 +661,7 @@ impl MCPBridge {
             }
         };
         handle.publish(&active);
-        let mut state = bridgeState().lock().expect("mcp bridge mutex poisoned");
+        let mut state = self.state.lock().expect("mcp bridge mutex poisoned");
         if !state
             .active
             .get(name)
@@ -679,7 +690,7 @@ impl MCPBridge {
     /// Stops an active MCP service without removing its registration.
     #[allow(non_snake_case)]
     pub fn unspawnMcpService(&self, name: &str) -> Value {
-        let mut state = bridgeState().lock().expect("mcp bridge mutex poisoned");
+        let mut state = self.state.lock().expect("mcp bridge mutex poisoned");
         if let Some(service) = state.services.get_mut(name) {
             service.startupGate = Arc::new(tokio::sync::Mutex::new(()));
         }
@@ -692,7 +703,7 @@ impl MCPBridge {
     /// Stores a tool list for a service when it is not currently active.
     #[allow(non_snake_case)]
     pub fn cacheTools(&self, serviceName: String, tools: Vec<Value>) -> Value {
-        bridgeState()
+        self.state
             .lock()
             .expect("mcp bridge mutex poisoned")
             .cachedTools
@@ -703,7 +714,7 @@ impl MCPBridge {
     /// Lists tools from an active service or its cached tool metadata.
     #[allow(non_snake_case)]
     pub fn listTools(&self, serviceName: &str) -> Value {
-        let state = bridgeState().lock().expect("mcp bridge mutex poisoned");
+        let state = self.state.lock().expect("mcp bridge mutex poisoned");
         let tools = state
             .active
             .get(serviceName)
@@ -717,7 +728,7 @@ impl MCPBridge {
     #[allow(non_snake_case)]
     pub async fn callTool(&self, serviceName: &str, method: &str, params: Value) -> Value {
         let handle = {
-            bridgeState()
+            self.state
                 .lock()
                 .expect("mcp bridge mutex poisoned")
                 .active
@@ -760,7 +771,7 @@ impl MCPBridge {
     /// Returns logs or the latest startup error for an MCP service.
     #[allow(non_snake_case)]
     pub fn getServiceLogs(&self, serviceName: &str) -> Value {
-        let state = bridgeState().lock().expect("mcp bridge mutex poisoned");
+        let state = self.state.lock().expect("mcp bridge mutex poisoned");
         let logs = state
             .active
             .get(serviceName)
@@ -773,7 +784,7 @@ impl MCPBridge {
     /// Stops all active MCP services and clears bridge registrations and cached tools.
     #[allow(non_snake_case)]
     pub fn resetBridge(&self) -> Value {
-        let mut state = bridgeState().lock().expect("mcp bridge mutex poisoned");
+        let mut state = self.state.lock().expect("mcp bridge mutex poisoned");
         for (_, active) in std::mem::take(&mut state.active) {
             active.cancel();
         }
@@ -782,11 +793,6 @@ impl MCPBridge {
         state.errors.clear();
         successResponse("reset", json!({ "status": "reset" }))
     }
-}
-
-#[allow(non_snake_case)]
-fn bridgeState() -> &'static Mutex<MCPBridgeState> {
-    STATE.get_or_init(|| Mutex::new(MCPBridgeState::default()))
 }
 
 #[allow(non_snake_case)]
@@ -1480,6 +1486,14 @@ fn errorResponse(id: &str, code: i64, message: &str) -> Value {
 
 #[cfg(test)]
 mod startup_tests {
+    /// Creates an explicit owner without opening a database or starting a process.
+    pub(super) fn testOwnerContext() -> operit_host_api::HostManager::HostManager {
+        let root = std::env::temp_dir().join(format!("operit-mcp-bridge-{}", uuid::Uuid::new_v4()));
+        operit_host_api::HostManager::HostManager::new().withRuntimeStorageHost(std::sync::Arc::new(
+            operit_host_native_storage::NativeRuntimeStorageHost::new(root.join("runtime"), root.join("workspaces")),
+        ))
+    }
+
     use super::*;
     use crate::tools::mcp_runtime::plugins::MCPBridgeClient::MCPBridgeClient;
     use operit_host_api::{HostError, HostResult};
@@ -1627,7 +1641,7 @@ mod startup_tests {
 
     #[tokio::test]
     async fn spawnWithoutSchedulerFailsBeforeLaunchingAProcess() {
-        let context = HostManager::default();
+        let context = testOwnerContext();
         let bridge = MCPBridge::getInstance(&context);
         let name = format!("test-no-clock-{}", uuid::Uuid::new_v4());
         bridge.registerMcpService(
@@ -1742,7 +1756,7 @@ mod startup_tests {
             running: true,
         });
         active.ready = true;
-        let context = HostManager::default().withHostRuntimeTaskSchedulerHost(testScheduler());
+        let context = testOwnerContext().withHostRuntimeTaskSchedulerHost(testScheduler());
         let bridge = MCPBridge::getInstance(&context);
         let name = format!("test-no-replay-{}", uuid::Uuid::new_v4());
         bridge.registerMcpService(
@@ -1753,7 +1767,7 @@ mod startup_tests {
             BTreeMap::new(),
             None,
         );
-        bridgeState()
+        bridge.state
             .lock()
             .unwrap()
             .active

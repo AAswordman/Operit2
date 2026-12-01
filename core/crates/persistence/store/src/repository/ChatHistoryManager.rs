@@ -301,18 +301,6 @@ struct ImportCounters {
 }
 
 impl ChatHistoryManager {
-    /// Returns the shared chat history manager for the supplied runtime paths.
-    ///
-    /// Process-default entry: binds to the ambient runtime and SQLite hosts registered by
-    /// `OperitApplication`. Callers holding explicit hosts use [`Self::getInstanceWithStorage`].
-    pub fn getInstance(paths: RuntimeStorePaths) -> ChatHistoryManagerResult<Self> {
-        Self::getInstanceWithStorage(
-            crate::RuntimeStorageHost::defaultRuntimeStorageHost(),
-            crate::RuntimeStorageHost::defaultRuntimeSqliteHost(),
-            paths,
-        )
-    }
-
     /// Returns (or creates) the shared manager bound to one explicit host pair.
     ///
     /// Managers are keyed by storage-host identity, so hosts bound to different identity
@@ -337,19 +325,10 @@ impl ChatHistoryManager {
         Ok(manager)
     }
 
-    /// Returns the shared chat history manager for default runtime paths.
-    pub fn default() -> ChatHistoryManagerResult<Self> {
-        Self::getInstance(RuntimeStorePaths::default())
-    }
-
-    /// Creates or returns the shared manager for the supplied runtime paths.
-    pub fn new(paths: RuntimeStorePaths) -> ChatHistoryManagerResult<Self> {
-        Self::getInstance(paths)
-    }
-
     /// Opens database handles and the persisted current-chat selection flow.
     ///
     /// Process-default entry retained for in-crate tests; see [`Self::getInstanceWithStorage`].
+    #[cfg(test)]
     fn create(paths: RuntimeStorePaths) -> ChatHistoryManagerResult<Self> {
         Self::createWithStorage(
             crate::RuntimeStorageHost::defaultRuntimeStorageHost(),
@@ -370,7 +349,7 @@ impl ChatHistoryManager {
         );
         let database = AppDatabase::getDatabaseWithStorage(sqliteHost, paths.clone())?;
         let chatDao = database.chatDao();
-        let workspaceStore = WorkspacePreferenceStore::newWithStorage(storageHost.clone(), paths.clone());
+        let workspaceStore = WorkspacePreferenceStore::withStorage(storageHost.clone());
         let messageDao = database.messageDao();
         let messageVariantDao = database.messageVariantDao();
         let syncStore = SqlChatSyncStore::newWithStorage(storageHost.clone(), paths.clone(), &database)?;
@@ -629,7 +608,7 @@ impl ChatHistoryManager {
             if let Some(workspace) = self.getWorkspace(id)? {
                 let path = workspace.primaryFolder().path.clone();
                 let localPath = match operit_util::FileUtils::FileUtils::splitQualifiedVfsPath(&path) {
-                    Some((owner, localPath)) if Some(owner) == crate::CoreNodeIdentityStore::CoreNodeIdentityStore::localNodeId().as_deref() => Some(localPath),
+                    Some((owner, localPath)) if Some(owner) == crate::CoreNodeIdentityStore::CoreNodeIdentityStore::new(self.storageHost.clone()).identity().ok().map(|identity| identity.nodeId).as_deref() => Some(localPath),
                     Some(_) => None,
                     None => Some(path.as_str()),
                 };
@@ -921,7 +900,7 @@ impl ChatHistoryManager {
         let base = oldContext.and_then(|p| p.attributes.get("file_base_path")).cloned()
             .map(Ok).unwrap_or_else(|| self.fileDirectoryForChat(chatId))?;
         let node = oldContext.and_then(|p| p.attributes.get("file_node_id")).cloned()
-            .or_else(|| crate::CoreNodeIdentityStore::CoreNodeIdentityStore::localNodeId());
+            .or_else(|| crate::CoreNodeIdentityStore::CoreNodeIdentityStore::new(self.storageHost.clone()).identity().ok().map(|identity| identity.nodeId));
         for part in &mut messageToPersist.parts {
             if matches!(part.kind, operit_model::MessagePart::MessagePartKind::Markdown | operit_model::MessagePart::MessagePartKind::Thinking) {
                 part.attributes.entry("file_base_path".into()).or_insert_with(|| base.clone());

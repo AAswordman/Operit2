@@ -126,7 +126,7 @@ fn lightweight_skill_install_and_update_preserve_settings_and_installed_plugins(
         repository.readSkillDisplayName(&skill).unwrap(),
         "Operit 插件开发套件"
     );
-    let record = operit_store::ExtensionStore::ExtensionStore::default()
+    let record = operit_store::ExtensionStore::ExtensionStore::new(operit_store::RuntimeStorageHost::defaultRuntimeStorageHost())
         .record("skill", &skill.name)
         .unwrap();
     assert_eq!(record.settings["builtin"], true);
@@ -169,7 +169,7 @@ fn lightweight_skill_install_and_update_preserve_settings_and_installed_plugins(
     filesystem
         .writeFile(&skill.skillFile.to_string_lossy(), legacy, false)
         .unwrap();
-    let store = operit_store::ExtensionStore::ExtensionStore::default();
+    let store = operit_store::ExtensionStore::ExtensionStore::new(operit_store::RuntimeStorageHost::defaultRuntimeStorageHost());
     store
         .setSettings("skill", &skill.name, serde_json::json!({"visible": true}))
         .unwrap();

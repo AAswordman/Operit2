@@ -492,20 +492,6 @@ async fn latest_chat_id_with_core(core: &mut CliCore) -> Result<String, String> 
         .ok_or_else(|| "no previous chat to resume".to_string())
 }
 
-pub(crate) fn ensure_chat_exists(chatId: &str) -> Result<(), String> {
-    let manager = ChatHistoryManager::default().map_err(|error| error.to_string())?;
-    let exists = manager
-        .loadChatHistories()
-        .map_err(|error| error.to_string())?
-        .iter()
-        .any(|chat| chat.id == chatId);
-    if exists {
-        Ok(())
-    } else {
-        Err(format!("chat not found: {chatId}"))
-    }
-}
-
 async fn current_shell_chat_id_with_core(core: &mut CliCore) -> Result<String, String> {
     core.chat_runtime_holder_main()
         .currentChatIdFlowSnapshot()

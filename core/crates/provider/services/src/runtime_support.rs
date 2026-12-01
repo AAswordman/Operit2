@@ -279,6 +279,11 @@ impl ChatConfigurationResult {
 
 /// Supplies runtime-owned data and plugin operations to provider code.
 pub trait ProviderRuntimeSupport: Send + Sync {
+    /// Persists request accounting through the runtime that owns the request.
+    fn recordProviderModelRequest(&self, _capture: operit_store::repository::UsageStatisticsStore::UsageRequestCapture) -> Result<operit_store::repository::UsageStatisticsStore::UsageRequestRecord, String> {
+        Err("Usage accounting is unavailable in this runtime".into())
+    }
+
     /// Executes a local model on the device selected by its inference Binding.
     fn generateLocalLlm(&self, _bindingKey: String, _modelBinding: String, _request: Value, _settings: Value)
         -> Pin<Box<dyn Future<Output = Result<Value, String>> + Send + '_>> {

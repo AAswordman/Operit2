@@ -1,10 +1,10 @@
 //! Desktop process boundary for one explicitly configured identity gateway.
-use super::BridgeStartup;
+use super::{BridgeStartup, selected::gateway_host};
 use operit_host_native_common::GatewayControlClient::{
     gateway_attach, gateway_control_probe, gateway_device_socket_dir,
 };
 use operit_host_native_common::GatewayLinkClient::{
-    gateway_link_socket_path, GatewayCoreLinkClient,
+    GatewayCoreLinkClient,
 };
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -21,41 +21,49 @@ pub(super) fn connect(
         .ok_or("Identity runtime root must name an identity")?;
     let runtime = identity_base(&startup.runtimeRoot, identity)?;
     let workspace = identity_base(&startup.workspaceRoot, identity)?;
-    let socket = gateway_device_socket_dir(&runtime, &workspace).join("control.sock");
-    if !gateway_control_probe(&socket, identity) {
+    let directory = gateway_device_socket_dir(&runtime, &workspace);
+    let socket = gateway_host::control_endpoint(&directory, "");
+    let connector = connector();
+    if !gateway_control_probe(&socket, identity, &connector) {
         let profile = serde_json::json!({
             "runtimeRoot": runtime, "workspaceRoot": workspace,
             "activeIdentityId": identity,
             "identities": [{"id": identity, "name": identity, "createdAt": 1}],
         });
-        let output = std::process::Command::new(&executable)
+        let mut command = std::process::Command::new(&executable);
+        gateway_host::configure_hidden_command(&mut command);
+        gateway_host::ensure_private_dir(&directory).map_err(|error| error.to_string())?;
+        let log_path = directory.join(format!("app-start-{}.log", std::process::id()));
+        let log = gateway_host::private_open_options().create(true).truncate(true).write(true)
+            .open(&log_path).map_err(|error| error.to_string())?;
+        let status = command
             .args(["gateway", "start"])
             .env("OPERIT_GATEWAY_PROFILE", profile.to_string())
             .stdin(std::process::Stdio::null())
-            .output()
+            .stderr(log.try_clone().map_err(|error| error.to_string())?)
+            .stdout(log)
+            .status()
             .map_err(|error| {
                 format!(
                     "Cannot start bundled gateway {}: {error}",
                     executable.display()
                 )
             })?;
-        if !output.status.success() {
+        if !status.success() {
             return Err(format!(
-                "Identity gateway startup failed: {} {}",
-                String::from_utf8_lossy(&output.stderr),
-                String::from_utf8_lossy(&output.stdout)
+                "Identity gateway startup failed ({status}): {}",
+                std::fs::read_to_string(&log_path).map_err(|error| error.to_string())?,
             ));
         }
-        if !gateway_control_probe(&socket, identity) {
+        std::fs::remove_file(log_path).map_err(|error| error.to_string())?;
+        if !gateway_control_probe(&socket, identity, &connector) {
             return Err(format!(
                 "Identity gateway did not expose its configured control endpoint: {}",
                 socket.display()
             ));
         }
     }
-    Ok(GatewayCoreLinkClient::new(gateway_attach(
-        &socket, identity,
-    )?))
+    Ok(GatewayCoreLinkClient::with_connector(gateway_attach(&socket, identity, &connector)?, connector))
 }
 
 /// Admits another identity within the same explicit storage profile before switching dispatch.
@@ -91,9 +99,10 @@ pub(super) fn switch_identity(
         .gatewayClient
         .as_ref()
         .ok_or("Runtime is not attached to a gateway")?;
-    let socket = gateway_device_socket_dir(&runtime_base, &workspace_base).join("control.sock");
-    let endpoint = gateway_attach(&socket, identity)?;
-    client.replace(Arc::new(GatewayCoreLinkClient::new(endpoint)));
+    let socket = gateway_host::control_endpoint(&gateway_device_socket_dir(&runtime_base, &workspace_base), "");
+    let connector = connector();
+    let endpoint = gateway_attach(&socket, identity, &connector)?;
+    client.replace(Arc::new(GatewayCoreLinkClient::with_connector(endpoint, connector)));
     Ok(identity.into())
 }
 
@@ -115,6 +124,58 @@ fn identity_base(root: &std::path::Path, identity: &str) -> Result<PathBuf, Stri
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Exercises a real bundled gateway, isolated identities, and persistent concurrent Link calls.
+    #[tokio::test]
+    #[ignore = "requires OPERIT_GATEWAY_TEST_EXECUTABLE pointing to a built App launcher"]
+    async fn desktop_gateway_owns_core_in_another_process() {
+        use operit_link::{CoreCallRequest, CoreLinkSharedClient};
+        let executable = PathBuf::from(std::env::var_os("OPERIT_GATEWAY_TEST_EXECUTABLE").expect("built launcher"));
+        let root = std::env::temp_dir().join(format!("operit-gateway-process-{}", uuid::Uuid::new_v4()));
+        let startup = BridgeStartup {
+            runtimeRoot: root.join("runtime/identities/identity-first"),
+            workspaceRoot: root.join("workspaces/identities/identity-first"),
+            metadata: super::super::StartupMetadata::HostProvided,
+        };
+        let profile = serde_json::json!({"runtimeRoot": root.join("runtime"), "workspaceRoot": root.join("workspaces"),
+            "activeIdentityId": "identity-first", "identities": [{"id": "identity-first", "name": "first", "createdAt": 1}]});
+        let command = |verb| {
+            let mut command = std::process::Command::new(&executable);
+            gateway_host::configure_hidden_command(&mut command);
+            command.args(["gateway", verb, "--json"]).env("OPERIT_GATEWAY_PROFILE", profile.to_string()).output().unwrap()
+        };
+        let client = connect(&startup, executable.clone()).unwrap();
+        let bridge = crate::OperitFlutterBridge::start_gateway_client(client, (startup.runtimeRoot, startup.workspaceRoot)).unwrap();
+        assert!(bridge.localCoreProxy.is_none());
+        assert!(bridge.coreApplication.lock().unwrap().is_none());
+        let request = |id: String, method, args| CoreCallRequest::new(id,
+            operit_proxy_local::LocalCoreProxy::generatedTargetForSchema("permissions.toolPermissionSystem").unwrap(), method, operit_link::toCoreValue(args).unwrap());
+        let first = bridge.dispatchClient();
+        first.call(request("write".into(), "saveAiPermissionMode", serde_json::json!({"mode":"Full"}))).await.result.unwrap();
+        let expected = first.call(request("read".into(), "getAiPermissionMode", serde_json::json!({}))).await.result.unwrap();
+        switch_identity(&bridge, &root.join("runtime/identities/identity-second"), &root.join("workspaces/identities/identity-second")).unwrap();
+        let second = bridge.dispatchClient();
+        assert_ne!(second.call(request("second".into(), "getAiPermissionMode", serde_json::json!({}))).await.result.unwrap(), expected);
+        assert_eq!(first.call(request("captured".into(), "getAiPermissionMode", serde_json::json!({}))).await.result.unwrap(), expected);
+        let mut batches = Vec::new();
+        for batch in 0..10 {
+            let requests = (0..100).map(|id| request(format!("batch-{batch}-{id}"), "getAiPermissionMode", serde_json::json!({}))).collect::<Vec<_>>();
+            let started = std::time::Instant::now();
+            for response in futures_util::future::join_all(requests.into_iter().map(|request| second.call(request))).await { response.result.unwrap(); }
+            batches.push(started.elapsed().as_micros());
+        }
+        let status = command("status");
+        assert!(status.status.success(), "{}", String::from_utf8_lossy(&status.stderr));
+        let status: serde_json::Value = serde_json::from_slice(&status.stdout).unwrap();
+        assert_ne!(status["status"]["pid"].as_u64().unwrap(), std::process::id() as u64);
+        println!("gateway process={}, frontend process={}, 100-call batches(us)={batches:?}", status["status"]["pid"], std::process::id());
+        drop((first, second, bridge));
+        let after_disconnect: serde_json::Value = serde_json::from_slice(&command("status").stdout).unwrap();
+        assert_eq!(after_disconnect["running"], true, "Closing the frontend must retain Core");
+        let stopped = command("stop");
+        assert!(stopped.status.success(), "{}", String::from_utf8_lossy(&stopped.stderr));
+        std::fs::remove_dir_all(root).unwrap();
+    }
     /// Keeps custom runtime and workspace bases intact and rejects another identity's root.
     #[test]
     fn gateway_roots_require_exact_identity_ownership() {
@@ -137,4 +198,9 @@ mod tests {
         )
         .is_err());
     }
+}
+
+/// Uses the existing platform daemon byte stream for every Link operation.
+fn connector() -> operit_host_native_common::GatewayControlClient::GatewayConnector {
+    Arc::new(|path| Box::pin(async move { gateway_host::connect(&path).await }))
 }

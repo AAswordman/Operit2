@@ -66,8 +66,8 @@ class _RepoMarketPublishScreenState extends State<RepoMarketPublishScreen> {
   List<core_proxy.MarketCategoryInfo> _categories =
       <core_proxy.MarketCategoryInfo>[];
 
-  GeneratedProvidersMarketStatsApiServiceCoreProxy get _market =>
-      widget.clients.providersMarketStatsApiService;
+  GeneratedApplicationMarketStatsApiServiceCoreProxy get _market =>
+      widget.clients.application.marketStatsApiService();
 
   bool get _isContinuationMode => widget.publishContext != null;
 

@@ -372,7 +372,7 @@ async fn stateless_alias_registration_preserves_session_and_failure_state() {
     let mut failedCall = ScriptedResponse::response("text/plain", "session expired");
     failedCall.head.as_mut().unwrap().statusCode = 404;
     let host = ResponseHost::with(vec![init, notification, noEvents, tools, failedCall]);
-    let context = HostManager::default().withHostRuntimeTaskSchedulerHost(testScheduler()).withHttpHost(host.clone());
+    let context = super::super::startup_tests::testOwnerContext().withHostRuntimeTaskSchedulerHost(testScheduler()).withHttpHost(host.clone());
     let bridge = MCPBridge::getInstance(&context);
     let name = uuid::Uuid::new_v4().to_string();
     let register = |transport: Option<&str>| bridge.registerRemoteMcpService(name.clone(), "https://test.invalid/mcp".into(),

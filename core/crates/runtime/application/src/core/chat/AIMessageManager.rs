@@ -49,6 +49,7 @@ pub struct MessageTiming {
 
 #[derive(Clone)]
 pub struct BuildUserMessageContentRequest {
+    pub localNodeId: Option<String>,
     pub messageText: String,
     pub proxySenderName: Option<String>,
     pub attachments: Vec<AttachmentInfo>,
@@ -296,6 +297,7 @@ impl AIMessageManager {
                 Self::buildAttachmentTag(
                     attachment,
                     request.filesystem.as_ref(),
+                    request.localNodeId.as_deref(),
                     request.enableDirectImageProcessing,
                     request.enableDirectAudioProcessing,
                     request.enableDirectVideoProcessing,
@@ -320,11 +322,11 @@ impl AIMessageManager {
 
     /// Serializes original user-only input without selecting a participant, invoking a model, or rewriting submitted text.
     pub(crate) fn buildRecordedUserMessageContent(
-        text: &str, attachments: &[AttachmentInfo], reply: Option<&ChatMessage>,
+        text: &str, attachments: &[AttachmentInfo], reply: Option<&ChatMessage>, localNodeId: Option<&str>,
     ) -> Result<String, String> {
         let mut parts = vec![text.to_string()];
         for attachment in attachments {
-            parts.push(Self::buildAttachmentTag(attachment, None, false, false, false)?);
+            parts.push(Self::buildAttachmentTag(attachment, None, localNodeId, false, false, false)?);
         }
         if let Some(reply) = reply { parts.push(Self::buildReplyTag(reply)); }
         Ok(parts.into_iter().filter(|part| !part.is_empty()).collect::<Vec<_>>().join(" "))
@@ -859,6 +861,7 @@ impl AIMessageManager {
     fn buildAttachmentTag(
         attachment: &AttachmentInfo,
         filesystem: Option<&VisualFileSystem>,
+        currentNodeId: Option<&str>,
         enableDirectImageProcessing: bool,
         enableDirectAudioProcessing: bool,
         enableDirectVideoProcessing: bool,
@@ -888,8 +891,7 @@ impl AIMessageManager {
             Some(local)
         });
         let attachment = replica.as_ref().unwrap_or(attachment);
-        let currentNodeId = CoreNodeIdentityStore::localNodeId();
-        if replica.is_none() && !attachment.isLocalToNode(currentNodeId.as_deref()) {
+        if replica.is_none() && !attachment.isLocalToNode(currentNodeId) {
             // File hosts and media pools are node-local. Preserve the source locator instead
             // of attempting to open a remote path (especially fatal for audio/video).
             return Ok(format!(
@@ -1717,7 +1719,7 @@ mod tests {
         attachment.nodeId = Some("core-b".into());
         attachment.vfsPath = Some("/operitapp/outputs/family/.operit/attachments/id/report.pdf".into());
         let tag =
-            AIMessageManager::buildAttachmentTag(&attachment, None, false, false, false).unwrap();
+            AIMessageManager::buildAttachmentTag(&attachment, None, None, false, false, false).unwrap();
         assert!(tag.contains("node_id=\"core-b\""));
         assert!(tag.contains("path=\"/operitapp/outputs/family/.operit/attachments/id/report.pdf\""));
         assert!(tag.contains("filename=\"报价单&quot;.pdf\""));
@@ -1737,7 +1739,7 @@ mod tests {
             attachment.nodeId = Some("test-remote-attachment-node".into());
             // No host: attempting direct audio/video registration would fail the send.
             let tag =
-                AIMessageManager::buildAttachmentTag(&attachment, None, true, true, true).unwrap();
+                AIMessageManager::buildAttachmentTag(&attachment, None, None, true, true, true).unwrap();
             assert!(tag.starts_with("<attachment "));
             assert!(tag.contains("node_id=\"test-remote-attachment-node\""));
             assert!(!tag.contains("_link"));
@@ -1750,7 +1752,7 @@ mod tests {
             "pasted_text_1".into(), "pasted_text.txt".into(), "text/plain".into(), 3,
         );
         attachment.content = "text".into();
-        let tag = AIMessageManager::buildAttachmentTag(&attachment, None, false, false, false).unwrap();
+        let tag = AIMessageManager::buildAttachmentTag(&attachment, None, None, false, false, false).unwrap();
         assert!(tag.contains("id=\"pasted_text_1\""));
         assert!(!tag.contains(" path="));
         assert!(!tag.contains("node_id="));
@@ -1768,7 +1770,7 @@ mod tests {
         );
         attachment.content = content.into();
         let markup =
-            AIMessageManager::buildRecordedUserMessageContent("Draft text", &[attachment], None)
+            AIMessageManager::buildRecordedUserMessageContent("Draft text", &[attachment], None, None)
                 .unwrap();
         let xml = format!("<root>{markup}</root>");
         let parsed = roxmltree::Document::parse(&xml).unwrap();
@@ -1790,7 +1792,7 @@ mod tests {
         );
         attachment.nodeId = Some("core-b".into());
         let tag =
-            AIMessageManager::buildAttachmentTag(&attachment, None, false, false, false).unwrap();
+            AIMessageManager::buildAttachmentTag(&attachment, None, None, false, false, false).unwrap();
         assert!(tag.contains("node_id=\"core-b\""));
         assert!(!tag.contains(" path="));
     }
@@ -1804,7 +1806,7 @@ mod tests {
             3,
         );
         let tag =
-            AIMessageManager::buildAttachmentTag(&attachment, None, false, false, false).unwrap();
+            AIMessageManager::buildAttachmentTag(&attachment, None, None, false, false, false).unwrap();
         assert!(!tag.contains("node_id="));
     }
 
@@ -2067,7 +2069,7 @@ mod cancellation_tests {
         let mut attachment = AttachmentInfo::new("/device-a/output/report.md".into(), "report.md".into(), "text/markdown".into(), 12);
         attachment.vfsPath = Some("/operitapp/outputs/family/.operit/attachments/id/report.md".into());
         attachment.nodeId = Some("source-node".into());
-        let tag = AIMessageManager::buildAttachmentTag(&attachment, None, false, false, false).unwrap();
+        let tag = AIMessageManager::buildAttachmentTag(&attachment, None, None, false, false, false).unwrap();
         assert!(tag.contains("path=\"/operitapp/outputs/family/.operit/attachments/id/report.md\""));
         assert!(tag.contains("node_id=\"source-node\""));
         assert!(!tag.contains("/device-a/"));

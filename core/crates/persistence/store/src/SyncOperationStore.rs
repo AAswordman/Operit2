@@ -21,7 +21,7 @@ use crate::NetworkControlReadModel::{
     NetworkControlReadModel, SharedControlReadModel,
 };
 use crate::PreferencesEncryption::PreferencesEncryption;
-use crate::RuntimeStorageHost::{defaultRuntimeStorageHost, runtimeStoragePath};
+use crate::RuntimeStorageHost::runtimeStoragePath;
 use crate::RuntimeStorePaths::RuntimeStorePaths;
 
 #[derive(Debug, Error)]
@@ -671,26 +671,7 @@ impl SyncOperationStore {
         Ok(())
     }
 
-    /// Creates the store inside the canonical runtime sync directory.
-    /// Process-default entry: resolves the ambient runtime storage host installed by
-    /// `OperitApplication`. Callers that hold an explicit host use [`Self::new`].
-    pub fn native(paths: RuntimeStorePaths) -> Self {
-        Self::new(
-            defaultRuntimeStorageHost(),
-            runtimeStoragePath(&paths.sync_dir()),
-        )
-    }
 
-    /// Creates the store inside the adjacent sync directory beside runtime data.
-    /// Process-default entry: resolves the ambient runtime storage host installed by
-    /// `OperitApplication`. Callers that hold an explicit host use [`Self::new`].
-    #[allow(non_snake_case)]
-    pub fn adjacentTo(paths: RuntimeStorePaths) -> Self {
-        Self::new(
-            defaultRuntimeStorageHost(),
-            runtimeStoragePath(&paths.adjacent_sync_dir()),
-        )
-    }
 
     /// Registers a dataset before its first durable state-and-outbox commit.
     pub(crate) fn registerPreferenceOutbox(
@@ -942,12 +923,9 @@ impl SyncOperationStore {
 
     /// Fingerprints authored changes without publishing outboxes or reading business contents.
     #[cfg(feature = "full")]
-    pub fn synchronizationSummary(&self) -> Result<String, SyncOperationStoreError> {
+    pub fn synchronizationSummary(&self, sql: Result<SyncClock, String>) -> Result<String, SyncOperationStoreError> {
         let mut clock = self.currentLocalClock()?;
-        let sql = crate::RuntimeStorageHost::defaultRuntimeSqliteHostOption().map(|_| {
-            crate::sync::SqlChatSyncStore::SqlChatSyncStore::default().and_then(|store| store.localClock()).map_err(|e|e.to_string())
-        });
-        if let Some(Ok(sql)) = &sql {
+        if let Ok(sql) = &sql {
             for (origin, sequence) in &sql.sequences {
                 clock.setSequence(origin.clone(), (*sequence).max(clock.sequenceFor(origin)));
             }
@@ -956,7 +934,7 @@ impl SyncOperationStore {
         let nodeId = crate::CoreNodeIdentityStore::CoreNodeIdentityStore::new(self.storageHost.clone())
             .initialize().map_err(SyncOperationStoreError::Message)?.nodeId;
         clock.retainAuthoredBy(&deviceId, &nodeId);
-        crate::Transaction::digest(&(clock, sql.and_then(Result::err),
+        crate::Transaction::digest(&(clock, sql.err(),
             crate::NetworkControlStore::NetworkControlStore::new(self.storageHost.clone())
                 .and_then(|store|store.projectionEntryCount()).map_err(SyncOperationStoreError::Message)?,
             crate::DevicePreferencesStore::devicePreferencesMutationRevision()))

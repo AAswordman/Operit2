@@ -423,10 +423,7 @@ pub unsafe extern "C" fn operit_flutter_bridge_emit_runtime_event(
 /// gateway-client runtime supports this; other runtimes return an error so
 /// the caller keeps its restart-based identity switch.
 #[no_mangle]
-#[cfg(all(
-    unix,
-    not(any(target_os = "android", target_os = "ios", target_env = "ohos"))
-))]
+#[cfg(any(windows, target_os = "macos", all(target_os = "linux", not(target_env = "ohos"))))]
 pub unsafe extern "C" fn operit_flutter_bridge_switch_identity(
     handle: *mut OperitFlutterBridge,
     runtime_root: *const c_char,

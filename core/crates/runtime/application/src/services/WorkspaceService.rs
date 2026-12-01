@@ -82,10 +82,8 @@ impl WorkspaceService {
                 .expect("AppDatabase must initialize for WorkspaceService");
         Self {
             chatDao: database.chatDao(),
-            workspaceStore: WorkspacePreferenceStore::newWithStorage(
-                runtimeStorageHost.clone(),
-                RuntimeStorePaths::default(),
-            ),
+            workspaceStore: WorkspacePreferenceStore::withStorage(
+                runtimeStorageHost.clone()),
             toolHandler,
             runtimeStorageHost,
             runtimeSqliteHost,

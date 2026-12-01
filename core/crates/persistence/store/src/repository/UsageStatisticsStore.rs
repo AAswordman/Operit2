@@ -1,6 +1,7 @@
 use crate::sqliteParams;
 use crate::CoreNodeIdentityStore::CoreNodeIdentityStore;
-use crate::RuntimeStorageHost::defaultRuntimeStorageHostOption;
+use std::sync::Arc;
+use operit_host_api::{RuntimeStorageHost, RuntimeSqliteHost};
 use crate::SqliteStore::{SqliteRow, SqliteRowGet, SqliteStoreError};
 use crate::SyncOperationStore::{
     NewSyncOperation, SyncOperation, SyncOperationSemantics, SyncOperationStore,
@@ -150,18 +151,26 @@ pub struct TokenStatsModel {
     pub pricePerRequest: Option<f64>,
 }
 
-pub struct UsageStatisticsStore;
+pub struct UsageStatisticsStore {
+    storage: Arc<dyn RuntimeStorageHost>,
+    sqlite: Arc<dyn RuntimeSqliteHost>,
+}
 
 impl UsageStatisticsStore {
-    /// Creates a usage statistics repository.
-    pub fn new() -> Self {
-        Self
+    /// Binds accounting to the storage and database owned by one runtime.
+    pub fn new(storage: Arc<dyn RuntimeStorageHost>, sqlite: Arc<dyn RuntimeSqliteHost>) -> Self {
+        Self { storage, sqlite }
+    }
+
+    /// Opens only this runtime's accounting database.
+    fn database(&self) -> Result<Arc<AppDatabase>, String> {
+        AppDatabase::getDatabaseWithStorage(self.sqlite.clone(), crate::RuntimeStorePaths::RuntimeStorePaths::default()).map_err(|error| error.to_string())
     }
 
     #[allow(non_snake_case)]
     /// Reads all recorded provider model requests ordered by creation time.
     pub fn getAllRequestRecords(&self) -> Result<Vec<UsageRequestRecord>, String> {
-        let database = AppDatabase::default().map_err(|error| error.to_string())?;
+        let database = self.database()?;
         database
             .store()
             .queryRows(
@@ -186,7 +195,7 @@ impl UsageStatisticsStore {
     #[allow(non_snake_case)]
     /// Reads one chat's recorded requests using exact chat identity and chronological order.
     pub fn getRequestRecordsByChat(&self, chatId: &str) -> Result<Vec<UsageRequestRecord>, String> {
-        let database = AppDatabase::default().map_err(|error| error.to_string())?;
+        let database = self.database()?;
         database
             .store()
             .queryRows(
@@ -212,21 +221,17 @@ impl UsageStatisticsStore {
     #[allow(non_snake_case)]
     /// Clears usage statistics either only for this device's local ledger or across the Space.
     pub fn clearUsageStatistics(&self, scope: UsageResetScope) -> Result<(), String> {
-        let database = AppDatabase::default().map_err(|error| error.to_string())?;
+        let database = self.database()?;
         match scope {
             UsageResetScope::LOCAL_ONLY => {
-                let localNodeId = CoreNodeIdentityStore::localNodeId();
+                let localNodeId = CoreNodeIdentityStore::new(self.storage.clone()).identity()?.nodeId;
                 database
                     .store()
                     .transaction(|transaction| {
-                        if let Some(localNodeId) = localNodeId {
-                            transaction.execute(
-                                "DELETE FROM usage_request_records WHERE originNodeId = '' OR originNodeId = ?1",
-                                sqliteParams![localNodeId],
-                            )?;
-                        } else {
-                            transaction.execute("DELETE FROM usage_request_records", sqliteParams![])?;
-                        }
+                        transaction.execute(
+                            "DELETE FROM usage_request_records WHERE originNodeId = '' OR originNodeId = ?1",
+                            sqliteParams![localNodeId],
+                        )?;
                         transaction.execute("DELETE FROM token_usage_records", sqliteParams![])?;
                         Ok(())
                     })
@@ -235,7 +240,7 @@ impl UsageStatisticsStore {
             UsageResetScope::ALL_DEVICES_IN_SPACE => {
                 let beforeMs = currentTimeMillis();
                 applyUsageReset(&database, beforeMs)?;
-                publishUsageResetOperation(&database, beforeMs)?;
+                publishUsageResetOperation(self.storage.clone(), &database, beforeMs)?;
             }
         }
         Ok(())
@@ -244,7 +249,7 @@ impl UsageStatisticsStore {
     #[allow(non_snake_case)]
     /// Reads every OP1-compatible token ledger entry in chronological order.
     pub fn getAllTokenUsageRecords(&self) -> Result<Vec<TokenUsageRecord>, String> {
-        let database = AppDatabase::default().map_err(|error| error.to_string())?;
+        let database = self.database()?;
         database
             .store()
             .queryRows(
@@ -266,7 +271,7 @@ impl UsageStatisticsStore {
     #[allow(non_snake_case)]
     /// Reads every configured provider/model pricing identity.
     pub fn getAllTokenStatsModels(&self) -> Result<Vec<TokenStatsModel>, String> {
-        let database = AppDatabase::default().map_err(|error| error.to_string())?;
+        let database = self.database()?;
         database
             .store()
             .queryRows(
@@ -301,7 +306,7 @@ impl UsageStatisticsStore {
         totalInputTokens: Option<i64>,
         outputTokens: Option<i64>,
     ) -> Result<TokenUsageRecord, String> {
-        let database = AppDatabase::default().map_err(|error| error.to_string())?;
+        let database = self.database()?;
         database
             .store()
             .execute(
@@ -379,7 +384,7 @@ impl UsageStatisticsStore {
     #[allow(non_snake_case)]
     /// Upserts one provider/model pricing identity.
     pub fn upsertTokenStatsModel(&self, model: TokenStatsModel) -> Result<(), String> {
-        let database = AppDatabase::default().map_err(|error| error.to_string())?;
+        let database = self.database()?;
         database
             .store()
             .execute(
@@ -468,7 +473,7 @@ impl UsageStatisticsStore {
     ) -> Result<UsageRequestRecord, String> {
         let (provider, modelName) = splitProviderModel(&capture.providerModel)?;
         let originNodeId = if capture.originNodeId.trim().is_empty() {
-            CoreNodeIdentityStore::localNodeId().unwrap_or_default()
+            CoreNodeIdentityStore::new(self.storage.clone()).identity()?.nodeId
         } else {
             capture.originNodeId.trim().to_string()
         };
@@ -509,9 +514,9 @@ impl UsageStatisticsStore {
             currency: capture.currency,
             stream: capture.stream,
         };
-        let database = AppDatabase::default().map_err(|error| error.to_string())?;
+        let database = self.database()?;
         insertOrReplaceRequestRecord(&database, &record, true)?;
-        publishUsageUpsertOperation(&database, &record)?;
+        publishUsageUpsertOperation(self.storage.clone(), &database, &record)?;
         Ok(record)
     }
 }
@@ -589,27 +594,18 @@ fn insertOrReplaceRequestRecord(
 }
 
 #[allow(non_snake_case)]
-fn usageSyncContext(database: &AppDatabase) -> Option<(SyncOperationStore, String)> {
-    let storage = database
-        .store()
-        .storage
-        .clone()
-        .or_else(defaultRuntimeStorageHostOption)?;
-    let nodeId = CoreNodeIdentityStore::localNodeId()?;
-    Some((
-        SyncOperationStore::new(storage, RUNTIME_SYNC_DIR_PATH),
-        nodeId,
-    ))
+fn usageSyncContext(storage: Arc<dyn RuntimeStorageHost>) -> Result<(SyncOperationStore, String), String> {
+    let nodeId = CoreNodeIdentityStore::new(storage.clone()).identity()?.nodeId;
+    Ok((SyncOperationStore::new(storage, RUNTIME_SYNC_DIR_PATH), nodeId))
 }
 
 #[allow(non_snake_case)]
 fn publishUsageUpsertOperation(
+    storage: Arc<dyn RuntimeStorageHost>,
     database: &AppDatabase,
     record: &UsageRequestRecord,
 ) -> Result<(), String> {
-    let Some((syncStore, nodeId)) = usageSyncContext(database) else {
-        return Ok(());
-    };
+    let (syncStore, nodeId) = usageSyncContext(storage)?;
     let payload = serde_json::to_value(record).map_err(|error| error.to_string())?;
     syncStore
         .appendLocalOperation(
@@ -628,10 +624,8 @@ fn publishUsageUpsertOperation(
 }
 
 #[allow(non_snake_case)]
-fn publishUsageResetOperation(database: &AppDatabase, beforeMs: i64) -> Result<(), String> {
-    let Some((syncStore, nodeId)) = usageSyncContext(database) else {
-        return Ok(());
-    };
+fn publishUsageResetOperation(storage: Arc<dyn RuntimeStorageHost>, database: &AppDatabase, beforeMs: i64) -> Result<(), String> {
+    let (syncStore, nodeId) = usageSyncContext(storage)?;
     syncStore
         .appendLocalOperation(
             &nodeId,
@@ -660,11 +654,10 @@ fn applyUsageReset(database: &AppDatabase, beforeMs: i64) -> Result<(), String> 
 
 /// Applies one synchronized Space operation in the `usage` domain.
 #[allow(non_snake_case)]
-pub fn applySyncedUsageOperation(operation: &SyncOperation) -> Result<(), String> {
+pub fn applySyncedUsageOperation(database: &AppDatabase, operation: &SyncOperation) -> Result<(), String> {
     if operation.domain != USAGE_SYNC_DOMAIN {
         return Err(format!("not a usage sync operation: {}", operation.domain));
     }
-    let database = AppDatabase::default().map_err(|error| error.to_string())?;
     match (operation.entityType.as_str(), operation.operation.as_str()) {
         (USAGE_SYNC_ENTITY_TYPE, "upsert") => {
             let record: UsageRequestRecord = serde_json::from_value(operation.payload.clone())
@@ -892,7 +885,7 @@ mod tests {
     fn measured_ledger_keeps_unknown_fields_and_ignores_estimated_counters() {
         let _guard = DATABASE_MUTEX.lock().unwrap_or_else(|error| error.into_inner());
         let (_paths, _db, _sync) = openTestStore("usage-reported-only");
-        let store = UsageStatisticsStore::new();
+        let store = UsageStatisticsStore::new(crate::RuntimeStorageHost::defaultRuntimeStorageHost(), crate::RuntimeStorageHost::defaultRuntimeSqliteHost());
         let mut capture: UsageRequestCapture = serde_json::from_value(serde_json::json!({
             "providerModel": "OPENAI:test", "functionType": "CHAT", "source": "CHAT_RESPONSE",
             "inputTokens": 10000, "cachedInputTokens": 9999, "outputTokens": 500,
@@ -925,7 +918,7 @@ mod tests {
     fn request_records_by_chat_exclude_other_chats_and_unscoped_requests() {
         let _guard = DATABASE_MUTEX.lock().unwrap_or_else(|e| e.into_inner());
         let (_paths, db, _sync) = openTestStore("usage-by-chat");
-        let store = UsageStatisticsStore::new();
+        let store = UsageStatisticsStore::new(crate::RuntimeStorageHost::defaultRuntimeStorageHost(), crate::RuntimeStorageHost::defaultRuntimeSqliteHost());
         let base: UsageRequestRecord = serde_json::from_value(serde_json::json!({
             "id": "later", "createdAtMs": 20,
             "providerModel": "OPENAI:test", "provider": "OPENAI", "modelName": "test",
@@ -975,7 +968,7 @@ mod tests {
     fn live_token_ledger_joins_pricing_by_provider_configuration() {
         let _guard = DATABASE_MUTEX.lock().unwrap_or_else(|e| e.into_inner());
         let (_paths, db, _sync) = openTestStore("usage-ledger-config-id");
-        let store = UsageStatisticsStore::new();
+        let store = UsageStatisticsStore::new(crate::RuntimeStorageHost::defaultRuntimeStorageHost(), crate::RuntimeStorageHost::defaultRuntimeSqliteHost());
         for (provider_id, price) in [("config-a", 1.5), ("config-b'quoted", 3.0)] {
             store
                 .upsertTokenStatsModel(TokenStatsModel {
@@ -1042,7 +1035,7 @@ mod tests {
     fn detailed_usage_record_roundtrips_and_sync_watermark_clears() {
         let _guard = DATABASE_MUTEX.lock().unwrap_or_else(|e| e.into_inner());
         let (_paths, db, _sync) = openTestStore("usage-store");
-        let store = UsageStatisticsStore::new();
+        let store = UsageStatisticsStore::new(crate::RuntimeStorageHost::defaultRuntimeStorageHost(), crate::RuntimeStorageHost::defaultRuntimeSqliteHost());
         let recorded = store
             .recordProviderModelRequestDetailed(UsageRequestCapture {
                 reportedUsage: Some(ProviderUsageSnapshot {
@@ -1094,7 +1087,7 @@ mod tests {
             originNodeId: "node-beta".to_string(),
             ..recorded.clone()
         };
-        applySyncedUsageOperation(&SyncOperation {
+        applySyncedUsageOperation(&AppDatabase::getDatabaseWithStorage(crate::RuntimeStorageHost::defaultRuntimeSqliteHost(), crate::RuntimeStorePaths::RuntimeStorePaths::default()).unwrap(), &SyncOperation {
             opId: "op-upsert".to_string(),
             originDeviceId: "node-beta".to_string(),
             sequence: 1,
@@ -1111,7 +1104,7 @@ mod tests {
         assert_eq!(store.getAllRequestRecords().unwrap().len(), 2);
         assert_eq!(store.getAllTokenUsageRecords().unwrap(), ledger);
 
-        applySyncedUsageOperation(&SyncOperation {
+        applySyncedUsageOperation(&AppDatabase::getDatabaseWithStorage(crate::RuntimeStorageHost::defaultRuntimeSqliteHost(), crate::RuntimeStorePaths::RuntimeStorePaths::default()).unwrap(), &SyncOperation {
             opId: "op-reset".to_string(),
             originDeviceId: "node-beta".to_string(),
             sequence: 2,
@@ -1134,7 +1127,7 @@ mod tests {
         assert!(store.getAllRequestRecords().unwrap().is_empty());
         assert!(store.getAllTokenUsageRecords().unwrap().is_empty());
         let newer = UsageRequestRecord {
-            reportedUsage: None,
+            reportedUsage: recorded.reportedUsage.clone(),
             id: "after-reset".into(), createdAtMs: peerRecord.createdAtMs + 1,
             ..peerRecord.clone()
         };
@@ -1142,7 +1135,7 @@ mod tests {
         assert_eq!(store.getAllRequestRecords().unwrap(), vec![newer]);
         assert_eq!(store.getAllTokenUsageRecords().unwrap().len(), 1);
         AppDatabase::closeDatabase();
-        let reopened = AppDatabase::default().unwrap();
+        let reopened = AppDatabase::getDatabaseWithStorage(crate::RuntimeStorageHost::defaultRuntimeSqliteHost(), crate::RuntimeStorePaths::RuntimeStorePaths::default()).unwrap();
         insertOrReplaceRequestRecord(&reopened, &recorded, true).unwrap();
         assert_eq!(store.getAllRequestRecords().unwrap().len(), 1);
         assert_eq!(store.getAllTokenUsageRecords().unwrap().len(), 1);

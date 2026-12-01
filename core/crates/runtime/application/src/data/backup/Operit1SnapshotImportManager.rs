@@ -738,7 +738,7 @@ impl Operit1SnapshotImportManager {
                 1,
             );
             let manager =
-                ChatHistoryManager::new(self.paths.clone()).map_err(|error| error.to_string())?;
+                ChatHistoryManager::getInstanceWithStorage(self.storageHost.clone(), self.sqliteHost.clone(), self.paths.clone()).map_err(|error| error.to_string())?;
             let mut persistedChatProgressThrottle = Operit1SnapshotProgressThrottle::new();
             manager
                 .importChatArchiveWithProgress(archive, |persistedChats, totalChats, _| {
@@ -808,7 +808,7 @@ impl Operit1SnapshotImportManager {
                     Vec::new(),
                 )
                 .map_err(|error| error.to_string())?;
-            let statisticsStore = UsageStatisticsStore::new();
+            let statisticsStore = UsageStatisticsStore::new(self.storageHost.clone(), self.sqliteHost.clone());
             for row in &usageRows {
                 statisticsStore.recordTokenUsage(
                     sqliteRowOptionalString(row, 0, "token_usage_records.importKey")?,

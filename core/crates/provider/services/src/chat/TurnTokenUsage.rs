@@ -228,8 +228,7 @@ impl TurnTokenUsage {
                 Some(cost) => cost,
                 None => (0.0, String::new()),
             };
-            UsageStatisticsStore::new()
-                .recordProviderModelRequestDetailed(UsageRequestCapture {
+            runtime.recordProviderModelRequest(UsageRequestCapture {
                     reportedUsage: reportedUsage.cloned(),
                     providerModel: providerModel.to_string(),
                     functionType: request.functionType.clone(),

@@ -61,12 +61,16 @@ pub fn run_usage_command(
     args: &[String],
     output: &mut CoreCommandOutput,
 ) -> Result<(), String> {
+    let store = UsageStatisticsStore::new(
+        application.hostManager.runtimeStorageHost.clone().ok_or("Usage requires runtime storage")?,
+        application.hostManager.runtimeSqliteHost.clone().ok_or("Usage requires runtime SQLite")?,
+    );
     match args.first().map(String::as_str) {
-        Some("summary") => print_summary(parse_chat_filter(&args[1..])?, output),
-        Some("records") => print_records(parse_chat_filter(&args[1..])?, output),
-        Some("requests") => print_requests(&args[1..], output),
-        Some("models") if args.len() == 1 => print_models(application, output),
-        Some("clear") if args.len() == 1 => clear_records(output),
+        Some("summary") => print_summary(&store, parse_chat_filter(&args[1..])?, output),
+        Some("records") => print_records(&store, parse_chat_filter(&args[1..])?, output),
+        Some("requests") => print_requests(&store, &args[1..], output),
+        Some("models") if args.len() == 1 => print_models(&store, application, output),
+        Some("clear") if args.len() == 1 => clear_records(&store, output),
         Some("models" | "clear") => Err("usage models/clear accepts no arguments".to_string()),
         _ => {
             print_usage_usage(output);
@@ -76,7 +80,7 @@ pub fn run_usage_command(
 }
 
 /// Prints captured request details, optionally scoped to a chat and limited to the newest rows.
-fn print_requests(args: &[String], output: &mut CoreCommandOutput) -> Result<(), String> {
+fn print_requests(store: &UsageStatisticsStore, args: &[String], output: &mut CoreCommandOutput) -> Result<(), String> {
     let mut chat_id = None;
     let mut limit = None;
     let mut index = 0;
@@ -93,7 +97,6 @@ fn print_requests(args: &[String], output: &mut CoreCommandOutput) -> Result<(),
         }
         index += 2;
     }
-    let store = UsageStatisticsStore::new();
     let mut records = match chat_id {
         Some(id) => store.getRequestRecordsByChat(id)?,
         None => store.getAllRequestRecords()?,
@@ -124,8 +127,7 @@ fn parse_chat_filter(args: &[String]) -> Result<Option<&str>, String> {
 }
 
 /// Prints aggregate token usage.
-fn print_summary(chat_id: Option<&str>, output: &mut CoreCommandOutput) -> Result<(), String> {
-    let store = UsageStatisticsStore::new();
+fn print_summary(store: &UsageStatisticsStore, chat_id: Option<&str>, output: &mut CoreCommandOutput) -> Result<(), String> {
     let (summary, costs) = match chat_id {
         Some(chat_id) => {
             let requests = store.getRequestRecordsByChat(chat_id)?;
@@ -254,9 +256,9 @@ fn summarize_requests(chat_id: &str, records: &[UsageRequestRecord]) -> UsageSum
 }
 
 /// Prints token usage records.
-fn print_records(chat_id: Option<&str>, output: &mut CoreCommandOutput) -> Result<(), String> {
+fn print_records(store: &UsageStatisticsStore, chat_id: Option<&str>, output: &mut CoreCommandOutput) -> Result<(), String> {
     if let Some(chat_id) = chat_id {
-        let records = UsageStatisticsStore::new().getRequestRecordsByChat(chat_id)?;
+        let records = store.getRequestRecordsByChat(chat_id)?;
         output.push_stdout_line(format!("Chat: {chat_id}"));
         output.push_stdout_line(format!("Usage request records: {}", records.len()));
         for record in &records {
@@ -273,7 +275,7 @@ fn print_records(chat_id: Option<&str>, output: &mut CoreCommandOutput) -> Resul
         output.setJsonStdout(serde_json::to_value(&records).map_err(|error| error.to_string())?);
         return Ok(());
     }
-    let records = UsageStatisticsStore::new()
+    let records = store
         .getAllTokenUsageRecords()
         .map_err(|e| e.to_string())?;
     let values = records
@@ -291,6 +293,7 @@ fn print_records(chat_id: Option<&str>, output: &mut CoreCommandOutput) -> Resul
 
 /// Prints current resolved model pricing and separately identified imported ledger pricing.
 fn print_models(
+    store: &UsageStatisticsStore,
     application: &OperitApplication,
     output: &mut CoreCommandOutput,
 ) -> Result<(), String> {
@@ -306,7 +309,7 @@ fn print_models(
         .iter()
         .map(configured_pricing_model)
         .collect::<Vec<_>>();
-    for model in UsageStatisticsStore::new().getAllTokenStatsModels()? {
+    for model in store.getAllTokenStatsModels()? {
         let pricing_configured = imported_pricing_configured(&model);
         models.push(UsagePricingModel {
             model,
@@ -381,8 +384,8 @@ fn print_pricing_models(
 }
 
 /// Clears this device's token ledger and captured requests through the shared reset owner.
-fn clear_records(output: &mut CoreCommandOutput) -> Result<(), String> {
-    UsageStatisticsStore::new().clearUsageStatistics(UsageResetScope::LOCAL_ONLY)?;
+fn clear_records(store: &UsageStatisticsStore, output: &mut CoreCommandOutput) -> Result<(), String> {
+    store.clearUsageStatistics(UsageResetScope::LOCAL_ONLY)?;
     output.push_stdout_line("Local token usage records and captured request records cleared.");
     output.setJsonStdout(serde_json::json!({
         "clearedTokenUsageRecords": true,

@@ -190,83 +190,52 @@ mod endpoint_tests {
     }
 }
 
-/// Admits an identity before the client starts sending standard binary Link frames.
-#[cfg(unix)]
-pub fn gateway_attach(socket: &Path, identity: &str) -> Result<PathBuf, String> {
-    use std::io::{BufRead, Read, Write};
-    let mut stream = std::os::unix::net::UnixStream::connect(socket)
-        .map_err(|error| format!("Gateway admission connection failed: {error}"))?;
-    stream
-        .set_read_timeout(Some(Duration::from_secs(60)))
-        .map_err(|error| error.to_string())?;
-    stream
-        .set_write_timeout(Some(CONTROL_CONNECT_TIMEOUT))
-        .map_err(|error| error.to_string())?;
-    let request = ControlRequest {
-        op: "attach".into(),
-        argv: Vec::new(),
-        identityId: Some(identity.into()),
-    };
-    let encoded = serde_json::to_string(&request).map_err(|error| error.to_string())?;
-    writeln!(stream, "{encoded}").map_err(|error| error.to_string())?;
-    let mut response = String::new();
-    std::io::BufReader::new(stream)
-        .take(65536)
-        .read_line(&mut response)
-        .map_err(|error| error.to_string())?;
-    let response: ControlResponse =
-        serde_json::from_str(&response).map_err(|error| error.to_string())?;
-    if !response.ok {
-        return Err(response
-            .error
-            .ok_or("Gateway admission failed without an error")?);
-    }
-    let metadata = response
-        .payload
-        .ok_or("Gateway admission omitted its metadata")?;
-    if metadata["controlProtocol"].as_u64() != Some(CONTROL_PROTOCOL_VERSION as u64)
-        || metadata["identityId"].as_str() != Some(identity)
-    {
-        return Err("Gateway admission identity or protocol mismatch".into());
-    }
-    Ok(PathBuf::from(
-        metadata["linkEndpoint"]
-            .as_str()
-            .ok_or("Gateway admission omitted its Link endpoint")?,
-    ))
+/// Runs a bounded management exchange over the caller's platform Host transport.
+fn management_request(socket: &Path, request: ControlRequest, connector: &GatewayConnector) -> Result<ControlResponse, String> {
+    std::thread::scope(|scope| scope.spawn(|| {
+        let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build()
+            .map_err(|error| error.to_string())?;
+        runtime.block_on(async {
+            use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt};
+            let exchange = async {
+                let mut stream = tokio::time::timeout(CONTROL_CONNECT_TIMEOUT, connector(socket.to_owned()))
+                    .await.map_err(|_| "Gateway connection timed out".to_string())?
+                    .map_err(|error| error.to_string())?;
+                let mut encoded = serde_json::to_vec(&request).map_err(|error| error.to_string())?;
+                encoded.push(b'\n');
+                stream.write_all(&encoded).await.map_err(|error| error.to_string())?;
+                let mut response = String::new();
+                tokio::io::BufReader::new(stream).take(65536).read_line(&mut response).await
+                    .map_err(|error| error.to_string())?;
+                serde_json::from_str(&response).map_err(|error| error.to_string())
+            };
+            let deadline = if request.op == "attach" { Duration::from_secs(60) } else { CONTROL_CONNECT_TIMEOUT };
+            tokio::time::timeout(deadline, exchange).await.map_err(|_| "Gateway management response timed out".to_string())?
+        })
+    }).join().map_err(|_| "Gateway management worker panicked".to_string())?)
 }
 
-/// Probes one control endpoint synchronously for this identity's gateway
-/// owner.
-///
-/// Used by process owners that must decide their transport before any async
-/// runtime exists. Only the protocol version exchange is performed, with the
-/// claimed identity checked against the owner's.
-#[cfg(unix)]
-pub fn gateway_control_probe(socket_path: &Path, identity_id: &str) -> bool {
-    let probe = || -> Option<bool> {
-        use std::io::{BufRead as _, Write as _};
+/// Admits an identity before the client starts sending standard binary Link frames.
+pub fn gateway_attach(socket: &Path, identity: &str, connector: &GatewayConnector) -> Result<PathBuf, String> {
+    let response = management_request(socket, ControlRequest {
+        op: "attach".into(), argv: Vec::new(), identityId: Some(identity.into()),
+    }, connector)?;
+    if !response.ok {
+        return Err(response.error.ok_or("Gateway admission failed without an error")?);
+    }
+    let metadata = response.payload.ok_or("Gateway admission omitted its metadata")?;
+    if metadata["controlProtocol"].as_u64() != Some(CONTROL_PROTOCOL_VERSION as u64)
+        || metadata["identityId"].as_str() != Some(identity) {
+        return Err("Gateway admission identity or protocol mismatch".into());
+    }
+    Ok(PathBuf::from(metadata["linkEndpoint"].as_str().ok_or("Gateway admission omitted its Link endpoint")?))
+}
 
-        let mut stream = std::os::unix::net::UnixStream::connect(socket_path).ok()?;
-        stream.set_read_timeout(Some(Duration::from_secs(2))).ok()?;
-        let request = serde_json::to_string(&ControlRequest {
-            op: "protocol".to_string(),
-            argv: Vec::new(),
-            identityId: Some(identity_id.to_string()),
-        })
-        .ok()?;
-        let _ = stream.write_all(format!("{request}\n").as_bytes());
-        let mut line = String::new();
-        std::io::BufReader::new(stream).read_line(&mut line).ok()?;
-        let response: ControlResponse = serde_json::from_str(line.trim()).ok()?;
-        if !response.ok {
-            return Some(false);
-        }
-        let payload = response.payload.as_ref()?;
-        Some(
-            payload["controlProtocol"].as_u64().unwrap_or(0) >= CONTROL_PROTOCOL_VERSION as u64
-                && payload["identityId"].as_str() == Some(identity_id),
-        )
-    };
-    probe().unwrap_or(false)
+/// Probes the configured owner through the same carrier used for admission and Link.
+pub fn gateway_control_probe(socket: &Path, identity: &str, connector: &GatewayConnector) -> bool {
+    management_request(socket, ControlRequest {
+        op: "protocol".into(), argv: Vec::new(), identityId: Some(identity.into()),
+    }, connector).is_ok_and(|response| response.ok && response.payload.is_some_and(|payload|
+        payload["controlProtocol"].as_u64() == Some(CONTROL_PROTOCOL_VERSION as u64)
+            && payload["identityId"].as_str() == Some(identity)))
 }

@@ -54,7 +54,7 @@ async fn attachment_names_worker() {
     };
     let transfer = AttachmentTransferManager::getInstance(&host).unwrap();
     let manager =
-        operit_store::repository::ChatHistoryManager::ChatHistoryManager::default().unwrap();
+        operit_store::repository::ChatHistoryManager::ChatHistoryManager::getInstanceWithStorage(operit_store::RuntimeStorageHost::defaultRuntimeStorageHost(), operit_store::RuntimeStorageHost::defaultRuntimeSqliteHost(), operit_store::RuntimeStorePaths::RuntimeStorePaths::default()).unwrap();
     let draft = manager
         .newChatDraft(
             "Portable attachments".into(),

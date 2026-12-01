@@ -81,7 +81,7 @@ async fn compaction_keeps_chat_and_model_reads_available() {
         FunctionalConfigManager::withStorage(operit_store::RuntimeStorageHost::defaultRuntimeStorageHost()).setModelForFunction(
             FunctionType::CHAT, "compact-provider".into(), "compact-model".into(),
         ).unwrap();
-        let database = AppDatabase::getDatabase(RuntimeStorePaths::default()).unwrap();
+        let database = AppDatabase::getDatabaseWithStorage(operit_store::RuntimeStorageHost::defaultRuntimeSqliteHost(), RuntimeStorePaths::default()).unwrap();
 
         for (throughSpace, abandon) in [(false, false), (false, true), (true, false), (true, true)] {
             let chatId = format!("compact-{throughSpace}-{abandon}");

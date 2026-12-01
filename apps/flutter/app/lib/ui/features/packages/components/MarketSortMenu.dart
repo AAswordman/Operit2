@@ -105,7 +105,7 @@ class _MarketFilterPanelState extends State<MarketFilterPanel> {
   Future<void> _loadCategories() async {
     setState(() => _categoryError = false);
     try {
-      final manifest = await widget.clients.providersMarketStatsApiService
+      final manifest = await widget.clients.application.marketStatsApiService()
           .getManifest();
       if (mounted) setState(() => _categories = manifest.categories);
     } catch (_) {

@@ -1545,7 +1545,7 @@ impl RuntimePackageManager {
             return true;
         }
         self.disablePackage(&name);
-        if let Err(error) = self.extensionStore().delete("package", &name) {
+        if let Err(error) = self.extensionStore().delete("package", &name, self.context.runtimeSqliteHost.clone().expect("Extension mutation requires runtime SQLite")) {
             self.recordManualToolPkgLoadIssue(
                 &name,
                 Some(&name),
@@ -1653,7 +1653,7 @@ impl RuntimePackageManager {
         let mut removed = false;
         if let Some(name) = target.owner.as_deref() {
             self.disablePackage(name);
-            removed = self.extensionStore().deleteFailedPackageInstallations(name)?;
+            removed = self.extensionStore().deleteFailedPackageInstallations(name, self.context.runtimeSqliteHost.clone().expect("Extension mutation requires runtime SQLite"))?;
         }
         if let Some(sourcePath) = target.sourcePath {
             let info = self
@@ -3167,7 +3167,7 @@ impl RuntimePackageManager {
     pub fn setPackageScope(&mut self, packageName: &str, scope: &str) -> Result<(), String> {
         if self.availablePackages().get(packageName).is_some_and(|package| is_a2a_package(package)) {
             let id = packageName.strip_prefix(crate::tools::a2a::A2ARepository::PACKAGE_PREFIX).expect("A2A package prefix");
-            self.extensionStore().moveScope("a2a", id, scope)?;
+            self.extensionStore().moveScope("a2a", id, scope, self.context.runtimeSqliteHost.clone().expect("Extension mutation requires runtime SQLite"))?;
             self.reloadA2APackages();
             return Ok(());
         }
@@ -3188,7 +3188,7 @@ impl RuntimePackageManager {
                 }
             }
         }
-        self.extensionStore().moveScope("package", &name, scope)?;
+        self.extensionStore().moveScope("package", &name, scope, self.context.runtimeSqliteHost.clone().expect("Extension mutation requires runtime SQLite"))?;
         self.loadAvailablePackages();
         Ok(())
     }
@@ -4916,7 +4916,7 @@ impl RuntimePackageManager {
     #[allow(non_snake_case)]
     /// Resolves persisted identity directly without scanning or initializing every MCP server.
     fn isRegisteredMCPServer(&self, serverName: &str) -> bool {
-        ExtensionStore::default().record("mcp", serverName).is_ok()
+        self.extensionStore().record("mcp", serverName).is_ok()
     }
 
     #[allow(non_snake_case)]

@@ -45,7 +45,7 @@ impl OperitApplication {
             PLUGIN_STORAGE_SYNC_DOMAIN => PluginStorage::syncDatasetPath(op).map_err(|e|e.to_string()),
             _ => Ok(format!("{}:{}",op.domain,synchronizationDataset(op)?)),
         });
-        let chat = SqlChatSyncStore::default().map_err(|e|e.to_string());
+        let chat = self.runtimeChatSyncStore();
         let (prepare,apply,snapshot,coverage,repair,receipt,export,inventory) = (chat.clone(),chat.clone(),chat.clone(),chat.clone(),chat.clone(),chat.clone(),chat.clone(),chat);
         registry.register(Participant { validate: None,
             content_summary: SqlChatSyncStore::snapshotContentSummary,
