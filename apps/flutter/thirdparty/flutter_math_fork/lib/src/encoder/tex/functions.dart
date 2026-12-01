@@ -1,9 +1,11 @@
 library tex_encoder_functions;
 
 import 'package:collection/collection.dart';
+import 'package:flutter/widgets.dart' show CrossAxisAlignment;
 
 import '../../ast/nodes/accent.dart';
 import '../../ast/nodes/accent_under.dart';
+import '../../ast/nodes/dimension.dart';
 import '../../ast/nodes/frac.dart';
 import '../../ast/nodes/function.dart';
 import '../../ast/nodes/left_right.dart';
@@ -46,6 +48,7 @@ part 'functions/symbol.dart';
 
 const Map<Type, EncoderFun> encoderFunctions = {
   EquationRowNode: _equationRowNodeEncoderFun,
+  DimensionNode: _dimensionEncoder,
   AccentNode: _accentEncoder,
   AccentUnderNode: _accentUnderEncoder,
   FracNode: _fracEncoder,
@@ -58,6 +61,32 @@ const Map<Type, EncoderFun> encoderFunctions = {
   SymbolNode: _symbolEncoder,
   StyleNode: _styleEncoder,
 };
+
+/// Encodes dimension overrides as the corresponding smash or math lap command.
+EncodeResult _dimensionEncoder(GreenNode node) {
+  final box = node as DimensionNode;
+  if (box.zeroWidth) {
+    return TexCommandEncodeResult(
+      command: const {
+        CrossAxisAlignment.end: '\\mathllap',
+        CrossAxisAlignment.start: '\\mathrlap',
+        CrossAxisAlignment.center: '\\mathclap',
+      }[box.horizontalAlignment]!,
+      args: [box.base],
+    );
+  }
+  return TexCommandEncodeResult(
+    command: '\\smash',
+    args: [
+      box.zeroHeight && box.zeroDepth
+          ? ''
+          : box.zeroHeight
+              ? 't'
+              : 'b',
+      box.base
+    ],
+  );
+}
 
 EncodeResult _equationRowNodeEncoderFun(GreenNode node) =>
     EquationRowTexEncodeResult((node as EquationRowNode)

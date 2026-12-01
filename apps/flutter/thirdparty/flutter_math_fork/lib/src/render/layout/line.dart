@@ -247,7 +247,7 @@ class RenderLine extends RenderBox
             childSize(child, extent) + childParentData.trailingMargin;
         child = childParentData.nextSibling;
       }
-      return inflexibleSpace;
+      return math.max(0.0, inflexibleSpace);
     } else {
       // INTRINSIC CROSS SIZE
       // Intrinsic cross size is the max of the intrinsic cross sizes of the
@@ -402,8 +402,8 @@ class RenderLine extends RenderBox
     }
     colWidths.add(mainPos - lastColPosition);
 
-    var size = constraints.constrain(
-        Size(mainPos, maxHeightAboveBaseline + maxDepthBelowBaseline));
+    var size = constraints.constrain(Size(math.max(0.0, mainPos),
+        maxHeightAboveBaseline + maxDepthBelowBaseline));
 
     if (!dry) {
       this.caretOffsets = caretOffsets;
@@ -482,8 +482,8 @@ class RenderLine extends RenderBox
       child = childParentData.nextSibling;
     }
 
-    size = constraints.constrain(
-        Size(mainPos, maxHeightAboveBaseline + maxDepthBelowBaseline));
+    size = constraints.constrain(Size(math.max(0.0, mainPos),
+        maxHeightAboveBaseline + maxDepthBelowBaseline));
     this._overflow = mainPos - size.width;
 
     return size;

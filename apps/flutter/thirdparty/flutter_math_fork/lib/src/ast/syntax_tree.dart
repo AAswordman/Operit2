@@ -553,7 +553,14 @@ class EquationRowNode extends ParentableNode<GreenNode>
         canBreakBefore: false, // TODO
         alignerOrSpacer: flattenedChildList[index] is SpaceNode &&
             (flattenedChildList[index] as SpaceNode).alignerOrSpacer,
-        trailingMargin: childSpacingConfs[index].spacingAfter,
+        trailingMargin: childSpacingConfs[index].spacingAfter +
+            (flattenedChildList[index] is SpaceNode
+                ? math.min(
+                    0.0,
+                    (flattenedChildList[index] as SpaceNode)
+                        .width
+                        .toLpUnder(flattenedChildOptions[index]))
+                : 0.0),
       ),
       growable: false,
     );
@@ -813,7 +820,6 @@ enum AtomType {
   inner,
 
   spacing, // symbols
-
 }
 
 /// Only for improvisional use during parsing. Do not use.

@@ -1,7 +1,10 @@
 library katex_base;
 
+import 'package:flutter/widgets.dart' show CrossAxisAlignment;
+
 import '../../../ast/nodes/accent.dart';
 import '../../../ast/nodes/accent_under.dart';
+import '../../../ast/nodes/dimension.dart';
 import '../../../ast/nodes/enclosure.dart';
 import '../../../ast/nodes/frac.dart';
 import '../../../ast/nodes/function.dart';

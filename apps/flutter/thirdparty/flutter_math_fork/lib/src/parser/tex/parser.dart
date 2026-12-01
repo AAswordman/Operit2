@@ -24,9 +24,11 @@
 import 'dart:collection';
 import 'dart:ui';
 
+import '../../ast/nodes/equation_array.dart';
 import '../../ast/nodes/multiscripts.dart';
 import '../../ast/nodes/over.dart';
 import '../../ast/nodes/style.dart';
+import '../../ast/nodes/space.dart';
 import '../../ast/nodes/symbol.dart';
 import '../../ast/nodes/under.dart';
 import '../../ast/options.dart';
@@ -38,6 +40,7 @@ import '../../ast/types.dart';
 import '../../font/metrics/unicode_scripts.dart';
 import 'colors.dart';
 import 'functions.dart';
+import 'functions/katex_base.dart' show CrNode;
 import 'lexer.dart';
 import 'macro_expander.dart';
 import 'macros.dart';
@@ -78,18 +81,30 @@ class TexParser {
 
     this.expect('EOF');
 
+    if (this.macroExpander.macros.get('\\df@tag') != null) {
+      this.macroExpander.pushToken(Token('\\df@tag'));
+      final tag = this.parseExpression(breakOnInfix: false);
+      this.expect('EOF');
+      parse.add(
+          SpaceNode(height: Measurement.zero, width: 2.0.em, mode: Mode.math));
+      parse.addAll(tag);
+    }
+
     if (!this.settings.globalGroup) {
       this.macroExpander.endGroup();
     }
     return parse.wrapWithEquationRow();
   }
 
+  /// Parses an expression and lays out explicit newlines as separate rows.
   List<GreenNode> parseExpression({
     bool breakOnInfix = false,
     String? breakOnTokenText,
     bool infixArgumentMode = false,
   }) {
     final body = <GreenNode>[];
+    final rows = <EquationRowNode>[];
+    final rowGaps = <Measurement>[];
     while (true) {
       if (this.mode == Mode.math) {
         this.consumeSpaces();
@@ -134,10 +149,25 @@ class TexParser {
         if (atom == null) {
           break;
         }
-        body.add(atom);
+        if (atom is CrNode) {
+          if (atom.newRow) {
+            throw ParseException('\\cr is valid only inside an array', lex);
+          }
+          if (atom.newLine) {
+            rows.add(List<GreenNode>.of(body).wrapWithEquationRow());
+            rowGaps.add(atom.size ?? Measurement.zero);
+            body.clear();
+          }
+        } else {
+          body.add(atom);
+        }
       }
     }
 
+    if (rows.isNotEmpty) {
+      if (body.isNotEmpty) rows.add(body.wrapWithEquationRow());
+      return [EquationArrayNode(body: rows, rowSpacings: rowGaps)];
+    }
     return body;
     // We will NOT handle ligatures between '-' and "'", as neither did MathJax.
     // if (this.mode == Mode.text) {
@@ -220,6 +250,22 @@ class TexParser {
     } else {
       return base;
     }
+  }
+
+  /// Parses an optional function operand without consuming a row or group end.
+  GreenNode? parseImplicitArgument(String? breakOnTokenText) {
+    if (mode == Mode.math) consumeSpaces();
+    final token = fetch().text;
+    if ({
+      ...endOfExpression,
+      ...breakTokens,
+      'EOF',
+      '\\newline',
+      breakOnTokenText
+    }.contains(token)) {
+      return null;
+    }
+    return parseAtom(breakOnTokenText);
   }
 
   /// The following functions are separated from parseAtoms in KaTeX
@@ -531,10 +577,10 @@ class TexParser {
       RegExp(r'^[-+]? *(?:$|\d+|\d+\.\d*|\.\d*) *[a-z]{0,2} *$');
   static final _parseMeasurementRegex =
       RegExp(r'([-+]?) *(\d+(?:\.\d*)?|\.\d+) *([a-z]{2})');
-  static final _parseGlueMeasurementRegex = RegExp(
-      r'^([-+]?) *(\d+(?:\.\d*)?|\.\d+) *([a-z]{2})'
-      r'(?: *plus *([-+]?) *(\d+(?:\.\d*)?|\.\d+) *([a-z]{2}))?'
-      r'(?: *minus *([-+]?) *(\d+(?:\.\d*)?|\.\d+) *([a-z]{2}))? *$');
+  static final _parseGlueMeasurementRegex =
+      RegExp(r'^([-+]?) *(\d+(?:\.\d*)?|\.\d+) *([a-z]{2})'
+          r'(?: *plus *([-+]?) *(\d+(?:\.\d*)?|\.\d+) *([a-z]{2}))?'
+          r'(?: *minus *([-+]?) *(\d+(?:\.\d*)?|\.\d+) *([a-z]{2}))? *$');
 
   /// Parses a dimension argument and optionally consumes TeX glue components.
   Measurement? parseArgSize({required bool optional, bool allowGlue = false}) {
@@ -562,10 +608,9 @@ class TexParser {
       // This means default width for genfrac, and 0pt for above
       return null;
     }
-    final match = (allowGlue
-            ? _parseGlueMeasurementRegex
-            : _parseMeasurementRegex)
-        .firstMatch(res.text);
+    final match =
+        (allowGlue ? _parseGlueMeasurementRegex : _parseMeasurementRegex)
+            .firstMatch(res.text);
     if (match == null) {
       throw ParseException("Invalid size: '${res.text}'", res);
     }
@@ -620,21 +665,13 @@ class TexParser {
     return res;
   }
 
+  /// Wraps both grouped and single-token text arguments in a text-style box.
   GreenNode parseArgHbox({required bool optional}) {
     final res = parseArgNode(mode: Mode.text, optional: optional);
-    if (res is EquationRowNode) {
-      return EquationRowNode(children: [
-        StyleNode(
-          optionsDiff: OptionsDiff(style: MathStyle.text),
-          children: res.children,
-        )
-      ]);
-    } else {
-      return StyleNode(
-        optionsDiff: OptionsDiff(style: MathStyle.text),
-        children: res?.children.nonNulls.toList(growable: false) ?? [],
-      );
-    }
+    return StyleNode(
+      optionsDiff: OptionsDiff(style: MathStyle.text),
+      children: res == null ? [] : res.expandEquationRow(),
+    );
   }
 
   String? parseArgRaw({required bool optional}) {
@@ -649,11 +686,8 @@ class TexParser {
       return null;
     }
     final token = this._parseStringGroup('raw', optional: optional);
-    if (token != null) {
-      return token.text;
-    } else {
-      throw ParseException('Expected raw group', this.fetch());
-    }
+    _assertOptionalBeforeReturn(token, optional: optional);
+    return token?.text;
   }
 
   static final _parseStringGroupRegex = RegExp('''[^{}[\]]''');

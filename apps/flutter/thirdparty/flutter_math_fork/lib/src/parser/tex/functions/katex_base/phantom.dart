@@ -24,9 +24,51 @@
 part of katex_base;
 
 const _phantomEntries = {
+  ['\\smash']: FunctionSpec(
+      numArgs: 1,
+      numOptionalArgs: 1,
+      allowedInText: true,
+      handler: _smashHandler),
+  ['\\mathllap', '\\mathrlap', '\\mathclap', '\\llap', '\\rlap', '\\clap']:
+      FunctionSpec(numArgs: 1, allowedInText: true, handler: _lapHandler),
   ['\\phantom', '\\hphantom', '\\vphantom']:
       FunctionSpec(numArgs: 1, allowedInText: true, handler: _phantomHandler),
 };
+
+/// Removes the requested vertical dimensions without hiding the contents.
+GreenNode _smashHandler(TexParser parser, FunctionContext context) {
+  final option = parser.parseArgRaw(optional: true);
+  if (option != null && option != 't' && option != 'b') {
+    throw ParseException('Invalid smash option: $option');
+  }
+  final body = parser.parseArgNode(mode: null, optional: false)!;
+  return DimensionNode(
+    base: body.wrapWithEquationRow(),
+    zeroHeight: option != 'b',
+    zeroDepth: option != 't',
+  );
+}
+
+/// Overlaps a visible math or text box to the left, right, or both sides.
+GreenNode _lapHandler(TexParser parser, FunctionContext context) {
+  final math = context.funcName.startsWith('\\math');
+  final body = math
+      ? parser.parseArgNode(mode: Mode.math, optional: false)!
+      : parser.parseArgHbox(optional: false);
+  final alignment = const {
+    '\\mathllap': CrossAxisAlignment.end,
+    '\\llap': CrossAxisAlignment.end,
+    '\\mathrlap': CrossAxisAlignment.start,
+    '\\rlap': CrossAxisAlignment.start,
+    '\\mathclap': CrossAxisAlignment.center,
+    '\\clap': CrossAxisAlignment.center,
+  }[context.funcName]!;
+  return DimensionNode(
+    base: body.wrapWithEquationRow(),
+    zeroWidth: true,
+    horizontalAlignment: alignment,
+  );
+}
 
 GreenNode _phantomHandler(TexParser parser, FunctionContext context) {
   final body = parser.parseArgNode(mode: null, optional: false)!;

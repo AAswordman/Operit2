@@ -31,6 +31,7 @@ import '../../../ast/options.dart';
 import '../../../ast/size.dart';
 import '../../../ast/style.dart';
 import '../../../ast/syntax_tree.dart';
+import '../../../ast/types.dart';
 import '../define_environment.dart';
 import '../functions/katex_base.dart';
 import '../macros.dart';
@@ -52,6 +53,12 @@ const arrayEntries = {
     'Bmatrix',
     'vmatrix',
     'Vmatrix',
+    'matrix*',
+    'pmatrix*',
+    'bmatrix*',
+    'Bmatrix*',
+    'vmatrix*',
+    'Vmatrix*',
   ]: EnvSpec(
     numArgs: 0,
     handler: _matrixHandler,
@@ -269,7 +276,33 @@ GreenNode _arrayHandler(TexParser parser, EnvContext context) {
   );
 }
 
+/// Parses matrix delimiters and the optional column alignment of starred forms.
 GreenNode _matrixHandler(TexParser parser, EnvContext context) {
+  final starred = context.envName.endsWith('*');
+  final envName = starred
+      ? context.envName.substring(0, context.envName.length - 1)
+      : context.envName;
+  var alignment = MatrixColumnAlign.center;
+  if (starred) {
+    parser.consumeSpaces();
+    final group =
+        parser.parseGroup('matrix alignment', optional: true, mode: Mode.text);
+    if (group != null) {
+      final text = group
+          .expandEquationRow()
+          .map((node) => assertNodeType<SymbolNode>(node).symbol)
+          .join();
+      final specified = const {
+        'l': MatrixColumnAlign.left,
+        'c': MatrixColumnAlign.center,
+        'r': MatrixColumnAlign.right,
+      }[text];
+      if (specified == null) {
+        throw ParseException('Unknown matrix alignment: $text');
+      }
+      alignment = specified;
+    }
+  }
   final delimiters = const {
     'matrix': null,
     'pmatrix': ['(', ')'],
@@ -277,11 +310,14 @@ GreenNode _matrixHandler(TexParser parser, EnvContext context) {
     'Bmatrix': ['{', '}'],
     'vmatrix': ['|', '|'],
     'Vmatrix': ['\u2223', '\u2223'],
-  }[context.envName];
-  final res = parseArray(
+  }[envName];
+  final matrix = parseArray(
     parser,
     hskipBeforeAndAfter: false,
     style: _dCellStyle(context.envName),
+  );
+  final res = matrix.copyWith(
+    columnAligns: List.filled(matrix.cols, alignment),
   );
   return delimiters == null
       ? res

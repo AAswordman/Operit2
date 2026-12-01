@@ -86,13 +86,16 @@ const _opEntries = {
   ),
 };
 
+/// Parses limits and an optional operand without consuming row delimiters.
 NaryOperatorNode _parseNaryOperator(
   String command,
   TexParser parser,
   FunctionContext context,
 ) {
   final scriptsResult = parser.parseScripts(allowLimits: true);
-  final arg = parser.parseAtom(context.breakOnTokenText)?.wrapWithEquationRow();
+  final arg = parser
+      .parseImplicitArgument(context.breakOnTokenText)
+      ?.wrapWithEquationRow();
 
   return NaryOperatorNode(
     operator: texSymbolCommandConfigs[Mode.math]![command]!.symbol,
@@ -113,7 +116,7 @@ FunctionNode _parseMathFunction(
   final scriptsResult = parser.parseScripts(allowLimits: true);
   EquationRowNode arg;
   arg = parser
-          .parseAtom(context.breakOnTokenText)
+          .parseImplicitArgument(context.breakOnTokenText)
           // .parseArgNode(mode: Mode.math, optional: false)
           ?.wrapWithEquationRow() ??
       EquationRowNode.empty();

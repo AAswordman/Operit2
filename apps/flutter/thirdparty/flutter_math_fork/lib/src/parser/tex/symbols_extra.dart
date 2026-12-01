@@ -27,8 +27,7 @@ const extraTexMathSymbolCommandConfigs = {
 
   // colon
   '\\colon': TexSymbolConfig(':', type: AtomType.punct), // From MathJax
-  '\\ordinarycolon':
-      TexSymbolConfig(':', type: AtomType.rel, font: mainrm),
+  '\\ordinarycolon': TexSymbolConfig(':', type: AtomType.rel, font: mainrm),
 
   // Composite characters
   '\\dblcolon': TexSymbolConfig('\u2237'),
@@ -58,6 +57,10 @@ const extraTexMathSymbolCommandConfigs = {
 };
 
 const extraTexTextSymbolCommandConfigs = <String, TexSymbolConfig>{
+  // Unicode middle dots expand to this command in both parser modes.
+  '\\cdotp': TexSymbolConfig('\u22C5'),
+  '\\textperiodcentered': TexSymbolConfig('\u22C5'),
+  '\\textbullet': TexSymbolConfig('\u2022'),
   // '\\textcopyright': TexSymbolConfig('\u00A9'), // ©
   // '\\textregistered': TexSymbolConfig('\u00AE'), // ®
 };

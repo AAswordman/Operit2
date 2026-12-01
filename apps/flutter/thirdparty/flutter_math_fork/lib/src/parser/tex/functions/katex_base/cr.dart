@@ -43,7 +43,9 @@ class CrNode extends TemporaryNode {
   });
 }
 
+/// Consumes an optional starred row break and its additional vertical gap.
 GreenNode _crHandler(TexParser parser, FunctionContext context) {
+  if (parser.fetch().text == '*') parser.consume();
   final size = parser.parseArgSize(optional: true);
   final newRow = context.funcName == '\\cr';
   var newLine = false;

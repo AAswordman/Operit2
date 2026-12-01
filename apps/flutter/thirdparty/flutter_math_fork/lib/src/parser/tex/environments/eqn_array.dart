@@ -51,12 +51,16 @@ const eqnArrayEntries = {
     numArgs: 0,
     handler: _casesHandler,
   ),
-  ['aligned']: EnvSpec(
+  ['aligned', 'align', 'align*', 'split']: EnvSpec(
     numArgs: 0,
     handler: _alignedHandler,
   ),
-  // ['gathered']: EnvSpec(numArgs: 0, handler: _gatheredHandler),
-  ['alignedat']: EnvSpec(numArgs: 1, handler: _alignedAtHandler),
+  ['gathered', 'gather', 'gather*']:
+      EnvSpec(numArgs: 0, handler: _gatheredHandler),
+  ['equation', 'equation*', 'displaymath']:
+      EnvSpec(numArgs: 0, handler: _equationHandler),
+  ['alignedat', 'alignat', 'alignat*']:
+      EnvSpec(numArgs: 1, handler: _alignedAtHandler),
 };
 
 GreenNode _casesHandler(TexParser parser, EnvContext context) {
@@ -114,7 +118,25 @@ GreenNode _alignedHandler(TexParser parser, EnvContext context) =>
       },
     );
 
-// GreenNode _gatheredHandler(TexParser parser, EnvContext context) {}
+/// Centers each gathered equation while retaining explicit row gaps.
+GreenNode _gatheredHandler(TexParser parser, EnvContext context) {
+  final matrix = parseArray(parser,
+      style:
+          context.envName == 'gathered' ? MathStyle.text : MathStyle.display);
+  if (matrix.cols > 1) {
+    throw ParseException('${context.envName} accepts only one column');
+  }
+  return matrix;
+}
+
+/// Parses a standalone display equation without document-level numbering.
+GreenNode _equationHandler(TexParser parser, EnvContext context) {
+  final matrix = parseArray(parser, style: MathStyle.display);
+  if (matrix.rows > 1 || matrix.cols > 1) {
+    throw ParseException('${context.envName} accepts only one equation');
+  }
+  return matrix;
+}
 
 GreenNode _alignedAtHandler(TexParser parser, EnvContext context) {
   final arg = parser.parseArgNode(mode: null, optional: false);
@@ -142,6 +164,7 @@ GreenNode _alignedAtHandler(TexParser parser, EnvContext context) {
   );
 }
 
+/// Parses aligned rows, excluding an empty row after a trailing separator.
 EquationArrayNode parseEqnArray(
   TexParser parser, {
   bool addJot = false,
@@ -195,7 +218,7 @@ EquationArrayNode parseEqnArray(
       // Arrays terminate newlines with `\crcr` which consumes a `\cr` if
       // the last line is empty.
       // NOTE: Currently, `cell` is the last item added into `row`.
-      if (row.length == 1 && cell is StyleNode && cell.children.isEmpty) {
+      if (row.length == 1 && cellBody.isEmpty) {
         body.removeLast();
       }
       if (hLinesBeforeRow.length < body.length + 1) {

@@ -37,7 +37,7 @@ const _encloseEntries = {
   ['\\fbox']:
       FunctionSpec(numArgs: 1, allowedInText: true, handler: _fboxHandler),
   ['\\cancel', '\\bcancel', '\\xcancel', '\\sout']:
-      FunctionSpec(numArgs: 1, handler: _cancelHandler),
+      FunctionSpec(numArgs: 1, allowedInText: true, handler: _cancelHandler),
 };
 
 GreenNode _colorboxHandler(TexParser parser, FunctionContext context) {
@@ -82,13 +82,14 @@ GreenNode _fboxHandler(TexParser parser, FunctionContext context) {
   );
 }
 
+/// Builds one or both diagonal strikes, or a horizontal text strike.
 GreenNode _cancelHandler(TexParser parser, FunctionContext context) {
   final body = parser.parseArgNode(mode: null, optional: false)!;
   return EnclosureNode(
     notation: const {
       '\\cancel': ['updiagonalstrike'],
       '\\bcancel': ['downdiagonalstrike'],
-      '\\xcancel': ['updiagonalstrike, downdiagonalstrike'],
+      '\\xcancel': ['updiagonalstrike', 'downdiagonalstrike'],
       '\\sout': ['horizontalstrike'],
     }[context.funcName]!,
     hasBorder: false,
