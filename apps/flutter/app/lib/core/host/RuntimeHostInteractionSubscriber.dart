@@ -79,6 +79,7 @@ class RuntimeHostInteractionSubscriber {
         RuntimeHostInteractionKind.systemLanguageCode,
         RuntimeHostInteractionKind.systemRecognizeText,
         RuntimeHostInteractionKind.systemOperation,
+        RuntimeHostInteractionKind.systemVideoRead,
         RuntimeHostInteractionKind.fileOpen,
         RuntimeHostInteractionKind.fileShare,
         RuntimeHostInteractionKind.audioPlay,
@@ -320,6 +321,9 @@ class RuntimeHostInteractionSubscriber {
         ),
       RuntimeHostInteractionKind.systemOperation => _handleSystemOperation(
         _requirePayload(request.systemOperation, request.kind),
+      ),
+      RuntimeHostInteractionKind.systemVideoRead => _handleSystemVideoRead(
+        _requirePayload(request.systemVideoRead, request.kind),
       ),
       RuntimeHostInteractionKind.fileOpen => _handleFileOpen(
         _requirePayload(request.fileOpen, request.kind),
@@ -578,6 +582,22 @@ class RuntimeHostInteractionSubscriber {
       _requireMethodResponseMap(rawResponse, 'ownerSystemRecognizeText'),
     );
     return _response(systemRecognizeText: response);
+  }
+
+  /// Transfers native compressed video as bytes through the typed owner boundary.
+  static Future<RuntimeHostInteractionResponse> _handleSystemVideoRead(
+    RuntimeHostInteractionSystemVideoReadPayload payload,
+  ) async {
+    final data = await _channel.invokeMethod<Uint8List>(
+      'ownerSystemVideoRead',
+      <String, Object?>{'sessionId': payload.sessionId},
+    );
+    if (data == null) throw StateError('Owner returned no binary video output');
+    return _response(
+      systemVideoRead: RuntimeHostInteractionSystemVideoReadResponse(
+        data: data,
+      ),
+    );
   }
 
   /// Handles a generic system-operation request through the owner MethodChannel.
@@ -921,6 +941,7 @@ class RuntimeHostInteractionSubscriber {
     RuntimeHostInteractionSystemLanguageCodeResponse? systemLanguageCode,
     RuntimeHostInteractionSystemRecognizeTextResponse? systemRecognizeText,
     RuntimeHostInteractionSystemOperationResponse? systemOperation,
+    RuntimeHostInteractionSystemVideoReadResponse? systemVideoRead,
     RuntimeHostInteractionFileOperationResponse? fileOpen,
     RuntimeHostInteractionFileOperationResponse? fileShare,
     RuntimeHostInteractionAudioPlayResponse? audioPlay,
@@ -942,6 +963,7 @@ class RuntimeHostInteractionSubscriber {
       systemLanguageCode: systemLanguageCode,
       systemRecognizeText: systemRecognizeText,
       systemOperation: systemOperation,
+      systemVideoRead: systemVideoRead,
       fileOpen: fileOpen,
       fileShare: fileShare,
       audioPlay: audioPlay,

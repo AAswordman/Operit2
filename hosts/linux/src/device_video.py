@@ -47,7 +47,7 @@ class DeviceVideo:
         }[self.encoder_name]
         memory = {"vah264enc": "VAMemory", "nvh264enc": "CUDAMemory"}[self.encoder_name]
         self.pipeline = Gst.parse_launch(
-            "appsrc name=source is-live=true format=time block=false max-buffers=1 leaky-type=downstream "
+            "appsrc name=source is-live=true format=time block=true max-buffers=1 "
             f"caps=video/x-raw,format=BGRx,width={self.source_width},height={self.source_height},framerate=0/1 "
             f"! {conversion} ! video/x-raw(memory:{memory}),format=NV12,width={self.width},height={self.height} "
             f"! {encoder.format(bitrate=self.bitrate)} name=encoder ! h264parse config-interval=-1 "
@@ -59,6 +59,9 @@ class DeviceVideo:
         self.lock = threading.Condition()
         self.output = deque()
         self.bytes = self.sequence = 0
+        self.paused = True
+        self.pending = 0
+        self.need_key = False
         self.epoch = 1
         self.waiting_key = True
         self.failure = None
@@ -73,7 +76,7 @@ class DeviceVideo:
 
     def description(self):
         """Reports the negotiated codec and native input coordinate space."""
-        return dict(sessionId=self.id, codec="h264", encoder=self.encoder_name, width=self.width, height=self.height,
+        return dict(sessionId=self.id, codec="h264", encoder=self.encoder_name, cursorMode="none", width=self.width, height=self.height,
                     sourceWidth=self.source_width, sourceHeight=self.source_height)
 
     def force_key(self):
@@ -91,7 +94,8 @@ class DeviceVideo:
         data = buffer.extract_dup(0, buffer.get_size())
         key = not buffer.has_flags(Gst.BufferFlags.DELTA_UNIT)
         with self.lock:
-            if len(self.output) >= 60 or self.bytes + len(data) > 8 * 1024 * 1024:
+            self.pending -= 1
+            if len(self.output) >= 3 or self.bytes + len(data) > 8 * 1024 * 1024:
                 self.output.clear(); self.bytes = 0; self.waiting_key = True; self.epoch += 1
                 # Post codec work outside its streaming callback.
                 self.need_key = True
@@ -100,14 +104,13 @@ class DeviceVideo:
             self.waiting_key = False
             self.sequence += 1; self.bytes += len(data)
             self.output.append(dict(data=data, ptsUs=buffer.pts // 1000,
-                                    sequence=self.sequence, keyFrame=key))
+                                    sequence=self.sequence, keyFrame=key, queuedAt=time.monotonic()))
             self.lock.notify_all()
         return Gst.FlowReturn.OK
 
     def capture(self):
         """Reads exact XComposite pixels without PNG/JPEG work and uploads once into GPU conversion."""
         start = time.monotonic_ns()
-        self.need_key = False
         try:
             while not self.stop.is_set():
                 if time.monotonic() - self.last_read > 15:
@@ -118,6 +121,11 @@ class DeviceVideo:
                     raise RuntimeError(f"{error}: {detail}")
                 if self.need_key:
                     self.need_key = False; self.force_key()
+                with self.lock:
+                    if self.paused or len(self.output) + self.pending >= 3:
+                        self.lock.wait(timeout=1)
+                        continue
+                    self.pending += 1
                 before = time.monotonic()
                 if self.surface is not None:
                     image = self.surface.frame()
@@ -150,6 +158,9 @@ class DeviceVideo:
         if feedback["bitrateKbps"] != self.bitrate:
             self.encoder.set_property("bitrate", feedback["bitrateKbps"]); self.bitrate = feedback["bitrateKbps"]
         self.fps = feedback["fps"]
+        with self.lock:
+            self.paused = feedback["paused"]
+            self.lock.notify_all()
         if feedback["requestKeyFrame"]: self.need_key = True
         if feedback["discardPending"]:
             with self.lock:
@@ -159,9 +170,16 @@ class DeviceVideo:
     def next(self):
         """Waits on encoder notifications and drains a complete bounded prediction chain."""
         with self.lock:
-            while not self.output and self.failure is None and not self.stop.is_set(): self.lock.wait()
+            while self.failure is None and not self.stop.is_set():
+                if self.output:
+                    if time.monotonic() - self.output[0]["queuedAt"] <= 0.2: break
+                    self.output.clear(); self.bytes = 0; self.waiting_key = True; self.need_key = True; self.epoch += 1
+                    self.lock.notify_all()
+                self.lock.wait()
             if self.failure is not None: raise RuntimeError(self.failure)
-            packets = list(self.output); self.output.clear(); self.bytes = 0
+            packets = [self.output.popleft()] if self.output else []
+            self.bytes -= sum(len(packet["data"]) for packet in packets)
+            self.lock.notify_all()
             return dict(packets=packets, sourceWidth=self.source_width, sourceHeight=self.source_height,
                         epoch=self.epoch, thermalStatus=0)
 

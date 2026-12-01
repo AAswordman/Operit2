@@ -15,7 +15,7 @@ use crate::FlutterHostAdapters::FlutterWebVisitBridge;
 use crate::FlutterOwnerCapabilities::{
     ownerBluetooth, ownerDeviceInfo, ownerFileOpen, ownerFileShare, ownerGetSystemSetting, ownerLocation,
     ownerModifySystemSetting, ownerNotifications, ownerRecognizeText, ownerScreenshot,
-    ownerSendNotification, ownerSystemOperation, FlutterSystemBindings,
+    ownerSendNotification, ownerSystemOperation, ownerSystemVideoRead, FlutterSystemBindings,
     FlutterLocalInferenceHost, FlutterSystemOperationBridge, FlutterTtsSynthesisHost,
 };
 
@@ -76,9 +76,7 @@ pub(crate) fn create_host_context(startup: &BridgeStartup) -> Result<HostManager
         start_video: Arc::new(|session_id, sink| {
             std::thread::Builder::new().name("android-video-output".into()).spawn(move || {
                 loop {
-                    let result = ownerSystemOperation("ui_automation", serde_json::json!({
-                        "operation":"next_surface_video", "parameters":{"session_id":session_id}
-                    })).and_then(operit_host_api::UiAutomation::decode_video_batch);
+                    let result = ownerSystemVideoRead(&session_id);
                     let failed = result.is_err();
                     if !sink(result) || failed { break; }
                 }

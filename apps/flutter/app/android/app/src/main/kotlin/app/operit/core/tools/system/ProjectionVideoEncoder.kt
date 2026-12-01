@@ -11,10 +11,10 @@ import android.os.Handler
 import android.os.HandlerThread
 import android.os.PowerManager
 import android.os.SystemClock
-import android.util.Base64
 import android.view.Surface
-import org.json.JSONArray
 import org.json.JSONObject
+import java.nio.ByteBuffer
+import java.nio.ByteOrder
 import java.util.ArrayDeque
 import java.util.UUID
 
@@ -31,7 +31,8 @@ internal class ProjectionVideoEncoder(
     private val thread = HandlerThread("OperitHardwareVideo").apply { start() }
     private val codecLock = Any()
     private val lock = Object()
-    private val packets = ArrayDeque<JSONObject>()
+    private data class Packet(val data: ByteArray, val pts: Long, val sequence: Long, val key: Boolean, val queuedAt: Long = SystemClock.uptimeMillis())
+    private val packets = ArrayDeque<Packet>()
     private val width = minOf(bounds.width(), config.getInt("maxWidth")) and -2
     private val height = maxOf(2, (bounds.height().toLong() * width / bounds.width()).toInt() and -2)
     private var fps = config.getInt("fps")
@@ -41,6 +42,8 @@ internal class ProjectionVideoEncoder(
     private var sequence = 0L
     private var epoch = 1L
     private var queuedBytes = 0
+    private var paused = true
+    private var pending = 0
     private var waitingForKey = true
     private var parameters = ByteArray(0)
     private var originPts: Long? = null
@@ -83,8 +86,9 @@ internal class ProjectionVideoEncoder(
                             val bytes = ByteArray(info.size); buffer.get(bytes)
                             synchronized(lock) {
                                 if (info.flags and MediaCodec.BUFFER_FLAG_CODEC_CONFIG != 0) { parameters = bytes; return@synchronized }
+                                pending--
                                 val key = info.flags and MediaCodec.BUFFER_FLAG_KEY_FRAME != 0
-                                if (packets.size >= 60 || queuedBytes + bytes.size > 8 * 1024 * 1024) {
+                                if (packets.size >= 3 || queuedBytes + bytes.size > 8 * 1024 * 1024) {
                                     packets.clear(); queuedBytes = 0; waitingForKey = true; epoch++
                                     requestKeyFrame()
                                 }
@@ -92,8 +96,7 @@ internal class ProjectionVideoEncoder(
                                 waitingForKey = false
                                 val data = if (key) parameters + bytes else bytes
                                 if (originPts == null) originPts = info.presentationTimeUs
-                                packets.add(JSONObject().put("dataBase64", Base64.encodeToString(data, Base64.NO_WRAP))
-                                    .put("ptsUs", info.presentationTimeUs - originPts!!).put("sequence", ++sequence).put("keyFrame", key))
+                                packets.add(Packet(data, info.presentationTimeUs - originPts!!, ++sequence, key))
                                 queuedBytes += data.size; lock.notifyAll()
                             }
                         } finally { codec.releaseOutputBuffer(index, false) }
@@ -117,7 +120,12 @@ internal class ProjectionVideoEncoder(
             }, Handler(thread.looper))
             codec.configure(format, null, null, MediaCodec.CONFIGURE_FLAG_ENCODE)
             input = codec.createInputSurface()
-            gpu.attach(input, width, height, bounds, fps)
+            gpu.attach(input, width, height, bounds, fps) {
+                synchronized(lock) {
+                    if (paused || packets.size + pending >= 3) false
+                    else { pending++; true }
+                }
+            }
             synchronized(codecLock) {
                 codec.start()
                 codecRunning = true
@@ -140,7 +148,7 @@ internal class ProjectionVideoEncoder(
     }
 
     /** Reports the negotiated native codec and source coordinate space. */
-    fun description(): JSONObject = JSONObject().put("sessionId", id).put("codec", "h264").put("encoder", codec.name)
+    fun description(): JSONObject = JSONObject().put("sessionId", id).put("codec", "h264").put("encoder", codec.name).put("cursorMode", "embedded")
         .put("width", width).put("height", height).put("sourceWidth", bounds.width()).put("sourceHeight", bounds.height())
 
     /** Requests an IDR frame through the running hardware codec. */
@@ -149,6 +157,7 @@ internal class ProjectionVideoEncoder(
     /** Applies independent frame pacing, bitrate and key-frame feedback. */
     fun update(feedback: JSONObject) {
         check(!closed) { "Video session has ended" }; lastRead = SystemClock.uptimeMillis()
+        synchronized(lock) { paused = feedback.getBoolean("paused") }
         val rate = feedback.getInt("fps"); val budget = feedback.getInt("bitrateKbps")
         // GPU submission may need output buffers to drain, so never wait for it under codecLock.
         gpu.setFrameRate(rate)
@@ -164,9 +173,10 @@ internal class ProjectionVideoEncoder(
         }
     }
 
-    /** Sleeps on encoder notifications without holding provider or feedback locks. */
-    fun next(): JSONObject = synchronized(lock) {
-            // Local idle heartbeat stays inside the owner capability's request deadline.
+    /** Moves one binary access unit out of the codec lock before owner-bridge serialization. */
+    fun next(): ByteArray {
+        var expired = false
+        val (packet, batchEpoch) = synchronized(lock) {
             val deadline = SystemClock.uptimeMillis() + 30_000
             while (packets.isEmpty() && failure == null && !closed) {
                 val remaining = deadline - SystemClock.uptimeMillis()
@@ -175,10 +185,24 @@ internal class ProjectionVideoEncoder(
             }
             check(!closed) { "Video session has ended" }
             failure?.let { error(it) }
-            val batch = JSONArray(); while (packets.isNotEmpty()) batch.put(packets.removeFirst())
-            queuedBytes = 0
-            JSONObject().put("packets", batch).put("sourceWidth", bounds.width()).put("sourceHeight", bounds.height())
-                .put("epoch", epoch).put("thermalStatus", power.currentThermalStatus)
+            if (packets.isNotEmpty() && SystemClock.uptimeMillis() - packets.first().queuedAt > 200) {
+                packets.clear(); queuedBytes = 0; epoch++; waitingForKey = true; expired = true
+            }
+            val packet = packets.pollFirst()
+            if (packet != null) queuedBytes -= packet.data.size
+            Pair(packet, epoch)
+        }
+        if (expired) synchronized(codecLock) { if (!closed) requestKeyFrame() }
+        val payloadSize = 24 + if (packet == null) 0 else 24 + packet.data.size
+        return ByteBuffer.allocate(12 + payloadSize).order(ByteOrder.LITTLE_ENDIAN).apply {
+            put(byteArrayOf(0x4f, 0x44, 0x56, 0x32)); putInt(1); putInt(payloadSize)
+            putInt(bounds.width()); putInt(bounds.height()); putLong(batchEpoch)
+            putInt(power.currentThermalStatus); putInt(if (packet == null) 0 else 1)
+            if (packet != null) {
+                putLong(packet.sequence); putLong(packet.pts)
+                putInt(if (packet.key) 1 else 0); putInt(packet.data.size); put(packet.data)
+            }
+        }.array()
     }
 
     /** Detaches GPU output before releasing codec surfaces and callback ownership. */

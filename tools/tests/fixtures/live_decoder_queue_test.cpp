@@ -1,11 +1,16 @@
 #include "../../../apps/flutter/thirdparty/fvp/lib/src/live_decoder.h"
 #include "../../../apps/flutter/thirdparty/fvp/lib/src/live_annex_b.h"
 #include <cassert>
+#include <atomic>
 #include <chrono>
 #include <condition_variable>
 #include <mutex>
+#include <thread>
 
 namespace {
+std::atomic<int> notifications{0};
+/// Models the nonblocking native listener without reentering the session mutex.
+void progress() { ++notifications; }
 struct QueueState {
     std::mutex mutex;
     std::condition_variable ready;
@@ -61,31 +66,37 @@ int main() {
     assert(FvpLivePush(handle, bytes, 4, 1000000, false) == 1);
     assert(FvpLivePush(handle, bytes, 4, 1000000, true) == 0);
     wait(state, 1);
-    assert(FvpLivePush(handle, bytes, 4, 1010000, false) == 0);
-    wait(state, 2);
-    assert(FvpLiveQueued(handle) == 10);
-    // Even when the worker drains input, unresolved hardware output stays bounded.
-    assert(FvpLivePush(handle, bytes, 4, 1040000, false) == 1);
+    // Normal 30/15/8 FPS intervals and source-clock gaps do not imply local congestion.
+    int decoded = 1;
+    for (auto pts : {1033333LL, 1100000LL, 1225000LL, 9000000LL}) {
+        assert(FvpLivePush(handle, bytes, 4, pts, false) == 0);
+        wait(state, ++decoded);
+        assert(!FvpLiveNeedsKey(handle));
+    }
+    // An unresolved prediction chain remains bounded even when input is consumed.
+    for (int index = 0; index < 3; ++index) {
+        assert(FvpLivePush(handle, bytes, 4, 10000000 + index, false) == 0);
+        wait(state, ++decoded);
+    }
+    assert(FvpLivePush(handle, bytes, 4, 11000000, false) == 1);
     assert(FvpLiveNeedsKey(handle));
-    assert(FvpLivePush(handle, bytes, 4, 1050000, false) == 1);
-    assert(FvpLivePush(handle, bytes, 4, 1060000, true) == 0);
-    wait(state, 3);
-    { std::lock_guard lock(state.mutex); assert(state.resets >= 1); state.reportOutput = true; }
-    assert(FvpLivePush(handle, bytes, 4, 1070000, false) == 0);
-    wait(state, 4);
+    assert(FvpLiveMetric(handle, 1) == 1);
+    assert(FvpLiveMetric(handle, 2) == 8);
+    { std::lock_guard lock(state.mutex); state.reportOutput = true; }
+    assert(FvpLivePush(handle, bytes, 4, 12000000, true) == 0);
+    wait(state, ++decoded);
     assert(FvpLiveQueued(handle) == 0);
-    // A static desktop can leave long timestamp gaps without creating a false backlog.
-    assert(FvpLivePush(handle, bytes, 4, 3000000, false) == 0);
-    wait(state, 5);
+    assert(FvpLivePush(handle, bytes, 4, 30000000, false) == 0);
+    wait(state, ++decoded);
     fvp::live::suspend(handle);
     assert(fvp::live::exists(handle) && FvpLiveNeedsKey(handle));
     assert(FvpLivePush(handle, bytes, 4, 4000000, true) == 1);
-    assert(FvpLiveRetired(handle) == 9);
+    assert(FvpLiveRetired(handle) == 13);
     assert(fvp::live::attach(handle, std::make_unique<TestDecoder>(handle, state)));
     auto owned = FvpLiveAllocate(4);
     for (int index = 0; index < 4; ++index) owned[index] = bytes[index];
     assert(FvpLivePushOwned(handle, owned, 4, 4000000, true) == 0);
-    wait(state, 6);
+    wait(state, ++decoded);
     FvpLiveClose(handle);
     assert(state.destroyed == 2);
     assert(!fvp::live::exists(handle));
@@ -98,4 +109,26 @@ int main() {
     assert(FvpLiveQueued(8) == -1);
     FvpLiveClose(8);
     assert(failure.destroyed == 1);
+    QueueState aged;
+    assert(FvpLiveCreate(9));
+    assert(fvp::live::attach(9, std::make_unique<TestDecoder>(9, aged)));
+    FvpLiveObserve(9, progress);
+    assert(notifications == 1);
+    FvpLiveAcknowledge(9);
+    assert(FvpLivePush(9, bytes, 4, 0, true) == 0);
+    wait(aged, 1);
+    // Wait until the worker publishes retirement, which follows decode completion.
+    while (FvpLiveRetired(9) != 1) std::this_thread::yield();
+    assert(notifications == 2);
+    std::this_thread::sleep_for(std::chrono::milliseconds(280));
+    assert(FvpLiveQueued(9) >= 250);
+    assert(FvpLivePush(9, bytes, 4, 1, false) == 1);
+    assert(FvpLiveNeedsKey(9) && FvpLiveMetric(9, 1) == 1);
+    assert(notifications == 2); // Further progress is coalesced until acknowledgement.
+    FvpLiveAcknowledge(9);
+    fvp::live::presented(9, 0, false);
+    assert(notifications == 3 && FvpLiveMetric(9, 5) == 1);
+    FvpLiveObserve(9, nullptr);
+    FvpLiveClose(9);
+    assert(notifications == 3 && aged.destroyed == 1);
 }

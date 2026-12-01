@@ -20,14 +20,14 @@ This is not an end-to-end zero-copy path. Link still delivers compressed bytes
 to Dart, Dart copies them once into plugin-owned memory, and platform codec
 input buffers can require another compressed-data copy. Raw pixels never pass
 through Dart. Local desktop helper IPC continues to use
-[ODV1 binary framing](device-video-helper-ipc.md).
+[ODV2 binary framing](device-video-helper-ipc.md).
 
 ## Platform ownership
 
 | Receiver | Direct decode and presentation |
 | --- | --- |
-| Windows | Microsoft H.264 Media Foundation decoder with the Flutter adapter's D3D11 device manager; require DXGI output samples. Retain only the latest decoded sample, then convert NV12 directly into the shared BGRA Flutter texture when the raster thread requests a frame. Live rendering does not use MDK or the ordinary texture's extra `CopyResource`. |
-| Android | Select an explicitly hardware-accelerated AVC component with MediaCodecList metadata, then use NDK MediaCodec directly with the Flutter Surface. Release output immediately; no GL renderer or MDK decoder. Hardware metadata selection requires Android API 29+. |
+| Windows | Microsoft H.264 Media Foundation decoder with the Flutter adapter's D3D11 device manager; require DXGI output samples. Convert NV12 on the decoder worker into three fixed BGRA slots. A lock-free single-producer/single-consumer exchange retains the latest completed slot. The raster callback queues one GPU copy into the stable shared Flutter texture only when a new frame exists; it performs no codec work, color conversion or application mutex acquisition. |
+| Android | Select an explicitly hardware-accelerated AVC component with MediaCodecList metadata, then use NDK MediaCodec directly with the Flutter Surface. Drain up to 16 available outputs, release older outputs without rendering and submit only the newest to Surface; no GL renderer or MDK decoder. Hardware metadata selection requires Android API 29+. |
 | macOS/iOS | Hardware-required VideoToolbox decompression; FlutterTexture retains the newest NV12 IOSurface CVPixelBuffer directly. No intermediate BGRA pixel buffer or Metal blit. The public hardware-required specification key requires iOS 17+; older iOS live receivers fail explicitly. |
 | Linux/embedded Linux | libavcodec receives complete AVPackets directly, with a required VAAPI hardware context. GPU surfaces retain their AVFrame until MDK's renderer releases them; MDK is used only for GPU surface import/rendering. No AVFormatContext, demuxer or playback clock. |
 | OpenHarmony | Hardware-category native AVC decoder, low latency enabled, output rendered directly into the native Surface. |
@@ -57,8 +57,8 @@ decoding or discarded with its prediction chain; it does not claim that the
 picture has appeared on the physical display. Surface suspension must retire
 discarded input too, otherwise the sender's outstanding window would stall.
 
-Pending work is bounded by eight unresolved access units, a 32 ms source-PTS
-span, and 8 MiB of queued compressed payloads. Output completion retires
+Pending work is bounded by eight unresolved access units, 250 ms of actual local
+waiting age measured by a monotonic clock, and 8 MiB of queued compressed payloads. Output completion retires
 outstanding timestamps, so an idle desktop's timestamp gap does not create a
 false backlog. Decoder-side asynchronous output is included in the outstanding
 frame limit, rather than counting only packets waiting in the worker queue.
@@ -77,16 +77,76 @@ the texture and disposing its rendering handle.
 
 ## Sender and budget changes
 
+The Windows encoder worker pulls frames directly from the capture pool at its
+admission cadence, draining at most the pool's three slots to select the newest.
+FrameArrived only signals the worker event; it never acquires a frame or stores a
+shared latest-frame object. There is no capture-frame application mutex. Encoder output and pipe writing retain their independent synchronization.
+
+Windows presentation retains the protected D3D11 immediate context: decoder
+conversion and raster copies enter the same ordered GPU command stream. Slot
+ownership is exchanged atomically, and only the raster thread writes the shared
+Flutter output texture. A slot is returned to the producer after its prior copy
+has been queued. The three private slots bound memory and permit overwriting
+unconsumed decoded frames without dropping compressed prediction dependencies.
+Flush remains necessary for cross-device shared-texture visibility, but only
+runs when a new frame is copied rather than on every unrelated UI redraw.
+
 Windows drains all available asynchronous encoder events before pacing another
 capture frame. Previously a loop handled one event and slept for 1 ms, adding
 delay when input/output events accumulated. Capture deadlines now advance on
 the existing timeline rather than always adding one full interval to the late
-current time. The 1 ms idle polling itself still exists.
+current time. A per-session high-resolution waitable timer bounds the polling wait to 2 ms with
+pending encoder input and 4 ms while idle; frame arrival signals can wake it earlier.
+Ordinary sleep_for was measured to wait about 15 ms despite a 2/4 ms request.
+See [self-capture measurements](device-video-self-capture-measurement-2026-12-01.md)
+for actual frame rates, controlled before/after results and remaining capture limits.
 
 The service accepts FPS budgets through 120, Windows advertises a 120 FPS
 capture budget, and the viewer's controls expose 120 FPS and up to 50 Mbps.
 These are configurable upper bounds, not a claim that the monitor, encoder,
 receiver and network sustain them. Existing default quality settings remain.
+
+### Adaptive encoder bitrate
+
+The source session now treats the viewer's `bitrateKbps` as a ceiling. A small
+single-viewer policy follows the rules in
+[RustDesk 1.5.3 video_qos.rs](https://github.com/rustdesk/rustdesk/blob/1.5.3/src/server/video_qos.rs):
+two consecutive excess-delay samples confirm a bitrate reduction, adjustments
+have a three-second cooldown, and severity selects a 5–50 percent reduction.
+Recovery requires a moving screen (>2 admitted frames in the preceding second)
+and low excess delay, increases by 5/10/15 percent capped at 150 kbps per
+adjustment, and stops at the user's ceiling. The lower bound is the existing
+256 kbps Host contract. FPS and geometry retain their existing explicit budgets
+and thermal controls.
+
+One admitted video sequence per second acts as a probe. Its cumulative native
+retirement reply measures source admission through reliable Link delivery,
+receiver input consumption/discard, and reverse feedback. It includes application
+and decoder scheduling: it is neither a pure network RTT nor display latency.
+All timestamps use the source Host monotonic clock, so device clocks need no
+synchronization. A 20-reply baseline window follows RustDesk's rule for aging
+old minima without learning a steadily rising queue as the normal path delay.
+Duplicate acknowledgements never create fresh samples. With a probe outstanding,
+the second one-second tick beyond two seconds can reduce bitrate; a late reply
+for an already braked probe does not reduce it again or age the baseline. An
+idle screen with no outstanding probe does not trigger timeout reductions.
+
+The policy uses the existing `VideoWindow` lock and existing reverse feedback;
+it adds no timer, transport, per-frame Host call or platform branch. Native
+`update_surface_video` receives the adaptive target rather than the user cap.
+Receiver credits now use the settled delivery baseline plus 80 ms at the selected
+FPS, clamped to 2–32 packets; the 4 MiB byte credit and prediction recovery remain.
+The reliable transport's existing in-flight bytes still have to drain after a
+rate reduction. Encoder targets are not strict on-wire bandwidth limits.
+
+For comparison, the reviewed
+[Sunshine RTSP setup](https://github.com/LizardByte/Sunshine/blob/738edb646494753fed1a4e4155389ae8e6e11fba/src/rtsp.cpp#L1219)
+adjusts the negotiated fixed bitrate for FEC/audio/overhead. Its legacy
+[loss-statistics handler](https://github.com/LizardByte/Sunshine/blob/738edb646494753fed1a4e4155389ae8e6e11fba/src/stream.cpp#L1205)
+logs the report, while
+[Moonlight's control stream](https://github.com/moonlight-stream/moonlight-common-c/blob/ff760406382ab819c1d371e954ac6a3de4f9984a/src/ControlStream.c#L1621)
+sends FEC status and reliable RTT pings. These paths do not provide an encoder
+ABR controller that can simply be plugged into the existing reliable Link.
 
 ## Verification boundaries
 
@@ -96,6 +156,17 @@ recreation and destruction before close returns. Flutter controller tests cover
 epoch resets and key-frame feedback without replacing the presentation owner.
 Native syntax checks exercise Windows, Android and OpenHarmony SDK headers.
 These checks do not establish hardware output correctness or timing.
+
+The Windows latest-frame exchange regression verifies coalescing and untorn
+slot ownership across 200,000 concurrent publications. A standalone Windows
+capture-helper smoke produced 20 H.264 packets using NVIDIA hardware encoding
+after removing the FrameArrived callback. This validates direct capture-pool
+polling, not full-application presentation or desktop responsiveness.
+
+Deterministic bitrate-policy tests cover high baseline latency, isolated jitter,
+confirmed congestion, cooldown, bounded recovery, manual ceilings, idle screens,
+duplicate progress, stalled/late feedback and baseline aging. They do not measure
+convergence on real Wi-Fi/cellular links or prove hardware encoder response.
 
 No full application build, live 1440p120 session, measured glass-to-glass latency,
 Apple runtime test or Linux VAAPI runtime test is included in this change.

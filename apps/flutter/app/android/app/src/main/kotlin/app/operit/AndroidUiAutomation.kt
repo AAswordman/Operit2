@@ -113,6 +113,12 @@ internal class AndroidUiAutomation(
         }
     }
 
+    /** Reads binary output while allowing close and feedback to acquire the owner lock. */
+    fun nextVideo(id: String): ByteArray {
+        val owners = synchronized(videoLock) { Pair(displayVideo, videoProjection) }
+        return owners.first?.next(id) ?: checkNotNull(owners.second) { "Video session has ended" }.nextVideo(id)
+    }
+
     /** Reads the full streamed response and preserves native provider failures. */
     fun execute(request: JSONObject): JSONObject {
         if (request.getString("operation") == "list_displays") {
@@ -126,11 +132,6 @@ internal class AndroidUiAutomation(
                     .put("isPrimary", true))
             }
             return JSONObject().put("displays", displays)
-        }
-        if (request.getString("operation") == "next_surface_video") {
-            val id = request.getJSONObject("parameters").getString("session_id")
-            val owners = synchronized(videoLock) { Pair(displayVideo, videoProjection) }
-            return owners.first?.next(id) ?: checkNotNull(owners.second) { "Video session has ended" }.nextVideo(id)
         }
         if (request.getString("operation") in setOf("open_surface_video", "update_surface_video", "close_surface_video")) {
             return executeVideo(request)

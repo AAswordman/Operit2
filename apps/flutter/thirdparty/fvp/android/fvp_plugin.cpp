@@ -118,17 +118,28 @@ Java_com_mediadevkit_fvp_FvpPlugin_nativeSetSurface(JNIEnv *env, jobject thiz, j
 extern "C" JNIEXPORT jboolean JNICALL
 Java_com_mediadevkit_fvp_FvpPlugin_nativeSetLiveSurface(JNIEnv* env, jclass, jlong handle,
         jlong texture, jobject surface, jint width, jint height, jstring component) {
-    if (!surface || !component || !fvp::live::exists(handle)) return false;
+    if (!fvp::live::exists(handle)) return false;
+    if (!surface || !component) { fvp::live::failed(handle); return false; }
     if (livePlayers.find(texture) != livePlayers.end()) return true;
     auto window = ANativeWindow_fromSurface(env, surface);
-    if (!window) return false;
+    if (!window) { fvp::live::failed(handle); return false; }
     const auto name = env->GetStringUTFChars(component, nullptr);
-    if (!name) { ANativeWindow_release(window); return false; }
+    if (!name) { ANativeWindow_release(window); fvp::live::failed(handle); return false; }
     auto decoder = make_unique<fvp::live::CodecDecoder>(handle, name, window, width, height);
     env->ReleaseStringUTFChars(component, name);
-    if (!fvp::live::attach(handle, std::move(decoder))) return false;
+    if (!fvp::live::attach(handle, std::move(decoder))) {
+        fvp::live::failed(handle);
+        return false;
+    }
     livePlayers[texture] = handle;
     return true;
+}
+
+/// Releases live receiver ownership even after Surface cleanup removed its texture mapping.
+extern "C" JNIEXPORT void JNICALL
+Java_com_mediadevkit_fvp_FvpPlugin_nativeCloseLive(JNIEnv*, jclass, jlong handle, jlong texture) {
+    fvp::live::detach(handle);
+    livePlayers.erase(texture);
 }
 
 /// Identifies direct-frame sessions before Android creates the output Surface.
