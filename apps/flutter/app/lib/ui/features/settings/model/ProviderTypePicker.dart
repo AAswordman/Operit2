@@ -2,6 +2,7 @@
 
 import 'package:flutter/material.dart';
 
+import '../../../../core/proxy/generated/CoreProxyClients.g.dart';
 import '../../../../core/proxy/generated/CoreProxyModels.g.dart' as core_proxy;
 import '../../../../l10n/generated/app_localizations.dart';
 import 'ProviderLogo.dart';
@@ -22,12 +23,16 @@ class ProviderTypePicker extends StatefulWidget {
     required this.configuredProviderTypeIds,
     required this.selectedProviderTypeId,
     required this.onSelected,
+    this.clients,
   });
 
   final List<core_proxy.ProviderCatalogEntry> entries;
   final Set<String> configuredProviderTypeIds;
   final String? selectedProviderTypeId;
   final ValueChanged<core_proxy.ProviderCatalogEntry> onSelected;
+
+  /// Reads the logos of the plugin packages the entries come from.
+  final GeneratedCoreProxyClients? clients;
 
   @override
   State<ProviderTypePicker> createState() => _ProviderTypePickerState();
@@ -177,6 +182,7 @@ class _ProviderTypePickerState extends State<ProviderTypePicker> {
                                     configured: widget.configuredProviderTypeIds
                                         .contains(entry.providerTypeId),
                                     onTap: () => widget.onSelected(entry),
+                                    clients: widget.clients,
                                   ),
                                 ),
                             ],
@@ -211,18 +217,36 @@ class _ProviderTile extends StatelessWidget {
     required this.selected,
     required this.configured,
     required this.onTap,
+    this.clients,
   });
 
   final core_proxy.ProviderCatalogEntry entry;
   final bool selected;
   final bool configured;
   final VoidCallback onTap;
+  final GeneratedCoreProxyClients? clients;
 
   @override
   Widget build(BuildContext context) {
     final l10n = AppLocalizations.of(context)!;
     final colorScheme = Theme.of(context).colorScheme;
     final name = providerCatalogDisplayName(context, entry);
+    final packageName = entry.pluginPackageName;
+    final logo = packageName != null
+        ? ProviderLogo(
+            providerTypeId: entry.providerTypeId,
+            fallbackName: name,
+            size: 22,
+            showBackdrop: false,
+            clients: clients,
+            pluginPackageName: packageName,
+          )
+        : ProviderBrandLogo(
+            asset: entry.logoAsset,
+            colored: entry.logoColored,
+            name: name,
+            size: 22,
+          );
     final radius = BorderRadius.circular(10);
     return Tooltip(
       message: configured
@@ -242,12 +266,7 @@ class _ProviderTile extends StatelessWidget {
               padding: const EdgeInsets.symmetric(horizontal: 10),
               child: Row(
                 children: <Widget>[
-                  ProviderBrandLogo(
-                    asset: entry.logoAsset,
-                    colored: entry.logoColored,
-                    name: name,
-                    size: 22,
-                  ),
+                  logo,
                   const SizedBox(width: 10),
                   Flexible(
                     child: Text(
