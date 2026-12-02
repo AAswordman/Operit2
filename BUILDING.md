@@ -33,6 +33,7 @@ Windows desktop CLI builds:
 Visual Studio 2022 C++ build tools
 MSVC x64 and ARM64 components
 LLVM clang at C:\Program Files\LLVM\bin\clang.exe
+CMake, Ninja, NASM and libclang (the `tls-profiles` host feature, see below)
 ```
 
 The GNU toolchain is not a supported alternative; see
@@ -42,10 +43,31 @@ Linux desktop App builds:
 
 ```text
 CMake, Ninja, pkg-config, clang, and GTK development headers
+NASM and libclang (the `tls-profiles` host feature, see below)
 GStreamer development headers exposing gstreamer-1.0, gstreamer-app-1.0, and
 gstreamer-audio-1.0 through pkg-config
 WebKitGTK 4.1 development headers exposing pkg-config package webkit2gtk-4.1
 ```
+
+### TLS profiles for packages (`tls-profiles`)
+
+Desktop hosts (Windows, Linux, macOS) build `operit-host-native-http` with its
+`tls-profiles` feature, which lets a package that declares `network.tls_profiles` in its
+manifest present another program's TLS client (`RequestBuilder.tlsProfile`). The client is
+BoringSSL, built from source by `boring-sys`, so the build needs:
+
+```text
+CMake and Ninja (BoringSSL's build)
+NASM on x86_64 (Windows and Linux; BoringSSL's assembly)
+libclang (bindgen; set LIBCLANG_PATH at the directory holding libclang.dll or libclang.so)
+```
+
+Android, iOS and OpenHarmony hosts are built without the feature and answer "This host
+does not present TLS profiles" to such requests; the Windows desktop CLI, the Flutter
+desktop bridge (`apps/flutter/native/operit-flutter-bridge/Cargo.toml`, desktop targets
+only) and `hosts/{windows,linux,apple}` enable it. Without the toolchain pieces above,
+build only the targets that need them: `cargo check -p operit-host-native-http` without
+`--features tls-profiles` never builds BoringSSL.
 
 Flutter app builds:
 
