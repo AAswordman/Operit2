@@ -78,22 +78,6 @@ pub struct RuntimeBundledExternalSkillAsset {
     pub bytes: &'static [u8],
 }
 
-/// Operation supported by the structured file edit interface.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub enum RuntimeStructuredEditAction {
-    REPLACE,
-    DELETE,
-}
-
-/// One structured file edit operation.
-#[derive(Clone, Debug, PartialEq, Eq)]
-#[allow(non_snake_case)]
-pub struct RuntimeStructuredEditOperation {
-    pub action: RuntimeStructuredEditAction,
-    pub oldContent: String,
-    pub newContent: String,
-}
-
 /// Chat runtime slot selected by chat management tools.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum RuntimeChatSlot {
@@ -635,17 +619,6 @@ pub trait ToolRuntimeSupport: Send + Sync {
         request: RuntimeChatCallRequest,
     ) -> ToolRuntimeSupportFuture<'a, Result<String, String>>;
 
-    /// Applies structured edits to file content.
-    #[allow(non_snake_case)]
-    fn processFileBindingOperations(
-        &self,
-        originalContent: &str,
-        operations: &[RuntimeStructuredEditOperation],
-    ) -> (String, String);
-
-    /// Generates a unified diff for file apply results.
-    #[allow(non_snake_case)]
-    fn generateUnifiedDiff(&self, oldContent: &str, newContent: &str) -> String;
 }
 
 /// Carries all runtime-specific dependencies required by one tool runtime.

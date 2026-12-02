@@ -661,9 +661,6 @@ impl ToolRuntimeSupport for TestPackageRuntimeSupport {
     fn requestPluginChatCancellation(&self, owner: &str, chatId: &str) -> Result<operit_plugin_sdk::js_sdk::chat::ChatCancelResult, String> { panic!("Unexpected runtime service: requestPluginChatCancellation") }
     fn sendChatMessage<'a>(&'a self, request: RuntimeChatSendRequest) -> ToolRuntimeSupportFuture<'a, Result<operit_plugin_sdk::js_sdk::results::MessageSendResultData, String>> { panic!("Unexpected runtime service: sendChatMessage") }
     fn callChatModel<'a>(&'a self, request: RuntimeChatCallRequest) -> ToolRuntimeSupportFuture<'a, Result<String, String>> { panic!("Unexpected runtime service: callChatModel") }
-    fn processFileBindingOperations(&self, originalContent: &str, operations: &[RuntimeStructuredEditOperation]) -> (String, String) { panic!("Unexpected runtime service: processFileBindingOperations") }
-    /// Omits UI diff rendering while file tools perform real configuration writes.
-    fn generateUnifiedDiff(&self, oldContent: &str, newContent: &str) -> String { String::new() }
 }
 
 struct LanguageHost;

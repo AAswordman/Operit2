@@ -2480,14 +2480,6 @@ mod tests {
         &'a self,
         request: RuntimeChatCallRequest,
     ) -> ToolRuntimeSupportFuture<'a, Result<String, String>> { panic!("Unexpected runtime service: callChatModel") }
-        /// Rejects unexpected application service access in execution pipeline tests.
-    fn processFileBindingOperations(
-        &self,
-        originalContent: &str,
-        operations: &[RuntimeStructuredEditOperation],
-    ) -> (String, String) { panic!("Unexpected runtime service: processFileBindingOperations") }
-        /// Rejects unexpected application service access in execution pipeline tests.
-    fn generateUnifiedDiff(&self, oldContent: &str, newContent: &str) -> String { panic!("Unexpected runtime service: generateUnifiedDiff") }
     }
 
     /// Bounds verification through the configured platform timer instead of a Tokio-specific deadline.

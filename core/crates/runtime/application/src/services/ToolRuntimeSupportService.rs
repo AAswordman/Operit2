@@ -12,9 +12,6 @@ use operit_model::ToolPrompt::{SystemToolPromptCategory, ToolParameterSchema, To
 use operit_plugin_sdk::js_sdk::{results::TtsSpeakResultData, tts::TtsSpeakRequest};
 use operit_providers::chat::config::FunctionalPrompts::FunctionalPrompts;
 use operit_providers::chat::config::SystemToolPrompts as ProviderToolPrompts;
-use operit_providers::chat::enhance::FileBindingService::{
-    FileBindingService, StructuredEditAction, StructuredEditOperation,
-};
 use operit_providers::chat::llmprovider::AIService::{ensure_response_completed, SendMessageRequest};
 use operit_providers::chat::llmprovider::ThinkingDialect::RequestThinking;
 use operit_providers::chat::EnhancedAIService::EnhancedAIService;
@@ -24,7 +21,7 @@ use operit_tools::runtime_support::{
     RuntimeBundledExternalSkillAsset,
     RuntimeChatCallRequest, RuntimeChatSendRequest,
     RuntimeChatSlot, RuntimeCoreNodeRouteState, RuntimePluginAsset,
-    RuntimeStructuredEditAction, RuntimeStructuredEditOperation, ToolRuntimeSupport,
+    ToolRuntimeSupport,
     ToolRuntimeSupportFuture,
 };
 use operit_tools::tools::packTool::RuntimePackageManager::RuntimePackageManager;
@@ -1208,27 +1205,6 @@ impl ToolRuntimeSupport for RuntimeToolSupport {
         })
     }
 
-    /// Applies structured edits to file content.
-    #[allow(non_snake_case)]
-    fn processFileBindingOperations(
-        &self,
-        originalContent: &str,
-        operations: &[RuntimeStructuredEditOperation],
-    ) -> (String, String) {
-        FileBindingService.processFileBindingOperations(
-            originalContent,
-            &operations
-                .iter()
-                .map(runtimeEditOperationToProvider)
-                .collect::<Vec<_>>(),
-        )
-    }
-
-    /// Generates a unified diff for file apply results.
-    #[allow(non_snake_case)]
-    fn generateUnifiedDiff(&self, oldContent: &str, newContent: &str) -> String {
-        FileBindingService.generateUnifiedDiff(oldContent, newContent)
-    }
 }
 
 /// Finalizes only the originating native records and always attempts the canonical lease release.
@@ -1488,20 +1464,6 @@ fn runtimeChatSlotToRuntimeSlot(slot: RuntimeChatSlot) -> ChatRuntimeSlot {
     match slot {
         RuntimeChatSlot::MAIN => ChatRuntimeSlot::MAIN,
         RuntimeChatSlot::FLOATING => ChatRuntimeSlot::FLOATING,
-    }
-}
-
-/// Converts tool crate edit operations into provider edit operations.
-fn runtimeEditOperationToProvider(
-    operation: &RuntimeStructuredEditOperation,
-) -> StructuredEditOperation {
-    StructuredEditOperation {
-        action: match operation.action {
-            RuntimeStructuredEditAction::REPLACE => StructuredEditAction::REPLACE,
-            RuntimeStructuredEditAction::DELETE => StructuredEditAction::DELETE,
-        },
-        oldContent: operation.oldContent.clone(),
-        newContent: operation.newContent.clone(),
     }
 }
 

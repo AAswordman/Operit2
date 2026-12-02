@@ -88,7 +88,6 @@ pub struct EnhancedAIService {
     pub init_scope: InitScopeMirror,
     pub init_mutex: InitMutexMirror,
     pub conversation_service: ConversationService,
-    pub file_binding_service: FileBindingServiceMirror,
     pub tool_handler: AIToolHandler,
     pub input_processing_state: MutableStateFlow<InputProcessingState>,
     pub request_window_estimate_flow: MutableStateFlow<Option<i64>>,
@@ -600,9 +599,6 @@ pub struct InitScopeMirror;
 pub struct InitMutexMirror;
 
 #[derive(Clone, Debug)]
-pub struct FileBindingServiceMirror;
-
-#[derive(Clone, Debug)]
 pub struct ApiPreferencesMirror;
 
 #[derive(Clone, Debug)]
@@ -878,7 +874,6 @@ impl EnhancedAIService {
             init_scope: InitScopeMirror,
             init_mutex: InitMutexMirror,
             conversation_service,
-            file_binding_service: FileBindingServiceMirror,
             tool_handler,
             input_processing_state: mutableStateFlow(InputProcessingState::Idle),
             request_window_estimate_flow: mutableStateFlow(None),
@@ -3509,7 +3504,6 @@ impl Clone for EnhancedAIService {
             init_scope: self.init_scope.clone(),
             init_mutex: self.init_mutex.clone(),
             conversation_service: self.conversation_service.clone(),
-            file_binding_service: self.file_binding_service.clone(),
             tool_handler: self.tool_handler.clone(),
             input_processing_state: self.input_processing_state.clone(),
             request_window_estimate_flow: self.request_window_estimate_flow.clone(),

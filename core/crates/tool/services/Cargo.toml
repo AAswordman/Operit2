@@ -38,10 +38,12 @@ serde.workspace = true
 serde_bytes = "0.11"
 serde_json.workspace = true
 sha2.workspace = true
+similar = { version = "2.7", default-features = false, features = ["text"] }
 thiserror.workspace = true
 tokio = { workspace = true, features = ["rt", "sync", "macros", "time"] }
 url = "2"
 uuid.workspace = true
+unicode-normalization = "0.1"
 zip.workspace = true
 
 [build-dependencies]
@@ -51,6 +53,7 @@ operit-plugin-sdk-codegen = { version = "=2.0.0-preview.17", path = "../../plugi
 [dev-dependencies]
 syn = { version = "2", features = ["full", "visit"] }
 operit-js-bridge = { path = "../../plugin/javascript-bridge" }
+tokio = { workspace = true, features = ["rt-multi-thread"] }
 
 [[test]]
 name = "native_filesystem_boundary"

@@ -5,6 +5,8 @@ use std::sync::Arc;
 
 use base64::engine::general_purpose::STANDARD;
 use base64::Engine;
+use similar::{Algorithm, ChangeTag, TextDiff};
+use unicode_normalization::UnicodeNormalization;
 use operit_host_api::{
     FileEntry, FindFilesRequest, GrepCodeRequest, GrepCodeResult, HttpHost,
     HttpRequestData, RuntimeStorageHost, SystemOperationHost,
@@ -12,10 +14,7 @@ use operit_host_api::{
 use operit_store::RuntimeFileSyncStore::RuntimeFileSyncStore;
 use operit_util::RuntimeStorageLayout::RUNTIME_SYNC_DIR_PATH;
 
-use crate::runtime_support::{
-    RuntimeChatCallRequest, RuntimeStructuredEditAction, RuntimeStructuredEditOperation,
-    ToolRuntimeSupport,
-};
+use crate::runtime_support::{RuntimeChatCallRequest, ToolRuntimeSupport};
 use operit_host_api::HostManager::HostManager;
 use operit_model::FunctionType::FunctionType;
 use operit_model::PromptTurn::{PromptTurn, PromptTurnKind};
@@ -796,9 +795,7 @@ impl StandardFileSystemTools {
                 } else {
                     content.clone()
                 };
-                let diffContent = self
-                    .runtimeSupport
-                    .generateUnifiedDiff(&originalContent, &newContent);
+                let diffContent = fileTextDiff(&originalContent, &newContent, None);
                 successData(
                     tool,
                     ToolResultData::FileApplyResultData(FileApplyResultData {
@@ -1414,255 +1411,163 @@ impl StandardFileSystemTools {
     }
 
     #[allow(non_snake_case)]
-    /// Creates a new file from structured tool parameters.
+    /// Creates a new VFS file directly without a provider-side merge service.
     pub async fn createFile(&self, tool: &AITool) -> ToolResult {
-        let path = parameterValue(tool, "path");
-        let newContent = {
-            let value = parameterValue(tool, "new");
-            if value.trim().is_empty() {
-                parameterValue(tool, "content")
-            } else {
-                value
-            }
-        };
-        let mut results = self
-            .applyFile(&AITool {
-                name: "apply_file".to_string(),
-                parameters: vec![
-                    ToolParameter {
-                        name: "path".to_string(),
-                        value: path,
-                    },
-                    ToolParameter {
-                        name: "type".to_string(),
-                        value: "create".to_string(),
-                    },
-                    ToolParameter {
-                        name: "new".to_string(),
-                        value: newContent,
-                    },
-                ],
-            })
-            .await;
-        let mut result = results.remove(results.len() - 1);
-        result.toolName = tool.name.clone();
-        result
-    }
-
-    #[allow(non_snake_case)]
-    /// Applies structured edits to an existing file.
-    pub async fn editFile(&self, tool: &AITool) -> ToolResult {
-        let path = parameterValue(tool, "path");
-        let oldContent = parameterValue(tool, "old");
-        let newContent = parameterValue(tool, "new");
-        let mut results = self
-            .applyFile(&AITool {
-                name: "apply_file".to_string(),
-                parameters: vec![
-                    ToolParameter {
-                        name: "path".to_string(),
-                        value: path,
-                    },
-                    ToolParameter {
-                        name: "type".to_string(),
-                        value: "replace".to_string(),
-                    },
-                    ToolParameter {
-                        name: "old".to_string(),
-                        value: oldContent,
-                    },
-                    ToolParameter {
-                        name: "new".to_string(),
-                        value: newContent,
-                    },
-                ],
-            })
-            .await;
-        let mut result = results.remove(results.len() - 1);
-        result.toolName = tool.name.clone();
-        result
-    }
-
-    #[allow(non_snake_case)]
-    /// Applies multi-step file patch operations and streams per-step results.
-    pub async fn applyFile(&self, tool: &AITool) -> Vec<ToolResult> {
         let tool = &match self.fileRouting.prepare(tool, &["path"]) {
             Ok(PreparedFileToolCall::Local(call)) => call,
-            Ok(PreparedFileToolCall::Remote { call, nodeId, typedPath, nodePrefix }) => {
-                return vec![
-                    self.fileRouting.dispatchRemote(call, nodeId, &typedPath, &nodePrefix).await
-                ];
+            Ok(PreparedFileToolCall::Remote {
+                call,
+                nodeId,
+                typedPath,
+                nodePrefix,
+            }) => {
+                return self
+                    .fileRouting
+                    .dispatchRemote(call, nodeId, &typedPath, &nodePrefix)
+                    .await;
             }
-            Err(error) => return vec![toolError(tool, String::new(), error)],
+            Err(error) => return toolError(tool, String::new(), error),
         };
         let path = parameterValue(tool, "path");
-        let operationType = optionalParameterValue(tool, "type")
-            .map(|value| value.trim().to_ascii_lowercase())
-            .unwrap_or_default();
-        let oldContent = parameterValue(tool, "old");
-        let newContent = parameterValue(tool, "new");
-        let vfs = self.vfs();
         if path.trim().is_empty() {
-            return vec![toolError(
-                tool,
-                fileOperationDataToString("Path parameter is required"),
-                "Path parameter is required".to_string(),
-            )];
+            return toolError(tool, String::new(), "path parameter is required".into());
         }
-        if operationType.trim().is_empty() {
-            return vec![toolError(
+        let newContent =
+            optionalParameterValue(tool, "new").or_else(|| optionalParameterValue(tool, "content"));
+        let Some(newContent) = newContent else {
+            return toolError(
                 tool,
-                fileOperationDataToString("Type parameter is required (replace | delete | create)"),
-                "Type parameter is required (replace | delete | create)".to_string(),
-            )];
-        }
-
-        let existence = match vfs.fileExists(&path) {
-            Ok(value) => value,
-            Err(error) => return vec![toolError(tool, String::new(), error)],
+                String::new(),
+                "new or content parameter is required".into(),
+            );
         };
-        if !existence.exists {
-            if operationType != "create" {
-                let message = "File does not exist. Use type=create with 'new' to create it.";
-                return vec![toolError(
+        let vfs = self.vfs();
+        match vfs.fileExists(&path) {
+            Ok(existence) if existence.exists => {
+                return toolError(
                     tool,
-                    fileOperationDataToString(message),
-                    message.to_string(),
-                )];
-            }
-            if newContent.trim().is_empty() {
-                let message = "Parameter 'new' is required for type=create";
-                return vec![toolError(
-                    tool,
-                    fileOperationDataToString(message),
-                    message.to_string(),
-                )];
-            }
-            return vec![
-                match self.writeMappedText(&vfs, &path, &newContent, false) {
-                    Ok(()) => {
-                        let diffContent = self.runtimeSupport.generateUnifiedDiff("", &newContent);
-                        let details = format!("Successfully created new file: {path}");
-                        successData(
-                            tool,
-                            ToolResultData::FileApplyResultData(FileApplyResultData {
-                                operation: fileOperationData("create", &path, true, details),
-                                aiDiffInstructions: String::new(),
-                                diffContent: Some(diffContent),
-                            }),
-                        )
-                    }
-                    Err(error) => {
-                        let message = format!("Failed to create new file: {error}");
-                        toolError(tool, fileOperationDataToString(&message), message)
-                    }
-                },
-            ];
-        }
-
-        if operationType == "create" {
-            let message = "If you need to rewrite a whole existing file: do NOT use apply_file to overwrite it. Instead, call delete_file first, then write_file.";
-            return vec![toolError(
-                tool,
-                fileOperationDataToString(message),
-                message.to_string(),
-            )];
-        }
-        if existence.isDirectory {
-            let message = format!("Path is not a file: {path}");
-            return vec![toolError(
-                tool,
-                fileOperationDataToString(&message),
-                message,
-            )];
-        }
-
-        let originalContent = match vfs.readFile(&path) {
-            Ok(value) => value,
-            Err(error) => {
-                let message = format!("Failed to read original file: {error}");
-                return vec![toolError(
-                    tool,
-                    fileOperationDataToString(&message),
-                    message,
-                )];
-            }
-        };
-        let editOperations = match operationType.as_str() {
-            "replace" => {
-                if oldContent.trim().is_empty() || newContent.trim().is_empty() {
-                    let message = "Both 'old' and 'new' are required for type=replace";
-                    return vec![toolError(
-                        tool,
-                        fileOperationDataToString(message),
-                        message.to_string(),
-                    )];
-                }
-                vec![RuntimeStructuredEditOperation {
-                    action: RuntimeStructuredEditAction::REPLACE,
-                    oldContent,
-                    newContent,
-                }]
-            }
-            "delete" => {
-                if oldContent.trim().is_empty() {
-                    let message = "Parameter 'old' is required for type=delete";
-                    return vec![toolError(
-                        tool,
-                        fileOperationDataToString(message),
-                        message.to_string(),
-                    )];
-                }
-                vec![RuntimeStructuredEditOperation {
-                    action: RuntimeStructuredEditAction::DELETE,
-                    oldContent,
-                    newContent: String::new(),
-                }]
-            }
-            _ => {
-                let message = format!(
-                    "Unsupported type: {operationType} (expected replace | delete | create)"
+                    String::new(),
+                    "File already exists. Use edit_file or write_file.".into(),
                 );
-                return vec![toolError(
-                    tool,
-                    fileOperationDataToString(&message),
-                    message,
-                )];
+            }
+            Ok(_) => {}
+            Err(error) => return toolError(tool, String::new(), error),
+        }
+        let diffContent = fileTextDiff("", &newContent, None);
+        match self.writeMappedText(&vfs, &path, &newContent, false) {
+            Ok(()) => successData(
+                tool,
+                ToolResultData::FileApplyResultData(FileApplyResultData {
+                    operation: fileOperationData(
+                        "create",
+                        &path,
+                        true,
+                        format!("Successfully created file: {path}"),
+                    ),
+                    aiDiffInstructions: String::new(),
+                    diffContent: Some(diffContent),
+                }),
+            ),
+            Err(error) => toolError(
+                tool,
+                String::new(),
+                format!("Failed to create file: {error}"),
+            ),
+        }
+    }
+
+    #[allow(non_snake_case)]
+    /// Matches one unique text range and writes its replacement through the owning VFS.
+    pub async fn editFile(&self, tool: &AITool) -> ToolResult {
+        let tool = &match self.fileRouting.prepare(tool, &["path"]) {
+            Ok(PreparedFileToolCall::Local(call)) => call,
+            Ok(PreparedFileToolCall::Remote {
+                call,
+                nodeId,
+                typedPath,
+                nodePrefix,
+            }) => {
+                return self
+                    .fileRouting
+                    .dispatchRemote(call, nodeId, &typedPath, &nodePrefix)
+                    .await;
+            }
+            Err(error) => return toolError(tool, String::new(), error),
+        };
+        let path = parameterValue(tool, "path");
+        if path.trim().is_empty() {
+            return toolError(tool, String::new(), "path parameter is required".into());
+        }
+        let (Some(oldContent), Some(newContent)) = (
+            optionalParameterValue(tool, "old"),
+            optionalParameterValue(tool, "new"),
+        ) else {
+            return toolError(
+                tool,
+                String::new(),
+                "old and new parameters are required".into(),
+            );
+        };
+        let vfs = self.vfs();
+        let originalContent = match vfs.readFile(&path) {
+            Ok(content) => content,
+            Err(error) => {
+                return toolError(tool, String::new(), format!("Failed to read file: {error}"))
             }
         };
-
-        let (mergedContent, aiInstructions) = self
-            .runtimeSupport
-            .processFileBindingOperations(&originalContent, &editOperations);
-        if aiInstructions.to_ascii_lowercase().starts_with("error") {
-            return vec![toolError(
+        let (mergedContent, diffContent) =
+            match editFileText(&originalContent, &oldContent, &newContent) {
+                Ok(result) => result,
+                Err(error) => return toolError(tool, String::new(), error),
+            };
+        match self.writeMappedText(&vfs, &path, &mergedContent, false) {
+            Ok(()) => successData(
                 tool,
-                fileOperationDataToString(&format!("File binding failed: {aiInstructions}")),
-                aiInstructions,
-            )];
+                ToolResultData::FileApplyResultData(FileApplyResultData {
+                    operation: fileOperationData(
+                        "edit",
+                        &path,
+                        true,
+                        format!("Successfully edited file: {path}"),
+                    ),
+                    aiDiffInstructions: String::new(),
+                    diffContent: Some(diffContent),
+                }),
+            ),
+            Err(error) => toolError(
+                tool,
+                String::new(),
+                format!("Failed to write edited file: {error}"),
+            ),
         }
-        vec![
-            match self.writeMappedText(&vfs, &path, &mergedContent, false) {
-                Ok(()) => {
-                    let details = format!("Successfully applied AI code to file: {path}");
-                    let diffContent = self
-                        .runtimeSupport
-                        .generateUnifiedDiff(&originalContent, &mergedContent);
-                    successData(
-                        tool,
-                        ToolResultData::FileApplyResultData(FileApplyResultData {
-                            operation: fileOperationData("apply", &path, true, details),
-                            aiDiffInstructions: aiInstructions,
-                            diffContent: Some(diffContent),
-                        }),
-                    )
-                }
-                Err(error) => {
-                    let message = format!("Failed to write merged file: {error}");
-                    toolError(tool, fileOperationDataToString(&message), message)
-                }
-            },
-        ]
+    }
+
+    #[allow(non_snake_case)]
+    /// Adapts the public apply_file actions to the ordinary create and edit tools.
+    pub async fn applyFile(&self, tool: &AITool) -> Vec<ToolResult> {
+        let result = match parameterValue(tool, "type")
+            .trim()
+            .to_ascii_lowercase()
+            .as_str()
+        {
+            "create" => self.createFile(tool).await,
+            "replace" => self.editFile(tool).await,
+            "delete" => {
+                let mut call = tool.clone();
+                call.parameters.retain(|parameter| parameter.name != "new");
+                call.parameters.push(ToolParameter {
+                    name: "new".into(),
+                    value: String::new(),
+                });
+                self.editFile(&call).await
+            }
+            _ => toolError(
+                tool,
+                String::new(),
+                "type must be replace, delete or create".into(),
+            ),
+        };
+        vec![result]
     }
 
     #[allow(non_snake_case)]
@@ -1979,9 +1884,7 @@ fn validateOperationParameters(
                 errorMessage: "path parameter is required".to_string(),
             };
         }
-        let newContent = parameterValue(tool, "new");
-        let content = parameterValue(tool, "content");
-        if newContent.trim().is_empty() && content.trim().is_empty() {
+        if optionalParameterValue(tool, "new").is_none() && optionalParameterValue(tool, "content").is_none() {
             return ToolValidationResult {
                 valid: false,
                 errorMessage: "new or content parameter is required for create_file".to_string(),
@@ -2007,9 +1910,16 @@ fn validateOperationParameters(
             .parameters
             .iter()
             .find(|parameter| parameter.name == *name);
-        if parameter.is_none()
-            || parameter.is_some_and(|parameter| parameter.value.trim().is_empty())
-        {
+        let invalid = match parameter {
+            None => true,
+            Some(parameter) if *operation == FileSystemToolOperation::EditFile => match *name {
+                "old" => parameter.value.is_empty(),
+                "new" => false,
+                _ => parameter.value.trim().is_empty(),
+            },
+            Some(parameter) => parameter.value.trim().is_empty(),
+        };
+        if invalid {
             return ToolValidationResult {
                 valid: false,
                 errorMessage: format!("{name} parameter is required"),
@@ -2223,6 +2133,261 @@ fn fileOperationDataToString(details: &str) -> String {
     details.to_string()
 }
 
+const FILE_EDIT_DIFF_MARGIN: usize = 32;
+
+/// Retains one replacement's byte range in the LF-normalized source for local diffing.
+struct FileTextEdit {
+    range: std::ops::Range<usize>,
+    replacement: String,
+}
+
+/// Applies a Pi-style exact or text-normalized edit and computes its diff before writing.
+fn editFileText(original: &str, old: &str, new: &str) -> Result<(String, String), String> {
+    let (bom, source) = match original.strip_prefix('\u{feff}') {
+        Some(source) => ("\u{feff}", source),
+        None => ("", original),
+    };
+    let base = normalizeFileLineEndings(source);
+    let old = normalizeFileLineEndings(old);
+    let new = normalizeFileLineEndings(new);
+    if old.is_empty() {
+        return Err("old must not be empty. Use write_file to create or overwrite a file.".into());
+    }
+    let edit = match uniqueFileTextMatch(&base, &old)? {
+        Some(start) => FileTextEdit {
+            range: start..start + old.len(),
+            replacement: new,
+        },
+        None => {
+            let normalized = normalizeFileEditMatch(&base);
+            let wanted = normalizeFileEditMatch(&old);
+            let start = uniqueFileTextMatch(&normalized, &wanted)?
+                .ok_or("Could not find old text. Copy the current text including indentation and line breaks.")?;
+            let end = start + wanted.len();
+            let sourceLines = fileTextLineStarts(&base);
+            let normalizedLines = fileTextLineStarts(&normalized);
+            if sourceLines.len() != normalizedLines.len() {
+                return Err(
+                    "Text normalization changed the line count; provide exact old text.".into(),
+                );
+            }
+            // Keep offsets in the original LF view: only touched lines adopt normalized text.
+            let firstLine = normalizedLines.partition_point(|offset| *offset <= start) - 1;
+            let lastLine = normalizedLines.partition_point(|offset| *offset < end) - 1;
+            let normalizedEnd = normalizedLines
+                .get(lastLine + 1)
+                .copied()
+                .unwrap_or(normalized.len());
+            FileTextEdit {
+                range: sourceLines[firstLine]
+                    ..sourceLines.get(lastLine + 1).copied().unwrap_or(base.len()),
+                replacement: format!(
+                    "{}{}{}",
+                    &normalized[normalizedLines[firstLine]..start],
+                    new,
+                    &normalized[end..normalizedEnd]
+                ),
+            }
+        }
+    };
+    let modified = format!(
+        "{}{}{}",
+        &base[..edit.range.start],
+        edit.replacement,
+        &base[edit.range.end..]
+    );
+    if modified == base {
+        return Err("No changes made: old and new produce identical content.".into());
+    }
+    let diff = fileTextDiff(&base, &modified, Some(&edit));
+    let mut crlfBefore = 0;
+    let mut crlfs = source
+        .match_indices("\r\n")
+        .map(|(offset, _)| offset)
+        .peekable();
+    // Translate increasing LF-view offsets without allocating a per-character offset map.
+    let mut toOriginal = |offset: usize| {
+        while crlfs
+            .peek()
+            .is_some_and(|position| *position - crlfBefore < offset)
+        {
+            crlfBefore += 1;
+            crlfs.next();
+        }
+        offset + crlfBefore
+    };
+    let start = toOriginal(edit.range.start);
+    let end = toOriginal(edit.range.end);
+    let ending = fileLineEndingAt(source, start);
+    let replacement = edit.replacement.replace('\n', ending);
+    let mut result = String::with_capacity(original.len() + replacement.len());
+    result.push_str(bom);
+    appendFileEditPart(&mut result, &source[..start]);
+    appendFileEditPart(&mut result, &replacement);
+    appendFileEditPart(&mut result, &source[end..]);
+    Ok((result, diff))
+}
+
+/// Finds one substring and rejects ambiguity, including overlapping occurrences.
+fn uniqueFileTextMatch(content: &str, old: &str) -> Result<Option<usize>, String> {
+    if old.is_empty() {
+        return Err("old must contain text after normalization.".into());
+    }
+    let Some(start) = content.find(old) else {
+        return Ok(None);
+    };
+    let next = start + content[start..].chars().next().unwrap().len_utf8();
+    if content[next..].find(old).is_some() {
+        return Err("Found multiple matches for old text. Add surrounding context to identify one location.".into());
+    }
+    Ok(Some(start))
+}
+
+/// Matches the LF view shown to models while retaining original offsets for file writes.
+fn normalizeFileLineEndings(text: &str) -> String {
+    text.replace("\r\n", "\n").replace('\r', "\n")
+}
+
+/// Canonicalizes compatibility characters, typographic punctuation and trailing whitespace.
+fn normalizeFileEditMatch(text: &str) -> String {
+    text.nfkc()
+        .collect::<String>()
+        .split('\n')
+        .map(str::trim_end)
+        .collect::<Vec<_>>()
+        .join("\n")
+        .chars()
+        .map(|ch| match ch {
+            '\u{2018}' | '\u{2019}' | '\u{201a}' | '\u{201b}' => '\'',
+            '\u{201c}' | '\u{201d}' | '\u{201e}' | '\u{201f}' => '"',
+            '\u{2010}'..='\u{2015}' | '\u{2212}' => '-',
+            '\u{00a0}' | '\u{2002}'..='\u{200a}' | '\u{202f}' | '\u{205f}' | '\u{3000}' => ' ',
+            _ => ch,
+        })
+        .collect()
+}
+
+/// Indexes line starts using UTF-8 byte offsets, including a final empty line.
+fn fileTextLineStarts(text: &str) -> Vec<usize> {
+    std::iter::once(0)
+        .chain(text.match_indices('\n').map(|(offset, _)| offset + 1))
+        .collect()
+}
+
+/// Uses the replaced line's ending, or the preceding line for an unterminated last line.
+fn fileLineEndingAt(text: &str, offset: usize) -> &'static str {
+    let lineFeed = text[offset..]
+        .find('\n')
+        .map(|position| offset + position)
+        .or_else(|| text[..offset].rfind('\n'));
+    match lineFeed {
+        Some(position) if position > 0 && text.as_bytes()[position - 1] == b'\r' => "\r\n",
+        Some(_) => "\n",
+        None if text.find('\r').is_some() => "\r",
+        None => "\n",
+    }
+}
+
+/// Prevents a kept lone CR and an adjacent LF from merging two logical line breaks.
+fn appendFileEditPart(output: &mut String, part: &str) {
+    if part.is_empty() {
+        return;
+    }
+    if output.ends_with('\r') && part.starts_with('\n') {
+        output.push('\n');
+    }
+    output.push_str(part);
+}
+
+/// Selects whole lines around a known edit instead of rediscovering its location with a file diff.
+fn fileEditDiffWindow(original: &str, edit: &FileTextEdit) -> std::ops::Range<usize> {
+    let mut start = original[..edit.range.start]
+        .rfind('\n')
+        .map_or(0, |offset| offset + 1);
+    for _ in 0..FILE_EDIT_DIFF_MARGIN {
+        if start == 0 {
+            break;
+        }
+        start = original[..start - 1]
+            .rfind('\n')
+            .map_or(0, |offset| offset + 1);
+    }
+    let mut end = edit.range.end;
+    for index in 0..=FILE_EDIT_DIFF_MARGIN {
+        if end == original.len() {
+            break;
+        }
+        let scan = if index == 0 {
+            edit.range.end.saturating_sub(1).max(edit.range.start)
+        } else {
+            end
+        };
+        end = original.as_bytes()[scan..]
+            .iter()
+            .position(|byte| *byte == b'\n')
+            .map_or(original.len(), |offset| scan + offset + 1);
+    }
+    start..end
+}
+
+/// Emits exact unified hunks, diffing only a known replacement window for edit_file.
+fn fileTextDiff(original: &str, modified: &str, edit: Option<&FileTextEdit>) -> String {
+    let original = normalizeFileLineEndings(original);
+    let modified = normalizeFileLineEndings(modified);
+    if original == modified {
+        return "No changes detected (files are identical)".into();
+    }
+    let window = match edit {
+        Some(edit) => fileEditDiffWindow(&original, edit),
+        None => 0..original.len(),
+    };
+    let modifiedEnd = match edit {
+        Some(edit) => window.end - edit.range.len() + edit.replacement.len(),
+        None => modified.len(),
+    };
+    let lineOffset = original[..window.start]
+        .bytes()
+        .filter(|byte| *byte == b'\n')
+        .count();
+    let diff = TextDiff::configure()
+        .algorithm(Algorithm::Myers)
+        .diff_lines(
+            &original[window.clone()],
+            &modified[window.start..modifiedEnd],
+        );
+    let mut result = String::new();
+    for group in diff.grouped_ops(3) {
+        let first = group.first().unwrap();
+        let last = group.last().unwrap();
+        let oldCount = last.old_range().end - first.old_range().start;
+        let newCount = last.new_range().end - first.new_range().start;
+        let oldStart = lineOffset + first.old_range().start + usize::from(oldCount > 0);
+        let newStart = lineOffset + first.new_range().start + usize::from(newCount > 0);
+        result.push_str(&format!(
+            "@@ -{oldStart},{oldCount} +{newStart},{newCount} @@\n"
+        ));
+        for operation in group {
+            for change in diff.iter_changes(&operation) {
+                result.push(match change.tag() {
+                    ChangeTag::Equal => ' ',
+                    ChangeTag::Delete => '-',
+                    ChangeTag::Insert => '+',
+                });
+                result.push_str(change.value());
+                if change.missing_newline() {
+                    result.push_str("\n\\ No newline at end of file\n");
+                }
+            }
+        }
+    }
+    result.trim_end_matches('\n').to_string()
+}
+
+#[cfg(test)]
+#[path = "StandardFileSystemTools.edit_tests.rs"]
+mod file_edit_tests;
+
+/// Copies one named text parameter without stripping indentation or line endings.
 fn parameterValue(tool: &AITool, name: &str) -> String {
     optionalParameterValue(tool, name).unwrap_or_default()
 }
@@ -2388,6 +2553,25 @@ fn isSpecialFileType(fileExtension: &str) -> bool {
 #[cfg(test)]
 mod parameter_tests {
     use super::*;
+
+    /// Accepts empty replacement text and exact whitespace targets while requiring both fields.
+    #[test]
+    fn edits_accept_deletions_and_whitespace_but_require_old_and_new() {
+        let mut tool = AITool {
+            name: "edit_file".into(),
+            parameters: vec![
+                ToolParameter { name: "path".into(), value: "/file.txt".into() },
+                ToolParameter { name: "old".into(), value: "  ".into() },
+                ToolParameter { name: "new".into(), value: String::new() },
+            ],
+        };
+        assert!(validateOperationParameters(&FileSystemToolOperation::EditFile, &tool).valid);
+        tool.parameters.pop();
+        assert!(!validateOperationParameters(&FileSystemToolOperation::EditFile, &tool).valid);
+        tool.parameters.push(ToolParameter { name: "new".into(), value: String::new() });
+        tool.parameters[1].value.clear();
+        assert!(!validateOperationParameters(&FileSystemToolOperation::EditFile, &tool).valid);
+    }
 
     /// Covers real write validation without needing a filesystem or a successful host fixture.
     #[test]
