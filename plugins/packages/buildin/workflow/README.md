@@ -20,7 +20,7 @@ is not a registered UI route.
 
 ## Build and verification
 
-This package pins pnpm 10.7.0 through `package.json`. Use Corepack and the
+This package pins pnpm 12.23.0 through `package.json`. Use Corepack and the
 committed `pnpm-lock.yaml` for reproducible installs; `package-lock.json` is not
 used.
 

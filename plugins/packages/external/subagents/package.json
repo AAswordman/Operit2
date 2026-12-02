@@ -4,5 +4,5 @@
   "scripts": {
     "pack:toolpkg": "node scripts/pack.mjs"
   },
-  "packageManager": "pnpm@10.7.0"
+  "packageManager": "pnpm@12.23.0"
 }
