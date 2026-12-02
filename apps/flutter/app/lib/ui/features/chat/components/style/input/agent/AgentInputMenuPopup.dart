@@ -6,7 +6,9 @@ import 'dart:convert';
 import 'package:flutter/material.dart';
 import 'package:flutter/physics.dart';
 import 'package:flutter/rendering.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_svg/flutter_svg.dart';
+import 'package:operit_ui/operit_ui.dart';
 
 import '../../../../../../../core/proxy/generated/CoreProxyClients.g.dart';
 import '../../../../../../../core/proxy/generated/CoreProxyModels.g.dart'
@@ -77,40 +79,73 @@ class InputMenuTuneSvgIcon extends StatelessWidget {
   }
 }
 
-/// Provides a coordinated entrance and exit animation for the input menu overlay.
+/// Unified spring container-morph entrance and exit transition for composer popups.
 class InputMenuPopupTransition extends StatefulWidget {
   const InputMenuPopupTransition({
     super.key,
     required this.alignment,
-    required this.child,
-  });
+    this.child,
+    this.builder,
+    this.targetRect,
+    this.popupLeft,
+    this.popupWidth,
+  }) : assert(child != null || builder != null);
 
   final Alignment alignment;
-  final Widget child;
+  final Widget? child;
+  final Widget Function(BuildContext context, Animation<double> animation)?
+  builder;
+  final Rect? targetRect;
+  final double? popupLeft;
+  final double? popupWidth;
 
   @override
   State<InputMenuPopupTransition> createState() =>
       InputMenuPopupTransitionState();
 }
 
+class _ClampOpacityAnimation extends Animation<double>
+    with AnimationWithParentMixin<double> {
+  _ClampOpacityAnimation(this.parent);
+
+  @override
+  final Animation<double> parent;
+
+  @override
+  double get value => (parent.value / 0.22).clamp(0.0, 1.0);
+}
+
 class InputMenuPopupTransitionState extends State<InputMenuPopupTransition>
     with SingleTickerProviderStateMixin {
-  late final AnimationController _controller = AnimationController(
-    vsync: this,
-    duration: const Duration(milliseconds: 240),
-    reverseDuration: const Duration(milliseconds: 150),
+  static const SpringDescription _openSpring = SpringDescription(
+    mass: 1.0,
+    stiffness: 420.0,
+    damping: 23.0,
   );
-  late final CurvedAnimation _opacityCurve = CurvedAnimation(
-    parent: _controller,
-    curve: const Interval(0.0, 0.68, curve: Curves.easeOut),
-    reverseCurve: Curves.easeIn,
+  static const SpringDescription _closeSpring = SpringDescription(
+    mass: 1.0,
+    stiffness: 620.0,
+    damping: 48.0,
   );
-  late final CurvedAnimation _motionCurve = CurvedAnimation(
-    parent: _controller,
-    curve: const Cubic(0.18, 0.9, 0.24, 1.015),
-    reverseCurve: Curves.easeInCubic,
+  static const Tolerance _openTolerance = Tolerance(
+    distance: 0.0005,
+    velocity: 0.005,
   );
+  static const Tolerance _closeTolerance = Tolerance(
+    distance: 0.002,
+    velocity: 0.01,
+  );
+
+  late final AnimationController _controller;
+  late final Animation<double> _opacityAnimation;
   bool _started = false;
+
+  @override
+  void initState() {
+    super.initState();
+    _controller = AnimationController.unbounded(vsync: this);
+    _opacityAnimation = _ClampOpacityAnimation(_controller);
+  }
 
   @override
   void didChangeDependencies() {
@@ -120,17 +155,39 @@ class InputMenuPopupTransitionState extends State<InputMenuPopupTransition>
     if (MediaQuery.disableAnimationsOf(context)) {
       _controller.value = 1.0;
     } else {
-      unawaited(_controller.forward());
+      unawaited(
+        _controller.animateWith(
+          SpringSimulation(
+            _openSpring,
+            0.0,
+            1.0,
+            2.2,
+            tolerance: _openTolerance,
+          ),
+        ),
+      );
     }
   }
 
-  /// Plays the reverse exit animation before the overlay entry is removed.
+  /// Plays the reverse spring morph before removing the overlay entry.
   Future<void> dismiss() async {
-    if (!mounted || MediaQuery.disableAnimationsOf(context)) {
+    if (!mounted ||
+        MediaQuery.disableAnimationsOf(context) ||
+        !TickerMode.of(context)) {
       return;
     }
     try {
-      await _controller.reverse().orCancel;
+      await _controller
+          .animateWith(
+            SpringSimulation(
+              _closeSpring,
+              _controller.value,
+              0.0,
+              -1.6,
+              tolerance: _closeTolerance,
+            ),
+          )
+          .orCancel;
     } on TickerCanceled {
       // Ignored when a new popup interaction cancels dismissal.
     }
@@ -142,34 +199,75 @@ class InputMenuPopupTransitionState extends State<InputMenuPopupTransition>
     if (MediaQuery.disableAnimationsOf(context)) {
       _controller.value = 1.0;
     } else {
-      unawaited(_controller.forward());
+      unawaited(
+        _controller.animateWith(
+          SpringSimulation(
+            _openSpring,
+            _controller.value,
+            1.0,
+            2.2,
+            tolerance: _openTolerance,
+          ),
+        ),
+      );
     }
   }
 
   @override
   void dispose() {
-    _opacityCurve.dispose();
-    _motionCurve.dispose();
     _controller.dispose();
     super.dispose();
   }
 
   @override
   Widget build(BuildContext context) {
-    final boundaryChild = RepaintBoundary(child: widget.child);
+    final boundaryChild = RepaintBoundary(
+      child: widget.builder?.call(context, _controller) ?? widget.child!,
+    );
     return FadeTransition(
-      opacity: _opacityCurve,
+      opacity: _opacityAnimation,
       child: AnimatedBuilder(
         animation: _controller,
         child: boundaryChild,
         builder: (context, child) {
-          final t = _motionCurve.value;
-          final scale = 0.93 + 0.07 * t;
-          final offsetY = 10.0 * (1.0 - t);
+          final t = _controller.value;
+          final rect = widget.targetRect;
+          final popupLeft = widget.popupLeft;
+          final popupWidth = widget.popupWidth;
+          final double scaleX;
+          final double scaleY;
+          final double dx;
+          final double dy;
+          if (rect != null &&
+              popupLeft != null &&
+              popupWidth != null &&
+              popupWidth > 0) {
+            final originScaleX = (rect.width / popupWidth).clamp(0.20, 1.0);
+            scaleX = (originScaleX + (1.0 - originScaleX) * t).clamp(
+              0.18,
+              1.08,
+            );
+            scaleY = (0.18 + 0.82 * t).clamp(0.10, 1.08);
+            if (widget.alignment.x > 0) {
+              dx = (rect.right - (popupLeft + popupWidth)) * (1.0 - t);
+            } else if (widget.alignment.x < 0) {
+              dx = (rect.left - popupLeft) * (1.0 - t);
+            } else {
+              dx = 0.0;
+            }
+            dy = (8.0 + rect.height * 0.90) * (1.0 - t);
+          } else {
+            final s = (0.90 + 0.10 * t).clamp(0.20, 1.06);
+            scaleX = s;
+            scaleY = s;
+            dx = 0.0;
+            dy = 10.0 * (1.0 - t);
+          }
           return Transform.translate(
-            offset: Offset(0, offsetY),
+            offset: Offset(dx, dy),
             child: Transform.scale(
-              scale: scale,
+              scaleX: scaleX,
+              scaleY: scaleY,
               alignment: widget.alignment,
               child: child,
             ),
@@ -198,6 +296,9 @@ class _MenuSvgIcon extends StatelessWidget {
   }
 }
 
+final Expando<Map<String?, _AgentInputMenuData>> _cachedInputMenuDataByClients =
+    Expando<Map<String?, _AgentInputMenuData>>('inputMenuData');
+
 class AgentInputMenuPopup extends StatefulWidget {
   /// Creates the shared menu with a lifecycle guard owned by its real composer.
   const AgentInputMenuPopup({
@@ -208,6 +309,7 @@ class AgentInputMenuPopup extends StatefulWidget {
     required this.isChatContextCurrent,
     this.showNativeStatistics = true,
     this.leadingChildren = const <Widget>[],
+    this.transitionAnimation,
   });
 
   final ChatViewModel viewModel;
@@ -216,6 +318,7 @@ class AgentInputMenuPopup extends StatefulWidget {
   final bool Function() isChatContextCurrent;
   final bool showNativeStatistics;
   final List<Widget> leadingChildren;
+  final Animation<double>? transitionAnimation;
 
   @override
   State<AgentInputMenuPopup> createState() => _AgentInputMenuPopupState();
@@ -223,6 +326,7 @@ class AgentInputMenuPopup extends StatefulWidget {
 
 class _AgentInputMenuPopupState extends State<AgentInputMenuPopup> {
   Future<_AgentInputMenuData>? _settingsFuture;
+  _AgentInputMenuData? _cachedData;
   Timer? _pluginChangeTimer;
   String? _settingsSignature;
   bool _checkingPluginChangeVersion = false;
@@ -242,6 +346,9 @@ class _AgentInputMenuPopupState extends State<AgentInputMenuPopup> {
   @override
   void initState() {
     super.initState();
+    _cachedData =
+        _cachedInputMenuDataByClients[widget.viewModel.clients]?[widget
+            .currentChatId];
     _settingsFuture = _loadSettings();
     _startPluginChangeObserver();
   }
@@ -261,6 +368,9 @@ class _AgentInputMenuPopupState extends State<AgentInputMenuPopup> {
       _optimisticPermissionMode = null;
       _optimisticDisableStreamOutput = null;
       _optimisticPluginStates.clear();
+      _cachedData =
+          _cachedInputMenuDataByClients[widget.viewModel.clients]?[widget
+              .currentChatId];
       _settingsFuture = _loadSettings();
     }
   }
@@ -316,10 +426,15 @@ class _AgentInputMenuPopupState extends State<AgentInputMenuPopup> {
 
   /// Reads native composer settings without consuming retired plugin-domain flags.
   Future<_AgentInputMenuData> _loadSettings() async {
+    final clients = widget.viewModel.clients;
+    final chatId = widget.currentChatId;
     final settings = await widget.viewModel.chatCore.chatInputMenuSettings(
-      chatId: widget.currentChatId,
+      chatId: chatId,
     );
     final data = _menuData(settings);
+    final byChat = _cachedInputMenuDataByClients[clients] ??=
+        <String?, _AgentInputMenuData>{};
+    byChat[chatId] = data;
     _settingsSignature = jsonEncode(data.toJson());
     return data;
   }
@@ -496,76 +611,51 @@ class _AgentInputMenuPopupState extends State<AgentInputMenuPopup> {
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
     final colorScheme = theme.colorScheme;
-    final isDark = theme.brightness == Brightness.dark;
-    final surfaceColor = isDark
-        ? colorScheme.surfaceContainerHigh
-        : colorScheme.surface;
-    final borderColor = colorScheme.outlineVariant.withValues(
-      alpha: isDark ? 0.72 : 0.85,
-    );
     final leadingChildren = _effectiveLeadingChildren();
     final hasTopContext =
         _summaryHasContent ||
         leadingChildren.isNotEmpty ||
         widget.showNativeStatistics;
 
-    return Material(
-      color: Colors.transparent,
-      child: DecoratedBox(
-        decoration: BoxDecoration(
-          color: surfaceColor,
-          borderRadius: BorderRadius.circular(12),
-          border: Border.all(color: borderColor, width: 1),
-          boxShadow: <BoxShadow>[
-            BoxShadow(
-              color: Colors.black.withValues(alpha: isDark ? 0.42 : 0.11),
-              blurRadius: 18,
-              offset: const Offset(0, 6),
-            ),
-            BoxShadow(
-              color: Colors.black.withValues(alpha: isDark ? 0.20 : 0.04),
-              blurRadius: 5,
-              offset: const Offset(0, 2),
-            ),
-          ],
-        ),
-        child: ClipRRect(
-          borderRadius: BorderRadius.circular(11),
-          child: ConstrainedBox(
-            constraints: const BoxConstraints(maxWidth: 280, maxHeight: 380),
-            child: FutureBuilder<_AgentInputMenuData>(
-              future: _settingsFuture,
-              builder: (context, snapshot) {
-                if (snapshot.hasError) {
-                  return Padding(
-                    padding: const EdgeInsets.all(12),
-                    child: Column(
-                      mainAxisSize: MainAxisSize.min,
-                      children: <Widget>[
-                        Text('菜单加载失败：${snapshot.error}'),
-                        const SizedBox(height: 4),
-                        TextButton(
-                          onPressed: _reloadSettings,
-                          child: const Text('重试'),
-                        ),
-                      ],
+    return ThemeComposerPopupSurface(
+      transitionAnimation: widget.transitionAnimation,
+      child: ConstrainedBox(
+        constraints: const BoxConstraints(maxWidth: 280, maxHeight: 380),
+        child: FutureBuilder<_AgentInputMenuData>(
+          future: _settingsFuture,
+          initialData: _cachedData,
+          builder: (context, snapshot) {
+            if (snapshot.hasError && snapshot.data == null) {
+              return Padding(
+                padding: const EdgeInsets.all(12),
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  children: <Widget>[
+                    Text('菜单加载失败：${snapshot.error}'),
+                    const SizedBox(height: 4),
+                    TextButton(
+                      onPressed: _reloadSettings,
+                      child: const Text('重试'),
                     ),
-                  );
-                }
-                final data = snapshot.data;
-                if (data == null) {
-                  return const SizedBox(
-                    width: 280,
-                    height: 92,
-                    child: Center(
-                      child: SizedBox(
-                        width: 18,
-                        height: 18,
-                        child: CircularProgressIndicator(strokeWidth: 2),
-                      ),
-                    ),
-                  );
-                }
+                  ],
+                ),
+              );
+            }
+            final data = snapshot.data;
+            if (data == null) {
+              return const SizedBox(
+                width: 280,
+                height: 92,
+                child: Center(
+                  child: SizedBox(
+                    width: 18,
+                    height: 18,
+                    child: CircularProgressIndicator(strokeWidth: 2),
+                  ),
+                ),
+              );
+            }
+            _cachedData = data;
 
                 final effectiveMode =
                     _optimisticPermissionMode ?? data.toolPermissionMode;
@@ -665,10 +755,8 @@ class _AgentInputMenuPopupState extends State<AgentInputMenuPopup> {
                 );
               },
             ),
-          ),
         ),
-      ),
-    );
+      );
   }
 }
 
@@ -689,13 +777,28 @@ class _SegmentedTabContent extends StatefulWidget {
 
 class _SegmentedTabContentState extends State<_SegmentedTabContent>
     with SingleTickerProviderStateMixin {
+  static const SpringDescription _switchSpring = SpringDescription(
+    mass: 1.0,
+    stiffness: 580.0,
+    damping: 38.0,
+  );
+  static const Tolerance _switchTolerance = Tolerance(
+    distance: 0.001,
+    velocity: 0.005,
+  );
+
   final GlobalKey _firstKey = GlobalKey();
   final GlobalKey _secondKey = GlobalKey();
-  late final AnimationController _controller = AnimationController(
-    vsync: this,
-    duration: const Duration(milliseconds: 220),
-    value: widget.activeIndex.toDouble(),
-  );
+  late final AnimationController _controller;
+
+  @override
+  void initState() {
+    super.initState();
+    _controller = AnimationController.unbounded(
+      vsync: this,
+      value: widget.activeIndex.toDouble(),
+    );
+  }
 
   @override
   void didUpdateWidget(covariant _SegmentedTabContent oldWidget) {
@@ -706,7 +809,15 @@ class _SegmentedTabContentState extends State<_SegmentedTabContent>
         _controller.value = target;
       } else {
         unawaited(
-          _controller.animateTo(target, curve: Curves.easeOutCubic),
+          _controller.animateWith(
+            SpringSimulation(
+              _switchSpring,
+              _controller.value,
+              target,
+              _controller.velocity.clamp(-8.0, 8.0),
+              tolerance: _switchTolerance,
+            ),
+          ),
         );
       }
     }
@@ -723,14 +834,18 @@ class _SegmentedTabContentState extends State<_SegmentedTabContent>
     final first = KeyedSubtree(key: _firstKey, child: widget.firstChild);
     final second = KeyedSubtree(key: _secondKey, child: widget.secondChild);
     return AnimatedSize(
-      duration: const Duration(milliseconds: 220),
+      duration: const Duration(milliseconds: 240),
       curve: Curves.easeOutCubic,
       alignment: Alignment.topCenter,
+      clipBehavior: Clip.hardEdge,
       child: AnimatedBuilder(
         animation: _controller,
         builder: (context, _) {
-          final t = _controller.value.clamp(0.0, 1.0);
-          if (t == 0.0 && widget.activeIndex == 0) {
+          final raw = _controller.value;
+          final clamped = raw.clamp(0.0, 1.0);
+          if (!_controller.isAnimating &&
+              clamped == 0.0 &&
+              widget.activeIndex == 0) {
             return Stack(
               children: <Widget>[
                 first,
@@ -741,7 +856,9 @@ class _SegmentedTabContentState extends State<_SegmentedTabContent>
               ],
             );
           }
-          if (t == 1.0 && widget.activeIndex == 1) {
+          if (!_controller.isAnimating &&
+              clamped == 1.0 &&
+              widget.activeIndex == 1) {
             return Stack(
               children: <Widget>[
                 Offstage(
@@ -753,33 +870,43 @@ class _SegmentedTabContentState extends State<_SegmentedTabContent>
             );
           }
 
-          final firstOpacity = (1.0 - t).clamp(0.0, 1.0);
-          final secondOpacity = t.clamp(0.0, 1.0);
+          final firstOpacity = (1.0 - raw).clamp(0.0, 1.0);
+          final secondOpacity = raw.clamp(0.0, 1.0);
           final firstAnimated = Opacity(
             opacity: firstOpacity,
             child: Transform.translate(
-              offset: Offset(-12.0 * t, 0),
-              child: first,
+              offset: Offset(-24.0 * raw, 0),
+              child: Transform.scale(
+                scale: 0.98 + 0.02 * firstOpacity,
+                alignment: Alignment.topCenter,
+                child: first,
+              ),
             ),
           );
           final secondAnimated = Opacity(
             opacity: secondOpacity,
             child: Transform.translate(
-              offset: Offset(12.0 * (1.0 - t), 0),
-              child: second,
+              offset: Offset(24.0 * (1.0 - raw), 0),
+              child: Transform.scale(
+                scale: 0.98 + 0.02 * secondOpacity,
+                alignment: Alignment.topCenter,
+                child: second,
+              ),
             ),
           );
           final showingFirstAsTarget = widget.activeIndex == 0;
-          return Stack(
-            clipBehavior: Clip.none,
-            children: <Widget>[
-              showingFirstAsTarget
-                  ? firstAnimated
-                  : _outgoingOverlayPane(firstAnimated),
-              showingFirstAsTarget
-                  ? _outgoingOverlayPane(secondAnimated)
-                  : secondAnimated,
-            ],
+          return ClipRect(
+            child: Stack(
+              clipBehavior: Clip.none,
+              children: <Widget>[
+                showingFirstAsTarget
+                    ? firstAnimated
+                    : _outgoingOverlayPane(firstAnimated),
+                showingFirstAsTarget
+                    ? _outgoingOverlayPane(secondAnimated)
+                    : secondAnimated,
+              ],
+            ),
           );
         },
       ),
@@ -1052,79 +1179,87 @@ class _ControlsTabPane extends StatelessWidget {
         ),
         Padding(
           padding: const EdgeInsets.fromLTRB(6, 1, 6, 1),
-          child: InkWell(
-            borderRadius: BorderRadius.circular(8),
-            hoverColor: colorScheme.onSurface.withValues(alpha: 0.05),
-            onTap: onToggleStream,
-            child: Padding(
-              padding: const EdgeInsets.symmetric(horizontal: 5, vertical: 5),
-              child: Row(
-                children: <Widget>[
-                  AnimatedContainer(
-                    duration: const Duration(milliseconds: 200),
-                    curve: Curves.easeOutCubic,
-                    width: 24,
-                    height: 24,
-                    decoration: BoxDecoration(
-                      color: isStreaming
-                          ? colorScheme.primary.withValues(alpha: 0.14)
-                          : colorScheme.surfaceContainerLowest.withValues(
-                              alpha: 0.75,
-                            ),
-                      borderRadius: BorderRadius.circular(7),
-                    ),
-                    child: Center(
-                      child: _MenuSvgIcon(
-                        _kSvgStream,
-                        size: 13,
+          child: ThemeComposerTactilePress(
+            pressScale: 0.975,
+            child: InkWell(
+              borderRadius: BorderRadius.circular(8),
+              hoverColor: colorScheme.onSurface.withValues(alpha: 0.05),
+              onTap: () {
+                HapticFeedback.selectionClick();
+                onToggleStream();
+              },
+              child: Padding(
+                padding: const EdgeInsets.symmetric(horizontal: 5, vertical: 5),
+                child: Row(
+                  children: <Widget>[
+                    AnimatedContainer(
+                      duration: const Duration(milliseconds: 200),
+                      curve: Curves.easeOutCubic,
+                      width: 24,
+                      height: 24,
+                      decoration: BoxDecoration(
                         color: isStreaming
-                            ? colorScheme.primary
-                            : colorScheme.onSurfaceVariant,
+                            ? colorScheme.primary.withValues(alpha: 0.14)
+                            : colorScheme.surfaceContainerLowest.withValues(
+                                alpha: 0.75,
+                              ),
+                        borderRadius: BorderRadius.circular(7),
+                      ),
+                      child: Center(
+                        child: _MenuSvgIcon(
+                          _kSvgStream,
+                          size: 13,
+                          color: isStreaming
+                              ? colorScheme.primary
+                              : colorScheme.onSurfaceVariant,
+                        ),
                       ),
                     ),
-                  ),
-                  const SizedBox(width: 8),
-                  Expanded(
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      mainAxisSize: MainAxisSize.min,
-                      children: <Widget>[
-                        Text(
-                          '流式输出',
-                          style: textTheme.bodySmall?.copyWith(
-                            fontSize: 11.5,
-                            color: colorScheme.onSurface,
-                            fontWeight: FontWeight.w600,
+                    const SizedBox(width: 8),
+                    Expanded(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        mainAxisSize: MainAxisSize.min,
+                        children: <Widget>[
+                          Text(
+                            '流式输出',
+                            style: textTheme.bodySmall?.copyWith(
+                              fontSize: 11.5,
+                              color: colorScheme.onSurface,
+                              fontWeight: FontWeight.w600,
+                            ),
                           ),
-                        ),
-                        const SizedBox(height: 1),
-                        AnimatedSwitcher(
-                          duration: const Duration(milliseconds: 160),
-                          child: Align(
-                            key: ValueKey<bool>(isStreaming),
-                            alignment: Alignment.centerLeft,
-                            child: Text(
-                              isStreaming ? '逐字实时输出响应' : '生成完成后整段显示',
-                              maxLines: 1,
-                              overflow: TextOverflow.ellipsis,
-                              style: textTheme.labelSmall?.copyWith(
-                                fontSize: 10,
-                                color: colorScheme.onSurfaceVariant.withValues(
-                                  alpha: 0.8,
+                          const SizedBox(height: 1),
+                          AnimatedSwitcher(
+                            duration: const Duration(milliseconds: 160),
+                            child: Align(
+                              key: ValueKey<bool>(isStreaming),
+                              alignment: Alignment.centerLeft,
+                              child: Text(
+                                isStreaming ? '逐字实时输出响应' : '生成完成后整段显示',
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: textTheme.labelSmall?.copyWith(
+                                  fontSize: 10,
+                                  color: colorScheme.onSurfaceVariant
+                                      .withValues(alpha: 0.8),
                                 ),
                               ),
                             ),
                           ),
-                        ),
-                      ],
+                        ],
+                      ),
                     ),
-                  ),
-                  const SizedBox(width: 6),
-                  _CompactPillSwitch(
-                    checked: isStreaming,
-                    onTap: onToggleStream,
-                  ),
-                ],
+                    const SizedBox(width: 6),
+                    _CompactPillSwitch(
+                      checked: isStreaming,
+                      onTap: () {
+                        HapticFeedback.selectionClick();
+                        onToggleStream();
+                      },
+                    ),
+                  ],
+                ),
               ),
             ),
           ),
@@ -1331,74 +1466,86 @@ class _PluginToggleRow extends StatelessWidget {
         ? colorScheme.primary
         : colorScheme.onSurfaceVariant;
 
-    return InkWell(
-      borderRadius: BorderRadius.circular(8),
-      hoverColor: colorScheme.onSurface.withValues(alpha: 0.05),
-      onTap: enabled ? onTap : null,
-      child: Padding(
-        padding: const EdgeInsets.symmetric(horizontal: 5, vertical: 5),
-        child: Row(
-          children: <Widget>[
-            AnimatedContainer(
-              duration: const Duration(milliseconds: 200),
-              curve: Curves.easeOutCubic,
-              width: 24,
-              height: 24,
-              decoration: BoxDecoration(
-                color: checked && enabled
-                    ? colorScheme.primary.withValues(alpha: 0.14)
-                    : colorScheme.surfaceContainerLowest.withValues(
-                        alpha: enabled ? 0.75 : 0.4,
-                      ),
-                borderRadius: BorderRadius.circular(7),
+    return ThemeComposerTactilePress(
+      pressScale: 0.975,
+      enabled: enabled,
+      child: InkWell(
+        borderRadius: BorderRadius.circular(8),
+        hoverColor: colorScheme.onSurface.withValues(alpha: 0.05),
+        onTap: enabled
+            ? () {
+                HapticFeedback.selectionClick();
+                onTap();
+              }
+            : null,
+        child: Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 5, vertical: 5),
+          child: Row(
+            children: <Widget>[
+              AnimatedContainer(
+                duration: const Duration(milliseconds: 200),
+                curve: Curves.easeOutCubic,
+                width: 24,
+                height: 24,
+                decoration: BoxDecoration(
+                  color: checked && enabled
+                      ? colorScheme.primary.withValues(alpha: 0.14)
+                      : colorScheme.surfaceContainerLowest.withValues(
+                          alpha: enabled ? 0.75 : 0.4,
+                        ),
+                  borderRadius: BorderRadius.circular(7),
+                ),
+                child: Center(child: _buildLeadingIcon(iconColor)),
               ),
-              child: Center(child: _buildLeadingIcon(iconColor)),
-            ),
-            const SizedBox(width: 8),
-            Expanded(
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                mainAxisSize: MainAxisSize.min,
-                children: <Widget>[
-                  Text(
-                    toggle.title ?? toggle.id,
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: textTheme.bodySmall?.copyWith(
-                      fontSize: 11.5,
-                      color: enabled
-                          ? colorScheme.onSurface
-                          : colorScheme.onSurfaceVariant.withValues(
-                              alpha: 0.65,
-                            ),
-                      fontWeight: FontWeight.w600,
-                    ),
-                  ),
-                  if (description.isNotEmpty) ...<Widget>[
-                    const SizedBox(height: 1),
+              const SizedBox(width: 8),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  mainAxisSize: MainAxisSize.min,
+                  children: <Widget>[
                     Text(
-                      description,
-                      maxLines: 2,
+                      toggle.title ?? toggle.id,
+                      maxLines: 1,
                       overflow: TextOverflow.ellipsis,
-                      style: textTheme.labelSmall?.copyWith(
-                        fontSize: 10,
-                        height: 1.2,
-                        color: colorScheme.onSurfaceVariant.withValues(
-                          alpha: enabled ? 0.8 : 0.5,
+                      style: textTheme.bodySmall?.copyWith(
+                        fontSize: 11.5,
+                        color: enabled
+                            ? colorScheme.onSurface
+                            : colorScheme.onSurfaceVariant.withValues(
+                                alpha: 0.65,
+                              ),
+                        fontWeight: FontWeight.w600,
+                      ),
+                    ),
+                    if (description.isNotEmpty) ...<Widget>[
+                      const SizedBox(height: 1),
+                      Text(
+                        description,
+                        maxLines: 2,
+                        overflow: TextOverflow.ellipsis,
+                        style: textTheme.labelSmall?.copyWith(
+                          fontSize: 10,
+                          height: 1.2,
+                          color: colorScheme.onSurfaceVariant.withValues(
+                            alpha: enabled ? 0.8 : 0.5,
+                          ),
                         ),
                       ),
-                    ),
+                    ],
                   ],
-                ],
+                ),
               ),
-            ),
-            const SizedBox(width: 6),
-            _CompactPillSwitch(
-              checked: checked,
-              enabled: enabled,
-              onTap: onTap,
-            ),
-          ],
+              const SizedBox(width: 6),
+              _CompactPillSwitch(
+                checked: checked,
+                enabled: enabled,
+                onTap: () {
+                  HapticFeedback.selectionClick();
+                  onTap();
+                },
+              ),
+            ],
+          ),
         ),
       ),
     );
@@ -1993,11 +2140,17 @@ class _PermissionModeSelectorState extends State<_PermissionModeSelector>
     ],
   );
 
-  late final AnimationController _pulseController = AnimationController(
-    vsync: this,
-    duration: const Duration(milliseconds: 220),
-  );
+  late final AnimationController _pulseController;
   bool _suppressNextPulse = false;
+
+  @override
+  void initState() {
+    super.initState();
+    _pulseController = AnimationController(
+      vsync: this,
+      duration: const Duration(milliseconds: 220),
+    );
+  }
 
   @override
   void didUpdateWidget(covariant _PermissionModeSelector oldWidget) {
@@ -2136,12 +2289,19 @@ class _SlidingSegmentedTrackState extends State<_SlidingSegmentedTrack>
     velocity: 0.005,
   );
 
-  late final AnimationController _controller = AnimationController.unbounded(
-    vsync: this,
-    value: widget.selectedIndex.toDouble(),
-  );
-  late int _targetIndex = widget.selectedIndex;
+  late final AnimationController _controller;
+  late int _targetIndex;
   bool _dragging = false;
+
+  @override
+  void initState() {
+    super.initState();
+    _targetIndex = widget.selectedIndex;
+    _controller = AnimationController.unbounded(
+      vsync: this,
+      value: widget.selectedIndex.toDouble(),
+    );
+  }
 
   @override
   void didUpdateWidget(covariant _SlidingSegmentedTrack oldWidget) {
@@ -2218,6 +2378,7 @@ class _SlidingSegmentedTrackState extends State<_SlidingSegmentedTrack>
     }
     _animateToIndex(projected, initialVelocity: effectiveVelocity);
     if (projected != widget.selectedIndex) {
+      HapticFeedback.selectionClick();
       widget.onDragWillSelect?.call();
       widget.onSelected(projected);
     }
@@ -2329,6 +2490,10 @@ class _SlidingSegmentedTrackState extends State<_SlidingSegmentedTrack>
                             Expanded(
                               child: _SegmentTapScaler(
                                 onTap: () {
+                                  if (index != _targetIndex ||
+                                      index != widget.selectedIndex) {
+                                    HapticFeedback.selectionClick();
+                                  }
                                   if (index != _targetIndex) {
                                     _animateToIndex(index);
                                   }

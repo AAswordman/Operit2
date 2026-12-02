@@ -1989,6 +1989,16 @@ class _AIChatSurfaceState extends State<_AIChatSurface> {
     return _handleSpecialAttachment('package_attach:$packageName');
   }
 
+  Future<void> _handleAttachWorkspaceFile(String relativePath) {
+    final normalizedRelativePath = _normalizeWorkspaceMentionPath(relativePath);
+    if (normalizedRelativePath.isEmpty) {
+      return Future<void>.value();
+    }
+    return _handleSpecialAttachment(
+      '$_workspaceMentionAttachmentPrefix$normalizedRelativePath',
+    );
+  }
+
   /// Recovers the camera result after Android recreates the activity/process.
   Future<void> _recoverLostCameraPhoto() async {
     if (_cameraRequestInFlight) return;
@@ -3510,6 +3520,18 @@ class _AIChatSurfaceState extends State<_AIChatSurface> {
               StackTrace stackTrace,
             ) {
               debugPrint('Failed to attach package: $error\n$stackTrace');
+              return null;
+            });
+          },
+          hasBoundWorkspace: _currentWorkspacePath?.trim().isNotEmpty == true,
+          onAttachWorkspaceFile: (relativePath) {
+            _handleAttachWorkspaceFile(relativePath).catchError((
+              Object error,
+              StackTrace stackTrace,
+            ) {
+              debugPrint(
+                'Failed to attach workspace file: $error\n$stackTrace',
+              );
               return null;
             });
           },
