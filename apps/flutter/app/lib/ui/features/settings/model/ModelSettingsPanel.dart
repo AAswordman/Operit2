@@ -1460,6 +1460,7 @@ class _ProviderEditorDialogState extends State<_ProviderEditorDialog> {
             },
             selectedProviderTypeId: _selectedProviderTypeId,
             onSelected: _onProviderTypeChanged,
+            clients: widget.clients,
           ),
         ),
         actions: <Widget>[
@@ -1545,15 +1546,29 @@ class _ProviderEditorDialogState extends State<_ProviderEditorDialog> {
                         ),
                         child: Row(
                           children: <Widget>[
-                            ProviderBrandLogo(
-                              asset: selectedCatalog.logoAsset,
-                              colored: selectedCatalog.logoColored,
-                              name: providerCatalogDisplayName(
-                                context,
-                                selectedCatalog,
+                            if (selectedCatalog.pluginPackageName
+                                case final packageName?)
+                              ProviderLogo(
+                                providerTypeId: selectedCatalog.providerTypeId,
+                                fallbackName: providerCatalogDisplayName(
+                                  context,
+                                  selectedCatalog,
+                                ),
+                                size: 22,
+                                showBackdrop: false,
+                                clients: widget.clients,
+                                pluginPackageName: packageName,
+                              )
+                            else
+                              ProviderBrandLogo(
+                                asset: selectedCatalog.logoAsset,
+                                colored: selectedCatalog.logoColored,
+                                name: providerCatalogDisplayName(
+                                  context,
+                                  selectedCatalog,
+                                ),
+                                size: 22,
                               ),
-                              size: 22,
-                            ),
                             const SizedBox(width: 12),
                             Expanded(
                               child: Text(
