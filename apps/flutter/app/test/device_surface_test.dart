@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:ui' as ui;
 import 'package:flutter_test/flutter_test.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/gestures.dart';
@@ -95,7 +96,7 @@ void main() {
   );
   for (final trackpad in [false, true]) {
     testWidgets(
-      'parallel fingers scroll without moving or rebuilding video in trackpad=$trackpad',
+      'parallel fingers ${trackpad ? 'scroll remotely' : 'pan locally'} without rebuilding video',
       (tester) async {
         final bridge = _VideoBridge();
         late DeviceSurfaceController controller;
@@ -147,29 +148,47 @@ void main() {
           await second.moveBy(const Offset(0, 24));
           await tester.pump(const Duration(milliseconds: 16));
         }
-        // Once scrolling is claimed, uneven finger movement must not change the viewport.
+        if (!trackpad) {
+          expect(tester.getRect(video).size, before.size);
+          expect(
+            tester.getRect(video).center - before.center,
+            const Offset(0, 96),
+          );
+        }
+        // Uneven movement keeps scrolling locked in trackpad mode and transforms direct touch.
         await first.moveBy(const Offset(0, 30));
         await second.moveBy(const Offset(0, 10));
         await tester.pump(const Duration(milliseconds: 16));
+        final transformed = tester.getRect(video);
         await first.up();
         await second.up();
         await tester.pump(const Duration(milliseconds: 16));
         final events = bridge.sink.items
             .expand((item) => decodeCoreLink(item as Uint8List) as List)
             .toList();
-        expect(events, isNotEmpty);
-        expect(events.every((event) => event['type'] == 'scroll'), isTrue);
-        expect(
-          events.fold<double>(
-            0,
-            (sum, event) => sum + (event['dy'] as num).toDouble(),
-          ),
-          lessThan(0),
-        );
-        expect(tester.getRect(video), before);
+        if (trackpad) {
+          expect(events, isNotEmpty);
+          expect(events.every((event) => event['type'] == 'scroll'), isTrue);
+          expect(
+            events.fold<double>(
+              0,
+              (sum, event) => sum + (event['dy'] as num).toDouble(),
+            ),
+            lessThan(0),
+          );
+          expect(tester.getRect(video), before);
+        } else {
+          expect(events, isEmpty);
+          expect(
+            transformed.center - before.center,
+            offsetMoreOrLessEquals(const Offset(0, 116)),
+          );
+          expect(transformed.width, lessThan(before.width));
+        }
         expect(tester.getSize(video), layout);
         expect(presenter.builds, builds);
         if (!trackpad) {
+          await tester.pumpAndSettle();
           final drag = await tester.startGesture(before.center);
           for (var sample = 0; sample < 8; sample++) {
             await drag.moveBy(const Offset(4, 2));
@@ -267,7 +286,7 @@ void main() {
   testWidgets(
     'bottom controls map IME composition and deletion without a local editor',
     (tester) async {
-      final bridge = _VideoBridge();
+      final bridge = _VideoBridge()..physicalKeyboard = true;
       addTearDown(tester.view.resetViewInsets);
       await tester.pumpWidget(
         MaterialApp(
@@ -290,6 +309,14 @@ void main() {
       bridge.complete(epoch: 1, key: true, sequence: 1);
       await tester.pumpAndSettle();
       expect(tester.getRect(find.text('接管')).top, greaterThan(500));
+      final picture = find.ancestor(
+        of: find.byKey(const ValueKey('device-pointer-overlay')),
+        matching: find.byType(GestureDetector),
+      ).first;
+      expect(
+        tester.getRect(picture).bottom,
+        lessThanOrEqualTo(tester.getRect(find.text('接管')).top),
+      );
       await tester.tap(find.text('接管'));
       await tester.pumpAndSettle();
       await tester.tap(find.text('输入'));
@@ -346,8 +373,43 @@ void main() {
           [40, false],
         ],
       );
+      bridge.sink.items.clear();
+      // Android soft keyboards send scan-code-zero keys outside the USB HID page.
+      for (final type in [
+        ui.KeyEventType.down,
+        ui.KeyEventType.repeat,
+        ui.KeyEventType.up,
+      ]) {
+        // Exercise native key delivery through Focus with a synthetic physical code.
+        // ignore: deprecated_member_use
+        tester.binding.keyEventManager.handleKeyData(
+          ui.KeyData(
+            type: type,
+            logical: LogicalKeyboardKey.backspace.keyId,
+            physical: 0x1100000043,
+            timeStamp: Duration.zero,
+            character: null,
+            synthesized: true,
+          ),
+        );
+      }
+      await tester.pump(const Duration(milliseconds: 10));
+      final deletes = bridge.sink.items
+          .expand((item) => decodeCoreLink(item as Uint8List) as List);
+      expect(
+        deletes.map((event) => [event['usage'], event['down']]),
+        [
+          [42, true],
+          [42, true],
+          [42, false],
+        ],
+      );
       tester.view.viewInsets = const FakeViewPadding(bottom: 180);
       await tester.pump();
+      expect(
+        tester.getRect(picture).bottom,
+        lessThanOrEqualTo(tester.getRect(find.text('收起')).top),
+      );
       tester.testTextInput.hide();
       tester.view.resetViewInsets();
       await tester.pumpAndSettle();
@@ -484,18 +546,18 @@ void main() {
         focal + const Offset(50, 0),
         pointer: 2,
       );
-      await left.moveBy(const Offset(-50, 0));
-      await right.moveBy(const Offset(50, 0));
+      await left.moveBy(const Offset(-30, 20));
+      await right.moveBy(const Offset(70, 20));
       await tester.pump();
       final afterPinch = tester.getRect(video);
       expect(afterPinch.width, greaterThan(beforePinch.width));
       expect(
         afterPinch.left + normalized.dx * afterPinch.width,
-        closeTo(focal.dx, .01),
+        closeTo(focal.dx + 20, .01),
       );
       expect(
         afterPinch.top + normalized.dy * afterPinch.height,
-        closeTo(focal.dy, .01),
+        closeTo(focal.dy + 20, .01),
       );
       await right.up();
       final beforePan = tester.getRect(video);
@@ -1137,6 +1199,7 @@ CoreEvent videoEvent(
 );
 
 class _DeviceBridge extends OperitRuntimeBridge {
+  bool physicalKeyboard = false;
   final calls = <CoreCallRequest>[];
   final watches = <CoreWatchRequest>[];
   final streams = <StreamController<CoreEvent>>[];
@@ -1156,7 +1219,7 @@ class _DeviceBridge extends OperitRuntimeBridge {
       return Future.value(
         encodeCoreLink({'Ok': {
             'maxFps': 3,
-            'physicalKeyboard': false,
+            'physicalKeyboard': physicalKeyboard,
             'systemKeys': ['BACK'],
             'textMode': 'replace',
           }}),

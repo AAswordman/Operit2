@@ -272,7 +272,12 @@ class _DeviceSurfaceViewerState extends State<_DeviceSurfaceViewer>
   /// Maps modifiers physically, allowing the owning OS to apply its own keyboard layout.
   KeyEventResult _key(FocusNode node, KeyEvent event) {
     if (!controller.controlling) return KeyEventResult.ignored;
-    final usage = event.physicalKey.usbHidUsage;
+    // IME editing keys have logical identities but may carry synthetic physical codes.
+    final usage = switch (event.logicalKey) {
+      LogicalKeyboardKey.backspace => PhysicalKeyboardKey.backspace.usbHidUsage,
+      LogicalKeyboardKey.delete => PhysicalKeyboardKey.delete.usbHidUsage,
+      _ => event.physicalKey.usbHidUsage,
+    };
     if ((usage >> 16) != 7) return KeyEventResult.ignored;
     if (event is KeyUpEvent && _imeKeys.remove(event.physicalKey)) {
       return KeyEventResult.ignored;
@@ -510,7 +515,7 @@ class _DeviceSurfaceViewerState extends State<_DeviceSurfaceViewer>
     _beginGesture(_touchAnchor, details.pointerCount, 1);
   }
 
-  /// Locks parallel fingers to remote scrolling and separating fingers to local zoom.
+  /// Combines finger samples before updating local transforms or trackpad scrolling.
   void _scaleUpdate(ScaleUpdateDetails details) {
     if (details.pointerCount < 2) {
       _pendingScale = null;
@@ -549,7 +554,7 @@ class _DeviceSurfaceViewerState extends State<_DeviceSurfaceViewer>
       return;
     }
     final scale = details.scale / _gestureScale;
-    if (_twoFingerGesture == _TwoFingerGesture.pending) {
+    if (_trackpad && _twoFingerGesture == _TwoFingerGesture.pending) {
       // Compare both fingers after their separately delivered packets are combined.
       final movement = [
         for (final entry in _gestureTouches.entries)
@@ -572,7 +577,7 @@ class _DeviceSurfaceViewerState extends State<_DeviceSurfaceViewer>
         return;
       }
     }
-    if (_twoFingerGesture == _TwoFingerGesture.scroll) {
+    if (_trackpad && _twoFingerGesture == _TwoFingerGesture.scroll) {
       final delta = details.localFocalPoint - _scrollPosition;
       _scrollPosition = details.localFocalPoint;
       final point = _trackpad ? _cursor : _geometry?.toSource(_gestureOrigin);
@@ -599,7 +604,7 @@ class _DeviceSurfaceViewerState extends State<_DeviceSurfaceViewer>
         : requested.clamp(1, 5);
     final center = geometry.viewport.center(Offset.zero);
     _pan =
-        _gestureOrigin -
+        details.localFocalPoint -
         center -
         (_gestureOrigin - center - _gesturePan) * (_zoom / _gestureZoom);
     _updateView();
@@ -972,14 +977,13 @@ class _DeviceSurfaceViewerState extends State<_DeviceSurfaceViewer>
     }
   }
 
-  /// Overlays frequent controls on the bottom of the remote picture.
+  /// Reserves space for controls so the entire remote picture remains accessible.
   @override
   Widget build(BuildContext context) {
-    final content = Stack(
-      fit: StackFit.expand,
+    final content = Column(
       children: [
-        _buildPicture(),
-        Positioned(left: 0, right: 0, bottom: 0, child: _buildControls()),
+        Expanded(child: _buildPicture()),
+        _buildControls(),
       ],
     );
     if (widget.onOpenPage != null) {
