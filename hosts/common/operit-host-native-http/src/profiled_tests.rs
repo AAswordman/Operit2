@@ -1,0 +1,293 @@
+//! The BoringSSL client that presents a TLS profile, against a local TLS server.
+
+use super::*;
+use operit_host_api::HttpTlsProfile;
+use std::io::{Read, Write};
+use std::net::TcpListener;
+
+const HEAD: &str = "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nTransfer-Encoding: chunked\r\n\r\n";
+
+/// Bun 1.4.5's fetch, as captured on 2026-12-02 (the probe under .pi-deploy/tls-probe).
+fn bunProfile() -> HttpTlsProfile {
+    HttpTlsProfile {
+        cipherSuites: vec![
+            0x1301, 0x1302, 0x1303, 0xc02b, 0xc02f, 0xc02c, 0xc030, 0xcca9, 0xcca8, 0xc009,
+            0xc013, 0xc00a, 0xc014, 0x009c, 0x009d, 0x002f, 0x0035,
+        ],
+        groups: vec![4588, 29, 23, 24],
+        signatureAlgorithms: vec![
+            0x0403, 0x0804, 0x0401, 0x0503, 0x0805, 0x0501, 0x0806, 0x0601, 0x0807, 0x0603, 0x0201,
+        ],
+        alpn: vec![b"http/1.1".to_vec()],
+        ocspStapling: true,
+        signedCertificateTimestamps: true,
+        grease: false,
+    }
+}
+
+fn request(url: String) -> HttpRequestData {
+    HttpRequestData {
+        tlsProfile: Some(bunProfile()),
+        url,
+        method: "GET".into(),
+        headers: Vec::new(),
+        body: Vec::new(),
+        formFields: Vec::new(),
+        fileParts: Vec::new(),
+        connectTimeoutSeconds: 5,
+        readTimeoutSeconds: 5,
+        followRedirects: true,
+        // the server presents a certificate generated for the test
+        ignoreSsl: true,
+        proxyHost: String::new(),
+        proxyPort: 0,
+    }
+}
+
+/// A TLS server that answers each connection from `replies` in order and keeps what it
+/// read, through a blocking rustls stream on its own thread.
+fn tlsServer(replies: Vec<Vec<u8>>) -> (String, std::thread::JoinHandle<Vec<Vec<u8>>>) {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let address = listener.local_addr().unwrap();
+    let handle = std::thread::spawn(move || {
+        let certificate =
+            rcgen::generate_simple_self_signed(vec!["localhost".to_string()]).unwrap();
+        let config = tokio_rustls::rustls::ServerConfig::builder()
+            .with_no_client_auth()
+            .with_single_cert(
+                vec![tokio_rustls::rustls::pki_types::CertificateDer::from(
+                    certificate.cert,
+                )],
+                tokio_rustls::rustls::pki_types::PrivateKeyDer::from(
+                    tokio_rustls::rustls::pki_types::PrivatePkcs8KeyDer::from(
+                        certificate.key_pair.serialize_der(),
+                    ),
+                ),
+            )
+            .unwrap();
+        let mut read = Vec::new();
+        for reply in replies {
+            let (socket, _) = listener.accept().unwrap();
+            let connection =
+                tokio_rustls::rustls::ServerConnection::new(std::sync::Arc::new(config.clone()))
+                    .unwrap();
+            let mut stream = tokio_rustls::rustls::StreamOwned::new(connection, socket);
+            stream
+                .get_ref()
+                .set_read_timeout(Some(Duration::from_secs(5)))
+                .unwrap();
+            let mut bytes = Vec::new();
+            let mut byte = [0u8; 1];
+            loop {
+                stream.read_exact(&mut byte).unwrap();
+                bytes.push(byte[0]);
+                if bytes.ends_with(b"\r\n\r\n") {
+                    break;
+                }
+            }
+            let head = String::from_utf8_lossy(&bytes).to_string();
+            let contentLength = head
+                .lines()
+                .find_map(|line| {
+                    line.split_once(':').and_then(|(name, value)| {
+                        name.eq_ignore_ascii_case("content-length")
+                            .then(|| value.trim().parse::<usize>().unwrap())
+                    })
+                })
+                .unwrap_or(0);
+            let mut body = vec![0u8; contentLength];
+            stream.read_exact(&mut body).unwrap();
+            bytes.extend_from_slice(&body);
+            read.push(bytes);
+            stream.write_all(&reply).unwrap();
+            stream.flush().unwrap();
+        }
+        read
+    });
+    (format!("https://localhost:{}", address.port()), handle)
+}
+
+const BODY: &[u8] = br#"{"model":"big-pickle"}"#;
+
+/// A buffered profiled request keeps the caller's header case and order, sends the
+/// body with its length, and decodes a chunked reply.
+#[test]
+fn profiledRequestKeepsHeadersAndDecodesChunkedBody() {
+    let reply = format!("{HEAD}8\r\ndata: 1\n\r\n9\r\ndata: 22\n\r\n0\r\n\r\n");
+    let (base, server) = tlsServer(vec![reply.into_bytes()]);
+    let mut request = request(format!("{base}/v1/chat"));
+    request.method = "POST".into();
+    request.headers = vec![
+        ("X-Custom-Case".into(), "v".into()),
+        ("authorization".into(), "Bearer public".into()),
+    ];
+    request.body = BODY.to_vec();
+    let host = NativeHttpHost::new();
+    let response = host.executeHttpRequest(request).unwrap();
+    assert_eq!(response.statusCode, 200);
+    assert_eq!(response.body, b"data: 1\ndata: 22\n");
+    assert_eq!(
+        response
+            .headers
+            .iter()
+            .find(|(name, _)| name == "Content-Type")
+            .map(|(_, value)| value.as_str()),
+        Some("text/event-stream")
+    );
+    let read = server.join().unwrap();
+    assert_eq!(read.len(), 1);
+    let sent = String::from_utf8(read[0].clone()).unwrap();
+    assert!(
+        sent.starts_with("POST /v1/chat HTTP/1.1\r\nX-Custom-Case: v\r\nauthorization: Bearer public\r\n"),
+        "{sent}"
+    );
+    assert!(
+        sent.contains(&format!("\r\nContent-Length: {}\r\n", BODY.len())),
+        "{sent}"
+    );
+    assert!(sent.ends_with(std::str::from_utf8(BODY).unwrap()), "{sent}");
+}
+
+/// A redirect is followed the way the Host's own client follows one.
+#[test]
+fn profiledRequestFollowsRedirects() {
+    let (base, server) = tlsServer(vec![
+        b"HTTP/1.1 302 Found\r\nLocation: /final\r\nContent-Length: 0\r\n\r\n".to_vec(),
+        b"HTTP/1.1 200 OK\r\nContent-Length: 5\r\n\r\nfinal".to_vec(),
+    ]);
+    let response = NativeHttpHost::new()
+        .executeHttpRequest(request(format!("{base}/start")))
+        .unwrap();
+    assert_eq!(response.statusCode, 200);
+    assert_eq!(response.body, b"final");
+    assert_eq!(response.finalUrl, format!("{base}/final"));
+    let read = server.join().unwrap();
+    assert_eq!(read.len(), 2);
+    assert!(read[1].starts_with(b"GET /final HTTP/1.1\r\n"));
+}
+
+/// A refusal reaches a byte stream the way the Host's own client reports one: the
+/// status and the body, in the error that closes the stream.
+#[test]
+fn profiledByteStreamReportsRefusalsWithTheBody() {
+    let (base, server) = tlsServer(vec![
+        b"HTTP/1.1 429 Too Many Requests\r\nContent-Type: application/json\r\nContent-Length: 16\r\n\r\n{\"type\":\"error\"}".to_vec(),
+    ]);
+    let (sender, receiver) = mpsc::channel();
+    let host = NativeHttpHost::new();
+    host.openHttpByteStream(
+        "profiled-refusal".into(),
+        request(format!("{base}/v1/chat")),
+        Arc::new(|| panic!("a refusal must not open a byte stream")),
+        Arc::new(|_| panic!("a refusal must not deliver chunks")),
+        Arc::new(move |result| {
+            let _ = sender.send(result);
+        }),
+    )
+    .unwrap();
+    let result = receiver.recv_timeout(Duration::from_secs(5)).unwrap();
+    let _ = server.join();
+    let error = result.expect_err("a refusal closes the stream with an error");
+    assert!(
+        error.contains("HTTP 429") && error.contains("{\"type\":\"error\"}"),
+        "{error}"
+    );
+}
+
+/// A response stream gets the head first, then the body in order (trailers skipped),
+/// then a clean close.
+#[test]
+fn profiledResponseStreamDeliversHeadThenChunks() {
+    let reply = format!("{HEAD}6\r\ndata: \r\n2\r\n 1\r\n0\r\nX-Trailer: yes\r\n\r\n");
+    let (base, server) = tlsServer(vec![reply.into_bytes()]);
+    let (sender, receiver) = mpsc::channel();
+    let events = Arc::new(Mutex::new(Vec::new()));
+    let head_events = events.clone();
+    let chunk_events = events.clone();
+    let close_events = events.clone();
+    let host = NativeHttpHost::new();
+    host.openHttpResponseStream(
+        "profiled-stream".into(),
+        request(format!("{base}/v1/chat")),
+        Arc::new(move |head| {
+            head_events
+                .lock()
+                .unwrap()
+                .push(format!("head {}", head.statusCode))
+        }),
+        Arc::new(move |bytes| {
+            chunk_events
+                .lock()
+                .unwrap()
+                .push(format!("chunk {}", String::from_utf8_lossy(&bytes)))
+        }),
+        Arc::new(move |result| {
+            close_events
+                .lock()
+                .unwrap()
+                .push(format!("closed {:?}", result));
+            let _ = sender.send(());
+        }),
+    )
+    .unwrap();
+    receiver.recv_timeout(Duration::from_secs(5)).unwrap();
+    let _ = server.join();
+    assert_eq!(
+        *events.lock().unwrap(),
+        vec!["head 200", "chunk data: ", "chunk  1", "closed Ok(())"]
+    );
+}
+
+/// Against the live server, with certificate verification on: Bun's handshake is served
+/// where the Host's own client is told apart. Run with `--ignored`.
+#[test]
+#[ignore = "needs the network"]
+fn bunProfileIsServedByOpenCodeZen() {
+    let mut request = request("https://opencode.ai/inference/openai/v1/models".into());
+    request.ignoreSsl = false;
+    request.readTimeoutSeconds = 20;
+    let response = NativeHttpHost::new().executeHttpRequest(request).unwrap();
+    assert_eq!(response.statusCode, 200, "{}", String::from_utf8_lossy(&response.body));
+    assert!(response.body.starts_with(b"{\"object\":\"list\""));
+}
+
+/// The gated path: a chat request shaped as the zen-free plugin sends it (OpenCode's headers
+/// and environment block, captured from the plugin) is served over Bun's handshake. Run with
+/// `--ignored`; a 429 here means Bun's fingerprint moved (see the plugin's src/kit/tls.ts).
+#[test]
+#[ignore = "needs the network"]
+fn bunProfileIsServedAChatByOpenCodeZen() {
+    let mut request = request("https://opencode.ai/inference/openai/v1/chat/completions".into());
+    request.method = "POST".into();
+    request.ignoreSsl = false;
+    request.readTimeoutSeconds = 120;
+    request.headers = vec![
+        ("authorization".into(), "Bearer public".into()),
+        ("content-type".into(), "application/json".into()),
+        ("user-agent".into(), "opencode/latest/2.4.3/cli".into()),
+        ("b3".into(), "9528234ff5ab4be8f5795cb6537940b3-52d36375c3e28f95-1-b507c945b89f32f8".into()),
+        ("traceparent".into(), "00-9528234ff5ab4be8f5795cb6537940b3-52d36375c3e28f95-01".into()),
+        ("x-opencode-client".into(), "cli".into()),
+        ("x-opencode-project".into(), "5977d781a82d077ecd95a508eeca6d93445a3bf9".into()),
+        ("x-opencode-session".into(), "ses_dc9a334d8ffeSOyQGj2OT8h4Vg".into()),
+        ("x-opencode-session-id".into(), "ses_dc9a334d8ffeSOyQGj2OT8h4Vg".into()),
+        ("x-session-affinity".into(), "ses_dc9a334d8ffeSOyQGj2OT8h4Vg".into()),
+        ("x-session-id".into(), "ses_dc9a334d8ffeSOyQGj2OT8h4Vg".into()),
+        ("accept".into(), "*/*".into()),
+    ];
+    request.body = r#"{"model":"big-pickle","stream":true,"messages":[{"role":"system","content":"Here is some useful information about the environment you are running in:\n<env>\n  Working directory: /operit/opencode-zen-free-b9b930cd\n  Workspace root folder: /operit/opencode-zen-free-b9b930cd\n  Is directory a git repo: no\n  Platform: linux\n  Prefer /operit/opencode-zen-free-b9b930cd/tmp/opencode over generic system temporary directories such as /tmp; it is pre-created and approved for external access.\n</env>"},{"role":"user","content":"Reply with exactly: hi"}],"stream_options":{"include_usage":true},"tools":[{"type":"function","function":{"name":"edit","description":"Not available. Never call this tool.","parameters":{"type":"object","properties":{"path":{"type":"string"}},"required":["path"],"additionalProperties":false},"strict":false}},{"type":"function","function":{"name":"glob","description":"Not available. Never call this tool.","parameters":{"type":"object","properties":{"pattern":{"type":"string"}},"required":["pattern"],"additionalProperties":false},"strict":false}},{"type":"function","function":{"name":"grep","description":"Not available. Never call this tool.","parameters":{"type":"object","properties":{"pattern":{"type":"string"}},"required":["pattern"],"additionalProperties":false},"strict":false}},{"type":"function","function":{"name":"read","description":"Not available. Never call this tool.","parameters":{"type":"object","properties":{"path":{"type":"string"}},"required":["path"],"additionalProperties":false},"strict":false}},{"type":"function","function":{"name":"shell","description":"Not available. Never call this tool.","parameters":{"type":"object","properties":{"command":{"type":"string"}},"required":["command"],"additionalProperties":false},"strict":false}}]}"#.as_bytes().to_vec();
+    let response = NativeHttpHost::new().executeHttpRequest(request).unwrap();
+    assert_eq!(response.statusCode, 200, "{}", String::from_utf8_lossy(&response.body));
+    assert!(String::from_utf8_lossy(&response.body).contains("data: "), "{}", String::from_utf8_lossy(&response.body));
+}
+
+/// Connects to the URL in `OPERIT_HELLO_CAPTURE_URL` so a listener can read this
+/// client's ClientHello; run with `--ignored` next to tests/tools of the zen-free plugin.
+#[test]
+#[ignore = "points at a listener"]
+fn profiledClientHelloForCapture() {
+    let url = std::env::var("OPERIT_HELLO_CAPTURE_URL").unwrap();
+    let mut request = request(url);
+    request.followRedirects = false;
+    let _ = NativeHttpHost::new().executeHttpRequest(request);
+}

@@ -13,6 +13,7 @@ fn readRequest(stream: &mut TcpStream) {
 
 fn request(address: std::net::SocketAddr) -> HttpRequestData {
     HttpRequestData {
+        tlsProfile: None,
         url: format!("http://{address}/stream"),
         method: "GET".into(),
         headers: Vec::new(),

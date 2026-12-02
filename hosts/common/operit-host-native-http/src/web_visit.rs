@@ -86,6 +86,7 @@ async fn fetch_page(
     }
     let mut response = sendHttpRequestAsync(
         HttpRequestData {
+            tlsProfile: None,
             url: request.url,
             method: "GET".into(),
             headers,
