@@ -159,6 +159,48 @@ fn concurrent_owners_preserve_each_other_and_record_sync() {
     assert!(row.pluginExtensions.contains_key("beta"));
 }
 
+/// Skips identical extension writes and repeated deletions without recording sync operations.
+#[test]
+fn unchanged_extensions_do_not_record_sync_operations() {
+    let _guard = DATABASE_MUTEX.lock().unwrap();
+    let (manager, _) = fixture("extensions-unchanged");
+    let operation_count = || {
+        manager
+            .syncStore
+            .operationsSince(&crate::SyncOperationStore::SyncClock::default(), &[], 100)
+            .unwrap()
+            .len()
+    };
+    for target in [chatTarget(), messageTarget(0), messageTarget(2)] {
+        let before = operation_count();
+        let value = json!({"providerId": "provider-a", "modelId": "model-a"});
+        manager
+            .writePluginExtension("selection", &target, value.clone())
+            .unwrap();
+        assert_eq!(operation_count(), before + 1);
+        manager
+            .writePluginExtension("selection", &target, value.clone())
+            .unwrap();
+        assert_eq!(operation_count(), before + 1);
+        assert_eq!(
+            manager.readPluginExtension("selection", &target).unwrap(),
+            Some(value)
+        );
+        manager
+            .writePluginExtension(
+                "selection",
+                &target,
+                json!({"providerId": "provider-a", "modelId": "model-b"}),
+            )
+            .unwrap();
+        assert_eq!(operation_count(), before + 2);
+        assert!(manager.deletePluginExtension("selection", &target).unwrap());
+        assert_eq!(operation_count(), before + 3);
+        assert!(!manager.deletePluginExtension("selection", &target).unwrap());
+        assert_eq!(operation_count(), before + 3);
+    }
+}
+
 /// Ensures stale history, ordinary metadata, parts and assistant commits cannot erase persisted owner updates.
 #[test]
 fn normal_edits_and_stale_snapshots_preserve_live_namespaces() {

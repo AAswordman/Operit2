@@ -132,6 +132,9 @@ impl SqlChatSyncStore {
                 let mut extensions = decodePluginExtensions(&row.get::<_, String>(0)?)?;
                 match &value {
                     Some(value) => {
+                        if extensions.get(owner) == Some(value) {
+                            return Ok(false);
+                        }
                         extensions.insert(owner.to_string(), value.clone());
                     }
                     None => {
