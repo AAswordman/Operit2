@@ -3233,6 +3233,7 @@ dependencies = [
  "serde_bytes",
  "serde_json",
  "sha2",
+ "similar",
  "tar",
  "tokio",
  "unicode-width 0.1.14",
