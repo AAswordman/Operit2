@@ -1358,18 +1358,23 @@ fn parse_calls(mut body: &str, namespace: &str) -> Result<Vec<Value>, AiServiceE
             }
             let attributes = consume_opening(&mut body, namespace, "parameter")?;
             let key = required_attribute(&attributes, "name")?;
-            let is_string = required_attribute(&attributes, "string")?;
-            if attributes.len() != 2 {
+            let is_string = attributes.get("string").and_then(Value::as_str);
+            if attributes.len() != 1 + usize::from(is_string.is_some()) {
                 return Err(invalid_dsml("unexpected parameter attribute"));
             }
             let (end, consumed) = find_dsml_tag(body, namespace, "parameter", true)
                 .ok_or_else(|| invalid_dsml("missing parameter closing token"))?;
             let raw = &body[..end];
             let value = match is_string {
-                "true" => Value::String(raw.to_string()),
-                "false" => serde_json::from_str(raw)
+                Some("true") => Value::String(raw.to_string()),
+                Some("false") => serde_json::from_str(raw)
                     .map_err(|error| invalid_dsml(&format!("invalid JSON parameter: {error}")))?,
-                _ => {
+                // Unannotated DSML parameters accept JSON values or literal text.
+                None => match serde_json::from_str(raw) {
+                    Ok(value) => value,
+                    Err(_) => Value::String(raw.to_string()),
+                },
+                Some(_) => {
                     return Err(invalid_dsml(
                         "parameter string attribute must be true or false",
                     ))
@@ -1477,6 +1482,23 @@ mod dsml_tests {
         "</｜｜DSML｜｜calls>"
     );
 
+    const UNANNOTATED_SCREENSHOT_CALLS: &str = concat!(
+        "<｜｜DSML｜｜ calls>\n",
+        "<｜｜DSML｜｜ invoke name=\"browser:evaluate\">\n",
+        "<｜｜DSML｜｜ parameter name=\"function\">() => document.title + '|' + location.href</｜｜DSML｜｜ parameter>\n",
+        "</｜｜DSML｜｜ invoke>\n",
+        "<｜｜DSML｜｜ invoke name=\"system_tools:list_installed_apps\">\n",
+        "<｜｜DSML｜｜ parameter name=\"include_system_apps\">false</｜｜DSML｜｜ parameter>\n",
+        "</｜｜DSML｜｜ invoke>\n",
+        "<｜｜DSML｜｜ invoke name=\"system_tools:get_device_location\">\n",
+        "<｜｜DSML｜｜ parameter name=\"timeout\">10</｜｜DSML｜｜ parameter>\n",
+        "</｜｜DSML｜｜ invoke>\n",
+        "<｜｜DSML｜｜ invoke name=\"operit_editor:operit_editor\">\n",
+        "<｜｜DSML｜｜ parameter name=\"args\">[\"prefs\",\"show\"]</｜｜DSML｜｜ parameter>\n",
+        "</｜｜DSML｜｜ invoke>\n",
+        "</｜｜DSML｜｜ calls>"
+    );
+
     /// Replays a disconnected native tool delta, its retry and a later final response through production decoding.
     #[tokio::test]
     async fn retry_rolls_back_partial_tool_markup_before_later_rounds() {
@@ -1539,6 +1561,108 @@ mod dsml_tests {
         let arguments: Value =
             serde_json::from_str(calls[0]["function"]["arguments"].as_str().unwrap()).unwrap();
         assert_eq!(arguments, json!({"package_name": "time"}));
+    }
+
+    /// Converts all unannotated screenshot calls across arbitrary streaming boundaries.
+    #[test]
+    fn unannotated_screenshot_calls_are_executable() {
+        let expected = [
+            (
+                "browser:evaluate",
+                json!({"function": "() => document.title + '|' + location.href"}),
+            ),
+            (
+                "system_tools:list_installed_apps",
+                json!({"include_system_apps": false}),
+            ),
+            ("system_tools:get_device_location", json!({"timeout": 10})),
+            ("operit_editor:operit_editor", json!({"args": ["prefs", "show"]})),
+        ];
+        let body = UNANNOTATED_SCREENSHOT_CALLS
+            .strip_prefix("<｜｜DSML｜｜ calls>\n")
+            .unwrap()
+            .strip_suffix("</｜｜DSML｜｜ calls>")
+            .unwrap();
+        let calls = parse_calls(body, "｜｜DSML｜｜").unwrap();
+        assert_eq!(calls.len(), expected.len());
+        for (call, (name, arguments)) in calls.iter().zip(&expected) {
+            assert_eq!(call["function"]["name"], *name);
+            let parsed: Value =
+                serde_json::from_str(call["function"]["arguments"].as_str().unwrap()).unwrap();
+            assert_eq!(&parsed, arguments);
+        }
+        let output = DeepseekDsmlDecoder::decode([UNANNOTATED_SCREENSHOT_CALLS]).unwrap();
+        let (visible, replayed) = decoded_calls(&output);
+        assert!(visible.trim().is_empty());
+        assert_eq!(replayed.len(), expected.len());
+        for (call, (name, arguments)) in replayed.iter().zip(&expected) {
+            assert_eq!(call["function"]["name"], *name);
+            let parsed: Value =
+                serde_json::from_str(call["function"]["arguments"].as_str().unwrap()).unwrap();
+            for (key, value) in arguments.as_object().unwrap() {
+                let text = match value {
+                    Value::String(text) => text.clone(),
+                    value => value.to_string(),
+                };
+                assert_eq!(parsed[key], text);
+            }
+        }
+        for (offset, _) in UNANNOTATED_SCREENSHOT_CALLS.char_indices() {
+            let split = DeepseekDsmlDecoder::decode([
+                &UNANNOTATED_SCREENSHOT_CALLS[..offset],
+                &UNANNOTATED_SCREENSHOT_CALLS[offset..],
+            ])
+            .unwrap();
+            assert_eq!(
+                decoded_calls(&split),
+                (visible.clone(), replayed.clone()),
+                "split at {offset}"
+            );
+        }
+        let pieces = UNANNOTATED_SCREENSHOT_CALLS
+            .char_indices()
+            .map(|(offset, ch)| &UNANNOTATED_SCREENSHOT_CALLS[offset..offset + ch.len_utf8()]);
+        assert_eq!(
+            decoded_calls(&DeepseekDsmlDecoder::decode(pieces).unwrap()),
+            (visible, replayed)
+        );
+    }
+
+    /// Preserves literal text and explicit type markers alongside unannotated JSON values.
+    #[test]
+    fn unannotated_parameters_preserve_values_and_explicit_types() {
+        let cases = [
+            ("", json!("")),
+            (
+                "  中文😀 &amp; <x>\"\\n\n  ",
+                json!("  中文😀 &amp; <x>\"\\n\n  "),
+            ),
+            ("null", Value::Null),
+            ("true", json!(true)),
+            (" -1.5e2 ", json!(-150.0)),
+            (
+                "{\"nested\":[1,true,null]}",
+                json!({"nested": [1, true, null]}),
+            ),
+            ("\"quoted\\ntext\"", json!("quoted\ntext")),
+            ("00123", json!("00123")),
+            ("{literal}", json!("{literal}")),
+        ];
+        for (raw, expected) in cases {
+            let body = format!(
+                "<｜DSML｜invoke name='example'><｜DSML｜parameter name='value'>{raw}</｜DSML｜parameter>\
+                 <｜DSML｜parameter name='text' string='true'>false</｜DSML｜parameter>\
+                 <｜DSML｜parameter name='json' string='false'>false</｜DSML｜parameter></｜DSML｜invoke>"
+            );
+            let calls = parse_calls(&body, "｜DSML｜").unwrap();
+            let arguments: Value =
+                serde_json::from_str(calls[0]["function"]["arguments"].as_str().unwrap()).unwrap();
+            assert_eq!(
+                arguments,
+                json!({"value": expected, "text": "false", "json": false}),
+                "raw: {raw}"
+            );
+        }
     }
 
     /// Checks every UTF-8 split and individual character delta against the same conversion.
@@ -1720,6 +1844,9 @@ mod dsml_tests {
             "<｜DSML｜invoke name=\"x\"><｜DSML｜parameter name=\"a\" string=\"true\">x</｜DSML｜parameter><｜DSML｜parameter name=\"a\" string=\"true\">y</｜DSML｜parameter></｜DSML｜invoke>",
             "<｜DSML｜invoke name=\"x\" name=\"y\"></｜DSML｜invoke>",
             "<｜DSML｜invoke name=\"x\" unexpected=\"y\"></｜DSML｜invoke>",
+            "<｜DSML｜invoke name=\"x\"><｜DSML｜parameter>x</｜DSML｜parameter></｜DSML｜invoke>",
+            "<｜DSML｜invoke name=\"x\"><｜DSML｜parameter name=\"a\" unexpected=\"y\">x</｜DSML｜parameter></｜DSML｜invoke>",
+            "<｜DSML｜invoke name=\"x\"><｜DSML｜parameter name=\"a\">x</｜DSML｜parameter><｜DSML｜parameter name=\"a\">y</｜DSML｜parameter></｜DSML｜invoke>",
         ] {
             let source = format!("<｜DSML｜calls>{body}</｜DSML｜calls>");
             assert!(DeepseekDsmlDecoder::decode([source.as_str()]).is_err(), "{source}");
@@ -1802,8 +1929,9 @@ mod dsml_tests {
             );
             let reasoning = format!("Reasoning example: {SCREENSHOT_CALL}");
             let content = format!(
-                "Before{}After",
-                SCREENSHOT_CALL.replace("DSML｜｜", "DSML｜｜ ")
+                "Before{}{}After",
+                SCREENSHOT_CALL.replace("DSML｜｜", "DSML｜｜ "),
+                UNANNOTATED_SCREENSHOT_CALLS,
             );
             let response = if responses {
                 json!({"output": [
@@ -1823,7 +1951,14 @@ mod dsml_tests {
                 .into_iter()
                 .map(|call| call.name)
                 .collect::<Vec<_>>();
-            assert_eq!(names, ["use_package", "native_call"]);
+            assert_eq!(names, [
+                "use_package",
+                "browser:evaluate",
+                "system_tools:list_installed_apps",
+                "system_tools:get_device_location",
+                "operit_editor:operit_editor",
+                "native_call",
+            ]);
             assert!(output.starts_with(&format!("<think>{reasoning}</think>")));
             assert_eq!(
                 (
