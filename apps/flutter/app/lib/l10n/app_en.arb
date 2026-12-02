@@ -2856,6 +2856,9 @@
       }
     }
   },
+  "deviceSpaceSyncOtherLinks": "Other devices’ sync",
+  "deviceSpaceSyncFailed": "Sync failed",
+  "deviceSpaceSyncRawError": "Show original error",
   "deviceSpaceSyncChecking": "Checking for changes",
   "deviceSpaceSyncRecords": "Exchanging records",
   "deviceSpaceSyncRecordProgress": "{completed} / {total} records · {percent}%",

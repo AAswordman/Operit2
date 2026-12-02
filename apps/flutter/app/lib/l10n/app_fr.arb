@@ -2857,6 +2857,9 @@
       }
     }
   },
+  "deviceSpaceSyncOtherLinks": "Synchronisation des autres appareils",
+  "deviceSpaceSyncFailed": "Échec de la synchronisation",
+  "deviceSpaceSyncRawError": "Afficher l’erreur originale",
   "deviceSpaceSyncChecking": "Recherche de modifications",
   "deviceSpaceSyncRecords": "Échange d'enregistrements",
   "deviceSpaceSyncRecordProgress": "{completed} / {total} enregistrements · {percent}%",

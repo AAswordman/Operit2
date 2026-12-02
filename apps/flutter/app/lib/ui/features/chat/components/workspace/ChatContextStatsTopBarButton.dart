@@ -7,9 +7,11 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 
 import '../../../../../core/application/AppVisibilityService.dart';
+import '../../../../../core/logging/ClientLogger.dart';
 import '../../../../../core/proxy/generated/CoreProxyModels.g.dart'
     as core_proxy;
 import '../../../../../l10n/generated/app_localizations.dart';
+import '../../../../common/device/DeviceSpaceState.dart';
 import '../../../../main/navigation/AppNavigationModels.dart';
 import '../../../../main/screens/OperitScreens.dart';
 import '../../../../main/screens/ScreenRouteRegistry.dart';
@@ -59,6 +61,11 @@ class _ChatContextStatsTopBarButtonState
   bool _loadFailed = false;
   bool _routeFailed = false;
   bool _isOpen = false;
+  late DeviceSpaceState _space;
+  String? _spaceId;
+  List<core_proxy.SpaceSyncObservation> _observedSync = const [];
+  bool _pollingObservedSync = false;
+  int _observationEpoch = 0;
   bool _compacting = false;
   bool _recentCompactCompleted = false;
   int? _recentCompactedSavedTokens;
@@ -78,6 +85,7 @@ class _ChatContextStatsTopBarButtonState
   @override
   void initState() {
     super.initState();
+    _attachSpace();
     widget.processingStateListenable?.addListener(_onProcessingStateChanged);
     _bindRouteStatus();
     unawaited(_loadAllData());
@@ -93,7 +101,12 @@ class _ChatContextStatsTopBarButtonState
   @override
   void didUpdateWidget(covariant ChatContextStatsTopBarButton oldWidget) {
     super.didUpdateWidget(oldWidget);
-    if (oldWidget.processingStateListenable != widget.processingStateListenable) {
+    if (oldWidget.viewModel.clients.bridge != widget.viewModel.clients.bridge) {
+      _detachSpace();
+      _attachSpace();
+    }
+    if (oldWidget.processingStateListenable !=
+        widget.processingStateListenable) {
       oldWidget.processingStateListenable?.removeListener(
         _onProcessingStateChanged,
       );
@@ -128,6 +141,7 @@ class _ChatContextStatsTopBarButtonState
   @override
   void dispose() {
     _requestEpoch++;
+    _detachSpace();
     widget.processingStateListenable?.removeListener(_onProcessingStateChanged);
     AppVisibilityService.instance.removeListener(_onVisibilityChanged);
     _refreshTimer?.cancel();
@@ -135,6 +149,79 @@ class _ChatContextStatsTopBarButtonState
     _routeBannerTimer?.cancel();
     _routeSubscription?.cancel();
     super.dispose();
+  }
+
+  /// Shares the local progress watch with other Space surfaces.
+  void _attachSpace() {
+    _space = DeviceSpaceState.of(widget.viewModel.clients);
+    _spaceId = _space.snapshot?.space.spaceId;
+    _space.addListener(_onSpaceChanged);
+    _space.attach();
+  }
+
+  /// Drops old observations and releases the shared watch.
+  void _detachSpace() {
+    _space.removeListener(_onSpaceChanged);
+    _space.detach();
+    _clearObservations();
+  }
+
+  /// Invalidates results from an earlier menu or Space.
+  void _clearObservations() {
+    _observationEpoch++;
+    _pollingObservedSync = false;
+    _observedSync = const [];
+  }
+
+  /// Updates participant status and refreshes observations after a Space change.
+  void _onSpaceChanged() {
+    final spaceId = _space.snapshot?.space.spaceId;
+    final changed = spaceId != _spaceId;
+    setState(() {
+      if (changed) {
+        _spaceId = spaceId;
+        _clearObservations();
+      }
+    });
+    if (changed) unawaited(_loadObservedSync());
+  }
+
+  /// Reads progress between other devices only while the user is viewing it.
+  Future<void> _loadObservedSync() async {
+    final space = _space.snapshot?.space;
+    if (!_isOpen ||
+        _pollingObservedSync ||
+        space == null ||
+        space.members.length < 3) {
+      return;
+    }
+    final epoch = _observationEpoch;
+    _pollingObservedSync = true;
+    try {
+      final results = await widget
+          .viewModel
+          .clients
+          .server
+          .runtimeRemoteLinkService
+          .observeSpaceSyncProgress();
+      if (!mounted || epoch != _observationEpoch) return;
+      setState(
+        () => _observedSync = results
+            .where((item) => item.progress.spaceId == space.spaceId)
+            .toList(),
+      );
+    } catch (error, stackTrace) {
+      if (!mounted || epoch != _observationEpoch) return;
+      setState(() => _observedSync = const []);
+      ClientLogger.e(
+        'Could not read observed Space sync',
+        tag: 'SpaceSync',
+        error: error,
+        stackTrace: stackTrace,
+      );
+    } finally {
+      if (epoch == _observationEpoch) _pollingObservedSync = false;
+    }
   }
 
   void _onProcessingStateChanged() {
@@ -180,7 +267,11 @@ class _ChatContextStatsTopBarButtonState
   }
 
   Future<void> _loadAllData() async {
-    await Future.wait<void>(<Future<void>>[_loadSummary(), _loadTopology()]);
+    await Future.wait<void>(<Future<void>>[
+      _loadSummary(),
+      _loadTopology(),
+      _loadObservedSync(),
+    ]);
   }
 
   /// Bounds each poll and keeps the last snapshot alongside any refresh error.
@@ -375,6 +466,10 @@ class _ChatContextStatsTopBarButtonState
     final colorScheme = Theme.of(context).colorScheme;
     final mediaQuery = MediaQuery.of(context);
     final processingState = _processingState;
+    final localSync = _space.syncProgress.toList();
+    final localSyncActive = localSync.any(
+      (item) => item.status == core_proxy.SpaceSyncStatus.syncing,
+    );
     final capsulePresentation = TopBarCapsuleResolver.resolve(
       TopBarActivitySnapshot(
         summary: _summary,
@@ -408,7 +503,10 @@ class _ChatContextStatsTopBarButtonState
             setState(() => _isOpen = true);
             unawaited(_loadAllData());
           },
-          onClose: () => setState(() => _isOpen = false),
+          onClose: () => setState(() {
+            _isOpen = false;
+            _clearObservations();
+          }),
           style: MenuStyle(
             backgroundColor: WidgetStatePropertyAll(
               colorScheme.surfaceContainer,
@@ -426,6 +524,7 @@ class _ChatContextStatsTopBarButtonState
           builder: (context, controller, _) => TopBarDynamicCapsule(
             presentation: capsulePresentation,
             isOpen: _isOpen,
+            syncing: localSyncActive,
             onPressed: () {
               if (controller.isOpen) {
                 controller.close();
@@ -439,7 +538,7 @@ class _ChatContextStatsTopBarButtonState
               width: math.min(276.0, mediaQuery.size.width - 24),
               child: ConstrainedBox(
                 constraints: BoxConstraints(
-                  maxHeight: math.min(400.0, mediaQuery.size.height - 24),
+                  maxHeight: math.min(480.0, mediaQuery.size.height - 24),
                 ),
                 child: SingleChildScrollView(
                   primary: false,
@@ -473,6 +572,8 @@ class _ChatContextStatsTopBarButtonState
                         switchingDeviceId: _switchingDeviceId,
                         switchError: _switchError,
                         ownerDeviceId: _ownerDeviceId,
+                        localSync: localSync,
+                        observedSync: _observedSync,
                         displayMode: _nodeDisplayMode,
                         onDisplayModeCycle: _cycleNodeDisplayMode,
                         canSelectDevice: _canSelectDevice,

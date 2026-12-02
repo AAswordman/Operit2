@@ -19,6 +19,7 @@ pub(crate) enum PeerSyncMethod {
     SyncClockDigest,
     SyncRequest,
     SyncProgress,
+    ObservedSyncProgress,
     SyncConsistency,
     SyncReadSnapshot,
     SyncReadCoverage,

@@ -29,7 +29,7 @@ import '../dialogs/PackageEnvironmentVariablesDialog.dart';
 import '../dialogs/QuickPluginCreatorDialog.dart';
 import '../dialogs/SkillImportDialog.dart';
 import '../market/PluginCreationIntent.dart';
-import '../model/DeviceSpaceState.dart';
+import '../../../common/device/DeviceSpaceState.dart';
 import '../model/ExtensionCatalogController.dart';
 import 'ExtensionsPane.dart';
 import 'MarketPane.dart';

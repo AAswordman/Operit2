@@ -15,7 +15,7 @@ use operit_store::SyncOperationStore::{subscribeSyncMutations, syncMutationRevis
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use operit_store::PreferencesDataStore::StateFlow;
-use crate::SpaceSyncProgress::{SpaceSyncProgress, SyncProgressTracker};
+use crate::SpaceSyncProgress::{SpaceSyncObservation, SpaceSyncProgress, SyncProgressTracker};
 use serde_json::{json, Value};
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::atomic::{AtomicBool, AtomicI64, Ordering};
@@ -202,6 +202,14 @@ impl SpacePersistenceSyncService {
     /// Returns this peer's current visible coordinator session.
     pub(crate) fn peerProgress(&self, peer: &str) -> Option<SpaceSyncProgress> {
         self.state.progress.peer(peer)
+    }
+
+    /// Reads this endpoint's published progress for pairs that exclude the observer.
+    pub(crate) fn observedProgress(&self, observer: &str) -> Result<Vec<SpaceSyncObservation>, String> {
+        let space = self.state.spaceStore.space()?;
+        let local = self.state.nodeRouter.localNodeId();
+        Ok(self.state.progress.observations(&space.spaceId, &local, observer)
+            .into_iter().filter(|item| space.members.contains(&item.progress.peerNodeId)).collect())
     }
 
     /// Starts the unique change-triggered persistence synchronizer for this CoreNode.

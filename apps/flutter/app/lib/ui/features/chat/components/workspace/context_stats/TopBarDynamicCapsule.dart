@@ -4,6 +4,8 @@ import 'dart:math' as math;
 
 import 'package:flutter/material.dart';
 
+import '../../../../../../l10n/generated/app_localizations.dart';
+
 import 'TopBarCapsuleModels.dart';
 
 /// Shows live chat status in a stable slot beside the chat title.
@@ -14,11 +16,13 @@ class TopBarDynamicCapsule extends StatelessWidget {
     required this.presentation,
     required this.isOpen,
     required this.onPressed,
+    this.syncing = false,
   });
 
   final TopBarCapsulePresentation presentation;
   final bool isOpen;
   final VoidCallback onPressed;
+  final bool syncing;
 
   /// Keeps status updates inside the same bounds for the current viewport.
   @override
@@ -46,7 +50,9 @@ class TopBarDynamicCapsule extends StatelessWidget {
         : colors.surfaceContainerLow;
 
     return Tooltip(
-      message: presentation.tooltip,
+      message: syncing
+          ? '${presentation.tooltip} · ${AppLocalizations.of(context)!.runtimeActivitySyncing}'
+          : presentation.tooltip,
       child: AnimatedContainer(
         duration: const Duration(milliseconds: 240),
         width: capsuleWidth,
@@ -111,6 +117,12 @@ class TopBarDynamicCapsule extends StatelessWidget {
                           style: labelStyle,
                         ),
                       ),
+                      if (syncing)
+                        Icon(
+                          Icons.sync_rounded,
+                          size: 13,
+                          color: colors.tertiary,
+                        ),
                       const SizedBox(width: 2),
                       AnimatedRotation(
                         turns: isOpen ? 0.5 : 0.0,

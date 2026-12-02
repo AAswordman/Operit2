@@ -2749,6 +2749,9 @@
       }
     }
   },
+  "deviceSpaceSyncOtherLinks": "其他设备的同步",
+  "deviceSpaceSyncFailed": "同步失败",
+  "deviceSpaceSyncRawError": "查看原始错误",
   "deviceSpaceSyncChecking": "正在检查数据差异",
   "deviceSpaceSyncRecords": "正在交换数据记录",
   "deviceSpaceSyncRecordProgress": "{completed} / {total} 条 · {percent}%",

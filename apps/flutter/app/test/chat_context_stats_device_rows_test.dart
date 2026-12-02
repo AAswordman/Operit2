@@ -1,20 +1,171 @@
 import 'dart:async';
+import 'dart:io';
 import 'dart:math' as math;
-import 'dart:typed_data';
+import 'dart:ui' as ui;
 
 import 'package:flutter/material.dart';
+import 'package:flutter/rendering.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:operit2/core/bridge/OperitRuntimeBridge.dart';
 import 'package:operit2/core/link/CoreLinkCodec.dart';
 import 'package:operit2/core/link/CoreLinkProtocol.dart';
 import 'package:operit2/core/proxy/generated/CoreProxyModels.g.dart';
+import 'package:operit2/data/preferences/UserPreferencesManager.dart';
 import 'package:operit2/l10n/generated/app_localizations.dart';
 import 'package:operit2/ui/common/components/M3LoadingIndicator.dart';
 import 'package:operit2/ui/features/chat/components/workspace/ChatContextStatsTopBarButton.dart';
 import 'package:operit2/ui/features/chat/components/workspace/context_stats/TopBarDynamicCapsule.dart';
+import 'package:operit2/ui/features/chat/components/workspace/context_stats/SpaceSyncRouteDetails.dart';
 import 'package:operit2/ui/features/chat/viewmodel/ChatViewModel.dart';
+import 'package:operit2/ui/theme/OperitTheme.dart';
 
 void main() {
+  const captureDir = String.fromEnvironment('SYNC_ROUTE_SCREENSHOT_DIR');
+  setUpAll(() async {
+    if (captureDir.isEmpty) return;
+    await _loadScreenshotFont('Screenshot UI', [
+      'C:/Windows/Fonts/msyh.ttc',
+      'C:/Windows/Fonts/msyhbd.ttc',
+    ]);
+    await _loadScreenshotFont('MaterialIcons', [
+      'build/unit_test_assets/fonts/MaterialIcons-Regular.otf',
+    ]);
+  });
+
+  testWidgets(
+    'local route progress opens details and errors without switching nodes',
+    (tester) async {
+      tester.view.physicalSize = const Size(440, 585);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+      final bridge = _syncBridge();
+      addTearDown(bridge.syncEvents.close);
+      final disableShadows = debugDisableShadows;
+      if (captureDir.isNotEmpty) debugDisableShadows = false;
+      try {
+        final boundary = GlobalKey();
+        await tester.pumpWidget(
+          _syncScreenshotApp(bridge, boundary, captureDir.isNotEmpty),
+        );
+        bridge.syncEvents.add([_syncProgress('relay')]);
+        await tester.pumpAndSettle();
+        expect(find.byIcon(Icons.sync_rounded), findsOneWidget);
+        await tester.tap(find.byType(TopBarDynamicCapsule));
+        await tester.pumpAndSettle();
+        expect(find.text('64%'), findsOneWidget);
+        await tester.tap(find.text('64%'));
+        await tester.pumpAndSettle();
+        expect(find.text('正在交换数据记录'), findsOneWidget);
+        expect(find.text('128 / 200 条 · 64%'), findsOneWidget);
+        expect(find.text('正在检查数据差异'), findsNothing);
+        expect(find.text('正在传输并校验文件'), findsNothing);
+        expect(find.textContaining('待应用'), findsNothing);
+        expect(bridge.switchCalls, isEmpty);
+        await _captureSyncScreen(
+          tester,
+          boundary,
+          captureDir,
+          'sync-in-progress.png',
+        );
+
+        const error =
+            '传输文件时，等待 Mac mini 响应超时。\nfile transfer: peer response timed out';
+        await tester.tap(find.byType(TopBarDynamicCapsule));
+        await tester.pumpAndSettle();
+        bridge.syncEvents.add([
+          _syncProgress('relay', error: error, retry: true),
+        ]);
+        await tester.pumpAndSettle();
+        expect(find.text('节点与路由'), findsNothing);
+        expect(find.byIcon(Icons.pause_circle_outline_rounded), findsNothing);
+        expect(find.byType(Dialog), findsNothing);
+        expect(find.byType(SnackBar), findsNothing);
+
+        await tester.tap(find.byType(TopBarDynamicCapsule));
+        await tester.pumpAndSettle();
+        expect(find.byIcon(Icons.pause_rounded), findsOneWidget);
+        expect(find.byType(SpaceSyncRouteDetails), findsNothing);
+        bridge.syncEvents.add([_syncProgress('relay', error: error)]);
+        await tester.pumpAndSettle();
+        expect(find.byIcon(Icons.error_outline_rounded), findsOneWidget);
+        expect(find.byType(SpaceSyncRouteDetails), findsNothing);
+        expect(find.textContaining('响应超时'), findsNothing);
+
+        await tester.tap(find.byIcon(Icons.error_outline_rounded));
+        await tester.pumpAndSettle();
+        expect(find.text('同步失败'), findsOneWidget);
+        expect(find.text('传输文件时，等待 Mac mini 响应超时。'), findsOneWidget);
+        expect(find.text('正在传输并校验文件'), findsOneWidget);
+        expect(find.text('18.0 MB / 40.0 MB'), findsOneWidget);
+        expect(find.text('正在交换数据记录'), findsNothing);
+        expect(find.textContaining('下次重试'), findsNothing);
+        await _captureSyncScreen(
+          tester,
+          boundary,
+          captureDir,
+          'sync-error-details.png',
+        );
+        final showError = find.text('查看原始错误');
+        expect(find.text(error), findsNothing);
+        await tester.ensureVisible(showError);
+        await tester.tap(showError);
+        await tester.pumpAndSettle();
+        expect(find.text(error), findsOneWidget);
+        expect(showError, findsOneWidget);
+        final collapseError = find
+            .ancestor(of: showError, matching: find.byType(InkWell))
+            .first;
+        await tester.ensureVisible(collapseError);
+        await _captureSyncScreen(
+          tester,
+          boundary,
+          captureDir,
+          'sync-error-expanded.png',
+        );
+        await tester.tap(collapseError);
+        await tester.pumpAndSettle();
+        expect(find.text(error), findsNothing);
+        expect(tester.takeException(), isNull);
+        await tester.pumpWidget(const SizedBox.shrink());
+      } finally {
+        debugDisableShadows = disableShadows;
+      }
+    },
+  );
+
+  testWidgets(
+    'observed sync stays inside the menu and connects its own endpoints',
+    (tester) async {
+      final bridge = _syncBridge();
+      addTearDown(bridge.syncEvents.close);
+      bridge.observations = [
+        SpaceSyncObservation(
+          deviceId: 'relay',
+          progress: _syncProgress('studio'),
+          hasError: false,
+        ),
+      ];
+      await tester.pumpWidget(
+        _syncScreenshotApp(bridge, GlobalKey(), captureDir.isNotEmpty),
+      );
+      await tester.pumpAndSettle();
+      expect(bridge.observationCalls, 0);
+      expect(find.byIcon(Icons.sync_rounded), findsNothing);
+      await tester.tap(find.byType(TopBarDynamicCapsule));
+      await tester.pumpAndSettle();
+      expect(bridge.observationCalls, 1);
+      expect(find.text('其他设备的同步'), findsOneWidget);
+      await tester.tap(find.text('64%'));
+      await tester.pumpAndSettle();
+      expect(find.text('Mac mini · Studio PC'), findsOneWidget);
+      expect(find.byType(SpaceSyncRouteDetails), findsOneWidget);
+      expect(bridge.switchCalls, isEmpty);
+      await tester.pumpWidget(const SizedBox.shrink());
+    },
+  );
+
   for (final direction in TextDirection.values) {
     for (final textScale in <double>[1, 2]) {
       for (final owner in <String>['local', 'offline']) {
@@ -47,6 +198,7 @@ void main() {
             if (owner == 'local') {
               expect(find.text('离线设备 (1)'), findsOneWidget);
               expect(find.byTooltip('windows-剑 · 离线'), findsNothing);
+              await tester.ensureVisible(find.text('离线设备 (1)'));
               await tester.tap(find.text('离线设备 (1)'));
               await tester.pumpAndSettle();
             } else {
@@ -80,9 +232,7 @@ void main() {
             expect(find.byTooltip('本机 · macos-arm64'), findsOneWidget);
             expect(find.byTooltip('windows-剑 · 离线'), findsOneWidget);
             expect(
-              find.byTooltip(
-                '一个名字特别长的远程设备-with-a-long-name · 在线 · 2 跳中继',
-              ),
+              find.byTooltip('一个名字特别长的远程设备-with-a-long-name · 在线 · 2 跳中继'),
               findsOneWidget,
             );
             expect(tester.takeException(), isNull);
@@ -176,9 +326,7 @@ void main() {
       await tester.tap(_deviceSemantics('macos-arm64', '本机，当前执行设备，在线'));
       expect(bridge.switchCalls, isEmpty);
 
-      await tester.tap(
-        _deviceSemantics(_devices[2].deviceName, '在线 · 2 跳中继'),
-      );
+      await tester.tap(_deviceSemantics(_devices[2].deviceName, '在线 · 2 跳中继'));
       await tester.pump();
       expect(bridge.switchCalls, hasLength(1));
       final request = bridge.switchCalls.single;
@@ -254,16 +402,13 @@ void main() {
   testWidgets(
     'segmented/telemetry toggle, compaction, and live processing states update capsule',
     (tester) async {
-      final bridge = _DeviceStatsBridge('local')
-        ..currentWindowSize = 200000;
+      final bridge = _DeviceStatsBridge('local')..currentWindowSize = 200000;
       final processingState = ValueNotifier<InputProcessingState>(
         InputProcessingState.idle(),
       );
       addTearDown(processingState.dispose);
 
-      await tester.pumpWidget(
-        _app(bridge, processingState: processingState),
-      );
+      await tester.pumpWidget(_app(bridge, processingState: processingState));
       await tester.pumpAndSettle();
       expect(find.text('20% · 本机'), findsOneWidget);
 
@@ -508,7 +653,6 @@ void main() {
       await tester.pumpWidget(const SizedBox.shrink());
     },
   );
-
 }
 
 Finder _deviceSemantics(String name, String status) =>
@@ -603,6 +747,17 @@ class _DeviceStatsBridge extends OperitRuntimeBridge {
   double? cacheHitRate;
   double? summaryThresholdRatio;
   ContextWindowBreakdown? breakdown;
+  List<RuntimeDeviceSpaceDevice> devices = _devices;
+  final syncEvents = StreamController<List<SpaceSyncProgress>>.broadcast();
+  List<SpaceSyncObservation> observations = const [];
+  int observationCalls = 0;
+
+  /// Returns the same topology through the polling and snapshot paths.
+  RuntimeDeviceSpaceTopology get topology => RuntimeDeviceSpaceTopology(
+    currentDeviceId: 'local',
+    devices: devices,
+    connections: const [],
+  );
 
   BindingRouteStatus get status => BindingRouteStatus(
     ownerNodeId: owner,
@@ -616,6 +771,12 @@ class _DeviceStatsBridge extends OperitRuntimeBridge {
 
   @override
   Future<Uint8List> callBytes(CoreCallRequest request) async {
+    if (request.methodName == 'observeSpaceSyncProgress') {
+      observationCalls++;
+      return encodeCoreLink({
+        'Ok': observations.map((item) => item.toJson()).toList(),
+      });
+    }
     if (request.methodName == 'changeChatExecutionDevice') {
       switchCalls.add(request);
       await switchGate?.future;
@@ -649,26 +810,50 @@ class _DeviceStatsBridge extends OperitRuntimeBridge {
         breakdown: breakdown,
         summaryThresholdRatio: summaryThresholdRatio,
       ).toJson(),
-      'deviceSpaceTopology' => RuntimeDeviceSpaceTopology(
-        currentDeviceId: 'local',
-        devices: _devices,
-        connections: const [],
-      ).toJson(),
+      'deviceSpaceTopology' => topology.toJson(),
       _ => throw StateError('Unexpected method: ${request.methodName}'),
     };
     return encodeCoreLink({'Ok': value});
   }
 
   @override
-  Stream<CoreEvent> watchStream(CoreWatchRequest request) => Stream.value(
-    CoreEvent.raw(
-      requestId: request.requestId,
-      target: request.target,
-      propertyName: request.propertyName,
-      kind: 'Snapshot',
-      decodeValue: decodeCoreLink<Object?>,
-      valueBytes: encodeCoreLink(status.toJson()),
-    ),
+  Stream<CoreEvent> watchStream(CoreWatchRequest request) =>
+      switch (request.propertyName) {
+        'spaceSyncProgressFlow' => syncEvents.stream.map(
+          (items) =>
+              _event(request, items.map((item) => item.toJson()).toList()),
+        ),
+        'deviceSpaceSnapshotFlow' => _spaceSnapshots(request),
+        _ => Stream.value(_event(request, status.toJson())),
+      };
+
+  /// Keeps the current Space subscribed until the widget releases the watch.
+  Stream<CoreEvent> _spaceSnapshots(CoreWatchRequest request) async* {
+    yield _event(
+      request,
+      RuntimeDeviceSpaceSnapshot(
+        space: CoreSpace(
+          spaceId: 'space',
+          spaceName: 'Device Space',
+          spaceRevision: 1,
+          members: devices.map((device) => device.deviceId).toList(),
+        ),
+        topology: topology,
+      ).toJson(),
+    );
+    yield* syncEvents.stream
+        .where((_) => false)
+        .map((_) => throw StateError('No snapshot update'));
+  }
+
+  /// Encodes a real Core watch event for the generated client.
+  CoreEvent _event(CoreWatchRequest request, Object? value) => CoreEvent.raw(
+    requestId: request.requestId,
+    target: request.target,
+    propertyName: request.propertyName,
+    kind: 'Snapshot',
+    decodeValue: decodeCoreLink<Object?>,
+    valueBytes: encodeCoreLink(value),
   );
 
   @override
@@ -678,4 +863,108 @@ class _DeviceStatsBridge extends OperitRuntimeBridge {
   @override
   Future<CoreEvent> watchSnapshot(CoreWatchRequest request) =>
       throw UnimplementedError();
+}
+
+/// Creates a deterministic participant and two additional Space members.
+_DeviceStatsBridge _syncBridge() => _DeviceStatsBridge('studio')
+  ..devices = [
+    _device('local', 'Windows 笔记本'),
+    _device('studio', 'Studio PC'),
+    _device('relay', 'Mac mini', relayHops: 1),
+    _device('offline', '备用手机', online: false),
+  ]
+  ..currentWindowSize = 384000
+  ..cachedInputTokenCount = 36000
+  ..cacheHitRate = 0.82;
+
+/// Exercises record and file stages through the Core progress decoder.
+SpaceSyncProgress _syncProgress(
+  String peer, {
+  String? error,
+  bool retry = false,
+}) => SpaceSyncProgress(
+  spaceId: 'space',
+  peerNodeId: peer,
+  startedAt: 100,
+  updatedAt: 200,
+  status: error == null ? SpaceSyncStatus.syncing : SpaceSyncStatus.waiting,
+  stage: error == null ? SpaceSyncStage.records : SpaceSyncStage.files,
+  exchangedRecords: 200,
+  completedRecords: error == null ? 128 : 200,
+  totalRecords: 200,
+  pendingRecords: error == null ? 2 : 0,
+  transferredBytes: 18 * 1024 * 1024,
+  fileBytes: error == null ? 0 : 18 * 1024 * 1024,
+  fileSize: error == null ? 0 : 40 * 1024 * 1024,
+  retryAt: retry ? DateTime(2026, 12, 2, 21, 24).millisecondsSinceEpoch : null,
+  error: error,
+);
+
+/// Mounts the production menu and palette in a minimal native Flutter frame.
+Widget _syncScreenshotApp(
+  _DeviceStatsBridge bridge,
+  GlobalKey boundary,
+  bool capture,
+) => RepaintBoundary(
+  key: boundary,
+  child: MaterialApp(
+    debugShowCheckedModeBanner: false,
+    locale: const Locale('zh'),
+    localizationsDelegates: AppLocalizations.localizationsDelegates,
+    supportedLocales: AppLocalizations.supportedLocales,
+    theme: ThemeData(
+      colorScheme: operitColorScheme(
+        Brightness.light,
+        UserPreferencesManager.defaultThemePreferenceSnapshot,
+      ),
+      fontFamily: capture ? 'Screenshot UI' : null,
+    ),
+    home: Scaffold(
+      appBar: AppBar(
+        leading: const Icon(Icons.menu_rounded),
+        title: const Text('新对话'),
+        actions: [
+          ChatContextStatsTopBarButton(
+            viewModel: ChatViewModel(bridge: bridge),
+            currentChatId: 'chat',
+          ),
+          const SizedBox(width: 8),
+          const Padding(
+            padding: EdgeInsets.symmetric(horizontal: 14),
+            child: Icon(Icons.space_dashboard_outlined),
+          ),
+        ],
+      ),
+    ),
+  ),
+);
+
+/// Loads the system fonts normally supplied by the platform runner.
+Future<void> _loadScreenshotFont(String family, List<String> paths) async {
+  final loader = FontLoader(family);
+  for (final path in paths) {
+    loader.addFont(File(path).readAsBytes().then(ByteData.sublistView));
+  }
+  await loader.load();
+}
+
+/// Captures an image directly from the Flutter render surface.
+Future<void> _captureSyncScreen(
+  WidgetTester tester,
+  GlobalKey key,
+  String folder,
+  String filename,
+) async {
+  if (folder.isEmpty) return;
+  await tester.runAsync(() async {
+    final surface =
+        key.currentContext!.findRenderObject()! as RenderRepaintBoundary;
+    final image = await surface.toImage(pixelRatio: 2);
+    try {
+      final bytes = (await image.toByteData(format: ui.ImageByteFormat.png))!;
+      await File('$folder/$filename').writeAsBytes(bytes.buffer.asUint8List());
+    } finally {
+      image.dispose();
+    }
+  });
 }

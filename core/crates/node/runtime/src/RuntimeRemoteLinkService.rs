@@ -1,4 +1,5 @@
 use operit_host_api::HostManager::defaultHostRuntimeTaskSchedulerHost;
+use futures_util::{stream, StreamExt};
 use operit_host_api::TimeUtils::currentTimeMillis;
 use operit_link::protocol::LinkDeviceInfo;
 use operit_link::{fromCoreValue, toCoreValue, CoreCallRequest, CoreLinkError, CoreValue, CORE_INTERNAL_TARGET};
@@ -22,6 +23,7 @@ use crate::{
     NodeServices::NodeServices,
     PeerSync::PeerSyncMethod,
     SpacePersistenceSyncService::SpacePersistenceSyncService,
+    SpaceSyncProgress::SpaceSyncObservation,
 };
 
 // The same admission state machine is used by full Core and lightweight Edge.
@@ -344,6 +346,53 @@ impl RuntimeRemoteLinkService {
     /// Observes local synchronization execution separately from topology changes.
     pub fn spaceSyncProgressFlow(&self) -> StateFlow<Vec<crate::SpaceSyncProgress::SpaceSyncProgress>> {
         self.persistenceSyncService().progressFlow()
+    }
+
+    /// Reads progress between other reachable Space members on demand.
+    pub async fn observeSpaceSyncProgress(&self) -> Result<Vec<SpaceSyncObservation>, String> {
+        let space = self.deviceSpace()?;
+        let topology = self.deviceSpaceTopology()?;
+        let local = &topology.currentDeviceId;
+        let peers = topology.devices.iter().filter(|device| device.online && device.deviceId != *local
+            && device.coreVersion.is_some() && space.members.contains(&device.deviceId));
+        let responses = stream::iter(peers.map(|device| async {
+            let peer = &device.deviceId;
+            let request = PeerSyncMethod::ObservedSyncProgress.request(
+                operit_link::nextCoreRouteRequestId("observe-space-sync"), CoreValue::Null);
+            let router = &self.nodeRouter;
+            let received = tokio::select! {
+                response = router.callNode(peer.clone(), request) => response.result
+                    .and_then(|value| fromCoreValue::<Vec<SpaceSyncObservation>>(value)
+                        .map_err(|error| CoreLinkError::internal(error.to_string()))),
+                _ = defaultHostRuntimeTaskSchedulerHost().waitForHostRuntimeDelay(2_000) =>
+                    Err(CoreLinkError::new("SPACE_SYNC_OBSERVATION_TIMEOUT", "Peer progress query timed out")),
+            };
+            (peer, received)
+        })).buffer_unordered(8).collect::<Vec<_>>().await;
+        let current = self.deviceSpace()?;
+        if current.spaceId != space.spaceId {
+            return Err("Space changed while observing synchronization".to_string());
+        }
+        let mut pairs = BTreeMap::<(String, String), SpaceSyncObservation>::new();
+        for (peer, response) in responses {
+            let Ok(observations) = response else { continue; };
+            if !current.members.contains(peer) { continue; }
+            for mut observation in observations {
+                let progress = &mut observation.progress;
+                let other = &progress.peerNodeId;
+                if progress.spaceId != current.spaceId || other == local || other == peer
+                    || !current.members.contains(other) { continue; }
+                progress.error = None;
+                observation.deviceId.clone_from(peer);
+                let key = if peer < other { (peer.clone(), other.clone()) } else { (other.clone(), peer.clone()) };
+                let pair = pairs.entry(key).or_insert_with(|| observation.clone());
+                if observation.progress.updatedAt > pair.progress.updatedAt
+                    || (observation.progress.updatedAt == pair.progress.updatedAt && observation.deviceId < pair.deviceId) {
+                    *pair = observation;
+                }
+            }
+        }
+        Ok(pairs.into_values().collect())
     }
 
     /// Observes persistent Space changes and live Peer Links through the shared Host scheduler.

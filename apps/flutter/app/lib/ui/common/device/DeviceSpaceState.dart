@@ -4,8 +4,8 @@ import 'dart:async';
 
 import 'package:flutter/foundation.dart';
 
-import '../../../../core/proxy/generated/CoreProxyClients.g.dart';
-import '../../../../core/proxy/generated/CoreProxyModels.g.dart' as core_proxy;
+import '../../../core/proxy/generated/CoreProxyClients.g.dart';
+import '../../../core/proxy/generated/CoreProxyModels.g.dart' as core_proxy;
 
 /// Members, presence and per-peer sync of the device space, as the extension
 /// UI shows them.
@@ -73,9 +73,16 @@ class DeviceSpaceState extends ChangeNotifier {
   String get spaceName => _snapshot?.space.spaceName ?? '';
 
   /// Sync with [deviceId], if a sync with that peer has been reported.
-  core_proxy.SpaceSyncProgress? syncWith(String deviceId) => _sync[deviceId];
+  core_proxy.SpaceSyncProgress? syncWith(String deviceId) {
+    final item = _sync[deviceId];
+    return item?.spaceId == _snapshot?.space.spaceId ? item : null;
+  }
 
-  bool get syncing => _sync.values.any(
+  /// Returns progress belonging to the current Space snapshot.
+  Iterable<core_proxy.SpaceSyncProgress> get syncProgress =>
+      _sync.values.where((item) => item.spaceId == _snapshot?.space.spaceId);
+
+  bool get syncing => syncProgress.any(
     (progress) => progress.status == core_proxy.SpaceSyncStatus.syncing,
   );
 
@@ -104,6 +111,7 @@ class DeviceSpaceState extends ChangeNotifier {
       _snapshotWatch = null;
       unawaited(_syncWatch?.cancel());
       _syncWatch = null;
+      _sync = const {};
     }
   }
 
@@ -171,6 +179,7 @@ class DeviceSpaceState extends ChangeNotifier {
     for (final item in progress) {
       final before = _sync[item.peerNodeId];
       if (before != null &&
+          before.spaceId == item.spaceId &&
           before.status != core_proxy.SpaceSyncStatus.completed &&
           item.status == core_proxy.SpaceSyncStatus.completed) {
         finished = true;

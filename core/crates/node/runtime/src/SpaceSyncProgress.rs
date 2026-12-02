@@ -41,6 +41,14 @@ pub struct SpaceSyncProgress {
     pub error: Option<String>,
 }
 
+/// A synchronization reported by a different device in the same Space.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SpaceSyncObservation {
+    pub deviceId: String,
+    pub progress: SpaceSyncProgress,
+    pub hasError: bool,
+}
+
 const LARGE_SYNC_DELAY_MS: i64 = 3_000;
 const LARGE_SYNC_RECORDS: u64 = 256;
 const LARGE_SYNC_BYTES: i64 = 1024 * 1024;
@@ -91,6 +99,25 @@ impl SyncProgressTracker {
                 .map(|session| session.progress)
                 .collect()
         })
+    }
+
+    /// Exposes pair progress to other members without sharing local diagnostics.
+    pub(crate) fn observations(&self, spaceId: &str, deviceId: &str, observer: &str) -> Vec<SpaceSyncObservation> {
+        let mut pairs = BTreeMap::new();
+        for session in self.sessions.value().into_iter().filter(|session| {
+            session.progress.spaceId == spaceId && session.progress.peerNodeId != observer
+        }) {
+            if session.visible {
+                let mut progress = session.progress;
+                let hasError = progress.error.take().is_some();
+                pairs.insert(progress.peerNodeId.clone(), SpaceSyncObservation {
+                    deviceId: deviceId.to_owned(), progress, hasError,
+                });
+            } else {
+                pairs.remove(&session.progress.peerNodeId);
+            }
+        }
+        pairs.into_values().collect()
     }
 
     fn update(&self, change: impl Fn(&mut Vec<SyncProgressSession>)) {
@@ -335,6 +362,9 @@ impl SyncProgressTracker {
         });
         // Fast successful exchanges have no observable lifecycle at all.
         self.update(|sessions| {
+            if let Some(session) = sessions.iter_mut().rev().find(|session| session.progress.peerNodeId == peer) {
+                session.visible |= error.is_some() && (retryAt.is_none() || session.progress.hasSubstantialWork());
+            }
             sessions.retain(|session| {
                 session.visible || session.progress.status != SpaceSyncStatus::Completed
             })

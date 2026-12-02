@@ -5565,6 +5565,16 @@ class AppLocalizationsFr extends AppLocalizations {
   }
 
   @override
+  String get deviceSpaceSyncOtherLinks =>
+      'Synchronisation des autres appareils';
+
+  @override
+  String get deviceSpaceSyncFailed => 'Échec de la synchronisation';
+
+  @override
+  String get deviceSpaceSyncRawError => 'Afficher l’erreur originale';
+
+  @override
   String get deviceSpaceSyncChecking => 'Recherche de modifications';
 
   @override

@@ -5226,6 +5226,15 @@ class AppLocalizationsZh extends AppLocalizations {
   }
 
   @override
+  String get deviceSpaceSyncOtherLinks => '其他设备的同步';
+
+  @override
+  String get deviceSpaceSyncFailed => '同步失败';
+
+  @override
+  String get deviceSpaceSyncRawError => '查看原始错误';
+
+  @override
   String get deviceSpaceSyncChecking => '正在检查数据差异';
 
   @override

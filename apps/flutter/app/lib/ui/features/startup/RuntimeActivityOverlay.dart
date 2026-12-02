@@ -11,7 +11,7 @@ import '../../../core/proxy/generated/CoreProxyClients.g.dart';
 import '../../../core/proxy/generated/CoreProxyModels.g.dart' as core;
 import '../../../l10n/generated/app_localizations.dart';
 
-/// One global surface for package loading and the worker's visible large syncs.
+/// Global progress for loading extension packages.
 class RuntimeActivityOverlay extends StatefulWidget {
   const RuntimeActivityOverlay({
     super.key,
@@ -28,29 +28,14 @@ class RuntimeActivityOverlay extends StatefulWidget {
 
 class _RuntimeActivityOverlayState extends State<RuntimeActivityOverlay> {
   StreamSubscription<core.PluginLoadingProgress>? _packageSubscription;
-  StreamSubscription<List<core.SpaceSyncProgress>>? _syncSubscription;
-  StreamSubscription<core.RuntimeDeviceSpaceSnapshot>? _spaceSubscription;
   core.PluginLoadingProgress? _packages;
-  core.RuntimeDeviceSpaceSnapshot? _space;
-  List<core.SpaceSyncProgress> _sync = const [];
-  Timer? _completionTimer;
-  Timer? _spaceRetryTimer;
-  int _spaceRetryAttempt = 0;
   int _subscriptionGeneration = 0;
-  int _now = DateTime.now().millisecondsSinceEpoch;
   Offset _dockTopRight = const Offset(16, 16);
   bool _expanded = false;
 
+  /// Reports whether the package loader is currently visible.
   bool get _loadingPackages =>
       _packages?.visible == true && _packages?.phase == 'loading';
-  List<core.SpaceSyncProgress> get _visibleSync => _sync
-      .where(
-        (item) =>
-            (_space == null || item.spaceId == _space!.space.spaceId) &&
-            (item.status == core.SpaceSyncStatus.syncing ||
-                _now < item.updatedAt + 3000),
-      )
-      .toList();
 
   @override
   void initState() {
@@ -65,8 +50,6 @@ class _RuntimeActivityOverlayState extends State<RuntimeActivityOverlay> {
         oldWidget.clients != widget.clients) {
       _cancel();
       _packages = null;
-      _space = null;
-      _sync = const [];
       _expanded = false;
       if (widget.enabled) _subscribe();
     }
@@ -74,16 +57,8 @@ class _RuntimeActivityOverlayState extends State<RuntimeActivityOverlay> {
 
   void _cancel() {
     _subscriptionGeneration++;
-    _spaceRetryTimer?.cancel();
-    _spaceRetryTimer = null;
-    _spaceRetryAttempt = 0;
     unawaited(_packageSubscription?.cancel());
-    unawaited(_syncSubscription?.cancel());
-    unawaited(_spaceSubscription?.cancel());
     _packageSubscription = null;
-    _syncSubscription = null;
-    _spaceSubscription = null;
-    _completionTimer?.cancel();
   }
 
   @override
@@ -122,216 +97,27 @@ class _RuntimeActivityOverlayState extends State<RuntimeActivityOverlay> {
           }
           setState(() {
             _packages = progress;
-            if (!_loadingPackages && _visibleSync.isEmpty) _expanded = false;
+            if (!_loadingPackages) _expanded = false;
           });
         }, onError: _reportSubscriptionError);
-    final service = widget.clients.server.runtimeRemoteLinkService;
-    _syncSubscription = service.spaceSyncProgressFlow().listen((progress) {
-      if (!_isCurrentSubscription(generation)) return;
-      setState(() {
-        _sync = progress;
-        _scheduleCompletion();
-      });
-    }, onError: _reportSubscriptionError);
-    _subscribeSpace(generation);
   }
 
-  /// A failed watch opening closes its stream; reopen it after a bounded delay.
-  void _subscribeSpace(int generation) {
-    if (!_isCurrentSubscription(generation)) return;
-    try {
-      _spaceSubscription = widget.clients.server.runtimeRemoteLinkService
-          .deviceSpaceSnapshotFlow()
-          .listen(
-            (space) {
-              if (!_isCurrentSubscription(generation)) return;
-              _spaceRetryAttempt = 0;
-              setState(() => _space = space);
-            },
-            onError: (Object error, StackTrace stackTrace) {
-              if (!_isCurrentSubscription(generation)) return;
-              _reportSubscriptionError(error, stackTrace);
-              _retrySpaceSubscription(generation);
-            },
-            onDone: () => _retrySpaceSubscription(generation),
-            cancelOnError: true,
-          );
-    } catch (error, stackTrace) {
-      _reportSubscriptionError(error, stackTrace);
-      _retrySpaceSubscription(generation);
-    }
-  }
-
-  void _retrySpaceSubscription(int generation) {
-    if (!_isCurrentSubscription(generation) || _spaceRetryTimer != null) return;
-    final seconds = math.min(30, 1 << math.min(_spaceRetryAttempt, 5));
-    _spaceRetryAttempt++;
-    _spaceRetryTimer = Timer(Duration(seconds: seconds), () {
-      _spaceRetryTimer = null;
-      _subscribeSpace(generation);
-    });
-  }
-
-  /// Dismiss inactive notices without stopping retries or hiding active work.
-  void _scheduleCompletion({int? now}) {
-    _completionTimer?.cancel();
-    _now = now ?? DateTime.now().millisecondsSinceEpoch;
-    final deadlines = _visibleSync
-        .where((item) => item.status != core.SpaceSyncStatus.syncing)
-        .map((item) => item.updatedAt + 3000);
-    if (deadlines.isEmpty) {
-      if (!_loadingPackages && _visibleSync.isEmpty) _expanded = false;
-      return;
-    }
-    final deadline = deadlines.reduce(math.min);
-    _completionTimer = Timer(Duration(milliseconds: deadline - _now), () {
-      if (mounted) setState(() => _scheduleCompletion(now: deadline));
-    });
-  }
-
-  String _peerName(core.SpaceSyncProgress item, AppLocalizations l10n) {
-    for (final device
-        in _space?.topology.devices ?? <core.RuntimeDeviceSpaceDevice>[]) {
-      if (device.deviceId == item.peerNodeId) return device.deviceName;
-    }
-    return l10n.deviceSpaceSyncPeer;
-  }
-
-  _Activity _syncActivity(core.SpaceSyncProgress item, AppLocalizations l10n) {
-    final completed = item.status == core.SpaceSyncStatus.completed;
-    final waiting = item.status == core.SpaceSyncStatus.waiting;
-    final failed = waiting && item.error != null && item.retryAt == null;
-    final file = item.stage == core.SpaceSyncStage.files && item.fileSize > 0;
-    return _Activity(
-      icon: completed
-          ? Icons.check_rounded
-          : waiting
-          ? Icons.pause_rounded
-          : Icons.sync_rounded,
-      title: failed
-          ? l10n.failed
-          : completed
-          ? l10n.runtimeActivitySyncCompleted
-          : waiting
-          ? l10n.runtimeActivityWaiting
-          : l10n.runtimeActivitySyncing,
-      compactDetail: file && !completed
-          ? '${_bytes(item.fileBytes)}/${_bytes(item.fileSize)}'
-          : item.totalRecords != null
-          ? '${item.completedRecords}/${item.totalRecords}'
-          : null,
-      detail: _recordProgress(
-        item.completedRecords,
-        item.totalRecords,
-        item.pendingRecords,
-        l10n,
-      ),
-      value: completed
-          ? 1
-          : file && !waiting
-          ? (item.fileBytes / item.fileSize).clamp(0.0, 1.0)
-          : item.stage == core.SpaceSyncStage.checking
-          ? null
-          : item.totalRecords != null && item.totalRecords! > 0
-          ? (item.completedRecords / item.totalRecords!).clamp(0.0, 1.0)
-          : null,
-      paused: waiting || completed,
-    );
-  }
-
-  /// Shows confirmed unique records against the real inventory, never against a page size.
-  String _recordProgress(
-    int completed,
-    int? total,
-    int pending,
-    AppLocalizations l10n,
-  ) {
-    final records = total == null
-        ? l10n.deviceSpaceSyncCounting(completed)
-        : l10n.deviceSpaceSyncRecordProgress(
-            completed,
-            total,
-            total == 0 ? 0 : (100 * completed / total).floor().clamp(0, 100),
-          );
-    return pending > 0
-        ? '$records · ${l10n.deviceSpaceSyncPendingCount(pending)}'
-        : records;
-  }
-
-  /// Aggregates all peers instead of presenting the first peer as the whole synchronization.
-  _Activity _syncSummary(
-    List<core.SpaceSyncProgress> items,
-    AppLocalizations l10n,
-  ) {
-    if (items.length == 1) return _syncActivity(items.single, l10n);
-    final completed = items.every(
-      (item) => item.status == core.SpaceSyncStatus.completed,
-    );
-    final waiting =
-        items.every((item) => item.status != core.SpaceSyncStatus.syncing) &&
-        !completed;
-    final processed = items.fold(0, (sum, item) => sum + item.completedRecords);
-    final total = items.every((item) => item.totalRecords != null)
-        ? items.fold(0, (sum, item) => sum + item.totalRecords!)
-        : null;
-    final pending = items.fold(0, (sum, item) => sum + item.pendingRecords);
-    return _Activity(
-      icon: completed
-          ? Icons.check_rounded
-          : waiting
-          ? Icons.pause_rounded
-          : Icons.sync_rounded,
-      title: completed
-          ? l10n.runtimeActivitySyncCompleted
-          : waiting
-          ? l10n.runtimeActivityWaiting
-          : l10n.runtimeActivitySyncing,
-      detail: _recordProgress(processed, total, pending, l10n),
-      compactDetail: total == null ? null : '$processed/$total',
-      value: completed
-          ? 1
-          : total != null && total > 0
-          ? (processed / total).clamp(0.0, 1.0)
-          : null,
-      paused: completed || waiting,
-    );
-  }
-
-  String _stage(core.SpaceSyncProgress item, AppLocalizations l10n) {
-    if (item.status == core.SpaceSyncStatus.waiting) {
-      return item.retryAt == null
-          ? l10n.deviceSpaceSyncPending
-          : l10n.deviceSpaceSyncRetrying;
-    }
-    return switch (item.stage) {
-      core.SpaceSyncStage.checking => l10n.deviceSpaceSyncChecking,
-      core.SpaceSyncStage.records => l10n.deviceSpaceSyncRecords,
-      core.SpaceSyncStage.files => l10n.deviceSpaceSyncFiles,
-    };
-  }
-
+  /// Shows background package loading in its draggable surface.
   @override
   Widget build(BuildContext context) {
-    final sync = _visibleSync;
-    if (!widget.enabled || (!_loadingPackages && sync.isEmpty)) {
+    if (!widget.enabled || !_loadingPackages) {
       return const SizedBox.shrink();
     }
     final l10n = AppLocalizations.of(context)!;
-    final packages = _loadingPackages ? _packages : null;
-    final packageActivity = packages == null
-        ? null
-        : _Activity(
-            icon: Icons.inventory_2_outlined,
-            title: l10n.runtimeActivityLoadingPackages,
-            compactDetail: '${packages.pluginsStarted}/${packages.pluginsTotal}',
-            detail:
-                '${packages.pluginsStarted}/${packages.pluginsTotal} · ${packages.currentTask.isEmpty ? l10n.pluginLoadingWaiting : packages.currentTask}',
-            value: packages.progress.clamp(0.0, 1.0),
-          );
-    final primary = sync.isNotEmpty
-        ? _syncSummary(sync, l10n)
-        : packageActivity!;
-    final count = sync.length + (packages == null ? 0 : 1);
+    final packages = _packages!;
+    final primary = _Activity(
+      icon: Icons.inventory_2_outlined,
+      title: l10n.runtimeActivityLoadingPackages,
+      compactDetail: '${packages.pluginsStarted}/${packages.pluginsTotal}',
+      detail:
+          '${packages.pluginsStarted}/${packages.pluginsTotal} · ${packages.currentTask.isEmpty ? l10n.pluginLoadingWaiting : packages.currentTask}',
+      value: packages.progress.clamp(0.0, 1.0),
+    );
     return Positioned.fill(
       child: SafeArea(
         child: LayoutBuilder(
@@ -410,67 +196,20 @@ class _RuntimeActivityOverlayState extends State<RuntimeActivityOverlay> {
                                         crossAxisAlignment:
                                             CrossAxisAlignment.stretch,
                                         children: [
-                                          for (final item in sync) ...[
-                                            _ActivityProgress(
-                                              activity: _syncActivity(
-                                                item,
-                                                l10n,
+                                          _ActivityProgress(
+                                            activity: primary,
+                                            trailing: TextButton(
+                                              onPressed: () => unawaited(
+                                                widget.clients.application
+                                                    .skipPluginLoading(),
                                               ),
-                                              identity: '${item.peerNodeId}:${item.startedAt}:${item.stage}',
-                                              title:
-                                                  '${_peerName(item, l10n)} · ${_syncActivity(item, l10n).title}',
-                                            ),
-                                            if (item.status !=
-                                                core.SpaceSyncStatus.completed)
-                                              Text(
-                                                _stage(item, l10n),
-                                                style: Theme.of(
-                                                  context,
-                                                ).textTheme.bodySmall,
-                                              ),
-                                            if (item.error != null)
-                                              SelectableText(
-                                                item.error!,
-                                                style: Theme.of(context)
-                                                    .textTheme
-                                                    .bodySmall
-                                                    ?.copyWith(
-                                                      color: Theme.of(
-                                                        context,
-                                                      ).colorScheme.error,
-                                                    ),
-                                              ),
-                                            if (item.fileSize > 0 &&
-                                                item.status != core.SpaceSyncStatus.completed)
-                                              Text(
-                                                l10n.deviceSpaceSyncCurrentFile(
-                                                  _bytes(item.fileBytes),
-                                                  _bytes(item.fileSize),
-                                                ),
-                                                style: Theme.of(
-                                                  context,
-                                                ).textTheme.bodySmall,
-                                              ),
-                                            const SizedBox(height: 12),
-                                          ],
-                                          if (packages != null) ...[
-                                            if (sync.isNotEmpty)
-                                              const Divider(height: 16),
-                                            _ActivityProgress(
-                                              activity: packageActivity!,
-                                              trailing: TextButton(
-                                                onPressed: () => unawaited(
-                                                  widget.clients.application
-                                                      .skipPluginLoading(),
-                                                ),
-                                                child: Text(
-                                                  l10n.pluginLoadingSkip,
-                                                ),
+                                              child: Text(
+                                                l10n.pluginLoadingSkip,
                                               ),
                                             ),
-                                            for (final item in packages.plugins)
-                                              _PluginLoadingRow(item: item),
-                                          ],
+                                          ),
+                                          for (final item in packages.plugins)
+                                            _PluginLoadingRow(item: item),
                                         ],
                                       ),
                                     ),
@@ -490,21 +229,24 @@ class _RuntimeActivityOverlayState extends State<RuntimeActivityOverlay> {
                                     child: SizedBox(
                                       height: height,
                                       child: Column(
-                                        crossAxisAlignment: CrossAxisAlignment.stretch,
+                                        crossAxisAlignment:
+                                            CrossAxisAlignment.stretch,
                                         children: [
                                           Expanded(
                                             child: Padding(
-                                              padding: const EdgeInsets.symmetric(
-                                                horizontal: 8,
-                                              ),
+                                              padding:
+                                                  const EdgeInsets.symmetric(
+                                                    horizontal: 8,
+                                                  ),
                                               child: Row(
                                                 mainAxisSize: MainAxisSize.min,
                                                 children: [
                                                   Icon(
                                                     primary.icon,
                                                     size: 14,
-                                                    color: Theme.of(context)
-                                                        .colorScheme.primary,
+                                                    color: Theme.of(
+                                                      context,
+                                                    ).colorScheme.primary,
                                                   ),
                                                   const SizedBox(width: 4),
                                                   Flexible(
@@ -513,31 +255,28 @@ class _RuntimeActivityOverlayState extends State<RuntimeActivityOverlay> {
                                                       maxLines: 1,
                                                       overflow:
                                                           TextOverflow.ellipsis,
-                                                      style: Theme.of(context)
-                                                          .textTheme.labelMedium,
+                                                      style: Theme.of(
+                                                        context,
+                                                      ).textTheme.labelMedium,
                                                     ),
                                                   ),
-                                                  if (primary.compactDetail != null)
+                                                  if (primary.compactDetail !=
+                                                      null)
                                                     Flexible(
                                                       child: Text(
                                                         ' ${primary.compactDetail!}',
                                                         maxLines: 1,
-                                                        overflow:
-                                                            TextOverflow.ellipsis,
+                                                        overflow: TextOverflow
+                                                            .ellipsis,
                                                         style: Theme.of(context)
-                                                            .textTheme.labelSmall
+                                                            .textTheme
+                                                            .labelSmall
                                                             ?.copyWith(
                                                               color: Theme.of(context)
-                                                                  .colorScheme.onSurfaceVariant,
+                                                                  .colorScheme
+                                                                  .onSurfaceVariant,
                                                             ),
                                                       ),
-                                                    ),
-                                                  if (count > 1)
-                                                    Text(
-                                                      ' +${count - 1}',
-                                                      style: Theme.of(
-                                                        context,
-                                                      ).textTheme.labelSmall,
                                                     ),
                                                   const SizedBox(width: 4),
                                                   Icon(
@@ -552,14 +291,10 @@ class _RuntimeActivityOverlayState extends State<RuntimeActivityOverlay> {
                                               ),
                                             ),
                                           ),
-                                          if (!primary.paused)
-                                            _SmoothProgress(
-                                              value: primary.value,
-                                              minHeight: 2,
-                                              identity: sync.length == 1
-                                                  ? '${sync.single.peerNodeId}:${sync.single.startedAt}:${sync.single.stage}'
-                                                  : 'summary',
-                                            ),
+                                          _SmoothProgress(
+                                            value: primary.value,
+                                            minHeight: 2,
+                                          ),
                                         ],
                                       ),
                                     ),
@@ -586,14 +321,12 @@ class _Activity {
     required this.detail,
     this.compactDetail,
     this.value,
-    this.paused = false,
   });
   final IconData icon;
   final String title;
   final String detail;
   final String? compactDetail;
   final double? value;
-  final bool paused;
 }
 
 class _ActivitySurface extends StatelessWidget {
@@ -618,10 +351,8 @@ class _ActivitySurface extends StatelessWidget {
 }
 
 class _ActivityProgress extends StatelessWidget {
-  const _ActivityProgress({required this.activity, this.title, this.trailing, this.identity});
-  final String? identity;
+  const _ActivityProgress({required this.activity, this.trailing});
   final _Activity activity;
-  final String? title;
   final Widget? trailing;
   @override
   Widget build(BuildContext context) => Padding(
@@ -633,7 +364,7 @@ class _ActivityProgress extends StatelessWidget {
           children: [
             Expanded(
               child: Text(
-                title ?? activity.title,
+                activity.title,
                 style: Theme.of(context).textTheme.labelLarge,
               ),
             ),
@@ -642,10 +373,8 @@ class _ActivityProgress extends StatelessWidget {
         ),
         const SizedBox(height: 6),
         Text(activity.detail, style: Theme.of(context).textTheme.bodySmall),
-        if (!activity.paused) ...[
-          const SizedBox(height: 8),
-          _SmoothProgress(value: activity.value, minHeight: 3, identity: identity),
-        ],
+        const SizedBox(height: 8),
+        _SmoothProgress(value: activity.value, minHeight: 3),
       ],
     ),
   );
@@ -653,36 +382,23 @@ class _ActivityProgress extends StatelessWidget {
 
 /// Animate only confirmed progress; a new phase starts from its own real value.
 class _SmoothProgress extends StatelessWidget {
-  const _SmoothProgress({required this.value, required this.minHeight, this.identity});
+  const _SmoothProgress({required this.value, required this.minHeight});
   final double? value;
   final double minHeight;
-  final String? identity;
 
   @override
   Widget build(BuildContext context) {
     if (value == null) return LinearProgressIndicator(minHeight: minHeight);
     return TweenAnimationBuilder<double>(
-      key: ValueKey(identity),
       tween: Tween(begin: value, end: value),
       duration: MediaQuery.disableAnimationsOf(context)
           ? Duration.zero
           : const Duration(milliseconds: 300),
       curve: Curves.easeOutCubic,
-      builder: (context, value, child) => LinearProgressIndicator(
-        value: value,
-        minHeight: minHeight,
-      ),
+      builder: (context, value, child) =>
+          LinearProgressIndicator(value: value, minHeight: minHeight),
     );
   }
-}
-
-String _bytes(int bytes) {
-  if (bytes < 1024) return '$bytes B';
-  if (bytes < 1024 * 1024) return '${(bytes / 1024).toStringAsFixed(1)} KB';
-  if (bytes < 1024 * 1024 * 1024) {
-    return '${(bytes / (1024 * 1024)).toStringAsFixed(1)} MB';
-  }
-  return '${(bytes / (1024 * 1024 * 1024)).toStringAsFixed(1)} GB';
 }
 
 class _PluginLoadingRow extends StatelessWidget {

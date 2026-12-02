@@ -1979,6 +1979,15 @@ impl CoreNodeRouter {
                     let progress = service.peerProgress(&request.originNodeId);
                     return CoreCallResponse { requestId, result: operit_link::toCoreValue(progress).map_err(|e|CoreLinkError::internal(e.to_string())) };
                 }
+                Ok((true, PeerSyncMethod::ObservedSyncProgress)) => {
+                    let service = crate::SpacePersistenceSyncService::SpacePersistenceSyncService::new(
+                        self.localCore.clone(), self.clone(), self.spaceStore.clone());
+                    let result = service.observedProgress(&request.originNodeId)
+                        .map_err(CoreLinkError::internal)
+                        .and_then(|progress| operit_link::toCoreValue(progress)
+                            .map_err(|error| CoreLinkError::internal(error.to_string())));
+                    return CoreCallResponse { requestId, result };
+                }
                 Ok((true, PeerSyncMethod::SyncRequest)) => {
                     let result = async {
                         let args: crate::PeerSync::SyncRequest = operit_link::fromCoreValue(request.payload.args).map_err(|e|CoreLinkError::internal(e.to_string()))?;

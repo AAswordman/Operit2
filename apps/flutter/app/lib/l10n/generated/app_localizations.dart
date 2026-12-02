@@ -9600,6 +9600,24 @@ abstract class AppLocalizations {
   /// **'Synced with {device}'**
   String deviceSpaceSyncCompleted(String device);
 
+  /// No description provided for @deviceSpaceSyncOtherLinks.
+  ///
+  /// In en, this message translates to:
+  /// **'Other devices’ sync'**
+  String get deviceSpaceSyncOtherLinks;
+
+  /// No description provided for @deviceSpaceSyncFailed.
+  ///
+  /// In en, this message translates to:
+  /// **'Sync failed'**
+  String get deviceSpaceSyncFailed;
+
+  /// No description provided for @deviceSpaceSyncRawError.
+  ///
+  /// In en, this message translates to:
+  /// **'Show original error'**
+  String get deviceSpaceSyncRawError;
+
   /// No description provided for @deviceSpaceSyncChecking.
   ///
   /// In en, this message translates to:

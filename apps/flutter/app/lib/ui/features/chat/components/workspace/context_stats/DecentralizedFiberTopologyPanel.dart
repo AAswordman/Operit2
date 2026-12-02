@@ -12,8 +12,10 @@ import '../../../../../../core/proxy/generated/CoreProxyModels.g.dart'
 import '../../../../../../l10n/generated/app_localizations.dart';
 import '../../../../../common/components/M3LoadingIndicator.dart';
 import '../../../../../common/device/DeviceSphere.dart';
+import 'SpaceSyncRouteDetails.dart';
 import 'TopBarCapsuleModels.dart';
 import 'TopBarDynamicCapsule.dart' show paintRoutingFiberPulse;
+import 'TopologyDisclosureRow.dart';
 
 /// Unified decentralized node and curved optical-fiber routing topology panel.
 ///
@@ -35,6 +37,8 @@ class DecentralizedFiberTopologyPanel extends StatefulWidget {
     required this.canSelectDevice,
     required this.onSelectDevice,
     required this.onAddDevice,
+    this.localSync = const [],
+    this.observedSync = const [],
   });
 
   final core_proxy.RuntimeDeviceSpaceTopology? topology;
@@ -51,6 +55,8 @@ class DecentralizedFiberTopologyPanel extends StatefulWidget {
   canSelectDevice;
   final ValueChanged<core_proxy.RuntimeDeviceSpaceDevice> onSelectDevice;
   final VoidCallback onAddDevice;
+  final List<core_proxy.SpaceSyncProgress> localSync;
+  final List<core_proxy.SpaceSyncObservation> observedSync;
 
   @override
   State<DecentralizedFiberTopologyPanel> createState() =>
@@ -65,6 +71,15 @@ class _DecentralizedFiberTopologyPanelState
   int _tickerPhase = 0;
   String? _hoveredDeviceId;
   bool _offlineExpanded = false;
+  (String, String)? _selectedSync;
+
+  /// Keeps the pair selection stable when either endpoint reports progress.
+  (String, String) _pair(String first, String second) =>
+      first.compareTo(second) < 0 ? (first, second) : (second, first);
+
+  /// Expands or closes details without switching the execution device.
+  void _toggleSync((String, String) pair) =>
+      setState(() => _selectedSync = _selectedSync == pair ? null : pair);
 
   bool get _hasActiveFiberMotion {
     if (widget.switchingDeviceId != null || _hoveredDeviceId != null) {
@@ -146,8 +161,7 @@ class _DecentralizedFiberTopologyPanelState
     super.dispose();
   }
 
-  Color _onlineColor(ColorScheme colors) =>
-      colors.brightness == Brightness.dark
+  Color _onlineColor(ColorScheme colors) => colors.brightness == Brightness.dark
       ? Colors.green.shade400
       : Colors.green.shade700;
 
@@ -205,8 +219,7 @@ class _DecentralizedFiberTopologyPanelState
       (device) => device.deviceId == widget.ownerDeviceId,
     );
     final onlineColor = _onlineColor(colors);
-    final onlineCount =
-        topology?.devices.where(_isDeviceOnline).length ?? 0;
+    final onlineCount = topology?.devices.where(_isDeviceOnline).length ?? 0;
 
     return Column(
       mainAxisSize: MainAxisSize.min,
@@ -217,12 +230,15 @@ class _DecentralizedFiberTopologyPanelState
             Expanded(
               child: Row(
                 children: <Widget>[
-                  Text(
-                    '节点与路由',
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: theme.textTheme.labelLarge?.copyWith(
-                      fontWeight: FontWeight.w600,
+                  Flexible(
+                    flex: 3,
+                    child: Text(
+                      '节点与路由',
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: theme.textTheme.labelLarge?.copyWith(
+                        fontWeight: FontWeight.w600,
+                      ),
                     ),
                   ),
                   if (topology != null &&
@@ -335,6 +351,23 @@ class _DecentralizedFiberTopologyPanelState
     ColorScheme colors,
     core_proxy.RuntimeDeviceSpaceTopology topology,
   ) {
+    final localId = topology.currentDeviceId;
+    final l10n = AppLocalizations.of(context)!;
+    final byId = {
+      for (final device in topology.devices) device.deviceId: device,
+    };
+    final localSync = {
+      for (final item in widget.localSync)
+        if (item.status != core_proxy.SpaceSyncStatus.completed ||
+            _selectedSync == _pair(localId, item.peerNodeId))
+          item.peerNodeId: SyncRouteProgress(item),
+    };
+    final observedSync = widget.observedSync.where((item) {
+      return byId.containsKey(item.deviceId) &&
+          byId.containsKey(item.progress.peerNodeId) &&
+          (item.progress.status != core_proxy.SpaceSyncStatus.completed ||
+              _selectedSync == _pair(item.deviceId, item.progress.peerNodeId));
+    }).toList();
     core_proxy.RuntimeDeviceSpaceDevice? localDevice;
     final remoteDevices = <core_proxy.RuntimeDeviceSpaceDevice>[];
     for (final device in topology.devices) {
@@ -350,7 +383,10 @@ class _DecentralizedFiberTopologyPanelState
     for (final device in remoteDevices) {
       final isExec = device.deviceId == widget.ownerDeviceId;
       final isSwitching = device.deviceId == widget.switchingDeviceId;
-      if (_isDeviceOnline(device) || isExec || isSwitching) {
+      if (_isDeviceOnline(device) ||
+          isExec ||
+          isSwitching ||
+          localSync.containsKey(device.deviceId)) {
         primaryRemoteDevices.add(device);
       } else {
         offlineRemoteDevices.add(device);
@@ -383,7 +419,7 @@ class _DecentralizedFiberTopologyPanelState
           if (offlineRemoteDevices.isNotEmpty) ...<Widget>[
             if (localDevice != null || primaryRemoteDevices.isNotEmpty)
               const SizedBox(height: 6),
-            _buildOfflineSection(theme, colors, offlineRemoteDevices),
+            _buildOfflineSection(offlineRemoteDevices),
           ],
         ],
       );
@@ -393,8 +429,24 @@ class _DecentralizedFiberTopologyPanelState
     final onlineColor = _onlineColor(colors);
     final textDirection = Directionality.of(context);
     final fiberLinks = primaryRemoteDevices
-        .map((device) => _resolveFiberSpec(device))
+        .map(
+          (device) =>
+              _resolveFiberSpec(device, localSync[device.deviceId], colors),
+        )
         .toList(growable: false);
+    final syncMarkers = <int, Widget>{};
+    for (var index = 0; index < primaryRemoteDevices.length; index++) {
+      final device = primaryRemoteDevices[index];
+      if (localSync[device.deviceId] case final progress?) {
+        final pair = _pair(localId, device.deviceId);
+        syncMarkers[index] = SyncRouteMarker(
+          progress: progress,
+          label: '${l10n.deviceSpaceLocalDevice} · ${device.deviceName}',
+          expanded: _selectedSync == pair,
+          onPressed: () => _toggleSync(pair),
+        );
+      }
+    }
 
     Widget buildMainCanvas() {
       if (primaryRemoteDevices.isEmpty) {
@@ -432,24 +484,41 @@ class _DecentralizedFiberTopologyPanelState
           children: <Widget>[
             Center(child: _buildLocalOrb(colors, local)),
             SizedBox(
-              width: 34,
-              child: AnimatedBuilder(
-                animation: _fiberController,
-                builder: (context, _) {
-                  return CustomPaint(
-                    painter: _CurvedFiberBundlePainter(
-                      links: fiberLinks,
-                      t: _fiberController.value,
-                      primary: colors.primary,
-                      secondary: colors.tertiary,
-                      onlineColor: onlineColor,
-                      errorColor: colors.error,
-                      idleColor: colors.onSurface.withValues(alpha: 0.24),
-                      cardSurface: colors.surfaceContainer,
-                      textDirection: textDirection,
+              width: syncMarkers.isEmpty ? 34 : 58,
+              child: Stack(
+                fit: StackFit.expand,
+                children: [
+                  AnimatedBuilder(
+                    animation: _fiberController,
+                    builder: (context, _) => CustomPaint(
+                      painter: _CurvedFiberBundlePainter(
+                        links: fiberLinks,
+                        t: _fiberController.value,
+                        primary: colors.primary,
+                        secondary: colors.tertiary,
+                        onlineColor: onlineColor,
+                        errorColor: colors.error,
+                        idleColor: colors.onSurface.withValues(alpha: 0.24),
+                        cardSurface: colors.surfaceContainer,
+                        textDirection: textDirection,
+                      ),
                     ),
-                  );
-                },
+                  ),
+                  if (syncMarkers.isNotEmpty)
+                    Positioned.fill(
+                      child: CustomMultiChildLayout(
+                        delegate: _SyncMarkerLayout(
+                          fiberLinks.length,
+                          textDirection,
+                          syncMarkers.keys.toList(),
+                        ),
+                        children: [
+                          for (final entry in syncMarkers.entries)
+                            LayoutId(id: entry.key, child: entry.value),
+                        ],
+                      ),
+                    ),
+                ],
               ),
             ),
             Expanded(
@@ -501,75 +570,83 @@ class _DecentralizedFiberTopologyPanelState
           ),
           child: buildMainCanvas(),
         ),
+        for (final device in primaryRemoteDevices)
+          if (_selectedSync == _pair(localId, device.deviceId) &&
+              localSync[device.deviceId] != null)
+            SpaceSyncRouteDetails(
+              progress: localSync[device.deviceId]!,
+              label: '${l10n.deviceSpaceLocalDevice} · ${device.deviceName}',
+            ),
+        if (observedSync.isNotEmpty) ...[
+          const SizedBox(height: 6),
+          Text(
+            l10n.deviceSpaceSyncOtherLinks,
+            style: theme.textTheme.labelSmall?.copyWith(
+              color: colors.onSurfaceVariant,
+            ),
+          ),
+          for (final item in observedSync)
+            _buildObservedSync(
+              item,
+              byId[item.deviceId]!,
+              byId[item.progress.peerNodeId]!,
+            ),
+        ],
         if (offlineRemoteDevices.isNotEmpty) ...<Widget>[
           const SizedBox(height: 6),
-          _buildOfflineSection(theme, colors, offlineRemoteDevices),
+          _buildOfflineSection(offlineRemoteDevices),
         ],
       ],
     );
   }
 
+  /// Reports other devices' sync on their own connection rather than a local route.
+  Widget _buildObservedSync(
+    core_proxy.SpaceSyncObservation item,
+    core_proxy.RuntimeDeviceSpaceDevice first,
+    core_proxy.RuntimeDeviceSpaceDevice second,
+  ) {
+    final pair = _pair(first.deviceId, second.deviceId);
+    final progress = SyncRouteProgress(
+      item.progress,
+      remoteError: item.hasError,
+    );
+    final label = '${first.deviceName} · ${second.deviceName}';
+    final expanded = _selectedSync == pair;
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        Padding(
+          padding: const EdgeInsets.only(top: 3),
+          child: SyncRouteObservationRow(
+            first: first.deviceName,
+            second: second.deviceName,
+            progress: progress,
+            marker: SyncRouteMarker(
+              progress: progress,
+              label: label,
+              expanded: expanded,
+              onPressed: () => _toggleSync(pair),
+            ),
+          ),
+        ),
+        if (expanded) SpaceSyncRouteDetails(progress: progress, label: label),
+      ],
+    );
+  }
+
+  /// Shows offline devices on demand.
   Widget _buildOfflineSection(
-    ThemeData theme,
-    ColorScheme colors,
     List<core_proxy.RuntimeDeviceSpaceDevice> offlineDevices,
   ) {
     return Column(
       mainAxisSize: MainAxisSize.min,
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: <Widget>[
-        Semantics(
-          button: true,
-          toggled: _offlineExpanded,
-          label: '离线设备，${offlineDevices.length} 台',
-          child: InkWell(
-            onTap: () => setState(() => _offlineExpanded = !_offlineExpanded),
-            borderRadius: BorderRadius.circular(8),
-            child: Container(
-              padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 5),
-              decoration: BoxDecoration(
-                color: colors.onSurface.withValues(alpha: 0.03),
-                borderRadius: BorderRadius.circular(8),
-                border: Border.all(
-                  color: colors.outlineVariant.withValues(alpha: 0.35),
-                ),
-              ),
-              child: Row(
-                children: <Widget>[
-                  AnimatedRotation(
-                    turns: _offlineExpanded ? 0.25 : 0.0,
-                    duration: const Duration(milliseconds: 180),
-                    curve: Curves.easeOutCubic,
-                    child: Icon(
-                      Icons.chevron_right_rounded,
-                      size: 15,
-                      color: colors.onSurfaceVariant,
-                    ),
-                  ),
-                  const SizedBox(width: 4),
-                  Expanded(
-                    child: Text(
-                      '离线设备 (${offlineDevices.length})',
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style: theme.textTheme.labelSmall?.copyWith(
-                        fontSize: 11.5,
-                        color: colors.onSurfaceVariant,
-                        fontWeight: FontWeight.w500,
-                      ),
-                    ),
-                  ),
-                  Text(
-                    _offlineExpanded ? '收起' : '展开',
-                    style: theme.textTheme.labelSmall?.copyWith(
-                      fontSize: 10.5,
-                      color: colors.onSurfaceVariant.withValues(alpha: 0.72),
-                    ),
-                  ),
-                ],
-              ),
-            ),
-          ),
+        TopologyDisclosureRow(
+          label: '离线设备 (${offlineDevices.length})',
+          expanded: _offlineExpanded,
+          onTap: () => setState(() => _offlineExpanded = !_offlineExpanded),
         ),
         AnimatedSize(
           duration: const Duration(milliseconds: 180),
@@ -608,7 +685,12 @@ class _DecentralizedFiberTopologyPanelState
     );
   }
 
-  _FiberLinkSpec _resolveFiberSpec(core_proxy.RuntimeDeviceSpaceDevice device) {
+  /// Matches execution and synchronization to the same physical route.
+  _FiberLinkSpec _resolveFiberSpec(
+    core_proxy.RuntimeDeviceSpaceDevice device,
+    SyncRouteProgress? progress,
+    ColorScheme colors,
+  ) {
     final isExec = device.deviceId == widget.ownerDeviceId;
     final online = _isDeviceOnline(device);
     final isSwitchingTo = widget.switchingDeviceId == device.deviceId;
@@ -638,7 +720,12 @@ class _DecentralizedFiberTopologyPanelState
       state = FiberLinkState.idle;
     }
 
-    return _FiberLinkSpec(state: state, hasRelay: isRelay);
+    return _FiberLinkSpec(
+      state: state,
+      hasRelay: isRelay,
+      syncColor: progress?.color(colors),
+      syncFraction: progress?.fraction,
+    );
   }
 
   Widget _buildLocalOrb(
@@ -1047,20 +1134,87 @@ class _DecentralizedFiberTopologyPanelState
 }
 
 class _FiberLinkSpec {
-  const _FiberLinkSpec({required this.state, required this.hasRelay});
+  const _FiberLinkSpec({
+    required this.state,
+    required this.hasRelay,
+    this.syncColor,
+    this.syncFraction,
+  });
 
   final FiberLinkState state;
   final bool hasRelay;
+  final Color? syncColor;
+  final double? syncFraction;
 
   @override
   bool operator ==(Object other) =>
       identical(this, other) ||
       other is _FiberLinkSpec &&
           state == other.state &&
-          hasRelay == other.hasRelay;
+          hasRelay == other.hasRelay &&
+          syncColor == other.syncColor &&
+          syncFraction == other.syncFraction;
 
   @override
-  int get hashCode => Object.hash(state, hasRelay);
+  int get hashCode => Object.hash(state, hasRelay, syncColor, syncFraction);
+}
+
+/// Computes the same route for the painter and its interactive marker.
+(Offset, Offset, Offset, Offset) _fiberCurve(
+  Size size,
+  int index,
+  int count,
+  TextDirection direction,
+) {
+  final startX = direction == TextDirection.rtl ? size.width : 0.0;
+  final endX = size.width - startX;
+  const gap = 4.0;
+  final rowHeight = (size.height - gap * (count - 1)) / count;
+  final span = math.min(12.0, (count - 1) * 2.5);
+  final port = count == 1 ? 0.0 : (index / (count - 1) - 0.5) * span;
+  final start = Offset(startX, size.height / 2 + port);
+  final end = Offset(endX, index * (rowHeight + gap) + rowHeight / 2);
+  return (
+    start,
+    Offset(startX + (endX - startX) * 0.45, start.dy),
+    Offset(startX + (endX - startX) * 0.55, end.dy),
+    end,
+  );
+}
+
+class _SyncMarkerLayout extends MultiChildLayoutDelegate {
+  /// Aligns each marker with its own curve and keeps it within the canvas.
+  _SyncMarkerLayout(this.count, this.direction, this.indices);
+
+  final int count;
+  final TextDirection direction;
+  final List<int> indices;
+
+  /// Shares route geometry with the painter to avoid drifting click targets.
+  @override
+  void performLayout(Size size) {
+    for (final index in indices) {
+      final child = layoutChild(index, BoxConstraints.loose(size));
+      final (start, _, _, end) = _fiberCurve(size, index, count, direction);
+      final row = (size.height - 4 * (count - 1)) / count;
+      final below = end.dy >= start.dy;
+      final centerY = end.dy + (below ? row * 0.22 : -row * 0.22);
+      positionChild(
+        index,
+        Offset(
+          (size.width - child.width) / 2,
+          (centerY - child.height / 2).clamp(0.0, size.height - child.height),
+        ),
+      );
+    }
+  }
+
+  /// Repositions only when route geometry or its markers change.
+  @override
+  bool shouldRelayout(_SyncMarkerLayout oldDelegate) =>
+      count != oldDelegate.count ||
+      direction != oldDelegate.direction ||
+      !listEquals(indices, oldDelegate.indices);
 }
 
 class _CurvedFiberBundlePainter extends CustomPainter {
@@ -1089,27 +1243,15 @@ class _CurvedFiberBundlePainter extends CustomPainter {
   @override
   void paint(Canvas canvas, Size size) {
     if (links.isEmpty || size.isEmpty) return;
-    final isRtl = textDirection == TextDirection.rtl;
-    final startX = isRtl ? size.width : 0.0;
-    final endX = isRtl ? 0.0 : size.width;
-
-    const gap = 4.0;
-    final totalGaps = gap * math.max(0, links.length - 1);
-    final itemHeight = (size.height - totalGaps) / links.length;
-    final portSpan = links.length <= 1
-        ? 0.0
-        : math.min(12.0, (links.length - 1) * 2.5);
 
     for (var i = 0; i < links.length; i++) {
       final link = links[i];
-      final portOffset = links.length <= 1
-          ? 0.0
-          : ((i / (links.length - 1)) - 0.5) * portSpan;
-      final start = Offset(startX, size.height * 0.5 + portOffset);
-      final yEnd = i * (itemHeight + gap) + itemHeight * 0.5;
-      final end = Offset(endX, yEnd);
-      final c1 = Offset(start.dx + (end.dx - start.dx) * 0.45, start.dy);
-      final c2 = Offset(start.dx + (end.dx - start.dx) * 0.55, end.dy);
+      final (start, c1, c2, end) = _fiberCurve(
+        size,
+        i,
+        links.length,
+        textDirection,
+      );
 
       final path = Path()
         ..moveTo(start.dx, start.dy)
@@ -1130,15 +1272,41 @@ class _CurvedFiberBundlePainter extends CustomPainter {
           canvas.drawPath(
             path,
             Paint()
-              ..color = Color.lerp(idleColor, onlineColor, 0.55)!
-                  .withValues(alpha: 0.44)
+              ..color = Color.lerp(
+                idleColor,
+                onlineColor,
+                0.55,
+              )!.withValues(alpha: 0.44)
               ..style = PaintingStyle.stroke
               ..strokeWidth = 1.45
               ..strokeCap = StrokeCap.round,
           );
       }
 
-      if (link.hasRelay && link.state != FiberLinkState.broken) {
+      if (link.syncColor case final color?) {
+        final metric = path.computeMetrics().first;
+        final middle = metric.getTangentForOffset(metric.length / 2)!.position;
+        canvas.drawPath(
+          path,
+          Paint()
+            ..color = color.withValues(alpha: 0.25)
+            ..style = PaintingStyle.stroke
+            ..strokeWidth = 2
+            ..strokeCap = StrokeCap.round,
+        );
+        if (link.syncFraction case final fraction? when fraction > 0) {
+          canvas.drawPath(
+            metric.extractPath(0, metric.length * fraction),
+            Paint()
+              ..color = color
+              ..style = PaintingStyle.stroke
+              ..strokeWidth = 2.6
+              ..strokeCap = StrokeCap.round,
+          );
+        }
+        canvas.drawCircle(middle, 2.8, Paint()..color = cardSurface);
+        canvas.drawCircle(middle, 1.8, Paint()..color = color);
+      } else if (link.hasRelay && link.state != FiberLinkState.broken) {
         final metrics = path.computeMetrics().toList(growable: false);
         if (metrics.isNotEmpty) {
           final metric = metrics.first;
@@ -1199,14 +1367,7 @@ class _CurvedFiberBundlePainter extends CustomPainter {
     final altC1x = start.dx + (c1.dx - start.dx) * 0.85;
     final altPath = Path()
       ..moveTo(start.dx, start.dy)
-      ..cubicTo(
-        altC1x,
-        start.dy + 10,
-        c2.dx,
-        end.dy - 10,
-        end.dx,
-        end.dy,
-      );
+      ..cubicTo(altC1x, start.dy + 10, c2.dx, end.dy - 10, end.dx, end.dy);
 
     canvas.drawPath(
       mainPath,
@@ -1248,33 +1409,15 @@ class _CurvedFiberBundlePainter extends CustomPainter {
     );
   }
 
-  void _paintBidirectionalCurves(
-    Canvas canvas,
-    Offset start,
-    Offset end,
-  ) {
+  void _paintBidirectionalCurves(Canvas canvas, Offset start, Offset end) {
     final x1 = start.dx + (end.dx - start.dx) * 0.40;
     final x2 = start.dx + (end.dx - start.dx) * 0.60;
     final upper = Path()
       ..moveTo(start.dx, start.dy - 2)
-      ..cubicTo(
-        x1,
-        start.dy - 12,
-        x2,
-        end.dy - 12,
-        end.dx,
-        end.dy - 2,
-      );
+      ..cubicTo(x1, start.dy - 12, x2, end.dy - 12, end.dx, end.dy - 2);
     final lower = Path()
       ..moveTo(end.dx, end.dy + 2)
-      ..cubicTo(
-        x2,
-        end.dy + 12,
-        x1,
-        start.dy + 12,
-        start.dx,
-        start.dy + 2,
-      );
+      ..cubicTo(x2, end.dy + 12, x1, start.dy + 12, start.dx, start.dy + 2);
 
     for (final entry in <(Path, Color, double)>[
       (upper, primary, t),
