@@ -2325,7 +2325,13 @@ class AppLocalizationsEn extends AppLocalizations {
   String get settingsModelAddModelShort => 'Add';
 
   @override
-  String get settingsModelSyncModels => 'Sync models';
+  String get settingsModelAddFromList => 'Add from list';
+
+  @override
+  String get settingsModelAddManual => 'Add manually';
+
+  @override
+  String get settingsModelSyncModels => 'Sync all models';
 
   @override
   String get settingsModelSyncingModels => 'Syncing...';

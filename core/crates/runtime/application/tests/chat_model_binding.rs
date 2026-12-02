@@ -208,4 +208,66 @@ fn conversation_model_selection_is_isolated_and_removed_models_use_global() {
         )
         .unwrap();
     assert_eq!(core.chatModelBinding("chat-a".into()).unwrap(), global);
+
+    // Reselecting the global pair clears only this chat, even when it is already selected.
+    core.setChatModelBinding("chat-a".into(), Some(fixed.clone()))
+        .unwrap();
+    core.setChatModelBinding("chat-c".into(), Some(fixed.clone()))
+        .unwrap();
+    let unrelated = serde_json::json!({"enabled": true});
+    history
+        .writePluginExtension("another-owner", &target, unrelated.clone())
+        .unwrap();
+    let operation_count = || {
+        database
+            .store()
+            .queryScalar::<i64>("SELECT count(*) FROM sync_sql_operations", vec![])
+            .unwrap()
+    };
+    let before = operation_count();
+    core.setChatModelBinding("chat-a".into(), Some(fixed.clone()))
+        .unwrap();
+    assert_eq!(operation_count(), before);
+
+    // Updating the global binding neither rewrites nor clears conversation extensions.
+    functional
+        .setModelForFunction(
+            FunctionType::CHAT,
+            fixed.providerId.clone(),
+            fixed.modelId.clone(),
+        )
+        .unwrap();
+    assert_eq!(operation_count(), before);
+    assert!(history
+        .readPluginExtension("host.chat.model.selection", &target)
+        .unwrap()
+        .is_some());
+
+    core.setChatModelBinding("chat-a".into(), Some(fixed.clone()))
+        .unwrap();
+    assert_eq!(operation_count(), before + 1);
+    assert!(history
+        .readPluginExtension("host.chat.model.selection", &target)
+        .unwrap()
+        .is_none());
+    assert_eq!(
+        history.readPluginExtension("another-owner", &target).unwrap(),
+        Some(unrelated)
+    );
+    core.setChatModelBinding("chat-a".into(), Some(fixed.clone()))
+        .unwrap();
+    assert_eq!(operation_count(), before + 1);
+
+    functional
+        .setModelForFunction(
+            FunctionType::CHAT,
+            next.providerId.clone(),
+            next.modelId.clone(),
+        )
+        .unwrap();
+    assert_eq!(operation_count(), before + 1);
+    assert_eq!(core.chatModelBinding("chat-a".into()).unwrap(), next);
+    assert_eq!(reopened.chatModelBinding("chat-a".into()).unwrap(), next);
+    assert_eq!(core.chatModelBinding("chat-b".into()).unwrap(), next);
+    assert_eq!(core.chatModelBinding("chat-c".into()).unwrap(), fixed);
 }

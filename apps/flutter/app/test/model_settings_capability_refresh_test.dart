@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:typed_data';
 
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:operit_ui/operit_ui.dart';
 import 'package:operit2/core/bridge/OperitRuntimeBridge.dart';
@@ -91,7 +92,7 @@ void main() {
       );
 
       // Exercise another context-dependent action on the same surviving route.
-      await tester.tap(find.text(l10n.settingsModelCustomModel).last);
+      await _chooseModelAddAction(tester, l10n, l10n.settingsModelAddManual);
       await tester.pumpAndSettle();
       await tester.enterText(find.byType(TextFormField), 'rotated-model');
       await tester.tap(find.text(l10n.save));
@@ -573,15 +574,16 @@ void main() {
     final l10n = AppLocalizations.of(panelKey.currentContext!)!;
     await tester.tap(find.text('Test Provider'));
     await tester.pumpAndSettle();
-    await tester.tap(find.byTooltip(l10n.settingsModelAddModel));
+    await _chooseModelAddAction(tester, l10n, l10n.settingsModelAddFromList);
     await tester.pump();
+    await tester.pump(const Duration(milliseconds: 400));
     expect(find.byType(Dialog), findsWidgets);
     expect(find.byType(M3LoadingIndicator), findsOneWidget);
-    expect(find.text('New Model'), findsNothing);
+    expect(find.text('new-model'), findsNothing);
     gate.complete();
     await tester.pumpAndSettle();
     expect(find.byType(M3LoadingIndicator), findsNothing);
-    expect(find.text('New Model'), findsOneWidget);
+    expect(find.text('new-model'), findsOneWidget);
     expect(tester.takeException(), isNull);
   });
   for (final downloadedAt in <int?>[null, 1794000000000]) {
@@ -594,9 +596,13 @@ void main() {
         final l10n = AppLocalizations.of(panelKey.currentContext!)!;
         await tester.tap(find.text('Test Provider'));
         await tester.pumpAndSettle();
-        await tester.tap(find.byTooltip(l10n.settingsModelAddModel));
+        await _chooseModelAddAction(
+          tester,
+          l10n,
+          l10n.settingsModelAddFromList,
+        );
         await tester.pumpAndSettle();
-        expect(find.text('New Model'), findsOneWidget);
+        expect(find.text('new-model'), findsOneWidget);
         expect(find.textContaining('fixture catalog offline'), findsNothing);
         if (downloadedAt == null) {
           expect(find.text(l10n.settingsModelCatalogBundled), findsOneWidget);
@@ -604,12 +610,77 @@ void main() {
         await tester.tap(find.text(l10n.settingsModelCatalogRetry));
         await tester.pumpAndSettle();
         expect(bridge.catalogRefreshCalls, 1);
-        expect(find.text('New Model'), findsOneWidget);
+        expect(find.text('new-model'), findsOneWidget);
         expect(find.textContaining('fixture catalog offline'), findsNothing);
         expect(tester.takeException(), isNull);
       },
     );
   }
+  testWidgets(
+    'empty provider can add one selected model and one manual model',
+    (tester) async {
+      tester.view.devicePixelRatio = 1;
+      tester.view.physicalSize = const Size(390, 780);
+      addTearDown(tester.view.resetDevicePixelRatio);
+      addTearDown(tester.view.resetPhysicalSize);
+      final bridge = _ModelSettingsBridge()
+        ..overrideModels = []
+        ..availableModelIds = ['new-model', 'another-model'];
+      final panelKey = GlobalKey<ModelSettingsPanelState>();
+      await _pumpModelSettings(tester, bridge, panelKey);
+      final l10n = AppLocalizations.of(panelKey.currentContext!)!;
+      await tester.tap(find.text('Test Provider'));
+      await tester.pumpAndSettle();
+      expect(
+        find.descendant(
+          of: find.byType(Dialog),
+          matching: find.text(l10n.settingsModelNoModels),
+        ),
+        findsOneWidget,
+      );
+      expect(find.text(l10n.settingsModelSyncModels), findsNothing);
+      await tester.tap(find.text(l10n.settingsModelAddModel));
+      await tester.pumpAndSettle();
+      expect(find.text(l10n.settingsModelSyncModels), findsOneWidget);
+      await tester.sendKeyEvent(LogicalKeyboardKey.escape);
+      await tester.pumpAndSettle();
+
+      await _chooseModelAddAction(tester, l10n, l10n.settingsModelAddManual);
+      await tester.pumpAndSettle();
+      await tester.enterText(find.byType(TextFormField), ' manual-model ');
+      await tester.tap(find.text(l10n.save));
+      await tester.pumpAndSettle();
+      expect(bridge.createdCustomModels, [('test-provider', 'manual-model')]);
+      expect(bridge.availableModelsCalls, 0);
+
+      await _chooseModelAddAction(tester, l10n, l10n.settingsModelAddFromList);
+      await tester.pumpAndSettle();
+      expect(bridge.availableModelsCalls, 1);
+      expect(find.text('another-model'), findsOneWidget);
+      await tester.enterText(find.byType(TextField), 'new-');
+      await tester.pumpAndSettle();
+      expect(find.text('another-model'), findsNothing);
+      await tester.tap(find.text('new-model'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('${l10n.settingsModelAddModelShort} (1)'));
+      await tester.pumpAndSettle();
+
+      expect(bridge.addedAvailableModels, [('test-provider', 'new-model')]);
+      expect(bridge.syncModelsCalls, 0);
+      expect(bridge.provider.models.map((model) => model.id), [
+        'manual-model',
+        'new-model',
+      ]);
+      expect(find.text('New Model'), findsOneWidget);
+      expect(find.text(l10n.settingsModelAddModel), findsOneWidget);
+      expect(find.text(l10n.settingsModelTestAll), findsOneWidget);
+      await tester.tap(find.text(l10n.settingsModelSelect));
+      await tester.pumpAndSettle();
+      expect(find.text(l10n.settingsModelCheckAll), findsOneWidget);
+      expect(find.text(l10n.settingsModelAddModel), findsNothing);
+      expect(tester.takeException(), isNull);
+    },
+  );
   testWidgets(
     'sync provider models replaces stale non-custom models and preserves custom models',
     (tester) async {
@@ -636,17 +707,33 @@ void main() {
       final l10n = AppLocalizations.of(panelKey.currentContext!)!;
       await tester.tap(find.text('Test Provider'));
       await tester.pumpAndSettle();
-      expect(find.text('Stale Model'), findsOneWidget);
-      expect(find.text('Custom Model'), findsOneWidget);
+      final dialog = find.byType(Dialog);
+      expect(
+        find.descendant(of: dialog, matching: find.text('Stale Model')),
+        findsOneWidget,
+      );
+      expect(
+        find.descendant(of: dialog, matching: find.text('Custom Model')),
+        findsOneWidget,
+      );
       expect(find.text(l10n.settingsModelCustomBadge), findsOneWidget);
 
-      await tester.tap(find.text(l10n.settingsModelSyncModels));
+      await _chooseModelAddAction(tester, l10n, l10n.settingsModelSyncModels);
       await tester.pumpAndSettle();
 
       expect(bridge.syncModelsCalls, 1);
-      expect(find.text('Stale Model'), findsNothing);
-      expect(find.text('Fresh Model'), findsOneWidget);
-      expect(find.text('Custom Model'), findsOneWidget);
+      expect(
+        find.descendant(of: dialog, matching: find.text('Stale Model')),
+        findsNothing,
+      );
+      expect(
+        find.descendant(of: dialog, matching: find.text('Fresh Model')),
+        findsOneWidget,
+      );
+      expect(
+        find.descendant(of: dialog, matching: find.text('Custom Model')),
+        findsOneWidget,
+      );
       expect(find.text(l10n.settingsModelCustomBadge), findsOneWidget);
       expect(find.text(l10n.settingsModelSyncSummary(1, 1, 1)), findsOneWidget);
       expect(tester.takeException(), isNull);
@@ -683,7 +770,7 @@ void main() {
       await tester.tap(find.text('Test Provider'));
       await tester.pumpAndSettle();
 
-      await tester.tap(find.text(l10n.settingsModelSyncModels));
+      await _chooseModelAddAction(tester, l10n, l10n.settingsModelSyncModels);
       await tester.pumpAndSettle();
       expect(
         find.text(l10n.settingsModelSyncSwitchedBinding(1, 1, 'fresh-model')),
@@ -706,7 +793,7 @@ void main() {
           ],
         );
       };
-      await tester.tap(find.text(l10n.settingsModelSyncModels));
+      await _chooseModelAddAction(tester, l10n, l10n.settingsModelSyncModels);
       await tester.pumpAndSettle();
       expect(
         find.text(l10n.settingsModelSyncMissingBinding(1)),
@@ -726,8 +813,9 @@ void main() {
       await tester.tap(find.text('Test Provider'));
       await tester.pumpAndSettle();
 
-      await tester.tap(find.text(l10n.settingsModelSyncModels));
-      await tester.pumpAndSettle();
+      await _chooseModelAddAction(tester, l10n, l10n.settingsModelSyncModels);
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 400));
       expect(find.byType(AlertDialog), findsOneWidget);
 
       await tester.tap(
@@ -736,7 +824,8 @@ void main() {
           matching: find.text(l10n.settingsModelCustomModel),
         ),
       );
-      await tester.pumpAndSettle();
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 400));
 
       await tester.enterText(find.byType(TextFormField), 'manual-model');
       await tester.tap(find.text(l10n.save));
@@ -1082,6 +1171,17 @@ Widget _themed(Widget child) => OperitTheme(
   child: Scaffold(body: child),
 );
 
+/// Opens the provider's add menu and selects an action from it.
+Future<void> _chooseModelAddAction(
+  WidgetTester tester,
+  AppLocalizations l10n,
+  String action,
+) async {
+  await tester.tap(find.text(l10n.settingsModelAddModel));
+  await tester.pumpAndSettle();
+  await tester.tap(find.text(action));
+}
+
 Future<void> _pumpModelSettings(
   WidgetTester tester,
   _ModelSettingsBridge bridge,
@@ -1168,6 +1268,9 @@ class _ModelSettingsBridge extends OperitRuntimeBridge {
   String? syncModelsError;
   int syncModelsCalls = 0;
   final List<(String, String)> createdCustomModels = [];
+  final List<(String, String)> addedAvailableModels = [];
+  List<String> availableModelIds = ['new-model'];
+  int availableModelsCalls = 0;
   bool connectionTestSucceeds = true;
   String connectionTestError = 'HTTP 503';
   int connectionTestCalls = 0;
@@ -1308,20 +1411,30 @@ class _ModelSettingsBridge extends OperitRuntimeBridge {
         requestedModelChatId = payload['chatId'] as String?;
         result = {'participants': participantModels};
       case 'getAvailableProviderModels':
+        expect(request.target, 'core/application');
+        availableModelsCalls++;
         await availableModelsGate?.future;
         result = [
-          core.AvailableProviderModel(
-            modelId: 'new-model',
-            source: core.AvailableProviderModelSource.remote,
-            catalogModelId: 'new-model',
-            pricing: null,
-            context: contextSpec,
-            capabilities: capabilities,
-            builtinTools: const [],
-            request: config.request,
-            listed: null,
-          ).toJson(),
+          for (final id in availableModelIds)
+            core.AvailableProviderModel(
+              modelId: id,
+              source: core.AvailableProviderModelSource.remote,
+              catalogModelId: id,
+              pricing: null,
+              context: contextSpec,
+              capabilities: capabilities,
+              builtinTools: const [],
+              request: config.request,
+              listed: null,
+            ).toJson(),
         ];
+      case 'addProviderModelFromAvailable':
+        final args = request.args as Map;
+        final providerId = args['providerId'] as String;
+        final addedModelId = (args['model'] as Map)['modelId'] as String;
+        addedAvailableModels.add((providerId, addedModelId));
+        overrideModels = [...provider.models, buildModel(addedModelId)];
+        result = addedModelId;
       case 'refreshModelCatalog':
       case 'getModelCatalogStatus':
         if (request.methodName == 'refreshModelCatalog') {
@@ -1339,7 +1452,15 @@ class _ModelSettingsBridge extends OperitRuntimeBridge {
       case 'syncProviderModels':
         syncModelsCalls++;
         if (syncModelsError != null) {
-          return encodeCoreLink({'Err': {'code': 'COMMAND_ERROR', 'message': syncModelsError, 'details': null, 'location': null, 'backtrace': null}});
+          return encodeCoreLink({
+            'Err': {
+              'code': 'COMMAND_ERROR',
+              'message': syncModelsError,
+              'details': null,
+              'location': null,
+              'backtrace': null,
+            },
+          });
         }
         final args = request.args as Map;
         final providerId = args['providerId'] as String;
@@ -1417,7 +1538,15 @@ class _ModelSettingsBridge extends OperitRuntimeBridge {
         thinkingCalls++;
         final args = request.args as Map;
         if (args['providerId'] != provider.id || args['modelId'] != modelId) {
-          return encodeCoreLink({'Err': {'code': 'COMMAND_ERROR', 'message': 'model not found', 'details': null, 'location': null, 'backtrace': null}});
+          return encodeCoreLink({
+            'Err': {
+              'code': 'COMMAND_ERROR',
+              'message': 'model not found',
+              'details': null,
+              'location': null,
+              'backtrace': null,
+            },
+          });
         }
         result = const core.ModelThinkingSettings(
           spec: core.ModelThinkingSpec(
@@ -1435,7 +1564,15 @@ class _ModelSettingsBridge extends OperitRuntimeBridge {
       case 'getResolvedModelConfig':
         resolutionCalls++;
         if (resolutionError != null) {
-          return encodeCoreLink({'Err': {'code': 'COMMAND_ERROR', 'message': resolutionError, 'details': null, 'location': null, 'backtrace': null}});
+          return encodeCoreLink({
+            'Err': {
+              'code': 'COMMAND_ERROR',
+              'message': resolutionError,
+              'details': null,
+              'location': null,
+              'backtrace': null,
+            },
+          });
         }
         result = config.toJson();
       case 'updateCapabilitiesForModel':
@@ -1568,6 +1705,7 @@ class _ModelSettingsBridge extends OperitRuntimeBridge {
           for (final type in core.FunctionType.values) type: chatBinding,
         });
       case 'createProviderModel':
+      case 'addProviderModelFromAvailable':
       case 'updateProviderProfile':
       case 'updateCapabilitiesForModel':
       case 'updateContextForModel':

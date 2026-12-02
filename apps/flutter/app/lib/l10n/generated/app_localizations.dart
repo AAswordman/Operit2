@@ -4246,10 +4246,22 @@ abstract class AppLocalizations {
   /// **'Add'**
   String get settingsModelAddModelShort;
 
+  /// No description provided for @settingsModelAddFromList.
+  ///
+  /// In en, this message translates to:
+  /// **'Add from list'**
+  String get settingsModelAddFromList;
+
+  /// No description provided for @settingsModelAddManual.
+  ///
+  /// In en, this message translates to:
+  /// **'Add manually'**
+  String get settingsModelAddManual;
+
   /// No description provided for @settingsModelSyncModels.
   ///
   /// In en, this message translates to:
-  /// **'Sync models'**
+  /// **'Sync all models'**
   String get settingsModelSyncModels;
 
   /// No description provided for @settingsModelSyncingModels.

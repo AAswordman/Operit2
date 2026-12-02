@@ -9,6 +9,7 @@ class SidebarMenuAction<T> {
     required this.value,
     required this.icon,
     required this.label,
+    this.tooltip,
     this.dividerBefore = false,
     this.danger = false,
     this.enabled = true,
@@ -17,6 +18,7 @@ class SidebarMenuAction<T> {
   final T value;
   final IconData icon;
   final String label;
+  final String? tooltip;
   final bool dividerBefore;
   final bool danger;
   final bool enabled;
@@ -84,11 +86,15 @@ class SidebarMoreMenuButton<T> extends StatelessWidget {
   }
 }
 
-/// Opens the same compact menu at a long-press or secondary-click position.
+/// Opens the sidebar's compact menu at a pointer or button position.
 Future<T?> showSidebarContextMenu<T>(
   BuildContext context, {
   required Offset position,
   required List<SidebarMenuAction<T>> actions,
+  BoxConstraints constraints = const BoxConstraints(
+    minWidth: 118,
+    maxWidth: 156,
+  ),
 }) {
   final colors = Theme.of(context).colorScheme;
   final overlay =
@@ -114,7 +120,7 @@ Future<T?> showSidebarContextMenu<T>(
       borderRadius: BorderRadius.circular(10),
       side: BorderSide(color: colors.outlineVariant.withValues(alpha: 0.4)),
     ),
-    constraints: const BoxConstraints(minWidth: 118, maxWidth: 156),
+    constraints: constraints,
     menuPadding: const EdgeInsets.all(4),
     items: buildSidebarMenuItems(context, actions),
   );
@@ -133,7 +139,9 @@ List<PopupMenuEntry<T>> buildSidebarMenuItems<T>(
         enabled: action.enabled,
         height: 32,
         padding: const EdgeInsets.symmetric(horizontal: 10),
-        child: Row(
+        child: Tooltip(
+          message: action.tooltip ?? '',
+          child: Row(
           mainAxisSize: MainAxisSize.min,
           children: <Widget>[
             Icon(
@@ -164,6 +172,7 @@ List<PopupMenuEntry<T>> buildSidebarMenuItems<T>(
               ),
             ),
           ],
+          ),
         ),
       ),
     ],

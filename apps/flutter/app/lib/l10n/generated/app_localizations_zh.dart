@@ -2243,7 +2243,13 @@ class AppLocalizationsZh extends AppLocalizations {
   String get settingsModelAddModelShort => '添加';
 
   @override
-  String get settingsModelSyncModels => '同步模型';
+  String get settingsModelAddFromList => '从列表添加';
+
+  @override
+  String get settingsModelAddManual => '手动添加';
+
+  @override
+  String get settingsModelSyncModels => '同步全部';
 
   @override
   String get settingsModelSyncingModels => '同步中...';

@@ -2370,7 +2370,13 @@ class AppLocalizationsFr extends AppLocalizations {
   String get settingsModelAddModelShort => 'Ajouter';
 
   @override
-  String get settingsModelSyncModels => 'Synchroniser les modèles';
+  String get settingsModelAddFromList => 'Ajouter depuis la liste';
+
+  @override
+  String get settingsModelAddManual => 'Ajouter manuellement';
+
+  @override
+  String get settingsModelSyncModels => 'Tout synchroniser';
 
   @override
   String get settingsModelSyncingModels => 'Synchronisation...';

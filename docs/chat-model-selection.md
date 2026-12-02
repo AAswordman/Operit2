@@ -24,6 +24,13 @@ not change functional settings or another conversation. No extra scope control
 or label is added to the menus. Selecting the current global pair clears the
 independent selection, so later global changes apply again.
 
+Changing the global default updates only functional settings; it does not scan,
+decode or rewrite conversation extensions. An independent selection stays fixed
+even when a global change makes it equal to the new default. Reselecting that pair
+in the conversation explicitly resumes following the global default. Identical
+extension writes and deleting an already absent selection produce no record
+updates, synchronization operations or invalidation notifications.
+
 The native `host.chat.model.selection` extension belongs to the conversation
 record and uses the existing transactional chat persistence and synchronization.
 It participates in normal chat backups and is deleted with the conversation.

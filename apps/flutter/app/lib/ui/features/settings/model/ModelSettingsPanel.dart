@@ -16,6 +16,7 @@ import '../../../common/ApiErrorText.dart';
 import '../../../common/ThinkingLevelText.dart';
 import '../../../common/ModelDisplayName.dart';
 import '../../../common/components/M3LoadingIndicator.dart';
+import '../../../main/components/SidebarMoreMenu.dart';
 import '../../../theme/OperitGlassSurface.dart';
 import '../components/ApiKeyTextField.dart';
 import '../components/SettingsControlStyles.dart';
@@ -196,6 +197,9 @@ class ModelSettingsPanelState extends State<ModelSettingsPanel>
       );
       _reload();
       await _authorizeProviderAfterSave(provider.id, result);
+      if (mounted) {
+        await _openProviderDetail(provider);
+      }
     } on CoreLinkError catch (error) {
       if (!mounted) {
         return;
@@ -542,22 +546,22 @@ mixin _ModelSettingsActions<T extends StatefulWidget> on State<T> {
   /// Adds a provider model from the remote catalog or a user-entered model ID.
   Future<void> _addProviderModel(core_proxy.ProviderProfile provider) async {
     final existingModelIds = provider.models.map((model) => model.id).toSet();
-    List<core_proxy.AvailableProviderModel> selectable(
-      List<core_proxy.AvailableProviderModel> models,
-    ) {
-      return models
-          .where((model) => !existingModelIds.contains(model.modelId))
-          .toList(growable: false);
-    }
-
     final manager = clients.preferencesModelConfigManager;
-    Future<_AvailableModelsReload> loadModels() async {
-      final models = await manager.getAvailableProviderModels(
+
+    /// Loads inventory through the application, including ToolPkg providers.
+    Future<_AvailableModelsReload> loadModels({
+      bool refreshCatalog = false,
+    }) async {
+      final status = refreshCatalog
+          ? await manager.refreshModelCatalog()
+          : await manager.getModelCatalogStatus();
+      final models = await clients.application.getAvailableProviderModels(
         providerId: provider.id,
       );
-      final status = await manager.getModelCatalogStatus();
       return _AvailableModelsReload(
-        models: selectable(models),
+        models: models
+            .where((model) => !existingModelIds.contains(model.modelId))
+            .toList(growable: false),
         catalogStatus: status,
       );
     }
@@ -566,18 +570,9 @@ mixin _ModelSettingsActions<T extends StatefulWidget> on State<T> {
       context: context,
       initialLoad: loadModels(),
       providerName: provider.name,
-      onRetryCatalog: () async {
-        final status = await manager.refreshModelCatalog();
-        final models = await manager.getAvailableProviderModels(
-          providerId: provider.id,
-        );
-        return _AvailableModelsReload(
-          models: selectable(models),
-          catalogStatus: status,
-        );
-      },
+      onRetryCatalog: () => loadModels(refreshCatalog: true),
     );
-    if (selection == null) {
+    if (selection == null || !mounted) {
       return;
     }
     try {
@@ -590,18 +585,13 @@ mixin _ModelSettingsActions<T extends StatefulWidget> on State<T> {
                   model: model,
                 );
           }
-          _reload();
         case _AvailableModelCustom():
-          if (!mounted) {
-            return;
-          }
           await _createCustomProviderModel(provider);
       }
     } on CoreLinkError catch (error) {
       if (!mounted) {
         return;
       }
-      _reload();
       await _AddProviderModelErrorDialog.show(
         context: context,
         errorDetails: core_proxy.CoreProxyErrorDetails.fromCoreLinkError(error),
@@ -645,7 +635,7 @@ mixin _ModelSettingsActions<T extends StatefulWidget> on State<T> {
     final l10n = AppLocalizations.of(context)!;
     final modelId = await _TextInputDialog.show(
       context: context,
-      title: l10n.settingsModelCustomModel,
+      title: l10n.settingsModelAddManual,
       label: l10n.settingsModelModelId,
       validator: (value) {
         final normalizedModelId = value!.trim();
@@ -663,14 +653,13 @@ mixin _ModelSettingsActions<T extends StatefulWidget> on State<T> {
         providerId: provider.id,
         modelId: modelId,
       );
-      _reload();
     } on CoreLinkError catch (error) {
       if (!mounted) {
         return;
       }
       await _AddProviderModelErrorDialog.show(
         context: context,
-        title: l10n.settingsModelCustomModel,
+        title: l10n.settingsModelAddManual,
         errorDetails: core_proxy.CoreProxyErrorDetails.fromCoreLinkError(error),
         providerName: provider.name,
       );
@@ -1890,12 +1879,6 @@ const String _kSvgSparkles =
 const String _kSvgHistory =
     '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 12a9 9 0 1 0 9-9 9.75 9.75 0 0 0-6.74 2.74L3 8"/><path d="M3 3v5h5"/><path d="M12 7v5l4 2"/></svg>';
 
-const String _kSvgCpu =
-    '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect width="16" height="16" x="4" y="4" rx="2"/><rect width="6" height="6" x="9" y="9" rx="1"/><path d="M15 2v2"/><path d="M15 20v2"/><path d="M2 15h2"/><path d="M2 9h2"/><path d="M20 15h2"/><path d="M20 9h2"/><path d="M9 2v2"/><path d="M9 20v2"/></svg>';
-
-const String _kSvgChevronRight =
-    '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m9 18 6-6-6-6"/></svg>';
-
 const String _kSvgCheckSquare =
     '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect width="18" height="18" x="3" y="3" rx="2"/><path d="m9 12 2 2 4-4"/></svg>';
 
@@ -2296,6 +2279,8 @@ class _AvailableModelDialogState extends State<_AvailableModelDialog> {
     final fetchedCount = _models.where(_availableProviderModelIsFetched).length;
     final allCount = _models.length;
     final allFilteredSelected = _areAllFilteredSelected(filteredModels);
+    final emptyFetched =
+        query.isEmpty && _scope == _AvailableModelListScope.fetched;
 
     final viewport = MediaQuery.sizeOf(context);
     final dialogWidth = (viewport.width - 32).clamp(320.0, 560.0).toDouble();
@@ -2339,6 +2324,13 @@ class _AvailableModelDialogState extends State<_AvailableModelDialog> {
                         fontWeight: FontWeight.w600,
                       ),
                     ),
+                  ),
+                  TextButton(
+                    style: SettingsControlStyles.sectionTextButton(),
+                    onPressed: () => Navigator.of(
+                      context,
+                    ).pop(const _AvailableModelCustom()),
+                    child: Text(l10n.settingsModelAddManual),
                   ),
                   IconButton(
                     tooltip: MaterialLocalizations.of(
@@ -2504,98 +2496,68 @@ class _AvailableModelDialogState extends State<_AvailableModelDialog> {
               ),
             ),
             Expanded(
-              child: ListView(
-                padding: const EdgeInsets.fromLTRB(16, 4, 16, 12),
-                children: <Widget>[
-                  if (filteredModels.isEmpty &&
-                      query.isEmpty &&
-                      _scope == _AvailableModelListScope.fetched)
-                    Padding(
+              child: filteredModels.isEmpty
+                  ? ListView(
                       padding: const EdgeInsets.symmetric(
                         vertical: 36,
                         horizontal: 16,
                       ),
-                      child: Center(
-                        child: Column(
-                          mainAxisSize: MainAxisSize.min,
-                          children: <Widget>[
-                            _LucideIcon(
-                              _kSvgCloudOff,
-                              size: 36,
-                              color: colorScheme.onSurfaceVariant.withValues(
-                                alpha: 0.5,
-                              ),
+                      children: <Widget>[
+                        Center(
+                          child: _LucideIcon(
+                            emptyFetched ? _kSvgCloudOff : _kSvgSearchX,
+                            size: 36,
+                            color: colorScheme.onSurfaceVariant.withValues(
+                              alpha: 0.5,
                             ),
-                            const SizedBox(height: 10),
-                            Text(
-                              l10n.settingsModelAvailableEmptyFetched,
-                              textAlign: TextAlign.center,
-                              style: textTheme.bodySmall?.copyWith(
-                                color: colorScheme.onSurfaceVariant,
-                              ),
-                            ),
-                          ],
+                          ),
                         ),
-                      ),
+                        const SizedBox(height: 10),
+                        Text(
+                          emptyFetched
+                              ? l10n.settingsModelAvailableEmptyFetched
+                              : l10n.noData,
+                          textAlign: TextAlign.center,
+                          style: textTheme.bodyMedium?.copyWith(
+                            color: colorScheme.onSurfaceVariant,
+                          ),
+                        ),
+                      ],
                     )
-                  else if (filteredModels.isEmpty && query.isNotEmpty)
-                    Padding(
-                      padding: const EdgeInsets.symmetric(vertical: 36),
-                      child: Center(
-                        child: Column(
-                          mainAxisSize: MainAxisSize.min,
-                          children: <Widget>[
-                            _LucideIcon(
-                              _kSvgSearchX,
-                              size: 36,
-                              color: colorScheme.onSurfaceVariant.withValues(
-                                alpha: 0.5,
-                              ),
-                            ),
-                            const SizedBox(height: 10),
-                            Text(
-                              l10n.noData,
-                              style: textTheme.bodyMedium?.copyWith(
-                                color: colorScheme.onSurfaceVariant,
-                              ),
-                            ),
-                          ],
-                        ),
-                      ),
+                  : ListView.builder(
+                      padding: const EdgeInsets.fromLTRB(16, 4, 16, 12),
+                      itemCount: filteredModels.length,
+                      itemBuilder: (context, index) {
+                        final model = filteredModels[index];
+                        return _AvailableModelItemCard(
+                          model: model,
+                          selected: _selectedModelIds.contains(model.modelId),
+                          includeSource: includeSource,
+                          onTap: () => _toggleModel(model),
+                        );
+                      },
                     ),
-                  for (final model in filteredModels)
-                    _AvailableModelItemCard(
-                      model: model,
-                      selected: _selectedModelIds.contains(model.modelId),
-                      includeSource: includeSource,
-                      onTap: () => _toggleModel(model),
-                    ),
-                  _CustomModelActionCard(
-                    onTap: () => Navigator.of(
-                      context,
-                    ).pop(const _AvailableModelCustom()),
-                  ),
-                ],
-              ),
             ),
             const Divider(height: 1),
             Padding(
               padding: const EdgeInsets.fromLTRB(18, 12, 16, 12),
               child: Row(
                 children: <Widget>[
-                  Text(
-                    _selectedModelIds.isEmpty
-                        ? ''
-                        : l10n.settingsWorkspaceSelectedCount(
-                            _selectedModelIds.length,
-                            filteredModels.length,
-                          ),
-                    style: textTheme.bodySmall?.copyWith(
-                      color: colorScheme.onSurfaceVariant,
-                      fontWeight: FontWeight.w500,
+                  Expanded(
+                    child: Text(
+                      _selectedModelIds.isEmpty
+                          ? ''
+                          : l10n.settingsModelCheckedCount(
+                              _selectedModelIds.length,
+                            ),
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: textTheme.bodySmall?.copyWith(
+                        color: colorScheme.onSurfaceVariant,
+                        fontWeight: FontWeight.w500,
+                      ),
                     ),
                   ),
-                  const Spacer(),
                   TextButton(
                     onPressed: () => Navigator.of(context).pop(),
                     style: TextButton.styleFrom(
@@ -2694,7 +2656,7 @@ class _AvailableModelItemCard extends StatelessWidget {
                     mainAxisSize: MainAxisSize.min,
                     children: <Widget>[
                       Text(
-                        formatModelDisplayName(model.modelId),
+                        model.modelId,
                         style: textTheme.bodyMedium?.copyWith(
                           fontWeight: FontWeight.w600,
                           color: selected
@@ -2888,88 +2850,6 @@ String _formatCatalogTime(int updatedAt) {
   String twoDigits(int value) => value.toString().padLeft(2, '0');
   return '${twoDigits(time.month)}-${twoDigits(time.day)} '
       '${twoDigits(time.hour)}:${twoDigits(time.minute)}';
-}
-
-class _CustomModelActionCard extends StatelessWidget {
-  const _CustomModelActionCard({required this.onTap});
-
-  final VoidCallback onTap;
-
-  /// Builds the model selection controls with the current dialog state.
-  @override
-  Widget build(BuildContext context) {
-    final colorScheme = Theme.of(context).colorScheme;
-    final textTheme = Theme.of(context).textTheme;
-    final l10n = AppLocalizations.of(context)!;
-
-    return Padding(
-      padding: const EdgeInsets.only(top: 2, bottom: 4),
-      child: Material(
-        color: colorScheme.surfaceContainerHighest.withValues(alpha: 0.18),
-        shape: RoundedRectangleBorder(
-          borderRadius: BorderRadius.circular(10),
-          side: BorderSide(
-            color: colorScheme.outlineVariant.withValues(alpha: 0.22),
-          ),
-        ),
-        clipBehavior: Clip.antiAlias,
-        child: InkWell(
-          onTap: onTap,
-          child: Padding(
-            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
-            child: Row(
-              children: <Widget>[
-                Container(
-                  width: 28,
-                  height: 28,
-                  decoration: BoxDecoration(
-                    color: colorScheme.primary.withValues(alpha: 0.12),
-                    borderRadius: BorderRadius.circular(7),
-                  ),
-                  child: Center(
-                    child: _LucideIcon(
-                      _kSvgCpu,
-                      size: 16,
-                      color: colorScheme.primary,
-                    ),
-                  ),
-                ),
-                const SizedBox(width: 12),
-                Expanded(
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    mainAxisSize: MainAxisSize.min,
-                    children: <Widget>[
-                      Text(
-                        l10n.settingsModelCustomModel,
-                        style: textTheme.bodyMedium?.copyWith(
-                          fontWeight: FontWeight.w600,
-                          color: colorScheme.onSurface,
-                        ),
-                      ),
-                      const SizedBox(height: 2),
-                      Text(
-                        l10n.settingsModelModelId,
-                        style: textTheme.bodySmall?.copyWith(
-                          color: colorScheme.onSurfaceVariant,
-                          fontSize: 11,
-                        ),
-                      ),
-                    ],
-                  ),
-                ),
-                _LucideIcon(
-                  _kSvgChevronRight,
-                  size: 16,
-                  color: colorScheme.onSurfaceVariant.withValues(alpha: 0.5),
-                ),
-              ],
-            ),
-          ),
-        ),
-      ),
-    );
-  }
 }
 
 class _TextInputDialog extends StatefulWidget {
@@ -3294,6 +3174,7 @@ class _CapsuleActionButton extends StatelessWidget {
     required this.onTap,
     this.tooltip,
     this.icon,
+    this.trailingIcon,
     this.loading = false,
     this.primary = false,
     this.destructive = false,
@@ -3303,12 +3184,14 @@ class _CapsuleActionButton extends StatelessWidget {
   final VoidCallback? onTap;
   final String? tooltip;
   final IconData? icon;
+  final IconData? trailingIcon;
   final bool loading;
   final bool primary;
 
   /// Marks an action that removes something, in the error color.
   final bool destructive;
 
+  /// Draws a compact provider management action with its enabled state.
   @override
   Widget build(BuildContext context) {
     final colorScheme = Theme.of(context).colorScheme;
@@ -3337,7 +3220,6 @@ class _CapsuleActionButton extends StatelessWidget {
       borderColor = colorScheme.outlineVariant.withValues(alpha: 0.35);
     }
 
-    final hasLeading = loading || icon != null;
     Widget button = Material(
       color: backgroundColor,
       shape: StadiumBorder(side: BorderSide(color: borderColor)),
@@ -3347,7 +3229,7 @@ class _CapsuleActionButton extends StatelessWidget {
         customBorder: const StadiumBorder(),
         child: Padding(
           padding: EdgeInsetsDirectional.fromSTEB(
-            hasLeading ? 8 : 10,
+            icon != null || loading ? 8 : 10,
             5,
             10,
             5,
@@ -3357,10 +3239,10 @@ class _CapsuleActionButton extends StatelessWidget {
             children: <Widget>[
               if (loading) ...<Widget>[
                 const SizedBox.square(
-                  dimension: 13,
+                  dimension: 14,
                   child: Center(child: M3LoadingIndicator(size: 13)),
                 ),
-                const SizedBox(width: 5),
+                const SizedBox(width: 4),
               ] else if (icon != null) ...<Widget>[
                 Icon(icon, size: 14, color: foregroundColor),
                 const SizedBox(width: 4),
@@ -3376,6 +3258,10 @@ class _CapsuleActionButton extends StatelessWidget {
                   ),
                 ),
               ),
+              if (trailingIcon != null) ...<Widget>[
+                const SizedBox(width: 3),
+                Icon(trailingIcon, size: 14, color: foregroundColor),
+              ],
             ],
           ),
         ),
@@ -3389,12 +3275,16 @@ class _CapsuleActionButton extends StatelessWidget {
   }
 }
 
+enum _ModelAddAction { fromList, manual, sync }
+
+/// Reports whether the provider exposes a model inventory for discovery or sync.
 bool _providerSupportsSync(core_proxy.ProviderProfile provider) {
   return provider.providerType != core_proxy.ApiProviderType.localModel &&
       provider.providerType != core_proxy.ApiProviderType.baidu &&
       provider.providerType != core_proxy.ApiProviderType.xunfei;
 }
 
+/// Reports whether the provider accepts user-entered model IDs.
 bool _providerSupportsCustomModel(core_proxy.ProviderProfile provider) {
   return provider.providerType != core_proxy.ApiProviderType.localModel;
 }
@@ -3524,6 +3414,7 @@ class _ProviderDetailScreenState extends State<_ProviderDetailScreen>
   final Map<String, int> _reveals = <String, int>{};
   final Set<String> _checkedModelIds = <String>{};
   bool _selecting = false;
+  bool _addingModels = false;
   bool _syncingModels = false;
   bool _batchRunning = false;
   bool _batchStopping = false;
@@ -3637,8 +3528,38 @@ class _ProviderDetailScreenState extends State<_ProviderDetailScreen>
     _notify(l10n.settingsModelSaveFailed(_errorMessage(error)), error: true);
   }
 
+  /// Keeps model list actions disabled until the current operation is reflected in the list.
+  bool get _modelActionsBusy =>
+      _addingModels || _syncingModels || _batchRunning;
+
+  /// Adds selected or manually entered models and refreshes the provider's list.
+  Future<void> _addModels(
+    core_proxy.ProviderProfile provider, {
+    required bool manual,
+  }) async {
+    if (_modelActionsBusy) {
+      return;
+    }
+    setState(() => _addingModels = true);
+    try {
+      if (manual) {
+        await _createCustomProviderModel(provider);
+      } else {
+        await _addProviderModel(provider);
+      }
+      if (mounted) {
+        await _refresh();
+      }
+    } finally {
+      if (mounted) {
+        setState(() => _addingModels = false);
+      }
+    }
+  }
+
+  /// Syncs the full inventory and reports model and binding changes.
   Future<void> _syncModels(core_proxy.ProviderProfile provider) async {
-    if (_syncingModels || _batchRunning) {
+    if (_modelActionsBusy) {
       return;
     }
     setState(() {
@@ -3647,6 +3568,9 @@ class _ProviderDetailScreenState extends State<_ProviderDetailScreen>
     core_proxy.ProviderModelSyncResult? result;
     try {
       result = await _syncProviderModels(provider);
+      if (mounted) {
+        await _refresh();
+      }
     } finally {
       if (mounted) {
         setState(() {
@@ -3654,10 +3578,6 @@ class _ProviderDetailScreenState extends State<_ProviderDetailScreen>
         });
       }
     }
-    if (!mounted) {
-      return;
-    }
-    await _refresh();
     if (!mounted || result == null) {
       return;
     }
@@ -3715,7 +3635,11 @@ class _ProviderDetailScreenState extends State<_ProviderDetailScreen>
     );
   }
 
+  /// Enters selection mode when the model list is idle.
   void _startSelecting([String? modelId]) {
+    if (_modelActionsBusy) {
+      return;
+    }
     setState(() {
       _selecting = true;
       _expandedModelId = null;
@@ -4026,6 +3950,57 @@ class _ProviderDetailScreenState extends State<_ProviderDetailScreen>
     }
   }
 
+  /// Opens the same compact popup used by the sidebar's new conversation action.
+  Future<void> _showModelAddMenu(
+    BuildContext buttonContext,
+    core_proxy.ProviderProfile provider,
+  ) async {
+    final l10n = AppLocalizations.of(buttonContext)!;
+    final button = buttonContext.findRenderObject()! as RenderBox;
+    final startEdge = Directionality.of(buttonContext) == TextDirection.ltr
+        ? button.size.bottomLeft(Offset.zero)
+        : button.size.bottomRight(Offset.zero);
+    final action = await showSidebarContextMenu<_ModelAddAction>(
+      buttonContext,
+      position: button.localToGlobal(startEdge + const Offset(0, 4)),
+      constraints: const BoxConstraints(minWidth: 138, maxWidth: 210),
+      actions: [
+        SidebarMenuAction(
+          value: _ModelAddAction.fromList,
+          icon: Icons.playlist_add_rounded,
+          label: l10n.settingsModelAddFromList,
+        ),
+        if (_providerSupportsCustomModel(provider))
+          SidebarMenuAction(
+            value: _ModelAddAction.manual,
+            icon: Icons.edit_outlined,
+            label: l10n.settingsModelAddManual,
+          ),
+        SidebarMenuAction(
+          value: _ModelAddAction.sync,
+          icon: Icons.sync_rounded,
+          label: l10n.settingsModelSyncModels,
+          tooltip: l10n.settingsModelSyncModelsTooltip,
+          dividerBefore: true,
+        ),
+      ],
+    );
+    if (!mounted) {
+      return;
+    }
+    switch (action) {
+      case _ModelAddAction.fromList:
+        await _addModels(provider, manual: false);
+      case _ModelAddAction.manual:
+        await _addModels(provider, manual: true);
+      case _ModelAddAction.sync:
+        await _syncModels(provider);
+      case null:
+        break;
+    }
+  }
+
+  /// Builds the provider details and the actions that populate its model list.
   @override
   Widget build(BuildContext context) {
     final l10n = AppLocalizations.of(context)!;
@@ -4043,6 +4018,36 @@ class _ProviderDetailScreenState extends State<_ProviderDetailScreen>
     final viewport = MediaQuery.sizeOf(context);
     final dialogWidth = (viewport.width - 32).clamp(320.0, 760.0).toDouble();
     final dialogHeight = (viewport.height - 48).clamp(320.0, 700.0).toDouble();
+    final supportsInventory = _providerSupportsSync(provider);
+    final supportsManual = _providerSupportsCustomModel(provider);
+    final Widget? addAction;
+    if (supportsInventory) {
+      addAction = Builder(
+        builder: (buttonContext) => _CapsuleActionButton(
+          label: _syncingModels
+              ? l10n.settingsModelSyncingModels
+              : l10n.settingsModelAddModel,
+          primary: true,
+          loading: _syncingModels,
+          icon: Icons.add_rounded,
+          trailingIcon: _syncingModels ? null : Icons.expand_more_rounded,
+          onTap: _modelActionsBusy
+              ? null
+              : () => _showModelAddMenu(buttonContext, provider),
+        ),
+      );
+    } else if (supportsManual) {
+      addAction = _CapsuleActionButton(
+        label: l10n.settingsModelAddModel,
+        icon: Icons.add_rounded,
+        primary: true,
+        onTap: _modelActionsBusy
+            ? null
+            : () => _addModels(provider, manual: true),
+      );
+    } else {
+      addAction = null;
+    }
     return Dialog(
       constraints: BoxConstraints(maxWidth: dialogWidth),
       insetPadding: const EdgeInsets.all(16),
@@ -4073,43 +4078,21 @@ class _ProviderDetailScreenState extends State<_ProviderDetailScreen>
                           ),
                         ),
                       ),
-                      if (_providerSupportsSync(provider)) ...<Widget>[
-                        const SizedBox(width: 8),
-                        _CapsuleActionButton(
-                          label: _syncingModels
-                              ? l10n.settingsModelSyncingModels
-                              : l10n.settingsModelSyncModels,
-                          tooltip: l10n.settingsModelSyncModelsTooltip,
-                          icon: Icons.sync_rounded,
-                          loading: _syncingModels,
-                          primary: true,
-                          onTap: _syncingModels || _batchRunning
-                              ? null
-                              : () => unawaited(_syncModels(provider)),
-                        ),
-                      ] else if (_providerSupportsCustomModel(
-                        provider,
-                      )) ...<Widget>[
-                        const SizedBox(width: 8),
-                        _CapsuleActionButton(
-                          label: l10n.settingsModelCustomModel,
-                          tooltip: l10n.settingsModelCustomModel,
-                          icon: Icons.add_rounded,
-                          primary: true,
-                          onTap: () => _createCustomProviderModel(provider),
-                        ),
-                      ],
                       const SizedBox(width: 8),
                       _CapsuleActionButton(
                         label: l10n.edit,
                         tooltip: l10n.settingsModelEditProvider,
-                        onTap: () => _editOpenedProvider(provider),
+                        onTap: _addingModels || _syncingModels
+                            ? null
+                            : () => _editOpenedProvider(provider),
                       ),
                       const SizedBox(width: 8),
                       _CapsuleActionButton(
                         label: l10n.delete,
                         tooltip: l10n.settingsModelDeleteProviderConfirmAction,
-                        onTap: () => _deleteProvider(provider),
+                        onTap: _addingModels || _syncingModels
+                            ? null
+                            : () => _deleteProvider(provider),
                       ),
                       const SizedBox(width: 4),
                       IconButton(
@@ -4139,8 +4122,12 @@ class _ProviderDetailScreenState extends State<_ProviderDetailScreen>
                   ),
                 ),
                 const Divider(height: 1),
-                if (provider.models.isNotEmpty)
+                if (supportsInventory ||
+                    supportsManual ||
+                    provider.models.isNotEmpty)
                   _ModelListToolbar(
+                    addAction: addAction,
+                    actionsEnabled: !_modelActionsBusy,
                     selecting: _selecting,
                     checkedCount: _checkedModelIds.length,
                     modelCount: provider.models.length,
@@ -4148,15 +4135,8 @@ class _ProviderDetailScreenState extends State<_ProviderDetailScreen>
                     batchStopping: _batchStopping,
                     batchDone: _batchDone,
                     batchTotal: _batchTotal,
-                    onAddCustomModel:
-                        _providerSupportsSync(provider) &&
-                            _providerSupportsCustomModel(provider)
-                        ? () => _createCustomProviderModel(provider)
-                        : null,
-                    onTestAll: _syncingModels
-                        ? null
-                        : () =>
-                              unawaited(_testModels(provider, provider.models)),
+                    onTestAll: () =>
+                        unawaited(_testModels(provider, provider.models)),
                     onStopTests: _stopTests,
                     onStartSelecting: _startSelecting,
                     onToggleCheckAll: () => _toggleCheckAll(provider),
@@ -4171,71 +4151,12 @@ class _ProviderDetailScreenState extends State<_ProviderDetailScreen>
                       if (provider.models.isEmpty)
                         Padding(
                           padding: const EdgeInsets.symmetric(vertical: 28),
-                          child: Column(
-                            children: <Widget>[
-                              Text(
-                                l10n.settingsModelNoModels,
-                                style: TextStyle(
-                                  color: colorScheme.onSurfaceVariant,
-                                ),
-                              ),
-                              if (_providerSupportsSync(provider) ||
-                                  _providerSupportsCustomModel(
-                                    provider,
-                                  )) ...<Widget>[
-                                const SizedBox(height: 12),
-                                Wrap(
-                                  spacing: 10,
-                                  runSpacing: 8,
-                                  alignment: WrapAlignment.center,
-                                  children: <Widget>[
-                                    if (_providerSupportsSync(provider))
-                                      FilledButton.icon(
-                                        onPressed: _syncingModels
-                                            ? null
-                                            : () => unawaited(
-                                                _syncModels(provider),
-                                              ),
-                                        style:
-                                            SettingsControlStyles.sectionFilledButton(),
-                                        icon: _syncingModels
-                                            ? const SizedBox.square(
-                                                dimension: 16,
-                                                child: Center(
-                                                  child: M3LoadingIndicator(
-                                                    size: 16,
-                                                  ),
-                                                ),
-                                              )
-                                            : const Icon(
-                                                Icons.sync_rounded,
-                                                size: 18,
-                                              ),
-                                        label: Text(
-                                          _syncingModels
-                                              ? l10n.settingsModelSyncingModels
-                                              : l10n.settingsModelSyncModels,
-                                        ),
-                                      ),
-                                    if (_providerSupportsCustomModel(provider))
-                                      OutlinedButton.icon(
-                                        onPressed: _syncingModels
-                                            ? null
-                                            : () => _createCustomProviderModel(
-                                                provider,
-                                              ),
-                                        icon: const Icon(
-                                          Icons.add_rounded,
-                                          size: 18,
-                                        ),
-                                        label: Text(
-                                          l10n.settingsModelCustomModel,
-                                        ),
-                                      ),
-                                  ],
-                                ),
-                              ],
-                            ],
+                          child: Text(
+                            l10n.settingsModelNoModels,
+                            textAlign: TextAlign.center,
+                            style: TextStyle(
+                              color: colorScheme.onSurfaceVariant,
+                            ),
                           ),
                         )
                       else
@@ -4307,9 +4228,11 @@ Color _testRestrictedColor(bool isDark) {
   return isDark ? const Color(0xFFE9BB62) : const Color(0xFF986600);
 }
 
-/// The actions over a provider's models: add a custom model, test them all, or check some to test or delete.
+/// Displays the model actions, selection controls, or connection test progress.
 class _ModelListToolbar extends StatelessWidget {
   const _ModelListToolbar({
+    required this.addAction,
+    required this.actionsEnabled,
     required this.selecting,
     required this.checkedCount,
     required this.modelCount,
@@ -4317,7 +4240,6 @@ class _ModelListToolbar extends StatelessWidget {
     required this.batchStopping,
     required this.batchDone,
     required this.batchTotal,
-    required this.onAddCustomModel,
     required this.onTestAll,
     required this.onStopTests,
     required this.onStartSelecting,
@@ -4327,6 +4249,8 @@ class _ModelListToolbar extends StatelessWidget {
     required this.onStopSelecting,
   });
 
+  final Widget? addAction;
+  final bool actionsEnabled;
   final bool selecting;
   final int checkedCount;
   final int modelCount;
@@ -4334,8 +4258,7 @@ class _ModelListToolbar extends StatelessWidget {
   final bool batchStopping;
   final int batchDone;
   final int batchTotal;
-  final VoidCallback? onAddCustomModel;
-  final VoidCallback? onTestAll;
+  final VoidCallback onTestAll;
   final VoidCallback onStopTests;
   final VoidCallback onStartSelecting;
   final VoidCallback onToggleCheckAll;
@@ -4343,6 +4266,7 @@ class _ModelListToolbar extends StatelessWidget {
   final VoidCallback onDeleteChecked;
   final VoidCallback onStopSelecting;
 
+  /// Builds the controls for the current toolbar mode.
   @override
   Widget build(BuildContext context) {
     final l10n = AppLocalizations.of(context)!;
@@ -4375,74 +4299,87 @@ class _ModelListToolbar extends StatelessWidget {
               style: labelStyle?.copyWith(color: colorScheme.onSurface),
             ),
           ),
-          _CapsuleActionButton(
-            label: l10n.settingsModelTestModel,
-            icon: Icons.speed_rounded,
-            onTap: anyChecked && !batchRunning ? onTestChecked : null,
+          Flexible(
+            child: _CapsuleActionButton(
+              label: l10n.settingsModelTestModel,
+              icon: Icons.speed_rounded,
+              onTap: anyChecked && !batchRunning ? onTestChecked : null,
+            ),
+          ),
+          const SizedBox(width: 6),
+          Flexible(
+            child: _CapsuleActionButton(
+              label: l10n.delete,
+              icon: Icons.delete_outline_rounded,
+              destructive: true,
+              onTap: anyChecked ? onDeleteChecked : null,
+            ),
+          ),
+          const SizedBox(width: 6),
+          Flexible(
+            child: _CapsuleActionButton(
+              label: l10n.cancel,
+              onTap: onStopSelecting,
+            ),
+          ),
+        ],
+      );
+    } else if (batchRunning) {
+      content = Row(
+        key: const ValueKey<String>('testing'),
+        children: <Widget>[
+          const SizedBox.square(
+            dimension: 14,
+            child: Center(child: M3LoadingIndicator(size: 14)),
+          ),
+          const SizedBox(width: 8),
+          Expanded(
+            child: Text(
+              l10n.settingsModelTestProgress(batchDone, batchTotal),
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: labelStyle,
+            ),
           ),
           const SizedBox(width: 6),
           _CapsuleActionButton(
-            label: l10n.delete,
-            icon: Icons.delete_outline_rounded,
-            destructive: true,
-            onTap: anyChecked ? onDeleteChecked : null,
+            label: l10n.stop,
+            icon: Icons.stop_rounded,
+            onTap: batchStopping ? null : onStopTests,
           ),
-          const SizedBox(width: 6),
-          _CapsuleActionButton(label: l10n.cancel, onTap: onStopSelecting),
         ],
       );
     } else {
-      content = Row(
+      content = SizedBox(
         key: const ValueKey<String>('browsing'),
-        children: <Widget>[
-          if (batchRunning) ...<Widget>[
-            const SizedBox.square(
-              dimension: 14,
-              child: Center(child: M3LoadingIndicator(size: 14)),
-            ),
-            const SizedBox(width: 8),
-            Expanded(
-              child: Text(
-                l10n.settingsModelTestProgress(batchDone, batchTotal),
-                maxLines: 1,
-                overflow: TextOverflow.ellipsis,
-                style: labelStyle,
+        width: double.infinity,
+        child: Wrap(
+          alignment: addAction == null
+              ? WrapAlignment.end
+              : WrapAlignment.spaceBetween,
+          spacing: 8,
+          runSpacing: 6,
+          children: <Widget>[
+            if (addAction case final action?) action,
+            if (modelCount > 0)
+              Wrap(
+                spacing: 6,
+                runSpacing: 6,
+                children: <Widget>[
+                  _CapsuleActionButton(
+                    label: l10n.settingsModelTestAll,
+                    icon: Icons.speed_rounded,
+                    onTap: actionsEnabled ? onTestAll : null,
+                  ),
+                  _CapsuleActionButton(
+                    label: l10n.settingsModelSelect,
+                    icon: Icons.checklist_rounded,
+                    onTap: actionsEnabled ? onStartSelecting : null,
+                  ),
+                ],
               ),
-            ),
-          ] else ...<Widget>[
-            Expanded(
-              child: Align(
-                alignment: Alignment.centerLeft,
-                child: onAddCustomModel == null
-                    ? const SizedBox.shrink()
-                    : _CapsuleActionButton(
-                        label: l10n.settingsModelCustomModel,
-                        icon: Icons.add_rounded,
-                        onTap: onAddCustomModel,
-                      ),
-              ),
-            ),
           ],
-          const SizedBox(width: 6),
-          if (batchRunning)
-            _CapsuleActionButton(
-              label: l10n.stop,
-              icon: Icons.stop_rounded,
-              onTap: batchStopping ? null : onStopTests,
-            )
-          else
-            _CapsuleActionButton(
-              label: l10n.settingsModelTestAll,
-              icon: Icons.speed_rounded,
-              onTap: onTestAll,
-            ),
-          const SizedBox(width: 6),
-          _CapsuleActionButton(
-            label: l10n.settingsModelSelect,
-            icon: Icons.checklist_rounded,
-            onTap: onStartSelecting,
-          ),
-        ],
+        ),
       );
     }
     return Padding(
