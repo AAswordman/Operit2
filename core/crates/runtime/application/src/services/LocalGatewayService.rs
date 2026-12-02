@@ -126,6 +126,7 @@ pub(crate) fn response(
         host.openHttpResponseStream(
             id,
             HttpRequestData {
+                tlsProfile: None,
                 url: request.url.clone(),
                 method: "POST".into(),
                 headers: request.headers.clone(),

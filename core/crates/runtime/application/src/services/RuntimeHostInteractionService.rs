@@ -1193,6 +1193,7 @@ impl RuntimeImageStream {
             .openHttpByteStream(
                 request.id.clone(),
                 operit_host_api::HttpRequestData {
+                    tlsProfile: None,
                     url: url.to_string(),
                     method: "GET".to_string(),
                     headers: Vec::new(),

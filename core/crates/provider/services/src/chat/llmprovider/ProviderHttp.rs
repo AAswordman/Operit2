@@ -204,6 +204,7 @@ impl RequestBuilder {
     fn new(method: &str, url: &str) -> Self {
         Self {
             request: HttpRequestData {
+                tlsProfile: None,
                 url: url.to_string(),
                 method: method.to_string(),
                 headers: Vec::new(),

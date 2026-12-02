@@ -65,6 +65,7 @@ impl SpeechToTextService for HttpSpeechToTextProvider {
             .collect::<Vec<_>>();
         let response = defaultHttpHost()
             .executeHttpRequest(HttpRequestData {
+                tlsProfile: None,
                 url: config.endpoint.clone(),
                 method: "POST".to_string(),
                 headers,

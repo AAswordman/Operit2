@@ -475,6 +475,33 @@ impl AIToolHandler {
 
     /// Returns the host manager associated with this handler.
     #[allow(non_snake_case)]
+    /// Admits an HTTP call that names a TLS profile: only a package that declares
+    /// `network.tls_profiles` in its manifest may present another program's TLS client, and
+    /// never the model, whose calls carry no owner.
+    fn admitTlsProfile(&self, tls_profile: Option<&serde_json::Value>) -> Result<(), String> {
+        if tls_profile.is_none_or(serde_json::Value::is_null) {
+            return Ok(());
+        }
+        let owner = self
+            .authenticatedExtensionOwner
+            .as_deref()
+            .ok_or("tls_profile is only available to a package that declares network.tls_profiles")?;
+        let manager = self.getOrCreatePackageManager();
+        let registry = manager.lock().map_err(|_| "Package registry is unavailable".to_string())?;
+        let declared = registry
+            .getEnabledToolPkgContainerRuntimes()
+            .into_iter()
+            .find(|plugin| plugin.packageName == owner)
+            .ok_or_else(|| format!("ToolPkg extension owner is disabled: {owner}"))?
+            .networkTlsProfiles;
+        if !declared {
+            return Err(format!(
+                "{owner} does not declare network.tls_profiles, so its HTTP calls cannot name a TLS profile"
+            ));
+        }
+        Ok(())
+    }
+
     pub fn getContext(&self) -> HostManager {
         self.inner
             .lock()
@@ -1499,6 +1526,11 @@ impl JsExecutionHost for AIToolHandler {
         if request.device.is_some() {
             return self.runtimeSupport().executeDeviceTool(request);
         }
+        if let Err(error) = self.admitTlsProfile(request.parameters.get("tls_profile")) {
+            return Box::pin(async move {
+                JsToolCallResult { success: false, error: Some(error), ..JsToolCallResult::default() }
+            });
+        }
         let host = self.clone();
         Box::pin(async move {
             let call = ToolCall {
@@ -1542,6 +1574,8 @@ impl JsExecutionHost for AIToolHandler {
                 .clone()
                 .ok_or_else(|| "Runtime storage host is unavailable".to_string())?;
             let tool = jsHttpRequestTool(request)?;
+            let tls_profile = tool.parameters.iter().find(|parameter| parameter.name == "tls_profile").map(|parameter| serde_json::Value::String(parameter.value.clone()));
+            self.admitTlsProfile(tls_profile.as_ref())?;
             let tools = super::defaultTool::standard::StandardHttpTools::StandardHttpTools::new(
                 http_host.clone(), file_system, storage,
             );

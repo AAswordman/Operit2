@@ -463,6 +463,8 @@ pub struct SdkToolPkgContainerRuntime {
     pub toolLifecycleHooks: Vec<SdkToolPkgFunctionHookRuntime>,
     #[serde(rename = "toolPermissionHooks")]
     pub toolPermissionHooks: Vec<SdkToolPkgFunctionHookRuntime>,
+    #[serde(rename = "networkTlsProfiles")]
+    pub networkTlsProfiles: bool,
     #[serde(rename = "promptInputHooks")]
     pub promptInputHooks: Vec<SdkToolPkgFunctionHookRuntime>,
     #[serde(rename = "promptHistoryHooks")]

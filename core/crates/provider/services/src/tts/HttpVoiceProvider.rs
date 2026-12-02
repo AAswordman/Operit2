@@ -548,6 +548,7 @@ fn executeBinaryRequest(
     validateHttpUrl(&url)?;
     let response = defaultHttpHost()
         .executeHttpRequest(HttpRequestData {
+            tlsProfile: None,
             url,
             method,
             headers,

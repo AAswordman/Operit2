@@ -5,7 +5,7 @@ use std::sync::{Arc, Mutex, OnceLock};
 use base64::engine::general_purpose::STANDARD;
 use base64::Engine;
 use operit_host_api::{
-    RuntimeStorageHost, HttpFilePart, HttpHost, HttpRequestData,
+    HttpFilePart, HttpHost, HttpRequestData, HttpTlsProfile, RuntimeStorageHost,
     HttpResponseData as HostHttpResponseData,
 };
 use serde_json::{json, Map, Value};
@@ -238,15 +238,7 @@ impl StandardHttpTools {
             body = encodeRequestBody(&bodyType, &bodyParam, &mut headers)?;
         }
 
-        Ok(buildHostRequest(
-            tool,
-            url,
-            method,
-            headers,
-            body,
-            Vec::new(),
-            Vec::new(),
-        ))
+        buildHostRequest(tool, url, method, headers, body, Vec::new(), Vec::new())
     }
 
     #[allow(non_snake_case)]
@@ -289,7 +281,7 @@ impl StandardHttpTools {
         let formFields = parseFormFields(&formDataParam)?;
         let fileParts = self.parseFileParts(&filesParam)?;
 
-        Ok(buildHostRequest(
+        buildHostRequest(
             tool,
             url,
             method,
@@ -297,7 +289,7 @@ impl StandardHttpTools {
             Vec::new(),
             formFields,
             fileParts,
-        ))
+        )
     }
 
     #[allow(non_snake_case)]
@@ -458,8 +450,13 @@ fn buildHostRequest(
     body: Vec<u8>,
     formFields: Vec<(String, String)>,
     fileParts: Vec<HttpFilePart>,
-) -> HttpRequestData {
-    HttpRequestData {
+) -> Result<HttpRequestData, String> {
+    let tlsProfile = match optionalParameterValue(tool, "tls_profile") {
+        Some(raw) => Some(parseTlsProfile(&raw)?),
+        None => None,
+    };
+    Ok(HttpRequestData {
+        tlsProfile,
         url,
         method,
         headers,
@@ -482,7 +479,40 @@ fn buildHostRequest(
         proxyPort: optionalParameterValue(tool, "proxy_port")
             .and_then(|value| value.parse::<u16>().ok())
             .unwrap_or(0),
+    })
+}
+
+/// Reads the `tls_profile` parameter: the ClientHello a package asks the Host to present.
+///
+/// The object names TLS cipher suites, key exchange groups and signature algorithms by
+/// IANA id, the ALPN list, and the OCSP-stapling, SCT and GREASE switches. The Host speaks
+/// HTTP/1.1 with such a client, so the ALPN list is `http/1.1` alone.
+fn parseTlsProfile(raw: &str) -> Result<HttpTlsProfile, String> {
+    let value: Value = serde_json::from_str(raw).map_err(|error| format!("tls_profile must be a JSON object: {error}"))?;
+    let object = value.as_object().ok_or("tls_profile must be a JSON object")?;
+    let ids = |name: &str| -> Result<Vec<u16>, String> {
+        let list = object.get(name).and_then(Value::as_array).ok_or_else(|| format!("tls_profile.{name} must be a list of IANA ids"))?;
+        if list.is_empty() || list.len() > 64 {
+            return Err(format!("tls_profile.{name} must name 1 to 64 ids"));
+        }
+        list.iter().map(|id| id.as_u64().filter(|id| *id <= u16::MAX as u64).map(|id| id as u16).ok_or_else(|| format!("tls_profile.{name} must be a list of IANA ids"))).collect()
+    };
+    let alpn = object.get("alpn").and_then(Value::as_array).ok_or("tls_profile.alpn must be a list of protocol ids")?;
+    if alpn.len() != 1 || alpn[0].as_str() != Some("http/1.1") {
+        return Err("tls_profile.alpn must be [\"http/1.1\"]: the Host speaks HTTP/1.1 with a profile".to_string());
     }
+    let switch = |name: &str| -> Result<bool, String> {
+        object.get(name).and_then(Value::as_bool).ok_or_else(|| format!("tls_profile.{name} must be true or false"))
+    };
+    Ok(HttpTlsProfile {
+        cipherSuites: ids("cipherSuites")?,
+        groups: ids("groups")?,
+        signatureAlgorithms: ids("signatureAlgorithms")?,
+        alpn: vec![b"http/1.1".to_vec()],
+        ocspStapling: switch("ocspStapling")?,
+        signedCertificateTimestamps: switch("signedCertificateTimestamps")?,
+        grease: switch("grease")?,
+    })
 }
 
 #[allow(non_snake_case)]

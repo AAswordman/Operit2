@@ -299,6 +299,7 @@ pub fn send(text: String) -> Result<(), String> {
         ));
     }
     let request = HttpRequestData {
+        tlsProfile: None,
         url: chat.config.endpoint.clone(),
         method: "POST".into(),
         headers,
