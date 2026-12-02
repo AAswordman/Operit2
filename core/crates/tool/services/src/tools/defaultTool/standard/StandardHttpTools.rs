@@ -235,51 +235,7 @@ impl StandardHttpTools {
 
         let mut body = Vec::new();
         if method != "GET" && method != "HEAD" && !bodyParam.trim().is_empty() {
-            match bodyType.as_str() {
-                "base64" => {
-                    body = decodeBinaryRequestBody(&bodyParam)?;
-                }
-                "json" => {
-                    headers.push((
-                        "Content-Type".to_string(),
-                        "application/json; charset=utf-8".to_string(),
-                    ));
-                    body = bodyParam.into_bytes();
-                }
-                "form" => {
-                    headers.push((
-                        "Content-Type".to_string(),
-                        "application/x-www-form-urlencoded; charset=utf-8".to_string(),
-                    ));
-                    let formObject = serde_json::from_str::<Value>(&bodyParam)
-                        .map_err(|error| error.to_string())?;
-                    let Some(object) = formObject.as_object() else {
-                        return Err("form body must be a JSON object".to_string());
-                    };
-                    body = formUrlEncoded(object).into_bytes();
-                }
-                "text" => {
-                    headers.push((
-                        "Content-Type".to_string(),
-                        "text/plain; charset=utf-8".to_string(),
-                    ));
-                    body = bodyParam.into_bytes();
-                }
-                "xml" => {
-                    headers.push((
-                        "Content-Type".to_string(),
-                        "application/xml; charset=utf-8".to_string(),
-                    ));
-                    body = bodyParam.into_bytes();
-                }
-                "multipart" => {
-                    return Err(
-                        "multipart request body type requires dedicated multipart_request tool"
-                            .to_string(),
-                    )
-                }
-                _ => return Err(format!("Unsupported request body type: {bodyType}")),
-            }
+            body = encodeRequestBody(&bodyType, &bodyParam, &mut headers)?;
         }
 
         Ok(buildHostRequest(
@@ -537,6 +493,58 @@ fn isValidUrl(urlString: &str) -> bool {
 }
 
 #[allow(non_snake_case)]
+/// Encodes the request body the way `body_type` names it and gives the request
+/// the matching `Content-Type` unless the caller already stated one.
+fn encodeRequestBody(
+    body_type: &str,
+    body_param: &str,
+    headers: &mut Vec<(String, String)>,
+) -> Result<Vec<u8>, String> {
+    // The body type names a default only; a caller that states its own
+    // Content-Type (a plugin signing a JSON body it serialised itself, a
+    // vendor client with its charset) keeps it instead of sending two.
+    let has_content_type = headers
+        .iter()
+        .any(|(name, _)| name.eq_ignore_ascii_case("content-type"));
+    let content_type = |default: &str| {
+        if has_content_type {
+            None
+        } else {
+            Some(("Content-Type".to_string(), default.to_string()))
+        }
+    };
+    match body_type {
+        "base64" => decodeBinaryRequestBody(body_param),
+        "json" => {
+            headers.extend(content_type("application/json; charset=utf-8"));
+            Ok(body_param.as_bytes().to_vec())
+        },
+        "form" => {
+            headers.extend(content_type(
+                "application/x-www-form-urlencoded; charset=utf-8",
+            ));
+            let formObject =
+                serde_json::from_str::<Value>(body_param).map_err(|error| error.to_string())?;
+            let Some(object) = formObject.as_object() else {
+                return Err("form body must be a JSON object".to_string());
+            };
+            Ok(formUrlEncoded(object).into_bytes())
+        },
+        "text" => {
+            headers.extend(content_type("text/plain; charset=utf-8"));
+            Ok(body_param.as_bytes().to_vec())
+        },
+        "xml" => {
+            headers.extend(content_type("application/xml; charset=utf-8"));
+            Ok(body_param.as_bytes().to_vec())
+        },
+        "multipart" => Err(
+            "multipart request body type requires dedicated multipart_request tool".to_string(),
+        ),
+        _ => Err(format!("Unsupported request body type: {body_type}")),
+    }
+}
+
 fn parseHeaders(headersJson: &str) -> Result<Vec<(String, String)>, String> {
     if headersJson.trim().is_empty() {
         return Ok(Vec::new());
@@ -877,6 +885,71 @@ fn decodeBinaryRequestBody(value: &str) -> Result<Vec<u8>, String> {
     STANDARD
         .decode(value)
         .map_err(|error| format!("Invalid base64 request body: {error}"))
+}
+
+#[cfg(test)]
+mod request_body_tests {
+    use super::encodeRequestBody;
+
+    fn body_type_headers(
+        body_type: &str,
+        headers: &[(&str, &str)],
+    ) -> Vec<(String, String)> {
+        let mut headers = headers
+            .iter()
+            .map(|(name, value)| (name.to_string(), value.to_string()))
+            .collect();
+        encodeRequestBody(body_type, "{\"a\":1}", &mut headers).unwrap();
+        headers
+    }
+
+    /// A plugin that serialises and signs its own JSON keeps the Content-Type it
+    /// sends; the text body type must not add a second, conflicting one.
+    #[test]
+    fn caller_content_type_wins_over_the_body_type_default() {
+        let headers = body_type_headers(
+            "text",
+            &[("content-type", "application/json"), ("Accept", "application/json")],
+        );
+        assert_eq!(
+            headers,
+            vec![
+                ("content-type".to_string(), "application/json".to_string()),
+                ("Accept".to_string(), "application/json".to_string()),
+            ]
+        );
+    }
+
+    #[test]
+    fn body_type_names_the_content_type_when_the_caller_does_not() {
+        assert_eq!(
+            body_type_headers("text", &[]),
+            vec![("Content-Type".to_string(), "text/plain; charset=utf-8".to_string())]
+        );
+        assert_eq!(
+            body_type_headers("json", &[]),
+            vec![(
+                "Content-Type".to_string(),
+                "application/json; charset=utf-8".to_string()
+            )]
+        );
+        assert_eq!(
+            body_type_headers("form", &[]),
+            vec![(
+                "Content-Type".to_string(),
+                "application/x-www-form-urlencoded; charset=utf-8".to_string()
+            )]
+        );
+    }
+
+    #[test]
+    fn form_bodies_are_url_encoded_and_unknown_types_rejected() {
+        let mut headers = Vec::new();
+        let body = encodeRequestBody("form", "{\"a\":\"x y\"}", &mut headers).unwrap();
+        assert_eq!(body, b"a=x+y");
+        assert!(encodeRequestBody("multipart", "{}", &mut headers).is_err());
+        assert!(encodeRequestBody("yaml", "{}", &mut headers).is_err());
+    }
 }
 
 #[cfg(test)]
