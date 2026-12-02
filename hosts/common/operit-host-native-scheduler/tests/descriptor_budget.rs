@@ -8,12 +8,12 @@ const CHILD_ENV: &str = "OPERIT_SCHEDULER_DESCRIPTOR_BUDGET_CHILD";
 
 /// Exhausts descriptors only in a child so other tests retain their process resource limits.
 #[test]
-fn execution_pools_start_without_spare_file_descriptors() {
+fn shared_executor_recovers_initialization_and_reuses_drivers_at_emfile() {
     if std::env::var_os(CHILD_ENV).is_none() {
         let output = Command::new(std::env::current_exe().unwrap())
             .args([
                 "--exact",
-                "execution_pools_start_without_spare_file_descriptors",
+                "shared_executor_recovers_initialization_and_reuses_drivers_at_emfile",
                 "--nocapture",
                 "--test-threads=1",
             ])
@@ -56,12 +56,37 @@ fn execution_pools_start_without_spare_file_descriptors() {
     assert_eq!(error.raw_os_error(), Some(libc::EMFILE));
 
     let scheduler = NativeHostRuntimeTaskSchedulerHost::new();
+    assert!(scheduler
+        .scheduleNetworkAsyncTask("initial-pressure", Box::new(|| Box::pin(async {})))
+        .is_err());
+    drop(occupied);
+    // A failed first construction must not poison the shared Host executor.
+    let (initialized, ready) = mpsc::channel();
+    scheduler
+        .scheduleNetworkAsyncTask(
+            "recovered-driver",
+            Box::new(move || {
+                Box::pin(async move {
+                    initialized.send(()).unwrap();
+                })
+            }),
+        )
+        .unwrap();
+    ready.recv_timeout(Duration::from_secs(5)).unwrap();
+    let mut occupied = Vec::new();
+    while let Ok(file) = File::open("/dev/null") {
+        occupied.push(file);
+    }
+    assert_eq!(
+        File::open("/dev/null").unwrap_err().raw_os_error(),
+        Some(libc::EMFILE)
+    );
     let (sent, received) = mpsc::channel();
     for kind in [
         HostJavaScriptRuntimeStateKind::Execution,
         HostJavaScriptRuntimeStateKind::Compilation,
     ] {
-        // The first submission eagerly starts every worker in each pool.
+        // New execution constraints must reuse the initialized driver, even at EMFILE.
         for _ in 0..4 {
             let sent = sent.clone();
             scheduler
@@ -87,6 +112,18 @@ fn execution_pools_start_without_spare_file_descriptors() {
             Box::new(move || owner.send(()).unwrap()),
         )
         .unwrap();
+    let network = sent.clone();
+    scheduler
+        .scheduleNetworkAsyncTask(
+            "existing-network-driver",
+            Box::new(move || {
+                Box::pin(async move {
+                    scheduler.waitForHostRuntimeDelay(1).await.unwrap();
+                    network.send(()).unwrap();
+                })
+            }),
+        )
+        .unwrap();
     scheduler
         .scheduleServiceTask(
             "descriptor-budget-service",
@@ -99,7 +136,7 @@ fn execution_pools_start_without_spare_file_descriptors() {
             .unwrap(),
         42
     );
-    for _ in 0..10 {
+    for _ in 0..11 {
         received.recv_timeout(Duration::from_secs(5)).unwrap();
     }
     // Retain EMFILE pressure through startup, timer suspension and completion.

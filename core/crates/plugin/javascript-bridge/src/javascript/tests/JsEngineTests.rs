@@ -3356,7 +3356,10 @@ fn render_planask_through_async_compose_host() {
     params.insert("state".into(), serde_json::json!({"xmlContent": "<planask><title>Plan</title><question id=\"q1\"><title>Choose</title><option id=\"a\">A</option><option id=\"b\">B</option></question></planask>"}));
     params.insert("memo".into(), serde_json::json!({}));
     let engine = newTestJsEngine(Arc::new(TestPluginConfigExecutionHost::default()));
-    let runtime = tokio::runtime::Runtime::new().unwrap();
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .expect("JavaScript async test runtime must start");
     let raw = expect_js_output(
         runtime.block_on(engine.renderForAssertionsAsync(
             script,
@@ -3425,7 +3428,10 @@ fn compose_timer_state_change_reaches_intermediate_render_after_action_completio
         exports.default = Screen;
     "#;
     let engine = newTestJsEngine(Arc::new(TestPluginConfigExecutionHost::default()));
-    let runtime = tokio::runtime::Runtime::new().expect("JavaScript async test runtime must start");
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .expect("JavaScript async test runtime must start");
     let params = testParams();
     let renderedRaw = expect_js_output(
         runtime.block_on(engine.renderForAssertionsAsync(

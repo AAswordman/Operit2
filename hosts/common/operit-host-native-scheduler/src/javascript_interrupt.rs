@@ -34,9 +34,10 @@ impl JavaScriptInterrupt {
             panic: Mutex::new(None),
         });
         let owner = Arc::downgrade(&interrupt);
-        crate::NativeHostRuntimeTaskSchedulerHost::new().scheduleHostRuntimeCooperativeAsyncTask(
+        crate::NativeHostRuntimeTaskSchedulerHost::new().scheduleHostRuntimePooledTask(
             "operit-js-execution-deadline",
-            Box::new(move || Box::pin(deadlines(owner, updates))),
+            None,
+            Box::pin(deadlines(owner, updates)),
         )?;
         Ok(interrupt)
     }

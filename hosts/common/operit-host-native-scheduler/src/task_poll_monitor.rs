@@ -98,9 +98,8 @@ fn registry() -> HostResult<&'static Arc<Mutex<Vec<Weak<TaskProgress>>>>> {
         .get_or_init(|| {
             let registry: Registry = Arc::new(Mutex::new(Vec::new()));
             let observed = registry.clone();
-            std::thread::Builder::new()
-                .name("operit-anr".into())
-                .spawn(move || loop {
+            crate::runtime_task_scheduler::scheduleObserver(async move {
+                loop {
                     let tasks = {
                         let mut entries = observed.lock().expect("task monitor registry mutex");
                         let tasks: Vec<_> = entries.iter().filter_map(Weak::upgrade).collect();
@@ -113,9 +112,13 @@ fn registry() -> HostResult<&'static Arc<Mutex<Vec<Weak<TaskProgress>>>>> {
                             operit_host_api::logHostError("HostRuntimeANR", &message);
                         }
                     }
-                    std::thread::park_timeout(std::time::Duration::from_millis(SAMPLE_INTERVAL_MS));
-                })
-                .map_err(|error| error.to_string())?;
+                    crate::NativeHostRuntimeTaskSchedulerHost
+                        .waitForHostRuntimeDelay(SAMPLE_INTERVAL_MS)
+                        .await
+                        .expect("Host observer timer remains available");
+                }
+            })
+            .map_err(|error| error.to_string())?;
             Ok(registry)
         })
         .as_ref()
@@ -128,9 +131,12 @@ pub(crate) fn monitorTask(
     task: HostRuntimeAsyncTask,
 ) -> HostResult<HostRuntimeAsyncTask> {
     let progress = register(name)?;
-    Ok(Box::new(move || Box::pin(MonitoredFuture {
-        source: Box::pin(async move { task().await }), progress,
-    })))
+    Ok(Box::new(move || {
+        Box::pin(MonitoredFuture {
+            source: Box::pin(async move { task().await }),
+            progress,
+        })
+    }))
 }
 
 /// Registers either affine or movable execution using the same observer and poll guard.
@@ -138,7 +144,10 @@ pub(crate) fn monitorFuture<F: Future<Output = ()> + ?Sized>(
     name: &str,
     source: Pin<Box<F>>,
 ) -> HostResult<Pin<Box<MonitoredFuture<F>>>> {
-    Ok(Box::pin(MonitoredFuture { source, progress: register(name)? }))
+    Ok(Box::pin(MonitoredFuture {
+        source,
+        progress: register(name)?,
+    }))
 }
 
 /// Shares registration without constructing affine futures on the submitting thread.
