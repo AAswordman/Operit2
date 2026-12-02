@@ -614,6 +614,52 @@ void main() {
     await tester.pumpWidget(const SizedBox.shrink());
   });
 
+  testWidgets('cache readout keeps the topology in place on hover and refresh', (
+    tester,
+  ) async {
+    final bridge = _DeviceStatsBridge('local')..cacheHitRate = 1;
+    await tester.pumpWidget(_app(bridge));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byType(TopBarDynamicCapsule));
+    await tester.pumpAndSettle();
+
+    final topology = find.text('节点与路由');
+    final initialTop = tester.getTopLeft(topology).dy;
+    final cache = find.text('缓存命中 100%');
+    final mouse = await tester.createGesture(kind: ui.PointerDeviceKind.mouse);
+    await mouse.addPointer(location: const Offset(1, 1));
+    await mouse.moveTo(tester.getCenter(find.text('压缩')));
+    await tester.pump();
+    expect(find.text('压缩后保留关键上下文'), findsOneWidget);
+    expect(cache, findsOneWidget);
+    expect(tester.getTopLeft(topology).dy, initialTop);
+
+    final legend = find.text('窗口 5.8k');
+    await mouse.moveTo(tester.getCenter(legend));
+    await tester.pump();
+    expect(legend, findsNWidgets(2));
+    expect(cache, findsOneWidget);
+    expect(tester.getTopLeft(topology).dy, initialTop);
+    await mouse.removePointer();
+
+    bridge.cacheHitRate = null;
+    await tester.tap(find.byIcon(Icons.refresh_rounded));
+    await tester.pumpAndSettle();
+    expect(find.text('缓存命中 —'), findsOneWidget);
+    expect(tester.getTopLeft(topology).dy, initialTop);
+
+    await tester.tap(find.text('仪表'));
+    await tester.pumpAndSettle();
+    final gaugeTop = tester.getTopLeft(topology).dy;
+    expect(find.text('—'), findsOneWidget);
+    bridge.cacheHitRate = 0;
+    await tester.tap(find.byIcon(Icons.refresh_rounded));
+    await tester.pumpAndSettle();
+    expect(find.text('0%'), findsOneWidget);
+    expect(tester.getTopLeft(topology).dy, gaugeTop);
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
+
   testWidgets(
     'displays compressed context threshold as limit with full max as supplement',
     (tester) async {

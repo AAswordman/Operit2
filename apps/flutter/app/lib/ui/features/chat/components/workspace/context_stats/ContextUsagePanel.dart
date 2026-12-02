@@ -390,28 +390,25 @@ class _ContextUsagePanelState extends State<ContextUsagePanel> {
                       ],
                     ),
                   ),
-                  if (!isHoverHighlighted && cacheRate != null)
-                    Tooltip(
-                      message: cachedTokens != null
-                          ? '累计输入缓存命中 $cachedTokens tokens'
-                          : '累计输入缓存命中率',
-                      child: Text(
-                        '缓存命中 ${formatCacheHitPercentage(cacheRate)}',
-                        textAlign: TextAlign.end,
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                        style: theme.textTheme.labelSmall?.copyWith(
-                          fontSize: 10,
-                          color: cacheColor,
-                          fontWeight: cacheRate > 0
-                              ? FontWeight.w600
-                              : FontWeight.w400,
-                          fontFeatures: const <FontFeature>[
-                            FontFeature.tabularFigures(),
-                          ],
-                        ),
+                  Tooltip(
+                    message: cachedTokens != null
+                        ? '累计输入缓存命中 $cachedTokens tokens'
+                        : '累计输入缓存命中率',
+                    child: Text(
+                      '缓存命中 ${cacheRate == null ? '—' : formatCacheHitPercentage(cacheRate)}',
+                      textAlign: TextAlign.end,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: theme.textTheme.labelSmall?.copyWith(
+                        fontSize: 10,
+                        color: cacheColor,
+                        fontWeight: FontWeight.w600,
+                        fontFeatures: const <FontFeature>[
+                          FontFeature.tabularFigures(),
+                        ],
                       ),
                     ),
+                  ),
                 ],
               ),
             ),
@@ -584,13 +581,18 @@ class _ContextUsagePanelState extends State<ContextUsagePanel> {
                       value:
                           '${formatCompactTokenCount(summary.inputTokenCount)} / ${formatCompactTokenCount(summary.outputTokenCount)}',
                     ),
-                    if (summary.cacheHitRate case final cacheRate?)
-                      _TelemetryRow(
-                        label: '缓存命中',
-                        value: summary.cachedInputTokenCount != null
-                            ? '${formatCacheHitPercentage(cacheRate)} (${formatCompactTokenCount(summary.cachedInputTokenCount!)})'
-                            : formatCacheHitPercentage(cacheRate),
-                      ),
+                    _TelemetryRow(
+                      label: '缓存命中',
+                      value: switch ((
+                        summary.cacheHitRate,
+                        summary.cachedInputTokenCount,
+                      )) {
+                        (null, _) => '—',
+                        (final rate?, null) => formatCacheHitPercentage(rate),
+                        (final rate?, final tokens?) =>
+                          '${formatCacheHitPercentage(rate)} (${formatCompactTokenCount(tokens)})',
+                      },
+                    ),
                   ],
                 ),
               ),

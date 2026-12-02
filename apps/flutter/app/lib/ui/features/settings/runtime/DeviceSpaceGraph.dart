@@ -260,7 +260,7 @@ class _DeviceSpaceGraphState extends State<DeviceSpaceGraph>
                           ),
                         ],
                       );
-                      if (constraints.maxWidth < (copy.zh ? 260 : 400) ||
+                      if (constraints.maxWidth < 400 ||
                           MediaQuery.textScalerOf(context).scale(14) > 18) {
                         return Column(
                           crossAxisAlignment: CrossAxisAlignment.start,
@@ -932,7 +932,7 @@ class _GraphDeviceDetails extends StatelessWidget {
                         device.platform,
                         if (device.coreVersion != null) device.coreVersion!,
                         if (device.protocolVersion != null)
-                          '${Localizations.localeOf(context).languageCode == "zh" ? "协议" : "Protocol"} v${device.protocolVersion}',
+                          copy.protocolVersion(device.protocolVersion!),
                       ].join(' · '),
                       style: Theme.of(context).textTheme.labelSmall?.copyWith(
                         color: scheme.onSurfaceVariant,
@@ -1016,54 +1016,47 @@ class _GraphDeviceDetails extends StatelessWidget {
   }
 }
 
-/// Small scene-specific copy follows the surrounding settings' locale.
+/// Provides localized labels for the device space graph.
 class _GraphCopy {
-  _GraphCopy(BuildContext context)
-    : zh = Localizations.localeOf(context).languageCode == 'zh';
+  _GraphCopy(BuildContext context) : l10n = AppLocalizations.of(context)!;
 
-  final bool zh;
-  String get relationships => zh ? '设备关系' : 'Device relationships';
-  String get topology => zh ? '连接拓扑' : 'Connection topology';
-  String get showTopology => zh ? '点击展开拓扑' : 'Explore connections';
-  String get showRelationships => zh ? '点击回到关系' : 'Back to relationships';
-  String get deviceDetails => zh ? '查看设备与连接详情' : 'View device and connections';
-  String get relationshipsHint => zh
-      ? '悬停或点击查看设备 · 点击中心展开拓扑'
-      : 'Hover or select a device · Select the center to explore connections';
-  String get topologyHint => zh
-      ? '蓝色配对连接 · 青色自动连接 · 虚线为探测或远端宣告'
-      : 'Blue: paired · Teal: automatic · Dashed: probing or announced';
-  String get pairedConnection => zh ? '配对连接' : 'Paired connection';
-  String get automaticConnection =>
-      zh ? '空间自动连接' : 'Automatic Space connection';
+  final AppLocalizations l10n;
+  String get relationships => l10n.spaceGraphRelationships;
+  String get topology => l10n.spaceGraphTopology;
+  String get showTopology => l10n.spaceGraphShowTopology;
+  String get showRelationships => l10n.spaceGraphShowRelationships;
+  String get deviceDetails => l10n.spaceGraphDeviceDetails;
+  String get relationshipsHint => l10n.spaceGraphRelationshipsHint;
+  String get topologyHint => l10n.spaceGraphTopologyHint;
+  String get pairedConnection => l10n.spaceGraphPairedConnection;
+  String get automaticConnection => l10n.spaceGraphAutomaticConnection;
   String activeConnections(int count) =>
-      zh ? '$count 条本机直连' : '$count local links';
-  String get empty => zh
-      ? '空间已就绪，连接另一台设备，让协作从这里开始'
-      : 'Your space is ready. Connect another device to get started.';
-  String deviceCount(int count) => zh ? '$count 台设备' : '$count devices';
-  String get compactRelationshipsHint => zh
-      ? '点击查看设备 · 点击中心展开拓扑'
-      : 'Tap a device for details · Tap the center for connections';
-  String get compactTopologyHint => zh
-      ? '蓝色配对 · 青色自动 · 虚线探测或宣告'
-      : 'Blue: paired · Teal: automatic · Dashed: probing or announced';
-  String get noConnections => zh ? '尚无连接记录' : 'No recorded connections';
+      l10n.spaceGraphActiveConnections(count);
+  String get empty => l10n.spaceGraphEmpty;
+  String deviceCount(int count) => l10n.spaceGraphDeviceCount(count);
+  String get compactRelationshipsHint =>
+      l10n.spaceGraphCompactRelationshipsHint;
+  String get compactTopologyHint => l10n.spaceGraphCompactTopologyHint;
+  String get noConnections => l10n.spaceGraphNoConnections;
+  String protocolVersion(int version) =>
+      l10n.spaceGraphProtocolVersion(version);
 
+  /// Returns the localized connection state.
   String connectionStatus(
     generated.RuntimeDeviceSpaceConnectionStatus status,
   ) => switch (status) {
-    generated.RuntimeDeviceSpaceConnectionStatus.online => zh ? '在线' : 'Online',
+    generated.RuntimeDeviceSpaceConnectionStatus.online =>
+      l10n.spaceGraphOnline,
     generated.RuntimeDeviceSpaceConnectionStatus.connecting =>
-      zh ? '正在探测连接' : 'Connecting',
+      l10n.spaceGraphConnecting,
     generated.RuntimeDeviceSpaceConnectionStatus.offline =>
-      zh ? '离线' : 'Offline',
+      l10n.spaceGraphOffline,
     generated.RuntimeDeviceSpaceConnectionStatus.versionMismatch =>
-      zh ? '版本不兼容 · 连接不可用' : 'Version incompatible · Connection unavailable',
+      l10n.spaceGraphVersionMismatch,
     generated.RuntimeDeviceSpaceConnectionStatus.announced =>
-      zh ? '已宣告' : 'Announced',
+      l10n.spaceGraphAnnounced,
     generated.RuntimeDeviceSpaceConnectionStatus.unknown =>
-      zh ? '状态未知' : 'Unknown',
+      l10n.spaceGraphUnknown,
   };
 }
 

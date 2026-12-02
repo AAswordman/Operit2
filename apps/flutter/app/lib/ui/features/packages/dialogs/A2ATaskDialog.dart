@@ -3,6 +3,7 @@
 import 'dart:convert';
 import 'package:flutter/material.dart';
 import '../../../../core/proxy/generated/CoreProxyClients.g.dart';
+import '../../../../l10n/generated/app_localizations.dart';
 
 /// Manual invocation uses the same send/get/cancel operations as AI package calls.
 class A2ATaskDialog extends StatefulWidget {
@@ -59,70 +60,75 @@ class _A2ATaskDialogState extends State<A2ATaskDialog> {
   }
 
   @override
-  Widget build(BuildContext context) => AlertDialog(
-    title: const Text('A2A 任务'),
-    content: SizedBox(
-      width: 600,
-      child: SingleChildScrollView(
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          crossAxisAlignment: CrossAxisAlignment.stretch,
-          children: [
-            TextField(
-              controller: _message,
-              enabled: !_busy,
-              minLines: 3,
-              maxLines: 6,
-              decoration: const InputDecoration(labelText: '任务或补充消息'),
-            ),
-            TextField(
-              controller: _task,
-              enabled: !_busy,
-              decoration: const InputDecoration(labelText: '任务 ID（新任务可留空）'),
-            ),
-            TextField(
-              controller: _context,
-              enabled: !_busy,
-              decoration: const InputDecoration(labelText: '上下文 ID（可选）'),
-            ),
-            const SizedBox(height: 12),
-            Wrap(
-              spacing: 8,
-              runSpacing: 8,
-              children: [
-                FilledButton(
-                  onPressed: _busy ? null : () => _invoke('send_message'),
-                  child: const Text('发送'),
-                ),
-                OutlinedButton(
-                  onPressed: _busy ? null : () => _invoke('get_task'),
-                  child: const Text('查询任务'),
-                ),
-                OutlinedButton(
-                  onPressed: _busy ? null : () => _invoke('cancel_task'),
-                  child: const Text('请求取消'),
-                ),
-              ],
-            ),
-            if (_busy)
-              const Padding(
-                padding: EdgeInsets.only(top: 12),
-                child: LinearProgressIndicator(),
+  Widget build(BuildContext context) {
+    final l10n = AppLocalizations.of(context)!;
+    return AlertDialog(
+      title: Text(l10n.a2aTaskTitle),
+      content: SizedBox(
+        width: 600,
+        child: SingleChildScrollView(
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              TextField(
+                controller: _message,
+                enabled: !_busy,
+                minLines: 3,
+                maxLines: 6,
+                decoration: InputDecoration(labelText: l10n.a2aTaskMessage),
               ),
-            if (_result.isNotEmpty)
-              Padding(
-                padding: const EdgeInsets.only(top: 16),
-                child: SelectableText(_result),
+              TextField(
+                controller: _task,
+                enabled: !_busy,
+                decoration: InputDecoration(labelText: l10n.a2aTaskIdOptional),
               ),
-          ],
+              TextField(
+                controller: _context,
+                enabled: !_busy,
+                decoration: InputDecoration(
+                  labelText: l10n.a2aContextIdOptional,
+                ),
+              ),
+              const SizedBox(height: 12),
+              Wrap(
+                spacing: 8,
+                runSpacing: 8,
+                children: [
+                  FilledButton(
+                    onPressed: _busy ? null : () => _invoke('send_message'),
+                    child: Text(l10n.send),
+                  ),
+                  OutlinedButton(
+                    onPressed: _busy ? null : () => _invoke('get_task'),
+                    child: Text(l10n.a2aQueryTask),
+                  ),
+                  OutlinedButton(
+                    onPressed: _busy ? null : () => _invoke('cancel_task'),
+                    child: Text(l10n.a2aRequestCancel),
+                  ),
+                ],
+              ),
+              if (_busy)
+                const Padding(
+                  padding: EdgeInsets.only(top: 12),
+                  child: LinearProgressIndicator(),
+                ),
+              if (_result.isNotEmpty)
+                Padding(
+                  padding: const EdgeInsets.only(top: 16),
+                  child: SelectableText(_result),
+                ),
+            ],
+          ),
         ),
       ),
-    ),
-    actions: [
-      TextButton(
-        onPressed: () => Navigator.of(context).pop(),
-        child: const Text('关闭'),
-      ),
-    ],
-  );
+      actions: [
+        TextButton(
+          onPressed: () => Navigator.of(context).pop(),
+          child: Text(l10n.close),
+        ),
+      ],
+    );
+  }
 }

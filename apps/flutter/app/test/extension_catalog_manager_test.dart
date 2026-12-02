@@ -1379,13 +1379,15 @@ void main() {
     expect(tester.takeException(), isNull);
   });
 
-  testWidgets('failed external imports can be cleared from diagnostics', (
+  testWidgets('failed local and market imports can be cleared from diagnostics', (
     tester,
   ) async {
     const path = '/storage/emulated/0/Download/Apktool-3.0.3-Operit.toolpkg';
+    const marketPath =
+        '/operitapp/data/cache/toolpkg/.market-download-123/qqbot-1.5.2.toolpkg';
     final bridge = _CatalogBridge();
-    bridge.diagnostics.add(
-      const core_proxy.ExtensionCatalogDiagnostic(
+    bridge.diagnostics.addAll(const <core_proxy.ExtensionCatalogDiagnostic>[
+      core_proxy.ExtensionCatalogDiagnostic(
         sourcePath: path,
         packageId: null,
         displayName: path,
@@ -1394,17 +1396,32 @@ void main() {
         packageKind: 'package',
         canDelete: true,
       ),
-    );
+      core_proxy.ExtensionCatalogDiagnostic(
+        sourcePath: marketPath,
+        packageId: null,
+        displayName: marketPath,
+        code: 'market_import_failed',
+        message: 'A package with this name already exists',
+        packageKind: 'market_artifact',
+        canDelete: true,
+      ),
+    ]);
     await tester.pumpWidget(_manager(bridge));
     await tester.pumpAndSettle();
-    await tester.tap(find.text('1 条加载诊断'));
+    await tester.tap(find.text('2 条加载诊断'));
     await tester.pumpAndSettle();
 
-    expect(find.byTooltip('删除失败记录'), findsOneWidget);
+    expect(find.byTooltip('删除失败记录'), findsNWidgets(2));
+    await tester.tap(find.byTooltip('删除失败记录').last);
+    await tester.pumpAndSettle();
+    expect(bridge.deletedDiagnostics, <String>[marketPath]);
+    expect(find.text(marketPath), findsNothing);
+    expect(find.text(path), findsOneWidget);
+
     await tester.tap(find.byTooltip('删除失败记录'));
     await tester.pumpAndSettle();
 
-    expect(bridge.deletedDiagnostics, <String>[path]);
+    expect(bridge.deletedDiagnostics, <String>[marketPath, path]);
     expect(find.text(path), findsNothing);
     expect(find.text('已经全部处理完了。'), findsOneWidget);
     expect(find.text('1 条加载诊断'), findsNothing);
@@ -2037,6 +2054,7 @@ core_proxy.ToolPkgContainerRuntime _toolpkgRuntime({
   publicApi: null,
   publicApis: [],
   requires: requires,
+  suspends: [],
   optionalRequires: optionalRequires,
   dependencyIssues: [],
   manifestExtensions: {},

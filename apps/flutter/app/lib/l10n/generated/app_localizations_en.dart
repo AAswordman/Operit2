@@ -8131,4 +8131,461 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String get appUpdateDownloadInApp => 'Download in app';
+
+  @override
+  String get extensionQuickOpen => 'Open details';
+
+  @override
+  String get extensionQuickHideFromAi => 'Hide from AI';
+
+  @override
+  String get extensionQuickShowToAi => 'Show to AI';
+
+  @override
+  String get extensionQuickUpdate => 'Update';
+
+  @override
+  String get extensionQuickCopyId => 'Copy ID';
+
+  @override
+  String get extensionQuickIdCopied => 'ID copied';
+
+  @override
+  String get creatorSignOutDescription =>
+      'You will not be able to publish or manage market content after signing out. Installed extensions are unaffected, and you can sign in again at any time.';
+
+  @override
+  String get creatorGithubConnected => 'GitHub connected';
+
+  @override
+  String get creatorSignInHeading => 'Sign in to GitHub and start creating';
+
+  @override
+  String get creatorSignInDescription =>
+      'Publish plugins, skills and MCPs, track reviews, and receive comment and review notifications.';
+
+  @override
+  String get creatorSignInGithub => 'Sign in to GitHub';
+
+  @override
+  String get settingsSectionAdd => 'Add';
+
+  @override
+  String get settingsAppearanceHue => 'Hue';
+
+  @override
+  String get settingsAppearanceSaturation => 'Saturation';
+
+  @override
+  String get settingsAppearanceBrightness => 'Brightness';
+
+  @override
+  String get settingsAppearancePresets => 'Presets';
+
+  @override
+  String get settingsModelAddProvider => 'Add model provider';
+
+  @override
+  String get settingsModelCurrentMain => 'Current main model';
+
+  @override
+  String settingsModelContextLengthValue(String value) {
+    return 'Context length: $value';
+  }
+
+  @override
+  String settingsModelFollowingMainCount(int following, int total) {
+    return '$following/$total follow the main model';
+  }
+
+  @override
+  String settingsModelAdvancedConfigurations(int count) {
+    return 'More advanced and multimodal configurations ($count)';
+  }
+
+  @override
+  String settingsModelIndependentConfigurations(int count) {
+    return '$count independent configurations';
+  }
+
+  @override
+  String get a2aTaskTitle => 'A2A task';
+
+  @override
+  String get a2aTaskMessage => 'Task or follow-up message';
+
+  @override
+  String get a2aTaskIdOptional => 'Task ID (leave blank for a new task)';
+
+  @override
+  String get a2aContextIdOptional => 'Context ID (optional)';
+
+  @override
+  String get a2aQueryTask => 'Get task';
+
+  @override
+  String get a2aRequestCancel => 'Request cancellation';
+
+  @override
+  String get a2aHeadersInvalid => 'Headers must be a JSON string map';
+
+  @override
+  String get a2aAdd => 'Add A2A';
+
+  @override
+  String get a2aEdit => 'Edit A2A';
+
+  @override
+  String get a2aImportDescription =>
+      'Connect other agents to collaborate on tasks. Connections are managed as extensions.';
+
+  @override
+  String get a2aServiceAddress => 'Service address';
+
+  @override
+  String get a2aJsonConfig => 'JSON configuration';
+
+  @override
+  String get a2aConfig => 'A2A configuration';
+
+  @override
+  String get a2aIdHelp =>
+      'Letters, digits, dots, underscores or hyphens; package name is a2a.ID';
+
+  @override
+  String get a2aAddressLabel => 'Service or Agent Card address';
+
+  @override
+  String get a2aHeadersLabel => 'Headers (JSON)';
+
+  @override
+  String get a2aHeadersHelp =>
+      'Add authentication headers such as Authorization';
+
+  @override
+  String get a2aReadCard => 'Read Agent Card';
+
+  @override
+  String get a2aImportFile => 'Import from configuration file';
+
+  @override
+  String get a2aProcessing => 'Processing…';
+
+  @override
+  String get skillImportTitle => 'Add skill';
+
+  @override
+  String get skillImportDirect => 'Write manually';
+
+  @override
+  String get skillImportRepository => 'Repository URL';
+
+  @override
+  String get skillImportId => 'Skill ID';
+
+  @override
+  String get skillImportDescription => 'Description';
+
+  @override
+  String get skillImportContent => 'Content';
+
+  @override
+  String get skillImportContentHint =>
+      'Write instructions for using this skill';
+
+  @override
+  String get skillImportChooseZip => 'Select a ZIP file';
+
+  @override
+  String get skillImportImportedNotLoaded =>
+      'Skill files were imported but could not be loaded. Refresh the extensions list and check the skill scan errors.';
+
+  @override
+  String skillImportAttachmentCount(int count) {
+    return 'Attachments $count';
+  }
+
+  @override
+  String skillImportLoadFailed(String errors) {
+    return 'Failed to load skills:\n$errors';
+  }
+
+  @override
+  String skillImportNoneAdded(String result) {
+    return 'No new skills imported: $result';
+  }
+
+  @override
+  String get chatIntroGreeting => 'How can I help you?';
+
+  @override
+  String get chatIntroSubtitle => 'Your new chat is ready';
+
+  @override
+  String get chatPreviousVariant => 'Previous response variant';
+
+  @override
+  String get chatNextVariant => 'Next response variant';
+
+  @override
+  String get chatScrollToBottom => 'Scroll to bottom';
+
+  @override
+  String get chatContextCheckpoint => 'Context checkpoint';
+
+  @override
+  String chatSummaryTimingAndTokens(
+    String summary,
+    int duration,
+    String input,
+    String output,
+  ) {
+    return '$summary · ${duration}s · Input $input Output $output';
+  }
+
+  @override
+  String chatSummaryTiming(String summary, int duration) {
+    return '$summary · ${duration}s';
+  }
+
+  @override
+  String chatSummaryTokens(String summary, String input, String output) {
+    return '$summary · Input $input Output $output';
+  }
+
+  @override
+  String get spaceGraphRelationships => 'Device relationships';
+
+  @override
+  String get spaceGraphTopology => 'Connection topology';
+
+  @override
+  String get spaceGraphShowTopology => 'Explore connections';
+
+  @override
+  String get spaceGraphShowRelationships => 'Back to relationships';
+
+  @override
+  String get spaceGraphDeviceDetails => 'View device and connections';
+
+  @override
+  String get spaceGraphRelationshipsHint =>
+      'Hover or select a device · Select the center to explore connections';
+
+  @override
+  String get spaceGraphTopologyHint =>
+      'Blue: paired · Teal: automatic · Dashed: probing or announced';
+
+  @override
+  String get spaceGraphPairedConnection => 'Paired connection';
+
+  @override
+  String get spaceGraphAutomaticConnection => 'Automatic Space connection';
+
+  @override
+  String spaceGraphActiveConnections(int count) {
+    return '$count local links';
+  }
+
+  @override
+  String get spaceGraphEmpty =>
+      'Your space is ready. Connect another device to get started.';
+
+  @override
+  String spaceGraphDeviceCount(int count) {
+    return '$count devices';
+  }
+
+  @override
+  String get spaceGraphCompactRelationshipsHint =>
+      'Tap a device for details · Tap the center for connections';
+
+  @override
+  String get spaceGraphCompactTopologyHint =>
+      'Blue: paired · Teal: automatic · Dashed: probing or announced';
+
+  @override
+  String get spaceGraphNoConnections => 'No recorded connections';
+
+  @override
+  String spaceGraphProtocolVersion(int version) {
+    return 'Protocol v$version';
+  }
+
+  @override
+  String get spaceGraphOnline => 'Online';
+
+  @override
+  String get spaceGraphConnecting => 'Connecting';
+
+  @override
+  String get spaceGraphOffline => 'Offline';
+
+  @override
+  String get spaceGraphVersionMismatch =>
+      'Version incompatible · Connection unavailable';
+
+  @override
+  String get spaceGraphAnnounced => 'Announced';
+
+  @override
+  String get spaceGraphUnknown => 'Unknown';
+
+  @override
+  String get extensionScopeChoose => 'Choose where to store';
+
+  @override
+  String get extensionScopeDevice => 'This device only';
+
+  @override
+  String get extensionScopeDeviceDescription =>
+      'Content and configuration stay on this device and are not synced.';
+
+  @override
+  String get extensionScopeSpace => 'Device space';
+
+  @override
+  String get extensionScopeSpaceDescription =>
+      'Content, configuration and enabled state sync to other devices in the space. Secrets in the configuration are also shared.';
+
+  @override
+  String chatAttachmentHostError(String error) {
+    return 'Unable to read attachment host capabilities: $error';
+  }
+
+  @override
+  String chatAttachmentAddError(String error) {
+    return 'Failed to add attachment: $error';
+  }
+
+  @override
+  String chatAttachmentFileError(String name, String error) {
+    return 'Failed to add attachment $name: $error';
+  }
+
+  @override
+  String get chatCannotRollback => 'Cannot roll back';
+
+  @override
+  String get chatCannotEditAndResend => 'Cannot edit and resend';
+
+  @override
+  String get chatWorkspaceSnapshotOverwritten =>
+      'Only the latest workspace changes can be restored. This message’s snapshot was overwritten by later changes; use Git to manage the files.';
+
+  @override
+  String get chatRegenerateBusy =>
+      'This conversation is busy. Wait for it to finish before regenerating.';
+
+  @override
+  String chatInsertSummaryError(String error) {
+    return 'Failed to insert summary: $error';
+  }
+
+  @override
+  String get creatorPending => 'Pending review';
+
+  @override
+  String get creatorApproved => 'Approved';
+
+  @override
+  String get creatorChangesRequested => 'Changes requested';
+
+  @override
+  String get creatorRejected => 'Rejected';
+
+  @override
+  String get creatorWithdrawn => 'Removed';
+
+  @override
+  String get creatorReasonMetadataIncomplete => 'Incomplete metadata';
+
+  @override
+  String get creatorReasonInstallInvalid =>
+      'Invalid installation configuration';
+
+  @override
+  String get creatorReasonRepositoryUnreachable => 'Repository unreachable';
+
+  @override
+  String get creatorReasonRepositoryInvalid =>
+      'Repository content violates requirements';
+
+  @override
+  String get creatorReasonEntryUnusable => 'Entry unusable';
+
+  @override
+  String get creatorReasonLowQuality => 'Quality too low';
+
+  @override
+  String get creatorReasonAiHallucination => 'AI hallucination issues';
+
+  @override
+  String get creatorReasonSecurityRisk => 'Security risk';
+
+  @override
+  String get creatorReasonDuplicate => 'Duplicate submission';
+
+  @override
+  String get creatorReasonPolicyViolation => 'Platform policy violation';
+
+  @override
+  String get creatorNotListed => 'Not listed';
+
+  @override
+  String get creatorPendingListing => 'Awaiting listing';
+
+  @override
+  String get creatorPublished => 'Published';
+
+  @override
+  String get creatorSubmitted => 'Submitted';
+
+  @override
+  String get creatorReviewDetails => 'Review details';
+
+  @override
+  String get creatorRemove => 'Remove';
+
+  @override
+  String get creatorPublishVersion => 'Publish new version';
+
+  @override
+  String get creatorSubmitRevision => 'Submit revised version';
+
+  @override
+  String get creatorConfirmRemove => 'Confirm removal';
+
+  @override
+  String creatorCooldownHoursMinutes(int hours, int minutes) {
+    return '${hours}h ${minutes}m';
+  }
+
+  @override
+  String creatorCooldownHours(int hours) {
+    return '${hours}h';
+  }
+
+  @override
+  String creatorCooldownMinutes(int minutes) {
+    return '${minutes}m';
+  }
+
+  @override
+  String creatorUpdatedAt(String kind, String date) {
+    return '$kind · Updated $date';
+  }
+
+  @override
+  String creatorRevisionCooldown(String duration) {
+    return 'Revised submissions are still on cooldown. Wait $duration.';
+  }
+
+  @override
+  String creatorWithdrawMessage(String title) {
+    return '“$title” will be removed from the market and others will no longer be able to find or install it. Your publishing repository will remain, and you can publish a new version to list it again.';
+  }
+
+  @override
+  String get skillImportZipButton => 'Select ZIP file';
 }

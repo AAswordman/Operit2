@@ -3,6 +3,7 @@
 import 'package:flutter/material.dart';
 
 import '../../../../core/proxy/generated/CoreProxyModels.g.dart' as core_proxy;
+import '../../../../l10n/generated/app_localizations.dart';
 import '../../settings/components/SettingsControlStyles.dart';
 import '../market/ArtifactMarketSupport.dart';
 import 'ExtensionAvatar.dart';
@@ -11,7 +12,13 @@ import 'StoreDetailKit.dart';
 import 'StoreVisuals.dart';
 
 /// Where a submission stands in the market's review.
-enum CreatorReviewState { pending, approved, changesRequested, rejected, withdrawn }
+enum CreatorReviewState {
+  pending,
+  approved,
+  changesRequested,
+  rejected,
+  withdrawn,
+}
 
 /// Resolves the market's state code, including the codes older servers sent.
 CreatorReviewState creatorReviewState(String stateCode) =>
@@ -25,12 +32,12 @@ CreatorReviewState creatorReviewState(String stateCode) =>
     };
 
 extension CreatorReviewStateStyle on CreatorReviewState {
-  String get label => switch (this) {
-    CreatorReviewState.pending => '待审核',
-    CreatorReviewState.approved => '已通过',
-    CreatorReviewState.changesRequested => '已打回',
-    CreatorReviewState.rejected => '已拒绝',
-    CreatorReviewState.withdrawn => '已移除',
+  String label(AppLocalizations l10n) => switch (this) {
+    CreatorReviewState.pending => l10n.creatorPending,
+    CreatorReviewState.approved => l10n.creatorApproved,
+    CreatorReviewState.changesRequested => l10n.creatorChangesRequested,
+    CreatorReviewState.rejected => l10n.creatorRejected,
+    CreatorReviewState.withdrawn => l10n.creatorWithdrawn,
   };
 
   Color color(ColorScheme colorScheme) => switch (this) {
@@ -43,18 +50,18 @@ extension CreatorReviewStateStyle on CreatorReviewState {
 }
 
 /// Reason the reviewers gave, in words.
-String creatorReasonLabel(String reasonCode) =>
+String creatorReasonLabel(String reasonCode, AppLocalizations l10n) =>
     switch (reasonCode.trim().toLowerCase()) {
-      'metadata-incomplete' => '元数据不完整',
-      'install-config-invalid' => '安装配置无效',
-      'repository-unreachable' => '仓库不可访问',
-      'repository-content-invalid' => '仓库内容不合规',
-      'entry-unusable' => '条目不可用',
-      'quality-too-low' => '质量过低',
-      'ai-hallucination' => '存在 AI 幻觉问题',
-      'security-risk' => '存在安全风险',
-      'duplicate-submission' => '重复投稿',
-      'policy-violation' => '违反平台规范',
+      'metadata-incomplete' => l10n.creatorReasonMetadataIncomplete,
+      'install-config-invalid' => l10n.creatorReasonInstallInvalid,
+      'repository-unreachable' => l10n.creatorReasonRepositoryUnreachable,
+      'repository-content-invalid' => l10n.creatorReasonRepositoryInvalid,
+      'entry-unusable' => l10n.creatorReasonEntryUnusable,
+      'quality-too-low' => l10n.creatorReasonLowQuality,
+      'ai-hallucination' => l10n.creatorReasonAiHallucination,
+      'security-risk' => l10n.creatorReasonSecurityRisk,
+      'duplicate-submission' => l10n.creatorReasonDuplicate,
+      'policy-violation' => l10n.creatorReasonPolicyViolation,
       _ => reasonCode,
     };
 
@@ -99,19 +106,20 @@ Duration? creatorRevisionCooldown(String? availableAt) {
   return remaining.isNegative ? null : remaining;
 }
 
-String formatCreatorCooldown(Duration remaining) {
+/// Formats the remaining revision cooldown in the current language.
+String formatCreatorCooldown(Duration remaining, AppLocalizations l10n) {
   final totalMinutes = remaining.inSeconds <= 0
       ? 1
       : ((remaining.inSeconds + 59) ~/ 60).clamp(1, 24 * 60).toInt();
   final hours = totalMinutes ~/ 60;
   final minutes = totalMinutes % 60;
   if (hours > 0 && minutes > 0) {
-    return '$hours小时$minutes分钟';
+    return l10n.creatorCooldownHoursMinutes(hours, minutes);
   }
   if (hours > 0) {
-    return '$hours小时';
+    return l10n.creatorCooldownHours(hours);
   }
-  return '$minutes分钟';
+  return l10n.creatorCooldownMinutes(minutes);
 }
 
 /// Submitted → reviewed → listed, drawn as a timeline that fills in once.
@@ -127,27 +135,31 @@ class CreatorReviewFlow extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final l10n = AppLocalizations.of(context)!;
     final colorScheme = Theme.of(context).colorScheme;
     final motion = ExtensionMotion.of(context);
     final reviewColor = state.color(colorScheme);
     final approved = state == CreatorReviewState.approved;
     final listed = approved && !pendingListing;
     final listingLabel = !approved
-        ? '未上架'
+        ? l10n.creatorNotListed
         : pendingListing
-        ? '待上架'
-        : '已发布';
+        ? l10n.creatorPendingListing
+        : l10n.creatorPublished;
     final listingColor = listed ? colorScheme.primary : colorScheme.outline;
     return TweenAnimationBuilder<double>(
       tween: Tween<double>(begin: 0, end: 1),
       duration: motion.emphasized * 2,
       builder: (context, progress, child) {
-        double part(double begin, double end) =>
-            Interval(begin, end, curve: ExtensionMotion.enter).transform(progress);
+        double part(double begin, double end) => Interval(
+          begin,
+          end,
+          curve: ExtensionMotion.enter,
+        ).transform(progress);
         return Row(
           children: <Widget>[
             _FlowStep(
-              label: '已提交',
+              label: l10n.creatorSubmitted,
               color: colorScheme.primary,
               reached: true,
               appear: part(0, 0.25),
@@ -156,7 +168,7 @@ class CreatorReviewFlow extends StatelessWidget {
               child: _FlowConnector(color: reviewColor, fill: part(0.15, 0.5)),
             ),
             _FlowStep(
-              label: state.label,
+              label: state.label(l10n),
               color: reviewColor,
               reached: true,
               appear: part(0.4, 0.65),
@@ -298,6 +310,7 @@ class _CreatorEntryCardState extends State<CreatorEntryCard> {
 
   @override
   Widget build(BuildContext context) {
+    final l10n = AppLocalizations.of(context)!;
     final theme = Theme.of(context);
     final colorScheme = theme.colorScheme;
     final motion = ExtensionMotion.of(context);
@@ -306,7 +319,7 @@ class _CreatorEntryCardState extends State<CreatorEntryCard> {
     final access = CreatorEntryAccess(entry);
     final kind = StoreKind.of(entry.type);
     final reasons = entry.reasonCodes
-        .map(creatorReasonLabel)
+        .map((reason) => creatorReasonLabel(reason, l10n))
         .where((reason) => reason.trim().isNotEmpty)
         .toList(growable: false);
     final reviewDetail = entry.reviewDetail?.trim() ?? '';
@@ -336,7 +349,9 @@ class _CreatorEntryCardState extends State<CreatorEntryCard> {
                     : Icons.expand_more_rounded,
                 size: 18,
               ),
-              label: Text(_expanded ? '收起' : '审核详情'),
+              label: Text(
+                _expanded ? l10n.noticeCollapse : l10n.creatorReviewDetails,
+              ),
             ),
           Expanded(
             child: Align(
@@ -356,7 +371,7 @@ class _CreatorEntryCardState extends State<CreatorEntryCard> {
                         ),
                       ),
                       icon: const Icon(Icons.delete_outline_rounded, size: 18),
-                      label: const Text('移除'),
+                      label: Text(l10n.creatorRemove),
                     ),
                   if (access.canPublishVersion)
                     OutlinedButton.icon(
@@ -368,14 +383,14 @@ class _CreatorEntryCardState extends State<CreatorEntryCard> {
                         padding: const EdgeInsets.symmetric(horizontal: 14),
                       ),
                       icon: const Icon(Icons.new_releases_outlined, size: 18),
-                      label: const Text('发布新版本'),
+                      label: Text(l10n.creatorPublishVersion),
                     ),
                   if (access.canSubmitRevision)
                     FilledButton.icon(
                       onPressed: busy ? null : widget.onSubmitRevision,
                       style: SettingsControlStyles.sectionFilledButton(),
                       icon: const Icon(Icons.edit_note_rounded, size: 18),
-                      label: const Text('修改后提交新版本'),
+                      label: Text(l10n.creatorSubmitRevision),
                     ),
                 ],
               ),
@@ -421,7 +436,10 @@ class _CreatorEntryCardState extends State<CreatorEntryCard> {
                       ),
                       const SizedBox(height: 2),
                       Text(
-                        '${kind.label} · 更新于 ${formatMarketDate(entry.updatedAt)}',
+                        l10n.creatorUpdatedAt(
+                          kind.label,
+                          formatMarketDate(entry.updatedAt),
+                        ),
                         style: theme.textTheme.bodySmall?.copyWith(
                           color: colorScheme.onSurfaceVariant,
                         ),
@@ -500,7 +518,9 @@ class _CreatorEntryCardState extends State<CreatorEntryCard> {
                         const SizedBox(width: 6),
                         Expanded(
                           child: Text(
-                            '修改版提交仍在冷却中，还需等待 ${formatCreatorCooldown(cooldown)}。',
+                            l10n.creatorRevisionCooldown(
+                              formatCreatorCooldown(cooldown, l10n),
+                            ),
                             style: theme.textTheme.bodySmall?.copyWith(
                               color: colorScheme.tertiary,
                             ),
@@ -518,10 +538,8 @@ class _CreatorEntryCardState extends State<CreatorEntryCard> {
           else if (access.canWithdraw)
             StoreInlineConfirm(
               trigger: (context, requestConfirm) => actions(requestConfirm),
-              message:
-                  '「${entry.title}」会从市场下架，其他人无法再找到和安装它。'
-                  '你的发布仓库不会被删除，之后仍可以发布新版本重新上架。',
-              confirmLabel: '确认移除',
+              message: l10n.creatorWithdrawMessage(entry.title),
+              confirmLabel: l10n.creatorConfirmRemove,
               destructive: true,
               onConfirm: widget.onWithdraw,
             )
@@ -548,6 +566,7 @@ class _StatusBadge extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final l10n = AppLocalizations.of(context)!;
     final colorScheme = Theme.of(context).colorScheme;
     final state = access.state;
     final (background, foreground) = switch (state) {
@@ -573,16 +592,28 @@ class _StatusBadge extends StatelessWidget {
       ),
     };
     final (label, icon) = switch (state) {
-      CreatorReviewState.pending => ('待审核', Icons.schedule_rounded),
+      CreatorReviewState.pending => (
+        l10n.creatorPending,
+        Icons.schedule_rounded,
+      ),
       CreatorReviewState.approved when access.pendingListing => (
-        '待上架',
+        l10n.creatorPendingListing,
         Icons.hourglass_top_rounded,
       ),
-      CreatorReviewState.approved => ('已发布', Icons.check_circle_outline_rounded),
-      CreatorReviewState.changesRequested => ('已打回', Icons.edit_note_rounded),
-      CreatorReviewState.rejected => ('已拒绝', Icons.block_rounded),
+      CreatorReviewState.approved => (
+        l10n.creatorPublished,
+        Icons.check_circle_outline_rounded,
+      ),
+      CreatorReviewState.changesRequested => (
+        l10n.creatorChangesRequested,
+        Icons.edit_note_rounded,
+      ),
+      CreatorReviewState.rejected => (
+        l10n.creatorRejected,
+        Icons.block_rounded,
+      ),
       CreatorReviewState.withdrawn => (
-        '已移除',
+        l10n.creatorWithdrawn,
         Icons.remove_circle_outline_rounded,
       ),
     };

@@ -6,6 +6,7 @@ import 'package:flutter/material.dart';
 import 'package:file_selector/file_selector.dart';
 
 import '../../../../core/proxy/generated/CoreProxyClients.g.dart';
+import '../../../../l10n/generated/app_localizations.dart';
 
 /// Adds and edits the same portable a2aAgents manifest that the marketplace installs.
 class A2AImportDialog extends StatefulWidget {
@@ -60,7 +61,7 @@ class _A2AImportDialogState extends State<A2AImportDialog> {
     final headers = jsonDecode(_headers.text);
     if (headers is! Map<String, dynamic> ||
         headers.values.any((v) => v is! String)) {
-      throw const FormatException('请求头必须是 JSON 字符串映射');
+      throw FormatException(AppLocalizations.of(context)!.a2aHeadersInvalid);
     }
     return <String, dynamic>{
       ..._savedConfig,
@@ -121,8 +122,9 @@ class _A2AImportDialogState extends State<A2AImportDialog> {
 
   @override
   Widget build(BuildContext context) {
+    final l10n = AppLocalizations.of(context)!;
     return AlertDialog(
-      title: Text(widget.id == null ? '添加 A2A' : '编辑 A2A'),
+      title: Text(widget.id == null ? l10n.a2aAdd : l10n.a2aEdit),
       content: SizedBox(
         width: 560,
         child: SingleChildScrollView(
@@ -130,13 +132,16 @@ class _A2AImportDialogState extends State<A2AImportDialog> {
             mainAxisSize: MainAxisSize.min,
             crossAxisAlignment: CrossAxisAlignment.stretch,
             children: <Widget>[
-              const Text('连接其他 Agent，协作完成任务。连接会作为扩展包统一管理。'),
+              Text(l10n.a2aImportDescription),
               const SizedBox(height: 16),
               if (widget.id == null) ...[
                 SegmentedButton<bool>(
-                  segments: const [
-                    ButtonSegment(value: false, label: Text('服务地址')),
-                    ButtonSegment(value: true, label: Text('JSON 配置')),
+                  segments: [
+                    ButtonSegment(
+                      value: false,
+                      label: Text(l10n.a2aServiceAddress),
+                    ),
+                    ButtonSegment(value: true, label: Text(l10n.a2aJsonConfig)),
                   ],
                   selected: {_advanced},
                   onSelectionChanged: _busy
@@ -151,8 +156,8 @@ class _A2AImportDialogState extends State<A2AImportDialog> {
                   enabled: !_busy,
                   minLines: 8,
                   maxLines: 16,
-                  decoration: const InputDecoration(
-                    labelText: 'A2A 配置',
+                  decoration: InputDecoration(
+                    labelText: l10n.a2aConfig,
                     hintText:
                         '{"a2aAgents":{"research":{"url":"https://example.com","headers":{}}}}',
                     border: OutlineInputBorder(),
@@ -162,9 +167,9 @@ class _A2AImportDialogState extends State<A2AImportDialog> {
                 TextField(
                   controller: _id,
                   enabled: !_busy && widget.id == null,
-                  decoration: const InputDecoration(
+                  decoration: InputDecoration(
                     labelText: 'ID',
-                    helperText: '字母、数字、点、下划线或短横线；包名为 a2a.ID',
+                    helperText: l10n.a2aIdHelp,
                   ),
                 ),
                 const SizedBox(height: 12),
@@ -172,8 +177,8 @@ class _A2AImportDialogState extends State<A2AImportDialog> {
                   controller: _url,
                   enabled: !_busy,
                   onChanged: (_) => setState(() => _card = null),
-                  decoration: const InputDecoration(
-                    labelText: '服务地址或 Agent Card 地址',
+                  decoration: InputDecoration(
+                    labelText: l10n.a2aAddressLabel,
                     hintText: 'https://example.com',
                   ),
                 ),
@@ -185,16 +190,16 @@ class _A2AImportDialogState extends State<A2AImportDialog> {
                   maxLines: 5,
                   autocorrect: false,
                   enableSuggestions: false,
-                  decoration: const InputDecoration(
-                    labelText: '请求头（JSON）',
-                    helperText: '可填写 Authorization 等认证请求头',
+                  decoration: InputDecoration(
+                    labelText: l10n.a2aHeadersLabel,
+                    helperText: l10n.a2aHeadersHelp,
                   ),
                 ),
                 const SizedBox(height: 12),
                 OutlinedButton.icon(
                   onPressed: _busy ? null : _discover,
                   icon: const Icon(Icons.refresh_rounded),
-                  label: const Text('读取 Agent Card'),
+                  label: Text(l10n.a2aReadCard),
                 ),
                 if (_card != null) ...[
                   const SizedBox(height: 8),
@@ -217,7 +222,7 @@ class _A2AImportDialogState extends State<A2AImportDialog> {
                 TextButton.icon(
                   onPressed: _busy ? null : _importFile,
                   icon: const Icon(Icons.file_open_outlined),
-                  label: const Text('从配置文件导入'),
+                  label: Text(l10n.a2aImportFile),
                 ),
               if (_error != null)
                 Padding(
@@ -236,11 +241,11 @@ class _A2AImportDialogState extends State<A2AImportDialog> {
       actions: <Widget>[
         TextButton(
           onPressed: _busy ? null : () => Navigator.of(context).pop(),
-          child: const Text('取消'),
+          child: Text(l10n.cancel),
         ),
         FilledButton(
           onPressed: _busy ? null : _save,
-          child: Text(_busy ? '处理中…' : '保存'),
+          child: Text(_busy ? l10n.a2aProcessing : l10n.save),
         ),
       ],
     );

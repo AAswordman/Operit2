@@ -6,6 +6,8 @@ import 'dart:ui' as ui;
 import 'package:flutter/material.dart';
 import 'package:operit_ui/operit_ui.dart';
 
+import '../../../../l10n/generated/app_localizations.dart';
+
 /// Whether the new-chat intro currently owns the empty-chat stage.
 ///
 /// The empty chat area hides its static wordmark while this is true so the
@@ -51,8 +53,6 @@ class _NewChatIntroOverlayState extends State<NewChatIntroOverlay>
   // wordmark and the greeting never share the stage.
   static const int _typeStartMs = 3100;
   static const int _typeStepMs = 110;
-  static const String _greeting = '有什么可以帮你？';
-  static const String _subtitle = '新对话已就绪，随时开始';
 
   // Constructed eagerly, not lazily during disposal of an unused overlay.
   // One finite timeline drives both particles and the typing caret. A repeating
@@ -229,6 +229,12 @@ class _NewChatIntroOverlayState extends State<NewChatIntroOverlay>
       return const SizedBox.shrink();
     }
     final colorScheme = Theme.of(context).colorScheme;
+    final l10n = AppLocalizations.of(context)!;
+    final greeting = l10n.chatIntroGreeting;
+    final typeStepMs = math.max(
+      1,
+      math.min(_typeStepMs, 1250 ~/ math.max(1, greeting.length)),
+    );
     return AnimatedBuilder(
       animation: _intro,
       builder: (context, _) {
@@ -240,11 +246,11 @@ class _NewChatIntroOverlayState extends State<NewChatIntroOverlay>
         final typedCount = t <= _typeStartMs
             ? 0
             : math.min(
-                _greeting.length,
-                ((t - _typeStartMs) / _typeStepMs).floor(),
+                greeting.length,
+                ((t - _typeStartMs) / typeStepMs).floor(),
               );
         final subtitleVisible =
-            t >= _typeStartMs + _greeting.length * _typeStepMs + 250;
+            t >= _typeStartMs + greeting.length * typeStepMs + 250;
         // Blink only while the finite intro is running; the settled greeting
         // stays visible without requesting another frame.
         final caretOn = _intro.isCompleted || t % 1100 < 605;
@@ -265,8 +271,8 @@ class _NewChatIntroOverlayState extends State<NewChatIntroOverlay>
               child: Opacity(
                 opacity: greetingVisible ? 1 : 0,
                 child: ThemeNewChatGreeting(
-                  greeting: _greeting.substring(0, typedCount),
-                  subtitle: _subtitle,
+                  greeting: greeting.substring(0, typedCount),
+                  subtitle: l10n.chatIntroSubtitle,
                   caretVisible: caretOn,
                   subtitleVisible: subtitleVisible,
                 ),

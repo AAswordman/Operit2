@@ -511,7 +511,13 @@ class _AIChatSurfaceState extends State<_AIChatSurface> {
         error: error,
         stackTrace: stackTrace,
       );
-      if (mounted) _showLocalToast('无法读取附件 Host 能力：$error');
+      if (mounted) {
+        _showLocalToast(
+          AppLocalizations.of(
+            context,
+          )!.chatAttachmentHostError(error.toString()),
+        );
+      }
     }
   }
 
@@ -530,7 +536,13 @@ class _AIChatSurfaceState extends State<_AIChatSurface> {
         error: error,
         stackTrace: stackTrace,
       );
-      if (mounted) _showLocalToast('添加附件失败：$error');
+      if (mounted) {
+        _showLocalToast(
+          AppLocalizations.of(
+            context,
+          )!.chatAttachmentAddError(error.toString()),
+        );
+      }
     }
   }
 
@@ -788,7 +800,8 @@ class _AIChatSurfaceState extends State<_AIChatSurface> {
   }
 
   KeyEventResult _handleMentionKeyEvent(KeyEvent event) {
-    if (!_showMentionSuggestionPanel || !_mentionSuggestionController.hasItems) {
+    if (!_showMentionSuggestionPanel ||
+        !_mentionSuggestionController.hasItems) {
       return KeyEventResult.ignored;
     }
     if (event is! KeyDownEvent && event is! KeyRepeatEvent) {
@@ -816,7 +829,8 @@ class _AIChatSurfaceState extends State<_AIChatSurface> {
   }
 
   bool _handleMentionEnter() {
-    if (!_showMentionSuggestionPanel || !_mentionSuggestionController.hasItems) {
+    if (!_showMentionSuggestionPanel ||
+        !_mentionSuggestionController.hasItems) {
       return false;
     }
     return _mentionSuggestionController.acceptSelected();
@@ -930,7 +944,9 @@ class _AIChatSurfaceState extends State<_AIChatSurface> {
           );
           if (mounted) {
             _showLocalToast(
-              useEnglish ? 'Failed to create new chat: $error' : '新建对话失败: $error',
+              useEnglish
+                  ? 'Failed to create new chat: $error'
+                  : '新建对话失败: $error',
             );
           }
         }
@@ -941,7 +957,9 @@ class _AIChatSurfaceState extends State<_AIChatSurface> {
       case BuiltinSlashCommandId.compact:
         final chatId = _activeChatIdForMessageAction();
         if (chatId == null) {
-          _showLocalToast(AppLocalizations.of(context)!.chatPleaseCreateNewChat);
+          _showLocalToast(
+            AppLocalizations.of(context)!.chatPleaseCreateNewChat,
+          );
           return;
         }
         await _compactCurrentChat(chatId, useEnglish);
@@ -949,7 +967,9 @@ class _AIChatSurfaceState extends State<_AIChatSurface> {
       case BuiltinSlashCommandId.fork:
         final chatId = _activeChatIdForMessageAction();
         if (chatId == null) {
-          _showLocalToast(AppLocalizations.of(context)!.chatPleaseCreateNewChat);
+          _showLocalToast(
+            AppLocalizations.of(context)!.chatPleaseCreateNewChat,
+          );
           return;
         }
         await _forkCurrentChat(useEnglish);
@@ -957,7 +977,9 @@ class _AIChatSurfaceState extends State<_AIChatSurface> {
       case BuiltinSlashCommandId.exportChat:
         final chatId = _activeChatIdForMessageAction();
         if (chatId == null) {
-          _showLocalToast(AppLocalizations.of(context)!.chatPleaseCreateNewChat);
+          _showLocalToast(
+            AppLocalizations.of(context)!.chatPleaseCreateNewChat,
+          );
           return;
         }
         await _exportCurrentChatJson(chatId, useEnglish);
@@ -1208,9 +1230,7 @@ class _AIChatSurfaceState extends State<_AIChatSurface> {
       final output = stderr.isNotEmpty ? stderr : stdout;
       if (output.isEmpty) {
         _showLocalToast(
-          useEnglish
-              ? 'Executed /${option.name}.'
-              : '已执行 /${option.name}。',
+          useEnglish ? 'Executed /${option.name}.' : '已执行 /${option.name}。',
         );
         return;
       }
@@ -1893,7 +1913,13 @@ class _AIChatSurfaceState extends State<_AIChatSurface> {
         error: error,
         stackTrace: stackTrace,
       );
-      if (mounted) _showLocalToast('无法添加附件: $error');
+      if (mounted) {
+        _showLocalToast(
+          AppLocalizations.of(
+            context,
+          )!.chatAttachmentAddError(error.toString()),
+        );
+      }
     } finally {
       // Also release later selections if an upload fails or the screen is closed.
       for (final file in files) {
@@ -1963,7 +1989,13 @@ class _AIChatSurfaceState extends State<_AIChatSurface> {
           error: error,
           stackTrace: stack,
         );
-        if (mounted) _showLocalToast('无法添加附件 ${file.name}: $error');
+        if (mounted) {
+          _showLocalToast(
+            AppLocalizations.of(
+              context,
+            )!.chatAttachmentFileError(file.name, error.toString()),
+          );
+        }
       }
     }
     if (mounted) await _refreshAttachments();
@@ -2976,13 +3008,21 @@ class _AIChatSurfaceState extends State<_AIChatSurface> {
         builder: (context) {
           return AlertDialog(
             title: Text(
-              mode == WorkspaceChangeConfirmMode.rollback ? '无法回滚' : '无法编辑并重发',
+              mode == WorkspaceChangeConfirmMode.rollback
+                  ? AppLocalizations.of(context)!.chatCannotRollback
+                  : AppLocalizations.of(context)!.chatCannotEditAndResend,
             ),
-            content: const Text('仅支持恢复最近一轮工作区改动；该消息的快照已被后续改动覆盖，请使用 Git 处理文件。'),
+            content: Text(
+              AppLocalizations.of(context)!.chatWorkspaceSnapshotOverwritten,
+            ),
             actions: <Widget>[
               TextButton(
                 onPressed: () => Navigator.of(context).pop(),
-                child: const Text('知道了'),
+                child: Text(
+                  AppLocalizations.of(
+                    context,
+                  )!.settingsRuntimePairingRevokedConfirm,
+                ),
               ),
             ],
           );
@@ -3009,7 +3049,7 @@ class _AIChatSurfaceState extends State<_AIChatSurface> {
       return;
     }
     if (_isQueueBlocked || _regeneratingChatIds.contains(chatId)) {
-      _showLocalToast('当前对话正在处理，请结束后再重新生成');
+      _showLocalToast(AppLocalizations.of(context)!.chatRegenerateBusy);
       return;
     }
     _regeneratingChatIds.add(chatId);
@@ -3027,7 +3067,13 @@ class _AIChatSurfaceState extends State<_AIChatSurface> {
         StackTrace stackTrace,
       ) {
         debugPrint('Failed to insert summary: $error\n$stackTrace');
-        _showLocalToast('插入总结失败：$error');
+        if (mounted) {
+          _showLocalToast(
+            AppLocalizations.of(
+              context,
+            )!.chatInsertSummaryError(error.toString()),
+          );
+        }
         return false;
       }),
     );

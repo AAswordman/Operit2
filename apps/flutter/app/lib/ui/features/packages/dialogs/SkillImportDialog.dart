@@ -5,6 +5,7 @@ import 'package:flutter/material.dart';
 import '../components/ExtensionScopeControls.dart';
 
 import '../../../../core/proxy/generated/CoreProxyClients.g.dart';
+import '../../../../l10n/generated/app_localizations.dart';
 
 class SkillImportResult {
   const SkillImportResult({required this.message});
@@ -46,10 +47,11 @@ class _SkillImportDialogState extends State<SkillImportDialog> {
 
   @override
   Widget build(BuildContext context) {
+    final l10n = AppLocalizations.of(context)!;
     final colorScheme = Theme.of(context).colorScheme;
     return AlertDialog(
       icon: const Icon(Icons.build_outlined),
-      title: const Text('添加技能'),
+      title: Text(l10n.skillImportTitle),
       content: ConstrainedBox(
         constraints: const BoxConstraints(maxWidth: 560),
         child: SingleChildScrollView(
@@ -60,7 +62,7 @@ class _SkillImportDialogState extends State<SkillImportDialog> {
               crossAxisAlignment: CrossAxisAlignment.stretch,
               children: <Widget>[
                 SegmentedButton<_SkillImportMode>(
-                  segments: const <ButtonSegment<_SkillImportMode>>[
+                  segments: <ButtonSegment<_SkillImportMode>>[
                     ButtonSegment<_SkillImportMode>(
                       value: _SkillImportMode.github,
                       icon: Icon(Icons.code),
@@ -74,7 +76,7 @@ class _SkillImportDialogState extends State<SkillImportDialog> {
                     ButtonSegment<_SkillImportMode>(
                       value: _SkillImportMode.direct,
                       icon: Icon(Icons.edit_note),
-                      label: Text('手写'),
+                      label: Text(l10n.skillImportDirect),
                     ),
                   ],
                   selected: <_SkillImportMode>{_mode},
@@ -96,8 +98,8 @@ class _SkillImportDialogState extends State<SkillImportDialog> {
                       ),
                       controller: _repoUrlController,
                       enabled: !_busy,
-                      decoration: const InputDecoration(
-                        labelText: '仓库链接',
+                      decoration: InputDecoration(
+                        labelText: l10n.skillImportRepository,
                         hintText: 'https://github.com/username/repo',
                         prefixIcon: Icon(Icons.link),
                       ),
@@ -120,8 +122,8 @@ class _SkillImportDialogState extends State<SkillImportDialog> {
                         TextFormField(
                           controller: _skillIdController,
                           enabled: !_busy,
-                          decoration: const InputDecoration(
-                            labelText: '技能 ID',
+                          decoration: InputDecoration(
+                            labelText: l10n.skillImportId,
                             hintText: 'my-skill',
                             prefixIcon: Icon(Icons.tag),
                           ),
@@ -131,8 +133,8 @@ class _SkillImportDialogState extends State<SkillImportDialog> {
                         TextFormField(
                           controller: _descriptionController,
                           enabled: !_busy,
-                          decoration: const InputDecoration(
-                            labelText: '描述',
+                          decoration: InputDecoration(
+                            labelText: l10n.skillImportDescription,
                             prefixIcon: Icon(Icons.notes),
                           ),
                         ),
@@ -142,9 +144,9 @@ class _SkillImportDialogState extends State<SkillImportDialog> {
                           enabled: !_busy,
                           minLines: 7,
                           maxLines: 12,
-                          decoration: const InputDecoration(
-                            labelText: '内容',
-                            hintText: '写下这个技能的使用说明',
+                          decoration: InputDecoration(
+                            labelText: l10n.skillImportContent,
+                            hintText: l10n.skillImportContentHint,
                             alignLabelWithHint: true,
                           ),
                           validator: _required,
@@ -154,7 +156,9 @@ class _SkillImportDialogState extends State<SkillImportDialog> {
                           children: <Widget>[
                             Expanded(
                               child: Text(
-                                '附件 ${_attachments.length}',
+                                l10n.skillImportAttachmentCount(
+                                  _attachments.length,
+                                ),
                                 style: Theme.of(context).textTheme.bodySmall
                                     ?.copyWith(
                                       color: colorScheme.onSurfaceVariant,
@@ -164,7 +168,7 @@ class _SkillImportDialogState extends State<SkillImportDialog> {
                             TextButton.icon(
                               onPressed: _busy ? null : _pickAttachments,
                               icon: const Icon(Icons.attach_file, size: 18),
-                              label: const Text('添加附件'),
+                              label: Text(l10n.addAttachment),
                             ),
                           ],
                         ),
@@ -220,11 +224,11 @@ class _SkillImportDialogState extends State<SkillImportDialog> {
       actions: <Widget>[
         TextButton(
           onPressed: _busy ? null : () => Navigator.of(context).pop(),
-          child: const Text('取消'),
+          child: Text(l10n.cancel),
         ),
         FilledButton(
           onPressed: _busy ? null : _import,
-          child: const Text('导入'),
+          child: Text(l10n.localModelsHubImport),
         ),
       ],
     );
@@ -252,13 +256,14 @@ class _SkillImportDialogState extends State<SkillImportDialog> {
   }
 
   Future<void> _import() async {
+    final l10n = AppLocalizations.of(context)!;
     if (!_formKey.currentState!.validate()) {
       return;
     }
     if (_mode == _SkillImportMode.zip && _zipFile == null) {
       ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(
-          content: Text('请选择 ZIP 文件'),
+        SnackBar(
+          content: Text(l10n.skillImportChooseZip),
           behavior: SnackBarBehavior.floating,
         ),
       );
@@ -303,12 +308,16 @@ class _SkillImportDialogState extends State<SkillImportDialog> {
           final errors = await repository.getSkillLoadErrors();
           if (errors.isNotEmpty) {
             throw StateError(
-              '技能加载失败：\n${errors.entries.map((entry) => '${entry.key}: ${entry.value}').join('\n')}',
+              l10n.skillImportLoadFailed(
+                errors.entries
+                    .map((entry) => '${entry.key}: ${entry.value}')
+                    .join('\n'),
+              ),
             );
           }
-          throw StateError('技能文件已导入，但未能加载。请刷新扩展列表并查看技能扫描错误。');
+          throw StateError(l10n.skillImportImportedNotLoaded);
         }
-        throw StateError('未导入新技能：$result');
+        throw StateError(l10n.skillImportNoneAdded(result));
       }
       for (final skillId in added) {
         await widget.clients.application.setExtensionScope(
@@ -339,7 +348,9 @@ class _SkillImportDialogState extends State<SkillImportDialog> {
   }
 
   String? _required(String? value) {
-    return value == null || value.trim().isEmpty ? '必填' : null;
+    return value == null || value.trim().isEmpty
+        ? AppLocalizations.of(context)!.required
+        : null;
   }
 }
 
@@ -357,6 +368,7 @@ class _ZipPickerRow extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final l10n = AppLocalizations.of(context)!;
     final colorScheme = Theme.of(context).colorScheme;
     return OutlinedButton.icon(
       onPressed: enabled ? onPick : null,
@@ -364,7 +376,7 @@ class _ZipPickerRow extends StatelessWidget {
       label: Align(
         alignment: Alignment.centerLeft,
         child: Text(
-          file?.name ?? '选择 ZIP 文件',
+          file?.name ?? l10n.skillImportZipButton,
           maxLines: 1,
           overflow: TextOverflow.ellipsis,
           style: TextStyle(

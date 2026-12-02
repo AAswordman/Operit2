@@ -1609,7 +1609,7 @@ impl RuntimePackageManager {
     /// Identifies a failed import operation whose diagnostic can be cleared independently.
     #[allow(non_snake_case)]
     fn isManualImportFailure(&self, issue: &ToolPkgLoadIssue) -> bool {
-        issue.code == "import_failed"
+        matches!(issue.code.as_str(), "import_failed" | "market_import_failed")
             && self.manualToolPkgLoadIssues.iter().any(|current| current == issue)
     }
 

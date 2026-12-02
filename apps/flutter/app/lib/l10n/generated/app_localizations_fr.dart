@@ -8318,4 +8318,466 @@ class AppLocalizationsFr extends AppLocalizations {
 
   @override
   String get appUpdateDownloadInApp => 'Télécharger dans l’application';
+
+  @override
+  String get extensionQuickOpen => 'Ouvrir les détails';
+
+  @override
+  String get extensionQuickHideFromAi => 'Masquer à l’IA';
+
+  @override
+  String get extensionQuickShowToAi => 'Rendre visible à l’IA';
+
+  @override
+  String get extensionQuickUpdate => 'Mettre à jour';
+
+  @override
+  String get extensionQuickCopyId => 'Copier l’identifiant';
+
+  @override
+  String get extensionQuickIdCopied => 'Identifiant copié';
+
+  @override
+  String get creatorSignOutDescription =>
+      'Après déconnexion, vous ne pourrez plus publier ni gérer le contenu du marché. Les extensions installées ne seront pas affectées et vous pourrez vous reconnecter à tout moment.';
+
+  @override
+  String get creatorGithubConnected => 'GitHub connecté';
+
+  @override
+  String get creatorSignInHeading =>
+      'Connectez-vous à GitHub et commencez à créer';
+
+  @override
+  String get creatorSignInDescription =>
+      'Publiez des extensions, des compétences et des MCP, suivez les évaluations et recevez les notifications de commentaires et d’évaluation.';
+
+  @override
+  String get creatorSignInGithub => 'Se connecter à GitHub';
+
+  @override
+  String get settingsSectionAdd => 'Ajouter';
+
+  @override
+  String get settingsAppearanceHue => 'Teinte';
+
+  @override
+  String get settingsAppearanceSaturation => 'Saturation';
+
+  @override
+  String get settingsAppearanceBrightness => 'Luminosité';
+
+  @override
+  String get settingsAppearancePresets => 'Préréglages';
+
+  @override
+  String get settingsModelAddProvider => 'Ajouter un fournisseur de modèles';
+
+  @override
+  String get settingsModelCurrentMain => 'Modèle principal actuel';
+
+  @override
+  String settingsModelContextLengthValue(String value) {
+    return 'Longueur du contexte : $value';
+  }
+
+  @override
+  String settingsModelFollowingMainCount(int following, int total) {
+    return '$following/$total suivent le modèle principal';
+  }
+
+  @override
+  String settingsModelAdvancedConfigurations(int count) {
+    return 'Plus de configurations avancées et multimodales ($count)';
+  }
+
+  @override
+  String settingsModelIndependentConfigurations(int count) {
+    return '$count configurations indépendantes';
+  }
+
+  @override
+  String get a2aTaskTitle => 'Tâche A2A';
+
+  @override
+  String get a2aTaskMessage => 'Tâche ou message complémentaire';
+
+  @override
+  String get a2aTaskIdOptional => 'ID de tâche (vide pour une nouvelle tâche)';
+
+  @override
+  String get a2aContextIdOptional => 'ID de contexte (facultatif)';
+
+  @override
+  String get a2aQueryTask => 'Consulter la tâche';
+
+  @override
+  String get a2aRequestCancel => 'Demander l’annulation';
+
+  @override
+  String get a2aHeadersInvalid =>
+      'Les en-têtes doivent être un objet JSON de chaînes';
+
+  @override
+  String get a2aAdd => 'Ajouter A2A';
+
+  @override
+  String get a2aEdit => 'Modifier A2A';
+
+  @override
+  String get a2aImportDescription =>
+      'Connectez d’autres agents pour collaborer. Les connexions sont gérées comme des extensions.';
+
+  @override
+  String get a2aServiceAddress => 'Adresse du service';
+
+  @override
+  String get a2aJsonConfig => 'Configuration JSON';
+
+  @override
+  String get a2aConfig => 'Configuration A2A';
+
+  @override
+  String get a2aIdHelp =>
+      'Lettres, chiffres, points, traits de soulignement ou tirets ; le paquet est nommé a2a.ID';
+
+  @override
+  String get a2aAddressLabel => 'Adresse du service ou de la carte Agent';
+
+  @override
+  String get a2aHeadersLabel => 'En-têtes (JSON)';
+
+  @override
+  String get a2aHeadersHelp =>
+      'Ajoutez des en-têtes d’authentification tels que Authorization';
+
+  @override
+  String get a2aReadCard => 'Lire la carte Agent';
+
+  @override
+  String get a2aImportFile => 'Importer depuis un fichier de configuration';
+
+  @override
+  String get a2aProcessing => 'Traitement…';
+
+  @override
+  String get skillImportTitle => 'Ajouter une compétence';
+
+  @override
+  String get skillImportDirect => 'Saisie manuelle';
+
+  @override
+  String get skillImportRepository => 'URL du dépôt';
+
+  @override
+  String get skillImportId => 'ID de compétence';
+
+  @override
+  String get skillImportDescription => 'Description';
+
+  @override
+  String get skillImportContent => 'Contenu';
+
+  @override
+  String get skillImportContentHint =>
+      'Rédigez les instructions d’utilisation de cette compétence';
+
+  @override
+  String get skillImportChooseZip => 'Sélectionnez un fichier ZIP';
+
+  @override
+  String get skillImportImportedNotLoaded =>
+      'Les fichiers ont été importés mais n’ont pas pu être chargés. Actualisez la liste des extensions et consultez les erreurs d’analyse.';
+
+  @override
+  String skillImportAttachmentCount(int count) {
+    return 'Pièces jointes $count';
+  }
+
+  @override
+  String skillImportLoadFailed(String errors) {
+    return 'Échec du chargement des compétences :\n$errors';
+  }
+
+  @override
+  String skillImportNoneAdded(String result) {
+    return 'Aucune nouvelle compétence importée : $result';
+  }
+
+  @override
+  String get chatIntroGreeting => 'Comment puis-je vous aider ?';
+
+  @override
+  String get chatIntroSubtitle => 'Votre nouvelle conversation est prête';
+
+  @override
+  String get chatPreviousVariant => 'Variante précédente';
+
+  @override
+  String get chatNextVariant => 'Variante suivante';
+
+  @override
+  String get chatScrollToBottom => 'Aller en bas';
+
+  @override
+  String get chatContextCheckpoint => 'Point de contrôle du contexte';
+
+  @override
+  String chatSummaryTimingAndTokens(
+    String summary,
+    int duration,
+    String input,
+    String output,
+  ) {
+    return '$summary · $duration s · Entrée $input Sortie $output';
+  }
+
+  @override
+  String chatSummaryTiming(String summary, int duration) {
+    return '$summary · $duration s';
+  }
+
+  @override
+  String chatSummaryTokens(String summary, String input, String output) {
+    return '$summary · Entrée $input Sortie $output';
+  }
+
+  @override
+  String get spaceGraphRelationships => 'Relations entre appareils';
+
+  @override
+  String get spaceGraphTopology => 'Topologie des connexions';
+
+  @override
+  String get spaceGraphShowTopology => 'Explorer les connexions';
+
+  @override
+  String get spaceGraphShowRelationships => 'Retour aux relations';
+
+  @override
+  String get spaceGraphDeviceDetails =>
+      'Voir les détails de l’appareil et des connexions';
+
+  @override
+  String get spaceGraphRelationshipsHint =>
+      'Survolez ou sélectionnez un appareil · Sélectionnez le centre pour explorer les connexions';
+
+  @override
+  String get spaceGraphTopologyHint =>
+      'Bleu : associé · Turquoise : automatique · Pointillés : sondage ou annoncé';
+
+  @override
+  String get spaceGraphPairedConnection => 'Connexion associée';
+
+  @override
+  String get spaceGraphAutomaticConnection =>
+      'Connexion automatique de l’espace';
+
+  @override
+  String spaceGraphActiveConnections(int count) {
+    return '$count connexions locales';
+  }
+
+  @override
+  String get spaceGraphEmpty =>
+      'Votre espace est prêt. Connectez un autre appareil pour commencer.';
+
+  @override
+  String spaceGraphDeviceCount(int count) {
+    return '$count appareils';
+  }
+
+  @override
+  String get spaceGraphCompactRelationshipsHint =>
+      'Touchez un appareil pour les détails · Touchez le centre pour les connexions';
+
+  @override
+  String get spaceGraphCompactTopologyHint =>
+      'Bleu : associé · Turquoise : automatique · Pointillés : sondage ou annoncé';
+
+  @override
+  String get spaceGraphNoConnections => 'Aucune connexion enregistrée';
+
+  @override
+  String spaceGraphProtocolVersion(int version) {
+    return 'Protocole v$version';
+  }
+
+  @override
+  String get spaceGraphOnline => 'En ligne';
+
+  @override
+  String get spaceGraphConnecting => 'Connexion en cours';
+
+  @override
+  String get spaceGraphOffline => 'Hors ligne';
+
+  @override
+  String get spaceGraphVersionMismatch =>
+      'Version incompatible · Connexion indisponible';
+
+  @override
+  String get spaceGraphAnnounced => 'Annoncé';
+
+  @override
+  String get spaceGraphUnknown => 'Inconnu';
+
+  @override
+  String get extensionScopeChoose => 'Choisir l’emplacement';
+
+  @override
+  String get extensionScopeDevice => 'Cet appareil uniquement';
+
+  @override
+  String get extensionScopeDeviceDescription =>
+      'Le contenu et la configuration restent sur cet appareil et ne sont pas synchronisés.';
+
+  @override
+  String get extensionScopeSpace => 'Espace d’appareils';
+
+  @override
+  String get extensionScopeSpaceDescription =>
+      'Le contenu, la configuration et l’état d’activation sont synchronisés avec les autres appareils de l’espace. Les secrets de la configuration sont également partagés.';
+
+  @override
+  String chatAttachmentHostError(String error) {
+    return 'Impossible de lire les capacités de l’hôte pour les pièces jointes : $error';
+  }
+
+  @override
+  String chatAttachmentAddError(String error) {
+    return 'Impossible d’ajouter la pièce jointe : $error';
+  }
+
+  @override
+  String chatAttachmentFileError(String name, String error) {
+    return 'Impossible d’ajouter la pièce jointe $name : $error';
+  }
+
+  @override
+  String get chatCannotRollback => 'Impossible d’annuler les modifications';
+
+  @override
+  String get chatCannotEditAndResend => 'Impossible de modifier et renvoyer';
+
+  @override
+  String get chatWorkspaceSnapshotOverwritten =>
+      'Seules les dernières modifications de l’espace de travail peuvent être restaurées. L’instantané de ce message a été remplacé par des modifications ultérieures ; utilisez Git pour gérer les fichiers.';
+
+  @override
+  String get chatRegenerateBusy =>
+      'Cette conversation est en cours de traitement. Attendez la fin avant de régénérer.';
+
+  @override
+  String chatInsertSummaryError(String error) {
+    return 'Impossible d’insérer le résumé : $error';
+  }
+
+  @override
+  String get creatorPending => 'En attente d’examen';
+
+  @override
+  String get creatorApproved => 'Approuvé';
+
+  @override
+  String get creatorChangesRequested => 'Modifications demandées';
+
+  @override
+  String get creatorRejected => 'Refusé';
+
+  @override
+  String get creatorWithdrawn => 'Retiré';
+
+  @override
+  String get creatorReasonMetadataIncomplete => 'Métadonnées incomplètes';
+
+  @override
+  String get creatorReasonInstallInvalid =>
+      'Configuration d’installation invalide';
+
+  @override
+  String get creatorReasonRepositoryUnreachable => 'Dépôt inaccessible';
+
+  @override
+  String get creatorReasonRepositoryInvalid => 'Contenu du dépôt non conforme';
+
+  @override
+  String get creatorReasonEntryUnusable => 'Élément inutilisable';
+
+  @override
+  String get creatorReasonLowQuality => 'Qualité insuffisante';
+
+  @override
+  String get creatorReasonAiHallucination =>
+      'Problèmes d’hallucination de l’IA';
+
+  @override
+  String get creatorReasonSecurityRisk => 'Risque de sécurité';
+
+  @override
+  String get creatorReasonDuplicate => 'Soumission en double';
+
+  @override
+  String get creatorReasonPolicyViolation =>
+      'Violation des règles de la plateforme';
+
+  @override
+  String get creatorNotListed => 'Non publié';
+
+  @override
+  String get creatorPendingListing => 'Publication en attente';
+
+  @override
+  String get creatorPublished => 'Publié';
+
+  @override
+  String get creatorSubmitted => 'Soumis';
+
+  @override
+  String get creatorReviewDetails => 'Détails de l’examen';
+
+  @override
+  String get creatorRemove => 'Retirer';
+
+  @override
+  String get creatorPublishVersion => 'Publier une nouvelle version';
+
+  @override
+  String get creatorSubmitRevision => 'Soumettre une version modifiée';
+
+  @override
+  String get creatorConfirmRemove => 'Confirmer le retrait';
+
+  @override
+  String creatorCooldownHoursMinutes(int hours, int minutes) {
+    return '$hours h $minutes min';
+  }
+
+  @override
+  String creatorCooldownHours(int hours) {
+    return '$hours h';
+  }
+
+  @override
+  String creatorCooldownMinutes(int minutes) {
+    return '$minutes min';
+  }
+
+  @override
+  String creatorUpdatedAt(String kind, String date) {
+    return '$kind · Mis à jour le $date';
+  }
+
+  @override
+  String creatorRevisionCooldown(String duration) {
+    return 'L’envoi d’une version modifiée est encore en attente. Patientez $duration.';
+  }
+
+  @override
+  String creatorWithdrawMessage(String title) {
+    return '« $title » sera retiré du marché et ne pourra plus être trouvé ni installé. Votre dépôt sera conservé et vous pourrez publier une nouvelle version pour le remettre en ligne.';
+  }
+
+  @override
+  String get skillImportZipButton => 'Sélectionner un fichier ZIP';
 }

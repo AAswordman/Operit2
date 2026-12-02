@@ -2,6 +2,8 @@
 
 import 'package:flutter/material.dart';
 
+import '../../../../l10n/generated/app_localizations.dart';
+
 abstract final class SettingsControlStyles {
   static const Size activePillSize = Size(78, 28);
   static const Size sectionIconButtonSize = Size(32, 32);
@@ -151,10 +153,9 @@ class SettingsSetActiveButton extends StatelessWidget {
           label,
           maxLines: 1,
           overflow: TextOverflow.ellipsis,
-          style: SettingsControlStyles.activeTextStyle(context).copyWith(
-            fontWeight: FontWeight.w500,
-            fontSize: 11,
-          ),
+          style: SettingsControlStyles.activeTextStyle(
+            context,
+          ).copyWith(fontWeight: FontWeight.w500, fontSize: 11),
         ),
       ),
     );
@@ -226,13 +227,13 @@ class SettingsSectionAddButton extends StatelessWidget {
     super.key,
     required this.tooltip,
     required this.onPressed,
-    this.label = '添加',
+    this.label,
     this.icon = Icons.add,
   });
 
   final String tooltip;
   final VoidCallback onPressed;
-  final String label;
+  final String? label;
   final IconData icon;
 
   @override
@@ -265,14 +266,10 @@ class SettingsSectionAddButton extends StatelessWidget {
             child: Row(
               mainAxisSize: MainAxisSize.min,
               children: <Widget>[
-                Icon(
-                  icon,
-                  size: 13,
-                  color: colorScheme.primary,
-                ),
+                Icon(icon, size: 13, color: colorScheme.primary),
                 const SizedBox(width: 3),
                 Text(
-                  label,
+                  label ?? AppLocalizations.of(context)!.settingsSectionAdd,
                   style: Theme.of(context).textTheme.labelSmall?.copyWith(
                     color: colorScheme.onSurface,
                     fontSize: 11,
@@ -313,7 +310,6 @@ class SettingsInfoBadge extends StatelessWidget {
   }
 }
 
-
 class SettingsSwitchRow extends StatelessWidget {
   const SettingsSwitchRow({
     super.key,
@@ -340,10 +336,7 @@ class SettingsSwitchRow extends StatelessWidget {
       borderRadius: BorderRadius.circular(10),
       onTap: () => onChanged(!value),
       child: Padding(
-        padding: EdgeInsets.symmetric(
-          horizontal: 4,
-          vertical: dense ? 4 : 6,
-        ),
+        padding: EdgeInsets.symmetric(horizontal: 4, vertical: dense ? 4 : 6),
         child: Row(
           children: <Widget>[
             if (icon != null) ...<Widget>[
@@ -378,10 +371,7 @@ class SettingsSwitchRow extends StatelessWidget {
             const SizedBox(width: 8),
             Transform.scale(
               scale: 0.82,
-              child: Switch(
-                value: value,
-                onChanged: onChanged,
-              ),
+              child: Switch(value: value, onChanged: onChanged),
             ),
           ],
         ),
@@ -455,8 +445,8 @@ class SettingsSliderRow extends StatelessWidget {
               overlayShape: const RoundSliderOverlayShape(overlayRadius: 12),
               activeTrackColor: activeColor ?? colorScheme.primary,
               thumbColor: activeColor ?? colorScheme.primary,
-              inactiveTrackColor:
-                  colorScheme.surfaceContainerHighest.withValues(alpha: 0.6),
+              inactiveTrackColor: colorScheme.surfaceContainerHighest
+                  .withValues(alpha: 0.6),
             ),
             child: Slider(
               value: value.clamp(min, max),
@@ -497,16 +487,18 @@ class SettingsToggleChip extends StatelessWidget {
     final child = Material(
       color: selected
           ? (isDark
-              ? colorScheme.primary.withValues(alpha: 0.22)
-              : colorScheme.primaryContainer.withValues(alpha: 0.7))
+                ? colorScheme.primary.withValues(alpha: 0.22)
+                : colorScheme.primaryContainer.withValues(alpha: 0.7))
           : (isDark
-              ? colorScheme.surfaceContainerHighest.withValues(alpha: 0.45)
-              : colorScheme.surfaceContainerHigh.withValues(alpha: 0.55)),
+                ? colorScheme.surfaceContainerHighest.withValues(alpha: 0.45)
+                : colorScheme.surfaceContainerHigh.withValues(alpha: 0.55)),
       shape: StadiumBorder(
         side: BorderSide(
           color: selected
               ? colorScheme.primary.withValues(alpha: isDark ? 0.6 : 0.7)
-              : colorScheme.outlineVariant.withValues(alpha: isDark ? 0.3 : 0.4),
+              : colorScheme.outlineVariant.withValues(
+                  alpha: isDark ? 0.3 : 0.4,
+                ),
           width: selected ? 1.2 : 0.8,
         ),
       ),
@@ -522,20 +514,20 @@ class SettingsToggleChip extends StatelessWidget {
                 Icon(
                   Icons.check,
                   size: 14,
-                  color: isDark ? colorScheme.primary : colorScheme.onPrimaryContainer,
+                  color: isDark
+                      ? colorScheme.primary
+                      : colorScheme.onPrimaryContainer,
                 )
               else if (icon != null)
-                Icon(
-                  icon,
-                  size: 14,
-                  color: colorScheme.onSurfaceVariant,
-                ),
+                Icon(icon, size: 14, color: colorScheme.onSurfaceVariant),
               if (selected || icon != null) const SizedBox(width: 5),
               Text(
                 label,
                 style: Theme.of(context).textTheme.labelSmall?.copyWith(
                   color: selected
-                      ? (isDark ? colorScheme.onSurface : colorScheme.onPrimaryContainer)
+                      ? (isDark
+                            ? colorScheme.onSurface
+                            : colorScheme.onPrimaryContainer)
                       : colorScheme.onSurfaceVariant,
                   fontWeight: selected ? FontWeight.w700 : FontWeight.w500,
                   fontSize: 12,
@@ -553,7 +545,6 @@ class SettingsToggleChip extends StatelessWidget {
     return child;
   }
 }
-
 
 class SettingsSegmentedSelector<T> extends StatelessWidget {
   const SettingsSegmentedSelector({
@@ -589,9 +580,7 @@ class SettingsSegmentedSelector<T> extends StatelessWidget {
         backgroundColor: isDark
             ? colorScheme.surfaceContainerHighest.withValues(alpha: 0.40)
             : colorScheme.surfaceContainerHigh.withValues(alpha: 0.50),
-        shape: RoundedRectangleBorder(
-          borderRadius: BorderRadius.circular(10),
-        ),
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
         side: BorderSide(
           color: colorScheme.outlineVariant.withValues(
             alpha: isDark ? 0.30 : 0.45,

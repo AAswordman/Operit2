@@ -334,11 +334,11 @@ class _ChatAreaState extends State<ChatArea>
                     if (centerIndex > 0)
                       SliverPadding(
                         padding: EdgeInsets.fromLTRB(
-                      horizontalInset,
-                      16,
-                      horizontalInset,
-                      0,
-                    ),
+                          horizontalInset,
+                          16,
+                          horizontalInset,
+                          0,
+                        ),
                         sliver: ChatMessageSliverList(
                           extents: rowExtents
                               .take(centerIndex)
@@ -354,11 +354,11 @@ class _ChatAreaState extends State<ChatArea>
                     SliverPadding(
                       key: _centerSliverKey,
                       padding: EdgeInsets.fromLTRB(
-            horizontalInset,
-            _layoutOriginTopPadding,
-            horizontalInset,
-            16 + widget.bottomContentInset,
-          ),
+                        horizontalInset,
+                        _layoutOriginTopPadding,
+                        horizontalInset,
+                        16 + widget.bottomContentInset,
+                      ),
                       sliver: ChatMessageSliverList(
                         extents: rowExtents.skip(centerIndex).toList(),
                         preserveViewport: _shouldPreserveManualViewport,
@@ -1543,7 +1543,7 @@ class _MessageVariantSwitcher extends StatelessWidget {
         mainAxisSize: MainAxisSize.min,
         children: <Widget>[
           IconButton(
-            tooltip: '上一条变体',
+            tooltip: AppLocalizations.of(context)!.chatPreviousVariant,
             visualDensity: VisualDensity.compact,
             onPressed: hasPrevious
                 ? () async {
@@ -1562,7 +1562,7 @@ class _MessageVariantSwitcher extends StatelessWidget {
             ),
           ),
           IconButton(
-            tooltip: '下一条变体',
+            tooltip: AppLocalizations.of(context)!.chatNextVariant,
             visualDensity: VisualDensity.compact,
             onPressed: hasNext
                 ? () async {

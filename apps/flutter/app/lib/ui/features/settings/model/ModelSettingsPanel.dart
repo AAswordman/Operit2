@@ -261,7 +261,7 @@ class ModelSettingsPanelState extends State<ModelSettingsPanel>
               icon: Icons.dns_outlined,
               initiallyExpanded: true,
               action: SettingsSectionAddButton(
-                tooltip: '添加模型供应商',
+                tooltip: l10n.settingsModelAddProvider,
                 onPressed: _createProvider,
               ),
               children: <Widget>[
@@ -3071,7 +3071,7 @@ class _ProviderCard extends StatelessWidget {
               ),
               const SizedBox(width: 8),
               if (chatProvider)
-                const SettingsActivePill(label: '当前主模型')
+                SettingsActivePill(label: l10n.settingsModelCurrentMain)
               else
                 Icon(
                   Icons.chevron_right,
@@ -7486,8 +7486,6 @@ class _ModelCapabilityCapsules extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final l10n = AppLocalizations.of(context)!;
-    final isZh =
-        Localizations.localeOf(context).languageCode.toLowerCase() == 'zh';
 
     final creditRate = _creditRateOf(model);
     final capsules = <Widget>[
@@ -7513,9 +7511,7 @@ class _ModelCapabilityCapsules extends StatelessWidget {
       if (contextLengthLabel != null)
         _CapabilityCapsule(
           label: contextLengthLabel!,
-          tooltip: isZh
-              ? '上下文长度: $contextLengthLabel'
-              : 'Context length: $contextLengthLabel',
+          tooltip: l10n.settingsModelContextLengthValue(contextLengthLabel!),
           tint: _CapsuleTint.neutral,
         ),
       if (capabilities.toolCall)
@@ -7695,7 +7691,10 @@ class _FunctionMappingGroupsState extends State<_FunctionMappingGroups> {
                   shape: const StadiumBorder(),
                 ),
                 child: Text(
-                  '$followingCount/$totalNonChat 跟随主模型',
+                  l10n.settingsModelFollowingMainCount(
+                    followingCount,
+                    totalNonChat,
+                  ),
                   style: Theme.of(context).textTheme.labelSmall?.copyWith(
                     color: colorScheme.onSurfaceVariant,
                     fontWeight: FontWeight.w600,
@@ -7753,7 +7752,9 @@ class _FunctionMappingGroupsState extends State<_FunctionMappingGroups> {
                   ),
                   const SizedBox(width: 6),
                   Text(
-                    '更多高级与多模态配置 (${_advancedTypes.length})',
+                    l10n.settingsModelAdvancedConfigurations(
+                      _advancedTypes.length,
+                    ),
                     style: Theme.of(context).textTheme.bodySmall?.copyWith(
                       color: colorScheme.onSurfaceVariant,
                       fontWeight: FontWeight.w600,
@@ -7773,7 +7774,9 @@ class _FunctionMappingGroupsState extends State<_FunctionMappingGroups> {
                         shape: const StadiumBorder(),
                       ),
                       child: Text(
-                        '$customAdvancedCount 个独立配置',
+                        l10n.settingsModelIndependentConfigurations(
+                          customAdvancedCount,
+                        ),
                         style: Theme.of(context).textTheme.labelSmall?.copyWith(
                           color: colorScheme.primary,
                           fontSize: 10,

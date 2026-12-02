@@ -7750,4 +7750,445 @@ class AppLocalizationsZh extends AppLocalizations {
 
   @override
   String get appUpdateDownloadInApp => '改用应用内下载';
+
+  @override
+  String get extensionQuickOpen => '打开详情';
+
+  @override
+  String get extensionQuickHideFromAi => '对 AI 隐藏';
+
+  @override
+  String get extensionQuickShowToAi => '让 AI 可见';
+
+  @override
+  String get extensionQuickUpdate => '更新';
+
+  @override
+  String get extensionQuickCopyId => '复制 ID';
+
+  @override
+  String get extensionQuickIdCopied => '已复制 ID';
+
+  @override
+  String get creatorSignOutDescription =>
+      '退出后将无法发布或管理市场内容。已安装的扩展不受影响，随时可以重新登录。';
+
+  @override
+  String get creatorGithubConnected => 'GitHub 已连接';
+
+  @override
+  String get creatorSignInHeading => '登录 GitHub，开始创作';
+
+  @override
+  String get creatorSignInDescription => '发布插件、技能和 MCP，跟踪审核进度，接收评论与审核通知。';
+
+  @override
+  String get creatorSignInGithub => '登录 GitHub';
+
+  @override
+  String get settingsSectionAdd => '添加';
+
+  @override
+  String get settingsAppearanceHue => '色相';
+
+  @override
+  String get settingsAppearanceSaturation => '饱和度';
+
+  @override
+  String get settingsAppearanceBrightness => '明度';
+
+  @override
+  String get settingsAppearancePresets => '预设';
+
+  @override
+  String get settingsModelAddProvider => '添加模型供应商';
+
+  @override
+  String get settingsModelCurrentMain => '当前主模型';
+
+  @override
+  String settingsModelContextLengthValue(String value) {
+    return '上下文长度: $value';
+  }
+
+  @override
+  String settingsModelFollowingMainCount(int following, int total) {
+    return '$following/$total 跟随主模型';
+  }
+
+  @override
+  String settingsModelAdvancedConfigurations(int count) {
+    return '更多高级与多模态配置 ($count)';
+  }
+
+  @override
+  String settingsModelIndependentConfigurations(int count) {
+    return '$count 个独立配置';
+  }
+
+  @override
+  String get a2aTaskTitle => 'A2A 任务';
+
+  @override
+  String get a2aTaskMessage => '任务或补充消息';
+
+  @override
+  String get a2aTaskIdOptional => '任务 ID（新任务可留空）';
+
+  @override
+  String get a2aContextIdOptional => '上下文 ID（可选）';
+
+  @override
+  String get a2aQueryTask => '查询任务';
+
+  @override
+  String get a2aRequestCancel => '请求取消';
+
+  @override
+  String get a2aHeadersInvalid => '请求头必须是 JSON 字符串映射';
+
+  @override
+  String get a2aAdd => '添加 A2A';
+
+  @override
+  String get a2aEdit => '编辑 A2A';
+
+  @override
+  String get a2aImportDescription => '连接其他 Agent，协作完成任务。连接会作为扩展包统一管理。';
+
+  @override
+  String get a2aServiceAddress => '服务地址';
+
+  @override
+  String get a2aJsonConfig => 'JSON 配置';
+
+  @override
+  String get a2aConfig => 'A2A 配置';
+
+  @override
+  String get a2aIdHelp => '字母、数字、点、下划线或短横线；包名为 a2a.ID';
+
+  @override
+  String get a2aAddressLabel => '服务地址或 Agent Card 地址';
+
+  @override
+  String get a2aHeadersLabel => '请求头（JSON）';
+
+  @override
+  String get a2aHeadersHelp => '可填写 Authorization 等认证请求头';
+
+  @override
+  String get a2aReadCard => '读取 Agent Card';
+
+  @override
+  String get a2aImportFile => '从配置文件导入';
+
+  @override
+  String get a2aProcessing => '处理中…';
+
+  @override
+  String get skillImportTitle => '添加技能';
+
+  @override
+  String get skillImportDirect => '手写';
+
+  @override
+  String get skillImportRepository => '仓库链接';
+
+  @override
+  String get skillImportId => '技能 ID';
+
+  @override
+  String get skillImportDescription => '描述';
+
+  @override
+  String get skillImportContent => '内容';
+
+  @override
+  String get skillImportContentHint => '写下这个技能的使用说明';
+
+  @override
+  String get skillImportChooseZip => '请选择 ZIP 文件';
+
+  @override
+  String get skillImportImportedNotLoaded => '技能文件已导入，但未能加载。请刷新扩展列表并查看技能扫描错误。';
+
+  @override
+  String skillImportAttachmentCount(int count) {
+    return '附件 $count';
+  }
+
+  @override
+  String skillImportLoadFailed(String errors) {
+    return '技能加载失败：\n$errors';
+  }
+
+  @override
+  String skillImportNoneAdded(String result) {
+    return '未导入新技能：$result';
+  }
+
+  @override
+  String get chatIntroGreeting => '有什么可以帮你？';
+
+  @override
+  String get chatIntroSubtitle => '新对话已就绪，随时开始';
+
+  @override
+  String get chatPreviousVariant => '上一条变体';
+
+  @override
+  String get chatNextVariant => '下一条变体';
+
+  @override
+  String get chatScrollToBottom => '回到底部';
+
+  @override
+  String get chatContextCheckpoint => '上下文检查点';
+
+  @override
+  String chatSummaryTimingAndTokens(
+    String summary,
+    int duration,
+    String input,
+    String output,
+  ) {
+    return '$summary · 用时 $duration秒 输入$input 输出$output';
+  }
+
+  @override
+  String chatSummaryTiming(String summary, int duration) {
+    return '$summary · 用时 $duration秒';
+  }
+
+  @override
+  String chatSummaryTokens(String summary, String input, String output) {
+    return '$summary · 输入$input 输出$output';
+  }
+
+  @override
+  String get spaceGraphRelationships => '设备关系';
+
+  @override
+  String get spaceGraphTopology => '连接拓扑';
+
+  @override
+  String get spaceGraphShowTopology => '点击展开拓扑';
+
+  @override
+  String get spaceGraphShowRelationships => '点击回到关系';
+
+  @override
+  String get spaceGraphDeviceDetails => '查看设备与连接详情';
+
+  @override
+  String get spaceGraphRelationshipsHint => '悬停或点击查看设备 · 点击中心展开拓扑';
+
+  @override
+  String get spaceGraphTopologyHint => '蓝色配对连接 · 青色自动连接 · 虚线为探测或远端宣告';
+
+  @override
+  String get spaceGraphPairedConnection => '配对连接';
+
+  @override
+  String get spaceGraphAutomaticConnection => '空间自动连接';
+
+  @override
+  String spaceGraphActiveConnections(int count) {
+    return '$count 条本机直连';
+  }
+
+  @override
+  String get spaceGraphEmpty => '空间已就绪，连接另一台设备，让协作从这里开始';
+
+  @override
+  String spaceGraphDeviceCount(int count) {
+    return '$count 台设备';
+  }
+
+  @override
+  String get spaceGraphCompactRelationshipsHint => '点击查看设备 · 点击中心展开拓扑';
+
+  @override
+  String get spaceGraphCompactTopologyHint => '蓝色配对 · 青色自动 · 虚线探测或宣告';
+
+  @override
+  String get spaceGraphNoConnections => '尚无连接记录';
+
+  @override
+  String spaceGraphProtocolVersion(int version) {
+    return '协议 v$version';
+  }
+
+  @override
+  String get spaceGraphOnline => '在线';
+
+  @override
+  String get spaceGraphConnecting => '正在探测连接';
+
+  @override
+  String get spaceGraphOffline => '离线';
+
+  @override
+  String get spaceGraphVersionMismatch => '版本不兼容 · 连接不可用';
+
+  @override
+  String get spaceGraphAnnounced => '已宣告';
+
+  @override
+  String get spaceGraphUnknown => '状态未知';
+
+  @override
+  String get extensionScopeChoose => '选择存放位置';
+
+  @override
+  String get extensionScopeDevice => '仅本设备';
+
+  @override
+  String get extensionScopeDeviceDescription => '内容和配置仅保存在本设备，不同步到其他设备。';
+
+  @override
+  String get extensionScopeSpace => '设备空间';
+
+  @override
+  String get extensionScopeSpaceDescription =>
+      '内容、配置和启用状态同步到空间中的其他设备。配置中的密钥也会共享。';
+
+  @override
+  String chatAttachmentHostError(String error) {
+    return '无法读取附件 Host 能力：$error';
+  }
+
+  @override
+  String chatAttachmentAddError(String error) {
+    return '添加附件失败：$error';
+  }
+
+  @override
+  String chatAttachmentFileError(String name, String error) {
+    return '无法添加附件 $name：$error';
+  }
+
+  @override
+  String get chatCannotRollback => '无法回滚';
+
+  @override
+  String get chatCannotEditAndResend => '无法编辑并重发';
+
+  @override
+  String get chatWorkspaceSnapshotOverwritten =>
+      '仅支持恢复最近一轮工作区改动；该消息的快照已被后续改动覆盖，请使用 Git 处理文件。';
+
+  @override
+  String get chatRegenerateBusy => '当前对话正在处理，请结束后再重新生成';
+
+  @override
+  String chatInsertSummaryError(String error) {
+    return '插入总结失败：$error';
+  }
+
+  @override
+  String get creatorPending => '待审核';
+
+  @override
+  String get creatorApproved => '已通过';
+
+  @override
+  String get creatorChangesRequested => '已打回';
+
+  @override
+  String get creatorRejected => '已拒绝';
+
+  @override
+  String get creatorWithdrawn => '已移除';
+
+  @override
+  String get creatorReasonMetadataIncomplete => '元数据不完整';
+
+  @override
+  String get creatorReasonInstallInvalid => '安装配置无效';
+
+  @override
+  String get creatorReasonRepositoryUnreachable => '仓库不可访问';
+
+  @override
+  String get creatorReasonRepositoryInvalid => '仓库内容不合规';
+
+  @override
+  String get creatorReasonEntryUnusable => '条目不可用';
+
+  @override
+  String get creatorReasonLowQuality => '质量过低';
+
+  @override
+  String get creatorReasonAiHallucination => '存在 AI 幻觉问题';
+
+  @override
+  String get creatorReasonSecurityRisk => '存在安全风险';
+
+  @override
+  String get creatorReasonDuplicate => '重复投稿';
+
+  @override
+  String get creatorReasonPolicyViolation => '违反平台规范';
+
+  @override
+  String get creatorNotListed => '未上架';
+
+  @override
+  String get creatorPendingListing => '待上架';
+
+  @override
+  String get creatorPublished => '已发布';
+
+  @override
+  String get creatorSubmitted => '已提交';
+
+  @override
+  String get creatorReviewDetails => '审核详情';
+
+  @override
+  String get creatorRemove => '移除';
+
+  @override
+  String get creatorPublishVersion => '发布新版本';
+
+  @override
+  String get creatorSubmitRevision => '修改后提交新版本';
+
+  @override
+  String get creatorConfirmRemove => '确认移除';
+
+  @override
+  String creatorCooldownHoursMinutes(int hours, int minutes) {
+    return '$hours小时$minutes分钟';
+  }
+
+  @override
+  String creatorCooldownHours(int hours) {
+    return '$hours小时';
+  }
+
+  @override
+  String creatorCooldownMinutes(int minutes) {
+    return '$minutes分钟';
+  }
+
+  @override
+  String creatorUpdatedAt(String kind, String date) {
+    return '$kind · 更新于 $date';
+  }
+
+  @override
+  String creatorRevisionCooldown(String duration) {
+    return '修改版提交仍在冷却中，还需等待 $duration。';
+  }
+
+  @override
+  String creatorWithdrawMessage(String title) {
+    return '「$title」会从市场下架，其他人无法再找到和安装它。你的发布仓库不会被删除，之后仍可以发布新版本重新上架。';
+  }
+
+  @override
+  String get skillImportZipButton => '选择 ZIP 文件';
 }

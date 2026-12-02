@@ -125,10 +125,11 @@ fn application(
     (storage, OperitApplication::newWithContext(hosts))
 }
 
+/// Rejects market replacement without authenticated ownership and allows clearing its diagnostic.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn external_manifest_origin_alone_cannot_authorize_market_replacement() {
     let _guard = SHARED_CONCURRENCY_TEST_LOCK.lock().await;
-    let (_storage, app) = application(Arc::new(FaultFileSystem::default()));
+    let (storage, app) = application(Arc::new(FaultFileSystem::default()));
     let packages = app.packageManager();
     RuntimePackageManager::reloadRegistry(Arc::clone(&packages)).await.unwrap();
     let original = ToolPkgProtection::unwrapMarketArchive(&archive("1.0.0", "publisher")).unwrap();
@@ -145,13 +146,30 @@ async fn external_manifest_origin_alone_cannot_authorize_market_replacement() {
         .getToolPkgContainerRuntime("dev.test.market-update")
         .unwrap();
     assert_eq!(runtime.sourceType, ToolPkgSourceType::EXTERNAL);
+    let store = ExtensionStore::new(storage);
+    let before = store.record("package", &runtime.packageName).unwrap();
     let incoming = archive("2.0.0", "publisher");
     let result = import_artifact(&packages,
         incoming.clone(),
         "plugin.toolpkg".into(),
         format!("{:x}", Sha256::digest(&incoming)),
     ).await;
-    assert!(!result.starts_with("Successfully"), "{result}");
+    assert!(result.contains("already exists in available packages"), "{result}");
+
+    let catalog = app.getExtensionCatalogSnapshot().await.unwrap();
+    let diagnostic = catalog
+        .diagnostics
+        .into_iter()
+        .find(|issue| issue.code == "market_import_failed")
+        .unwrap();
+    assert!(!vfs.fileExists(&diagnostic.source_path).unwrap().exists);
+    assert!(diagnostic.can_delete);
+    let failed_source = diagnostic.source_path.clone();
+    assert!(app.deleteExtensionCatalogDiagnostic(diagnostic).unwrap());
+    let refreshed = app.getExtensionCatalogSnapshot().await.unwrap();
+    assert!(refreshed.diagnostics.iter().all(|issue| issue.source_path != failed_source));
+
+    assert_eq!(store.record("package", &runtime.packageName).unwrap(), before);
     assert_eq!(vfs.readFileBytes(&runtime.sourcePath).unwrap(), original);
     assert_eq!(
         packages.lock().unwrap()

@@ -120,11 +120,20 @@ class _SummaryMessageComposableState extends State<SummaryMessageComposable>
     final outputStr = formatCompactTokenCount(widget.message.outputTokens);
 
     if (hasTiming && hasTokens) {
-      return '${l10n.historyDialogSummary} · 用时 ${durationSeconds}秒 输入$inputStr 输出$outputStr';
+      return l10n.chatSummaryTimingAndTokens(
+        l10n.historyDialogSummary,
+        durationSeconds,
+        inputStr,
+        outputStr,
+      );
     } else if (hasTiming) {
-      return '${l10n.historyDialogSummary} · 用时 ${durationSeconds}秒';
+      return l10n.chatSummaryTiming(l10n.historyDialogSummary, durationSeconds);
     } else if (hasTokens) {
-      return '${l10n.historyDialogSummary} · 输入$inputStr 输出$outputStr';
+      return l10n.chatSummaryTokens(
+        l10n.historyDialogSummary,
+        inputStr,
+        outputStr,
+      );
     }
     return l10n.historyDialogSummary;
   }
@@ -427,9 +436,7 @@ class _SummaryMessageComposableState extends State<SummaryMessageComposable>
             children: <Widget>[
               Expanded(
                 child: Text(
-                  Localizations.localeOf(context).languageCode == 'zh'
-                      ? '上下文检查点'
-                      : 'Context checkpoint',
+                  l10n.chatContextCheckpoint,
                   style: TextStyle(
                     fontSize: 11,
                     color: colorScheme.onSurfaceVariant.withValues(
@@ -450,9 +457,7 @@ class _SummaryMessageComposableState extends State<SummaryMessageComposable>
                       ? colorScheme.primary
                       : colorScheme.onSurfaceVariant,
                   tooltip: _copied
-                      ? (Localizations.localeOf(context).languageCode == 'zh'
-                            ? '已复制'
-                            : 'Copied')
+                      ? l10n.peerQrCopied
                       : MaterialLocalizations.of(context).copyButtonLabel,
                   onPressed: _handleCopy,
                 ),

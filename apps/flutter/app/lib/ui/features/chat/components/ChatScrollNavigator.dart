@@ -918,7 +918,7 @@ class _ScrollToBottomCircleButton extends StatelessWidget {
     return Material(
       color: Colors.transparent,
       child: Tooltip(
-        message: '回到底部',
+        message: AppLocalizations.of(context)!.chatScrollToBottom,
         child: InkWell(
           borderRadius: BorderRadius.circular(14),
           onTap: onTap,

@@ -509,7 +509,10 @@ class _ExtensionsPaneState extends State<ExtensionsPane> {
       );
     }
     return IconButton(
-      tooltip: diagnostic.code == 'import_failed' ? '删除失败记录' : '删除失败来源',
+      tooltip: switch (diagnostic.code) {
+        'import_failed' || 'market_import_failed' => '删除失败记录',
+        _ => '删除失败来源',
+      },
       onPressed: () => _run(() => _controller.deleteDiagnostic(diagnostic)),
       icon: const Icon(Icons.delete_outline_rounded),
     );

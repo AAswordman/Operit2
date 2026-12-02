@@ -1,15 +1,24 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:operit2/ui/features/chat/components/NewChatIntro.dart';
+import 'package:operit2/l10n/generated/app_localizations.dart';
 
-Widget _app(String id, {bool empty = true, bool switching = false}) =>
-    MaterialApp(
-      home: NewChatIntroOverlay(
-        currentChatId: id,
-        isChatEmpty: empty,
-        isSwitching: switching,
-      ),
-    );
+/// Builds the intro with the same localization delegates as the application.
+Widget _app(
+  String id, {
+  bool empty = true,
+  bool switching = false,
+  Locale locale = const Locale('zh'),
+}) => MaterialApp(
+  locale: locale,
+  localizationsDelegates: AppLocalizations.localizationsDelegates,
+  supportedLocales: AppLocalizations.supportedLocales,
+  home: NewChatIntroOverlay(
+    currentChatId: id,
+    isChatEmpty: empty,
+    isSwitching: switching,
+  ),
+);
 
 void main() {
   setUp(() {
@@ -36,6 +45,20 @@ void main() {
     await tester.pump();
     expect(newChatIntroActive.value, isFalse);
     expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('English greeting and subtitle finish within the intro', (
+    tester,
+  ) async {
+    await tester.pumpWidget(_app('existing', locale: const Locale('en')));
+    newChatIntroArmed.value = true;
+    await tester.pumpWidget(_app('new', locale: const Locale('en')));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 4600));
+    await tester.pump(const Duration(milliseconds: 100));
+    expect(find.text('How can I help you?'), findsOneWidget);
+    expect(find.text('Your new chat is ready'), findsOneWidget);
+    expect(tester.binding.transientCallbackCount, 0);
   });
 
   testWidgets('sending a message stops the intro before it completes', (

@@ -536,7 +536,9 @@ class _AppearanceThemeEditor extends StatelessWidget {
                     min: 0,
                     max: 32,
                     divisions: 16,
-                    label: snapshot.chatContentHorizontalPadding.round().toString(),
+                    label: snapshot.chatContentHorizontalPadding
+                        .round()
+                        .toString(),
                     onChanged: (value) {
                       unawaited(
                         themeController.saveThemeSettings(
@@ -654,7 +656,11 @@ class _AppearanceThemeEditor extends StatelessWidget {
                   style: SettingsControlStyles.sectionTextButton(),
                   onPressed: () {
                     unawaited(
-                      _showChatBodyFontDialog(context, themeController, snapshot),
+                      _showChatBodyFontDialog(
+                        context,
+                        themeController,
+                        snapshot,
+                      ),
                     );
                   },
                   icon: const Icon(Icons.tune_outlined, size: 16),
@@ -1157,9 +1163,7 @@ class _ResponsivePreviewSplitTabViewState
           );
         } else {
           pinnedPreviewArea = Material(
-            color: colorScheme.surfaceContainerHighest.withValues(
-              alpha: 0.35,
-            ),
+            color: colorScheme.surfaceContainerHighest.withValues(alpha: 0.35),
             shape: RoundedRectangleBorder(
               borderRadius: BorderRadius.circular(12),
               side: BorderSide(
@@ -1189,8 +1193,9 @@ class _ResponsivePreviewSplitTabViewState
                     Expanded(
                       child: Text(
                         l10n.settingsAppearanceLivePreviewTitle,
-                        style: Theme.of(context).textTheme.titleSmall
-                            ?.copyWith(fontWeight: FontWeight.w600),
+                        style: Theme.of(context).textTheme.titleSmall?.copyWith(
+                          fontWeight: FontWeight.w600,
+                        ),
                       ),
                     ),
                     SettingsInfoBadge(
@@ -1399,7 +1404,8 @@ void _reportBackgroundImportFailure(
   final l10n = AppLocalizations.of(context)!;
   final reference = ThemeAssetFailure.safeReference(failure.reference);
   final name = reference.replaceAll('\\', '/').split('/').last.trim();
-  final readableReference = reference.contains('<data URI>') ||
+  final readableReference =
+      reference.contains('<data URI>') ||
           name.isEmpty ||
           name == 'background-image-selection' ||
           name == 'background-video-selection'
@@ -1882,7 +1888,8 @@ Future<void> _showChatBodyFontDialog(
   );
   var anyActive = user.active || ai.active;
   var splitSides = !user.active == !ai.active
-      ? user.active && ai.active &&
+      ? user.active &&
+            ai.active &&
             (user.fontType != ai.fontType ||
                 user.systemFontName != ai.systemFontName ||
                 user.customFontPath != ai.customFontPath)
@@ -1915,11 +1922,10 @@ Future<void> _showChatBodyFontDialog(
                 selectedName: values.systemFontName,
               );
               if (selected == null || !context.mounted) return;
-              final imported = await ThemeAssetStore()
-                  .importFontBytes(
-                    bytes: selected.bytes,
-                    fileName: 'device-font.ttf',
-                  );
+              final imported = await ThemeAssetStore().importFontBytes(
+                bytes: selected.bytes,
+                fileName: 'device-font.ttf',
+              );
               if (!context.mounted) return;
               setDialogState(() {
                 values
@@ -2034,9 +2040,8 @@ Future<void> _showChatBodyFontDialog(
                       bubbleUserFontType: user.fontType,
                       bubbleUserSystemFontName: user.systemFontName,
                       bubbleUserCustomFontPath: user.customFontPath,
-                      bubbleAiUseCustomFont: anyActive && (shareWithAi
-                          ? user.active
-                          : ai.active),
+                      bubbleAiUseCustomFont:
+                          anyActive && (shareWithAi ? user.active : ai.active),
                       bubbleAiFontType: shareWithAi
                           ? user.fontType
                           : ai.fontType,
@@ -2700,10 +2705,7 @@ String _backgroundImageLabel(AppLocalizations l10n, String? imagePath) {
 enum _FontSection { normal, code }
 
 class _FontSlotSection extends StatefulWidget {
-  const _FontSlotSection({
-    required this.snapshot,
-    required this.controller,
-  });
+  const _FontSlotSection({required this.snapshot, required this.controller});
 
   final ThemePreferenceSnapshot snapshot;
   final OperitThemeController controller;
@@ -2832,8 +2834,7 @@ class _FontSlotSectionState extends State<_FontSlotSection> {
             icon: Icons.text_fields,
             title: l10n.settingsAppearanceDeviceFonts,
             subtitle:
-                snapshot.codeFontType ==
-                    UserPreferencesManager.FONT_TYPE_DEVICE
+                snapshot.codeFontType == UserPreferencesManager.FONT_TYPE_DEVICE
                 ? snapshot.codeFontSystemName!
                 : l10n.settingsAppearanceChooseDeviceFont,
             actions: [
@@ -2841,9 +2842,8 @@ class _FontSlotSectionState extends State<_FontSlotSection> {
                 style: SettingsControlStyles.sectionTextButton(),
                 icon: const Icon(Icons.text_fields, size: 16),
                 label: Text(l10n.settingsAppearanceChooseDeviceFont),
-                onPressed: () => unawaited(
-                  _pickCodeDeviceFont(context, themeController),
-                ),
+                onPressed: () =>
+                    unawaited(_pickCodeDeviceFont(context, themeController)),
               ),
             ],
           ),
@@ -2977,7 +2977,9 @@ class _ThemeColorPresetSelector extends StatelessWidget {
             label: Text(_themeColorPresetLabel(context, preset.id)),
             primaryColor: _themePresetPrimaryColor(context, preset),
             secondaryColor: _themePresetSecondaryColor(context, preset),
-            onTap: preset.id == 'custom' ? onCustomTap : () => onChanged(preset),
+            onTap: preset.id == 'custom'
+                ? onCustomTap
+                : () => onChanged(preset),
           ),
       ],
     );
@@ -3724,7 +3726,7 @@ Future<Color?> _showSingleColorPickerDialog(
                   _ColorPickerPreview(color: color),
                   const SizedBox(height: 14),
                   _ColorPickerSlider(
-                    label: '色相',
+                    label: l10n.settingsAppearanceHue,
                     value: hsvColor.hue,
                     min: 0,
                     max: 360,
@@ -3743,7 +3745,7 @@ Future<Color?> _showSingleColorPickerDialog(
                     },
                   ),
                   _ColorPickerSlider(
-                    label: '饱和度',
+                    label: l10n.settingsAppearanceSaturation,
                     value: hsvColor.saturation,
                     min: 0,
                     max: 1,
@@ -3762,7 +3764,7 @@ Future<Color?> _showSingleColorPickerDialog(
                     },
                   ),
                   _ColorPickerSlider(
-                    label: '明度',
+                    label: l10n.settingsAppearanceBrightness,
                     value: hsvColor.value,
                     min: 0,
                     max: 1,
@@ -3781,7 +3783,10 @@ Future<Color?> _showSingleColorPickerDialog(
                     },
                   ),
                   const SizedBox(height: 12),
-                  Text('预设', style: Theme.of(context).textTheme.labelLarge),
+                  Text(
+                    l10n.settingsAppearancePresets,
+                    style: Theme.of(context).textTheme.labelLarge,
+                  ),
                   const SizedBox(height: 8),
                   Wrap(
                     spacing: 8,

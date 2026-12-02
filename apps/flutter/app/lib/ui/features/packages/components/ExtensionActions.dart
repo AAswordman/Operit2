@@ -6,6 +6,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
 import '../../../../core/proxy/generated/CoreProxyModels.g.dart' as core_proxy;
+import '../../../../l10n/generated/app_localizations.dart';
 import '../model/ExtensionCatalogController.dart';
 import 'ExtensionNavigation.dart';
 
@@ -22,23 +23,30 @@ Future<void> showExtensionQuickActions(
   required core_proxy.ExtensionCatalogEntry entry,
   Offset? pointer,
 }) async {
+  final l10n = AppLocalizations.of(context)!;
   final key = ExtensionCatalogController.entryKey(entry);
   final enabled =
       controller.pendingEnabled(key) ??
       ExtensionCatalogController.isEnabled(entry);
   final skill = entry.kind == 'skill';
   final items = <(_QuickAction, IconData, String)>[
-    (_QuickAction.open, Icons.open_in_new_rounded, '打开详情'),
+    (_QuickAction.open, Icons.open_in_new_rounded, l10n.extensionQuickOpen),
     (
       _QuickAction.toggle,
       enabled ? Icons.toggle_off_outlined : Icons.toggle_on_outlined,
       skill
-          ? (enabled ? '对 AI 隐藏' : '让 AI 可见')
-          : (enabled ? '停用' : '启用'),
+          ? (enabled
+                ? l10n.extensionQuickHideFromAi
+                : l10n.extensionQuickShowToAi)
+          : (enabled ? l10n.disable : l10n.enable),
     ),
     if (controller.hasUpdate(entry))
-      (_QuickAction.update, Icons.arrow_circle_up_rounded, '更新'),
-    (_QuickAction.copyId, Icons.copy_rounded, '复制 ID'),
+      (
+        _QuickAction.update,
+        Icons.arrow_circle_up_rounded,
+        l10n.extensionQuickUpdate,
+      ),
+    (_QuickAction.copyId, Icons.copy_rounded, l10n.extensionQuickCopyId),
   ];
   final _QuickAction? action;
   if (pointer != null) {
@@ -80,9 +88,9 @@ Future<void> showExtensionQuickActions(
                 entry.displayName,
                 maxLines: 1,
                 overflow: TextOverflow.ellipsis,
-                style: Theme.of(context).textTheme.titleMedium?.copyWith(
-                  fontWeight: FontWeight.w700,
-                ),
+                style: Theme.of(
+                  context,
+                ).textTheme.titleMedium?.copyWith(fontWeight: FontWeight.w700),
               ),
             ),
             for (final (value, icon, label) in items)
@@ -112,8 +120,8 @@ Future<void> showExtensionQuickActions(
       case _QuickAction.copyId:
         await Clipboard.setData(ClipboardData(text: entry.id));
         messenger.showSnackBar(
-          const SnackBar(
-            content: Text('已复制 ID'),
+          SnackBar(
+            content: Text(l10n.extensionQuickIdCopied),
             behavior: SnackBarBehavior.floating,
           ),
         );
