@@ -1,6 +1,7 @@
 // ignore_for_file: file_names
 
 import 'dart:async';
+import 'dart:convert';
 import 'dart:math' as math;
 
 import 'package:flutter/foundation.dart';
@@ -464,8 +465,13 @@ class ExtensionLogoImage extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final iconColor =
+        IconTheme.of(context).color ?? Theme.of(context).colorScheme.onSurface;
     return switch (logo.mimeType) {
-      'image/svg+xml' => SvgPicture.memory(logo.bytes, fit: BoxFit.contain),
+      'image/svg+xml' => SvgPicture.memory(
+        resolveSvgCurrentColor(logo.bytes, iconColor),
+        fit: BoxFit.contain,
+      ),
       'image/png' || 'image/jpeg' || 'image/webp' => Image.memory(
         logo.bytes,
         fit: BoxFit.contain,
@@ -477,6 +483,22 @@ class ExtensionLogoImage extends StatelessWidget {
       ),
     };
   }
+}
+
+/// Gives an SVG logo's `currentColor` the icon colour of the theme.
+///
+/// Icon sets ship monochrome glyphs as `currentColor` so the host tints them;
+/// flutter_svg would otherwise paint them black, invisible on a dark theme.
+/// Logos that name their colours are returned as they are.
+@visibleForTesting
+Uint8List resolveSvgCurrentColor(Uint8List bytes, Color color) {
+  final text = utf8.decode(bytes, allowMalformed: true);
+  if (!text.contains('currentColor')) {
+    return bytes;
+  }
+  final hex =
+      '#${(color.toARGB32() & 0xFFFFFF).toRadixString(16).padLeft(6, '0')}';
+  return Uint8List.fromList(utf8.encode(text.replaceAll('currentColor', hex)));
 }
 
 /// Avatar of an installed extension; ToolPkgs with a logo show it once loaded.
