@@ -7,6 +7,7 @@ import sys
 import zipfile
 from pathlib import Path
 
+from android_native_pages import verify_apk
 from common import (
     ANDROID_LOCAL_PROPERTIES,
     DIST_DIR,
@@ -160,6 +161,7 @@ def main() -> int:
     apk_dir = FLUTTER_APP_DIR / "build" / "app" / "outputs" / "flutter-apk"
     apk_path = apk_dir / "app-arm64-v8a-release.apk"
     verify_android_runtime_assets(apk_path, "arm64-v8a")
+    verify_apk(apk_path)
     publish_android_apk(apk_path, args.dist_dir)
     return 0
 

@@ -158,6 +158,20 @@ a failed JVM class initializer cannot be retried by accessing the same class aga
 Compare the packaged library size and real device cold-start timings before
 claiming a size or latency reduction.
 
+Android Debug, Profile and Release builds check every merged arm64-v8a and
+x86_64 native library before stripping and packaging. The check includes SDK
+prebuilts, the Flutter engine, Rust libraries and native executables. All ELF
+LOAD segments must have at least 16 KB alignment and congruent file offsets
+and virtual addresses. Ordinary App and Android module release entry points
+also check the final APK, including 16 KB ZIP alignment for uncompressed native
+libraries. Compressed libraries retain installation-time extraction.
+
+To inspect an existing APK or merged JNI directory without building:
+
+```powershell
+.venv/Scripts/python.exe tools/build_scripts/android_native_pages.py path/to/app.apk
+```
+
 ## OpenHarmony native libraries
 
 The HAP build uses the API 18 native SDK configured in the OHOS project's

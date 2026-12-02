@@ -107,6 +107,9 @@ if(WIN32 OR ANDROID OR OHOS)
             "LINKER:--version-script,${operit_local_llm_exports}")
         if(ANDROID)
             target_link_libraries(operit_local_llm PRIVATE log)
+            target_link_options(operit_local_llm PRIVATE
+                "-Wl,-z,max-page-size=16384"
+                "-Wl,-z,common-page-size=16384")
         endif()
     endif()
 else()

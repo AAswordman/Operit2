@@ -15,6 +15,7 @@ REPO_ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(REPO_ROOT / "tools/build_scripts"))
 from common import FLUTTER_APP_DIR, flutter_command, flutter_pub_get, generate_dart_proxy_artifacts, require_command, run
 from build_flutter_android import configure_android_flutter_sdk, ensure_android_signing
+from android_native_pages import verify_apk
 from release_artifacts import RELEASE_VERSION_PATTERN
 
 APP_ROOT = Path(__file__).resolve().parent
@@ -122,6 +123,7 @@ def assemble(apk: Path, output: Path, *, release_version: str | None = None,
             raise ValueError("APK rootfs checksum mismatch")
         installed["runtime/assets/rootfs.tar.gz"] = rootfs_sha
         installed["runtime/assets/rootfs.tar.gz.sha256"] = hashlib.sha256(rootfs_marker).hexdigest()
+    verify_apk(apk)
     apk_bytes = apk.read_bytes()
     installed[f"{SYSTEM_APP}/Operit.apk"] = hashlib.sha256(apk_bytes).hexdigest()
     entries[APK_ENTRY] = (apk_bytes, False)

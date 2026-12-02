@@ -9,3 +9,9 @@ add_library(operit_adb SHARED "${UPSTREAM}/manager-jni/adb_pairing.cpp")
 target_link_libraries(operit_adb log boringssl::crypto_static cxx::cxx)
 add_executable(liboperit_shizuku.so starter.cpp)
 target_link_libraries(liboperit_shizuku.so log)
+# Both the pairing JNI library and the executable are installed as native libraries.
+foreach(target operit_adb liboperit_shizuku.so)
+    target_link_options(${target} PRIVATE
+        "-Wl,-z,max-page-size=16384"
+        "-Wl,-z,common-page-size=16384")
+endforeach()

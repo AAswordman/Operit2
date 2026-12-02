@@ -6,6 +6,7 @@ import os
 from pathlib import Path
 import shlex
 import shutil
+import struct
 import subprocess
 import tempfile
 import unittest
@@ -31,14 +32,17 @@ class ModuleFixture:
         self.root = Path(self.directory.name)
         self.apk = self.root / "app.apk"
         self.output = self.root / "module"
-        self.elf = b"\x7fELF\x02\x01" + bytes(12) + (183).to_bytes(2, "little")
+        self.elf = struct.pack(
+            "<16sHHIQQQIHHHHHH", b"\x7fELF\x02\x01\x01" + bytes(9),
+            3, 183, 1, 0, 64, 0, 0, 64, 56, 1, 0, 0, 0,
+        ) + struct.pack("<IIQQQQQQ", 1, 5, 0, 0, 0, 120, 120, 16384)
 
     def apk_fixture(self, *, compatible=True, valid_checksum=True, missing_library=None, invalid_library=None,
                     with_main=True, with_jni=True, application_id="app.operit.module"):
         """Write a fake application with exact module role, entry-point and library markers."""
         rootfs = b"test rootfs payload"
         checksum = hashlib.sha256(rootfs).hexdigest() if valid_checksum else "0" * 64
-        with zipfile.ZipFile(self.apk, "w") as archive:
+        with zipfile.ZipFile(self.apk, "w", zipfile.ZIP_DEFLATED) as archive:
             archive.writestr("classes.dex", b"Lapp/operit/ModuleMain;" if with_main else b"Lapp/operit/MainActivity;")
             if compatible:
                 marker = {**builder.APP_MARKER, "applicationId": application_id}
@@ -104,6 +108,14 @@ class ModuleApplicationTests(ModuleFixture, unittest.TestCase):
         """Reject an old module APK that would replace the ordinary App instead of coexisting."""
         self.apk_fixture(application_id="app.operit")
         with self.assertRaisesRegex(ValueError, "app.operit.module"):
+            builder.assemble(self.apk, self.output)
+        self.assertFalse(self.output.exists())
+
+    def test_unaligned_native_libraries_are_rejected_before_assembly(self):
+        """Reject a 4 KB module APK even when its ABI, rootfs and JNI markers match."""
+        self.elf = self.elf[:112] + struct.pack("<Q", 4096)
+        self.apk_fixture()
+        with self.assertRaisesRegex(ValueError, "alignment is 0x1000"):
             builder.assemble(self.apk, self.output)
         self.assertFalse(self.output.exists())
 

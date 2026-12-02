@@ -309,10 +309,11 @@ flutter {
 }
 
 dependencies {
-    implementation("com.google.mlkit:text-recognition:16.0.0")
-    implementation("com.google.mlkit:text-recognition-chinese:16.0.0")
-    implementation("com.google.mlkit:text-recognition-japanese:16.0.0")
-    implementation("com.google.mlkit:text-recognition-korean:16.0.0")
+    // 16.0.1 bundles the OCR pipeline built for Android's 16 KB pages.
+    implementation("com.google.mlkit:text-recognition:16.0.1")
+    implementation("com.google.mlkit:text-recognition-chinese:16.0.1")
+    implementation("com.google.mlkit:text-recognition-japanese:16.0.1")
+    implementation("com.google.mlkit:text-recognition-korean:16.0.1")
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-core:1.8.0")
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.8.0")
     implementation("com.github.topjohnwu.libsu:core:6.0.0")
@@ -512,6 +513,8 @@ androidComponents {
                     "--",
                     "-C", "link-arg=${compilerRuntime.absolutePath}",
                     "-C", "link-arg=-Wl,--no-undefined",
+                    "-C", "link-arg=-Wl,-z,max-page-size=16384",
+                    "-C", "link-arg=-Wl,-z,common-page-size=16384",
                 ))
                 commandLine(cargoArguments)
                 doLast {
@@ -548,6 +551,22 @@ androidComponents {
         val jniLibraries = variant.sources.jniLibs
             ?: throw GradleException("Android variant ${variant.name} has no JNI library sources")
         jniLibraries.addGeneratedSourceDirectory(stagedJniLibraries) { it.outputDirectory }
+
+        // Inspect every merged dependency, including prebuilt SDK and engine libraries.
+        val mergeTaskName = "merge${variantTaskSuffix}NativeLibs"
+        val verifyNativePages = tasks.register<Exec>("verifyOperit${variantTaskSuffix}NativePages") {
+            dependsOn(mergeTaskName)
+            val verifier = operitRepoRoot.resolve("tools/build_scripts/android_native_pages.py")
+            inputs.file(verifier)
+            inputs.files(provider { tasks.named(mergeTaskName).get().outputs.files })
+            doFirst {
+                commandLine(listOf(operitPluginSyncPython.absolutePath, verifier.absolutePath) +
+                    tasks.named(mergeTaskName).get().outputs.files.files.map { it.absolutePath })
+            }
+        }
+        tasks.matching { it.name == "strip${variantTaskSuffix}DebugSymbols" }.configureEach {
+            dependsOn(verifyNativePages)
+        }
     }
 }
 

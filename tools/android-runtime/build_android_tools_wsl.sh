@@ -368,6 +368,7 @@ build_busybox() {
         HOSTCC=gcc
     set_config_value "$out_dir/.config" "CONFIG_CROSS_COMPILER_PREFIX" '""'
     set_config_value "$out_dir/.config" "CONFIG_EXTRA_CFLAGS" '"-D__ANDROID__ -DANDROID"'
+    set_config_value "$out_dir/.config" "CONFIG_EXTRA_LDFLAGS" '"-Wl,-z,max-page-size=16384 -Wl,-z,common-page-size=16384"'
     set_config_value "$out_dir/.config" "CONFIG_SYSROOT" '""'
     set_config_value "$out_dir/.config" "CONFIG_PREFIX" "\"$out_dir/install\""
     set_config_value "$out_dir/.config" "CONFIG_PIE" "y"
@@ -444,7 +445,7 @@ build_proot() {
     local work_src="$build_dir/proot-source/$abi"
     local talloc_install="$build_dir/talloc/$abi/install"
     local proot_cflags="-Wall -Wextra -O2 -I$talloc_install/include"
-    local proot_ldflags="-L$talloc_install/lib -ltalloc -ldl -Wl,-z,noexecstack"
+    local proot_ldflags="-L$talloc_install/lib -ltalloc -ldl -Wl,-z,noexecstack -Wl,-z,max-page-size=16384 -Wl,-z,common-page-size=16384"
 
     rm -rf "$out_dir" "$work_src"
     mkdir -p "$out_dir" "$work_src"
