@@ -20,5 +20,5 @@
     "playwright": "1.55.1",
     "typescript": "5.9.2"
   },
-  "packageManager": "pnpm@10.7.0"
+  "packageManager": "pnpm@12.23.0"
 }

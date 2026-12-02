@@ -24,6 +24,6 @@ test('the maintenance archive includes the exact self-contained connector client
 test('external maintenance participates in the standard pnpm packaging pipeline', () => {
   const pkg = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8'));
   assert.equal(pkg.scripts['pack:toolpkg'], 'node scripts/build.mjs');
-  assert.equal(pkg.packageManager, 'pnpm@10.7.0');
+  assert.equal(pkg.packageManager, 'pnpm@12.23.0');
   assert.match(readFileSync(new URL('../pnpm-lock.yaml', import.meta.url), 'utf8'), /lockfileVersion:/);
 });

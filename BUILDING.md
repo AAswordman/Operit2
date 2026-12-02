@@ -23,7 +23,7 @@ Common tools:
 Rust stable toolchain with rustup
 Python virtual environment at .venv
 Node.js 24 with Corepack enabled
-pnpm 10.7.0 for plugins/packages/buildin/workflow
+pnpm 12.23.0 for plugins/packages/buildin/workflow
 Git
 ```
 
@@ -141,7 +141,7 @@ the referenced source files and CI workflows when changing a build dependency.
 | Node.js | 24 | `actions/setup-node` in the CI workflows |
 | Java | Temurin 17 | `actions/setup-java` in `.github/workflows/android-flutter-build.yml` |
 | Gradle | 8.14 | `apps/flutter/app/android/gradle/wrapper/gradle-wrapper.properties` |
-| Workflow package manager | pnpm 10.7.0 | `plugins/packages/buildin/workflow/package.json` |
+| Workflow package manager | pnpm 12.23.0 | `plugins/packages/buildin/workflow/package.json` |
 
 Dependency source rules:
 
@@ -224,7 +224,7 @@ binary whose plugin set silently differs from the source tree.
 ## Built-In Workflow Plugin
 
 The workflow plugin is a pnpm project. Its `package.json` pins the package
-manager to pnpm 10.7.0; use Corepack so local commands honor that pin. The
+manager to pnpm 12.23.0; use Corepack so local commands honor that pin. The
 pnpm lockfile is the dependency source of truth. Do not use npm in this package.
 
 From the workflow package directory:
@@ -605,8 +605,8 @@ provide implicitly:
    `scoop install mingw-winlibs`) or MSVC Build Tools, and make sure it is on `PATH`
    **before** the Gradle daemon starts — the daemon caches the environment it was
    launched with, so restart it (`Stop-Process` on `java`) after changing `PATH`.
-3. **pnpm 10.7.0 via corepack**. The plugin sync hook invokes `corepack pnpm`, and
-   the project pins `packageManager: pnpm@10.7.0`; other pnpm installations on
+3. **pnpm 12.23.0 via corepack**. The plugin sync hook invokes `corepack pnpm`, and
+   the project pins `packageManager: pnpm@12.23.0`; other pnpm installations on
    `PATH` (scoop/npm shims) shadow corepack and abort with a version check. Remove
    or align those shims. The workflow plugin dependencies must be installed
    before the Gradle plugin-sync hook runs:
@@ -665,7 +665,7 @@ Linux hosts build the same chain with the NDK's `linux-x86_64` prebuilt toolchai
 bridge binds `LIBCLANG_PATH` to `/usr/lib` by default, where most distributions
 install `libclang.so`; set `OPERIT_LIBCLANG_DIR` to override it when libclang
 lives elsewhere. All other prerequisites are shared with the Windows list above:
-host C compiler, pnpm 10.7.0 via corepack, Web Access bundle, plugin packaging,
+host C compiler, pnpm 12.23.0 via corepack, Web Access bundle, plugin packaging,
 and the Android runtime (rootfs) artifacts.
 
 The source-built V8 from item 6 also applies here: install libclang 21.1+ and

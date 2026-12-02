@@ -22,5 +22,5 @@
     "@types/react": "19.1.16",
     "@types/react-dom": "19.1.9"
   },
-  "packageManager": "pnpm@10.7.0"
+  "packageManager": "pnpm@12.23.0"
 }

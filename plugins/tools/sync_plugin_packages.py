@@ -148,6 +148,39 @@ def _run_checked_command(
         raise RuntimeError(f"Command failed with exit code {completed.returncode}: {command_text}")
 
 
+# Directory holding the Corepack-backed pnpm shim, created lazily.
+_pnpm_shim_dir: Path | None = None
+
+
+# Routes any `pnpm` spawned inside package scripts through Corepack. Package
+# scripts call plain `pnpm`, which otherwise resolves to whatever installation
+# happens to be on PATH; under Corepack pnpm refuses to switch to the version
+# pinned by `packageManager` and fails with ERR_PNPM_BAD_PM_VERSION. The shim
+# keeps every pnpm invocation on the pinned version regardless of the host.
+def _ensure_corepack_pnpm_shim(environment: dict[str, str]) -> None:
+    global _pnpm_shim_dir
+    if _pnpm_shim_dir is None:
+        corepack_command = shutil.which("corepack", path=environment.get("PATH"))
+        if corepack_command is None:
+            return
+        shim_dir = _plugins_root() / ".out" / "pnpm-shim"
+        shim_dir.mkdir(parents=True, exist_ok=True)
+        if os.name == "nt":
+            shim = shim_dir / "pnpm.cmd"
+            shim.write_text(f'@"{corepack_command}" pnpm %*\n', encoding="utf-8")
+        else:
+            shim = shim_dir / "pnpm"
+            shim.write_text(f'#!/bin/sh\nexec "{corepack_command}" pnpm "$@"\n', encoding="utf-8")
+            shim.chmod(0o755)
+        _pnpm_shim_dir = shim_dir
+        # Keep first-time pnpm downloads from blocking non-interactive builds.
+        environment["COREPACK_ENABLE_DOWNLOAD_PROMPT"] = "0"
+    paths = environment.get("PATH", os.defpath).split(os.pathsep)
+    if str(_pnpm_shim_dir) not in paths:
+        paths.insert(0, str(_pnpm_shim_dir))
+    environment["PATH"] = os.pathsep.join(paths)
+
+
 # Both Xcode and Flutter native-asset hooks can start without Homebrew on PATH.
 # Keep explicit caller tools first and add the standard macOS host-tool locations.
 def _plugin_build_environment() -> dict[str, str]:
@@ -170,6 +203,7 @@ def _plugin_build_environment() -> dict[str, str]:
             if directory not in paths:
                 paths.append(directory)
         environment["PATH"] = os.pathsep.join(paths)
+    _ensure_corepack_pnpm_shim(environment)
     return environment
 
 
