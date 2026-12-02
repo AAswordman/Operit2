@@ -33,7 +33,8 @@ Windows desktop CLI builds:
 Visual Studio 2022 C++ build tools
 MSVC x64 and ARM64 components
 LLVM clang at C:\Program Files\LLVM\bin\clang.exe
-CMake, Ninja, NASM, and libclang via `tools/build_scripts/prepare_libclang.py` (the
+CMake and Ninja
+NASM and libclang from `tools/build_scripts/prepare_tls_toolchain.py` (the
 `tls-profiles` host feature, see below)
 ```
 
@@ -44,8 +45,8 @@ Linux desktop App builds:
 
 ```text
 CMake, Ninja, pkg-config, clang, and GTK development headers
-NASM and libclang (the `tls-profiles` host feature, see below; Linux distribution packages
-`nasm` and `libclang-dev` cover both)
+NASM and libclang (the `tls-profiles` host feature, see below; the distribution's `nasm` and
+`libclang-dev` packages cover both)
 GStreamer development headers exposing gstreamer-1.0, gstreamer-app-1.0, and
 gstreamer-audio-1.0 through pkg-config
 WebKitGTK 4.1 development headers exposing pkg-config package webkit2gtk-4.1
@@ -60,14 +61,22 @@ BoringSSL, built from source by `boring-sys`, so the build needs:
 
 ```text
 CMake and Ninja (BoringSSL's build)
-NASM on x86_64 (Windows and Linux; BoringSSL's assembly), on PATH
-libclang (bindgen): run tools/build_scripts/prepare_libclang.py with the project
-interpreter, then point OPERIT_LIBCLANG_DIR at the directory it prints (the Flutter
-bridge build passes it to cargo as LIBCLANG_PATH), or set LIBCLANG_PATH yourself
+NASM on x86_64 (Windows and Linux; BoringSSL's assembly)
+libclang (bindgen)
 ```
 
-On Windows: `winget install nasm`, `.venvScriptspython.exe toolsuild_scriptsprepare_libclang.py`,
-then `set OPERIT_LIBCLANG_DIR=<printed directory>` before `flutter build windows`.
+Windows ships neither NASM nor libclang, so `tools/build_scripts/prepare_tls_toolchain.py`
+installs NASM 2.16.03 under `.ci-tools/nasm` and a libclang under `.ci-tools/libclang`:
+
+```powershell
+.venv\Scripts\python.exe tools\build_scripts\prepare_tls_toolchain.py
+```
+
+Nothing else needs configuring: every Windows cargo build goes through
+`tools/build_scripts/cargo_build.py`, which puts `.ci-tools/nasm` on `PATH` and that
+libclang into `LIBCLANG_PATH` for the manifests that build the feature, and stops with this
+instruction when either is missing. Linux and macOS use the distribution's `nasm` and
+`libclang-dev`; the script still provides a libclang where the distribution has none.
 
 Android, iOS and OpenHarmony hosts are built without the feature and answer "This host
 does not present TLS profiles" to such requests; the Windows desktop CLI, the Flutter
