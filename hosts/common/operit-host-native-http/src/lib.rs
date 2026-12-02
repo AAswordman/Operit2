@@ -3,6 +3,8 @@ pub mod server;
 mod web_visit;
 #[cfg(feature = "web-visit")]
 pub use web_visit::NativeHttpWebVisitHost;
+#[cfg(feature = "tls-profiles")]
+mod profiled;
 mod connector;
 use futures_util::{SinkExt, StreamExt};
 use operit_host_native_scheduler::NativeHostRuntimeTaskSchedulerHost;
@@ -397,6 +399,9 @@ async fn executeHttpByteStream(
     onResponse: Option<HttpStreamResponseCallback>,
     onChunk: HttpStreamChunkCallback,
 ) -> HostResult<()> {
+    if request.tlsProfile.is_some() {
+        return streamProfiledRequest(request, cancelReceiver, onOpened, onResponse, onChunk).await;
+    }
     let mut response = tokio::select! {
         changed = cancelReceiver.changed() => {
             changed.map_err(|error| HostError::new(error.to_string()))?;
@@ -567,6 +572,9 @@ async fn executeHttpRequestAsync(
     request: HttpRequestData,
     clients: Arc<Mutex<BTreeMap<HttpClientPolicy, AsyncClient>>>,
 ) -> HostResult<HttpResponseData> {
+    if request.tlsProfile.is_some() {
+        return executeProfiledRequest(request).await;
+    }
     let response = sendHttpRequestAsync(request, clients).await?;
     let finalUrl = response.url().to_string();
     let status = response.status();
@@ -648,6 +656,46 @@ async fn sendHttpRequestAsync(
         httpRequest = httpRequest.body(request.body);
     }
     sendOnNetworkTask(httpRequest).await
+}
+
+/// A request naming a TLS profile goes through the BoringSSL client instead of the
+/// Host's own; a Host built without it says so.
+#[cfg(feature = "tls-profiles")]
+async fn executeProfiledRequest(request: HttpRequestData) -> HostResult<HttpResponseData> {
+    profiled::executeBuffered(request).await
+}
+
+#[cfg(not(feature = "tls-profiles"))]
+async fn executeProfiledRequest(_request: HttpRequestData) -> HostResult<HttpResponseData> {
+    Err(HostError::new(
+        "This host does not present TLS profiles (built without the tls-profiles feature)",
+    ))
+}
+
+#[cfg(feature = "tls-profiles")]
+#[allow(non_snake_case)]
+async fn streamProfiledRequest(
+    request: HttpRequestData,
+    cancelReceiver: tokio::sync::watch::Receiver<bool>,
+    onOpened: HttpStreamOpenedCallback,
+    onResponse: Option<HttpStreamResponseCallback>,
+    onChunk: HttpStreamChunkCallback,
+) -> HostResult<()> {
+    profiled::stream(request, cancelReceiver, onOpened, onResponse, onChunk).await
+}
+
+#[cfg(not(feature = "tls-profiles"))]
+#[allow(non_snake_case)]
+async fn streamProfiledRequest(
+    _request: HttpRequestData,
+    _cancelReceiver: tokio::sync::watch::Receiver<bool>,
+    _onOpened: HttpStreamOpenedCallback,
+    _onResponse: Option<HttpStreamResponseCallback>,
+    _onChunk: HttpStreamChunkCallback,
+) -> HostResult<()> {
+    Err(HostError::new(
+        "This host does not present TLS profiles (built without the tls-profiles feature)",
+    ))
 }
 
 /// Isolates request construction and HTTP handshaking from the caller's poll frame.
@@ -1272,6 +1320,7 @@ mod tests {
         for _ in 0..2 {
             let response = host
                 .executeHttpRequest(HttpRequestData {
+                    tlsProfile: None,
                     url: format!("http://{address}/reuse"),
                     method: "GET".to_string(),
                     headers: Vec::new(),
@@ -1318,6 +1367,7 @@ mod tests {
         let response = NativeHttpHost::new()
             .downloadToFile(
                 HttpRequestData {
+                    tlsProfile: None,
                     url: format!("http://{address}/file"),
                     method: "GET".to_string(),
                     headers: Vec::new(),
@@ -1735,6 +1785,8 @@ mod tests {
 }
 
 #[cfg(test)]
+#[cfg(feature = "tls-profiles")]
+mod profiled_tests;
 mod response_stream_tests;
 
 mod stream;
