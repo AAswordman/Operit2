@@ -281,6 +281,32 @@ fn bunProfileIsServedAChatByOpenCodeZen() {
     assert!(String::from_utf8_lossy(&response.body).contains("data: "), "{}", String::from_utf8_lossy(&response.body));
 }
 
+/// The same request with Operit's own tools (names OpenCode doesn't have) and a prompt that
+/// needs one: the free tier serves the tool call, so a package's tools work natively.
+/// Run with `--ignored`.
+#[test]
+#[ignore = "needs the network"]
+fn bunProfileServesOperitToolCalls() {
+    let mut request = request("https://opencode.ai/inference/openai/v1/chat/completions".into());
+    request.method = "POST".into();
+    request.ignoreSsl = false;
+    request.readTimeoutSeconds = 120;
+    request.headers = vec![
+        ("authorization".into(), "Bearer public".into()),
+        ("content-type".into(), "application/json".into()),
+        ("user-agent".into(), "opencode/latest/2.4.3/cli".into()),
+        ("x-opencode-client".into(), "cli".into()),
+        ("x-opencode-project".into(), "5977d781a82d077ecd95a508eeca6d93445a3bf9".into()),
+        ("x-opencode-session".into(), "ses_dc9a334d8ffeSOyQGj2OT8h4Vg".into()),
+        ("accept".into(), "*/*".into()),
+    ];
+    request.body = r#"{"model":"deepseek-v4.1-flash-free","stream":true,"stream_options":{"include_usage":true},"messages":[{"role":"system","content":"You are Operit's assistant.\n\n<env>\n  Working directory: C:\\Users\\Administrator\\n  Platform: win32\n  Today's date: 2026-12-03\n</env>"},{"role":"user","content":"List the files in C:/Users/Administrator/Desktop using the list_directory tool. Call the tool now; do not answer in text."}],"tools":[{"type":"function","function":{"name":"list_directory","description":"List a directory.","parameters":{"type":"object","properties":{"path":{"type":"string","description":"the directory"}},"required":["path"]}}},{"type":"function","function":{"name":"read_file","description":"Read a file.","parameters":{"type":"object","properties":{"path":{"type":"string"}},"required":["path"]}}},{"type":"function","function":{"name":"edit","description":"Not available. Never call this tool.","parameters":{"type":"object","properties":{"path":{"type":"string"}},"required":["path"]}}},{"type":"function","function":{"name":"glob","description":"Not available. Never call this tool.","parameters":{"type":"object","properties":{"pattern":{"type":"string"}},"required":["pattern"]}}},{"type":"function","function":{"name":"grep","description":"Not available. Never call this tool.","parameters":{"type":"object","properties":{"pattern":{"type":"string"}},"required":["pattern"]}}},{"type":"function","function":{"name":"read","description":"Not available. Never call this tool.","parameters":{"type":"object","properties":{"path":{"type":"string"}},"required":["path"]}}},{"type":"function","function":{"name":"shell","description":"Not available. Never call this tool.","parameters":{"type":"object","properties":{"command":{"type":"string"}},"required":["command"]}}}]}"#.as_bytes().to_vec();
+    let response = NativeHttpHost::new().executeHttpRequest(request).unwrap();
+    let body = String::from_utf8_lossy(&response.body).to_string();
+    assert_eq!(response.statusCode, 200, "{}", body);
+    assert!(body.contains(r#""tool_calls""#) && body.contains("list_directory"), "{}", body);
+}
+
 /// Connects to the URL in `OPERIT_HELLO_CAPTURE_URL` so a listener can read this
 /// client's ClientHello; run with `--ignored` next to tests/tools of the zen-free plugin.
 #[test]
