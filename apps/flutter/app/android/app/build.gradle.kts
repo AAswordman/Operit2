@@ -474,13 +474,17 @@ androidComponents {
                 environment("CMAKE", operitCmakeBin.resolve("cmake${if (operitIsWindows) ".exe" else ""}").absolutePath)
                 environment("PATH", "${operitCmakeBin.absolutePath}${File.pathSeparator}${System.getenv("PATH")}")
                 environment("ANDROID_NDK_HOME", android.ndkDirectory.absolutePath)
-                // cmake-rs builds with the NDK toolchain file (MNN, BoringSSL). Without the
-                // platform it targets API 21 while the compilers above are the API-<minSdk>
-                // wrappers, and BoringSSL's second configure, for the crypto target, fails its
-                // C++ checks against the mismatch.
-                environment("ANDROID_PLATFORM", "android-$apiLevel")
-                environment("CC_$ccEnvTarget", linker.absolutePath)
-                environment("CXX_$ccEnvTarget", ndkToolchain.resolve("${linkerPrefix}${apiLevel}-clang++${if (operitIsWindows) ".cmd" else ""}").absolutePath)
+                // The NDK's CMake toolchain rewrites the compiler it is given to its generic clang with
+                // its own --target, and boring-sys (BoringSSL) configures once per library: the second
+                // configure saw the API-level wrapper again, reset its cache against the rewritten one
+                // and failed BoringSSL's C++ checks. So cargo gets the generic clang carrying the
+                // wrapper's target flag; the linker keeps the wrapper.
+                val clangSuffix = if (operitIsWindows) ".exe" else ""
+                val targetFlag = "--target=${linkerPrefix}${apiLevel}"
+                environment("CC_$ccEnvTarget", ndkToolchain.resolve("clang$clangSuffix").absolutePath)
+                environment("CXX_$ccEnvTarget", ndkToolchain.resolve("clang++$clangSuffix").absolutePath)
+                environment("CFLAGS_$ccEnvTarget", targetFlag)
+                environment("CXXFLAGS_$ccEnvTarget", targetFlag)
                 environment("AR_$ccEnvTarget", ar.absolutePath)
                 environment("CARGO_TARGET_${target.envTarget}_LINKER", linker.absolutePath)
                 environment("CARGO_TARGET_${target.envTarget}_AR", ar.absolutePath)
