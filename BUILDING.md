@@ -33,7 +33,8 @@ Windows desktop CLI builds:
 Visual Studio 2022 C++ build tools
 MSVC x64 and ARM64 components
 LLVM clang at C:\Program Files\LLVM\bin\clang.exe
-CMake, Ninja, NASM and libclang (the `tls-profiles` host feature, see below)
+CMake, Ninja, NASM, and libclang via `tools/build_scripts/prepare_libclang.py` (the
+`tls-profiles` host feature, see below)
 ```
 
 The GNU toolchain is not a supported alternative; see
@@ -43,7 +44,8 @@ Linux desktop App builds:
 
 ```text
 CMake, Ninja, pkg-config, clang, and GTK development headers
-NASM and libclang (the `tls-profiles` host feature, see below)
+NASM and libclang (the `tls-profiles` host feature, see below; Linux distribution packages
+`nasm` and `libclang-dev` cover both)
 GStreamer development headers exposing gstreamer-1.0, gstreamer-app-1.0, and
 gstreamer-audio-1.0 through pkg-config
 WebKitGTK 4.1 development headers exposing pkg-config package webkit2gtk-4.1
@@ -58,9 +60,14 @@ BoringSSL, built from source by `boring-sys`, so the build needs:
 
 ```text
 CMake and Ninja (BoringSSL's build)
-NASM on x86_64 (Windows and Linux; BoringSSL's assembly)
-libclang (bindgen; set LIBCLANG_PATH at the directory holding libclang.dll or libclang.so)
+NASM on x86_64 (Windows and Linux; BoringSSL's assembly), on PATH
+libclang (bindgen): run tools/build_scripts/prepare_libclang.py with the project
+interpreter, then point OPERIT_LIBCLANG_DIR at the directory it prints (the Flutter
+bridge build passes it to cargo as LIBCLANG_PATH), or set LIBCLANG_PATH yourself
 ```
+
+On Windows: `winget install nasm`, `.venvScriptspython.exe toolsuild_scriptsprepare_libclang.py`,
+then `set OPERIT_LIBCLANG_DIR=<printed directory>` before `flutter build windows`.
 
 Android, iOS and OpenHarmony hosts are built without the feature and answer "This host
 does not present TLS profiles" to such requests; the Windows desktop CLI, the Flutter

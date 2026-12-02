@@ -25,6 +25,11 @@ endif()
 if(DEFINED ENV{JAVA_HOME} AND NOT "$ENV{JAVA_HOME}" STREQUAL "")
   list(APPEND OPERIT_CARGO_ENV "JAVA_HOME=$ENV{JAVA_HOME}")
 endif()
+# bindgen (BoringSSL for the tls-profiles host feature) loads libclang from here; the
+# Android build reads the same variable.
+if(DEFINED ENV{OPERIT_LIBCLANG_DIR} AND NOT "$ENV{OPERIT_LIBCLANG_DIR}" STREQUAL "")
+  list(APPEND OPERIT_CARGO_ENV "LIBCLANG_PATH=$ENV{OPERIT_LIBCLANG_DIR}")
+endif()
 
 if(OPERIT_BUILD_CONFIG STREQUAL "Debug")
   list(APPEND OPERIT_CARGO_ENV "CARGO_PROFILE_DEV_DEBUG=2")
