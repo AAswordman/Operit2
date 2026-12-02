@@ -474,6 +474,11 @@ androidComponents {
                 environment("CMAKE", operitCmakeBin.resolve("cmake${if (operitIsWindows) ".exe" else ""}").absolutePath)
                 environment("PATH", "${operitCmakeBin.absolutePath}${File.pathSeparator}${System.getenv("PATH")}")
                 environment("ANDROID_NDK_HOME", android.ndkDirectory.absolutePath)
+                // cmake-rs builds with the NDK toolchain file (MNN, BoringSSL). Without the
+                // platform it targets API 21 while the compilers above are the API-<minSdk>
+                // wrappers, and BoringSSL's second configure, for the crypto target, fails its
+                // C++ checks against the mismatch.
+                environment("ANDROID_PLATFORM", "android-$apiLevel")
                 environment("CC_$ccEnvTarget", linker.absolutePath)
                 environment("CXX_$ccEnvTarget", ndkToolchain.resolve("${linkerPrefix}${apiLevel}-clang++${if (operitIsWindows) ".cmd" else ""}").absolutePath)
                 environment("AR_$ccEnvTarget", ar.absolutePath)
