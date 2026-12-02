@@ -48,6 +48,47 @@ const GATEWAY_OUT_MAX_BYTES: u64 = 4 * 1024 * 1024;
 /// Newest bytes kept when the detached gateway output file is trimmed.
 const GATEWAY_OUT_KEEP_BYTES: usize = 1024 * 1024;
 const GATEWAY_READY_TIMEOUT: Duration = Duration::from_secs(60);
+/// Allows connection handoffs and final response delivery before releasing the Core process.
+const GATEWAY_IDLE_TIMEOUT: Duration = Duration::from_secs(1);
+
+/// Counts connected users across all identity Cores without heartbeat polling.
+#[derive(Clone)]
+struct GatewayClients(watch::Sender<(usize, bool)>);
+
+struct GatewayClientLease(GatewayClients);
+
+impl GatewayClients {
+    /// Starts the admission deadline for a gateway whose first frontend may still be booting.
+    fn new() -> Self {
+        Self(watch::channel((0, false)).0)
+    }
+
+    /// Holds the process for a Link connection or an admitted management operation.
+    fn acquire(&self) -> GatewayClientLease {
+        self.0.send_modify(|(count, used)| { *count += 1; *used = true; });
+        GatewayClientLease(self.clone())
+    }
+
+    /// Waits for the last user to leave, or for an abandoned startup to expire.
+    async fn unused(&self, startup: Duration, idle: Duration) {
+        let mut state = self.0.subscribe();
+        loop {
+            let (count, used) = *state.borrow_and_update();
+            tokio::select! {
+                biased;
+                _ = state.changed() => {},
+                _ = tokio::time::sleep(if used { idle } else { startup }), if count == 0 => return,
+            }
+        }
+    }
+}
+
+impl Drop for GatewayClientLease {
+    /// Releases ownership on EOF, cancellation, business failure or unwinding.
+    fn drop(&mut self) {
+        self.0.0.send_modify(|(count, _)| *count -= 1);
+    }
+}
 
 /// Whether this process owns the identity's Core. Short-lived CLI Cores must
 /// use a different plugin SDK IPC instance so they do not fight the owner for
@@ -520,14 +561,34 @@ impl Drop for IdentityCore {
 }
 
 /// Serves standard Link sessions permanently bound to one identity Core.
-async fn serve_identity_link(mut listener: ControlListener, client: Arc<LocalCoreProxy>) {
+async fn serve_identity_link(
+    mut listener: ControlListener,
+    client: Arc<LocalCoreProxy>,
+    users: GatewayClients,
+    peers: Arc<dyn operit_node_runtime::RuntimePeerService::RuntimePeerService>,
+) {
     let mut connections = JoinSet::new();
+    let mut peer_changes = peers.subscribePeerChanges();
+    let mut remote_user = None;
     loop {
+        match peers.activePeerNodeIds() {
+            Ok(active) if active.is_empty() => remote_user = None,
+            Ok(_) => { remote_user.get_or_insert_with(|| users.acquire()); },
+            Err(error) => {
+                AppLogger::e("GatewayLink", &format!("Cannot track remote Core users: {error}"));
+                break;
+            }
+        }
         tokio::select! {
+            change = peer_changes.recv() => {
+                if matches!(change, Err(tokio::sync::broadcast::error::RecvError::Closed)) { break; }
+            },
             accepted = listener.accept() => match accepted {
                 Ok(stream) => {
                     let client = client.clone();
+                    let lease = users.acquire();
                     connections.spawn_local(async move {
+                        let _lease = lease;
                         if let Err(error) = serve_link_connection(stream, SharedLocalCore(client)).await {
                             AppLogger::v_with_level("GatewayLink", &error, 5);
                         }
@@ -561,6 +622,7 @@ struct IdentityCores {
     assembly: tokio::sync::Mutex<()>,
     cores: RefCell<HashMap<String, Rc<IdentityCore>>>,
     applications: RefCell<HashMap<String, operit_core_application::CoreApplication>>,
+    clients: GatewayClients,
 }
 
 impl IdentityCores {
@@ -570,6 +632,7 @@ impl IdentityCores {
             assembly: tokio::sync::Mutex::new(()),
             cores: RefCell::new(HashMap::new()),
             applications: RefCell::new(HashMap::new()),
+            clients: GatewayClients::new(),
         }
     }
 
@@ -587,7 +650,7 @@ impl IdentityCores {
         if let Some(core) = self.cores.borrow().get(identity_id) {
             return Ok((core.clone(), false));
         }
-        let (core, application) = assemble_identity_core(identity_id, options).await?;
+        let (core, application) = assemble_identity_core(identity_id, options, self.clients.clone()).await?;
         self.applications
             .borrow_mut()
             .insert(identity_id.to_string(), application);
@@ -631,6 +694,7 @@ impl IdentityCores {
 async fn assemble_identity_core(
     identity_id: &str,
     options: &RunOptions,
+    clients: GatewayClients,
 ) -> Result<(IdentityCore, operit_core_application::CoreApplication), String> {
     let (identity, identity_root, _) = crate::bootstrap::resolve_cli_identity(identity_id)?;
     let guard = IdentityCoreGuard::acquire(&identity, &identity_root)?;
@@ -657,7 +721,8 @@ async fn assemble_identity_core(
         let link_path = gateway_link_socket_path(&paths.socket_path);
         let listener = ControlListener::bind(&link_path)
             .map_err(|error| format!("cannot bind {}: {error}", link_path.display()))?;
-        let link_task = tokio::task::spawn_local(serve_identity_link(listener, client.clone()));
+        let peers = application.nodeServices()?.peers();
+        let link_task = tokio::task::spawn_local(serve_identity_link(listener, client.clone(), clients, peers));
         guard.mark_ready()?;
         let core = IdentityCore {
             identity,
@@ -946,6 +1011,7 @@ async fn serve_gateway_connection(
             }
         }
         "attach" | "peer-connection-code" | "link" => {
+            let _lease = identities.clients.acquire();
             let dispatch = match resolve_dispatch(&identities, &request, &options, &status).await {
                 Ok(dispatch) => dispatch,
                 Err(response) => return respond(stream, response).await,
@@ -1265,10 +1331,12 @@ pub(crate) async fn attach_gateway_client() -> Option<GatewayCoreLinkClient> {
     } else {
         gateway_link_socket_path(&paths.socket_path)
     };
-    Some(GatewayCoreLinkClient::with_connector(
+    let client = GatewayCoreLinkClient::with_connector(
         link,
         platform_gateway_connector(),
-    ))
+    );
+    client.connect().await.ok()?;
+    Some(client)
 }
 
 /// Returns the selected owner's pid for attach diagnostics.
@@ -1877,6 +1945,10 @@ async fn run_foreground(args: &[String]) -> Result<(), String> {
                 let outcome = tokio::select! {
                     biased;
                     _ = stopped.wait_for(|value| *value) => Ok(()),
+                    _ = identities.clients.unused(GATEWAY_READY_TIMEOUT, GATEWAY_IDLE_TIMEOUT) => {
+                        AppLogger::i("Gateway", "last client disconnected; shutting down unused Core");
+                        Ok(())
+                    },
                     signal = tokio::signal::ctrl_c() => signal.map_err(|error| error.to_string()),
                     signal = GatewayHost::termination_signal() => signal.map_err(|error| error.to_string()),
                     result = &mut server_task => {
@@ -2277,6 +2349,38 @@ fn now_millis() -> u64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Idle clients, multiple identities, reconnects and aborted sessions share one lifetime.
+    #[tokio::test]
+    async fn gateway_exits_only_after_its_last_client_leaves() {
+        let users = GatewayClients::new();
+        let first = users.acquire();
+        let second = users.acquire();
+        let mut unused = Box::pin(users.unused(Duration::from_millis(20), Duration::from_millis(40)));
+        assert!(tokio::time::timeout(Duration::from_millis(60), &mut unused).await.is_err());
+        drop(first);
+        assert!(tokio::time::timeout(Duration::from_millis(60), &mut unused).await.is_err());
+        drop(second);
+        assert!(tokio::time::timeout(Duration::from_millis(10), &mut unused).await.is_err());
+        let reconnected = users.acquire();
+        assert!(tokio::time::timeout(Duration::from_millis(60), &mut unused).await.is_err());
+        let session = tokio::spawn(async move {
+            let _lease = reconnected;
+            std::future::pending::<()>().await;
+        });
+        session.abort();
+        let _ = session.await;
+        tokio::time::timeout(Duration::from_millis(200), &mut unused).await.unwrap();
+    }
+
+    /// A launch abandoned before admission must not leave a permanent empty gateway.
+    #[tokio::test]
+    async fn gateway_exits_when_no_frontend_finishes_starting() {
+        tokio::time::timeout(
+            Duration::from_millis(200),
+            GatewayClients::new().unused(Duration::from_millis(20), Duration::from_secs(1)),
+        ).await.unwrap();
+    }
 
     /// Checks that interactive and local-only commands bypass owner routing.
     #[test]

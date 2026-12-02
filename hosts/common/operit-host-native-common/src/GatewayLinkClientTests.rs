@@ -7,6 +7,7 @@ use std::sync::Mutex;
 #[derive(Default)]
 struct State {
     connections: AtomicUsize,
+    active_connections: AtomicUsize,
     closed_watches: AtomicUsize,
     push_values: Mutex<Vec<CoreValue>>,
     closed_pushes: AtomicUsize,
@@ -15,6 +16,14 @@ struct State {
 
 #[derive(Clone)]
 struct Echo(Arc<State>);
+
+struct ConnectionGuard(Arc<State>);
+impl Drop for ConnectionGuard {
+    /// Observes the actual carrier closing, independently of business requests.
+    fn drop(&mut self) {
+        self.0.active_connections.fetch_sub(1, Ordering::Relaxed);
+    }
+}
 
 /// Generates binary stream items for the real standard session dispatcher.
 fn event(request: &CoreWatchRequest, index: u8) -> CoreEvent {
@@ -101,8 +110,10 @@ fn client() -> (GatewayCoreLinkClient, Arc<State>) {
             let state = state.clone();
             Box::pin(async move {
                 state.connections.fetch_add(1, Ordering::Relaxed);
+                state.active_connections.fetch_add(1, Ordering::Relaxed);
                 let (server, client) = tokio::io::duplex(8192);
                 tokio::task::spawn_local(async move {
+                    let _connection = ConnectionGuard(state.clone());
                     let _ = serve_link_connection(Box::new(server), Echo(state)).await;
                 });
                 Ok(Box::new(client) as ControlStream)
@@ -113,6 +124,27 @@ fn client() -> (GatewayCoreLinkClient, Arc<State>) {
         GatewayCoreLinkClient::with_connector("unused".into(), connect),
         state,
     )
+}
+
+/// An idle frontend keeps one carrier, and dropping its last clone closes that carrier.
+#[tokio::test]
+async fn idle_frontend_connection_follows_the_last_client_clone() {
+    tokio::task::LocalSet::new().run_until(async {
+        let (client, state) = client();
+        client.connect().await.unwrap();
+        let second = client.clone();
+        second.connect().await.unwrap();
+        assert_eq!(state.connections.load(Ordering::Relaxed), 1);
+        drop(client);
+        tokio::task::yield_now().await;
+        assert_eq!(state.active_connections.load(Ordering::Relaxed), 1);
+        drop(second);
+        tokio::time::timeout(std::time::Duration::from_secs(1), async {
+            while state.active_connections.load(Ordering::Relaxed) != 0 {
+                tokio::task::yield_now().await;
+            }
+        }).await.unwrap();
+    }).await;
 }
 
 /// Encoded and typed consumers share correlation, errors, watch ordering and cancellation.

@@ -63,7 +63,21 @@ pub(super) fn connect(
             ));
         }
     }
-    Ok(GatewayCoreLinkClient::with_connector(gateway_attach(&socket, identity, &connector)?, connector))
+    connected_client(gateway_attach(&socket, identity, &connector)?, connector)
+}
+
+/// Establishes the frontend's existing Link connection before returning from admission.
+fn connected_client(
+    endpoint: PathBuf,
+    connector: operit_host_native_common::GatewayControlClient::GatewayConnector,
+) -> Result<GatewayCoreLinkClient, String> {
+    operit_host_native_common::NativeHostRuntimeTaskSchedulerHost::new()
+        .runNetworkTask("operit-gateway-connect", move || async move {
+            let client = GatewayCoreLinkClient::with_connector(endpoint, connector);
+            client.connect().await.map_err(|error| operit_host_api::HostError::new(error.to_string()))?;
+            Ok(client)
+        })
+        .map_err(|error| error.to_string())
 }
 
 /// Admits another identity within the same explicit storage profile before switching dispatch.
@@ -102,7 +116,7 @@ pub(super) fn switch_identity(
     let socket = gateway_host::control_endpoint(&gateway_device_socket_dir(&runtime_base, &workspace_base), "");
     let connector = connector();
     let endpoint = gateway_attach(&socket, identity, &connector)?;
-    client.replace(Arc::new(GatewayCoreLinkClient::with_connector(endpoint, connector)));
+    client.replace(Arc::new(connected_client(endpoint, connector)?));
     Ok(identity.into())
 }
 
@@ -189,9 +203,30 @@ mod tests {
         let status: serde_json::Value = serde_json::from_slice(&status.stdout).unwrap();
         assert_ne!(status["status"]["pid"].as_u64().unwrap(), std::process::id() as u64);
         println!("gateway process={}, frontend process={}, 100-call batches(us)={batches:?}", status["status"]["pid"], std::process::id());
+        let other_frontend = connected_client(
+            gateway_attach(&gateway_host::control_endpoint(&gateway_device_socket_dir(&root.join("runtime"), &root.join("workspaces")), ""), "identity-first", &connector()).unwrap(),
+            connector(),
+        ).unwrap();
         drop((first, second, bridge));
-        let after_disconnect: serde_json::Value = serde_json::from_slice(&command("status").stdout).unwrap();
-        assert_eq!(after_disconnect["running"], true, "Closing the frontend must retain Core");
+        tokio::time::sleep(std::time::Duration::from_millis(1500)).await;
+        let still_used: serde_json::Value = serde_json::from_slice(&command("status").stdout).unwrap();
+        assert_eq!(still_used["running"], true, "Another idle frontend must retain Core");
+        drop(other_frontend);
+        tokio::time::timeout(std::time::Duration::from_secs(15), async {
+            loop {
+                let status: serde_json::Value = serde_json::from_slice(&command("status").stdout).unwrap();
+                if status["running"] == false { break; }
+                tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+            }
+        }).await.expect("Last frontend must stop the gateway despite status probes");
+        let restarted = connect(&BridgeStartup {
+            runtimeRoot: root.join("runtime/identities/identity-first"),
+            workspaceRoot: root.join("workspaces/identities/identity-first"),
+            metadata: super::super::StartupMetadata::HostProvided,
+        }, executable).unwrap();
+        let fresh: serde_json::Value = serde_json::from_slice(&command("status").stdout).unwrap();
+        assert_ne!(fresh["status"]["pid"], status["status"]["pid"]);
+        drop(restarted);
         let stopped = command("stop");
         assert!(stopped.status.success(), "{}", String::from_utf8_lossy(&stopped.stderr));
         std::fs::remove_dir_all(root).unwrap();

@@ -225,10 +225,14 @@ impl GatewayCoreLinkClient {
         })
     }
 
-    /// Shares one multiplexed RPC dispatcher; carrier failure never triggers a replay or reconnect.
-    async fn exchange(&self, request: CoreLinkRequest) -> Result<CoreLinkResponseFrame, CoreLinkError> {
-        let connection = self
-            .rpc
+    /// Retains an idle frontend's Link connection until its last client clone is dropped.
+    pub async fn connect(&self) -> Result<(), CoreLinkError> {
+        self.connection().await.map(|_| ())
+    }
+
+    /// Opens the shared dispatcher once, independently of the first business request.
+    async fn connection(&self) -> Result<&Arc<RpcConnection>, CoreLinkError> {
+        self.rpc
             .get_or_init(|| async {
                 let channel = self.connect_channel().await?;
                 let (outgoing, incoming) = mpsc::channel(1024);
@@ -240,7 +244,12 @@ impl GatewayCoreLinkClient {
             })
             .await
             .as_ref()
-            .map_err(Clone::clone)?;
+            .map_err(Clone::clone)
+    }
+
+    /// Shares one multiplexed RPC dispatcher; carrier failure never triggers a replay or reconnect.
+    async fn exchange(&self, request: CoreLinkRequest) -> Result<CoreLinkResponseFrame, CoreLinkError> {
+        let connection = self.connection().await?;
         let (reply, response) = oneshot::channel();
         let exchange = async {
             let permit = connection
