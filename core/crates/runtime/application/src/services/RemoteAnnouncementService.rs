@@ -168,6 +168,7 @@ impl RemoteAnnouncementService {
             .ok_or("HttpHost is required for remote announcements")?;
         let response = host
             .executeHttpRequest(HttpRequestData {
+                tlsProfile: None,
                 url: url.to_string(),
                 method: "GET".to_string(),
                 headers: Vec::new(),

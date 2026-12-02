@@ -35,6 +35,7 @@ impl VoiceService for OpenAIVoiceProvider {
         .map_err(|error| error.to_string())?;
         let response = defaultHttpHost()
             .executeHttpRequest(HttpRequestData {
+                tlsProfile: None,
                 url: config.endpoint.clone(),
                 method: "POST".to_string(),
                 headers,

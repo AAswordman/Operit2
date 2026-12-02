@@ -1040,6 +1040,7 @@ pub(crate) fn validateDownloadedUpdatePackage(prefix: &[u8], name: &str) -> Resu
 /// Builds update network policy once for requests routed through Host HTTP.
 pub(crate) fn updateHttpRequest(url: &str, method: &str) -> HttpRequestData {
     HttpRequestData {
+        tlsProfile: None,
         url: url.into(),
         method: method.into(),
         headers: vec![("User-Agent".into(), "Operit".into())],

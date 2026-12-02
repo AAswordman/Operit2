@@ -229,6 +229,7 @@ fn fetchCatalog() -> Result<(ModelsDevCatalog, Vec<u8>, Vec<u8>), String> {
 fn download(url: &str) -> Result<Vec<u8>, String> {
     let response = defaultHttpHost()
         .executeHttpRequest(HttpRequestData {
+            tlsProfile: None,
             url: url.to_string(),
             method: "GET".to_string(),
             headers: vec![("User-Agent".to_string(), "Operit".to_string())],

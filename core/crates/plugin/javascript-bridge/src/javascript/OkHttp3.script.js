@@ -122,6 +122,9 @@ class OkHttpClient {
         if (modifiedRequest.body !== undefined && modifiedRequest.body !== null) {
             params.body = modifiedRequest.body;
         }
+        if (modifiedRequest.tlsProfile !== undefined && modifiedRequest.tlsProfile !== null) {
+            params.tls_profile = JSON.stringify(modifiedRequest.tlsProfile);
+        }
 
         if (options && typeof options.onIntermediateResult === 'function') {
             params.stream = true;
@@ -279,6 +282,41 @@ class RequestBuilder {
         this._request.formParams[name] = value;
         this._request.bodyType = 'form';
         this._request.headers['Content-Type'] = 'application/x-www-form-urlencoded';
+        return this;
+    }
+
+    // Present another program's TLS client (its ClientHello) for this request. The Host
+    // speaks HTTP/1.1 with it, and only for a package whose manifest declares
+    // network.tls_profiles; the ids are the IANA numbers of the TLS registry.
+    tlsProfile(profile) {
+        if (!profile || typeof profile !== 'object' || Array.isArray(profile)) {
+            throw new TypeError('TLS profile must be an object');
+        }
+        const ids = (name) => {
+            const list = profile[name];
+            if (!Array.isArray(list) || list.length === 0 || list.length > 64 ||
+                !list.every((id) => Number.isInteger(id) && id >= 0 && id <= 65535)) {
+                throw new TypeError('TLS profile ' + name + ' must be a list of 1 to 64 IANA ids');
+            }
+            return list.slice();
+        };
+        const alpn = profile.alpn;
+        if (!Array.isArray(alpn) || alpn.length !== 1 || alpn[0] !== 'http/1.1') {
+            throw new TypeError('TLS profile alpn must be ["http/1.1"]');
+        }
+        const switches = {};
+        for (const name of ['ocspStapling', 'signedCertificateTimestamps', 'grease']) {
+            if (typeof profile[name] !== 'boolean') {
+                throw new TypeError('TLS profile ' + name + ' must be a boolean');
+            }
+            switches[name] = profile[name];
+        }
+        this._request.tlsProfile = Object.assign({
+            cipherSuites: ids('cipherSuites'),
+            groups: ids('groups'),
+            signatureAlgorithms: ids('signatureAlgorithms'),
+            alpn: alpn.slice()
+        }, switches);
         return this;
     }
 

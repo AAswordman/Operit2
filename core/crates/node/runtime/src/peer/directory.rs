@@ -431,6 +431,7 @@ impl HostRuntimePeerService {
         host.openHttpResponseStream(
             id,
             HttpRequestData {
+                tlsProfile: None,
                 url,
                 method: "POST".into(),
                 headers,

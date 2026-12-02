@@ -1250,6 +1250,7 @@ impl StandardFileSystemTools {
         };
 
         let response = match self.httpHost.executeHttpRequest(HttpRequestData {
+            tlsProfile: None,
             url: resolvedUrl.trim().to_string(),
             method: "GET".to_string(),
             headers,

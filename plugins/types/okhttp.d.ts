@@ -22,6 +22,27 @@ export interface OkHttpConfig {
 /**
  * HTTP request representation
  */
+/**
+ * The parts of a TLS ClientHello a TLS library lets its caller choose, as the client
+ * being imitated sends them. See https://www.iana.org/assignments/tls-parameters/.
+ */
+export interface TlsProfile {
+    /** TLS cipher suites by IANA id, in the order they are offered. */
+    cipherSuites: number[];
+    /** Key exchange groups (named groups) by IANA id, in the order they are offered. */
+    groups: number[];
+    /** Signature algorithms offered for the peer's certificate, in order. */
+    signatureAlgorithms: number[];
+    /** ALPN protocol ids; HTTP/1.1 alone: ["http/1.1"]. */
+    alpn: string[];
+    /** Ask for a stapled OCSP response (the status_request extension). */
+    ocspStapling: boolean;
+    /** Ask for signed certificate timestamps (the sct extension). */
+    signedCertificateTimestamps: boolean;
+    /** Send GREASE values. */
+    grease: boolean;
+}
+
 export interface HttpRequest {
     url: string;
     method: string;
@@ -233,6 +254,14 @@ export declare class RequestBuilder {
      * Add a form parameter
      */
     formParam(name: string, value: string): RequestBuilder;
+
+    /**
+     * Present another program's TLS client (its ClientHello) for this request. The Host
+     * speaks HTTP/1.1 with it, and only for a package whose manifest declares
+     * network.tls_profiles.
+     * @param profile The ClientHello as the imitated client sends it: IANA ids in order.
+     */
+    tlsProfile(profile: TlsProfile): RequestBuilder;
 
     /**
      * Add a multipart form parameter

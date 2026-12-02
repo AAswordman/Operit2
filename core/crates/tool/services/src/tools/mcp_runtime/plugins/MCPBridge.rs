@@ -1336,6 +1336,7 @@ fn remoteHttpRequest(
 ) -> HttpRequestData {
     let timeoutSeconds = timeoutMs.div_ceil(1000).max(1);
     HttpRequestData {
+        tlsProfile: None,
         url: endpoint.to_string(),
         method: method.to_string(),
         headers,

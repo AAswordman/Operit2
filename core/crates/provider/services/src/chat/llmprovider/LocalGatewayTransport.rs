@@ -264,6 +264,7 @@ mod tests {
     /// Builds a request whose localhost address must be interpreted on the gateway owner.
     fn request() -> HttpRequestData {
         HttpRequestData {
+            tlsProfile: None,
             url: "http://127.0.0.1:8000/v1/responses".into(),
             method: "POST".into(),
             headers: vec![("Authorization".into(), "Bearer gateway-key".into())],

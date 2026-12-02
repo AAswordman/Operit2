@@ -186,6 +186,7 @@ fn executeJsonRequest(
 ) -> Result<Value, String> {
     let response = defaultHttpHost()
         .executeHttpRequest(HttpRequestData {
+            tlsProfile: None,
             url,
             method,
             headers,

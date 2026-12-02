@@ -1097,6 +1097,7 @@ impl MarketStatsApiService {
         }
         let url = self.v2_url(&["assets", asset_id, "download"])?;
         file_system.downloadFile(self.http_host.as_ref(), HttpRequestData {
+            tlsProfile: None,
             url: url.to_string(),
             method: "GET".to_string(),
             headers: vec![("User-Agent".to_string(), USER_AGENT.to_string())],
@@ -1278,6 +1279,7 @@ impl MarketStatsApiService {
         }
         headers.push(("User-Agent".to_string(), USER_AGENT.to_string()));
         let response = self.http_host.executeHttpRequest(HttpRequestData {
+            tlsProfile: None,
             url: url.to_string(),
             method: method.to_string(),
             headers,
