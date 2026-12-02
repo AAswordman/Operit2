@@ -30,8 +30,10 @@ def tls_toolchain_environment(env: dict[str, str], command: Sequence[str], cwd: 
 
     boring-sys runs bindgen, which loads libclang, and assembles with NASM. Windows ships
     neither, so tools/build_scripts/prepare_tls_toolchain.py keeps both under .ci-tools, and
-    this puts them in front of cargo for the manifests that build desktop targets. Mobile and
-    Wasm targets never build BoringSSL; Linux and macOS use their system packages.
+    this puts them in front of cargo for the manifests that build desktop targets. Android
+    builds take the toolchain from Gradle (ANDROID_NDK_HOME, the NDK's CMake toolchain and
+    LIBCLANG_PATH); iOS, OpenHarmony and Wasm targets never build BoringSSL; Linux and macOS
+    use their system packages.
     """
     if sys.platform != "win32":
         return env
