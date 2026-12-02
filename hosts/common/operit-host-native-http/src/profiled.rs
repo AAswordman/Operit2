@@ -121,6 +121,31 @@ fn tlsError(error: boring::error::ErrorStack) -> HostError {
     HostError::new(error.to_string())
 }
 
+/// Android keeps its CA certificates as PEM files, under `/system` and, since Android 14, in
+/// the Conscrypt module it mounts over that directory; there is no store rustls-native-certs reads.
+#[cfg(target_os = "android")]
+fn loadAndroidRoots(store: &mut X509StoreBuilder) -> HostResult<()> {
+    let mut loaded = 0usize;
+    for directory in ["/apex/com.android.conscrypt/cacerts", "/system/etc/security/cacerts"] {
+        let Ok(entries) = std::fs::read_dir(directory) else {
+            continue;
+        };
+        for entry in entries.flatten() {
+            let Ok(pem) = std::fs::read(entry.path()) else {
+                continue;
+            };
+            if let Ok(certificate) = X509::from_pem(&pem) {
+                store.add_cert(certificate).map_err(tlsError)?;
+                loaded += 1;
+            }
+        }
+    }
+    if loaded == 0 {
+        return Err(HostError::new("Android's CA store is empty"));
+    }
+    Ok(())
+}
+
 /// Builds the TLS client a profile describes.
 fn buildConnector(profile: &HttpTlsProfile, ignoreSsl: bool) -> HostResult<SslConnector> {
     let mut builder = SslConnector::builder(SslMethod::tls()).map_err(tlsError)?;
@@ -136,13 +161,18 @@ fn buildConnector(profile: &HttpTlsProfile, ignoreSsl: bool) -> HostResult<SslCo
         // The operating system's own trust store: BoringSSL has none on Windows, and the
         // Host's own client trusts the same roots.
         let mut store = X509StoreBuilder::new().map_err(tlsError)?;
-        let roots = rustls_native_certs::load_native_certs();
-        if roots.certs.is_empty() {
-            return Err(HostError::new("The operating system's CA store is empty"));
-        }
-        for root in roots.certs {
-            let certificate = X509::from_der(root.as_ref()).map_err(tlsError)?;
-            store.add_cert(certificate).map_err(tlsError)?;
+        #[cfg(target_os = "android")]
+        loadAndroidRoots(&mut store)?;
+        #[cfg(not(target_os = "android"))]
+        {
+            let roots = rustls_native_certs::load_native_certs();
+            if roots.certs.is_empty() {
+                return Err(HostError::new("The operating system's CA store is empty"));
+            }
+            for root in roots.certs {
+                let certificate = X509::from_der(root.as_ref()).map_err(tlsError)?;
+                store.add_cert(certificate).map_err(tlsError)?;
+            }
         }
         builder.set_cert_store(store.build());
     }
