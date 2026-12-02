@@ -26,9 +26,7 @@ class _ComposerBridge extends surface.SurfaceBridge {
       if (failSlotQueries) {
         throw StateError('slot query transport failure');
       }
-      return encodeCoreLink([
-        0,
-        [
+      return encodeCoreLink({'Ok': [
           core.ToolPkgChatComposerSlot(
             containerRuntime: catalog.runtime('owner'),
             containerPackageName: 'owner',
@@ -39,8 +37,7 @@ class _ComposerBridge extends surface.SurfaceBridge {
             order: 0,
             keepAlive: true,
           ).toJson(),
-        ],
-      ]);
+        ]});
     }
     return super.callBytes(request);
   }

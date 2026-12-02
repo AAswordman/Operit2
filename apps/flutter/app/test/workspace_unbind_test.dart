@@ -256,7 +256,7 @@ class _UnbindBridge extends OperitRuntimeBridge {
     if (request.methodName != 'unbindChatFromWorkspace') {
       throw StateError('Unexpected runtime call: ${request.methodName}');
     }
-    return encodeCoreLink([0, null]);
+    return encodeCoreLink({'Ok': null});
   }
 
   @override

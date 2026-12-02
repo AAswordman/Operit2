@@ -18,7 +18,7 @@ storage = ["dep:operit-host-native-storage"]
 terminal = ["dep:operit-host-native-terminal"]
 tcp = ["dep:async-trait", "dep:tokio", "dep:operit-host-native-ice"]
 serial = ["dep:async-trait", "dep:tokio", "dep:serial2", "dep:libc", "dep:windows-sys"]
-gateway-client = ["daemon", "dep:async-trait", "dep:tokio", "dep:serde", "dep:serde_json", "dep:operit-link", "dep:operit-util", "dep:futures-util", "dep:sha2"]
+gateway-client = ["daemon", "dep:async-trait", "dep:tokio", "dep:serde", "dep:serde_json", "dep:operit-link", "dep:operit-util", "dep:futures-util", "dep:sha2", "dep:uuid", "dep:windows-sys", "dep:libc"]
 
 [dependencies]
 fs2 = { version = "0.4", optional = true }
@@ -28,6 +28,7 @@ flate2 = { version = "1", optional = true }
 tar = { version = "0.4", optional = true }
 zip = { version = "2", default-features = false, features = ["deflate"], optional = true }
 bytes = "1"
+uuid = { version = "1", features = ["v4"], optional = true }
 futures-util = { version = "0.3", optional = true }
 serde = { version = "1", features = ["derive"], optional = true }
 serde_json = { version = "1", optional = true }
@@ -41,6 +42,7 @@ operit-host-native-terminal = { path = "../operit-host-native-terminal", optiona
 
 [target.'cfg(all(unix, not(any(target_os = "ios", target_os = "espidf"))))'.dependencies]
 serial2 = { version = "0.2.37", features = ["unix"], optional = true }
+[target.'cfg(unix)'.dependencies]
 libc = { version = "0.2", optional = true }
 [target.'cfg(not(any(target_os = "espidf", target_arch = "wasm32")))'.dependencies]
 operit-host-native-scheduler = { path = "../operit-host-native-scheduler", default-features = false }
@@ -54,7 +56,7 @@ mdns-sd = "0.12"
 flume = { version = "0.11", default-features = false, features = ["select"] }
 
 [target.'cfg(windows)'.dependencies]
-windows-sys = { version = "0.61", optional = true, features = ["Win32_Devices_Communication", "Win32_Foundation", "Win32_Storage_FileSystem"] }
+windows-sys = { version = "0.61", optional = true, features = ["Win32_Devices_Communication", "Win32_Foundation", "Win32_Storage_FileSystem", "Win32_Security", "Win32_System_Memory", "Win32_System_Threading"] }
 
 [dev-dependencies]
 tempfile = "3"

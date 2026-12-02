@@ -155,7 +155,7 @@ impl CoreLinkSharedClient for ReceiverSource {
     }
 }
 
-/// Opens an independent production ABI-v4 session without booting application services.
+/// Opens an independent production ABI-v6 session without booting application services.
 #[no_mangle]
 pub unsafe extern "C" fn ffi_receiver_connect() -> *mut c_char {
     let bridge = Arc::new(OperitFlutterBridge {

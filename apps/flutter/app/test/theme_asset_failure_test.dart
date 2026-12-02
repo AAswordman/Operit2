@@ -330,17 +330,10 @@ class _AssetStorageBridge extends OperitRuntimeBridge {
       default:
         throw StateError('Unexpected theme asset call: ${request.methodName}');
     }
-    return encodeCoreLink(<Object?>[0, result]);
+    return encodeCoreLink({'Ok': result});
   }
 
-  Uint8List _errorFrame(CoreLinkError error) => encodeCoreLink(<Object?>[
-    1,
-    error.code,
-    error.message,
-    error.details,
-    null,
-    error.backtrace,
-  ]);
+  Uint8List _errorFrame(CoreLinkError error) => encodeCoreLink({'Err': {'code': error.code, 'message': error.message, 'details': error.details, 'location': null, 'backtrace': error.backtrace}});
 
   @override
   Future<CorePushSink> push(CorePushRequest request) =>

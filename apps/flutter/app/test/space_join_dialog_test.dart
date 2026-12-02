@@ -52,15 +52,15 @@ class JoinBridge extends OperitRuntimeBridge {
       case 'requestDeviceSpaceJoin':
         if (failSubmit) throw submissionError;
         if (submission != null) return submission!.future;
-        return encodeCoreLink([0, response]);
+        return encodeCoreLink({'Ok': response});
       case 'refreshDeviceSpaceJoin':
         if (refresh != null) return refresh!.future;
-        return encodeCoreLink([0, response]);
+        return encodeCoreLink({'Ok': response});
       case 'outgoingDeviceSpaceJoins':
         if (failOutgoing) throw StateError('local state unavailable');
-        return encodeCoreLink([0, outgoing]);
+        return encodeCoreLink({'Ok': outgoing});
       case 'incomingDeviceSpaceJoins':
-        return encodeCoreLink([0, incoming]);
+        return encodeCoreLink({'Ok': incoming});
       case 'decideDeviceSpaceJoin':
         decision = Map<String, Object?>.from(request.args as Map);
         if (failDecision) throw StateError('permission changed');
@@ -68,23 +68,20 @@ class JoinBridge extends OperitRuntimeBridge {
         response = joinRequest(
           status: decision!['approve'] == true ? 'approved' : 'rejected',
         );
-        return encodeCoreLink([0, response]);
+        return encodeCoreLink({'Ok': response});
       case 'cancelDeviceSpaceJoin':
         if (failCancel) throw StateError('local cancellation failed');
         if (cancellation != null) return cancellation!.future;
         response = cancellationResponse ?? joinRequest(status: 'cancelled');
         outgoing = [response];
-        return encodeCoreLink([0, response]);
+        return encodeCoreLink({'Ok': response});
       case 'deviceSpace':
-        return encodeCoreLink([
-          0,
-          {
+        return encodeCoreLink({'Ok': {
             'spaceId': 'target-space',
             'spaceName': 'iPhone 的空间',
             'spaceRevision': 3,
             'members': members,
-          },
-        ]);
+          }});
       default:
         throw StateError('Unexpected ${request.methodName}');
     }
@@ -165,7 +162,7 @@ void main() {
       await tester.pumpAndSettle();
       expect(find.byType(AlertDialog), findsOneWidget);
       expect(find.text('正在提交申请…'), findsOneWidget);
-      bridge.submission!.complete(encodeCoreLink([0, joinRequest()]));
+      bridge.submission!.complete(encodeCoreLink({'Ok': joinRequest()}));
       await tester.pumpAndSettle();
       expect(find.text('审批人：我的 iPhone'), findsOneWidget);
       expect(find.text('等待批准'), findsOneWidget);
@@ -187,7 +184,7 @@ void main() {
       expect(find.text('正在提交申请…'), findsNothing);
       expect(bridge.calls, contains('outgoingDeviceSpaceJoins'));
       expect(find.byType(FilledButton), findsOneWidget);
-      bridge.submission!.complete(encodeCoreLink([0, joinRequest()]));
+      bridge.submission!.complete(encodeCoreLink({'Ok': joinRequest()}));
       await tester.pumpAndSettle();
       expect(find.text('等待批准'), findsNothing);
       await dispose(tester, bridge);
@@ -302,7 +299,7 @@ void main() {
       ..refresh = Completer<Uint8List>();
     await mount(tester, bridge, host: true);
     expect(find.text('空间加入申请'), findsOneWidget);
-    bridge.refresh!.complete(encodeCoreLink([0, joinRequest()]));
+    bridge.refresh!.complete(encodeCoreLink({'Ok': joinRequest()}));
     await tester.pumpAndSettle();
     await dispose(tester, bridge);
   });
@@ -364,7 +361,7 @@ void main() {
       await tester.pumpAndSettle();
       expect(bridge.calls, contains('cancelDeviceSpaceJoin'));
       expect(find.text('已取消'), findsOneWidget);
-      bridge.refresh!.complete(encodeCoreLink([0, joinRequest()]));
+      bridge.refresh!.complete(encodeCoreLink({'Ok': joinRequest()}));
       await tester.pumpAndSettle();
       expect(find.text('已取消'), findsOneWidget);
       expect(find.text('等待批准'), findsNothing);
@@ -411,7 +408,7 @@ void main() {
       isNull,
     );
     bridge.cancellation!.complete(
-      encodeCoreLink([0, joinRequest(status: 'cancelled')]),
+      encodeCoreLink({'Ok': joinRequest(status: 'cancelled')}),
     );
     await tester.pumpAndSettle();
     expect(find.text('已取消'), findsOneWidget);
@@ -518,7 +515,7 @@ void main() {
     expect(find.text('未能确认申请已取消，请检查连接或稍后重试。'), findsOneWidget);
     bridge.response = joinRequest(status: 'cancelled');
     bridge.outgoing = [bridge.response];
-    bridge.cancellation!.complete(encodeCoreLink([0, bridge.response]));
+    bridge.cancellation!.complete(encodeCoreLink({'Ok': bridge.response}));
     await tester.pumpAndSettle();
     expect(find.text('已取消'), findsNothing);
     await tester.pump(const Duration(seconds: 3));
@@ -544,7 +541,7 @@ void main() {
       bridge.response = joinRequest(status: 'joined');
       bridge.outgoing = [bridge.response];
       bridge.cancellation!.complete(
-        encodeCoreLink([0, bridge.outgoing.single]),
+        encodeCoreLink({'Ok': bridge.outgoing.single}),
       );
       await tester.pumpAndSettle();
       expect(find.byType(AlertDialog), findsOneWidget);

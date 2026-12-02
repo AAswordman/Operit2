@@ -128,7 +128,7 @@ class _SkillUpdateBridge extends OperitRuntimeBridge {
       default:
         throw UnsupportedError('Unexpected Core call: ${request.methodName}');
     }
-    return encodeCoreLink(<Object?>[0, result]);
+    return encodeCoreLink({'Ok': result});
   }
 
   @override

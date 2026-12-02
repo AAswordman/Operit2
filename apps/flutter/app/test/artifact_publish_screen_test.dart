@@ -734,7 +734,7 @@ class _PublishBridge extends OperitRuntimeBridge {
       default:
         throw StateError('Unexpected fixture Core call: ${request.methodName}');
     }
-    return encodeCoreLink([0, result]);
+    return encodeCoreLink({'Ok': result});
   }
 
   @override

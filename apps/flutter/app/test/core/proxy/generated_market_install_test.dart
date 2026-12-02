@@ -12,7 +12,7 @@ void main() {
     'market install forwards asset metadata to the Core application',
     () async {
       const result = 'Successfully imported package: market-package';
-      final bridge = _MarketInstallBridge(encodeCoreLink(<Object?>[0, result]));
+      final bridge = _MarketInstallBridge(encodeCoreLink({'Ok': result}));
       final sha256 = List<String>.filled(64, 'a').join();
 
       final actual = await GeneratedCoreProxyClients(bridge).application
@@ -36,14 +36,7 @@ void main() {
 
   test('market install propagates Core errors unchanged', () async {
     final bridge = _MarketInstallBridge(
-      encodeCoreLink(<Object?>[
-        1,
-        'INSTALL_FAILED',
-        'Market artifact SHA-256 is invalid',
-        null,
-        null,
-        null,
-      ]),
+      encodeCoreLink({'Err': {'code': 'INSTALL_FAILED', 'message': 'Market artifact SHA-256 is invalid', 'details': null, 'location': null, 'backtrace': null}}),
     );
 
     await expectLater(

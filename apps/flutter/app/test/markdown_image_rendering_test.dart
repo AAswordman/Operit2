@@ -628,9 +628,7 @@ class _ImageBridge extends OperitRuntimeBridge {
     final path =
         ((tool['parameters'] as List).single as Map)['value'] as String;
     sources.add(path);
-    return encodeCoreLink([
-      0,
-      {
+    return encodeCoreLink({'Ok': {
         'toolName': 'read_file_binary',
         'success': true,
         'error': null,
@@ -640,8 +638,7 @@ class _ImageBridge extends OperitRuntimeBridge {
           'contentBase64': base64Encode(bytes),
           'size': bytes.length,
         },
-      },
-    ]);
+      }});
   }
 
   @override

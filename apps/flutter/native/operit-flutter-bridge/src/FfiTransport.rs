@@ -1,5 +1,5 @@
 //! Direct Dart transport with one connection-owned Push/Watch session.
-//! ABI v4 adds synchronous failure reporting independent of the VM delivery session.
+//! ABI v6 carries standard Link results and retains encoded source frames.
 
 use crate::BridgeCodec::*;
 use crate::BridgeExports;
@@ -13,7 +13,7 @@ use operit_host_native_common::DartPort::{recent_post_diagnostics, DartPort, Pos
 use operit_host_native_common::SharedBuffer::{
     shared_allocate, shared_data, shared_release, shared_retain, shared_seal, SharedBuffer,
 };
-use operit_link::{CoreLinkError, CoreLinkSharedClient};
+use operit_link::{CoreLinkError, CoreLinkSharedClient, CoreLinkOutput};
 use std::ffi::{c_char, c_void, CString};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, OnceLock};
@@ -280,8 +280,8 @@ impl FfiSession {
             return Err(CoreLinkError::new("FFI_CLOSED", "FFI connection is closed"));
         }
         let action = operit_link::codec::withLinkBuffers(buffers, || match operation {
-            1 => decode_native_push_open_request(bytes).map(StreamAction::OpenPush),
-            2 => decode_native_push_item(bytes).map(StreamAction::PushItem),
+            1 => decode_native_request::<operit_link::CorePushRequest>(bytes).map(StreamAction::OpenPush),
+            2 => decode_native_request::<operit_link::CorePushItem>(bytes).map(StreamAction::PushItem),
             3 => std::str::from_utf8(bytes)
                 .map_err(|error| CoreLinkError::internal(error.to_string()))
                 .map(|id| StreamAction::ClosePush(id.to_string())),
@@ -323,23 +323,31 @@ impl FfiSession {
             0 => {
                 let result = async {
                     let request = operit_link::codec::withLinkBuffers(buffers, || {
-                        decode_native_call_request(bytes)
+                        decode_native_request::<operit_link::CoreCallRequest>(bytes)
                     })?;
-                    core.call(request).await.result
+                    core.callOutput(request).await
                 }
                 .await;
-                NativeFrame::result(0, request, result)
+                match result {
+                    Ok(CoreLinkOutput::Frame(frame)) => NativeFrame::relay_frame(0, request, None, frame),
+                    Ok(CoreLinkOutput::Value(value)) => NativeFrame::result(0, request, Ok(value)),
+                    Err(error) => NativeFrame::result(0, request, Err::<(), _>(error)),
+                }
             }
             4 => {
                 let result = async {
                     let request = operit_link::codec::withLinkBuffers(buffers, || {
-                        decode_native_watch_snapshot_request(bytes)
+                        decode_native_request::<operit_link::CoreWatchRequest>(bytes)
                     })?;
-                    CoreLinkSharedClient::watchSnapshot(core.as_ref(), request)
+                    CoreLinkSharedClient::watchSnapshotOutput(core.as_ref(), request)
                         .await
                 }
                 .await;
-                NativeFrame::result(0, request, result.map(native_watch_event_payload))
+                match result {
+                    Ok(CoreLinkOutput::Frame(frame)) => NativeFrame::relay_frame(0, request, None, frame),
+                    Ok(CoreLinkOutput::Value(event)) => NativeFrame::result(0, request, Ok(operit_link::CoreLinkWatchResponse::Snapshot(event))),
+                    Err(error) => NativeFrame::result(0, request, Err::<(), _>(error)),
+                }
             }
             _ => NativeFrame::error(0, request, "FFI_OPERATION", "Unknown FFI operation"),
         }
@@ -349,7 +357,8 @@ impl FfiSession {
 /// Encodes on the individual source task before it enters the shared ready-frame outbox.
 fn watchFrames(delivery: WatchDelivery) -> Vec<NativeFrame> {
     match delivery.event {
-        Ok(Some(event)) => vec![NativeFrame::watch(delivery.tag, &delivery.id, event)],
+        Ok(Some(CoreLinkOutput::Value(event))) => vec![NativeFrame::watch(delivery.tag, &delivery.id, event)],
+        Ok(Some(CoreLinkOutput::Frame(frame))) => vec![NativeFrame::relay_frame(1, delivery.tag, Some(&delivery.id), frame)],
         Ok(None) => vec![NativeFrame::empty(3, delivery.tag)],
         Err(error) => vec![
             NativeFrame::result(2, delivery.tag, Err::<(), _>(error)),
@@ -365,7 +374,7 @@ impl Drop for FfiSession {
     }
 }
 
-/// Creates a retained ABI-v4 connection from the live runtime owned by the platform host.
+/// Creates a retained ABI-v6 connection from the live runtime owned by the platform host.
 #[no_mangle]
 pub unsafe extern "C" fn operit_flutter_bridge_ffi_connect(
     handle: *const OperitFlutterBridge,
@@ -389,7 +398,7 @@ pub(crate) fn connectionDescriptor(
     release: usize,
 ) -> *mut c_char {
     let descriptor = serde_json::json!({
-        "version": 4,
+        "version": 6,
         // Pointer addresses must remain strings across JSON's numeric precision boundary.
         "session": session.to_string(),
         "attach": attach.to_string(),

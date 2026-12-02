@@ -1235,14 +1235,11 @@ class _UsageStatisticsBridge extends OperitRuntimeBridge {
     }
     switch (request.methodName) {
       case 'getAllRequestRecords':
-        return encodeCoreLink(<Object?>[
-          0,
-          resetCount == 0 ? [..._records, ...extraRecords] : <Object?>[],
-        ]);
+        return encodeCoreLink({'Ok': resetCount == 0 ? [..._records, ...extraRecords] : <Object?>[]});
       case 'resetTokenStatistics':
         resetCount++;
         lastResetScope = 'LOCAL_ONLY';
-        return encodeCoreLink(<Object?>[0, null]);
+        return encodeCoreLink({'Ok': null});
       case 'clearUsageStatistics':
       case 'resetUsageStatistics':
         resetCount++;
@@ -1250,11 +1247,9 @@ class _UsageStatisticsBridge extends OperitRuntimeBridge {
             ? const <String, Object?>{}
             : Map<String, Object?>.from(request.args! as Map);
         lastResetScope = args['scope'] as String?;
-        return encodeCoreLink(<Object?>[0, null]);
+        return encodeCoreLink({'Ok': null});
       case 'getProviderCatalogEntries':
-        return encodeCoreLink(<Object?>[
-          0,
-          <Object?>[
+        return encodeCoreLink({'Ok': <Object?>[
             <String, Object?>{
               'providerTypeId': 'toolpkg:com.operit.workbuddy:workbuddy',
               'displayName': 'WorkBuddy-国内版',
@@ -1269,8 +1264,7 @@ class _UsageStatisticsBridge extends OperitRuntimeBridge {
               'operations': <Object?>[],
               'models': <Object?>[],
             },
-          ],
-        ]);
+          ]});
       case 'getQuotaCenterState':
         return encodeCoreLink(<Object?>[
           0,
@@ -1282,24 +1276,24 @@ class _UsageStatisticsBridge extends OperitRuntimeBridge {
         ]);
       case 'refreshProviderQuota':
         probeCount++;
-        return encodeCoreLink(<Object?>[0, _mockSnapshots.first]);
+        return encodeCoreLink({'Ok': _mockSnapshots.first});
       case 'probeAllProviders':
         probeAllCount++;
-        return encodeCoreLink(<Object?>[0, _mockSnapshots]);
+        return encodeCoreLink({'Ok': _mockSnapshots});
       case 'saveProviderLocalBudget':
         final args = Map<String, Object?>.from(request.args! as Map);
         final budget = Map<String, Object?>.from(args['budget']! as Map);
         _savedBudgets[budget['providerId'] as String] = budget;
-        return encodeCoreLink(<Object?>[0, budget]);
+        return encodeCoreLink({'Ok': budget});
       case 'deleteProviderLocalBudget':
         final args = Map<String, Object?>.from(request.args! as Map);
         _savedBudgets.remove(args['providerId']);
-        return encodeCoreLink(<Object?>[0, null]);
+        return encodeCoreLink({'Ok': null});
       case 'saveProviderProbeConfig':
         final args = Map<String, Object?>.from(request.args! as Map);
         final config = Map<String, Object?>.from(args['config']! as Map);
         _savedConfigs[config['providerId'] as String] = config;
-        return encodeCoreLink(<Object?>[0, config]);
+        return encodeCoreLink({'Ok': config});
       case 'deviceSpaceSnapshot':
         return encodeCoreLink(<Object?>[
           0,
@@ -1345,12 +1339,10 @@ class _UsageStatisticsBridge extends OperitRuntimeBridge {
           },
         ]);
       case 'getAllModelSummaries':
-        return encodeCoreLink(<Object?>[0, <Object?>[]]);
+        return encodeCoreLink({'Ok': <Object?>[]});
       case 'getAllTokenStatsModels':
         if (failPricing) throw StateError('Unavailable pricing');
-        return encodeCoreLink(<Object?>[
-          0,
-          [
+        return encodeCoreLink({'Ok': [
             for (final provider in ['OpenAI', 'Anthropic'])
               <String, Object?>{
                 'configId': provider,
@@ -1365,8 +1357,7 @@ class _UsageStatisticsBridge extends OperitRuntimeBridge {
                 'outputPricePerMillion': provider == 'OpenAI' ? 8.0 : 15.0,
                 'pricePerRequest': null,
               },
-          ],
-        ]);
+          ]});
       default:
         throw StateError('Unexpected Core call: ${request.methodName}');
     }

@@ -863,9 +863,7 @@ void main() {
       expect((bridge.watches.last.args as Map)['windowId'], 'window-7');
       controller.setActive(false);
       bridge.frame.complete(
-        encodeCoreLink([
-          0,
-          {
+        encodeCoreLink({'Ok': {
             'sessionId': 'video-1',
             'codec': 'h264',
             'encoder': 'test-hardware',
@@ -874,8 +872,7 @@ void main() {
             'height': 720,
             'sourceWidth': 1920,
             'sourceHeight': 1080,
-          },
-        ]),
+          }}),
       );
       await tester.pump(const Duration(seconds: 2));
       expect(controller.presenter, isNull);
@@ -1157,19 +1154,16 @@ class _DeviceBridge extends OperitRuntimeBridge {
     calls.add(request);
     if (request.methodName == 'deviceSurfaceCapabilities') {
       return Future.value(
-        encodeCoreLink([
-          0,
-          {
+        encodeCoreLink({'Ok': {
             'maxFps': 3,
             'physicalKeyboard': false,
             'systemKeys': ['BACK'],
             'textMode': 'replace',
-          },
-        ]),
+          }}),
       );
     }
     if (request.methodName == 'closeDeviceVideo') {
-      return Future.value(encodeCoreLink([0, null]));
+      return Future.value(encodeCoreLink({'Ok': null}));
     }
     return frame.future;
   }

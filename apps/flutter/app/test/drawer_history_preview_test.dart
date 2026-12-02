@@ -1963,48 +1963,39 @@ class _DrawerBridge extends OperitRuntimeBridge {
           },
         ]);
       case 'getPreference':
-        return encodeCoreLink(<Object?>[
-          0,
-          _preferencesFor(args['fileName'] as String)[args['key']],
-        ]);
+        return encodeCoreLink({'Ok': _preferencesFor(args['fileName'] as String)[args['key']]});
       case 'setPreference':
         final fileName = args['fileName'] as String;
         _preferencesFor(fileName)[args['key'] as String] = args['value'];
         _emitPreferences(fileName);
-        return encodeCoreLink(<Object?>[0, null]);
+        return encodeCoreLink({'Ok': null});
       case 'setPreferences':
         final fileName = args['fileName'] as String;
         _preferencesFor(
           fileName,
         ).addAll((args['values'] as Map).cast<String, Object?>());
         _emitPreferences(fileName);
-        return encodeCoreLink(<Object?>[0, null]);
+        return encodeCoreLink({'Ok': null});
       case 'removePreference':
         final fileName = args['fileName'] as String;
         _preferencesFor(fileName).remove(args['key']);
         _emitPreferences(fileName);
-        return encodeCoreLink(<Object?>[0, null]);
+        return encodeCoreLink({'Ok': null});
       case 'removePreferences':
         final fileName = args['fileName'] as String;
         for (final key in (args['keys'] as List).cast<String>()) {
           _preferencesFor(fileName).remove(key);
         }
         _emitPreferences(fileName);
-        return encodeCoreLink(<Object?>[0, null]);
+        return encodeCoreLink({'Ok': null});
       case 'listWorkspaces':
-        return encodeCoreLink(<Object?>[
-          0,
-          _workspaces.map((workspace) => workspace.toJson()).toList(),
-        ]);
+        return encodeCoreLink({'Ok': _workspaces.map((workspace) => workspace.toJson()).toList()});
       case 'getToolPkgNavigationEntries' || 'getToolPkgUiRoutes':
-        return encodeCoreLink(<Object?>[0, <Object?>[]]);
+        return encodeCoreLink({'Ok': <Object?>[]});
       case 'createNewChat':
-        return encodeCoreLink(<Object?>[
-          0,
-          'created-chat-${_createdChatCount++}',
-        ]);
+        return encodeCoreLink({'Ok': 'created-chat-${_createdChatCount++}'});
       case 'createAndBindWorkspace':
-        return encodeCoreLink(<Object?>[0, 'created-workspace']);
+        return encodeCoreLink({'Ok': 'created-workspace'});
       case 'updateChatOrderAndGroup' ||
           'updateChatOrder' ||
           'updateChatGroups' ||
@@ -2015,14 +2006,14 @@ class _DrawerBridge extends OperitRuntimeBridge {
           'moveChatToWorkspace' ||
           'bindChatToWorkspace' ||
           'unbindChatFromWorkspace':
-        return encodeCoreLink(<Object?>[0, null]);
+        return encodeCoreLink({'Ok': null});
       case 'deleteWorkspace':
         if (!workspaceDeleteAllowed) {
           throw StateError('Workspace cleanup failed');
         }
-        return encodeCoreLink(<Object?>[0, null]);
+        return encodeCoreLink({'Ok': null});
       case 'deleteChatHistory':
-        return encodeCoreLink(<Object?>[0, deleteAllowed]);
+        return encodeCoreLink({'Ok': deleteAllowed});
     }
     throw StateError('Unexpected Core call: ${request.methodName}');
   }

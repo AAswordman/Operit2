@@ -520,7 +520,7 @@ class _LiveChatBridge extends OperitRuntimeBridge {
   Future<Uint8List> callBytes(CoreCallRequest request) {
     calls.add(request);
     if (request.methodName == 'switchChatLocal') {
-      return Future.value(encodeCoreLink([0, null]));
+      return Future.value(encodeCoreLink({'Ok': null}));
     }
     if (request.methodName == 'cancelMessage') cancelCalls += 1;
     throw StateError(

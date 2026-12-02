@@ -909,7 +909,7 @@ class _WorkspaceCatalogBridge extends OperitRuntimeBridge {
           'Unexpected workspace catalog method: ${request.methodName}',
         );
     }
-    return encodeCoreLink([0, value]);
+    return encodeCoreLink({'Ok': value});
   }
 
   /// Rejects push operations because an overview cannot upload plugin records.

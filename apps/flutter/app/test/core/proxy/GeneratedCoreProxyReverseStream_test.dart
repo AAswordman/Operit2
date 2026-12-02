@@ -312,14 +312,11 @@ class _DeviceSessionBridge extends _RecordingBridge {
   @override
   Future<Uint8List> callBytes(CoreCallRequest request) async {
     calls.add(request);
-    return encodeCoreLink([
-      0,
-      switch (request.methodName) {
+    return encodeCoreLink({'Ok': switch (request.methodName) {
         'listBrowserSessions' || 'listTerminalSessions' => <Object?>[],
         'closeBrowserSession' || 'closeTerminalPty' => null,
         _ => throw StateError('Unexpected call ${request.methodName}'),
-      },
-    ]);
+      }});
   }
 
   /// Emits raw terminal bytes and an empty browser event stream for the selected device.

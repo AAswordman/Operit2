@@ -115,6 +115,14 @@ fn recordCoreStreamAttachment(attachment: CoreStreamAttachment) {
     });
 }
 
+/// Re-adopts the sources retained by an immutable snapshot into the current dispatch owner.
+#[allow(non_snake_case)]
+pub fn retainCoreStreamAttachments(attachments: &[CoreStreamAttachment]) {
+    for attachment in attachments {
+        recordCoreStreamAttachment(attachment.clone());
+    }
+}
+
 /// Resolves a source for one decoded stream descriptor when a resolver is active.
 #[allow(non_snake_case)]
 fn resolveCoreStreamSource(descriptor: &CoreStreamDescriptor) -> Option<Arc<CoreStreamSource>> {

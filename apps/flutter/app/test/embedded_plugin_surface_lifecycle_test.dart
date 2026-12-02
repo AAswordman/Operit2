@@ -65,7 +65,7 @@ class SurfaceBridge extends catalog_test.CatalogBridge {
       default:
         return super.callBytes(request);
     }
-    return encodeCoreLink([0, result]);
+    return encodeCoreLink({'Ok': result});
   }
 
   /// Supplies the actual retained Compose watch protocol.

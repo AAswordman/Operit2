@@ -158,17 +158,13 @@ async fn blocked_call_and_slow_stream_leave_eight_streams_and_replies_live() {
                 let tag = i64::from_le_bytes(bytes[1..9].try_into().unwrap());
                 let value = operit_link::codec::withLinkBuffers(buffers.into(), || match kind {
                     0 => {
-                        let (status, value): (u8, CoreValue) =
-                            operit_link::decodeLink(&bytes[9..]).unwrap();
-                        assert_eq!(status, 0);
-                        value
+                        BridgeCodec::decode_snapshot::<Result<CoreValue, CoreLinkError>>(operit_link::decodeLink(&bytes[9..]).unwrap()).unwrap()
                     }
                     1 => {
-                        let (_, (_, _, _, _, value)): (
-                            String,
-                            (Option<String>, String, String, String, CoreValue),
-                        ) = operit_link::decodeLink(&bytes[9..]).unwrap();
-                        value
+                        let (_, buffer): (String, operit_link::CoreBuffer) = operit_link::decodeLink(&bytes[9..]).unwrap();
+                        let result: Result<operit_link::CoreLinkWatchResponse, CoreLinkError> = BridgeCodec::decode_snapshot(buffer);
+                        let operit_link::CoreLinkWatchResponse::Event(event) = result.unwrap() else { panic!("Event required"); };
+                        event.value
                     }
                     3 => CoreValue::Null,
                     _ => panic!("Unexpected delivery kind={kind} tag={tag}"),

@@ -1819,7 +1819,7 @@ class _CatalogBridge extends OperitRuntimeBridge {
 
   @override
   Future<Uint8List> callBytes(CoreCallRequest request) async =>
-      encodeCoreLink(<Object?>[0, await call(request)]);
+      encodeCoreLink({'Ok': await call(request)});
 
   @override
   Future<Object?> call(CoreCallRequest request) async {

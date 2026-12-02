@@ -245,14 +245,11 @@ class _LoggedOutBridge extends OperitRuntimeBridge {
   /// Returns encoded GitHub account data for the profile panel.
   @override
   Future<Uint8List> callBytes(CoreCallRequest request) async =>
-      encodeCoreLink(<Object?>[
-        0,
-        switch (request.methodName) {
+      encodeCoreLink({'Ok': switch (request.methodName) {
           'isLoggedIn' => false,
           'getCurrentUserInfo' => null,
           _ => throw StateError('Unexpected Core call: ${request.methodName}'),
-        },
-      ]);
+        }});
 
   /// Rejects operations outside the profile panel fixture.
   @override

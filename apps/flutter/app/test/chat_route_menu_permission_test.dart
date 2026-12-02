@@ -464,7 +464,7 @@ class _MenuBridge extends OperitRuntimeBridge {
           'Unexpected local API: ${request.target}.${request.methodName}',
         );
     }
-    return encodeCoreLink(<Object?>[0, value]);
+    return encodeCoreLink({'Ok': value});
   }
 
   /// Rejects push operations outside the generic menu and permission test scope.

@@ -1117,12 +1117,12 @@ fn render_call_body(
 
 /// Renders a typed runtime value as a native CoreValue result.
 fn render_core_value_result(value_type: &str, value: &str) -> String {
-    if value_type == "Vec<u8>" {
-        format!("Ok(operit_link::CoreValue::Bytes(({value}).into()))")
-    } else if value_type == "serde_json::Value" {
-        format!("operit_rslink_runtime::into_core_json_value({value})")
+    if value_type == "operit_link::CoreValue" || value_type == "CoreValue" {
+        format!("Ok({value})")
+    } else if value_type == "Vec<u8>" {
+        format!("operit_rslink_runtime::to_core_reply_value(operit_link::CoreBuffer(({value}).into()))")
     } else {
-        format!("operit_rslink_runtime::to_core_value({value})")
+        format!("operit_rslink_runtime::to_core_reply_value({value})")
     }
 }
 
@@ -1168,11 +1168,11 @@ fn render_watch_snapshot_arm(method: &SourceMethod, async_dispatch: bool) -> Str
             method.name, call_args, method_await
         ),
         WatchStreamProtocol::JsonState { fallible: true } => format!(
-            "object.{}({}){}.map_err(|error| operit_link::CoreLinkError::internal(error.to_string()))?.value()",
+            "operit_rslink_runtime::core_state_snapshot(&object.{}({}){}.map_err(|error| operit_link::CoreLinkError::internal(error.to_string()))?)",
             method.name, call_args, method_await
         ),
         WatchStreamProtocol::JsonState { fallible: false } => {
-            format!("object.{}({}){}.value()", method.name, call_args, method_await)
+            format!("operit_rslink_runtime::core_state_snapshot(&object.{}({}){})", method.name, call_args, method_await)
         }
         WatchStreamProtocol::JsonStream => return String::new(),
         WatchStreamProtocol::StringStream => return String::new(),
@@ -1181,10 +1181,9 @@ fn render_watch_snapshot_arm(method: &SourceMethod, async_dispatch: bool) -> Str
         "        {:?} => {{\n{}            {}\n        }}\n",
         method.name,
         args,
-        render_core_value_result(
-            watch.snapshot_type.as_deref().expect("watch snapshot type"),
-            &value_expr,
-        )
+        if matches!(watch.stream, WatchStreamProtocol::JsonState { .. }) { value_expr } else {
+            render_core_value_result(watch.snapshot_type.as_deref().expect("watch snapshot type"), &value_expr)
+        }
     )
     .prepend_with(render_cfg_attrs(method))
 }
@@ -1419,8 +1418,8 @@ mod owned_json_response_tests {
     #[test]
     fn json_response_moves_owned_value_for_direct_and_async_dispatch() {
         assert_eq!(super::render_core_value_result("serde_json::Value", "pending.await?"),
-            "operit_rslink_runtime::into_core_json_value(pending.await?)");
+            "operit_rslink_runtime::to_core_reply_value(pending.await?)");
         assert_eq!(super::render_core_value_result("String", "value"),
-            "operit_rslink_runtime::to_core_value(value)");
+            "operit_rslink_runtime::to_core_reply_value(value)");
     }
 }

@@ -586,15 +586,12 @@ class _VfsFileBridge extends OperitRuntimeBridge {
   @override
   Future<Uint8List> callBytes(CoreCallRequest request) async {
     calls.add(request);
-    return encodeCoreLink([
-      0,
-      {
+    return encodeCoreLink({'Ok': {
         'toolName': 'read_file_binary',
         'success': success,
         'result': result,
         'error': error,
-      },
-    ]);
+      }});
   }
 
   @override

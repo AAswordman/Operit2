@@ -64,7 +64,7 @@ class UploadBridge extends OperitRuntimeBridge {
       default:
         throw StateError('Unexpected ${request.methodName}');
     }
-    return encodeCoreLink([0, result]);
+    return encodeCoreLink({'Ok': result});
   }
 
   Map<String, Object?> metadata(String name, int size) => {

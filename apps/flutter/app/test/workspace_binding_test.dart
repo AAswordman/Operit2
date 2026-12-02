@@ -378,16 +378,9 @@ class _BindingBridge extends OperitRuntimeBridge {
       throw StateError('Unexpected runtime call: ${request.methodName}');
     }
     if (failFirst && calls.length == 1) {
-      return encodeCoreLink([
-        1,
-        'COMMAND_ERROR',
-        'duplicate workspace folder name: project',
-        null,
-        null,
-        null,
-      ]);
+      return encodeCoreLink({'Err': {'code': 'COMMAND_ERROR', 'message': 'duplicate workspace folder name: project', 'details': null, 'location': null, 'backtrace': null}});
     }
-    return encodeCoreLink([0, null]);
+    return encodeCoreLink({'Ok': null});
   }
 
   @override

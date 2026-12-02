@@ -17,6 +17,8 @@ pub mod GatewayControlClient;
 pub mod GatewayLinkTransport;
 #[cfg(feature = "gateway-client")]
 pub mod GatewayLinkClient;
+#[cfg(feature = "gateway-client")]
+mod SharedMemoryHost;
 
 #[cfg(all(
     feature = "serial",

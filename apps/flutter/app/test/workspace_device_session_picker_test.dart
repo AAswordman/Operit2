@@ -105,9 +105,7 @@ class _SessionBridge extends Fake implements OperitRuntimeBridge {
   @override
   Future<Uint8List> callBytes(CoreCallRequest request) async {
     if (request.methodName == 'deviceSpaceTopology') {
-      return encodeCoreLink([
-        0,
-        {
+      return encodeCoreLink({'Ok': {
           'currentDeviceId': 'local',
           'connections': <Object?>[],
           'devices': [
@@ -127,8 +125,7 @@ class _SessionBridge extends Fake implements OperitRuntimeBridge {
                 'currentIdentity': null,
               },
           ],
-        },
-      ]);
+        }});
     }
     final node = (request.args as Map)['targetNodeId'] as String;
     queries.add((request.methodName, node));
@@ -156,9 +153,6 @@ class _SessionBridge extends Fake implements OperitRuntimeBridge {
       },
       _ => throw StateError('Unexpected picker query ${request.methodName}'),
     };
-    return encodeCoreLink([
-      0,
-      [session],
-    ]);
+    return encodeCoreLink({'Ok': [session]});
   }
 }

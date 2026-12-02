@@ -10,7 +10,7 @@ void main() {
   test(
     'guidance uses the dedicated active-turn route without cancellation',
     () async {
-      final bridge = _GuidanceBridge(encodeCoreLink(<Object?>[0, null]));
+      final bridge = _GuidanceBridge(encodeCoreLink({'Ok': null}));
 
       await ChatViewModel(
         bridge: bridge,
@@ -32,14 +32,7 @@ void main() {
     'guidance propagates a closed-turn error without another send',
     () async {
       final bridge = _GuidanceBridge(
-        encodeCoreLink(<Object?>[
-          1,
-          'TURN_CLOSED',
-          'The current chat turn is no longer accepting guidance',
-          null,
-          null,
-          null,
-        ]),
+        encodeCoreLink({'Err': {'code': 'TURN_CLOSED', 'message': 'The current chat turn is no longer accepting guidance', 'details': null, 'location': null, 'backtrace': null}}),
       );
 
       await expectLater(

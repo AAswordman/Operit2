@@ -29,10 +29,10 @@ class QrBridge extends DeviceBridge {
     if (request.methodName == 'peerConnectionCode') {
       calls.add(request.methodName);
       if (failCode) throw StateError('Listener unavailable');
-      return encodeCoreLink([0, code]);
+      return encodeCoreLink({'Ok': code});
     }
     if (request.methodName == 'relayServer') {
-      return encodeCoreLink([0, 'wss://relay.example.com']);
+      return encodeCoreLink({'Ok': 'wss://relay.example.com'});
     }
     if (request.methodName == 'inspectPeerConnectionCode') {
       calls.add(request.methodName);
@@ -40,43 +40,34 @@ class QrBridge extends DeviceBridge {
       if ((request.args as Map)['code'] != code) {
         throw StateError('INVALID_CONNECTION_CODE');
       }
-      return encodeCoreLink([
-        0,
-        {
+      return encodeCoreLink({'Ok': {
           'version': version,
           'nodeId': 'core-target',
           'displayName': 'Mac',
           'addresses': ['http://192.168.1.5:37195'],
-        },
-      ]);
+        }});
     }
     if (request.methodName == 'startPairingFromCode') {
       calls.add(request.methodName);
       pairingArgs = Map<String, Object?>.from(request.args as Map);
       if (pairingResponse != null) return pairingResponse!.future;
       if (pairingFailure != null) throw StateError(pairingFailure!);
-      return encodeCoreLink([
-        0,
-        {
+      return encodeCoreLink({'Ok': {
           'nodeId': 'core-target',
           'displayName': 'Mac',
           'inbound': false,
           'outbound': true,
-        },
-      ]);
+        }});
     }
     if (request.methodName == 'finishPairing') {
       calls.add(request.methodName);
       finishArgs = Map<String, Object?>.from(request.args as Map);
-      return encodeCoreLink([
-        0,
-        {
+      return encodeCoreLink({'Ok': {
           'nodeId': 'core-target',
           'displayName': 'Mac',
           'inbound': false,
           'outbound': true,
-        },
-      ]);
+        }});
     }
     return super.callBytes(request);
   }
@@ -439,7 +430,7 @@ void main() {
       expect(find.text('完成连接'), findsNothing);
       expect(find.byType(TextField), findsNothing);
       expect(bridge.calls, contains('requestDeviceSpaceJoin'));
-      discovery.complete(encodeCoreLink([0, <Object?>[]]));
+      discovery.complete(encodeCoreLink({'Ok': <Object?>[]}));
       await tester.pumpAndSettle();
       await close(tester, bridge);
     },
@@ -466,11 +457,7 @@ void main() {
       final bridge = QrBridge()
         ..pairingResponse = (Completer<Uint8List>()
           ..complete(
-            encodeCoreLink([
-              1,
-              'PAIRING_TIMEOUT',
-              'No address in the connection code could be paired',
-              [
+            encodeCoreLink({'Err': {'code': 'PAIRING_TIMEOUT', 'message': 'No address in the connection code could be paired', 'details': [
                 [
                   'http://192.168.1.5:37195',
                   {
@@ -478,10 +465,7 @@ void main() {
                     'message': 'Peer connection timed out',
                   },
                 ],
-              ],
-              null,
-              null,
-            ]),
+              ], 'location': null, 'backtrace': null}}),
           ));
       await mountDevicePicker(tester, bridge);
       final context = tester.element(find.byType(DeviceSpaceDiscoveryPanel));
@@ -505,7 +489,7 @@ void main() {
         ..pairingFailure = 'QR endpoint unavailable';
       await mountDevicePicker(tester, bridge);
       expect(find.textContaining('QR endpoint unavailable'), findsOneWidget);
-      discovery.complete(encodeCoreLink([0, <Object?>[]]));
+      discovery.complete(encodeCoreLink({'Ok': <Object?>[]}));
       await tester.pumpAndSettle();
       expect(find.textContaining('QR endpoint unavailable'), findsOneWidget);
       await close(tester, bridge);

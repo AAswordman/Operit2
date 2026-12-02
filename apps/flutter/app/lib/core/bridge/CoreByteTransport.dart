@@ -2,7 +2,7 @@
 import 'dart:typed_data';
 import '../link/CoreLinkCodec.dart';
 
-/// Defines the operation numbers carried by the ABI v4 Core transport.
+/// Defines the operation numbers carried by the ABI v6 Core transport.
 enum CoreTransportOperation {
   call,
   pushOpen,

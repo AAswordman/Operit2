@@ -28,14 +28,118 @@ enum PushOperation {
     Close,
 }
 
+/// Identifies response routing and watch lifecycle without decoding its value.
+#[derive(Debug, PartialEq)]
+pub enum CoreLinkFrameKind {
+    Call,
+    WatchSnapshot,
+    WatchOpened,
+    WatchEvent(CoreEventKind),
+    WatchClosed,
+    WatchError,
+    Push,
+}
+
+/// Owns the exact standard MessagePack response emitted by the source Core.
+#[derive(Debug)]
+pub struct CoreLinkResponseFrame {
+    pub request_id: String,
+    pub kind: CoreLinkFrameKind,
+    pub snapshot: crate::CoreLinkSnapshot,
+    pub buffers: std::sync::Arc<[CoreBytes]>,
+}
+
+impl CoreLinkResponseFrame {
+    /// Binds routing and immutable attachments to the same frame lifetime.
+    pub fn with_buffers(
+        bytes: CoreBytes,
+        buffers: std::sync::Arc<[CoreBytes]>,
+    ) -> Result<Self, CoreLinkCodecError> {
+        let mut frame = crate::codec::withLinkBuffers(buffers.clone(), || Self::new(bytes))?;
+        frame.buffers = buffers;
+        Ok(frame)
+    }
+
+    /// Materializes standard Rust responses with their retained attachment context.
+    pub fn decode(self) -> Result<CoreLinkResponse, CoreLinkCodecError> {
+        crate::codec::withLinkBuffers(self.buffers, || {
+            decodeLinkResponseOwned(self.snapshot.bytes)
+        })
+    }
+
+    /// Reads routing fields through the producer's index without scanning business data.
+    pub fn new(bytes: CoreBytes) -> Result<Self, CoreLinkCodecError> {
+        let snapshot = crate::CoreLinkSnapshot::new(bytes)?;
+        let field = |node, name| {
+            snapshot
+                .field(node, name)?
+                .ok_or_else(|| CoreLinkCodecError::Decode(format!("Missing Link {name}")))
+        };
+        let tag: String = decodeLink(&snapshot.value(field(0, "type")?)?)?;
+        let body = field(0, "body")?;
+        let id_name = if tag == "Push" { "pushId" } else { "requestId" };
+        let request_id = decodeLink(&snapshot.value(field(body, id_name)?)?)?;
+        let result_node = field(body, "result")?;
+        if result_node != snapshot.root()? {
+            return Err(CoreLinkCodecError::Decode(
+                "Link snapshot root mismatch".into(),
+            ));
+        }
+        let kind = match tag.as_str() {
+            "Call" => CoreLinkFrameKind::Call,
+            "Push" => CoreLinkFrameKind::Push,
+            "Watch" => match snapshot.field(result_node, "Ok")? {
+                Some(success) => {
+                    match decodeLink::<String>(&snapshot.value(field(success, "type")?)?)?.as_str()
+                    {
+                        "Snapshot" => CoreLinkFrameKind::WatchSnapshot,
+                        "Opened" => CoreLinkFrameKind::WatchOpened,
+                        "Closed" => CoreLinkFrameKind::WatchClosed,
+                        "Event" => CoreLinkFrameKind::WatchEvent(decodeLink(
+                            &snapshot.value(field(field(success, "body")?, "kind")?)?,
+                        )?),
+                        _ => {
+                            return Err(CoreLinkCodecError::Decode(
+                                "Unknown Link watch response".into(),
+                            ))
+                        }
+                    }
+                }
+                None => {
+                    let _: CoreLinkError =
+                        decodeLink(&snapshot.value(field(result_node, "Err")?)?)?;
+                    CoreLinkFrameKind::WatchError
+                }
+            },
+            _ => {
+                return Err(CoreLinkCodecError::Decode(
+                    "Unknown Link response family".into(),
+                ))
+            }
+        };
+        Ok(Self {
+            request_id,
+            kind,
+            snapshot,
+            buffers: std::sync::Arc::from([]),
+        })
+    }
+}
+
+/// Selects one required field without materializing the containing value.
+fn requiredField<'a>(
+    bytes: &'a [u8],
+    name: &str,
+    index: usize,
+) -> Result<&'a [u8], CoreLinkCodecError> {
+    linkStructField(bytes, name, index)?
+        .ok_or_else(|| CoreLinkCodecError::Decode(format!("Missing Link {name}")))
+}
+
 /// Selects the same named or positional fields used by Serde's tagged enums.
 fn envelope<T: DeserializeOwned>(bytes: &[u8]) -> Result<(T, &[u8]), CoreLinkCodecError> {
-    let required = |name, index| {
-        linkStructField(bytes, name, index)?
-            .ok_or_else(|| CoreLinkCodecError::Decode(format!("Missing Link {name}")))
-    };
-    let tag = decodeLink(required("type", 0)?)?;
-    let body = required("body", 1)?;
+    let tag = decodeLink(requiredField(bytes, "type", 0)?)?;
+    let body = requiredField(bytes, "body", 1)?;
     // Named enums allow unknown fields. Positional enums have exactly two slots.
     if matches!(bytes.first(), Some(0x90..=0x9f | 0xdc | 0xdd))
         && linkStructField(bytes, "", 2)?.is_some()
@@ -135,6 +239,11 @@ pub fn decodeLinkRequestOwned(bytes: CoreBytes) -> Result<CoreLinkRequest, CoreL
 
 /// Retains binary response fields as slices of the authenticated frame.
 pub fn decodeLinkResponseOwned(bytes: CoreBytes) -> Result<CoreLinkResponse, CoreLinkCodecError> {
+    let bytes = if crate::CoreLinkSnapshot::is_snapshot(&bytes) {
+        crate::CoreLinkSnapshot::new(bytes)?.payload()?
+    } else {
+        bytes
+    };
     decodeOwnedWith(bytes, decodeLinkResponse)
 }
 
@@ -143,6 +252,82 @@ mod tests {
     use super::*;
     use crate::encodeLink;
     use serde_json::json;
+
+    /// Relays the exact allocation while matching standard Watch lifecycle variants.
+    #[test]
+    fn response_frames_preserve_source_bytes_and_lifecycle() {
+        let event = CoreEvent {
+            requestId: Some(CoreRequestId("relay".into())),
+            target: "test".into(),
+            propertyName: "items".into(),
+            kind: CoreEventKind::Completed,
+            value: toCoreValue(vec![json!({"text":"unchanged","id":7}); 1000]).unwrap(),
+        };
+        for (response, kind) in [
+            (
+                CoreLinkResponse::Call(CoreCallResponse::ok(
+                    CoreRequestId("relay".into()),
+                    event.value.clone(),
+                )),
+                CoreLinkFrameKind::Call,
+            ),
+            (
+                CoreLinkResponse::Watch {
+                    requestId: CoreRequestId("relay".into()),
+                    result: Ok(CoreLinkWatchResponse::Opened),
+                },
+                CoreLinkFrameKind::WatchOpened,
+            ),
+            (
+                CoreLinkResponse::Watch {
+                    requestId: CoreRequestId("relay".into()),
+                    result: Ok(CoreLinkWatchResponse::Snapshot(event.clone())),
+                },
+                CoreLinkFrameKind::WatchSnapshot,
+            ),
+            (
+                CoreLinkResponse::Watch {
+                    requestId: CoreRequestId("relay".into()),
+                    result: Ok(CoreLinkWatchResponse::Event(event.clone())),
+                },
+                CoreLinkFrameKind::WatchEvent(CoreEventKind::Completed),
+            ),
+            (
+                CoreLinkResponse::Watch {
+                    requestId: CoreRequestId("relay".into()),
+                    result: Ok(CoreLinkWatchResponse::Closed),
+                },
+                CoreLinkFrameKind::WatchClosed,
+            ),
+            (
+                CoreLinkResponse::Watch {
+                    requestId: CoreRequestId("relay".into()),
+                    result: Err(CoreLinkError::new("TEST", "source error")),
+                },
+                CoreLinkFrameKind::WatchError,
+            ),
+        ] {
+            let bytes =
+                crate::snapshot::encodeIndexedLinkAt(&response, &["body", "result"]).unwrap();
+            let frame = CoreLinkResponseFrame::new(bytes.clone()).unwrap();
+            assert_eq!(frame.kind, kind);
+            assert_eq!(frame.request_id, "relay");
+            assert_eq!(frame.snapshot.bytes.as_ptr(), bytes.as_ptr());
+            assert!(
+                (bytes.as_ptr() as usize..bytes.as_ptr() as usize + bytes.len()).contains(
+                    &(frame
+                        .snapshot
+                        .value(frame.snapshot.root().unwrap())
+                        .unwrap()
+                        .as_ptr() as usize)
+                )
+            );
+            assert_eq!(frame.decode().unwrap(), response);
+            for end in 0..bytes.len().min(100) {
+                assert!(CoreLinkResponseFrame::new(bytes.slice(..end)).is_err());
+            }
+        }
+    }
 
     /// Named, reordered and positional envelopes keep the existing Serde schema.
     #[test]

@@ -10,6 +10,7 @@ struct State {
     closed_watches: AtomicUsize,
     push_values: Mutex<Vec<CoreValue>>,
     closed_pushes: AtomicUsize,
+    snapshot: Mutex<Option<CoreValue>>,
 }
 
 #[derive(Clone)]
@@ -30,6 +31,9 @@ fn event(request: &CoreWatchRequest, index: u8) -> CoreEvent {
 impl CoreLinkClient for Echo {
     /// Returns data or the original service error without a gateway envelope.
     async fn call(&mut self, request: CoreCallRequest) -> CoreCallResponse {
+        if request.methodName == "frozen" {
+            return CoreCallResponse::ok(request.requestId, self.0.snapshot.lock().unwrap().as_ref().unwrap().clone());
+        }
         if request.methodName == "error" {
             return CoreCallResponse::err(
                 request.requestId,
@@ -109,6 +113,41 @@ fn client() -> (GatewayCoreLinkClient, Arc<State>) {
         GatewayCoreLinkClient::with_connector("unused".into(), connect),
         state,
     )
+}
+
+/// Encoded and typed consumers share correlation, errors, watch ordering and cancellation.
+#[tokio::test]
+async fn relay_outputs_preserve_standard_frames_and_watch_ownership() {
+    tokio::task::LocalSet::new().run_until(async {
+        let (client, state) = client();
+        let output = client.callOutput(CoreCallRequest::new("raw", "echo", "echo", CoreValue::Bytes(vec![7; 65536].into()))).await.unwrap();
+        let CoreLinkOutput::Frame(frame) = output else { panic!("encoded frame required"); };
+        assert_eq!(frame.request_id, "raw");
+        let CoreLinkResponse::Call(response) = frame.decode().unwrap() else { panic!("call required"); };
+        assert_eq!(response.result.unwrap(), CoreValue::Bytes(vec![7; 65536].into()));
+        let output = client.callOutput(CoreCallRequest::new("error", "echo", "error", CoreValue::Null)).await.unwrap();
+        let CoreLinkOutput::Frame(frame) = output else { panic!("encoded frame required"); };
+        let CoreLinkResponse::Call(response) = frame.decode().unwrap() else { panic!("call required"); };
+        assert_eq!(response.result.unwrap_err().code, "SERVICE");
+        let request = CoreWatchRequest::new("watch", "echo", "items", CoreValue::Null);
+        let CoreLinkOutput::Frame(frame) = client.watchSnapshotOutput(request.clone()).await.unwrap() else { panic!("encoded snapshot required"); };
+        assert_eq!(frame.kind, CoreLinkFrameKind::WatchSnapshot);
+        let mut stream = client.watchOutput(request).await.unwrap();
+        for index in 0..100 {
+            let output = stream.recv().await.unwrap().unwrap();
+            assert!(matches!(output, CoreLinkOutput::Frame(_)));
+            assert_eq!(output.into_event().unwrap().value, CoreValue::Bytes(vec![index; 65536].into()));
+        }
+        assert!(stream.recv().await.is_none());
+        drop(stream);
+        let mut stream = client.watchOutput(CoreWatchRequest::new("cancel", "echo", "items", CoreValue::Null)).await.unwrap();
+        stream.recv().await.unwrap().unwrap();
+        drop(stream);
+        tokio::time::timeout(std::time::Duration::from_secs(2), async {
+            while state.closed_watches.load(Ordering::Relaxed) != 2 { tokio::task::yield_now().await; }
+        }).await.unwrap();
+        assert!(client.watchOutput(CoreWatchRequest::new("bad", "echo", "error", CoreValue::Null)).await.is_err());
+    }).await;
 }
 
 /// Checks connection reuse, binary integrity, service failure isolation and concurrent pressure.
@@ -269,4 +308,32 @@ async fn cancelled_calls_cannot_consume_a_later_response() {
             assert_eq!(state.connections.load(Ordering::Relaxed), 1);
         })
         .await;
+}
+
+/// Publication belongs to the immutable value and survives unrelated traffic and client replacement.
+#[tokio::test]
+async fn frozen_publication_follows_value_ownership_and_revision() {
+    tokio::task::LocalSet::new().run_until(async {
+        let (first_client, state) = client();
+        *state.snapshot.lock().unwrap() = Some(operit_link::codec::freezeLink(vec!["old"; 10_000]).unwrap());
+        let first = first_client.callOutput(CoreCallRequest::new("first", "echo", "frozen", CoreValue::Null)).await.unwrap();
+        let CoreLinkOutput::Frame(first) = first else { panic!("frame expected") };
+        let retained = first.buffers[0].clone();
+        let old_bytes = retained.to_vec();
+        for index in 0..40 {
+            let _ = first_client.callOutput(CoreCallRequest::new(format!("other-{index}"), "echo", "echo", CoreValue::Bytes(vec![index as u8; 4096].into()))).await.unwrap();
+        }
+        let second_client = GatewayCoreLinkClient::with_connector(first_client.socket_path.clone(), first_client.connect.clone());
+        drop(first_client);
+        let second = second_client.callOutput(CoreCallRequest::new("second", "echo", "frozen", CoreValue::Null)).await.unwrap();
+        let CoreLinkOutput::Frame(second) = second else { panic!("frame expected") };
+        assert_eq!(retained.as_ptr(), second.buffers[0].as_ptr());
+        *state.snapshot.lock().unwrap() = Some(operit_link::codec::freezeLink(vec!["new"; 10_000]).unwrap());
+        let changed = second_client.callOutput(CoreCallRequest::new("changed", "echo", "frozen", CoreValue::Null)).await.unwrap();
+        let CoreLinkOutput::Frame(changed) = changed else { panic!("frame expected") };
+        assert_ne!(retained.as_ptr(), changed.buffers[0].as_ptr());
+        assert_eq!(retained.as_ref(), old_bytes.as_slice());
+        let CoreLinkResponse::Call(response) = changed.decode().unwrap() else { panic!("call expected") };
+        assert_eq!(operit_link::fromCoreValue::<Vec<String>>(response.result.unwrap()).unwrap()[9999], "new");
+    }).await;
 }

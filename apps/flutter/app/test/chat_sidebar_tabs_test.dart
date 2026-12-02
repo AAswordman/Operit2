@@ -2457,7 +2457,7 @@ class _SidebarRegistryBridge extends OperitRuntimeBridge {
       default:
         throw StateError('Unexpected sidebar call: ${request.methodName}');
     }
-    return encodeCoreLink([0, value]);
+    return encodeCoreLink({'Ok': value});
   }
 
   /// Provides authoritative history snapshots and serialized real Compose action events.
@@ -2703,7 +2703,7 @@ class _PreparationBridge extends OperitRuntimeBridge {
       default:
         throw StateError('Preloading must not perform ${request.methodName}');
     }
-    return encodeCoreLink([0, result]);
+    return encodeCoreLink({'Ok': result});
   }
 
   @override

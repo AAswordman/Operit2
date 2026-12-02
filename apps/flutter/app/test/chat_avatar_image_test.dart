@@ -162,9 +162,7 @@ class _AvatarFileBridge extends OperitRuntimeBridge {
     expect((parameters.single as Map)['name'], 'path');
     final path = (parameters.single as Map)['value'] as String;
     paths.add(path);
-    return encodeCoreLink([
-      0,
-      {
+    return encodeCoreLink({'Ok': {
         'toolName': 'read_file_binary',
         'success': true,
         'result': {
@@ -174,8 +172,7 @@ class _AvatarFileBridge extends OperitRuntimeBridge {
           'size': bytes.length,
         },
         'error': null,
-      },
-    ]);
+      }});
   }
 
   /// Rejects stream writes because image reads use ordinary Core calls.

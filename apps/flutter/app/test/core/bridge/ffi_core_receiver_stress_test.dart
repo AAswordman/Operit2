@@ -368,6 +368,19 @@ void main() {
           Uint8List.fromList(List.generate(8192, (index) => index % 251)),
         );
         final slice = sliceCoreLinkBytes(source, 7, 2055);
+        final snapshot = await proxy.watchSnapshot(
+          CoreWatchRequest(
+            requestId: 'snapshot-$round',
+            target: 'receiver-fixture',
+            propertyName: 'items',
+            args: [round, source, slice],
+          ),
+        );
+        expect(snapshot.value, [round, source, slice]);
+        expect(
+          coreLinkSharedSpan((snapshot.value as List)[1] as Uint8List),
+          isNotNull,
+        );
         await Future.wait([
           _memoryPressure(),
           ...List.generate(128, (index) async {

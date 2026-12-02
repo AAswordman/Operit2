@@ -204,7 +204,7 @@ class _SettingsBridge extends OperitRuntimeBridge {
       'getToolPkgPreHookTimeoutSeconds' => 30,
       _ => throw StateError('Unexpected Core call: ${request.methodName}'),
     };
-    return encodeCoreLink([0, value]);
+    return encodeCoreLink({'Ok': value});
   }
 
   @override

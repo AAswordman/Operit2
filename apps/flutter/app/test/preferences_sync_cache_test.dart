@@ -718,19 +718,16 @@ class _PreferenceBridge extends OperitRuntimeBridge {
     switch (request.methodName) {
       case 'applicationZoomPath':
         expect(request.target, 'core/repository.runtimeStorageRepository');
-        return encodeCoreLink(<Object?>[
-          0,
-          'runtime/client/application_zoom.local',
-        ]);
+        return encodeCoreLink({'Ok': 'runtime/client/application_zoom.local'});
       case 'readText':
         expect(request.target, 'core/repository.runtimeStorageRepository');
         expect(args['path'], 'runtime/client/application_zoom.local');
-        return encodeCoreLink(<Object?>[0, localZoom]);
+        return encodeCoreLink({'Ok': localZoom});
       case 'writeText':
         expect(request.target, 'core/repository.runtimeStorageRepository');
         expect(args['path'], 'runtime/client/application_zoom.local');
         localZoom = args['content'] as String;
-        return encodeCoreLink(<Object?>[0, null]);
+        return encodeCoreLink({'Ok': null});
       case 'getPreferences':
         final values = _values[args['fileName']]!;
         final selected = <String, Object?>{
@@ -740,7 +737,7 @@ class _PreferenceBridge extends OperitRuntimeBridge {
         final wait = nextPreferenceRead;
         nextPreferenceRead = null;
         await wait;
-        return encodeCoreLink(<Object?>[0, selected]);
+        return encodeCoreLink({'Ok': selected});
       case 'patchAppearance':
         preferenceWrites++;
         for (final key in (args['removeKeys'] as List).cast<String>()) {
@@ -749,19 +746,19 @@ class _PreferenceBridge extends OperitRuntimeBridge {
         _values[_userFile]!.addAll(
           (args['values'] as Map).cast<String, Object?>(),
         );
-        return encodeCoreLink(<Object?>[0, null]);
+        return encodeCoreLink({'Ok': null});
       case 'removePreferences':
         preferenceRemovals++;
         for (final key in (args['keys'] as List).cast<String>()) {
           _values[args['fileName']]!.remove(key);
         }
-        return encodeCoreLink(<Object?>[0, null]);
+        return encodeCoreLink({'Ok': null});
       case 'setPreferences':
         preferenceWrites++;
         _values[args['fileName']]!.addAll(
           (args['values'] as Map).cast<String, Object?>(),
         );
-        return encodeCoreLink(<Object?>[0, null]);
+        return encodeCoreLink({'Ok': null});
       default:
         throw StateError(
           'Unexpected Core call: ${request.target}.${request.methodName}',

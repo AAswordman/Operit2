@@ -42,31 +42,31 @@ class TestBridge extends OperitRuntimeBridge {
     calls.add(request.methodName);
     switch (request.methodName) {
       case 'relayServer':
-        return encodeCoreLink([0, relayAddress]);
+        return encodeCoreLink({'Ok': relayAddress});
       case 'relayDiscoveryToken':
-        return encodeCoreLink([0, discoveryToken]);
+        return encodeCoreLink({'Ok': discoveryToken});
       case 'configureRelay':
         final args = Map<String, Object?>.from(request.args as Map);
         relayWrites.add(args);
         relayAddress = args['server'] as String;
         discoveryToken = args['discoveryToken'] as String;
-        return encodeCoreLink([0, null]);
+        return encodeCoreLink({'Ok': null});
       case 'listenerCapabilities':
         if (failCapabilities) {
           throw StateError('Cannot read listener capabilities');
         }
-        return encodeCoreLink([0, capabilities]);
+        return encodeCoreLink({'Ok': capabilities});
       case 'localHostConfig':
         await loadGate?.future;
         if (failLoad) throw StateError('Cannot read listener configuration');
-        return encodeCoreLink([0, config]);
+        return encodeCoreLink({'Ok': config});
       case 'saveLocalHostConfig':
         if (failSave) throw StateError('Cannot save listener configuration');
         config = Map<String, Object?>.from(
           (request.args as Map)['config'] as Map,
         );
         writes.add(Map<String, Object?>.from(config!));
-        return encodeCoreLink([0, null]);
+        return encodeCoreLink({'Ok': null});
       case 'startListening':
         startedTransports.add(
           List<Object?>.from((request.args as Map)['transports'] as List),
@@ -81,7 +81,7 @@ class TestBridge extends OperitRuntimeBridge {
       default:
         throw StateError(request.methodName);
     }
-    return encodeCoreLink([0, null]);
+    return encodeCoreLink({'Ok': null});
   }
 
   /// Rejects push streams that these settings never open.

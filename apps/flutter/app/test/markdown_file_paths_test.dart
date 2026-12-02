@@ -164,9 +164,7 @@ class _ScopedImageBridge extends OperitRuntimeBridge {
     if (missingLocal && path.startsWith('/')) {
       throw StateError('not synchronized');
     }
-    return encodeCoreLink([
-      0,
-      {
+    return encodeCoreLink({'Ok': {
         'toolName': 'read_file_binary',
         'success': true,
         'error': null,
@@ -176,8 +174,7 @@ class _ScopedImageBridge extends OperitRuntimeBridge {
           'contentBase64': base64Encode(bytes),
           'size': bytes.length,
         },
-      },
-    ]);
+      }});
   }
 
   @override

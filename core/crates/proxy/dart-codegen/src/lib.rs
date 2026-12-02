@@ -647,11 +647,26 @@ fn render_dart_struct(
         output.push_str(&format!("  const {class_name}({{\n"));
         for field in fields {
             output.push_str(&format!(
-                "    required this.{},\n",
+                "    required {} {},\n",
+                dart_type(&field.ty, serializable_types),
                 dart_identifier(&field.name)
             ));
         }
-        output.push_str("  });\n\n");
+        output.push_str("  }) : _linkView = null");
+        for field in fields {
+            let name = dart_identifier(&field.name);
+            output.push_str(&format!(", _{name} = {name}"));
+        }
+        output.push_str(";\n\n");
+        output.push_str(&format!("  {class_name}._shared(this._linkView)"));
+        for (index, field) in fields.iter().enumerate() {
+            let name = dart_identifier(&field.name);
+            output.push_str(&format!(
+                "{} _{name} = null",
+                if index == 0 { " :" } else { "," }
+            ));
+        }
+        output.push_str(";\n\n  final CoreLinkStructView? _linkView;\n\n");
     }
     output.push_str(&format!(
         "  factory {class_name}.fromJson(Map<String, Object?> json) {{\n"
@@ -685,11 +700,11 @@ fn render_dart_struct(
         output.push_str("    );\n");
     }
     output.push_str("  }\n\n");
-    output.push_str(&render_dart_message_pack_struct_decoder(
-        &class_name,
-        fields,
-        serializable_types,
-    ));
+    output.push_str(&if fields.is_empty() {
+        format!("  factory {class_name}.fromMessagePack(CoreLinkValueReader reader) {{ reader.skipValue(); return {class_name}(); }}\n\n")
+    } else {
+        format!("  factory {class_name}.fromMessagePack(CoreLinkValueReader reader) => {class_name}._shared(readCoreLinkStruct(reader));\n\n")
+    });
     output.push_str("  Map<String, Object?> toJson() {\n");
     output.push_str("    return <String, Object?>{\n");
     for field in fields {
@@ -711,70 +726,20 @@ fn render_dart_struct(
             "  /// Rust field `{}` serialized as `{}`.\n",
             field.name, field.json_name
         ));
-        output.push_str(&format!(
-            "  final {} {};\n",
-            dart_type(&field.ty, serializable_types),
-            dart_identifier(&field.name)
-        ));
+        let field_type = dart_type(&field.ty, serializable_types);
+        let name = dart_identifier(&field.name);
+        let backing = if field_type.ends_with('?') {
+            field_type.clone()
+        } else {
+            format!("{field_type}?")
+        };
+        let decode = dart_message_pack_decode_expr("reader", &field_type, serializable_types);
+        let missing = dart_field_default_expr(field, &field_type)
+            .map(|value| format!(", missing: () => {value}"))
+            .unwrap_or_default();
+        output.push_str(&format!("  final {backing} _{name};\n  {field_type} get {name} => _linkView == null ? _{name} as {field_type} : _linkView!.read<{field_type}>('{}', (reader) => {decode}{missing});\n", dart_string_literal(&field.json_name)));
     }
     output.push_str("}\n\n");
-    output
-}
-
-/// Renders direct MessagePack decoding for one generated struct.
-fn render_dart_message_pack_struct_decoder(
-    class_name: &str,
-    fields: &[SerializableField],
-    serializable_types: &HashMap<String, SerializableType>,
-) -> String {
-    let mut output = String::new();
-    output.push_str(&format!(
-        "  factory {class_name}.fromMessagePack(CoreLinkValueReader reader) {{\n"
-    ));
-    output.push_str("    final fieldCount = reader.readMapLength();\n");
-    for field in fields {
-        let field_type = dart_type(&field.ty, serializable_types);
-        let field_name = dart_identifier(&field.name);
-        output.push_str(&format!("    late {field_type} {field_name};\n"));
-        output.push_str(&format!("    var has_{field_name} = false;\n"));
-    }
-    output.push_str("    for (var fieldIndex = 0; fieldIndex < fieldCount; fieldIndex += 1) {\n");
-    output.push_str("      switch (reader.readString()) {\n");
-    for field in fields {
-        let field_type = dart_type(&field.ty, serializable_types);
-        let field_name = dart_identifier(&field.name);
-        output.push_str(&format!(
-            "        case '{}':\n          {field_name} = {};\n          has_{field_name} = true;\n          break;\n",
-            dart_string_literal(&field.json_name),
-            dart_message_pack_decode_expr("reader", &field_type, serializable_types),
-        ));
-    }
-    output.push_str("        default:\n          reader.skipValue();\n      }\n    }\n");
-    for field in fields {
-        let field_name = dart_identifier(&field.name);
-        let field_type = dart_type(&field.ty, serializable_types);
-        if let Some(default) = dart_field_default_expr(field, &field_type) {
-            output.push_str(&format!(
-                "    if (!has_{field_name}) {{\n      {field_name} = {default};\n    }}\n"
-            ));
-        } else {
-            output.push_str(&format!(
-                "    if (!has_{field_name}) {{\n      throw FormatException('Missing {class_name}.{}');\n    }}\n",
-                dart_string_literal(&field.json_name),
-            ));
-        }
-    }
-    if fields.is_empty() {
-        output.push_str(&format!("    return {class_name}();\n"));
-    } else {
-        output.push_str(&format!("    return {class_name}(\n"));
-        for field in fields {
-            let field_name = dart_identifier(&field.name);
-            output.push_str(&format!("      {field_name}: {field_name},\n"));
-        }
-        output.push_str("    );\n");
-    }
-    output.push_str("  }\n\n");
     output
 }
 
@@ -1608,18 +1573,17 @@ fn dart_message_pack_decode_expr(
         _ => {
             if let Some(inner) = list_inner(dart_type) {
                 return format!(
-                    "(() {{ final length = {reader}.readArrayLength(); return List<{}>.generate(length, (_) => {}, growable: false); }})()",
+                    "readCoreLinkList<{}>({reader}, (item) => {})",
                     inner,
-                    dart_message_pack_decode_expr(reader, inner, serializable_types)
+                    dart_message_pack_decode_expr("item", inner, serializable_types)
                 );
             }
             if let Some((key, value_type)) = map_inner(dart_type) {
                 return format!(
-                    "(() {{ final length = {reader}.readMapLength(); final result = <{}, {}>{{}}; for (var index = 0; index < length; index += 1) {{ result[{}] = {}; }} return result; }})()",
+                    "readCoreLinkMap<{}, {}>({reader}, (value) => {})",
                     key,
                     value_type,
-                    dart_message_pack_decode_expr(reader, key, serializable_types),
-                    dart_message_pack_decode_expr(reader, value_type, serializable_types),
+                    dart_message_pack_decode_expr("value", value_type, serializable_types),
                 );
             }
             if let Some(inner) = stream_inner(dart_type) {
@@ -2142,12 +2106,27 @@ mod tests {
     fn reverse_stream_item_models_are_reachable() {
         let mut method = watch_method("String", WatchStreamProtocol::JsonStream);
         method.protocol = MethodProtocol::ReverseStream(ReverseStreamProtocol {
-            argument_name: "feedback".into(), item_type: "Feedback".into(),
+            argument_name: "feedback".into(),
+            item_type: "Feedback".into(),
         });
-        let object = SourceObject { object_id: "test".into(), schema_key: "test".into(), dispatch_name: "test".into(),
-            full_type: "Service".into(), access: ObjectAccess::DefaultConstruct, path_match: operit_rslink_codegen::ObjectPathMatch::Exact, methods: vec![method] };
-        let types = HashMap::from([("Feedback".into(), SerializableType { full_type: "Feedback".into(),
-            supports_serialize: true, supports_deserialize: true, kind: SerializableTypeKind::Struct { fields: vec![] } })]);
+        let object = SourceObject {
+            object_id: "test".into(),
+            schema_key: "test".into(),
+            dispatch_name: "test".into(),
+            full_type: "Service".into(),
+            access: ObjectAccess::DefaultConstruct,
+            path_match: operit_rslink_codegen::ObjectPathMatch::Exact,
+            methods: vec![method],
+        };
+        let types = HashMap::from([(
+            "Feedback".into(),
+            SerializableType {
+                full_type: "Feedback".into(),
+                supports_serialize: true,
+                supports_deserialize: true,
+                kind: SerializableTypeKind::Struct { fields: vec![] },
+            },
+        )]);
         assert!(render_dart_models(&[object], &types).contains("class Feedback"));
     }
 
@@ -2155,11 +2134,20 @@ mod tests {
     fn full_stream_watches_decode_directly_for_scalars_and_lists() {
         for (protocol, item_type, dart_type) in [
             (WatchStreamProtocol::JsonStream, "String", "String"),
-            (WatchStreamProtocol::JsonStream, "Vec<String>", "List<String>"),
-            (WatchStreamProtocol::JsonStream, "operit_link::CoreBuffer", "Uint8List"),
+            (
+                WatchStreamProtocol::JsonStream,
+                "Vec<String>",
+                "List<String>",
+            ),
+            (
+                WatchStreamProtocol::JsonStream,
+                "operit_link::CoreBuffer",
+                "Uint8List",
+            ),
             (WatchStreamProtocol::StringStream, "String", "String"),
         ] {
-            let output = render_dart_watch_method(&watch_method(item_type, protocol), &HashMap::new());
+            let output =
+                render_dart_watch_method(&watch_method(item_type, protocol), &HashMap::new());
             assert!(output.contains("CoreLinkStreamEventValueDecoder()"));
             assert!(output.contains(&format!("eventValueDecoder.decode<{dart_type}>")));
             assert!(!output.contains("CoreLinkListEventDecoder"));

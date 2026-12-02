@@ -160,7 +160,7 @@ class _SvgBridge extends OperitRuntimeBridge {
     if (request.methodName != 'renderToolPkgXml') {
       throw StateError('Unexpected SVG call: ${request.methodName}');
     }
-    return encodeCoreLink(<Object?>[0, null]);
+    return encodeCoreLink({'Ok': null});
   }
 
   /// Provides the registry revision subscription used by the XML renderer.

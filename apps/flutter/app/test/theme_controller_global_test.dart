@@ -329,7 +329,7 @@ class _SharedThemeBridge extends OperitRuntimeBridge {
         final snapshot = Map<String, Object?>.from(args['snapshot'] as Map);
         preferences.clear();
         preferences['custom_user_avatar_uri'] = snapshot['customUserAvatarUri'];
-        return encodeCoreLink(<Object?>[0, null]);
+        return encodeCoreLink({'Ok': null});
       case 'patchAppearance':
         final patch = Map<String, Object?>.from(args['values'] as Map);
         updates.add(patch);
@@ -340,7 +340,7 @@ class _SharedThemeBridge extends OperitRuntimeBridge {
         final watch = _watchRequests['preferencesFlow'];
         if (watch != null)
           _events.add(_event(watch, Map<String, Object?>.of(preferences)));
-        return encodeCoreLink(<Object?>[0, null]);
+        return encodeCoreLink({'Ok': null});
       default:
         throw UnsupportedError(
           'Unexpected theme call: ${request.target}/${request.methodName}',

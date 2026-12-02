@@ -39,6 +39,24 @@ pub trait CoreLinkClient {
 
 #[async_trait(?Send)]
 pub trait CoreLinkSharedClient {
+    /// Delivers an in-process value or the original encoded carrier response.
+    #[allow(non_snake_case)]
+    async fn callOutput(&self, request: CoreCallRequest) -> Result<crate::CoreLinkOutput<CoreValue>, CoreLinkError> {
+        self.call(request).await.result.map(crate::CoreLinkOutput::Value)
+    }
+
+    /// Preserves encoded snapshots for consumers that decode at their own boundary.
+    #[allow(non_snake_case)]
+    async fn watchSnapshotOutput(&self, request: CoreWatchRequest) -> Result<crate::CoreLinkOutput<CoreEvent>, CoreLinkError> {
+        self.watchSnapshot(request).await.map(crate::CoreLinkOutput::Value)
+    }
+
+    /// Opens a stream without requiring an intermediate value representation.
+    #[allow(non_snake_case)]
+    async fn watchOutput(&self, request: CoreWatchRequest) -> Result<crate::CoreLinkWatchStream, CoreLinkError> {
+        self.watch(request).await.map(|stream| stream.mapWhile(|event| Some(Ok(crate::CoreLinkOutput::Value(event)))))
+    }
+
     /// Nominal capacity of a known constrained carrier, before framing/ACK overhead.
     /// Unknown/network capacity is None; callers still handle runtime backpressure.
     #[allow(non_snake_case)]

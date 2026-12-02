@@ -10,7 +10,11 @@ pub(crate) fn to_value(value: impl Serialize) -> Result<CoreValue, Error> {
     crate::codec::captureLinkBuffers(|| value.serialize(ValueSerializer)).0
 }
 pub(crate) fn from_value<T: de::DeserializeOwned>(value: CoreValue) -> Result<T, Error> {
-    T::deserialize(value)
+    T::deserialize(
+        value
+            .materialize()
+            .map_err(|error| de::Error::custom(error.to_string()))?,
+    )
 }
 fn error(message: &str) -> Error {
     de::Error::custom(message)
@@ -89,12 +93,34 @@ impl Serializer for ValueSerializer {
         v: &T,
     ) -> Result<CoreValue, Error> {
         if name == "_ExtStruct" {
-            let CoreValue::List(parts) = v.serialize(ValueSerializer)? else { return Err(error("Invalid shared buffer extension")); };
-            let [tag, CoreValue::Bytes(reference)] = parts.as_slice() else { return Err(error("Invalid shared buffer extension")); };
-            if !matches!(tag, CoreValue::Signed(0x42) | CoreValue::Unsigned(0x42)) || reference.len() != 24 { return Err(error("Invalid shared buffer extension")); }
-            let number = |offset| usize::try_from(u64::from_be_bytes(reference[offset..offset + 8].try_into().unwrap())).map_err(|_| error("Shared buffer address overflow"));
-            return crate::codec::retain_encoded_buffer(number(0)?, number(8)?, number(16)?)
-                .map(CoreValue::Bytes).map_err(error);
+            let CoreValue::List(parts) = v.serialize(ValueSerializer)? else {
+                return Err(error("Invalid shared buffer extension"));
+            };
+            let [tag, CoreValue::Bytes(reference)] = parts.as_slice() else {
+                return Err(error("Invalid shared buffer extension"));
+            };
+            if !matches!(
+                tag,
+                CoreValue::Signed(0x42 | 0x43) | CoreValue::Unsigned(0x42 | 0x43)
+            ) || reference.len() != 24
+            {
+                return Err(error("Invalid shared buffer extension"));
+            }
+            let number = |offset| {
+                usize::try_from(u64::from_be_bytes(
+                    reference[offset..offset + 8].try_into().unwrap(),
+                ))
+                .map_err(|_| error("Shared buffer address overflow"))
+            };
+            let bytes = crate::codec::retain_encoded_buffer(number(0)?, number(8)?, number(16)?)
+                .map_err(error)?;
+            return if matches!(tag, CoreValue::Signed(0x43) | CoreValue::Unsigned(0x43)) {
+                crate::CoreLinkSnapshot::new(bytes)
+                    .map(CoreValue::Snapshot)
+                    .map_err(|e| error(&e.to_string()))
+            } else {
+                Ok(CoreValue::Bytes(bytes))
+            };
         }
         v.serialize(self)
     }
@@ -296,6 +322,10 @@ impl<'de> Deserializer<'de> for CoreValue {
     }
     fn deserialize_any<V: Visitor<'de>>(self, visitor: V) -> Result<V::Value, Error> {
         match self {
+            CoreValue::Snapshot(snapshot) => snapshot
+                .materialize()
+                .map_err(|error| de::Error::custom(error.to_string()))?
+                .deserialize_any(visitor),
             CoreValue::Null => visitor.visit_unit(),
             CoreValue::Bool(v) => visitor.visit_bool(v),
             CoreValue::Signed(v) if v >= 0 => visitor.visit_u64(v as u64),
@@ -319,7 +349,10 @@ impl<'de> Deserializer<'de> for CoreValue {
         }
     }
     fn deserialize_option<V: Visitor<'de>>(self, visitor: V) -> Result<V::Value, Error> {
-        match self {
+        match self
+            .materialize()
+            .map_err(|error| de::Error::custom(error.to_string()))?
+        {
             CoreValue::Null => visitor.visit_none(),
             v => visitor.visit_some(v),
         }
@@ -336,7 +369,10 @@ impl<'de> Deserializer<'de> for CoreValue {
         _: &'static str,
         visitor: V,
     ) -> Result<V::Value, Error> {
-        match self {
+        match self
+            .materialize()
+            .map_err(|error| de::Error::custom(error.to_string()))?
+        {
             CoreValue::List(v) if v.is_empty() => visitor.visit_unit(),
             v => v.deserialize_any(visitor),
         }
@@ -347,7 +383,10 @@ impl<'de> Deserializer<'de> for CoreValue {
         _: &'static [&'static str],
         visitor: V,
     ) -> Result<V::Value, Error> {
-        match self {
+        match self
+            .materialize()
+            .map_err(|error| de::Error::custom(error.to_string()))?
+        {
             CoreValue::String(name) => {
                 visitor.visit_enum(de::value::StringDeserializer::<Error>::new(name))
             }
@@ -359,21 +398,31 @@ impl<'de> Deserializer<'de> for CoreValue {
         }
     }
     fn deserialize_i128<V: Visitor<'de>>(self, visitor: V) -> Result<V::Value, Error> {
-        match self {
+        match self
+            .materialize()
+            .map_err(|error| de::Error::custom(error.to_string()))?
+        {
             CoreValue::Signed(v) => visitor.visit_i128(v as i128),
             CoreValue::Unsigned(v) => visitor.visit_i128(v as i128),
             CoreValue::Bytes(v) => visitor.visit_i128(i128::from_be_bytes(
-                v.as_ref().try_into().map_err(|_| error("expected 16 bytes"))?,
+                v.as_ref()
+                    .try_into()
+                    .map_err(|_| error("expected 16 bytes"))?,
             )),
             _ => Err(error("expected binary i128")),
         }
     }
     fn deserialize_u128<V: Visitor<'de>>(self, visitor: V) -> Result<V::Value, Error> {
-        match self {
+        match self
+            .materialize()
+            .map_err(|error| de::Error::custom(error.to_string()))?
+        {
             CoreValue::Signed(v) => visitor.visit_u128(v as i128 as u128),
             CoreValue::Unsigned(v) => visitor.visit_u128(v as u128),
             CoreValue::Bytes(v) => visitor.visit_u128(u128::from_be_bytes(
-                v.as_ref().try_into().map_err(|_| error("expected 16 bytes"))?,
+                v.as_ref()
+                    .try_into()
+                    .map_err(|_| error("expected 16 bytes"))?,
             )),
             _ => Err(error("expected binary u128")),
         }

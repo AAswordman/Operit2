@@ -244,7 +244,7 @@ class _TemplateBridge extends OperitRuntimeBridge {
           'Unexpected template operation: ${request.methodName}',
         );
     }
-    return encodeCoreLink(<Object?>[0, result]);
+    return encodeCoreLink({'Ok': result});
   }
 
   /// Rejects subscription paths because template sources are read only during creation.

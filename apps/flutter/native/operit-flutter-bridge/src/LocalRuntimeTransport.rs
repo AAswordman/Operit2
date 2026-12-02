@@ -22,7 +22,7 @@ use sha2::Sha256;
 const MAX_FRAME: usize = 64 * 1024 * 1024;
 const QUEUE_CAPACITY: usize = 32;
 const MAX_CONNECTIONS: usize = 16;
-const PROTOCOL: u32 = 1;
+const PROTOCOL: u32 = 2;
 type Control = Arc<dyn Fn(&[u8]) -> Result<String, String> + Send + Sync>;
 type WireRequest = (u32, i64, serde_bytes::ByteBuf, Vec<serde_bytes::ByteBuf>);
 type WireFrame = (serde_bytes::ByteBuf, Vec<serde_bytes::ByteBuf>);
@@ -453,19 +453,23 @@ pub(crate) fn write_bootstrap(endpoint: &str, content: &str) -> Result<(), Strin
             Vec::<serde_bytes::ByteBuf>::new(),
         ),
     )?;
-    let (bytes, _): WireFrame = read_packet(&mut socket)?;
+    let (bytes, buffers): WireFrame = read_packet(&mut socket)?;
     if bytes.len() < 9 || bytes[0] != 0 {
         return Err("Invalid module control reply".into());
     }
-    let result: Vec<operit_link::CoreValue> =
-        operit_link::decodeLink(&bytes[9..]).map_err(|e| e.to_string())?;
-    match result.first() {
-        Some(operit_link::CoreValue::Unsigned(0)) => Ok(()),
-        _ => Err(
-            "Module rejected bootstrap changes; identity and storage roots are fixed while running"
-                .into(),
-        ),
-    }
+    let buffers = buffers
+        .into_iter()
+        .map(|buffer| operit_link::CoreBytes::from(buffer.into_vec()))
+        .collect::<Vec<_>>();
+    operit_link::codec::withLinkBuffers(buffers.into(), || {
+        let buffer: operit_link::CoreBuffer =
+            operit_link::decodeLink(&bytes[9..]).map_err(|e| e.to_string())?;
+        let snapshot = operit_link::CoreLinkSnapshot::new(buffer.0).map_err(|e| e.to_string())?;
+        let result: Result<String, operit_link::CoreLinkError> =
+            operit_link::codec::decodeLinkOwned(snapshot.payload().map_err(|e| e.to_string())?)
+                .map_err(|e| e.to_string())?;
+        result.map(|_| ()).map_err(|error| error.to_string())
+    })
 }
 
 #[cfg(test)]

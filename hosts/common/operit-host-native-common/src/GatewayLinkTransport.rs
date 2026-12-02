@@ -1,9 +1,141 @@
 //! Bounded binary framing for the gateway's standard CoreLink connection.
 
+use super::SharedMemoryHost::SharedRegion;
 use bytes::{Bytes, BytesMut};
 use futures_util::{stream::FuturesUnordered, FutureExt, StreamExt};
+use operit_link::snapshot::{
+    CoreLinkAttachment, CoreLinkCarrierFrame, CoreLinkSharedRegion,
+};
 use serde::Serialize;
+use std::{collections::VecDeque, io::Write, sync::Arc};
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
+
+/// Keeps producer handles only until consumers acquire independent mapping ownership.
+#[derive(Default)]
+struct SharedPublisher {
+    pending: VecDeque<Arc<SharedRegion>>,
+    scratch: Vec<u8>,
+    regions: VecDeque<(Bytes, Arc<SharedRegion>)>,
+    retained_bytes: usize,
+}
+
+/// Retains the standard frame and its explicit immutable attachment table together.
+pub struct LinkPacket {
+    pub bytes: Bytes,
+    pub buffers: Arc<[Bytes]>,
+}
+
+impl LinkPacket {
+    /// Parses routing metadata while preserving references for the final consumer.
+    pub fn response(
+        self,
+    ) -> Result<operit_link::CoreLinkResponseFrame, operit_link::CoreLinkCodecError> {
+        operit_link::CoreLinkResponseFrame::with_buffers(self.bytes, self.buffers)
+    }
+}
+
+impl SharedPublisher {
+    /// Writes payloads directly to shared pages and carries only region descriptors over IPC.
+    async fn send(
+        &mut self,
+        stream: &mut (impl AsyncWrite + Unpin),
+        values: Vec<operit_link::CoreLinkResponse>,
+    ) -> Result<(), String> {
+        let mut descriptors = Vec::new();
+        for value in values {
+            while let Some(region) = self.pending.front() {
+                if !region.opened().map_err(|error| error.to_string())? {
+                    break;
+                }
+                self.pending.pop_front();
+            }
+            while self.pending.len() >= 32 {
+                write_link_batch(stream, descriptors.drain(..), &mut self.scratch).await?;
+                self.pending
+                    .pop_front()
+                    .unwrap()
+                    .wait_opened()
+                    .await
+                    .map_err(|error| error.to_string())?;
+            }
+            let (frame, sources) = operit_link::codec::captureLinkAttachments(|| {
+                operit_link::snapshot::encodeIndexedLinkAt(&value, &["body", "result"])
+            });
+            let frame = frame.map_err(|error| error.to_string())?;
+            if sources.len() > 256 {
+                return Err("Link attachment limit exceeded".into());
+            }
+            let mut buffers = Vec::with_capacity(sources.len());
+            for source in sources {
+                let region = self.publish(source)?;
+                buffers.push(CoreLinkSharedRegion {
+                    name: region.name.clone(),
+                    length: region.as_ref().as_ref().len(),
+                });
+                self.pending.push_back(region);
+            }
+            descriptors.push(CoreLinkCarrierFrame::Shared {
+                frame: frame.to_vec().into(),
+                buffers,
+            });
+        }
+        write_link_batch(stream, descriptors, &mut self.scratch).await
+    }
+
+    /// Reuses only the exact immutable allocation, never a method name or inferred content identity.
+    fn publish(&mut self, source: CoreLinkAttachment) -> Result<Arc<SharedRegion>, String> {
+        if let CoreLinkAttachment::Snapshot(snapshot) = source {
+            let mut publication = snapshot
+                .publication
+                .lock()
+                .map_err(|error| error.to_string())?;
+            if let Some(publication) = publication.as_ref() {
+                return publication
+                    .clone()
+                    .downcast::<SharedRegion>()
+                    .map_err(|_| {
+                        "Link value belongs to a different shared-memory Host".to_owned()
+                    });
+            }
+            let mut region = SharedRegion::create().map_err(|error| error.to_string())?;
+            region
+                .write_all(&snapshot.bytes)
+                .map_err(|error| error.to_string())?;
+            let region = Arc::new(region);
+            *publication = Some(region.clone());
+            return Ok(region);
+        }
+        let source = source.into_bytes();
+        if let Some(index) = self
+            .regions
+            .iter()
+            .position(|(bytes, _)| bytes.as_ptr() == source.as_ptr() && bytes.len() == source.len())
+        {
+            let entry = self.regions.remove(index).unwrap();
+            let region = entry.1.clone();
+            self.regions.push_back(entry);
+            return Ok(region);
+        }
+        let mut region = SharedRegion::create().map_err(|error| error.to_string())?;
+        // Empty binary values still need an addressable retained allocation.
+        region
+            .write_all(if source.is_empty() { &[0] } else { &source })
+            .map_err(|error| error.to_string())?;
+        let region = Arc::new(region);
+        const RETAINED_BYTES: usize = 64 * 1024 * 1024;
+        while self.regions.len() >= 32 || self.retained_bytes + source.len() > RETAINED_BYTES {
+            let Some((bytes, _)) = self.regions.pop_front() else {
+                break;
+            };
+            self.retained_bytes -= bytes.len();
+        }
+        if source.len() <= RETAINED_BYTES {
+            self.retained_bytes += source.len();
+            self.regions.push_back((source, region.clone()));
+        }
+        Ok(region)
+    }
+}
 
 /// Largest admitted binary payload, before its four-byte big-endian length.
 pub const MAX_LINK_FRAME_BYTES: usize = 16 * 1024 * 1024;
@@ -13,9 +145,10 @@ pub async fn serve_link_connection<C: operit_link::CoreLinkClient + Clone + 'sta
     stream: super::DaemonHost::ControlStream,
     client: C,
 ) -> Result<(), String> {
+    super::SharedMemoryHost::install_snapshot_allocator();
     let (mut reader, mut writer) = tokio::io::split(stream);
     let mut pending = BytesMut::new();
-    let mut scratch = Vec::new();
+    let mut publisher = SharedPublisher::default();
     let mut session = operit_link::CoreLinkSession::new(client.clone(), 256);
     let mut calls = FuturesUnordered::<
         std::pin::Pin<Box<dyn std::future::Future<Output = operit_link::CoreLinkResponse>>>,
@@ -24,7 +157,7 @@ pub async fn serve_link_connection<C: operit_link::CoreLinkClient + Clone + 'sta
         let responses = tokio::select! {
             biased;
             frame = read_link_frame(&mut reader, &mut pending), if calls.len() < 256 => {
-                let request = operit_link::decodeLinkRequestOwned(frame?).map_err(|error| error.to_string())?;
+                let request = operit_link::decodeLinkRequestOwned(frame?.bytes).map_err(|error| error.to_string())?;
                 match request {
                     operit_link::CoreLinkRequest::Call(_) |
                     operit_link::CoreLinkRequest::Watch(operit_link::CoreLinkWatchRequest::Snapshot(_)) => {
@@ -51,7 +184,7 @@ pub async fn serve_link_connection<C: operit_link::CoreLinkClient + Clone + 'sta
                 events.ok_or("Link watch session ended unexpectedly")?
             }
         };
-        write_link_batch(&mut writer, responses, &mut scratch).await?;
+        publisher.send(&mut writer, responses).await?;
     }
 }
 
@@ -59,7 +192,7 @@ pub async fn serve_link_connection<C: operit_link::CoreLinkClient + Clone + 'sta
 pub async fn read_link_frame(
     stream: &mut (impl AsyncRead + Unpin),
     pending: &mut BytesMut,
-) -> Result<Bytes, String> {
+) -> Result<LinkPacket, String> {
     loop {
         let required = if pending.len() < 4 {
             4
@@ -71,7 +204,39 @@ pub async fn read_link_frame(
             length + 4
         };
         if pending.len() >= required && required > 4 {
-            return Ok(pending.split_to(required).freeze().slice(4..));
+            let frame = pending.split_to(required).freeze().slice(4..);
+            let tag = if matches!(frame.first(), Some(0x80..=0x9f | 0xdc..=0xdf)) {
+                operit_link::codec::linkStructField(&frame, "type", 0)
+                    .map_err(|error| error.to_string())?
+            } else {
+                None
+            };
+            if tag
+                .map(operit_link::decodeLink::<String>)
+                .transpose()
+                .map_err(|error| error.to_string())?
+                .as_deref()
+                == Some("Shared")
+            {
+                let CoreLinkCarrierFrame::Shared { frame, buffers } =
+                    operit_link::decodeLink(&frame).map_err(|error| error.to_string())?;
+                if buffers.len() > 256 {
+                    return Err("Link attachment limit exceeded".into());
+                }
+                let buffers = buffers
+                    .into_iter()
+                    .map(|region| SharedRegion::open(region.name, region.length))
+                    .collect::<Result<Vec<_>, _>>()
+                    .map_err(|error| error.to_string())?;
+                return Ok(LinkPacket {
+                    bytes: frame.into_vec().into(),
+                    buffers: buffers.into(),
+                });
+            }
+            return Ok(LinkPacket {
+                bytes: frame,
+                buffers: Arc::from([]),
+            });
         }
         // Coalesced bursts must not pay two kernel reads for every small Link frame.
         let read_size = (required - pending.len()).clamp(4096, 64 * 1024);
@@ -151,9 +316,9 @@ mod tests {
         let frame = read_link_frame(&mut wire.as_slice(), &mut BytesMut::new())
             .await
             .unwrap();
-        let start = frame.as_ptr() as usize;
-        let end = start + frame.len();
-        let decoded = operit_link::decodeLinkResponseOwned(frame).unwrap();
+        let start = frame.bytes.as_ptr() as usize;
+        let end = start + frame.bytes.len();
+        let decoded = operit_link::decodeLinkResponseOwned(frame.bytes).unwrap();
         assert_eq!(decoded, value);
         let CoreLinkResponse::Call(CoreCallResponse {
             result: Ok(CoreValue::Bytes(bytes)),
@@ -189,7 +354,10 @@ mod tests {
             server.write_all(&wire[split..]).await.unwrap();
             for expected in ["first", "second"] {
                 let frame = read_link_frame(&mut client, &mut pending).await.unwrap();
-                assert_eq!(operit_link::decodeLink::<String>(&frame).unwrap(), expected);
+                assert_eq!(
+                    operit_link::decodeLink::<String>(&frame.bytes).unwrap(),
+                    expected
+                );
             }
         }
     }

@@ -336,15 +336,12 @@ class _JsonImportBridge extends _LogBridge {
   @override
   Future<Uint8List> callBytes(CoreCallRequest request) async {
     if (request.methodName == 'coreVersion') {
-      return encodeCoreLink([0, 'test']);
+      return encodeCoreLink({'Ok': 'test'});
     }
     expect(request.methodName, 'importChatHistoriesFromJson');
     imports++;
     expect(request.args, {'jsonString': '{}'});
-    return encodeCoreLink([
-      0,
-      {'new': 1, 'updated': 2, 'skipped': 0},
-    ]);
+    return encodeCoreLink({'Ok': {'new': 1, 'updated': 2, 'skipped': 0}});
   }
 }
 
@@ -363,7 +360,7 @@ class _LogBridge extends OperitRuntimeBridge {
             'stderr': stderr,
           }
         : await pending;
-    return encodeCoreLink(<Object?>[0, response]);
+    return encodeCoreLink({'Ok': response});
   }
 
   @override

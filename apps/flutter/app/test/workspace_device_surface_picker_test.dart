@@ -167,9 +167,7 @@ class _SurfaceBridge extends Fake implements OperitRuntimeBridge {
   Future<Uint8List> callBytes(CoreCallRequest request) async {
     switch (request.methodName) {
       case 'deviceSpaceTopology':
-        return encodeCoreLink([
-          0,
-          {
+        return encodeCoreLink({'Ok': {
             'currentDeviceId': 'local',
             'connections': <Object?>[],
             'devices': [
@@ -185,8 +183,7 @@ class _SurfaceBridge extends Fake implements OperitRuntimeBridge {
                   'currentIdentity': null,
                 },
             ],
-          },
-        ]);
+          }});
       case 'listDeviceSurfaces':
         final node = (request.args as Map)['targetNodeId'] as String;
         return (queries[node] = Completer<Uint8List>()).future;
@@ -197,9 +194,7 @@ class _SurfaceBridge extends Fake implements OperitRuntimeBridge {
 
   /// Returns the desktop and an optionally long list of native windows.
   void respond(String node, {int windows = 0}) => queries[node]!.complete(
-    encodeCoreLink([
-      0,
-      [
+    encodeCoreLink({'Ok': [
         {
           'windowId': null,
           'title': 'Desktop',
@@ -213,7 +208,6 @@ class _SurfaceBridge extends Fake implements OperitRuntimeBridge {
             'packageName': '',
             'active': i == 0,
           },
-      ],
-    ]),
+      ]}),
   );
 }

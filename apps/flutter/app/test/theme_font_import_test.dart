@@ -161,7 +161,7 @@ class _FontStorageBridge extends OperitRuntimeBridge {
       default:
         throw StateError('Unexpected call: ${request.methodName}');
     }
-    return encodeCoreLink(<Object?>[0, result]);
+    return encodeCoreLink({'Ok': result});
   }
 
   @override

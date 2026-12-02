@@ -15,7 +15,7 @@ class NativeSidebarBridge extends OperitRuntimeBridge {
       'listWorkspaces' => <Object?>[],
       _ => throw StateError('Unexpected sidebar call: ${request.methodName}'),
     };
-    return encodeCoreLink(<Object?>[0, value]);
+    return encodeCoreLink({'Ok': value});
   }
 
   @override

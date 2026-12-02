@@ -214,7 +214,7 @@ class _NotificationBridge extends OperitRuntimeBridge {
       default:
         throw StateError('Unexpected Core call: ${request.methodName}');
     }
-    return encodeCoreLink([0, null]);
+    return encodeCoreLink({'Ok': null});
   }
 
   @override

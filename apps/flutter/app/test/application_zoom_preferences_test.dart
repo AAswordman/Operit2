@@ -72,14 +72,14 @@ class _ZoomStorageBridge extends OperitRuntimeBridge {
     final args = request.args as Map;
     switch (request.methodName) {
       case 'applicationZoomPath':
-        return encodeCoreLink(<Object?>[0, path]);
+        return encodeCoreLink({'Ok': path});
       case 'readText':
         expect(args['path'], path);
-        return encodeCoreLink(<Object?>[0, value]);
+        return encodeCoreLink({'Ok': value});
       case 'writeText':
         expect(args['path'], path);
         value = args['content'] as String;
-        return encodeCoreLink(<Object?>[0, null]);
+        return encodeCoreLink({'Ok': null});
       default:
         throw StateError('Unexpected Core call: ${request.methodName}');
     }

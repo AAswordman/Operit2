@@ -560,7 +560,7 @@ class _Storage extends OperitRuntimeBridge {
       default:
         throw StateError('Unexpected storage call: ${request.methodName}');
     }
-    return encodeCoreLink([0, result]);
+    return encodeCoreLink({'Ok': result});
   }
 
   /// Rejects push streams outside this storage test boundary.

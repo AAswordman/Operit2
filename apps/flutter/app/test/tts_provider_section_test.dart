@@ -244,7 +244,7 @@ class _TtsSettingsBridge extends OperitRuntimeBridge {
   /// Completes persistence separately from the button tap to expose loading frames.
   void completeSelection() {
     currentConfigId = requestedConfigId;
-    selection.complete(encodeCoreLink(<Object?>[0, currentConfigId]));
+    selection.complete(encodeCoreLink({'Ok': currentConfigId}));
   }
 
   /// Records exact method calls and returns encoded Core response values.
@@ -288,7 +288,7 @@ class _TtsSettingsBridge extends OperitRuntimeBridge {
       default:
         throw UnsupportedError('Unexpected Core call: ${request.methodName}');
     }
-    return encodeCoreLink(<Object?>[0, result]);
+    return encodeCoreLink({'Ok': result});
   }
 
   /// Rejects push streams because voice selection only issues direct calls.

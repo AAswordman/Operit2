@@ -9,8 +9,8 @@ use std::time::Duration;
 
 pub use super::DaemonHost::ControlStream;
 
-/// Control version requiring the dedicated standard CoreLink endpoint.
-pub const CONTROL_PROTOCOL_VERSION: u32 = 4;
+/// Control version requiring indexed shared-memory Link responses.
+pub const CONTROL_PROTOCOL_VERSION: u32 = 6;
 /// Deadline for one command or Link response; parked watches have no read deadline.
 pub const CONTROL_READ_TIMEOUT: Duration = Duration::from_secs(3600);
 /// Deadline for connecting to one host endpoint.

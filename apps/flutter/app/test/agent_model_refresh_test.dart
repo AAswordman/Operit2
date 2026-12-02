@@ -98,17 +98,14 @@ class _ModelBridge extends OperitRuntimeBridge {
     }
     if (request.methodName == 'getToolPkgPublicApiOwners' ||
         request.methodName == 'createSlotDefinitions') {
-      return encodeCoreLink([0, <Object?>[]]);
+      return encodeCoreLink({'Ok': <Object?>[]});
     }
     throw StateError('Unexpected call: ${request.methodName}');
   }
 
   /// Completes one authoritative binding using the production wire schema.
   void complete(int index, String model) => bindings[index].complete(
-    encodeCoreLink([
-      0,
-      {'providerId': 'provider', 'modelId': model, 'followsChat': false},
-    ]),
+    encodeCoreLink({'Ok': {'providerId': 'provider', 'modelId': model, 'followsChat': false}}),
   );
 
   /// Keeps unrelated preference streams idle during this scheduling test.

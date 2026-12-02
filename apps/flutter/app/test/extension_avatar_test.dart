@@ -133,9 +133,7 @@ class _LogoBridge extends OperitRuntimeBridge {
     expect(request.methodName, 'readToolPkgLogoBytes');
     reads += 1;
     if (fail) throw StateError('Read failed');
-    return encodeCoreLink(<Object?>[
-      0,
-      {
+    return encodeCoreLink({'Ok': {
         'resourceKey': 'logo.svg',
         'mimeType': 'image/svg+xml',
         'fileName': 'logo.svg',
@@ -144,8 +142,7 @@ class _LogoBridge extends OperitRuntimeBridge {
                   '<rect width="40" height="40" fill="red"/></svg>'
               .codeUnits,
         ),
-      },
-    ]);
+      }});
   }
 
   @override

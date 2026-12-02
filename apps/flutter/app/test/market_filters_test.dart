@@ -436,7 +436,7 @@ class _FilterBridge extends OperitRuntimeBridge {
       default:
         throw StateError('Unexpected market method ${request.methodName}');
     }
-    return encodeCoreLink(<Object?>[0, result]);
+    return encodeCoreLink({'Ok': result});
   }
 
   @override

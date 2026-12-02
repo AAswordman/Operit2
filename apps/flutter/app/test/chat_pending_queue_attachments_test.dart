@@ -41,7 +41,7 @@ class _QueueBridge extends OperitRuntimeBridge {
       default:
         throw StateError('Unexpected method: ${request.methodName}');
     }
-    return encodeCoreLink([0, value]);
+    return encodeCoreLink({'Ok': value});
   }
 
   @override

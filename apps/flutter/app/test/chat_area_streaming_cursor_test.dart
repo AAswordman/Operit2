@@ -3254,7 +3254,7 @@ class _ScriptedGeneratedChatBridge extends OperitRuntimeBridge {
   /// Completes a selected history projection independently of response order.
   void completeMessageProjection(int index) {
     final request = delayedProjections[index];
-    request.result.complete(encodeCoreLink([0, request.message]));
+    request.result.complete(encodeCoreLink({'Ok': request.message}));
   }
 
   final StreamController<CoreEvent> _chatEvents =
@@ -3291,7 +3291,7 @@ class _ScriptedGeneratedChatBridge extends OperitRuntimeBridge {
         if (messageProjectionDelay != Duration.zero) {
           await Future<void>.delayed(messageProjectionDelay);
         }
-        return encodeCoreLink([0, (request.args as Map)['messages']]);
+        return encodeCoreLink({'Ok': (request.args as Map)['messages']});
       case 'executeTool':
         final tool = (request.args as Map)['tool'] as Map;
         expect(tool['name'], 'read_file_binary');
@@ -3300,9 +3300,7 @@ class _ScriptedGeneratedChatBridge extends OperitRuntimeBridge {
         binaryImagePaths.add(path);
         const png =
             'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAAAXNSR0IArs4c6QAAAARnQU1BAACxjwv8YQUAAAAJcEhZcwAADsMAAA7DAcdvqGQAAAANSURBVBhXY2Bg+P8fAAMCAf/Jsq3uAAAAAElFTkSuQmCC';
-        return encodeCoreLink([
-          0,
-          {
+        return encodeCoreLink({'Ok': {
             'toolName': 'read_file_binary',
             'success': true,
             'error': null,
@@ -3312,11 +3310,10 @@ class _ScriptedGeneratedChatBridge extends OperitRuntimeBridge {
               'contentBase64': png,
               'size': base64Decode(png).length,
             },
-          },
-        ]);
+          }});
       case 'getToolPkgNavigationEntries':
       case 'getToolPkgUiRoutes':
-        return encodeCoreLink([0, const <Object?>[]]);
+        return encodeCoreLink({'Ok': const <Object?>[]});
       default:
         throw UnimplementedError();
     }

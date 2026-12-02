@@ -176,18 +176,18 @@ class DeviceSpacePanelBridge extends OperitRuntimeBridge {
           },
         ]);
       case 'deviceSpaceTopology':
-        return encodeCoreLink([0, topology]);
+        return encodeCoreLink({'Ok': topology});
       case 'deviceSpaceControl':
-        return encodeCoreLink([0, control]);
+        return encodeCoreLink({'Ok': control});
       case 'deviceSpaceControlAudit':
-        return encodeCoreLink([0, audit]);
+        return encodeCoreLink({'Ok': audit});
       case 'outgoingDeviceSpaceJoins':
       case 'incomingDeviceSpaceJoins':
-        return encodeCoreLink([0, <Object?>[]]);
+        return encodeCoreLink({'Ok': <Object?>[]});
       case 'discoverPeers':
-        return encodeCoreLink([0, <Object?>[]]);
+        return encodeCoreLink({'Ok': <Object?>[]});
       case 'updatePairedDeviceEndpoint':
-        return encodeCoreLink([0, null]);
+        return encodeCoreLink({'Ok': null});
       default:
         throw StateError('Unexpected ${request.methodName}');
     }

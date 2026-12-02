@@ -318,7 +318,7 @@ pub(crate) fn panic_payload_message(payload: &(dyn Any + Send)) -> String {
 #[cfg(target_arch = "wasm32")]
 /// Decodes and dispatches one compact wasm CoreProxy call.
 async fn bridge_native_call_async(handle: &OperitFlutterBridge, request_bytes: &[u8]) -> Vec<u8> {
-    let request = match decode_native_call_request(request_bytes) {
+    let request = match decode_native_request::<operit_link::CoreCallRequest>(request_bytes) {
         Ok(request) => request,
         Err(error) => return native_result_vec(Err::<operit_link::CoreValue, _>(error)),
     };
@@ -328,7 +328,7 @@ async fn bridge_native_call_async(handle: &OperitFlutterBridge, request_bytes: &
 /// Decodes and opens one compact wasm CoreProxy push stream.
 #[cfg(target_arch = "wasm32")]
 async fn bridge_push_open_async(handle: &OperitFlutterBridge, request_bytes: &[u8]) -> Vec<u8> {
-    let request = match decode_native_push_open_request(request_bytes) {
+    let request = match decode_native_request::<operit_link::CorePushRequest>(request_bytes) {
         Ok(request) => request,
         Err(error) => return native_result_vec(Err::<String, _>(error)),
     };
@@ -338,7 +338,7 @@ async fn bridge_push_open_async(handle: &OperitFlutterBridge, request_bytes: &[u
 /// Decodes and dispatches one compact wasm CoreProxy push item.
 #[cfg(target_arch = "wasm32")]
 async fn bridge_push_item_async(handle: &OperitFlutterBridge, item_bytes: &[u8]) -> Vec<u8> {
-    let item = match decode_native_push_item(item_bytes) {
+    let item = match decode_native_request::<operit_link::CorePushItem>(item_bytes) {
         Ok(item) => item,
         Err(error) => return native_result_vec(Err::<(), _>(error)),
     };
@@ -365,7 +365,7 @@ async fn bridge_watch_snapshot_async(
     handle: &OperitFlutterBridge,
     request_bytes: &[u8],
 ) -> Vec<u8> {
-    let request = match decode_native_watch_snapshot_request(request_bytes) {
+    let request = match decode_native_request::<operit_link::CoreWatchRequest>(request_bytes) {
         Ok(request) => request,
         Err(error) => return native_result_vec(Err::<CoreEvent, _>(error)),
     };
@@ -373,7 +373,7 @@ async fn bridge_watch_snapshot_async(
         handle
             .watchSnapshot(request)
             .await
-            .map(native_watch_event_payload),
+            .map(operit_link::CoreLinkWatchResponse::Snapshot),
     )
 }
 

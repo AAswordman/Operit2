@@ -326,7 +326,7 @@ fn browser_watch_frames(delivery: WatchDelivery) -> BrowserWatchDelivery {
         bytes
     };
     let terminal = !matches!(&delivery.event, Ok(Some(_)));
-    let frames = match delivery.event {
+    let frames = match delivery.event.and_then(|event| event.map(|event| event.into_event()).transpose()) {
         Ok(Some(event)) => vec![frame(1, native_watch_event_vec(&delivery.id, event))],
         Ok(None) => vec![frame(3, Vec::new())],
         Err(error) => vec![

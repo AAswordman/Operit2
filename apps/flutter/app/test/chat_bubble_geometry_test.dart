@@ -677,7 +677,7 @@ class _GeometryBridge extends OperitRuntimeBridge {
     switch (request.methodName) {
       case 'getToolPkgNavigationEntries':
       case 'getToolPkgUiRoutes':
-        return encodeCoreLink([0, const <Object?>[]]);
+        return encodeCoreLink({'Ok': const <Object?>[]});
       default:
         throw StateError('Unexpected call: ${request.methodName}');
     }

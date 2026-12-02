@@ -183,7 +183,7 @@ class _HostConnection {
 
   /// Publishes function pointers using the same versioned descriptor as the Rust host.
   String descriptor() => jsonEncode({
-    'version': 4,
+    'version': 6,
     'session': token.address.toString(),
     'attach':
         Pointer.fromFunction<
@@ -306,7 +306,7 @@ class _HostConnection {
 
   /// Completes one request with a compact success result.
   void reply(int id, Object? value) {
-    final message = encodeCoreLinkMessage([0, value]).share(_shareFixture);
+    final message = encodeCoreLinkMessage({'Ok': value}).share(_shareFixture);
     send(0, id, message.bytes, message.buffers);
   }
 
@@ -316,7 +316,7 @@ class _HostConnection {
     id,
     encodeCoreLink([
       subscription,
-      [null, 'core/test7', 'items', 'Snapshot', value],
+      {'Ok': _watchPayload('Snapshot', value)},
     ]),
   );
 }
@@ -391,7 +391,7 @@ void _submit(
           connection.send(
             0,
             id,
-            encodeCoreLink([1, 'SEND_FAILED', 'send failed', null, null, null]),
+            encodeCoreLink({'Err': {'code': 'SEND_FAILED', 'message': 'send failed'}}),
           );
         } else {
           connection.reply(id, null);
@@ -402,26 +402,13 @@ void _submit(
           connection.send(
             0,
             id,
-            encodeCoreLink([
-              1,
-              'PUSH_NOT_FOUND',
-              'Push is not owned by this connection',
-              null,
-              null,
-              null,
-            ]),
+            encodeCoreLink({'Err': {'code': 'PUSH_NOT_FOUND', 'message': 'Push is not owned by this connection'}}),
           );
         } else {
           connection.reply(id, null);
         }
       case 4:
-        connection.reply(id, [
-          null,
-          'core/test7',
-          'items',
-          'Snapshot',
-          'snapshot',
-        ]);
+        connection.reply(id, _watchPayload('Snapshot', 'snapshot', type: 'Snapshot'));
       case 5:
         final watch = decodeCoreLink<List<Object?>>(bytes);
         final subscription = watch[0] as String;
@@ -433,14 +420,7 @@ void _submit(
           connection.send(
             2,
             id,
-            encodeCoreLink([
-              1,
-              'WATCH_FAILED',
-              'source failed',
-              null,
-              null,
-              null,
-            ]),
+            encodeCoreLink({'Err': {'code': 'WATCH_FAILED', 'message': 'source failed'}}),
           );
           connection.send(3, id, Uint8List(0));
         } else if (watch[3] == 'finite') {
@@ -787,7 +767,7 @@ void main() {
               watch.value,
               encodeCoreLinkMessage([
                 watch.key,
-                [null, 'core/test7', 'items', 'Changed', value],
+                {'Ok': _watchPayload('Changed', value)},
               ]),
             );
           }),
@@ -828,7 +808,7 @@ void main() {
       CoreLinkMessage value(String id, List<int> bytes) =>
           encodeCoreLinkMessage([
             id,
-            [null, 'core/test7', 'items', 'Changed', Uint8List.fromList(bytes)],
+            {'Ok': _watchPayload('Changed', Uint8List.fromList(bytes))},
           ]);
       host.batch([
         (1, watches[0].value, value(watches[0].key, [1, 2, 3])),
@@ -995,14 +975,7 @@ void main() {
     host.send(
       4,
       0,
-      encodeCoreLink([
-        1,
-        'MODULE_DISCONNECTED',
-        'module disconnected',
-        null,
-        null,
-        null,
-      ]),
+      encodeCoreLink({'Err': {'code': 'MODULE_DISCONNECTED', 'message': 'module disconnected'}}),
     );
     await done.future;
     expect(errors.single, isA<CoreLinkError>());
@@ -1066,3 +1039,8 @@ CoreLinkBufferSpan _shareFixture(Uint8List bytes) {
     bytes.length,
   );
 }
+
+/// Builds the standard Watch payload used by the production Link session.
+Map<String, Object?> _watchPayload(String kind, Object? value, {String type = 'Event'}) => {
+  'type': type, 'body': {'requestId': null, 'target': 'core/test7', 'propertyName': 'items', 'kind': kind, 'value': value},
+};

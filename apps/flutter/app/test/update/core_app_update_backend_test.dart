@@ -85,7 +85,7 @@ class UpdateBridge extends NativeSidebarBridge {
       default:
         throw StateError('Unexpected update API: ${request.methodName}');
     }
-    return encodeCoreLink([0, value]);
+    return encodeCoreLink({'Ok': value});
   }
 
   @override

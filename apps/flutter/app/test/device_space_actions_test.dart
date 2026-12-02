@@ -40,58 +40,49 @@ class DeviceBridge extends JoinBridge {
         calls.add(request.methodName);
         discoveryArgs = Map<String, Object?>.from(request.args as Map);
         if (discovery != null) return discovery!.future;
-        return encodeCoreLink([0, peers]);
+        return encodeCoreLink({'Ok': peers});
       case 'startPairing':
         calls.add(request.methodName);
         pairingArgs = Map<String, Object?>.from(request.args as Map);
         if (pairingResponse != null) return pairingResponse!.future;
-        return encodeCoreLink([
-          0,
-          {
+        return encodeCoreLink({'Ok': {
             'pairingId': 'pair-1',
             'peerNodeId': 'ios',
             'displayName': '我的 iPhone',
-          },
-        ]);
+          }});
       case 'finishPairing':
         calls.add(request.methodName);
         finishArgs = Map<String, Object?>.from(request.args as Map);
         if (finishResponse != null) return finishResponse!.future;
-        return encodeCoreLink([
-          0,
-          {
+        return encodeCoreLink({'Ok': {
             'nodeId': 'ios',
             'displayName': '我的 iPhone',
             'inbound': false,
             'outbound': true,
-          },
-        ]);
+          }});
       case 'cancelPairing':
         calls.add(request.methodName);
-        return encodeCoreLink([0, null]);
+        return encodeCoreLink({'Ok': null});
       case 'listenerCapabilities':
-        return encodeCoreLink([
-          0,
-          {
+        return encodeCoreLink({'Ok': {
             'transports': ['http', 'webSocket', 'tcp', 'bluetooth'],
             'discoveryAdvertisement': true,
-          },
-        ]);
+          }});
       case 'relayServer':
       case 'relayDiscoveryToken':
-        return encodeCoreLink([0, '']);
+        return encodeCoreLink({'Ok': ''});
       case 'configureRelay':
-        return encodeCoreLink([0, null]);
+        return encodeCoreLink({'Ok': null});
       case 'localHostConfig':
-        return encodeCoreLink([0, config]);
+        return encodeCoreLink({'Ok': config});
       case 'saveLocalHostConfig':
         config = Map<String, Object?>.from(
           (request.args as Map)['config'] as Map,
         );
-        return encodeCoreLink([0, null]);
+        return encodeCoreLink({'Ok': null});
       case 'stopListening':
       case 'startListening':
-        return encodeCoreLink([0, null]);
+        return encodeCoreLink({'Ok': null});
       default:
         return super.callBytes(request);
     }
@@ -260,7 +251,7 @@ void main() {
       tester.widget<OutlinedButton>(find.byType(OutlinedButton)).onPressed,
       isNotNull,
     );
-    discovery.complete(encodeCoreLink([0, <Object?>[]]));
+    discovery.complete(encodeCoreLink({'Ok': <Object?>[]}));
     await tester.pumpAndSettle();
     expect(tester.widget<IconButton>(refresh).onPressed, isNotNull);
     expect(find.text('扫描中…'), findsNothing);
@@ -283,14 +274,7 @@ void main() {
       expect(bridge.calls, isNot(contains('requestDeviceSpaceJoin')));
 
       pending.complete(
-        encodeCoreLink([
-          1,
-          'PEER_CONNECT_TIMEOUT',
-          'Peer connection timed out',
-          {'address': 'http://192.168.1.2:37195'},
-          null,
-          null,
-        ]),
+        encodeCoreLink({'Err': {'code': 'PEER_CONNECT_TIMEOUT', 'message': 'Peer connection timed out', 'details': {'address': 'http://192.168.1.2:37195'}, 'location': null, 'backtrace': null}}),
       );
       await tester.pumpAndSettle();
       final context = tester.element(find.byType(DeviceSpaceDiscoveryPanel));
@@ -327,14 +311,7 @@ void main() {
     ) async {
       final failure = Completer<Uint8List>()
         ..complete(
-          encodeCoreLink([
-            1,
-            'PEER_CONNECT_TIMEOUT',
-            'Peer connection timed out',
-            null,
-            null,
-            null,
-          ]),
+          encodeCoreLink({'Err': {'code': 'PEER_CONNECT_TIMEOUT', 'message': 'Peer connection timed out', 'details': null, 'location': null, 'backtrace': null}}),
         );
       final bridge = DeviceBridge();
       if (stage == 'start') {

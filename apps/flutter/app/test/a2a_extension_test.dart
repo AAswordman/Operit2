@@ -134,7 +134,7 @@ class _A2ABridge extends OperitRuntimeBridge {
 
   @override
   Future<Uint8List> callBytes(CoreCallRequest request) async =>
-      encodeCoreLink(<Object?>[0, await call(request)]);
+      encodeCoreLink({'Ok': await call(request)});
   @override
   Future<CorePushSink> push(CorePushRequest request) =>
       throw UnimplementedError();

@@ -10,7 +10,7 @@ use operit_link::{
     CoreLinkClient, CoreLinkError, CoreLinkPushRequestMessage, CoreLinkPushResponse,
     CoreLinkPushSession, CoreLinkRequest, CoreLinkResponse, CoreLinkSharedClient,
     CoreLinkWatchRequest, CoreLinkWatchResponse, CorePushItem, CorePushRequest, CoreValue,
-    CoreWatchRequest,
+    CoreWatchRequest, CoreLinkResponseFrame, CoreLinkFrameKind, CoreLinkOutput, CoreLinkWatchStream,
 };
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -48,7 +48,7 @@ impl Channel {
         let frame = read_link_frame(&mut self.stream, &mut self.pending)
             .await
             .map_err(transport_error)?;
-        decodeLinkResponseOwned(frame).map_err(|error| transport_error(error.to_string()))
+        frame.response().and_then(|frame| frame.decode()).map_err(|error| transport_error(error.to_string()))
     }
 
     /// Requires the matching operation and correlation before reusing a connection.
@@ -94,7 +94,7 @@ impl Channel {
     }
 }
 
-type Reply = oneshot::Sender<Result<CoreLinkResponse, CoreLinkError>>;
+type Reply = oneshot::Sender<Result<CoreLinkResponseFrame, CoreLinkError>>;
 struct Submission {
     request: CoreLinkRequest,
     reply: Reply,
@@ -157,11 +157,11 @@ async fn run_rpc(channel: Channel, mut outgoing: mpsc::Receiver<Submission>) {
             let bytes = read_link_frame(&mut reader, &mut buffered)
                 .await
                 .map_err(transport_error)?;
-            let response = decodeLinkResponseOwned(bytes)
+            let response = bytes.response()
                 .map_err(|error| transport_error(error.to_string()))?;
-            let key = match &response {
-                CoreLinkResponse::Call(response) => (0, response.requestId.0.clone()),
-                CoreLinkResponse::Watch { requestId, .. } => (1, requestId.0.clone()),
+            let key = match response.kind {
+                CoreLinkFrameKind::Call => (0, response.request_id.clone()),
+                CoreLinkFrameKind::WatchSnapshot | CoreLinkFrameKind::WatchError => (1, response.request_id.clone()),
                 _ => {
                     return Err(transport_error(
                         "Unexpected response on Link RPC connection",
@@ -226,7 +226,7 @@ impl GatewayCoreLinkClient {
     }
 
     /// Shares one multiplexed RPC dispatcher; carrier failure never triggers a replay or reconnect.
-    async fn exchange(&self, request: CoreLinkRequest) -> Result<CoreLinkResponse, CoreLinkError> {
+    async fn exchange(&self, request: CoreLinkRequest) -> Result<CoreLinkResponseFrame, CoreLinkError> {
         let connection = self
             .rpc
             .get_or_init(|| async {
@@ -273,7 +273,10 @@ impl CoreLinkSharedClient for GatewayCoreLinkClient {
     /// Executes a call without rebuilding the transport or wrapping its payload.
     async fn call(&self, request: CoreCallRequest) -> CoreCallResponse {
         let id = request.requestId.clone();
-        match self.exchange(CoreLinkRequest::Call(request)).await {
+        match async {
+            let frame = self.exchange(CoreLinkRequest::Call(request)).await?;
+            frame.decode().map_err(|error| transport_error(error.to_string()))
+        }.await {
             Ok(CoreLinkResponse::Call(response)) => response,
             Ok(_) => CoreCallResponse::err(id, transport_error("Expected a Link call response")),
             Err(error) => CoreCallResponse::err(id, error),
@@ -283,12 +286,12 @@ impl CoreLinkSharedClient for GatewayCoreLinkClient {
     /// Reads a snapshot through the standard Watch operation family.
     #[allow(non_snake_case)]
     async fn watchSnapshot(&self, request: CoreWatchRequest) -> Result<CoreEvent, CoreLinkError> {
-        match self
+        let frame = self
             .exchange(CoreLinkRequest::Watch(CoreLinkWatchRequest::Snapshot(
                 request,
             )))
-            .await?
-        {
+            .await?;
+        match frame.decode().map_err(|error| transport_error(error.to_string()))? {
             CoreLinkResponse::Watch {
                 result: Ok(CoreLinkWatchResponse::Snapshot(event)),
                 ..
@@ -300,64 +303,74 @@ impl CoreLinkSharedClient for GatewayCoreLinkClient {
         }
     }
 
-    /// Opens a standard watch; dropping its stream closes this connection and its session.
+    /// Returns the original standard response frame for the final consumer to decode.
+    #[allow(non_snake_case)]
+    async fn callOutput(&self, request: CoreCallRequest) -> Result<CoreLinkOutput<CoreValue>, CoreLinkError> {
+        self.exchange(CoreLinkRequest::Call(request)).await.map(CoreLinkOutput::Frame)
+    }
+
+    /// Retains the complete snapshot frame instead of expanding its business value.
+    #[allow(non_snake_case)]
+    async fn watchSnapshotOutput(&self, request: CoreWatchRequest) -> Result<CoreLinkOutput<CoreEvent>, CoreLinkError> {
+        self.exchange(CoreLinkRequest::Watch(CoreLinkWatchRequest::Snapshot(request))).await.map(CoreLinkOutput::Frame)
+    }
+
+    /// Materializes events only for callers that explicitly request typed Rust values.
     async fn watch(&self, request: CoreWatchRequest) -> Result<CoreEventStream, CoreLinkError> {
+        Ok(self.watchOutput(request).await?.mapWhile(|output| {
+            match output.and_then(CoreLinkOutput::into_event) {
+                Ok(event) => Some(event),
+                Err(error) => {
+                    operit_util::AppLogger::AppLogger::e("GatewayLink", &format!("Watch terminated: {error:?}"));
+                    None
+                }
+            }
+        }))
+    }
+
+    /// Relays bounded standard watch frames with cancellation and carrier errors intact.
+    #[allow(non_snake_case)]
+    async fn watchOutput(&self, request: CoreWatchRequest) -> Result<CoreLinkWatchStream, CoreLinkError> {
         let id = request.requestId.clone();
         let mut channel = self.connect_channel().await?;
-        match channel
-            .exchange(&CoreLinkRequest::Watch(CoreLinkWatchRequest::Open(request)))
-            .await?
-        {
-            CoreLinkResponse::Watch {
-                result: Ok(CoreLinkWatchResponse::Opened),
-                ..
-            } => {}
-            CoreLinkResponse::Watch {
-                result: Err(error), ..
-            } => return Err(error),
-            _ => {
-                return Err(transport_error(
-                    "Expected a Link watch-open acknowledgement",
-                ))
-            }
+        match channel.exchange(&CoreLinkRequest::Watch(CoreLinkWatchRequest::Open(request))).await? {
+            CoreLinkResponse::Watch { result: Ok(CoreLinkWatchResponse::Opened), .. } => {},
+            CoreLinkResponse::Watch { result: Err(error), .. } => return Err(error),
+            _ => return Err(transport_error("Expected a Link watch-open acknowledgement")),
         }
         let (sender, stream) = CoreEventStream::boundedChannel(32);
         let (cancel, mut cancelled) = watch::channel(false);
         tokio::task::spawn(async move {
-            loop {
-                let response = tokio::select! {
-                    biased;
-                    _ = cancelled.changed() => return,
-                    response = channel.receive() => response,
-                };
-                match response {
-                    Ok(CoreLinkResponse::Watch {
-                        requestId,
-                        result: Ok(CoreLinkWatchResponse::Event(event)),
-                    }) if requestId == id => {
-                        tokio::select! {
-                            biased;
-                            _ = cancelled.changed() => return,
-                            sent = sender.send(event) => if sent.is_err() { return; },
+            let forward = async {
+                loop {
+                    let bytes = read_link_frame(&mut channel.stream, &mut channel.pending).await.map_err(transport_error)?;
+                    let frame = bytes.response().map_err(|error| transport_error(error.to_string()))?;
+                    if frame.request_id != id.0 { return Err(transport_error("Link watch correlation mismatch")); }
+                    match frame.kind {
+                        CoreLinkFrameKind::WatchEvent(_) => if sender.send(Ok(CoreLinkOutput::Frame(frame))).await.is_err() { return Ok(()); },
+                        CoreLinkFrameKind::WatchClosed => return Ok(()),
+                        CoreLinkFrameKind::WatchError => {
+                            let response = frame.decode().map_err(|error| transport_error(error.to_string()))?;
+                            let CoreLinkResponse::Watch { result: Err(error), .. } = response else { unreachable!() };
+                            return Err(error);
                         }
-                    }
-                    Ok(CoreLinkResponse::Watch {
-                        requestId,
-                        result: Ok(CoreLinkWatchResponse::Closed),
-                    }) if requestId == id => return,
-                    error => {
-                        operit_util::AppLogger::AppLogger::e(
-                            "GatewayLink",
-                            &format!("Watch terminated: {error:?}"),
-                        );
-                        return;
+                        _ => return Err(transport_error("Expected a Link watch event or close")),
                     }
                 }
+            };
+            tokio::select! {
+                biased;
+                _ = cancelled.changed() => {},
+                result = forward => if let Err(error) = result {
+                    tokio::select! {
+                        biased;
+                        _ = cancelled.changed() => {},
+                        _ = sender.send(Err(error)) => {},
+                    }
+                },
             }
         });
-        Ok(stream.withOnClose(move || {
-            let _ = cancel.send(true);
-        }))
+        Ok(stream.withOnClose(move || { let _ = cancel.send(true); }))
     }
 
     /// Opens the standard ordered Push session on its own persistent carrier.

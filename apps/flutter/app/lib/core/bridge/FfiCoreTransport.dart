@@ -119,7 +119,7 @@ class _FfiConnection implements Finalizable {
     Map<String, dynamic> descriptor, {
     required void Function() onClosed,
   }) : _onClosed = onClosed {
-    if (descriptor['version'] != 4 || NativeApi.majorVersion != 2) {
+    if (descriptor['version'] != 6 || NativeApi.majorVersion != 2) {
       throw StateError('Unsupported Core FFI or Dart native API version');
     }
     _session = Pointer<Void>.fromAddress(_address(descriptor, 'session'));

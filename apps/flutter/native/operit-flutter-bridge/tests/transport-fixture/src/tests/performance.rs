@@ -92,9 +92,7 @@ async fn measure(
                     buffers.iter().map(|bytes| bytes.len() as u64).sum::<u64>();
                 operit_link::codec::withLinkBuffers(buffers.into(), || match bytes[0] {
                     0 => {
-                        let (status, value): (u8, CoreValue) =
-                            operit_link::decodeLink(&bytes[9..]).unwrap();
-                        assert_eq!(status, 0);
+                        let value = BridgeCodec::decode_snapshot::<Result<CoreValue, CoreLinkError>>(operit_link::decodeLink(&bytes[9..]).unwrap()).unwrap();
                         if tag == 500_000 {
                             let CoreValue::Unsigned(started) = value else {
                                 panic!("Missing call timestamp")
@@ -105,10 +103,10 @@ async fn measure(
                         }
                     }
                     1 => {
-                        let (_, (_, _, _, _, value)): (
-                            String,
-                            (Option<String>, String, String, String, CoreValue),
-                        ) = operit_link::decodeLink(&bytes[9..]).unwrap();
+                        let (_, buffer): (String, operit_link::CoreBuffer) = operit_link::decodeLink(&bytes[9..]).unwrap();
+                        let result: Result<operit_link::CoreLinkWatchResponse, CoreLinkError> = BridgeCodec::decode_snapshot(buffer);
+                        let operit_link::CoreLinkWatchResponse::Event(event) = result.unwrap() else { panic!("Event required"); };
+                        let value = event.value;
                         let CoreValue::List(fields) = value else {
                             panic!("Missing event fields")
                         };

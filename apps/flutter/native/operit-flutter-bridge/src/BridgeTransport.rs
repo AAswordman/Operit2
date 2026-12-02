@@ -10,7 +10,7 @@ use futures_util::{future::BoxFuture, FutureExt};
 use operit_host_api::{HostRuntimePooledTask, HostRuntimeTaskSchedulerHost};
 use operit_link::{
     CoreEvent, CoreEventKind, CoreLinkError, CoreLinkSharedClient, CorePushItem, CorePushRequest,
-    CoreWatchRequest, CoreEventStream, CoreLinkPushSession,
+    CoreWatchRequest, CoreLinkWatchStream, CoreLinkOutput, CoreLinkPushSession,
 };
 use tokio::sync::{mpsc, oneshot, watch, Mutex};
 
@@ -58,7 +58,7 @@ struct Command {
 pub(crate) struct WatchDelivery {
     pub(crate) id: String,
     pub(crate) tag: i64,
-    pub(crate) event: Result<Option<CoreEvent>, CoreLinkError>,
+    pub(crate) event: Result<Option<CoreLinkOutput<CoreEvent>>, CoreLinkError>,
 }
 
 /// Submits stream operations without owning sockets, threads, or source futures.
@@ -277,7 +277,7 @@ impl<T: Send + 'static> StreamOwner<T> {
                 let encode = self.encode;
                 let name = format!("operit-bridge-watch id={id} tag={tag} target={} property={}", request.target, request.propertyName);
                 self.spawn(&name, StreamKey::Watch(id.clone()), generation, reply,
-                    move || Box::pin(async move { core.watch(request).await }),
+                    move || Box::pin(async move { core.watchOutput(request).await }),
                     move |reply, opened| Box::pin(forward_watch(opened, id, tag, reply, cancelled, events, encode)),
                 );
             }
@@ -413,7 +413,7 @@ impl<T: Send + 'static> StreamOwner<T> {
 
 /// Opens and forwards one source with cancellation during both opening and delivery.
 async fn forward_watch<T: Send>(
-    mut opened: Opened<CoreEventStream>,
+    mut opened: Opened<CoreLinkWatchStream>,
     id: String,
     tag: i64,
     reply: Reply,
@@ -431,29 +431,34 @@ async fn forward_watch<T: Send>(
         };
         let mut source = match opened {
             Ok(source) => source,
-            Err(error) => { let _ = reply.take().expect("Opening reply").send(Err(error)); return; }
+            Err(error) => { let _ = reply.take().expect("Opening reply").send(Err(error)); return Ok(()); }
         };
-        if reply.take().expect("Opening reply").send(Ok(Some(id.clone()))).is_err() { return; }
+        if reply.take().expect("Opening reply").send(Ok(Some(id.clone()))).is_err() { return Ok(()); }
         streaming = true;
         loop {
             let event = tokio::select! {
                 biased;
                 _ = &mut cancelled => break,
-                event = source.recv() => match event { Some(event) => event, None => break },
+                event = source.recv() => match event {
+                    Some(Ok(event)) => event,
+                    None => break,
+                    Some(Err(error)) => return Err(error),
+                },
             };
-            let completed = event.kind == CoreEventKind::Completed;
+            let completed = event.completed();
             let delivery = encode(WatchDelivery { id: id.clone(), tag, event: Ok(Some(event)) });
             tokio::select! {
                 biased;
                 _ = &mut cancelled => break,
-                sent = events.send(delivery) => { if sent.is_err() { return; } }
+                sent = events.send(delivery) => { if sent.is_err() { return Ok(()); } }
             }
             if completed { break; }
         }
+        Ok(())
     }).catch_unwind().await;
     // Failed opens are settled by their reply; only opened sources publish completion.
     if !streaming && outcome.is_ok() { return; }
-    let event = outcome.map(|_| None).map_err(panic_error);
+    let event = outcome.map_err(panic_error).and_then(|result| result).map(|_| None);
     if let Some(reply) = reply {
         let _ = reply.send(event.map(|_| Some(id)));
         return;

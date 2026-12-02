@@ -249,7 +249,7 @@ class _BrowserCommandBridge extends OperitRuntimeBridge {
   Future<Uint8List> callBytes(CoreCallRequest request) async {
     expect(request.methodName, 'submitBrowserCommand');
     this.request = request;
-    return encodeCoreLink(<Object?>[0, result.toJson()]);
+    return encodeCoreLink({'Ok': result.toJson()});
   }
 
   /// Rejects push streams because these tests only submit browser commands.

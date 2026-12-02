@@ -2109,6 +2109,7 @@ dependencies = [
  "operit-host-native-terminal",
  "serial2",
  "tokio",
+ "uuid",
  "windows-sys 0.61.2",
 ]
 

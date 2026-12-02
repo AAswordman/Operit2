@@ -1324,7 +1324,7 @@ class _ThemeBridge extends OperitRuntimeBridge {
           'Unexpected theme owner operation: ${request.methodName}',
         );
     }
-    return encodeCoreLink([0, result]);
+    return encodeCoreLink({'Ok': result});
   }
 
   /// Publishes the real declared owner input over the generated typed watch codec.

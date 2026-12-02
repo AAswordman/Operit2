@@ -23,7 +23,7 @@ mod operit_link {
 mod operit_rslink_runtime {
     use super::operit_link::{CoreLinkError, CoreValue};
     /// Accepts a successful value so generated Result-value dispatch can be compiled.
-    pub fn to_core_value(_: String) -> Result<CoreValue, CoreLinkError> { Ok(CoreValue::Null) }
+    pub fn to_core_reply_value(_: String) -> Result<CoreValue, CoreLinkError> { Ok(CoreValue::Null) }
     /// Rejects malformed arguments before entering a service operation.
     pub fn object_args(args: Option<String>) -> Result<String, CoreLinkError> {
         args.ok_or_else(|| CoreLinkError("invalid arguments".into()))

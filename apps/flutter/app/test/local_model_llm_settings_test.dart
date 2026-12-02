@@ -635,7 +635,7 @@ class _Bridge extends OperitRuntimeBridge {
       default:
         throw UnsupportedError('Unexpected call: ${request.methodName}');
     }
-    return encodeCoreLink(<Object?>[0, result]);
+    return encodeCoreLink({'Ok': result});
   }
 
   /// Captures the import wire contract and publishes a catalog row after commit.

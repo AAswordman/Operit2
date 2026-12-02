@@ -14,6 +14,7 @@ pub enum CoreValue {
     Float(f64),
     String(String),
     Bytes(crate::CoreBytes),
+    Snapshot(crate::CoreLinkSnapshot),
     List(Vec<CoreValue>),
     Map(BTreeMap<String, CoreValue>),
 }
@@ -31,6 +32,13 @@ impl PartialEq for CoreValue {
             (Self::Bytes(a), Self::Bytes(b)) => {
                 (a.len() == b.len() && a.as_ptr() == b.as_ptr()) || a == b
             }
+            (Self::Snapshot(a), Self::Snapshot(b))
+                if a.bytes.as_ptr() == b.bytes.as_ptr() && a.bytes.len() == b.bytes.len() =>
+            {
+                true
+            }
+            (Self::Snapshot(a), b) => a.materialize().expect("validated Link snapshot").eq(b),
+            (a, Self::Snapshot(b)) => a.eq(&b.materialize().expect("validated Link snapshot")),
             (Self::List(a), Self::List(b)) => a == b,
             (Self::Map(a), Self::Map(b)) => a == b,
             _ => false,
@@ -39,6 +47,22 @@ impl PartialEq for CoreValue {
 }
 
 impl CoreValue {
+    /// Transfers a value into an immutable indexed allocation whose clones retain only ownership.
+    pub fn freeze(self) -> Result<Self, crate::CoreLinkCodecError> {
+        match self {
+            Self::Snapshot(_) => Ok(self),
+            value => crate::codec::freezeLink(value),
+        }
+    }
+
+    /// Expands a frozen value only at an explicit owned-value boundary.
+    pub fn materialize(self) -> Result<Self, crate::CoreLinkCodecError> {
+        match self {
+            Self::Snapshot(snapshot) => snapshot.materialize(),
+            value => Ok(value),
+        }
+    }
+
     /// Returns an empty structured argument map.
     pub fn emptyMap() -> Self {
         Self::Map(BTreeMap::new())
@@ -309,6 +333,7 @@ fn coreValueSize(value: &CoreValue) -> usize {
         CoreValue::Signed(_) | CoreValue::Unsigned(_) | CoreValue::Float(_) => 9,
         CoreValue::String(value) => value.len() + 1,
         CoreValue::Bytes(value) => value.len() + 1,
+        CoreValue::Snapshot(value) => value.bytes.len(),
         CoreValue::List(values) => 2 + values.iter().map(coreValueSize).sum::<usize>(),
         CoreValue::Map(values) => {
             2 + values
@@ -333,6 +358,7 @@ impl Serialize for CoreValue {
             Self::Float(value) => serializer.serialize_f64(*value),
             Self::String(value) => serializer.serialize_str(value),
             Self::Bytes(value) => crate::codec::serialize_shared_bytes(value, serializer),
+            Self::Snapshot(value) => crate::codec::serialize_snapshot(value, serializer),
             Self::List(values) => {
                 let mut sequence = serializer.serialize_seq(Some(values.len()))?;
                 for value in values {
@@ -428,9 +454,15 @@ impl<'de> Visitor<'de> for CoreValueVisitor {
         deserializer: D,
     ) -> Result<Self::Value, D::Error> {
         let (tag, payload): (i8, serde_bytes::ByteBuf) = Deserialize::deserialize(deserializer)?;
-        crate::codec::resolve_shared_bytes(tag, &payload)
-            .map(CoreValue::Bytes)
-            .map_err(serde::de::Error::custom)
+        let bytes =
+            crate::codec::resolve_shared_bytes(tag, &payload).map_err(serde::de::Error::custom)?;
+        if tag == crate::codec::SHARED_VALUE_EXT {
+            crate::CoreLinkSnapshot::new(bytes)
+                .map(CoreValue::Snapshot)
+                .map_err(serde::de::Error::custom)
+        } else {
+            Ok(CoreValue::Bytes(bytes))
+        }
     }
 
     /// Decodes a sequence value.
@@ -485,97 +517,102 @@ where
         .map_err(|e| crate::codec::CoreLinkCodecError::Decode(e.to_string()))
 }
 
-pub struct CoreEventStream {
-    receiver: EventReceiver,
+pub struct CoreEventStream<T = CoreEvent> {
+    receiver: EventReceiver<T>,
     onClose: Option<Box<dyn FnOnce() + Send + 'static>>,
 }
 
-enum EventReceiver {
-    Unbounded(mpsc::UnboundedReceiver<CoreEvent>),
-    Bounded(mpsc::Receiver<CoreEvent>),
-    Mapped(Box<dyn EventSource>),
+enum EventReceiver<T> {
+    Unbounded(mpsc::UnboundedReceiver<T>),
+    Bounded(mpsc::Receiver<T>),
+    Mapped(Box<dyn EventSource<T>>),
 }
 
 /// Polls a typed Host source directly from its Link consumer without a forwarding task.
-trait EventSource: Send {
+trait EventSource<T>: Send {
     /// Polls one mapped event using the consumer's waker.
-    fn poll_recv(&mut self, cx: &mut std::task::Context<'_>) -> std::task::Poll<Option<CoreEvent>>;
+    fn poll_recv(&mut self, cx: &mut std::task::Context<'_>) -> std::task::Poll<Option<T>>;
     /// Reads an already queued mapped event.
-    fn try_recv(&mut self) -> Result<CoreEvent, mpsc::error::TryRecvError>;
+    fn try_recv(&mut self) -> Result<T, mpsc::error::TryRecvError>;
     /// Reports the queued prefix for bounded batching.
     fn pendingCount(&self) -> usize;
 }
 
 struct MappedEventSource<T, F> {
-    receiver: mpsc::UnboundedReceiver<T>,
+    source: Option<CoreEventStream<T>>,
     map: F,
-    ended: bool,
 }
 
-impl<T: Send, F: FnMut(T) -> Option<CoreEvent> + Send> EventSource for MappedEventSource<T, F> {
-    /// Converts the next source value while preserving readiness and cancellation.
-    fn poll_recv(&mut self, cx: &mut std::task::Context<'_>) -> std::task::Poll<Option<CoreEvent>> {
-        if self.ended {
+impl<S: Send + 'static, T, F: FnMut(S) -> Option<T> + Send> EventSource<T>
+    for MappedEventSource<S, F>
+{
+    /// Maps directly on the consumer and drops the source when the mapping ends.
+    fn poll_recv(&mut self, cx: &mut std::task::Context<'_>) -> std::task::Poll<Option<T>> {
+        let Some(source) = &mut self.source else {
             return std::task::Poll::Ready(None);
-        }
-        self.receiver.poll_recv(cx).map(|item| {
+        };
+        source.poll_recv(cx).map(|item| {
             let event = item.and_then(&mut self.map);
             if event.is_none() {
-                self.ended = true;
-                self.receiver.close();
+                self.source = None;
             }
             event
         })
     }
-    /// Converts one ready value without creating an intermediate queue.
-    fn try_recv(&mut self) -> Result<CoreEvent, mpsc::error::TryRecvError> {
-        if self.ended {
-            return Err(mpsc::error::TryRecvError::Disconnected);
-        }
-        let item = self.receiver.try_recv()?;
+    /// Maps one queued event and preserves terminal state after source completion.
+    fn try_recv(&mut self) -> Result<T, mpsc::error::TryRecvError> {
+        let item = self
+            .source
+            .as_mut()
+            .ok_or(mpsc::error::TryRecvError::Disconnected)?
+            .try_recv()?;
         match (self.map)(item) {
             Some(event) => Ok(event),
             None => {
-                self.ended = true;
-                self.receiver.close();
+                self.source = None;
                 Err(mpsc::error::TryRecvError::Disconnected)
             }
         }
     }
     /// Reports zero after the source has terminated.
     fn pendingCount(&self) -> usize {
-        if self.ended {
-            0
-        } else {
-            self.receiver.len()
-        }
+        self.source
+            .as_ref()
+            .map_or(0, CoreEventStream::pendingCount)
     }
 }
 
-impl CoreEventStream {
-    /// Maps a typed source during consumer polling, allocating no forwarding worker or task.
-    pub fn fromMappedReceiver<T: Send + 'static>(
-        receiver: mpsc::UnboundedReceiver<T>,
-        map: impl FnMut(T) -> Option<CoreEvent> + Send + 'static,
-    ) -> Self {
-        Self {
+impl<T: Send + 'static> CoreEventStream<T> {
+    /// Maps each source event until the mapper ends the stream, retaining cancellation.
+    pub fn mapWhile<U: Send + 'static>(
+        self,
+        map: impl FnMut(T) -> Option<U> + Send + 'static,
+    ) -> CoreEventStream<U> {
+        CoreEventStream {
             receiver: EventReceiver::Mapped(Box::new(MappedEventSource {
-                receiver,
+                source: Some(self),
                 map,
-                ended: false,
             })),
             onClose: None,
         }
     }
 
+    /// Maps a typed source during consumer polling, allocating no forwarding worker or task.
+    pub fn fromMappedReceiver<S: Send + 'static>(
+        receiver: mpsc::UnboundedReceiver<S>,
+        map: impl FnMut(S) -> Option<T> + Send + 'static,
+    ) -> Self {
+        CoreEventStream::new(receiver).mapWhile(map)
+    }
+
     /// Creates a stream together with its sender for an in-process Link source.
-    pub fn channel() -> (mpsc::UnboundedSender<CoreEvent>, Self) {
+    pub fn channel() -> (mpsc::UnboundedSender<T>, Self) {
         let (sender, receiver) = mpsc::unbounded_channel();
         (sender, Self::new(receiver))
     }
 
     /// Wraps an event receiver as a link event stream.
-    pub fn new(receiver: mpsc::UnboundedReceiver<CoreEvent>) -> Self {
+    pub fn new(receiver: mpsc::UnboundedReceiver<T>) -> Self {
         Self {
             receiver: EventReceiver::Unbounded(receiver),
             onClose: None,
@@ -583,7 +620,7 @@ impl CoreEventStream {
     }
 
     /// Bounded transport stream. A stalled consumer must not exhaust Edge RAM.
-    pub fn boundedChannel(capacity: usize) -> (mpsc::Sender<CoreEvent>, Self) {
+    pub fn boundedChannel(capacity: usize) -> (mpsc::Sender<T>, Self) {
         let (sender, receiver) = mpsc::channel(capacity);
         (
             sender,
@@ -608,7 +645,7 @@ impl CoreEventStream {
     }
 
     /// Waits for the next event from the stream.
-    pub async fn recv(&mut self) -> Option<CoreEvent> {
+    pub async fn recv(&mut self) -> Option<T> {
         match &mut self.receiver {
             EventReceiver::Unbounded(r) => r.recv().await,
             EventReceiver::Bounded(r) => r.recv().await,
@@ -620,7 +657,7 @@ impl CoreEventStream {
     pub(crate) fn poll_recv(
         &mut self,
         cx: &mut std::task::Context<'_>,
-    ) -> std::task::Poll<Option<CoreEvent>> {
+    ) -> std::task::Poll<Option<T>> {
         match &mut self.receiver {
             EventReceiver::Unbounded(r) => r.poll_recv(cx),
             EventReceiver::Bounded(r) => r.poll_recv(cx),
@@ -638,7 +675,7 @@ impl CoreEventStream {
     }
 
     /// Polls the stream for an already available event.
-    pub fn try_recv(&mut self) -> Result<CoreEvent, mpsc::error::TryRecvError> {
+    pub fn try_recv(&mut self) -> Result<T, mpsc::error::TryRecvError> {
         match &mut self.receiver {
             EventReceiver::Unbounded(r) => r.try_recv(),
             EventReceiver::Bounded(r) => r.try_recv(),
@@ -647,7 +684,7 @@ impl CoreEventStream {
     }
 }
 
-impl Drop for CoreEventStream {
+impl<T> Drop for CoreEventStream<T> {
     fn drop(&mut self) {
         if let Some(onClose) = self.onClose.take() {
             onClose();

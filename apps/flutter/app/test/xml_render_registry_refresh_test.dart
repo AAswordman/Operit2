@@ -200,7 +200,7 @@ class _XmlBridge extends OperitRuntimeBridge {
     final response = pending;
     pending = null;
     final value = response == null ? result : await response.future;
-    return encodeCoreLink(<Object?>[0, value]);
+    return encodeCoreLink({'Ok': value});
   }
 
   /// Rejects unrelated push streams in this XML-only fixture.

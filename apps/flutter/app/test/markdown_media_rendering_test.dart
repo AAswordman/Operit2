@@ -191,9 +191,7 @@ class _MediaBridge extends OperitRuntimeBridge {
         ((tool['parameters'] as List).single as Map)['value'] as String;
     paths.add(path);
     await pendingRead?.future;
-    return encodeCoreLink([
-      0,
-      {
+    return encodeCoreLink({'Ok': {
         'toolName': 'read_file_binary',
         'success': true,
         'error': null,
@@ -203,8 +201,7 @@ class _MediaBridge extends OperitRuntimeBridge {
           'contentBase64': base64Encode(_heic),
           'size': _heic.length,
         },
-      },
-    ]);
+      }});
   }
 
   /// Serves HEIF display bytes over the existing runtime image stream contract.

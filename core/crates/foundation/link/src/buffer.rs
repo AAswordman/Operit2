@@ -9,12 +9,16 @@ pub struct CoreBuffer(pub CoreBytes);
 impl Deref for CoreBuffer {
     type Target = [u8];
     /// Borrows the immutable backing range without copying it.
-    fn deref(&self) -> &[u8] { &self.0 }
+    fn deref(&self) -> &[u8] {
+        &self.0
+    }
 }
 
 impl From<CoreBytes> for CoreBuffer {
     /// Adopts an already owned immutable byte range.
-    fn from(bytes: CoreBytes) -> Self { Self(bytes) }
+    fn from(bytes: CoreBytes) -> Self {
+        Self(bytes)
+    }
 }
 
 impl Serialize for CoreBuffer {
@@ -27,7 +31,10 @@ impl Serialize for CoreBuffer {
 impl<'de> Deserialize<'de> for CoreBuffer {
     /// Requires binary data when decoding a typed envelope.
     fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        match CoreValue::deserialize(deserializer)? {
+        match CoreValue::deserialize(deserializer)?
+            .materialize()
+            .map_err(serde::de::Error::custom)?
+        {
             CoreValue::Bytes(bytes) => Ok(Self(bytes)),
             _ => Err(serde::de::Error::custom("Expected a shared binary buffer")),
         }

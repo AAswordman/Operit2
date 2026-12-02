@@ -1339,14 +1339,7 @@ class _ModelSettingsBridge extends OperitRuntimeBridge {
       case 'syncProviderModels':
         syncModelsCalls++;
         if (syncModelsError != null) {
-          return encodeCoreLink([
-            1,
-            'COMMAND_ERROR',
-            syncModelsError,
-            null,
-            null,
-            null,
-          ]);
+          return encodeCoreLink({'Err': {'code': 'COMMAND_ERROR', 'message': syncModelsError, 'details': null, 'location': null, 'backtrace': null}});
         }
         final args = request.args as Map;
         final providerId = args['providerId'] as String;
@@ -1424,14 +1417,7 @@ class _ModelSettingsBridge extends OperitRuntimeBridge {
         thinkingCalls++;
         final args = request.args as Map;
         if (args['providerId'] != provider.id || args['modelId'] != modelId) {
-          return encodeCoreLink([
-            1,
-            'COMMAND_ERROR',
-            'model not found',
-            null,
-            null,
-            null,
-          ]);
+          return encodeCoreLink({'Err': {'code': 'COMMAND_ERROR', 'message': 'model not found', 'details': null, 'location': null, 'backtrace': null}});
         }
         result = const core.ModelThinkingSettings(
           spec: core.ModelThinkingSpec(
@@ -1449,14 +1435,7 @@ class _ModelSettingsBridge extends OperitRuntimeBridge {
       case 'getResolvedModelConfig':
         resolutionCalls++;
         if (resolutionError != null) {
-          return encodeCoreLink([
-            1,
-            'COMMAND_ERROR',
-            resolutionError,
-            null,
-            null,
-            null,
-          ]);
+          return encodeCoreLink({'Err': {'code': 'COMMAND_ERROR', 'message': resolutionError, 'details': null, 'location': null, 'backtrace': null}});
         }
         result = config.toJson();
       case 'updateCapabilitiesForModel':
@@ -1596,7 +1575,7 @@ class _ModelSettingsBridge extends OperitRuntimeBridge {
       case 'updateBuiltinToolsForModel':
         emitProfiles();
     }
-    return encodeCoreLink(<Object?>[0, result]);
+    return encodeCoreLink({'Ok': result});
   }
 
   @override
@@ -1675,13 +1654,13 @@ class _ObservableModelSettingsBridge extends _ModelSettingsBridge {
   Future<Uint8List> callBytes(CoreCallRequest request) async {
     switch (request.methodName) {
       case 'getThinkingSettingsForModel':
-        return encodeCoreLink([0, thinkingSettings.toJson()]);
+        return encodeCoreLink({'Ok': thinkingSettings.toJson()});
       case 'setThinkingLevelForModel':
         thinkingLevel = core.ThinkingLevel.fromJson(
           (request.args as Map)['level'],
         );
         emitProfiles();
-        return encodeCoreLink([0, thinkingSettings.toJson()]);
+        return encodeCoreLink({'Ok': thinkingSettings.toJson()});
       default:
         return super.callBytes(request);
     }

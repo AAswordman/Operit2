@@ -874,10 +874,10 @@ class _MountBridge extends _ChatBridge {
       case 'mountDirectory':
         source =
             jsonDecode(args['sourceJson'] as String) as Map<String, Object?>;
-        return encodeCoreLink([0, path]);
+        return encodeCoreLink({'Ok': path});
       case 'checkDirectory':
         checkedDirectory = args['directory'] as String;
-        return encodeCoreLink([0, null]);
+        return encodeCoreLink({'Ok': null});
       default:
         throw StateError('Unexpected mount call: ${request.methodName}');
     }

@@ -47,7 +47,7 @@ class _ProjectionBridge extends OperitRuntimeBridge {
           ],
         },
     ];
-    completions[index].complete(encodeCoreLink([0, projected]));
+    completions[index].complete(encodeCoreLink({'Ok': projected}));
   }
 
   /// Triggers the same revision watch used after plugin rule changes.
@@ -284,7 +284,7 @@ void main() {
         ),
       ),
     );
-    bridge.completions.single.complete(encodeCoreLink([0, []]));
+    bridge.completions.single.complete(encodeCoreLink({'Ok': []}));
     await tester.pumpAndSettle();
     expect(find.textContaining('requested message order'), findsOneWidget);
     await tester.pumpWidget(const SizedBox());

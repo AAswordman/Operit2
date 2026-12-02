@@ -22,7 +22,7 @@ class _TerminalLifecycleBridge extends OperitRuntimeBridge {
     switch (request.methodName) {
       case 'writeTerminalPty':
         writtenBytes = (request.args as Map)['data'] as Uint8List;
-        return encodeCoreLink([0, writtenBytes!.length]);
+        return encodeCoreLink({'Ok': writtenBytes!.length});
       case 'pollTerminalPtyExit':
         if (closed) throw StateError('PTY session does not exist');
         return Uint8List.fromList([0x92, 0, 7]);

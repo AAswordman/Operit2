@@ -49,7 +49,7 @@ class _Bridge extends OperitRuntimeBridge {
   @override
   Future<Uint8List> callBytes(CoreCallRequest request) async {
     calls.add(request.methodName);
-    return encodeCoreLink([0, null]);
+    return encodeCoreLink({'Ok': null});
   }
 
   @override

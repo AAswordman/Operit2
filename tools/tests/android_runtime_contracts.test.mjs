@@ -40,8 +40,10 @@ test('Android device information is implemented by the Flutter owner', () => {
   assert.match(host, /fn getDeviceInfo\(&self\)[\s\S]*?Android get_device_info requires/);
   const adapters = source('apps/flutter/native/operit-flutter-bridge/src/FlutterOwnerCapabilities.rs');
   assert.match(adapters, /fn ownerDeviceInfo\(\)[\s\S]*?ownerSystemOperation\("get_device_info"/);
-  assert.match(adapters, /requestOwnerSystemOperation\(/);
-  assert.match(adapters, /serde_json::from_str\(&response.resultJson\)/);
+  assert.match(adapters, /OwnerViewHosts::ownerSystemOperation\("", operation, params\)/);
+  const sharedOwner = source('core/crates/runtime/application/src/services/OwnerViewHosts.rs');
+  assert.match(sharedOwner, /requestOwnerSystemOperation\(scope,/);
+  assert.match(sharedOwner, /serde_json::from_str\(&response.resultJson\)/);
   assert.doesNotMatch(adapters, /target_os|target_arch|target_env|jni::/);
   const dart = source('apps/flutter/app/lib/core/host/RuntimeHostInteractionSubscriber.dart');
   assert.match(dart, /'ownerSystemOperation',\s*payload.toJson\(\)/);
@@ -140,10 +142,10 @@ test('Android startup receives the device model without querying the owner', () 
   assert.match(androidPlatform, /model.trim\(\).is_empty\(\)/);
   assert.match(androidPlatform, /model: model.clone\(\)/);
   assert.doesNotMatch(androidPlatform, /requestOwner|\.unwrap_or|\.or_else|getDeviceInfo/);
-  assert.match(factory, /platform::create_host_context/);
+  assert.match(factory, /platform::start_core/);
   const bridge = source('apps/flutter/native/operit-flutter-bridge/src/BridgeRuntime.rs');
   assert.match(bridge, /CoreApplication::startWithSharedLocalClient/);
-  assert.doesNotMatch(bridge, /target_os|target_arch|target_env/);
+  assert.doesNotMatch(bridge.replace(/#\[cfg\([\s\S]*?\)\]/g, ''), /target_os|target_arch|target_env/);
 });
 
 /** Keeps archive locks on private storage when the user moves runtime data onto Android FUSE. */

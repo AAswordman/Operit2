@@ -78,7 +78,7 @@ class CatalogBridge extends OperitRuntimeBridge {
       default:
         throw StateError('Unexpected catalog method: ${request.methodName}');
     }
-    return encodeCoreLink([0, value]);
+    return encodeCoreLink({'Ok': value});
   }
 
   /// Rejects unrelated stream setup so catalog tests cannot silently depend on it.

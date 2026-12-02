@@ -954,6 +954,7 @@ dependencies = [
  "operit-host-api",
  "operit-host-native-scheduler",
  "tokio",
+ "uuid",
 ]
 
 [[package]]

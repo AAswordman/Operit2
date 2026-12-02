@@ -236,5 +236,5 @@ class _MalformedLogBridge extends _LogBridge {
 
   @override
   Future<Uint8List> callBytes(CoreCallRequest request) async =>
-      encodeCoreLink(<Object?>[0, response]);
+      encodeCoreLink({'Ok': response});
 }

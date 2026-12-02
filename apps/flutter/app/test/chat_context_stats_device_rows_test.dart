@@ -609,12 +609,12 @@ class _DeviceStatsBridge extends OperitRuntimeBridge {
       await switchGate?.future;
       if (switchError case final error?) throw error;
       owner = (request.args as Map)['targetNodeId'] as String;
-      return encodeCoreLink(<Object?>[0, status.toJson()]);
+      return encodeCoreLink({'Ok': status.toJson()});
     }
     if (request.methodName == 'compactChat') {
       compactCalls++;
       currentWindowSize = math.max(1000, currentWindowSize ~/ 4);
-      return encodeCoreLink(<Object?>[0, true]);
+      return encodeCoreLink({'Ok': true});
     }
     if (request.methodName == 'deviceSpaceTopology') {
       topologyCalls++;
@@ -644,7 +644,7 @@ class _DeviceStatsBridge extends OperitRuntimeBridge {
       ).toJson(),
       _ => throw StateError('Unexpected method: ${request.methodName}'),
     };
-    return encodeCoreLink(<Object?>[0, value]);
+    return encodeCoreLink({'Ok': value});
   }
 
   @override

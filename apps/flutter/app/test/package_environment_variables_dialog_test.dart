@@ -326,7 +326,7 @@ class _EnvironmentBridge extends OperitRuntimeBridge {
   /// Encodes runtime responses in the common bridge envelope.
   @override
   Future<Uint8List> callBytes(CoreCallRequest request) async =>
-      encodeCoreLink(<Object?>[0, await call(request)]);
+      encodeCoreLink({'Ok': await call(request)});
 
   /// Implements the package catalog and installation-owned environment contract.
   @override

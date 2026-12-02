@@ -1,18 +1,19 @@
-use crate::CoreBytes;
+use crate::{snapshot::CoreLinkAttachment, CoreBytes};
 use serde::de::DeserializeOwned;
 use serde::Serialize;
 use std::cell::RefCell;
 use std::sync::Arc;
 
 pub const SHARED_BUFFER_EXT: i8 = 0x42;
+pub const SHARED_VALUE_EXT: i8 = 0x43;
 
 thread_local! {
-    static ENCODE_BUFFERS: RefCell<Option<Vec<CoreBytes>>> = const { RefCell::new(None) };
+    static ENCODE_BUFFERS: RefCell<Option<Vec<CoreLinkAttachment>>> = const { RefCell::new(None) };
     static DECODE_SOURCE: RefCell<Option<CoreBytes>> = const { RefCell::new(None) };
     static DECODE_BUFFERS: RefCell<Option<Arc<[CoreBytes]>>> = const { RefCell::new(None) };
 }
 
-struct EncodeBufferScope(Option<Vec<CoreBytes>>);
+struct EncodeBufferScope(Option<Vec<CoreLinkAttachment>>);
 impl Drop for EncodeBufferScope {
     /// Restores the enclosing serializer's ownership context even during unwinding.
     fn drop(&mut self) {
@@ -31,7 +32,41 @@ impl Drop for DecodeBufferScope {
 /// Captures shared binary ownership while serializing only reference metadata.
 #[allow(non_snake_case)]
 pub fn captureLinkBuffers<T>(encode: impl FnOnce() -> T) -> (T, Vec<CoreBytes>) {
-    let scope = EncodeBufferScope(ENCODE_BUFFERS.with(|slot| slot.replace(Some(Vec::new()))));
+    captureLinkBuffersFrom(Vec::new(), encode)
+}
+
+/// Extends an existing attachment table without rewriting references in retained frames.
+#[allow(non_snake_case)]
+pub fn captureLinkBuffersFrom<T>(
+    buffers: Vec<CoreBytes>,
+    encode: impl FnOnce() -> T,
+) -> (T, Vec<CoreBytes>) {
+    let (value, buffers) = captureLinkAttachmentsFrom(
+        buffers.into_iter().map(CoreLinkAttachment::Bytes).collect(),
+        encode,
+    );
+    (
+        value,
+        buffers
+            .into_iter()
+            .map(CoreLinkAttachment::into_bytes)
+            .collect(),
+    )
+}
+
+/// Retains publication ownership while a native Host exports shared Link attachments.
+#[allow(non_snake_case)]
+pub fn captureLinkAttachments<T>(encode: impl FnOnce() -> T) -> (T, Vec<CoreLinkAttachment>) {
+    captureLinkAttachmentsFrom(Vec::new(), encode)
+}
+
+/// Installs the exact attachment ownership table for one serializer invocation.
+#[allow(non_snake_case)]
+fn captureLinkAttachmentsFrom<T>(
+    buffers: Vec<CoreLinkAttachment>,
+    encode: impl FnOnce() -> T,
+) -> (T, Vec<CoreLinkAttachment>) {
+    let scope = EncodeBufferScope(ENCODE_BUFFERS.with(|slot| slot.replace(Some(buffers))));
     let value = encode();
     let buffers =
         ENCODE_BUFFERS.with(|slot| slot.borrow_mut().take().expect("active buffer capture"));
@@ -53,11 +88,51 @@ pub(crate) fn serialize_shared_bytes<S: serde::Serializer>(
     bytes: &CoreBytes,
     serializer: S,
 ) -> Result<S::Ok, S::Error> {
+    serialize_attachment(
+        CoreLinkAttachment::Bytes(bytes.clone()),
+        SHARED_BUFFER_EXT,
+        serializer,
+    )
+}
+
+/// Carries an immutable structured snapshot as a value reference on shared carriers.
+pub(crate) fn serialize_snapshot<S: serde::Serializer>(
+    snapshot: &crate::CoreLinkSnapshot,
+    serializer: S,
+) -> Result<S::Ok, S::Error> {
+    if ENCODE_BUFFERS.with(|slot| slot.borrow().is_some()) {
+        serialize_attachment(
+            CoreLinkAttachment::Snapshot(snapshot.clone()),
+            SHARED_VALUE_EXT,
+            serializer,
+        )
+    } else {
+        snapshot
+            .materialize()
+            .map_err(serde::ser::Error::custom)?
+            .serialize(serializer)
+    }
+}
+
+/// Builds a self-contained immutable value before it enters any carrier attachment table.
+#[allow(non_snake_case)]
+pub fn freezeLink(value: impl Serialize) -> Result<crate::CoreValue, CoreLinkCodecError> {
+    let _scope = EncodeBufferScope(ENCODE_BUFFERS.with(|slot| slot.replace(None)));
+    crate::snapshot::freezeSnapshot(value).map(crate::CoreValue::Snapshot)
+}
+
+/// Serializes one immutable allocation using its explicit Link extension kind.
+fn serialize_attachment<S: serde::Serializer>(
+    attachment: CoreLinkAttachment,
+    tag: i8,
+    serializer: S,
+) -> Result<S::Ok, S::Error> {
+    let bytes = attachment.bytes();
     let index = ENCODE_BUFFERS.with(|slot| {
         let mut slot = slot.borrow_mut();
         slot.as_mut().map(|buffers| {
             let index = buffers.len();
-            buffers.push(bytes.clone());
+            buffers.push(attachment.clone());
             index
         })
     });
@@ -68,7 +143,7 @@ pub(crate) fn serialize_shared_bytes<S: serde::Serializer>(
             reference[16..].copy_from_slice(&(bytes.len() as u64).to_be_bytes());
             serializer.serialize_newtype_struct(
                 rmp_serde::MSGPACK_EXT_STRUCT_NAME,
-                &(SHARED_BUFFER_EXT, serde_bytes::Bytes::new(&reference)),
+                &(tag, serde_bytes::Bytes::new(&reference)),
             )
         }
         None => serializer.serialize_bytes(bytes),
@@ -77,7 +152,7 @@ pub(crate) fn serialize_shared_bytes<S: serde::Serializer>(
 
 /// Validates a reference and retains the indicated slice without reading its contents.
 pub(crate) fn resolve_shared_bytes(tag: i8, payload: &[u8]) -> Result<CoreBytes, &'static str> {
-    if tag != SHARED_BUFFER_EXT || payload.len() != 24 {
+    if !matches!(tag, SHARED_BUFFER_EXT | SHARED_VALUE_EXT) || payload.len() != 24 {
         return Err("invalid shared buffer extension");
     }
     let number = |start| {
@@ -181,13 +256,22 @@ pub fn appendLink(value: impl Serialize, output: &mut Vec<u8>) -> Result<(), Cor
     }
     // Serialize exactly once: stream serializers can capture source handles.
     // Fallible bounded growth avoids reallocating for every scalar or map key.
-    let result = value
-        .serialize(&mut rmp_serde::Serializer::new(Output(output)).with_struct_map())
-        .map_err(|error| CoreLinkCodecError::Encode(error.to_string()));
+    let result = encodeLinkWriter(value, Output(output));
     if result.is_err() {
         output.clear();
     }
     result
+}
+
+/// Serializes once into a Host-owned destination, including shared-memory writers.
+#[allow(non_snake_case)]
+pub fn encodeLinkWriter(
+    value: impl Serialize,
+    writer: impl std::io::Write,
+) -> Result<(), CoreLinkCodecError> {
+    value
+        .serialize(&mut rmp_serde::Serializer::new(writer).with_struct_map())
+        .map_err(|error| CoreLinkCodecError::Encode(error.to_string()))
 }
 
 /// Measures plain serializable data without allocating an encoded buffer. The
@@ -236,7 +320,10 @@ pub fn decodeLinkOwned<T: DeserializeOwned>(bytes: CoreBytes) -> Result<T, CoreL
 }
 
 /// Retains one owned frame while a typed decoder selects its borrowed fields.
-pub(crate) fn decodeOwnedWith<T>(bytes: CoreBytes, decode: impl FnOnce(&[u8]) -> Result<T, CoreLinkCodecError>) -> Result<T, CoreLinkCodecError> {
+pub(crate) fn decodeOwnedWith<T>(
+    bytes: CoreBytes,
+    decode: impl FnOnce(&[u8]) -> Result<T, CoreLinkCodecError>,
+) -> Result<T, CoreLinkCodecError> {
     struct Scope(Option<CoreBytes>);
     impl Drop for Scope {
         /// Restores the previous owned decode source after this scope.
@@ -269,7 +356,10 @@ pub(crate) fn retain_encoded_buffer(
     ENCODE_BUFFERS.with(|slot| {
         let slot = slot.borrow();
         let buffers = slot.as_ref().ok_or("shared encoding context is absent")?;
-        let bytes = buffers.get(index).ok_or("shared buffer index is invalid")?;
+        let bytes = buffers
+            .get(index)
+            .ok_or("shared buffer index is invalid")?
+            .bytes();
         if end > bytes.len() {
             return Err("shared buffer range is invalid");
         }
@@ -357,21 +447,30 @@ pub fn linkMapField<'a>(
         let start = cursor.at;
         cursor.skip()?;
         if key == field {
-            if selected.is_some() { return Err(FieldCursor::invalid()); }
+            if selected.is_some() {
+                return Err(FieldCursor::invalid());
+            }
             selected = Some(&bytes[start..cursor.at]);
         }
     }
-    if cursor.at != bytes.len() { return Err(FieldCursor::invalid()); }
+    if cursor.at != bytes.len() {
+        return Err(FieldCursor::invalid());
+    }
     Ok(selected)
 }
 
 /// Selects a declared struct field from named-map or positional-array encoding.
 #[allow(non_snake_case)]
-pub fn linkStructField<'a>(bytes: &'a [u8], field: &str, index: usize)
-    -> Result<Option<&'a [u8]>, CoreLinkCodecError> {
+pub fn linkStructField<'a>(
+    bytes: &'a [u8],
+    field: &str,
+    index: usize,
+) -> Result<Option<&'a [u8]>, CoreLinkCodecError> {
     let mut cursor = FieldCursor { bytes, at: 0 };
     let count = match cursor.marker()? {
-        rmp::Marker::FixMap(_) | rmp::Marker::Map16 | rmp::Marker::Map32 => return linkMapField(bytes, field),
+        rmp::Marker::FixMap(_) | rmp::Marker::Map16 | rmp::Marker::Map32 => {
+            return linkMapField(bytes, field)
+        }
         rmp::Marker::FixArray(count) => usize::from(count),
         rmp::Marker::Array16 => cursor.number(2)?,
         rmp::Marker::Array32 => cursor.number(4)?,
@@ -381,16 +480,20 @@ pub fn linkStructField<'a>(bytes: &'a [u8], field: &str, index: usize)
     for current in 0..count {
         let start = cursor.at;
         cursor.skip()?;
-        if current == index { selected = Some(&bytes[start..cursor.at]); }
+        if current == index {
+            selected = Some(&bytes[start..cursor.at]);
+        }
     }
-    if cursor.at != bytes.len() { return Err(FieldCursor::invalid()); }
+    if cursor.at != bytes.len() {
+        return Err(FieldCursor::invalid());
+    }
     Ok(selected)
 }
 
 /// Advances over encoded values with a counter instead of recursive decoder frames.
-struct FieldCursor<'a> {
-    bytes: &'a [u8],
-    at: usize,
+pub(crate) struct FieldCursor<'a> {
+    pub(crate) bytes: &'a [u8],
+    pub(crate) at: usize,
 }
 
 impl<'a> FieldCursor<'a> {
@@ -400,6 +503,7 @@ impl<'a> FieldCursor<'a> {
     }
 
     /// Returns a checked byte range and advances the cursor.
+    #[inline]
     fn take(&mut self, length: usize) -> Result<&'a [u8], CoreLinkCodecError> {
         let end = self.at.checked_add(length).ok_or_else(Self::invalid)?;
         let value = self.bytes.get(self.at..end).ok_or_else(Self::invalid)?;
@@ -408,12 +512,14 @@ impl<'a> FieldCursor<'a> {
     }
 
     /// Reads one format marker using the shared MessagePack marker definitions.
-    fn marker(&mut self) -> Result<rmp::Marker, CoreLinkCodecError> {
+    #[inline]
+    pub(crate) fn marker(&mut self) -> Result<rmp::Marker, CoreLinkCodecError> {
         Ok(rmp::Marker::from_u8(self.take(1)?[0]))
     }
 
     /// Reads an unsigned MessagePack length with checked native-size arithmetic.
-    fn number(&mut self, width: usize) -> Result<usize, CoreLinkCodecError> {
+    #[inline]
+    pub(crate) fn number(&mut self, width: usize) -> Result<usize, CoreLinkCodecError> {
         self.take(width)?.iter().try_fold(0usize, |value, byte| {
             value
                 .checked_mul(256)
@@ -423,7 +529,7 @@ impl<'a> FieldCursor<'a> {
     }
 
     /// Skips exactly one encoded value with constant stack and no payload allocation.
-    fn skip(&mut self) -> Result<(), CoreLinkCodecError> {
+    pub(crate) fn skip(&mut self) -> Result<(), CoreLinkCodecError> {
         use rmp::Marker::*;
         let mut remaining = 1usize;
         while remaining != 0 {
@@ -490,13 +596,15 @@ mod field_scan_tests {
     /// Named and positional structs select the same field without decoding preceding payloads.
     #[test]
     fn struct_fields_select_declared_wire_layouts() {
-        for value in [serde_json::json!({"ignore":{"deep":[1,2]},"selected":42}),
-            serde_json::json!([{"deep":[1,2]},42])] {
+        for value in [
+            serde_json::json!({"ignore":{"deep":[1,2]},"selected":42}),
+            serde_json::json!([{"deep":[1,2]},42]),
+        ] {
             let bytes = encodeLink(value).unwrap();
             let selected = linkStructField(&bytes, "selected", 1).unwrap().unwrap();
             assert_eq!(decodeLink::<u32>(selected).unwrap(), 42);
             assert!(linkStructField(&bytes, "missing", 2).unwrap().is_none());
-            assert!(linkStructField(&bytes[..bytes.len()-1], "selected", 1).is_err());
+            assert!(linkStructField(&bytes[..bytes.len() - 1], "selected", 1).is_err());
         }
         assert!(linkStructField(&[0xc0], "selected", 0).is_err());
         let duplicate = [0x82, 0xa1, b'x', 0x01, 0xa1, b'x', 0x02];

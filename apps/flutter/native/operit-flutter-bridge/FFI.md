@@ -1,9 +1,9 @@
-# Flutter Core FFI transport (ABI v3)
+# Flutter Core FFI transport (ABI v6)
 
-Native Flutter Core calls and streams use ABI version `3` exclusively. ABI v1 and v2,
+Native Flutter Core calls and streams use ABI version `6` exclusively. Earlier ABIs,
 the synchronous C Core-call exports, `OperitByteBuffer`, and the native watch
 polling queue have been removed. Dart rejects any descriptor whose `version` is
-not `3` before binding session pointers or function addresses.
+not `6` before binding session pointers or function addresses.
 
 ## Connection and platform ownership
 
@@ -13,7 +13,7 @@ descriptor from `operit_flutter_bridge_ffi_connect`:
 
 | Field | Contract |
 | --- | --- |
-| `version` | Integer `3` |
+| `version` | Integer `6` |
 | `session` | Retained connection pointer |
 | `attach` | Registers `NativeApi.postCObject` and the Dart native port |
 | `allocate`, `free` | Allocate and release an unsubmitted request allocation |
@@ -84,8 +84,9 @@ another call awaits host interaction.
 MessagePack metadata and binary contents are kept separate. Ext type `0x42`
 contains three big-endian unsigned 64-bit values: buffer-table index, byte offset,
 and byte length. The extension has 24 bytes of content and 27 bytes including its
-MessagePack prefix. Decoders validate its type, size, index, range, and overflow
-against the current message's retained buffer table.
+MessagePack prefix. Ext type `0x43` uses the same ownership/range layout but identifies
+an indexed business value, rather than raw binary bytes. Decoders validate its
+type, size, index, range, and overflow against the retained buffer table.
 
 Rust binary values use `CoreBytes` (`bytes::Bytes`), so retaining and slicing
 shared allocations does not copy their contents. Ordinary Dart `Uint8List`
@@ -120,9 +121,52 @@ little-endian signed FFI request ID. The remaining bytes are MessagePack payload
 | 2 | Core error for that watch |
 | 3 | Empty payload marking watch completion |
 
-Core success is `[0, value]`. Core failure is
-`[1, code, message, details, location, backtrace]`. A watch frame is
-`[subscriptionId, [requestId, target, propertyName, kind, value]]`.
+ABI v6 uses the standard Link `Result`: `{"Ok": value}` or `{"Err": error}`.
+Watch snapshots use `Ok(Watch::Snapshot(event))`; watch deliveries contain
+`[subscriptionId, Ok(Watch::Event(event))]`. Events retain the standard named fields.
+The response path is:
+
+```text
+Core → indexed MessagePack in shared pages → Link region reference
+     → native mapping / FFI retained handle → Dart view → field getter
+```
+
+Generated replies serialize typed values directly into immutable indexed storage;
+they do not first build a `CoreValue` object tree. The native gateway Host selects
+shared-page allocation before dispatch, so producer snapshots already own their
+published memory. A snapshot's lifetime owns its publication lease; it is not an
+entry in a bounded result cache. Request IDs and the standard Result/Watch envelope
+are separate small routing frames carrying explicit attachment references.
+
+StateFlow snapshots are projected from a borrowed source value once. Existing
+projections rebuild with state updates and compare-and-set updates before readers
+observe the new revision. Repeated reads retain the same snapshot. Sources of
+embedded streams are retained and re-adopted by each dispatch owner.
+
+Link carries the small indexed routing frame and a table of named shared regions.
+The intermediary retains that exact table through FFI without changing reference
+indices. Importing an already-live region reuses its process mapping through weak
+ownership, avoiding repeated mappings and duplicate Dart external-memory charges.
+Embedded Core uses the same snapshot layout in process-local immutable storage.
+
+A snapshot contains a 32-byte versioned header, MessagePack payload, 24-byte node
+records, child IDs, and map hash buckets. Nodes record byte offset, encoded
+length, child-table offset/count, and hash-table offset/capacity. List elements
+use direct child IDs; named fields use the producer-built hash index. Both Rust
+and Dart use the same unsigned 32-bit DJB2-XOR hash.
+
+Generated Dart models retain a view and decode fields on first getter access.
+Lists decode requested elements; maps materialize an editable local copy only
+on mutation. Receiving a snapshot does not walk the value tree. Producer
+serialization/index construction and explicit full enumeration still take
+linear work. Only reference delivery of an existing published snapshot is constant
+with respect to its payload size; new business results and first-time construction
+are not claimed to be constant-time.
+
+An ownership semaphore acknowledges each published reference. Bounded connection
+credit retains producer handles until receivers own a mapping; the snapshot itself
+retains its publication across calls and connections. Dart views retain that mapping through
+the existing shared-buffer finalizers, even after the connection closes.
 
 Each binary entry supplies a retained native handle, a one-byte external typed
 data receipt, the allocation address, and its length. The receipt's native
@@ -153,7 +197,7 @@ explicit closure. Closing one connection does not cancel another's watches.
 Web uses `WebWasmCoreProxy`, JS interop, the Runtime Worker, and Rust WASM. It
 shares the Core request/result/watch protocol, while `CoreLinkMessage.toBytes()`
 materializes portable inline MessagePack binary values. Native shared pointers
-and ABI-v3 port envelopes remain within the native host boundary.
+and ABI-v6 port envelopes remain within the native host boundary.
 
 ## Host and bridge ownership
 
@@ -161,7 +205,7 @@ and ABI-v3 port envelopes remain within the native host boundary.
 | --- | --- |
 | `BridgeRuntime` | One local Core lifecycle, permission requester, and runtime-owned scheduler |
 | `BridgeTransport` | Shared push registration, sequence validation, browser watch opening, cancellation, and registration generations |
-| `BridgeCodec` | Compact MessagePack requests/results, shared binary capture, and event frames |
+| `BridgeCodec` | Compact requests, standard Link results, shared binary capture, and event frames |
 | `OwnerBrowserHosts` / `OwnerViewHosts` | Browser automation, browser sessions, web visits, and Compose owner boundaries |
 | `FlutterOwnerCapabilities` | Typed media, inference, system, and terminal host adapters |
 | `PlatformRuntimeFactory` | Common startup pipeline without target selection |
@@ -169,7 +213,7 @@ and ABI-v3 port envelopes remain within the native host boundary.
 | `PlatformRuntimeExecution` | Native lifecycle/owner-event scheduling and browser Promise execution |
 | `PlatformRuntimeAbi` | ABI module selection |
 | `BridgeExports` | Runtime lifecycle, host exports, and browser ABI |
-| `FfiTransport` | Exclusive native Core ABI-v3 session, dispatch, and port delivery |
+| `FfiTransport` | Exclusive native Core ABI-v6 session, dispatch, and port delivery |
 | `AndroidJni` | Android host integration and connection bootstrap |
 
 Platform-specific dependencies and conditional compilation stay at host or ABI

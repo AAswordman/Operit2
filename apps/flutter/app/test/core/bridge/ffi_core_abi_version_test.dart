@@ -10,7 +10,7 @@ import 'package:operit2/core/link/CoreLinkCodec.dart';
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
 
-  for (final version in [1, 2]) {
+  for (final version in [1, 2, 3, 4, 5]) {
     test(
       'rejects ABI v$version before binding session or function addresses',
       () async {

@@ -163,7 +163,7 @@ class _TerminalBridge extends OperitRuntimeBridge {
           'Unexpected terminal request: ${request.methodName}',
         );
     }
-    return encodeCoreLink(<Object?>[0, value]);
+    return encodeCoreLink({'Ok': value});
   }
 
   /// Rejects unrelated runtime calls in this focused management fixture.

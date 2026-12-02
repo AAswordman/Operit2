@@ -523,7 +523,7 @@ class _MessageVoiceBridge extends OperitRuntimeBridge {
           'Unexpected message voice call: ${request.methodName}',
         );
     }
-    return encodeCoreLink([0, value]);
+    return encodeCoreLink({'Ok': value});
   }
 
   /// Rejects uploads outside the historical speech contract.

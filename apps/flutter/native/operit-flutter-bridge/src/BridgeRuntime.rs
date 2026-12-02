@@ -254,6 +254,24 @@ impl SwitchingGatewayClient {
 
 #[async_trait::async_trait(?Send)]
 impl CoreLinkSharedClient for SwitchingGatewayClient {
+    /// Preserves encoded replies through the client captured for this identity.
+    #[allow(non_snake_case)]
+    async fn callOutput(&self, request: CoreCallRequest) -> Result<operit_link::CoreLinkOutput<operit_link::CoreValue>, operit_link::CoreLinkError> {
+        self.currentClient().callOutput(request).await
+    }
+
+    /// Preserves encoded snapshots without changing the selected runtime owner.
+    #[allow(non_snake_case)]
+    async fn watchSnapshotOutput(&self, request: operit_link::CoreWatchRequest) -> Result<operit_link::CoreLinkOutput<operit_link::CoreEvent>, operit_link::CoreLinkError> {
+        self.currentClient().watchSnapshotOutput(request).await
+    }
+
+    /// Captures one identity for the lifetime of the relayed watch source.
+    #[allow(non_snake_case)]
+    async fn watchOutput(&self, request: operit_link::CoreWatchRequest) -> Result<operit_link::CoreLinkWatchStream, operit_link::CoreLinkError> {
+        self.currentClient().watchOutput(request).await
+    }
+
     /// Dispatches one call through the client captured when this future begins.
     async fn call(&self, request: CoreCallRequest) -> CoreCallResponse {
         let current = self.currentClient();

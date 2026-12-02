@@ -152,9 +152,7 @@ class _FileBridge extends OperitRuntimeBridge {
     if (missingLocal && path.startsWith('/')) {
       throw StateError('not synchronized');
     }
-    return encodeCoreLink([
-      0,
-      {
+    return encodeCoreLink({'Ok': {
         'toolName': 'read_file_binary',
         'success': true,
         'error': null,
@@ -164,8 +162,7 @@ class _FileBridge extends OperitRuntimeBridge {
           'contentBase64': base64Encode([0, 1, 255]),
           'size': 3,
         },
-      },
-    ]);
+      }});
   }
 
   @override
