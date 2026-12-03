@@ -9,7 +9,7 @@
 extern "C" {
 #endif
 
-/// Runs the App-owned gateway entry point without creating a Flutter engine.
+/// Runs desktop console commands before AppKit or Flutter application startup.
 int32_t operit_desktop_cli_main(const char *app_root);
 void *operit_flutter_bridge_create(void);
 typedef void (*operit_macos_arm64_terminal_output_callback)(void *context, const uint8_t *bytes, size_t length);

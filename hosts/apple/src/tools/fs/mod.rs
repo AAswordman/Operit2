@@ -588,12 +588,12 @@ fn appleEnvironmentDescriptor() -> HostEnvironmentDescriptor {
     descriptor
 }
 
-/// Registers notification authorization with the shared Apple host permission UI.
+/// Registers optional macOS capture/control grants alongside notification authorization.
 fn appleOnboardingRequirements() -> Vec<HostOnboardingRequirement> {
     if !cfg!(any(target_os = "ios", target_os = "macos")) {
         return Vec::new();
     }
-    vec![HostOnboardingRequirement {
+    let mut requirements = vec![HostOnboardingRequirement {
         id: format!("{}.notifications", applePlatformName()),
         title: "通知".to_string(),
         description: "允许 Operit 在 AI 回复完成或工具等待批准时发送系统通知。".to_string(),
@@ -601,7 +601,21 @@ fn appleOnboardingRequirements() -> Vec<HostOnboardingRequirement> {
         isRequired: true,
         status: HostRequirementStatus::Missing,
         action: HostRequirementAction::RuntimePermission,
-    }]
+    }];
+    if cfg!(target_os = "macos") {
+        for (id, title, description, capability_ids) in [
+            ("macos.screenRecording", "屏幕录制", "可选。允许查看和共享这台 Mac 的屏幕。授权后如系统提示，请退出并重新打开 Operit。", vec!["screen.capture".to_string()]),
+            ("macos.accessibility", "辅助功能 / 远程控制", "可选。允许远端控制这台 Mac 的鼠标和键盘，并读取窗口信息。需要非沙盒桌面版。", vec![]),
+            ("macos.automation", "应用界面自动化", "可选。允许 AI 通过 System Events 读取和操作应用界面。屏幕远控无需此项。需要非沙盒桌面版。", vec![]),
+        ] {
+            requirements.push(HostOnboardingRequirement {
+                id: id.to_string(), title: title.to_string(), description: description.to_string(),
+                capabilityIds: capability_ids, isRequired: false, status: HostRequirementStatus::Missing,
+                action: HostRequirementAction::HostManaged,
+            });
+        }
+    }
+    requirements
 }
 
 fn appleHostPlatform() -> HostPlatform {
@@ -773,7 +787,7 @@ mod file_open_tests {
     fn notificationsParticipateInUnifiedHostAuthorization() {
         let descriptor = appleEnvironmentDescriptor();
         let requirements = descriptor.onboardingRequirements;
-        assert_eq!(requirements.len(), 1);
+        assert_eq!(requirements.len(), if cfg!(target_os = "macos") { 4 } else { 1 });
         let requirement = &requirements[0];
         assert_eq!(requirement.id, format!("{}.notifications", descriptor.id));
         assert_eq!(requirement.capabilityIds, vec!["system.notifications.send"]);
@@ -786,6 +800,17 @@ mod file_open_tests {
         assert!(descriptor
             .capabilities
             .contains(&"system.notifications.send".to_string()));
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn remoteControlGrantsRemainOptionalAndDistinctFromAutomation() {
+        let descriptor = appleEnvironmentDescriptor();
+        for id in ["macos.screenRecording", "macos.accessibility", "macos.automation"] {
+            let requirement = descriptor.onboardingRequirements.iter().find(|item| item.id == id).unwrap();
+            assert!(!requirement.isRequired);
+            assert!(matches!(requirement.action, HostRequirementAction::HostManaged));
+        }
     }
 
     #[test]

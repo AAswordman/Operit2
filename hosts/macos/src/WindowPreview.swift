@@ -7,6 +7,45 @@ import ScreenCaptureKit
 import VideoToolbox
 import Metal
 
+private let surfaceMaxFPS = 120
+
+/// Keeps the H.264 level 5.2 macroblock budget valid at every output resolution.
+private func surfaceVideoFrameRate(_ requested: Int, width: Int, height: Int) -> Int {
+    let blocks = max(1, ((Int64(width) + 15) / 16) * ((Int64(height) + 15) / 16))
+    return max(1, min(requested, surfaceMaxFPS, Int(2_073_600 / blocks)))
+}
+
+/// Leaves room for WindowServer clock jitter while the encoder paces output.
+private func surfaceCaptureInterval(_ fps: Int) -> CMTime {
+    CMTime(value: 9, timescale: Int32(max(1, min(surfaceMaxFPS, fps)) * 10))
+}
+
+/// Rejects invalid budgets before capture allocation or timer division.
+private func validateSurfaceVideoBudget(fps: Int, bitrate: Int) throws {
+    guard (1...surfaceMaxFPS).contains(fps), (256...50_000).contains(bitrate) else {
+        throw NSError(domain: "DeviceVideo", code: 3, userInfo: [NSLocalizedDescriptionKey: "Video FPS must be 1...120 and bitrate 256...50000 kbps"])
+    }
+}
+
+/// Converts ScreenCaptureKit content points to CoreImage pixels before cropping.
+@available(macOS 12.3, *)
+private func surfaceFrameCrop(_ buffer: CVPixelBuffer, metadata: [SCStreamFrameInfo: Any]) -> CGRect? {
+    guard let dictionary = metadata[.contentRect] as? [String: Any],
+          let content = CGRect(dictionaryRepresentation: dictionary as CFDictionary),
+          let scale = (metadata[.scaleFactor] as? NSNumber)?.doubleValue,
+          scale.isFinite, scale > 0,
+          content.origin.x.isFinite, content.origin.y.isFinite,
+          content.width.isFinite, content.height.isFinite,
+          content.width > 0, content.height > 0 else { return nil }
+    // contentScale is already reflected in contentRect. Applying it again would
+    // crop downsampled Retina streams to the upper-left part of the display.
+    let pixels = content.applying(CGAffineTransform(scaleX: scale, y: scale))
+    let bounds = CGRect(x: 0, y: 0, width: CVPixelBufferGetWidth(buffer), height: CVPixelBufferGetHeight(buffer))
+    let clipped = pixels.intersection(bounds)
+    guard !clipped.isNull, !clipped.isEmpty else { return nil }
+    return CGRect(x: clipped.minX, y: bounds.height - clipped.maxY, width: clipped.width, height: clipped.height)
+}
+
 /// Supports local dragging and menus without forwarding mouse events to the source application.
 final class PreviewImageView: NSImageView {
     /// Accepts local preview interactions while leaving the source application's focus unchanged.
@@ -43,15 +82,13 @@ private final class PreviewStreamOutput: NSObject, SCStreamOutput {
         guard type == .screen, CMSampleBufferIsValid(sampleBuffer),
               let attachments = CMSampleBufferGetSampleAttachmentsArray(sampleBuffer, createIfNecessary: false) as? [[SCStreamFrameInfo: Any]],
               let raw = attachments.first?[.status] as? Int, SCFrameStatus(rawValue: raw) == .complete else { return }
-        guard let dictionary = attachments.first?[.contentRect] as? [String: Any],
-              let content = CGRect(dictionaryRepresentation: dictionary as CFDictionary), content.width > 0, content.height > 0,
-              let buffer = CMSampleBufferGetImageBuffer(sampleBuffer) else {
+        guard let buffer = CMSampleBufferGetImageBuffer(sampleBuffer), let metadata = attachments.first,
+              var crop = surfaceFrameCrop(buffer, metadata: metadata) else {
             DispatchQueue.main.async { [fail] in fail("ScreenCaptureKit returned a frame without valid content geometry") }
             return
         }
-        let inset = titlebarInset * content.height / sourceHeight
-        let crop = CGRect(x: content.minX, y: CGFloat(CVPixelBufferGetHeight(buffer)) - content.maxY,
-            width: content.width, height: content.height - inset)
+        crop.size.height -= titlebarInset * crop.height / sourceHeight
+        guard crop.height > 0 else { return }
         guard let image = context.createCGImage(CIImage(cvPixelBuffer: buffer), from: crop) else {
             DispatchQueue.main.async { [fail] in fail("ScreenCaptureKit could not render the selected window content") }
             return
@@ -314,11 +351,8 @@ private final class DeviceFrameOutput: NSObject, SCStreamOutput, SCStreamDelegat
         guard type == .screen, CMSampleBufferIsValid(sampleBuffer),
               let attachments = CMSampleBufferGetSampleAttachmentsArray(sampleBuffer, createIfNecessary: false) as? [[SCStreamFrameInfo: Any]],
               let status = attachments.first?[.status] as? Int, status == SCFrameStatus.complete.rawValue,
-              let dictionary = attachments.first?[.contentRect] as? [String: Any],
-              let content = CGRect(dictionaryRepresentation: dictionary as CFDictionary), content.width > 0, content.height > 0,
-              let buffer = CMSampleBufferGetImageBuffer(sampleBuffer) else { return }
-        let crop = CGRect(x: content.minX, y: CGFloat(CVPixelBufferGetHeight(buffer)) - content.maxY,
-                          width: content.width, height: content.height)
+              let buffer = CMSampleBufferGetImageBuffer(sampleBuffer), let metadata = attachments.first,
+              let crop = surfaceFrameCrop(buffer, metadata: metadata) else { return }
         lock.lock(); frame = (buffer, crop); revision &+= 1; lock.unlock()
     }
 
@@ -419,13 +453,15 @@ private final class DeviceHardwareVideo {
     /// Requires both Metal rendering and a hardware VideoToolbox encoder before starting capture delivery.
     init(sources: [(DeviceFrameOutput, CGRect)], frame: CGRect, config: [String: Any]) throws {
         guard let metal = MTLCreateSystemDefaultDevice(), let maxWidth = config["maxWidth"] as? Int,
+              (320...3840).contains(maxWidth), frame.width > 0, frame.height > 0,
               let rate = config["fps"] as? Int, let budget = config["bitrateKbps"] as? Int else {
             throw NSError(domain: "DeviceVideo", code: 1, userInfo: [NSLocalizedDescriptionKey: "Metal video capture is unavailable or the video budget is invalid"])
         }
+        try validateSurfaceVideoBudget(fps: rate, bitrate: budget)
         self.sources = sources; self.frame = frame; self.context = CIContext(mtlDevice: metal)
         width = min(maxWidth, Int(frame.width)) & ~1
         height = max(2, Int(frame.height * CGFloat(width) / frame.width) & ~1)
-        fps = rate; bitrate = budget
+        fps = surfaceVideoFrameRate(rate, width: width, height: height); bitrate = budget
         let status = VTCompressionSessionCreate(allocator: nil, width: Int32(width), height: Int32(height), codecType: kCMVideoCodecType_H264,
             encoderSpecification: [kVTVideoEncoderSpecification_RequireHardwareAcceleratedVideoEncoder: true] as CFDictionary,
             imageBufferAttributes: [kCVPixelBufferPixelFormatTypeKey: kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange,
@@ -439,7 +475,7 @@ private final class DeviceHardwareVideo {
         do {
             try property(kVTCompressionPropertyKey_RealTime, kCFBooleanTrue)
             try property(kVTCompressionPropertyKey_AllowFrameReordering, kCFBooleanFalse)
-            try property(kVTCompressionPropertyKey_ProfileLevel, kVTProfileLevel_H264_Main_AutoLevel)
+            try property(kVTCompressionPropertyKey_ProfileLevel, kVTProfileLevel_H264_High_AutoLevel)
             try property(kVTCompressionPropertyKey_MaxKeyFrameInterval, NSNumber(value: fps * 2))
             try property(kVTCompressionPropertyKey_ExpectedFrameRate, NSNumber(value: fps))
             try property(kVTCompressionPropertyKey_AverageBitRate, NSNumber(value: bitrate * 1000))
@@ -447,7 +483,7 @@ private final class DeviceHardwareVideo {
             pool = VTCompressionSessionGetPixelBufferPool(session!)
             guard pool != nil else { throw NSError(domain: "DeviceVideo", code: 2, userInfo: [NSLocalizedDescriptionKey: "Hardware encoder did not provide an IOSurface pool"]) }
             let clock = DispatchSource.makeTimerSource(queue: queue)
-            clock.schedule(deadline: .now(), repeating: .nanoseconds(1_000_000_000 / fps))
+            clock.schedule(deadline: .now(), repeating: .nanoseconds(1_000_000_000 / fps), leeway: .microseconds(250))
             clock.setEventHandler { [weak self] in self?.encode() }; timer = clock; clock.resume()
         } catch { if let session = session { VTCompressionSessionInvalidate(session) }; throw error }
     }
@@ -547,20 +583,29 @@ private final class DeviceHardwareVideo {
          "sourceWidth": Int(frame.width), "sourceHeight": Int(frame.height)]
     }
 
+    /// Returns the output budget after resolution-dependent codec limits.
+    func frameRate(for requested: Int) -> Int {
+        surfaceVideoFrameRate(requested, width: width, height: height)
+    }
+
     /// Applies encoder feedback without waiting for encoded output.
     func update(_ feedback: [String: Any]) throws {
-        guard let rate = feedback["fps"] as? Int, let budget = feedback["bitrateKbps"] as? Int else {
+        guard let requested = feedback["fps"] as? Int, let budget = feedback["bitrateKbps"] as? Int,
+              let isPaused = feedback["paused"] as? Bool else {
             throw NSError(domain: "DeviceVideo", code: 3, userInfo: [NSLocalizedDescriptionKey: "Invalid video feedback"])
         }
+        try validateSurfaceVideoBudget(fps: requested, bitrate: budget)
+        let rate = frameRate(for: requested)
         try queue.sync {
             if bitrate != budget { try property(kVTCompressionPropertyKey_AverageBitRate, NSNumber(value: budget * 1000)); bitrate = budget }
             if fps != rate {
-                try property(kVTCompressionPropertyKey_ExpectedFrameRate, NSNumber(value: rate)); fps = rate
-                timer?.schedule(deadline: .now(), repeating: .nanoseconds(1_000_000_000 / fps))
+                try property(kVTCompressionPropertyKey_ExpectedFrameRate, NSNumber(value: rate))
+                try property(kVTCompressionPropertyKey_MaxKeyFrameInterval, NSNumber(value: rate * 2)); fps = rate
+                timer?.schedule(deadline: .now(), repeating: .nanoseconds(1_000_000_000 / fps), leeway: .microseconds(250))
             }
         }
         lock.lock(); defer { lock.unlock() }; lastRead = ProcessInfo.processInfo.systemUptime
-        paused = feedback["paused"] as! Bool
+        paused = isPaused
         if feedback["requestKeyFrame"] as? Bool == true { forceKey = true }
         if feedback["discardPending"] as? Bool == true {
             packets.removeAll(); bytes = 0; epoch += 1; waitingForKey = true; forceKey = true
@@ -593,10 +638,33 @@ private final class DeviceHardwareVideo {
     }
 }
 
+/// Owns the live ScreenCaptureKit configuration and applies rate changes in place.
+@available(macOS 12.3, *)
+@MainActor private final class DeviceCaptureSource {
+    let stream: SCStream
+    let output: DeviceFrameOutput
+    let size: CGSize
+    private let configuration: SCStreamConfiguration
+    private(set) var fps: Int
+
+    init(stream: SCStream, output: DeviceFrameOutput, size: CGSize, configuration: SCStreamConfiguration, fps: Int) {
+        self.stream = stream; self.output = output; self.size = size
+        self.configuration = configuration; self.fps = fps
+    }
+
+    func updateFrameRate(_ rate: Int) async throws {
+        guard fps != rate else { return }
+        configuration.minimumFrameInterval = surfaceCaptureInterval(rate)
+        do { try await stream.updateConfiguration(configuration); fps = rate }
+        catch { configuration.minimumFrameInterval = surfaceCaptureInterval(fps); throw error }
+    }
+}
+
 /// Owns demand-encoded desktop/window streams in the same helper as local native previews.
 @available(macOS 12.3, *)
 @MainActor private final class DeviceSurfaceCapture {
-    private var streams: [String: (SCStream, DeviceFrameOutput, CGSize)] = [:]
+    private let input = DeviceSurfaceInput()
+    private var streams: [String: DeviceCaptureSource] = [:]
     private var idleRelease: Task<Void, Never>?
     private let queue = DispatchQueue(label: "app.operit.device-surface.frames")
     private let context = CIContext()
@@ -609,20 +677,39 @@ private final class DeviceHardwareVideo {
         guard video == nil, CGPreflightScreenCaptureAccess(), let config = parameters["config"] as? [String: Any] else {
             throw NSError(domain: "DeviceVideo", code: 5, userInfo: [NSLocalizedDescriptionKey: "Grant Screen Recording permission and close any existing video session"])
         }
+        guard let rate = config["fps"] as? Int, let budget = config["bitrateKbps"] as? Int,
+              let maxWidth = config["maxWidth"] as? Int, (320...3840).contains(maxWidth) else {
+            throw NSError(domain: "DeviceVideo", code: 3, userInfo: [NSLocalizedDescriptionKey: "Invalid video budget"])
+        }
+        try validateSurfaceVideoBudget(fps: rate, bitrate: budget)
         let content = try await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: false)
         var targets: [(DeviceFrameOutput, CGRect)] = [], frame = CGRect.null
         let identity = parameters["target_window_id"] as? String
         if let identity = identity, !identity.hasPrefix("display:") {
-            let (output, size) = try await source(identity, display: nil, content: content)
+            let (output, size) = try await source(identity, display: nil, content: content, fps: rate)
             frame = CGRect(origin: .zero, size: size); targets.append((output, frame))
         } else {
             let display = try selectedDisplay(identity, content: content)
-            let (output, _) = try await source(nil, display: display, content: content)
+            let (output, _) = try await source(nil, display: display, content: content, fps: rate)
             frame = display.frame; targets.append((output, frame))
         }
         guard !targets.isEmpty else { throw NSError(domain: "DeviceVideo", code: 6, userInfo: [NSLocalizedDescriptionKey: "No authorized desktop display is available"]) }
         let encoder = try DeviceHardwareVideo(sources: targets, frame: frame, config: config)
+        do {
+            for source in streams.values { try await source.updateFrameRate(encoder.frameRate(for: rate)) }
+        } catch { encoder.close(); throw error }
         video = encoder; videoOwner = true; return encoder.description()
+    }
+
+    /// Applies feedback to the actual capture source before updating encoder pacing.
+    private func updateVideo(_ feedback: [String: Any]) async throws {
+        guard let video = video, let rate = feedback["fps"] as? Int,
+              let budget = feedback["bitrateKbps"] as? Int, feedback["paused"] is Bool else {
+            throw NSError(domain: "DeviceVideo", code: 3, userInfo: [NSLocalizedDescriptionKey: "Invalid video feedback"])
+        }
+        try validateSurfaceVideoBudget(fps: rate, bitrate: budget)
+        for source in streams.values { try await source.updateFrameRate(video.frameRate(for: rate)) }
+        try video.update(feedback)
     }
 
     /// Resolves an explicit display or the primary display without joining surfaces.
@@ -635,7 +722,10 @@ private final class DeviceHardwareVideo {
             id = parsed
         } else { id = CGMainDisplayID() }
         guard let display = content.displays.first(where: { $0.displayID == id }) else {
-            throw NSError(domain: "DeviceSurface", code: 10, userInfo: [NSLocalizedDescriptionKey: "The selected display is unavailable; refresh the screen list"])
+            let message = identity == nil && content.displays.isEmpty
+                ? "macOS has no active capturable display; wake this Mac or reconnect a display and retry"
+                : "The selected display is unavailable; refresh the screen list"
+            throw NSError(domain: "DeviceSurface", code: 10, userInfo: [NSLocalizedDescriptionKey: message])
         }
         return display
     }
@@ -666,7 +756,7 @@ private final class DeviceHardwareVideo {
     }
 
     /// Starts one native stream per selected display/window and retains only its latest buffer.
-    private func source(_ identity: String?, display: SCDisplay?, content: SCShareableContent) async throws -> (DeviceFrameOutput, CGSize) {
+    private func source(_ identity: String?, display: SCDisplay?, content: SCShareableContent, fps: Int = 30) async throws -> (DeviceFrameOutput, CGSize) {
         let key = identity ?? "display-\(display!.displayID)"
         let filter: SCContentFilter, size: CGSize
         if let identity = identity {
@@ -677,19 +767,24 @@ private final class DeviceHardwareVideo {
             filter = SCContentFilter(display: display, excludingWindows: [])
             size = display.frame.size
         }
-        if let existing = streams[key], existing.2 == size { return (existing.1, size) }
-        if let existing = streams.removeValue(forKey: key) { try await existing.0.stopCapture() }
+        if let existing = streams[key], existing.size == size {
+            try await existing.updateFrameRate(fps)
+            return (existing.output, size)
+        }
+        if let existing = streams.removeValue(forKey: key) { try await existing.stream.stopCapture() }
         let configuration = SCStreamConfiguration()
         configuration.width = max(1, Int(size.width.rounded())); configuration.height = max(1, Int(size.height.rounded()))
         configuration.pixelFormat = kCVPixelFormatType_32BGRA
-        configuration.minimumFrameInterval = CMTime(value: 1, timescale: 30)
-        configuration.queueDepth = 3; configuration.showsCursor = true
+        configuration.minimumFrameInterval = surfaceCaptureInterval(fps)
+        // Capture surfaces also cover the latest buffer, rendering and encoder references.
+        // The encoded packet queue remains independently bounded to three frames.
+        configuration.queueDepth = 5; configuration.showsCursor = true
         if #available(macOS 14.0, *) { configuration.ignoreShadowsSingleWindow = true }
         let output = DeviceFrameOutput()
         let stream = SCStream(filter: filter, configuration: configuration, delegate: output)
         try stream.addStreamOutput(output, type: .screen, sampleHandlerQueue: queue)
         try await stream.startCapture()
-        streams[key] = (stream, output, size)
+        streams[key] = DeviceCaptureSource(stream: stream, output: output, size: size, configuration: configuration, fps: fps)
         return (output, size)
     }
 
@@ -704,7 +799,7 @@ private final class DeviceHardwareVideo {
         let display: SCDisplay? = try (isWindow ? nil : selectedDisplay(identity, content: content))
         let wanted: Set<String> = isWindow ? Set([identity!]) : Set(["display-\(display!.displayID)"])
         for key in Array(streams.keys) where !wanted.contains(key) {
-            if let removed = streams.removeValue(forKey: key) { try await removed.0.stopCapture() }
+            if let removed = streams.removeValue(forKey: key) { try await removed.stream.stopCapture() }
         }
         if let identity = identity, isWindow {
             let (output,size) = try await source(identity, display: nil, content: content)
@@ -751,12 +846,25 @@ private final class DeviceHardwareVideo {
             guard let data=line.data(using:.utf8), let request=try JSONSerialization.jsonObject(with:data) as? [String:Any],
                   let operation=request["operation"] as? String else { throw NSError(domain:"DeviceSurface",code:10,userInfo:[NSLocalizedDescriptionKey:"Invalid capture request"]) }
             switch operation {
+            case "interact_surface":
+                try await input.interact(request["parameters"] as? [String: Any] ?? [:])
+                reply = ["result": [:]]
+            case "list_surface_windows": reply = ["result": DeviceSurfaceInput.listWindows()]
             case "list_displays":
-                let content = try await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: false)
-                reply = ["result": ["displays": content.displays.map { display -> [String: Any] in
-                    ["displayId": String(display.displayID), "title": "Display \(display.displayID)",
-                     "width": Int(display.frame.width.rounded()), "height": Int(display.frame.height.rounded()),
-                     "isPrimary": display.displayID == CGMainDisplayID()]
+                // Display inventory does not require capture or accessibility authorization.
+                var count: UInt32 = 0
+                guard CGGetActiveDisplayList(0, nil, &count) == .success else {
+                    throw NSError(domain: "DeviceSurface", code: 12, userInfo: [NSLocalizedDescriptionKey: "macOS could not enumerate attached displays"])
+                }
+                var displays = [CGDirectDisplayID](repeating: 0, count: Int(count))
+                guard CGGetActiveDisplayList(count, &displays, &count) == .success else {
+                    throw NSError(domain: "DeviceSurface", code: 12, userInfo: [NSLocalizedDescriptionKey: "macOS display inventory changed; refresh the screen list"])
+                }
+                reply = ["result": ["displays": displays.prefix(Int(count)).map { id -> [String: Any] in
+                    let frame = CGDisplayBounds(id)
+                    return ["displayId": String(id), "title": "Display \(id)",
+                     "width": Int(frame.width.rounded()), "height": Int(frame.height.rounded()),
+                     "isPrimary": id == CGMainDisplayID()]
                 }]]
             case "open_surface_video": reply = ["result": try await openVideo(request["parameters"] as? [String: Any] ?? [:])]
             case "start_surface_video":
@@ -773,10 +881,10 @@ private final class DeviceHardwareVideo {
             case "update_surface_video":
                 guard let video = video, let parameters = request["parameters"] as? [String: Any], parameters["session_id"] as? String == video.id,
                       let feedback = parameters["feedback"] as? [String: Any] else { throw NSError(domain: "DeviceVideo", code: 7, userInfo: [NSLocalizedDescriptionKey: "Unknown video session"]) }
-                try video.update(feedback)
+                try await updateVideo(feedback)
                 reply = nil
             case "close_surface_video": await stop(); reply = ["result": [:]]
-            case "surface_capabilities": reply=["result":["maxFps":30,"physicalKeyboard":true,"systemKeys":["ENTER","TAB","ESCAPE","BACKSPACE","DELETE","HOME","END","LEFT","UP","RIGHT","DOWN"],"textMode":"insert"]]
+            case "surface_capabilities": reply=["result":["maxFps":surfaceMaxFPS,"physicalKeyboard":true,"systemKeys":["ENTER","TAB","ESCAPE","BACKSPACE","DELETE","HOME","END","LEFT","UP","RIGHT","DOWN"],"textMode":"insert"]]
             case "capture_surface": reply=["result":try await capture(request["parameters"] as? [String:Any] ?? [:])]
             default: throw NSError(domain:"DeviceSurface",code:11,userInfo:[NSLocalizedDescriptionKey:"Unknown native capture operation"])
             }
@@ -788,6 +896,9 @@ private final class DeviceHardwareVideo {
                 FileHandle.standardOutput.write(data); FileHandle.standardOutput.write(Data([10]))
             }
         }
+        // Input state belongs to the owner pipe, not to the capture inactivity timer.
+        // A long key hold must survive until key-up or owner disconnect.
+        if streams.isEmpty && !videoOwner { return }
         idleRelease = Task { @MainActor [weak self] in
             do { try await Task.sleep(nanoseconds:15_000_000_000) }
             catch { return }
@@ -798,10 +909,12 @@ private final class DeviceHardwareVideo {
 
     /// Stops every display/window stream when the owner closes the input lifetime pipe.
     func stop() async {
+        do { try input.release() }
+        catch { FileHandle.standardError.write(Data("Could not release remote input: \(error.localizedDescription)\n".utf8)) }
         video?.close(); video = nil
         let stopping = streams
         streams.removeAll()
-        for (_,entry) in stopping { try? await entry.0.stopCapture() }
+        for (_,entry) in stopping { try? await entry.stream.stopCapture() }
     }
 }
 

@@ -165,7 +165,14 @@ for dependencies, ownership and verification limits.
 Maximum width reopens the session. FPS and bitrate budgets apply live to capture
 pacing and the encoder. Independent retirement feedback releases the sender window.
 Android thermal status also limits FPS. The viewer exposes the
-capture limits in its menu, including budgets up to 120 FPS and 50 Mbps.
+capture budgets in its menu, including requests up to 120 FPS and 50 Mbps.
+These are requested limits, not measured throughput. The viewer defaults to
+60 FPS and clamps requests to the owning device's advertised limit. macOS
+advertises up to 120 FPS; its ScreenCaptureKit source follows opening and live
+feedback budgets, using a 0.9/FPS interval for WindowServer clock tolerance.
+The encoder paces output at the requested budget, further bounded by H.264 level
+5.2's macroblock rate at the negotiated output resolution. Source refresh rate,
+scene complexity, hardware, network and receiver display still limit actual FPS.
 Hardware selection failures remain explicit errors.
 
 H.265/HDR negotiation, a separate cursor transport, audio forwarding, receiver
@@ -185,7 +192,7 @@ when control opens. The native error retains the HWND and Win32 code.
 | Owner | Capture | Input and current limits |
 | --- | --- | --- |
 | Windows | WGC HWND or primary monitor, D3D11 NV12 conversion and hardware Media Foundation AVC; capture adapter matched by LUID | Primary-screen control uses native physical input. Locked windows receive pointer, wheel, key and text messages within the selected window hierarchy without activating it or moving the local cursor. Pointer coordinates match the captured DWM frame. Window message delivery covers the client area. Apps and shortcuts that require physical input or foreground state use primary-screen control. Protected/secure desktops are outside the supported scope. |
-| macOS 12.3+ | ScreenCaptureKit, Metal/CoreImage composition and hardware-required VideoToolbox AVC | Quartz physical keys/pointer and Unicode insertion. Requires Screen Recording, Accessibility and applicable Automation grants. New video path has not been compiled or device tested on macOS. |
+| macOS 12.3+ | ScreenCaptureKit, Metal/CoreImage composition and hardware-required VideoToolbox AVC | A separate native Quartz worker owns physical keys, pointer, scrolling and Unicode insertion. Viewing requires Screen Recording; control requires Accessibility. Remote screen/window control does not send Apple Events. Native compilation and a local hardware-encoded video packet have been verified; full cross-device interaction and signed-distribution authorization still need acceptance testing. |
 | Linux/X11 | Native MIT-SHM/XComposite to bounded GStreamer appsrc; VA/NVIDIA GPU conversion and AVC encode | Bundled native provider and plugins; XTest keyboard/pointer activates the selected native window. X11 pixels cross CPU memory and are not zero-copy. Real X11/AT-SPI checks cover discovery, stills, text, input and preview EOF. GPU video remains unverified on real hardware. |
 | Linux/Wayland | Authorized desktop portal / PipeWire into the native hardware pipeline | Capture and input share one portal-selected node and logical coordinate mapping. Media caps permit negotiated DMA-BUF input; zero-copy interoperability and actual compositor behavior require hardware validation. |
 | Android 11+ | One authorized MediaProjection VirtualDisplay, EGL GPU fan-out to a hardware AVC Surface encoder; AI snapshots read pixels only on demand. Hosted displays have a separate native mirror consumer on Android 12+. | Authorized shell/Root uses exact-display native input and advertises physical keyboard injection; the ordinary app capability uses accessibility touch/navigation. Shell automation integration has source checks only. Qualcomm capture/decode and exact hosted-display mirror tested on Android 14. Rotation lifecycle still requires device validation. |
@@ -195,7 +202,65 @@ Android companion protocol 4 / version 2.0.8 includes the surface operations and
 separate capture/input queues. The app checks that exact companion interface;
 install/update it through the existing UI automation grant action.
 
+### macOS authorization and input
+
+In Settings → Tools → Host authorization, grant **Screen Recording** to view this
+Mac and **Accessibility / Remote Control** to take control. These are optional
+grants and refresh when returning from System Settings. Follow macOS's restart
+instruction after changing Screen Recording. System input requires the
+unrestricted desktop distribution; the sandbox distribution marks control and
+Apple Events authorization unavailable. **Application UI Automation** is a separate
+System Events grant used by AI accessibility tools, rather than remote input.
+
+Display discovery uses CoreGraphics without a capture prompt. Window discovery
+uses native AX identities without System Events; before Accessibility is granted,
+the inventory still includes displays and omits inaccessible window targets.
+Both native capture and input resolve the same process/window hash identity.
+Input checks Accessibility and event-posting permission before granting the
+manual lease and before every active batch. Missing permission ends the input
+stream with a Settings instruction while video can continue.
+
+The native input worker constructs Quartz events directly, including physical
+modifier transitions, right/middle dragging and pixel scrolling. Committed text
+uses bounded UTF-16 event strings that retain surrogate pairs; it does not change
+the clipboard or require Automation. Semantic input stays within the stream's
+locked display/window, including secondary-display origins. Invalid coordinates,
+closed/minimized windows and focus denial remain explicit errors. Any input
+failure releases held keys/buttons; cleanup uses remembered physical coordinates
+and works after the source disconnects. Host shutdown closes the worker's stdin
+and waits for cleanup before using forced termination as a timeout fallback.
+
 ## Verification
+
+`python3 -m unittest discover -s tools/tests -p test_macos_surface_geometry.py -v`
+checks the production ScreenCaptureKit crop and renders all four screen quadrants.
+ScreenCaptureKit content rectangles use points; the crop multiplies by the
+frame's scale factor before converting to CoreImage coordinates. The content
+scale is already included in the rectangle. A Retina hardware check reproduced
+the previous upper-left-only capture with a 1470×956 buffer and a 735×478 content
+rectangle; the corrected crop preserved all four quadrants at output widths 640
+and 1470. A local hardware H.264 encode/decode check also preserved all quadrants.
+With a changing center patch, the former fixed-30-FPS implementation delivered
+297 encoded frames in 10.016 seconds (29.65 FPS). A high-rate capture diagnostic
+delivered 601 frames in 10.015 seconds (60.01 FPS) on a source screen reporting
+60Hz. Real 120 FPS source capture requires validation on a 120Hz source. These
+short, simple-scene checks do not establish complex-scene throughput, receiver
+display FPS or network latency.
+The integrated implementation also passed live 120→15→60→120 FPS budget changes
+within one hardware-video session: five-second windows delivered approximately
+60.3, 15.4, 59.7 and 60.3 encoded FPS on the same 60Hz source (including boundary
+frames during rate changes). The capture configuration changed with each budget;
+the four-quadrant frame remained intact after hardware encode/decode.
+
+`python3 -m unittest discover -s tools/tests -p test_macos_surface_input.py -v`
+compiles the production macOS input and permission sources and inspects real
+Quartz event objects through an injected sink, without posting to the desktop.
+It covers denied/revoked grants, display origins, right-button dragging,
+modifier cleanup, Unicode/emoji, scrolling, semantic taps, bounds and disconnected
+cleanup. macOS Host tests in `hosts/macos/tests/surface_control.rs` cover the
+separate native input channel, exclusive leases, failed acquisition and worker
+EOF cleanup. These checks complement, rather than replace, signed-App and
+cross-device acceptance.
 
 Focused tests cover native input lease release on EOF/cancellation, target
 retention, invalid input, letterbox/zoom mapping, video epochs/timestamps,

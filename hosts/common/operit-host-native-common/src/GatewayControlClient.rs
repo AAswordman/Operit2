@@ -137,6 +137,15 @@ pub struct GatewayStatus {
 
 /// Namespaces endpoints by their complete storage ownership rather than identity names alone.
 fn endpoint_namespace(parts: &[&Path]) -> PathBuf {
+    let runtime_base = std::env::var_os("XDG_RUNTIME_DIR")
+        .map(PathBuf::from)
+        .filter(|path| path.is_dir())
+        .unwrap_or_else(std::env::temp_dir);
+    endpoint_namespace_at(parts, &runtime_base)
+}
+
+/// Keeps the longest endpoint within Unix socket limits even under a long temporary directory.
+fn endpoint_namespace_at(parts: &[&Path], runtime_base: &Path) -> PathBuf {
     use sha2::{Digest, Sha256};
     let mut digest = Sha256::new();
     for part in parts {
@@ -145,12 +154,22 @@ fn endpoint_namespace(parts: &[&Path]) -> PathBuf {
         digest.update(bytes);
     }
     let key = format!("{:x}", digest.finalize());
-    std::env::var_os("XDG_RUNTIME_DIR")
-        .map(PathBuf::from)
-        .filter(|path| path.is_dir())
-        .unwrap_or_else(std::env::temp_dir)
-        .join("operit2")
-        .join(&key[..20])
+    let namespace = runtime_base.join("operit2").join(&key[..20]);
+    // Darwin/BSD sun_path has 104 bytes, including the terminating NUL.
+    // Reserve space for the identity Link endpoint, not just the control socket.
+    #[cfg(unix)]
+    if namespace
+        .join("identity/control.sock.link")
+        .as_os_str()
+        .as_encoded_bytes()
+        .len()
+        >= 104
+    {
+        return PathBuf::from("/tmp")
+            .join(format!("operit2-{}", unsafe { libc::geteuid() }))
+            .join(&key[..20]);
+    }
+    namespace
 }
 
 /// Returns the one gateway directory for the explicitly selected storage profile.
@@ -187,6 +206,50 @@ mod endpoint_tests {
             gateway_device_socket_dir(Path::new("/runtime"), Path::new("/work-a")),
             gateway_device_socket_dir(Path::new("/runtime"), Path::new("/work-a"))
         );
+    }
+
+    /// Long TMPDIR/XDG paths still allow both management and binary endpoints to bind.
+    #[cfg(unix)]
+    #[test]
+    fn gatewayEndpointsBindUnderLongRuntimeDirectories() {
+        use super::super::GatewayLinkClient::gateway_link_socket_path;
+        use std::os::unix::net::UnixListener;
+
+        let ownership = tempfile::tempdir().unwrap();
+        let runtime_bases = [
+            std::env::temp_dir(),
+            PathBuf::from("/var/folders/bl/4svlyfwd52g07bjlhw6tpsv00000gn/T"),
+            PathBuf::from(format!("/tmp/{}", "runtime-".repeat(40))),
+            PathBuf::from(format!("/tmp/{}", "运行时".repeat(12))),
+        ];
+        for runtime_base in runtime_bases {
+            let namespace = endpoint_namespace_at(&[ownership.path()], &runtime_base);
+            assert_ne!(
+                namespace,
+                endpoint_namespace_at(&[&ownership.path().join("another-identity")], &runtime_base)
+            );
+            for scope in ["identity", "device"] {
+                let directory = namespace.join(scope);
+                std::fs::create_dir_all(&directory).unwrap();
+                let control = directory.join("control.sock");
+                for endpoint in [control.clone(), gateway_link_socket_path(&control)] {
+                    assert!(endpoint.as_os_str().as_encoded_bytes().len() < 104);
+                    let listener = UnixListener::bind(&endpoint)
+                        .unwrap_or_else(|error| panic!("cannot bind {}: {error}", endpoint.display()));
+                    drop(listener);
+                    std::fs::remove_file(endpoint).unwrap();
+                }
+            }
+            std::fs::remove_dir_all(namespace).unwrap();
+        }
+    }
+
+    /// Existing short runtime namespaces stay stable for already-running gateways.
+    #[test]
+    fn gatewayEndpointsRetainShortRuntimeDirectories() {
+        let base = Path::new("/run/user/1000");
+        let namespace = endpoint_namespace_at(&[Path::new("/runtime/identities/one")], base);
+        assert_eq!(namespace.parent().unwrap(), base.join("operit2"));
     }
 }
 

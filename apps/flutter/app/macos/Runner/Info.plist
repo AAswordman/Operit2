@@ -47,6 +47,8 @@
 	</dict>
 	<key>NSMicrophoneUsageDescription</key>
 	<string>Operit2 records speech for text recognition.</string>
+	<key>NSAppleEventsUsageDescription</key>
+	<string>Operit uses System Events to read application interfaces and perform UI automation when you enable these features.</string>
 	<key>NSBonjourServices</key>
 	<array>
 		<string>_operit-link._tcp</string>

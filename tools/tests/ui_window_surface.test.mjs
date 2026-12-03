@@ -250,7 +250,7 @@ test('macOS excludes its viewing panel and reports preview bounds without changi
   }
   const source = {unixId: () => 42, windows: () => [window([4000,80],[640,480])], bundleIdentifier: () => 'app.source', frontmost: () => false};
   const preview = {unixId: () => 99, windows: () => [window([900,20],[320,240])]};
-  const context = vm.createContext({ObjC: {import() {}, unwrap: value => value}, Ref: () => [],
+  const context = vm.createContext({ObjC: {import() {}, bindFunction() {}, unwrap: value => value}, Ref: () => [],
     Application: () => ({applicationProcesses: () => [source, preview]}), $: Object.assign(value => value, {
       AXUIElementCreateApplication: pid => pid,
       AXUIElementCopyAttributeValue: (_pid, _key, result) => { result[0] = [{hash: 7}]; return 0; }, CFHash: value => value.hash,
@@ -269,7 +269,7 @@ test('macOS aligns AX trees and Quartz input with the selected frame', () => {
     CGEventCreateMouseEvent: (_, kind, point) => ({kind, point}),
     CGEventPost: (_, event) => events.push(event), CFRelease() {},
   });
-  const context = vm.createContext({ObjC: {import() {}}, Application: () => ({}), $: dollar});
+  const context = vm.createContext({ObjC: {import() {}, bindFunction() {}}, Application: () => ({}), $: dollar});
   vm.runInContext(readFileSync(new URL('../../hosts/macos/src/ui_automation.js', import.meta.url), 'utf8'), context);
   /** Builds native AX nodes independently of the provider's local conversion. */
   function node(attributes, children = []) {
@@ -290,7 +290,7 @@ test('macOS captures by exact process and frame without guessing titles', () => 
   const frame = [300, 80, 640, 480];
   let native = [{kCGWindowOwnerPID: 42, kCGWindowLayer: 0, kCGWindowNumber: 9,
     kCGWindowBounds: {X: 300, Y: 80, Width: 640, Height: 480}}];
-  const context = vm.createContext({ObjC: {import() {}, deepUnwrap: value => value}, Application: () => ({}),
+  const context = vm.createContext({ObjC: {import() {}, bindFunction() {}, deepUnwrap: value => value}, Application: () => ({}),
     $: {CGWindowListCopyWindowInfo: () => native}});
   vm.runInContext(readFileSync(new URL('../../hosts/macos/src/ui_automation.js', import.meta.url), 'utf8'), context);
   const entry = {process: {unixId: () => 42}};
