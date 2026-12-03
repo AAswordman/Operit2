@@ -401,6 +401,43 @@ void main() {
     }
   });
 
+  for (final kind in <String>['toolpkg', 'script']) {
+    test('failed $kind removal keeps the entry installed', () async {
+      const id = 'local.package';
+      final bridge = _CatalogBridge()
+        ..fileInstalledEntry = _entry(id: id, kind: kind, source: 'manual')
+        ..packageDeleteSucceeds = false;
+      final controller = ExtensionCatalogController.of(
+        GeneratedCoreProxyClients(bridge),
+      );
+      addTearDown(controller.dispose);
+      final changes = <ToolPkgCatalogChange>[];
+      final subscription = ToolPkgCatalogChangeBus.listenChanges(changes.add);
+      addTearDown(subscription.cancel);
+
+      await controller.refresh();
+      final entry = controller.findEntry(kind, id)!;
+      await expectLater(
+        controller.remove(entry),
+        throwsA(
+          isA<StateError>().having(
+            (error) => error.message,
+            'message',
+            contains(id),
+          ),
+        ),
+      );
+
+      expect(bridge.snapshotReads, 2);
+      expect(controller.findEntry(kind, id), isNotNull);
+      expect(
+        controller.isBusy(ExtensionCatalogController.entryKey(entry)),
+        isFalse,
+      );
+      expect(changes, isEmpty);
+    });
+  }
+
   for (final kind in <String>['skill', 'toolpkg']) {
     testWidgets('removing a $kind returns to the searchable package list', (
       tester,
@@ -1819,6 +1856,7 @@ class _CatalogBridge extends OperitRuntimeBridge {
   bool skillDeleted = false;
   bool externalToolpkg = false;
   bool toolpkgDeleted = false;
+  bool packageDeleteSucceeds = true;
   int snapshotReads = 0;
   final marketPages = <(String, int), List<core_proxy.MarketEntrySummary>>{};
   final marketRequests = <(String, int)>[];
@@ -1938,6 +1976,9 @@ class _CatalogBridge extends OperitRuntimeBridge {
       case 'releaseToolPkgExecutionEngine':
         return null;
       case 'deletePackage':
+        if (!packageDeleteSucceeds) {
+          return false;
+        }
         toolpkgDeleted = true;
         return true;
       case 'getExtensionCatalogSnapshot':

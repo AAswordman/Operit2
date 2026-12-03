@@ -1,4 +1,5 @@
 use super::OperitApplication::{OperitApplication, synchronizationDataset};
+use crate::data::preferences::ModelConfigManager::ModelConfigManager;
 use crate::data::preferences::PreferenceSpaceMerge;
 use operit_store::sync::SqlChatSyncStore::{SqlChatSyncStore, CHAT_SYNC_DOMAIN};
 use operit_store::CoreNodeBindingStore::BINDING_SYNC_DOMAIN;
@@ -148,6 +149,7 @@ impl OperitApplication {
     }
 
     pub(super) fn consistencyManifest(&self) -> Result<Value,String> {
+        self.cleanLegacyProviderSync()?;
         let journal = self.runtimeSyncOperationStore()?;
         let pending = journal.pendingOperations().map_err(|e|e.to_string())?;
         let schema = PreferenceSpaceMerge::schema();
@@ -174,6 +176,9 @@ impl OperitApplication {
     }
     /// Captures one CAS-bound file or its coverage through the same owner path.
     pub(super) fn exportConsistencySnapshot(&self, owner: Owner, token: &str, coverage_only: bool) -> Result<Value,String> {
+        if owner.path == operit_util::RuntimeStorageLayout::MODEL_CONFIGS_PREFERENCES_PATH {
+            self.cleanLegacyProviderSync()?;
+        }
         let pending = self.runtimeSyncOperationStore()?.pendingOperations().map_err(|e|e.to_string())?;
         let schema = PreferenceSpaceMerge::schema();
         let registry = self.transactionRegistry(&schema,&pending)?;
@@ -228,6 +233,16 @@ impl OperitApplication {
             }
         }
         let registry = self.transactionRegistry(&schema,&pending)?;
-        registry.repair_file(&owner,expected,&source.snapshot,source.content.as_deref(),source.definition.as_ref())
+        let repaired = registry.repair_file(&owner,expected,&source.snapshot,source.content.as_deref(),source.definition.as_ref())?;
+        if repaired && owner.path == operit_util::RuntimeStorageLayout::MODEL_CONFIGS_PREFERENCES_PATH {
+            self.cleanLegacyProviderSync()?;
+        }
+        Ok(repaired)
+    }
+
+    fn cleanLegacyProviderSync(&self) -> Result<(), String> {
+        let storage = self.hostManager.runtimeStorageHost.clone().ok_or("Runtime storage is unavailable")?;
+        ModelConfigManager::withStorage(storage)
+            .migrateLegacyToolPkgProfiles().map_err(|error| error.to_string())
     }
 }
