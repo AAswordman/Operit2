@@ -5856,16 +5856,12 @@ impl OperitTui {
     }
 
     async fn create_new_chat(&mut self, shell_args: ShellArgs) -> Result<(), String> {
-        if self.current_chat_is_loading() {
-            self.status_message = self.text().wait_for_current_request().to_string();
-            return Ok(());
-        }
-
         self.core
             .runCoreCommand(&shell_args.new_chat_command_args())
             .await
             .map_err(|error| error.to_string())?;
         self.refresh_core_snapshot().await?;
+        self.reconcile_loading_state_after_chat_change();
         let chat_id = self.current_chat_id()?;
         self.follow_transcript = true;
         self.refresh_chats().await;
@@ -5890,11 +5886,6 @@ impl OperitTui {
     }
 
     async fn resume_previous_chat(&mut self) -> Result<(), String> {
-        if self.current_chat_is_loading() {
-            self.status_message = self.text().wait_for_current_request().to_string();
-            return Ok(());
-        }
-
         self.refresh_chats().await;
         let current_chat_id = self.current_chat_id()?;
         let target = self
@@ -5918,6 +5909,7 @@ impl OperitTui {
             .await
             .map_err(|error| error.to_string())?;
         self.refresh_core_snapshot().await?;
+        self.reconcile_loading_state_after_chat_change();
         self.follow_transcript = true;
         self.select_chat_by_id(&target.id);
         self.status_message = self.text().resumed_chat(&target.title);
@@ -5925,11 +5917,6 @@ impl OperitTui {
     }
 
     async fn switch_to_chat(&mut self, chat_id: String) -> Result<(), String> {
-        if self.current_chat_is_loading() {
-            self.status_message = self.text().wait_for_current_request().to_string();
-            return Ok(());
-        }
-
         self.refresh_chats().await;
         let exists = self.chats.iter().any(|chat| chat.id == chat_id);
         if !exists {
@@ -5941,6 +5928,7 @@ impl OperitTui {
             .await
             .map_err(|error| error.to_string())?;
         self.refresh_core_snapshot().await?;
+        self.reconcile_loading_state_after_chat_change();
         self.follow_transcript = true;
         self.select_chat_by_id(&chat_id);
         self.status_message = self.text().switched_chat().to_string();
@@ -6131,6 +6119,11 @@ impl OperitTui {
             }
         }
         if should_refresh_messages {
+            // The current chat changed (another client switched); re-key the
+            // chat-state watch too, or loading and tool-permission state
+            // would keep tracking the chat that was left behind.
+            self.refresh_current_chat_state_for_cached_chat().await?;
+            self.reconcile_loading_state_after_chat_change();
             self.refresh_current_messages_for_cached_chat().await?;
             should_sync_content_streams = false;
         }
@@ -6434,6 +6427,19 @@ impl OperitTui {
 
     pub(super) fn current_chat_is_loading(&mut self) -> bool {
         self.last_current_chat_loading || self.raw_current_chat_is_loading()
+    }
+
+    /// Re-binds the TUI-initiated loading latch to the newly displayed chat.
+    ///
+    /// `last_current_chat_loading` bridges the gap between a local submit and
+    /// the first core state push, so it must never describe a chat left
+    /// streaming in the background: a switch (local or pushed from another
+    /// client) re-seeds it from the incoming chat's snapshot, leaving the
+    /// background turn untouched. `awaiting_runtime_loading` is deliberately
+    /// left alone so the periodic status refresh still resolves any pending
+    /// submit-transition against the chat now on screen.
+    fn reconcile_loading_state_after_chat_change(&mut self) {
+        self.last_current_chat_loading = self.current_chat_is_loading_cache;
     }
 
     fn raw_current_chat_is_loading(&mut self) -> bool {
