@@ -139,7 +139,8 @@ def _run_checked_command(
         return
     print(f"RUN-CMD: (cd {cwd}) {command_text}")
     completed = subprocess.run(
-        command, cwd=str(cwd), env=env, stderr=subprocess.PIPE, text=True, errors="replace"
+        command, cwd=str(cwd), env=env, stderr=subprocess.PIPE,
+        text=True, encoding="utf-8", errors="replace"
     )
     if completed.returncode != 0:
         stderr_tail = (completed.stderr or "").strip()[-4000:]
@@ -148,37 +149,44 @@ def _run_checked_command(
         raise RuntimeError(f"Command failed with exit code {completed.returncode}: {command_text}")
 
 
-# Directory holding the Corepack-backed pnpm shim, created lazily.
-_pnpm_shim_dir: Path | None = None
+def _corepack_command() -> Path:
+    """Returns the sole Corepack entry used by plugin builds on this host."""
+    executable = "corepack.cmd" if os.name == "nt" else "corepack"
+    return _plugins_root() / "tools" / "node_modules" / ".bin" / executable
 
 
-# Routes any `pnpm` spawned inside package scripts through Corepack. Package
-# scripts call plain `pnpm`, which otherwise resolves to whatever installation
-# happens to be on PATH; under Corepack pnpm refuses to switch to the version
-# pinned by `packageManager` and fails with ERR_PNPM_BAD_PM_VERSION. The shim
-# keeps every pnpm invocation on the pinned version regardless of the host.
-def _ensure_corepack_pnpm_shim(environment: dict[str, str]) -> None:
-    global _pnpm_shim_dir
-    if _pnpm_shim_dir is None:
-        corepack_command = shutil.which("corepack", path=environment.get("PATH"))
-        if corepack_command is None:
-            return
-        shim_dir = _plugins_root() / ".out" / "pnpm-shim"
-        shim_dir.mkdir(parents=True, exist_ok=True)
-        if os.name == "nt":
-            shim = shim_dir / "pnpm.cmd"
-            shim.write_text(f'@"{corepack_command}" pnpm %*\n', encoding="utf-8")
-        else:
-            shim = shim_dir / "pnpm"
-            shim.write_text(f'#!/bin/sh\nexec "{corepack_command}" pnpm "$@"\n', encoding="utf-8")
-            shim.chmod(0o755)
-        _pnpm_shim_dir = shim_dir
-        # Keep first-time pnpm downloads from blocking non-interactive builds.
-        environment["COREPACK_ENABLE_DOWNLOAD_PROMPT"] = "0"
-    paths = environment.get("PATH", os.defpath).split(os.pathsep)
-    if str(_pnpm_shim_dir) not in paths:
-        paths.insert(0, str(_pnpm_shim_dir))
-    environment["PATH"] = os.pathsep.join(paths)
+def _prepare_corepack(*, dry_run: bool) -> None:
+    """Pins Corepack and its cache before parallel package builds or nested pnpm scripts start."""
+    tools_root = _plugins_root() / "tools"
+    manifest = json.loads((tools_root / "package.json").read_text(encoding="utf-8"))
+    version = manifest["dependencies"]["corepack"]
+    installed_manifest = tools_root / "node_modules" / "corepack" / "package.json"
+    installed_version = (
+        json.loads(installed_manifest.read_text(encoding="utf-8"))["version"]
+        if installed_manifest.is_file() else None
+    )
+    if installed_version != version:
+        _run_checked_command(
+            [_platform_command("npm"), "ci", "--prefix", str(tools_root),
+             "--registry=https://registry.npmjs.org", "--no-audit", "--no-fund"],
+            _repo_root(),
+            dry_run=dry_run,
+        )
+    # Corepack's own pnpm shim also handles plain pnpm calls inside package scripts.
+    bin_dir = str(tools_root / "node_modules" / ".bin")
+    paths = os.environ.get("PATH", os.defpath).split(os.pathsep)
+    os.environ["PATH"] = os.pathsep.join([bin_dir, *(path for path in paths if path != bin_dir)])
+    # Older Corepack caches persist the obsolete pnpm.cjs entry in .corepack metadata.
+    os.environ["COREPACK_HOME"] = str(_repo_root() / ".ci-tools" / "corepack" / version)
+    os.environ["COREPACK_ENABLE_DOWNLOAD_PROMPT"] = "0"
+    # Use the same registry for the signed manager archive and its native executable.
+    os.environ["COREPACK_NPM_REGISTRY"] = "https://registry.npmjs.org"
+    # Install the pinned pnpm binary once before parallel workers can race its first download.
+    _run_checked_command(
+        [str(_corepack_command()), "pnpm", "--version"],
+        _plugin_packages_root() / "buildin" / "workflow",
+        dry_run=dry_run,
+    )
 
 
 # Both Xcode and Flutter native-asset hooks can start without Homebrew on PATH.
@@ -203,7 +211,6 @@ def _plugin_build_environment() -> dict[str, str]:
             if directory not in paths:
                 paths.append(directory)
         environment["PATH"] = os.pathsep.join(paths)
-    _ensure_corepack_pnpm_shim(environment)
     return environment
 
 
@@ -668,9 +675,7 @@ def _prebuild_plans(
     def prebuild_child(child_dir: Path) -> dict[str, str]:
         if _is_script_packed_toolpkg(child_dir):
             build_environment = _plugin_build_environment()
-            corepack_command = shutil.which("corepack", path=build_environment.get("PATH"))
-            if corepack_command is None:
-                raise FileNotFoundError("Corepack is required to build script-packed ToolPkgs")
+            corepack_command = str(_corepack_command())
             package_data = json.loads((child_dir / "package.json").read_text(encoding="utf-8"))
             if "dependencies" in package_data or "devDependencies" in package_data:
                 _run_checked_command(
@@ -881,6 +886,8 @@ def _positive_jobs(value: str) -> int:
 
 # Builds and validates all requested packages before publishing application resources.
 def main() -> int:
+    sys.stdout.reconfigure(encoding="utf-8")
+    sys.stderr.reconfigure(encoding="utf-8")
     plugins_root = _plugins_root()
     repo_root = _repo_root()
     parser = argparse.ArgumentParser(description="Sync Operit2 plugin package sources.")
@@ -911,6 +918,7 @@ def main() -> int:
     parser.add_argument("--hot-reload-timeout", type=float, default=5.0)
     args = parser.parse_args()
 
+    _prepare_corepack(dry_run=bool(args.dry_run))
     _generate_plugin_sdk_types(repo_root, dry_run=bool(args.dry_run))
 
     total_copied = 0

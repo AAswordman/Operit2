@@ -8440,4 +8440,76 @@ class AppLocalizationsZh extends AppLocalizations {
 
   @override
   String get skillImportZipButton => '选择 ZIP 文件';
+
+  @override
+  String get extensionDependencyIssues => '前置插件问题';
+
+  @override
+  String extensionDependencyIssueTitle(String pluginName, String status) {
+    return '$pluginName · $status';
+  }
+
+  @override
+  String get extensionDependencyMissing => '未安装';
+
+  @override
+  String get extensionDependencyDisabled => '未启用';
+
+  @override
+  String get extensionDependencyIncompatible => '版本不兼容';
+
+  @override
+  String get extensionDependencyUnresolved => '依赖无法解析';
+
+  @override
+  String get extensionDependencySuspended => '前置插件已暂停';
+
+  @override
+  String get extensionDependencySuspendedBy => '被其他插件暂停';
+
+  @override
+  String get extensionDependencyMissingDescription => '未安装这个前置插件。';
+
+  @override
+  String get extensionDependencyDisabledDescription => '前置插件已安装，但当前未启用。';
+
+  @override
+  String get extensionDependencyIncompatibleDescription =>
+      '前置插件的版本不满足 manifest 声明的范围。';
+
+  @override
+  String get extensionDependencyUnresolvedDescription =>
+      '前置插件存在循环依赖或其依赖无法满足，当前插件已停止加载。';
+
+  @override
+  String get extensionDependencySuspendedDescription =>
+      '前置插件被当前启用的工作环境暂停，停用该工作环境后按原启用设置恢复。';
+
+  @override
+  String extensionDependencySuspendedByDescription(String pluginName) {
+    return '被「$pluginName」的工作环境暂停，插件数据和原有启用设置保留。';
+  }
+
+  @override
+  String extensionDependencyMinVersion(String version) {
+    return '需要 ≥ $version';
+  }
+
+  @override
+  String extensionDependencyMaxVersion(String version) {
+    return '需要 ≤ $version';
+  }
+
+  @override
+  String extensionDependencyInstalledVersion(String version) {
+    return '当前 v$version';
+  }
+
+  @override
+  String extensionDependencyDescriptionWithVersions(
+    String description,
+    String versions,
+  ) {
+    return '$description $versions';
+  }
 }

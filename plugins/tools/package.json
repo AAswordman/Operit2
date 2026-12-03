@@ -1,0 +1,7 @@
+{
+  "name": "@operit/plugin-build-tools",
+  "private": true,
+  "dependencies": {
+    "corepack": "0.34.7"
+  }
+}

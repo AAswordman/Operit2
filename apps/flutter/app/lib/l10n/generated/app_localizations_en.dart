@@ -8879,4 +8879,78 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String get skillImportZipButton => 'Select ZIP file';
+
+  @override
+  String get extensionDependencyIssues => 'Plugin dependency issues';
+
+  @override
+  String extensionDependencyIssueTitle(String pluginName, String status) {
+    return '$pluginName · $status';
+  }
+
+  @override
+  String get extensionDependencyMissing => 'Not installed';
+
+  @override
+  String get extensionDependencyDisabled => 'Not enabled';
+
+  @override
+  String get extensionDependencyIncompatible => 'Incompatible version';
+
+  @override
+  String get extensionDependencyUnresolved => 'Unresolved dependency';
+
+  @override
+  String get extensionDependencySuspended => 'Dependency paused';
+
+  @override
+  String get extensionDependencySuspendedBy => 'Paused by another plugin';
+
+  @override
+  String get extensionDependencyMissingDescription =>
+      'This required plugin is not installed.';
+
+  @override
+  String get extensionDependencyDisabledDescription =>
+      'The required plugin is installed but is not enabled.';
+
+  @override
+  String get extensionDependencyIncompatibleDescription =>
+      'The required plugin\'s version does not meet the range declared in the manifest.';
+
+  @override
+  String get extensionDependencyUnresolvedDescription =>
+      'The required plugin has a circular or unmet dependency. The current plugin has stopped loading.';
+
+  @override
+  String get extensionDependencySuspendedDescription =>
+      'The required plugin is paused by the active workspace. Disabling that workspace restores its previous enabled state.';
+
+  @override
+  String extensionDependencySuspendedByDescription(String pluginName) {
+    return 'Paused by the workspace of “$pluginName”. Plugin data and the previous enabled state are preserved.';
+  }
+
+  @override
+  String extensionDependencyMinVersion(String version) {
+    return 'Requires ≥ $version';
+  }
+
+  @override
+  String extensionDependencyMaxVersion(String version) {
+    return 'Requires ≤ $version';
+  }
+
+  @override
+  String extensionDependencyInstalledVersion(String version) {
+    return 'Installed v$version';
+  }
+
+  @override
+  String extensionDependencyDescriptionWithVersions(
+    String description,
+    String versions,
+  ) {
+    return '$description $versions';
+  }
 }

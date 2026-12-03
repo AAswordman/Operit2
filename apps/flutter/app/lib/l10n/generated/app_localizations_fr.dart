@@ -9078,4 +9078,80 @@ class AppLocalizationsFr extends AppLocalizations {
 
   @override
   String get skillImportZipButton => 'Sélectionner un fichier ZIP';
+
+  @override
+  String get extensionDependencyIssues =>
+      'Problèmes de dépendances des plugins';
+
+  @override
+  String extensionDependencyIssueTitle(String pluginName, String status) {
+    return '$pluginName · $status';
+  }
+
+  @override
+  String get extensionDependencyMissing => 'Non installé';
+
+  @override
+  String get extensionDependencyDisabled => 'Non activé';
+
+  @override
+  String get extensionDependencyIncompatible => 'Version incompatible';
+
+  @override
+  String get extensionDependencyUnresolved => 'Dépendance non résolue';
+
+  @override
+  String get extensionDependencySuspended => 'Dépendance en pause';
+
+  @override
+  String get extensionDependencySuspendedBy =>
+      'Mis en pause par un autre plugin';
+
+  @override
+  String get extensionDependencyMissingDescription =>
+      'Ce plugin requis n’est pas installé.';
+
+  @override
+  String get extensionDependencyDisabledDescription =>
+      'Le plugin requis est installé, mais n’est pas activé.';
+
+  @override
+  String get extensionDependencyIncompatibleDescription =>
+      'La version du plugin requis ne respecte pas la plage déclarée dans le manifeste.';
+
+  @override
+  String get extensionDependencyUnresolvedDescription =>
+      'Le plugin requis a une dépendance circulaire ou non satisfaite. Le chargement du plugin actuel est arrêté.';
+
+  @override
+  String get extensionDependencySuspendedDescription =>
+      'Le plugin requis est mis en pause par l’espace de travail actif. Désactiver cet espace restaure son état d’activation précédent.';
+
+  @override
+  String extensionDependencySuspendedByDescription(String pluginName) {
+    return 'Mis en pause par l’espace de travail de « $pluginName ». Les données du plugin et son état d’activation précédent sont conservés.';
+  }
+
+  @override
+  String extensionDependencyMinVersion(String version) {
+    return 'Version requise ≥ $version';
+  }
+
+  @override
+  String extensionDependencyMaxVersion(String version) {
+    return 'Version requise ≤ $version';
+  }
+
+  @override
+  String extensionDependencyInstalledVersion(String version) {
+    return 'Version installée : v$version';
+  }
+
+  @override
+  String extensionDependencyDescriptionWithVersions(
+    String description,
+    String versions,
+  ) {
+    return '$description $versions';
+  }
 }

@@ -154,7 +154,7 @@ def check_cli_rust_targets(target_platform: str, cli_arches: str) -> list[CheckR
     return results
 
 
-# Checks that Corepack resolves the pnpm version pinned by the plugin packages.
+# Checks that the repository's Corepack resolves the pnpm pinned by the plugin packages.
 def check_pnpm_pin() -> CheckResult:
     package_json = REPO_ROOT / "plugins" / "packages" / "buildin" / "workflow" / "package.json"
     try:
@@ -165,14 +165,25 @@ def check_pnpm_pin() -> CheckResult:
     if not pinned.startswith("pnpm@"):
         return missing("pnpm via corepack", f"packageManager pin missing in {package_json}")
     pinned_version = pinned.removeprefix("pnpm@")
-    environment = dict(os.environ, COREPACK_ENABLE_DOWNLOAD_PROMPT="0")
-    result = command_output(["corepack", "pnpm", "--version"], cwd=package_json.parent, env=environment)
+    tools_root = REPO_ROOT / "plugins" / "tools"
+    tool_manifest = json.loads((tools_root / "package.json").read_text(encoding="utf-8"))
+    corepack_version = tool_manifest["dependencies"]["corepack"]
+    corepack = tools_root / "node_modules" / ".bin" / ("corepack.cmd" if os.name == "nt" else "corepack")
+    if not corepack.is_file():
+        return missing("pnpm via corepack", "install build tools: npm ci --prefix plugins/tools")
+    environment = dict(
+        os.environ,
+        COREPACK_ENABLE_DOWNLOAD_PROMPT="0",
+        COREPACK_HOME=str(REPO_ROOT / ".ci-tools" / "corepack" / corepack_version),
+        COREPACK_NPM_REGISTRY="https://registry.npmjs.org",
+    )
+    result = command_output([corepack, "pnpm", "--version"], cwd=package_json.parent, env=environment)
     if result.returncode != 0:
         return missing("pnpm via corepack", f"corepack pnpm --version failed: {(result.stderr or result.stdout).strip()}")
     resolved = result.stdout.strip()
     if resolved != pinned_version:
         return missing("pnpm via corepack", f"corepack resolves pnpm {resolved}, project pins {pinned_version}")
-    detail = f"corepack resolves pinned pnpm {resolved}"
+    detail = f"repository corepack {corepack_version} resolves pinned pnpm {resolved}"
     path_pnpm = shutil.which("pnpm")
     if path_pnpm is not None:
         path_result = command_output([path_pnpm, "--version"])
@@ -200,7 +211,6 @@ def check_common_tools(products: str) -> list[CheckResult]:
         check_command("dart", ["--version"]),
         check_node24(),
         check_command("npm", ["--version"]),
-        check_command("corepack", ["--version"]),
         check_pnpm_pin(),
         check_file("Flutter FVM pin", FLUTTER_APP_DIR / ".fvmrc"),
         check_file("Flutter pubspec lock", FLUTTER_APP_DIR / "pubspec.lock"),

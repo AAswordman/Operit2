@@ -9,6 +9,7 @@ import 'package:flutter/services.dart';
 import '../../../../core/bridge/ProxyCoreRuntimeBridge.dart';
 import '../../../../core/proxy/generated/CoreProxyClients.g.dart';
 import '../../../../core/proxy/generated/CoreProxyModels.g.dart' as core_proxy;
+import '../../../../l10n/generated/app_localizations.dart';
 import '../../../common/components/PageActivityMixin.dart';
 import '../../../main/navigation/AppNavigationModels.dart';
 import '../../settings/components/SettingsControlStyles.dart';
@@ -755,7 +756,9 @@ class _ExtensionDetailScreenState extends State<ExtensionDetailScreen>
 
   // ------------------------------------------------------------------ toolpkg
 
+  /// Builds plugin details and localized dependency diagnostics.
   List<Widget> _toolPkgSections(bool enabled, _ToolPkgDetails data) {
+    final l10n = AppLocalizations.of(context)!;
     final runtime = data.runtime;
     final details = data.details;
     final graph = ToolPkgDependencyGraph(
@@ -766,19 +769,14 @@ class _ExtensionDetailScreenState extends State<ExtensionDetailScreen>
     return <Widget>[
       if (runtime.dependencyIssues.isNotEmpty)
         StoreDetailSection(
-          title: '前置插件问题',
+          title: l10n.extensionDependencyIssues,
           count: runtime.dependencyIssues.length,
           child: Column(
             children: <Widget>[
               for (final issue in runtime.dependencyIssues)
                 Padding(
                   padding: const EdgeInsets.only(bottom: 8),
-                  child: StoreNoticeCard(
-                    icon: Icons.link_off_rounded,
-                    tone: StoreNoticeTone.error,
-                    title: '${issue.id} · ${_dependencyIssueStatus(issue)}',
-                    message: _dependencyIssueDescription(issue),
-                  ),
+                  child: _dependencyIssueCard(context, issue, data.runtimes),
                 ),
             ],
           ),
@@ -1689,15 +1687,45 @@ class _ExtensionDetailScreenState extends State<ExtensionDetailScreen>
   }
 }
 
+/// Presents dependency issues using the installed plugin's localized name.
+Widget _dependencyIssueCard(
+  BuildContext context,
+  core_proxy.ToolPkgDependencyIssue issue,
+  List<core_proxy.ToolPkgContainerRuntime> runtimes,
+) {
+  final l10n = AppLocalizations.of(context)!;
+  // Missing dependencies have no installed manifest from which to read a name.
+  final name = issue.code == 'missing'
+      ? issue.id
+      : localizedText(
+          runtimes
+              .singleWhere((runtime) => runtime.packageName == issue.id)
+              .displayName,
+          languageCode: Localizations.localeOf(context).languageCode,
+        );
+  return StoreNoticeCard(
+    icon: Icons.link_off_rounded,
+    tone: StoreNoticeTone.error,
+    title: l10n.extensionDependencyIssueTitle(
+      name,
+      _dependencyIssueStatus(issue, l10n),
+    ),
+    message: _dependencyIssueDescription(issue, name, l10n),
+  );
+}
+
 /// Describes why a prerequisite prevents automatic loading.
-String _dependencyIssueStatus(core_proxy.ToolPkgDependencyIssue issue) {
+String _dependencyIssueStatus(
+  core_proxy.ToolPkgDependencyIssue issue,
+  AppLocalizations l10n,
+) {
   return switch (issue.code) {
-    'missing' => '未安装',
-    'disabled' => '未启用',
-    'version_incompatible' => '版本不兼容',
-    'unresolved' => '依赖无法解析',
-    'suspended' => '前置插件已暂停',
-    'suspended_by' => '被其他插件暂停',
+    'missing' => l10n.extensionDependencyMissing,
+    'disabled' => l10n.extensionDependencyDisabled,
+    'version_incompatible' => l10n.extensionDependencyIncompatible,
+    'unresolved' => l10n.extensionDependencyUnresolved,
+    'suspended' => l10n.extensionDependencySuspended,
+    'suspended_by' => l10n.extensionDependencySuspendedBy,
     _ => throw StateError(
       'Unsupported ToolPkg dependency issue code: ${issue.code}',
     ),
@@ -1705,24 +1733,38 @@ String _dependencyIssueStatus(core_proxy.ToolPkgDependencyIssue issue) {
 }
 
 /// Explains the prerequisite failure and its declared version range.
-String _dependencyIssueDescription(core_proxy.ToolPkgDependencyIssue issue) {
+String _dependencyIssueDescription(
+  core_proxy.ToolPkgDependencyIssue issue,
+  String pluginName,
+  AppLocalizations l10n,
+) {
   final base = switch (issue.code) {
-    'missing' => '未安装这个前置插件。',
-    'disabled' => '前置插件已安装，但当前未启用。',
-    'version_incompatible' => '前置插件的版本不满足 manifest 声明的范围。',
-    'unresolved' => '前置插件存在循环依赖或其依赖无法满足，当前插件已停止加载。',
-    'suspended' => '前置插件被当前启用的工作环境暂停，停用该工作环境后按原启用设置恢复。',
-    'suspended_by' => '被 ${issue.id} 的工作环境暂停，插件数据和原有启用设置保留。',
+    'missing' => l10n.extensionDependencyMissingDescription,
+    'disabled' => l10n.extensionDependencyDisabledDescription,
+    'version_incompatible' => l10n.extensionDependencyIncompatibleDescription,
+    'unresolved' => l10n.extensionDependencyUnresolvedDescription,
+    'suspended' => l10n.extensionDependencySuspendedDescription,
+    'suspended_by' => l10n.extensionDependencySuspendedByDescription(
+      pluginName,
+    ),
     _ => throw StateError(
       'Unsupported ToolPkg dependency issue code: ${issue.code}',
     ),
   };
   final ranges = <String>[
-    if (issue.requiredMinVersion != null) '需要 ≥ ${issue.requiredMinVersion}',
-    if (issue.requiredMaxVersion != null) '需要 ≤ ${issue.requiredMaxVersion}',
-    if (issue.installedVersion != null) '当前 v${issue.installedVersion}',
+    if (issue.requiredMinVersion != null)
+      l10n.extensionDependencyMinVersion(issue.requiredMinVersion!),
+    if (issue.requiredMaxVersion != null)
+      l10n.extensionDependencyMaxVersion(issue.requiredMaxVersion!),
+    if (issue.installedVersion != null)
+      l10n.extensionDependencyInstalledVersion(issue.installedVersion!),
   ];
-  return ranges.isEmpty ? base : '$base ${ranges.join('，')}';
+  return ranges.isEmpty
+      ? base
+      : l10n.extensionDependencyDescriptionWithVersions(
+          base,
+          ranges.join(' · '),
+        );
 }
 
 /// Labeled switch for enabling an installed extension.

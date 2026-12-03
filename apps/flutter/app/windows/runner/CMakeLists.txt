@@ -109,6 +109,8 @@ file(GLOB_RECURSE OPERIT_PLUGIN_SYNC_INPUTS CONFIGURE_DEPENDS
 list(FILTER OPERIT_PLUGIN_SYNC_INPUTS EXCLUDE REGEX "(^|[/\\\\])node_modules([/\\\\]|$)")
 list(APPEND OPERIT_PLUGIN_SYNC_INPUTS
   "${OPERIT_PLUGIN_SYNC_SCRIPT}"
+  "${OPERIT_REPO_ROOT}/plugins/tools/package.json"
+  "${OPERIT_REPO_ROOT}/plugins/tools/package-lock.json"
   "${OPERIT_REPO_ROOT}/core/Cargo.toml"
   "${OPERIT_REPO_ROOT}/core/Cargo.lock"
 )

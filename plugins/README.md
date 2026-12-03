@@ -40,6 +40,14 @@ Bundled Skill sources may include `skill.include.json`. The runtime build script
 `skills/buildin/PackageBuilder/` contains the built-in plugin development suite, displayed as “Operit 插件开发套件”. `PackageBuilder` remains its stable skill identity and directory name. It starts hidden from AI; quick plugin creation explicitly enables it. `packages/external/12306.ts` is an optional bundled external plugin, while the built-in `operit_editor` package is enabled by default.
 # Plugin development hot reload
 
+Plugin builds use Corepack 0.34.7 pinned in `tools/package.json`, which supports
+the pnpm 12 entry point. The synchronizer installs these build tools through
+`npm ci` before starting package jobs. Its child processes use the repository's
+Corepack and a versioned cache under `.ci-tools/corepack/`. Build-tool downloads
+use the npm registry, including pnpm's signed native executable; globally installed
+Corepack and pnpm versions do not select the build toolchain. To provision the
+tools explicitly, run `npm ci --prefix plugins/tools` from the repository root.
+
 Start a debug Flutter application containing the `ext.operit.reloadPlugins`
 extension, then run from the repository root:
 

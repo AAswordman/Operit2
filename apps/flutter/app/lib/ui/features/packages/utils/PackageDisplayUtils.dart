@@ -42,7 +42,8 @@ bool toolPkgHasUi(core_proxy.ToolPkgContainerRuntime plugin) {
   return plugin.uiModules.isNotEmpty || plugin.uiRoutes.isNotEmpty;
 }
 
-String localizedText(Object? value) {
+/// Resolves manifest text for the requested language using the manifest defaults.
+String localizedText(Object? value, {String languageCode = 'zh'}) {
   if (value == null) {
     return '';
   }
@@ -50,22 +51,26 @@ String localizedText(Object? value) {
     return value;
   }
   if (value is core_proxy.LocalizedText) {
-    return _localizedTextFromMap(value.values);
+    return _localizedTextFromMap(value.values, languageCode);
   }
   if (value is Map<Object?, Object?>) {
     final values = value['values'];
     if (values is Map<Object?, Object?>) {
-      return _localizedTextFromMap(values);
+      return _localizedTextFromMap(values, languageCode);
     }
-    return _localizedTextFromMap(value);
+    return _localizedTextFromMap(value, languageCode);
   }
   throw StateError('Unsupported localized text value: ${value.runtimeType}');
 }
 
-String _localizedTextFromMap(Map<Object?, Object?> values) {
-  final zh = values['zh'];
-  if (zh is String && zh.trim().isNotEmpty) {
-    return zh;
+/// Reads a localized manifest value with its declared default language rules.
+String _localizedTextFromMap(
+  Map<Object?, Object?> values,
+  String languageCode,
+) {
+  final localized = values[languageCode];
+  if (localized is String && localized.trim().isNotEmpty) {
+    return localized;
   }
   final defaultValue = values['default'];
   if (defaultValue is String && defaultValue.trim().isNotEmpty) {

@@ -15453,6 +15453,117 @@ abstract class AppLocalizations {
   /// In en, this message translates to:
   /// **'Select ZIP file'**
   String get skillImportZipButton;
+
+  /// No description provided for @extensionDependencyIssues.
+  ///
+  /// In en, this message translates to:
+  /// **'Plugin dependency issues'**
+  String get extensionDependencyIssues;
+
+  /// No description provided for @extensionDependencyIssueTitle.
+  ///
+  /// In en, this message translates to:
+  /// **'{pluginName} · {status}'**
+  String extensionDependencyIssueTitle(String pluginName, String status);
+
+  /// No description provided for @extensionDependencyMissing.
+  ///
+  /// In en, this message translates to:
+  /// **'Not installed'**
+  String get extensionDependencyMissing;
+
+  /// No description provided for @extensionDependencyDisabled.
+  ///
+  /// In en, this message translates to:
+  /// **'Not enabled'**
+  String get extensionDependencyDisabled;
+
+  /// No description provided for @extensionDependencyIncompatible.
+  ///
+  /// In en, this message translates to:
+  /// **'Incompatible version'**
+  String get extensionDependencyIncompatible;
+
+  /// No description provided for @extensionDependencyUnresolved.
+  ///
+  /// In en, this message translates to:
+  /// **'Unresolved dependency'**
+  String get extensionDependencyUnresolved;
+
+  /// No description provided for @extensionDependencySuspended.
+  ///
+  /// In en, this message translates to:
+  /// **'Dependency paused'**
+  String get extensionDependencySuspended;
+
+  /// No description provided for @extensionDependencySuspendedBy.
+  ///
+  /// In en, this message translates to:
+  /// **'Paused by another plugin'**
+  String get extensionDependencySuspendedBy;
+
+  /// No description provided for @extensionDependencyMissingDescription.
+  ///
+  /// In en, this message translates to:
+  /// **'This required plugin is not installed.'**
+  String get extensionDependencyMissingDescription;
+
+  /// No description provided for @extensionDependencyDisabledDescription.
+  ///
+  /// In en, this message translates to:
+  /// **'The required plugin is installed but is not enabled.'**
+  String get extensionDependencyDisabledDescription;
+
+  /// No description provided for @extensionDependencyIncompatibleDescription.
+  ///
+  /// In en, this message translates to:
+  /// **'The required plugin\'s version does not meet the range declared in the manifest.'**
+  String get extensionDependencyIncompatibleDescription;
+
+  /// No description provided for @extensionDependencyUnresolvedDescription.
+  ///
+  /// In en, this message translates to:
+  /// **'The required plugin has a circular or unmet dependency. The current plugin has stopped loading.'**
+  String get extensionDependencyUnresolvedDescription;
+
+  /// No description provided for @extensionDependencySuspendedDescription.
+  ///
+  /// In en, this message translates to:
+  /// **'The required plugin is paused by the active workspace. Disabling that workspace restores its previous enabled state.'**
+  String get extensionDependencySuspendedDescription;
+
+  /// No description provided for @extensionDependencySuspendedByDescription.
+  ///
+  /// In en, this message translates to:
+  /// **'Paused by the workspace of “{pluginName}”. Plugin data and the previous enabled state are preserved.'**
+  String extensionDependencySuspendedByDescription(String pluginName);
+
+  /// No description provided for @extensionDependencyMinVersion.
+  ///
+  /// In en, this message translates to:
+  /// **'Requires ≥ {version}'**
+  String extensionDependencyMinVersion(String version);
+
+  /// No description provided for @extensionDependencyMaxVersion.
+  ///
+  /// In en, this message translates to:
+  /// **'Requires ≤ {version}'**
+  String extensionDependencyMaxVersion(String version);
+
+  /// No description provided for @extensionDependencyInstalledVersion.
+  ///
+  /// In en, this message translates to:
+  /// **'Installed v{version}'**
+  String extensionDependencyInstalledVersion(String version);
+
+  /// No description provided for @extensionDependencyDescriptionWithVersions.
+  ///
+  /// In en, this message translates to:
+  /// **'{description} {versions}'**
+  String extensionDependencyDescriptionWithVersions(
+    String description,
+    String versions,
+  );
 }
 
 class _AppLocalizationsDelegate

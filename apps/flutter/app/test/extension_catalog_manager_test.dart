@@ -658,6 +658,68 @@ void main() {
     expect(bridge.requestedUiModules, ['second']);
   });
 
+  testWidgets('dependency notices follow language changes and plugin names', (
+    tester,
+  ) async {
+    const ownerId = 'com.operit.coding_suite';
+    final bridge = _CatalogBridge()
+      ..runtime = _toolpkgRuntime(
+        dependencyIssues: const [
+          core_proxy.ToolPkgDependencyIssue(
+            id: ownerId,
+            code: 'suspended_by',
+            requiredMinVersion: null,
+            requiredMaxVersion: null,
+            installedVersion: null,
+            enabled: true,
+          ),
+        ],
+      )
+      ..dependencyRuntimes.add(
+        _toolpkgRuntime(
+          id: ownerId,
+          displayNames: const {
+            'zh': '编程套装',
+            'en': 'Coding Suite',
+            'fr': 'Suite de programmation',
+          },
+        ),
+      );
+    await tester.pumpWidget(
+      _manager(
+        bridge,
+        child: ExtensionDetailScreen(
+          kind: 'toolpkg',
+          id: 'toolpkg',
+          clients: GeneratedCoreProxyClients(bridge),
+        ),
+      ),
+    );
+    for (final (language, heading, title, description) in [
+      ('zh', '前置插件问题', '编程套装 · 被其他插件暂停', '被「编程套装」的工作环境暂停，插件数据和原有启用设置保留。'),
+      (
+        'en',
+        'Plugin dependency issues',
+        'Coding Suite · Paused by another plugin',
+        'Paused by the workspace of “Coding Suite”. Plugin data and the previous enabled state are preserved.',
+      ),
+      (
+        'fr',
+        'Problèmes de dépendances des plugins',
+        'Suite de programmation · Mis en pause par un autre plugin',
+        'Mis en pause par l’espace de travail de « Suite de programmation ». Les données du plugin et son état d’activation précédent sont conservés.',
+      ),
+    ]) {
+      binding.platformDispatcher.localesTestValue = [Locale(language)];
+      await tester.pumpAndSettle();
+      expect(find.text(heading), findsOneWidget);
+      expect(find.text(title), findsOneWidget);
+      expect(find.text(description), findsOneWidget);
+      expect(find.textContaining(ownerId), findsNothing);
+      expect(tester.takeException(), isNull);
+    }
+  });
+
   for (final hasRequired in <bool>[true, false]) {
     testWidgets('detail shows optional dependencies (required: $hasRequired)', (
       tester,
@@ -2041,13 +2103,17 @@ core_proxy.ToolPkgManifestRequirement _requirement(
 /// Supplies complete metadata for the external plugin used by the delete flow.
 core_proxy.ToolPkgContainerRuntime _toolpkgRuntime({
   String id = 'toolpkg',
+  Map<String, String> displayNames = const {},
+  List<core_proxy.ToolPkgDependencyIssue> dependencyIssues = const [],
   List<core_proxy.ToolPkgManifestRequirement> requires = const [],
   List<core_proxy.ToolPkgManifestRequirement> optionalRequires = const [],
   List<core_proxy.ToolPkgUiRouteRuntime> uiRoutes = const [],
   List<core_proxy.ToolPkgNavigationEntryRuntime> navigationEntries = const [],
 }) => core_proxy.ToolPkgContainerRuntime(
   packageName: id,
-  displayName: core_proxy.LocalizedText(values: {'en': 'Demo $id'}),
+  displayName: core_proxy.LocalizedText(
+    values: {'en': 'Demo $id', ...displayNames},
+  ),
   description: core_proxy.LocalizedText(values: {'en': 'Demo description'}),
   version: '1.0.0',
   apiVersion: '2.0.0',
@@ -2056,7 +2122,7 @@ core_proxy.ToolPkgContainerRuntime _toolpkgRuntime({
   requires: requires,
   suspends: [],
   optionalRequires: optionalRequires,
-  dependencyIssues: [],
+  dependencyIssues: dependencyIssues,
   manifestExtensions: {},
   author: ['Operit'],
   mainEntry: 'main.js',
