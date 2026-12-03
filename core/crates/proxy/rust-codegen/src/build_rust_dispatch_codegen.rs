@@ -1131,7 +1131,7 @@ fn render_call_error_conversion(
     error_type: &str,
     error_types: &HashMap<String, ErrorTypeDefinition>,
 ) -> String {
-    if matches!(error_type, "operit_link::CoreLinkError" | "operit_link::protocol::CoreLinkError") {
+    if matches!(error_type, "CoreLinkError" | "operit_link::CoreLinkError" | "operit_link::protocol::CoreLinkError") {
         return String::new();
     }
     format!(".map_err(|error| operit_rslink_runtime::core_call_error(error.to_string(), {}(&error)))",

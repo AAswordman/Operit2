@@ -48,6 +48,10 @@ impl Node {
         }
     }
     fn deliver(&self, to: &Node, op: &SyncOperation) {
+        // Existing replication cases model directories already opened on this device.
+        if WorkspaceFileSyncStore::owns(op) {
+            to.workspace().subscribe(&[operit_store::WorkspaceFileSyncStore::managedDirectory(&op.entityId).unwrap()]).unwrap();
+        }
         if let Some(reference) = RuntimeFileSyncStore::requiredBlob(op).unwrap() {
             let source = RuntimeFileSyncStore::new(self.host.clone(), SYNC);
             RuntimeFileSyncStore::new(to.host.clone(), SYNC)
@@ -257,6 +261,7 @@ fn links_are_not_uploaded_and_remote_writes_cannot_follow_links() {
     RuntimeFileSyncStore::new(a.host.clone(), SYNC)
         .writeBlob(&reference, b"must not escape")
         .unwrap();
+    a.workspace().subscribe(&["workspaces/project".into()]).unwrap();
     assert!(a.workspace().applyOperation(&op, false).is_err());
     assert!(!outside.join("missing").exists());
     assert_eq!(
@@ -491,6 +496,9 @@ impl RuntimeStorageHost for CountingHost {
 struct CountedNode {
     host: Arc<CountingHost>,
     _node: Node,
+    // Keep the journal open as the runtime does, so scanner read counts do not
+    // include the compatibility migration/GC performed when a journal reopens.
+    _journal: SyncOperationStore,
 }
 
 impl CountedNode {
@@ -498,7 +506,8 @@ impl CountedNode {
     fn new() -> Self {
         let node = Node::new();
         let host = Arc::new(CountingHost { inner: node.host.clone(), workspaceReads: AtomicUsize::new(0), inventoryWrites: AtomicUsize::new(0), failInventoryAt: AtomicUsize::new(0), failFlush: Default::default(), batchFlushes: AtomicUsize::new(0), directoryListings: Default::default(), removeBeforeMetadata: Default::default() });
-        Self { host, _node: node }
+        let journal = SyncOperationStore::new(host.clone(), SYNC);
+        Self { host, _node: node, _journal: journal }
     }
     fn workspace(&self) -> WorkspaceFileSyncStore {
         WorkspaceFileSyncStore::new(self.host.clone(), SYNC)
@@ -1002,6 +1011,7 @@ fn batch_inventory_uses_two_checkpoints_and_recovers_after_final_publication_fai
         files.writeBlob(&reference, &RuntimeFileSyncStore::new(source.host.clone(), SYNC).readBlob(&reference).unwrap()).unwrap();
     }
     target._node.log().receiveOperations(&operations).unwrap();
+    target.workspace().subscribe(&["workspaces/batch".into()]).unwrap();
     target.host.failInventoryAt.store(2, Ordering::SeqCst);
     assert!(target.workspace().materializeOperations(&operations.iter().collect::<Vec<_>>(), false).unwrap_err().contains("injected"));
     assert_eq!(target.host.inventoryWrites.load(Ordering::SeqCst), 2);
@@ -1033,6 +1043,7 @@ fn batch_flush_failure_keeps_recovery_intent_and_does_not_publish_versions() {
         files.writeBlob(&reference, &RuntimeFileSyncStore::new(source.host.clone(), SYNC).readBlob(&reference).unwrap()).unwrap();
     }
     target._node.log().receiveOperations(&operations).unwrap();
+    target.workspace().subscribe(&["workspaces/batch".into()]).unwrap();
     target.host.failFlush.store(true, Ordering::SeqCst);
     assert!(target.workspace().materializeOperations(&operations.iter().collect::<Vec<_>>(), false).unwrap_err().contains("flush failure"));
     assert_eq!(target.host.batchFlushes.load(Ordering::SeqCst), 1);
@@ -1179,9 +1190,169 @@ fn batch_missing_blob_does_not_block_other_files_or_future_scans() {
             &RuntimeFileSyncStore::new(source.host.clone(), SYNC).readBlob(&reference).unwrap()).unwrap();
     }
     target.log().receiveOperations(&operations).unwrap();
-    assert!(target.workspace().materializeOperations(&operations.iter().collect::<Vec<_>>(), false).is_err());
+    target.workspace().subscribe(&["workspaces/batch".into()]).unwrap();
+    target.workspace().materializeOperations(&operations.iter().collect::<Vec<_>>(), false).unwrap();
     assert_eq!(target.host.readBytes("workspaces/batch/b.txt").unwrap(), b"valid");
     assert_eq!(target.workspace().scan().unwrap(), 0);
-    assert!(target.log().shouldApplyOperation(operations.iter().find(|op|op.entityId.ends_with("a.txt")).unwrap()).unwrap());
+    assert!(!target.log().shouldApplyOperation(operations.iter().find(|op|op.entityId.ends_with("a.txt")).unwrap()).unwrap());
+    assert_eq!(target.workspace().deferredBlobs().unwrap().len(), 1);
     assert!(!target.log().shouldApplyOperation(operations.iter().find(|op|op.entityId.ends_with("b.txt")).unwrap()).unwrap());
+}
+
+/// Remote metadata is durable before consent, without a body or an automatic download.
+#[test]
+fn remote_directories_download_only_after_local_consent_and_resume_after_restart() {
+    let source = Node::new();
+    let target = Node::new();
+    let materialized = target.workspace().materializedFilesRevisionFlow();
+    source.write("workspaces/project/report.txt", b"report");
+    source.write("runtime/data/chat_outputs/other/notes.txt", b"unopened");
+    source.workspace().scan().unwrap();
+    let operations = source.ops();
+    for op in &operations {
+        assert!(!target.workspace().wantsBlob(op).unwrap());
+        target.workspace().applyOperation(op, false).unwrap();
+    }
+    let roots = vec!["workspaces/project".to_string()];
+    let boundary = source.workspace().fileReceipt(&roots).unwrap();
+    for operation in &operations {
+        assert_eq!(operit_store::SyncOperationStore::SyncOperationKnowledge::containsSequence(
+            &boundary, &operation.originDeviceId, operation.sequence),
+            operation.entityId.starts_with("workspaces/project/"));
+    }
+    let summary = target.workspace().downloadSummary(&roots).unwrap();
+    assert!(summary.requiresActivation);
+    assert_eq!(target.workspace().pendingFileCount(&roots).unwrap(), 1);
+    assert_eq!(summary.downloadBytes, 6);
+    assert_eq!(summary.fileCount, 1);
+    assert!(target.workspace().downloadPending("workspaces/project/report.txt").unwrap());
+    assert!(!target.workspace().downloadPending("workspaces/project/unknown.txt").unwrap());
+    assert!(target.workspace().deferredBlobs().unwrap().is_empty());
+    assert!(!target.host.exists("workspaces/project/report.txt").unwrap());
+    assert_eq!(materialized.value(), 0, "metadata must not announce local file bytes");
+    // Preparing the UI's policy must not subscribe or fetch remote content.
+    operit_store::FileSyncPolicy::FileSyncPolicy::ensure(target.host.as_ref(), "workspaces/project").unwrap();
+    target.workspace().scan().unwrap();
+    assert!(target.workspace().downloadSummary(&roots).unwrap().requiresActivation);
+    let before = target.log().synchronizationSummary(Ok(Default::default())).unwrap();
+    target.workspace().subscribe(&roots).unwrap();
+    assert_ne!(before, target.log().synchronizationSummary(Ok(Default::default())).unwrap());
+    assert!(!target.workspace().downloadSummary(&roots).unwrap().requiresActivation);
+    let references = target.workspace().deferredBlobs().unwrap();
+    assert_eq!(references.len(), 1);
+    for reference in references {
+        let bytes = RuntimeFileSyncStore::new(source.host.clone(), SYNC).readBlob(&reference).unwrap();
+        RuntimeFileSyncStore::new(target.host.clone(), SYNC).writeBlob(&reference, &bytes).unwrap();
+    }
+    // A cached body alone is not a ready execution directory.
+    assert_eq!(target.workspace().downloadSummary(&roots).unwrap().downloadBytes, 0);
+    assert_eq!(target.workspace().pendingFileCount(&roots).unwrap(), 1);
+    assert_eq!(materialized.value(), 0, "a cached blob is not a materialized file");
+    // Fresh instances reload both the subscription and deferred file state.
+    target.workspace().scan().unwrap();
+    assert_eq!(target.host.readBytes("workspaces/project/report.txt").unwrap(), b"report");
+    assert_eq!(materialized.value(), 1);
+    assert_eq!(target.workspace().materializedFilesRevisionFlow().value(), 1,
+        "fresh facades observe the same runtime-local revision");
+    assert_eq!(source.workspace().materializedFilesRevisionFlow().value(), 0,
+        "materialization notifications must stay on the receiving device");
+    target.workspace().scan().unwrap();
+    assert_eq!(materialized.value(), 1, "unchanged scans must not reload images");
+    assert!(!target.workspace().downloadPending("workspaces/project/report.txt").unwrap());
+    assert_eq!(target.workspace().pendingFileCount(&roots).unwrap(), 0);
+    assert!(!target.host.exists("runtime/data/chat_outputs/other/notes.txt").unwrap());
+    source.write("workspaces/project/report.txt", b"updated report");
+    source.workspace().scan().unwrap();
+    for op in source.ops().into_iter().filter(|op| op.entityId.ends_with("report.txt")) {
+        target.workspace().applyOperation(&op, false).unwrap();
+    }
+    assert_eq!(target.workspace().deferredBlobs().unwrap().len(), 1);
+    // Consent is never an exported runtime_file operation.
+    assert!(target.ops().iter().all(|op| !op.entityId.contains("workspace_subscriptions")));
+}
+
+#[test]
+fn download_plan_reserves_total_budget_before_fetching_many_small_files() {
+    let source = Node::new();
+    let target = Node::new();
+    for name in ["a", "b", "c"] {
+        source.write(&format!("workspaces/project/{name}.txt"), b"123456");
+    }
+    source.workspace().scan().unwrap();
+    for op in source.ops() { target.workspace().applyOperation(&op, false).unwrap(); }
+    let policy = operit_store::FileSyncPolicy::FileSyncPolicy {
+        maxTotalBytes: 10,
+        ..Default::default()
+    };
+    target.write("workspaces/project/.operit/sync.json", &serde_json::to_vec(&policy).unwrap());
+    let roots = vec!["workspaces/project".into()];
+    let summary = target.workspace().downloadSummary(&roots).unwrap();
+    assert_eq!((summary.fileCount, summary.downloadBytes), (1, 6));
+    target.workspace().subscribe(&roots).unwrap();
+    assert_eq!(target.workspace().deferredBlobs().unwrap().len(), 1);
+    // Rebuilding the log must not broadcast deletion of an undownloaded file.
+    RuntimeFileSyncStore::new(target.host.clone(), SYNC).resetTransactions().unwrap();
+    target.workspace().scan().unwrap();
+    assert!(target.ops().iter().all(|op| op.operation != "delete"));
+}
+
+#[test]
+fn download_fetches_source_policy_before_requesting_file_bodies() {
+    let source = Node::new();
+    let target = Node::new();
+    source.write("workspaces/project/report.txt", b"report");
+    operit_store::FileSyncPolicy::FileSyncPolicy::ensure(source.host.as_ref(), "workspaces/project").unwrap();
+    source.workspace().scan().unwrap();
+    for op in source.ops() { target.workspace().applyOperation(&op, false).unwrap(); }
+    target.workspace().subscribe(&["workspaces/project".into()]).unwrap();
+    let plan = target.workspace().deferredBlobs().unwrap();
+    assert_eq!(plan.len(), 1);
+    let policy = source.ops().into_iter().find(|op| op.entityId.ends_with(".operit/sync.json")).unwrap();
+    let reference = RuntimeFileSyncStore::requiredBlob(&policy).unwrap().unwrap();
+    assert_eq!(plan[0], reference);
+    RuntimeFileSyncStore::new(target.host.clone(), SYNC).writeBlob(&reference,
+        &RuntimeFileSyncStore::new(source.host.clone(), SYNC).readBlob(&reference).unwrap()).unwrap();
+    target.workspace().scan().unwrap();
+    let bodies = target.workspace().deferredBlobs().unwrap();
+    assert_eq!(bodies.len(), 1);
+    assert_eq!(bodies[0].size, 6);
+}
+
+/// Upgrades keep local originals automatic; UI-created control files cannot opt in.
+#[test]
+fn existing_local_chat_files_resume_sync_without_redownloading_on_upgrade() {
+    let node = Node::new();
+    node.write("workspaces/old/report.txt", b"keep original");
+    operit_store::FileSyncPolicy::FileSyncPolicy::ensure(node.host.as_ref(), "workspaces/empty-preview").unwrap();
+    node.workspace().scan().unwrap();
+    std::fs::remove_file(node.root.join("runtime/sync/workspace_subscriptions.json")).unwrap();
+    node.workspace().scan().unwrap();
+    assert!(node.workspace().subscribedRoots().unwrap().contains("workspaces/old"));
+    assert!(!node.workspace().subscribedRoots().unwrap().contains("workspaces/empty-preview"));
+    assert_eq!(node.host.readBytes("workspaces/old/report.txt").unwrap(), b"keep original");
+    assert_eq!(node.workspace().downloadSummary(&["workspaces/old".into()]).unwrap().downloadBytes, 0);
+}
+
+#[test]
+fn opening_chat_does_not_publish_a_seeded_policy_over_the_remote_policy() {
+    let source = Node::new();
+    let target = Node::new();
+    let roots = vec!["workspaces/project".into()];
+    let custom = br#"{"version":1,"ignoreFiles":[],"exclude":["private/"],"maxFileBytes":1024,"maxTotalBytes":4096}"#;
+    source.write("workspaces/project/.operit/sync.json", custom);
+    source.write("workspaces/project/report.txt", b"report");
+    source.workspace().scan().unwrap();
+    for operation in source.ops() { target.workspace().applyOperation(&operation, false).unwrap(); }
+    operit_store::FileSyncPolicy::FileSyncPolicy::ensure(target.host.as_ref(), "workspaces/project").unwrap();
+    target.workspace().scan().unwrap();
+    target.workspace().scan().unwrap();
+    assert!(target.ops().iter().all(|operation| operation.originDeviceId != target.log().localDeviceId().unwrap()));
+    target.workspace().subscribe(&roots).unwrap();
+    let policy = target.workspace().deferredBlobs().unwrap();
+    assert_eq!(policy.len(), 1);
+    let source_blobs = RuntimeFileSyncStore::new(source.host.clone(), SYNC);
+    RuntimeFileSyncStore::new(target.host.clone(), SYNC).writeBlob(&policy[0], &source_blobs.readBlob(&policy[0]).unwrap()).unwrap();
+    target.workspace().scan().unwrap();
+    assert_eq!(target.host.readBytes("workspaces/project/.operit/sync.json").unwrap(), custom);
+    assert_eq!(target.workspace().deferredBlobs().unwrap()[0].size, 6);
 }

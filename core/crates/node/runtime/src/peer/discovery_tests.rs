@@ -114,12 +114,13 @@ async fn protocol_rejection_survives_background_discovery_without_repeated_diali
             raw
         })
     }).await.expect("protocol rejection must return without trying the saved WebSocket endpoint");
-    assert_eq!(attempt.err().unwrap(), rejection);
+    let received = crate::PeerProtocol::PeerProtocol::receivedRejection(rejection);
+    assert_eq!(attempt.err().unwrap(), received);
     raw.close().await;
     client.refreshDiscovery(1, false).await.scan.unwrap();
-    assert_eq!(client.peerProtocolFailures()["server"], rejection);
+    assert_eq!(client.peerProtocolFailures()["server"], received);
     for _ in 0..3 {
-        assert_eq!(client.acquireChannel("server").await.err().unwrap(), rejection);
+        assert_eq!(client.acquireChannel("server").await.err().unwrap(), received);
     }
     assert!(tokio::time::timeout(Duration::from_millis(100), listener.accept()).await.is_err());
     assert!(client.activePeerNodeIds().unwrap().is_empty());

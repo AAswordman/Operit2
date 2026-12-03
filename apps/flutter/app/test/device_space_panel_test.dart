@@ -614,7 +614,7 @@ void main() {
         find.text('该设备已是本空间成员。与它配对成功即建立直连，无需重新加入空间；配对需要对方显示、由你输入六位确认码。'),
         findsOneWidget,
       );
-      expect(find.text('暂未发现附近设备'), findsOneWidget);
+      expect(find.text('暂未发现可连接的设备'), findsOneWidget);
       expect(tester.takeException(), isNull);
       await unmount(tester, bridge);
     },

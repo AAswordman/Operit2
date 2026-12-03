@@ -6,6 +6,7 @@ import 'package:flutter/material.dart';
 import 'SpaceJoinWidgets.dart';
 import 'PeerQrCodeDialog.dart';
 import 'PairingErrorText.dart';
+import 'PeerErrorText.dart';
 import 'package:flutter/services.dart';
 
 import '../../core/logging/ClientLogger.dart';
@@ -212,7 +213,7 @@ class _AddDeviceDialogState extends State<_AddDeviceDialog> {
   bool _busy = false;
   bool _scanning = false;
   Object? _error;
-  String? _discoveryError;
+  Object? _discoveryError;
   List<generated.DiscoveredPeer> _peers = [];
 
   /// Starts discovery after the dialog has entered the widget tree.
@@ -269,7 +270,7 @@ class _AddDeviceDialogState extends State<_AddDeviceDialog> {
       if (mounted) {
         setState(() {
           _peers = [];
-          _discoveryError = error.toString();
+          _discoveryError = error;
         });
       }
     } finally {
@@ -683,7 +684,9 @@ class _AddDeviceDialogState extends State<_AddDeviceDialog> {
             SliverToBoxAdapter(
               child: _buildError(
                 context,
-                l10n.devicePickerDiscoveryFailed(_discoveryError!),
+                l10n.devicePickerDiscoveryFailed(
+                  peerErrorText(_discoveryError!, l10n),
+                ),
               ),
             ),
           if (_peers.isEmpty && _error == null && _discoveryError == null)

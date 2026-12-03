@@ -2,6 +2,8 @@
 
 import 'dart:convert';
 import 'dart:typed_data';
+import '../../../core/runtime/RuntimeFileBytes.dart';
+import '../../../core/runtime/RuntimeFileRetry.dart';
 
 import 'package:flutter/material.dart';
 import 'package:flutter_svg/flutter_svg.dart';
@@ -16,6 +18,7 @@ import '../interactions/MessagePressShield.dart';
 import '../../features/packages/screens/ComposeDslImageSource.dart';
 import 'MarkdownImagePreview.dart';
 import 'MarkdownFileScope.dart';
+import 'MarkdownLink.dart';
 
 class MarkdownRemoteImage extends StatelessWidget {
   /// Creates a Markdown image backed by the runtime file or HTTP service.
@@ -60,43 +63,76 @@ class MarkdownRemoteImage extends StatelessWidget {
             : null;
         final scope = MarkdownFileScope.maybeOf(context);
         final owner = scope?.clients ?? clients;
-        final trimmed = scope?.resolve(url) ?? url.trim();
-        Future<Uint8List> readBytes(String path) async {
-          try {
-            return await readComposeDslVfsBytes(owner, path);
-          } catch (_) {
-            final source = scope?.sourcePath(path);
-            if (source == null) rethrow;
-            return readComposeDslVfsBytes(owner, source);
-          }
-        }
+        final trimmed = url.trim();
+        Future<Uint8List> readBytes(String path) => readRuntimeFileBytes(
+          owner,
+          path,
+          directory: scope?.basePath,
+          sourceNode: scope?.nodeId,
+          localOnly: true,
+          preferLocal: true,
+        );
+        final fileContext = (owner.bridge, scope?.basePath, scope?.nodeId);
 
         final isDataImage = trimmed.toLowerCase().startsWith('data:image/');
         final dataBytes = markdownDataImageBytes(trimmed);
-        final vfsPath = composeDslVfsImagePath(trimmed);
+        final vfsPath =
+            composeDslVfsImagePath(trimmed) ??
+            (scope?.basePath == null ? null : markdownFileLinkPath(trimmed));
         final Widget image;
         if (isDataImage && dataBytes == null) {
           image = error;
-        } else if (vfsPath != null && !_markdownSvgSource(trimmed)) {
-          image = Image(
-            key: ValueKey((trimmed, owner.bridge)),
-            gaplessPlayback: true,
-            image: ResizeImage.resizeIfNeeded(
-              cacheWidth,
-              cacheHeight,
-              ComposeDslVfsImage(
-                path: vfsPath,
-                owner: owner.bridge,
-                clients: owner,
-                readBytes: readBytes,
-              ),
-            ),
-            fit: fit,
-            semanticLabel: alt.trim().isEmpty ? null : alt.trim(),
-            errorBuilder: (context, failure, stackTrace) => error,
+        } else if (vfsPath != null) {
+          image = RuntimeFileRetry(
+            key: ValueKey((trimmed, fileContext)),
+            clients: owner,
+            load: () => readBytes(vfsPath),
+            builder: (read, revision, failed, loaded) {
+              if (_markdownSvgSource(trimmed)) {
+                return _RuntimeImage(
+                  key: ValueKey(revision),
+                  clients: owner,
+                  url: trimmed,
+                  alt: alt,
+                  fit: fit,
+                  cacheWidth: cacheWidth,
+                  cacheHeight: cacheHeight,
+                  error: error,
+                  vfsPath: vfsPath,
+                  readVfsBytes: (_) => read(),
+                  onReadFailure: failed,
+                  onReadLoaded: loaded,
+                );
+              }
+              return Image(
+                key: ValueKey(revision),
+                gaplessPlayback: true,
+                image: ResizeImage.resizeIfNeeded(
+                  cacheWidth,
+                  cacheHeight,
+                  ComposeDslVfsImage(
+                    path: vfsPath,
+                    owner: (fileContext, revision),
+                    clients: owner,
+                    readBytes: (_) => read(),
+                  ),
+                ),
+                fit: fit,
+                semanticLabel: alt.trim().isEmpty ? null : alt.trim(),
+                frameBuilder: (context, child, frame, synchronous) {
+                  if (frame != null) loaded();
+                  return child;
+                },
+                errorBuilder: (context, failure, stackTrace) {
+                  failed();
+                  return error;
+                },
+              );
+            },
           );
         } else {
           image = _RuntimeImage(
+            key: ValueKey((trimmed, fileContext)),
             clients: owner,
             url: trimmed,
             alt: alt,
@@ -160,6 +196,7 @@ const _imageClients = GeneratedCoreProxyClients(
 class _RuntimeImage extends StatefulWidget {
   /// Creates a renderer with the requested decode dimensions.
   const _RuntimeImage({
+    super.key,
     required this.clients,
     required this.url,
     required this.alt,
@@ -169,6 +206,8 @@ class _RuntimeImage extends StatefulWidget {
     required this.error,
     required this.vfsPath,
     required this.readVfsBytes,
+    this.onReadFailure,
+    this.onReadLoaded,
   });
 
   final GeneratedCoreProxyClients clients;
@@ -180,6 +219,8 @@ class _RuntimeImage extends StatefulWidget {
   final Widget error;
   final String? vfsPath;
   final Future<Uint8List> Function(String path) readVfsBytes;
+  final VoidCallback? onReadFailure;
+  final VoidCallback? onReadLoaded;
 
   /// Creates state that retains the request across layout changes.
   @override
@@ -241,6 +282,7 @@ class _RuntimeImageState extends State<_RuntimeImage> {
       stream: _request,
       builder: (context, snapshot) {
         if (snapshot.hasError || snapshot.data?.error != null) {
+          widget.onReadFailure?.call();
           return widget.error;
         }
         final data = snapshot.data;
@@ -251,6 +293,7 @@ class _RuntimeImageState extends State<_RuntimeImage> {
           return const _MarkdownImageStatus(icon: null, label: '');
         }
         final displayUrl = data.displayUrl;
+        widget.onReadLoaded?.call();
         if (displayUrl != null) {
           // The host selected direct display; no byte request is started here.
           return Image.network(

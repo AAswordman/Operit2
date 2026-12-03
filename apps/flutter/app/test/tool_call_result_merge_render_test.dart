@@ -13,6 +13,45 @@ import 'package:operit2/ui/features/chat/components/part/ToolCallResultMergeRend
 void main() {
   const mergeRender = ToolCallResultMergeRender();
 
+  testWidgets('merged results preserve literal content tags and their tail', (
+    tester,
+  ) async {
+    const source = '<content>before</content>after</content>';
+    final nodes = <MarkdownNodeStable>[
+      _xml('<tool name="read_file"><param name="path">file.txt</param></tool>'),
+      _xml(
+        '<tool_result name="read_file" status="success">$source</tool_result>',
+      ),
+    ];
+    final match = mergeRender.match(
+      nodes: nodes,
+      startIndex: 0,
+      endIndexInclusive: 1,
+    )!;
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: mergeRender.renderMerge(
+            match: match,
+            nodes: nodes,
+            rendererId: 'literal-tags',
+            textColor: Colors.black,
+            xmlRenderer: _emptyXmlRenderer,
+            xmlStreamResolver: _emptyStringStreamResolver,
+            xmlMarkdownEventStreamResolver: _emptyObjectStreamResolver,
+            renderInstanceKey: 'literal-tags',
+          ),
+        ),
+      ),
+    );
+    expect(
+      tester
+          .widget<MergedToolCallResultRow>(find.byType(MergedToolCallResultRow))
+          .resultText,
+      source,
+    );
+  });
+
   group('ToolCallResultMergeRender.match', () {
     test('matches suffixless tool tags', () {
       final nodes = <MarkdownNodeStable>[
@@ -75,19 +114,19 @@ void main() {
         _xml('<tool name="list_core_nodes" />'),
         _xml(
           '<tool_result name="daily_life:get_current_time" status="success">'
-          '<content>12:00</content></tool_result>',
+          '12:00</tool_result>',
         ),
         _xml(
           '<tool_result name="daily_life:device_status" status="success">'
-          '<content>ready</content></tool_result>',
+          'ready</tool_result>',
         ),
         _xml(
           '<tool_result name="visit_web" status="error">'
-          '<content>blocked</content></tool_result>',
+          'blocked</tool_result>',
         ),
         _xml(
           '<tool_result name="list_core_nodes" status="success">'
-          '<content>core-1</content></tool_result>',
+          'core-1</tool_result>',
         ),
       ];
 
@@ -115,21 +154,21 @@ void main() {
         ),
         _xml(
           '<tool_result name="daily_life:get_current_date" status="success">'
-          '<content>{"iso":"2026-09-11"}</content></tool_result>',
+          '{"iso":"2026-09-11"}</tool_result>',
         ),
         _xml(
           '<tool_result name="daily_life:device_status" status="success">'
-          '<content>{"batteryLevel":80}</content></tool_result>',
+          '{"batteryLevel":80}</tool_result>',
         ),
         _xml(
           '<tool_result name="daily_life:search_weather" status="success">'
-          '<content>{"url":"https://example.com/?city=hk&lang=en"}'
-          '</content></tool_result>',
+          '{"url":"https://example.com/?city=hk&lang=en"}'
+          '</tool_result>',
         ),
         _xml(
           '<tool_result name="daily_life:search_weather" status="success">'
-          '<content>{"url":"https://example.com/?city=sh&lang=zh"}'
-          '</content></tool_result>',
+          '{"url":"https://example.com/?city=sh&lang=zh"}'
+          '</tool_result>',
         ),
       ];
 
@@ -413,11 +452,11 @@ void main() {
           '<tool name="edit_file"><param name="path">lib/a.dart</param></tool>',
         ),
         _xml(
-          '<tool_result name="edit_file" status="success"><content>'
+          '<tool_result name="edit_file" status="success">'
           'Successfully applied\n'
           '<file-diff path="lib/a.dart" details="updated"><![CDATA['
           '@@ -1,1 +1,1 @@\n-old\n+fresh line\n]]></file-diff>'
-          '</content></tool_result>',
+          '</tool_result>',
         ),
       ];
       final match = mergeRender.match(
@@ -465,7 +504,7 @@ void main() {
             '<tool name="read_file"><param name="path">lib/test.dart</param></tool>',
           ),
           _xml(
-            '<tool_result name="read_file" status="success"><content>file content line</content></tool_result>',
+            '<tool_result name="read_file" status="success">file content line</tool_result>',
           ),
         ];
         final match = mergeRender.match(
@@ -512,7 +551,7 @@ void main() {
           '<tool name="super_admin:bash"><param name="command">cd \'D:/Operit2\' &amp;&amp; git status</param></tool>',
         ),
         _xml(
-          '<tool_result name="super_admin:bash" status="success"><content>clean tree</content></tool_result>',
+          '<tool_result name="super_admin:bash" status="success">clean tree</tool_result>',
         ),
       ];
       final match = mergeRender.match(
@@ -559,7 +598,7 @@ void main() {
           '<tool name="read_file"><param name="path">lib/test.dart</param></tool>',
         ),
         _xml(
-          '<tool_result name="read_file" status="success"><content>file output content</content></tool_result>',
+          '<tool_result name="read_file" status="success">file output content</tool_result>',
         ),
       ];
       final match = mergeRender.match(

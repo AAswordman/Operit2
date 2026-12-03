@@ -880,16 +880,13 @@ impl AIMessageManager {
                 .replace('>', "&gt;");
             return Ok(format!("<attachment {attributes}>{content}</attachment>"));
         }
-        // A synchronized attachment has a device-independent VFS locator. Resolve
-        // that exact shared path locally before considering its original host path.
-        let replica = filesystem.and_then(|files| {
+        let replica = filesystem.map(|files| {
             let path = attachment.fileToolPath();
-            if !["/operitapp/outputs/", "/operitapp/workspaces/", "/operitapp/data/data/chat_attachments/", "/app/workspaces/", "/app/outputs/", "/app/data/data/chat_attachments/"].iter().any(|root| path.starts_with(root)) { return None; }
-            let found = files.fileExists(&path).ok()?;
-            if !found.exists || found.isDirectory || found.size != attachment.fileSize { return None; }
-            let mut local = attachment.clone(); local.filePath = path;
-            Some(local)
-        });
+            let address = attachment.nodeId.as_deref().map(|node| operit_vfs::VfsPath::nodePath(node, &path)).unwrap_or(path);
+            files.localFilePath(&address, currentNodeId).map(|path| path.map(|path| {
+                let mut local = attachment.clone(); local.filePath = path; local
+            }))
+        }).transpose()?.flatten();
         let attachment = replica.as_ref().unwrap_or(attachment);
         if replica.is_none() && !attachment.isLocalToNode(currentNodeId) {
             // File hosts and media pools are node-local. Preserve the source locator instead

@@ -1937,7 +1937,7 @@ impl ChatHistoryDelegate {
             }
             None => (folderPath, None),
         };
-        let (nodeId, path) = match operit_util::FileUtils::FileUtils::splitQualifiedVfsPath(&folderPath) {
+        let (nodeId, path) = match operit_vfs::VfsPath::splitNodePath(&folderPath) {
             Some((owner, path)) => (owner.to_owned(), VfsPath::normalizeVfsPath(path)?),
             None => (
                 operit_store::CoreNodeIdentityStore::CoreNodeIdentityStore::new(self.chatHistoryManager.storageHost()).initialize()?.nodeId,
@@ -1948,7 +1948,7 @@ impl ChatHistoryDelegate {
             Some(name) => name,
             None => operit_model::Workspace::Workspace::folderNameFromPath(&path)?,
         };
-        let folderPath = operit_util::FileUtils::FileUtils::qualifyVfsPath(&nodeId, &path);
+        let folderPath = VfsPath::workspaceBindingAddress(&VfsPath::nodePath(&nodeId, &path))?;
         let workspace = match self
             .chatHistoryManager
             .getWorkspaceForChat(&chatId)
@@ -2002,11 +2002,7 @@ impl ChatHistoryDelegate {
             .ok()
             .flatten()
             .map(|workspace| {
-                let path = &workspace.primaryFolder().path;
-                match operit_util::FileUtils::FileUtils::splitQualifiedVfsPath(path) {
-                    Some((owner, localPath)) if Some(owner) == operit_store::CoreNodeIdentityStore::CoreNodeIdentityStore::new(self.chatHistoryManager.storageHost()).identity().ok().map(|identity| identity.nodeId).as_deref() => localPath.to_owned(),
-                    _ => path.clone(),
-                }
+                workspace.primaryFolder().path.clone()
             })
     }
 

@@ -7,6 +7,7 @@ import 'package:flutter/foundation.dart';
 
 import '../../../../../core/bridge/ProxyCoreRuntimeBridge.dart';
 import '../../../../../core/proxy/generated/CoreProxyClients.g.dart';
+import '../../../../../l10n/generated/app_localizations.dart';
 import '../../../../common/ChatAvatarImage.dart';
 import '../../../../common/contributions/EmbeddedContributionDialog.dart';
 import 'browser/WorkspaceBrowserViewStore.dart';
@@ -198,7 +199,7 @@ class _WorkspaceUnboundContent extends StatelessWidget {
           ),
           const SizedBox(height: 6),
           Text(
-            '终端和浏览器可直接使用，绑定工作区后可管理项目文件。',
+            AppLocalizations.of(context)!.workspaceUnboundProjectHint,
             style: theme.textTheme.bodySmall?.copyWith(
               color: colors.onSurfaceVariant,
               height: 1.6,
@@ -962,6 +963,14 @@ class _WorkspaceFoldersCard extends StatelessWidget {
               ],
             ),
             const SizedBox(height: 6),
+            Text(
+              AppLocalizations.of(context)!.workspaceMountStorageHint,
+              style: theme.textTheme.bodySmall?.copyWith(
+                color: colorScheme.onSurfaceVariant,
+                height: 1.5,
+              ),
+            ),
+            const SizedBox(height: 8),
             if (workspaceUsage.mountedFoldersLoading)
               const Text('正在加载文件夹…')
             else if (workspaceUsage.mountedFoldersError != null)

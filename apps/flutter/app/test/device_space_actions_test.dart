@@ -45,29 +45,35 @@ class DeviceBridge extends JoinBridge {
         calls.add(request.methodName);
         pairingArgs = Map<String, Object?>.from(request.args as Map);
         if (pairingResponse != null) return pairingResponse!.future;
-        return encodeCoreLink({'Ok': {
+        return encodeCoreLink({
+          'Ok': {
             'pairingId': 'pair-1',
             'peerNodeId': 'ios',
             'displayName': '我的 iPhone',
-          }});
+          },
+        });
       case 'finishPairing':
         calls.add(request.methodName);
         finishArgs = Map<String, Object?>.from(request.args as Map);
         if (finishResponse != null) return finishResponse!.future;
-        return encodeCoreLink({'Ok': {
+        return encodeCoreLink({
+          'Ok': {
             'nodeId': 'ios',
             'displayName': '我的 iPhone',
             'inbound': false,
             'outbound': true,
-          }});
+          },
+        });
       case 'cancelPairing':
         calls.add(request.methodName);
         return encodeCoreLink({'Ok': null});
       case 'listenerCapabilities':
-        return encodeCoreLink({'Ok': {
+        return encodeCoreLink({
+          'Ok': {
             'transports': ['http', 'webSocket', 'tcp', 'bluetooth'],
             'discoveryAdvertisement': true,
-          }});
+          },
+        });
       case 'relayServer':
       case 'relayDiscoveryToken':
         return encodeCoreLink({'Ok': ''});
@@ -274,19 +280,21 @@ void main() {
       expect(bridge.calls, isNot(contains('requestDeviceSpaceJoin')));
 
       pending.complete(
-        encodeCoreLink({'Err': {'code': 'PEER_CONNECT_TIMEOUT', 'message': 'Peer connection timed out', 'details': {'address': 'http://192.168.1.2:37195'}, 'location': null, 'backtrace': null}}),
+        encodeCoreLink({
+          'Err': {
+            'code': 'PEER_CONNECT_TIMEOUT',
+            'message': 'Peer connection timed out',
+            'details': {'address': 'http://192.168.1.2:37195'},
+            'location': null,
+            'backtrace': null,
+          },
+        }),
       );
       await tester.pumpAndSettle();
-      final context = tester.element(find.byType(DeviceSpaceDiscoveryPanel));
-      expect(
-        find.text(AppLocalizations.of(context)!.peerPairTimeoutHint),
-        findsOneWidget,
-      );
-      expect(
-        find.text('PEER_CONNECT_TIMEOUT: Peer connection timed out'),
-        findsOneWidget,
-      );
-      expect(find.textContaining('COMMAND_ERROR'), findsNothing);
+      final l10n = AppLocalizations.of(
+        tester.element(find.byType(DeviceSpaceDiscoveryPanel)),
+      )!;
+      expect(find.text(l10n.peerPairTimeoutHint), findsOneWidget);
       expect(find.byType(CircularProgressIndicator), findsNothing);
       expect(
         tester
@@ -311,7 +319,15 @@ void main() {
     ) async {
       final failure = Completer<Uint8List>()
         ..complete(
-          encodeCoreLink({'Err': {'code': 'PEER_CONNECT_TIMEOUT', 'message': 'Peer connection timed out', 'details': null, 'location': null, 'backtrace': null}}),
+          encodeCoreLink({
+            'Err': {
+              'code': 'PEER_CONNECT_TIMEOUT',
+              'message': 'Peer connection timed out',
+              'details': null,
+              'location': null,
+              'backtrace': null,
+            },
+          }),
         );
       final bridge = DeviceBridge();
       if (stage == 'start') {

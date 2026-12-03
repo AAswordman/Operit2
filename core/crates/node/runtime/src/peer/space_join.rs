@@ -1442,7 +1442,7 @@ async fn joinSnapshot(service: &dyn NodeSpaceContext, node: &str) -> Result<Peer
         format!("node-space-projectionProtocol-{}", currentTimeMillis()), NODE_SPACE_TARGET,
         "projectionProtocol", toCoreValue(serde_json::json!({"version": space_projection::VERSION})).map_err(|e| e.to_string())?,
     )).await;
-    let protocol = space_projection::decodeProtocolResponse(node, response.result)?;
+    let protocol = space_projection::decodeProtocolResponse(node, response.result).map_err(|error| error.to_string())?;
     if !protocol.snapshotPaging { return Err("SPACE_PROTOCOL_INCOMPATIBLE: Joining requires authority paging".into()); }
     space_projection::readSnapshot(service, node).await.map(|(_, snapshot)| snapshot)
 }

@@ -575,15 +575,12 @@ impl MessageCoordinationDelegate {
                 "Routed configuration does not match its execution snapshot identity".to_string(),
             );
         }
-        let workspaceFolders = self
-            .chatHistoryDelegate
-            .chatHistoryManager
-            .getWorkspaceForChat(&chatId)
-            .map_err(|error| error.to_string())?
-            .map(|workspace| workspace.folderPaths())
-            .into_iter()
-            .flatten()
-            .collect();
+        // Resolve ownership again on the target: the source's unqualified
+        // external path must not become a different local folder after handoff.
+        let targetChat = self.chatHistoryDelegate.chatHistoryManager.loadChatHistory(chatId.clone())
+            .map_err(|error|error.to_string())?.ok_or_else(|| format!("Chat does not exist: {chatId}"))?;
+        let workspacePath = self.chatHistoryDelegate.primaryWorkspacePathForChat(&targetChat);
+        let workspaceFolders = self.chatHistoryDelegate.workspaceFolderPathsForChat(&targetChat);
         let result = self
             .messageProcessingDelegate
             .sendUserMessage(SendUserMessageProcessingRequest {
@@ -595,7 +592,7 @@ impl MessageCoordinationDelegate {
                 messageText: String::new(),
                 chatHistory: context.runtimeChatHistory,
                 promptHistoryOverride: None,
-                workspacePath: context.workspacePath,
+                workspacePath,
                 workspaceFolders,
                 promptFunctionType: context.promptFunctionType,
                 attachments: Vec::new(),

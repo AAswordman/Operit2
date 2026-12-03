@@ -873,5 +873,5 @@ fn extract_size_sha(value: &serde_json::Value) -> Option<(i64, String)> {
 
 /// Syntactic check mirroring the resolver's prefix rule.
 fn splitQualified(text: &str) -> bool {
-    crate::runtime_support::splitQualifiedVfsPath(text).is_some()
+    operit_vfs::VfsPath::splitNodePath(text).is_some()
 }

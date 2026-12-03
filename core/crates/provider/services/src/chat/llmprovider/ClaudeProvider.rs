@@ -533,17 +533,7 @@ impl ClaudeProvider {
         let mut result_blocks = Vec::new();
         for matched_call in matched {
             let block = &blocks[matched_call.result_index];
-            let result_content = operit_util::ChatMarkupRegex::tag_ranges(&block.body, "content")
-                .into_iter()
-                .next()
-                .and_then(|(start, end)| {
-                    let raw = &block.body[start..end];
-                    raw.split_once('>').and_then(|(_, tail)| {
-                        tail.rsplit_once("</")
-                            .map(|(body, _)| body.trim().to_string())
-                    })
-                })
-                .unwrap_or_else(|| block.body.trim().to_string());
+            let result_content = &block.body;
             result_blocks.push(json!({
                 "type": "tool_result",
                 "tool_use_id": matched_call.call.id,

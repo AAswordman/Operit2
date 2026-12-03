@@ -1141,6 +1141,18 @@ impl OperitApplication {
         Ok(serde_json::json!({"digest":digest}))
     }
 
+    /// Explicit execution-device selection authorizes this chat's downloads.
+    /// The caller must keep the old Binding until the target reports no pending paths.
+    #[allow(non_snake_case)]
+    pub fn syncPrepareChatFiles(&self, chatId: String) -> Result<usize, String> {
+        self.workspaceService().prepareChatFileSync(chatId)
+    }
+
+    #[allow(non_snake_case)]
+    pub fn syncChatFileBoundary(&self, chatId: String) -> Result<serde_json::Value, String> {
+        self.workspaceService().chatFileSyncBoundary(chatId)
+    }
+
     /// Exports missing operations while reporting independently unavailable storage engines.
     #[allow(non_snake_case)]
     pub fn syncOperationsSince(

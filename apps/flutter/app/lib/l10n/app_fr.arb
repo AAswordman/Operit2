@@ -2942,6 +2942,107 @@
     }
   },
   "deviceSpaceSyncBackground": "Vous pouvez continuer à utiliser l'application pendant la synchronisation.",
+  "chatFileDownloadTitle": "Télécharger les fichiers de la conversation",
+  "chatFileDownloadSubtitle": "Choisissez les fichiers à conserver sur cet appareil",
+  "chatFileDownloadConfirm": "Télécharger et synchroniser",
+  "chatFileDownloadLater": "Plus tard",
+  "chatFileDownloadEstimate": "Téléchargement estimé",
+  "chatFileDownloadCount": "{count} fichiers · Pièces jointes et résultats synchronisés",
+  "chatFileDownloadAutoTitle": "Les modifications futures seront synchronisées automatiquement",
+  "chatFileDownloadAutoBody": "Les conversations du même espace de travail partagent une copie locale.",
+  "chatFileDownloadMountTitle": "Les projets montés restent sur leur appareil d’origine",
+  "chatFileDownloadMountBody": "Les dossiers de projet externes, dépendances et résultats de compilation ne sont pas copiés avec la conversation.",
+  "chatFileDownloadEstimateHint": "Estimation basée sur les métadonnées reçues ; la taille réelle peut varier. Vous pouvez consulter la conversation et la rouvrir pour télécharger plus tard.",
+  "workspaceUnboundProjectHint": "Créez directement des documents, images et petits scripts. Pour un projet, créez ou sélectionnez un espace de travail, puis montez un dossier de projet local.",
+  "workspaceMountStorageHint": "Le stockage synchronisé est destiné aux documents, images et petits scripts. Conservez les projets, dépendances et résultats de compilation dans des dossiers externes montés, sur leur appareil d’origine.",
+  "peerProtocolVersion": "Protocole v{version}",
+  "@chatFileDownloadCount": {
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "@peerProtocolVersion": {
+    "placeholders": {
+      "version": {
+        "type": "int"
+      }
+    }
+  },
+  "deviceSpaceVersionIncompatible": "Version incompatible · Connexion indisponible",
+  "peerUnreachable": "Impossible de joindre l’appareil. Vérifiez qu’il est en ligne, son adresse, le réseau et le relais.",
+  "peerDisconnected": "La connexion avec l’appareil a été interrompue. Reconnectez-vous et réessayez.",
+  "peerAuthorizationRequired": "L’autorisation de connexion est manquante. Terminez l’appairage et vérifiez que les appareils appartiennent au même espace.",
+  "peerAccessRevoked": "L’accès a été révoqué ou désactivé par la politique de l’espace. Demandez à un administrateur de le rétablir.",
+  "peerPermissionDenied": "Votre identité n’a pas les droits nécessaires. Demandez à un administrateur de vérifier l’identité de l’appareil et ses autorisations.",
+  "peerPairingChanged": "L’appairage a changé pendant la connexion. Actualisez la liste des appareils et recommencez l’appairage.",
+  "peerAlreadyPaired": "Cet appareil est déjà appairé. Connectez-le depuis la liste des appareils.",
+  "peerPairingExpired": "Cet appairage a expiré ou a été annulé. Recommencez avec un nouveau code de confirmation.",
+  "peerPairingCodeInvalid": "Saisissez le code actuel à six chiffres affiché sur l’autre appareil.",
+  "peerPairingRateLimited": "Trop de tentatives d’appairage. Patientez, puis recommencez avec un nouveau code.",
+  "peerPairingVerificationFailed": "La vérification d’appairage a échoué. Vérifiez le code actuel sur l’autre appareil ou recommencez l’appairage.",
+  "peerInvalidConnectionCode": "Le code de connexion est invalide ou incomplet. Obtenez un nouveau code complet sur l’autre appareil.",
+  "peerConnectionCodeVersion": "Ce code utilise un format incompatible. Mettez les appareils à jour et générez un nouveau code.",
+  "peerConnectionCodeSelf": "Ce code appartient à cet appareil. Utilisez le code d’un autre appareil.",
+  "peerReceiverUnavailable": "Aucune adresse de réception n’est disponible. Activez les connexions entrantes sur l’autre appareil ou vérifiez le relais.",
+  "peerRelayUnavailable": "Le relais est indisponible. Vérifiez son adresse, son état et les identifiants d’accès.",
+  "peerSecurityFailed": "La vérification de la connexion sécurisée a échoué. Vérifiez l’adresse et l’appairage, puis recommencez si nécessaire.",
+  "peerServiceUnavailable": "Le service de connexion n’est pas prêt ou a été fermé. Rouvrez l’application et réessayez.",
+  "peerStreamLimit": "Trop de tâches utilisent cette connexion. Attendez que certaines se terminent, puis réessayez.",
+  "peerMessageLimit": "Les données dépassent la taille de message acceptée par l’autre appareil. Vérifiez la compatibilité des versions et réessayez.",
+  "peerInvalidSyncData": "Les données reçues ne respectent pas le protocole actuel. Mettez les appareils à jour ; si le problème persiste, fournissez les journaux.",
+  "peerSyncRepairFailed": "La validation ou la réparation a échoué. Conservez les fichiers originaux et vérifiez le stockage et les journaux.",
+  "peerSnapshotChanged": "L’inventaire a changé pendant la synchronisation. Réessayez pour obtenir la dernière version.",
+  "peerSyncMigrationRequired": "Le format de synchronisation de l’autre appareil doit être mis à niveau. Mettez son application à jour, rouvrez-la et réessayez.",
+  "peerSpaceChanged": "L’espace ou le point d’entrée de l’appareil a changé. Actualisez la liste et reconnectez-vous au bon espace.",
+  "peerRouteUnavailable": "Aucun itinéraire vers l’appareil n’est disponible. Vérifiez que la cible et le relais sont en ligne, puis réessayez.",
+  "peerInvalidTarget": "L’identifiant de l’appareil cible est absent ou invalide. Actualisez la liste et sélectionnez à nouveau l’appareil.",
+  "peerTargetIsLocal": "La cible sélectionnée est cet appareil. Sélectionnez un autre appareil pour établir une connexion.",
+  "peerOperationFailed": "La connexion ou la synchronisation s’est interrompue de manière inattendue. Réessayez ; si le problème persiste, fournissez les journaux pour analyse.",
+  "peerProtocolUnavailable": "Non fournie",
+  "peerErrorUnknown": "L’opération de connexion a échoué ({code}). Réessayez ; si le problème persiste, fournissez les journaux.",
+  "peerProtocolEndpointVersions": "{firstDevice} : {firstVersion} · {secondDevice} : {secondVersion}",
+  "@peerErrorUnknown": {
+    "placeholders": {
+      "code": {
+        "type": "String"
+      }
+    }
+  },
+  "@peerProtocolEndpointVersions": {
+    "placeholders": {
+      "firstDevice": {
+        "type": "String"
+      },
+      "firstVersion": {
+        "type": "String"
+      },
+      "secondDevice": {
+        "type": "String"
+      },
+      "secondVersion": {
+        "type": "String"
+      }
+    }
+  },
+  "peerPairingProtocolIncompatible": "Les protocoles d’appairage sont incompatibles. Mettez les deux applications à jour et recommencez.",
+  "peerProtocolMismatch": "Les appareils utilisent des versions différentes du protocole de synchronisation. Mettez-les à jour vers des versions compatibles avant de synchroniser ou de changer de Core.",
+  "peerProtocolIdentityMissing": "L’autre appareil n’a pas fourni d’identifiant de protocole de synchronisation. Vérifiez sa version et reconnectez-le.",
+  "peerProtocolVersions": "Protocole local : {localVersion} · Protocole distant : {remoteVersion}",
+  "deviceSpaceLinkHealthy": "La connexion fonctionne normalement.",
+  "deviceSpaceLinkOffline": "Un appareil ou sa connexion directe est hors ligne.",
+  "deviceSpaceLinkAnnounced": "Connexion signalée par l’appareil propriétaire ; cet appareil ne peut pas l’observer directement.",
+  "@peerProtocolVersions": {
+    "placeholders": {
+      "localVersion": {
+        "type": "String"
+      },
+      "remoteVersion": {
+        "type": "String"
+      }
+    }
+  },
   "runtimeActivityTitle": "Tâches en arrière-plan",
   "runtimeActivitySyncing": "Synchronisation",
   "runtimeActivitySyncCompleted": "Synchronisation terminée",

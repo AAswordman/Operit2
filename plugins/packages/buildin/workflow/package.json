@@ -22,5 +22,5 @@
     "fflate": "0.8.2",
     "playwright": "1.55.1"
   },
-  "packageManager": "pnpm@10.7.0"
+  "packageManager": "pnpm@12.23.0"
 }

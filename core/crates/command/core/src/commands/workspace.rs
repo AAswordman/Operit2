@@ -270,8 +270,8 @@ fn show_workspace(
 fn folder_source_path(kind: &str, path: &str) -> Result<String, String> {
     match kind {
         "--native" => VfsPath::nativePathToVfs(path),
-        "--vfs" => match FileUtils::splitQualifiedVfsPath(path) {
-            Some((node, path)) => Ok(FileUtils::qualifyVfsPath(
+        "--vfs" => match VfsPath::splitNodePath(path) {
+            Some((node, path)) => Ok(VfsPath::nodePath(
                 node,
                 &VfsPath::normalizeWorkspaceVfsPath(path)?,
             )),
@@ -283,7 +283,7 @@ fn folder_source_path(kind: &str, path: &str) -> Result<String, String> {
 
 /// Gives local mounts the same node ownership persisted by the graphical workspace picker.
 fn qualify_folder_path(application: &OperitApplication, path: &str) -> Result<String, String> {
-    if FileUtils::splitQualifiedVfsPath(path).is_some() {
+    if VfsPath::splitNodePath(path).is_some() || VfsPath::managedStoragePath(path).is_some() {
         return Ok(path.to_owned());
     }
     let storage = application
@@ -294,7 +294,7 @@ fn qualify_folder_path(application: &OperitApplication, path: &str) -> Result<St
     let node = operit_store::CoreNodeIdentityStore::CoreNodeIdentityStore::new(storage)
         .identity()?
         .nodeId;
-    Ok(FileUtils::qualifyVfsPath(&node, path))
+    Ok(VfsPath::nodePath(&node, path))
 }
 
 /// Verifies directory existence through the owning node's file tool before persisting a mount.
@@ -443,7 +443,7 @@ fn delete_workspace(
 
 /// Restricts local process execution and config reads to folders owned by this node.
 fn local_workspace_path(host: &HostManager, path: &str) -> Result<String, String> {
-    match FileUtils::splitQualifiedVfsPath(path) {
+    match VfsPath::splitNodePath(path) {
         Some((node, path))
             if Some(node)
                 == operit_store::CoreNodeIdentityStore::CoreNodeIdentityStore::new(host.runtimeStorageHost.clone().ok_or("Workspace requires runtime storage")?).identity().ok().map(|identity| identity.nodeId)

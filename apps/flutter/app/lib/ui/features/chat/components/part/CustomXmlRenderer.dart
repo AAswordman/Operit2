@@ -150,7 +150,7 @@ class CustomXmlRenderer extends StatelessWidget {
           xmlStream: xmlStream,
         );
       case 'tool_result':
-        final result = _extractToolResult(parsed, xmlContent);
+        final result = _extractToolResult(parsed);
         return ToolCallRow(
           presentation: ToolPresentation.fromResult(
             result.toolName,
@@ -2136,34 +2136,20 @@ class _XmlInnerTokenCounter {
   }
 }
 
-_ToolResultRenderState _extractToolResult(
-  _ParsedXml parsed,
-  String xmlContent,
-) {
+_ToolResultRenderState _extractToolResult(_ParsedXml parsed) {
   final toolName = (parsed.attr('name') ?? '').trim();
   final status = (parsed.attr('status') ?? 'success').trim().toLowerCase();
-  final contentMatch = RegExp(
-    r'<content\b[^>]*>([\s\S]*?)<\/content>',
-    caseSensitive: false,
-  ).firstMatch(xmlContent);
-  final resultContent = (contentMatch?.group(1) ?? parsed.body).trim();
-  final isSuccess = status == 'success';
-
-  if (!isSuccess) {
-    final errorMatch = RegExp(
-      r'<error\b[^>]*>([\s\S]*?)<\/error>',
-      caseSensitive: false,
-    ).firstMatch(resultContent);
-    return _ToolResultRenderState(
-      toolName: toolName.isEmpty ? 'Unknown tool' : toolName,
-      isSuccess: false,
-      resultContent: (errorMatch?.group(1) ?? resultContent).trim(),
-    );
-  }
-
+  // Stored failures from older versions include one error envelope in the body.
+  final body = parsed.body;
+  final resultContent =
+      status != 'success' &&
+          body.startsWith('<error>') &&
+          body.endsWith('</error>')
+      ? body.substring('<error>'.length, body.length - '</error>'.length)
+      : body;
   return _ToolResultRenderState(
     toolName: toolName.isEmpty ? 'Unknown tool' : toolName,
-    isSuccess: true,
+    isSuccess: status == 'success',
     resultContent: resultContent,
   );
 }

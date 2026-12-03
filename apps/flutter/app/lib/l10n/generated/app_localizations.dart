@@ -9828,6 +9828,335 @@ abstract class AppLocalizations {
   /// **'You can keep using the app while syncing continues.'**
   String get deviceSpaceSyncBackground;
 
+  /// No description provided for @chatFileDownloadTitle.
+  ///
+  /// In en, this message translates to:
+  /// **'Download chat files'**
+  String get chatFileDownloadTitle;
+
+  /// No description provided for @chatFileDownloadSubtitle.
+  ///
+  /// In en, this message translates to:
+  /// **'Choose what to keep on this device'**
+  String get chatFileDownloadSubtitle;
+
+  /// No description provided for @chatFileDownloadConfirm.
+  ///
+  /// In en, this message translates to:
+  /// **'Download and sync'**
+  String get chatFileDownloadConfirm;
+
+  /// No description provided for @chatFileDownloadLater.
+  ///
+  /// In en, this message translates to:
+  /// **'Not now'**
+  String get chatFileDownloadLater;
+
+  /// No description provided for @chatFileDownloadEstimate.
+  ///
+  /// In en, this message translates to:
+  /// **'Estimated download'**
+  String get chatFileDownloadEstimate;
+
+  /// No description provided for @chatFileDownloadCount.
+  ///
+  /// In en, this message translates to:
+  /// **'{count} files · Attachments and synced outputs'**
+  String chatFileDownloadCount(int count);
+
+  /// No description provided for @chatFileDownloadAutoTitle.
+  ///
+  /// In en, this message translates to:
+  /// **'Future changes sync automatically'**
+  String get chatFileDownloadAutoTitle;
+
+  /// No description provided for @chatFileDownloadAutoBody.
+  ///
+  /// In en, this message translates to:
+  /// **'Chats sharing a workspace use one local copy.'**
+  String get chatFileDownloadAutoBody;
+
+  /// No description provided for @chatFileDownloadMountTitle.
+  ///
+  /// In en, this message translates to:
+  /// **'Mounted projects stay on their source device'**
+  String get chatFileDownloadMountTitle;
+
+  /// No description provided for @chatFileDownloadMountBody.
+  ///
+  /// In en, this message translates to:
+  /// **'External project folders, dependencies and build outputs are not copied with the chat.'**
+  String get chatFileDownloadMountBody;
+
+  /// No description provided for @chatFileDownloadEstimateHint.
+  ///
+  /// In en, this message translates to:
+  /// **'Based on the file metadata received so far; actual size may change. You can read the chat now and reopen it to download later.'**
+  String get chatFileDownloadEstimateHint;
+
+  /// No description provided for @workspaceUnboundProjectHint.
+  ///
+  /// In en, this message translates to:
+  /// **'Create documents, images and small scripts right away. For project development, create or select a workspace, then mount a local project folder.'**
+  String get workspaceUnboundProjectHint;
+
+  /// No description provided for @workspaceMountStorageHint.
+  ///
+  /// In en, this message translates to:
+  /// **'Synced storage is for documents, images and small scripts. Keep projects, dependencies and build outputs in external mounts on their source device.'**
+  String get workspaceMountStorageHint;
+
+  /// No description provided for @peerProtocolVersion.
+  ///
+  /// In en, this message translates to:
+  /// **'Protocol v{version}'**
+  String peerProtocolVersion(int version);
+
+  /// No description provided for @deviceSpaceVersionIncompatible.
+  ///
+  /// In en, this message translates to:
+  /// **'Version incompatible · Connection unavailable'**
+  String get deviceSpaceVersionIncompatible;
+
+  /// No description provided for @peerUnreachable.
+  ///
+  /// In en, this message translates to:
+  /// **'Cannot reach the other device. Check that it is online, its address is correct, and the network and relay are available.'**
+  String get peerUnreachable;
+
+  /// No description provided for @peerDisconnected.
+  ///
+  /// In en, this message translates to:
+  /// **'The connection to the other device was interrupted. Reconnect and try again.'**
+  String get peerDisconnected;
+
+  /// No description provided for @peerAuthorizationRequired.
+  ///
+  /// In en, this message translates to:
+  /// **'Connection authorization is missing. Complete pairing and confirm both devices belong to the same space.'**
+  String get peerAuthorizationRequired;
+
+  /// No description provided for @peerAccessRevoked.
+  ///
+  /// In en, this message translates to:
+  /// **'Connection access was revoked or disabled by space policy. Ask a space administrator to restore access.'**
+  String get peerAccessRevoked;
+
+  /// No description provided for @peerPermissionDenied.
+  ///
+  /// In en, this message translates to:
+  /// **'Your identity does not have permission for this operation. Ask a space administrator to check the device identity and required permissions.'**
+  String get peerPermissionDenied;
+
+  /// No description provided for @peerPairingChanged.
+  ///
+  /// In en, this message translates to:
+  /// **'Pairing changed while connecting. Refresh the device list and pair again.'**
+  String get peerPairingChanged;
+
+  /// No description provided for @peerAlreadyPaired.
+  ///
+  /// In en, this message translates to:
+  /// **'This device is already paired. Connect from the device list.'**
+  String get peerAlreadyPaired;
+
+  /// No description provided for @peerPairingExpired.
+  ///
+  /// In en, this message translates to:
+  /// **'This pairing expired or was cancelled. Start pairing again and use the new confirmation code.'**
+  String get peerPairingExpired;
+
+  /// No description provided for @peerPairingCodeInvalid.
+  ///
+  /// In en, this message translates to:
+  /// **'Enter the current six-digit confirmation code shown on the other device.'**
+  String get peerPairingCodeInvalid;
+
+  /// No description provided for @peerPairingRateLimited.
+  ///
+  /// In en, this message translates to:
+  /// **'Too many pairing attempts. Wait, then start pairing again with a new confirmation code.'**
+  String get peerPairingRateLimited;
+
+  /// No description provided for @peerPairingVerificationFailed.
+  ///
+  /// In en, this message translates to:
+  /// **'Pairing verification failed. Check the current confirmation code on the other device, or start pairing again.'**
+  String get peerPairingVerificationFailed;
+
+  /// No description provided for @peerInvalidConnectionCode.
+  ///
+  /// In en, this message translates to:
+  /// **'The connection code is invalid or incomplete. Obtain a new complete code from the other device.'**
+  String get peerInvalidConnectionCode;
+
+  /// No description provided for @peerConnectionCodeVersion.
+  ///
+  /// In en, this message translates to:
+  /// **'This connection code uses an incompatible format. Update the devices and generate a new code.'**
+  String get peerConnectionCodeVersion;
+
+  /// No description provided for @peerConnectionCodeSelf.
+  ///
+  /// In en, this message translates to:
+  /// **'This connection code belongs to this device. Use a code from another device.'**
+  String get peerConnectionCodeSelf;
+
+  /// No description provided for @peerReceiverUnavailable.
+  ///
+  /// In en, this message translates to:
+  /// **'No receiving address is available. Enable incoming connections on the other device or check the configured relay.'**
+  String get peerReceiverUnavailable;
+
+  /// No description provided for @peerRelayUnavailable.
+  ///
+  /// In en, this message translates to:
+  /// **'The relay is unavailable. Check its address, service status and access credentials.'**
+  String get peerRelayUnavailable;
+
+  /// No description provided for @peerSecurityFailed.
+  ///
+  /// In en, this message translates to:
+  /// **'Secure connection verification failed. Check the device address and pairing state, and pair again if needed.'**
+  String get peerSecurityFailed;
+
+  /// No description provided for @peerServiceUnavailable.
+  ///
+  /// In en, this message translates to:
+  /// **'The device connection service is not ready or has closed. Reopen the app and try again.'**
+  String get peerServiceUnavailable;
+
+  /// No description provided for @peerStreamLimit.
+  ///
+  /// In en, this message translates to:
+  /// **'Too many tasks are using this connection. Wait for some to finish, then retry.'**
+  String get peerStreamLimit;
+
+  /// No description provided for @peerMessageLimit.
+  ///
+  /// In en, this message translates to:
+  /// **'Sync data exceeds the other device’s message size limit. Check both devices use compatible versions and retry.'**
+  String get peerMessageLimit;
+
+  /// No description provided for @peerInvalidSyncData.
+  ///
+  /// In en, this message translates to:
+  /// **'Received sync data does not match the current protocol. Update both devices; if it persists, provide logs for diagnosis.'**
+  String get peerInvalidSyncData;
+
+  /// No description provided for @peerSyncRepairFailed.
+  ///
+  /// In en, this message translates to:
+  /// **'Sync validation or repair failed. Keep the original files and check device storage and sync logs.'**
+  String get peerSyncRepairFailed;
+
+  /// No description provided for @peerSnapshotChanged.
+  ///
+  /// In en, this message translates to:
+  /// **'The data inventory changed during sync. Retry to obtain the latest inventory.'**
+  String get peerSnapshotChanged;
+
+  /// No description provided for @peerSyncMigrationRequired.
+  ///
+  /// In en, this message translates to:
+  /// **'The other device’s sync data format needs upgrading. Update and reopen its app, then retry.'**
+  String get peerSyncMigrationRequired;
+
+  /// No description provided for @peerSpaceChanged.
+  ///
+  /// In en, this message translates to:
+  /// **'The device’s space or entry point changed. Refresh the device list and reconnect to the correct space.'**
+  String get peerSpaceChanged;
+
+  /// No description provided for @peerRouteUnavailable.
+  ///
+  /// In en, this message translates to:
+  /// **'No device route is available. Check the target device and relay are online, then retry.'**
+  String get peerRouteUnavailable;
+
+  /// No description provided for @peerInvalidTarget.
+  ///
+  /// In en, this message translates to:
+  /// **'The target device identifier is missing or invalid. Refresh the device list and select the device again.'**
+  String get peerInvalidTarget;
+
+  /// No description provided for @peerTargetIsLocal.
+  ///
+  /// In en, this message translates to:
+  /// **'The selected target is this device. Select another device to connect.'**
+  String get peerTargetIsLocal;
+
+  /// No description provided for @peerOperationFailed.
+  ///
+  /// In en, this message translates to:
+  /// **'The connection or sync operation stopped unexpectedly. Try again; if the problem persists, provide the logs for diagnosis.'**
+  String get peerOperationFailed;
+
+  /// No description provided for @peerProtocolUnavailable.
+  ///
+  /// In en, this message translates to:
+  /// **'Not provided'**
+  String get peerProtocolUnavailable;
+
+  /// No description provided for @peerErrorUnknown.
+  ///
+  /// In en, this message translates to:
+  /// **'The device connection operation failed ({code}). Retry; if it persists, provide logs for diagnosis.'**
+  String peerErrorUnknown(String code);
+
+  /// No description provided for @peerProtocolEndpointVersions.
+  ///
+  /// In en, this message translates to:
+  /// **'{firstDevice}: {firstVersion} · {secondDevice}: {secondVersion}'**
+  String peerProtocolEndpointVersions(
+    String firstDevice,
+    String firstVersion,
+    String secondDevice,
+    String secondVersion,
+  );
+
+  /// No description provided for @peerPairingProtocolIncompatible.
+  ///
+  /// In en, this message translates to:
+  /// **'The pairing protocols are incompatible. Update both apps and pair again.'**
+  String get peerPairingProtocolIncompatible;
+
+  /// No description provided for @peerProtocolMismatch.
+  ///
+  /// In en, this message translates to:
+  /// **'The devices use different sync protocol versions. Update them to compatible versions before syncing or switching Core.'**
+  String get peerProtocolMismatch;
+
+  /// No description provided for @peerProtocolIdentityMissing.
+  ///
+  /// In en, this message translates to:
+  /// **'The other device did not provide a sync protocol identity. Check its version and reconnect.'**
+  String get peerProtocolIdentityMissing;
+
+  /// No description provided for @peerProtocolVersions.
+  ///
+  /// In en, this message translates to:
+  /// **'Local protocol: {localVersion} · Remote protocol: {remoteVersion}'**
+  String peerProtocolVersions(String localVersion, String remoteVersion);
+
+  /// No description provided for @deviceSpaceLinkHealthy.
+  ///
+  /// In en, this message translates to:
+  /// **'The connection is working normally.'**
+  String get deviceSpaceLinkHealthy;
+
+  /// No description provided for @deviceSpaceLinkOffline.
+  ///
+  /// In en, this message translates to:
+  /// **'A device or its direct connection is offline.'**
+  String get deviceSpaceLinkOffline;
+
+  /// No description provided for @deviceSpaceLinkAnnounced.
+  ///
+  /// In en, this message translates to:
+  /// **'Reported by the owning device; this device cannot observe the connection directly.'**
+  String get deviceSpaceLinkAnnounced;
+
   /// No description provided for @runtimeActivityTitle.
   ///
   /// In en, this message translates to:

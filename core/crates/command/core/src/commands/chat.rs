@@ -49,9 +49,27 @@ pub async fn run_chat_command(
         "lock" => update_chat_locked(application, &args[1..], output),
         "pin" => update_chat_pinned(application, &args[1..], output),
         "send" => send_chat_message_command(application, &args[1..], output).await,
+        "files" => chat_files(application, &args[1..], output),
         "stats" => show_chat_stats(&application.hostManager, output),
         _ => Err(format!("unknown chat command: {}", args[0])),
     }
+}
+
+/// Uses the same local preview/consent boundary as the graphical chat screen.
+fn chat_files(application: &OperitApplication, args: &[String], output: &mut CoreCommandOutput) -> Result<(), String> {
+    let (chatId, download) = match args {
+        [id] => (id, false),
+        [id, flag] if flag == "--download" => (id, true),
+        _ => return Err("usage: operit2 chat files <chat-id> [--download]".into()),
+    };
+    let service = application.workspaceService();
+    let summary = service.chatDownloadSummary(chatId.clone())?;
+    if download { service.enableChatFileSync(chatId.clone())?; }
+    output.push_stdout_line(format!("Chat files: approximately {:.2} MB, {} files{}",
+        summary.downloadBytes as f64 / 1_000_000.0, summary.fileCount,
+        if download { "; automatic sync enabled on this device" } else { "" }));
+    output.setJsonStdout(json!({"chatId":chatId,"downloadEnabled":download,"summary":summary}));
+    Ok(())
 }
 
 /// Lists chat metadata after any concurrent synchronization releases the runtime holder.
@@ -831,6 +849,7 @@ fn print_chat_usage(output: &mut CoreCommandOutput) {
         "operit2 chat lock <chat-id> <true|false>",
         "operit2 chat pin <chat-id> <true|false>",
         "operit2 chat stats",
+        "operit2 chat files <chat-id> [--download]",
         "operit2 chat send [--strict] [--chat <chat-id>] <message>",
     ];
     for line in lines {

@@ -299,9 +299,6 @@ String _parameterMarkup(List<MarkdownXmlChildStable> children) {
 }
 
 String _resultText(MarkdownNodeStable node) {
-  for (final child in node.xmlChildren) {
-    if (child.tagName == 'content') return child.body.trim();
-  }
   return node.xmlBody?.trim() ?? '';
 }
 

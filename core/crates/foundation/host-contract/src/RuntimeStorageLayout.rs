@@ -89,6 +89,16 @@ pub const WORKSPACE_ROOT_PATH_PREFIX: &str = "workspaces/";
 pub const SECURE_ROOT_DIR_PATH: &str = "secure";
 pub const SECURE_ROOT_PATH_PREFIX: &str = "secure/";
 
+/// Public VFS namespaces and the storage trees replicated between peers.
+pub const VFS_WORKSPACE_ROOT: &str = "/operitapp/workspaces";
+pub const VFS_OUTPUT_ROOT: &str = "/operitapp/outputs";
+pub const VFS_RUNTIME_ROOT: &str = "/operitapp/data";
+pub const MANAGED_FILE_ROOTS: [(&str, &str); 3] = [
+    (VFS_WORKSPACE_ROOT, WORKSPACE_DIR_PATH),
+    (VFS_OUTPUT_ROOT, RUNTIME_CHAT_OUTPUTS_DIR_PATH),
+    ("/operitapp/data/data/chat_attachments", LEGACY_CHAT_ATTACHMENTS_DIR_PATH),
+];
+
 pub const CONFIG_PREFERENCES_DIR_PATH: &str = "runtime/config/preferences";
 
 pub const DATA_MEMORY_CHARACTERS_USER_MARKDOWN: RuntimeStoragePathDefinition =

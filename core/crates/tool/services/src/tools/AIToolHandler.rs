@@ -950,7 +950,7 @@ impl AIToolHandler {
                 "{parameterName} parameter is required"
             )));
         }
-        if operit_tools::runtime_support::splitQualifiedVfsPath(path).is_some() {
+        if operit_vfs::VfsPath::splitNodePath(path).is_some() {
             // Qualified `node:` paths execute on the target device under its own
             // capability mode, so the local workspace boundary does not apply.
             // Cross-node transfers are rejected by the file tools themselves.
@@ -979,31 +979,19 @@ impl AIToolHandler {
             "File tool execution requires its runtime VFS".to_string()
         ))?;
         let filesystem = host.vfs().map_err(WorkspaceBoundaryError::InvalidRequest)?;
-        let qualifiedDirectory = runtimeContext.workspacePath.as_deref().and_then(operit_tools::runtime_support::splitQualifiedVfsPath);
-        let localNode = if qualifiedDirectory.is_some() || workspaceFolders.iter().any(|folder| operit_tools::runtime_support::splitQualifiedVfsPath(folder).is_some()) {
+        let qualifiedDirectory = runtimeContext.workspacePath.as_deref().and_then(operit_vfs::VfsPath::splitNodePath);
+        let localNode = if qualifiedDirectory.is_some() || workspaceFolders.iter().any(|folder| operit_vfs::VfsPath::splitNodePath(folder).is_some()) {
             let storage = host.runtimeStorageHost.clone().ok_or_else(|| WorkspaceBoundaryError::InvalidRequest("Runtime storage is required for workspace ownership".into()))?;
             Some(operit_store::CoreNodeIdentityStore::CoreNodeIdentityStore::new(storage).identity()
                 .map_err(WorkspaceBoundaryError::InvalidRequest)?.nodeId)
         } else {
             None
         };
-        let directory = match qualifiedDirectory {
-            Some((owner, directory)) => {
-                if Some(owner) != localNode.as_deref() && !path.starts_with('/') && path.as_bytes().get(1) != Some(&b':') {
-                    return Ok(());
-                }
-                Some(directory)
-            }
-            None => runtimeContext.workspacePath.as_deref(),
-        };
-        let path = filesystem.resolveResourcePath(directory, path)
+        let address = operit_vfs::VfsPath::resolveAddress(runtimeContext.workspacePath.as_deref(), path)
             .map_err(WorkspaceBoundaryError::InvalidRequest)?;
+        let Some(path) = operit_vfs::VfsPath::localPath(&address, localNode.as_deref()) else { return Ok(()); };
         for folder in &workspaceFolders {
-            let folder = match operit_tools::runtime_support::splitQualifiedVfsPath(folder) {
-                Some((owner, path)) if Some(owner) == localNode.as_deref() => path,
-                Some(_) => continue,
-                None => folder.as_str(),
-            };
+            let Some(folder) = operit_vfs::VfsPath::localPath(folder, localNode.as_deref()) else { continue; };
             if filesystem.isWithin(folder, &path).map_err(WorkspaceBoundaryError::InvalidRequest)? {
                 return Ok(());
             }
@@ -4590,7 +4578,7 @@ mod tests {
                 let error = result.error.as_deref().unwrap();
                 assert!(error.starts_with("Invalid tool invocation:"), "{error}");
             }
-            assert!(batch.message.contains("<error>"));
+            assert!(batch.message.contains("status=\"error\""));
             assert!(batch.message.contains("Invalid tool invocation:"));
             assert!(batch.results[2].success);
             let result: Value = serde_json::from_str(&batch.results[2].result.toString()).unwrap();

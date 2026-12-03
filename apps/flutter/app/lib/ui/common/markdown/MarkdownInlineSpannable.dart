@@ -90,10 +90,6 @@ InlineSpan _inlineSpan(
       break;
     case MarkdownNodeType.link:
       linkUrl = node.linkUrl;
-      if (linkUrl != null && onLinkClick != null) {
-        linkUrl =
-            MarkdownFileScope.maybeOf(context)?.resolve(linkUrl) ?? linkUrl;
-      }
       final color = Theme.of(context).colorScheme.primary;
       style = _decorate(
         style,
@@ -142,14 +138,14 @@ InlineSpan _inlineSpan(
         ? null
         : gestures.recognizerFor(
             linkUrl,
-            onLinkClick ??
-                (url) => openMarkdownFileLink(
-                  url,
-                  MarkdownFileScope.maybeOf(context)?.clients,
-                  onOpenFile: MarkdownLinkScope.maybeOf(context)?.onOpenFile,
-                  basePath: MarkdownFileScope.maybeOf(context)?.basePath,
-                  nodeId: MarkdownFileScope.maybeOf(context)?.nodeId,
-                ),
+            (url) => openMarkdownFileLink(
+              url,
+              MarkdownFileScope.maybeOf(context)?.clients,
+              onLinkClick: onLinkClick,
+              onOpenFile: MarkdownLinkScope.maybeOf(context)?.onOpenFile,
+              basePath: MarkdownFileScope.maybeOf(context)?.basePath,
+              nodeId: MarkdownFileScope.maybeOf(context)?.nodeId,
+            ),
           ),
   );
 }

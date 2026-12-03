@@ -17,6 +17,42 @@ import 'package:operit2/ui/features/chat/components/part/ToolDisplayComponents.d
 
 /// Verifies semantic message parts keep the established XML render behavior.
 void main() {
+  testWidgets(
+    'keeps literal tags in result bodies and displays legacy errors',
+    (tester) async {
+      const source =
+          '<content>before</content>after</content><error>literal</error>';
+      await tester.pumpWidget(
+        _messagePartApp(const <MessagePart>[
+          MessagePart(
+            partId: 'literal-result',
+            sequence: 0,
+            kind: MessagePartKind.toolResult,
+            content: source,
+            toolCallId: 'call-1',
+            toolName: 'read_file',
+            attributes: <String, String>{'status': 'success'},
+          ),
+          MessagePart(
+            partId: 'legacy-error',
+            sequence: 1,
+            kind: MessagePartKind.toolResult,
+            content: '<error>before</error>after</error>',
+            toolCallId: 'call-2',
+            toolName: 'read_file',
+            attributes: <String, String>{'status': 'error'},
+          ),
+        ], nodeGrouper: const NoopMarkdownNodeGrouper()),
+      );
+      await tester.pumpAndSettle();
+      final rows = tester
+          .widgetList<ToolCallRow>(find.byType(ToolCallRow))
+          .toList();
+      expect(rows[0].presentation.result, source);
+      expect(rows[1].presentation.result, 'before</error>after');
+    },
+  );
+
   testWidgets('renders semantic thinking with the shared thinking panel', (
     tester,
   ) async {
@@ -167,7 +203,7 @@ void main() {
           partId: 'tool-result-error',
           sequence: 0,
           kind: MessagePartKind.toolResult,
-          content: '<error>permission denied</error>',
+          content: 'permission denied',
           toolCallId: 'call-1',
           toolName: 'read_file',
           attributes: <String, String>{'status': 'FAILED'},

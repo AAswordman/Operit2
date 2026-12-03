@@ -24,7 +24,7 @@ impl VfsPath {
 impl VisualFileSystem {
     /// Reports actual storage locations only through the explicit storage management interface.
     pub fn storageLocations(&self) -> Result<Vec<StorageLocation>, String> {
-        ["/operitapp/data", "/operitapp/workspaces"]
+        [operit_host_contract::RuntimeStorageLayout::VFS_RUNTIME_ROOT, VfsPath::workspaceCollectionPath()]
             .into_iter()
             .map(|path| {
                 let resolved = self.resolvePath(path)?;

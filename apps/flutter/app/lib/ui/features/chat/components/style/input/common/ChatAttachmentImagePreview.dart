@@ -1,5 +1,7 @@
 // ignore_for_file: file_names
 
+import '../../../../../../../core/runtime/RuntimeFileBytes.dart';
+import '../../../../../../../core/runtime/RuntimeFileRetry.dart';
 import 'dart:convert';
 import 'dart:typed_data';
 
@@ -11,7 +13,7 @@ import 'package:operit2/core/proxy/generated/CoreProxyClients.g.dart';
 import '../../../../../packages/screens/ComposeDslImageSource.dart';
 
 /// Renders a chat attachment image from client-readable attachment bytes.
-class ChatAttachmentImagePreview extends StatefulWidget {
+class ChatAttachmentImagePreview extends StatelessWidget {
   /// Creates an image preview for one attachment path.
   const ChatAttachmentImagePreview({
     super.key,
@@ -19,6 +21,8 @@ class ChatAttachmentImagePreview extends StatefulWidget {
     required this.fileName,
     this.mediaPoolType,
     this.sourceNodeId,
+    this.allowRemote = true,
+    this.clients = _mediaPoolClients,
     this.fit = BoxFit.cover,
   });
 
@@ -26,43 +30,73 @@ class ChatAttachmentImagePreview extends StatefulWidget {
   final String fileName;
   final String? mediaPoolType;
   final String? sourceNodeId;
+  final bool allowRemote;
+  final GeneratedCoreProxyClients clients;
   final BoxFit fit;
 
-  /// Creates mutable state for the attachment byte load.
   @override
-  State<ChatAttachmentImagePreview> createState() =>
-      _ChatAttachmentImagePreviewState();
-}
-
-class _ChatAttachmentImagePreviewState
-    extends State<ChatAttachmentImagePreview> {
-  late Future<Uint8List> _imageBytesFuture;
-
-  /// Initializes the image byte request for the current attachment.
-  @override
-  void initState() {
-    super.initState();
-    _imageBytesFuture = _readAttachmentImageBytes(
-      widget.attachmentPath,
-      widget.mediaPoolType,
-      widget.sourceNodeId,
+  Widget build(BuildContext context) {
+    Future<Uint8List> load() => _readAttachmentImageBytes(
+      attachmentPath,
+      mediaPoolType,
+      sourceNodeId,
+      allowRemote,
+      clients,
     );
-  }
-
-  /// Restarts the byte request when the attachment path changes.
-  @override
-  void didUpdateWidget(covariant ChatAttachmentImagePreview oldWidget) {
-    super.didUpdateWidget(oldWidget);
-    if (oldWidget.attachmentPath != widget.attachmentPath ||
-        oldWidget.mediaPoolType != widget.mediaPoolType ||
-        oldWidget.sourceNodeId != widget.sourceNodeId) {
-      _imageBytesFuture = _readAttachmentImageBytes(
-        widget.attachmentPath,
-        widget.mediaPoolType,
-        widget.sourceNodeId,
+    final identity = (
+      attachmentPath,
+      mediaPoolType,
+      sourceNodeId,
+      allowRemote,
+      clients.bridge,
+    );
+    if (mediaPoolType == null &&
+        composeDslVfsImagePath(attachmentPath) != null) {
+      return RuntimeFileRetry(
+        key: ValueKey(identity),
+        clients: clients,
+        load: load,
+        builder: (read, revision, failed, loaded) => _AttachmentImageBytes(
+          key: ValueKey(revision),
+          read: read,
+          fileName: fileName,
+          fit: fit,
+          onFailure: failed,
+          onLoaded: loaded,
+        ),
       );
     }
+    return _AttachmentImageBytes(
+      key: ValueKey(identity),
+      read: load,
+      fileName: fileName,
+      fit: fit,
+    );
   }
+}
+
+class _AttachmentImageBytes extends StatefulWidget {
+  const _AttachmentImageBytes({
+    super.key,
+    required this.read,
+    required this.fileName,
+    required this.fit,
+    this.onFailure,
+    this.onLoaded,
+  });
+
+  final Future<Uint8List> Function() read;
+  final String fileName;
+  final BoxFit fit;
+  final VoidCallback? onFailure;
+  final VoidCallback? onLoaded;
+
+  @override
+  State<_AttachmentImageBytes> createState() => _AttachmentImageBytesState();
+}
+
+class _AttachmentImageBytesState extends State<_AttachmentImageBytes> {
+  late final Future<Uint8List> _imageBytesFuture = widget.read();
 
   /// Builds the image preview for loaded attachment bytes.
   @override
@@ -72,6 +106,7 @@ class _ChatAttachmentImagePreviewState
       future: _imageBytesFuture,
       builder: (context, snapshot) {
         if (snapshot.hasData) {
+          widget.onLoaded?.call();
           return Image.memory(
             snapshot.requireData,
             fit: widget.fit,
@@ -80,6 +115,7 @@ class _ChatAttachmentImagePreviewState
           );
         }
         if (snapshot.hasError) {
+          widget.onFailure?.call();
           return ColoredBox(
             color: colorScheme.surfaceContainerHighest,
             child: Center(
@@ -114,21 +150,24 @@ Future<Uint8List> _readAttachmentImageBytes(
   String attachmentPath,
   String? mediaPoolType,
   String? sourceNodeId,
+  bool allowRemote,
+  GeneratedCoreProxyClients clients,
 ) async {
   if (mediaPoolType != null) {
-    final mediaData = await _mediaPoolClients
-        .servicesRuntimeHostInteractionService
+    final mediaData = await clients.servicesRuntimeHostInteractionService
         .getMediaPoolData(mediaType: mediaPoolType, id: attachmentPath);
     return readImageDisplayBytes(
       base64Decode(mediaData.base64),
-      clients: _mediaPoolClients,
+      clients: clients,
     );
   }
   final bytes = await readChatAttachmentFileBytes(
     attachmentPath,
     sourceNodeId: sourceNodeId,
+    allowRemote: allowRemote,
+    clients: clients,
   );
-  return readImageDisplayBytes(bytes, clients: _mediaPoolClients);
+  return readImageDisplayBytes(bytes, clients: clients);
 }
 
 /// Uses the existing VFS binary reader for both current and historical locations.
@@ -136,16 +175,17 @@ Future<Uint8List> readChatAttachmentFileBytes(
   String attachmentPath, {
   String? sourceNodeId,
   GeneratedCoreProxyClients? clients,
+  bool allowRemote = true,
 }) async {
   final path = composeDslVfsImagePath(attachmentPath);
   if (path != null) {
-    final owner = clients ?? _mediaPoolClients;
-    try {
-      return await readComposeDslVfsBytes(owner, path);
-    } catch (_) {
-      if (sourceNodeId == null || !path.startsWith('/')) rethrow;
-      return readComposeDslVfsBytes(owner, '$sourceNodeId:$path');
-    }
+    return readRuntimeFileBytes(
+      clients ?? _mediaPoolClients,
+      path,
+      sourceNode: sourceNodeId,
+      localOnly: !allowRemote,
+      preferLocal: true,
+    );
   }
   return XFile(_localPathForAttachment(attachmentPath)).readAsBytes();
 }

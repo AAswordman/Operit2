@@ -12,6 +12,7 @@ import '../../../../core/proxy/generated/CoreProxyModels.g.dart' as generated;
 import '../../../../core/runtime/RuntimeBootstrapManager.dart';
 import '../../../../l10n/generated/app_localizations.dart';
 import '../../../common/DeviceSpaceDiscoveryPanel.dart';
+import '../../../common/PeerErrorText.dart';
 import '../../../common/device/DeviceSphere.dart';
 import '../../../common/SpaceJoinWidgets.dart';
 import '../../../common/components/M3LoadingIndicator.dart';
@@ -67,7 +68,7 @@ class _RuntimeSettingsPanelState extends State<RuntimeSettingsPanel>
   bool _busy = false;
   int _pageGeneration = 0;
   Map<String, generated.SpaceJoinRequest> _spaceJoins = {};
-  String? _connectionMessage;
+  Object? _connectionMessage;
   bool _connectionFailed = false;
   generated.CoreSpace? _currentDeviceSpace;
   generated.RuntimeDeviceSpaceTopology? _topology;
@@ -159,7 +160,7 @@ class _RuntimeSettingsPanelState extends State<RuntimeSettingsPanel>
       onError: (Object error) {
         if (!mounted || !isPageActive) return;
         setState(() {
-          _connectionMessage = error.toString();
+          _connectionMessage = error;
           _connectionFailed = true;
         });
         scheduleRetry();
@@ -223,7 +224,7 @@ class _RuntimeSettingsPanelState extends State<RuntimeSettingsPanel>
     } catch (error) {
       if (mounted && isPageActive && generation == _pageGeneration) {
         setState(() {
-          _connectionMessage = error.toString();
+          _connectionMessage = error;
           _connectionFailed = true;
         });
       }
@@ -270,7 +271,7 @@ class _RuntimeSettingsPanelState extends State<RuntimeSettingsPanel>
           setState(() => apply(value));
         }
       } catch (error) {
-        errors.add('$name: $error');
+        errors.add('$name: ${peerErrorText(error, l10n)}');
         if (mounted && isPageActive && generation == _pageGeneration) {
           setState(() {
             _connectionMessage = errors.join('\n');
@@ -906,7 +907,7 @@ class _RuntimeSettingsPanelState extends State<RuntimeSettingsPanel>
       }
     } catch (error) {
       if (mounted) {
-        _showDeviceFeedback(error.toString());
+        _showDeviceFeedback(error);
       }
     }
   }
@@ -948,10 +949,12 @@ class _RuntimeSettingsPanelState extends State<RuntimeSettingsPanel>
   }
 
   /// Surfaces one device-management outcome without leaving the settings page.
-  void _showDeviceFeedback(String message) {
-    ScaffoldMessenger.maybeOf(
-      context,
-    )?.showSnackBar(SnackBar(content: Text(message)));
+  void _showDeviceFeedback(Object message) {
+    ScaffoldMessenger.maybeOf(context)?.showSnackBar(
+      SnackBar(
+        content: Text(peerErrorText(message, AppLocalizations.of(context)!)),
+      ),
+    );
   }
 
   /// Normalizes the generated identity capability container into plain strings.
@@ -1038,7 +1041,7 @@ class _RuntimeSettingsPanelState extends State<RuntimeSettingsPanel>
     } catch (error) {
       if (mounted) {
         setState(() {
-          _connectionMessage = error.toString();
+          _connectionMessage = error;
           _connectionFailed = true;
         });
       }
@@ -1060,7 +1063,7 @@ class _RuntimeSettingsPanelState extends State<RuntimeSettingsPanel>
         );
       }
     } catch (error) {
-      if (mounted) _showDeviceFeedback(error.toString());
+      if (mounted) _showDeviceFeedback(error);
     } finally {
       if (mounted) setState(() => _busy = false);
     }
@@ -1090,7 +1093,7 @@ class _RuntimeSettingsPanelState extends State<RuntimeSettingsPanel>
     } catch (error) {
       if (mounted) {
         setState(() {
-          _connectionMessage = error.toString();
+          _connectionMessage = error;
           _connectionFailed = true;
         });
       }
@@ -1139,7 +1142,7 @@ class _RuntimeSettingsPanelState extends State<RuntimeSettingsPanel>
     } catch (error) {
       if (mounted) {
         setState(() {
-          _connectionMessage = error.toString();
+          _connectionMessage = error;
           _connectionFailed = true;
         });
       }
@@ -1173,7 +1176,7 @@ class _RuntimeSettingsPanelState extends State<RuntimeSettingsPanel>
     } catch (error) {
       if (mounted) {
         setState(() {
-          _connectionMessage = error.toString();
+          _connectionMessage = error;
           _connectionFailed = true;
         });
       }
@@ -1241,7 +1244,7 @@ class _RuntimeSettingsPanelState extends State<RuntimeSettingsPanel>
       }
     } catch (error) {
       if (mounted) {
-        _showDeviceFeedback(error.toString());
+        _showDeviceFeedback(error);
       }
     } finally {
       if (mounted) {
@@ -1315,7 +1318,9 @@ class _RuntimeSettingsPanelState extends State<RuntimeSettingsPanel>
         onResetTransactions: _resetTransactions,
         onOpenProfile: widget.onOpenProfile,
         onDisconnectDevice: _disconnectDeviceSpaceConnection,
-        connectionMessage: _connectionMessage,
+        connectionMessage: _connectionMessage == null
+            ? null
+            : peerErrorText(_connectionMessage!, l10n),
         connectionFailed: _connectionFailed,
       ),
       _SectionCard(

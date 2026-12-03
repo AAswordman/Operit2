@@ -97,7 +97,11 @@ impl WorkspacePreferenceStore {
     }
 
     /// Writes one workspace record without a shared list that concurrent edits can overwrite.
-    pub fn upsert(&self, workspace: Workspace) -> Result<Workspace, PreferencesDataStoreError> {
+    pub fn upsert(&self, mut workspace: Workspace) -> Result<Workspace, PreferencesDataStoreError> {
+        for folder in &mut workspace.folders {
+            folder.path = operit_vfs::VfsPath::workspaceBindingAddress(&folder.path)
+                .map_err(PreferencesDataStoreError::Message)?;
+        }
         workspace
             .validate()
             .map_err(PreferencesDataStoreError::Message)?;
@@ -127,7 +131,11 @@ impl WorkspacePreferenceStore {
         workspaceId: &str,
         json: &serde_json::Value,
     ) -> Result<Workspace, PreferencesDataStoreError> {
-        let workspace: Workspace = serde_json::from_value(json.clone())?;
+        let mut workspace: Workspace = serde_json::from_value(json.clone())?;
+        for folder in &mut workspace.folders {
+            folder.path = operit_vfs::VfsPath::workspaceBindingAddress(&folder.path)
+                .map_err(PreferencesDataStoreError::Message)?;
+        }
         workspace
             .validate()
             .map_err(PreferencesDataStoreError::Message)?;

@@ -102,7 +102,7 @@ fn tool_batch_images_are_deduplicated_after_all_required_results() {
         PromptTurn::new(
             PromptTurnKind::TOOL_RESULT,
             format!(
-                "<tool_result name=\"read_a\"><content>a{0}</content></tool_result><tool_result name=\"read_b\"><content>b{0}</content></tool_result>",
+                "<tool_result name=\"read_a\">a{0}</tool_result><tool_result name=\"read_b\">b{0}</tool_result>",
                 image.link()
             ),
         ),
@@ -302,7 +302,7 @@ fn tool_result_wire_messages_omit_unsupported_name_fields() {
         if with_result {
             history.push(PromptTurn::new(
                 PromptTurnKind::TOOL_RESULT,
-                r#"<tool_result name="files:read"><content>file contents</content></tool_result>"#.to_string(),
+                r#"<tool_result name="files:read">file contents</tool_result>"#.to_string(),
             ));
         }
         let mut request = send_request(history);

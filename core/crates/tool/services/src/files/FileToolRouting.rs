@@ -1,12 +1,13 @@
 //! Shared path preparation and device routing for tools that consume VFS files.
 use std::sync::Arc;
 
-use operit_vfs::VisualFileSystem::VisualFileSystem;
+use operit_vfs::{VfsPath, VisualFileSystem::VisualFileSystem};
 use super::RemoteFileGateway::{
     buildRemoteFileToolRequest, remoteReplyToToolResult, RemoteFileGateway,
+    FILE_ACCESS_HINTS, FILE_SOURCE_NODE, FILE_LOCAL_ONLY, FILE_PREFER_LOCAL,
 };
 use crate::runtime_support::{
-    coreNodeReferenceLabel, splitQualifiedVfsPath, QualifiedVfsResolution,
+    coreNodeReferenceLabel, QualifiedVfsResolution,
 };
 use crate::tools::ToolResultDataClasses::stringResultData;
 use crate::ConversationMarkupManager::ToolResult;
@@ -42,22 +43,12 @@ pub(crate) struct FileToolRouting {
 }
 
 impl FileToolRouting {
-    /// Retains the workspace owner when resolving an unqualified relative argument.
+    /// Retains the directory's node when resolving a relative argument.
     pub(crate) fn resolveAddress(&self, path: &str) -> Result<String, String> {
-        let path = path.trim();
-        if splitQualifiedVfsPath(path).is_some() {
-            return Ok(path.to_owned());
-        }
         let context = ToolExecutionManager::currentToolRuntimeContext();
         let directory = context.as_ref().map(|context| context.fileDirectory(self.runtimeStorageHost.clone()))
             .transpose()?.flatten();
-        if !path.starts_with('/') && path.as_bytes().get(1) != Some(&b':') {
-            if let Some((node, base)) = directory.as_deref().and_then(splitQualifiedVfsPath) {
-                let resolved = self.filesystem.resolveResourcePath(Some(base), path)?;
-                return Ok(operit_util::FileUtils::FileUtils::qualifyVfsPath(node, &resolved));
-            }
-        }
-        self.filesystem.resolveResourcePath(directory.as_deref(), path)
+        VfsPath::resolveAddress(directory.as_deref(), path)
     }
 
     /// Binds path preparation to the same storage and transport as the owning runtime.
@@ -75,11 +66,7 @@ impl FileToolRouting {
 
     /// Resolves one local argument against the owning invocation's file directory.
     pub(crate) fn resolveLocalPath(&self, path: &str) -> Result<String, String> {
-        let context = ToolExecutionManager::currentToolRuntimeContext();
-        let directory = context.as_ref()
-            .map(|context| context.fileDirectory(self.runtimeStorageHost.clone()))
-            .transpose()?.flatten();
-        self.filesystem.resolveResourcePath(directory.as_deref(), path)
+        self.filesystem.resolveResourcePath(None, &self.resolveAddress(path)?)
     }
 
     /// Resolves relative paths and qualified device references before any host access.
@@ -90,15 +77,42 @@ impl FileToolRouting {
         pathParameters: &[&str],
     ) -> Result<PreparedFileToolCall, String> {
         let mut call = tool.clone();
+        let source = parameterValue(tool, FILE_SOURCE_NODE);
+        let localOnly = parameterValue(tool, FILE_LOCAL_ONLY) == "true";
+        let preferLocal = parameterValue(tool, FILE_PREFER_LOCAL) == "true";
+        if localOnly || !source.is_empty() || preferLocal {
+            if !matches!(tool.name.as_str(), "read_file_binary" | "open_file") {
+                return Err("Local file access hints require a binary read or file open operation".into());
+            }
+            let mut address = self.resolveAddress(&parameterValue(tool, "path"))?;
+            if !source.is_empty() && VfsPath::splitNodePath(&address).is_none() {
+                address = VfsPath::nodePath(&source, &address);
+            }
+            let local = VfsPath::localPath(&address, None).map(str::to_owned).or_else(|| {
+                match self.gateway.routeState().ok()?.resolveQualifiedVfsPath(&address).ok()? {
+                    QualifiedVfsResolution::LocalPath(path) => Some(path.to_owned()),
+                    QualifiedVfsResolution::RemoteTarget { .. } => None,
+                }
+            });
+            let candidate = local.as_deref().or_else(|| preferLocal.then_some(address.as_str()));
+            let available = candidate.map(|path| self.filesystem.localFilePath(path, None)).transpose()?.flatten();
+            let path = match available {
+                Some(path) => path,
+                None if localOnly => return Err("File is not available on this device; open it to access another peer".into()),
+                None => address,
+            };
+            Self::rewritePathParameter(&mut call, "path", &path);
+        }
+        call.parameters.retain(|p| !FILE_ACCESS_HINTS.contains(&p.name.as_str()));
         let mut remoteTarget: Option<(String, String, String)> = None;
         let mut localPathSeen = false;
         for name in pathParameters {
-            let parameter = parameterValue(tool, name);
+            let parameter = parameterValue(&call, name);
             if parameter.trim().is_empty() {
                 continue;
             }
             let value = self.resolveAddress(&parameter)?;
-            if splitQualifiedVfsPath(&value).is_none() {
+            if VfsPath::splitNodePath(&value).is_none() {
                 if remoteTarget.is_some() {
                     return Err(CROSS_NODE_TRANSFER_MESSAGE.to_string());
                 }

@@ -220,7 +220,7 @@ impl ConversationService {
                     .map(|(node, path)| (unescape_xml_attribute(&node), unescape_xml_attribute(&path)))
                     .filter(|(node, path)| !node.trim().is_empty()
                         && ["/app/", "/operitapp/", "/mnt/", "/virtual/"].iter().any(|root| path.starts_with(root)))
-                    .map(|(node, path)| operit_util::FileUtils::FileUtils::qualifyVfsPath(&node, &path));
+                    .map(|(node, path)| operit_vfs::VfsPath::nodePath(&node, &path));
                 let mut rewritten = attributes.replace_all(opening, |capture: &regex::Captures<'_>| {
                     let path = unescape_xml_attribute(capture.get(2).or_else(|| capture.get(3)).unwrap().as_str());
                     if !["/app/", "/operitapp/", "/mnt/", "/virtual/"].iter().any(|root| path.starts_with(root)) {
@@ -851,9 +851,8 @@ impl ConversationService {
             let opening_end = block.raw.find('>').unwrap_or(block.raw.len());
             let opening_tag = &block.raw[..=opening_end];
             normalized.push_str(opening_tag);
-            normalized.push_str("<content>");
             normalized.push_str(&request_content);
-            normalized.push_str("</content></");
+            normalized.push_str("</");
             normalized.push_str(&block.tag_name);
             normalized.push('>');
             cursor = block.end;
@@ -1133,7 +1132,7 @@ mod summary_tests {
             diffContent: Some("+private_source".into()), aiDiffInstructions: String::new(),
         };
         for name in FILE_MUTATION_TOOL_NAMES {
-            let historical = format!("<tool_result name=\"{name}\" status=\"success\"><content>{}</content></tool_result>", data.toString());
+            let historical = format!("<tool_result name=\"{name}\" status=\"success\">{}</tool_result>", data.toString());
             let projected = service.normalize_tool_result_markup_for_model(&historical);
             assert!(projected.contains("Changes: +1 -0 lines"));
             assert!(!projected.contains("private_source"));
@@ -1143,7 +1142,7 @@ mod summary_tests {
             result: ToolResultData::FileApplyResultData(data.clone()),
         };
         let display = ConversationMarkupManager::formatToolResultForDisplay(&result, None);
-        let read = format!("<tool_result name=\"read_file\" status=\"success\"><content>{}</content></tool_result>", data.toString());
+        let read = format!("<tool_result name=\"read_file\" status=\"success\">{}</tool_result>", data.toString());
         let reasoning = "<think>retained reasoning</think>";
         let turns = vec![
             PromptTurn::new(PromptTurnKind::ASSISTANT, format!("{reasoning}{display}{read}")),

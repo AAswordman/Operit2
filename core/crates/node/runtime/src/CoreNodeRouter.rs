@@ -3630,6 +3630,23 @@ mod tests {
                 unreachable!()
             }
         }
+        struct FileReadinessClient(std::sync::atomic::AtomicBool);
+        #[async_trait(?Send)]
+        impl CoreLinkSharedClient for FileReadinessClient {
+            async fn call(&self, request: CoreCallRequest) -> CoreCallResponse {
+                let value = match request.methodName.as_str() {
+                    "syncClock" | "syncChatFileBoundary" => serde_json::json!({"ranges":{}, "errors":[]}),
+                    "syncPrepareChatFiles" if self.0.load(Ordering::SeqCst) => serde_json::json!(0),
+                    "syncPrepareChatFiles" => return CoreCallResponse::err(request.requestId,
+                        CoreLinkError::internal("target file write failed")),
+                    other => panic!("unexpected readiness method: {other}"),
+                };
+                CoreCallResponse::ok(request.requestId, operit_link::toCoreValue(value).unwrap())
+            }
+            async fn watchSnapshot(&self, _: CoreWatchRequest) -> Result<CoreEvent, CoreLinkError> { unreachable!() }
+            async fn watch(&self, _: CoreWatchRequest) -> Result<CoreEventStream, CoreLinkError> { unreachable!() }
+            async fn openPush(&self, _: CorePushRequest) -> Result<Box<dyn CoreLinkPushSession>, CoreLinkError> { unreachable!() }
+        }
         let mut router = testCoreNodeRouter("select-local", "select-peer", "select-chat");
         router.spaceStore.writeLocalDeviceProfile(
             "Local".into(), "test".into(), "core".into(), "1".into(), Some("test-core".into()),
@@ -3646,6 +3663,8 @@ mod tests {
         );
         Arc::make_mut(&mut owner.localCore).spaceRuntime = lifecycle.clone();
         let peer = installTestPeer(&router, "select-peer".into(), TestCoreNodeRouterEndpoint::new(owner)).unwrap();
+        let readiness = Arc::new(FileReadinessClient(std::sync::atomic::AtomicBool::new(false)));
+        router.installTestApplicationClient(readiness.clone());
         let service = RuntimeRemoteLinkService::newWithRouter((*router.localCore).clone(), router);
         let before = store.binding("select-chat").unwrap();
         let error = service.changeChatExecutionDevice("select-chat".into(), "select-local".into())
@@ -3653,12 +3672,17 @@ mod tests {
         assert!(error.contains("chat is executing"), "{error}");
         assert_eq!(store.binding("select-chat").unwrap(), before);
         lifecycle.busy.store(false, Ordering::SeqCst);
+        let error = service.changeChatExecutionDevice("select-chat".into(), "select-local".into())
+            .await.unwrap_err();
+        assert!(error.contains("target file write failed"), "{error}");
+        assert_eq!(store.binding("select-chat").unwrap(), before, "file failure must preserve execution ownership");
+        readiness.0.store(true, Ordering::SeqCst);
         let status = service.changeChatExecutionDevice("select-chat".into(), "select-local".into())
             .await.unwrap();
         assert_eq!(store.binding("select-chat").unwrap().nodeId, "select-local");
         assert_eq!(status.ownerNodeId, "select-local");
         assert!(status.ownerIsLocal);
-        assert_eq!(*lifecycle.calls.lock().unwrap(), vec!["beforeChangeRoute", "beforeChangeRoute"]);
+        assert_eq!(*lifecycle.calls.lock().unwrap(), vec!["beforeChangeRoute", "beforeChangeRoute", "beforeChangeRoute"]);
         peer.close();
     }
 

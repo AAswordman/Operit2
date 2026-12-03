@@ -3,6 +3,7 @@
 import 'dart:math' as math;
 
 import 'package:flutter/material.dart';
+import '../../../l10n/generated/app_localizations.dart';
 
 /// Uses an amber accent for connections rejected by protocol negotiation.
 Color deviceCompatibilityColor(ColorScheme scheme) =>
@@ -12,9 +13,7 @@ Color deviceCompatibilityColor(ColorScheme scheme) =>
 
 /// Labels an unavailable connection that requires compatible software.
 String deviceCompatibilityLabel(BuildContext context) =>
-    Localizations.localeOf(context).languageCode == 'zh'
-    ? '版本不兼容 · 连接不可用'
-    : 'Version incompatible · Connection unavailable';
+    AppLocalizations.of(context)!.deviceSpaceVersionIncompatible;
 
 /// Icon for a device platform reported by the device space.
 IconData devicePlatformIcon(String platform) {

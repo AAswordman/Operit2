@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import argparse
+import json
 import os
 import shutil
 import subprocess
@@ -43,11 +44,16 @@ def parse_args() -> argparse.Namespace:
 
 
 # Runs one command and returns its captured text.
-def command_output(command: list[str | Path], cwd: Path = REPO_ROOT) -> subprocess.CompletedProcess[str]:
+def command_output(
+    command: list[str | Path],
+    cwd: Path = REPO_ROOT,
+    env: dict[str, str] | None = None,
+) -> subprocess.CompletedProcess[str]:
     return subprocess.run(
         [str(part) for part in command],
         cwd=cwd,
         encoding="utf-8",
+        env=env,
         text=True,
         stdout=subprocess.PIPE,
         stderr=subprocess.PIPE,
@@ -148,6 +154,34 @@ def check_cli_rust_targets(target_platform: str, cli_arches: str) -> list[CheckR
     return results
 
 
+# Checks that Corepack resolves the pnpm version pinned by the plugin packages.
+def check_pnpm_pin() -> CheckResult:
+    package_json = REPO_ROOT / "plugins" / "packages" / "buildin" / "workflow" / "package.json"
+    try:
+        manifest = json.loads(package_json.read_text(encoding="utf-8"))
+    except OSError as error:
+        return missing("pnpm via corepack", f"cannot read {package_json}: {error}")
+    pinned = str(manifest.get("packageManager", ""))
+    if not pinned.startswith("pnpm@"):
+        return missing("pnpm via corepack", f"packageManager pin missing in {package_json}")
+    pinned_version = pinned.removeprefix("pnpm@")
+    environment = dict(os.environ, COREPACK_ENABLE_DOWNLOAD_PROMPT="0")
+    result = command_output(["corepack", "pnpm", "--version"], cwd=package_json.parent, env=environment)
+    if result.returncode != 0:
+        return missing("pnpm via corepack", f"corepack pnpm --version failed: {(result.stderr or result.stdout).strip()}")
+    resolved = result.stdout.strip()
+    if resolved != pinned_version:
+        return missing("pnpm via corepack", f"corepack resolves pnpm {resolved}, project pins {pinned_version}")
+    detail = f"corepack resolves pinned pnpm {resolved}"
+    path_pnpm = shutil.which("pnpm")
+    if path_pnpm is not None:
+        path_result = command_output([path_pnpm, "--version"])
+        path_version = (path_result.stdout or path_result.stderr).strip().splitlines()
+        if path_version and path_version[0] != pinned_version:
+            detail += f"; PATH pnpm {path_version[0]} differs and is routed through corepack by the plugin sync hook"
+    return ok("pnpm via corepack", detail)
+
+
 # Checks local common tools used by the selected build.
 def check_common_tools(products: str) -> list[CheckResult]:
     if products == "esp32":
@@ -167,6 +201,7 @@ def check_common_tools(products: str) -> list[CheckResult]:
         check_node24(),
         check_command("npm", ["--version"]),
         check_command("corepack", ["--version"]),
+        check_pnpm_pin(),
         check_file("Flutter FVM pin", FLUTTER_APP_DIR / ".fvmrc"),
         check_file("Flutter pubspec lock", FLUTTER_APP_DIR / "pubspec.lock"),
     ]

@@ -220,8 +220,8 @@ async fn workspace_file_actions_worker() {
             None, remote_storage, handler.runtimeSupport());
         let requests = Arc::new(Mutex::new(Vec::new()));
         proxy.bindDeviceToolRuntime(Arc::new(RemoteFiles { tools: remote_tools, requests: requests.clone() })).unwrap();
-        let (_, mount_path) = operit_util::FileUtils::FileUtils::splitQualifiedVfsPath(&mounted.path).unwrap();
-        let remote_address = operit_util::FileUtils::FileUtils::qualifyVfsPath("core-remote", mount_path);
+        let (_, mount_path) = operit_vfs::VfsPath::splitNodePath(&mounted.path).unwrap();
+        let remote_address = operit_vfs::VfsPath::nodePath("core-remote", mount_path);
         CoreLinkSharedClient::call(&proxy, CoreCallRequest::new("bind-remote", chat_target,
             "bindChatToWorkspace", toCoreValue(json!({"chatId": chat_id, "workspace": remote_address})).unwrap()))
             .await.result.unwrap();
@@ -293,8 +293,29 @@ async fn workspace_file_actions_worker() {
             assert!(core.attachments.iter().any(|entry| entry.content.contains("File content:\nremote content")));
         }
         assert!(requests.lock().unwrap().iter().any(|request| request.tool_name == "open_file"));
+        macro_rules! read_bytes {
+            ($path:expr, $directory:expr, $only:expr, $prefer:expr) => {
+                Box::pin(CoreLinkSharedClient::call(&proxy, CoreCallRequest::new("file-bytes", service, "readFileBytes",
+                    toCoreValue(json!({"path": $path, "directory": $directory, "sourceNode": "core-remote",
+                        "localOnly": $only, "preferLocal": $prefer})).unwrap()))).await.result
+            };
+        }
+        let received = "/operitapp/workspaces/project/report.txt";
+        let received_remote = operit_vfs::VfsPath::nodePath("core-remote", received);
+        let bytes: operit_link::CoreBuffer = fromCoreValue(read_bytes!("report.txt", "/operitapp/workspaces/project", true, true).unwrap()).unwrap();
+        assert_eq!(bytes.0.as_ref(), b"original");
+        let bytes: operit_link::CoreBuffer = fromCoreValue(read_bytes!(format!("{remote_address}/report.txt"), None::<String>, false, true).unwrap()).unwrap();
+        assert_eq!(bytes.0.as_ref(), b"remote content");
+        assert!(read_bytes!(format!("{remote_address}/report.txt"), None::<String>, true, true).is_err());
+        // Access hints must stop at the selecting peer, including on remote reads.
+        assert!(requests.lock().unwrap().last().unwrap().parameters.keys().all(|key|
+            !operit_tools::files::RemoteFileGateway::FILE_ACCESS_HINTS.contains(&key.as_str())));
         let calls_before = requests.lock().unwrap().len();
         routes.0.lock().unwrap().nodes.iter_mut().find(|node| node.nodeId == "core-remote").unwrap().reachable = false;
+        let bytes: operit_link::CoreBuffer = fromCoreValue(read_bytes!(&received_remote, None::<String>, true, true).unwrap()).unwrap();
+        assert_eq!(bytes.0.as_ref(), b"original");
+        assert!(read_bytes!(&received_remote, None::<String>, true, false).is_err());
+        assert!(read_bytes!(&received_remote, None::<String>, false, false).is_err());
         let error = CoreLinkSharedClient::call(&proxy, CoreCallRequest::new("offline", service, "readWorkspaceTextFile",
             toCoreValue(json!({"chatId": chat_id, "relativePath": remote_path("report.txt")})).unwrap()))
             .await.result.unwrap_err();

@@ -190,7 +190,7 @@ impl ModelConfigConnectionTester {
                         (
                             "tool_result".to_string(),
                             format!(
-                                "<{toolResultTagName} name=\"echo\" status=\"success\"><content>pong</content></{toolResultTagName}>"
+                                "<{toolResultTagName} name=\"echo\" status=\"success\">pong</{toolResultTagName}>"
                             ),
                         ),
                     ];

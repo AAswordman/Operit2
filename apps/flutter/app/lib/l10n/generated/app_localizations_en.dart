@@ -5573,6 +5573,224 @@ class AppLocalizationsEn extends AppLocalizations {
       'You can keep using the app while syncing continues.';
 
   @override
+  String get chatFileDownloadTitle => 'Download chat files';
+
+  @override
+  String get chatFileDownloadSubtitle => 'Choose what to keep on this device';
+
+  @override
+  String get chatFileDownloadConfirm => 'Download and sync';
+
+  @override
+  String get chatFileDownloadLater => 'Not now';
+
+  @override
+  String get chatFileDownloadEstimate => 'Estimated download';
+
+  @override
+  String chatFileDownloadCount(int count) {
+    return '$count files · Attachments and synced outputs';
+  }
+
+  @override
+  String get chatFileDownloadAutoTitle => 'Future changes sync automatically';
+
+  @override
+  String get chatFileDownloadAutoBody =>
+      'Chats sharing a workspace use one local copy.';
+
+  @override
+  String get chatFileDownloadMountTitle =>
+      'Mounted projects stay on their source device';
+
+  @override
+  String get chatFileDownloadMountBody =>
+      'External project folders, dependencies and build outputs are not copied with the chat.';
+
+  @override
+  String get chatFileDownloadEstimateHint =>
+      'Based on the file metadata received so far; actual size may change. You can read the chat now and reopen it to download later.';
+
+  @override
+  String get workspaceUnboundProjectHint =>
+      'Create documents, images and small scripts right away. For project development, create or select a workspace, then mount a local project folder.';
+
+  @override
+  String get workspaceMountStorageHint =>
+      'Synced storage is for documents, images and small scripts. Keep projects, dependencies and build outputs in external mounts on their source device.';
+
+  @override
+  String peerProtocolVersion(int version) {
+    return 'Protocol v$version';
+  }
+
+  @override
+  String get deviceSpaceVersionIncompatible =>
+      'Version incompatible · Connection unavailable';
+
+  @override
+  String get peerUnreachable =>
+      'Cannot reach the other device. Check that it is online, its address is correct, and the network and relay are available.';
+
+  @override
+  String get peerDisconnected =>
+      'The connection to the other device was interrupted. Reconnect and try again.';
+
+  @override
+  String get peerAuthorizationRequired =>
+      'Connection authorization is missing. Complete pairing and confirm both devices belong to the same space.';
+
+  @override
+  String get peerAccessRevoked =>
+      'Connection access was revoked or disabled by space policy. Ask a space administrator to restore access.';
+
+  @override
+  String get peerPermissionDenied =>
+      'Your identity does not have permission for this operation. Ask a space administrator to check the device identity and required permissions.';
+
+  @override
+  String get peerPairingChanged =>
+      'Pairing changed while connecting. Refresh the device list and pair again.';
+
+  @override
+  String get peerAlreadyPaired =>
+      'This device is already paired. Connect from the device list.';
+
+  @override
+  String get peerPairingExpired =>
+      'This pairing expired or was cancelled. Start pairing again and use the new confirmation code.';
+
+  @override
+  String get peerPairingCodeInvalid =>
+      'Enter the current six-digit confirmation code shown on the other device.';
+
+  @override
+  String get peerPairingRateLimited =>
+      'Too many pairing attempts. Wait, then start pairing again with a new confirmation code.';
+
+  @override
+  String get peerPairingVerificationFailed =>
+      'Pairing verification failed. Check the current confirmation code on the other device, or start pairing again.';
+
+  @override
+  String get peerInvalidConnectionCode =>
+      'The connection code is invalid or incomplete. Obtain a new complete code from the other device.';
+
+  @override
+  String get peerConnectionCodeVersion =>
+      'This connection code uses an incompatible format. Update the devices and generate a new code.';
+
+  @override
+  String get peerConnectionCodeSelf =>
+      'This connection code belongs to this device. Use a code from another device.';
+
+  @override
+  String get peerReceiverUnavailable =>
+      'No receiving address is available. Enable incoming connections on the other device or check the configured relay.';
+
+  @override
+  String get peerRelayUnavailable =>
+      'The relay is unavailable. Check its address, service status and access credentials.';
+
+  @override
+  String get peerSecurityFailed =>
+      'Secure connection verification failed. Check the device address and pairing state, and pair again if needed.';
+
+  @override
+  String get peerServiceUnavailable =>
+      'The device connection service is not ready or has closed. Reopen the app and try again.';
+
+  @override
+  String get peerStreamLimit =>
+      'Too many tasks are using this connection. Wait for some to finish, then retry.';
+
+  @override
+  String get peerMessageLimit =>
+      'Sync data exceeds the other device’s message size limit. Check both devices use compatible versions and retry.';
+
+  @override
+  String get peerInvalidSyncData =>
+      'Received sync data does not match the current protocol. Update both devices; if it persists, provide logs for diagnosis.';
+
+  @override
+  String get peerSyncRepairFailed =>
+      'Sync validation or repair failed. Keep the original files and check device storage and sync logs.';
+
+  @override
+  String get peerSnapshotChanged =>
+      'The data inventory changed during sync. Retry to obtain the latest inventory.';
+
+  @override
+  String get peerSyncMigrationRequired =>
+      'The other device’s sync data format needs upgrading. Update and reopen its app, then retry.';
+
+  @override
+  String get peerSpaceChanged =>
+      'The device’s space or entry point changed. Refresh the device list and reconnect to the correct space.';
+
+  @override
+  String get peerRouteUnavailable =>
+      'No device route is available. Check the target device and relay are online, then retry.';
+
+  @override
+  String get peerInvalidTarget =>
+      'The target device identifier is missing or invalid. Refresh the device list and select the device again.';
+
+  @override
+  String get peerTargetIsLocal =>
+      'The selected target is this device. Select another device to connect.';
+
+  @override
+  String get peerOperationFailed =>
+      'The connection or sync operation stopped unexpectedly. Try again; if the problem persists, provide the logs for diagnosis.';
+
+  @override
+  String get peerProtocolUnavailable => 'Not provided';
+
+  @override
+  String peerErrorUnknown(String code) {
+    return 'The device connection operation failed ($code). Retry; if it persists, provide logs for diagnosis.';
+  }
+
+  @override
+  String peerProtocolEndpointVersions(
+    String firstDevice,
+    String firstVersion,
+    String secondDevice,
+    String secondVersion,
+  ) {
+    return '$firstDevice: $firstVersion · $secondDevice: $secondVersion';
+  }
+
+  @override
+  String get peerPairingProtocolIncompatible =>
+      'The pairing protocols are incompatible. Update both apps and pair again.';
+
+  @override
+  String get peerProtocolMismatch =>
+      'The devices use different sync protocol versions. Update them to compatible versions before syncing or switching Core.';
+
+  @override
+  String get peerProtocolIdentityMissing =>
+      'The other device did not provide a sync protocol identity. Check its version and reconnect.';
+
+  @override
+  String peerProtocolVersions(String localVersion, String remoteVersion) {
+    return 'Local protocol: $localVersion · Remote protocol: $remoteVersion';
+  }
+
+  @override
+  String get deviceSpaceLinkHealthy => 'The connection is working normally.';
+
+  @override
+  String get deviceSpaceLinkOffline =>
+      'A device or its direct connection is offline.';
+
+  @override
+  String get deviceSpaceLinkAnnounced =>
+      'Reported by the owning device; this device cannot observe the connection directly.';
+
+  @override
   String get runtimeActivityTitle => 'Background tasks';
 
   @override

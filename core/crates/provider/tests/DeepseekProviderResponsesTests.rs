@@ -43,7 +43,7 @@ fn tool_continuation_request(reasoning_metadata: &str) -> SendMessageRequest {
             PromptTurn::new(PromptTurnKind::ASSISTANT, assistant_content),
             PromptTurn::new(
                 PromptTurnKind::TOOL_RESULT,
-                "<tool_result name=\"list_files\"><content>workspace result</content></tool_result>",
+                "<tool_result name=\"list_files\">workspace result</tool_result>",
             ),
             PromptTurn::new(PromptTurnKind::USER, "Continue."),
         ],

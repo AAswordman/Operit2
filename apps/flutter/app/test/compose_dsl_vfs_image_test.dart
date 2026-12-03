@@ -108,13 +108,8 @@ void main() {
 
       await render();
       expect(tester.widget<RawImage>(find.byType(RawImage)).image, isNotNull);
-      expect(bridge.calls.single.methodName, 'executeTool');
-      expect((bridge.calls.single.args as Map)['tool'], {
-        'name': 'read_file_binary',
-        'parameters': [
-          {'name': 'path', 'value': path},
-        ],
-      });
+      expect(bridge.calls.single.methodName, 'readFileBytes');
+      expect((bridge.calls.single.args as Map)['path'], path);
       await render();
       expect(bridge.calls, hasLength(1));
       expect(tester.takeException(), isNull);
@@ -139,7 +134,7 @@ void main() {
     );
     await tester.pumpAndSettle();
     expect(find.byIcon(Icons.broken_image_outlined), findsOneWidget);
-    expect(bridge.calls.single.methodName, 'executeTool');
+    expect(bridge.calls.single.methodName, 'readFileBytes');
     expect(tester.takeException(), isNull);
   });
 
@@ -160,13 +155,8 @@ void main() {
       );
       expect(bytes, orderedEquals(png));
       final request = bridge.calls.single;
-      expect(request.methodName, 'executeTool');
-      expect((request.args as Map)['tool'], {
-        'name': 'read_file_binary',
-        'parameters': [
-          {'name': 'path', 'value': path},
-        ],
-      });
+      expect(request.methodName, 'readFileBytes');
+      expect((request.args as Map)['path'], path);
     },
   );
   test(
@@ -586,12 +576,12 @@ class _VfsFileBridge extends OperitRuntimeBridge {
   @override
   Future<Uint8List> callBytes(CoreCallRequest request) async {
     calls.add(request);
-    return encodeCoreLink({'Ok': {
-        'toolName': 'read_file_binary',
-        'success': success,
-        'result': result,
-        'error': error,
-      }});
+    if (!success) throw StateError(error ?? 'File read failed');
+    final content = result['contentBase64'];
+    if (content is! String) {
+      throw StateError('Core did not return binary file content');
+    }
+    return encodeCoreLink({'Ok': base64Decode(content)});
   }
 
   @override
@@ -601,6 +591,8 @@ class _VfsFileBridge extends OperitRuntimeBridge {
   Future<CoreEvent> watchSnapshot(CoreWatchRequest request) =>
       throw UnimplementedError();
   @override
-  Stream<CoreEvent> watchStream(CoreWatchRequest request) =>
-      throw UnimplementedError();
+  Stream<CoreEvent> watchStream(CoreWatchRequest request) {
+    expect(request.propertyName, 'materializedFilesRevisionFlow');
+    return const Stream.empty();
+  }
 }

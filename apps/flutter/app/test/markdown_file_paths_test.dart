@@ -10,68 +10,16 @@ import 'package:operit2/core/proxy/generated/CoreProxyClients.g.dart';
 import 'package:operit2/ui/common/markdown/MarkdownFileScope.dart';
 import 'package:operit2/ui/common/markdown/MarkdownImagePreview.dart';
 import 'package:operit2/ui/common/markdown/MarkdownRemoteImage.dart';
-import 'package:operit2/ui/features/packages/screens/ComposeDslImageSource.dart';
+import 'package:operit2/core/logging/ClientLogger.dart';
 
 void main() {
-  test('historical relative references keep their saved directory', () {
-    const old = '/operitapp/outputs/2026-11-04_00-00-00-000';
-    expect(
-      resolveMarkdownFilePath('images/chart.png', old),
-      '$old/images/chart.png',
-    );
-    expect(
-      resolveMarkdownFilePath('../other/report.md', old),
-      '/operitapp/outputs/other/report.md',
-    );
-    expect(resolveMarkdownFilePath('./中文%20图.png', old), '$old/中文 图.png');
-    expect(
-      resolveMarkdownFilePath('../../../../escape', old),
-      '../../../../escape',
-    );
-    for (final base in [
-      '12345678-abcd:/operitapp/outputs/family',
-      '12345678-abcd://operitapp/outputs/family',
-    ]) {
-      expect(
-        resolveMarkdownFilePath('../shared/中文%20图.png', base),
-        '12345678-abcd:/operitapp/outputs/shared/中文 图.png',
-      );
-      expect(
-        resolveMarkdownFilePath('../../../../escape', base),
-        '../../../../escape',
-      );
-    }
-  });
-  test(
-    'absolute, qualified, network and embedded sources retain their meaning',
-    () {
-      for (final value in [
-        '/virtual/linux/tmp/file',
-        'core-node:/operitapp/outputs/x/a.png',
-        '12345678-abcd://operitapp/outputs/x/a.png',
-        'https://example.com/a.png',
-        'data:image/png;base64,AA==',
-        '#section',
-      ]) {
-        expect(
-          resolveMarkdownFilePath(value, '/operitapp/workspaces/a'),
-          value,
-        );
-      }
-      expect(
-        composeDslVfsImagePath('core-node:/operitapp/outputs/x/a.png'),
-        'core-node:/operitapp/outputs/x/a.png',
-      );
-      expect(composeDslVfsImagePath('https://example.com/a.png'), isNull);
-    },
-  );
-
+  setUpAll(ClientLogger.initialize);
   for (final (source, expected) in [
-    ('chart.png', '/operitapp/outputs/family/chart.png'),
-    ('./chart.png', '/operitapp/outputs/family/chart.png'),
-    ('images/chart.png', '/operitapp/outputs/family/images/chart.png'),
-    ('../shared/chart.png', '/operitapp/outputs/shared/chart.png'),
-    ('./中文%20图.png', '/operitapp/outputs/family/中文 图.png'),
+    ('chart.png', 'chart.png'),
+    ('./chart.png', 'chart.png'),
+    ('images/chart.png', 'images/chart.png'),
+    ('../shared/chart.png', '../shared/chart.png'),
+    ('./中文%20图.png', '中文 图.png'),
     ('https://example.com/chart.png', 'https://example.com/chart.png'),
   ]) {
     testWidgets(
@@ -110,7 +58,7 @@ void main() {
   }
 
   testWidgets(
-    'relative output images use their source only after a missing local copy',
+    'automatic output images ask Core for local content without remote fallback',
     (tester) async {
       final bridge = _ScopedImageBridge(missingLocal: true);
       await tester.pumpWidget(
@@ -125,12 +73,9 @@ void main() {
           ),
         ),
       );
-      await _settleImages(tester);
-      expect(bridge.sources, [
-        '/operitapp/outputs/family/images/chart.png',
-        'origin:/operitapp/outputs/family/images/chart.png',
-      ]);
-      expect(find.byIcon(Icons.broken_image_outlined), findsNothing);
+      await tester.pumpAndSettle();
+      expect(bridge.sources, ['images/chart.png']);
+      expect(find.byIcon(Icons.broken_image_outlined), findsOneWidget);
       expect(tester.takeException(), isNull);
     },
   );
@@ -155,30 +100,23 @@ class _ScopedImageBridge extends OperitRuntimeBridge {
 
   @override
   Future<Uint8List> callBytes(CoreCallRequest request) async {
-    expect(request.methodName, 'executeTool');
-    final tool = (request.args as Map)['tool'] as Map;
-    expect(tool['name'], 'read_file_binary');
-    final path =
-        ((tool['parameters'] as List).single as Map)['value'] as String;
+    expect(request.methodName, 'readFileBytes');
+    final args = request.args as Map;
+    final path = args['path'] as String;
+    expect(args['directory'], '/operitapp/outputs/family');
+    expect(args['sourceNode'], 'origin');
+    expect(args['preferLocal'], isTrue);
+    expect(args['localOnly'], isTrue);
     sources.add(path);
-    if (missingLocal && path.startsWith('/')) {
+    if (missingLocal) {
       throw StateError('not synchronized');
     }
-    return encodeCoreLink({'Ok': {
-        'toolName': 'read_file_binary',
-        'success': true,
-        'error': null,
-        'result': {
-          '__type': 'BinaryFileContentData',
-          'path': path,
-          'contentBase64': base64Encode(bytes),
-          'size': bytes.length,
-        },
-      }});
+    return encodeCoreLink({'Ok': bytes});
   }
 
   @override
   Stream<CoreEvent> watchStream(CoreWatchRequest request) async* {
+    if (request.propertyName == 'materializedFilesRevisionFlow') return;
     expect(request.propertyName, 'imageBytes');
     sources.add((request.args as Map)['url'] as String);
     yield CoreEvent.raw(

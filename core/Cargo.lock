@@ -3203,6 +3203,7 @@ dependencies = [
  "operit-host-native-storage",
  "operit-model",
  "operit-util",
+ "operit-vfs",
  "regex",
  "rusqlite",
  "serde",

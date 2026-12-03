@@ -39,6 +39,9 @@ pub struct SpaceSyncProgress {
     pub fileSize: i64,
     pub retryAt: Option<i64>,
     pub error: Option<String>,
+    /// Structured details from the failing Link call; never infer versions from prose.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub errorDetails: Option<serde_json::Value>,
 }
 
 /// A synchronization reported by a different device in the same Space.
@@ -153,6 +156,10 @@ impl SyncProgressTracker {
             if let Some(session) = sessions.iter_mut().rev().find(|s|s.progress.peerNodeId == peer && s.progress.spaceId == progress.spaceId) {
                 let started = session.progress.startedAt;
                 session.progress = progress.clone();
+                if matches!(progress.error.as_deref(), Some(crate::PeerProtocol::PeerProtocol::MISMATCH | crate::PeerProtocol::PeerProtocol::UPGRADE_REQUIRED)) {
+                    session.progress.errorDetails = Some(crate::PeerProtocol::PeerProtocol::receivedProtocolDetails(
+                        progress.errorDetails.clone().unwrap_or(serde_json::Value::Null)));
+                }
                 session.progress.peerNodeId = peer.into();
                 session.progress.startedAt = started;
                 session.progress.updatedAt = currentTimeMillis();
@@ -180,6 +187,7 @@ impl SyncProgressTracker {
                 item.updatedAt = now;
                 item.retryAt = None;
                 item.error = None;
+                item.errorDetails = None;
                 return;
             }
             sessions.push(SyncProgressSession {
@@ -203,6 +211,7 @@ impl SyncProgressTracker {
                     fileSize: 0,
                     retryAt: None,
                     error: None,
+                    errorDetails: None,
                 },
             });
         });
@@ -274,6 +283,7 @@ impl SyncProgressTracker {
             session.progress.pendingRecords = session.pendingBySide.values().flatten().collect::<BTreeSet<_>>().len() as u64;
             let errors = session.errorsBySide.values().flatten().cloned().collect::<Vec<_>>();
             session.progress.error = (!errors.is_empty()).then(|| errors.join("\n"));
+            session.progress.errorDetails = None;
             session.visible |= session.progress.error.is_some();
             session.progress.updatedAt = currentTimeMillis();
         });
@@ -345,6 +355,7 @@ impl SyncProgressTracker {
         pending: bool,
         retryAt: Option<i64>,
         error: Option<String>,
+        errorDetails: Option<serde_json::Value>,
     ) {
         self.changePeer(peer, |item| {
             item.status = if pending || error.is_some() || item.pendingRecords > 0 {
@@ -353,9 +364,13 @@ impl SyncProgressTracker {
                 SpaceSyncStatus::Completed
             };
             item.retryAt = retryAt;
-            if error.is_some() { item.error = error.clone(); }
+            if error.is_some() {
+                item.error = error.clone();
+                item.errorDetails = errorDetails.clone();
+            }
             if item.status == SpaceSyncStatus::Completed {
                 item.error = None;
+                item.errorDetails = None;
                 item.totalRecords = Some(item.completedRecords);
             }
             item.updatedAt = currentTimeMillis();
@@ -410,7 +425,7 @@ mod tests {
         progress.confirmRecords("peer", &ids);
         let item = progress.flow().value().remove(0);
         assert_eq!((item.completedRecords, item.totalRecords, item.pendingRecords), (511, Some(10_000), 1));
-        progress.finish("peer", true, None, None);
+        progress.finish("peer", true, None, None, None);
         let item = progress.flow().value().remove(0);
         assert_eq!(item.status, SpaceSyncStatus::Waiting);
         assert_eq!(item.error.as_deref(), Some("Invalid or duplicate remote key"));
@@ -433,7 +448,7 @@ mod tests {
         progress.backlog("peer", None, 0);
         progress.report("peer", "local", BTreeSet::new(), 0, vec!["storage unavailable".into()]);
         assert_eq!(progress.flow().value()[0].totalRecords, None);
-        progress.finish("peer", true, None, None);
+        progress.finish("peer", true, None, None, None);
         assert_eq!(progress.flow().value()[0].status, SpaceSyncStatus::Waiting);
     }
 
@@ -449,7 +464,7 @@ mod tests {
         for _ in 0..20 {
             progress.begin("peer", "space");
             progress.records("peer", 1);
-            progress.finish("peer", false, None, None);
+            progress.finish("peer", false, None, None, None);
         }
         assert!(flow.value().is_empty());
         assert_eq!(events.load(std::sync::atomic::Ordering::Relaxed), 1);
@@ -472,7 +487,7 @@ mod tests {
         progress.records("peer", 2);
         progress.beginFile("peer", 6);
         progress.fileOffset("peer", 6, true);
-        progress.finish("peer", false, None, None);
+        progress.finish("peer", false, None, None, None);
         assert!(flow.value().is_empty());
         assert_eq!(events.load(std::sync::atomic::Ordering::Relaxed), 1);
     }
@@ -486,7 +501,7 @@ mod tests {
         progress.update(|sessions| sessions[0].progress.startedAt -= LARGE_SYNC_DELAY_MS + 1);
         progress.reveal("peer");
         assert_eq!(progress.flow().value().len(), 1);
-        progress.finish("peer", false, None, None);
+        progress.finish("peer", false, None, None, None);
         assert_eq!(progress.flow().value()[0].status, SpaceSyncStatus::Completed);
     }
 
@@ -529,17 +544,17 @@ mod tests {
         progress.records("peer", 512);
         progress.reveal("peer");
         let started = progress.flow().value()[0].startedAt;
-        progress.finish("peer", true, None, None);
+        progress.finish("peer", true, None, None, None);
         assert_eq!(progress.flow().value()[0].status, SpaceSyncStatus::Waiting);
         progress.begin("peer", "space");
         progress.records("peer", 10);
-        progress.finish("peer", false, Some(100), Some("offline".into()));
+        progress.finish("peer", false, Some(100), Some("offline".into()), None);
         progress.begin("peer", "space");
         let item = progress.flow().value().remove(0);
         assert_eq!(item.startedAt, started);
         assert_eq!(item.exchangedRecords, 522);
         assert_eq!(item.error, None);
-        progress.finish("peer", false, None, None);
+        progress.finish("peer", false, None, None, None);
         assert_eq!(
             progress.flow().value()[0].status,
             SpaceSyncStatus::Completed
@@ -577,6 +592,21 @@ mod tests {
     }
 
     #[test]
+    fn mirrored_protocol_failures_use_the_receiving_devices_perspective() {
+        let progress = SyncProgressTracker::default();
+        progress.begin("peer", "space");
+        progress.records("peer", 256);
+        progress.reveal("peer");
+        let mut remote = progress.flow().value().remove(0);
+        remote.error = Some(crate::PeerProtocol::PeerProtocol::MISMATCH.into());
+        remote.errorDetails = Some(serde_json::json!({"localProtocol": 36, "remoteProtocol": 35}));
+        progress.mirror("peer", &remote);
+        let details = progress.flow().value().remove(0).errorDetails.unwrap();
+        assert_eq!(details["localProtocol"], crate::PeerProtocol::VERSION);
+        assert_eq!(details["remoteProtocol"], 36);
+    }
+
+    #[test]
     fn progress_cannot_escape_its_space_or_membership() {
         let progress = SyncProgressTracker::default();
         progress.begin("old-peer", "old-space");
@@ -592,7 +622,7 @@ mod tests {
         mirrored.begin("coordinator", "space");
         mirrored.mirror("coordinator", &remote);
         assert_eq!(mirrored.flow().value()[0].peerNodeId, "coordinator");
-        mirrored.finish("coordinator", false, None, None);
+        mirrored.finish("coordinator", false, None, None, None);
         mirrored.begin("coordinator", "space");
         assert!(mirrored.peer("coordinator").is_none());
         remote.status = SpaceSyncStatus::Waiting;

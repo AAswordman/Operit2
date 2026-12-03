@@ -944,6 +944,7 @@ SpaceSyncProgress _syncProgress(
   fileSize: error == null ? 0 : 40 * 1024 * 1024,
   retryAt: retry ? DateTime(2026, 12, 2, 21, 24).millisecondsSinceEpoch : null,
   error: error,
+  errorDetails: null,
 );
 
 /// Mounts the production menu and palette in a minimal native Flutter frame.

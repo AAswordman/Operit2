@@ -125,7 +125,7 @@ impl PathMapper {
     /// Returns the VFS root containing all runtime workspaces.
     #[allow(non_snake_case)]
     pub fn workspaceCollectionPath() -> &'static str {
-        "/operitapp/workspaces"
+        operit_host_contract::RuntimeStorageLayout::VFS_WORKSPACE_ROOT
     }
 
     /// Builds a VFS path for a workspace id under the workspace collection root.
@@ -150,7 +150,7 @@ impl PathMapper {
     pub fn runtimeDataPath(storagePath: &str) -> Result<String, String> {
         let relative = storagePath.strip_prefix(RUNTIME_ROOT_PATH_PREFIX)
             .ok_or("Runtime storage paths must belong to runtime/")?;
-        Self::joinVfsPath("/operitapp/data", relative)
+        Self::joinVfsPath(operit_host_contract::RuntimeStorageLayout::VFS_RUNTIME_ROOT, relative)
     }
 
     /// Converts legacy shared-storage aliases into identity-owned plugin storage paths.

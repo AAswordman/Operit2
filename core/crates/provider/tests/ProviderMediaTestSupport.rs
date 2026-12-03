@@ -72,7 +72,7 @@ pub(crate) fn tool_image_request(image: &TestImage) -> SendMessageRequest {
         PromptTurn::new(
             PromptTurnKind::TOOL_RESULT,
             format!(
-                "<tool_result name=\"read_file\"><content>tool text{}</content></tool_result>",
+                "<tool_result name=\"read_file\">tool text{}</tool_result>",
                 image.link()
             ),
         ),

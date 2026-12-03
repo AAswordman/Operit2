@@ -141,6 +141,19 @@ impl SyncReceipt {
         }
         Ok(())
     }
+    /// Requires every exact interval; a later sequence never hides a gap.
+    pub fn includes(&self, required: &Self) -> bool {
+        required.ranges.iter().all(|(origin, ranges)| ranges.iter().all(|[start, end]| {
+            let mut cursor = *start;
+            for [first, last] in self.ranges.get(origin).into_iter().flatten() {
+                if *last < cursor { continue; }
+                if *first > cursor { return false; }
+                if *last >= *end { return true; }
+                cursor = last.saturating_add(1);
+            }
+            false
+        }))
+    }
     /// Adds one committed operation without acknowledging any missing predecessor.
     pub fn observe(&mut self, origin: &str, sequence: i64) {
         self.observeRange(origin, sequence, sequence);
@@ -937,7 +950,9 @@ impl SyncOperationStore {
         crate::Transaction::digest(&(clock, sql.err(),
             crate::NetworkControlStore::NetworkControlStore::new(self.storageHost.clone())
                 .and_then(|store|store.projectionEntryCount()).map_err(SyncOperationStoreError::Message)?,
-            crate::DevicePreferencesStore::devicePreferencesMutationRevision()))
+            crate::DevicePreferencesStore::devicePreferencesMutationRevision(),
+            crate::WorkspaceFileSyncStore::WorkspaceFileSyncStore::new(self.storageHost.clone(), self.rootPath.clone())
+                .subscribedRoots().map_err(SyncOperationStoreError::Message)?))
             .map_err(SyncOperationStoreError::Message)
     }
 
@@ -2077,5 +2092,19 @@ impl SyncOperationStore {
             full = page.len() == query.limit;
         }
         Ok(page)
+    }
+}
+
+#[cfg(test)]
+mod route_file_boundary_tests {
+    use super::SyncReceipt;
+
+    #[test]
+    fn a_later_receipt_does_not_hide_missing_file_metadata() {
+        let required: SyncReceipt = serde_json::from_value(serde_json::json!({"ranges":{"source":[[1,8]]}})).unwrap();
+        for (ranges, ready) in [(vec![[1,3],[5,9]],false), (vec![[1,3],[4,9]],true), (vec![[1,9]],true), (vec![[2,9]],false)] {
+            let actual: SyncReceipt = serde_json::from_value(serde_json::json!({"ranges":{"source":ranges}})).unwrap();
+            assert_eq!(actual.includes(&required), ready);
+        }
     }
 }

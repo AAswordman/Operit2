@@ -91,7 +91,7 @@ fn watchCloseUsesTheOwningSchedulerWithoutAmbientTokio() {
     let channel = channel(scheduler.clone());
     let (_sender, receiver) = mpsc::unbounded_channel();
     let stream =
-        CoreEventStream::new(receiver).withOnClose(channel.watchCloseCallback("watch-1".into()));
+        CoreEventStream::<operit_link::CoreEvent>::new(receiver).withOnClose(channel.watchCloseCallback("watch-1".into()));
     drop(stream);
     let names = scheduler
         .tasks
@@ -123,7 +123,7 @@ fn failedWatchCloseSchedulingIsReportedWithoutFallback() {
     scheduler.reject.store(true, Ordering::Relaxed);
     let (_sender, receiver) = mpsc::unbounded_channel();
     let stream =
-        CoreEventStream::new(receiver).withOnClose(channel.watchCloseCallback("watch-1".into()));
+        CoreEventStream::<operit_link::CoreEvent>::new(receiver).withOnClose(channel.watchCloseCallback("watch-1".into()));
     drop(stream);
     assert!(channel.isFailed());
     assert!(matches!(response.try_recv(), Ok(Err(error)) if error.message.contains("scheduler unavailable")));

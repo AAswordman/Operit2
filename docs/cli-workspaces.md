@@ -115,3 +115,12 @@ commands for app-owned directories, addressed by storage directory name.
 Retired commands and invalid arguments return an error rather than a successful
 usage response. No directory-existence heuristic changes a native input into
 a virtual input or a virtual input into a native one.
+
+## Download chat files on this device
+
+Remote workspace and output files exchange metadata before their bodies are downloaded.
+Use `operit2 cli chat files <chat-id>` to preview the estimated download size, then
+`operit2 cli chat files <chat-id> --download` to enable automatic file updates on
+this device. Chats sharing a managed directory share its local copy. External
+mounts address a specific device and are outside file replication. Received file
+bodies belong to the receiving peer and remain usable while the source is offline.
