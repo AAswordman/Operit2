@@ -186,6 +186,12 @@ const COMMAND_SPECS: &[TuiCommandSpec] = &[
         options: &[],
     },
     TuiCommandSpec {
+        name: "?",
+        description_key: TuiTextKey::CommandHelpDescription,
+        args: &[],
+        options: &[],
+    },
+    TuiCommandSpec {
         name: "diff",
         description_key: TuiTextKey::CommandDiffDescription,
         args: &[TuiCommandArgSpec {
@@ -1513,6 +1519,14 @@ mod tests {
             builtin_names("/ne"),
             vec!["new".to_string(), "network".to_string()]
         );
+    }
+
+    #[test]
+    fn question_mark_help_alias_suggests_and_matches() {
+        assert_eq!(builtin_names("/?"), vec!["?".to_string()]);
+        // The literal command stays out of unrelated prefixes; typing `?`
+        // outside a command context is plain text and never a suggestion.
+        assert_eq!(builtin_names("/hel"), vec!["help".to_string()]);
     }
 
     #[test]
