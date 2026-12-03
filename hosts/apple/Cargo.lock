@@ -1529,7 +1529,6 @@ dependencies = [
  "operit-host-native-scheduler",
  "operit-host-native-storage",
  "operit-host-native-terminal",
- "uuid",
 ]
 
 [[package]]
