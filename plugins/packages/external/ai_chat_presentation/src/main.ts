@@ -1,11 +1,11 @@
 import screen from "./settings.ui.js";
-import { cancelChat, composePrompt, defaultRule, inputHook as routeInput, openOriginal, publish, removeRule, saveRule, snapshot } from "./service";
+import { cancelChat, composePrompt, defaultRule, inputHook as routeInput, openOriginal, publish, reconnectChat, removeRule, saveRule, snapshot } from "./service";
 import type { Rule } from "./model";
 
 const TOGGLE_ID = "ai_chat_presentation.enabled";
 const WAIFU_PACKAGE = "com.operit.waifu";
 const migrations = new Map<string, Promise<Rule>>();
-RuntimeContext.register({ cancelChat, openOriginal, removeRule, saveRule, snapshot });
+RuntimeContext.register({ cancelChat, openOriginal, reconnectChat, removeRule, saveRule, snapshot });
 ToolPkg.ipc.on("ai_chat_presentation.publish", publish);
 export { composePrompt };
 
@@ -31,7 +31,9 @@ async function currentRule(chatId: string): Promise<Rule | null> {
   const rule = state.rules.find(rule => rule.chatId === chatId);
   if (rule) return rule;
   const { extension } = await Tools.Chat.readExtension({ kind: "chat", chatId });
-  return { ...defaultRule(chatId, "分段对话"), enabled: extension?.enabled === true };
+  if (extension?.kind === "execution") return null;
+  return { ...defaultRule(chatId, "分段对话"), enabled: extension?.enabled === true,
+    originalChatId: null };
 }
 
 async function prepareRule(rule: Rule): Promise<Rule> {
@@ -56,8 +58,8 @@ export async function inputMenu(event: ToolPkg.InputMenuToggleHookEvent): Promis
     return { toggles: [{ id: TOGGLE_ID, title: chinese ? "AI 分段对话" : "AI Segmented Chat",
       icon: "AutoAwesome", isChecked: rule.enabled,
       description: chinese
-        ? "由 AI 选择展示内容和消息分段，原始记录保留在子对话中。当前会话开启 Waifu 时优先使用 Waifu。"
-        : "Let AI select message content and segments; keep the full transcript in a child chat. Waifu takes priority when active.",
+        ? "仅展示 AI 主动发布的消息，内部记录保留在子对话中。使用前请关闭本聊天的 Waifu。"
+        : "Only show messages explicitly published by AI; keep internal records in a child chat. Disable Waifu for this chat.",
     }] };
   }
   await prepareRule({ ...rule, enabled: !rule.enabled });
@@ -68,7 +70,8 @@ export async function inputHook(event: ToolPkg.ChatInputHookEvent): Promise<Tool
   const payload = event.eventPayload;
   if (event.event !== "submit_requested" || !payload.chatId || payload.source === "Sequence" || payload.source === "Tool") return;
   const rule = await currentRule(payload.chatId);
-  if (!rule?.enabled || await waifuIsActive(payload.chatId)) return;
+  if (!rule?.enabled) return;
+  if (await waifuIsActive(payload.chatId)) return { action: "Block", message: "AI 展示模式不会让出发布权给自动分句。请关闭本聊天的 Waifu；若已关闭，请检查 Waifu 插件状态。" };
   if (payload.isProcessing) return { action: "Block", message: "请等待原有回复完成后再发送" };
   if (!rule.originalChatId || !rule.historyCopied) await prepareRule(rule);
   return routeInput(event);

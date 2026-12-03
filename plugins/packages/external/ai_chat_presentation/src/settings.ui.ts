@@ -7,6 +7,7 @@ declare function saveRule(rule: Rule): Promise<Snapshot>;
 declare function removeRule(chatId: string): Promise<void>;
 declare function openOriginal(chatId: string): Promise<void>;
 declare function cancelChat(chatId: string): Promise<void>;
+declare function reconnectChat(chatId: string): Promise<Snapshot>;
 interface View { data: Snapshot | null; draft: Rule | null; query: string; busy: boolean; error: string; confirmDelete: boolean }
 const status = { queued: "等待回复", running: "正在回复", completed: "已完成", failed: "失败", interrupted: "已停止" };
 
@@ -37,6 +38,7 @@ export default function screen(ctx: ComposeDslContext): ComposeNode {
       UI.Text({ text: draft.title || "未命名对话", style: "titleLarge" }),
       UI.Row({ verticalAlignment: "center" }, [UI.Text({ text: "启用分段对话", weight: 1 }), UI.Switch({ checked: draft.enabled, enabled: !view.busy, onCheckedChange: enabled => patch({ enabled }) })]),
       note("AI 在原始子对话中正常运行，自主决定向主对话展示哪些内容、分成几段。首次启用会复制已有对话记录。"),
+      note(`展示对话 ID：${draft.chatId}\n内部执行对话 ID：${draft.originalChatId ?? "尚未连接"}`),
       UI.OutlinedTextField({ label: "展示提示词", value: draft.prompt, fillMaxWidth: true, minLines: 4, enabled: !view.busy, onValueChange: (prompt: string) => patch({ prompt }) }),
       UI.OutlinedTextField({ label: "每字延迟（0～150 毫秒）", value: String(draft.charDelayMs), fillMaxWidth: true, singleLine: true, enabled: !view.busy,
         onValueChange: (value: string) => patch({ charDelayMs: value.trim() ? Number(value) : 0 }) }),
@@ -48,6 +50,11 @@ export default function screen(ctx: ComposeDslContext): ComposeNode {
       ...(draft.originalChatId ? [UI.Button({ text: "查看原始子对话", enabled: !view.busy, onClick: () => run(async () => {
         const chatId = draft.chatId; await withContext("main", { chatId }, () => openOriginal(chatId));
       }) })] : []),
+      ...(view.data.state.rules.some(rule => rule.chatId === draft.chatId) ? [UI.Button({ text: "重新连接内部对话", enabled: !view.busy, onClick: () => run(async () => {
+        const chatId = draft.chatId;
+        await withContext("main", { chatId }, () => reconnectChat(chatId));
+        update({ draft: null }); await reload();
+      }) }), note("重新连接会保留旧内部记录，并从当前展示历史建立新的内部对话；旧内部独有内容不会复制。仅在连接损坏时使用。") ] : []),
       UI.TextButton({ text: "返回", enabled: !view.busy, onClick: () => update({ draft: null, error: "", confirmDelete: false }) }),
       ...(view.data.state.rules.some(rule => rule.chatId === draft.chatId) ? [UI.TextButton({ text: "移除配置", enabled: !view.busy, onClick: () => update({ confirmDelete: true }) })] : []),
     ]));
