@@ -13,11 +13,17 @@ import '../../../../core/runtime/RuntimeFileBytes.dart';
 import '../../../theme/OperitFormStyles.dart';
 import '../../../theme/OperitGlassSurface.dart';
 import '../components/EmptyState.dart';
+import '../components/ExtensionAvatar.dart';
 import '../market/ArtifactMarketSupport.dart';
 import 'package:operit2/l10n/generated/app_localizations.dart';
 
 const String _forgeRepoName = 'OperitForge';
 const List<String> _artifactMarketTypes = <String>['script', 'package'];
+
+/// Upper bound for a package logo published as a release asset. Market lists
+/// load many of these at once, and an author who mistakes a photo or a
+/// recording for a logo must hear it before the upload.
+const int publishLogoMaxBytes = 512 * 1024;
 
 enum _ArtifactPublishAssetSource { directUpload, githubReleaseAsset }
 
@@ -83,6 +89,10 @@ class _ArtifactPublishScreenState extends State<ArtifactPublishScreen> {
   List<core_proxy.PublishablePackageSource> _sources =
       <core_proxy.PublishablePackageSource>[];
   core_proxy.PublishablePackageSource? _selectedSource;
+  core_proxy.ToolPkgLogoBytes? _packageLogo;
+  bool _loadingPackageLogo = false;
+  String? _packageLogoError;
+  int _packageLogoGeneration = 0;
 
   @override
   void initState() {
@@ -179,6 +189,121 @@ class _ArtifactPublishScreenState extends State<ArtifactPublishScreen> {
           : '1.0.0';
       _allowPublicUpdates = initialEntry?.allowPublicUpdates ?? true;
     });
+    _loadPackageLogo(source);
+  }
+
+  /// Shows the manifest logo that publishing would upload for [source].
+  ///
+  /// The decision at publish time reads the logo again; this only informs the
+  /// publisher while the form is filled in.
+  Future<void> _loadPackageLogo(
+    core_proxy.PublishablePackageSource source,
+  ) async {
+    final generation = ++_packageLogoGeneration;
+    if (!source.isToolPkg) {
+      setState(() {
+        _packageLogo = null;
+        _loadingPackageLogo = false;
+        _packageLogoError = null;
+      });
+      return;
+    }
+    setState(() {
+      _packageLogo = null;
+      _loadingPackageLogo = true;
+      _packageLogoError = null;
+    });
+    try {
+      final logo = await widget.clients.application
+          .packageManager()
+          .readToolPkgLogoBytes(packageName: source.packageName);
+      if (!mounted || generation != _packageLogoGeneration) {
+        return;
+      }
+      setState(() {
+        _packageLogo = logo;
+        _loadingPackageLogo = false;
+      });
+    } catch (error, stackTrace) {
+      debugPrint('Failed to read package logo: $error\n$stackTrace');
+      if (!mounted || generation != _packageLogoGeneration) {
+        return;
+      }
+      setState(() {
+        _loadingPackageLogo = false;
+        _packageLogoError = error.toString();
+      });
+    }
+  }
+
+  /// Reads the logo published beside a ToolPkg; scripts declare no logo.
+  Future<core_proxy.ToolPkgLogoBytes?> _readPackageLogo(
+    core_proxy.PublishablePackageSource source,
+  ) async {
+    if (!source.isToolPkg) {
+      return null;
+    }
+    final logo = await widget.clients.application
+        .packageManager()
+        .readToolPkgLogoBytes(packageName: source.packageName);
+    final problem = logo == null ? null : publishLogoProblem(logo);
+    if (problem != null) {
+      throw StateError(problem);
+    }
+    return logo;
+  }
+
+  /// Asks the publisher to add a logo before a ToolPkg without one goes out.
+  Future<bool> _confirmPublishingWithoutLogo(
+    core_proxy.PublishablePackageSource source,
+  ) async {
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (context) => AlertDialog(
+        icon: const Icon(Icons.image_not_supported_outlined),
+        title: const Text('插件还没有 LOGO'),
+        scrollable: true,
+        content: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: <Widget>[
+            Text(
+              '「${source.displayName}」的 manifest 没有声明 LOGO，'
+              '市场列表里只会显示名称首字母。官方建议每个插件都提供 LOGO。',
+            ),
+            const SizedBox(height: 12),
+            const Text('在 manifest.json 中添加：'),
+            const SizedBox(height: 6),
+            const _PublishCodeBlock('"logo": "package_logo"'),
+            const SizedBox(height: 12),
+            const Text(
+              '并在 resources 中声明对应的图片（SVG、PNG、JPEG 或 WebP，'
+              '不超过 512 KiB）：',
+            ),
+            const SizedBox(height: 6),
+            const _PublishCodeBlock(
+              '{\n'
+              '  "key": "package_logo",\n'
+              '  "path": "resources/logo.svg",\n'
+              '  "mime": "image/svg+xml"\n'
+              '}',
+            ),
+            const SizedBox(height: 12),
+            const Text('重新打包并导入后再发布，LOGO 会随插件一起上传到 Release。'),
+          ],
+        ),
+        actions: <Widget>[
+          TextButton(
+            onPressed: () => Navigator.of(context).pop(true),
+            child: const Text('继续发布'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.of(context).pop(false),
+            child: const Text('返回添加 LOGO'),
+          ),
+        ],
+      ),
+    );
+    return confirmed == true;
   }
 
   /// Loads selectable releases from the author-maintained GitHub repository.
@@ -237,7 +362,10 @@ class _ArtifactPublishScreenState extends State<ArtifactPublishScreen> {
   }
 
   /// Publishes the selected package and registers its market version.
-  Future<void> _publish({required bool allowCreateForgeRepo}) async {
+  Future<void> _publish({
+    required bool allowCreateForgeRepo,
+    bool logoConfirmed = false,
+  }) async {
     final source = _selectedSource;
     if (source == null || _publishing) {
       return;
@@ -256,9 +384,33 @@ class _ArtifactPublishScreenState extends State<ArtifactPublishScreen> {
       _progressMessage = '正在检查发布信息';
     });
     try {
+      final packageLogo = await _readPackageLogo(source);
+      if (!mounted) {
+        return;
+      }
+      // The retry behind the forge prompt passes [logoConfirmed], because
+      // that attempt already settled this question.
+      final asksAboutLogo =
+          packageLogo == null && source.isToolPkg && !logoConfirmed;
+      if (asksAboutLogo) {
+        // The prompt is modal, so the busy indication idles while it is open.
+        setState(() {
+          _publishing = false;
+          _progressMessage = null;
+        });
+        final proceed = await _confirmPublishingWithoutLogo(source);
+        if (!mounted || !proceed) {
+          return;
+        }
+        setState(() {
+          _publishing = true;
+          _progressMessage = '正在检查发布信息';
+        });
+      }
       final result = await _publishArtifact(
         clients: widget.clients,
         source: source,
+        packageLogo: packageLogo,
         displayName: _displayNameController.text,
         description: _descriptionController.text,
         detail: _detailController.text,
@@ -283,6 +435,7 @@ class _ArtifactPublishScreenState extends State<ArtifactPublishScreen> {
         _publishing = false;
         _progressMessage = null;
       });
+      final logoAssetName = result.logoAssetName;
       await showDialog<void>(
         context: context,
         builder: (context) => AlertDialog(
@@ -293,7 +446,9 @@ class _ArtifactPublishScreenState extends State<ArtifactPublishScreen> {
             '项目 ID: ${result.projectId}\n'
             'Entry ID: ${result.entryId}\n'
             'Version ID: ${result.versionId}\n'
-            'Release: ${result.releaseTag}\n\n'
+            'Release: ${result.releaseTag}\n'
+            '${logoAssetName == null ? '' : 'LOGO 资产: $logoAssetName\n'}'
+            '\n'
             '公共市场需要排期发布，请等待排期完成后查看。',
           ),
           actions: <Widget>[
@@ -333,7 +488,7 @@ class _ArtifactPublishScreenState extends State<ArtifactPublishScreen> {
         ),
       );
       if (confirmed == true) {
-        await _publish(allowCreateForgeRepo: true);
+        await _publish(allowCreateForgeRepo: true, logoConfirmed: true);
       }
     } on _RegistrationRetryRequired catch (request) {
       if (!mounted) {
@@ -421,6 +576,54 @@ class _ArtifactPublishScreenState extends State<ArtifactPublishScreen> {
         _errorMessage = error.toString();
       });
     }
+  }
+
+  /// Logo status of the selected ToolPkg: what publishing uploads, or how to
+  /// declare one when the manifest has none.
+  Widget _buildPackageLogoPanel(core_proxy.PublishablePackageSource source) {
+    if (_loadingPackageLogo) {
+      return _PackageLogoPanel(
+        tone: _PackageLogoTone.ready,
+        leading: const SizedBox.square(
+          dimension: 20,
+          child: CircularProgressIndicator(strokeWidth: 2),
+        ),
+        title: '正在读取包内 LOGO',
+      );
+    }
+    final logoError = _packageLogoError;
+    if (logoError != null) {
+      return _PublishErrorPanel(message: logoError);
+    }
+    final logo = _packageLogo;
+    if (logo == null) {
+      return const _PackageLogoPanel(
+        tone: _PackageLogoTone.missing,
+        icon: Icons.image_not_supported_outlined,
+        title: '未检测到包内 LOGO',
+        message:
+            '在 manifest.json 中用 "logo" 指向 resources 中的图片'
+            '（SVG、PNG、JPEG 或 WebP，不超过 512 KiB），'
+            '重新打包并导入后即可识别。',
+      );
+    }
+    final problem = publishLogoProblem(logo);
+    if (problem != null) {
+      return _PublishErrorPanel(message: problem);
+    }
+    return _PackageLogoPanel(
+      tone: _PackageLogoTone.ready,
+      leading: ExtensionAvatar(
+        seed: 'toolpkg:${source.packageName}',
+        label: source.displayName,
+        size: 48,
+        logo: ExtensionLogoImage(logo: logo),
+      ),
+      title: '包内 LOGO 已就绪',
+      message:
+          '${logo.fileName} · ${logo.mimeType}。'
+          '发布时会作为独立资产随插件包一起上传到 Release。',
+    );
   }
 
   @override
@@ -524,6 +727,10 @@ class _ArtifactPublishScreenState extends State<ArtifactPublishScreen> {
                   ),
                   child: Text(source.apiVersion ?? '1.0.0'),
                 ),
+                const SizedBox(height: 12),
+              ],
+              if (source != null && source.isToolPkg) ...<Widget>[
+                _buildPackageLogoPanel(source),
                 const SizedBox(height: 12),
               ],
               Text('发布资源来源', style: Theme.of(context).textTheme.titleSmall),
@@ -902,6 +1109,104 @@ class _PublishErrorPanel extends StatelessWidget {
   }
 }
 
+enum _PackageLogoTone { ready, missing }
+
+/// Package logo status on the publish form: the logo that will be uploaded, or
+/// the reminder to declare one.
+class _PackageLogoPanel extends StatelessWidget {
+  const _PackageLogoPanel({
+    required this.tone,
+    required this.title,
+    this.message,
+    this.icon,
+    this.leading,
+  });
+
+  final _PackageLogoTone tone;
+  final String title;
+  final String? message;
+  final IconData? icon;
+
+  /// Replaces [icon]; the logo preview or the reading indicator.
+  final Widget? leading;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final colorScheme = theme.colorScheme;
+    final missing = tone == _PackageLogoTone.missing;
+    final accent = missing ? colorScheme.tertiary : colorScheme.secondary;
+    return OperitGlassSurface(
+      color:
+          (missing
+                  ? colorScheme.tertiaryContainer
+                  : colorScheme.secondaryContainer)
+              .withValues(alpha: 0.32),
+      layer: OperitGlassSurfaceLayer.card,
+      borderRadius: BorderRadius.circular(12),
+      border: Border.all(color: accent.withValues(alpha: 0.14)),
+      child: Padding(
+        padding: const EdgeInsets.all(12),
+        child: Row(
+          children: <Widget>[
+            leading ?? Icon(icon, color: accent),
+            const SizedBox(width: 12),
+            Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: <Widget>[
+                  Text(
+                    title,
+                    style: theme.textTheme.titleSmall?.copyWith(
+                      fontWeight: FontWeight.w700,
+                    ),
+                  ),
+                  if (message case final detail?) ...<Widget>[
+                    const SizedBox(height: 4),
+                    Text(
+                      detail,
+                      style: theme.textTheme.bodySmall?.copyWith(
+                        color: colorScheme.onSurfaceVariant,
+                      ),
+                    ),
+                  ],
+                ],
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+/// Manifest lines shown as selectable monospace text inside the logo prompt.
+class _PublishCodeBlock extends StatelessWidget {
+  const _PublishCodeBlock(this.text);
+
+  final String text;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    return Container(
+      width: double.infinity,
+      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+      decoration: BoxDecoration(
+        color: theme.colorScheme.surfaceContainerHighest,
+        borderRadius: BorderRadius.circular(8),
+      ),
+      child: SelectableText(
+        text,
+        style: theme.textTheme.bodySmall?.copyWith(
+          fontFamily: 'monospace',
+          fontFamilyFallback: const <String>['monospace'],
+        ),
+      ),
+    );
+  }
+}
+
 extension _PublishablePackageSourceArtifactType
     on core_proxy.PublishablePackageSource {
   String get type => isToolPkg ? 'package' : 'script';
@@ -1022,6 +1327,7 @@ class _PublishResult {
     required this.entryId,
     required this.versionId,
     required this.releaseTag,
+    this.logoAssetName,
   });
 
   final String displayName;
@@ -1029,6 +1335,9 @@ class _PublishResult {
   final String entryId;
   final String versionId;
   final String releaseTag;
+
+  /// Release asset that carries the package logo, when the ToolPkg declares one.
+  final String? logoAssetName;
 }
 
 class _NeedsForgeInitialization implements Exception {
@@ -1207,10 +1516,12 @@ _GitHubReleaseAssetInfo _requireGitHubReleaseAsset({
   return asset;
 }
 
-/// Validates local publish metadata, resolves the selected resource, and registers it in the market.
+/// Validates local publish metadata, resolves the selected resource, publishes the
+/// package logo beside it, and registers it in the market.
 Future<_PublishResult> _publishArtifact({
   required GeneratedCoreProxyClients clients,
   required core_proxy.PublishablePackageSource source,
+  required core_proxy.ToolPkgLogoBytes? packageLogo,
   required String displayName,
   required String description,
   required String detail,
@@ -1239,6 +1550,15 @@ Future<_PublishResult> _publishArtifact({
     throw StateError('分类不能为空');
   }
   final cleanVersion = _normalizeArtifactVersion(version);
+  if (packageLogo != null) {
+    if (!source.isToolPkg) {
+      throw StateError('LOGO 只随 ToolPkg 一起发布。');
+    }
+    final logoProblem = publishLogoProblem(packageLogo);
+    if (logoProblem != null) {
+      throw StateError(logoProblem);
+    }
+  }
 
   onProgress('正在读取 GitHub 账号');
   final currentUser = await clients.application.marketStatsApiService()
@@ -1280,6 +1600,7 @@ Future<_PublishResult> _publishArtifact({
       ? 'bin'
       : source.fileExtension.trim();
   late final _ResolvedReleaseAsset resolvedAsset;
+  late final String? logoAssetName;
   if (publishAssetSource is _DirectUploadArtifactSource) {
     onProgress('正在准备 OperitForge');
     final forgeRepo = await _ensureForgeRepository(
@@ -1326,6 +1647,19 @@ Future<_PublishResult> _publishArtifact({
       contentType: _artifactContentType(source.type, extension),
       content: fileBytes,
     );
+    if (packageLogo == null) {
+      logoAssetName = null;
+    } else {
+      onProgress('正在上传 LOGO');
+      logoAssetName = await _uploadPackageLogo(
+        clients: clients,
+        logo: packageLogo,
+        owner: currentUser.login,
+        repository: forgeRepo.repoName,
+        release: release,
+        artifactAssetName: asset.name,
+      );
+    }
     resolvedAsset = _ResolvedReleaseAsset(
       owner: currentUser.login,
       repository: forgeRepo.repoName,
@@ -1354,6 +1688,19 @@ Future<_PublishResult> _publishArtifact({
     final remoteSha256 = crypto.sha256.convert(remoteBytes).toString();
     if (remoteSha256 != crypto.sha256.convert(localBytes).toString()) {
       throw StateError('所选 GitHub Release 资产与本地插件文件不一致。');
+    }
+    if (packageLogo == null) {
+      logoAssetName = null;
+    } else {
+      onProgress('正在上传 LOGO');
+      logoAssetName = await _uploadPackageLogo(
+        clients: clients,
+        logo: packageLogo,
+        owner: publishAssetSource.owner,
+        repository: publishAssetSource.repository,
+        release: release,
+        artifactAssetName: asset.name,
+      );
     }
     resolvedAsset = _ResolvedReleaseAsset(
       owner: publishAssetSource.owner,
@@ -1394,6 +1741,7 @@ Future<_PublishResult> _publishArtifact({
     entryId: '',
     versionId: '',
     releaseTag: resolvedAsset.releaseTag,
+    logoAssetName: logoAssetName,
   );
   try {
     final response = await _registerMarketEntry(
@@ -1409,6 +1757,7 @@ Future<_PublishResult> _publishArtifact({
       entryId: response.entryId,
       versionId: response.versionId,
       releaseTag: resolvedAsset.releaseTag,
+      logoAssetName: logoAssetName,
     );
   } catch (error) {
     throw _RegistrationRetryRequired(
@@ -1621,6 +1970,39 @@ Future<_GitHubReleaseAssetInfo> _uploadReleaseAsset({
   return _GitHubReleaseAssetInfo.fromJson(
     jsonDecode(response.body) as Map<String, Object?>,
   );
+}
+
+/// Uploads [logo] as the second asset of the release holding [artifactAssetName]
+/// and returns the name it was published under.
+///
+/// A failed write names the repository, because the GitHub Release path can
+/// point at a repository the signed-in account cannot push to.
+Future<String> _uploadPackageLogo({
+  required GeneratedCoreProxyClients clients,
+  required core_proxy.ToolPkgLogoBytes logo,
+  required String owner,
+  required String repository,
+  required _GitHubReleaseInfo release,
+  required String artifactAssetName,
+}) async {
+  final assetName = publishLogoAssetName(artifactAssetName, logo.mimeType);
+  try {
+    await _uploadReleaseAsset(
+      clients: clients,
+      owner: owner,
+      repo: repository,
+      release: release,
+      assetName: assetName,
+      contentType: logo.mimeType,
+      content: logo.bytes,
+    );
+  } on StateError catch (error) {
+    throw StateError(
+      'LOGO 无法写入 $owner/$repository 的 Release：$error'
+      '。引用他人仓库的 Release 时，当前账号需要对该仓库有写入权限。',
+    );
+  }
+  return assetName;
 }
 
 /// Registers the resolved GitHub release asset as a new entry or version.
@@ -1940,4 +2322,37 @@ String _artifactContentType(String type, String extension) {
     'hjson' => 'application/hjson',
     _ => 'application/octet-stream',
   };
+}
+
+/// File extension of the release asset that carries a logo of [mimeType], or
+/// null when Core reported a type that cannot be published.
+String? publishLogoExtension(String mimeType) => switch (mimeType) {
+  'image/svg+xml' => 'svg',
+  'image/png' => 'png',
+  'image/jpeg' => 'jpg',
+  'image/webp' => 'webp',
+  _ => null,
+};
+
+/// Name of the logo asset published beside [artifactAssetName] in one release:
+/// the package asset without its extension, then `.logo.` and the logo's own.
+String publishLogoAssetName(String artifactAssetName, String mimeType) {
+  final extension = publishLogoExtension(mimeType);
+  if (extension == null) {
+    throw StateError('不支持的 LOGO 类型：$mimeType');
+  }
+  final base = artifactAssetName.replaceFirst(RegExp(r'\.[^.]+$'), '');
+  return '$base.logo.$extension';
+}
+
+/// Why [logo] cannot be published as a release asset, or null when it can.
+String? publishLogoProblem(core_proxy.ToolPkgLogoBytes logo) {
+  if (logo.bytes.length > publishLogoMaxBytes) {
+    return 'LOGO「${logo.fileName}」超过 512 KiB'
+        '（当前 ${(logo.bytes.length / 1024).ceil()} KiB），请压缩后重新打包导入。';
+  }
+  if (publishLogoExtension(logo.mimeType) == null) {
+    return '不支持的 LOGO 类型：${logo.mimeType}';
+  }
+  return null;
 }

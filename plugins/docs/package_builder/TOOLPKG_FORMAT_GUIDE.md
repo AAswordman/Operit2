@@ -56,6 +56,7 @@ windows_control.toolpkg (ZIP 压缩包)
 ├── modules/                               # WASM 模块目录（可选）
 │   └── core.wasm                          # 核心算法模块
 ├── resources/                             # 资源文件目录
+│   ├── logo.svg                           # 包 LOGO（可选，由 manifest 的 logo 引用）
 │   └── pc_agent/
 │       └── operit-pc-agent/              # 目录资源（readResource 时自动导出为 zip）
 └── i18n/                                  # 国际化文件（可选）
@@ -100,6 +101,7 @@ windows_control.toolpkg (ZIP 压缩包)
     "zh": "Windows 一键配置与控制工具包",
     "en": "Windows one-click setup and control bundle"
   },
+  "logo": "package_logo",
   "subpackages": [
     {
       "id": "windows_control",
@@ -116,6 +118,11 @@ windows_control.toolpkg (ZIP 压缩包)
     }
   ],
   "resources": [
+    {
+      "key": "package_logo",
+      "path": "resources/logo.svg",
+      "mime": "image/svg+xml"
+    },
     {
       "key": "pc_agent_zip",
       "path": "resources/pc_agent/operit-pc-agent.zip",
@@ -177,6 +184,7 @@ windows_control.toolpkg (ZIP 压缩包)
 | `main` | string | 是 | ToolPkg 主入口脚本路径（相对于 ZIP 根目录），用于执行注册函数 |
 | `display_name` | LocalizedText | 否 | 包的显示名称，支持多语言 |
 | `description` | LocalizedText | 否 | 包的描述信息，支持多语言 |
+| `logo` | string | 否 | 包 LOGO 对应的 `resources[].key`，规则见 3.2.7 末尾的“包 LOGO” |
 | `subpackages` | array | 否 | 子包列表，每个子包是一个独立的工具集 |
 | `resources` | array | 否 | 资源文件列表，可以是任意类型的文件 |
 | `wasm_modules` | array | 否 | WASM 核心算法模块列表 |
@@ -689,6 +697,12 @@ await ToolPkg.ipc.call(
 目录资源说明：
 - 当 `mime` 是目录类型（如 `inode/directory`、`vnd.android.document/directory`）时，`ToolPkg.readResource(key)` 会先将该目录压缩成 zip，再返回这个 zip 的临时文件路径。
 - 如果没有显式传 `outputFileName`，目录资源默认会自动补上 `.zip` 后缀。
+
+**包 LOGO**：
+- 顶层 `logo` 填写 `resources` 中某个**文件**资源的 `key`（不区分大小写），不能是目录资源。
+- 支持 SVG、PNG、JPEG 和 WebP，按 `mime` 或文件扩展名识别。引用不存在的 key、目录资源或其它格式会导致包加载失败。
+- LOGO 显示在宿主的扩展列表中。发布到市场时，发布页读取 `manifest.logo` 指向的文件，把它作为独立的 Release 资产随插件包一起上传，文件名为 `<插件包资产名去掉扩展名>.logo.<svg|png|jpg|webp>`，单个文件不超过 512 KiB。
+- 没有声明 `logo` 的包仍可发布，发布页会在提交前提示补上。官方建议每个插件都提供 LOGO。
 
 #### 3.2.8 Workflow Templates（工作流模板）
 
