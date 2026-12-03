@@ -134,7 +134,7 @@ the referenced source files and CI workflows when changing a build dependency.
 
 | Input | Version or pin | Source of truth |
 | --- | --- | --- |
-| Flutter SDK | AAswordman/flutter-ohos, 3.41.10-ohos-0.0.2-beta.operit.1 | `apps/flutter/app/.fvmrc`, installed through FVM |
+| Flutter SDK | AAswordman/flutter-ohos, 3.41.10-ohos-0.0.2-beta.operit.14 | `apps/flutter/app/.fvmrc`, installed through FVM |
 | FVM | 4.3.0 | `FVM_VERSION` in the Flutter CI workflows; Dart pub global package |
 | Dart SDK | `^3.10.8` | `apps/flutter/app/pubspec.yaml`; supplied by the pinned Flutter SDK |
 | Rust toolchain | 1.95.0 | `RUST_TOOLCHAIN_VERSION` in `.github/workflows/`; rustup |
@@ -685,7 +685,7 @@ OpenHarmony builds require the OpenHarmony Flutter SDK maintained at:
 https://github.com/AAswordman/flutter-ohos.git
 ```
 
-All platforms use the pinned Operit fork release **3.41.10-ohos-0.0.2-beta.operit.1** configured in
+All platforms use the pinned Operit fork release **3.41.10-ohos-0.0.2-beta.operit.14** configured in
 `apps/flutter/app/.fvmrc`. FVM installs the tagged source at
 `.fvm/flutter_sdk`. The Windows engine cache uses the same version and downloads
 the Debug, Profile, and Release archives from the matching GitHub Release.

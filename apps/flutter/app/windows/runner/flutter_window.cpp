@@ -15,6 +15,7 @@
 #include "flutter/generated_plugin_registrant.h"
 #include "operit_runtime_channel.h"
 #include "system_audio_input_channel.h"
+#include "window_chrome.h"
 
 namespace {
 
@@ -116,20 +117,9 @@ void RegisterWindowChromeChannel(flutter::FlutterEngine* engine, HWND view) {
                               sizeof(border_color));
         // Keep the system resize frame, shortcuts and taskbar integration. Flutter
         // owns the caption pixels so background media can extend behind its controls.
-        const LONG_PTR style = GetWindowLongPtr(window, GWL_STYLE);
-        if ((style & WS_CAPTION) != 0) {
-          SetLastError(ERROR_SUCCESS);
-          if (SetWindowLongPtr(window, GWL_STYLE, style & ~WS_CAPTION) == 0 &&
-              GetLastError() != ERROR_SUCCESS) {
-            result->Error("window_style_failed", "Cannot extend content into the caption");
-            return;
-          }
-          if (!SetWindowPos(window, nullptr, 0, 0, 0, 0,
-                            SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER |
-                            SWP_NOACTIVATE | SWP_FRAMECHANGED)) {
-            result->Error("window_frame_failed", "Cannot refresh the window frame");
-            return;
-          }
+        if (!ConfigureClientWindowFrame(window, view)) {
+          result->Error("window_frame_failed", "Cannot configure the client window frame");
+          return;
         }
         result->Success(EncodableValue(32.0));
       });
@@ -177,7 +167,8 @@ bool FlutterWindow::OnCreate() {
   if (!data_rescue_) {
     RegisterOperitCrashChannel(flutter_controller_->engine());
     RegisterSystemAudioInputChannel(flutter_controller_->engine());
-    RegisterWindowChromeChannel(flutter_controller_->engine(), GetHandle());
+    RegisterWindowChromeChannel(flutter_controller_->engine(),
+                               flutter_controller_->view()->GetNativeWindow());
     DesktopMultiWindowSetWindowCreatedCallback([](void* controller) {
     auto* flutter_view_controller =
         reinterpret_cast<flutter::FlutterViewController*>(controller);

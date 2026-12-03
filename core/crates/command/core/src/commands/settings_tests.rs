@@ -847,6 +847,99 @@ async fn exercise_model_options(app: &mut OperitApplication, root: &std::path::P
         saved
     );
     assert!(capabilities["capabilities"].is_object());
+    exercise_model_query_targets(app, provider, model).await;
+}
+
+/// Checks global selection changes, explicit targets, argument validation and missing bound models.
+async fn exercise_model_query_targets(app: &mut OperitApplication, provider: &str, model: &str) {
+    let other = "cli-query-other-model";
+    execute(app, &["model", "provider-model-add", provider, other])
+        .await
+        .unwrap();
+    execute(
+        app,
+        &["model", "profile-set", provider, other, "parameters", "[]"],
+    )
+    .await
+    .unwrap();
+    execute(
+        app,
+        &[
+            "model", "profile-set", provider, other, "context",
+            r#"{"maxContextTokens":12345}"#,
+        ],
+    )
+    .await
+    .unwrap();
+    execute(
+        app,
+        &["model", "summary-set", provider, other, "false", "60"],
+    )
+    .await
+    .unwrap();
+    let queries = ["show", "params", "context-show", "summary-show"];
+    for selected in [model, other] {
+        execute(app, &["model", "use", provider, selected])
+            .await
+            .unwrap();
+        for query in queries {
+            let expected = execute(app, &["model", query, provider, selected])
+                .await
+                .unwrap();
+            assert_eq!(
+                execute(app, &["model", query]).await.unwrap(),
+                expected,
+                "model {query} must follow the current global selection"
+            );
+            let explicit = execute(app, &["model", query, provider, model])
+                .await
+                .unwrap();
+            if selected == other {
+                assert_ne!(expected, explicit, "query fixtures must distinguish models");
+            }
+            let implicitArgs = ["model".to_string(), query.to_string()];
+            let explicitArgs = [
+                "model".to_string(), query.to_string(),
+                provider.to_string(), selected.to_string(),
+            ];
+            assert_eq!(
+                crate::run_core_command(app, &implicitArgs).await.unwrap().stdout,
+                crate::run_core_command(app, &explicitArgs).await.unwrap().stdout,
+                "plain text and JSON commands must resolve the same model"
+            );
+            for invalid in [
+                vec!["model", query, provider],
+                vec!["model", query, provider, selected, "extra"],
+            ] {
+                assert_eq!(
+                    execute(app, &invalid).await.unwrap_err(),
+                    format!("usage: operit2 model {query} [<provider-id> <model-id>]")
+                );
+            }
+            assert_eq!(
+                execute(app, &["model", query, provider, "missing-model"])
+                    .await
+                    .unwrap_err(),
+                format!("model not found: {provider}:missing-model")
+            );
+        }
+    }
+    execute(app, &["model", "delete", provider, other])
+        .await
+        .unwrap();
+    for query in queries {
+        assert_eq!(
+            execute(app, &["model", query]).await.unwrap_err(),
+            format!("model not found: {provider}:{other}")
+        );
+        assert!(execute(app, &["model", query, provider, model]).await.is_ok());
+    }
+    assert_eq!(
+        execute(app, &["model", "function-show", "CHAT"])
+            .await
+            .unwrap()["modelId"],
+        other
+    );
 }
 
 /// Invokes the shared command router and requires an explicit machine-readable result.

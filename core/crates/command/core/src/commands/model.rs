@@ -33,6 +33,24 @@ impl ModelCommand {
     fn functionalManager(&mut self) -> FunctionalConfigManager {
         FunctionalConfigManager::withStorage(self.storage.clone())
     }
+
+    /// Resolves a complete explicit model pair or the current global chat binding.
+    fn queryModelBinding(&mut self, args: &[String]) -> Result<FunctionModelBinding, String> {
+        match &args[1..] {
+            [] => self
+                .functionalManager()
+                .getModelBindingForFunction(FunctionType::CHAT)
+                .map_err(|error| error.to_string()),
+            [providerId, modelId] => Ok(FunctionModelBinding::new(
+                providerId.clone(),
+                modelId.clone(),
+            )),
+            _ => Err(format!(
+                "usage: operit2 model {} [<provider-id> <model-id>]",
+                args[0]
+            )),
+        }
+    }
 }
 
 /// Runs model provider, model profile, and functional binding commands.
@@ -512,17 +530,10 @@ pub async fn run_model_command(
             );
         }
         "show" => {
-            let providerId = args
-                .get(1)
-                .map(String::as_str)
-                .unwrap_or(ModelConfigManager::DEFAULT_PROVIDER_ID);
-            let modelId = args
-                .get(2)
-                .map(String::as_str)
-                .unwrap_or(ModelConfigManager::DEFAULT_MODEL_ID);
+            let binding = command.queryModelBinding(args)?;
             let config = command
                 .modelManager()
-                .getResolvedModelConfig(providerId, modelId)
+                .getResolvedModelConfig(&binding.providerId, &binding.modelId)
                 .map_err(|error| error.to_string())?;
             print_resolved_model_config(&config, output);
             output.setJsonStdout(resolved_model_config_json(&config));
@@ -547,17 +558,10 @@ pub async fn run_model_command(
             }));
         }
         "params" => {
-            let providerId = args
-                .get(1)
-                .map(String::as_str)
-                .unwrap_or(ModelConfigManager::DEFAULT_PROVIDER_ID);
-            let modelId = args
-                .get(2)
-                .map(String::as_str)
-                .unwrap_or(ModelConfigManager::DEFAULT_MODEL_ID);
+            let binding = command.queryModelBinding(args)?;
             let params = command
                 .modelManager()
-                .getModelParametersForModel(providerId, modelId)
+                .getModelParametersForModel(&binding.providerId, &binding.modelId)
                 .map_err(|error| error.to_string())?;
             output.push_stdout_line(format!("Model parameters: {}", params.len()));
             for param in &params {
@@ -633,17 +637,10 @@ pub async fn run_model_command(
             }));
         }
         "context-show" => {
-            let providerId = args
-                .get(1)
-                .map(String::as_str)
-                .unwrap_or(ModelConfigManager::DEFAULT_PROVIDER_ID);
-            let modelId = args
-                .get(2)
-                .map(String::as_str)
-                .unwrap_or(ModelConfigManager::DEFAULT_MODEL_ID);
+            let binding = command.queryModelBinding(args)?;
             let config = command
                 .modelManager()
-                .getResolvedModelConfig(providerId, modelId)
+                .getResolvedModelConfig(&binding.providerId, &binding.modelId)
                 .map_err(|error| error.to_string())?;
             print_context_spec(&config.providerId, &config.modelId, &config.context, output);
             output.setJsonStdout(json!({
@@ -687,17 +684,10 @@ pub async fn run_model_command(
             }));
         }
         "summary-show" => {
-            let providerId = args
-                .get(1)
-                .map(String::as_str)
-                .unwrap_or(ModelConfigManager::DEFAULT_PROVIDER_ID);
-            let modelId = args
-                .get(2)
-                .map(String::as_str)
-                .unwrap_or(ModelConfigManager::DEFAULT_MODEL_ID);
+            let binding = command.queryModelBinding(args)?;
             let config = command
                 .modelManager()
-                .getResolvedModelConfig(providerId, modelId)
+                .getResolvedModelConfig(&binding.providerId, &binding.modelId)
                 .map_err(|error| error.to_string())?;
             print_summary_settings(&config.providerId, &config.modelId, &config.summary, output);
             output.setJsonStdout(json!({
@@ -1274,7 +1264,7 @@ fn print_model_usage(output: &mut CoreCommandOutput) {
         "operit2 model catalog-status",
         "operit2 model catalog-refresh",
         "operit2 model list",
-        "operit2 model show [provider-id] [model-id]",
+        "operit2 model show [<provider-id> <model-id>]",
         "operit2 model profile-show <provider-id> <model-id>",
         "operit2 model profile-set <provider-id> <model-id> <pricing|context|capabilities|builtin-tools|request|thinking-spec|thinking-level|parameters|summary|local-runtime> <json|@vfs-file>",
         "operit2 model capabilities-show <provider-id> <model-id>",
@@ -1282,15 +1272,16 @@ fn print_model_usage(output: &mut CoreCommandOutput) {
         "operit2 model request-show <provider-id> <model-id>",
         "operit2 model request-set <provider-id> <model-id> <structured-tools|claude-1h-prompt-cache> <true|false|auto>",
         "operit2 model use <provider-id> <model-id>",
-        "operit2 model params [provider-id] [model-id]",
+        "operit2 model params [<provider-id> <model-id>]",
         "operit2 model parameters <provider-id> <model-id> <parameters-json>",
         "operit2 model param-set <provider-id> <model-id> <parameter-id> <true|false> [value-json|@vfs-file]",
         "operit2 model builtin-tools-show <provider-id> <model-id>",
         "operit2 model builtin-tool-set <provider-id> <model-id> <WebSearch|CodeExecution|UrlContext> <true|false>",
         "operit2 model builtin-tools <provider-id> <model-id> <builtin-tools-json>",
-        "operit2 model context-show [provider-id] [model-id]",
+        "operit2 model context-show [<provider-id> <model-id>]",
         "operit2 model context-set <provider-id> <model-id> <max-context-length>",
-        "operit2 model summary-show [provider-id] [model-id]",
+        "operit2 model summary-show [<provider-id> <model-id>]",
+        "  Omit both IDs to query the current global CHAT model.",
         "operit2 model summary-set <provider-id> <model-id> <enable-summary> <summary-token-threshold>",
         "operit2 model thinking <provider-id> <model-id> [off|enabled|minimal|low|medium|high|xhigh|max]",
         "operit2 model function-list",
