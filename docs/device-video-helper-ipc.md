@@ -1,6 +1,6 @@
 # Native video binary IPC
 
-Windows, macOS and Linux video helpers use one binary stdout contract decoded by
+Windows and macOS video helpers use one binary stdout contract decoded by
 the shared Host-contract `UiVideoWire` reader. Desktop workers use it through
 `hosts/common/device_video.rs`; Android uses it through the typed owner video read. This replaces the desktop video payload's base64
 encoding, per-packet JSON objects, JSON parsing/cloning and base64 decoding.
@@ -11,6 +11,15 @@ their separate contract. ODV2 adds continuous output with independent feedback;
 the associated Watch/Push routes are documented in [video push](device-video-push-design.md)
 and use a versioned peer protocol. Binary input batches and the new owner
 video response are recorded in protocol revision 40.
+
+The Linux native desktop provider carries the same ODV2 video payload inside
+an OLU1 multiplexing envelope. Its 20-byte header is `OLU1`, u32 kind, u64 ID,
+u32 payload length, all little-endian. Kind 0 carries a JSON command reply keyed
+by request ID; kind 1 carries an ODV2 payload keyed by native video session ID.
+`hosts/linux/src/ui_native.rs` dispatches command replies separately from bounded
+video consumers. One process therefore owns the portal authorization used by
+both capture and input. Linux does not start legacy `surface_worker` or
+`video_worker` Python processes. See [Linux native runtime](linux-native-device-surface.md).
 
 ## Response format
 
@@ -59,9 +68,8 @@ JSON floating-point numbers in the Windows helper.
 The Windows helper moves one output packet under its queue mutex, then writes
 its retained allocation after releasing that mutex.
 macOS retains compressed `Data` in typed packets and writes one retained packet;
-Linux retains compressed `bytes` and writes one packet directly after leaving its
-condition-protected queue. None constructs a base64 video string or a complete
-serialized batch payload buffer. Windows stdout is explicitly in binary CRT
+Linux maps complete encoded GstBuffers and frames each access unit with the
+native ODV2 writer. Video payloads never pass through JSON or base64. Windows stdout is explicitly in binary CRT
 mode, preventing newline translation from changing encoded bytes.
 
 The Rust reader reads each access unit into its final `Vec<u8>`, validates the
@@ -95,10 +103,9 @@ bytes. The reader validates lengths, visibility and shape hotspots before delive
 
 ## Verification
 
-`tools/tests/test_device_video_pipe.py` exercises the production Linux binary
-writers without importing GStreamer/X11. It checks every byte value, embedded
-newlines, multiple AU boundaries, UTF-8 control metadata, empty batches, full u64
-precision, fragmented reads, truncation and invalid envelopes. The Windows
+`tools/tests/test_device_video_pipe.py` compiles the production Linux framing
+header into a small standalone fixture. It checks every byte value, UTF-8 errors,
+full u64 precision, fragmented reads and truncation without loading GStreamer/X11. The Windows
 device fixture uses the same binary response format when a rebuilt native helper
 is available.
 

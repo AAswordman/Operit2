@@ -477,6 +477,12 @@ class AppLocalizationsEn extends AppLocalizations {
   String get close => 'Close';
 
   @override
+  String get windowMinimize => 'Minimize';
+
+  @override
+  String get windowMaximizeRestore => 'Maximize or restore';
+
+  @override
   String get workspaceCloseOtherTabs => 'Close Others';
 
   @override
@@ -3759,7 +3765,74 @@ class AppLocalizationsEn extends AppLocalizations {
   String get settingsAppearanceMessageSurfaceNormal => 'Normal';
 
   @override
-  String get settingsAppearanceMessageSurfaceTransparent => 'Transparent';
+  String get settingsAppearanceSidebarBackground => 'Sidebar background';
+
+  @override
+  String get settingsAppearanceSidebarBackgroundDescription =>
+      'Choose a separate color and image for the navigation sidebar. The chat background is set independently.';
+
+  @override
+  String get settingsAppearanceSidebarBackgroundColor => 'Sidebar color';
+
+  @override
+  String get settingsAppearanceSidebarBackgroundResetColor => 'Use theme color';
+
+  @override
+  String get settingsAppearanceSidebarBackgroundImage =>
+      'Sidebar background image';
+
+  @override
+  String get settingsAppearanceSidebarBackgroundImageEnabled =>
+      'Show sidebar image';
+
+  @override
+  String get settingsAppearanceMessageSurfaceCustom => 'Custom';
+
+  @override
+  String get settingsAppearanceSurfaceCustomTitle => 'Custom materials';
+
+  @override
+  String get settingsAppearanceSurfaceCustomDescription =>
+      'Choose a material for each region. Save to apply; normal mode keeps these choices.';
+
+  @override
+  String get settingsAppearanceSurfaceLiquidGlass => 'Liquid glass';
+
+  @override
+  String get settingsAppearanceSurfaceFrosted => 'Frosted';
+
+  @override
+  String get settingsAppearanceSurfaceSidebar => 'Navigation sidebar';
+
+  @override
+  String get settingsAppearanceSurfaceSidebarButton =>
+      'Sidebar buttons and conversations';
+
+  @override
+  String get settingsAppearanceSurfaceTopBar => 'Top bar';
+
+  @override
+  String get settingsAppearanceSurfaceInput => 'Chat input';
+
+  @override
+  String get settingsAppearanceSurfaceCursorUser =>
+      'Cursor style · user messages';
+
+  @override
+  String get settingsAppearanceSurfaceBubbleUser =>
+      'Bubble style · user messages';
+
+  @override
+  String get settingsAppearanceSurfaceBubbleAi => 'Bubble style · AI messages';
+
+  @override
+  String get settingsAppearanceSurfacePanel => 'Settings and workspace panels';
+
+  @override
+  String get settingsAppearanceSurfaceCard => 'Cards';
+
+  @override
+  String get settingsAppearanceSurfaceControl => 'Controls and toolbars';
 
   @override
   String get settingsAppearanceUserBubbleFont => 'User bubble font';

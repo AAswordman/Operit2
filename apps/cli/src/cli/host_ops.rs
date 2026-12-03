@@ -132,8 +132,11 @@ impl CliHostOperations for WindowsCliHostOperations {
 
 #[cfg(not(windows))]
 impl CliHostOperations for UnixCliHostOperations {
-    /// Unix CLI packages use their host terminal runtime.
+    /// Linux CLI installations carry the same native desktop runtime as the Flutter bundle.
     fn runtime_directories(&self) -> &'static [&'static str] {
+        #[cfg(target_os = "linux")]
+        return &["operit-linux-ui"];
+        #[cfg(not(target_os = "linux"))]
         &[]
     }
     /// Unix standalone executables embed their native dependencies; desktop launchers bind the App.
@@ -336,6 +339,10 @@ fn schedule_unix_cli_update(
     targets: &[PathBuf],
     install_dir: &Path,
 ) -> Result<(), String> {
+    let runtime_copies = cli_runtime_directories().iter().map(|name| format!(
+        "copy_operit_directory '{}' '{}'\n",
+        shell_single_quote(&source.with_file_name(name)), shell_single_quote(&install_dir.join(name))
+    )).collect::<String>();
     let command_copies = targets
         .iter()
         .map(|target| {
@@ -351,7 +358,7 @@ fn schedule_unix_cli_update(
         r#"set -eu
 sleep 0.8
 stop_operit_processes
-{command_copies}update_operit_path '{}'
+{runtime_copies}{command_copies}update_operit_path '{}'
 "#,
         shell_single_quote(install_dir),
     );
@@ -372,11 +379,14 @@ fn schedule_unix_cli_uninstall(
         .iter()
         .map(|name| format!("remove_operit_file '{}'\n", shell_single_quote(&install_dir.join(name))))
         .collect::<String>();
+    let directory_removals = cli_runtime_directories().iter()
+        .map(|name| format!("remove_operit_directory '{}'\n", shell_single_quote(&install_dir.join(name))))
+        .collect::<String>();
     let script = format!(
         r#"set -eu
 sleep 0.8
 stop_operit_processes
-{command_removals}{runtime_removals}remove_operit_path '{}'
+{command_removals}{runtime_removals}{directory_removals}remove_operit_path '{}'
 "#,
         shell_single_quote(install_dir),
     );
@@ -402,6 +412,29 @@ copy_operit_file() {
   cp "$source_path" "$temp_path"
   chmod 755 "$temp_path"
   mv -f "$temp_path" "$destination_path"
+}
+
+# Copies the complete native runtime before installing the updated executable.
+copy_operit_directory() (
+  [ -d "$1" ] && [ ! -L "$1" ] || return 1
+  mkdir -p "$2"
+  for source_entry in "$1"/*; do
+    [ ! -L "$source_entry" ] || return 1
+    [ -e "$source_entry" ] || continue
+    destination_entry="$2/$(basename "$source_entry")"
+    if [ -d "$source_entry" ]; then
+      copy_operit_directory "$source_entry" "$destination_entry"
+    elif [ -f "$source_entry" ]; then
+      copy_operit_file "$source_entry" "$destination_entry"
+    else
+      return 1
+    fi
+  done
+)
+
+# Removes only the runtime directory explicitly declared by the platform host.
+remove_operit_directory() {
+  rm -rf -- "$1"
 }
 
 remove_operit_file() {

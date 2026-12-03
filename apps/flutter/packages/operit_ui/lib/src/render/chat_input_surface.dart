@@ -1,7 +1,10 @@
 import 'package:flutter/material.dart';
 
+import '../model/theme_surface_style.dart';
+
 import 'bubble_surface.dart';
 import 'liquid_glass.dart';
+import 'theme_glass_surface.dart';
 
 class AgentInputSurface extends StatelessWidget {
   /// Creates the agent surface with its original system-inset placement.
@@ -14,7 +17,7 @@ class AgentInputSurface extends StatelessWidget {
     required this.child,
     required this.width,
     required this.margin,
-    required this.transparentSurface,
+    this.surfaceStyle = ThemeSurfaceStyle.normal,
     this.imageStyle,
   });
 
@@ -25,14 +28,15 @@ class AgentInputSurface extends StatelessWidget {
   final Widget child;
   final double width;
   final EdgeInsetsGeometry margin;
-  final bool transparentSurface;
+  final ThemeSurfaceStyle surfaceStyle;
   final BubbleImageStyle? imageStyle;
 
   /// Retains the input surface paint while keyboard motion changes its position.
   @override
   Widget build(BuildContext context) {
     final useImage = imageStyle != null;
-    final effectiveColor = (transparentSurface || useImage)
+    final useMaterial = surfaceStyle != ThemeSurfaceStyle.normal;
+    final effectiveColor = (useMaterial || useImage)
         ? Colors.transparent
         : color;
     final decorated = RepaintBoundary(
@@ -48,7 +52,7 @@ class AgentInputSurface extends StatelessWidget {
                   decoration: ShapeDecoration(
                     color: effectiveColor,
                     shape: shape,
-                    shadows: (transparentSurface || useImage)
+                    shadows: (useMaterial || useImage)
                         ? const <BoxShadow>[]
                         : <BoxShadow>[
                             BoxShadow(
@@ -84,13 +88,14 @@ class AgentInputSurface extends StatelessWidget {
       ),
     );
     final Widget surface;
-    if (transparentSurface && !useImage) {
+    if (useMaterial && !useImage) {
       surface = ClipPath(
         clipper: ShapeBorderClipper(shape: shape),
-        child: LiquidGlassSurface(
-          borderRadius: borderRadius,
-          tint: const Color(0x09FFFFFF),
-          child: decorated,
+        child: _inputMaterialSurface(
+          surfaceStyle,
+          color,
+          borderRadius,
+          decorated,
         ),
       );
     } else {
@@ -114,7 +119,7 @@ class ClassicInputSurface extends StatelessWidget {
     required this.floating,
     required this.shape,
     required this.borderRadius,
-    required this.transparentSurface,
+    this.surfaceStyle = ThemeSurfaceStyle.liquidGlass,
     required this.width,
     required this.margin,
     required this.child,
@@ -125,7 +130,7 @@ class ClassicInputSurface extends StatelessWidget {
   final bool floating;
   final ShapeBorder shape;
   final BorderRadius borderRadius;
-  final bool transparentSurface;
+  final ThemeSurfaceStyle surfaceStyle;
   final double width;
   final EdgeInsetsGeometry margin;
   final Widget child;
@@ -135,7 +140,8 @@ class ClassicInputSurface extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final useImage = imageStyle != null;
-    final effectiveColor = (transparentSurface || useImage)
+    final useMaterial = surfaceStyle != ThemeSurfaceStyle.normal;
+    final effectiveColor = (useMaterial || useImage)
         ? Colors.transparent
         : color;
     final decorated = SizedBox(
@@ -150,7 +156,7 @@ class ClassicInputSurface extends StatelessWidget {
                 decoration: ShapeDecoration(
                   color: effectiveColor,
                   shape: shape,
-                  shadows: (transparentSurface || useImage)
+                  shadows: (useMaterial || useImage)
                       ? const <BoxShadow>[]
                       : <BoxShadow>[
                           BoxShadow(
@@ -178,13 +184,14 @@ class ClassicInputSurface extends StatelessWidget {
       ),
     );
     final Widget surface;
-    if (transparentSurface && !useImage) {
+    if (useMaterial && !useImage) {
       surface = ClipPath(
         clipper: ShapeBorderClipper(shape: shape),
-        child: LiquidGlassSurface(
-          borderRadius: borderRadius,
-          tint: const Color(0x09FFFFFF),
-          child: decorated,
+        child: _inputMaterialSurface(
+          surfaceStyle,
+          color,
+          borderRadius,
+          decorated,
         ),
       );
     } else {
@@ -199,3 +206,26 @@ class ClassicInputSurface extends StatelessWidget {
     );
   }
 }
+
+/// Preserves the composer's white liquid tint independently of its solid background color.
+Widget _inputMaterialSurface(
+  ThemeSurfaceStyle style,
+  Color color,
+  BorderRadius borderRadius,
+  Widget child,
+) => switch (style) {
+  ThemeSurfaceStyle.normal => child,
+  ThemeSurfaceStyle.liquidGlass => LiquidGlassSurface(
+    borderRadius: borderRadius,
+    tint: const Color(0x09FFFFFF),
+    child: child,
+  ),
+  ThemeSurfaceStyle.frosted => ThemeGlassSurface(
+    borderRadius: borderRadius,
+    color: color,
+    surfaceStyle: ThemeSurfaceStyle.frosted,
+    layer: ThemeGlassSurfaceLayer.panel,
+    transparentAlpha: 0.36,
+    child: child,
+  ),
+};

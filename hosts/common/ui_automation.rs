@@ -19,6 +19,18 @@ struct SurfaceWorker {
     child: Child,
     input: std::process::ChildStdin,
     responses: std::sync::mpsc::Receiver<std::io::Result<String>>,
+    errors: Option<std::thread::JoinHandle<Vec<u8>>>,
+}
+
+impl SurfaceWorker {
+    /// Collects the provider's exit status and bounded diagnostic output after its response pipe closes.
+    fn stopped_error(&mut self) -> HostError {
+        let _ = self.child.kill();
+        let status = self.child.wait();
+        let errors = self.errors.take().and_then(|reader| reader.join().ok()).unwrap_or_default();
+        let diagnostic = String::from_utf8_lossy(&errors);
+        HostError::new(format!("Surface provider exited ({status:?}): {}", diagnostic.trim()))
+    }
 }
 
 impl Drop for SurfaceWorker {
@@ -402,12 +414,23 @@ impl ScriptUiAutomationHost {
         let mut slot = slot.lock().map_err(|_| HostError::new("Surface worker lock is poisoned"))?;
         if slot.is_none() {
             let mut command = command()?;
-            command.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::inherit());
+            command.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped());
             #[cfg(target_os = "windows")]
             { use std::os::windows::process::CommandExt; command.creation_flags(0x08000000); }
             let mut child = command.spawn().map_err(|e| HostError::new(e.to_string()))?;
             let mut input = child.stdin.take().expect("piped surface input");
             let output = child.stdout.take().expect("piped surface output");
+            let mut stderr = child.stderr.take().expect("piped surface errors");
+            let errors = std::thread::spawn(move || {
+                let mut captured = Vec::new();
+                let mut buffer = [0u8; 4096];
+                while let Ok(count) = stderr.read(&mut buffer) {
+                    if count == 0 { break; }
+                    let remaining = (64 * 1024usize).saturating_sub(captured.len());
+                    captured.extend_from_slice(&buffer[..count.min(remaining)]);
+                }
+                captured
+            });
             writeln!(input, "{{\"operation\":\"surface_worker\",\"parameters\":{{}}}}")
                 .map_err(|e| HostError::new(e.to_string()))?;
             let (send, responses) = std::sync::mpsc::sync_channel(1);
@@ -424,15 +447,20 @@ impl ScriptUiAutomationHost {
                     }
                 }
             });
-            *slot = Some(SurfaceWorker { child, input, responses });
+            *slot = Some(SurfaceWorker { child, input, responses, errors: Some(errors) });
         }
         let result = (|| {
             let worker = slot.as_mut().expect("initialized surface worker");
-            writeln!(worker.input, "{}", serde_json::json!({"operation": operation, "parameters": parameters}))
-                .map_err(|e| HostError::new(e.to_string()))?;
-            worker.input.flush().map_err(|e| HostError::new(e.to_string()))?;
+            if let Err(error) = writeln!(worker.input, "{}", serde_json::json!({"operation": operation, "parameters": parameters}))
+                .and_then(|_| worker.input.flush()) {
+                let stopped = worker.stopped_error();
+                return Err(HostError::new(format!("Surface provider input failed: {error}; {}", stopped.message)));
+            }
             let line = worker.responses.recv_timeout(Duration::from_secs(20))
-                .map_err(|e| HostError::new(format!("Surface provider stopped responding: {e}")))?
+                .map_err(|e| match e {
+                    std::sync::mpsc::RecvTimeoutError::Disconnected => worker.stopped_error(),
+                    std::sync::mpsc::RecvTimeoutError::Timeout => HostError::new("Surface provider response timed out"),
+                })?
                 .map_err(|e| HostError::new(e.to_string()))?;
             let response: serde_json::Value = serde_json::from_str(&line).map_err(|e| HostError::new(e.to_string()))?;
             if let Some(error) = response["error"].as_str() { return Err(HostError::new(error)); }

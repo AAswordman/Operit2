@@ -48,6 +48,10 @@ apt-get install -y --no-install-recommends \
   git \
   gnupg \
   pkg-config \
+  libgtk-3-dev libatspi2.0-dev libxcomposite-dev libxrandr-dev libxtst-dev \
+  libgstreamer1.0-dev libgstreamer-plugins-base1.0-dev libpipewire-0.3-dev \
+  nlohmann-json3-dev gstreamer1.0-plugins-base gstreamer1.0-plugins-good \
+  gstreamer1.0-plugins-bad gstreamer1.0-pipewire \
   python3 \
   xz-utils
 curl -fsSL "https://deb.nodesource.com/setup_${node_major}.x" | bash -

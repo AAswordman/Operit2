@@ -126,12 +126,8 @@ void main() {
   for (final wide in [false, true]) {
     for (final avatar in [false, true]) {
       for (final padding in [8.0, 12.0]) {
-        testWidgets(
-          'preview uses local geometry, wide=$wide, avatar=$avatar, '
-          'padding=$padding',
-          (
-          tester,
-        ) async {
+        testWidgets('preview uses local geometry, wide=$wide, avatar=$avatar, '
+            'padding=$padding', (tester) async {
           await _pumpPreview(
             tester,
             _snapshot({
@@ -166,7 +162,12 @@ void main() {
               _bubbleMaximumWidth(tester, surface),
               closeTo(expectedMaximum, 0.01),
             );
-            _expectSurfaceInsets(tester, surface, left: padding, right: padding);
+            _expectSurfaceInsets(
+              tester,
+              surface,
+              left: padding,
+              right: padding,
+            );
           }
           final horizontalSlot = !wide && avatar ? 40.0 : 0.0;
           expect(
@@ -180,7 +181,10 @@ void main() {
           if (wide && avatar) {
             final avatarRect = tester.getRect(find.byType(ChatAvatarImage));
             expect(avatarRect.size, const Size(32, 32));
-            expect(tester.getRect(ai).top - avatarRect.bottom, closeTo(6, 0.01));
+            expect(
+              tester.getRect(ai).top - avatarRect.bottom,
+              closeTo(6, 0.01),
+            );
           }
           expect(tester.takeException(), isNull);
           await tester.pumpWidget(const SizedBox.shrink());
@@ -189,53 +193,54 @@ void main() {
     }
   }
 
-  testWidgets('live density changes move the content without replacing its renderer', (
-    tester,
-  ) async {
-    await _pumpPreview(
-      tester,
-      _snapshot({
-        'userChatStyle': 'bubble',
-        'aiChatStyle': 'bubble',
-        'bubbleShowAvatar': false,
-        'bubbleUserContentPaddingLeft': 12.0,
-        'bubbleUserContentPaddingRight': 12.0,
-        'bubbleAiContentPaddingLeft': 12.0,
-        'bubbleAiContentPaddingRight': 12.0,
-      }),
-      width: 320,
-    );
-    await tester.pumpAndSettle();
-    final renderer = find.byType(StreamingStructuredMessageRenderer);
-    final state = tester.state(renderer);
-    final previousLeft = tester.getTopLeft(renderer).dx;
-    final controller = OperitTheme.of(
-      tester.element(find.byType(ChatAppearancePreview)),
-    );
-    controller.setInitialThemePreferenceSnapshot(
-      _snapshot({
-        ...controller.themePreferenceSnapshot.toJson(),
-        'bubbleUserContentPaddingLeft': 8.0,
-        'bubbleUserContentPaddingRight': 8.0,
-        'bubbleAiContentPaddingLeft': 8.0,
-        'bubbleAiContentPaddingRight': 8.0,
-      }),
-    );
-    controller.previewThemeSettings();
-    await tester.pumpAndSettle();
-    expect(tester.state(renderer), same(state));
-    expect(tester.getTopLeft(renderer).dx, closeTo(previousLeft - 4, 0.01));
-    for (final surface in find.byType(BubbleSurface).evaluate()) {
-      _expectSurfaceInsets(
+  testWidgets(
+    'live density changes move the content without replacing its renderer',
+    (tester) async {
+      await _pumpPreview(
         tester,
-        find.byWidget(surface.widget),
-        left: 8,
-        right: 8,
+        _snapshot({
+          'userChatStyle': 'bubble',
+          'aiChatStyle': 'bubble',
+          'bubbleShowAvatar': false,
+          'bubbleUserContentPaddingLeft': 12.0,
+          'bubbleUserContentPaddingRight': 12.0,
+          'bubbleAiContentPaddingLeft': 12.0,
+          'bubbleAiContentPaddingRight': 12.0,
+        }),
+        width: 320,
       );
-    }
-    expect(tester.takeException(), isNull);
-    await tester.pumpWidget(const SizedBox.shrink());
-  });
+      await tester.pumpAndSettle();
+      final renderer = find.byType(StreamingStructuredMessageRenderer);
+      final state = tester.state(renderer);
+      final previousLeft = tester.getTopLeft(renderer).dx;
+      final controller = OperitTheme.of(
+        tester.element(find.byType(ChatAppearancePreview)),
+      );
+      controller.setInitialThemePreferenceSnapshot(
+        _snapshot({
+          ...controller.themePreferenceSnapshot.toJson(),
+          'bubbleUserContentPaddingLeft': 8.0,
+          'bubbleUserContentPaddingRight': 8.0,
+          'bubbleAiContentPaddingLeft': 8.0,
+          'bubbleAiContentPaddingRight': 8.0,
+        }),
+      );
+      controller.previewThemeSettings();
+      await tester.pumpAndSettle();
+      expect(tester.state(renderer), same(state));
+      expect(tester.getTopLeft(renderer).dx, closeTo(previousLeft - 4, 0.01));
+      for (final surface in find.byType(BubbleSurface).evaluate()) {
+        _expectSurfaceInsets(
+          tester,
+          find.byWidget(surface.widget),
+          left: 8,
+          right: 8,
+        );
+      }
+      expect(tester.takeException(), isNull);
+      await tester.pumpWidget(const SizedBox.shrink());
+    },
+  );
 
   testWidgets('both density values leave cursor message geometry unchanged', (
     tester,
@@ -406,7 +411,7 @@ void main() {
     );
     expect(ai.message.roleName, 'Operit');
     expect(ai.message.outputDurationMs, 1200);
-    expect(find.text('GPT-5 · OpenAI'), findsOneWidget);
+    expect(find.text(formatModelProviderLabel(ai.message, snapshot)), findsOneWidget);
     expect(
       find.textContaining(formatCompactTimingStats(ai.message)),
       findsWidgets,
@@ -517,6 +522,8 @@ void main() {
   ) async {
     final snapshot = _snapshot(<String, Object?>{
       'transparentSurfaceEnabled': true,
+      'userBubbleSurfaceStyle': 'liquidGlass',
+      'aiBubbleSurfaceStyle': 'liquidGlass',
       'userChatStyle': 'bubble',
       'aiChatStyle': 'bubble',
     });
@@ -534,7 +541,9 @@ void main() {
     expect(
       tester
           .widgetList<BubbleSurface>(find.byType(BubbleSurface))
-          .every((surface) => surface.transparentSurface),
+          .every(
+            (surface) => surface.surfaceStyle == ThemeSurfaceStyle.liquidGlass,
+          ),
       isTrue,
     );
     expect(tester.takeException(), isNull);

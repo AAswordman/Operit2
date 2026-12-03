@@ -54,3 +54,6 @@ cd /work
 python3 plugins/tools/sync_plugin_packages.py --source runtime --no-hot-reload
 
 cargo build --release --manifest-path apps/cli/Cargo.toml --target "$rust_target"
+python3 tools/build_scripts/linux_ui_runtime.py \
+  --architecture "$arch" \
+  --destination "tools/release/work/debian12/target/$rust_target/release/operit-linux-ui"

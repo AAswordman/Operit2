@@ -16,17 +16,23 @@ class NavigationDrawerAppearance extends ThemeDrawerPalette {
     required super.selectedContentColor,
     required super.dividerColor,
     required super.transparentSurfaceEnabled,
+    super.surfaceStyle,
+    super.buttonSurfaceStyle,
   });
 }
 
 NavigationDrawerAppearance navigationDrawerAppearanceOf(BuildContext context) {
   final colorScheme = Theme.of(context).colorScheme;
-  final transparentSurface = OperitTheme.of(
-    context,
-  ).themePreferenceSnapshot.transparentSurfaceEnabled;
+  final snapshot = OperitTheme.of(context).themePreferenceSnapshot;
+  final style = snapshot.surfaceStyleFor(ThemeSurfaceRegion.sidebar);
+  final transparentSurface = style != ThemeSurfaceStyle.normal;
   final palette = ThemeDrawerPalette.fromScheme(
     colorScheme,
     transparentSurface: transparentSurface,
+    surfaceStyle: style,
+    buttonSurfaceStyle: snapshot.surfaceStyleFor(
+      ThemeSurfaceRegion.sidebarButton,
+    ),
   );
   return NavigationDrawerAppearance(
     containerColor: palette.containerColor,
@@ -38,5 +44,7 @@ NavigationDrawerAppearance navigationDrawerAppearanceOf(BuildContext context) {
     selectedContentColor: palette.selectedContentColor,
     dividerColor: palette.dividerColor,
     transparentSurfaceEnabled: palette.transparentSurfaceEnabled,
+    surfaceStyle: palette.surfaceStyle,
+    buttonSurfaceStyle: palette.buttonSurfaceStyle,
   );
 }

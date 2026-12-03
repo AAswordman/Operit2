@@ -126,7 +126,7 @@ void main() {
                   itemBuilder: (context, index) => Padding(
                     padding: const EdgeInsets.all(8),
                     child: ThemeGlassSurface(
-                      transparentSurface: true,
+                      surfaceStyle: ThemeSurfaceStyle.frosted,
                       color: Colors.white,
                       borderRadius: BorderRadius.circular(8),
                       child: const SizedBox.expand(),
@@ -241,7 +241,7 @@ Widget _surfaceRows() {
                   child: Padding(
                     padding: const EdgeInsets.all(8),
                     child: ThemeGlassSurface(
-                      transparentSurface: true,
+                      surfaceStyle: ThemeSurfaceStyle.frosted,
                       color: Colors.white,
                       layer: layer,
                       borderRadius: BorderRadius.circular(8),
@@ -261,7 +261,7 @@ Widget _nestedSurfaces() {
   return Padding(
     padding: const EdgeInsets.all(12),
     child: ThemeGlassSurface(
-      transparentSurface: true,
+      surfaceStyle: ThemeSurfaceStyle.frosted,
       color: Colors.white,
       child: Column(
         children: [
@@ -270,7 +270,7 @@ Widget _nestedSurfaces() {
               child: Padding(
                 padding: const EdgeInsets.all(16),
                 child: ThemeGlassSurface(
-                  transparentSurface: true,
+                  surfaceStyle: ThemeSurfaceStyle.frosted,
                   color: Colors.blue,
                   child: const SizedBox.expand(),
                 ),
@@ -303,7 +303,7 @@ Widget _overlappingPages({required bool grouped}) {
 /// Gives each page a distinct tint while keeping the same blur strength.
 Widget _pageSurface(int index) {
   return ThemeGlassSurface(
-    transparentSurface: true,
+    surfaceStyle: ThemeSurfaceStyle.frosted,
     color: index == 0 ? Colors.white : Colors.blue,
     borderRadius: BorderRadius.circular(12),
     child: const SizedBox.expand(),

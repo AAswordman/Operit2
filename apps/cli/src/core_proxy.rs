@@ -1,7 +1,9 @@
 use operit_core_application::CoreApplication;
 use operit_host_api::HostManager::HostManager;
 use operit_proxy_local::{GeneratedCoreProxy, LocalCoreProxy};
+use std::future::Future;
 use std::ops::{Deref, DerefMut};
+use std::sync::Arc;
 
 use crate::create_cli_core_application;
 pub(crate) use crate::gateway::GatewayCoreLinkClient;
@@ -11,26 +13,111 @@ use operit_link::{
     CoreLinkPushSession, CoreLinkSharedClient, CoreWatchRequest,
 };
 
-/// Owns a shared local Core proxy while satisfying the generated mutable client surface.
+/// Submits independent Core requests to Host workers instead of executing on the carrier loop.
 #[derive(Clone)]
-pub(crate) struct SharedLocalCore(pub(crate) std::sync::Arc<LocalCoreProxy>);
+pub(crate) struct SharedLocalCore(pub(crate) Arc<LocalCoreProxy>);
+
+impl SharedLocalCore {
+    /// Creates non-Send dispatch futures on their Host owner and cancels them with the caller.
+    async fn execute<T, F>(
+        &self,
+        name: String,
+        operation: impl FnOnce(Arc<LocalCoreProxy>) -> F + Send + 'static,
+    ) -> Result<T, CoreLinkError>
+    where
+        T: Send + 'static,
+        F: Future<Output = Result<T, CoreLinkError>> + 'static,
+    {
+        let scheduler = self
+            .0
+            .hostManager()
+            .hostRuntimeTaskSchedulerHost
+            .as_ref()
+            .ok_or_else(|| CoreLinkError::internal("Core dispatch requires a Host task scheduler"))?;
+        let client = self.0.clone();
+        let force_local = operit_link::coreForceLocal();
+        let tool_context =
+            operit_tools::ToolExecutionManager::ToolExecutionManager::currentToolRuntimeContext();
+        let (mut sender, receiver) = tokio::sync::oneshot::channel();
+        let context = name.clone();
+        scheduler
+            .scheduleHostRuntimeBlockingAsyncTask(&name, Box::new(move || {
+                Box::pin(async move {
+                    let operation = async move { operation(client).await };
+                    let operation = async move {
+                        if force_local {
+                            operit_link::withCoreForceLocal(operation).await
+                        } else {
+                            operation.await
+                        }
+                    };
+                    let operation = async move {
+                        match tool_context {
+                            Some(tool_context) => {
+                                operit_tools::ToolExecutionManager::ToolExecutionManager::scopeToolRuntimeContext(tool_context, operation).await
+                            },
+                            None => operation.await,
+                        }
+                    };
+                    tokio::select! {
+                        biased;
+                        _ = sender.closed() => {},
+                        result = operit_link::isolation::future(&context, operation) => {
+                            let _ = sender.send(result);
+                        },
+                    }
+                })
+            }))
+            .map_err(|error| CoreLinkError::internal(format!("{name}: {error}")))?;
+        receiver.await.map_err(|error| {
+            CoreLinkError::internal(format!("{name}: dispatch stopped: {error}"))
+        })?
+    }
+}
 
 #[async_trait(?Send)]
 impl CoreLinkClient for SharedLocalCore {
+    /// Runs one RPC independently of other requests and the gateway listener.
     async fn call(&mut self, request: CoreCallRequest) -> CoreCallResponse {
-        CoreLinkSharedClient::call(self.0.as_ref(), request).await
+        let request_id = request.requestId.clone();
+        let name = format!(
+            "core-call {}::{} [{}]", request.target, request.methodName, request_id.0
+        );
+        match self
+            .execute(name, move |client| async move {
+                Ok(CoreLinkSharedClient::call(client.as_ref(), request).await)
+            })
+            .await
+        {
+            Ok(response) => response,
+            Err(error) => CoreCallResponse::err(request_id, error),
+        }
     }
 
+    /// Builds a snapshot on a Host worker without retaining the carrier's executor.
     #[allow(non_snake_case)]
     async fn watchSnapshot(
         &mut self,
         request: CoreWatchRequest,
     ) -> Result<CoreEvent, CoreLinkError> {
-        CoreLinkSharedClient::watchSnapshot(self.0.as_ref(), request).await
+        let name = format!(
+            "core-snapshot {}::{} [{}]", request.target, request.propertyName, request.requestId.0
+        );
+        self.execute(name, move |client| async move {
+            CoreLinkSharedClient::watchSnapshot(client.as_ref(), request).await
+        })
+        .await
     }
 
+    /// Opens a subscription independently and transfers its Send stream to the carrier.
     async fn watch(&mut self, request: CoreWatchRequest) -> Result<CoreEventStream, CoreLinkError> {
-        CoreLinkSharedClient::watch(self.0.as_ref(), request).await
+        let name = format!(
+            "core-watch {}::{} [{}]", request.target, request.propertyName, request.requestId.0
+        );
+        self.execute(name, move |client| async move {
+            CoreLinkSharedClient::watch(client.as_ref(), request).await
+        })
+        .await
     }
 
     /// Opens an input stream through the same shared Core client used by calls and watches.
@@ -39,7 +126,13 @@ impl CoreLinkClient for SharedLocalCore {
         &mut self,
         request: operit_link::CorePushRequest,
     ) -> Result<Box<dyn CoreLinkPushSession>, CoreLinkError> {
-        CoreLinkSharedClient::openPush(self.0.as_ref(), request).await
+        let name = format!(
+            "core-push {}::{} [{}]", request.target, request.methodName, request.requestId.0
+        );
+        self.execute(name, move |client| async move {
+            CoreLinkSharedClient::openPush(client.as_ref(), request).await
+        })
+        .await
     }
 }
 

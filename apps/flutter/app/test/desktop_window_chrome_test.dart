@@ -4,6 +4,7 @@ import 'package:flutter/rendering.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:operit2/ui/common/layout/ApplicationZoom.dart';
+import 'package:operit2/l10n/generated/app_localizations.dart';
 import 'package:operit2/ui/window/DesktopWindowChrome.dart';
 import 'package:operit_ui/operit_ui.dart';
 
@@ -19,7 +20,12 @@ void main() {
     TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
         .setMockMethodCallHandler(_channel, (call) async {
           calls.add(call);
-          return defaultTargetPlatform == TargetPlatform.macOS ? 28.0 : 0.0;
+          if (call.method != 'configure') return null;
+          return switch (defaultTargetPlatform) {
+            TargetPlatform.macOS => 28.0,
+            TargetPlatform.windows => 32.0,
+            _ => 0.0,
+          };
         });
   });
 
@@ -36,7 +42,7 @@ void main() {
       await tester.pumpWidget(_app());
       await tester.pumpAndSettle();
       expect(tester.getTopLeft(find.byKey(_contentKey)).dy, 35);
-      expect(find.byType(ThemeDesktopSidebarSurface), findsOneWidget);
+      expect(find.byType(ThemeGlassSurface), findsNothing);
       final clip = tester.widget<ClipRRect>(
         find.descendant(
           of: find.byType(DesktopContentPanel),
@@ -81,8 +87,11 @@ void main() {
         debugDefaultTargetPlatformOverride = platform;
         await tester.pumpWidget(_app());
         await tester.pumpAndSettle();
-        expect(tester.getTopLeft(find.byKey(_contentKey)).dy, 7);
-        expect(find.byType(ThemeDesktopSidebarSurface), findsOneWidget);
+        expect(
+          tester.getTopLeft(find.byKey(_contentKey)).dy,
+          platform == TargetPlatform.windows ? 39 : 7,
+        );
+        expect(find.byType(ThemeGlassSurface), findsNothing);
         expect(
           tester.getBottomRight(find.byKey(_contentKey)),
           const Offset(791, 591),
@@ -109,6 +118,30 @@ void main() {
       },
     );
   }
+
+  testWidgets('Windows caption dispatches accessible native window actions', (
+    tester,
+  ) async {
+    debugDefaultTargetPlatformOverride = TargetPlatform.windows;
+    await tester.pumpWidget(_app());
+    await tester.pumpAndSettle();
+    for (final action in ['minimize', 'toggleMaximize', 'close']) {
+      final button = find.byKey(ValueKey('window-caption-$action'));
+      expect(button, findsOneWidget);
+      await tester.tap(button);
+      await tester.pump();
+      expect(calls.last.method, action);
+    }
+    final title = find.text('Operit2 Debug');
+    expect(title, findsOneWidget);
+    await tester.tap(title);
+    await tester.pump(const Duration(milliseconds: 80));
+    await tester.tap(title);
+    await tester.pumpAndSettle();
+    expect(calls.last.method, 'toggleMaximize');
+    expect(tester.takeException(), isNull);
+    await _finish(tester);
+  });
 
   for (final platform in [TargetPlatform.macOS, TargetPlatform.linux]) {
     testWidgets(
@@ -195,7 +228,7 @@ void main() {
     await tester.pumpAndSettle();
     expect(calls, isEmpty);
     expect(find.byType(ClipRRect), findsNothing);
-    expect(find.byType(ThemeDesktopSidebarSurface), findsNothing);
+    expect(find.byType(ThemeGlassSurface), findsNothing);
     expect(
       tester.getRect(find.byKey(_contentKey)),
       const Rect.fromLTWH(0, 0, 800, 600),
@@ -216,6 +249,9 @@ Widget _app({double zoom = 1, ThemeMode mode = ThemeMode.light}) =>
       lightColorScheme: _lightScheme,
       darkColorScheme: _darkScheme,
       child: MaterialApp(
+        locale: const Locale('en'),
+        localizationsDelegates: AppLocalizations.localizationsDelegates,
+        supportedLocales: AppLocalizations.supportedLocales,
         theme: ThemeData(colorScheme: _lightScheme),
         darkTheme: ThemeData(colorScheme: _darkScheme),
         themeMode: mode,
@@ -223,7 +259,6 @@ Widget _app({double zoom = 1, ThemeMode mode = ThemeMode.light}) =>
           zoom: zoom,
           onZoomChanged: (_) {},
           child: DesktopWindowFrame(
-            transparentSurface: false,
             zoom: zoom,
             child: DesktopContentPanel(
               child: ColoredBox(

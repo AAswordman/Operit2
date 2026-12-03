@@ -135,6 +135,10 @@ pub trait UiAutomationHost: Send + Sync {
     }
     /// Enumerates native windows, including windows outside Operit.
     fn list_windows(&self) -> HostResult<Vec<UiWindow>>;
+    /// Lists only windows this capture backend can expose as explicit remote surface targets.
+    fn list_surface_windows(&self) -> HostResult<Vec<UiWindow>> {
+        self.list_windows()
+    }
     /// Reads the complete native subtree of the selected or active window.
     fn get_page_info(&self, window_id: Option<&str>) -> HostResult<UiPage>;
     /// Captures the selected window, or the desktop when selection is cleared, as PNG bytes.

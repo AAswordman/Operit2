@@ -459,6 +459,12 @@ class AppLocalizationsZh extends AppLocalizations {
   String get close => '关闭';
 
   @override
+  String get windowMinimize => '最小化';
+
+  @override
+  String get windowMaximizeRestore => '最大化或还原';
+
+  @override
   String get workspaceCloseOtherTabs => '关闭其他';
 
   @override
@@ -3609,10 +3615,72 @@ class AppLocalizationsZh extends AppLocalizations {
   String get settingsAppearanceMessageSurface => '全局质感';
 
   @override
-  String get settingsAppearanceMessageSurfaceNormal => '普通';
+  String get settingsAppearanceMessageSurfaceNormal => '常规';
 
   @override
-  String get settingsAppearanceMessageSurfaceTransparent => '透明';
+  String get settingsAppearanceSidebarBackground => '侧栏背景';
+
+  @override
+  String get settingsAppearanceSidebarBackgroundDescription =>
+      '为导航侧栏单独设置底色和图片。此处的背景不影响聊天区域。';
+
+  @override
+  String get settingsAppearanceSidebarBackgroundColor => '侧栏底色';
+
+  @override
+  String get settingsAppearanceSidebarBackgroundResetColor => '使用主题底色';
+
+  @override
+  String get settingsAppearanceSidebarBackgroundImage => '侧栏背景图片';
+
+  @override
+  String get settingsAppearanceSidebarBackgroundImageEnabled => '显示侧栏背景图片';
+
+  @override
+  String get settingsAppearanceMessageSurfaceCustom => '自定义';
+
+  @override
+  String get settingsAppearanceSurfaceCustomTitle => '自定义质感';
+
+  @override
+  String get settingsAppearanceSurfaceCustomDescription =>
+      '分别设置各个区域的质感。保存后生效；切回常规会保留这些选择。';
+
+  @override
+  String get settingsAppearanceSurfaceLiquidGlass => '液态玻璃';
+
+  @override
+  String get settingsAppearanceSurfaceFrosted => '磨砂';
+
+  @override
+  String get settingsAppearanceSurfaceSidebar => '导航侧栏';
+
+  @override
+  String get settingsAppearanceSurfaceSidebarButton => '侧栏按钮与会话条目';
+
+  @override
+  String get settingsAppearanceSurfaceTopBar => '顶部栏';
+
+  @override
+  String get settingsAppearanceSurfaceInput => '聊天输入框';
+
+  @override
+  String get settingsAppearanceSurfaceCursorUser => 'Cursor 风格 · 用户消息';
+
+  @override
+  String get settingsAppearanceSurfaceBubbleUser => '气泡风格 · 用户消息';
+
+  @override
+  String get settingsAppearanceSurfaceBubbleAi => '气泡风格 · AI 消息';
+
+  @override
+  String get settingsAppearanceSurfacePanel => '设置与工作区面板';
+
+  @override
+  String get settingsAppearanceSurfaceCard => '卡片';
+
+  @override
+  String get settingsAppearanceSurfaceControl => '小控件与工具栏';
 
   @override
   String get settingsAppearanceUserBubbleFont => '用户气泡字体';

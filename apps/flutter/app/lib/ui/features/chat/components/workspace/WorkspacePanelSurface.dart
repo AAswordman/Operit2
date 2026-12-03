@@ -9,11 +9,11 @@ import '../../../../common/interactions/DrawerGestureExclusion.dart';
 class WorkspacePanelSurface extends StatelessWidget {
   const WorkspacePanelSurface({
     super.key,
-    required this.transparentSurface,
+    this.surfaceStyle = ThemeSurfaceStyle.normal,
     required this.child,
   });
 
-  final bool transparentSurface;
+  final ThemeSurfaceStyle surfaceStyle;
   final Widget child;
 
   /// Excludes every tab, pane, and blank area before drawer gestures compete.
@@ -27,14 +27,12 @@ class WorkspacePanelSurface extends StatelessWidget {
         // BorderRadius.zero. Keep it outside the glass surface's decoration.
         decoration: BoxDecoration(
           border: BorderDirectional(
-            start: BorderSide(
-              color: colors.outlineVariant.withValues(alpha: 0.45),
-            ),
+            start: BorderSide(color: colors.onSurface.withValues(alpha: 0.12)),
           ),
         ),
         child: ThemeGlassSurface(
           color: colors.surface,
-          transparentSurface: transparentSurface,
+          surfaceStyle: surfaceStyle,
           layer: ThemeGlassSurfaceLayer.panel,
           child: child,
         ),

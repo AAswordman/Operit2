@@ -2,6 +2,8 @@
 
 export 'package:operit_ui/operit_ui.dart'
     show
+        ThemeSurfaceStyle,
+        ThemeSurfaceRegion,
         BubbleImageStyle,
         BubbleSliceSourceGuide,
         BubbleSurface,

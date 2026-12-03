@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 
 import '../model/theme_preference_defaults.dart';
 import '../model/theme_preference_snapshot.dart';
+import '../model/theme_surface_style.dart';
 import '../render/bubble_surface.dart';
 import '../render/chat_input_surface.dart';
 import '../render/composer_surface.dart';
@@ -48,7 +49,7 @@ class ThemeSurfaceProbe extends StatelessWidget {
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: <Widget>[
             ThemeGlassSurface(
-              transparentSurface: snapshot.transparentSurfaceEnabled,
+              surfaceStyle: snapshot.surfaceStyleFor(ThemeSurfaceRegion.card),
               color: scheme.surfaceContainer,
               borderRadius: BorderRadius.circular(16),
               child: Padding(
@@ -85,7 +86,9 @@ class ThemeSurfaceProbe extends StatelessWidget {
                   borderRadius: snapshot.bubbleUserRoundedCornersEnabled
                       ? BorderRadius.circular(16)
                       : BorderRadius.zero,
-                  transparentSurface: snapshot.transparentSurfaceEnabled,
+                  surfaceStyle: snapshot.surfaceStyleFor(
+                    ThemeSurfaceRegion.userBubble,
+                  ),
                   imageStyle: snapshot.bubbleUserUseImage
                       ? BubbleImageStyle(
                           imagePath: snapshot.bubbleUserImageUri!,
@@ -132,7 +135,9 @@ class ThemeSurfaceProbe extends StatelessWidget {
               borderRadius: snapshot.bubbleAiRoundedCornersEnabled
                   ? BorderRadius.circular(16)
                   : BorderRadius.zero,
-              transparentSurface: snapshot.transparentSurfaceEnabled,
+              surfaceStyle: snapshot.surfaceStyleFor(
+                ThemeSurfaceRegion.aiBubble,
+              ),
               imageStyle: snapshot.bubbleAiUseImage
                   ? BubbleImageStyle(
                       imagePath: snapshot.bubbleAiImageUri!,
@@ -184,7 +189,9 @@ class ThemeSurfaceProbe extends StatelessWidget {
                 borderRadius: snapshot.inputRoundedCornersEnabled
                     ? radius
                     : BorderRadius.zero,
-                transparentSurface: snapshot.transparentSurfaceEnabled,
+                surfaceStyle: snapshot.surfaceStyleFor(
+                  ThemeSurfaceRegion.input,
+                ),
                 imageStyle: buildThemeInputImageStyle(snapshot),
                 width: width,
                 margin: EdgeInsets.zero,
@@ -204,7 +211,9 @@ class ThemeSurfaceProbe extends StatelessWidget {
                 borderRadius: snapshot.inputRoundedCornersEnabled
                     ? radius
                     : BorderRadius.zero,
-                transparentSurface: snapshot.transparentSurfaceEnabled,
+                surfaceStyle: snapshot.surfaceStyleFor(
+                  ThemeSurfaceRegion.input,
+                ),
                 imageStyle: buildThemeInputImageStyle(snapshot),
                 width: width,
                 margin: EdgeInsets.zero,

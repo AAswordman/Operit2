@@ -77,8 +77,6 @@ class _UserMessageComposableState extends State<UserMessageComposable> {
     final bubbleBorderRadius = BorderRadius.circular(
       themePreferenceSnapshot.bubbleUserRoundedCornersEnabled ? 12 : 4,
     );
-    final transparentSurface =
-        themePreferenceSnapshot.transparentSurfaceEnabled;
 
     return CursorMessageLayout(
       child: Column(
@@ -118,7 +116,9 @@ class _UserMessageComposableState extends State<UserMessageComposable> {
               child: BubbleSurface(
                 color: bubbleColor,
                 borderRadius: bubbleBorderRadius,
-                transparentSurface: transparentSurface,
+                surfaceStyle: themePreferenceSnapshot.surfaceStyleFor(
+                  ThemeSurfaceRegion.cursorUserBubble,
+                ),
                 child: Padding(
                   padding: contentPadding,
                   child: SelectableText(

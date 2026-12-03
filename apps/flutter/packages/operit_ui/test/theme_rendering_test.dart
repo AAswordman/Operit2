@@ -30,7 +30,7 @@ void main() {
 
   test('internal snapshot transport is unchanged and complete', () {
     const snapshot = ThemePreferenceDefaults.snapshot;
-    expect(snapshot.toJson(), hasLength(104));
+    expect(snapshot.toJson(), hasLength(122));
     expect(
       ThemePreferenceSnapshot.fromJson(snapshot.toJson()).toJson(),
       snapshot.toJson(),

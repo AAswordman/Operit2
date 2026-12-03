@@ -3,6 +3,7 @@
 import 'dart:math' as math;
 
 import 'package:flutter/material.dart';
+import 'package:operit_ui/operit_ui.dart';
 
 import '../../theme/OperitTheme.dart';
 import 'MarkdownInlineSpannable.dart';
@@ -49,9 +50,11 @@ class EnhancedTableBlock extends StatelessWidget {
     }
     final theme = Theme.of(context);
     final isDark = theme.brightness == Brightness.dark;
-    final transparentSurface = OperitTheme.of(
-      context,
-    ).themePreferenceSnapshot.transparentSurfaceEnabled;
+    final transparentSurface =
+        OperitTheme.of(
+          context,
+        ).themePreferenceSnapshot.surfaceStyleFor(ThemeSurfaceRegion.card) !=
+        ThemeSurfaceStyle.normal;
     final outline = theme.colorScheme.outline.withValues(
       alpha: transparentSurface ? 0.32 : 0.5,
     );

@@ -5,6 +5,7 @@ import 'dart:math' as math;
 import 'package:flutter/foundation.dart';
 import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
+import 'package:operit_ui/operit_ui.dart' show ThemeDesktopSidebarSurface;
 import 'package:flutter/physics.dart';
 import 'package:flutter/rendering.dart';
 
@@ -19,7 +20,7 @@ import '../navigation/AppNavigationModels.dart';
 import '../MainLayoutController.dart';
 import 'DrawerMotionScope.dart';
 import 'SidebarDockController.dart';
-import '../../theme/OperitGlassSurface.dart';
+import '../../theme/OperitTheme.dart';
 import '../../common/interactions/DrawerGestureExclusion.dart';
 import '../../common/components/RetainedPage.dart';
 
@@ -458,10 +459,11 @@ class _PhoneLayoutState extends State<PhoneLayout>
                                 ),
                             ],
                           ),
-                          child: OperitGlassSurface(
+                          child: ThemeDesktopSidebarSurface(
                             color: appearance.containerColor,
-                            layer: OperitGlassSurfaceLayer.panel,
-                            transparentAlpha: 0.035,
+                            snapshot: OperitTheme.of(
+                              context,
+                            ).themePreferenceSnapshot,
                             borderRadius: const BorderRadiusDirectional.only(
                               topEnd: Radius.circular(16),
                               bottomEnd: Radius.circular(16),

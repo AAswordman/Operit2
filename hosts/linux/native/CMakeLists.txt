@@ -1,0 +1,12 @@
+cmake_minimum_required(VERSION 3.21)
+project(operit_linux_ui LANGUAGES CXX)
+set(CMAKE_CXX_STANDARD 17)
+set(CMAKE_CXX_STANDARD_REQUIRED ON)
+find_package(PkgConfig REQUIRED)
+find_package(nlohmann_json 3.11 REQUIRED)
+pkg_check_modules(DESKTOP REQUIRED IMPORTED_TARGET gtk+-3.0 gio-unix-2.0 atspi-2
+  x11 xext xcomposite xrandr xtst gstreamer-app-1.0>=1.22 gstreamer-video-1.0>=1.22 libspa-0.2)
+add_executable(operit-linux-ui-provider main.cc desktop.cc portal.cc video.cc preview.cc)
+target_link_libraries(operit-linux-ui-provider PRIVATE PkgConfig::DESKTOP nlohmann_json::nlohmann_json pthread)
+target_compile_options(operit-linux-ui-provider PRIVATE -Wall -Wextra)
+set_target_properties(operit-linux-ui-provider PROPERTIES INSTALL_RPATH "$ORIGIN/../lib")

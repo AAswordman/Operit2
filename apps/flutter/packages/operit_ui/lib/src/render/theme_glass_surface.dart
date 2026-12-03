@@ -2,6 +2,8 @@ import 'dart:ui' as ui;
 
 import 'package:flutter/material.dart';
 
+import '../model/theme_surface_style.dart';
+import 'liquid_glass.dart';
 import 'theme_glass_scroll_behavior.dart';
 
 enum ThemeGlassSurfaceLayer { panel, card, control }
@@ -56,12 +58,12 @@ class _ThemeGlassSurfaceScope extends InheritedWidget {
 }
 
 class ThemeGlassSurface extends StatelessWidget {
-  /// Creates the original frosted material for general theme surfaces.
+  /// Creates the selected normal, liquid-glass or frosted theme material.
   const ThemeGlassSurface({
     super.key,
     required this.child,
     required this.color,
-    required this.transparentSurface,
+    this.surfaceStyle = ThemeSurfaceStyle.normal,
     this.borderRadius = BorderRadius.zero,
     this.border,
     this.shadows = const <BoxShadow>[],
@@ -74,7 +76,7 @@ class ThemeGlassSurface extends StatelessWidget {
 
   final Widget child;
   final Color color;
-  final bool transparentSurface;
+  final ThemeSurfaceStyle surfaceStyle;
   final BorderRadius borderRadius;
   final BoxBorder? border;
   final List<BoxShadow> shadows;
@@ -92,7 +94,7 @@ class ThemeGlassSurface extends StatelessWidget {
     final content = material
         ? Material(color: Colors.transparent, child: child)
         : child;
-    if (!transparentSurface) {
+    if (surfaceStyle == ThemeSurfaceStyle.normal) {
       return _clipIfNeeded(
         DecoratedBox(
           decoration: BoxDecoration(
@@ -102,6 +104,27 @@ class ThemeGlassSurface extends StatelessWidget {
             boxShadow: shadows,
           ),
           child: content,
+        ),
+      );
+    }
+
+    if (surfaceStyle == ThemeSurfaceStyle.liquidGlass) {
+      final panel = layer == ThemeGlassSurfaceLayer.panel;
+      return _clipBackdrop(
+        LiquidGlassSurface(
+          borderRadius: borderRadius,
+          tint: color.withValues(alpha: panel ? 0.15 : 0.10),
+          refraction: panel ? 0.08 : 0.22,
+          curve: panel ? 0.035 : 0.16,
+          edge: panel ? 0 : 0.004,
+          dispersion: panel ? 0 : 0.012,
+          child: DecoratedBox(
+            decoration: BoxDecoration(
+              borderRadius: borderRadius,
+              border: border,
+            ),
+            child: content,
+          ),
         ),
       );
     }
@@ -169,8 +192,8 @@ class _ThemeGlassSurfaceStyle {
 _ThemeGlassSurfaceStyle _styleForLayer(ThemeGlassSurfaceLayer layer) {
   return switch (layer) {
     ThemeGlassSurfaceLayer.panel => const _ThemeGlassSurfaceStyle(
-      blur: 16,
-      alpha: 0.045,
+      blur: 20,
+      alpha: 0.18,
     ),
     ThemeGlassSurfaceLayer.card => const _ThemeGlassSurfaceStyle(
       blur: 14,

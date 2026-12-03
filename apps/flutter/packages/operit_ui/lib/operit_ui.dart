@@ -11,6 +11,7 @@ export 'src/fonts/builtin_theme_fonts.dart';
 export 'src/preview/theme_probe_preparation.dart';
 export 'src/model/theme_preference_defaults.dart';
 export 'src/model/theme_preference_snapshot.dart';
+export 'src/model/theme_surface_style.dart';
 export 'src/model/theme_visual_spec_v1.dart';
 export 'src/render/bubble_surface.dart';
 export 'src/render/chat_input_surface.dart';

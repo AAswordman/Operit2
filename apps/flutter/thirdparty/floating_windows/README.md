@@ -35,6 +35,14 @@ registers app-specific channels on the new engine (generated plugins register
 through FlutterEngine). The owner engine must remain alive. No background service
 or notification is introduced by this package.
 
+Android overlay engines have no `FlutterActivity`. The plugin attaches Flutter's
+platform-view controller delegator to the overlay window context, renderer and
+Dart executor before running the app's engine configurer or Dart entrypoint.
+This registers the native platform-view channels required by embedded WebViews.
+Hide/show detach and reconnect the `FlutterView` while keeping those channels and
+native views alive; closing the surface detaches both platform-view controllers
+before destroying the engine.
+
 Content must paint a transparent root. `FloatingWindows.setBeforeClose(launch, callback)` registers a per-surface drain hook for either backend. For native child engines, optional `FloatingWindows.beforeClose`
 should asynchronously drain application-owned sessions before engine destruction.
 Drain hooks have a five-second deadline; native closure still runs if a hook throws or times out. Close requests acknowledge before draining, so content can close itself from an

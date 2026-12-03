@@ -7,3 +7,5 @@ plugins/types-v1/LICENSE -text
 
 hosts/android/src/terminal_chroot.sh text eol=lf
 hosts/android/src/system_shell_init.sh text eol=lf
+tools/build_scripts/containers/debian12/image-setup.sh text eol=lf
+tools/build_scripts/containers/debian12/container-build.sh text eol=lf

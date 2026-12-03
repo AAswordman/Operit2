@@ -33,6 +33,7 @@ use crate::bootstrap::{active_cli_identity, CliIdentity};
 use crate::core_proxy::SharedLocalCore;
 use crate::create_cli_core_application_configured;
 use crate::host::daemon::{self as GatewayHost, ControlListener};
+use crate::gateway_acceptor::IncomingConnections;
 use operit_host_native_common::GatewayControlClient::{
     ControlRequest, ControlResponse, GatewayConnector, GatewayStatus, CONTROL_CONNECT_TIMEOUT,
     CONTROL_PROTOCOL_VERSION, CONTROL_READ_TIMEOUT,
@@ -562,7 +563,7 @@ impl Drop for IdentityCore {
 
 /// Serves standard Link sessions permanently bound to one identity Core.
 async fn serve_identity_link(
-    mut listener: ControlListener,
+    mut listener: IncomingConnections,
     client: Arc<LocalCoreProxy>,
     users: GatewayClients,
     peers: Arc<dyn operit_node_runtime::RuntimePeerService::RuntimePeerService>,
@@ -612,8 +613,8 @@ struct CoreDispatch {
     commands: Arc<AtomicU64>,
 }
 
-/// Per-identity assembled Cores inside the gateway process. Everything lives
-/// on the single-threaded LocalSet, so interior mutability needs no locking.
+/// Per-identity assembled Cores inside the gateway process. Registry access stays
+/// on the management LocalSet; admitted Core requests execute on Host workers.
 /// The `CoreApplication` trees live outside the shared handles because
 /// `CoreApplication::shutdown` consumes the application.
 struct IdentityCores {
@@ -721,6 +722,7 @@ async fn assemble_identity_core(
         let link_path = gateway_link_socket_path(&paths.socket_path);
         let listener = ControlListener::bind(&link_path)
             .map_err(|error| format!("cannot bind {}: {error}", link_path.display()))?;
+        let listener = IncomingConnections::new(listener)?;
         let peers = application.nodeServices()?.peers();
         let link_task = tokio::task::spawn_local(serve_identity_link(listener, client.clone(), clients, peers));
         guard.mark_ready()?;
@@ -749,8 +751,8 @@ async fn assemble_identity_core(
 /// Accepts control connections while the owning Core is alive. Every command
 /// gets its own generated proxy over the same local Core handle.
 pub(crate) struct ControlServer {
-    listener: ControlListener,
-    link_listener: ControlListener,
+    listener: IncomingConnections,
+    link_listener: IncomingConnections,
     client: Arc<LocalCoreProxy>,
     link: crate::cli::link::LinkCommandContext,
     status: Arc<GatewayStatus>,
@@ -770,6 +772,8 @@ impl ControlServer {
         let link_path = gateway_link_socket_path(path);
         let link_listener = ControlListener::bind(&link_path)
             .map_err(|error| format!("cannot bind {}: {error}", link_path.display()))?;
+        let listener = IncomingConnections::new(listener)?;
+        let link_listener = IncomingConnections::new(link_listener)?;
         owner.mark_ready()?;
         let (shutdown, _) = watch::channel(false);
         Ok(Self {
@@ -866,7 +870,7 @@ impl ControlServer {
 /// Serves every identity through the device control socket: requests carry
 /// their identity id, and the matching Core is assembled on first use.
 pub(crate) struct GatewayControlServer {
-    listener: ControlListener,
+    listener: IncomingConnections,
     identities: Arc<IdentityCores>,
     status: DeviceStatusHandle,
     commands: Arc<AtomicU64>,
@@ -881,6 +885,7 @@ impl GatewayControlServer {
         let paths = GatewayDevicePaths::resolve()?;
         let listener = ControlListener::bind(&paths.socket_path)
             .map_err(|error| format!("cannot bind {}: {error}", paths.socket_path.display()))?;
+        let listener = IncomingConnections::new(listener)?;
         let (shutdown, _) = watch::channel(false);
         Ok(Self {
             listener,

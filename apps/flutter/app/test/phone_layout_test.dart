@@ -333,7 +333,6 @@ void main() {
           drawerOpen: drawerOpen,
           enableNavigationAnimation: enableNavigationAnimation,
           content: WorkspacePanelSurface(
-            transparentSurface: false,
             child: CodeEditor(
               text: List.generate(
                 200,
@@ -396,7 +395,6 @@ void main() {
               open: open,
               onOpenChanged: (value) => workspaceOpen.value = value,
               panel: WorkspacePanelSurface(
-                transparentSurface: false,
                 child: Column(
                   children: [
                     const SizedBox(height: 64),

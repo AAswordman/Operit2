@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 
 import '../model/theme_preference_defaults.dart';
 import '../model/theme_preference_snapshot.dart';
+import '../model/theme_surface_style.dart';
 import '../render/composer_chrome.dart';
 import '../render/composer_surface.dart';
 import '../render/desktop_sidebar_surface.dart';
@@ -69,7 +70,13 @@ class ThemeClientScene extends StatelessWidget {
     final scheme = Theme.of(context).colorScheme;
     final appearance = ThemeDrawerPalette.fromScheme(
       scheme,
-      transparentSurface: snapshot.transparentSurfaceEnabled,
+      transparentSurface:
+          snapshot.surfaceStyleFor(ThemeSurfaceRegion.sidebar) !=
+          ThemeSurfaceStyle.normal,
+      surfaceStyle: snapshot.surfaceStyleFor(ThemeSurfaceRegion.sidebar),
+      buttonSurfaceStyle: snapshot.surfaceStyleFor(
+        ThemeSurfaceRegion.sidebarButton,
+      ),
     );
     return LayoutBuilder(
       builder: (context, constraints) {
@@ -102,8 +109,7 @@ class ThemeClientScene extends StatelessWidget {
                         width: sidebarWidth,
                         child: ThemeDesktopSidebarSurface(
                           color: appearance.containerColor,
-                          transparentSurface:
-                              snapshot.transparentSurfaceEnabled,
+                          snapshot: snapshot,
                           child: _PreviewSidebar(appearance: appearance),
                         ),
                       ),
@@ -156,6 +162,7 @@ class _PreviewSidebar extends StatelessWidget {
             children: <Widget>[
               Expanded(
                 child: ThemeUnifiedCreateBar(
+                  surfaceStyle: appearance.buttonSurfaceStyle,
                   onCreateConversation: () {},
                   onCreateGroup: () {},
                 ),
@@ -394,9 +401,6 @@ class _PreviewChatSurface extends StatelessWidget {
     final backgroundVisible =
         snapshot.useBackgroundImage &&
         snapshot.backgroundImageUri?.isNotEmpty == true;
-    final contentColor = backgroundVisible || snapshot.transparentSurfaceEnabled
-        ? Colors.transparent
-        : scheme.surface;
     return Column(
       children: <Widget>[
         if (showTopBar)
@@ -416,7 +420,13 @@ class _PreviewChatSurface extends StatelessWidget {
               navigationTooltip: compact ? 'Navigation' : 'Collapse sidebar',
               onNavigationPressed: () {},
               flipNavigationIcon: compact,
-              contentColor: contentColor,
+              contentColor:
+                  snapshot.surfaceStyleFor(ThemeSurfaceRegion.topBar) ==
+                          ThemeSurfaceStyle.normal &&
+                      backgroundVisible
+                  ? Colors.transparent
+                  : scheme.surface,
+              surfaceStyle: snapshot.surfaceStyleFor(ThemeSurfaceRegion.topBar),
               contentForeground: scheme.onSurface,
               actions: <Widget>[
                 ThemeWorkspaceTopBarButton(
@@ -646,7 +656,13 @@ class _PreviewBubble extends StatelessWidget {
         color: color,
         borderRadius: borderRadius,
         imageStyle: image,
-        transparentSurface: snapshot.transparentSurfaceEnabled,
+        surfaceStyle: snapshot.surfaceStyleFor(
+          user
+              ? (bubbleStyle
+                    ? ThemeSurfaceRegion.userBubble
+                    : ThemeSurfaceRegion.cursorUserBubble)
+              : ThemeSurfaceRegion.aiBubble,
+        ),
         child: content,
       ),
     );
@@ -683,9 +699,7 @@ class _PreviewBubble extends StatelessWidget {
           ],
           Align(
             alignment: user ? Alignment.centerRight : Alignment.centerLeft,
-            child: user
-                ? bubble
-                : SizedBox(width: contentWidth, child: bubble),
+            child: user ? bubble : SizedBox(width: contentWidth, child: bubble),
           ),
         ],
       );
@@ -820,7 +834,9 @@ class _PreviewComposerState extends State<_PreviewComposer> {
           inputExpanded: false,
           readOnly: true,
           hasDraftText: false,
-          transparentSurface: snapshot.transparentSurfaceEnabled,
+          transparentSurface:
+              snapshot.surfaceStyleFor(ThemeSurfaceRegion.input) !=
+              ThemeSurfaceStyle.normal,
           settings: ThemeComposerIconTarget(
             icon: Icons.tune_outlined,
             color: scheme.onSurfaceVariant,
@@ -903,8 +919,8 @@ class _PreviewComposerState extends State<_PreviewComposer> {
         ),
         child: ThemeComposerCard(
           inputStyle: snapshot.inputStyle,
+          surfaceStyle: snapshot.surfaceStyleFor(ThemeSurfaceRegion.input),
           floating: snapshot.chatInputFloating,
-          transparentSurface: snapshot.transparentSurfaceEnabled,
           backgroundColor: snapshot.inputBackgroundColor != null
               ? Color(snapshot.inputBackgroundColor!)
               : null,

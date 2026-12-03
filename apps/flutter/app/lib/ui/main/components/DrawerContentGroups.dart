@@ -330,7 +330,8 @@ class _GroupSectionHeaderState extends State<_GroupSectionHeader> {
                         ),
                       ),
               ),
-              child: Material(
+              child: ThemeSidebarButtonSurface(
+                appearance: appearance,
                 color: Colors.transparent,
                 borderRadius: BorderRadius.circular(8),
                 child: InkWell(

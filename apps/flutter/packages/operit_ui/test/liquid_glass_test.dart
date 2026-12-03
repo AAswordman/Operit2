@@ -479,7 +479,7 @@ void main() {
           Directionality(
             textDirection: TextDirection.ltr,
             child: ThemeGlassSurface(
-              transparentSurface: true,
+              surfaceStyle: ThemeSurfaceStyle.frosted,
               color: Colors.white,
               layer: entry.key,
               clip: false,

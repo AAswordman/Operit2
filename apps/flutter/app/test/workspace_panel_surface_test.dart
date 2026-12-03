@@ -1,6 +1,7 @@
 import 'dart:ui' as ui;
 
 import 'package:flutter/material.dart';
+import 'package:operit_ui/operit_ui.dart';
 import 'package:flutter/rendering.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:operit2/ui/features/chat/components/workspace/WorkspacePanelSurface.dart';
@@ -30,7 +31,9 @@ void main() {
                         width: 240,
                         height: 180,
                         child: WorkspacePanelSurface(
-                          transparentSurface: glass,
+                          surfaceStyle: glass
+                              ? ThemeSurfaceStyle.frosted
+                              : ThemeSurfaceStyle.normal,
                           child: const SizedBox.expand(),
                         ),
                       ),

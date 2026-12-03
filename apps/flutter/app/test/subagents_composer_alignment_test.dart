@@ -61,6 +61,7 @@ void main() {
                                 .toJson(),
                             'chatInputFloating': true,
                             'transparentSurfaceEnabled': transparent,
+                            'cardSurfaceStyle': 'frosted',
                             'fontScale': 1.2,
                           }),
                       initialThemeMode: brightness == Brightness.dark
@@ -166,7 +167,12 @@ void main() {
                       )
                       .first,
                 );
-                expect(actualThemeGlass.transparentSurface, transparent);
+                expect(
+                  actualThemeGlass.surfaceStyle,
+                  transparent
+                      ? ThemeSurfaceStyle.frosted
+                      : ThemeSurfaceStyle.normal,
+                );
                 expect(
                   find.descendant(
                     of: surface,

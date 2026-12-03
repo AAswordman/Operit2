@@ -32,7 +32,7 @@ class BubbleAiMessageComposable extends StatefulWidget {
     required this.message,
     required this.backgroundColor,
     required this.textColor,
-    this.transparentSurface = false,
+    this.surfaceStyle = ThemeSurfaceStyle.normal,
     this.bubbleImageStyle,
     this.bubbleRoundedCornersEnabled = true,
     this.bubbleContentPaddingLeft = 8,
@@ -53,7 +53,7 @@ class BubbleAiMessageComposable extends StatefulWidget {
   final ChatUiMessage message;
   final Color backgroundColor;
   final Color textColor;
-  final bool transparentSurface;
+  final ThemeSurfaceStyle surfaceStyle;
   final BubbleImageStyle? bubbleImageStyle;
   final bool bubbleRoundedCornersEnabled;
   final double bubbleContentPaddingLeft;
@@ -219,7 +219,8 @@ class _BubbleAiMessageComposableState extends State<BubbleAiMessageComposable> {
             backgroundColor: backgroundColor,
             textColor: textColor,
             imageStyle: effectiveBubbleImageStyle,
-            transparentSurface: widget.transparentSurface,
+
+            surfaceStyle: widget.surfaceStyle,
             contentPadding: contentPadding,
             forceExpandedWidth: _shouldUseExpandedBubbleLayout(_rendererState),
             messageBody: messageBody,
@@ -244,7 +245,8 @@ class _BubbleAiMessageComposableState extends State<BubbleAiMessageComposable> {
             backgroundColor: backgroundColor,
             textColor: textColor,
             imageStyle: effectiveBubbleImageStyle,
-            transparentSurface: widget.transparentSurface,
+
+            surfaceStyle: widget.surfaceStyle,
             contentPadding: contentPadding,
             forceExpandedWidth: _shouldUseExpandedBubbleLayout(_rendererState),
             messageBody: messageBody,
@@ -345,7 +347,7 @@ class _WideAiBubbleLayout extends StatelessWidget {
     required this.backgroundColor,
     required this.textColor,
     required this.imageStyle,
-    required this.transparentSurface,
+    required this.surfaceStyle,
     required this.contentPadding,
     required this.forceExpandedWidth,
     required this.messageBody,
@@ -367,7 +369,7 @@ class _WideAiBubbleLayout extends StatelessWidget {
   final Color backgroundColor;
   final Color textColor;
   final BubbleImageStyle? imageStyle;
-  final bool transparentSurface;
+  final ThemeSurfaceStyle surfaceStyle;
   final EdgeInsets contentPadding;
   final bool forceExpandedWidth;
   final Widget messageBody;
@@ -443,7 +445,8 @@ class _WideAiBubbleLayout extends StatelessWidget {
                   backgroundColor: backgroundColor,
                   bubbleShape: bubbleShape,
                   imageStyle: imageStyle,
-                  transparentSurface: transparentSurface,
+
+                  surfaceStyle: surfaceStyle,
                   contentPadding: contentPadding,
                   forceExpandedWidth: forceExpandedWidth,
                   messageBody: messageBody,
@@ -483,7 +486,7 @@ class _NormalAiBubbleLayout extends StatelessWidget {
     required this.backgroundColor,
     required this.textColor,
     required this.imageStyle,
-    required this.transparentSurface,
+    required this.surfaceStyle,
     required this.contentPadding,
     required this.forceExpandedWidth,
     required this.messageBody,
@@ -504,7 +507,7 @@ class _NormalAiBubbleLayout extends StatelessWidget {
   final Color backgroundColor;
   final Color textColor;
   final BubbleImageStyle? imageStyle;
-  final bool transparentSurface;
+  final ThemeSurfaceStyle surfaceStyle;
   final EdgeInsets contentPadding;
   final bool forceExpandedWidth;
   final Widget messageBody;
@@ -558,7 +561,8 @@ class _NormalAiBubbleLayout extends StatelessWidget {
                             backgroundColor: backgroundColor,
                             bubbleShape: bubbleShape,
                             imageStyle: imageStyle,
-                            transparentSurface: transparentSurface,
+
+                            surfaceStyle: surfaceStyle,
                             contentPadding: contentPadding,
                             forceExpandedWidth: forceExpandedWidth,
                             messageBody: messageBody,
@@ -594,7 +598,7 @@ class _AiBubbleBody extends StatelessWidget {
     required this.backgroundColor,
     required this.bubbleShape,
     required this.imageStyle,
-    required this.transparentSurface,
+    required this.surfaceStyle,
     required this.contentPadding,
     required this.forceExpandedWidth,
     required this.messageBody,
@@ -603,7 +607,7 @@ class _AiBubbleBody extends StatelessWidget {
   final Color backgroundColor;
   final BorderRadius bubbleShape;
   final BubbleImageStyle? imageStyle;
-  final bool transparentSurface;
+  final ThemeSurfaceStyle surfaceStyle;
   final EdgeInsets contentPadding;
   final bool forceExpandedWidth;
   final Widget messageBody;
@@ -623,7 +627,8 @@ class _AiBubbleBody extends StatelessWidget {
       color: backgroundColor,
       borderRadius: bubbleShape,
       imageStyle: imageStyle,
-      transparentSurface: transparentSurface,
+
+      surfaceStyle: surfaceStyle,
       child: body,
     );
   }

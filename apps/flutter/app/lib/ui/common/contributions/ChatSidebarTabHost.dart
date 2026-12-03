@@ -5,6 +5,7 @@ import 'dart:convert';
 
 import 'package:flutter/foundation.dart' show listEquals;
 import 'package:flutter/material.dart';
+import 'package:operit_ui/operit_ui.dart';
 
 import '../../../core/application/PluginHotReload.dart';
 import '../../../core/logging/ClientLogger.dart';
@@ -16,6 +17,7 @@ import '../../features/chat/viewmodel/ChatMessageLookupRequests.dart';
 import '../components/M3LoadingIndicator.dart';
 import '../components/RetainedPage.dart';
 import '../../main/navigation/ToolPkgCatalogChangeBus.dart';
+import '../../theme/OperitTheme.dart';
 
 /// Produces an unambiguous package-and-entry namespace without decoding plugin input.
 String chatSidebarTabIdentity(String packageName, String entryId) =>
@@ -505,81 +507,88 @@ class _ChatSidebarTabHostState extends State<ChatSidebarTabHost> {
       (id: UserPreferencesManager.CHAT_SIDEBAR_WORKSPACE_TAB, label: '工作区'),
     ];
     final selected = entries.indexWhere((entry) => entry.id == _selectedId);
-    return Container(
+    return SizedBox(
       key: const ValueKey('chat-sidebar-segmented-switch'),
       width: entries.length * 49.0,
       height: 23,
-      padding: const EdgeInsets.all(2),
-      decoration: BoxDecoration(
+      child: ThemeGlassSurface(
         color: scheme.surfaceContainerHigh,
+        surfaceStyle: OperitTheme.of(context).themePreferenceSnapshot
+            .surfaceStyleFor(ThemeSurfaceRegion.sidebarButton),
         borderRadius: BorderRadius.circular(12),
-      ),
-      child: LayoutBuilder(
-        builder: (context, constraints) {
-          final width = constraints.maxWidth / entries.length;
-          return Stack(
-            children: <Widget>[
-              if (selected >= 0)
-                AnimatedPositioned(
-                  duration: const Duration(milliseconds: 180),
-                  curve: Curves.easeOutCubic,
-                  left: selected * width,
-                  top: 0,
-                  bottom: 0,
-                  width: width,
-                  child: DecoratedBox(
-                    decoration: BoxDecoration(
-                      color: scheme.secondaryContainer,
-                      borderRadius: BorderRadius.circular(10),
+        layer: ThemeGlassSurfaceLayer.control,
+        child: Padding(
+          padding: const EdgeInsets.all(2),
+          child: LayoutBuilder(
+            builder: (context, constraints) {
+              final width = constraints.maxWidth / entries.length;
+              return Stack(
+                children: <Widget>[
+                  if (selected >= 0)
+                    AnimatedPositioned(
+                      duration: const Duration(milliseconds: 180),
+                      curve: Curves.easeOutCubic,
+                      left: selected * width,
+                      top: 0,
+                      bottom: 0,
+                      width: width,
+                      child: DecoratedBox(
+                        decoration: BoxDecoration(
+                          color: scheme.secondaryContainer,
+                          borderRadius: BorderRadius.circular(10),
+                        ),
+                      ),
                     ),
-                  ),
-                ),
-              Material(
-                color: Colors.transparent,
-                child: Row(
-                  children: <Widget>[
-                    for (final entry in entries)
-                      Expanded(
-                        child: Semantics(
-                          selected: entry.id == _selectedId,
-                          button: true,
-                          child: InkWell(
-                            key:
-                                entry.id ==
-                                    UserPreferencesManager
-                                        .CHAT_SIDEBAR_WORKSPACE_TAB
-                                ? const ValueKey('chat-sidebar-workspace-tab')
-                                : ValueKey('chat-sidebar-tab:${entry.id}'),
-                            borderRadius: BorderRadius.circular(10),
-                            onTap: entry.id == _selectedId
-                                ? null
-                                : () => unawaited(_selectTab(entry.id)),
-                            child: Center(
-                              child: Text(
-                                entry.label,
-                                maxLines: 1,
-                                overflow: TextOverflow.ellipsis,
-                                style: TextStyle(
-                                  fontSize: 10.5,
-                                  letterSpacing: -0.2,
-                                  fontWeight: entry.id == _selectedId
-                                      ? FontWeight.w600
-                                      : FontWeight.w400,
-                                  color: entry.id == _selectedId
-                                      ? scheme.onSecondaryContainer
-                                      : scheme.onSurfaceVariant,
+                  Material(
+                    color: Colors.transparent,
+                    child: Row(
+                      children: <Widget>[
+                        for (final entry in entries)
+                          Expanded(
+                            child: Semantics(
+                              selected: entry.id == _selectedId,
+                              button: true,
+                              child: InkWell(
+                                key:
+                                    entry.id ==
+                                        UserPreferencesManager
+                                            .CHAT_SIDEBAR_WORKSPACE_TAB
+                                    ? const ValueKey(
+                                        'chat-sidebar-workspace-tab',
+                                      )
+                                    : ValueKey('chat-sidebar-tab:${entry.id}'),
+                                borderRadius: BorderRadius.circular(10),
+                                onTap: entry.id == _selectedId
+                                    ? null
+                                    : () => unawaited(_selectTab(entry.id)),
+                                child: Center(
+                                  child: Text(
+                                    entry.label,
+                                    maxLines: 1,
+                                    overflow: TextOverflow.ellipsis,
+                                    style: TextStyle(
+                                      fontSize: 10.5,
+                                      letterSpacing: -0.2,
+                                      fontWeight: entry.id == _selectedId
+                                          ? FontWeight.w600
+                                          : FontWeight.w400,
+                                      color: entry.id == _selectedId
+                                          ? scheme.onSecondaryContainer
+                                          : scheme.onSurfaceVariant,
+                                    ),
+                                  ),
                                 ),
                               ),
                             ),
                           ),
-                        ),
-                      ),
-                  ],
-                ),
-              ),
-            ],
-          );
-        },
+                      ],
+                    ),
+                  ),
+                ],
+              );
+            },
+          ),
+        ),
       ),
     );
   }

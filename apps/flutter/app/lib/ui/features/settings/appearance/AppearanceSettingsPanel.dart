@@ -13,8 +13,13 @@ import 'package:operit_ui/operit_ui.dart'
         ThemeAssetFailureKind,
         ThemeAssetPurpose,
         ThemeAssetStage,
+        ThemeDrawerPalette,
         ThemeGlassSurfaceGroup,
+        ThemeDesktopSidebarSurface,
         ThemePreferenceDefaults,
+        ThemeSidebarButtonSurface,
+        ThemeSurfaceRegion,
+        ThemeSurfaceStyle,
         themeImageFittedSize,
         themeImageMaxDimension,
         themeImageMaxPixels;
@@ -39,6 +44,7 @@ import 'BubbleImageAdjustEditor.dart';
 import 'ChatAppearancePreview.dart';
 import 'DeviceFontPicker.dart';
 import 'ThemeConfigurationControl.dart';
+import 'ThemeSurfaceSettingsDialog.dart';
 
 enum _AppearanceSettingsTab { theme, background, bubbles, interaction }
 
@@ -174,7 +180,14 @@ class _AppearanceThemeEditor extends StatelessWidget {
               child: _MessageSurfaceSelector(
                 value: _surfaceFromSnapshot(snapshot),
                 onChanged: (value) {
-                  unawaited(_applyMessageSurface(themeController, value));
+                  unawaited(
+                    _applyMessageSurface(
+                      context,
+                      themeController,
+                      snapshot,
+                      value,
+                    ),
+                  );
                 },
               ),
             ),
@@ -447,6 +460,12 @@ class _AppearanceThemeEditor extends StatelessWidget {
               ),
             ],
           ],
+        ),
+        _buildSidebarBackgroundSection(
+          context,
+          l10n,
+          themeController,
+          snapshot,
         ),
       ],
     );
@@ -1284,6 +1303,201 @@ String _appearanceSettingsTabLabel(
     _AppearanceSettingsTab.bubbles => l10n.settingsAppearanceBubblesTab,
     _AppearanceSettingsTab.interaction => l10n.settingsAppearanceInteractionTab,
   };
+}
+
+/// Places independent sidebar background controls beside the global background settings.
+Widget _buildSidebarBackgroundSection(
+  BuildContext context,
+  AppLocalizations l10n,
+  OperitThemeController themeController,
+  ThemePreferenceSnapshot snapshot,
+) {
+  final scheme = Theme.of(context).colorScheme;
+  final color = snapshot.sidebarBackgroundColor == null
+      ? scheme.surface
+      : Color(snapshot.sidebarBackgroundColor!);
+  final hasImage = snapshot.sidebarBackgroundImageUri != null;
+  final sidebarStyle = snapshot.surfaceStyleFor(ThemeSurfaceRegion.sidebar);
+  final palette = ThemeDrawerPalette.fromScheme(
+    scheme,
+    transparentSurface: sidebarStyle != ThemeSurfaceStyle.normal,
+    surfaceStyle: sidebarStyle,
+    buttonSurfaceStyle: snapshot.surfaceStyleFor(
+      ThemeSurfaceRegion.sidebarButton,
+    ),
+  );
+  return _SectionCard(
+    title: l10n.settingsAppearanceSidebarBackground,
+    icon: Icons.view_sidebar_outlined,
+    children: [
+      _BodyText(l10n.settingsAppearanceSidebarBackgroundDescription),
+      const SizedBox(height: 8),
+      Align(
+        alignment: AlignmentDirectional.centerStart,
+        child: ConstrainedBox(
+          constraints: const BoxConstraints(maxWidth: 240),
+          child: ThemeDesktopSidebarSurface(
+            color: palette.containerColor,
+            snapshot: snapshot,
+            borderRadius: BorderRadius.circular(12),
+            child: Padding(
+              padding: const EdgeInsets.all(14),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Text(
+                    'Operit',
+                    style: Theme.of(context).textTheme.titleMedium,
+                  ),
+                  const SizedBox(height: 10),
+                  ThemeSidebarButtonSurface(
+                    appearance: palette,
+                    color: palette.selectedContainerColor,
+                    borderRadius: BorderRadius.circular(8),
+                    child: Padding(
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 10,
+                        vertical: 8,
+                      ),
+                      child: Row(
+                        children: [
+                          Icon(
+                            Icons.chat_bubble_outline,
+                            size: 16,
+                            color: palette.selectedContentColor,
+                          ),
+                          const SizedBox(width: 8),
+                          Flexible(
+                            child: Text(
+                              l10n.settingsAppearanceSidebarBackground,
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ),
+        ),
+      ),
+      const SizedBox(height: 12),
+      _EditableColorRow(
+        label: l10n.settingsAppearanceSidebarBackgroundColor,
+        color: color,
+        onTap: () async {
+          final picked = await _showSingleColorPickerDialog(
+            context,
+            title: l10n.settingsAppearanceSidebarBackgroundColor,
+            initialColor: color,
+          );
+          if (picked == null) return;
+          await themeController.saveAppearanceFields({
+            'sidebarBackgroundColor': picked.toARGB32(),
+          });
+        },
+      ),
+      if (snapshot.sidebarBackgroundColor != null)
+        Align(
+          alignment: AlignmentDirectional.centerEnd,
+          child: TextButton(
+            onPressed: () => themeController.saveAppearanceFields({
+              'sidebarBackgroundColor': null,
+            }),
+            child: Text(l10n.settingsAppearanceSidebarBackgroundResetColor),
+          ),
+        ),
+      const SizedBox(height: 8),
+      SettingsAssetTile(
+        icon: Icons.image_outlined,
+        title: l10n.settingsAppearanceSidebarBackgroundImage,
+        subtitle: _backgroundImageLabel(
+          l10n,
+          snapshot.sidebarBackgroundImageUri,
+        ),
+        actions: [
+          FilledButton.tonalIcon(
+            style: SettingsControlStyles.sectionTextButton(),
+            onPressed: () =>
+                _pickSidebarBackgroundImage(context, themeController),
+            icon: const Icon(Icons.image_outlined, size: 16),
+            label: Text(l10n.settingsAppearanceBackgroundChooseImage),
+          ),
+          if (hasImage)
+            SettingsEntityIconButton(
+              tooltip: l10n.settingsAppearanceBackgroundDisable,
+              icon: Icons.delete_outline,
+              onPressed: () => themeController.saveAppearanceFields({
+                'useSidebarBackgroundImage': false,
+                'sidebarBackgroundImageUri': null,
+              }),
+            ),
+        ],
+      ),
+      if (hasImage) ...[
+        SettingsSwitchRow(
+          icon: Icons.visibility_outlined,
+          title: l10n.settingsAppearanceSidebarBackgroundImageEnabled,
+          value: snapshot.useSidebarBackgroundImage,
+          onChanged: (value) => themeController.saveAppearanceFields({
+            'useSidebarBackgroundImage': value,
+          }),
+        ),
+        SettingsSliderRow(
+          icon: Icons.opacity_outlined,
+          label: l10n.settingsAppearanceBackgroundOpacity,
+          value: snapshot.sidebarBackgroundImageOpacity,
+          min: 0,
+          max: 1,
+          divisions: 100,
+          valueText:
+              '${(snapshot.sidebarBackgroundImageOpacity * 100).round()}%',
+          onChanged: (value) => themeController.previewThemeSettings(
+            sidebarBackgroundImageOpacity: value,
+          ),
+          onChangeEnd: (value) => themeController.saveAppearanceFields({
+            'sidebarBackgroundImageOpacity': value,
+          }),
+        ),
+      ],
+    ],
+  );
+}
+
+/// Imports a portrait crop into the sidebar's own image preference.
+Future<void> _pickSidebarBackgroundImage(
+  BuildContext context,
+  OperitThemeController themeController,
+) async {
+  final requestStackTrace = StackTrace.current;
+  try {
+    final imported = await _pickCroppedThemeImage(
+      context,
+      aspectRatio: 2 / 5,
+      outputRole: 'sidebar-background',
+    );
+    if (imported == null || !context.mounted) return;
+    await themeController.saveAppearanceFields({
+      'useSidebarBackgroundImage': true,
+      'sidebarBackgroundImageUri': imported.storagePath,
+    });
+  } catch (error, stackTrace) {
+    if (!context.mounted) return;
+    _reportBackgroundImportFailure(
+      context,
+      ThemeAssetFailure.capture(
+        reference: 'sidebar-background-image-selection',
+        purpose: ThemeAssetPurpose.background,
+        stage: ThemeAssetStage.importAsset,
+        kind: ThemeAssetFailureKind.unknown,
+        cause: error,
+        originalStackTrace: stackTrace,
+        requestStackTrace: requestStackTrace,
+      ),
+    );
+  }
 }
 
 /// Crops, imports, and saves a selected image as the active background asset.
@@ -4067,57 +4281,71 @@ String _messageColorPresetName(
   };
 }
 
-enum _MessageSurface { normal, transparent }
+enum _MessageSurface { normal, custom }
 
 class _MessageSurfaceSelector extends StatelessWidget {
+  /// Creates mode shortcuts whose custom action can always reopen the editor.
   const _MessageSurfaceSelector({required this.value, required this.onChanged});
 
   final _MessageSurface value;
   final ValueChanged<_MessageSurface> onChanged;
 
+  /// Opens custom settings even when custom mode is already selected.
   @override
   Widget build(BuildContext context) {
     final l10n = AppLocalizations.of(context)!;
-    return SettingsSegmentedSelector<_MessageSurface>(
-      value: value,
-      onChanged: onChanged,
-      segments: <ButtonSegment<_MessageSurface>>[
-        ButtonSegment<_MessageSurface>(
-          value: _MessageSurface.normal,
-          icon: const Icon(Icons.layers_outlined, size: 16),
-          label: Text(l10n.settingsAppearanceMessageSurfaceNormal),
-        ),
-        ButtonSegment<_MessageSurface>(
-          value: _MessageSurface.transparent,
-          icon: const Icon(Icons.blur_on_outlined, size: 16),
-          label: Text(l10n.settingsAppearanceMessageSurfaceTransparent),
-        ),
+    return Wrap(
+      spacing: 8,
+      runSpacing: 8,
+      children: [
+        for (final mode in _MessageSurface.values)
+          ChoiceChip(
+            selected: value == mode,
+            avatar: Icon(
+              mode == _MessageSurface.normal
+                  ? Icons.layers_outlined
+                  : Icons.tune,
+              size: 16,
+            ),
+            label: Text(_messageSurfaceLabel(l10n, mode)),
+            onSelected: (_) => onChanged(mode),
+          ),
       ],
     );
   }
 }
 
-_MessageSurface _surfaceFromSnapshot(ThemePreferenceSnapshot snapshot) {
-  return snapshot.transparentSurfaceEnabled
-      ? _MessageSurface.transparent
-      : _MessageSurface.normal;
-}
+/// Reads the released mode flag independently of the stored per-region choices.
+_MessageSurface _surfaceFromSnapshot(ThemePreferenceSnapshot snapshot) =>
+    snapshot.transparentSurfaceEnabled
+    ? _MessageSurface.custom
+    : _MessageSurface.normal;
 
-String _messageSurfaceLabel(AppLocalizations l10n, _MessageSurface surface) {
-  return switch (surface) {
-    _MessageSurface.normal => l10n.settingsAppearanceMessageSurfaceNormal,
-    _MessageSurface.transparent =>
-      l10n.settingsAppearanceMessageSurfaceTransparent,
-  };
-}
+/// Names the two global material modes.
+String _messageSurfaceLabel(AppLocalizations l10n, _MessageSurface surface) =>
+    switch (surface) {
+      _MessageSurface.normal => l10n.settingsAppearanceMessageSurfaceNormal,
+      _MessageSurface.custom => l10n.settingsAppearanceMessageSurfaceCustom,
+    };
 
+/// Saves normal mode directly or opens an isolated custom material draft.
 Future<void> _applyMessageSurface(
+  BuildContext context,
   OperitThemeController themeController,
+  ThemePreferenceSnapshot snapshot,
   _MessageSurface surface,
 ) async {
-  final transparent = surface == _MessageSurface.transparent;
-  await themeController.saveThemeSettings(
-    transparentSurfaceEnabled: transparent,
+  if (surface == _MessageSurface.normal) {
+    await themeController.saveThemeSettings(transparentSurfaceEnabled: false);
+    return;
+  }
+  await showDialog<void>(
+    context: context,
+    barrierDismissible: false,
+    builder: (_) => ThemeSurfaceSettingsDialog(
+      snapshot: snapshot,
+      onSave: themeController.saveAppearanceFields,
+    ),
   );
 }
 
@@ -4365,7 +4593,7 @@ class _SectionCard extends StatelessWidget {
         color: colorScheme.surfaceContainerHighest.withValues(alpha: 0.36),
         borderRadius: radius,
         border: Border.all(
-          color: colorScheme.outlineVariant.withValues(alpha: 0.18),
+          color: colorScheme.onSurface.withValues(alpha: 0.08),
         ),
         material: true,
         child: Padding(

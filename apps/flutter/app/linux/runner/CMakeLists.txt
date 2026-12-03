@@ -32,6 +32,8 @@ target_link_libraries(${BINARY_NAME} PRIVATE ${CMAKE_DL_LIBS})
 target_include_directories(${BINARY_NAME} PRIVATE "${CMAKE_SOURCE_DIR}")
 
 set(OPERIT_REPO_ROOT "${CMAKE_CURRENT_SOURCE_DIR}/../../../../../")
+add_subdirectory("${OPERIT_REPO_ROOT}/hosts/linux/native" "${CMAKE_CURRENT_BINARY_DIR}/linux-ui")
+add_dependencies(${BINARY_NAME} operit-linux-ui-provider)
 add_subdirectory("${OPERIT_REPO_ROOT}/hosts/desktop-cli-launcher"
   "${CMAKE_CURRENT_BINARY_DIR}/desktop-cli-launcher")
 set(OPERIT_PLUGIN_SYNC_PYTHON "${OPERIT_REPO_ROOT}/.venv/bin/python")

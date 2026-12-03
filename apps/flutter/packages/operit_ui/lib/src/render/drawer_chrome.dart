@@ -1,6 +1,40 @@
 import 'package:flutter/material.dart';
 
 import 'desktop_sidebar_surface.dart';
+import '../model/theme_surface_style.dart';
+import 'theme_glass_surface.dart';
+
+/// Paints sidebar controls with their own material rather than the sidebar's.
+class ThemeSidebarButtonSurface extends StatelessWidget {
+  /// Creates an ink-compatible surface for a navigation action or conversation.
+  const ThemeSidebarButtonSurface({
+    super.key,
+    required this.appearance,
+    required this.color,
+    required this.borderRadius,
+    required this.child,
+  });
+
+  final ThemeDrawerPalette appearance;
+  final Color color;
+  final BorderRadius borderRadius;
+  final Widget child;
+
+  /// Keeps control materials independent of the containing sidebar panel.
+  @override
+  Widget build(BuildContext context) => ThemeGlassSurface(
+    color:
+        appearance.buttonSurfaceStyle != ThemeSurfaceStyle.normal &&
+            color.a == 0
+        ? appearance.buttonContainerColor
+        : color,
+    surfaceStyle: appearance.buttonSurfaceStyle,
+    borderRadius: borderRadius,
+    layer: ThemeGlassSurfaceLayer.control,
+    material: true,
+    child: child,
+  );
+}
 
 class ThemeBottomThemeToggleButton extends StatelessWidget {
   const ThemeBottomThemeToggleButton({
@@ -22,14 +56,13 @@ class ThemeBottomThemeToggleButton extends StatelessWidget {
       child: SizedBox(
         width: 34,
         height: 34,
-        child: DecoratedBox(
-          decoration: BoxDecoration(
-            color: appearance.buttonContainerColor.withValues(alpha: 0.55),
-            borderRadius: shape,
-            border: Border.all(
-              color: appearance.dividerColor.withValues(alpha: 0.35),
-              width: 1,
-            ),
+        child: ThemeGlassSurface(
+          surfaceStyle: appearance.buttonSurfaceStyle,
+          color: appearance.buttonContainerColor.withValues(alpha: 0.55),
+          borderRadius: shape,
+          border: Border.all(
+            color: appearance.dividerColor.withValues(alpha: 0.35),
+            width: 1,
           ),
           child: Material(
             color: Colors.transparent,
@@ -67,12 +100,16 @@ class ThemeDrawerPalette {
     required this.selectedContentColor,
     required this.dividerColor,
     required this.transparentSurfaceEnabled,
+    this.surfaceStyle = ThemeSurfaceStyle.normal,
+    this.buttonSurfaceStyle = ThemeSurfaceStyle.normal,
   });
 
   /// Preserves the application surface palette for shared navigation widgets.
   factory ThemeDrawerPalette.fromScheme(
     ColorScheme scheme, {
     required bool transparentSurface,
+    ThemeSurfaceStyle surfaceStyle = ThemeSurfaceStyle.normal,
+    ThemeSurfaceStyle buttonSurfaceStyle = ThemeSurfaceStyle.normal,
   }) => ThemeDrawerPalette(
     containerColor: themeSidebarContainerColor(
       scheme,
@@ -81,10 +118,10 @@ class ThemeDrawerPalette {
     titleColor: scheme.onSurface,
     statusAvailableColor: scheme.primary,
     itemColor: scheme.onSurfaceVariant,
-    buttonContainerColor: transparentSurface
+    buttonContainerColor: buttonSurfaceStyle != ThemeSurfaceStyle.normal
         ? scheme.surfaceContainerLow.withValues(alpha: 0.18)
         : scheme.surfaceContainerLow.withValues(alpha: 0.72),
-    selectedContainerColor: transparentSurface
+    selectedContainerColor: buttonSurfaceStyle != ThemeSurfaceStyle.normal
         ? scheme.secondaryContainer.withValues(alpha: 0.34)
         : scheme.secondaryContainer.withValues(alpha: 0.78),
     selectedContentColor: scheme.onSecondaryContainer,
@@ -92,6 +129,8 @@ class ThemeDrawerPalette {
         ? scheme.outlineVariant.withValues(alpha: 0.34)
         : scheme.outlineVariant.withValues(alpha: 0.62),
     transparentSurfaceEnabled: transparentSurface,
+    surfaceStyle: surfaceStyle,
+    buttonSurfaceStyle: buttonSurfaceStyle,
   );
 
   final Color containerColor;
@@ -103,6 +142,8 @@ class ThemeDrawerPalette {
   final Color selectedContentColor;
   final Color dividerColor;
   final bool transparentSurfaceEnabled;
+  final ThemeSurfaceStyle surfaceStyle;
+  final ThemeSurfaceStyle buttonSurfaceStyle;
 }
 
 class ThemeSidebarInfoCard extends StatelessWidget {
@@ -175,12 +216,11 @@ class ThemeBottomSidebarAction extends StatelessWidget {
 
     return SizedBox(
       height: 34,
-      child: DecoratedBox(
-        decoration: BoxDecoration(
-          color: backgroundColor,
-          borderRadius: shape,
-          border: Border.all(color: borderColor, width: 1),
-        ),
+      child: ThemeGlassSurface(
+        surfaceStyle: appearance.buttonSurfaceStyle,
+        color: backgroundColor,
+        borderRadius: shape,
+        border: Border.all(color: borderColor, width: 1),
         child: Material(
           color: Colors.transparent,
           borderRadius: shape,
@@ -225,12 +265,14 @@ class ThemeUnifiedCreateBar extends StatelessWidget {
     super.key,
     required this.onCreateConversation,
     required this.onCreateGroup,
+    this.surfaceStyle = ThemeSurfaceStyle.normal,
     this.conversationLabel = '新建对话',
     this.groupTooltip = '新建分组',
   });
 
   final VoidCallback onCreateConversation;
   final VoidCallback onCreateGroup;
+  final ThemeSurfaceStyle surfaceStyle;
   final String conversationLabel;
   final String groupTooltip;
 
@@ -240,10 +282,12 @@ class ThemeUnifiedCreateBar extends StatelessWidget {
     final contentColor = scheme.onPrimaryContainer;
     return SizedBox(
       height: 34,
-      child: Material(
+      child: ThemeGlassSurface(
         color: scheme.primaryContainer,
-        shape: const StadiumBorder(),
-        clipBehavior: Clip.antiAlias,
+        surfaceStyle: surfaceStyle,
+        borderRadius: BorderRadius.circular(17),
+        layer: ThemeGlassSurfaceLayer.control,
+        material: true,
         child: Row(
           children: <Widget>[
             Expanded(
@@ -336,7 +380,8 @@ class ThemeDrawerToolbarIconButton extends StatelessWidget {
       child: SizedBox(
         width: 34,
         height: 34,
-        child: Material(
+        child: ThemeSidebarButtonSurface(
+          appearance: appearance,
           color: active
               ? appearance.selectedContainerColor.withValues(alpha: 0.35)
               : Colors.transparent,

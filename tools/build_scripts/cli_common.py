@@ -334,6 +334,9 @@ def build_cli_target(
     verify_cli_plugin_assets(binary_source)
     reset_dir(package_dir)
     copy_required_file(binary_source, package_dir / binary_name)
+    if target.platform == "linux":
+        from linux_ui_runtime import build_runtime
+        build_runtime(package_dir / "operit-linux-ui", target.arch)
     write_cli_installer_files(package_dir, target.platform)
     if target.platform == "macos":
         sign_cli_macos(package_dir / binary_name)

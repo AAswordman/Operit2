@@ -89,6 +89,9 @@ void main() {
           final palette = ThemeDrawerPalette.fromScheme(
             scheme,
             transparentSurface: transparent,
+            buttonSurfaceStyle: transparent
+                ? ThemeSurfaceStyle.frosted
+                : ThemeSurfaceStyle.normal,
           );
           expect(
             palette.containerColor,
@@ -168,7 +171,6 @@ void main() {
                           ? ThemePreferenceDefaults.INPUT_STYLE_CLASSIC
                           : ThemePreferenceDefaults.INPUT_STYLE_AGENT,
                       floating: false,
-                      transparentSurface: false,
                       child: editor,
                     ),
                     const ThemeComposerProviderInitial(initial: 'P', size: 18),
@@ -222,7 +224,6 @@ void main() {
                             ? ThemePreferenceDefaults.INPUT_STYLE_CLASSIC
                             : ThemePreferenceDefaults.INPUT_STYLE_AGENT,
                         floating: floating,
-                        transparentSurface: false,
                         child: const SizedBox(
                           key: ValueKey<String>('composer-content'),
                           height: 30,

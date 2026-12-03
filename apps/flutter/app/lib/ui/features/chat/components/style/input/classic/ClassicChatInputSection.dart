@@ -506,7 +506,9 @@ class _ClassicChatInputSectionState extends State<ClassicChatInputSection>
                 child: ThemeComposerCard(
                   inputStyle: ThemePreferenceDefaults.INPUT_STYLE_CLASSIC,
                   floating: snapshot.chatInputFloating,
-                  transparentSurface: snapshot.transparentSurfaceEnabled,
+                  surfaceStyle: snapshot.surfaceStyleFor(
+                    ThemeSurfaceRegion.input,
+                  ),
                   backgroundColor: snapshot.inputBackgroundColor != null
                       ? Color(snapshot.inputBackgroundColor!)
                       : null,
@@ -533,7 +535,9 @@ class _ClassicChatInputSectionState extends State<ClassicChatInputSection>
                             floating: snapshot.chatInputFloating,
                           ),
                           floating: snapshot.chatInputFloating,
-                          systemBottomInset: MediaQuery.paddingOf(context).bottom,
+                          systemBottomInset: MediaQuery.paddingOf(
+                            context,
+                          ).bottom,
                         ),
                         composer: _ClassicInputBody(
                           hintSuffix: widget.hintSuffix,
@@ -668,20 +672,22 @@ class _ClassicInputBody extends StatelessWidget {
         onSendMessage: onSendMessage,
         onMentionEnter: onMentionEnter,
         onMentionKeyEvent: onMentionKeyEvent,
-          child: ChatPastedImageHandler(
+        child: ChatPastedImageHandler(
+          focusNode: focusNode,
+          enabled: true,
+          onPasteImages: onPasteImages,
+          child: ThemeClassicComposerTextEditor(
+            controller: controller,
             focusNode: focusNode,
-            enabled: true,
-            onPasteImages: onPasteImages,
-            child: ThemeClassicComposerTextEditor(
-              controller: controller,
-              focusNode: focusNode,
-              hintText: '${l10n.askOperitHint}$hintSuffix',
-              inputExpanded: inputExpanded,
-              readOnly: false,
-              hasDraftText: hasDraftText,
-            transparentSurface: OperitTheme.of(
-              context,
-            ).themePreferenceSnapshot.transparentSurfaceEnabled,
+            hintText: '${l10n.askOperitHint}$hintSuffix',
+            inputExpanded: inputExpanded,
+            readOnly: false,
+            hasDraftText: hasDraftText,
+            transparentSurface:
+                OperitTheme.of(context).themePreferenceSnapshot.surfaceStyleFor(
+                  ThemeSurfaceRegion.input,
+                ) !=
+                ThemeSurfaceStyle.normal,
             settings: KeyedSubtree(
               key: settingsKey,
               child: AnimatedContainer(

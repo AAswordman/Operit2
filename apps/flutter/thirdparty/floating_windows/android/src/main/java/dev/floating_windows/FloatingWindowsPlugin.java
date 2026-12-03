@@ -215,6 +215,20 @@ public final class FloatingWindowsPlugin implements FlutterPlugin, MethodChannel
         manager.getDefaultDisplay().getRealSize(size);
         return size;
     }
+    /** Initializes the activity-free platform-view host before starting overlay Dart code. */
+    private static void start(Surface surface, FlutterLoader loader, String arguments) {
+        surface.engine.getPlatformViewsControllerDelegator().attach(
+            surface.windowContext, surface.engine.getRenderer(), surface.engine.getDartExecutor());
+        engineConfigurer.configure(surface.engine);
+        // Establish the Android parent before enabling engine accessibility callbacks.
+        surface.params.alpha=0;
+        surface.manager.addView(surface.view,surface.params); surface.attached=true;
+        surface.view.attachToFlutterEngine(surface.engine);
+        surface.engine.getDartExecutor().executeDartEntrypoint(
+            new DartExecutor.DartEntrypoint(loader.findAppBundlePath(),"main"),
+            java.util.Arrays.asList("floating_windows.window",arguments));
+        surface.engine.getLifecycleChannel().appIsResumed();
+    }
     /** Attaches the engine only after its view has an Android window parent. */
     private void show(Surface surface) {
         if (!permitted()) throw new IllegalStateException("Overlay permission is missing");
@@ -236,6 +250,8 @@ public final class FloatingWindowsPlugin implements FlutterPlugin, MethodChannel
         if (surface.closed) return;
         surface.closed=true; surfaces.remove(surface.id);
         hide(surface);
+        surface.engine.getPlatformViewsController().detach();
+        surface.engine.getPlatformViewsController2().detach();
         surface.engine.destroy();
     }
     @Override public void onMethodCall(MethodCall call, MethodChannel.Result result) {
@@ -282,15 +298,7 @@ public final class FloatingWindowsPlugin implements FlutterPlugin, MethodChannel
                 surface.params.gravity=Gravity.TOP|Gravity.LEFT;
                 surfaces.put(surface.id,surface);
                 try {
-                    engineConfigurer.configure(surface.engine);
-                    // Establish the Android parent before enabling engine accessibility callbacks.
-                    surface.params.alpha=0;
-                    surface.manager.addView(surface.view,surface.params); surface.attached=true;
-                    surface.view.attachToFlutterEngine(surface.engine);
-                    surface.engine.getDartExecutor().executeDartEntrypoint(
-                        new DartExecutor.DartEntrypoint(loader.findAppBundlePath(),"main"),
-                        java.util.Arrays.asList("floating_windows.window",call.argument("arguments")));
-                    surface.engine.getLifecycleChannel().appIsResumed();
+                    start(surface,loader,call.argument("arguments"));
                     result.success(surface.id);
                 } catch (Exception error) { destroy(surface); throw error; }
                 return;

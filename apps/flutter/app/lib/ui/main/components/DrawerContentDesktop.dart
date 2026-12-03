@@ -89,6 +89,7 @@ extension _DesktopWorkspaceContent on _DrawerContentState {
               children: <Widget>[
                 Expanded(
                   child: _WorkspaceCreateBar(
+                    appearance: appearance,
                     onCreateConversation: () =>
                         unawaited(_createConversation(inheritWorkspace: true)),
                   ),

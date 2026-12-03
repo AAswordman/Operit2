@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
 import '../model/theme_preference_snapshot.dart';
+import '../model/theme_surface_style.dart';
 
 /// Builds Material theme data for the effective user theme state.
 ThemeData buildOperitThemeData(
@@ -16,7 +17,9 @@ ThemeData buildOperitThemeData(
       themePreferenceSnapshot.backgroundImageUri != null &&
       themePreferenceSnapshot.backgroundImageUri!.isNotEmpty;
   final appBarBackgroundColor =
-      backgroundVisible || themePreferenceSnapshot.transparentSurfaceEnabled
+      backgroundVisible ||
+          themePreferenceSnapshot.surfaceStyleFor(ThemeSurfaceRegion.topBar) !=
+              ThemeSurfaceStyle.normal
       ? Colors.transparent
       : colorScheme.surface;
   final baseTextTheme = typography.englishLike.merge(

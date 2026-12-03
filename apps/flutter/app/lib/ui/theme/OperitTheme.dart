@@ -131,7 +131,9 @@ class _OperitThemeState extends State<OperitTheme> {
   void dispose() {
     _stopRuntimeStartupStatusPolling();
     _runtimeManager.removeListener(_handleRuntimeBootstrapChanged);
-    UserPreferencesManager.appLanguage.removeListener(_handleAppLanguageChanged);
+    UserPreferencesManager.appLanguage.removeListener(
+      _handleAppLanguageChanged,
+    );
     _controller.dispose();
     _assetDiagnostics.dispose();
     _cancelPreferenceSubscriptions();
@@ -419,12 +421,7 @@ class _OperitThemeState extends State<OperitTheme> {
                       value: operitSystemUiOverlayStyle(
                         Theme.of(context).colorScheme,
                       ),
-                      child: DesktopWindowFrame(
-                        transparentSurface: _controller
-                            .themePreferenceSnapshot
-                            .transparentSurfaceEnabled,
-                        child: child!,
-                      ),
+                      child: DesktopWindowFrame(child: child!),
                     ),
                 home: runtimeReady && _controller.themeLoadError != null
                     ? ThemeAppearanceErrorScreen(
@@ -501,8 +498,6 @@ class _OperitMaterialApp extends StatelessWidget {
             child: OperitThemeBackground(
               themePreferenceSnapshot: themePreferenceSnapshot,
               child: DesktopWindowFrame(
-                transparentSurface:
-                    themePreferenceSnapshot.transparentSurfaceEnabled,
                 zoom: zoom,
                 child: materialChild!,
               ),
@@ -657,13 +652,22 @@ class _ThemeAssetNoticeHostState extends State<ThemeAssetNoticeHost> {
               color: colors.errorContainer,
               borderRadius: BorderRadius.circular(8),
               child: Padding(
-                padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 4),
+                padding: const EdgeInsets.symmetric(
+                  horizontal: 12,
+                  vertical: 4,
+                ),
                 child: Row(
                   children: [
-                    Expanded(child: Text(
-                      _themeAssetFailureMessage(l10n, failure, widget.diagnostics),
-                      style: TextStyle(color: colors.onErrorContainer),
-                    )),
+                    Expanded(
+                      child: Text(
+                        _themeAssetFailureMessage(
+                          l10n,
+                          failure,
+                          widget.diagnostics,
+                        ),
+                        style: TextStyle(color: colors.onErrorContainer),
+                      ),
+                    ),
                     TextButton(
                       onPressed: () => widget.diagnostics.retry(failure.reference),
                       child: Text(l10n.settingsAppearanceAssetRetry),
@@ -683,8 +687,9 @@ String _themeAssetFailureMessage(
   ThemeAssetFailure failure,
   ThemeAssetDiagnostics diagnostics,
 ) {
-  final reference = ThemeAssetFailure.safeReference(failure.reference)
-      .replaceAll('\\', '/').split('/').last;
+  final reference = ThemeAssetFailure.safeReference(
+    failure.reference,
+  ).replaceAll('\\', '/').split('/').last;
   final extension = reference.split('.').last.toLowerCase();
   final video = failure.stage == ThemeAssetStage.videoOpen ||
       failure.stage == ThemeAssetStage.playback ||
@@ -707,6 +712,9 @@ Set<String> _themeAssetReferences(ThemePreferenceSnapshot snapshot) {
     if (reference != null && reference.isNotEmpty) references.add(reference);
   }
   if (snapshot.useBackgroundImage) add(snapshot.backgroundImageUri);
+  if (snapshot.useSidebarBackgroundImage) {
+    add(snapshot.sidebarBackgroundImageUri);
+  }
   if (snapshot.bubbleUserUseImage) add(snapshot.bubbleUserImageUri);
   if (snapshot.bubbleAiUseImage) add(snapshot.bubbleAiImageUri);
   if (snapshot.inputUseImage) add(snapshot.inputImageUri);
@@ -845,6 +853,7 @@ class OperitThemeController {
   /// Applies transient slider values without persisting them.
   void previewThemeSettings({
     double? backgroundImageOpacity,
+    double? sidebarBackgroundImageOpacity,
     double? backgroundBlurRadius,
     double? fontScale,
   }) {
@@ -852,6 +861,7 @@ class OperitThemeController {
     final snapshot = _themePreferenceSnapshotWith(
       _themePreferenceSnapshot,
       backgroundImageOpacity: backgroundImageOpacity,
+      sidebarBackgroundImageOpacity: sidebarBackgroundImageOpacity,
       backgroundBlurRadius: backgroundBlurRadius,
       fontScale: fontScale,
     );
@@ -1290,7 +1300,9 @@ class _OperitThemePreviewState extends State<OperitThemePreview> {
                   inline: true,
                   child: DefaultTextStyle(
                     style: Theme.of(context).textTheme.bodyMedium!,
-                    child: IgnorePointer(child: ExcludeFocus(child: widget.child)),
+                    child: IgnorePointer(
+                      child: ExcludeFocus(child: widget.child),
+                    ),
                   ),
                 ),
               ),
@@ -1338,6 +1350,7 @@ class _OperitThemeScope extends InheritedWidget {
 ThemePreferenceSnapshot _themePreferenceSnapshotWith(
   ThemePreferenceSnapshot snapshot, {
   double? backgroundImageOpacity,
+  double? sidebarBackgroundImageOpacity,
   double? backgroundBlurRadius,
   double? fontScale,
 }) {
@@ -1357,6 +1370,12 @@ ThemePreferenceSnapshot _themePreferenceSnapshotWith(
     useBackgroundBlur: snapshot.useBackgroundBlur,
     backgroundBlurRadius: backgroundBlurRadius ?? snapshot.backgroundBlurRadius,
     transparentSurfaceEnabled: snapshot.transparentSurfaceEnabled,
+    surfaceStyles: snapshot.surfaceStyles,
+    sidebarBackgroundColor: snapshot.sidebarBackgroundColor,
+    useSidebarBackgroundImage: snapshot.useSidebarBackgroundImage,
+    sidebarBackgroundImageUri: snapshot.sidebarBackgroundImageUri,
+    sidebarBackgroundImageOpacity:
+        sidebarBackgroundImageOpacity ?? snapshot.sidebarBackgroundImageOpacity,
     chatInputFloating: snapshot.chatInputFloating,
     inputStyle: snapshot.inputStyle,
     inputBackgroundColor: snapshot.inputBackgroundColor,
@@ -1637,10 +1656,7 @@ class _VideoThemeBackgroundState extends State<_VideoThemeBackground> {
   /// Keeps the active video until the candidate is completely ready.
   Future<void> _loadController(ThemeVideoAssetLoader loader) async {
     try {
-      await loader.initialize(
-        muted: widget.muted,
-        loop: widget.loop,
-      );
+      await loader.initialize(muted: widget.muted, loop: widget.loop);
       if (!_current(loader)) {
         await loader.dispose();
         return;
@@ -1672,7 +1688,9 @@ class _VideoThemeBackgroundState extends State<_VideoThemeBackground> {
     } on ThemeAssetFailure catch (failure) {
       if (!_current(loader)) return;
       _pendingLoader = null;
-      _reportFailure(failure.withContext(retainedPrevious: _activeLoader != null));
+      _reportFailure(
+        failure.withContext(retainedPrevious: _activeLoader != null),
+      );
     } on FvpCreateCancelledException {
       // Superseded requests are cancellation, not a damaged resource.
     } finally {

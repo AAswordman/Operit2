@@ -23,8 +23,7 @@ pub mod host_runtime_event;
 pub mod registry;
 pub mod tools;
 #[cfg(target_os = "linux")]
-#[path = "../../common/ui_automation.rs"]
-mod ui_automation;
+mod ui_native;
 #[cfg(target_os = "linux")]
 mod ui_provider;
 
@@ -62,8 +61,6 @@ pub fn createRuntimeHostManager(
         runtimeRoot.clone(),
     ));
     let uiProviderDirectory = runtimeRoot.join("ui-automation");
-    let previewDirectory = uiProviderDirectory.clone();
-    let videoDirectory = uiProviderDirectory.clone();
     let runtimeStorageHost = Arc::new(LinuxRuntimeStorageHost::new(runtimeRoot, workspaceRoot));
     let runtimeStorageWriteHost = runtimeStorageHost.clone();
     let runtimeSqliteHost = runtimeStorageHost.clone();
@@ -78,10 +75,7 @@ pub fn createRuntimeHostManager(
         runtimeSqliteHost,
     )
     .withLocalInferenceHost(Arc::new(operit_host_local_inference::NativeLocalInferenceHost::new()))
-    .withUiAutomationHost(Arc::new(ui_automation::ScriptUiAutomationHost::from_command(
-        Arc::new(move || ui_provider::command(&uiProviderDirectory)),
-    ).with_surface_video(Arc::new(move || ui_provider::video_command(&videoDirectory)))
-      .with_window_previews(Arc::new(move || ui_provider::command(&previewDirectory)))))
+    .withUiAutomationHost(Arc::new(ui_native::LinuxUiAutomationHost::new(uiProviderDirectory)))
     .withHostSecretStore(hostSecretStore)
     .withWebSocketHost(Arc::new(LinuxHttpHost::new()))
     .withHttpServerHost(Arc::new(operit_host_native_common::NativeHttpServerHost))

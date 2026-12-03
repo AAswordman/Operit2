@@ -978,17 +978,22 @@ class _DrawerContentState extends State<DrawerContent> {
           ),
           if (onCollapse != null) ...<Widget>[
             const SizedBox(width: 4),
-            IconButton(
-              tooltip: widget.conversationsOnly ? '收起会话列表' : '收起侧边栏',
-              onPressed: onCollapse,
-              icon: Icon(
-                Icons.chevron_left,
-                size: 20,
-                color: widget.appearance.itemColor.withValues(alpha: 0.82),
+            ThemeSidebarButtonSurface(
+              appearance: widget.appearance,
+              color: Colors.transparent,
+              borderRadius: BorderRadius.circular(8),
+              child: IconButton(
+                tooltip: widget.conversationsOnly ? '收起会话列表' : '收起侧边栏',
+                onPressed: onCollapse,
+                icon: Icon(
+                  Icons.chevron_left,
+                  size: 20,
+                  color: widget.appearance.itemColor.withValues(alpha: 0.82),
+                ),
+                visualDensity: VisualDensity.compact,
+                padding: EdgeInsets.zero,
+                constraints: const BoxConstraints(minWidth: 28, minHeight: 28),
               ),
-              visualDensity: VisualDensity.compact,
-              padding: EdgeInsets.zero,
-              constraints: const BoxConstraints(minWidth: 28, minHeight: 28),
             ),
           ],
         ],
@@ -1062,6 +1067,7 @@ class _DrawerContentState extends State<DrawerContent> {
                     children: <Widget>[
                       Expanded(
                         child: _WorkspaceCreateBar(
+                          appearance: widget.appearance,
                           onCreateConversation: () => unawaited(
                             _createConversation(inheritWorkspace: true),
                           ),
@@ -1214,8 +1220,13 @@ class _DrawerContentState extends State<DrawerContent> {
 }
 
 class _WorkspaceCreateBar extends StatelessWidget {
-  const _WorkspaceCreateBar({required this.onCreateConversation});
+  /// Creates the production new-chat action with the sidebar button material.
+  const _WorkspaceCreateBar({
+    required this.onCreateConversation,
+    required this.appearance,
+  });
   final VoidCallback? onCreateConversation;
+  final NavigationDrawerAppearance appearance;
 
   @override
   Widget build(BuildContext context) {
@@ -1226,12 +1237,12 @@ class _WorkspaceCreateBar extends StatelessWidget {
         : scheme.onSurface.withValues(alpha: 0.38);
     return SizedBox(
       height: 34,
-      child: Material(
+      child: ThemeSidebarButtonSurface(
+        appearance: appearance,
         color: enabled
             ? scheme.primaryContainer
             : scheme.onSurface.withValues(alpha: 0.08),
-        shape: const StadiumBorder(),
-        clipBehavior: Clip.antiAlias,
+        borderRadius: BorderRadius.circular(17),
         child: Row(
           children: [
             Expanded(

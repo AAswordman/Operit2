@@ -17,6 +17,7 @@ mod command_output;
 mod core_proxy;
 mod error;
 mod gateway;
+mod gateway_acceptor;
 #[cfg(all(test, unix))]
 mod gateway_bench;
 mod host;

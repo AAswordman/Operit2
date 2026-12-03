@@ -946,6 +946,18 @@ abstract class AppLocalizations {
   /// **'Close'**
   String get close;
 
+  /// No description provided for @windowMinimize.
+  ///
+  /// In en, this message translates to:
+  /// **'Minimize'**
+  String get windowMinimize;
+
+  /// No description provided for @windowMaximizeRestore.
+  ///
+  /// In en, this message translates to:
+  /// **'Maximize or restore'**
+  String get windowMaximizeRestore;
+
   /// No description provided for @workspaceCloseOtherTabs.
   ///
   /// In en, this message translates to:
@@ -6756,11 +6768,131 @@ abstract class AppLocalizations {
   /// **'Normal'**
   String get settingsAppearanceMessageSurfaceNormal;
 
-  /// No description provided for @settingsAppearanceMessageSurfaceTransparent.
+  /// No description provided for @settingsAppearanceSidebarBackground.
   ///
   /// In en, this message translates to:
-  /// **'Transparent'**
-  String get settingsAppearanceMessageSurfaceTransparent;
+  /// **'Sidebar background'**
+  String get settingsAppearanceSidebarBackground;
+
+  /// No description provided for @settingsAppearanceSidebarBackgroundDescription.
+  ///
+  /// In en, this message translates to:
+  /// **'Choose a separate color and image for the navigation sidebar. The chat background is set independently.'**
+  String get settingsAppearanceSidebarBackgroundDescription;
+
+  /// No description provided for @settingsAppearanceSidebarBackgroundColor.
+  ///
+  /// In en, this message translates to:
+  /// **'Sidebar color'**
+  String get settingsAppearanceSidebarBackgroundColor;
+
+  /// No description provided for @settingsAppearanceSidebarBackgroundResetColor.
+  ///
+  /// In en, this message translates to:
+  /// **'Use theme color'**
+  String get settingsAppearanceSidebarBackgroundResetColor;
+
+  /// No description provided for @settingsAppearanceSidebarBackgroundImage.
+  ///
+  /// In en, this message translates to:
+  /// **'Sidebar background image'**
+  String get settingsAppearanceSidebarBackgroundImage;
+
+  /// No description provided for @settingsAppearanceSidebarBackgroundImageEnabled.
+  ///
+  /// In en, this message translates to:
+  /// **'Show sidebar image'**
+  String get settingsAppearanceSidebarBackgroundImageEnabled;
+
+  /// No description provided for @settingsAppearanceMessageSurfaceCustom.
+  ///
+  /// In en, this message translates to:
+  /// **'Custom'**
+  String get settingsAppearanceMessageSurfaceCustom;
+
+  /// No description provided for @settingsAppearanceSurfaceCustomTitle.
+  ///
+  /// In en, this message translates to:
+  /// **'Custom materials'**
+  String get settingsAppearanceSurfaceCustomTitle;
+
+  /// No description provided for @settingsAppearanceSurfaceCustomDescription.
+  ///
+  /// In en, this message translates to:
+  /// **'Choose a material for each region. Save to apply; normal mode keeps these choices.'**
+  String get settingsAppearanceSurfaceCustomDescription;
+
+  /// No description provided for @settingsAppearanceSurfaceLiquidGlass.
+  ///
+  /// In en, this message translates to:
+  /// **'Liquid glass'**
+  String get settingsAppearanceSurfaceLiquidGlass;
+
+  /// No description provided for @settingsAppearanceSurfaceFrosted.
+  ///
+  /// In en, this message translates to:
+  /// **'Frosted'**
+  String get settingsAppearanceSurfaceFrosted;
+
+  /// No description provided for @settingsAppearanceSurfaceSidebar.
+  ///
+  /// In en, this message translates to:
+  /// **'Navigation sidebar'**
+  String get settingsAppearanceSurfaceSidebar;
+
+  /// No description provided for @settingsAppearanceSurfaceSidebarButton.
+  ///
+  /// In en, this message translates to:
+  /// **'Sidebar buttons and conversations'**
+  String get settingsAppearanceSurfaceSidebarButton;
+
+  /// No description provided for @settingsAppearanceSurfaceTopBar.
+  ///
+  /// In en, this message translates to:
+  /// **'Top bar'**
+  String get settingsAppearanceSurfaceTopBar;
+
+  /// No description provided for @settingsAppearanceSurfaceInput.
+  ///
+  /// In en, this message translates to:
+  /// **'Chat input'**
+  String get settingsAppearanceSurfaceInput;
+
+  /// No description provided for @settingsAppearanceSurfaceCursorUser.
+  ///
+  /// In en, this message translates to:
+  /// **'Cursor style · user messages'**
+  String get settingsAppearanceSurfaceCursorUser;
+
+  /// No description provided for @settingsAppearanceSurfaceBubbleUser.
+  ///
+  /// In en, this message translates to:
+  /// **'Bubble style · user messages'**
+  String get settingsAppearanceSurfaceBubbleUser;
+
+  /// No description provided for @settingsAppearanceSurfaceBubbleAi.
+  ///
+  /// In en, this message translates to:
+  /// **'Bubble style · AI messages'**
+  String get settingsAppearanceSurfaceBubbleAi;
+
+  /// No description provided for @settingsAppearanceSurfacePanel.
+  ///
+  /// In en, this message translates to:
+  /// **'Settings and workspace panels'**
+  String get settingsAppearanceSurfacePanel;
+
+  /// No description provided for @settingsAppearanceSurfaceCard.
+  ///
+  /// In en, this message translates to:
+  /// **'Cards'**
+  String get settingsAppearanceSurfaceCard;
+
+  /// No description provided for @settingsAppearanceSurfaceControl.
+  ///
+  /// In en, this message translates to:
+  /// **'Controls and toolbars'**
+  String get settingsAppearanceSurfaceControl;
 
   /// No description provided for @settingsAppearanceUserBubbleFont.
   ///

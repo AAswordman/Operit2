@@ -7,7 +7,9 @@ import 'package:flutter/material.dart';
 
 import '../assets/theme_asset_resolver.dart';
 import '../model/theme_preference_defaults.dart';
+import '../model/theme_surface_style.dart';
 import 'liquid_glass.dart';
+import 'theme_glass_surface.dart';
 
 class BubbleImageStyle {
   /// Creates image slicing parameters for a bubble surface asset.
@@ -49,20 +51,21 @@ class BubbleSurface extends StatelessWidget {
     required this.borderRadius,
     required this.child,
     this.imageStyle,
-    this.transparentSurface = false,
+    this.surfaceStyle = ThemeSurfaceStyle.normal,
   });
 
   final Color color;
   final BorderRadius borderRadius;
   final Widget child;
   final BubbleImageStyle? imageStyle;
-  final bool transparentSurface;
+  final ThemeSurfaceStyle surfaceStyle;
 
   /// Paints imported image decorations or the shared liquid material.
   @override
   Widget build(BuildContext context) {
     final useImage = imageStyle != null;
-    final surfaceColor = transparentSurface ? Colors.transparent : color;
+    final useMaterial = surfaceStyle != ThemeSurfaceStyle.normal;
+    final surfaceColor = useMaterial ? Colors.transparent : color;
     final decoration = BoxDecoration(
       color: surfaceColor,
       borderRadius: borderRadius,
@@ -71,7 +74,10 @@ class BubbleSurface extends StatelessWidget {
       children: <Widget>[
         if (useImage)
           Positioned.fill(
-            child: BubbleImageBackgroundSurface(imageStyle: imageStyle!, fallbackColor: color),
+            child: BubbleImageBackgroundSurface(
+              imageStyle: imageStyle!,
+              fallbackColor: color,
+            ),
           )
         else
           Positioned.fill(child: DecoratedBox(decoration: decoration)),
@@ -84,7 +90,15 @@ class BubbleSurface extends StatelessWidget {
           ),
       ],
     );
-    if (transparentSurface && !useImage) {
+    if (useMaterial && !useImage) {
+      if (surfaceStyle == ThemeSurfaceStyle.frosted) {
+        return ThemeGlassSurface(
+          color: color,
+          surfaceStyle: ThemeSurfaceStyle.frosted,
+          borderRadius: borderRadius,
+          child: child,
+        );
+      }
       return ClipRRect(
         borderRadius: borderRadius,
         child: LiquidGlassSurface(
@@ -187,16 +201,26 @@ class _BubbleImageBackgroundSurfaceState
         if (widget.view != _BubbleImageView.background) {
           return const SizedBox.expand();
         }
-        final color = widget.fallbackColor ??
+        final color =
+            widget.fallbackColor ??
             Theme.of(context).colorScheme.surfaceContainerHighest;
         return ColoredBox(color: color.withValues(alpha: 1));
       }
       final style = _loadedStyle!;
       return CustomPaint(
         painter: switch (widget.view) {
-          _BubbleImageView.background => _BubbleImagePainter(image: image, style: style),
-          _BubbleImageView.destinationGuides => _BubbleDestinationGuidePainter(image: image, style: style),
-          _BubbleImageView.sourceGuide => _BubbleSourceGuidePainter(image: image, style: style),
+          _BubbleImageView.background => _BubbleImagePainter(
+            image: image,
+            style: style,
+          ),
+          _BubbleImageView.destinationGuides => _BubbleDestinationGuidePainter(
+            image: image,
+            style: style,
+          ),
+          _BubbleImageView.sourceGuide => _BubbleSourceGuidePainter(
+            image: image,
+            style: style,
+          ),
         },
         child: widget.view == _BubbleImageView.background
             ? null

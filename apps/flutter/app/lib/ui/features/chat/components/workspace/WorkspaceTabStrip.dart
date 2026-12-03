@@ -1,6 +1,7 @@
 // ignore_for_file: file_names
 
 import 'package:flutter/material.dart';
+import 'package:operit_ui/operit_ui.dart';
 
 import '../../../../../l10n/generated/app_localizations.dart';
 import '../../../../theme/OperitGlassSurface.dart';
@@ -259,9 +260,11 @@ class _TermuxWorkspaceTabStrip extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final colorScheme = Theme.of(context).colorScheme;
-    final transparentSurface = OperitTheme.of(
-      context,
-    ).themePreferenceSnapshot.transparentSurfaceEnabled;
+    final transparentSurface =
+        OperitTheme.of(
+          context,
+        ).themePreferenceSnapshot.surfaceStyleFor(ThemeSurfaceRegion.panel) !=
+        ThemeSurfaceStyle.normal;
     final backgroundColor = transparentSurface
         ? colorScheme.surface.withValues(alpha: 0.04)
         : colorScheme.surface;

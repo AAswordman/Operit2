@@ -210,13 +210,16 @@ impl GatewayCoreLinkClient {
     }
 
     /// Opens a carrier once; errors are returned without retries or protocol switching.
-    async fn connect_channel(&self) -> Result<Channel, CoreLinkError> {
+    async fn connect_channel(&self, operation: &str) -> Result<Channel, CoreLinkError> {
         let stream = tokio::time::timeout(
             CONTROL_CONNECT_TIMEOUT,
             (self.connect)(self.socket_path.clone()),
         )
         .await
-        .map_err(|_| transport_error("Gateway Link connection timed out"))?
+        .map_err(|_| transport_error(format!(
+            "Gateway Link connection timed out after {} ms: operation={operation} endpoint={}",
+            CONTROL_CONNECT_TIMEOUT.as_millis(), self.socket_path.display(),
+        )))?
         .map_err(|error| transport_error(error.to_string()))?;
         Ok(Channel {
             stream,
@@ -234,7 +237,7 @@ impl GatewayCoreLinkClient {
     async fn connection(&self) -> Result<&Arc<RpcConnection>, CoreLinkError> {
         self.rpc
             .get_or_init(|| async {
-                let channel = self.connect_channel().await?;
+                let channel = self.connect_channel("RPC").await?;
                 let (outgoing, incoming) = mpsc::channel(1024);
                 tokio::task::spawn(run_rpc(channel, incoming));
                 Ok(Arc::new(RpcConnection {
@@ -341,7 +344,11 @@ impl CoreLinkSharedClient for GatewayCoreLinkClient {
     #[allow(non_snake_case)]
     async fn watchOutput(&self, request: CoreWatchRequest) -> Result<CoreLinkWatchStream, CoreLinkError> {
         let id = request.requestId.clone();
-        let mut channel = self.connect_channel().await?;
+        let operation = format!(
+            "Watch target={} property={} request={}",
+            request.target, request.propertyName, request.requestId.0,
+        );
+        let mut channel = self.connect_channel(&operation).await?;
         match channel.exchange(&CoreLinkRequest::Watch(CoreLinkWatchRequest::Open(request))).await? {
             CoreLinkResponse::Watch { result: Ok(CoreLinkWatchResponse::Opened), .. } => {},
             CoreLinkResponse::Watch { result: Err(error), .. } => return Err(error),
@@ -389,7 +396,11 @@ impl CoreLinkSharedClient for GatewayCoreLinkClient {
         request: CorePushRequest,
     ) -> Result<Box<dyn CoreLinkPushSession>, CoreLinkError> {
         let push_id = request.requestId.0.clone();
-        let mut channel = self.connect_channel().await?;
+        let operation = format!(
+            "Push target={} method={} request={push_id}",
+            request.target, request.methodName,
+        );
+        let mut channel = self.connect_channel(&operation).await?;
         match channel
             .exchange(&CoreLinkRequest::Push(CoreLinkPushRequestMessage::Open(
                 request,

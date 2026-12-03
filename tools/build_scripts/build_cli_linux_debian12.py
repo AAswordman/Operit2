@@ -57,6 +57,11 @@ PASSTHROUGH_ENV_VARS = (
 )
 
 
+def native_ui_image_tag(arch: str) -> str:
+    """Keep architecture-specific native runtime builders separate from older CLI-only images."""
+    return f"{IMAGE_TAG}-{arch}-native-ui-v1"
+
+
 def parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--arches", default="host", choices=["host", "all", "x86_64", "aarch64"])
@@ -122,15 +127,16 @@ def image_exists(runtime: str, tag: str, extra_env: dict[str, str]) -> bool:
 # Provisions the build image without `podman build`: buildah mounts the build
 # context through kernel overlayfs, which kernels without the overlay module
 # cannot service. A scratch container plus `commit` has no such dependency.
-def build_image(runtime: str, args: argparse.Namespace, extra_env: dict[str, str]) -> None:
+def build_image(runtime: str, args: argparse.Namespace, extra_env: dict[str, str], arch: str) -> None:
     base_image = args.base_image or "docker.io/library/debian:12"
+    container_platform = "linux/amd64" if arch == "x86_64" else "linux/arm64"
     env = {**os.environ, **extra_env}
     print(f"Pulling base image {base_image}", flush=True)
-    subprocess.run([runtime, "pull", base_image], check=True, env=env)
-    setup_container = "operit2-build-debian12-setup"
+    subprocess.run([runtime, "pull", "--platform", container_platform, base_image], check=True, env=env)
+    setup_container = f"operit2-build-debian12-setup-{arch}"
     subprocess.run([runtime, "rm", "-f", setup_container], env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     run_command = [
-        runtime, "run", "--name", setup_container, "--network", "host",
+        runtime, "run", "--platform", container_platform, "--name", setup_container, "--network", "host",
         "-v", f"{REPO_ROOT}:/work:ro",
     ]
     if args.apt_mirror:
@@ -149,15 +155,16 @@ def build_image(runtime: str, args: argparse.Namespace, extra_env: dict[str, str
         "--change", "ENV RUSTUP_HOME=/opt/operit-rustup",
         "--change", "ENV CARGO_HOME=/opt/operit-cargo",
         "--change", "WORKDIR /work",
-        setup_container, IMAGE_TAG,
+        setup_container, native_ui_image_tag(arch),
     ], check=True, env=env)
     subprocess.run([runtime, "rm", "-f", setup_container], check=True, env=env)
 
 
 # Runs one container invocation with the shared repository and cache mounts.
-def run_in_container(runtime: str, args: argparse.Namespace, command: list[str], extra_env: dict[str, str]) -> None:
-    DEB12_WORK_DIR.joinpath("rustup").mkdir(parents=True, exist_ok=True)
-    DEB12_WORK_DIR.joinpath("cargo-home").mkdir(parents=True, exist_ok=True)
+def run_in_container(runtime: str, args: argparse.Namespace, command: list[str], extra_env: dict[str, str], arch: str) -> None:
+    cache = DEB12_WORK_DIR / arch
+    cache.joinpath("rustup").mkdir(parents=True, exist_ok=True)
+    cache.joinpath("cargo-home").mkdir(parents=True, exist_ok=True)
     run_command = [runtime, "run", "--rm", "--network", "host"]
     if runtime == "podman":
         run_command += ["--userns=keep-id"]
@@ -165,8 +172,8 @@ def run_in_container(runtime: str, args: argparse.Namespace, command: list[str],
         run_command += ["--user", f"{os.getuid()}:{os.getgid()}"]
     run_command += [
         "-v", f"{REPO_ROOT}:/work",
-        "-v", f"{DEB12_WORK_DIR / 'rustup'}:/opt/operit-rustup",
-        "-v", f"{DEB12_WORK_DIR / 'cargo-home'}:/opt/operit-cargo",
+        "-v", f"{cache / 'rustup'}:/opt/operit-rustup",
+        "-v", f"{cache / 'cargo-home'}:/opt/operit-cargo",
         "-e", "HOME=/opt/operit-cargo/home",
         "-e", f"CARGO_TARGET_DIR=/work/{DEB12_WORK_DIR.relative_to(REPO_ROOT).as_posix()}/target",
     ]
@@ -178,7 +185,7 @@ def run_in_container(runtime: str, args: argparse.Namespace, command: list[str],
         if "=" not in entry:
             raise RuntimeError(f"--env expects KEY=VALUE, got: {entry}")
         run_command += ["-e", entry]
-    run_command += [IMAGE_TAG, *command]
+    run_command += [native_ui_image_tag(arch), *command]
     print(f"Building CLI in Debian 12 container: {' '.join(run_command[:2])}", flush=True)
     subprocess.run(run_command, check=True, env={**os.environ, **extra_env})
 
@@ -218,6 +225,7 @@ def package_target(arch: str) -> Path:
     package_dir = DEB12_WORK_DIR / "package" / f"cli-linux-{arch}"
     reset_dir(package_dir)
     copy_required_file(binary_path, package_dir / "operit2")
+    shutil.copytree(binary_path.with_name("operit-linux-ui"), package_dir / "operit-linux-ui")
     write_cli_installer_files(package_dir, "linux")
     os.chmod(package_dir / "operit2", 0o755)
     for name in ("install.sh", "uninstall.sh"):
@@ -233,15 +241,16 @@ def main() -> int:
     args = parse_args()
     runtime = select_runtime(args.runtime)
     extra_env = runtime_extra_env(runtime)
-    if args.rebuild_image:
-        subprocess.run([runtime, "rmi", IMAGE_TAG], env={**os.environ, **extra_env}, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-    if args.rebuild_image or not image_exists(runtime, IMAGE_TAG, extra_env):
-        build_image(runtime, args, extra_env)
-    if args.shell:
-        run_in_container(runtime, args, ["bash"], extra_env)
-        return 0
     for arch in selected_arches(args.arches):
-        run_in_container(runtime, args, ["bash", "/work/tools/build_scripts/containers/debian12/container-build.sh", arch], extra_env)
+        tag = native_ui_image_tag(arch)
+        if args.rebuild_image:
+            subprocess.run([runtime, "rmi", tag], env={**os.environ, **extra_env}, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        if args.rebuild_image or not image_exists(runtime, tag, extra_env):
+            build_image(runtime, args, extra_env, arch)
+        if args.shell:
+            run_in_container(runtime, args, ["bash"], extra_env, arch)
+            return 0
+        run_in_container(runtime, args, ["bash", "/work/tools/build_scripts/containers/debian12/container-build.sh", arch], extra_env, arch)
         package_target(arch)
     return 0
 

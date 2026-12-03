@@ -84,6 +84,7 @@ class ThemeBackgroundMedia extends StatelessWidget {
         imageFilter: ui.ImageFilter.blur(
           sigmaX: blurRadius,
           sigmaY: blurRadius,
+          tileMode: ui.TileMode.clamp,
         ),
         child: child,
       ),

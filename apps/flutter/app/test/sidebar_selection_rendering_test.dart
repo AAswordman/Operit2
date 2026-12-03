@@ -191,8 +191,11 @@ void main() {
       );
       for (var index = 0; index < 2; index++) {
         final row = rows.at(index);
-        final material = tester.widget<Material>(
-          find.descendant(of: row, matching: find.byType(Material)),
+        final material = tester.widget<ThemeSidebarButtonSurface>(
+          find.descendant(
+            of: row,
+            matching: find.byType(ThemeSidebarButtonSurface),
+          ),
         );
         expect(
           material.color,
@@ -222,7 +225,7 @@ Widget _sidebar(String title, ThemeDrawerPalette palette) =>
     ThemeDesktopSidebarSurface(
       key: ValueKey(title),
       color: palette.containerColor,
-      transparentSurface: false,
+      snapshot: ThemePreferenceDefaults.snapshot,
       child: Padding(
         padding: const EdgeInsets.symmetric(vertical: 28),
         child: Column(

@@ -5,7 +5,8 @@ import 'dart:async';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
-import 'package:operit_ui/operit_ui.dart';
+import '../../core/application/OperitBuildIdentity.dart';
+import '../../l10n/generated/app_localizations.dart';
 
 /// Desktop windows share one navigation surface around their content panel.
 bool get usesDesktopWindowChrome =>
@@ -118,17 +119,11 @@ class _DesktopCaptionInset extends InheritedWidget {
       topInset != oldWidget.topInset;
 }
 
-/// Extends the sidebar material under the caption, outside the rounded content.
+/// Reserves caption space without painting over the application's background.
 class DesktopWindowFrame extends StatelessWidget {
-  const DesktopWindowFrame({
-    super.key,
-    required this.child,
-    required this.transparentSurface,
-    this.zoom = 1,
-  });
+  const DesktopWindowFrame({super.key, required this.child, this.zoom = 1});
 
   final Widget child;
-  final bool transparentSurface;
   final double zoom;
 
   @override
@@ -140,32 +135,41 @@ class DesktopWindowFrame extends StatelessWidget {
                 ?.topInset ??
             0) /
         zoom;
-    return ThemeDesktopSidebarSurface(
-      color: Theme.of(context).colorScheme.surfaceContainerLow,
-      transparentSurface: transparentSurface,
-      child: Column(
-        children: [
-          SizedBox(height: topInset),
-          Expanded(
-            child: topInset > 0
-                ? MediaQuery.removePadding(
-                    context: context,
-                    removeTop: true,
-                    child: child,
-                  )
-                : child,
-          ),
-        ],
-      ),
+    return Column(
+      children: [
+        SizedBox(
+          height: topInset,
+          child:
+              !kIsWeb &&
+                  defaultTargetPlatform == TargetPlatform.windows &&
+                  topInset > 0
+              ? const _DesktopWindowCaption()
+              : null,
+        ),
+        Expanded(
+          child: topInset > 0
+              ? MediaQuery.removePadding(
+                  context: context,
+                  removeTop: true,
+                  child: child,
+                )
+              : child,
+        ),
+      ],
     );
   }
 }
 
 /// Keeps all four content corners visible against the navigation background.
 class DesktopContentPanel extends StatelessWidget {
-  const DesktopContentPanel({super.key, required this.child});
+  const DesktopContentPanel({
+    super.key,
+    required this.child,
+    this.edgeToEdge = false,
+  });
 
   final Widget child;
+  final bool edgeToEdge;
 
   static const EdgeInsets margin = EdgeInsets.fromLTRB(0, 6, 8, 8);
   static const double borderWidth = 1;
@@ -177,7 +181,7 @@ class DesktopContentPanel extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    if (!usesDesktopWindowChrome) return child;
+    if (!usesDesktopWindowChrome || edgeToEdge) return child;
     const radius = BorderRadius.all(Radius.circular(14));
     return Padding(
       padding: margin,
@@ -201,6 +205,79 @@ class DesktopContentPanel extends StatelessWidget {
             child: child,
           ),
         ),
+      ),
+    );
+  }
+}
+
+/// Draws the Windows caption over the shared background while the host owns window actions.
+class _DesktopWindowCaption extends StatelessWidget {
+  /// Creates the caption hosted in the inset reported by the native window.
+  const _DesktopWindowCaption();
+
+  static const _channel = MethodChannel('operit/window_chrome');
+
+  /// Dispatches a window operation to the native owner of this Flutter engine.
+  Future<void> _act(String action) => _channel.invokeMethod<void>(action);
+
+  /// Keeps dragging separate from the caption's accessible window buttons.
+  @override
+  Widget build(BuildContext context) {
+    final l10n = AppLocalizations.of(context)!;
+    final foreground = Theme.of(context).colorScheme.onSurface;
+    return Material(
+      type: MaterialType.transparency,
+      child: Row(
+        children: [
+          Expanded(
+            child: GestureDetector(
+              behavior: HitTestBehavior.opaque,
+              onPanStart: (_) => unawaited(_act('startDragging')),
+              onDoubleTap: () => unawaited(_act('toggleMaximize')),
+              child: Padding(
+                padding: const EdgeInsets.symmetric(horizontal: 12),
+                child: Align(
+                  alignment: AlignmentDirectional.centerStart,
+                  child: Text(
+                    operitAppDisplayName,
+                    style: TextStyle(fontSize: 12, color: foreground),
+                  ),
+                ),
+              ),
+            ),
+          ),
+          for (final action in [
+            (
+              method: 'minimize',
+              icon: Icons.remove,
+              label: l10n.windowMinimize,
+            ),
+            (
+              method: 'toggleMaximize',
+              icon: Icons.filter_none,
+              label: l10n.windowMaximizeRestore,
+            ),
+            (method: 'close', icon: Icons.close, label: l10n.close),
+          ])
+            SizedBox(
+              width: 46,
+              height: double.infinity,
+              child: IconButton(
+                key: ValueKey('window-caption-${action.method}'),
+                padding: EdgeInsets.zero,
+                iconSize: 16,
+                style: IconButton.styleFrom(
+                  shape: const RoundedRectangleBorder(),
+                  foregroundColor: foreground,
+                  hoverColor: action.method == 'close'
+                      ? Colors.red.withValues(alpha: 0.75)
+                      : foreground.withValues(alpha: 0.12),
+                ),
+                onPressed: () => unawaited(_act(action.method)),
+                icon: Icon(action.icon, semanticLabel: action.label),
+              ),
+            ),
+        ],
       ),
     );
   }

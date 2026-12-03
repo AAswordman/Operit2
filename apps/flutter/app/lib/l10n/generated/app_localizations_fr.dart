@@ -486,6 +486,12 @@ class AppLocalizationsFr extends AppLocalizations {
   String get close => 'Fermer';
 
   @override
+  String get windowMinimize => 'Réduire';
+
+  @override
+  String get windowMaximizeRestore => 'Agrandir ou restaurer';
+
+  @override
   String get workspaceCloseOtherTabs => 'Fermer les autres';
 
   @override
@@ -3838,7 +3844,78 @@ class AppLocalizationsFr extends AppLocalizations {
   String get settingsAppearanceMessageSurfaceNormal => 'Normale';
 
   @override
-  String get settingsAppearanceMessageSurfaceTransparent => 'Transparente';
+  String get settingsAppearanceSidebarBackground =>
+      'Arrière-plan de la barre latérale';
+
+  @override
+  String get settingsAppearanceSidebarBackgroundDescription =>
+      'Choisissez une couleur et une image pour la barre latérale. L’arrière-plan des conversations se règle séparément.';
+
+  @override
+  String get settingsAppearanceSidebarBackgroundColor =>
+      'Couleur de la barre latérale';
+
+  @override
+  String get settingsAppearanceSidebarBackgroundResetColor =>
+      'Utiliser la couleur du thème';
+
+  @override
+  String get settingsAppearanceSidebarBackgroundImage =>
+      'Image de la barre latérale';
+
+  @override
+  String get settingsAppearanceSidebarBackgroundImageEnabled =>
+      'Afficher l’image de la barre latérale';
+
+  @override
+  String get settingsAppearanceMessageSurfaceCustom => 'Personnalisée';
+
+  @override
+  String get settingsAppearanceSurfaceCustomTitle => 'Matières personnalisées';
+
+  @override
+  String get settingsAppearanceSurfaceCustomDescription =>
+      'Choisissez une matière par zone. Enregistrez pour appliquer ; le mode normal conserve vos choix.';
+
+  @override
+  String get settingsAppearanceSurfaceLiquidGlass => 'Verre liquide';
+
+  @override
+  String get settingsAppearanceSurfaceFrosted => 'Dépoli';
+
+  @override
+  String get settingsAppearanceSurfaceSidebar => 'Barre latérale';
+
+  @override
+  String get settingsAppearanceSurfaceSidebarButton =>
+      'Boutons et conversations de la barre latérale';
+
+  @override
+  String get settingsAppearanceSurfaceTopBar => 'Barre supérieure';
+
+  @override
+  String get settingsAppearanceSurfaceInput => 'Zone de saisie';
+
+  @override
+  String get settingsAppearanceSurfaceCursorUser =>
+      'Style Cursor · messages utilisateur';
+
+  @override
+  String get settingsAppearanceSurfaceBubbleUser =>
+      'Style bulle · messages utilisateur';
+
+  @override
+  String get settingsAppearanceSurfaceBubbleAi => 'Style bulle · messages IA';
+
+  @override
+  String get settingsAppearanceSurfacePanel =>
+      'Panneaux des paramètres et de l’espace de travail';
+
+  @override
+  String get settingsAppearanceSurfaceCard => 'Cartes';
+
+  @override
+  String get settingsAppearanceSurfaceControl => 'Contrôles et barres d’outils';
 
   @override
   String get settingsAppearanceUserBubbleFont => 'Police de bulle utilisateur';

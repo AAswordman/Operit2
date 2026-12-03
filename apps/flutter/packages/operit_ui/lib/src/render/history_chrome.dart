@@ -370,7 +370,8 @@ class ThemeHistoryGroupHeader extends StatelessWidget {
             ),
       child: DecoratedBox(
         decoration: BoxDecoration(borderRadius: shape, border: border),
-        child: Material(
+        child: ThemeSidebarButtonSurface(
+          appearance: appearance,
           color: workspaceStyle
               ? Colors.transparent
               : appearance.buttonContainerColor,
@@ -445,7 +446,8 @@ class ThemeConversationRow extends StatelessWidget {
     final rowHeight = workspaceStyle ? 30.0 : 34.0;
     final surface = SizedBox.expand(
       // Swipe wrappers may loosen constraints around their foreground.
-      child: Material(
+      child: ThemeSidebarButtonSurface(
+        appearance: appearance,
         color: containerColor,
         borderRadius: itemShape,
         child: InkWell(

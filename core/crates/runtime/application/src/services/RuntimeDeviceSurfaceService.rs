@@ -521,7 +521,7 @@ impl RuntimeDeviceSurfaceService {
             service
                 .execute(|host| {
                     let displays = host.list_displays().map_err(|e| e.message)?;
-                    let windows = host.list_windows().map_err(|e| e.message)?;
+                    let windows = host.list_surface_windows().map_err(|e| e.message)?;
                     let mut displays = displays;
                     displays.sort_by_key(|display| !display.is_primary);
                     let mut result: Vec<_> = displays.into_iter().enumerate().map(|(index, display)| RuntimeDeviceSurface {

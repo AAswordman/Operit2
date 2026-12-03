@@ -1,5 +1,7 @@
 import 'package:flutter/material.dart';
 
+import '../model/theme_surface_style.dart';
+
 import '../model/theme_preference_defaults.dart';
 import '../model/theme_preference_snapshot.dart';
 import 'bubble_surface.dart';
@@ -54,7 +56,7 @@ class ThemeComposerCard extends StatelessWidget {
     super.key,
     required this.inputStyle,
     required this.floating,
-    required this.transparentSurface,
+    this.surfaceStyle = ThemeSurfaceStyle.normal,
     required this.child,
     this.backgroundColor,
     this.roundedCorners = true,
@@ -62,7 +64,7 @@ class ThemeComposerCard extends StatelessWidget {
   });
   final String inputStyle;
   final bool floating;
-  final bool transparentSurface;
+  final ThemeSurfaceStyle surfaceStyle;
   final Widget child;
   final Color? backgroundColor;
   final bool roundedCorners;
@@ -83,16 +85,14 @@ class ThemeComposerCard extends StatelessWidget {
           color: backgroundColor ?? scheme.surfaceContainer,
           shape: RoundedRectangleBorder(borderRadius: radius),
           borderRadius: radius,
-          transparentSurface: transparentSurface,
+
+          surfaceStyle: surfaceStyle,
           imageStyle: imageStyle,
           width: double.infinity,
           margin: floating
               ? const EdgeInsets.fromLTRB(8, 4, 8, 6)
               : const EdgeInsets.only(top: 4),
-          child: Padding(
-            padding: themeAgentComposerInsets,
-            child: child,
-          ),
+          child: Padding(padding: themeAgentComposerInsets, child: child),
         );
       case ThemePreferenceDefaults.INPUT_STYLE_CLASSIC:
         final radius = !roundedCorners
@@ -105,7 +105,8 @@ class ThemeComposerCard extends StatelessWidget {
           color: backgroundColor ?? scheme.surface,
           shape: RoundedRectangleBorder(borderRadius: radius),
           borderRadius: radius,
-          transparentSurface: transparentSurface,
+
+          surfaceStyle: surfaceStyle,
           imageStyle: imageStyle,
           width: double.infinity,
           margin: floating

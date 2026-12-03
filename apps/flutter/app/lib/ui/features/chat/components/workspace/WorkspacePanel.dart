@@ -5,6 +5,7 @@ import 'dart:convert';
 import 'dart:typed_data';
 
 import 'package:flutter/material.dart';
+import 'package:operit_ui/operit_ui.dart' show ThemeSurfaceRegion;
 import 'package:operit2/core/browser/BrowserSessions.dart';
 import 'package:operit2/core/bridge/ProxyCoreRuntimeBridge.dart';
 import 'package:operit2/core/host/AppToastController.dart';
@@ -374,10 +375,9 @@ class _WorkspacePanelState extends State<WorkspacePanel> {
 
   @override
   Widget build(BuildContext context) {
+    final snapshot = OperitTheme.of(context).themePreferenceSnapshot;
     return WorkspacePanelSurface(
-      transparentSurface: OperitTheme.of(
-        context,
-      ).themePreferenceSnapshot.transparentSurfaceEnabled,
+      surfaceStyle: snapshot.surfaceStyleFor(ThemeSurfaceRegion.panel),
       child: _buildWorkspaceLayout(),
     );
   }
@@ -1577,7 +1577,8 @@ class _WorkspacePanelState extends State<WorkspacePanel> {
                         subtitle: Text(
                           TerminalLabels.interpreter(l10n, item.terminalType),
                         ),
-                        selected: item.available &&
+                        selected:
+                            item.available &&
                             item.terminal == terminalInfo.terminal &&
                             item.terminalType == terminalInfo.terminalType,
                         onTap: item.available

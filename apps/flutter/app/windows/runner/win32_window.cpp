@@ -1,9 +1,13 @@
 #include "win32_window.h"
 
 #include <dwmapi.h>
+#include <commctrl.h>
 #include <flutter_windows.h>
+#include <windowsx.h>
 
 #include "resource.h"
+
+#pragma comment(lib, "comctl32.lib")
 
 namespace {
 
@@ -17,6 +21,47 @@ namespace {
 #endif
 
 constexpr const wchar_t kWindowClassName[] = L"FLUTTER_RUNNER_WIN32_WINDOW";
+
+/// Identifies restored windows whose caption and resize strips are client pixels.
+bool HasClientFrame(HWND window) {
+  const auto style = GetWindowLongPtr(window, GWL_STYLE);
+  return !IsZoomed(window) &&
+         (style & (WS_CAPTION | WS_THICKFRAME)) == WS_THICKFRAME;
+}
+
+/// Maps a screen point to the window's native resize edges using its current DPI.
+LRESULT ClientFrameHit(HWND window, LPARAM point) {
+  RECT bounds;
+  if (!HasClientFrame(window) || !GetWindowRect(window, &bounds)) return HTCLIENT;
+  const UINT dpi = GetDpiForWindow(window);
+  const int padding = GetSystemMetricsForDpi(SM_CXPADDEDBORDER, dpi);
+  const int resize_width = GetSystemMetricsForDpi(SM_CXSIZEFRAME, dpi) + padding;
+  const int resize_height = GetSystemMetricsForDpi(SM_CYSIZEFRAME, dpi) + padding;
+  const int x = GET_X_LPARAM(point);
+  const int y = GET_Y_LPARAM(point);
+  const bool left = x < bounds.left + resize_width;
+  const bool right = x >= bounds.right - resize_width;
+  if (y < bounds.top + resize_height) {
+    return left ? HTTOPLEFT : right ? HTTOPRIGHT : HTTOP;
+  }
+  if (y >= bounds.bottom - resize_height) {
+    return left ? HTBOTTOMLEFT : right ? HTBOTTOMRIGHT : HTBOTTOM;
+  }
+  if (left) return HTLEFT;
+  if (right) return HTRIGHT;
+  return HTCLIENT;
+}
+
+/// Lets the parent handle edge resizing through the full-size Flutter view.
+LRESULT CALLBACK ViewResizeHitTest(HWND view, UINT message, WPARAM wparam,
+                                  LPARAM lparam, UINT_PTR id, DWORD_PTR parent) {
+  if (message == WM_NCHITTEST &&
+      ClientFrameHit(reinterpret_cast<HWND>(parent), lparam) != HTCLIENT) {
+    return HTTRANSPARENT;
+  }
+  if (message == WM_NCDESTROY) RemoveWindowSubclass(view, ViewResizeHitTest, id);
+  return DefSubclassProc(view, message, wparam, lparam);
+}
 
 /// Registry key for app theme preference.
 ///
@@ -180,6 +225,18 @@ Win32Window::MessageHandler(HWND hwnd,
                             WPARAM const wparam,
                             LPARAM const lparam) noexcept {
   switch (message) {
+    case WM_NCCALCSIZE:
+      if (wparam && HasClientFrame(hwnd)) {
+        // The proposed client rectangle already covers the window. Keep it
+        // intact so the wallpaper also fills the resize strips.
+        return 0;
+      }
+      break;
+
+    case WM_NCHITTEST:
+      if (const auto hit = ClientFrameHit(hwnd, lparam); hit != HTCLIENT) return hit;
+      break;
+
     case WM_DESTROY:
       window_handle_ = nullptr;
       Destroy();
@@ -242,6 +299,8 @@ Win32Window* Win32Window::GetThisFromHandle(HWND const window) noexcept {
 void Win32Window::SetChildContent(HWND content) {
   child_content_ = content;
   SetParent(content, window_handle_);
+  SetWindowSubclass(content, ViewResizeHitTest, 1,
+                    reinterpret_cast<DWORD_PTR>(window_handle_));
   RECT frame = GetClientArea();
 
   MoveWindow(content, frame.left, frame.top, frame.right - frame.left,

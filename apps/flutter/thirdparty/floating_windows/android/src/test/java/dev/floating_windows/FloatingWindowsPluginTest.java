@@ -1,16 +1,27 @@
 package dev.floating_windows;
 
 import android.view.WindowManager;
+import android.view.View;
 import android.os.Looper;
 import io.flutter.embedding.android.FlutterView;
 import io.flutter.embedding.engine.FlutterEngine;
+import io.flutter.embedding.engine.FlutterJNI;
 import io.flutter.embedding.engine.dart.DartExecutor;
+import io.flutter.embedding.engine.loader.FlutterLoader;
+import io.flutter.embedding.engine.renderer.FlutterRenderer;
 import io.flutter.embedding.engine.systemchannels.LifecycleChannel;
 import io.flutter.embedding.engine.plugins.FlutterPlugin.FlutterPluginBinding;
 import io.flutter.embedding.engine.plugins.PluginRegistry;
 import io.flutter.plugin.common.BinaryMessenger;
 import io.flutter.plugin.common.MethodCall;
 import io.flutter.plugin.common.MethodChannel;
+import io.flutter.plugin.common.StandardMethodCodec;
+import io.flutter.plugin.platform.PlatformView;
+import io.flutter.plugin.platform.PlatformViewFactory;
+import io.flutter.plugin.platform.PlatformViewsController;
+import io.flutter.plugin.platform.PlatformViewsController2;
+import io.flutter.plugin.platform.PlatformViewsControllerDelegator;
+import java.nio.ByteBuffer;
 import java.util.HashMap;
 import java.util.Map;
 import org.junit.After;
@@ -23,6 +34,7 @@ import org.robolectric.annotation.Config;
 import org.robolectric.shadows.ShadowSettings;
 import org.robolectric.util.ReflectionHelpers;
 import org.mockito.InOrder;
+import org.mockito.ArgumentCaptor;
 
 import static org.junit.Assert.*;
 import static org.mockito.ArgumentMatchers.*;
@@ -39,6 +51,8 @@ public class FloatingWindowsPluginTest {
     private FlutterView view;
     private WindowManager manager;
     private LifecycleChannel lifecycle;
+    private PlatformViewsController platformViews;
+    private PlatformViewsController2 platformViews2;
     private Object surface;
     private Map<String, Object> surfaces;
 
@@ -57,6 +71,10 @@ public class FloatingWindowsPluginTest {
         view = mock(FlutterView.class);
         manager = mock(WindowManager.class);
         lifecycle = mock(LifecycleChannel.class);
+        platformViews = mock(PlatformViewsController.class);
+        platformViews2 = mock(PlatformViewsController2.class);
+        when(engine.getPlatformViewsController()).thenReturn(platformViews);
+        when(engine.getPlatformViewsController2()).thenReturn(platformViews2);
         when(engine.getLifecycleChannel()).thenReturn(lifecycle);
         PluginRegistry registry = mock(PluginRegistry.class);
         when(engine.getDartExecutor()).thenReturn(executor);
@@ -77,6 +95,7 @@ public class FloatingWindowsPluginTest {
     @After
     public void tearDown() {
         surfaces.clear();
+        FloatingWindowsPlugin.setEngineConfigurer(null);
     }
 
     /** Attaches the real plugin handler to an Android context and a supplied messenger. */
@@ -87,6 +106,77 @@ public class FloatingWindowsPluginTest {
         when(binding.getBinaryMessenger()).thenReturn(messenger);
         plugin.onAttachedToEngine(binding);
         return plugin;
+    }
+
+    /** Creates native views through Flutter's real channel without an Activity, including while hidden. */
+    @Test
+    public void overlayInitializesPlatformViewChannelBeforeDartAndRetainsItAcrossHideShow() {
+        platformViews = new PlatformViewsController();
+        platformViews.setFlutterJNI(mock(FlutterJNI.class));
+        platformViews2 = new PlatformViewsController2();
+        when(engine.getPlatformViewsController()).thenReturn(platformViews);
+        when(engine.getPlatformViewsController2()).thenReturn(platformViews2);
+        when(engine.getPlatformViewsControllerDelegator()).thenReturn(
+            new PlatformViewsControllerDelegator(platformViews, platformViews2));
+        when(engine.getRenderer()).thenReturn(mock(FlutterRenderer.class));
+        ReflectionHelpers.setField(surface, "windowContext", RuntimeEnvironment.getApplication());
+        PlatformViewFactory factory = mock(PlatformViewFactory.class);
+        when(factory.create(eq(RuntimeEnvironment.getApplication()), anyInt(), isNull())).thenAnswer(call -> {
+            PlatformView platformView = mock(PlatformView.class);
+            when(platformView.getView()).thenReturn(new View(RuntimeEnvironment.getApplication()));
+            return platformView;
+        });
+        platformViews.getRegistry().registerViewFactory("test/native-view", factory);
+        FloatingWindowsPlugin.setEngineConfigurer(configuredEngine ->
+            assertNotNull(platformViews.getPlatformViewsChannel()));
+        DartExecutor executor = engine.getDartExecutor();
+        FlutterLoader loader = mock(FlutterLoader.class);
+        when(loader.findAppBundlePath()).thenReturn("flutter_assets");
+
+        ReflectionHelpers.callStaticMethod(FloatingWindowsPlugin.class, "start",
+            ReflectionHelpers.ClassParameter.from((Class<Object>) surface.getClass(), surface),
+            ReflectionHelpers.ClassParameter.from(FlutterLoader.class, loader),
+            ReflectionHelpers.ClassParameter.from(String.class, "{}"));
+
+        ArgumentCaptor<BinaryMessenger.BinaryMessageHandler> handler =
+            ArgumentCaptor.forClass(BinaryMessenger.BinaryMessageHandler.class);
+        InOrder order = inOrder(executor, manager, view);
+        order.verify(executor).setMessageHandler(eq("flutter/platform_views"), handler.capture());
+        order.verify(manager).addView(eq(view), any(WindowManager.LayoutParams.class));
+        order.verify(view).attachToFlutterEngine(engine);
+        order.verify(executor).executeDartEntrypoint(any(DartExecutor.DartEntrypoint.class), anyList());
+
+        createPlatformView(handler.getValue(), 1);
+        ReflectionHelpers.setField(surface, "configured", true);
+        MethodChannel.Result hidden = mock(MethodChannel.Result.class);
+        child.onMethodCall(new MethodCall("hide", null), hidden);
+        verify(hidden).success(null);
+        createPlatformView(handler.getValue(), 2);
+        ShadowSettings.setCanDrawOverlays(true);
+        MethodChannel.Result shown = mock(MethodChannel.Result.class);
+        child.onMethodCall(new MethodCall("show", null), shown);
+        verify(shown).success(null);
+        createPlatformView(handler.getValue(), 3);
+        verify(executor, times(1)).setMessageHandler(eq("flutter/platform_views"), any());
+        assertNotNull(platformViews.getPlatformViewById(1));
+        assertNotNull(platformViews.getPlatformViewById(2));
+        assertNotNull(platformViews.getPlatformViewById(3));
+        platformViews.onDetachedFromJNI();
+        platformViews.detach();
+        platformViews2.detach();
+    }
+
+    /** Sends the same hybrid platform-view creation message used by ExpensiveAndroidViewController. */
+    private void createPlatformView(BinaryMessenger.BinaryMessageHandler handler, int id) {
+        ByteBuffer message = StandardMethodCodec.INSTANCE.encodeMethodCall(new MethodCall("create", Map.of(
+            "id", id, "viewType", "test/native-view", "direction", View.LAYOUT_DIRECTION_LTR, "hybrid", true)));
+        message.flip();
+        BinaryMessenger.BinaryReply reply = mock(BinaryMessenger.BinaryReply.class);
+        handler.onMessage(message, reply);
+        ArgumentCaptor<ByteBuffer> response = ArgumentCaptor.forClass(ByteBuffer.class);
+        verify(reply).reply(response.capture());
+        response.getValue().flip();
+        assertNull(StandardMethodCodec.INSTANCE.decodeEnvelope(response.getValue()));
     }
 
     /** Configures and reads the child's own surface despite different messenger wrappers. */
@@ -229,6 +319,8 @@ public class FloatingWindowsPluginTest {
         assertFalse(ReflectionHelpers.<Boolean>getField(surface, "attached"));
         assertTrue(surfaces.containsKey("pet"));
         verify(engine, never()).destroy();
+        verify(platformViews, never()).detach();
+        verify(platformViews2, never()).detach();
     }
 
     /** Restores rendering and accessibility only after a hidden view regains its window parent. */
@@ -263,9 +355,11 @@ public class FloatingWindowsPluginTest {
         owner.onMethodCall(new MethodCall("destroy", Map.of("id", "pet")), result);
         shadowOf(Looper.getMainLooper()).idle();
 
-        InOrder order = inOrder(view, manager, engine);
+        InOrder order = inOrder(view, manager, platformViews, platformViews2, engine);
         order.verify(view).detachFromFlutterEngine();
         order.verify(manager).removeViewImmediate(view);
+        order.verify(platformViews).detach();
+        order.verify(platformViews2).detach();
         order.verify(engine).destroy();
         verify(result).success(null);
         assertFalse(surfaces.containsKey("pet"));

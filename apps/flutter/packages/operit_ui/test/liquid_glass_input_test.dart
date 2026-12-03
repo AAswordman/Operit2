@@ -41,7 +41,7 @@ void main() {
                           child: ThemeComposerCard(
                             inputStyle: style,
                             floating: true,
-                            transparentSurface: true,
+                            surfaceStyle: ThemeSurfaceStyle.liquidGlass,
                             child: SizedBox(key: inputKey, height: 60),
                           ),
                         ),

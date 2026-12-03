@@ -1,6 +1,9 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_svg/flutter_svg.dart';
 
+import '../model/theme_surface_style.dart';
+import 'theme_glass_surface.dart';
+
 /// The title treatment used by the main app bar and the Studio fixture.
 class ThemeTopBarTitle extends StatelessWidget {
   const ThemeTopBarTitle({
@@ -71,6 +74,7 @@ class ThemeTopBarChrome extends StatelessWidget {
     this.onNavigationPressed,
     required this.contentColor,
     required this.contentForeground,
+    this.surfaceStyle = ThemeSurfaceStyle.normal,
     this.topPadding = 0,
     this.flipNavigationIcon = false,
     this.actions = const <Widget>[],
@@ -85,6 +89,7 @@ class ThemeTopBarChrome extends StatelessWidget {
   final VoidCallback? onNavigationPressed;
   final Color contentColor;
   final Color contentForeground;
+  final ThemeSurfaceStyle surfaceStyle;
   final double topPadding;
   final bool flipNavigationIcon;
   final List<Widget> actions;
@@ -95,8 +100,10 @@ class ThemeTopBarChrome extends StatelessWidget {
     final navigationIconWidget = navIcon != null
         ? Icon(navIcon, color: contentForeground)
         : null;
-    return ColoredBox(
+    return ThemeGlassSurface(
       color: contentColor,
+      surfaceStyle: surfaceStyle,
+      layer: ThemeGlassSurfaceLayer.panel,
       child: SizedBox(
         height: topPadding + toolbarHeight,
         child: Padding(

@@ -16,6 +16,7 @@ class OperitGlassSurface extends StatelessWidget {
     this.border,
     this.shadows = const <BoxShadow>[],
     this.layer = OperitGlassSurfaceLayer.card,
+    this.region,
     this.transparentAlpha,
     this.material = false,
     this.enableBackdropFilter = true,
@@ -28,6 +29,7 @@ class OperitGlassSurface extends StatelessWidget {
   final BoxBorder? border;
   final List<BoxShadow> shadows;
   final OperitGlassSurfaceLayer layer;
+  final ThemeSurfaceRegion? region;
   final double? transparentAlpha;
   final bool material;
 
@@ -35,13 +37,19 @@ class OperitGlassSurface extends StatelessWidget {
   final bool enableBackdropFilter;
   final bool clip;
 
+  /// Resolves the independently configured material for this surface region.
   @override
   Widget build(BuildContext context) {
+    final snapshot = OperitTheme.of(context).themePreferenceSnapshot;
+    final surfaceRegion =
+        region ??
+        switch (layer) {
+          OperitGlassSurfaceLayer.panel => ThemeSurfaceRegion.panel,
+          OperitGlassSurfaceLayer.card => ThemeSurfaceRegion.card,
+          OperitGlassSurfaceLayer.control => ThemeSurfaceRegion.control,
+        };
     return ThemeGlassSurface(
-      transparentSurface: OperitTheme.of(
-        context,
-      ).themePreferenceSnapshot.transparentSurfaceEnabled,
-      child: child,
+      surfaceStyle: snapshot.surfaceStyleFor(surfaceRegion),
       color: color,
       borderRadius: borderRadius,
       border: border,
@@ -51,6 +59,7 @@ class OperitGlassSurface extends StatelessWidget {
       material: material,
       enableBackdropFilter: enableBackdropFilter,
       clip: clip,
+      child: child,
     );
   }
 }

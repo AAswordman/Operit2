@@ -247,7 +247,7 @@ class _AppContentState extends State<AppContent> {
         themeSnapshot.useBackgroundImage &&
         themeSnapshot.backgroundImageUri != null &&
         themeSnapshot.backgroundImageUri!.isNotEmpty;
-    final transparentSurface = themeSnapshot.transparentSurfaceEnabled;
+    final transparentSurface = themeSnapshot.hasCustomSurfaces;
     final contentColor = backgroundVisible || transparentSurface
         ? Colors.transparent
         : theme.colorScheme.surface;
@@ -305,7 +305,17 @@ class _AppContentState extends State<AppContent> {
                   onNavigationPressed: widget.canGoBack
                       ? widget.onGoBack
                       : widget.onNavigationButtonPressed,
-                  contentColor: contentColor,
+                  contentColor:
+                      themeSnapshot.surfaceStyleFor(
+                                ThemeSurfaceRegion.topBar,
+                              ) ==
+                              ThemeSurfaceStyle.normal &&
+                          backgroundVisible
+                      ? Colors.transparent
+                      : theme.colorScheme.surface,
+                  surfaceStyle: themeSnapshot.surfaceStyleFor(
+                    ThemeSurfaceRegion.topBar,
+                  ),
                   contentForeground: appBarContentColor,
                   topPadding: topPadding,
                   flipNavigationIcon: shouldFlipNavigationIcon,

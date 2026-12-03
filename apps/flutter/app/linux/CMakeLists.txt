@@ -93,6 +93,16 @@ set(INSTALL_BUNDLE_LIB_DIR "${CMAKE_INSTALL_PREFIX}/lib")
 
 install(TARGETS ${BINARY_NAME} RUNTIME DESTINATION "${CMAKE_INSTALL_PREFIX}"
   COMPONENT Runtime)
+install(CODE "
+  execute_process(COMMAND \"${CMAKE_CURRENT_SOURCE_DIR}/../../../../.venv/bin/python\"
+    \"${CMAKE_CURRENT_SOURCE_DIR}/../../../../tools/build_scripts/linux_ui_runtime.py\"
+    --binary \"$<TARGET_FILE:operit-linux-ui-provider>\"
+    --destination \"${CMAKE_INSTALL_PREFIX}/operit-linux-ui\"
+    RESULT_VARIABLE native_ui_result)
+  if(NOT native_ui_result EQUAL 0)
+    message(FATAL_ERROR \"Linux desktop runtime packaging failed\")
+  endif()
+" COMPONENT Runtime)
 install(TARGETS operit2-cli operit-core RUNTIME DESTINATION "${CMAKE_INSTALL_PREFIX}" COMPONENT Runtime)
 install(FILES "${CMAKE_CURRENT_BINARY_DIR}/runner/desktop-cli-launcher/operit2-cli.runtime"
   "${CMAKE_CURRENT_BINARY_DIR}/runner/desktop-cli-launcher/operit-core.runtime"

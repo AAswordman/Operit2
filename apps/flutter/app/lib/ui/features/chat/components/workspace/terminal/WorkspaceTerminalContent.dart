@@ -4,6 +4,7 @@ import 'dart:async';
 import 'dart:convert' as convert;
 
 import 'package:flutter/material.dart';
+import 'package:operit_ui/operit_ui.dart';
 import 'package:flutter/services.dart';
 import 'package:xterm/xterm.dart';
 
@@ -102,7 +103,9 @@ class _WorkspaceTerminalContentState extends State<WorkspaceTerminalContent> {
         themeSnapshot.useBackgroundImage &&
         (themeSnapshot.backgroundImageUri?.trim().isNotEmpty ?? false);
     final translucentTerminal =
-        themeSnapshot.transparentSurfaceEnabled || hasBackgroundMedia;
+        (themeSnapshot.surfaceStyleFor(ThemeSurfaceRegion.panel) !=
+            ThemeSurfaceStyle.normal) ||
+        hasBackgroundMedia;
     final startupError = _startupError;
     if (startupError != null) {
       return Center(
