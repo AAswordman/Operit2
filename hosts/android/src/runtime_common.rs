@@ -153,6 +153,92 @@ fn ensureRootfsAbsolutePath(rootfsDir: &Path, absolutePath: &Path) -> HostResult
             "Android managed runtime path must be absolute: {value}"
         )));
     }
-    std::fs::create_dir_all(rootfsDir.join(value.trim_start_matches('/')))?;
+    let target = rootfsDir.join(value.trim_start_matches('/'));
+    repairInaccessibleMountPointAncestors(rootfsDir, &target)?;
+    std::fs::create_dir_all(&target)?;
     Ok(())
+}
+
+/// Restores traversal on empty mount-point placeholder directories left with mode 000.
+///
+/// Rootfs distributions ship `storage`/`sdcard` placeholders that some extractors
+/// create without any permission bits. The app uid cannot traverse them, so
+/// `create_dir_all` for the workspace bind chain fails with EACCES and the
+/// terminal never starts. Only empty, permission-less directories are repaired;
+/// populated or already-accessible directories are left untouched.
+fn repairInaccessibleMountPointAncestors(rootfsDir: &Path, target: &Path) -> HostResult<()> {
+    use std::os::unix::fs::PermissionsExt;
+    let Ok(relative) = target.strip_prefix(rootfsDir) else { return Ok(()); };
+    let mut current = rootfsDir.to_path_buf();
+    for component in relative.components() {
+        current.push(component);
+        let Ok(metadata) = std::fs::symlink_metadata(&current) else { continue; };
+        if !metadata.is_dir() || metadata.permissions().mode() & 0o777 != 0 {
+            continue;
+        }
+        let empty = std::fs::read_dir(&current).map(|mut entries| entries.next().is_none());
+        if !matches!(empty, Ok(true)) {
+            continue;
+        }
+        std::fs::set_permissions(&current, std::fs::Permissions::from_mode(0o755))?;
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod mount_point_repair_tests {
+    use super::repairInaccessibleMountPointAncestors;
+    use std::os::unix::fs::PermissionsExt;
+
+    fn tempRoot(tag: &str) -> std::path::PathBuf {
+        let root = std::env::temp_dir().join(format!(
+            "operit-mount-repair-{tag}-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()
+        ));
+        std::fs::create_dir_all(&root).unwrap();
+        root
+    }
+
+    /// Empty mode-000 placeholders on the bind chain regain traversal bits.
+    #[test]
+    fn empty_mode000_placeholder_is_repaired() {
+        let root = tempRoot("repair");
+        let storage = root.join("storage");
+        std::fs::create_dir_all(&storage).unwrap();
+        std::fs::set_permissions(&storage, std::fs::Permissions::from_mode(0o000)).unwrap();
+        let target = root.join("storage/emulated/0/Documents/workspace");
+        repairInaccessibleMountPointAncestors(&root, &target).unwrap();
+        assert_eq!(std::fs::metadata(&storage).unwrap().permissions().mode() & 0o777, 0o755);
+        std::fs::create_dir_all(&target).unwrap();
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    /// Populated mode-000 directories are foreign data; repair must not touch them.
+    #[test]
+    fn populated_mode000_directory_is_left_untouched() {
+        let root = tempRoot("populated");
+        let storage = root.join("storage");
+        std::fs::create_dir_all(&storage).unwrap();
+        std::fs::write(storage.join("payload"), b"data").unwrap();
+        std::fs::set_permissions(&storage, std::fs::Permissions::from_mode(0o000)).unwrap();
+        let target = root.join("storage/emulated");
+        repairInaccessibleMountPointAncestors(&root, &target).unwrap();
+        assert_eq!(std::fs::metadata(&storage).unwrap().permissions().mode() & 0o777, 0o000);
+        std::fs::set_permissions(&storage, std::fs::Permissions::from_mode(0o755)).unwrap();
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    /// Already-accessible directories keep their original mode.
+    #[test]
+    fn accessible_directory_mode_is_preserved() {
+        let root = tempRoot("preserve");
+        let storage = root.join("storage");
+        std::fs::create_dir_all(&storage).unwrap();
+        std::fs::set_permissions(&storage, std::fs::Permissions::from_mode(0o700)).unwrap();
+        let target = root.join("storage/emulated");
+        repairInaccessibleMountPointAncestors(&root, &target).unwrap();
+        assert_eq!(std::fs::metadata(&storage).unwrap().permissions().mode() & 0o777, 0o700);
+        std::fs::remove_dir_all(&root).unwrap();
+    }
 }
