@@ -1,15 +1,13 @@
 import 'package:flutter_test/flutter_test.dart';
-import 'package:operit_ui/operit_ui.dart' show ThemePreferenceSnapshot;
-
 import 'package:operit2/data/preferences/UserPreferencesManager.dart';
 import 'package:operit2/ui/common/markdown/MarkdownCodeTypeface.dart';
 
 void main() {
   test('the bundled face is the default code font family', () {
-    // A generic 'monospace' primary would resolve through fontconfig, which
-    // on Linux machines with Windows fonts installed picks serif CJK faces
-    // (SimSun/NSimSun) and renders code-block Han as Song type.
-    expect(markdownCodeFontFamily, 'OperitCodeMono');
+    // Share the terminal's bundled Cascadia Mono for Latin while keeping
+    // the bundled CJK face ahead of any system font candidates.
+    expect(markdownCodeFontFamily, 'OperitTerminalMono');
+    expect(markdownCodeFontFamilyFallback.first, 'OperitCodeMono');
     expect(
       markdownCodeFontFamilyFallback.contains(markdownCodeFontFamily),
       isFalse,

@@ -5,25 +5,18 @@ import 'package:operit_ui/operit_ui.dart' show ThemePreferenceSnapshot;
 
 import '../../theme/OperitTheme.dart';
 
-/// The bundled code face used when the user has not overridden the code font.
+/// The bundled Cascadia Mono face shared with the workspace terminal.
 ///
-/// The bundled OperitCodeMono subset (OFL Noto Sans Mono CJK SC; ASCII +
-/// GB2312 Han + CJK punctuation, ~3.2 MB) is the default primary so code
-/// surfaces render identically on every machine, including systems without
-/// JetBrains Mono, Cascadia, Consolas or any installed CJK font; rare
-/// characters outside the subset fall through to the system fonts below and
-/// the platform's per-character fallback.
-///
-/// It must stay the primary family: a generic 'monospace' primary resolves
-/// through fontconfig, and on Linux boxes with Windows fonts installed
-/// fontconfig ranks serif CJK faces (SimSun/NSimSun) as the best `monospace`
-/// match, which would render code-block Han as Song type before the fallback
-/// list is ever consulted.
-const String markdownCodeFontFamily = 'OperitCodeMono';
+/// Latin code uses Cascadia Mono while CJK uses the bundled OperitCodeMono
+/// subset (Noto Sans Mono CJK SC), the first explicit fallback below. Both
+/// faces ship with the app, independent of installed system fonts. Keep an
+/// explicit primary family: generic 'monospace' can select serif CJK faces
+/// through fontconfig before the explicit CJK family is consulted.
+const String markdownCodeFontFamily = 'OperitTerminalMono';
 
 const List<String> markdownCodeFontFamilyFallback = <String>[
+  'OperitCodeMono',
   'JetBrains Mono',
-  'Cascadia Mono',
   'Consolas',
   'SF Mono',
   'Menlo',
@@ -44,8 +37,8 @@ const List<String> markdownCodeFontFamilyFallback = <String>[
 
 /// Resolves the configured code font family for the given theme state.
 ///
-/// User-selected fonts are runtime-registered families (never resolved by
-/// name through fontconfig), so they cannot be hijacked into serif CJK faces.
+/// User-selected fonts are runtime-registered families; uncovered CJK glyphs
+/// use the bundled OperitCodeMono family in the explicit fallback list.
 /// Missing byte preparation falls back to the bundled face instead of throwing.
 String operitCodeFontFamily(ThemePreferenceSnapshot? snapshot) {
   if (snapshot == null) {

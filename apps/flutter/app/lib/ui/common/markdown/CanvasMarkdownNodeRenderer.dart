@@ -120,9 +120,8 @@ class _MarkdownText extends StatefulWidget {
 
 class _MarkdownTextState extends State<_MarkdownText>
     with SingleTickerProviderStateMixin {
-  late final AnimationController _controller;
-  late Animation<double> _revealAnimation;
-  double get _revealValue => _revealAnimation.value;
+  AnimationController? _controller;
+  Animation<double>? _revealAnimation;
   int _targetLength = 0;
 
   bool get _enableTypewriter =>
@@ -132,72 +131,73 @@ class _MarkdownTextState extends State<_MarkdownText>
       (widget.text.isNotEmpty || widget.children.isNotEmpty) &&
       _canTypewriteNode(widget.nodeType);
 
+  /// Starts reveal work only for a node that is actively being typed.
   @override
   void initState() {
     super.initState();
-    _controller = AnimationController(
-      vsync: this,
-      duration: _streamRenderInterval,
-    );
-    _targetLength = _markdownVisibleLength(widget.text, widget.children);
-    _revealAnimation = AlwaysStoppedAnimation<double>(
-      _enableTypewriter ? 0 : _targetLength.toDouble(),
-    );
-    if (_enableTypewriter && _targetLength > 0) {
-      _animateRevealTo(_targetLength);
-    }
+    _syncReveal(null);
   }
 
+  /// Releases completed nodes from reveal work and animates live revisions.
   @override
   void didUpdateWidget(covariant _MarkdownText oldWidget) {
     super.didUpdateWidget(oldWidget);
-    final targetLength = _markdownVisibleLength(widget.text, widget.children);
+    _syncReveal(oldWidget);
+  }
+
+  /// Counts visible characters only when a node needs a reveal animation.
+  void _syncReveal(_MarkdownText? oldWidget) {
     if (!_enableTypewriter) {
-      _controller.stop();
+      _controller?.stop();
+      _revealAnimation = null;
+      return;
+    }
+    final targetLength = _markdownVisibleLength(widget.text, widget.children);
+    final previousAnimation = _revealAnimation;
+    final previousValue = previousAnimation != null
+        ? previousAnimation.value
+        : oldWidget == null
+        ? 0.0
+        : _markdownVisibleLength(oldWidget.text, oldWidget.children).toDouble();
+    if (targetLength < previousValue) {
+      _controller?.stop();
       _targetLength = targetLength;
       _revealAnimation = AlwaysStoppedAnimation<double>(
         targetLength.toDouble(),
       );
       return;
     }
-    if (targetLength < _revealValue) {
-      _controller.stop();
-      _targetLength = targetLength;
-      _revealAnimation = AlwaysStoppedAnimation<double>(
-        targetLength.toDouble(),
-      );
-      return;
-    }
-    if (targetLength == _targetLength) {
+    if (previousAnimation != null && targetLength == _targetLength) {
       return;
     }
     _targetLength = targetLength;
-    _animateRevealTo(targetLength);
+    _animateRevealTo(targetLength, previousValue);
   }
 
-  void _animateRevealTo(int targetLength) {
-    final current = _revealValue.clamp(0, targetLength).toDouble();
+  /// Allocates an animation controller only after typing actually starts.
+  void _animateRevealTo(int targetLength, double previousValue) {
+    final controller = _controller ??= AnimationController(
+      vsync: this,
+      duration: _streamRenderInterval,
+    );
+    final current = previousValue.clamp(0, targetLength).toDouble();
     _revealAnimation = Tween<double>(
       begin: current,
       end: targetLength.toDouble(),
-    ).animate(_controller);
-    _controller.forward(from: 0);
+    ).animate(controller);
+    controller.forward(from: 0);
   }
 
+  /// Disposes the controller when this node has owned a live animation.
   @override
   void dispose() {
-    _controller.dispose();
+    _controller?.dispose();
     super.dispose();
   }
 
   @override
   Widget build(BuildContext context) {
-    final reveal = _RevealSegment(
-      animation: _enableTypewriter
-          ? _revealAnimation
-          : AlwaysStoppedAnimation<double>(_targetLength.toDouble()),
-      showCursor: _enableTypewriter,
-    );
+    final reveal = _RevealSegment(animation: _revealAnimation);
     if (widget.nodeType == MarkdownNodeType.plainText &&
         widget.text.trim().isEmpty &&
         !widget.children.any(_hasMarkdownNodeContent)) {
@@ -354,12 +354,11 @@ class _MarkdownLine extends StatelessWidget {
               ),
             ),
           Expanded(
-            child: _TypewriterMarkdownRichText(
+            child: _MarkdownRichText(
               key: ValueKey<String>('$textKey-body'),
               text: text,
               color: color,
               animation: reveal.animation,
-              showCursor: reveal.showCursor,
               children: children,
               onLinkClick: onLinkClick,
               style: style,
@@ -409,12 +408,11 @@ class _MarkdownHeading extends StatelessWidget {
 
     return Padding(
       padding: EdgeInsets.only(top: topPadding, bottom: bottomPadding),
-      child: _TypewriterMarkdownRichText(
+      child: _MarkdownRichText(
         key: ValueKey<String>(textKey),
         text: text,
         color: color,
         animation: reveal.animation,
-        showCursor: reveal.showCursor,
         children: children,
         onLinkClick: onLinkClick,
         style: style,
@@ -476,12 +474,11 @@ class _MarkdownParagraph extends StatelessWidget {
       padding: EdgeInsets.only(
         bottom: isLastNode ? 0 : _markdownParagraphBottomPadding,
       ),
-      child: _TypewriterMarkdownRichText(
+      child: _MarkdownRichText(
         key: ValueKey<String>(textKey),
         text: text,
         color: color,
         animation: reveal.animation,
-        showCursor: reveal.showCursor,
         children: children,
         onLinkClick: onLinkClick,
         style: theme.textTheme.bodyMedium?.copyWith(
@@ -495,14 +492,13 @@ class _MarkdownParagraph extends StatelessWidget {
   }
 }
 
-class _TypewriterMarkdownRichText extends StatefulWidget {
-  const _TypewriterMarkdownRichText({
+class _MarkdownRichText extends StatefulWidget {
+  const _MarkdownRichText({
     super.key,
     required this.text,
     required this.color,
     required this.style,
     required this.animation,
-    required this.showCursor,
     this.children = const <MarkdownNodeStable>[],
     this.onLinkClick,
     this.splitParagraphs = false,
@@ -512,23 +508,21 @@ class _TypewriterMarkdownRichText extends StatefulWidget {
   final Color color;
   final TextStyle? style;
   final bool splitParagraphs;
-  final Animation<double> animation;
-  final bool showCursor;
+  final Animation<double>? animation;
   final List<MarkdownNodeStable> children;
   final void Function(String url)? onLinkClick;
 
   @override
-  State<_TypewriterMarkdownRichText> createState() =>
-      _TypewriterMarkdownRichTextState();
+  State<_MarkdownRichText> createState() => _MarkdownRichTextState();
 }
 
-class _TypewriterMarkdownRichTextState
-    extends State<_TypewriterMarkdownRichText> {
+class _MarkdownRichTextState extends State<_MarkdownRichText> {
   final MarkdownLinkGestureOwner _gestures = MarkdownLinkGestureOwner();
 
   InlineSpan? _span;
   List<_MarkdownTextParagraph> _paragraphs = const [];
   bool? _spanSplitParagraphs;
+  bool? _spanTracksReveal;
   List<MarkdownNodeStable>? _spanNodes;
   String? _spanText;
   TextStyle? _spanStyle;
@@ -552,7 +546,8 @@ class _TypewriterMarkdownRichTextState
         _spanColor != widget.color ||
         _spanTheme != theme ||
         _spanOnLinkClick != widget.onLinkClick ||
-        _spanSplitParagraphs != widget.splitParagraphs) {
+        _spanSplitParagraphs != widget.splitParagraphs ||
+        _spanTracksReveal != (widget.animation != null)) {
       _gestures.beginFrame();
       try {
         _span = widget.children.isEmpty
@@ -568,8 +563,10 @@ class _TypewriterMarkdownRichTextState
         _paragraphs = _markdownTextParagraphs(
           _span!,
           splitParagraphs: widget.splitParagraphs,
+          trackRevealOffsets: widget.animation != null,
         );
         _spanSplitParagraphs = widget.splitParagraphs;
+        _spanTracksReveal = widget.animation != null;
         _spanNodes = widget.children;
         _spanText = widget.text;
         _spanStyle = widget.style;
@@ -625,30 +622,41 @@ class _TypewriterMarkdownRichTextState
       );
     }
 
+    /// Builds completed paragraphs directly and wraps only live text in reveal.
     Widget buildParagraph(int index) {
       final paragraph = _paragraphs[index];
       final isLast = index == _paragraphs.length - 1;
+      final text = Text.rich(
+        paragraph.span,
+        style: widget.style,
+        textHeightBehavior: _markdownTextHeightBehavior,
+        strutStyle: strutStyle,
+      );
+      final animation = widget.animation;
+      if (animation == null &&
+          (pressShield == null || !_containsInteractiveSpan(paragraph.span))) {
+        return text;
+      }
       return LayoutBuilder(
-        builder: (context, constraints) => MarkdownTextReveal(
-          animation: widget.animation,
-          text: paragraph.span.toPlainText(includeSemanticsLabels: false),
-          revealOffset: paragraph.revealOffset,
-          nextRevealOffset: isLast ? null : _paragraphs[index + 1].revealOffset,
-          showCursor: widget.showCursor,
-          paragraph: wrapWithInteractiveShield(
-            Text.rich(
-              paragraph.span,
-              style: widget.style,
-              textHeightBehavior: _markdownTextHeightBehavior,
-              strutStyle: strutStyle,
-            ),
+        builder: (context, constraints) {
+          final shielded = wrapWithInteractiveShield(
+            text,
             constraints.maxWidth,
             paragraph.span,
-          ),
-          cursor: widget.showCursor
-              ? const StreamingCursor(blink: false)
-              : const SizedBox.shrink(),
-        ),
+          );
+          if (animation == null) return shielded;
+          return MarkdownTextReveal(
+            animation: animation,
+            text: paragraph.span.toPlainText(includeSemanticsLabels: false),
+            revealOffset: paragraph.revealOffset,
+            nextRevealOffset: isLast
+                ? null
+                : _paragraphs[index + 1].revealOffset,
+            showCursor: true,
+            paragraph: shielded,
+            cursor: const StreamingCursor(blink: false),
+          );
+        },
       );
     }
 
@@ -720,6 +728,7 @@ class _MarkdownTextParagraph {
 List<_MarkdownTextParagraph> _markdownTextParagraphs(
   InlineSpan span, {
   required bool splitParagraphs,
+  required bool trackRevealOffsets,
 }) {
   final text = span.toPlainText(includeSemanticsLabels: false);
   final start = text.length - text.trimLeft().length;
@@ -729,9 +738,13 @@ List<_MarkdownTextParagraph> _markdownTextParagraphs(
   final paragraphs = <_MarkdownTextParagraph>[];
   var previousEnd = 0;
   var revealOffset = 0;
+
+  /// Slices a paragraph and tracks grapheme offsets only for live text.
   void append(int from, int to) {
     if (from >= to) return;
-    revealOffset += text.substring(previousEnd, from).characters.length;
+    if (trackRevealOffsets) {
+      revealOffset += text.substring(previousEnd, from).characters.length;
+    }
     paragraphs.add(
       _MarkdownTextParagraph(
         from == 0 && to == text.length
@@ -740,7 +753,9 @@ List<_MarkdownTextParagraph> _markdownTextParagraphs(
         revealOffset,
       ),
     );
-    revealOffset += text.substring(from, to).characters.length;
+    if (trackRevealOffsets) {
+      revealOffset += text.substring(from, to).characters.length;
+    }
     previousEnd = to;
   }
 
@@ -758,10 +773,10 @@ List<_MarkdownTextParagraph> _markdownTextParagraphs(
 }
 
 class _RevealSegment {
-  const _RevealSegment({required this.animation, required this.showCursor});
+  /// Carries a reveal animation exclusively for actively typed text.
+  const _RevealSegment({required this.animation});
 
-  final Animation<double> animation;
-  final bool showCursor;
+  final Animation<double>? animation;
 }
 
 /// Reports whether a span tree has an active gesture recognizer.

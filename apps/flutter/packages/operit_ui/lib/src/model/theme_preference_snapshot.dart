@@ -234,8 +234,8 @@ class ThemePreferenceSnapshot {
   /// Font slot shared by code blocks, inline code, diffs, previews and editors.
   ///
   /// Uses the same type values as [fontType]: `system` selects the bundled
-  /// OperitCodeMono face, `file` and `device` select a runtime-registered
-  /// asset referenced by [codeFontPath].
+  /// Cascadia Mono face with bundled OperitCodeMono for CJK; `file` and
+  /// `device` select a runtime-registered asset referenced by [codeFontPath].
   final String codeFontType;
   final String? codeFontSystemName;
   final String? codeFontPath;
