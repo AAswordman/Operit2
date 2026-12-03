@@ -21,6 +21,7 @@ constexpr UINT kTrayMessage = WM_APP + 0x5b3;
 constexpr UINT kTrayId = 1;
 constexpr UINT kOpen = 1;
 constexpr UINT kExit = 2;
+constexpr UINT kExitKeepCore = 3;
 constexpr UINT kWorkBase = 100;
 constexpr UINT kMaxTrayRetries = 3;
 constexpr UINT kTrayRetryDelaysMs[] = {250, 750, 1500};
@@ -222,6 +223,7 @@ class KeepAlivePlugin final : public flutter::Plugin {
     if (initialized_ && window != window_) throw std::logic_error("Keep-alive window ownership changed");
     const auto title = Wide(String(arguments, "applicationName"));
     const auto open = Wide(String(arguments, "openLabel"));
+    const auto exit_keep_core = Wide(String(arguments, "exitKeepCoreLabel"));
     const auto exit = Wide(String(arguments, "exitLabel"));
     const auto taskbar_created = RegisterWindowMessageW(L"TaskbarCreated");
     if (taskbar_created == 0) throw std::runtime_error("Unable to register shell lifecycle message");
@@ -248,6 +250,7 @@ class KeepAlivePlugin final : public flutter::Plugin {
     window_ = window;
     title_ = title;
     open_ = open;
+    exit_keep_core_ = exit_keep_core;
     exit_ = exit;
     taskbar_created_ = taskbar_created;
     tray_ = tray;
@@ -271,12 +274,19 @@ class KeepAlivePlugin final : public flutter::Plugin {
     SetForegroundWindow(window_);
   }
 
-  /// Honors the explicit tray exit action without requesting another confirmation.
+  /// Exits the frontend while the gateway keeps serving other frontends.
   void Exit() {
     if (!PostMessageW(window_, WM_CLOSE, 0, 0)) throw std::runtime_error("Unable to request application shutdown");
     closing_ = true;
     trayRecoveryActive_ = false;
     CancelTrayRetry();
+  }
+
+  /// Full-stop exit: Dart stops the gateway through the runtime Host before
+  /// quitting via the `quit` method. Client exits never stop the gateway on
+  /// their own; this menu action is the explicit stop.
+  void ExitStoppingCore() {
+    channel_->InvokeMethod("exitRequested", std::make_unique<Value>(Map{{Value("mode"), Value("stopCore")}}));
   }
 
   /// Replaces the complete work revision and updates the tray's compact description.
@@ -325,6 +335,7 @@ class KeepAlivePlugin final : public flutter::Plugin {
     HMENU menu = CreatePopupMenu();
     if (menu == nullptr) throw std::runtime_error("Unable to create tray menu");
     if (!AppendMenuW(menu, MF_STRING, kOpen, open_.c_str()) ||
+        !AppendMenuW(menu, MF_STRING, kExitKeepCore, exit_keep_core_.c_str()) ||
         !AppendMenuW(menu, MF_STRING, kExit, exit_.c_str())) {
       DestroyMenu(menu);
       throw std::runtime_error("Unable to populate tray menu");
@@ -354,7 +365,8 @@ class KeepAlivePlugin final : public flutter::Plugin {
     DestroyMenu(menu);
     PostMessageW(window_, WM_NULL, 0, 0);
     if (selected == kOpen) Open();
-    if (selected == kExit) Exit();
+    if (selected == kExitKeepCore) Exit();
+    if (selected == kExit) ExitStoppingCore();
     if (selected >= kWorkBase) {
       const auto index = (selected - kWorkBase) / 2;
       if (index >= works.size()) throw std::runtime_error("Invalid work menu selection");
@@ -439,6 +451,12 @@ class KeepAlivePlugin final : public flutter::Plugin {
         return;
       }
       if (method == "workActionsReady") { result->Success(); return; }
+      if (method == "quit") {
+        // Dart stops the gateway before calling this; close the window last.
+        result->Success();
+        Exit();
+        return;
+      }
       if (method == "publishWork") {
         if (!initialized_) throw std::logic_error("Keep-alive is not initialized");
         PublishWork(*arguments);
@@ -481,7 +499,7 @@ class KeepAlivePlugin final : public flutter::Plugin {
   bool trayRecoveryActive_ = false;
   bool trayRetryInProgress_ = false;
   bool trayFailureReported_ = false;
-  std::wstring title_, open_, exit_;
+  std::wstring title_, open_, exit_keep_core_, exit_;
   std::set<std::string> leases_;
   int64_t work_revision_ = -1;
   std::vector<WorkItem> work_items_;

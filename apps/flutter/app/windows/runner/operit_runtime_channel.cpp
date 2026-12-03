@@ -36,6 +36,7 @@ namespace {
 using BridgeHandle = void*;
 using BridgeCreateWithStorageRoots = BridgeHandle (*)(const char*, const char*);
 using BridgeSwitchIdentity = char* (*)(BridgeHandle, const char*, const char*);
+using BridgeGatewayStop = char* (*)(BridgeHandle);
 using BridgeCreateError = char* (*)();
 using BridgeDestroy = void (*)(BridgeHandle);
 using BridgeFreeString = void (*)(char*);
@@ -742,6 +743,21 @@ class OperitRuntimeLibrary {
                             response, error);
   }
 
+  /// Asks the attached identity gateway to shut down through the bridge.
+  /// Plain frontend exits leave the gateway running; this is the explicit
+  /// full-stop exit. Returns the raw bridge JSON envelope for Dart to decode.
+  bool StopGateway(std::string* response, std::string* error) {
+    std::lock_guard<std::mutex> lock(mutex_);
+    if (!EnsureReady(error)) return false;
+    const auto gateway_stop = reinterpret_cast<BridgeGatewayStop>(
+        GetProcAddress(library_, "operit_flutter_bridge_gateway_stop"));
+    if (gateway_stop == nullptr) {
+      AssignError(error, "operit flutter gateway stop export is missing");
+      return false;
+    }
+    return TakeBridgeString(gateway_stop(handle_), response, error);
+  }
+
   /// Sets the runtime and workspace roots used when the runtime handle is created.
   bool SetStorageRoots(const std::string& runtime_root,
                        const std::string& workspace_root,
@@ -1120,6 +1136,14 @@ void RegisterOperitRuntimeChannel(flutter::FlutterEngine* engine, HWND window) {
           RespondRuntimeStringAsync(channel_owner,
               [library, runtime = *runtime, workspace = *workspace](std::string* response, std::string* error) {
                 return library->SwitchIdentity(runtime, workspace, response, error);
+              }, std::move(result));
+          return;
+        }
+        if (method_call.method_name().compare("stopGateway") == 0) {
+          auto library = g_operit_runtime_library;
+          RespondRuntimeStringAsync(channel_owner,
+              [library](std::string* response, std::string* error) {
+                return library->StopGateway(response, error);
               }, std::move(result));
           return;
         }

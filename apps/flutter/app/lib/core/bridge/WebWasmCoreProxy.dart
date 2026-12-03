@@ -89,6 +89,10 @@ class WebWasmCoreProxy extends CoreProxy {
     return null;
   }
 
+  /// Browser runtimes host no external gateway; there is nothing to stop.
+  @override
+  Future<void> stopGateway() async {}
+
   /// Sends one Core call through the browser carrier without decoding its payload.
   @override
   Future<Uint8List> callBytes(CoreCallRequest request) async {

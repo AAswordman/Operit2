@@ -52,6 +52,27 @@ class KeepAliveReport {
   final String detail;
 }
 
+/// The explicit tray exit actions a native surface can request.
+enum KeepAliveExitMode { stopCore }
+
+/// Carries one validated native exit request without inventing new modes.
+@immutable
+class KeepAliveExitRequest {
+  /// Creates one request after validating the shared native protocol.
+  const KeepAliveExitRequest({required this.mode});
+
+  /// Decodes the shared native exit request without assuming defaults.
+  factory KeepAliveExitRequest.fromMap(Map<Object?, Object?> value) {
+    final mode = value['mode'];
+    if (mode != 'stopCore') {
+      throw FormatException('Unknown keep-alive exit mode: $mode');
+    }
+    return const KeepAliveExitRequest(mode: KeepAliveExitMode.stopCore);
+  }
+
+  final KeepAliveExitMode mode;
+}
+
 /// Supplies presentation and the host service used by the embedding application.
 @immutable
 class KeepAliveOptions {
@@ -60,12 +81,16 @@ class KeepAliveOptions {
     required this.applicationName,
     required this.androidServiceClassName,
     required this.openLabel,
+    required this.exitKeepCoreLabel,
     required this.exitLabel,
   });
 
   final String applicationName;
   final String androidServiceClassName;
   final String openLabel;
+  /// Exits the frontend while the gateway keeps running.
+  final String exitKeepCoreLabel;
+  /// Full-stop exit: stops the gateway before quitting the frontend.
   final String exitLabel;
 
   /// Encodes identical arguments for every registered platform implementation.
@@ -73,6 +98,7 @@ class KeepAliveOptions {
     'applicationName': applicationName,
     'androidServiceClassName': androidServiceClassName,
     'openLabel': openLabel,
+    'exitKeepCoreLabel': exitKeepCoreLabel,
     'exitLabel': exitLabel,
   };
 }
@@ -117,6 +143,11 @@ class OperitKeepAlive {
 
   /// Observes exact execution actions emitted by native work surfaces.
   Stream<WorkAction> get workActions => _workActions.stream;
+  final StreamController<KeepAliveExitRequest> _exitActions =
+      StreamController<KeepAliveExitRequest>.broadcast();
+
+  /// Observes explicit native exit requests (the tray's stop-core exit).
+  Stream<KeepAliveExitRequest> get exitActions => _exitActions.stream;
 
   /// Queries native presentation ownership after main-process initialization.
   Future<WorkPresentationCapabilities> workPresentationCapabilities() async {
@@ -136,6 +167,10 @@ class OperitKeepAlive {
   /// Releases queued cold-start actions after the application installs its work receiver.
   Future<void> enableWorkActions() =>
       _channel.invokeMethod<void>('workActionsReady', <String, Object>{});
+
+  /// Quits the frontend through the native residency owner. Callers stop the
+  /// gateway first when the exit must end the Core as well.
+  Future<void> quit() => _channel.invokeMethod<void>('quit', <String, Object>{});
 
   /// Publishes a complete revision to the registered native presentation host.
   Future<void> publishWork(
@@ -240,6 +275,14 @@ class OperitKeepAlive {
         throw const FormatException('Work action requires a map');
       }
       _workActions.add(WorkAction.fromMap(arguments));
+      return;
+    }
+    if (call.method == 'exitRequested') {
+      final arguments = call.arguments;
+      if (arguments is! Map<Object?, Object?>) {
+        throw const FormatException('Exit request requires a map');
+      }
+      _exitActions.add(KeepAliveExitRequest.fromMap(arguments));
       return;
     }
     if (call.method != 'protectionChanged') {

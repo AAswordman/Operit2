@@ -66,6 +66,11 @@ pub(crate) fn switch_gateway_identity(
     platform::switch_gateway_identity(bridge, runtime, workspace)
 }
 
+/// Asks the selected platform's gateway to shut down (explicit full stop).
+pub(crate) fn stop_gateway(bridge: &OperitFlutterBridge) -> Result<(), String> {
+    platform::stop_gateway(bridge)
+}
+
 /// Builds one event request shared by blocking and Promise ABI adapters.
 pub(crate) fn runtimeEventRequest(
     encoded: &str,

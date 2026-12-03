@@ -36,6 +36,9 @@ abstract interface class PlatformRuntimeHost {
     String runtimeRoot,
     String workspaceRoot,
   );
+
+  /// Asks the attached gateway to shut down (explicit full-stop exit).
+  Future<void> stopGateway();
 }
 
 abstract class CoreProxy implements PlatformRuntimeHost {

@@ -67,10 +67,20 @@ class Residency {
     gtk_window_present(self->window_);
   }
 
-  /// Honors the explicit tray exit action without requesting another confirmation.
-  static void Exit(GtkMenuItem*, gpointer data) {
+  /// Exits the frontend while the gateway keeps serving other frontends.
+  static void ExitKeepingCore(GtkMenuItem*, gpointer data) {
     auto* self = static_cast<Residency*>(data);
     g_application_quit(G_APPLICATION(self->application_));
+  }
+
+  /// Full-stop exit: Dart stops the gateway through the runtime Host before
+  /// quitting via the `quit` method. Client exits never stop the gateway on
+  /// their own; this menu action is the explicit stop.
+  static void Exit(GtkMenuItem*, gpointer data) {
+    auto* self = static_cast<Residency*>(data);
+    g_autoptr(FlValue) value = fl_value_new_map();
+    fl_value_set_string_take(value, "mode", fl_value_new_string("stopCore"));
+    fl_method_channel_invoke_method(self->channel_, "exitRequested", value, nullptr, nullptr, nullptr);
   }
 
   /// Finds the icon bundled next to the executable so the tray shows the app mark
@@ -139,6 +149,7 @@ class Residency {
     if (window_ != nullptr) return;
     const auto title = String(arguments, "applicationName");
     const auto open = String(arguments, "openLabel");
+    const auto exit_keep_core = String(arguments, "exitKeepCoreLabel");
     const auto exit = String(arguments, "exitLabel");
     if (view_ == nullptr) throw std::runtime_error("Flutter view is unavailable");
     GtkWidget* root = gtk_widget_get_toplevel(GTK_WIDGET(view_));
@@ -152,10 +163,13 @@ class Residency {
     menu_ = gtk_menu_new();
     g_object_ref_sink(menu_);
     GtkWidget* open_item = gtk_menu_item_new_with_label(open.c_str());
+    GtkWidget* keep_core_item = gtk_menu_item_new_with_label(exit_keep_core.c_str());
     GtkWidget* exit_item = gtk_menu_item_new_with_label(exit.c_str());
     gtk_menu_shell_append(GTK_MENU_SHELL(menu_), open_item);
+    gtk_menu_shell_append(GTK_MENU_SHELL(menu_), keep_core_item);
     gtk_menu_shell_append(GTK_MENU_SHELL(menu_), exit_item);
     g_signal_connect(open_item, "activate", G_CALLBACK(Open), this);
+    g_signal_connect(keep_core_item, "activate", G_CALLBACK(ExitKeepingCore), this);
     g_signal_connect(exit_item, "activate", G_CALLBACK(Exit), this);
     gtk_widget_show_all(menu_);
     indicator_ = APP_INDICATOR(g_object_new(APP_INDICATOR_TYPE,
@@ -306,6 +320,12 @@ class Residency {
         return;
       }
       if (method == "workActionsReady") { fl_method_call_respond_success(call, nullptr, nullptr); return; }
+      if (method == "quit") {
+        // Dart stops the gateway before calling this; quit the application last.
+        fl_method_call_respond_success(call, nullptr, nullptr);
+        g_application_quit(G_APPLICATION(self->application_));
+        return;
+      }
       if (method == "publishWork") {
         self->PublishWork(args);
         fl_method_call_respond_success(call, nullptr, nullptr);
