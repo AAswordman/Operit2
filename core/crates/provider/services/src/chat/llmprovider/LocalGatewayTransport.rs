@@ -119,7 +119,7 @@ async fn forward_with_route(
                 operit_link::nextCoreRouteRequestId("openLocalGatewayResponse"),
                 operit_link::CORE_INTERNAL_TARGET,
                 "openLocalGatewayResponse",
-                args,
+                args.clone(),
             ))
             .await
             .result
@@ -131,7 +131,13 @@ async fn forward_with_route(
                 operit_link::nextCoreRouteRequestId("localGatewayResponse"),
                 descriptor.descriptor.target,
                 descriptor.descriptor.propertyName,
-                descriptor.descriptor.args,
+                operit_link::core_route_embedded_stream_open_args(
+                    descriptor.descriptor.args,
+                    "call",
+                    "openLocalGatewayResponse".into(),
+                    args,
+                )
+                .map_err(|error| error.to_string())?,
             ))
             .await
             .map_err(|error| error.to_string())?;
@@ -223,9 +229,12 @@ mod tests {
                     CoreLinkError::new("ROUTE_PERMISSION_DENIED", "gateway denied"),
                 )
             } else {
-                let descriptor = CoreStream::<serde_json::Value>::fromSource(Arc::new(
-                    CoreStreamSource::new(|_| unreachable!("the route runtime owns the watch")),
-                ));
+                let descriptor = CoreStream::<serde_json::Value>::fromSourceWithId(
+                    "gateway-response-stream".into(),
+                    Arc::new(CoreStreamSource::new(|_| {
+                        unreachable!("the route runtime owns the watch")
+                    })),
+                );
                 CoreCallResponse::ok(id, operit_link::toCoreValue(descriptor).unwrap())
             };
             Box::pin(async move { response })
@@ -236,6 +245,30 @@ mod tests {
             &self,
             request: CoreWatchRequest,
         ) -> Pin<Box<dyn Future<Output = Result<CoreEventStream, CoreLinkError>>>> {
+            assert_eq!(request.target, operit_link::CORE_STREAM_TARGET);
+            assert_eq!(request.propertyName, "openCoreStream");
+            let CoreValue::Map(arguments) = &request.args else {
+                panic!("gateway stream arguments must be a map");
+            };
+            assert_eq!(
+                arguments.get("streamId"),
+                Some(&CoreValue::String("gateway-response-stream".into())),
+            );
+            let requests = self.requests.lock().unwrap();
+            let source = requests.last().unwrap();
+            assert_eq!(
+                arguments.get(operit_link::CORE_ROUTE_STREAM_SOURCE_METHOD_ARGUMENT),
+                Some(&CoreValue::String(source.methodName.clone())),
+            );
+            assert_eq!(
+                arguments.get(operit_link::CORE_ROUTE_STREAM_SOURCE_MODE_ARGUMENT),
+                Some(&CoreValue::String("call".into())),
+            );
+            assert_eq!(
+                arguments.get(operit_link::CORE_ROUTE_STREAM_SOURCE_ARGS_ARGUMENT),
+                Some(&source.args),
+            );
+            drop(requests);
             let (sender, stream) = CoreEventStream::channel();
             for event in self.events.lock().unwrap().drain(..) {
                 sender

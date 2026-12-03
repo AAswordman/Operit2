@@ -47,11 +47,15 @@ class MarkdownMergeMatch {
     required this.startIndex,
     required this.endIndexInclusive,
     required this.stableKey,
+    this.canExtend = true,
   });
 
   final int startIndex;
   final int endIndexInclusive;
   final String stableKey;
+
+  /// Whether later nodes can extend this match without changing its current nodes.
+  final bool canExtend;
 }
 
 /// Matches and renders logical rows composed from multiple Markdown nodes.

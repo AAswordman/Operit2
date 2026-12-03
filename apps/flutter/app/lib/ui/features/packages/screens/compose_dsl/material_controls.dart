@@ -62,6 +62,7 @@ extension _ComposeMaterialControls on _ComposeProgramExecutorState {
         'panel' => OperitGlassSurfaceLayer.panel,
         'card' => OperitGlassSurfaceLayer.card,
         'control' => OperitGlassSurfaceLayer.control,
+        'sidebarButton' => OperitGlassSurfaceLayer.control,
         _ => throw FormatException(
           'Unknown theme surface layer: $themeSurface',
         ),
@@ -73,6 +74,16 @@ extension _ComposeMaterialControls on _ComposeProgramExecutorState {
       );
       if (color == null) {
         throw const FormatException('Themed cards require a containerColor');
+      }
+      if (themeSurface == 'sidebarButton') {
+        return ThemeSidebarButtonSurface(
+          appearance: navigationDrawerAppearanceOf(context),
+          color: color,
+          borderRadius: radius ?? BorderRadius.zero,
+          border: borderSide == null ? null : Border.fromBorderSide(borderSide),
+          material: props['material'] as bool? ?? true,
+          child: child,
+        );
       }
       return OperitGlassSurface(
         color: color,

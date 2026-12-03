@@ -65,7 +65,7 @@ class ThemePreferenceDefaults {
     inputSendAssetSize: 26,
     inputStopAsset: null,
     inputStopAssetSize: 26,
-    userChatStyle: CHAT_STYLE_CURSOR,
+    userChatStyle: CHAT_STYLE_BUBBLE,
     aiChatStyle: CHAT_STYLE_CURSOR,
     bubbleShowAvatar: true,
     bubbleWideLayoutEnabled: false,

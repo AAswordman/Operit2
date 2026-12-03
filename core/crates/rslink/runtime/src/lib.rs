@@ -5,10 +5,9 @@ use operit_host_api::HostManager::defaultHostRuntimeTaskSchedulerHost;
 use operit_link::{
     CoreCallRequest, CoreCallResponse, CoreEvent, CoreEventKind, CoreEventStream, CoreLinkError,
     CoreLinkPushSession, CoreRouteRuntime, CoreStreamAttachment, CoreStreamDescriptor,
-    CoreStreamSource, CoreValue, CoreWatchRequest, CORE_ROUTE_STREAM_SOURCE_ARGS_ARGUMENT,
-    CORE_ROUTE_STREAM_SOURCE_METHOD_ARGUMENT, CORE_ROUTE_STREAM_SOURCE_MODE_ARGUMENT,
-    CORE_STREAM_TARGET,
+    CoreStreamSource, CoreValue, CoreWatchRequest, CORE_STREAM_TARGET,
 };
+pub use operit_link::core_route_embedded_stream_open_args;
 use operit_store::PreferencesDataStore::{Flow, FlowCancellation, StateFlow};
 use operit_util::stream::ReverseStream::{ReverseStream, ReverseStreamSender};
 use operit_util::stream::Stream::Stream;
@@ -1106,34 +1105,6 @@ fn core_route_embedded_stream_source(
     })
 }
 
-/// Adds the route origin metadata required to reopen one embedded stream.
-pub fn core_route_embedded_stream_open_args(
-    open_args: CoreValue,
-    source_mode: &'static str,
-    source_method: String,
-    source_args: CoreValue,
-) -> Result<CoreValue, CoreLinkError> {
-    let CoreValue::Map(mut arguments) = open_args else {
-        return Err(CoreLinkError::new(
-            "INVALID_ARGS",
-            "embedded stream open arguments must be a map",
-        ));
-    };
-    arguments.insert(
-        CORE_ROUTE_STREAM_SOURCE_METHOD_ARGUMENT.to_string(),
-        CoreValue::String(source_method),
-    );
-    arguments.insert(
-        CORE_ROUTE_STREAM_SOURCE_MODE_ARGUMENT.to_string(),
-        CoreValue::String(source_mode.to_string()),
-    );
-    arguments.insert(
-        CORE_ROUTE_STREAM_SOURCE_ARGS_ARGUMENT.to_string(),
-        source_args,
-    );
-    Ok(CoreValue::Map(arguments))
-}
-
 /// Returns the coarse shape of one Core value for protocol trace logs.
 fn core_value_shape(value: &CoreValue) -> &'static str {
     match value {
@@ -1470,6 +1441,8 @@ mod tests {
     };
     use operit_link::{
         CoreEventKind, CoreRequestId, CoreRouteRuntime, CoreStream, CORE_INTERNAL_TARGET,
+        CORE_ROUTE_STREAM_SOURCE_ARGS_ARGUMENT, CORE_ROUTE_STREAM_SOURCE_METHOD_ARGUMENT,
+        CORE_ROUTE_STREAM_SOURCE_MODE_ARGUMENT,
     };
     use serde::{Deserialize, Serialize};
     use std::pin::Pin;

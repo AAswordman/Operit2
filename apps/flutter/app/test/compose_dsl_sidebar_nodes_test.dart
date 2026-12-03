@@ -4,12 +4,14 @@ import 'dart:ui' show PointerDeviceKind, ImageByteFormat;
 
 import 'package:flutter/material.dart';
 import 'package:flutter/rendering.dart';
+import 'package:flutter/services.dart';
 import 'package:operit2/ui/theme/OperitTheme.dart';
 import 'package:operit2/ui/main/components/CollapsedDrawerContent.dart';
 import 'package:operit2/ui/main/components/NavigationDrawerAppearance.dart';
 import 'package:operit2/data/preferences/UserPreferencesManager.dart';
 import 'package:operit2/l10n/generated/app_localizations.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:operit_ui/operit_ui.dart';
 import 'package:operit2/ui/common/components/M3LoadingIndicator.dart';
 import 'package:operit2/ui/common/components/SwipeActions.dart';
 import 'package:operit2/core/logging/ClientLogger.dart';
@@ -164,7 +166,103 @@ class RecordingSplashFactory extends InteractiveInkFeatureFactory {
 }
 
 void main() {
-  setUpAll(ClientLogger.initialize);
+  setUpAll(() async {
+    await ClientLogger.initialize();
+    if (Platform.environment['OPERIT_SIDEBAR_MATERIAL_CAPTURE_DIR'] != null) {
+      await (FontLoader('SidebarCapture')..addFont(
+            rootBundle.load('packages/operit_ui/assets/fonts/noto-sans-sc.ttf'),
+          ))
+          .load();
+      await (FontLoader(
+        'MaterialIcons',
+      )..addFont(rootBundle.load('fonts/MaterialIcons-Regular.otf'))).load();
+    }
+  });
+  for (final style in [ThemeSurfaceStyle.normal, ThemeSurfaceStyle.frosted]) {
+    testWidgets('plugin sidebar follows its independent $style material', (
+      tester,
+    ) async {
+      final snapshot = ThemePreferenceSnapshot.fromJson(
+        UserPreferencesManager.defaultThemePreferenceSnapshot.toJson()
+          ..['transparentSurfaceEnabled'] = true
+          ..['sidebarButtonSurfaceStyle'] = style.name
+          ..['controlSurfaceStyle'] = ThemeSurfaceStyle.normal.name,
+      );
+      final boundary = GlobalKey();
+      await tester.pumpWidget(
+        OperitTheme(
+          initialThemePreferenceSnapshot: snapshot,
+          initialThemeIsReady: false,
+          unconfiguredChildEnabled: true,
+          hostInteractionHostsEnabled: false,
+          child: MaterialApp(
+            theme: ThemeData(
+              fontFamily: 'SidebarCapture',
+              colorScheme: ColorScheme.fromSeed(
+                seedColor: const Color(0xFF80AA65),
+                brightness: Brightness.dark,
+              ),
+            ),
+            home: Scaffold(
+              body: RepaintBoundary(
+                key: boundary,
+                child: Container(
+                  width: 300,
+                  height: 620,
+                  decoration: const BoxDecoration(
+                    gradient: LinearGradient(
+                      begin: Alignment.topLeft,
+                      end: Alignment.bottomRight,
+                      colors: [
+                        Color(0xFF243E38),
+                        Color(0xFF735232),
+                        Color(0xFF131617),
+                      ],
+                      stops: [0, 0.5, 1],
+                    ),
+                  ),
+                  child: renderSidebar(sidebarTree(), []),
+                ),
+              ),
+            ),
+          ),
+        ),
+      );
+      // The fixture deliberately includes a continuously streaming conversation.
+      await tester.pump(const Duration(milliseconds: 200));
+      for (final key in [
+        'sidebar-create-bar',
+        'sidebar-group-surface-1',
+        'sidebar-chat-surface-c1',
+        'sidebar-chat-surface-c2',
+      ]) {
+        final surface = tester.widget<ThemeGlassSurface>(
+          find.descendant(
+            of: find.byKey(ValueKey<Object?>(key)),
+            matching: find.byType(ThemeGlassSurface),
+          ),
+        );
+        expect(surface.surfaceStyle, style);
+        expect(surface.layer, ThemeGlassSurfaceLayer.control);
+      }
+      expect(tester.takeException(), isNull);
+      final output =
+          Platform.environment['OPERIT_SIDEBAR_MATERIAL_CAPTURE_DIR'];
+      if (output != null) {
+        await tester.runAsync(() async {
+          final image = await tester
+              .renderObject<RenderRepaintBoundary>(find.byKey(boundary))
+              .toImage(pixelRatio: 2);
+          final bytes = await image.toByteData(format: ImageByteFormat.png);
+          await Directory(output).create(recursive: true);
+          await File(
+            '$output/sidebar-${style.name}.png',
+          ).writeAsBytes(bytes!.buffer.asUint8List());
+          image.dispose();
+        });
+      }
+    });
+  }
   for (final brightness in Brightness.values) {
     testWidgets(
       'actual serialized sidebar parses and renders all native nodes in $brightness',
@@ -326,6 +424,13 @@ void main() {
           ownOps.firstWhere((op) => (op as Map)['name'] == 'combinedClickable'),
         ],
       };
+      final ownSurface = propsFor(selected, 'sidebar-chat-surface-${pair.$3}');
+      final otherSurface = propsFor(
+        initial,
+        'sidebar-chat-surface-${pair.$3 == 'c1' ? 'c2' : 'c1'}',
+      );
+      ownSurface['containerColor'] = otherSurface['containerColor'];
+      ownSurface['border'] = otherSurface['border'];
     }
 
     var tree = initial;

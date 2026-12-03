@@ -4,8 +4,38 @@ use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, OnceLock, RwLock};
 
 use crate::{
-    CoreCallRequest, CoreCallResponse, CoreEvent, CoreEventStream, CoreLinkError, CoreWatchRequest,
+    CoreCallRequest, CoreCallResponse, CoreEvent, CoreEventStream, CoreLinkError, CoreValue,
+    CoreWatchRequest, CORE_ROUTE_STREAM_SOURCE_ARGS_ARGUMENT,
+    CORE_ROUTE_STREAM_SOURCE_METHOD_ARGUMENT, CORE_ROUTE_STREAM_SOURCE_MODE_ARGUMENT,
 };
+
+/// Adds the route origin metadata required to reopen one embedded stream.
+pub fn core_route_embedded_stream_open_args(
+    open_args: CoreValue,
+    source_mode: &'static str,
+    source_method: String,
+    source_args: CoreValue,
+) -> Result<CoreValue, CoreLinkError> {
+    let CoreValue::Map(mut arguments) = open_args else {
+        return Err(CoreLinkError::new(
+            "INVALID_ARGS",
+            "embedded stream open arguments must be a map",
+        ));
+    };
+    arguments.insert(
+        CORE_ROUTE_STREAM_SOURCE_METHOD_ARGUMENT.to_string(),
+        CoreValue::String(source_method),
+    );
+    arguments.insert(
+        CORE_ROUTE_STREAM_SOURCE_MODE_ARGUMENT.to_string(),
+        CoreValue::String(source_mode.to_string()),
+    );
+    arguments.insert(
+        CORE_ROUTE_STREAM_SOURCE_ARGS_ARGUMENT.to_string(),
+        source_args,
+    );
+    Ok(CoreValue::Map(arguments))
+}
 
 tokio::task_local! {
     static CORE_FORCE_LOCAL: bool;

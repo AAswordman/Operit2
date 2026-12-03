@@ -197,6 +197,7 @@ class _ThinkToolsXmlGroupState extends State<_ThinkToolsXmlGroup> {
   final Set<int> _activeBodyScrollPointers = <int>{};
   final ScrollController _bodyScrollController = ChainedScrollController();
   final Stopwatch _stopwatch = Stopwatch();
+  final ValueNotifier<int> _elapsedSeconds = ValueNotifier<int>(0);
   Timer? _tickerTimer;
   Duration? _completedDuration;
   bool _wasStreaming = false;
@@ -220,6 +221,7 @@ class _ThinkToolsXmlGroupState extends State<_ThinkToolsXmlGroup> {
   @override
   void dispose() {
     _recordCompletedDuration();
+    _elapsedSeconds.dispose();
     _bodyScrollController.dispose();
     super.dispose();
   }
@@ -347,9 +349,7 @@ class _ThinkToolsXmlGroupState extends State<_ThinkToolsXmlGroup> {
       if (!_stopwatch.isRunning) {
         _stopwatch.start();
         _tickerTimer ??= Timer.periodic(const Duration(seconds: 1), (_) {
-          if (mounted) {
-            setState(() {});
-          }
+          _elapsedSeconds.value = _stopwatch.elapsed.inSeconds;
         });
       }
       _wasStreaming = true;
@@ -398,8 +398,6 @@ class _ThinkToolsXmlGroupState extends State<_ThinkToolsXmlGroup> {
           : '';
       return '${l10n.toolGroupCompleted}$timeSuffix · $countsSummary';
     }
-
-    final titleText = buildDynamicTitle();
 
     final nextStateKey =
         '${widget.rendererId}-${widget.group.stableKey}-${widget.forceExpandGroups}';
@@ -452,15 +450,18 @@ class _ThinkToolsXmlGroupState extends State<_ThinkToolsXmlGroup> {
                           ),
                         ),
                         const SizedBox(width: 4),
-                        Text(
-                          titleText,
-                          style: Theme.of(context).textTheme.bodySmall
-                              ?.copyWith(
-                                color: isExecutionActive
-                                    ? Theme.of(context).colorScheme.primary
-                                    : widget.textColor.withValues(alpha: 0.7),
-                                fontWeight: FontWeight.w500,
-                              ),
+                        ValueListenableBuilder<int>(
+                          valueListenable: _elapsedSeconds,
+                          builder: (context, _, _) => Text(
+                            buildDynamicTitle(),
+                            style: Theme.of(context).textTheme.bodySmall
+                                ?.copyWith(
+                                  color: isExecutionActive
+                                      ? Theme.of(context).colorScheme.primary
+                                      : widget.textColor.withValues(alpha: 0.7),
+                                  fontWeight: FontWeight.w500,
+                                ),
+                          ),
                         ),
                       ],
                     ),

@@ -462,7 +462,7 @@ class ThemePreferenceSnapshot {
       inputStopAsset: optionalString('inputStopAsset'),
       inputStopAssetSize:
           (json['inputStopAssetSize'] as num?)?.toDouble() ?? 26,
-      userChatStyle: (json['userChatStyle'] as String?) ?? 'cursor',
+      userChatStyle: (json['userChatStyle'] as String?) ?? 'bubble',
       aiChatStyle: (json['aiChatStyle'] as String?) ?? 'cursor',
       bubbleShowAvatar: requiredBool('bubbleShowAvatar'),
       bubbleWideLayoutEnabled: requiredBool('bubbleWideLayoutEnabled'),

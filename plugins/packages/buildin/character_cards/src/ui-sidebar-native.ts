@@ -334,8 +334,8 @@ export function renderSidebarScreen(ctx: ComposeDslContext): ComposeNode {
   const searchActive = state.search || state.query.trim() !== "";
   const rows: ComposeNode[] = [ctx.UI.Row({ key: "sidebar-toolbar", fillMaxWidth: true,
     verticalAlignment: "center", spacing: 8, paddingStart: 14, paddingEnd: 12, paddingBottom: 8 }, [
-    ctx.UI.Surface({ key: "sidebar-create-bar", weight: 1, height: 34,
-      containerColor: colors.primaryContainer, contentColor: colors.onPrimaryContainer, shape: { type: "pill" } },
+    ctx.UI.Card({ key: "sidebar-create-bar", weight: 1, height: 34, themeSurface: "sidebarButton",
+      containerColor: colors.primaryContainer, contentColor: colors.onPrimaryContainer, shape: { cornerRadius: 17 } },
       ctx.UI.Row({ fillMaxSize: true, verticalAlignment: "center" }, [
       ctx.UI.Row({ key: "sidebar-new-chat", weight: 1, height: 34, verticalAlignment: "center", horizontalArrangement: "center",
         onClick: async () => {
@@ -364,14 +364,16 @@ export function renderSidebarScreen(ctx: ComposeDslContext): ComposeNode {
   rows.push(ctx.UI.Box({ key: "sidebar-search-container", fillMaxWidth: true,
     animation: { durationMillis: 180, curve: "easeOutCubic", animateContentSize: true } },
     state.search ? ctx.UI.Column({ fillMaxWidth: true, paddingHorizontal: 12, paddingBottom: 12 },
+      ctx.UI.Card({ key: "sidebar-search-surface", fillMaxWidth: true, themeSurface: "sidebarButton",
+        containerColor: colors.surfaceContainerLow.copy({ alpha: 0.72 }), shape: { cornerRadius: 14 } },
       ctx.UI.TextField({ key: "sidebar-search", value: state.query,
         onValueChange: query => update({ query }), placeholder: "搜索对话", singleLine: true, fillMaxWidth: true,
         style: { color: colors.onSurface },
         leadingIcon: ctx.UI.Icon({ name: "Search", size: 20, tint: colors.onSurfaceVariant.copy({ alpha: 0.72 }) }),
-        decoration: { isDense: true, filled: true, fillColor: colors.surfaceContainerLow.copy({ alpha: 0.72 }),
+        decoration: { isDense: true, filled: false,
           cornerRadius: 14, focusedBorderColor: colors.primary,
           hintStyle: { color: colors.onSurfaceVariant.copy({ alpha: 0.62 }) },
-          contentPadding: { horizontal: 12, vertical: 10 } } })) : ctx.UI.Spacer({ height: 0 })));
+          contentPadding: { horizontal: 12, vertical: 10 } } }))) : ctx.UI.Spacer({ height: 0 })));
   if (state.error !== "") rows.push(ctx.UI.Text({ key: "sidebar-error", text: state.error, fontSize: 11, color: colors.error, paddingHorizontal: 20, paddingVertical: 6 }));
   let items: ComposeLazyItems | null = null;
   if (data !== null) {

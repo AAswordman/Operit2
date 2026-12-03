@@ -3843,7 +3843,7 @@ export interface IconButtonProps extends ComposeCommonProps {
 /**
  * Global surface layer whose material treatment follows the host theme settings.
  */
-export type ComposeThemeSurfaceLayer = "panel" | "card" | "control";
+export type ComposeThemeSurfaceLayer = "panel" | "card" | "control" | "sidebarButton";
 
 /**
  * Elevated or outlined Material container for grouped content.

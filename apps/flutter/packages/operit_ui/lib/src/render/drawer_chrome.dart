@@ -13,12 +13,16 @@ class ThemeSidebarButtonSurface extends StatelessWidget {
     required this.color,
     required this.borderRadius,
     required this.child,
+    this.border,
+    this.material = true,
   });
 
   final ThemeDrawerPalette appearance;
   final Color color;
   final BorderRadius borderRadius;
   final Widget child;
+  final BoxBorder? border;
+  final bool material;
 
   /// Keeps control materials independent of the containing sidebar panel.
   @override
@@ -30,8 +34,9 @@ class ThemeSidebarButtonSurface extends StatelessWidget {
         : color,
     surfaceStyle: appearance.buttonSurfaceStyle,
     borderRadius: borderRadius,
+    border: border,
     layer: ThemeGlassSurfaceLayer.control,
-    material: true,
+    material: material,
     child: child,
   );
 }

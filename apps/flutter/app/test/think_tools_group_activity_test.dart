@@ -45,6 +45,7 @@ Widget _renderGroup(
   List<Widget> body = const [Text('Tool body')],
   Widget Function(Widget child)? wrap,
   TargetPlatform? platform,
+  VoidCallback? onMerge,
 }) {
   const grouper = ThinkToolsXmlNodeGrouper(showThinkingProcess: true);
   final group =
@@ -74,7 +75,10 @@ Widget _renderGroup(
           required endIndexInclusive,
           required renderInstanceKeyPrefix,
           required shouldRenderNode,
-        }) => body,
+        }) {
+          onMerge?.call();
+          return body;
+        },
     xmlStreamResolver: (index) =>
         live && index == 0 ? const Stream<String>.empty() : null,
     xmlMarkdownEventStreamResolver: (_) => null,
@@ -89,6 +93,22 @@ Widget _renderGroup(
 }
 
 void main() {
+  testWidgets('execution clock ticks do not regenerate the group body', (
+    tester,
+  ) async {
+    var merges = 0;
+    await tester.pumpWidget(_renderGroup([_tool], onMerge: () => merges++));
+    await tester.pump();
+    final before = merges;
+    for (var tick = 0; tick < 3; tick++) {
+      await tester.pump(const Duration(seconds: 1));
+      await tester.pump();
+    }
+    expect(merges, before);
+    expect(find.text('Tool body'), findsOneWidget);
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
+
   Future<ScrollPosition> pumpScrollableGroup(WidgetTester tester) async {
     await tester.pumpWidget(
       _renderGroup([_tool], body: const [SizedBox(height: 1600)]),

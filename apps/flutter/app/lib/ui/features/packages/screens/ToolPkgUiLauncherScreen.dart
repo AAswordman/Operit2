@@ -12,7 +12,10 @@ import 'package:flutter/foundation.dart'
     show listEquals, debugPrintSynchronously;
 import 'package:flutter/material.dart';
 import 'package:operit_ui/operit_ui.dart'
-    show operitDesignBridgeEnabled, OperitDesignSource;
+    show
+        operitDesignBridgeEnabled,
+        OperitDesignSource,
+        ThemeSidebarButtonSurface;
 import 'package:flutter/rendering.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_svg/flutter_svg.dart';
@@ -27,6 +30,7 @@ import '../../../common/components/AdaptiveSidePanel.dart';
 import '../../../common/contributions/PluginWorkspacePresentation.dart';
 import '../../chat/components/WorkspaceShell.dart';
 import '../../../theme/OperitGlassSurface.dart';
+import '../../../main/components/NavigationDrawerAppearance.dart';
 import '../../../common/components/M3LoadingIndicator.dart';
 import '../../../common/icons/MaterialIconNameResolver.dart';
 import '../../../common/markdown/StreamMarkdownRenderer.dart';

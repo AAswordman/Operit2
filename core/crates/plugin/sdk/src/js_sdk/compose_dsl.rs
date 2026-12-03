@@ -2969,6 +2969,9 @@ pub enum ComposeThemeSurfaceLayer {
     /// Controls and rows nested inside a card.
     #[serde(rename = "control")]
     Control,
+    /// Sidebar controls using the independently configured sidebar button material.
+    #[serde(rename = "sidebarButton")]
+    SidebarButton,
 }
 /// Elevated or outlined Material container for grouped content.
 pub struct CardProps {

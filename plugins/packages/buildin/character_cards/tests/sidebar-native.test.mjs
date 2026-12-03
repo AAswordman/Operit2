@@ -72,20 +72,20 @@ test('native role sidebar restores rounded nested legacy layout without timestam
   assert.equal(composeNodes(tree, node => node.type === 'WebView').length, 0);
   assert.equal(composeNodes(tree, node => node.type === 'Text' && node.props.text === '1791059541109').length, 0);
   assert.equal(keyedNode(tree, 'sidebar-create-bar').props.height, 34);
-  assert.equal(keyedNode(tree, 'sidebar-create-bar').props.shape.type, 'pill');
+  assert.equal(keyedNode(tree, 'sidebar-create-bar').props.shape.cornerRadius, 17);
   assert.equal(keyedNode(tree, 'sidebar-avatar-card:travel').props.width, 22);
   assert.equal(keyedNode(tree, 'sidebar-avatar-card:travel').props.uri, '/operitapp/data/cache/toolpkg_resource_exports/operit-avatar.png');
   assert.equal(keyedNode(tree, 'sidebar-section-card:travel').props.paddingStart, 20);
   assert.equal(composeNodes(tree, node => node.props.key === 'sidebar-section-card:empty').length, 0);
   const group = keyedNode(tree, 'sidebar-group-1');
   assert.equal(group.props.paddingStart, 46);
-  assert.equal(composeNodes(group, node => node.props.backgroundShape?.cornerRadius === 12).length, 1);
+  assert.equal(keyedNode(group, 'sidebar-group-surface-1').props.shape.cornerRadius, 12);
   const chat = keyedNode(tree, 'sidebar-chat-c1');
   assert.equal(chat.type, 'Row');
   assert.equal(chat.props.height, 34); assert.equal(chat.props.paddingStart, 56);
   assert.equal(keyedNode(tree, 'sidebar-chat-rail-c1').props.width, 20);
   const selected = keyedNode(tree, 'sidebar-chat-hit-c1');
-  assert.equal(selected.props.modifier.__modifierOps.find(op => op.name === 'background').args[1].cornerRadius, 8);
+  assert.equal(keyedNode(tree, 'sidebar-chat-surface-c1').props.shape.cornerRadius, 8);
   const combined = selected.props.modifier.__modifierOps.find(op => op.name === 'combinedClickable').args[0];
   assert.ok(combined.onLongClick.__actionId);
   assert.equal(keyedNode(tree, 'sidebar-status-c2').props.running, true);
@@ -157,8 +157,7 @@ test('leaving the chat page clears row highlighting without reloading the catalo
   const away = await screen.update(context(chats, { currentChatId: null }));
   for (const chat of chats) {
     assert.equal(keyedNode(away.tree, 'sidebar-chat-rail-indicator-' + chat.id).props.height, 0);
-    const ops = keyedNode(away.tree, 'sidebar-chat-hit-' + chat.id).props.modifier.__modifierOps;
-    assert.equal(ops.find(op => op.name === 'background').args[0].alpha, 0);
+    assert.equal(keyedNode(away.tree, 'sidebar-chat-surface-' + chat.id).props.containerColor.alpha, 0);
   }
   const back = await screen.update(context(chats));
   assert.equal(keyedNode(back.tree, 'sidebar-chat-rail-indicator-c1').props.height, 16);
@@ -192,16 +191,17 @@ test('chat selection changes decoration values without replacing the ripple modi
   const before = await screen.load();
   const after = await screen.update(context(chats, { currentChatId: 'c2' }));
   const ops = (tree, id) => keyedNode(tree, 'sidebar-chat-hit-' + id).props.modifier.__modifierOps;
-  const expected = ['clip', 'background', 'border', 'combinedClickable'];
+  const expected = ['clip', 'combinedClickable'];
   for (const id of ['c1', 'c2']) {
     assert.deepEqual(Array.from(ops(before.tree, id), op => op.name), expected);
     assert.deepEqual(Array.from(ops(after.tree, id), op => op.name), expected);
-    const background = values => values.find(op => op.name === 'background').args[0].alpha;
-    const border = values => values.find(op => op.name === 'border').args[1].alpha;
-    assert.equal(background(ops(before.tree, id)), id === 'c1' ? 0.78 : 0);
-    assert.equal(background(ops(after.tree, id)), id === 'c2' ? 0.78 : 0);
-    assert.equal(border(ops(before.tree, id)), id === 'c1' ? 0.08 : 0);
-    assert.equal(border(ops(after.tree, id)), id === 'c2' ? 0.08 : 0);
+    const surface = tree => keyedNode(tree, 'sidebar-chat-surface-' + id).props;
+    assert.equal(surface(before.tree).themeSurface, 'sidebarButton');
+    assert.equal(surface(after.tree).themeSurface, 'sidebarButton');
+    assert.equal(surface(before.tree).containerColor.alpha, id === 'c1' ? 0.78 : 0);
+    assert.equal(surface(after.tree).containerColor.alpha, id === 'c2' ? 0.78 : 0);
+    assert.equal(surface(before.tree).border.color.alpha, id === 'c1' ? 0.08 : 0);
+    assert.equal(surface(after.tree).border.color.alpha, id === 'c2' ? 0.08 : 0);
   }
 });
 
@@ -244,7 +244,8 @@ test('search matches workspace animation and input decoration and retains an act
   if (process.env.OPERIT_NATIVE_SIDEBAR_SEARCH_FIXTURE) await writeFile(process.env.OPERIT_NATIVE_SIDEBAR_SEARCH_FIXTURE, JSON.stringify(keyedNode(opened.tree, 'sidebar-search-container'), null, 2) + '\n');
   const field = keyedNode(opened.tree, 'sidebar-search');
   assert.equal(field.props.decoration.isDense, true);
-  assert.equal(field.props.decoration.filled, true);
+  assert.equal(field.props.decoration.filled, false);
+  assert.equal(keyedNode(opened.tree, 'sidebar-search-surface').props.themeSurface, 'sidebarButton');
   assert.equal(field.props.decoration.cornerRadius, 14);
   assert.equal(field.props.decoration.contentPadding.horizontal, 12);
   assert.equal(field.props.decoration.contentPadding.vertical, 10);
@@ -650,14 +651,15 @@ test('live metadata refresh retains rows, menus, search and collapse without a l
   release(); await refreshing;
 });
 
-// The shared toolbar is a generic Material Surface, not a hand-painted business widget.
-test('new-chat toolbar uses native Material surface shape with explicit centered spacing', async () => {
+// The toolbar and history controls use the same independently themed sidebar material.
+test('new-chat toolbar uses the sidebar material with explicit centered spacing', async () => {
   const chats = [summary('c1')], screen = mount(context(chats), catalog(chats));
   const { tree } = await screen.load();
   const surface = keyedNode(tree, 'sidebar-create-bar');
-  assert.equal(surface.type, 'Surface');
+  assert.equal(surface.type, 'Card');
+  assert.equal(surface.props.themeSurface, 'sidebarButton');
   assert.equal(surface.props.height, 34);
-  assert.equal(surface.props.shape.type, 'pill');
+  assert.equal(surface.props.shape.cornerRadius, 17);
   assert.equal(surface.props.background, undefined);
   const create = keyedNode(tree, 'sidebar-new-chat');
   assert.equal(create.props.horizontalArrangement, 'center');

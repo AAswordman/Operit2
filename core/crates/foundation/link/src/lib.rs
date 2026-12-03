@@ -38,5 +38,6 @@ pub use protocol::{
 };
 pub use route_runtime::{
     clearCoreRouteRuntime, coreForceLocal, coreRouteRuntime, coreRouteWatchSnapshot,
+    core_route_embedded_stream_open_args,
     installCoreRouteRuntime, nextCoreRouteRequestId, withCoreForceLocal, CoreRouteRuntime,
 };

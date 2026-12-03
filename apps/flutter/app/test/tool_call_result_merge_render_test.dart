@@ -406,6 +406,8 @@ void main() {
 
       await tester.tap(find.text('Read'));
       await tester.pumpAndSettle();
+      await tester.tap(find.text('Parameters'));
+      await tester.pumpAndSettle();
 
       expect(find.textContaining('path: README.md'), findsOneWidget);
       expect(find.text('contents'), findsOneWidget);
@@ -585,6 +587,8 @@ void main() {
 
       await tester.tap(find.text('终端'));
       await tester.pumpAndSettle();
+      await tester.tap(find.text('参数'));
+      await tester.pumpAndSettle();
 
       expect(find.textContaining('command: '), findsOneWidget);
       expect(find.textContaining('&amp;'), findsNothing);
@@ -628,6 +632,8 @@ void main() {
       );
 
       await tester.tap(find.byType(MergedToolCallResultRow));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('参数'));
       await tester.pumpAndSettle();
 
       expect(find.textContaining('path: lib/test.dart'), findsOneWidget);

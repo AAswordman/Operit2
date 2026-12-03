@@ -37,11 +37,12 @@
       },
       "children": [
         {
-          "type": "Surface",
+          "type": "Card",
           "props": {
             "key": "sidebar-create-bar",
             "weight": 1,
             "height": 34,
+            "themeSurface": "sidebarButton",
             "containerColor": {
               "__colorToken": "primaryContainer",
               "alpha": {
@@ -55,7 +56,7 @@
               }
             },
             "shape": {
-              "type": "pill"
+              "cornerRadius": 17
             }
           },
           "children": [
@@ -448,189 +449,190 @@
               },
               "children": [
                 {
-                  "type": "Row",
+                  "type": "Card",
                   "props": {
+                    "key": "sidebar-group-surface-1",
                     "fillMaxWidth": true,
-                    "verticalAlignment": "center",
-                    "paddingStart": 12,
-                    "paddingEnd": 8,
-                    "paddingTop": 2,
-                    "paddingBottom": 2,
-                    "background": {
+                    "themeSurface": "sidebarButton",
+                    "containerColor": {
                       "__colorToken": "surfaceContainerLow",
                       "alpha": 0.72
                     },
-                    "backgroundShape": {
+                    "shape": {
                       "cornerRadius": 12
                     },
-                    "modifier": {
-                      "__modifierOps": [
-                        {
-                          "name": "border",
-                          "args": [
-                            1,
-                            {
-                              "__colorToken": "outlineVariant",
-                              "alpha": 0.24
-                            },
-                            {
-                              "cornerRadius": 12
-                            }
-                          ]
-                        }
-                      ]
-                    },
-                    "onClick": {
-                      "__actionId": "@fixture:10"
+                    "border": {
+                      "width": 1,
+                      "color": {
+                        "__colorToken": "outlineVariant",
+                        "alpha": 0.24
+                      }
                     }
                   },
                   "children": [
                     {
-                      "type": "Icon",
+                      "type": "Row",
                       "props": {
-                        "name": "FolderOutlined",
-                        "size": 16,
-                        "tint": {
-                          "__colorToken": "onSurfaceVariant",
-                          "alpha": 0.76
+                        "fillMaxWidth": true,
+                        "verticalAlignment": "center",
+                        "paddingStart": 12,
+                        "paddingEnd": 8,
+                        "paddingTop": 2,
+                        "paddingBottom": 2,
+                        "onClick": {
+                          "__actionId": "@fixture:10"
                         }
-                      },
-                      "children": [],
-                      "slots": {}
-                    },
-                    {
-                      "type": "Spacer",
-                      "props": {
-                        "width": 7
-                      },
-                      "children": [],
-                      "slots": {}
-                    },
-                    {
-                      "type": "Text",
-                      "props": {
-                        "text": "行程分组",
-                        "weight": 1,
-                        "style": "labelLarge",
-                        "fontWeight": "700",
-                        "maxLines": 1,
-                        "overflow": "ellipsis",
-                        "color": {
-                          "__colorToken": "onSurface",
-                          "alpha": 1
-                        }
-                      },
-                      "children": [],
-                      "slots": {}
-                    },
-                    {
-                      "type": "Spacer",
-                      "props": {
-                        "width": 4
-                      },
-                      "children": [],
-                      "slots": {}
-                    },
-                    {
-                      "type": "Icon",
-                      "props": {
-                        "name": "PushPinRounded",
-                        "size": 12,
-                        "tint": {
-                          "__colorToken": "onSurfaceVariant",
-                          "alpha": 0.65
-                        }
-                      },
-                      "children": [],
-                      "slots": {}
-                    },
-                    {
-                      "type": "Spacer",
-                      "props": {
-                        "width": 2
-                      },
-                      "children": [],
-                      "slots": {}
-                    },
-                    {
-                      "type": "HoverOnly",
-                      "props": {
-                        "key": "sidebar-group-menu-1-visibility",
-                        "alwaysVisible": false
                       },
                       "children": [
                         {
-                          "type": "PopupMenu",
+                          "type": "Icon",
                           "props": {
-                            "key": "sidebar-group-menu-1",
-                            "width": 22,
-                            "height": 22,
-                            "menuMaxWidth": 138,
-                            "tooltip": "分组操作",
-                            "items": [
-                              {
-                                "label": "新建对话",
-                                "icon": "AddCommentOutlined"
-                              },
-                              {
-                                "label": "编辑名称",
-                                "icon": "EditOutlined"
-                              },
-                              {
-                                "label": "取消置顶",
-                                "icon": "PushPinOutlined"
-                              },
-                              {
-                                "label": "删除",
-                                "icon": "DeleteOutlineRounded",
-                                "danger": true,
-                                "dividerBefore": true
-                              }
-                            ],
-                            "enabled": true,
-                            "onSelected": {
-                              "__actionId": "@fixture:11"
+                            "name": "FolderOutlined",
+                            "size": 16,
+                            "tint": {
+                              "__colorToken": "onSurfaceVariant",
+                              "alpha": 0.76
                             }
+                          },
+                          "children": [],
+                          "slots": {}
+                        },
+                        {
+                          "type": "Spacer",
+                          "props": {
+                            "width": 7
+                          },
+                          "children": [],
+                          "slots": {}
+                        },
+                        {
+                          "type": "Text",
+                          "props": {
+                            "text": "行程分组",
+                            "weight": 1,
+                            "style": "labelLarge",
+                            "fontWeight": "700",
+                            "maxLines": 1,
+                            "overflow": "ellipsis",
+                            "color": {
+                              "__colorToken": "onSurface",
+                              "alpha": 1
+                            }
+                          },
+                          "children": [],
+                          "slots": {}
+                        },
+                        {
+                          "type": "Spacer",
+                          "props": {
+                            "width": 4
+                          },
+                          "children": [],
+                          "slots": {}
+                        },
+                        {
+                          "type": "Icon",
+                          "props": {
+                            "name": "PushPinRounded",
+                            "size": 12,
+                            "tint": {
+                              "__colorToken": "onSurfaceVariant",
+                              "alpha": 0.65
+                            }
+                          },
+                          "children": [],
+                          "slots": {}
+                        },
+                        {
+                          "type": "Spacer",
+                          "props": {
+                            "width": 2
+                          },
+                          "children": [],
+                          "slots": {}
+                        },
+                        {
+                          "type": "HoverOnly",
+                          "props": {
+                            "key": "sidebar-group-menu-1-visibility",
+                            "alwaysVisible": false
                           },
                           "children": [
                             {
-                              "type": "Icon",
+                              "type": "PopupMenu",
                               "props": {
-                                "name": "MoreHorizRounded",
-                                "size": 16,
-                                "tint": {
-                                  "__colorToken": "onSurfaceVariant",
-                                  "alpha": 0.78
+                                "key": "sidebar-group-menu-1",
+                                "width": 22,
+                                "height": 22,
+                                "menuMaxWidth": 138,
+                                "tooltip": "分组操作",
+                                "items": [
+                                  {
+                                    "label": "新建对话",
+                                    "icon": "AddCommentOutlined"
+                                  },
+                                  {
+                                    "label": "编辑名称",
+                                    "icon": "EditOutlined"
+                                  },
+                                  {
+                                    "label": "取消置顶",
+                                    "icon": "PushPinOutlined"
+                                  },
+                                  {
+                                    "label": "删除",
+                                    "icon": "DeleteOutlineRounded",
+                                    "danger": true,
+                                    "dividerBefore": true
+                                  }
+                                ],
+                                "enabled": true,
+                                "onSelected": {
+                                  "__actionId": "@fixture:11"
                                 }
                               },
-                              "children": [],
+                              "children": [
+                                {
+                                  "type": "Icon",
+                                  "props": {
+                                    "name": "MoreHorizRounded",
+                                    "size": 16,
+                                    "tint": {
+                                      "__colorToken": "onSurfaceVariant",
+                                      "alpha": 0.78
+                                    }
+                                  },
+                                  "children": [],
+                                  "slots": {}
+                                }
+                              ],
                               "slots": {}
                             }
                           ],
                           "slots": {}
+                        },
+                        {
+                          "type": "Spacer",
+                          "props": {
+                            "width": 2
+                          },
+                          "children": [],
+                          "slots": {}
+                        },
+                        {
+                          "type": "Icon",
+                          "props": {
+                            "name": "KeyboardArrowUp",
+                            "size": 18,
+                            "tint": {
+                              "__colorToken": "onSurfaceVariant",
+                              "alpha": 0.62
+                            }
+                          },
+                          "children": [],
+                          "slots": {}
                         }
                       ],
-                      "slots": {}
-                    },
-                    {
-                      "type": "Spacer",
-                      "props": {
-                        "width": 2
-                      },
-                      "children": [],
-                      "slots": {}
-                    },
-                    {
-                      "type": "Icon",
-                      "props": {
-                        "name": "KeyboardArrowUp",
-                        "size": 18,
-                        "tint": {
-                          "__colorToken": "onSurfaceVariant",
-                          "alpha": 0.62
-                        }
-                      },
-                      "children": [],
                       "slots": {}
                     }
                   ],
@@ -793,257 +795,257 @@
                       },
                       "children": [
                         {
-                          "type": "Row",
+                          "type": "Card",
                           "props": {
-                            "key": "sidebar-chat-hit-c1",
-                            "weight": 1,
-                            "height": 31,
-                            "verticalAlignment": "center",
-                            "paddingHorizontal": 6,
-                            "modifier": {
-                              "__modifierOps": [
-                                {
-                                  "name": "clip",
-                                  "args": [
-                                    {
-                                      "cornerRadius": 8
-                                    }
-                                  ]
-                                },
-                                {
-                                  "name": "background",
-                                  "args": [
-                                    {
-                                      "__colorToken": "secondaryContainer",
-                                      "alpha": 0.78
-                                    },
-                                    {
-                                      "cornerRadius": 8
-                                    }
-                                  ]
-                                },
-                                {
-                                  "name": "border",
-                                  "args": [
-                                    1,
-                                    {
-                                      "__colorToken": "onSecondaryContainer",
-                                      "alpha": 0.08
-                                    },
-                                    {
-                                      "cornerRadius": 8
-                                    }
-                                  ]
-                                },
-                                {
-                                  "name": "combinedClickable",
-                                  "args": [
-                                    {
-                                      "onClick": {
-                                        "__actionId": "@fixture:15"
-                                      },
-                                      "onLongClick": {
-                                        "__actionId": "@fixture:16"
-                                      }
-                                    }
-                                  ]
-                                }
-                              ]
+                            "key": "sidebar-chat-surface-c1",
+                            "fillMaxSize": true,
+                            "themeSurface": "sidebarButton",
+                            "containerColor": {
+                              "__colorToken": "secondaryContainer",
+                              "alpha": 0.78
+                            },
+                            "shape": {
+                              "cornerRadius": 8
+                            },
+                            "border": {
+                              "width": 1,
+                              "color": {
+                                "__colorToken": "onSecondaryContainer",
+                                "alpha": 0.08
+                              }
                             }
                           },
                           "children": [
                             {
-                              "type": "Draggable",
+                              "type": "Row",
                               "props": {
-                                "key": "sidebar-chat-drag-c1",
-                                "data": "c1",
-                                "dragType": "character-sidebar.chat:card:travel",
-                                "enabled": true
+                                "key": "sidebar-chat-hit-c1",
+                                "weight": 1,
+                                "height": 31,
+                                "verticalAlignment": "center",
+                                "paddingHorizontal": 6,
+                                "modifier": {
+                                  "__modifierOps": [
+                                    {
+                                      "name": "clip",
+                                      "args": [
+                                        {
+                                          "cornerRadius": 8
+                                        }
+                                      ]
+                                    },
+                                    {
+                                      "name": "combinedClickable",
+                                      "args": [
+                                        {
+                                          "onClick": {
+                                            "__actionId": "@fixture:15"
+                                          },
+                                          "onLongClick": {
+                                            "__actionId": "@fixture:16"
+                                          }
+                                        }
+                                      ]
+                                    }
+                                  ]
+                                }
                               },
                               "children": [
                                 {
-                                  "type": "ActivityDots",
+                                  "type": "Draggable",
                                   "props": {
-                                    "key": "sidebar-status-c1",
-                                    "width": 10,
-                                    "height": 13.5,
-                                    "running": false,
-                                    "selected": true,
-                                    "restingColor": {
+                                    "key": "sidebar-chat-drag-c1",
+                                    "data": "c1",
+                                    "dragType": "character-sidebar.chat:card:travel",
+                                    "enabled": true
+                                  },
+                                  "children": [
+                                    {
+                                      "type": "ActivityDots",
+                                      "props": {
+                                        "key": "sidebar-status-c1",
+                                        "width": 10,
+                                        "height": 13.5,
+                                        "running": false,
+                                        "selected": true,
+                                        "restingColor": {
+                                          "__colorToken": "onSecondaryContainer",
+                                          "alpha": 0.7
+                                        },
+                                        "activeColor": {
+                                          "__colorToken": "primary",
+                                          "alpha": {
+                                            "__composeUndefined": true
+                                          }
+                                        }
+                                      },
+                                      "children": [],
+                                      "slots": {}
+                                    }
+                                  ],
+                                  "slots": {
+                                    "feedback": [
+                                      {
+                                        "type": "Row",
+                                        "props": {
+                                          "width": 220,
+                                          "height": 34,
+                                          "paddingHorizontal": 10,
+                                          "verticalAlignment": "center",
+                                          "background": {
+                                            "__colorToken": "surfaceContainerHighest",
+                                            "alpha": {
+                                              "__composeUndefined": true
+                                            }
+                                          },
+                                          "backgroundShape": {
+                                            "cornerRadius": 8
+                                          }
+                                        },
+                                        "children": [
+                                          {
+                                            "type": "Text",
+                                            "props": {
+                                              "text": "对话 c1",
+                                              "weight": 1,
+                                              "maxLines": 1,
+                                              "overflow": "ellipsis",
+                                              "fontSize": 13,
+                                              "color": {
+                                                "__colorToken": "onSurface",
+                                                "alpha": {
+                                                  "__composeUndefined": true
+                                                }
+                                              }
+                                            },
+                                            "children": [],
+                                            "slots": {}
+                                          }
+                                        ],
+                                        "slots": {}
+                                      }
+                                    ]
+                                  }
+                                },
+                                {
+                                  "type": "Spacer",
+                                  "props": {
+                                    "width": 5
+                                  },
+                                  "children": [],
+                                  "slots": {}
+                                },
+                                {
+                                  "type": "Text",
+                                  "props": {
+                                    "key": "sidebar-chat-title-c1",
+                                    "text": "对话 c1",
+                                    "weight": 1,
+                                    "fontSize": 13,
+                                    "fontWeight": "600",
+                                    "maxLines": 1,
+                                    "overflow": "ellipsis",
+                                    "color": {
                                       "__colorToken": "onSecondaryContainer",
-                                      "alpha": 0.7
-                                    },
-                                    "activeColor": {
-                                      "__colorToken": "primary",
                                       "alpha": {
                                         "__composeUndefined": true
                                       }
+                                    },
+                                    "letterSpacing": -0.1
+                                  },
+                                  "children": [],
+                                  "slots": {}
+                                },
+                                {
+                                  "type": "Spacer",
+                                  "props": {
+                                    "width": 5
+                                  },
+                                  "children": [],
+                                  "slots": {}
+                                },
+                                {
+                                  "type": "Icon",
+                                  "props": {
+                                    "name": "PushPin",
+                                    "size": 12,
+                                    "tint": {
+                                      "__colorToken": "onSecondaryContainer",
+                                      "alpha": 0.6
                                     }
                                   },
                                   "children": [],
                                   "slots": {}
-                                }
-                              ],
-                              "slots": {
-                                "feedback": [
-                                  {
-                                    "type": "Row",
-                                    "props": {
-                                      "width": 220,
-                                      "height": 34,
-                                      "paddingHorizontal": 10,
-                                      "verticalAlignment": "center",
-                                      "background": {
-                                        "__colorToken": "surfaceContainerHighest",
-                                        "alpha": {
-                                          "__composeUndefined": true
-                                        }
-                                      },
-                                      "backgroundShape": {
-                                        "cornerRadius": 8
-                                      }
-                                    },
-                                    "children": [
-                                      {
-                                        "type": "Text",
-                                        "props": {
-                                          "text": "对话 c1",
-                                          "weight": 1,
-                                          "maxLines": 1,
-                                          "overflow": "ellipsis",
-                                          "fontSize": 13,
-                                          "color": {
-                                            "__colorToken": "onSurface",
-                                            "alpha": {
-                                              "__composeUndefined": true
-                                            }
-                                          }
-                                        },
-                                        "children": [],
-                                        "slots": {}
-                                      }
-                                    ],
-                                    "slots": {}
-                                  }
-                                ]
-                              }
-                            },
-                            {
-                              "type": "Spacer",
-                              "props": {
-                                "width": 5
-                              },
-                              "children": [],
-                              "slots": {}
-                            },
-                            {
-                              "type": "Text",
-                              "props": {
-                                "key": "sidebar-chat-title-c1",
-                                "text": "对话 c1",
-                                "weight": 1,
-                                "fontSize": 13,
-                                "fontWeight": "600",
-                                "maxLines": 1,
-                                "overflow": "ellipsis",
-                                "color": {
-                                  "__colorToken": "onSecondaryContainer",
-                                  "alpha": {
-                                    "__composeUndefined": true
-                                  }
                                 },
-                                "letterSpacing": -0.1
-                              },
-                              "children": [],
-                              "slots": {}
-                            },
-                            {
-                              "type": "Spacer",
-                              "props": {
-                                "width": 5
-                              },
-                              "children": [],
-                              "slots": {}
-                            },
-                            {
-                              "type": "Icon",
-                              "props": {
-                                "name": "PushPin",
-                                "size": 12,
-                                "tint": {
-                                  "__colorToken": "onSecondaryContainer",
-                                  "alpha": 0.6
-                                }
-                              },
-                              "children": [],
-                              "slots": {}
-                            },
-                            {
-                              "type": "Spacer",
-                              "props": {
-                                "width": 4
-                              },
-                              "children": [],
-                              "slots": {}
-                            },
-                            {
-                              "type": "HoverOnly",
-                              "props": {
-                                "key": "sidebar-chat-menu-c1-visibility",
-                                "alwaysVisible": true
-                              },
-                              "children": [
                                 {
-                                  "type": "PopupMenu",
+                                  "type": "Spacer",
                                   "props": {
-                                    "key": "sidebar-chat-menu-c1",
-                                    "width": 22,
-                                    "height": 22,
-                                    "tooltip": "对话操作",
-                                    "enabled": true,
-                                    "items": [
-                                      {
-                                        "label": "搜索消息",
-                                        "icon": "Search"
-                                      },
-                                      {
-                                        "label": "查看收藏",
-                                        "icon": "StarBorder"
-                                      },
-                                      {
-                                        "label": "编辑名称",
-                                        "icon": "Edit"
-                                      },
-                                      {
-                                        "label": "取消置顶",
-                                        "icon": "PushPin"
-                                      },
-                                      {
-                                        "label": "锁定",
-                                        "icon": "Lock"
-                                      },
-                                      {
-                                        "label": "删除",
-                                        "icon": "DeleteOutline",
-                                        "danger": true
-                                      }
-                                    ],
-                                    "onSelected": {
-                                      "__actionId": "@fixture:17"
-                                    }
+                                    "width": 4
+                                  },
+                                  "children": [],
+                                  "slots": {}
+                                },
+                                {
+                                  "type": "HoverOnly",
+                                  "props": {
+                                    "key": "sidebar-chat-menu-c1-visibility",
+                                    "alwaysVisible": true
                                   },
                                   "children": [
                                     {
-                                      "type": "Icon",
+                                      "type": "PopupMenu",
                                       "props": {
-                                        "name": "MoreHoriz",
-                                        "size": 16,
-                                        "tint": {
-                                          "__colorToken": "onSurfaceVariant",
-                                          "alpha": 0.78
+                                        "key": "sidebar-chat-menu-c1",
+                                        "width": 22,
+                                        "height": 22,
+                                        "tooltip": "对话操作",
+                                        "enabled": true,
+                                        "items": [
+                                          {
+                                            "label": "搜索消息",
+                                            "icon": "Search"
+                                          },
+                                          {
+                                            "label": "查看收藏",
+                                            "icon": "StarBorder"
+                                          },
+                                          {
+                                            "label": "编辑名称",
+                                            "icon": "Edit"
+                                          },
+                                          {
+                                            "label": "取消置顶",
+                                            "icon": "PushPin"
+                                          },
+                                          {
+                                            "label": "锁定",
+                                            "icon": "Lock"
+                                          },
+                                          {
+                                            "label": "删除",
+                                            "icon": "DeleteOutline",
+                                            "danger": true
+                                          }
+                                        ],
+                                        "onSelected": {
+                                          "__actionId": "@fixture:17"
                                         }
                                       },
-                                      "children": [],
+                                      "children": [
+                                        {
+                                          "type": "Icon",
+                                          "props": {
+                                            "name": "MoreHoriz",
+                                            "size": 16,
+                                            "tint": {
+                                              "__colorToken": "onSurfaceVariant",
+                                              "alpha": 0.78
+                                            }
+                                          },
+                                          "children": [],
+                                          "slots": {}
+                                        }
+                                      ],
                                       "slots": {}
                                     }
                                   ],
@@ -1287,255 +1289,255 @@
                       },
                       "children": [
                         {
-                          "type": "Row",
+                          "type": "Card",
                           "props": {
-                            "key": "sidebar-chat-hit-c2",
-                            "weight": 1,
-                            "height": 31,
-                            "verticalAlignment": "center",
-                            "paddingHorizontal": 6,
-                            "modifier": {
-                              "__modifierOps": [
-                                {
-                                  "name": "clip",
-                                  "args": [
-                                    {
-                                      "cornerRadius": 8
-                                    }
-                                  ]
-                                },
-                                {
-                                  "name": "background",
-                                  "args": [
-                                    {
-                                      "__colorToken": "secondaryContainer",
-                                      "alpha": 0
-                                    },
-                                    {
-                                      "cornerRadius": 8
-                                    }
-                                  ]
-                                },
-                                {
-                                  "name": "border",
-                                  "args": [
-                                    1,
-                                    {
-                                      "__colorToken": "onSecondaryContainer",
-                                      "alpha": 0
-                                    },
-                                    {
-                                      "cornerRadius": 8
-                                    }
-                                  ]
-                                },
-                                {
-                                  "name": "combinedClickable",
-                                  "args": [
-                                    {
-                                      "onClick": {
-                                        "__actionId": "@fixture:21"
-                                      },
-                                      "onLongClick": {
-                                        "__actionId": "@fixture:22"
-                                      }
-                                    }
-                                  ]
-                                }
-                              ]
+                            "key": "sidebar-chat-surface-c2",
+                            "fillMaxSize": true,
+                            "themeSurface": "sidebarButton",
+                            "containerColor": {
+                              "__colorToken": "secondaryContainer",
+                              "alpha": 0
+                            },
+                            "shape": {
+                              "cornerRadius": 8
+                            },
+                            "border": {
+                              "width": 1,
+                              "color": {
+                                "__colorToken": "onSecondaryContainer",
+                                "alpha": 0
+                              }
                             }
                           },
                           "children": [
                             {
-                              "type": "Draggable",
+                              "type": "Row",
                               "props": {
-                                "key": "sidebar-chat-drag-c2",
-                                "data": "c2",
-                                "dragType": "character-sidebar.chat:card:travel",
-                                "enabled": true
+                                "key": "sidebar-chat-hit-c2",
+                                "weight": 1,
+                                "height": 31,
+                                "verticalAlignment": "center",
+                                "paddingHorizontal": 6,
+                                "modifier": {
+                                  "__modifierOps": [
+                                    {
+                                      "name": "clip",
+                                      "args": [
+                                        {
+                                          "cornerRadius": 8
+                                        }
+                                      ]
+                                    },
+                                    {
+                                      "name": "combinedClickable",
+                                      "args": [
+                                        {
+                                          "onClick": {
+                                            "__actionId": "@fixture:21"
+                                          },
+                                          "onLongClick": {
+                                            "__actionId": "@fixture:22"
+                                          }
+                                        }
+                                      ]
+                                    }
+                                  ]
+                                }
                               },
                               "children": [
                                 {
-                                  "type": "ActivityDots",
+                                  "type": "Draggable",
                                   "props": {
-                                    "key": "sidebar-status-c2",
-                                    "width": 10,
-                                    "height": 13.5,
-                                    "running": true,
-                                    "selected": false,
-                                    "restingColor": {
-                                      "__colorToken": "onSurfaceVariant",
-                                      "alpha": 0.3
-                                    },
-                                    "activeColor": {
-                                      "__colorToken": "primary",
-                                      "alpha": {
-                                        "__composeUndefined": true
+                                    "key": "sidebar-chat-drag-c2",
+                                    "data": "c2",
+                                    "dragType": "character-sidebar.chat:card:travel",
+                                    "enabled": true
+                                  },
+                                  "children": [
+                                    {
+                                      "type": "ActivityDots",
+                                      "props": {
+                                        "key": "sidebar-status-c2",
+                                        "width": 10,
+                                        "height": 13.5,
+                                        "running": true,
+                                        "selected": false,
+                                        "restingColor": {
+                                          "__colorToken": "onSurfaceVariant",
+                                          "alpha": 0.3
+                                        },
+                                        "activeColor": {
+                                          "__colorToken": "primary",
+                                          "alpha": {
+                                            "__composeUndefined": true
+                                          }
+                                        }
+                                      },
+                                      "children": [],
+                                      "slots": {}
+                                    }
+                                  ],
+                                  "slots": {
+                                    "feedback": [
+                                      {
+                                        "type": "Row",
+                                        "props": {
+                                          "width": 220,
+                                          "height": 34,
+                                          "paddingHorizontal": 10,
+                                          "verticalAlignment": "center",
+                                          "background": {
+                                            "__colorToken": "surfaceContainerHighest",
+                                            "alpha": {
+                                              "__composeUndefined": true
+                                            }
+                                          },
+                                          "backgroundShape": {
+                                            "cornerRadius": 8
+                                          }
+                                        },
+                                        "children": [
+                                          {
+                                            "type": "Text",
+                                            "props": {
+                                              "text": "对话 c2",
+                                              "weight": 1,
+                                              "maxLines": 1,
+                                              "overflow": "ellipsis",
+                                              "fontSize": 13,
+                                              "color": {
+                                                "__colorToken": "onSurface",
+                                                "alpha": {
+                                                  "__composeUndefined": true
+                                                }
+                                              }
+                                            },
+                                            "children": [],
+                                            "slots": {}
+                                          }
+                                        ],
+                                        "slots": {}
                                       }
+                                    ]
+                                  }
+                                },
+                                {
+                                  "type": "Spacer",
+                                  "props": {
+                                    "width": 5
+                                  },
+                                  "children": [],
+                                  "slots": {}
+                                },
+                                {
+                                  "type": "Text",
+                                  "props": {
+                                    "key": "sidebar-chat-title-c2",
+                                    "text": "对话 c2",
+                                    "weight": 1,
+                                    "fontSize": 13,
+                                    "fontWeight": "400",
+                                    "maxLines": 1,
+                                    "overflow": "ellipsis",
+                                    "color": {
+                                      "__colorToken": "onSurfaceVariant",
+                                      "alpha": 0.8
+                                    },
+                                    "letterSpacing": -0.1
+                                  },
+                                  "children": [],
+                                  "slots": {}
+                                },
+                                {
+                                  "type": "Spacer",
+                                  "props": {
+                                    "width": 5
+                                  },
+                                  "children": [],
+                                  "slots": {}
+                                },
+                                {
+                                  "type": "Icon",
+                                  "props": {
+                                    "name": "Lock",
+                                    "size": 12,
+                                    "tint": {
+                                      "__colorToken": "onSurfaceVariant",
+                                      "alpha": 0.6
                                     }
                                   },
                                   "children": [],
                                   "slots": {}
-                                }
-                              ],
-                              "slots": {
-                                "feedback": [
-                                  {
-                                    "type": "Row",
-                                    "props": {
-                                      "width": 220,
-                                      "height": 34,
-                                      "paddingHorizontal": 10,
-                                      "verticalAlignment": "center",
-                                      "background": {
-                                        "__colorToken": "surfaceContainerHighest",
-                                        "alpha": {
-                                          "__composeUndefined": true
-                                        }
-                                      },
-                                      "backgroundShape": {
-                                        "cornerRadius": 8
-                                      }
-                                    },
-                                    "children": [
-                                      {
-                                        "type": "Text",
-                                        "props": {
-                                          "text": "对话 c2",
-                                          "weight": 1,
-                                          "maxLines": 1,
-                                          "overflow": "ellipsis",
-                                          "fontSize": 13,
-                                          "color": {
-                                            "__colorToken": "onSurface",
-                                            "alpha": {
-                                              "__composeUndefined": true
-                                            }
-                                          }
-                                        },
-                                        "children": [],
-                                        "slots": {}
-                                      }
-                                    ],
-                                    "slots": {}
-                                  }
-                                ]
-                              }
-                            },
-                            {
-                              "type": "Spacer",
-                              "props": {
-                                "width": 5
-                              },
-                              "children": [],
-                              "slots": {}
-                            },
-                            {
-                              "type": "Text",
-                              "props": {
-                                "key": "sidebar-chat-title-c2",
-                                "text": "对话 c2",
-                                "weight": 1,
-                                "fontSize": 13,
-                                "fontWeight": "400",
-                                "maxLines": 1,
-                                "overflow": "ellipsis",
-                                "color": {
-                                  "__colorToken": "onSurfaceVariant",
-                                  "alpha": 0.8
                                 },
-                                "letterSpacing": -0.1
-                              },
-                              "children": [],
-                              "slots": {}
-                            },
-                            {
-                              "type": "Spacer",
-                              "props": {
-                                "width": 5
-                              },
-                              "children": [],
-                              "slots": {}
-                            },
-                            {
-                              "type": "Icon",
-                              "props": {
-                                "name": "Lock",
-                                "size": 12,
-                                "tint": {
-                                  "__colorToken": "onSurfaceVariant",
-                                  "alpha": 0.6
-                                }
-                              },
-                              "children": [],
-                              "slots": {}
-                            },
-                            {
-                              "type": "Spacer",
-                              "props": {
-                                "width": 4
-                              },
-                              "children": [],
-                              "slots": {}
-                            },
-                            {
-                              "type": "HoverOnly",
-                              "props": {
-                                "key": "sidebar-chat-menu-c2-visibility",
-                                "alwaysVisible": false
-                              },
-                              "children": [
                                 {
-                                  "type": "PopupMenu",
+                                  "type": "Spacer",
                                   "props": {
-                                    "key": "sidebar-chat-menu-c2",
-                                    "width": 22,
-                                    "height": 22,
-                                    "tooltip": "对话操作",
-                                    "enabled": true,
-                                    "items": [
-                                      {
-                                        "label": "搜索消息",
-                                        "icon": "Search"
-                                      },
-                                      {
-                                        "label": "查看收藏",
-                                        "icon": "StarBorder"
-                                      },
-                                      {
-                                        "label": "编辑名称",
-                                        "icon": "Edit"
-                                      },
-                                      {
-                                        "label": "置顶",
-                                        "icon": "PushPin"
-                                      },
-                                      {
-                                        "label": "解锁",
-                                        "icon": "LockOpen"
-                                      },
-                                      {
-                                        "label": "删除",
-                                        "icon": "DeleteOutline",
-                                        "danger": true
-                                      }
-                                    ],
-                                    "onSelected": {
-                                      "__actionId": "@fixture:23"
-                                    }
+                                    "width": 4
+                                  },
+                                  "children": [],
+                                  "slots": {}
+                                },
+                                {
+                                  "type": "HoverOnly",
+                                  "props": {
+                                    "key": "sidebar-chat-menu-c2-visibility",
+                                    "alwaysVisible": false
                                   },
                                   "children": [
                                     {
-                                      "type": "Icon",
+                                      "type": "PopupMenu",
                                       "props": {
-                                        "name": "MoreHoriz",
-                                        "size": 16,
-                                        "tint": {
-                                          "__colorToken": "onSurfaceVariant",
-                                          "alpha": 0.78
+                                        "key": "sidebar-chat-menu-c2",
+                                        "width": 22,
+                                        "height": 22,
+                                        "tooltip": "对话操作",
+                                        "enabled": true,
+                                        "items": [
+                                          {
+                                            "label": "搜索消息",
+                                            "icon": "Search"
+                                          },
+                                          {
+                                            "label": "查看收藏",
+                                            "icon": "StarBorder"
+                                          },
+                                          {
+                                            "label": "编辑名称",
+                                            "icon": "Edit"
+                                          },
+                                          {
+                                            "label": "置顶",
+                                            "icon": "PushPin"
+                                          },
+                                          {
+                                            "label": "解锁",
+                                            "icon": "LockOpen"
+                                          },
+                                          {
+                                            "label": "删除",
+                                            "icon": "DeleteOutline",
+                                            "danger": true
+                                          }
+                                        ],
+                                        "onSelected": {
+                                          "__actionId": "@fixture:23"
                                         }
                                       },
-                                      "children": [],
+                                      "children": [
+                                        {
+                                          "type": "Icon",
+                                          "props": {
+                                            "name": "MoreHoriz",
+                                            "size": 16,
+                                            "tint": {
+                                              "__colorToken": "onSurfaceVariant",
+                                              "alpha": 0.78
+                                            }
+                                          },
+                                          "children": [],
+                                          "slots": {}
+                                        }
+                                      ],
                                       "slots": {}
                                     }
                                   ],
@@ -1674,168 +1676,169 @@
               },
               "children": [
                 {
-                  "type": "Row",
+                  "type": "Card",
                   "props": {
+                    "key": "sidebar-group-surface-ungrouped:card:travel",
                     "fillMaxWidth": true,
-                    "verticalAlignment": "center",
-                    "paddingStart": 12,
-                    "paddingEnd": 8,
-                    "paddingTop": 2,
-                    "paddingBottom": 2,
-                    "background": {
+                    "themeSurface": "sidebarButton",
+                    "containerColor": {
                       "__colorToken": "surfaceContainerLow",
                       "alpha": 0.72
                     },
-                    "backgroundShape": {
+                    "shape": {
                       "cornerRadius": 12
                     },
-                    "modifier": {
-                      "__modifierOps": [
-                        {
-                          "name": "border",
-                          "args": [
-                            1,
-                            {
-                              "__colorToken": "outlineVariant",
-                              "alpha": 0.24
-                            },
-                            {
-                              "cornerRadius": 12
-                            }
-                          ]
-                        }
-                      ]
-                    },
-                    "onClick": {
-                      "__actionId": "@fixture:25"
+                    "border": {
+                      "width": 1,
+                      "color": {
+                        "__colorToken": "outlineVariant",
+                        "alpha": 0.24
+                      }
                     }
                   },
                   "children": [
                     {
-                      "type": "Icon",
+                      "type": "Row",
                       "props": {
-                        "name": "FolderOutlined",
-                        "size": 16,
-                        "tint": {
-                          "__colorToken": "onSurfaceVariant",
-                          "alpha": 0.76
+                        "fillMaxWidth": true,
+                        "verticalAlignment": "center",
+                        "paddingStart": 12,
+                        "paddingEnd": 8,
+                        "paddingTop": 2,
+                        "paddingBottom": 2,
+                        "onClick": {
+                          "__actionId": "@fixture:25"
                         }
-                      },
-                      "children": [],
-                      "slots": {}
-                    },
-                    {
-                      "type": "Spacer",
-                      "props": {
-                        "width": 7
-                      },
-                      "children": [],
-                      "slots": {}
-                    },
-                    {
-                      "type": "Text",
-                      "props": {
-                        "text": "未分组",
-                        "weight": 1,
-                        "style": "labelLarge",
-                        "fontWeight": "700",
-                        "maxLines": 1,
-                        "overflow": "ellipsis",
-                        "color": {
-                          "__colorToken": "onSurface",
-                          "alpha": 1
-                        }
-                      },
-                      "children": [],
-                      "slots": {}
-                    },
-                    {
-                      "type": "Spacer",
-                      "props": {
-                        "width": 2
-                      },
-                      "children": [],
-                      "slots": {}
-                    },
-                    {
-                      "type": "HoverOnly",
-                      "props": {
-                        "width": 24,
-                        "height": 24
                       },
                       "children": [
                         {
-                          "type": "PopupMenu",
+                          "type": "Icon",
                           "props": {
-                            "key": "sidebar-ungrouped-menu-card:travel",
-                            "width": 22,
-                            "height": 22,
-                            "menuMaxWidth": 138,
-                            "tooltip": "分组操作",
-                            "enabled": true,
-                            "items": [
-                              {
-                                "label": "新建对话",
-                                "icon": "AddCommentOutlined"
-                              },
-                              {
-                                "label": "编辑名称",
-                                "icon": "EditOutlined"
-                              },
-                              {
-                                "label": "置顶",
-                                "icon": "PushPinRounded"
-                              },
-                              {
-                                "label": "删除",
-                                "icon": "DeleteOutlineRounded",
-                                "danger": true,
-                                "dividerBefore": true
-                              }
-                            ],
-                            "onSelected": {
-                              "__actionId": "@fixture:26"
+                            "name": "FolderOutlined",
+                            "size": 16,
+                            "tint": {
+                              "__colorToken": "onSurfaceVariant",
+                              "alpha": 0.76
                             }
+                          },
+                          "children": [],
+                          "slots": {}
+                        },
+                        {
+                          "type": "Spacer",
+                          "props": {
+                            "width": 7
+                          },
+                          "children": [],
+                          "slots": {}
+                        },
+                        {
+                          "type": "Text",
+                          "props": {
+                            "text": "未分组",
+                            "weight": 1,
+                            "style": "labelLarge",
+                            "fontWeight": "700",
+                            "maxLines": 1,
+                            "overflow": "ellipsis",
+                            "color": {
+                              "__colorToken": "onSurface",
+                              "alpha": 1
+                            }
+                          },
+                          "children": [],
+                          "slots": {}
+                        },
+                        {
+                          "type": "Spacer",
+                          "props": {
+                            "width": 2
+                          },
+                          "children": [],
+                          "slots": {}
+                        },
+                        {
+                          "type": "HoverOnly",
+                          "props": {
+                            "width": 24,
+                            "height": 24
                           },
                           "children": [
                             {
-                              "type": "Icon",
+                              "type": "PopupMenu",
                               "props": {
-                                "name": "MoreHorizRounded",
-                                "size": 16,
-                                "tint": {
-                                  "__colorToken": "onSurfaceVariant",
-                                  "alpha": 0.78
+                                "key": "sidebar-ungrouped-menu-card:travel",
+                                "width": 22,
+                                "height": 22,
+                                "menuMaxWidth": 138,
+                                "tooltip": "分组操作",
+                                "enabled": true,
+                                "items": [
+                                  {
+                                    "label": "新建对话",
+                                    "icon": "AddCommentOutlined"
+                                  },
+                                  {
+                                    "label": "编辑名称",
+                                    "icon": "EditOutlined"
+                                  },
+                                  {
+                                    "label": "置顶",
+                                    "icon": "PushPinRounded"
+                                  },
+                                  {
+                                    "label": "删除",
+                                    "icon": "DeleteOutlineRounded",
+                                    "danger": true,
+                                    "dividerBefore": true
+                                  }
+                                ],
+                                "onSelected": {
+                                  "__actionId": "@fixture:26"
                                 }
                               },
-                              "children": [],
+                              "children": [
+                                {
+                                  "type": "Icon",
+                                  "props": {
+                                    "name": "MoreHorizRounded",
+                                    "size": 16,
+                                    "tint": {
+                                      "__colorToken": "onSurfaceVariant",
+                                      "alpha": 0.78
+                                    }
+                                  },
+                                  "children": [],
+                                  "slots": {}
+                                }
+                              ],
                               "slots": {}
                             }
                           ],
                           "slots": {}
+                        },
+                        {
+                          "type": "Spacer",
+                          "props": {
+                            "width": 2
+                          },
+                          "children": [],
+                          "slots": {}
+                        },
+                        {
+                          "type": "Icon",
+                          "props": {
+                            "name": "KeyboardArrowUp",
+                            "size": 18,
+                            "tint": {
+                              "__colorToken": "onSurfaceVariant",
+                              "alpha": 0.62
+                            }
+                          },
+                          "children": [],
+                          "slots": {}
                         }
                       ],
-                      "slots": {}
-                    },
-                    {
-                      "type": "Spacer",
-                      "props": {
-                        "width": 2
-                      },
-                      "children": [],
-                      "slots": {}
-                    },
-                    {
-                      "type": "Icon",
-                      "props": {
-                        "name": "KeyboardArrowUp",
-                        "size": 18,
-                        "tint": {
-                          "__colorToken": "onSurfaceVariant",
-                          "alpha": 0.62
-                        }
-                      },
-                      "children": [],
                       "slots": {}
                     }
                   ],
@@ -1994,234 +1997,234 @@
                       },
                       "children": [
                         {
-                          "type": "Row",
+                          "type": "Card",
                           "props": {
-                            "key": "sidebar-chat-hit-c3",
-                            "weight": 1,
-                            "height": 31,
-                            "verticalAlignment": "center",
-                            "paddingHorizontal": 6,
-                            "modifier": {
-                              "__modifierOps": [
-                                {
-                                  "name": "clip",
-                                  "args": [
-                                    {
-                                      "cornerRadius": 8
-                                    }
-                                  ]
-                                },
-                                {
-                                  "name": "background",
-                                  "args": [
-                                    {
-                                      "__colorToken": "secondaryContainer",
-                                      "alpha": 0
-                                    },
-                                    {
-                                      "cornerRadius": 8
-                                    }
-                                  ]
-                                },
-                                {
-                                  "name": "border",
-                                  "args": [
-                                    1,
-                                    {
-                                      "__colorToken": "onSecondaryContainer",
-                                      "alpha": 0
-                                    },
-                                    {
-                                      "cornerRadius": 8
-                                    }
-                                  ]
-                                },
-                                {
-                                  "name": "combinedClickable",
-                                  "args": [
-                                    {
-                                      "onClick": {
-                                        "__actionId": "@fixture:30"
-                                      },
-                                      "onLongClick": {
-                                        "__actionId": "@fixture:31"
-                                      }
-                                    }
-                                  ]
-                                }
-                              ]
+                            "key": "sidebar-chat-surface-c3",
+                            "fillMaxSize": true,
+                            "themeSurface": "sidebarButton",
+                            "containerColor": {
+                              "__colorToken": "secondaryContainer",
+                              "alpha": 0
+                            },
+                            "shape": {
+                              "cornerRadius": 8
+                            },
+                            "border": {
+                              "width": 1,
+                              "color": {
+                                "__colorToken": "onSecondaryContainer",
+                                "alpha": 0
+                              }
                             }
                           },
                           "children": [
                             {
-                              "type": "Draggable",
+                              "type": "Row",
                               "props": {
-                                "key": "sidebar-chat-drag-c3",
-                                "data": "c3",
-                                "dragType": "character-sidebar.chat:card:travel",
-                                "enabled": true
-                              },
-                              "children": [
-                                {
-                                  "type": "ActivityDots",
-                                  "props": {
-                                    "key": "sidebar-status-c3",
-                                    "width": 10,
-                                    "height": 13.5,
-                                    "running": false,
-                                    "selected": false,
-                                    "restingColor": {
-                                      "__colorToken": "onSurfaceVariant",
-                                      "alpha": 0.3
-                                    },
-                                    "activeColor": {
-                                      "__colorToken": "primary",
-                                      "alpha": {
-                                        "__composeUndefined": true
-                                      }
-                                    }
-                                  },
-                                  "children": [],
-                                  "slots": {}
-                                }
-                              ],
-                              "slots": {
-                                "feedback": [
-                                  {
-                                    "type": "Row",
-                                    "props": {
-                                      "width": 220,
-                                      "height": 34,
-                                      "paddingHorizontal": 10,
-                                      "verticalAlignment": "center",
-                                      "background": {
-                                        "__colorToken": "surfaceContainerHighest",
-                                        "alpha": {
-                                          "__composeUndefined": true
-                                        }
-                                      },
-                                      "backgroundShape": {
-                                        "cornerRadius": 8
-                                      }
-                                    },
-                                    "children": [
-                                      {
-                                        "type": "Text",
-                                        "props": {
-                                          "text": "对话 c3",
-                                          "weight": 1,
-                                          "maxLines": 1,
-                                          "overflow": "ellipsis",
-                                          "fontSize": 13,
-                                          "color": {
-                                            "__colorToken": "onSurface",
-                                            "alpha": {
-                                              "__composeUndefined": true
-                                            }
-                                          }
-                                        },
-                                        "children": [],
-                                        "slots": {}
-                                      }
-                                    ],
-                                    "slots": {}
-                                  }
-                                ]
-                              }
-                            },
-                            {
-                              "type": "Spacer",
-                              "props": {
-                                "width": 5
-                              },
-                              "children": [],
-                              "slots": {}
-                            },
-                            {
-                              "type": "Text",
-                              "props": {
-                                "key": "sidebar-chat-title-c3",
-                                "text": "对话 c3",
+                                "key": "sidebar-chat-hit-c3",
                                 "weight": 1,
-                                "fontSize": 13,
-                                "fontWeight": "400",
-                                "maxLines": 1,
-                                "overflow": "ellipsis",
-                                "color": {
-                                  "__colorToken": "onSurfaceVariant",
-                                  "alpha": 0.8
-                                },
-                                "letterSpacing": -0.1
-                              },
-                              "children": [],
-                              "slots": {}
-                            },
-                            {
-                              "type": "Spacer",
-                              "props": {
-                                "width": 4
-                              },
-                              "children": [],
-                              "slots": {}
-                            },
-                            {
-                              "type": "HoverOnly",
-                              "props": {
-                                "key": "sidebar-chat-menu-c3-visibility",
-                                "alwaysVisible": false
+                                "height": 31,
+                                "verticalAlignment": "center",
+                                "paddingHorizontal": 6,
+                                "modifier": {
+                                  "__modifierOps": [
+                                    {
+                                      "name": "clip",
+                                      "args": [
+                                        {
+                                          "cornerRadius": 8
+                                        }
+                                      ]
+                                    },
+                                    {
+                                      "name": "combinedClickable",
+                                      "args": [
+                                        {
+                                          "onClick": {
+                                            "__actionId": "@fixture:30"
+                                          },
+                                          "onLongClick": {
+                                            "__actionId": "@fixture:31"
+                                          }
+                                        }
+                                      ]
+                                    }
+                                  ]
+                                }
                               },
                               "children": [
                                 {
-                                  "type": "PopupMenu",
+                                  "type": "Draggable",
                                   "props": {
-                                    "key": "sidebar-chat-menu-c3",
-                                    "width": 22,
-                                    "height": 22,
-                                    "tooltip": "对话操作",
-                                    "enabled": true,
-                                    "items": [
-                                      {
-                                        "label": "搜索消息",
-                                        "icon": "Search"
-                                      },
-                                      {
-                                        "label": "查看收藏",
-                                        "icon": "StarBorder"
-                                      },
-                                      {
-                                        "label": "编辑名称",
-                                        "icon": "Edit"
-                                      },
-                                      {
-                                        "label": "置顶",
-                                        "icon": "PushPin"
-                                      },
-                                      {
-                                        "label": "锁定",
-                                        "icon": "Lock"
-                                      },
-                                      {
-                                        "label": "删除",
-                                        "icon": "DeleteOutline",
-                                        "danger": true
-                                      }
-                                    ],
-                                    "onSelected": {
-                                      "__actionId": "@fixture:32"
-                                    }
+                                    "key": "sidebar-chat-drag-c3",
+                                    "data": "c3",
+                                    "dragType": "character-sidebar.chat:card:travel",
+                                    "enabled": true
                                   },
                                   "children": [
                                     {
-                                      "type": "Icon",
+                                      "type": "ActivityDots",
                                       "props": {
-                                        "name": "MoreHoriz",
-                                        "size": 16,
-                                        "tint": {
+                                        "key": "sidebar-status-c3",
+                                        "width": 10,
+                                        "height": 13.5,
+                                        "running": false,
+                                        "selected": false,
+                                        "restingColor": {
                                           "__colorToken": "onSurfaceVariant",
-                                          "alpha": 0.78
+                                          "alpha": 0.3
+                                        },
+                                        "activeColor": {
+                                          "__colorToken": "primary",
+                                          "alpha": {
+                                            "__composeUndefined": true
+                                          }
                                         }
                                       },
                                       "children": [],
+                                      "slots": {}
+                                    }
+                                  ],
+                                  "slots": {
+                                    "feedback": [
+                                      {
+                                        "type": "Row",
+                                        "props": {
+                                          "width": 220,
+                                          "height": 34,
+                                          "paddingHorizontal": 10,
+                                          "verticalAlignment": "center",
+                                          "background": {
+                                            "__colorToken": "surfaceContainerHighest",
+                                            "alpha": {
+                                              "__composeUndefined": true
+                                            }
+                                          },
+                                          "backgroundShape": {
+                                            "cornerRadius": 8
+                                          }
+                                        },
+                                        "children": [
+                                          {
+                                            "type": "Text",
+                                            "props": {
+                                              "text": "对话 c3",
+                                              "weight": 1,
+                                              "maxLines": 1,
+                                              "overflow": "ellipsis",
+                                              "fontSize": 13,
+                                              "color": {
+                                                "__colorToken": "onSurface",
+                                                "alpha": {
+                                                  "__composeUndefined": true
+                                                }
+                                              }
+                                            },
+                                            "children": [],
+                                            "slots": {}
+                                          }
+                                        ],
+                                        "slots": {}
+                                      }
+                                    ]
+                                  }
+                                },
+                                {
+                                  "type": "Spacer",
+                                  "props": {
+                                    "width": 5
+                                  },
+                                  "children": [],
+                                  "slots": {}
+                                },
+                                {
+                                  "type": "Text",
+                                  "props": {
+                                    "key": "sidebar-chat-title-c3",
+                                    "text": "对话 c3",
+                                    "weight": 1,
+                                    "fontSize": 13,
+                                    "fontWeight": "400",
+                                    "maxLines": 1,
+                                    "overflow": "ellipsis",
+                                    "color": {
+                                      "__colorToken": "onSurfaceVariant",
+                                      "alpha": 0.8
+                                    },
+                                    "letterSpacing": -0.1
+                                  },
+                                  "children": [],
+                                  "slots": {}
+                                },
+                                {
+                                  "type": "Spacer",
+                                  "props": {
+                                    "width": 4
+                                  },
+                                  "children": [],
+                                  "slots": {}
+                                },
+                                {
+                                  "type": "HoverOnly",
+                                  "props": {
+                                    "key": "sidebar-chat-menu-c3-visibility",
+                                    "alwaysVisible": false
+                                  },
+                                  "children": [
+                                    {
+                                      "type": "PopupMenu",
+                                      "props": {
+                                        "key": "sidebar-chat-menu-c3",
+                                        "width": 22,
+                                        "height": 22,
+                                        "tooltip": "对话操作",
+                                        "enabled": true,
+                                        "items": [
+                                          {
+                                            "label": "搜索消息",
+                                            "icon": "Search"
+                                          },
+                                          {
+                                            "label": "查看收藏",
+                                            "icon": "StarBorder"
+                                          },
+                                          {
+                                            "label": "编辑名称",
+                                            "icon": "Edit"
+                                          },
+                                          {
+                                            "label": "置顶",
+                                            "icon": "PushPin"
+                                          },
+                                          {
+                                            "label": "锁定",
+                                            "icon": "Lock"
+                                          },
+                                          {
+                                            "label": "删除",
+                                            "icon": "DeleteOutline",
+                                            "danger": true
+                                          }
+                                        ],
+                                        "onSelected": {
+                                          "__actionId": "@fixture:32"
+                                        }
+                                      },
+                                      "children": [
+                                        {
+                                          "type": "Icon",
+                                          "props": {
+                                            "name": "MoreHoriz",
+                                            "size": 16,
+                                            "tint": {
+                                              "__colorToken": "onSurfaceVariant",
+                                              "alpha": 0.78
+                                            }
+                                          },
+                                          "children": [],
+                                          "slots": {}
+                                        }
+                                      ],
                                       "slots": {}
                                     }
                                   ],
