@@ -635,6 +635,11 @@ pub struct ModelListedSpec {
     /// The multiple of a plan's credits a request costs; 0 for a model the plan serves free.
     #[serde(default)]
     pub creditRate: Option<f64>,
+    /// The name the provider's own list gave the model, when it gave one other than its id
+    /// (a ToolPkg provider's `name`, such as "Qwen3.8-Max" for `qmodel_38max`): what the UI
+    /// shows in place of the formatted id.
+    #[serde(default)]
+    pub name: Option<String>,
 }
 
 /// One model a provider offers, described as it would be once added.
@@ -857,6 +862,10 @@ pub struct ProviderModelSummary {
     pub pricing: Option<ModelPricing>,
     /// The thinking controls the model accepts.
     pub thinking: ModelThinkingSpec,
+    /// The name the provider's own list gave the model (`listed.name`), when it gave one:
+    /// what the UI shows in place of the formatted `modelId`.
+    #[serde(default)]
+    pub listedName: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]

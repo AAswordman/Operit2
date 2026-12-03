@@ -3418,8 +3418,8 @@ class _OnboardingAvailableModelPickerState
                                     core_proxy
                                         .AvailableProviderModelSource
                                         .catalog
-                            ? '${formatModelDisplayName(model.modelId)} (${l10n.settingsModelAvailableSourceHistory})'
-                            : formatModelDisplayName(model.modelId),
+                            ? '${modelDisplayName(model.modelId, listedName: model.listed?.name)} (${l10n.settingsModelAvailableSourceHistory})'
+                            : modelDisplayName(model.modelId, listedName: model.listed?.name),
                       ),
                     ),
                   )

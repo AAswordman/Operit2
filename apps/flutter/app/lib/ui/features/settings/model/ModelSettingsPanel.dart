@@ -2671,7 +2671,7 @@ class _AvailableModelItemCard extends StatelessWidget {
                     mainAxisSize: MainAxisSize.min,
                     children: <Widget>[
                       Text(
-                        model.modelId,
+                        modelDisplayName(model.modelId, listedName: model.listed?.name),
                         style: textTheme.bodyMedium?.copyWith(
                           fontWeight: FontWeight.w600,
                           color: selected
@@ -3062,7 +3062,7 @@ class _ProviderCard extends StatelessWidget {
                           child: Text(
                             displayedModel == null
                                 ? l10n.settingsModelNoModels
-                                : formatModelDisplayName(displayedModel.id),
+                                : modelDisplayName(displayedModel.id, listedName: displayedModel.listed?.name),
                             maxLines: 1,
                             overflow: TextOverflow.ellipsis,
                             style: Theme.of(context).textTheme.bodySmall!
@@ -4968,7 +4968,7 @@ class _ProviderModelTile extends StatelessWidget {
                           child: Tooltip(
                             message: model.id,
                             child: Text(
-                              formatModelDisplayName(model.id),
+                              modelDisplayName(model.id, listedName: model.listed?.name),
                               maxLines: 1,
                               overflow: TextOverflow.ellipsis,
                               style: theme.textTheme.bodyMedium?.copyWith(
@@ -7869,7 +7869,7 @@ class _FunctionMappingRow extends StatelessWidget {
         : _functionMappingWarning(l10n, functionType, summary!);
     final bindingText = l10n.settingsModelFunctionMappingsCurrent(
       summary?.providerName ?? displayBinding.providerId,
-      formatModelDisplayName(displayBinding.modelId),
+      modelDisplayName(displayBinding.modelId, listedName: summary?.listedName),
     );
     final description = _functionTypeDescription(l10n, functionType);
 
@@ -8115,7 +8115,7 @@ class _FunctionModelSelectorDialogState
     final groups = <String, _ProviderModelGroupEntry>{};
     for (final summary in widget.summaries) {
       if (query.isNotEmpty &&
-          !'${summary.modelId} ${formatModelDisplayName(summary.modelId)} ${summary.providerName} ${summary.providerTypeId}'
+          !'${summary.modelId} ${formatModelDisplayName(summary.modelId)} ${summary.listedName ?? ''} ${summary.providerName} ${summary.providerTypeId}'
               .toLowerCase()
               .contains(query)) {
         continue;
@@ -8386,7 +8386,7 @@ class _FunctionModelOptionTile extends StatelessWidget {
                       Tooltip(
                         message: summary.modelId,
                         child: Text(
-                          formatModelDisplayName(summary.modelId),
+                          modelDisplayName(summary.modelId, listedName: summary.listedName),
                           maxLines: 1,
                           overflow: TextOverflow.ellipsis,
                         ),

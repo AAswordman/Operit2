@@ -299,6 +299,7 @@ void main() {
         currency: core.PricingCurrency.usd,
       );
       const model = core.ProviderModelSummary(
+        listedName: null,
         providerId: 'profile-id',
         providerName: 'My OpenAI',
         providerTypeId: 'OPENAI',

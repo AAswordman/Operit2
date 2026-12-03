@@ -230,6 +230,7 @@ class _ClaudeSettingsBridge extends OperitRuntimeBridge {
       case 'getAllModelSummaries':
         result = [
           core.ProviderModelSummary(
+            listedName: null,
             providerId: binding.providerId,
             providerName: provider.name,
             providerTypeId: provider.providerTypeId,
