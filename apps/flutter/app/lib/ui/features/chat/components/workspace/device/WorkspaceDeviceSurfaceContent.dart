@@ -739,11 +739,17 @@ class _DeviceSurfaceViewerState extends State<_DeviceSurfaceViewer>
               children: [
                 Text('帧率上限 ${controller.maxFps} FPS'),
                 Slider(
-                  value: controller.maxFps.toDouble(),
+                  value: controller.maxFps
+                      .clamp(1, controller.frameRateLimit)
+                      .toDouble(),
                   min: 1,
-                  max: 120,
-                  divisions: 119,
-                  onChanged: (v) => update(() => controller.maxFps = v.round()),
+                  max: controller.frameRateLimit.toDouble(),
+                  divisions: controller.frameRateLimit > 1
+                      ? controller.frameRateLimit - 1
+                      : null,
+                  onChanged: controller.frameRateLimit > 1
+                      ? (v) => update(() => controller.maxFps = v.round())
+                      : null,
                 ),
                 Text('最大宽度 ${controller.maxWidth}'),
                 Slider(

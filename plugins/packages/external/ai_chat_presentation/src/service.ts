@@ -59,16 +59,60 @@ function committed(receipt: Awaited<ReturnType<typeof Tools.Chat.sendMessage>>, 
   return receipt.outcome.userMessageTimestamp;
 }
 
-/** Copies pre-existing visible history once, then native execution owns the original transcript. */
+/** Checks the real records before using a stored route; never creates a replacement parent. */
+async function requireDisplay(chatId: string): Promise<void> {
+  if (!(await Tools.Chat.listAll()).chats.some(chat => chat.id === chatId))
+    throw new Error(`展示对话不存在：${chatId}。请在包含此对话的 Core 节点中重新选择；不会在其他节点创建同名父对话。`);
+}
+
+/** Stores both directions so a restored plugin can recover the actual persisted route. */
+async function persistRoute(rule: Rule): Promise<void> {
+  if (!rule.originalChatId) throw new Error("内部执行对话尚未建立");
+  await Tools.Chat.writeExtension({ kind: "chat", chatId: rule.originalChatId },
+    { version: 1, kind: "execution", displayChatId: rule.chatId });
+  await Tools.Chat.writeExtension({ kind: "chat", chatId: rule.chatId },
+    { version: 1, kind: "display", enabled: rule.enabled, originalChatId: rule.originalChatId });
+}
+
+/** Keeps a dedicated internal transcript; only explicit publish calls leave it. */
 async function prepareOriginal(rule: Rule): Promise<void> {
+  await requireDisplay(rule.chatId);
+  const chats = (await Tools.Chat.listAll()).chats;
+  if (rule.originalChatId && !chats.some(chat => chat.id === rule.originalChatId)) {
+    // Do not replay old task IDs or retain references into a deleted execution history.
+    rule.originalChatId = null; rule.importCursor = 0; rule.historyCopied = false; rule.links = [];
+    await persist();
+  }
   if (rule.originalChatId === null) {
-    const result = await Tools.Chat.createNew({ setAsCurrentChat: false, sourceChatId: rule.chatId, parentChatId: rule.chatId });
+    const { extension } = await Tools.Chat.readExtension({ kind: "chat", chatId: rule.chatId });
+    const candidate = extension?.kind === "display" && typeof extension.originalChatId === "string" ? extension.originalChatId : null;
+    if (candidate && candidate !== rule.chatId && chats.some(chat => chat.id === candidate)) {
+      const marker = (await Tools.Chat.readExtension({ kind: "chat", chatId: candidate })).extension;
+      if (marker?.kind === "execution" && marker.displayChatId === rule.chatId) {
+        rule.originalChatId = candidate;
+        // A recovered transcript is not overwritten or re-imported from display text.
+        rule.historyCopied = true;
+        await persist();
+      }
+    }
+  }
+  if (rule.originalChatId === null) {
+    let result: Awaited<ReturnType<typeof Tools.Chat.createNew>>;
+    try {
+      result = await Tools.Chat.createNew({ setAsCurrentChat: false, sourceChatId: rule.chatId, parentChatId: rule.chatId });
+    } catch (error) {
+      throw new Error(`内部对话创建失败；展示/父对话 ID=${rule.chatId}；${errorText(error)}。请确认当前执行 Core 与展示对话所属节点一致。`);
+    }
+    if (!result.chatId || result.chatId === rule.chatId) throw new Error("宿主未创建独立的内部执行对话，请更新宿主后重试");
     rule.originalChatId = result.chatId;
     await persist();
+    // Persist the route before cosmetic updates; a title failure must not create an orphan on retry.
+    await persistRoute(rule);
     await Tools.Chat.updateTitle(result.chatId, "原始对话");
   }
   const originalChatId = rule.originalChatId;
-  if (!(await Tools.Chat.listAll()).chats.some(chat => chat.id === originalChatId)) throw new Error("原始子对话已被删除，请移除此配置后重新添加");
+  const marker = (await Tools.Chat.readExtension({ kind: "chat", chatId: originalChatId })).extension;
+  if (marker?.kind === "execution" && marker.displayChatId !== rule.chatId) throw new Error("内部执行对话已关联其他展示对话，请使用重新连接操作");
   while (!rule.historyCopied) {
     const page = await Tools.Chat.getMessagesRange(rule.chatId, { order: "asc", start: rule.importCursor, end: rule.importCursor + 99 });
     for (const message of page.messages) {
@@ -117,6 +161,7 @@ export function saveRule(input: Rule): Promise<Snapshot> {
     if (input.enabled) await prepareOriginal(rule);
     rule.enabled = input.enabled;
     await persist();
+    if (rule.originalChatId) await persistRoute(rule);
     return { state: clone(current), chats: [] };
   });
 }
@@ -138,9 +183,30 @@ export async function removeRule(chatId: string): Promise<void> {
 }
 export async function openOriginal(chatId: string): Promise<void> {
   await open();
+  await requireDisplay(chatId);
   const original = binding(chatId)?.originalChatId;
   if (!original) throw new Error("启用后会自动创建原始子对话");
+  if (!(await Tools.Chat.listAll()).chats.some(chat => chat.id === original)) throw new Error("内部对话已不存在，请重新保存启用配置以恢复连接");
   await Tools.Chat.switchTo(original);
+}
+
+/** Explicitly reconnects without deleting the old internal record or silently replaying model work. */
+export async function reconnectChat(chatId: string): Promise<Snapshot> {
+  return serial(async () => {
+    await open(); await requireDisplay(chatId);
+    const rule = binding(chatId);
+    if (!rule) throw new Error("该对话尚未配置");
+    if (workers.has(chatId) || (await Tools.Chat.agentStatus(chatId)).isProcessing) throw new Error("请先停止回复并等待其结束，再重新连接");
+    rule.enabled = false;
+    rule.originalChatId = null; rule.importCursor = 0; rule.historyCopied = false; rule.links = [];
+    await persist();
+    // Clear only this plugin's old route; existing conversations and their history remain untouched.
+    await Tools.Chat.writeExtension({ kind: "chat", chatId }, { enabled: false });
+    await prepareOriginal(rule);
+    rule.enabled = true;
+    await persist(); await persistRoute(rule);
+    return { state: clone(state!), chats: [] };
+  });
 }
 function active(session: Session): Rule {
   if (storageFailure) throw storageFailure;
@@ -161,6 +227,9 @@ async function execute(task: Task): Promise<void> {
       task.status = "running"; await persist();
     });
     const rule = binding(task.chatId)!;
+    await requireDisplay(task.chatId);
+    if (!(await Tools.Chat.listAll()).chats.some(chat => chat.id === task.originalChatId))
+      throw new Error(`内部执行对话不存在：${task.originalChatId}；请重新保存启用配置或使用重新连接`);
     const originalReply = task.input.replyToMessageTimestamp === null ? null : rule.links.find(item => item.display === task.input.replyToMessageTimestamp)?.original;
     if (task.input.replyToMessageTimestamp !== null && originalReply === undefined) throw new Error("引用的消息未关联原始记录，请取消引用后重试");
     const receipt = await Tools.Chat.sendMessage({ kind: "submit", chatId: task.chatId, runtime: task.runtime,
@@ -244,10 +313,11 @@ export async function composePrompt(event: ToolPkg.SystemPromptComposeHookEvent)
 }
 
 /** Publishes an idempotent batch in the AI's chosen order through the existing prepared-message API. */
-export async function publish(request: PublishRequest): Promise<{ displayed: number }> {
+export async function publish(request: PublishRequest & { callerChatId: string }): Promise<{ displayed: number }> {
   if (!request || typeof request.sessionId !== "string" || typeof request.messageId !== "string" || !request.messageId.trim() || request.messageId.length > 120) throw new Error("展示请求缺少有效会话或消息标识");
   const segments = validateSegments(request.segments), session = sessions.get(request.sessionId);
   if (!session) throw new Error("展示会话不存在或已经结束");
+  if (request.callerChatId !== session.task.originalChatId) throw new Error("展示工具必须从本次内部执行对话调用");
   active(session);
   const fingerprint = JSON.stringify(segments);
   let batch = session.batches.get(request.messageId);

@@ -276,6 +276,9 @@ function remoteTarget(identity) {
 /** Posts physical input to the same top-left coordinate space as ScreenCaptureKit and AX. */
 function remoteSurface(request) {
     var params = request.parameters;
+    if ((params.check_permissions || params.inputs.some(function (event) { return event.type !== 'release'; })) && !$.AXIsProcessTrusted()) {
+        throw Error('Grant Accessibility permission to Operit in System Settings → Privacy & Security → Accessibility, then retry taking control');
+    }
     var isDisplay = typeof params.target_window_id === 'string' && params.target_window_id.indexOf('display:') === 0;
     var entry = isDisplay ? null : remoteTarget(params.target_window_id);
     var frame = selectedDisplayFrame(isDisplay ? params.target_window_id : null);

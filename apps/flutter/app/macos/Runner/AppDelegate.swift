@@ -2,7 +2,6 @@ import Cocoa
 import FlutterMacOS
 import UserNotifications
 
-@main
 class AppDelegate: FlutterAppDelegate, UNUserNotificationCenterDelegate {
   /// Installs the macOS notification delegate before Flutter creates its first window.
   override func applicationDidFinishLaunching(_ notification: Notification) {
@@ -53,7 +52,7 @@ class AppDelegate: FlutterAppDelegate, UNUserNotificationCenterDelegate {
     completionHandler()
   }
 
-  /// Keeps the process-level Core alive after the final window closes.
+  /// Keeps the frontend connected to the shared gateway after the final window closes.
   override func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool {
     return false
   }

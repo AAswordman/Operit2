@@ -84,6 +84,15 @@ stays visible at its original position and remains interactive. Screen Recording
 authorized for the native host. The preview helper is built with the host rather
 than compiled on the user's device.
 
+macOS Settings → Tools → Host authorization exposes Screen Recording,
+Accessibility / Remote Control and Application UI Automation separately.
+The latter authorizes System Events for AI accessibility tools. Remote desktop
+input uses a native Quartz worker and needs only Accessibility in addition to
+the viewing grant. System control requires the unrestricted desktop build;
+the sandbox build marks those control requirements unavailable. Permission
+requests happen only through the explicit authorization action, and returning
+from System Settings refreshes their current state.
+
 Linux ships `operit-linux-ui/bin/operit-linux-ui-provider` and its private native
 libraries and GStreamer plugins in both Flutter and CLI distributions. It does
 not run Python, PyGObject, Pycairo or pyatspi on the user's machine. The native

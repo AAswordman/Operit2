@@ -5,6 +5,10 @@ mod ui_automation;
 #[cfg(target_os = "macos")]
 mod window_preview;
 
+#[cfg(all(test, target_os = "macos"))]
+#[path = "../tests/surface_control.rs"]
+mod surface_control_tests;
+
 #[cfg(target_os = "macos")]
 pub use operit_host_apple_native::AppleServiceDiscoveryHost as MacosServiceDiscoveryHost;
 
@@ -71,6 +75,9 @@ pub fn createRuntimeHostManager(
     .withUiAutomationHost(Arc::new(ui_automation::ScriptUiAutomationHost::new(
         "/usr/bin/osascript", &["-l", "JavaScript", "-e", include_str!("ui_automation.js")],
     ).with_surface_capture({
+        let directory = preview_directory.clone();
+        Arc::new(move || window_preview::command(&directory))
+    }).with_surface_input({
         let directory = preview_directory.clone();
         Arc::new(move || window_preview::command(&directory))
     }).with_surface_video({

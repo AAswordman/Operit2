@@ -359,7 +359,7 @@ mod platform {
                     libc::sem_open(
                         ready.as_ptr(),
                         libc::O_CREAT | libc::O_EXCL,
-                        0o600 as libc::mode_t,
+                        0o600 as libc::c_uint,
                         0u32,
                     )
                 } else {

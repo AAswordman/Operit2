@@ -2523,7 +2523,10 @@ impl OperitTui {
                 self.focus = FocusArea::Input;
                 return Ok(());
             }
-            (KeyCode::Char('?'), _) | (KeyCode::F(1), _) => {
+            // `?` must stay a literal character: the help panel lives on
+            // F1 and the /help (alias /?) commands, so a typed question
+            // mark reaches the input like any other text.
+            (KeyCode::F(1), _) => {
                 self.show_help = true;
                 return Ok(());
             }
@@ -3059,7 +3062,7 @@ impl OperitTui {
         // Builtin dispatch is case-insensitive to match the completion popup;
         // plugin commands still receive the original spelling.
         match command.to_ascii_lowercase().as_str() {
-            "help" => {
+            "help" | "?" => {
                 self.show_help = true;
             }
             "diff" => {
@@ -6154,6 +6157,14 @@ impl OperitTui {
     ) -> Result<(), String> {
         let markdown: MarkdownStreamEvent =
             operit_link::fromCoreValue(event.value).map_err(|error| error.to_string())?;
+        // The projector emits every chunk twice inside semantic blocks: once
+        // as the root raw chunk and once flattened from the block's child
+        // projector. The TUI rebuilds raw text from root events only, exactly
+        // like the plain-content path, so child events must not re-enter the
+        // state or every thinking chunk would be appended twice.
+        if !is_root_markdown_stream_event(&markdown) {
+            return Ok(());
+        }
         let eventKind = event.kind.clone();
         let streamId = info.streamId.clone();
         let messageTimestamp = info.messageTimestamp;
@@ -8015,6 +8026,15 @@ fn tui_sync_trace_enabled() -> bool {
     *ENABLED.get_or_init(|| std::env::var("OPERIT_TUI_SYNC_TRACE").as_deref() == Ok("1"))
 }
 
+/// Returns whether one Markdown stream event belongs to the root raw text
+/// stream the TUI reconstructs. Child-projector events (parentBlockId set)
+/// replay block-scoped content — text inside a `<think>` block arrives both
+/// as the root raw chunk and flattened from the block's child projector, so
+/// consuming both would append every thinking chunk twice.
+fn is_root_markdown_stream_event(event: &MarkdownStreamEvent) -> bool {
+    event.parentBlockId.is_none()
+}
+
 /// The approval levels the picker offers, mirroring the Flutter tool
 /// settings panel ordering (read-only, workspace write, full).
 const APPROVAL_SETTINGS_MODES: [AiPermissionMode; 3] = [
@@ -8492,6 +8512,61 @@ mod tests {
     };
     use operit_node_runtime::SpaceDoctor::JoinHealth;
     use std::collections::BTreeSet;
+
+    /// Builds one Markdown stream event with the given root/child placement.
+    fn stream_event(eventType: &str, parentBlockId: Option<u64>, value: Option<&str>) -> MarkdownStreamEvent {
+        MarkdownStreamEvent {
+            chatId: "chat".to_string(),
+            eventType: eventType.to_string(),
+            value: value.map(str::to_string),
+            id: None,
+            blockId: None,
+            inlineId: None,
+            parentBlockId,
+            nodeType: None,
+            headerLevel: None,
+            xml: None,
+        }
+    }
+
+    /// Thinking blocks emit their body twice on the wire — once as the root
+    /// raw chunk and once flattened from the block's child projector. The
+    /// TUI must consume only the root stream or the thinking chain shows
+    /// every chunk doubled.
+    #[test]
+    fn thinking_child_events_do_not_double_stream_content() {
+        assert!(is_root_markdown_stream_event(&stream_event("chunk", None, Some("思0"))));
+        assert!(!is_root_markdown_stream_event(&stream_event("chunk", Some(1), Some("思0"))));
+
+        let mut state = TuiMessageContentStreamState::new();
+        let mut apply = |state: &mut TuiMessageContentStreamState,
+                         event: &MarkdownStreamEvent| {
+            if !is_root_markdown_stream_event(event) {
+                return;
+            }
+            if event.eventType == "chunk" {
+                let _ = state.pushChunk(event.value.as_deref().unwrap_or_default());
+            }
+        };
+        apply(&mut state, &stream_event("chunk", None, Some("<think>")));
+        for index in 0..5 {
+            let body = format!("思{index}");
+            // The wire carries both shapes for every thinking chunk.
+            apply(&mut state, &stream_event("chunk", None, Some(&body)));
+            apply(&mut state, &stream_event("chunk", Some(1), Some(&body)));
+        }
+        apply(&mut state, &stream_event("chunk", None, Some("</think>")));
+        apply(&mut state, &stream_event("completed", None, None));
+
+        let thinking: String = state
+            .partStream
+            .parts()
+            .iter()
+            .filter(|part| part.kind == MessagePartKind::Thinking)
+            .map(|part| part.content.clone())
+            .collect();
+        assert_eq!(thinking, "思0思1思2思3思4");
+    }
 
     /// The OSC 52 payload is standard padded base64 of the UTF-8 bytes, so
     /// any terminal decodes exactly what the TUI copied.

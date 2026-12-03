@@ -46,8 +46,24 @@ class DeviceSurfaceController extends ChangeNotifier {
   int _cursorGeneration = 0;
   RuntimeDeviceSurfaceCapabilities? capabilities;
   int sourceWidth = 0, sourceHeight = 0;
-  int maxWidth = 1600, maxFps = 30, bandwidthKbps = 4000;
-  int _effectiveFps = 30, _effectiveBitrateKbps = 4000;
+  int maxWidth = 1600, maxFps = 60, bandwidthKbps = 4000;
+  int _effectiveFps = 60, _effectiveBitrateKbps = 4000;
+  int _thermalStatus = 0;
+
+  /// Bounds requested FPS by the owning device's capture contract.
+  int get frameRateLimit => (capabilities?.maxFps ?? 120).clamp(1, 120);
+
+  /// Preserves device and thermal limits when settings change during playback.
+  int get _frameRateBudget => maxFps
+      .clamp(1, frameRateLimit)
+      .clamp(
+        1,
+        _thermalStatus >= 4
+            ? 8
+            : _thermalStatus >= 3
+            ? 15
+            : frameRateLimit,
+      );
   String? error;
   String? controlError;
   bool _interactive = true,
@@ -192,12 +208,13 @@ class DeviceSurfaceController extends ChangeNotifier {
 
   /// Reopens the negotiated resolution while applying rate changes to the running encoder.
   void applyVideoSettings({required int previousWidth}) {
+    maxFps = maxFps.clamp(1, frameRateLimit);
     if (maxWidth != previousWidth) {
       ++_generation;
       _cancelVideo();
       if (!_paused) unawaited(_capture());
     }
-    _effectiveFps = maxFps;
+    _effectiveFps = _frameRateBudget;
     _effectiveBitrateKbps = bandwidthKbps;
     _sendVideoFeedback?.call();
     notifyListeners();
@@ -243,7 +260,9 @@ class DeviceSurfaceController extends ChangeNotifier {
         targetNodeId: nodeId,
       );
       if (!active()) return;
-      _effectiveFps = maxFps;
+      maxFps = maxFps.clamp(1, frameRateLimit);
+      _thermalStatus = 0;
+      _effectiveFps = _frameRateBudget;
       _effectiveBitrateKbps = bandwidthKbps;
       video = StreamIterator(
         _service.watchDeviceVideo(
@@ -390,14 +409,8 @@ class DeviceSurfaceController extends ChangeNotifier {
                 notifyListeners();
               }
             }
-            _effectiveFps = maxFps.clamp(
-              1,
-              event.thermalStatus >= 4
-                  ? 8
-                  : event.thermalStatus >= 3
-                  ? 15
-                  : maxFps,
-            );
+            _thermalStatus = event.thermalStatus;
+            _effectiveFps = _frameRateBudget;
             _sendVideoFeedback?.call();
           case 'cursor':
             await _updateCursor(event.cursor!);
