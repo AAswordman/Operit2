@@ -1660,6 +1660,12 @@ impl ChatHistoryDelegate {
 
     /// Clears a committed deletion and opens the latest remaining history when the active chat was deleted.
     pub(crate) fn clearDeletedChatState(&mut self, chatId: String) -> Result<(), String> {
+        crate::services::ChatModelBindingService::ChatModelBindingService::removeLocalSelection(
+            &crate::data::preferences::ModelConfigManager::ModelConfigManager::withStorage(
+                self.chatHistoryManager.storageHost(),
+            ),
+            &chatId,
+        )?;
         let wasCurrentChat = self.currentChatIdFlow.value().as_ref() == Some(&chatId);
         if self.chatHistoryManager.currentChatIdFlow()
             .map_err(|error| error.to_string())?

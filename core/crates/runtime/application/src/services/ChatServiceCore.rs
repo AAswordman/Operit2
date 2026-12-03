@@ -1336,7 +1336,7 @@ impl ChatServiceCore {
             .map_err(|error| error.to_string())
     }
 
-    /// Persists a model for this exact conversation; selecting the global pair resumes global updates.
+    /// Persists this conversation's model; an explicit device model never clears a shared selection.
     #[operit_route_macros::operit_core_route(binding = chatId)]
     pub fn setChatModelBinding(
         &self,
@@ -1344,15 +1344,22 @@ impl ChatServiceCore {
         binding: Option<FunctionModelBinding>,
     ) -> Result<(), String> {
         self.chatHistoryDelegate.requireChatExists(&chatId)?;
-        let global = self.functionalConfigManager()
-            .getModelBindingForFunction(FunctionType::CHAT)
-            .map_err(|error| error.to_string())?;
-        let binding = binding.filter(|binding| {
-            binding.providerId != global.providerId || binding.modelId != global.modelId
-        });
+        let models = self.modelConfigManager();
+        let binding = match binding {
+            Some(binding) => {
+                let global = self.functionalConfigManager()
+                    .getModelBindingForFunction(FunctionType::CHAT)
+                    .map_err(|error| error.to_string())?;
+                let samePair = binding.providerId == global.providerId && binding.modelId == global.modelId;
+                let provider = models.getProviderProfile(&binding.providerId).map_err(|error| error.to_string())?;
+                let deviceScoped = models.providerIsDeviceScoped(&provider).map_err(|error| error.to_string())?;
+                (!samePair || deviceScoped).then_some(binding)
+            }
+            None => None,
+        };
         ChatModelBindingService::write(
             &self.chatHistoryDelegate.chatHistoryManager,
-            &self.modelConfigManager(),
+            &models,
             &chatId,
             binding,
         )

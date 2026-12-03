@@ -26,6 +26,7 @@ use thiserror::Error;
 use crate::data::preferences::ApiPreferences::ApiPreferences;
 use crate::data::preferences::FunctionalConfigManager::FunctionalConfigManager;
 use crate::data::preferences::ModelSpecResolver::{ModelSpecResolver, ResolvedThinking};
+use super::ToolPkgProviderProfiles::Profiles as ToolPkgProfiles;
 use crate::plugins::toolpkg::ToolPkgAiProviderRegistry::{
     RegisteredToolPkgAiProvider, ToolPkgAiProviderRegistry,
 };
@@ -92,6 +93,8 @@ pub enum ModelConfigError {
     ProviderAccountPoolUnsupported(String),
     #[error("ToolPkg provider credential cleanup failed: {0}")]
     ToolPkgProviderAuth(String),
+    #[error("ToolPkg provider configuration: {0}")]
+    ToolPkgProfileStorage(String),
     #[error("model list fetch error: {0}")]
     ModelListFetch(String),
     #[error("model capability catalog error: {0}")]
@@ -193,7 +196,7 @@ impl ModelConfigManager {
     }
     /// Persists the default provider and model before a default function binding is used.
     pub(crate) fn ensureDefaultModelConfig(&self) -> Result<(), ModelConfigError> {
-        let preferences = self.modelConfigDataStore.data()?;
+        let preferences = self.providerPreferences(self.modelConfigDataStore.data()?)?;
         match self.readProviderFromPreferences(&preferences, Self::DEFAULT_PROVIDER_ID) {
             Ok(provider)
                 if provider
@@ -206,7 +209,7 @@ impl ModelConfigManager {
             Ok(_) | Err(ModelConfigError::ProviderNotFound(_)) => {}
             Err(error) => return Err(error),
         }
-        self.modelConfigDataStore.try_edit_result(|preferences| {
+        self.editConfiguration(|preferences| {
             let mut provider =
                 match self.readProviderFromPreferences(preferences, Self::DEFAULT_PROVIDER_ID) {
                     Ok(provider) => provider,
@@ -227,35 +230,55 @@ impl ModelConfigManager {
 
     /// Observes the ordered provider id list.
     pub fn providerListFlow(&self) -> Result<Flow<Vec<String>>, ModelConfigError> {
-        Ok(self
-            .modelConfigDataStore
-            .dataFlow()
-            .mapResult(|preferences| Self::readProviderList(&preferences)))
+        Ok(self.getProviderProfilesFlow()?.map(|profiles| {
+            profiles.into_iter().map(|profile| profile.id).collect()
+        }))
     }
 
     /// Reads the ordered provider id list.
     pub fn getProviderIds(&self) -> Result<Vec<String>, ModelConfigError> {
-        Ok(self.providerListFlow()?.first()?)
+        Ok(self
+            .getProviderProfiles()?
+            .into_iter()
+            .map(|provider| provider.id)
+            .collect())
     }
 
     /// Observes all provider profiles in persisted order.
     pub fn getProviderProfilesFlow(&self) -> Result<Flow<Vec<ProviderProfile>>, ModelConfigError> {
         let manager = self.clone();
-        Ok(self.modelConfigDataStore.dataFlow().mapResult(move |_| {
+        Ok(self.modelConfigDataStore.dataFlow().refreshOnState(
+            operit_store::ExtensionStore::catalogRevisionFlow(),
+        ).mapResult(move |preferences| {
             manager
-                .getProviderProfiles()
+                .readProviderProfiles(preferences)
                 .map_err(|error| PreferencesDataStoreError::Message(error.to_string()))
         }))
     }
 
     /// Reads all provider profiles in persisted order.
     pub fn getProviderProfiles(&self) -> Result<Vec<ProviderProfile>, ModelConfigError> {
-        let providerIds = self.getProviderIds()?;
-        let mut providers = Vec::new();
-        for providerId in &providerIds {
-            providers.push(self.getProviderProfile(providerId)?);
+        self.readProviderProfiles(self.modelConfigDataStore.data()?)
+    }
+
+    fn readProviderProfiles(&self, shared: Preferences) -> Result<Vec<ProviderProfile>, ModelConfigError> {
+        let preferences = self.providerPreferences(shared)?;
+        Self::readProviderList(&preferences)?
+            .into_iter()
+            .map(|id| self.hydrateLocalProviderModels(self.readProviderFromPreferences(&preferences, &id)?))
+            .collect()
+    }
+
+    /// Reports the device-only ownership of a saved model provider, independently of enablement.
+    pub(crate) fn providerIsDeviceScoped(&self, provider: &ProviderProfile) -> Result<bool, ModelConfigError> {
+        if !ApiProviderType::isToolPkgProviderTypeId(&provider.providerTypeId) {
+            return Ok(false);
         }
-        Ok(providers)
+        let profiles = self.toolPkgProfiles()?;
+        let owner = profiles.owner(&provider.providerTypeId).ok_or_else(|| {
+            ModelConfigError::DynamicProviderUnavailable(provider.providerTypeId.clone())
+        })?;
+        Ok(owner.scope == "device")
     }
 
     /// Reads one provider profile by id.
@@ -273,7 +296,7 @@ impl ModelConfigManager {
         providerId: &str,
         modelId: &str,
     ) -> Result<Option<ModelCapabilities>, ModelConfigError> {
-        let preferences = self.modelConfigDataStore.data()?;
+        let preferences = self.providerPreferences(self.modelConfigDataStore.data()?)?;
         let Some(value) = preferences.get(&self.providerKey(providerId)) else {
             return Ok(None);
         };
@@ -307,6 +330,7 @@ impl ModelConfigManager {
                     context: resolved.context,
                     pricing: resolved.pricing,
                     thinking: resolved.thinking.spec,
+                    listedName: model.listed.as_ref().and_then(|listed| listed.name.clone()),
                 });
             }
         }
@@ -390,7 +414,7 @@ impl ModelConfigManager {
             crate::services::LocalGatewayService::createBinding(self.storage.clone(), &provider)
                 .map_err(ModelConfigError::LocalGateway)?;
         }
-        let persisted = self.modelConfigDataStore.try_edit_result(|preferences| {
+        let persisted = self.editConfiguration(|preferences| {
             Self::assertProviderNameUniqueInPreferences(preferences, &provider.name, None)?;
             Self::writeProvider(preferences, &provider)?;
             Ok::<(), ModelConfigError>(())
@@ -516,14 +540,12 @@ impl ModelConfigManager {
         &self,
         edit: impl FnOnce(&mut Preferences) -> Result<(T, Vec<String>), ModelConfigError>,
     ) -> Result<T, ModelConfigError> {
-        ToolPkgProviderAuthService::editProviderProfiles(&self.storage, || {
-            self.modelConfigDataStore.try_edit_result(edit)
-        })
+        ToolPkgProviderAuthService::editProviderProfiles(&self.storage, || self.editConfiguration(edit))
     }
 
     /// Reserves and persists one credential under the preference store's atomic edit lock.
     pub(crate) fn reserveProviderApiKey(&self, providerId: &str) -> Result<String, ModelConfigError> {
-        self.modelConfigDataStore.try_edit_result(|preferences| {
+        self.editConfiguration(|preferences| {
             let mut provider = self.readProviderFromPreferences(preferences, providerId)?;
             let key = self.keyPoolState.lock().expect("key health mutex poisoned")
                 .reserve(&mut provider, operit_host_api::TimeUtils::currentTimeMillis())
@@ -535,7 +557,7 @@ impl ModelConfigManager {
 
     /// Records exact-key feedback without moving affinity back after a late concurrent success.
     pub(crate) fn reportProviderApiKey(&self, providerId: &str, key: &str, startedAt: i64, outcome: ApiKeyOutcome) -> Result<(), ModelConfigError> {
-        self.modelConfigDataStore.try_edit_result(|preferences| {
+        self.editConfiguration(|preferences| {
             let mut provider = self.readProviderFromPreferences(preferences, providerId)?;
             self.keyPoolState.lock().expect("key health mutex poisoned").report(
                 &mut provider, key, startedAt, outcome, operit_host_api::TimeUtils::currentTimeMillis(),
@@ -1243,7 +1265,7 @@ impl ModelConfigManager {
         // Resolve catalog readiness before entering the preferences transaction.
         let provider = self.getProviderProfile(providerId)?;
         let resolver = ModelSpecResolver::new(&provider)?;
-        self.modelConfigDataStore.try_edit_result(|preferences| {
+        self.editConfiguration(|preferences| {
             let provider = self.readProviderFromPreferences(preferences, providerId)?;
             let mut provider = self.hydrateLocalProviderModels(provider)?;
             let index = provider
@@ -1500,8 +1522,11 @@ impl ModelConfigManager {
                         "模型配置备份中的配置「{providerName}」动态类型必须使用 OTHER 兼容编码"
                     ));
                 }
-                // A backup can restore a dormant profile. Canonicalize registrations that
-                // exist here, and let execution validate availability and auth as usual.
+                // An imported profile still belongs to a concrete installation on this node.
+                let profiles = self.toolPkgProfiles().map_err(|error| error.to_string())?;
+                if profiles.owner(&provider.providerTypeId).is_none() {
+                    return Err(format!("模型配置「{providerName}」需要先安装供应商插件：{}", provider.providerTypeId));
+                }
                 if let Some(entry) = ToolPkgAiProviderRegistry::entry(&self.storage, &provider.providerTypeId) {
                     provider.providerTypeId = entry.providerTypeId;
                 }
@@ -1565,6 +1590,9 @@ impl ModelConfigManager {
                     }
                     updatedCount += 1;
                 } else {
+                    if ApiProviderType::isToolPkgProviderTypeId(&provider.providerTypeId) {
+                        staleAuthProviderIds.push(provider.id.clone());
+                    }
                     newCount += 1;
                 }
                 Self::writeProvider(preferences, &provider)?;
@@ -1590,8 +1618,7 @@ impl ModelConfigManager {
         provider: &ProviderProfile,
         model: &ModelProfile,
     ) -> Result<ResolvedModelConfig, ModelConfigError> {
-        // Dynamic profiles may remain saved after uninstall. Execution still requires a
-        // live registration and a valid auth selection.
+        // A saved installation can be disabled; only an active declaration is executable.
         self.validateDynamicProfile(provider)?;
         let resolved = ModelSpecResolver::new(provider)?.resolve(model);
         let pricing = resolved.pricing;
@@ -1711,6 +1738,185 @@ impl ModelConfigManager {
         model.capabilitiesOverride = ModelCapabilityOverrides::default();
         model.requestOverride.supportsStructuredTools = None;
         model.thinkingOverride = None;
+    }
+
+    fn toolPkgProfiles(&self) -> Result<ToolPkgProfiles, ModelConfigError> {
+        ToolPkgProfiles::open(self.storage.clone()).map_err(ModelConfigError::ToolPkgProfileStorage)
+    }
+
+    /// Rehomes locally authored legacy profiles and seals the obsolete shared projection.
+    pub(crate) fn migrateLegacyToolPkgProfiles(&self) -> Result<(), ModelConfigError> {
+        let path = operit_util::RuntimeStorageLayout::MODEL_CONFIGS_PREFERENCES_PATH;
+        if !self.storage.exists(path).map_err(PreferencesDataStoreError::from)? {
+            return Ok(());
+        }
+        let shared = self.modelConfigDataStore.data()?;
+        let journal = operit_store::SyncOperationStore::SyncOperationStore::new(
+            self.storage.clone(), operit_util::RuntimeStorageLayout::RUNTIME_SYNC_DIR_PATH,
+        );
+        let history = journal.preferenceHistoryForOwner(path)
+            .map_err(|error| ModelConfigError::ToolPkgProfileStorage(error.to_string()))?;
+        if legacyToolPkgProviderKeys(&shared).is_empty()
+            && !history.iter().any(Self::isLegacyToolPkgProfileOperation)
+        {
+            return Ok(());
+        }
+        let current = self.modelConfigDataStore.syncSnapshot()?;
+        let origin = format!("{}:preferences", current.node);
+        let profiles = self.toolPkgProfiles()?;
+        let existing: HashSet<_> = profiles.read().map_err(ModelConfigError::ToolPkgProfileStorage)?
+            .into_iter().map(|profile| profile.id).collect();
+        let mut retired = Vec::new();
+        for (key, value) in &current.data.values {
+            if !key.starts_with("provider_") || !isToolPkgProfileValue(value) {
+                continue;
+            }
+            let profile: ProviderProfile = serde_json::from_value(value.clone())?;
+            let versionKey = serde_json::to_string(&(key, Vec::<operit_store::Transaction::Path>::new()))?;
+            let locallyAuthored = current.data.versions.get(&versionKey)
+                .is_some_and(|revision| revision.originDeviceId == origin);
+            let legacyOwner = profiles.owner(&profile.providerTypeId)
+                .is_some_and(|owner| owner.settings.get("profileOwnerId").is_none());
+            if locallyAuthored && legacyOwner && !existing.contains(&profile.id) {
+                profiles.write(&profile).map_err(ModelConfigError::ToolPkgProfileStorage)?;
+            }
+            retired.push(key);
+        }
+        if !retired.is_empty() {
+            self.modelConfigDataStore.try_edit_result(|preferences| {
+                for key in &retired {
+                    let preferenceKey = stringPreferencesKey(key);
+                    if preferences.get(&preferenceKey) != current.data.values.get(key.as_str()) {
+                        return Err(ModelConfigError::ToolPkgProfileStorage(
+                            "Model configuration changed during legacy ToolPkg profile migration".into(),
+                        ));
+                    }
+                    preferences.remove(&preferenceKey);
+                }
+                Ok(())
+            })?;
+            operit_store::ExtensionStore::notifyCatalogChanged();
+        }
+        if !retired.is_empty() || history.iter().any(|operation| {
+            current.covered.contains(&operation.opId) && Self::isLegacyToolPkgProfileOperation(operation)
+        }) {
+            let clean = self.modelConfigDataStore.syncSnapshot()?;
+            let token = clean.token().map_err(ModelConfigError::ToolPkgProfileStorage)?;
+            if clean.data.values.iter().any(|(key, value)| key.starts_with("provider_") && isToolPkgProfileValue(value))
+                || !self.modelConfigDataStore.repairSyncedSnapshot(&token, &clean)?
+            {
+                return Err(ModelConfigError::ToolPkgProfileStorage(
+                    "Model configuration changed during legacy ToolPkg profile migration".into(),
+                ));
+            }
+        }
+        Ok(())
+    }
+
+    /// Identifies retired provider records in single writes, transactions, and snapshots.
+    pub(crate) fn isLegacyToolPkgProfileOperation(operation: &operit_store::SyncOperationStore::SyncOperation) -> bool {
+        let payload = &operation.payload;
+        if operation.domain != "preferences"
+            || payload["storagePath"].as_str() != Some(operit_util::RuntimeStorageLayout::MODEL_CONFIGS_PREFERENCES_PATH)
+        {
+            return false;
+        }
+        let is_record = |key: &str, value: &serde_json::Value| {
+            key.starts_with("provider_") && (isToolPkgProfileValue(value)
+                || value.as_str().and_then(|text| serde_json::from_str(text).ok())
+                    .as_ref().is_some_and(isToolPkgProfileValue))
+        };
+        let is_entry = |entry: &serde_json::Value| {
+            entry["key"].as_str().is_some_and(|key| is_record(key, &entry["value"]))
+        };
+        is_entry(payload)
+            || payload["entries"].as_array().is_some_and(|entries| entries.iter().any(is_entry))
+            || payload.pointer("/initialization/data/values").and_then(serde_json::Value::as_object)
+                .is_some_and(|values| values.iter().any(|(key, value)| is_record(key, value)))
+    }
+
+    fn providerPreferences(&self, shared: Preferences) -> Result<Preferences, ModelConfigError> {
+        let profiles = self.toolPkgProfiles()?;
+        Self::projectProviders(shared, &profiles)
+    }
+
+    fn projectProviders(mut view: Preferences, profiles: &ToolPkgProfiles) -> Result<Preferences, ModelConfigError> {
+        for key in legacyToolPkgProviderKeys(&view) {
+            view.remove(&stringPreferencesKey(&key));
+        }
+        for profile in profiles.read().map_err(ModelConfigError::ToolPkgProfileStorage)? {
+            let key = stringPreferencesKey(&format!("provider_{}", profile.id));
+            if view.contains(&key) {
+                return Err(ModelConfigError::ToolPkgProfileStorage(format!(
+                    "Duplicate provider profile id: {}", profile.id,
+                )));
+            }
+            Self::writeProvider(&mut view, &profile)?;
+        }
+        Ok(view)
+    }
+
+    /// Reuses the model editor's atomic edit view without placing installation-owned data in its outbox.
+    fn editConfiguration<T>(
+        &self,
+        edit: impl FnOnce(&mut Preferences) -> Result<T, ModelConfigError>,
+    ) -> Result<T, ModelConfigError> {
+        let mut scopedChanged = false;
+        let result = self.modelConfigDataStore.try_edit_result(|shared| {
+            let profiles = self.toolPkgProfiles()?;
+            let before = Self::projectProviders(shared.clone(), &profiles)?;
+            let mut after = before.clone();
+            let result = edit(&mut after)?;
+            for (key, value) in after.iterEntries() {
+                let key = stringPreferencesKey(key);
+                let previous = before.get(&key);
+                if previous == Some(value) {
+                    continue;
+                }
+                let old = previous.filter(|value| isToolPkgProfileValue(value))
+                    .map(|value| serde_json::from_value::<ProviderProfile>(value.clone()))
+                    .transpose()?;
+                if isToolPkgProfileValue(value) {
+                    let profile: ProviderProfile = serde_json::from_value(value.clone())?;
+                    profiles.write(&profile).map_err(ModelConfigError::ToolPkgProfileStorage)?;
+                    if let Some(old) = old {
+                        if super::ToolPkgProviderProfiles::package_id(&old.providerTypeId)
+                            != super::ToolPkgProviderProfiles::package_id(&profile.providerTypeId)
+                        {
+                            profiles.delete(&old).map_err(ModelConfigError::ToolPkgProfileStorage)?;
+                        }
+                    }
+                    if shared.contains(&key) {
+                        shared.remove(&key);
+                    }
+                    scopedChanged = true;
+                } else {
+                    if let Some(old) = old {
+                        profiles.delete(&old).map_err(ModelConfigError::ToolPkgProfileStorage)?;
+                        scopedChanged = true;
+                    }
+                    shared.set(&key, value.clone());
+                }
+            }
+            for (key, value) in before.iterEntries() {
+                let key = stringPreferencesKey(key);
+                if after.contains(&key) {
+                    continue;
+                }
+                if isToolPkgProfileValue(value) {
+                    let profile: ProviderProfile = serde_json::from_value(value.clone())?;
+                    profiles.delete(&profile).map_err(ModelConfigError::ToolPkgProfileStorage)?;
+                    scopedChanged = true;
+                } else {
+                    shared.remove(&key);
+                }
+            }
+            Ok(result)
+        });
+        if scopedChanged {
+            operit_store::ExtensionStore::notifyCatalogChanged();
+        }
+        result
     }
 
     /// Derives provider membership from complete records and validates their identities.
@@ -2012,17 +2218,13 @@ impl ModelConfigManager {
         &self,
         providerId: &str,
     ) -> Result<ProviderProfile, ModelConfigError> {
-        let preferences = self.modelConfigDataStore.data()?;
-        let providerKey = self.providerKey(providerId);
-        let providerJson = preferences
-            .get(&providerKey)
-            .ok_or_else(|| ModelConfigError::ProviderNotFound(providerId.to_string()))?;
-        Ok(serde_json::from_value(providerJson.clone())?)
+        let preferences = self.providerPreferences(self.modelConfigDataStore.data()?)?;
+        self.readProviderFromPreferences(&preferences, providerId)
     }
 
-    /// Saves one provider profile to preferences.
+    /// Saves one provider profile to its owning store.
     fn saveProviderToDataStore(&self, provider: &ProviderProfile) -> Result<(), ModelConfigError> {
-        self.modelConfigDataStore.try_edit_result(|preferences| {
+        self.editConfiguration(|preferences| {
             Self::writeProvider(preferences, provider)?;
             Ok::<(), ModelConfigError>(())
         })
@@ -2047,7 +2249,7 @@ impl ModelConfigManager {
     where
         F: FnOnce(ProviderProfile) -> Result<ProviderProfile, ModelConfigError>,
     {
-        self.modelConfigDataStore.try_edit_result(|preferences| {
+        self.editConfiguration(|preferences| {
             let provider = self.readProviderFromPreferences(preferences, providerId)?;
             let provider = self.hydrateLocalProviderModels(provider)?;
             let updated = transform(provider)?;
@@ -2096,7 +2298,7 @@ impl ModelConfigManager {
         Ok(serde_json::from_value(providerJson.clone())?)
     }
 
-    /// Writes the complete provider as the synchronized preference value.
+    /// Writes a complete provider into the model editor's preference view.
     fn writeProvider(
         preferences: &mut Preferences,
         provider: &ProviderProfile,
@@ -2257,6 +2459,18 @@ impl ModelConfigManager {
     }
 }
 
+fn isToolPkgProfileValue(value: &serde_json::Value) -> bool {
+    value.get("providerTypeId").and_then(serde_json::Value::as_str)
+        .is_some_and(ApiProviderType::isToolPkgProviderTypeId)
+}
+
+fn legacyToolPkgProviderKeys(preferences: &Preferences) -> Vec<String> {
+    preferences.iterEntries()
+        .filter(|(key, value)| key.starts_with("provider_") && isToolPkgProfileValue(value))
+        .map(|(key, _)| key.to_owned())
+        .collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::{FunctionalConfigManager, ModelConfigError, ModelConfigManager};
@@ -2269,6 +2483,83 @@ mod tests {
     use std::path::{Component, Path, PathBuf};
     use std::sync::Arc;
     use std::time::{SystemTime, UNIX_EPOCH};
+
+    /// Plugin databases are absent from these fixtures, so uninstalling never opens SQLite.
+    fn sqliteHost() -> std::sync::Arc<dyn operit_host_api::RuntimeSqliteHost> {
+        use operit_host_native_storage::NativeRuntimeStorageHost;
+        let root = std::env::temp_dir().join(format!("operit-model-config-sqlite-{}", uuid::Uuid::new_v4()));
+        std::sync::Arc::new(NativeRuntimeStorageHost::new(root.clone(), root))
+    }
+
+    #[test]
+    fn legacy_toolpkg_profile_moves_only_on_the_authoring_node() {
+        use operit_host_native_storage::NativeRuntimeStorageHost;
+        use operit_model::ModelConfigData::{ModelProfile, ProviderProfile};
+        use operit_store::ExtensionStore::{recordPath, ExtensionStore};
+        use operit_store::SyncOperationStore::SyncOperationStore;
+        use operit_util::RuntimeStorageLayout::{MODEL_CONFIGS_PREFERENCES_PATH, RUNTIME_SYNC_DIR_PATH};
+
+        let root = unique_test_root("toolpkg-profile-ownership");
+        let author: Arc<dyn RuntimeStorageHost> = Arc::new(NativeRuntimeStorageHost::new(
+            root.join("author/runtime"), root.join("author/workspaces"),
+        ));
+        let peer: Arc<dyn RuntimeStorageHost> = Arc::new(NativeRuntimeStorageHost::new(
+            root.join("peer/runtime"), root.join("peer/workspaces"),
+        ));
+        let package = "com.example.provider";
+        let source = "provider.toolpkg";
+        for storage in [&author, &peer] {
+            let folder = ExtensionStore::root("package", "device").unwrap();
+            storage.writeBytes(&format!("{folder}/{source}"), b"archive").unwrap();
+            let packages = ExtensionStore::new(Arc::clone(storage));
+            packages.registerDevice("package", package, source, serde_json::json!({
+                "members": [package], "builtin": false, "enabledNames": [], "disabledNames": [],
+                "subpackageStates": {}, "order": 0, "installationId": "0123456789abcdef0123456789abcdef",
+            })).unwrap();
+            let mut record = packages.record("package", package).unwrap();
+            record.settings.as_object_mut().unwrap().remove("profileOwnerId");
+            storage.writeBytes(&recordPath("package", package, "device").unwrap(), &serde_json::to_vec(&record).unwrap()).unwrap();
+        }
+        let author_models = ModelConfigManager::withStorage(author.clone());
+        let peer_models = ModelConfigManager::withStorage(peer.clone());
+        let mut provider = ProviderProfile::new(
+            "legacy".into(), "Legacy Provider".into(), ApiProviderType::OTHER, "https://example.test/v1".into(),
+        );
+        provider.providerTypeId = format!("toolpkg:{package}:example");
+        provider.models.push(ModelProfile::new("test-model".into()));
+        author_models.modelConfigDataStore.try_edit_result(|values| {
+            ModelConfigManager::writeProvider(values, &provider)
+        }).unwrap();
+        let author_journal = SyncOperationStore::new(author.clone(), RUNTIME_SYNC_DIR_PATH);
+        let history = author_journal.preferenceHistoryForOwner(MODEL_CONFIGS_PREFERENCES_PATH).unwrap();
+        assert!(history.iter().any(ModelConfigManager::isLegacyToolPkgProfileOperation));
+        operit_store::PreferenceMerge::applyOperations(
+            peer.clone(), &super::super::PreferenceSpaceMerge::schema(), &[], &history, |_, _| true,
+        ).unwrap();
+        assert!(matches!(peer_models.getProviderProfile("legacy"), Err(ModelConfigError::ProviderNotFound(_))));
+
+        author_models.migrateLegacyToolPkgProfiles().unwrap();
+        peer_models.migrateLegacyToolPkgProfiles().unwrap();
+        assert_eq!(author_models.getProviderProfile("legacy").unwrap(), provider);
+        assert!(matches!(peer_models.getProviderProfile("legacy"), Err(ModelConfigError::ProviderNotFound(_))));
+        let legacy = author_journal.preferenceHistoryForOwner(MODEL_CONFIGS_PREFERENCES_PATH).unwrap();
+        assert!(!legacy.iter().any(ModelConfigManager::isLegacyToolPkgProfileOperation));
+
+        // A fresh device receives only sealed history, so the retired copy never reaches it.
+        let newcomer: Arc<dyn RuntimeStorageHost> = Arc::new(NativeRuntimeStorageHost::new(
+            root.join("newcomer/runtime"), root.join("newcomer/workspaces"),
+        ));
+        operit_store::PreferenceMerge::applyOperations(
+            newcomer.clone(), &super::super::PreferenceSpaceMerge::schema(), &[], &legacy, |_, _| true,
+        ).unwrap();
+        let newcomer_models = ModelConfigManager::withStorage(newcomer.clone());
+        assert!(matches!(newcomer_models.getProviderProfile("legacy"), Err(ModelConfigError::ProviderNotFound(_))));
+
+        ExtensionStore::new(author.clone()).delete("package", package, sqliteHost()).unwrap();
+        assert!(matches!(author_models.getProviderProfile("legacy"), Err(ModelConfigError::ProviderNotFound(_))));
+        drop((author_models, peer_models, newcomer_models, author_journal, author, peer, newcomer));
+        let _ = fs::remove_dir_all(root);
+    }
 
     #[test]
     fn completed_connection_tests_survive_reopen_and_follow_model_lifecycle() {
@@ -3746,12 +4037,14 @@ mod tests {
                 context: Some(ModelContextSpec {
                     maxContextTokens: 128_000,
                 }),
+                name: Some("GPT Kept".to_string()),
                 ..ModelListedSpec::default()
             };
             let newListed = ModelListedSpec {
                 context: Some(ModelContextSpec {
                     maxContextTokens: 256_000,
                 }),
+                name: Some("GPT New".to_string()),
                 ..ModelListedSpec::default()
             };
             let customListed = ModelListedSpec {
@@ -3796,6 +4089,18 @@ mod tests {
 
             assert!(!updated.models[3].custom);
             assert_eq!(updated.models[3].listed, Some(newListed));
+
+            // the names the provider's list gave ride along to the summaries the UI lists
+            let named: Vec<(&str, Option<&str>)> = manager
+                .getAllModelSummaries()
+                .expect("summaries")
+                .iter()
+                .filter(|summary| summary.providerId == providerId)
+                .map(|summary| (summary.modelId.as_str(), summary.listedName.as_deref()))
+                .collect();
+            assert!(named.contains(&("gpt-kept", Some("GPT Kept"))), "{named:?}");
+            assert!(named.contains(&("gpt-new", Some("GPT New"))), "{named:?}");
+            assert!(named.contains(&("user-custom-1", None)), "{named:?}");
 
             let storedEntries: Vec<String> = manager
                 .connectionTestDataStore
