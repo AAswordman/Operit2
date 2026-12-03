@@ -2523,7 +2523,10 @@ impl OperitTui {
                 self.focus = FocusArea::Input;
                 return Ok(());
             }
-            (KeyCode::Char('?'), _) | (KeyCode::F(1), _) => {
+            // `?` must stay a literal character: the help panel lives on
+            // F1 and the /help (alias /?) commands, so a typed question
+            // mark reaches the input like any other text.
+            (KeyCode::F(1), _) => {
                 self.show_help = true;
                 return Ok(());
             }
@@ -3059,7 +3062,7 @@ impl OperitTui {
         // Builtin dispatch is case-insensitive to match the completion popup;
         // plugin commands still receive the original spelling.
         match command.to_ascii_lowercase().as_str() {
-            "help" => {
+            "help" | "?" => {
                 self.show_help = true;
             }
             "diff" => {
