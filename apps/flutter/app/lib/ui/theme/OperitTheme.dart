@@ -498,6 +498,7 @@ class _OperitMaterialApp extends StatelessWidget {
             child: OperitThemeBackground(
               themePreferenceSnapshot: themePreferenceSnapshot,
               child: DesktopWindowFrame(
+                snapshot: themePreferenceSnapshot,
                 zoom: zoom,
                 child: materialChild!,
               ),

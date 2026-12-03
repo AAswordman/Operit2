@@ -148,10 +148,6 @@ class _TabletLayoutState extends State<TabletLayout> {
         widget.selectedRouteId ==
         ScreenRouteRegistry.routeIdOf(ScreenRouteRegistry.aiChat);
     final contentInsets = DesktopContentPanel.contentInsets;
-    final snapshot = OperitTheme.of(context).themePreferenceSnapshot;
-    final insets = snapshot.useBackgroundImage
-        ? EdgeInsets.zero
-        : contentInsets;
     final content = RepaintBoundary(child: widget.content);
 
     return Row(
@@ -163,10 +159,11 @@ class _TabletLayoutState extends State<TabletLayout> {
           child: RepaintBoundary(
             child: _sidebarSurface(
               appearance: appearance,
+              primaryNavigation: true,
               child: Padding(
                 padding: EdgeInsets.only(
-                  top: insets.top,
-                  bottom: insets.bottom,
+                  top: contentInsets.top,
+                  bottom: contentInsets.bottom,
                 ),
                 child: ValueListenableBuilder<DrawerConversationState>(
                   valueListenable: widget.drawerConversationState,
@@ -190,7 +187,6 @@ class _TabletLayoutState extends State<TabletLayout> {
         ),
         Expanded(
           child: DesktopContentPanel(
-            edgeToEdge: snapshot.useBackgroundImage,
             child: LayoutBuilder(
               builder: (context, constraints) {
                 final maximumWidth = math.min(
@@ -345,11 +341,22 @@ class _TabletLayoutState extends State<TabletLayout> {
   Widget _sidebarSurface({
     required NavigationDrawerAppearance appearance,
     required Widget child,
-  }) => ThemeDesktopSidebarSurface(
-    color: appearance.containerColor,
-    snapshot: OperitTheme.of(context).themePreferenceSnapshot,
-    child: child,
-  );
+    bool primaryNavigation = false,
+  }) {
+    final snapshot = OperitTheme.of(context).themePreferenceSnapshot;
+    final privateBackground =
+        snapshot.sidebarBackgroundColor != null ||
+        snapshot.useSidebarBackgroundImage;
+    // The desktop surround already owns the primary rail's material.
+    if (usesDesktopWindowChrome && primaryNavigation && !privateBackground) {
+      return child;
+    }
+    return ThemeDesktopSidebarSurface(
+      color: appearance.containerColor,
+      snapshot: snapshot,
+      child: child,
+    );
+  }
 }
 
 /// Places a forgiving hit target over the divider without taking layout space.

@@ -102,6 +102,7 @@ void main() {
                       themePreferenceSnapshot: snapshot,
                       media: const ColoredBox(color: _globalColor),
                       child: DesktopWindowFrame(
+                        snapshot: snapshot,
                         child: TabletLayout(
                           bridge: NativeSidebarBridge(),
                           selectedRouteId: 'native.ai_chat',
@@ -147,7 +148,10 @@ void main() {
             ),
           );
           await tester.pumpAndSettle();
-          expect(find.byType(ThemeDesktopSidebarSurface), findsNWidgets(2));
+          expect(
+            find.byType(ThemeDesktopSidebarSurface),
+            findsNWidgets(privateBackground ? 2 : 1),
+          );
           final create = find.byKey(const ValueKey('workspace-create-chat'));
           expect(create, findsOneWidget);
           for (final action in [
@@ -223,10 +227,17 @@ void main() {
             _globalColor,
             reason: 'The desktop frame must not cover global background media',
           );
+          final surroundColor = Color.alphaBlend(
+            Theme.of(
+              tester.element(find.byType(TabletLayout)),
+            ).colorScheme.surfaceContainerLow.withValues(alpha: 0.28),
+            _globalColor,
+          );
           expect(
             pixel(32, 650),
-            privateBackground ? _sidebarColor : _globalColor,
-            reason: 'The navigation rail owns its sidebar color',
+            privateBackground ? _sidebarColor : surroundColor,
+            reason:
+                'The rail shares the surround unless its private background is configured',
           );
           expect(
             pixel(180, 650),
@@ -241,9 +252,9 @@ void main() {
           ]) {
             expect(
               pixel(point.dx.toInt(), point.dy.toInt()),
-              _globalColor,
+              surroundColor,
               reason:
-                  'Caption and outer edges must continue the shared background',
+                  'Caption, rail and outer edges share one surrounding material',
             );
           }
           final captureDir = Platform.environment['OPERIT_THEME_RENDER_DIR'];
