@@ -32,7 +32,7 @@ const model = sourceLoader(vm.createContext({}))(path.join(root, 'src/model.ts')
 const plain = value => JSON.parse(JSON.stringify(value));
 
 function host(seed) {
-  let now = 1800000000000, saved = seed, api, generate = async () => {}, lostDelivery = false, failStorage = false, cancelled = false, waifu = false, language = 'zh-CN';
+  let now = 1800000000000, saved = seed, api, generate = async () => {}, lostDelivery = false, failStorage = false, cancelled = false, waifu = false, language = 'zh-CN', callerChatId;
   const chats = [{ id: 'chat-1', title: '测试对话' }, { id: 'chat-2', title: '第二个对话' }];
   const messages = new Map(chats.map(chat => [chat.id, []]));
   const calls = [], handlers = new Map(), registrations = {};
@@ -68,7 +68,7 @@ function host(seed) {
         return { chatId: request.chatId, outcome: { type: 'committed', status: 'completed', userMessageTimestamp: timestamp } };
       },
       async *sendMessageStreaming(request) {
-        calls.push(['generate', clone(request)]); cancelled = false;
+        calls.push(['generate', clone(request)]); cancelled = false; callerChatId = request.chatId;
         const timestamp = ++now, assistantTimestamp = ++now;
         messages.get(request.chatId).push({ sender: 'user', content: request.input.text, timestamp, attachments: clone(request.input.attachments) });
         const prompt = await api.composePrompt({ event: 'after_compose_system_prompt', eventPayload: { chatId: request.chatId, systemPrompt: 'ROLE + MODEL + MEMORY' } });
@@ -105,7 +105,7 @@ function host(seed) {
       },
       registerSystemPromptComposeHook(value) { registrations.prompt = value; },
     };
-    const context = vm.createContext({ console, Date: Clock, Tools: tools, ToolPkg: registry, getLang: () => language, RuntimeContext: { register() {} },
+    const context = vm.createContext({ console, Date: Clock, Tools: tools, ToolPkg: registry, getLang: () => language, getChatId: () => callerChatId, RuntimeContext: { register() {} },
       setTimeout(callback, ms) { return setTimeout(() => { now += ms; callback(); }, 0); }, clearTimeout });
     const load = sourceLoader(context);
     api = { ...load(path.join(root, 'src/service.ts')), ...load(path.join(root, 'src/main.ts')), ...load(path.join(root, 'src/tools.ts')) };
@@ -126,7 +126,7 @@ function host(seed) {
     menu: (action, chatId = 'chat-1', toggleId = 'ai_chat_presentation.enabled') => api.inputMenu({ eventPayload: { action, chatId, toggleId } }),
     waifu: value => { waifu = value; }, language: value => { language = value; },
     state: () => clone(saved), generate: callback => { generate = callback; }, lost: () => { lostDelivery = true; },
-    storageFail: value => { failStorage = value; } };
+    storageFail: value => { failStorage = value; }, caller: value => { callerChatId = value; } };
 }
 
 test('native child keeps original generation; parent shows only AI-selected message segments', async () => {
@@ -148,6 +148,56 @@ test('AI can choose silence without leaking its normal final response into the p
   const h = host(), raw = await h.enable(); await h.submit(); await h.idle();
   assert.equal(h.messages.get('chat-1').length, 1); assert.equal(h.messages.get(raw).length, 2);
   assert.equal(h.state().tasks[0].status, 'completed');
+});
+
+test('both route directions are persisted and a deleted execution chat can be rebuilt', async () => {
+  const h = host(), old = await h.enable();
+  assert.equal(h.extensions.get('chat-1').originalChatId, old);
+  assert.deepEqual(h.extensions.get(old), { version: 1, kind: 'execution', displayChatId: 'chat-1' });
+  h.chats.splice(h.chats.findIndex(chat => chat.id === old), 1);
+  h.messages.delete(old);
+  await h.api.saveRule(h.state().rules[0]);
+  const restored = h.state().rules[0].originalChatId;
+  assert.ok(h.chats.some(chat => chat.id === restored));
+  assert.equal(h.extensions.get(restored).displayChatId, 'chat-1');
+  assert.equal(h.state().rules[0].enabled, true);
+});
+
+test('explicit reconnect preserves the old internal transcript and establishes a new route', async () => {
+  const h = host(), old = await h.enable();
+  h.messages.get(old).push({sender:'ai',content:'INTERNAL_ARCHIVE',timestamp:100});
+  await h.api.reconnectChat('chat-1');
+  const replacement = h.state().rules[0].originalChatId;
+  assert.notEqual(replacement,old);
+  assert.equal(h.messages.get(old)[0].content, 'INTERNAL_ARCHIVE');
+  assert.equal(h.extensions.get('chat-1').originalChatId,replacement);
+});
+
+test('missing display records fail explicitly without inventing a replacement parent', async () => {
+  const h = host(); await h.enable();
+  h.chats.splice(h.chats.findIndex(chat => chat.id === 'chat-1'),1);
+  await assert.rejects(h.api.reconnectChat('chat-1'), /展示对话不存在：chat-1/);
+  assert.equal(h.calls.filter(call => call[0] === 'create').length,1);
+});
+
+test('publication is bound to the actual internal tool conversation', async () => {
+  const h = host(); await h.enable();
+  h.generate(async ({show}) => {
+    h.caller('chat-2');
+    await assert.rejects(show([{text:'wrong origin'}]), /内部执行对话/);
+  });
+  await h.submit(); await h.idle();
+  assert.deepEqual(h.messages.get('chat-1').map(message => message.content), ['你好']);
+});
+
+test('lost local rule storage recovers a verified route from the real conversation extensions', async () => {
+  const first = host(), original = await first.enable();
+  const second = host();
+  second.chats.push({id:original,title:'原始对话'});second.messages.set(original,[]);
+  for (const [key,value] of first.extensions) second.extensions.set(key,structuredClone(value));
+  await second.submit(); await second.idle();
+  assert.equal(second.state().rules[0].originalChatId,original);
+  assert.equal(second.calls.filter(call => call[0] === 'create').length,0);
 });
 
 test('display retries and lost responses do not duplicate messages; changed IDs conflict', async () => {
@@ -282,10 +332,10 @@ test('legacy switches can be disabled without creating an original child', async
   assert.equal(await h.submit(), undefined);
 });
 
-test('active or uncheckable Waifu keeps its priority, while missing or disabled Waifu allows input', async () => {
+test('active or uncheckable Waifu blocks instead of silently exposing ordinary output', async () => {
   const h = host(); await h.enable();
   for (const waifu of [true, 'Dependency version mismatch: com.operit.waifu', 'unavailable']) {
-    h.waifu(waifu); assert.equal(await h.submit(), undefined);
+    h.waifu(waifu); assert.equal((await h.submit()).action, 'Block');
   }
   assert.equal(h.calls.filter(call => call[0] === 'generate').length, 0);
   for (const waifu of [false, 'ToolPkg container not found: com.operit.waifu', 'ToolPkg package is disabled: com.operit.waifu']) {
@@ -319,7 +369,7 @@ async function screenDriver(h) {
   // The fixture replaces RuntimeContext with its production implementation before registering handlers.
   bridge(main.context);
   const service = main.load(path.join(root, 'src/service.ts'));
-  main.context.RuntimeContext.register({ snapshot: service.snapshot, saveRule: service.saveRule, removeRule: service.removeRule, openOriginal: service.openOriginal, cancelChat: service.cancelChat });
+  main.context.RuntimeContext.register({ snapshot: service.snapshot, saveRule: service.saveRule, removeRule: service.removeRule, openOriginal: service.openOriginal, cancelChat: service.cancelChat, reconnectChat: service.reconnectChat });
   const context = vm.createContext({ console, Date: main.context.Date, ToolPkg: {}, module: { exports: {} } });
   bridge(context); vm.runInContext(composeContextScript() + wrapComposeScript(), context);
   context.module.exports = sourceLoader(context)(path.join(root, 'src/settings.ui.ts'));
