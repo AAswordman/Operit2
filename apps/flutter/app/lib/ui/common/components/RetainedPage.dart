@@ -14,6 +14,15 @@ import 'package:flutter/scheduler.dart';
 /// A page-local Overlay also parks portal layout callbacks with their anchors.
 /// Page-owned timers and subscriptions must also observe the ambient TickerMode
 /// notifier; retaining a widget cannot suspend arbitrary asynchronous Dart work.
+///
+/// Parent-provided configurations are applied synchronously in the build phase,
+/// like any other element. A parent rebuild that moves a keyed subtree, including
+/// one holding an OverlayPortal such as a menu anchor, therefore never reparents
+/// it during layout; Flutter rejects attaching portal children to an overlay
+/// from inside a layout callback. Updates requested by the page itself keep the
+/// frame timing of a layout-time build: this page's layout callback flushes them
+/// in the same frame, so microtasks scheduled during those builds still run only
+/// after the frame has laid out.
 class RetainedPage extends StatefulWidget {
   /// Creates a visibility boundary for a state-preserving cached page.
   const RetainedPage({super.key, required this.active, required this.child});
@@ -181,18 +190,33 @@ class _RetainedPageElement extends RenderObjectElement {
   _RenderRetainedPage get renderObject =>
       super.renderObject as _RenderRetainedPage;
 
-  /// Installs the layout callback without eagerly mounting an inactive page.
+  _RetainedPageBody get _body => widget as _RetainedPageBody;
+
+  /// Installs the layout callback; a rendered page mounts its child here.
   @override
   void mount(Element? parent, Object? newSlot) {
     super.mount(parent, newSlot);
     renderObject.rebuildPage = _rebuildPage;
+    if (_body.active && renderObject.attached) {
+      _child = updateChild(null, _body.child, null);
+    }
   }
 
-  /// Stores the newest page configuration and schedules only active pages.
+  /// Applies the newest configuration to a rendered page in the build phase.
   @override
   void update(covariant _RetainedPageBody newWidget) {
     super.update(newWidget);
-    _scheduleRebuild();
+    if (!_body.active) {
+      // A sleeping page applies this configuration when it wakes.
+      return;
+    }
+    if (!renderObject.attached) {
+      // An ancestor retained page still parks this subtree; its layout
+      // callback applies the configuration once the subtree is attached.
+      renderObject.scheduleLayoutCallback();
+      return;
+    }
+    _child = updateChild(_child, _body.child, null);
   }
 
   /// Defers inherited changes to this page's next active layout pass.
@@ -203,7 +227,7 @@ class _RetainedPageElement extends RenderObjectElement {
 
   /// Schedules layout-time building without touching a sleeping render subtree.
   void _scheduleRebuild() {
-    if (!(widget as _RetainedPageBody).active || _frameCallbackScheduled) {
+    if (!_body.active || _frameCallbackScheduled) {
       return;
     }
     if (!renderObject.attached) {
@@ -227,7 +251,7 @@ class _RetainedPageElement extends RenderObjectElement {
   /// Rechecks activity after a deferred request before scheduling layout.
   void _rebuildNextFrame(Duration timestamp) {
     _frameCallbackScheduled = false;
-    if (mounted && (widget as _RetainedPageBody).active) {
+    if (mounted && _body.active) {
       renderObject.scheduleLayoutCallback();
     }
   }
@@ -239,7 +263,7 @@ class _RetainedPageElement extends RenderObjectElement {
 
   /// Updates the retained child once with the latest widget configuration.
   void _updatePageChild() {
-    _child = updateChild(_child, (widget as _RetainedPageBody).child, null);
+    _child = updateChild(_child, _body.child, null);
   }
 
   /// Keeps retained elements visible to framework lifecycle and disposal walks.
@@ -254,7 +278,7 @@ class _RetainedPageElement extends RenderObjectElement {
   /// Excludes inactive pages from onstage element discovery.
   @override
   void debugVisitOnstageChildren(ElementVisitor visitor) {
-    if ((widget as _RetainedPageBody).active) {
+    if (_body.active) {
       visitChildren(visitor);
     }
   }

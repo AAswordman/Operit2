@@ -2,6 +2,7 @@ import 'dart:async';
 
 import 'package:flutter/material.dart';
 import 'package:flutter/rendering.dart';
+import 'package:flutter/scheduler.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:operit2/ui/common/components/RetainedPage.dart';
 import 'package:operit2/ui/common/components/PageActivityMixin.dart';
@@ -278,6 +279,153 @@ void main() {
     expect(key.currentState, isNotNull);
     expect(tester.takeException(), isNull);
   });
+
+  testWidgets('parent updates reparent keyed menu anchors in the build phase', (
+    tester,
+  ) async {
+    final parentRevision = ValueNotifier<int>(0);
+    final pageRevision = ValueNotifier<int>(0);
+    final movedKey = GlobalKey<_MovedAnchorState>();
+    addTearDown(parentRevision.dispose);
+    addTearDown(pageRevision.dispose);
+
+    // Both layouts keep the keyed anchor, so each revision reparents it.
+    Widget structure(int value, Widget anchor) => value.isOdd
+        ? Row(
+            children: <Widget>[
+              Expanded(child: anchor),
+              const SizedBox(width: 8),
+            ],
+          )
+        : Column(children: <Widget>[anchor, const SizedBox(height: 8)]);
+    await tester.pumpWidget(
+      MaterialApp(
+        home: SizedBox(
+          width: 400,
+          height: 600,
+          child: ValueListenableBuilder<int>(
+            valueListenable: parentRevision,
+            builder: (context, parentValue, _) => RetainedPage(
+              active: true,
+              child: ValueListenableBuilder<int>(
+                valueListenable: pageRevision,
+                builder: (context, value, _) => structure(
+                  parentValue + value,
+                  _MovedAnchor(key: movedKey, value: parentValue + value),
+                ),
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+    final state = movedKey.currentState!;
+    expect(find.text('anchor 0'), findsOneWidget);
+    expect(tester.takeException(), isNull);
+
+    // The parent-provided configuration moves the anchor in the build phase.
+    parentRevision.value = 1;
+    await tester.pump();
+    expect(movedKey.currentState, same(state));
+    expect(find.text('anchor 1'), findsOneWidget);
+    expect(state.layoutsDuringBuild, isNot(contains(true)));
+    expect(state.microtaskPhase, SchedulerPhase.idle);
+    expect(tester.takeException(), isNull);
+
+    // A page-local update moves the anchor back through the layout callback,
+    // and microtasks scheduled by that build still run after the frame.
+    pageRevision.value = 1;
+    await tester.pump();
+    expect(movedKey.currentState, same(state));
+    expect(find.text('anchor 2'), findsOneWidget);
+    expect(state.microtaskPhase, SchedulerPhase.idle);
+    expect(tester.takeException(), isNull);
+    await tester.pumpWidget(const SizedBox.shrink());
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('ticker-driven page updates apply in the same frame', (
+    tester,
+  ) async {
+    final key = GlobalKey<_TickerProbeState>();
+    await tester.pumpWidget(
+      MaterialApp(
+        home: RetainedPage(active: true, child: _TickerProbe(key: key)),
+      ),
+    );
+    await tester.pump(const Duration(milliseconds: 100));
+    expect(key.currentState!.displayedMilliseconds, 100);
+    await tester.pump(const Duration(milliseconds: 50));
+    expect(key.currentState!.displayedMilliseconds, 150);
+    expect(tester.takeException(), isNull);
+    await tester.pumpWidget(const SizedBox.shrink());
+    expect(tester.takeException(), isNull);
+  });
+}
+
+/// A keyed subtree holding a portal that must survive being moved between slots.
+class _MovedAnchor extends StatefulWidget {
+  const _MovedAnchor({super.key, required this.value});
+  final int value;
+
+  @override
+  State<_MovedAnchor> createState() => _MovedAnchorState();
+}
+
+class _MovedAnchorState extends State<_MovedAnchor> {
+  /// Records whether each build ran inside the layout pass.
+  final List<bool> layoutsDuringBuild = <bool>[];
+
+  /// Records the scheduler phase in which the latest build's microtask ran.
+  SchedulerPhase? microtaskPhase;
+
+  @override
+  Widget build(BuildContext context) {
+    layoutsDuringBuild.add(
+      WidgetsBinding.instance.rootPipelineOwner.debugDoingLayout,
+    );
+    scheduleMicrotask(() {
+      microtaskPhase = SchedulerBinding.instance.schedulerPhase;
+    });
+    return MenuAnchor(
+      menuChildren: <Widget>[Text('action ${widget.value}')],
+      child: Text('anchor ${widget.value}'),
+    );
+  }
+}
+
+/// A page-owned animation whose ticks dirty the page's isolated build scope.
+class _TickerProbe extends StatefulWidget {
+  const _TickerProbe({super.key});
+
+  @override
+  State<_TickerProbe> createState() => _TickerProbeState();
+}
+
+class _TickerProbeState extends State<_TickerProbe>
+    with SingleTickerProviderStateMixin {
+  late final AnimationController animation = AnimationController(
+    vsync: this,
+    duration: const Duration(seconds: 1),
+  )..forward();
+  int displayedMilliseconds = -1;
+
+  @override
+  Widget build(BuildContext context) {
+    return AnimatedBuilder(
+      animation: animation,
+      builder: (context, _) {
+        displayedMilliseconds = (animation.value * 1000).round();
+        return Text('$displayedMilliseconds');
+      },
+    );
+  }
+
+  @override
+  void dispose() {
+    animation.dispose();
+    super.dispose();
+  }
 }
 
 /// Changes viewport constraints and inherited values around a retained page.
