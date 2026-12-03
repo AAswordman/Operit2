@@ -1538,7 +1538,7 @@ mod dsml_tests {
         futures_util::future::join(collect, drive).await;
         let mut message = AssistantMarkupStreamState::new();
         message.push(tracker.current_content()).unwrap();
-        message.push("<tool_result_retry name=\"write_file\" status=\"success\"><content>saved</content></tool_result_retry>最终结果已完成").unwrap();
+        message.push("<tool_result_retry name=\"write_file\" status=\"success\">saved</tool_result_retry>最终结果已完成").unwrap();
         let parts = message.finish().unwrap();
         assert_eq!(MessagePartCodec::visibleText(&parts), "最终结果已完成");
         assert!(!tracker.current_content().contains("abandoned"));

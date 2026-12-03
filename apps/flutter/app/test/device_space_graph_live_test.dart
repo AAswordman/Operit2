@@ -32,6 +32,7 @@ models.RuntimeDeviceSpaceTopology topology(
         secondDeviceId: 'remote',
         status: status,
         reason: '',
+        reasonDetails: null,
         paired: false,
         automatic: true,
         roundTripMs: status == models.RuntimeDeviceSpaceConnectionStatus.online

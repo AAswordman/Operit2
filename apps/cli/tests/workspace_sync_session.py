@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Real two-process workspace replication, using the existing network fixture."""
 import argparse
+import json
 import os
 from pathlib import Path
 import subprocess
@@ -9,7 +10,7 @@ import tempfile
 import time
 import uuid
 
-from network_control_session import Terminal, pair, join
+from network_control_session import Terminal
 
 
 def wait_file(path, expected, timeout=60):
@@ -35,12 +36,58 @@ def exercise(a, b, transport):
     (project / 'before-join.txt').write_bytes(b'existing desktop data')
     (wb / 'phone-project').mkdir(parents=True)
     (wb / 'phone-project/local.txt').write_bytes(b'existing phone data')
-    pair(b, a, transport)
+    workspace_a = a.command('core', 'workspace', 'create', 'Portable', '--vfs', '/operitapp/workspaces/portable')['workspaceId']
+    workspace_b = b.command('core', 'workspace', 'create', 'Phone', '--vfs', '/operitapp/workspaces/phone-project')['workspaceId']
+    chat_a = a.command('core', 'chat', 'new', '--workspace', workspace_a)['chatId']
+    chat_b = b.command('core', 'chat', 'new', '--workspace', workspace_b)['chatId']
+    code = a.command('qr')
+    b.command('pair', code['connectionCode'])
     time.sleep(2.5)
     assert not (wb / 'portable/before-join.txt').exists(), 'Pairing alone must not share files'
-    join(b, a)
+    admission = b.command('space', 'join')
+    if admission['status'] == 'pending':
+        a.command('space', 'approve')
+        assert b.command('space', 'refresh')['status'] == 'joined'
+    else:
+        assert admission['status'] == 'joined'
+    b.wait(lambda space: space == a.command('space', 'show'), 'space', 'show')
+    # Ordinary replication delivers metadata only until this device opts in.
+    b.wait(lambda chats: any(chat['id'] == chat_a for chat in chats), 'core', 'chat', 'list')
+    a.wait(lambda chats: any(chat['id'] == chat_b for chat in chats), 'core', 'chat', 'list')
+    preview = b.wait(lambda result: result['summary']['requiresActivation'] and result['summary']['downloadBytes'] > 0,
+                     'core', 'chat', 'files', chat_a)
+    assert preview['summary']['downloadBytes'] >= len(b'existing desktop data')
+    assert not (wb / 'portable/before-join.txt').exists(), 'Remote workspace downloaded before consent'
+    assert not (wa / 'phone-project/local.txt').exists(), 'Other remote workspace downloaded before consent'
+    b.command('core', 'chat', 'files', chat_a, '--download')
     wait_file(wb / 'portable/before-join.txt', b'existing desktop data')
+    assert not (wa / 'phone-project/local.txt').exists(), 'Consent leaked to another device or workspace'
+    a.command('core', 'chat', 'files', chat_b, '--download')
     wait_file(wa / 'phone-project/local.txt', b'existing phone data')
+
+    # The same route-change path used by switch_core authorizes the target's
+    # download, then returns only after real files exist on the selected Core.
+    handoff = wa / 'handoff'
+    handoff.mkdir()
+    (handoff / 'ready.txt').write_bytes(b'available before ownership moves')
+    handoff_workspace = a.command('core', 'workspace', 'create', 'Handoff', '--vfs',
+                                 '/operitapp/workspaces/handoff')['workspaceId']
+    handoff_chat = a.command('core', 'chat', 'new', '--workspace', handoff_workspace)['chatId']
+    b.wait(lambda chats: any(chat['id'] == handoff_chat for chat in chats), 'core', 'chat', 'list')
+    b.wait(lambda result: result['summary']['requiresActivation'],
+           'core', 'chat', 'files', handoff_chat)
+    assert not (wb / 'handoff/ready.txt').exists()
+    selected = a.command('call', 'server.runtimeRemoteLinkService', 'changeChatExecutionDevice',
+                         json.dumps({'chatId': handoff_chat, 'targetNodeId': b.node}))
+    assert selected['ownerNodeId'] == b.node
+    assert (wb / 'handoff/ready.txt').read_bytes() == b'available before ownership moves'
+    # Verify actual workspace browsing on the new Core resolves its own replica.
+    entries = b.command('call', 'application.workspaceService', 'listWorkspaceFiles',
+                        json.dumps({'chatId': handoff_chat, 'relativePath': ''}))
+    assert entries[0]['path'] == '/operitapp/workspaces/handoff'
+    selected = b.command('call', 'server.runtimeRemoteLinkService', 'changeChatExecutionDevice',
+                         json.dumps({'chatId': handoff_chat, 'targetNodeId': a.node}))
+    assert selected['ownerNodeId'] == a.node
 
     (project / '中文.txt').write_bytes(b'desktop')
     (project / 'binary.bin').write_bytes(bytes(range(256)) * 600)
@@ -50,6 +97,9 @@ def exercise(a, b, transport):
     wait_file(wb / 'portable/empty.txt', b'')
     (wb / 'portable/中文.txt').write_bytes(b'phone')
     wait_file(project / '中文.txt', b'phone')
+    # Body visibility precedes the durable receipt; finish this edit before
+    # testing the next sequential rename (concurrent conflicts have separate tests).
+    a.command('space', 'sync'); b.command('space', 'sync')
     (project / '中文.txt').rename(project / 'renamed.txt')
     wait_file(wb / 'portable/renamed.txt', b'phone')
     wait_file(wb / 'portable/中文.txt', None)
@@ -80,7 +130,7 @@ def exercise(a, b, transport):
     # Repeat scans/exchanges must not create feedback operations forever.
     a.command('space', 'sync'); b.command('space', 'sync')
     wait_file(project / 'renamed.txt', b'edited while stopped')
-    print(f'PASS {transport}: pre-existing files, pairing isolation, binary/empty/Unicode, '
+    print(f'PASS {transport}: metadata-only before consent, download estimate, local consent isolation, Core handoff downloads before ownership moves, local replica browsing, pre-existing files, pairing isolation, binary/empty/Unicode, '
           'bidirectional edits, rename/delete, links, both-side offline edits and restart', flush=True)
 
 

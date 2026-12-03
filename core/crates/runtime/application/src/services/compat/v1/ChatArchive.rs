@@ -97,7 +97,7 @@ impl LegacyText {
     /// Projects the shared text and model metadata of a base message or a stored revision.
     fn into_variant(self, sender: &str, variant_index: i32) -> OperitArchivedMessageVariant {
         let parts = if sender == "ai" {
-            MessagePartCodec::parseAssistantMarkupForImport(&self.content)
+            MessagePartCodec::parseLegacyAssistantMarkupForImport(&self.content)
         } else {
             vec![MessagePart::markdown("part-0".into(), 0, self.content)]
         };
@@ -283,6 +283,18 @@ mod tests {
     use operit_store::CoreNodeIdentityStore::CoreNodeIdentityStore;
     use operit_store::repository::ChatHistoryManager::ChatHistoryManager;
     use std::sync::Arc;
+
+    #[test]
+    fn legacy_xml_results_import_without_losing_literal_tags() {
+        let source = "before</content>after<content>literal</content>";
+        let text = LegacyText {
+            content: format!("<tool_result_old name=\"read_file\" status=\"success\"><content>{source}</content></tool_result_old>"),
+            ..LegacyText::default()
+        };
+        let revision = text.into_variant("ai", 2);
+        assert_eq!(revision.variantIndex, 2);
+        assert_eq!(revision.parts.iter().find(|part| part.toolName.as_deref() == Some("read_file")).unwrap().content, source);
+    }
 
     /// Runs one legacy payload through the real import store and checks its selected reply and summary.
     #[test]

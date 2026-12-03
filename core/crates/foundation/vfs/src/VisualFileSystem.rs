@@ -56,6 +56,19 @@ impl VisualFileSystem {
         crate::VfsFile::new(self.clone(), path)
     }
 
+    /// Resolves a received file locally without treating its source node as an owner.
+    /// Only replicated namespaces can identify the same file across different peers.
+    pub fn localFilePath(&self, address: &str, localNode: Option<&str>) -> Result<Option<String>, String> {
+        let address = crate::VfsPath::normalizeAddress(address)?;
+        let (node, path) = crate::VfsPath::splitNodePath(&address)
+            .map(|(node, path)| (Some(node), path)).unwrap_or((None, &address));
+        if node.is_some() && node != localNode && crate::VfsPath::managedStoragePath(path).is_none() {
+            return Ok(None);
+        }
+        let info = self.fileExists(path)?;
+        Ok((info.exists && !info.isDirectory).then(|| path.to_owned()))
+    }
+
     /// Converts an ingress resource path into a reference owned by this VFS.
     pub fn fileResource(
         &self,

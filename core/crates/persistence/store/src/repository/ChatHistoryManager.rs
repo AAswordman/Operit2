@@ -607,13 +607,8 @@ impl ChatHistoryManager {
         if let Some(id) = chat.workspaceId.as_deref() {
             if let Some(workspace) = self.getWorkspace(id)? {
                 let path = workspace.primaryFolder().path.clone();
-                let localPath = match operit_util::FileUtils::FileUtils::splitQualifiedVfsPath(&path) {
-                    Some((owner, localPath)) if Some(owner) == crate::CoreNodeIdentityStore::CoreNodeIdentityStore::new(self.storageHost.clone()).identity().ok().map(|identity| identity.nodeId).as_deref() => Some(localPath),
-                    Some(_) => None,
-                    None => Some(path.as_str()),
-                };
-                if let Some(relative) = localPath.and_then(|path| path.strip_prefix("/operitapp/workspaces/").or_else(|| path.strip_prefix("/app/workspaces/"))) {
-                    crate::FileSyncPolicy::FileSyncPolicy::ensure(self.storageHost.as_ref(), &format!("workspaces/{relative}"))
+                if let Some(storage) = operit_vfs::VfsPath::managedStoragePath(&path) {
+                    crate::FileSyncPolicy::FileSyncPolicy::ensure(self.storageHost.as_ref(), &storage)
                         .map_err(ChatHistoryManagerError::IllegalState)?;
                 }
                 return Ok(path);

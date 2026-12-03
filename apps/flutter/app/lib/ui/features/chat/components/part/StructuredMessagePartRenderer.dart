@@ -219,9 +219,9 @@ String _structuredPartMarkup(core_proxy.MessagePart part) {
       }
       _writeProtocolAttributes(markup, part.attributes);
       markup
-        ..write('><content>')
+        ..write('>')
         ..write(part.content)
-        ..write('</content></tool_result>');
+        ..write('</tool_result>');
       break;
     case core_proxy.MessagePartKind.status:
       markup.write('<status');

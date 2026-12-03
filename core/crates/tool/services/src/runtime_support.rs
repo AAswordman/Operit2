@@ -250,17 +250,6 @@ pub enum QualifiedVfsResolution<'a> {
     },
 }
 
-/// Splits one `node:path` reference typed by a model or user into its node
-/// prefix and inner path, without resolving the prefix against live state.
-///
-/// Returns `None` for every string that must keep local path semantics:
-/// unqualified paths, prefixes containing separators, and single-letter
-/// prefixes, which reserve the Windows drive syntax (`C:/Users`).
-#[allow(non_snake_case)]
-pub fn splitQualifiedVfsPath(text: &str) -> Option<(&str, &str)> {
-    operit_util::FileUtils::FileUtils::splitQualifiedVfsPath(text)
-}
-
 /// Formats every space member as a copyable candidate list.
 #[allow(non_snake_case)]
 fn formatSpaceMembers(state: &RuntimeCoreNodeRouteState) -> String {
@@ -284,7 +273,7 @@ impl RuntimeCoreNodeRouteState {
         &'a self,
         text: &'a str,
     ) -> Result<QualifiedVfsResolution<'a>, String> {
-        let Some((prefix, innerPath)) = splitQualifiedVfsPath(text) else {
+        let Some((prefix, innerPath)) = operit_vfs::VfsPath::splitNodePath(text) else {
             return Ok(QualifiedVfsResolution::LocalPath(text.trim()));
         };
         match self.resolveNodeReference(prefix) {
@@ -787,24 +776,24 @@ mod tests {
     /// VFS paths and Windows drive syntax keep local semantics.
     #[test]
     fn qualifiedPathSplittingKeepsLocalPathsIntact() {
-        assert_eq!(splitQualifiedVfsPath("cas:/virtual/nas/data"), Some(("cas", "/virtual/nas/data")));
-        assert_eq!(splitQualifiedVfsPath("cas://virtual/nas/data"), Some(("cas", "/virtual/nas/data")));
-        assert_eq!(splitQualifiedVfsPath("cas:C:/Users/report.docx"), Some(("cas", "C:/Users/report.docx")));
-        assert_eq!(splitQualifiedVfsPath("  cas:x/y "), Some(("cas", "x/y")));
+        assert_eq!(operit_vfs::VfsPath::splitNodePath("cas:/virtual/nas/data"), Some(("cas", "/virtual/nas/data")));
+        assert_eq!(operit_vfs::VfsPath::splitNodePath("cas://virtual/nas/data"), Some(("cas", "/virtual/nas/data")));
+        assert_eq!(operit_vfs::VfsPath::splitNodePath("cas:C:/Users/report.docx"), Some(("cas", "C:/Users/report.docx")));
+        assert_eq!(operit_vfs::VfsPath::splitNodePath("  cas:x/y "), Some(("cas", "x/y")));
         // Display names may contain spaces; the colon split runs first.
         assert_eq!(
-            splitQualifiedVfsPath("EliteMini Series:/Users/x"),
+            operit_vfs::VfsPath::splitNodePath("EliteMini Series:/Users/x"),
             Some(("EliteMini Series", "/Users/x"))
         );
         for local in ["/operitapp/workspaces/chat-a", "/virtual/linux/home", "", "relative/path"] {
-            assert_eq!(splitQualifiedVfsPath(local), None, "{local}");
+            assert_eq!(operit_vfs::VfsPath::splitNodePath(local), None, "{local}");
         }
         // Single-letter prefixes reserve the Windows drive syntax.
-        assert_eq!(splitQualifiedVfsPath("C:/Users"), None);
-        assert_eq!(splitQualifiedVfsPath("c:data"), None);
+        assert_eq!(operit_vfs::VfsPath::splitNodePath("C:/Users"), None);
+        assert_eq!(operit_vfs::VfsPath::splitNodePath("c:data"), None);
         // Prefixes with separators are path text, not node references.
-        assert_eq!(splitQualifiedVfsPath("/virtual/linux/foo:bar"), None);
-        assert_eq!(splitQualifiedVfsPath(":no-prefix"), None);
+        assert_eq!(operit_vfs::VfsPath::splitNodePath("/virtual/linux/foo:bar"), None);
+        assert_eq!(operit_vfs::VfsPath::splitNodePath(":no-prefix"), None);
     }
 
     /// Qualified paths resolve through the shared node reference stages and

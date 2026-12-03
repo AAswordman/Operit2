@@ -22,6 +22,12 @@ use crate::runtime_support::{RuntimeCoreNodeRouteState, ToolRuntimeSupport};
 /// One remote file operation deadline; relayed links may be slow but reads are small.
 const REMOTE_FILE_TOOL_TIMEOUT_MS: u64 = 60_000;
 
+/// File access hints are consumed once by routing and never forwarded to peers.
+pub const FILE_SOURCE_NODE: &str = "source_node";
+pub const FILE_LOCAL_ONLY: &str = "local_only";
+pub const FILE_PREFER_LOCAL: &str = "prefer_local";
+pub const FILE_ACCESS_HINTS: [&str; 3] = [FILE_SOURCE_NODE, FILE_LOCAL_ONLY, FILE_PREFER_LOCAL];
+
 /// Outbound cross-device file transport owned by the embedding runtime.
 pub trait RemoteFileGateway: Send + Sync {
     /// Returns one consistent snapshot of the device space.
@@ -141,13 +147,13 @@ pub fn qualifyRemoteResultPaths(data: &mut ToolResultData, typedPath: &str, node
             entry.files = entry
                 .files
                 .iter()
-                .map(|file| format!("{nodePrefix}:{file}"))
+                .map(|file| operit_vfs::VfsPath::nodePath(nodePrefix, file))
                 .collect();
         }
         ToolResultData::GrepResultData(entry) => {
             entry.searchPath = typedPath.to_string();
             for fileMatch in &mut entry.matches {
-                fileMatch.filePath = format!("{nodePrefix}:{}", fileMatch.filePath);
+                fileMatch.filePath = operit_vfs::VfsPath::nodePath(nodePrefix, &fileMatch.filePath);
             }
         }
         _ => {}
@@ -241,7 +247,7 @@ mod tests {
         qualifyRemoteResultPaths(&mut data, "cas:/mnt/nas", "cas");
         let ToolResultData::FindFilesResultData(find) = data else { panic!() };
         assert_eq!(find.path, "cas:/mnt/nas");
-        assert_eq!(find.files, vec!["cas:/mnt/nas/file.txt", "cas:/app/workspaces/demo/file.txt"]);
+        assert_eq!(find.files, vec!["cas://mnt/nas/file.txt", "cas://app/workspaces/demo/file.txt"]);
     }
 
     #[test]
@@ -254,8 +260,8 @@ mod tests {
         qualifyRemoteResultPaths(&mut findData, "cas:/virtual/nas", "cas");
         let ToolResultData::FindFilesResultData(find) = &findData else { panic!() };
         assert_eq!(find.path, "cas:/virtual/nas");
-        assert_eq!(find.files[0], "cas:/virtual/nas/src/lib.rs");
-        assert_eq!(find.files[1], "cas:/virtual/nas/README.md");
+        assert_eq!(find.files[0], "cas://virtual/nas/src/lib.rs");
+        assert_eq!(find.files[1], "cas://virtual/nas/README.md");
 
         let mut grepData = ToolResultData::GrepResultData(GrepResultData {
             searchPath: "/virtual/nas".to_string(),
@@ -270,7 +276,7 @@ mod tests {
         qualifyRemoteResultPaths(&mut grepData, "cas:/virtual/nas", "cas");
         let ToolResultData::GrepResultData(grep) = &grepData else { panic!() };
         assert_eq!(grep.searchPath, "cas:/virtual/nas");
-        assert_eq!(grep.matches[0].filePath, "cas:/virtual/nas/src/lib.rs");
+        assert_eq!(grep.matches[0].filePath, "cas://virtual/nas/src/lib.rs");
     }
 
     #[test]

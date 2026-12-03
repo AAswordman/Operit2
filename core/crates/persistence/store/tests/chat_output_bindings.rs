@@ -159,7 +159,7 @@ fn output_bindings_survive_branches_promotion_deletion_and_workspace_changes() {
             "project".into(),
             vec![WorkspaceFolder {
                 name: "project".into(),
-                path: "/operitapp/workspaces/project".into(),
+                path: "another-core://operitapp/workspaces/project".into(),
             }],
         )
         .unwrap();

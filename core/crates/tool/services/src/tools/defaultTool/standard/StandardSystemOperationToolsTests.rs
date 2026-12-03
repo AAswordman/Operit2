@@ -198,6 +198,46 @@ fn vfs() -> (VisualFileSystem, PathBuf) {
     (vfs, root)
 }
 
+/// Received bytes stay usable offline; explicit peer addresses retain their target.
+#[test]
+fn file_access_hints_are_consumed_before_peer_dispatch() {
+    use crate::files::FileToolRouting::PreparedFileToolCall;
+    use crate::files::RemoteFileGateway::{FILE_ACCESS_HINTS, FILE_SOURCE_NODE, FILE_LOCAL_ONLY, FILE_PREFER_LOCAL};
+    let (vfs, root) = vfs();
+    let storage = Arc::new(NativeRuntimeStorageHost::new(root.clone(), root.join("workspaces")));
+    let mut gateway = InstallGateway::new();
+    gateway.state.nodes.iter_mut().find(|n| n.nodeId == "remote-core").unwrap().reachable = false;
+    let path = "/operitapp/workspaces/main/received.txt";
+    vfs.makeDirectory("/operitapp/workspaces/main", true).unwrap();
+    vfs.writeFileBytes(path, b"received").unwrap();
+    let routing = FileToolRouting::new(vfs.clone(), storage.clone(), Arc::new(gateway));
+    let mut call = installCall(path);
+    call.name = "read_file_binary".into();
+    call.parameters.extend([(FILE_SOURCE_NODE, "remote-core"), (FILE_LOCAL_ONLY, "true"), (FILE_PREFER_LOCAL, "true")]
+        .map(|(name, value)| ToolParameter { name: name.into(), value: value.into() }));
+    let PreparedFileToolCall::Local(local) = routing.prepare(&call, &["path"]).unwrap() else { panic!("received file must stay local") };
+    assert_eq!(local.parameters[0].value, path);
+    assert!(local.parameters.iter().all(|p| !FILE_ACCESS_HINTS.contains(&p.name.as_str())));
+    let mut write = call.clone();
+    write.name = "write_file_binary".into();
+    assert!(routing.prepare(&write, &["path"]).is_err());
+    call.parameters.iter_mut().find(|p| p.name == FILE_PREFER_LOCAL).unwrap().value = "false".into();
+    call.parameters[0].value = format!("desktop://{}", path.trim_start_matches('/'));
+    assert!(matches!(routing.prepare(&call, &["path"]).unwrap(), PreparedFileToolCall::Local(_)));
+    call.parameters[0].value = format!("remote-core://{}", path.trim_start_matches('/'));
+    assert!(routing.prepare(&call, &["path"]).is_err());
+    vfs.deleteFile(path, false).unwrap();
+    call.parameters.iter_mut().find(|p| p.name == FILE_PREFER_LOCAL).unwrap().value = "true".into();
+    assert!(routing.prepare(&call, &["path"]).is_err());
+    call.parameters.iter_mut().find(|p| p.name == FILE_LOCAL_ONLY).unwrap().value = "false".into();
+    let routing = FileToolRouting::new(vfs, storage, Arc::new(InstallGateway::new()));
+    let PreparedFileToolCall::Remote { call, nodeId, .. } = routing.prepare(&call, &["path"]).unwrap() else { panic!("missing content needs its selected peer") };
+    assert_eq!(nodeId, "remote-core");
+    assert_eq!(call.parameters[0].value, path);
+    assert!(call.parameters.iter().all(|p| !FILE_ACCESS_HINTS.contains(&p.name.as_str())));
+    std::fs::remove_dir_all(root).unwrap();
+}
+
 /// Keeps native compatibility in path mapping and leaves install timing to the system provider.
 #[tokio::test]
 async fn install_tool_passes_vfs_references_to_the_system_provider() {

@@ -5,8 +5,8 @@ import 'package:video_player/video_player.dart';
 
 import '../../features/packages/screens/ComposeDslImageSource.dart';
 import '../../../core/proxy/generated/CoreProxyClients.g.dart';
+import '../../../core/runtime/RuntimeFileBytes.dart';
 import '../../../core/logging/ClientLogger.dart';
-import '../../features/chat/components/style/input/common/ChatAttachmentImagePreview.dart';
 import '../interactions/MessagePressShield.dart';
 import 'MarkdownFileScope.dart';
 import 'MarkdownAudioRenderer.dart';
@@ -38,18 +38,19 @@ Future<Uri> resolveMarkdownVideoUri(
   String? nodeId,
   GeneratedCoreProxyClients clients = imageSourceClients,
 }) async {
-  final resolved = resolveMarkdownFilePath(source, basePath);
-  final uri = Uri.tryParse(resolved);
+  final uri = Uri.tryParse(source);
   if (uri != null &&
       (uri.scheme == 'http' || uri.scheme == 'https' || uri.scheme == 'data')) {
     return uri;
   }
-  final bytes = await readChatAttachmentFileBytes(
-    resolved,
-    sourceNodeId: nodeId,
-    clients: clients,
+  final bytes = await readRuntimeFileBytes(
+    clients,
+    markdownFileLinkPath(source) ?? source,
+    directory: basePath,
+    sourceNode: nodeId,
+    preferLocal: true,
   );
-  final extension = normalizeMarkdownMediaUrl(resolved).split('.').last;
+  final extension = normalizeMarkdownMediaUrl(source).split('.').last;
   final mimeType = switch (extension) {
     'mp4' || 'm4v' => 'video/mp4',
     'webm' => 'video/webm',

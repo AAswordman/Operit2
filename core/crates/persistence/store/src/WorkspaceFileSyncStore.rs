@@ -9,7 +9,7 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
 use operit_util::FileUtils::FileUtils;
 use operit_host_api::{HostError, HostErrorKind, HostResult, RuntimeStorageHost};
-use operit_util::RuntimeStorageLayout::{runtimeStorageOwnership, RuntimeStorageOwnership, RUNTIME_CHAT_OUTPUTS_DIR_PATH, LEGACY_CHAT_ATTACHMENTS_DIR_PATH};
+use operit_util::RuntimeStorageLayout::{runtimeStorageOwnership, RuntimeStorageOwnership, MANAGED_FILE_ROOTS};
 use crate::FileSyncPolicy::{FileSyncPolicy, FileReference, POLICY_PATH, REFERENCE_SUFFIX, MAX_POLICY_BYTES, readLimitedForScan, ignored, readIgnoreForScan, isControl};
 use serde::{Deserialize, Serialize};
 
@@ -19,7 +19,6 @@ use crate::RuntimeFileSyncStore::{
 use crate::SyncOperationStore::{SyncOperation, SyncOperationStore};
 
 type Inventory = BTreeMap<String, FileStamp>;
-const MANAGED_ROOTS: [&str; 3] = ["workspaces", RUNTIME_CHAT_OUTPUTS_DIR_PATH, LEGACY_CHAT_ATTACHMENTS_DIR_PATH];
 
 #[derive(Default)]
 struct ScanSkips {
@@ -39,6 +38,7 @@ struct WorkspaceSyncLocks {
     mutation: Mutex<()>,
     revision: AtomicU64,
     recovered: AtomicBool,
+    materializedRevision: OnceLock<crate::PreferencesDataStore::StateFlow<i64>>,
 }
 type WorkspaceLocks = Vec<(Weak<dyn RuntimeStorageHost>, String, Arc<WorkspaceSyncLocks>)>;
 static LOCKS: OnceLock<Mutex<WorkspaceLocks>> = OnceLock::new();
@@ -62,7 +62,26 @@ pub struct WorkspaceFileSyncStore {
     lock: Arc<WorkspaceSyncLocks>,
 }
 
+/// A local estimate from received file metadata; no file bodies are fetched.
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+pub struct WorkspaceDownloadSummary {
+    pub requiresActivation: bool,
+    pub downloadBytes: u64,
+    pub fileCount: usize,
+}
+
 impl WorkspaceFileSyncStore {
+    /// Runtime-local notification after received bytes are flushed and committed.
+    /// The initial revision lets a late observer recheck a previously missing file.
+    pub fn materializedFilesRevisionFlow(&self) -> crate::PreferencesDataStore::StateFlow<i64> {
+        self.lock.materializedRevision.get_or_init(|| crate::PreferencesDataStore::StateFlow::new(0)).clone()
+    }
+
+    fn publishMaterialization(&self) {
+        let revision = self.materializedFilesRevisionFlow();
+        revision.set_value(revision.value().wrapping_add(1));
+    }
+
     /// Serializes inventory owners separately from short filesystem mutations.
     pub fn new(host: Arc<dyn RuntimeStorageHost>, root: impl Into<String>) -> Self {
         let root = root.into();
@@ -96,14 +115,89 @@ impl WorkspaceFileSyncStore {
 
     /// Shared roots use one scanner, policy evaluator and transport protocol.
     pub fn manages(path: &str) -> bool {
-        MANAGED_ROOTS.iter()
+        MANAGED_FILE_ROOTS.iter().map(|(_, root)| root)
             .any(|root| path.starts_with(&format!("{root}/")))
     }
 
     /// Includes managed descendants and ancestors whose mutation can change managed files.
     pub fn affectedBy(path: &str) -> bool {
-        Self::manages(path) || MANAGED_ROOTS.iter()
+        Self::manages(path) || MANAGED_FILE_ROOTS.iter().map(|(_, root)| root)
             .any(|root| path == *root || root.starts_with(&format!("{path}/")))
+    }
+
+    /// Device-local subscriptions never travel with Space preferences or files.
+    pub fn subscribedRoots(&self) -> Result<BTreeSet<String>, String> {
+        let path = self.subscriptionsPath();
+        if !self.host.exists(&path).map_err(|e| e.to_string())? { return Ok(BTreeSet::new()); }
+        serde_json::from_slice(&self.host.readBytes(&path).map_err(|e| e.to_string())?)
+            .map_err(|e| format!("Invalid workspace subscriptions: {e}"))
+    }
+
+    /// Enables subsequent automatic transfers for exactly these managed directories.
+    pub fn subscribe(&self, roots: &[String]) -> Result<(), String> {
+        for root in roots {
+            validateFilePath(&format!("{root}/file"))?;
+            if managedDirectory(&format!("{root}/file"))? != *root {
+                return Err(format!("Invalid workspace subscription root: {root}"));
+            }
+        }
+        let _mutation = self.lock.mutation.lock().map_err(|e| e.to_string())?;
+        let mut enabled = self.subscribedRoots()?;
+        let previous = enabled.len();
+        enabled.extend(roots.iter().cloned());
+        if enabled.len() != previous {
+            self.host.writeBytesAtomically(&self.subscriptionsPath(),
+                &serde_json::to_vec(&enabled).map_err(|e| e.to_string())?).map_err(|e| e.to_string())?;
+            crate::SyncOperationStore::publishSyncMutation();
+        }
+        Ok(())
+    }
+
+    /// Metadata can arrive before the live file; callers need not inspect sync internals.
+    pub fn downloadPending(&self, path: &str) -> Result<bool, String> {
+        Ok(self.load()?.deferred.get(path).is_some_and(Option::is_some))
+    }
+
+    /// Estimates missing eligible blobs using the latest deferred states only.
+    pub fn downloadSummary(&self, roots: &[String]) -> Result<WorkspaceDownloadSummary, String> {
+        let enabled = self.subscribedRoots()?;
+        let state = self.load()?;
+        let mut result = WorkspaceDownloadSummary {
+            requiresActivation: state.deferred.iter().any(|(path, snapshot)| snapshot.is_some()
+                && managedDirectory(path).is_ok_and(|root| roots.contains(&root) && !enabled.contains(&root))),
+            ..WorkspaceDownloadSummary::default()
+        };
+        let mut blobs = BTreeSet::new();
+        for (_, snapshot) in self.plannedDownloads(Some(roots), false)? {
+            result.fileCount += 1;
+            if blobs.insert(snapshot.reference.contentHash.clone()) {
+                result.downloadBytes = result.downloadBytes.saturating_add(snapshot.reference.size.max(0) as u64);
+            }
+        }
+        Ok(result)
+    }
+
+    /// Execution handoff requires live files, not just a cached blob or an
+    /// acknowledged manifest. Policy/permission-blocked states stay unresolved.
+    pub fn pendingFileCount(&self, roots: &[String]) -> Result<usize, String> {
+        let state = self.load()?;
+        Ok(state.deferred.keys().filter(|path|
+            managedDirectory(path).is_ok_and(|root| roots.contains(&root)))
+            .count())
+    }
+
+    /// Captures only this chat's managed-file boundary. A global receipt also
+    /// contains device-owned records that a target must never replicate.
+    pub fn fileReceipt(&self, roots: &[String]) -> Result<crate::SyncOperationStore::SyncReceipt, String> {
+        self.scan()?;
+        let operations = self.operations().operationsSinceWithBudget(
+            &crate::SyncOperationStore::SyncReceipt::default(), &[RUNTIME_FILE_SYNC_DOMAIN.into()],
+            usize::MAX, usize::MAX, |operation| Self::owns(operation)
+                && managedDirectory(&operation.entityId).is_ok_and(|root| roots.contains(&root)))
+            .map_err(|e|e.to_string())?;
+        let mut receipt = crate::SyncOperationStore::SyncReceipt::default();
+        for operation in operations { receipt.observe(&operation.originDeviceId, operation.sequence); }
+        Ok(receipt)
     }
 
     /// Scans only the managed root; mounted VFS directories are not consulted.
@@ -152,7 +246,7 @@ impl WorkspaceFileSyncStore {
     fn markDirty<P: AsRef<str>>(&self, paths: &[P]) -> Result<(), String> {
         let mut dirty = self.dirtyScopes()?;
         let previous = dirty.clone();
-        if paths.is_empty() { dirty.extend(MANAGED_ROOTS.iter().map(|path| path.to_string())); }
+        if paths.is_empty() { dirty.extend(MANAGED_FILE_ROOTS.iter().map(|(_, root)| root).map(|path| path.to_string())); }
         else { dirty.extend(paths.iter().map(|path| path.as_ref().to_string())); }
         let mut scopes = BTreeSet::new();
         for path in dirty {
@@ -179,6 +273,10 @@ impl WorkspaceFileSyncStore {
     /// Returns the node-local inventory path.
     fn statePath(&self) -> String {
         format!("{}/workspace_inventory.json", self.root)
+    }
+
+    fn subscriptionsPath(&self) -> String {
+        format!("{}/workspace_subscriptions.json", self.root)
     }
     /// Opens the shared file/blob carrier.
     fn files(&self) -> RuntimeFileSyncStore {
@@ -248,7 +346,7 @@ impl WorkspaceFileSyncStore {
         }
         let mut current = Inventory::new();
         let mut large = Inventory::new();
-        for root in MANAGED_ROOTS {
+        for (_, root) in MANAGED_FILE_ROOTS {
             let Some(exists) = self.scanRead(self.host.exists(root), root, &mut skipped)? else { continue; };
             if !exists {
                 if state.files.keys().any(|path| path.starts_with(&format!("{root}/"))) {
@@ -271,6 +369,13 @@ impl WorkspaceFileSyncStore {
                 };
                 let mut candidates = Inventory::new();
                 self.collect(&entry.path, &entry.path, &policy, &mut rules, &mut candidates, &mut skipped)?;
+                // Locally authored files and existing offline copies retain automatic
+                // sync. Merely preparing .operit/sync.json while reading chat metadata
+                // must never opt a remote workspace into downloading its contents.
+                if !state.deferred.keys().any(|path| path.starts_with(&format!("{}/", entry.path)))
+                    && candidates.keys().any(|path| !isControl(&entry.path, path)) {
+                    self.subscribe(&[entry.path.clone()])?;
+                }
                 let mut total = 0u64;
                 for (path, stamp) in candidates {
                     let control = isControl(&entry.path, &path);
@@ -314,6 +419,11 @@ impl WorkspaceFileSyncStore {
             let _mutation = self.lock.mutation.lock().map_err(|e| e.to_string())?;
             if self.lock.revision.load(Ordering::Acquire) != revision { return Ok(changes); }
             if isSkipped(path, &skipped.paths) { continue; }
+            // Opening an old chat may seed a default policy before its remote
+            // policy body arrives. That placeholder must not replace the source
+            // policy or become an authored sync operation.
+            if isControl(&managedDirectory(path)?, path) && state.deferred.contains_key(path)
+                && !state.files.contains_key(path) && !isSkipped(path, &dirty) { continue; }
             let localDeferred = state.deferred.contains_key(path) && isSkipped(path, &dirty);
             if state.files.get(path) != Some(stamp) || localDeferred {
                 let root = managedDirectory(path)?;
@@ -348,7 +458,9 @@ impl WorkspaceFileSyncStore {
         preserveSkipped(&mut large, &state.references, &skipped.paths);
         skipped.paths.extend(large.keys().cloned());
         preserveSkipped(&mut current, &state.files, &skipped.paths);
-        let deleted = state.files.keys().chain(state.deferred.keys().filter(|path| isSkipped(path, &dirty)))
+        // Only a file previously materialized on this device can disappear
+        // locally. A deferred remote manifest is never evidence of deletion.
+        let deleted = state.files.keys()
             .filter(|path| !current.contains_key(*path)).cloned().collect::<BTreeSet<_>>();
         for path in deleted {
             let _mutation = self.lock.mutation.lock().map_err(|e| e.to_string())?;
@@ -555,6 +667,7 @@ impl WorkspaceFileSyncStore {
         else { self.operations().recordAppliedOperations(&applied) }.map_err(|e|e.to_string())?;
         state.pendingBatch = retry;
         self.save(state)?;
+        if indexed.iter().any(|(_, reference)| reference.is_some()) { self.publishMaterialization(); }
         if errors.is_empty() { Ok(()) } else { Err(errors.join("; ")) }
     }
 
@@ -610,6 +723,14 @@ impl WorkspaceFileSyncStore {
             return self.saveProgress(state, checkpoint);
         }
         state.deferred.remove(path);
+        // Managed bodies are requested from syncClock after metadata is durable.
+        // A missing blob is pending content, not a failed metadata transaction.
+        if let Some(snapshot) = &next {
+            if !self.files().hasBlob(&snapshot.reference)? {
+                state.deferred.insert(path.to_string(), next);
+                return self.saveProgress(state, checkpoint);
+            }
+        }
         let content = next.as_ref().map(|snapshot: &RuntimeFileSnapshot| self.files().readBlob(&snapshot.reference)).transpose()?;
         state.pending = Some((path.to_string(), next));
         self.saveProgress(state, checkpoint)?;
@@ -625,11 +746,29 @@ impl WorkspaceFileSyncStore {
 
     /// Files deferred by a policy become eligible for transfer when it changes.
     pub fn deferredBlobs(&self) -> Result<Vec<crate::RuntimeFileSyncStore::RuntimeFileSyncReference>, String> {
+        Ok(self.plannedDownloads(None, true)?.into_iter().map(|(_, snapshot)| snapshot.reference).collect())
+    }
+
+    /// Reserve each accepted file's size while planning a batch so thousands of
+    /// individually small files cannot bypass the receiving root's total budget.
+    fn plannedDownloads(&self, roots: Option<&[String]>, subscribedOnly: bool) -> Result<Vec<(String, RuntimeFileSnapshot)>, String> {
+        let enabled = self.subscribedRoots()?;
+        let mut state = self.load()?;
         let mut result = Vec::new();
-        for (path, snapshot) in self.load()?.deferred {
-            if let Some(snapshot) = snapshot {
-                if self.accepts(&path, Some(&snapshot))? { result.push(snapshot.reference); }
+        for (path, snapshot) in state.deferred.clone() {
+            let Some(snapshot) = snapshot else { continue; };
+            let root = managedDirectory(&path)?;
+            if roots.is_some_and(|roots| !roots.contains(&root)) || subscribedOnly && !enabled.contains(&root) { continue; }
+            // Apply the source's policy before requesting the rest of that root.
+            let policyPath = format!("{root}/{POLICY_PATH}");
+            if subscribedOnly && path != policyPath {
+                if let Some(Some(policy)) = state.deferred.get(&policyPath) {
+                    if !self.files().hasBlob(&policy.reference)? { continue; }
+                }
             }
+            if !self.acceptsPolicyForScan(&path, Some(&snapshot), Some(&state)).map_err(|e| e.to_string())? { continue; }
+            state.files.insert(path.clone(), FileStamp { size: snapshot.reference.size, modifiedAt: snapshot.modifiedAt });
+            if !self.files().hasBlob(&snapshot.reference)? { result.push((path, snapshot)); }
         }
         Ok(result)
     }
@@ -637,7 +776,9 @@ impl WorkspaceFileSyncStore {
     pub(crate) fn captureLimit(&self, path: &str) -> Result<Option<usize>, String> {
         if !FileUtils::isPortableFilePath(path) { return Ok(None); }
         let state = self.load()?;
-        if state.references.contains_key(path) { return Ok(None); }
+        // A remote state intentionally held without its body is not a local
+        // deletion when rebuilding the transaction journal.
+        if state.references.contains_key(path) || state.deferred.contains_key(path) { return Ok(None); }
         let root = managedDirectory(path)?;
         let policy = FileSyncPolicy::load(self.host.as_ref(), &root)?;
         if !policy.includes(self.host.as_ref(), &root, path, false)? { return Ok(None); }
@@ -651,6 +792,12 @@ impl WorkspaceFileSyncStore {
 
     /// Evaluates incoming policy limits while retaining typed errors from local rules.
     fn acceptsForScan(&self, path: &str, snapshot: Option<&RuntimeFileSnapshot>, state: Option<&ScanState>) -> HostResult<bool> {
+        let root = managedDirectory(path).map_err(HostError::new)?;
+        if !self.subscribedRoots().map_err(HostError::new)?.contains(&root) { return Ok(false); }
+        self.acceptsPolicyForScan(path, snapshot, state)
+    }
+
+    fn acceptsPolicyForScan(&self, path: &str, snapshot: Option<&RuntimeFileSnapshot>, state: Option<&ScanState>) -> HostResult<bool> {
         if !FileUtils::isPortableFilePath(path) { return Ok(false); }
         let root = managedDirectory(path).map_err(HostError::new)?;
         let Some(policy) = self.scanPolicy(FileSyncPolicy::loadForScan(self.host.as_ref(), &root), &root) else { return Ok(false); };
@@ -714,7 +861,9 @@ impl WorkspaceFileSyncStore {
         }
         if checkpoint { self.files().indexMaterializedFile(&path, next.as_ref().map(|snapshot| &snapshot.reference))?; }
         state.pending = None;
-        self.saveProgress(state, checkpoint)
+        self.saveProgress(state, checkpoint)?;
+        if checkpoint && next.is_some() { self.publishMaterialization(); }
+        Ok(())
     }
 
     /// Materializes one pending file while keeping permission failures recoverable.
@@ -800,7 +949,7 @@ fn preserveSkipped(current: &mut Inventory, previous: &Inventory, skipped: &BTre
 
 /// Returns the stable app-managed directory owning one file.
 pub fn managedDirectory(path: &str) -> Result<String, String> {
-    for root in MANAGED_ROOTS {
+    for (_, root) in MANAGED_FILE_ROOTS {
         if let Some(relative) = path.strip_prefix(&format!("{root}/")) {
             let name = relative.split('/').next().filter(|s| !s.is_empty()).ok_or("Missing managed directory")?;
             return Ok(format!("{root}/{name}"));
@@ -809,11 +958,11 @@ pub fn managedDirectory(path: &str) -> Result<String, String> {
     Err(format!("Not a managed file path: {path}"))
 }
 pub fn managedVfsPath(path: &str) -> Result<String, String> {
-    if let Some(rest) = path.strip_prefix("workspaces/") { return Ok(format!("/operitapp/workspaces/{rest}")); }
-    if let Some(rest) = path.strip_prefix(&format!("{RUNTIME_CHAT_OUTPUTS_DIR_PATH}/")) { return Ok(format!("/operitapp/outputs/{rest}")); }
-    if let Some(rest) = path.strip_prefix("runtime/") { return Ok(format!("/operitapp/data/{rest}")); }
-    Err("Not a managed VFS file".into())
+    MANAGED_FILE_ROOTS.iter().find_map(|(vfs, storage)| path.strip_prefix(&format!("{storage}/"))
+        .map(|relative| operit_vfs::VfsPath::joinVfsPath(vfs, relative)))
+        .unwrap_or_else(|| Err("Not a managed VFS file".into()))
 }
+
 fn validatePath(path: &str) -> Result<(), String> {
     if !WorkspaceFileSyncStore::manages(path) || path.split('/').any(|p| p.is_empty() || p == "." || p == ".." || p.contains(['\\', '\0'])) || runtimeStorageOwnership(path)? != RuntimeStorageOwnership::Space {
         return Err(format!("Not a managed shared path: {path}"));

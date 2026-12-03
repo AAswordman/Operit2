@@ -4,6 +4,7 @@ import 'package:flutter/material.dart';
 
 import '../../../../../../core/proxy/generated/CoreProxyModels.g.dart';
 import '../../../../../../l10n/generated/app_localizations.dart';
+import '../../../../../common/PeerErrorText.dart';
 import 'TopologyDisclosureRow.dart';
 
 /// Describes the current stage of a synchronization link.
@@ -237,6 +238,9 @@ class _SpaceSyncRouteDetailsState extends State<SpaceSyncRouteDetails> {
     final item = progress.item;
     final color = progress.color(colors);
     final raw = item.error?.trim();
+    final explanation = raw == null
+        ? null
+        : peerErrorText(raw, l10n, details: item.errorDetails);
     return Container(
       margin: const EdgeInsets.only(top: 6),
       padding: const EdgeInsets.all(8),
@@ -260,7 +264,7 @@ class _SpaceSyncRouteDetailsState extends State<SpaceSyncRouteDetails> {
           if (raw != null && raw.isNotEmpty) ...[
             const Divider(height: 8),
             Text(
-              raw.split('\n').first,
+              explanation != raw ? explanation! : raw.split('\n').first,
               maxLines: 2,
               overflow: TextOverflow.ellipsis,
               style: theme.textTheme.bodySmall?.copyWith(color: colors.error),

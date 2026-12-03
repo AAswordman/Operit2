@@ -86,11 +86,7 @@ pub(crate) fn deleteWorkspaceFiles(
     let mounts = registry.list()?;
     let nodeId = operit_store::CoreNodeIdentityStore::CoreNodeIdentityStore::new(storage.clone()).identity().ok().map(|identity| identity.nodeId);
     let localPath = |folder: &operit_model::Workspace::WorkspaceFolder| {
-        match operit_util::FileUtils::FileUtils::splitQualifiedVfsPath(&folder.path) {
-            Some((owner, path)) if Some(owner) == nodeId.as_deref() => Some(path.to_owned()),
-            Some(_) => None,
-            None => Some(folder.path.clone()),
-        }
+        VfsPath::localPath(&folder.path, nodeId.as_deref()).map(str::to_owned)
     };
     let otherPaths = others
         .iter()

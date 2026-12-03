@@ -72,7 +72,7 @@ fn packageProxyResultMatchesGeminiFunctionCall() {
         PromptTurn::new(
             PromptTurnKind::TOOL_RESULT,
             format!(
-                "<tool_result name=\"daily_life:get_current_date\"><content>2026-09-12{}</content></tool_result>",
+                "<tool_result name=\"daily_life:get_current_date\">2026-09-12{}</tool_result>",
                 MediaLinkBuilder::image(&image_id),
             ),
         ),
@@ -143,4 +143,17 @@ fn removeThinkingContentToleratesOverlappingThinkRanges() {
         remove_thinking_content("visible<think>hidden</think>after"),
         "visibleafter"
     );
+}
+
+#[test]
+fn tool_results_keep_literal_content_tags() {
+    let provider = test_provider();
+    for payload in ["before</content>after", "<content>literal</content>tail"] {
+        let history = vec![
+            PromptTurn::new(PromptTurnKind::ASSISTANT, "<tool name=\"read_file\"></tool>"),
+            PromptTurn::new(PromptTurnKind::TOOL_RESULT, format!("<tool_result_T4g name=\"read_file\" status=\"success\">{payload}</tool_result_T4g>")),
+        ];
+        let (contents, _, _) = provider.build_contents_and_count_tokens(&history, None, true).unwrap();
+        assert_eq!(contents[1]["parts"][0]["functionResponse"]["response"]["result"], payload);
+    }
 }

@@ -4106,6 +4106,7 @@ dependencies = [
  "operit-host-api",
  "operit-model",
  "operit-util",
+ "operit-vfs",
  "regex",
  "serde",
  "serde_bytes",

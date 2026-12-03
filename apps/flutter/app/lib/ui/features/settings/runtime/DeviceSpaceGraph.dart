@@ -6,6 +6,7 @@ import 'package:flutter/material.dart';
 
 import '../../../../core/proxy/generated/CoreProxyModels.g.dart' as generated;
 import '../../../../l10n/generated/app_localizations.dart';
+import '../../../common/PeerErrorText.dart';
 import '../../../common/device/DeviceSphere.dart';
 
 part 'DeviceSpaceGraphLayout.dart';
@@ -931,8 +932,15 @@ class _GraphDeviceDetails extends StatelessWidget {
                               : l10n.deviceSpaceRelayHops(device.relayHops!),
                         device.platform,
                         if (device.coreVersion != null) device.coreVersion!,
-                        if (device.protocolVersion != null)
-                          copy.protocolVersion(device.protocolVersion!),
+                        if (device.protocolVersion != null &&
+                            !connections.any(
+                              (edge) =>
+                                  edge.status ==
+                                  generated
+                                      .RuntimeDeviceSpaceConnectionStatus
+                                      .versionMismatch,
+                            ))
+                          l10n.peerProtocolVersion(device.protocolVersion!),
                       ].join(' · '),
                       style: Theme.of(context).textTheme.labelSmall?.copyWith(
                         color: scheme.onSurfaceVariant,
@@ -1002,7 +1010,7 @@ class _GraphDeviceDetails extends StatelessWidget {
                   ),
                   if (edge.reason.isNotEmpty)
                     Text(
-                      edge.reason,
+                      copy.connectionReason(edge, topology),
                       style: Theme.of(context).textTheme.bodySmall?.copyWith(
                         color: scheme.onSurfaceVariant,
                       ),
@@ -1041,7 +1049,62 @@ class _GraphCopy {
   String protocolVersion(int version) =>
       l10n.spaceGraphProtocolVersion(version);
 
-  /// Returns the localized connection state.
+  String connectionReason(
+    generated.RuntimeDeviceSpaceConnection edge,
+    generated.RuntimeDeviceSpaceTopology topology,
+  ) {
+    if (edge.status ==
+            generated.RuntimeDeviceSpaceConnectionStatus.versionMismatch ||
+        edge.reason == 'PEER_PROTOCOL_UPGRADE_REQUIRED') {
+      final localId = edge.secondDeviceId == topology.currentDeviceId
+          ? edge.secondDeviceId
+          : edge.firstDeviceId;
+      final remoteId = localId == edge.firstDeviceId
+          ? edge.secondDeviceId
+          : edge.firstDeviceId;
+      final local = topology.devices.firstWhere(
+        (device) => device.deviceId == localId,
+      );
+      final remote = topology.devices.firstWhere(
+        (device) => device.deviceId == remoteId,
+      );
+      return peerErrorText(
+        edge.reason == 'PEER_PROTOCOL_UPGRADE_REQUIRED'
+            ? edge.reason
+            : 'PEER_PROTOCOL_MISMATCH',
+        l10n,
+        details: edge.reasonDetails,
+        localProtocol: local.protocolVersion,
+        remoteProtocol: remote.protocolVersion,
+        localDeviceName: local.deviceName,
+        remoteDeviceName: remote.deviceName,
+      );
+    }
+    if (!const {
+      'LINK_HEALTHY',
+      'LINK_OFFLINE',
+      'LINK_ANNOUNCED',
+    }.contains(edge.reason)) {
+      final explanation = peerErrorText(edge.reason, l10n);
+      if (explanation != edge.reason) return explanation;
+    }
+    // Status also handles projections from older Cores that supplied English prose.
+    return switch (edge.status) {
+      generated.RuntimeDeviceSpaceConnectionStatus.versionMismatch =>
+        l10n.peerProtocolMismatch,
+      generated.RuntimeDeviceSpaceConnectionStatus.online =>
+        l10n.deviceSpaceLinkHealthy,
+      generated.RuntimeDeviceSpaceConnectionStatus.connecting =>
+        l10n.spaceGraphConnecting,
+      generated.RuntimeDeviceSpaceConnectionStatus.offline =>
+        l10n.deviceSpaceLinkOffline,
+      generated.RuntimeDeviceSpaceConnectionStatus.announced =>
+        l10n.deviceSpaceLinkAnnounced,
+      generated.RuntimeDeviceSpaceConnectionStatus.unknown =>
+        l10n.peerProtocolIdentityMissing,
+    };
+  }
+
   String connectionStatus(
     generated.RuntimeDeviceSpaceConnectionStatus status,
   ) => switch (status) {

@@ -47,6 +47,19 @@ use operit_util::RuntimeStorageLayout::RUNTIME_ROOT_PATH_PREFIX;
 
 use super::StandardWebVisitTool::StandardWebVisitTool;
 
+/// Every file operation enters the same preparation and remote dispatch chain.
+macro_rules! route_file {
+    ($service:expr, $tool:expr, $prepared:expr) => {
+        match $prepared {
+            Ok(PreparedFileToolCall::Local(call)) => call,
+            Ok(PreparedFileToolCall::Remote { call, nodeId, typedPath, nodePrefix }) => {
+                return $service.fileRouting.dispatchRemote(call, nodeId, &typedPath, &nodePrefix).await;
+            }
+            Err(error) => return toolError($tool, String::new(), error),
+        }
+    };
+}
+
 #[derive(Clone)]
 /// Implements the built-in virtual file-system tools exposed to AI tool calls.
 pub struct StandardFileSystemTools {
@@ -160,15 +173,7 @@ impl StandardFileSystemTools {
     #[allow(non_snake_case)]
     /// Lists directory entries through the visual file system or the owning device.
     pub async fn listFiles(&self, tool: &AITool) -> ToolResult {
-        let tool = &match self.fileRouting.prepare(tool, &["path"]) {
-            Ok(PreparedFileToolCall::Local(call)) => call,
-            Ok(PreparedFileToolCall::Remote { call, nodeId, typedPath, nodePrefix }) => {
-                return self
-                    .fileRouting.dispatchRemote(call, nodeId, &typedPath, &nodePrefix)
-                    .await;
-            }
-            Err(error) => return toolError(tool, String::new(), error),
-        };
+        let tool = &route_file!(self, tool, self.fileRouting.prepare(tool, &["path"]));
         let path = parameterValue(tool, "path");
         let vfs = self.vfs();
         match vfs.listFiles(&path) {
@@ -190,13 +195,7 @@ impl StandardFileSystemTools {
             Ok(range) => range,
             Err(error) => return toolError(tool, String::new(), error),
         };
-        let tool = &match self.fileRouting.prepare(tool, &["path"]) {
-            Ok(PreparedFileToolCall::Local(call)) => call,
-            Ok(PreparedFileToolCall::Remote { call, nodeId, typedPath, nodePrefix }) => {
-                return self.fileRouting.dispatchRemote(call, nodeId, &typedPath, &nodePrefix).await;
-            }
-            Err(error) => return toolError(tool, String::new(), error),
-        };
+        let tool = &route_file!(self, tool, self.fileRouting.prepare(tool, &["path"]));
         let path = parameterValue(tool, "path");
         let vfs = self.vfs();
         let existence = match vfs.fileExists(&path) {
@@ -234,15 +233,7 @@ impl StandardFileSystemTools {
     #[allow(non_snake_case)]
     /// Reads a complete file or delegates special file handling.
     pub async fn readFileFull(&self, tool: &AITool) -> ToolResult {
-        let tool = &match self.fileRouting.prepare(tool, &["path"]) {
-            Ok(PreparedFileToolCall::Local(call)) => call,
-            Ok(PreparedFileToolCall::Remote { call, nodeId, typedPath, nodePrefix }) => {
-                return self
-                    .fileRouting.dispatchRemote(call, nodeId, &typedPath, &nodePrefix)
-                    .await;
-            }
-            Err(error) => return toolError(tool, String::new(), error),
-        };
+        let tool = &route_file!(self, tool, self.fileRouting.prepare(tool, &["path"]));
         let path = parameterValue(tool, "path");
         let textOnly = parameterBool(tool, "text_only");
         let vfs = self.vfs();
@@ -645,15 +636,7 @@ impl StandardFileSystemTools {
     #[allow(non_snake_case)]
     /// Reads a bounded line range from a text file.
     pub async fn readFilePart(&self, tool: &AITool) -> ToolResult {
-        let tool = &match self.fileRouting.prepare(tool, &["path"]) {
-            Ok(PreparedFileToolCall::Local(call)) => call,
-            Ok(PreparedFileToolCall::Remote { call, nodeId, typedPath, nodePrefix }) => {
-                return self
-                    .fileRouting.dispatchRemote(call, nodeId, &typedPath, &nodePrefix)
-                    .await;
-            }
-            Err(error) => return toolError(tool, String::new(), error),
-        };
+        let tool = &route_file!(self, tool, self.fileRouting.prepare(tool, &["path"]));
         let path = parameterValue(tool, "path");
         let (startLine, endLine) = match partReadRange(tool) {
             Ok(range) => range,
@@ -725,15 +708,7 @@ impl StandardFileSystemTools {
     #[allow(non_snake_case)]
     /// Reads a file as base64-encoded binary content.
     pub async fn readFileBinary(&self, tool: &AITool) -> ToolResult {
-        let tool = &match self.fileRouting.prepare(tool, &["path"]) {
-            Ok(PreparedFileToolCall::Local(call)) => call,
-            Ok(PreparedFileToolCall::Remote { call, nodeId, typedPath, nodePrefix }) => {
-                return self
-                    .fileRouting.dispatchRemote(call, nodeId, &typedPath, &nodePrefix)
-                    .await;
-            }
-            Err(error) => return toolError(tool, String::new(), error),
-        };
+        let tool = &route_file!(self, tool, self.fileRouting.prepare(tool, &["path"]));
         let path = parameterValue(tool, "path");
         let vfs = self.vfs();
 
@@ -760,15 +735,7 @@ impl StandardFileSystemTools {
     #[allow(non_snake_case)]
     /// Writes text content to a file, optionally appending.
     pub async fn writeFile(&self, tool: &AITool) -> ToolResult {
-        let tool = &match self.fileRouting.prepare(tool, &["path"]) {
-            Ok(PreparedFileToolCall::Local(call)) => call,
-            Ok(PreparedFileToolCall::Remote { call, nodeId, typedPath, nodePrefix }) => {
-                return self
-                    .fileRouting.dispatchRemote(call, nodeId, &typedPath, &nodePrefix)
-                    .await;
-            }
-            Err(error) => return toolError(tool, String::new(), error),
-        };
+        let tool = &route_file!(self, tool, self.fileRouting.prepare(tool, &["path"]));
         let path = parameterValue(tool, "path");
         let content = {
             let val = parameterValue(tool, "content");
@@ -815,15 +782,7 @@ impl StandardFileSystemTools {
     #[allow(non_snake_case)]
     /// Writes base64-encoded binary content to a file.
     pub async fn writeFileBinary(&self, tool: &AITool) -> ToolResult {
-        let tool = &match self.fileRouting.prepare(tool, &["path"]) {
-            Ok(PreparedFileToolCall::Local(call)) => call,
-            Ok(PreparedFileToolCall::Remote { call, nodeId, typedPath, nodePrefix }) => {
-                return self
-                    .fileRouting.dispatchRemote(call, nodeId, &typedPath, &nodePrefix)
-                    .await;
-            }
-            Err(error) => return toolError(tool, String::new(), error),
-        };
+        let tool = &route_file!(self, tool, self.fileRouting.prepare(tool, &["path"]));
         let path = parameterValue(tool, "path");
         let base64Content = parameterValue(tool, "base64Content");
         let vfs = self.vfs();
@@ -855,15 +814,7 @@ impl StandardFileSystemTools {
     #[allow(non_snake_case)]
     /// Deletes a file or directory through the visual file system.
     pub async fn deleteFile(&self, tool: &AITool) -> ToolResult {
-        let tool = &match self.fileRouting.prepare(tool, &["path"]) {
-            Ok(PreparedFileToolCall::Local(call)) => call,
-            Ok(PreparedFileToolCall::Remote { call, nodeId, typedPath, nodePrefix }) => {
-                return self
-                    .fileRouting.dispatchRemote(call, nodeId, &typedPath, &nodePrefix)
-                    .await;
-            }
-            Err(error) => return toolError(tool, String::new(), error),
-        };
+        let tool = &route_file!(self, tool, self.fileRouting.prepare(tool, &["path"]));
         let path = parameterValue(tool, "path");
         let recursive = parameterBool(tool, "recursive");
         let vfs = self.vfs();
@@ -888,15 +839,7 @@ impl StandardFileSystemTools {
     #[allow(non_snake_case)]
     /// Checks whether a path exists and whether it is a directory.
     pub async fn fileExists(&self, tool: &AITool) -> ToolResult {
-        let tool = &match self.fileRouting.prepare(tool, &["path"]) {
-            Ok(PreparedFileToolCall::Local(call)) => call,
-            Ok(PreparedFileToolCall::Remote { call, nodeId, typedPath, nodePrefix }) => {
-                return self
-                    .fileRouting.dispatchRemote(call, nodeId, &typedPath, &nodePrefix)
-                    .await;
-            }
-            Err(error) => return toolError(tool, String::new(), error),
-        };
+        let tool = &route_file!(self, tool, self.fileRouting.prepare(tool, &["path"]));
         let path = parameterValue(tool, "path");
         let vfs = self.vfs();
 
@@ -940,15 +883,7 @@ impl StandardFileSystemTools {
             }
             return result;
         }
-        let tool = &match self.fileRouting.prepare(tool, &["source", "destination"]) {
-            Ok(PreparedFileToolCall::Local(call)) => call,
-            Ok(PreparedFileToolCall::Remote { call, nodeId, typedPath, nodePrefix }) => {
-                return self
-                    .fileRouting.dispatchRemote(call, nodeId, &typedPath, &nodePrefix)
-                    .await;
-            }
-            Err(error) => return toolError(tool, String::new(), error),
-        };
+        let tool = &route_file!(self, tool, self.fileRouting.prepare(tool, &["source", "destination"]));
         let sourcePath = parameterValue(tool, "source");
         let destPath = parameterValue(tool, "destination");
         let vfs = self.vfs();
@@ -985,15 +920,7 @@ impl StandardFileSystemTools {
                 .finishCrossNodeResult(tool, &source, &destination, "copy")
                 .await;
         }
-        let tool = &match self.fileRouting.prepare(tool, &["source", "destination"]) {
-            Ok(PreparedFileToolCall::Local(call)) => call,
-            Ok(PreparedFileToolCall::Remote { call, nodeId, typedPath, nodePrefix }) => {
-                return self
-                    .fileRouting.dispatchRemote(call, nodeId, &typedPath, &nodePrefix)
-                    .await;
-            }
-            Err(error) => return toolError(tool, String::new(), error),
-        };
+        let tool = &route_file!(self, tool, self.fileRouting.prepare(tool, &["source", "destination"]));
         let sourcePath = parameterValue(tool, "source");
         let destPath = parameterValue(tool, "destination");
         let recursive = parameterBoolDefaultTrue(tool, "recursive");
@@ -1097,15 +1024,7 @@ impl StandardFileSystemTools {
     #[allow(non_snake_case)]
     /// Creates a directory through the visual file system.
     pub async fn makeDirectory(&self, tool: &AITool) -> ToolResult {
-        let tool = &match self.fileRouting.prepare(tool, &["path"]) {
-            Ok(PreparedFileToolCall::Local(call)) => call,
-            Ok(PreparedFileToolCall::Remote { call, nodeId, typedPath, nodePrefix }) => {
-                return self
-                    .fileRouting.dispatchRemote(call, nodeId, &typedPath, &nodePrefix)
-                    .await;
-            }
-            Err(error) => return toolError(tool, String::new(), error),
-        };
+        let tool = &route_file!(self, tool, self.fileRouting.prepare(tool, &["path"]));
         let path = parameterValue(tool, "path");
         let createParents = parameterBool(tool, "create_parents");
         let vfs = self.vfs();
@@ -1125,15 +1044,7 @@ impl StandardFileSystemTools {
     #[allow(non_snake_case)]
     /// Finds files matching host-supported search criteria.
     pub async fn findFiles(&self, tool: &AITool) -> ToolResult {
-        let tool = &match self.fileRouting.prepare(tool, &["path"]) {
-            Ok(PreparedFileToolCall::Local(call)) => call,
-            Ok(PreparedFileToolCall::Remote { call, nodeId, typedPath, nodePrefix }) => {
-                return self
-                    .fileRouting.dispatchRemote(call, nodeId, &typedPath, &nodePrefix)
-                    .await;
-            }
-            Err(error) => return toolError(tool, String::new(), error),
-        };
+        let tool = &route_file!(self, tool, self.fileRouting.prepare(tool, &["path"]));
         let path = parameterValue(tool, "path");
         let pattern = parameterValue(tool, "pattern");
         let vfs = self.vfs();
@@ -1184,15 +1095,7 @@ impl StandardFileSystemTools {
     #[allow(non_snake_case)]
     /// Reads metadata for a file-system path.
     pub async fn fileInfo(&self, tool: &AITool) -> ToolResult {
-        let tool = &match self.fileRouting.prepare(tool, &["path"]) {
-            Ok(PreparedFileToolCall::Local(call)) => call,
-            Ok(PreparedFileToolCall::Remote { call, nodeId, typedPath, nodePrefix }) => {
-                return self
-                    .fileRouting.dispatchRemote(call, nodeId, &typedPath, &nodePrefix)
-                    .await;
-            }
-            Err(error) => return toolError(tool, String::new(), error),
-        };
+        let tool = &route_file!(self, tool, self.fileRouting.prepare(tool, &["path"]));
         let path = parameterValue(tool, "path");
         let vfs = self.vfs();
 
@@ -1218,15 +1121,7 @@ impl StandardFileSystemTools {
     #[allow(non_snake_case)]
     /// Searches source text and returns structured grep matches.
     pub async fn grepCode(&self, tool: &AITool) -> ToolResult {
-        let tool = &match self.fileRouting.prepare(tool, &["path"]) {
-            Ok(PreparedFileToolCall::Local(call)) => call,
-            Ok(PreparedFileToolCall::Remote { call, nodeId, typedPath, nodePrefix }) => {
-                return self
-                    .fileRouting.dispatchRemote(call, nodeId, &typedPath, &nodePrefix)
-                    .await;
-            }
-            Err(error) => return toolError(tool, String::new(), error),
-        };
+        let tool = &route_file!(self, tool, self.fileRouting.prepare(tool, &["path"]));
         let path = parameterValue(tool, "path");
         let pattern = parameterValue(tool, "pattern");
         let vfs = self.vfs();
@@ -1265,15 +1160,7 @@ impl StandardFileSystemTools {
     #[allow(non_snake_case)]
     /// Downloads a URL into a file-system destination.
     pub async fn downloadFile(&self, tool: &AITool) -> ToolResult {
-        let tool = &match self.fileRouting.prepare(tool, &["destination"]) {
-            Ok(PreparedFileToolCall::Local(call)) => call,
-            Ok(PreparedFileToolCall::Remote { call, nodeId, typedPath, nodePrefix }) => {
-                return self
-                    .fileRouting.dispatchRemote(call, nodeId, &typedPath, &nodePrefix)
-                    .await;
-            }
-            Err(error) => return toolError(tool, String::new(), error),
-        };
+        let tool = &route_file!(self, tool, self.fileRouting.prepare(tool, &["destination"]));
         let urlParam = parameterValue(tool, "url");
         let visitKey = parameterValue(tool, "visit_key");
         let linkNumberStr = optionalParameterValue(tool, "link_number");
@@ -1573,15 +1460,7 @@ impl StandardFileSystemTools {
     #[allow(non_snake_case)]
     /// Creates a zip archive from a file-system path.
     pub async fn zipFiles(&self, tool: &AITool) -> ToolResult {
-        let tool = &match self.fileRouting.prepare(tool, &["source", "destination"]) {
-            Ok(PreparedFileToolCall::Local(call)) => call,
-            Ok(PreparedFileToolCall::Remote { call, nodeId, typedPath, nodePrefix }) => {
-                return self
-                    .fileRouting.dispatchRemote(call, nodeId, &typedPath, &nodePrefix)
-                    .await;
-            }
-            Err(error) => return toolError(tool, String::new(), error),
-        };
+        let tool = &route_file!(self, tool, self.fileRouting.prepare(tool, &["source", "destination"]));
         let source = parameterValue(tool, "source");
         let destination = parameterValue(tool, "destination");
         let vfs = self.vfs();
@@ -1605,15 +1484,7 @@ impl StandardFileSystemTools {
     #[allow(non_snake_case)]
     /// Extracts a zip archive into a file-system path.
     pub async fn unzipFiles(&self, tool: &AITool) -> ToolResult {
-        let tool = &match self.fileRouting.prepare(tool, &["source", "destination"]) {
-            Ok(PreparedFileToolCall::Local(call)) => call,
-            Ok(PreparedFileToolCall::Remote { call, nodeId, typedPath, nodePrefix }) => {
-                return self
-                    .fileRouting.dispatchRemote(call, nodeId, &typedPath, &nodePrefix)
-                    .await;
-            }
-            Err(error) => return toolError(tool, String::new(), error),
-        };
+        let tool = &route_file!(self, tool, self.fileRouting.prepare(tool, &["source", "destination"]));
         let source = parameterValue(tool, "source");
         let destination = parameterValue(tool, "destination");
         let vfs = self.vfs();
@@ -1637,15 +1508,7 @@ impl StandardFileSystemTools {
     #[allow(non_snake_case)]
     /// Opens a file with the host operating environment.
     pub async fn openFile(&self, tool: &AITool) -> ToolResult {
-        let tool = &match self.fileRouting.prepare(tool, &["path"]) {
-            Ok(PreparedFileToolCall::Local(call)) => call,
-            Ok(PreparedFileToolCall::Remote { call, nodeId, typedPath, nodePrefix }) => {
-                return self
-                    .fileRouting.dispatchRemote(call, nodeId, &typedPath, &nodePrefix)
-                    .await;
-            }
-            Err(error) => return toolError(tool, String::new(), error),
-        };
+        let tool = &route_file!(self, tool, self.fileRouting.prepare(tool, &["path"]));
         let path = parameterValue(tool, "path");
         let vfs = self.vfs();
         match vfs.openFile(&path) {
@@ -1663,15 +1526,7 @@ impl StandardFileSystemTools {
     #[allow(non_snake_case)]
     /// Shares a file through the host operating environment.
     pub async fn shareFile(&self, tool: &AITool) -> ToolResult {
-        let tool = &match self.fileRouting.prepare(tool, &["path"]) {
-            Ok(PreparedFileToolCall::Local(call)) => call,
-            Ok(PreparedFileToolCall::Remote { call, nodeId, typedPath, nodePrefix }) => {
-                return self
-                    .fileRouting.dispatchRemote(call, nodeId, &typedPath, &nodePrefix)
-                    .await;
-            }
-            Err(error) => return toolError(tool, String::new(), error),
-        };
+        let tool = &route_file!(self, tool, self.fileRouting.prepare(tool, &["path"]));
         let path = parameterValue(tool, "path");
         let title =
             optionalParameterValue(tool, "title").unwrap_or_else(|| "Share File".to_string());

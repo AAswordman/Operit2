@@ -101,9 +101,7 @@ void main() {
         if (readCount > 0) {
           expect(
             bridge.sources.single,
-            source == './diagram.svg'
-                ? '/operitapp/outputs/diagram.svg'
-                : source,
+            source == './diagram.svg' ? 'diagram.svg' : source,
           );
         }
         await render(280);
@@ -212,10 +210,7 @@ void main() {
       expect(find.text('图片说明'), findsOneWidget);
       expect(find.textContaining('后续正文', findRichText: true), findsOneWidget);
       expect(find.byIcon(Icons.broken_image_outlined), findsNothing);
-      expect(
-        bridge.sources,
-        containsAll(['$base/operit_art.jpg', '$base/operit_art.png']),
-      );
+      expect(bridge.sources, containsAll(['operit_art.jpg', 'operit_art.png']));
       expect(tester.takeException(), isNull);
       await tester.pumpWidget(const SizedBox());
     });
@@ -622,23 +617,10 @@ class _ImageBridge extends OperitRuntimeBridge {
 
   @override
   Future<Uint8List> callBytes(CoreCallRequest request) async {
-    expect(request.methodName, 'executeTool');
-    final tool = (request.args as Map)['tool'] as Map;
-    expect(tool['name'], 'read_file_binary');
-    final path =
-        ((tool['parameters'] as List).single as Map)['value'] as String;
+    expect(request.methodName, 'readFileBytes');
+    final path = (request.args as Map)['path'] as String;
     sources.add(path);
-    return encodeCoreLink({'Ok': {
-        'toolName': 'read_file_binary',
-        'success': true,
-        'error': null,
-        'result': {
-          '__type': 'BinaryFileContentData',
-          'path': path,
-          'contentBase64': base64Encode(bytes),
-          'size': bytes.length,
-        },
-      }});
+    return encodeCoreLink({'Ok': bytes});
   }
 
   @override

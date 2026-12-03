@@ -465,6 +465,7 @@ class _AttachmentThumbnailCard extends StatelessWidget {
         fileName: attachment.filename,
         mediaPoolType: attachment.mediaPoolType,
         sourceNodeId: attachment.nodeId,
+        allowRemote: false,
         fit: BoxFit.cover,
       );
     } else {

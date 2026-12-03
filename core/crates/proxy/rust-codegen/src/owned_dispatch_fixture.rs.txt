@@ -32,6 +32,7 @@ mod operit_rslink_runtime {
     pub fn decode_core_arg(args: &mut String, _key: &str) -> Result<String, CoreLinkError> {
         Ok(std::mem::take(args))
     }
+    pub fn to_core_value(value: super::operit_link::CoreValue) -> Result<super::operit_link::CoreValue, CoreLinkError> { Ok(value) }
     /// Preserves business error messages at the response boundary.
     pub fn core_call_error(message: String, _details: ()) -> CoreLinkError { CoreLinkError(message) }
 }
@@ -67,6 +68,18 @@ impl Subject {
     /// Produces a business failure after the receiver is released.
     fn fail(&self) -> impl Future<Output = Result<(), String>> + 'static {
         async { Err("original failure".into()) }
+    }
+    fn nativeUnit(&self) -> impl Future<Output = Result<(), operit_link::CoreLinkError>> + 'static {
+        async { Err(operit_link::CoreLinkError("native diagnostic payload".into())) }
+    }
+    fn nativeSyncUnit(&self) -> Result<(), operit_link::CoreLinkError> {
+        Err(operit_link::CoreLinkError("native diagnostic payload".into()))
+    }
+    fn nativeValue(&self) -> impl Future<Output = Result<operit_link::CoreValue, operit_link::CoreLinkError>> + 'static {
+        async { Err(operit_link::CoreLinkError("native diagnostic payload".into())) }
+    }
+    fn nativeSyncValue(&self) -> Result<operit_link::CoreValue, operit_link::CoreLinkError> {
+        Err(operit_link::CoreLinkError("native diagnostic payload".into()))
     }
     /// Exercises mixed synchronous dispatch against the same canonical state.
     fn touch(&mut self) { self.captures += 1; }
@@ -154,5 +167,14 @@ fn native_link_error_is_preserved() {
     for method in ["linkFail", "linkFailSync", "linkValueFail", "linkValueFailSync"] {
         let mut pending = Box::pin(invoke(subject(), request(method)));
         assert_eq!(poll(pending.as_mut()), Poll::Ready(Err(operit_link::CoreLinkError("PEER_CONNECT_TIMEOUT: original details".into()))));
+    }
+}
+
+/// Native errors cross every dispatch branch without a Display conversion.
+#[test]
+fn native_errors_are_not_flattened_or_rewrapped() {
+    for method in ["nativeUnit", "nativeSyncUnit", "nativeValue", "nativeSyncValue"] {
+        let mut pending = Box::pin(invoke(subject(), request(method)));
+        assert_eq!(poll(pending.as_mut()), Poll::Ready(Err(operit_link::CoreLinkError("native diagnostic payload".into()))));
     }
 }

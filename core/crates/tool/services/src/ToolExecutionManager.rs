@@ -774,8 +774,8 @@ mod tests {
         let blocks = ChatMarkupRegex::tool_result_blocks(&batch.message);
         assert_eq!(blocks.len(), batch.results.len());
         assert_eq!(batch.results.len(), 2);
-        assert!(blocks[0].body.starts_with("<content>aaa"));
-        assert_eq!(blocks[1].body, "<content>second result</content>");
+        assert!(blocks[0].body.starts_with("aaa"));
+        assert_eq!(blocks[1].body, "second result");
         assert_eq!(batch.routeChangeIntent.as_ref().unwrap().targetNodeId, "next-node");
         assert_eq!(blocks.iter().map(|block| block.raw.as_str()).collect::<Vec<_>>().join("\n"), batch.message);
     }

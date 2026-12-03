@@ -12,7 +12,6 @@ use operit_tools::runtime_support::{
     CoreNodeToolRuntime, RuntimeCoreNodeRouteState, RuntimeCoreNodeStatus,
 };
 use operit_tools::tools::packTool::RuntimePackageManager::RuntimePackageManager;
-use operit_util::FileUtils::FileUtils;
 use operit_vfs::VfsPath;
 use serde_json::{json, Value};
 
@@ -114,9 +113,7 @@ async fn exercise_workspaces() {
         .any(|workspace| workspace["id"] == id));
     assert_eq!(listing["chatCounts"][&id], 0);
     let default_path = created["workspace"]["folders"][0]["path"].as_str().unwrap();
-    let default_directory = FileUtils::splitQualifiedVfsPath(default_path)
-        .unwrap()
-        .1
+    let default_directory = default_path
         .rsplit('/')
         .next()
         .unwrap()
@@ -144,7 +141,7 @@ async fn exercise_workspaces() {
     assert_eq!(mounted["workspace"]["folders"][0]["name"], "project");
     let address = mounted["workspace"]["folders"][0]["path"].as_str().unwrap();
     assert_eq!(
-        FileUtils::splitQualifiedVfsPath(address).unwrap().1,
+        VfsPath::splitNodePath(address).unwrap().1,
         project_vfs
     );
     let repeated = execute(
@@ -214,7 +211,7 @@ async fn exercise_workspaces() {
         2
     );
     assert_eq!(
-        FileUtils::splitQualifiedVfsPath(
+        VfsPath::splitNodePath(
             replaced["workspace"]["folders"][0]["path"]
                 .as_str()
                 .unwrap()

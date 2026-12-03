@@ -333,10 +333,11 @@ void main() {
       String? result;
       await mount(tester, bridge, onResult: (code) => result = code);
       await inspect(tester, 'https://unrelated.example');
-      expect(find.textContaining('INVALID_CONNECTION_CODE'), findsOneWidget);
+      final l10n = AppLocalizations.of(tester.element(find.byType(PeerQrCodeDialog)))!;
+      expect(find.text(l10n.peerInvalidConnectionCode), findsOneWidget);
       await inspect(tester, sampleCode);
       expect(find.text('Mac'), findsOneWidget);
-      expect(find.textContaining('INVALID_CONNECTION_CODE'), findsNothing);
+      expect(find.text(l10n.peerInvalidConnectionCode), findsNothing);
       expect(result, isNull);
       expect(bridge.calls, isNot(contains('startPairingFromCode')));
       await tester.tap(find.text('确认加入'));

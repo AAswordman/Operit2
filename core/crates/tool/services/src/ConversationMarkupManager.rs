@@ -21,11 +21,7 @@ pub struct ConversationMarkupManager;
 impl ConversationMarkupManager {
     /// Creates an explicit tool-error status message.
     pub fn createToolErrorStatus(toolName: &str, errorMessage: &str) -> String {
-        Self::createToolResultXml(
-            toolName,
-            "error",
-            &format!("<content><error>{}</error></content>", errorMessage),
-        )
+        Self::createToolResultXml(toolName, "error", errorMessage)
     }
 
     /// Creates a conversation warning without fabricating a tool result.
@@ -45,7 +41,6 @@ impl ConversationMarkupManager {
                 &result.toolName,
                 "success",
                 detail,
-                |payload| format!("<content>{payload}</content>"),
             )
         } else {
             let message = result.error.clone().unwrap_or_default().trim().to_string();
@@ -57,9 +52,7 @@ impl ConversationMarkupManager {
             } else {
                 detail
             };
-            Self::createBoundedToolResultXml(&result.toolName, "error", &errorPayload, |payload| {
-                format!("<content><error>{payload}</error></content>")
-            })
+            Self::createBoundedToolResultXml(&result.toolName, "error", &errorPayload)
         }
     }
 
@@ -92,8 +85,8 @@ impl ConversationMarkupManager {
             let modelMarkup = Self::formatToolResultForMessage(modelResult);
             let blocks = ChatMarkupRegex::tool_result_blocks(&modelMarkup);
             let body = &blocks[0].body;
-            // The formatter owns this envelope; persist its already bounded inner content.
-            append("model_content", body["<content>".len()..body.len() - "</content>".len()].to_string());
+            // Persist the complete, already bounded result body.
+            append("model_content", body.to_string());
         }
         if let Some(display) = display {
             append(
@@ -155,12 +148,10 @@ impl ConversationMarkupManager {
         toolName: &str,
         status: &str,
         rawPayload: &str,
-        bodyBuilder: impl Fn(&str) -> String,
     ) -> String {
         let tagName = ChatMarkupRegex::generate_random_tool_result_tag_name();
         let wrap = |payload: &str| {
-            let content = bodyBuilder(payload);
-            format!(r#"<{tagName} name="{toolName}" status="{status}">{content}</{tagName}>"#)
+            format!(r#"<{tagName} name="{toolName}" status="{status}">{payload}</{tagName}>"#)
         };
         let maxPayloadChars = ToolExecutionLimits::MAX_SINGLE_TOOL_RESULT_MESSAGE_CHARS
             .saturating_sub(wrap("").chars().count());
@@ -198,6 +189,28 @@ mod tests {
         TerminalImplementation, TerminalType, ToolResultData,
     };
     use operit_tools::ConversationMarkupManager::{ConversationMarkupManager, ToolResult};
+
+    #[test]
+    fn tool_result_bodies_preserve_source_tags_without_inner_envelopes() {
+        use operit_model::MessagePartCodec::MessagePartCodec;
+        use operit_model::MessagePart::MessagePartKind;
+        let source = "<content>before</content>after</content><error>literal</error>";
+        for success in [true, false] {
+            let result = ToolResult {
+                toolName: "read_file".into(), success, error: None,
+                result: ToolResultData::StringResultData(StringResultData { value: source.into() }),
+            };
+            for markup in [
+                ConversationMarkupManager::formatToolResultForMessage(&result),
+                ConversationMarkupManager::formatToolResultForDisplay(&result, None),
+            ] {
+                let blocks = operit_util::ChatMarkupRegex::ChatMarkupRegex::tool_result_blocks(&markup);
+                assert_eq!(blocks[0].body, source);
+                let parts = MessagePartCodec::parseAssistantMarkup(&markup).unwrap();
+                assert_eq!(parts.iter().find(|part| part.kind == MessagePartKind::ToolResult).unwrap().content, source);
+            }
+        }
+    }
 
     /// Supplies a mutation whose source must remain visible only in the display projection.
     fn file_mutation_result(name: &str, diff: String) -> ToolResult {
@@ -253,8 +266,7 @@ mod tests {
             let model = MessagePartCodec::assistantMarkup(&parts);
             assert!(model.contains("Changes: +20000 -0 lines"));
             assert!(!model.contains("large_source"));
-            assert_eq!(model.contains("<error>verification failed"), failed);
-            assert_eq!(model.contains("</error>"), failed);
+            assert_eq!(model.contains("verification failed"), failed);
         }
     }
 
@@ -517,15 +529,12 @@ mod tests {
                 operit_util::ChatMarkupRegex::ChatMarkupRegex::tool_result_blocks(&message);
             assert_eq!(blocks.len(), 2);
             assert_eq!(blocks[0].raw.chars().count(), limit);
-            assert!(blocks[0].body.ends_with(&format!(
-                "{}</content>",
-                super::TOOL_RESULT_TRUNCATION_SUFFIX
-            )));
-            assert_eq!(blocks[1].body, "<content>read-ok</content>");
+            assert!(blocks[0].body.ends_with(super::TOOL_RESULT_TRUNCATION_SUFFIX));
+            assert_eq!(blocks[1].body, "read-ok");
         }
     }
 
-    /// Keeps the error envelope valid when a Unicode failure detail needs truncation.
+    /// Preserves the error status when a Unicode failure detail needs truncation.
     #[test]
     fn bounds_error_results_with_the_same_character_budget() {
         let result = ToolResult {
@@ -542,8 +551,8 @@ mod tests {
         assert_eq!(message.chars().count(), crate::tools::ToolExecutionLimits::ToolExecutionLimits::MAX_SINGLE_TOOL_RESULT_MESSAGE_CHARS);
         assert!(blocks[0]
             .body
-            .starts_with("<content><error>execution failed"));
-        assert!(blocks[0].body.ends_with("</error></content>"));
+            .starts_with("execution failed"));
+        assert!(blocks[0].body.ends_with(super::TOOL_RESULT_TRUNCATION_SUFFIX));
     }
 
     /// Leaves the only truly empty batch empty instead of inventing a result.
@@ -574,13 +583,10 @@ mod tests {
             if size <= payload_limit {
                 assert_eq!(
                     blocks[0].body,
-                    format!("<content>{}</content>", "x".repeat(size))
+                    "x".repeat(size)
                 );
             } else {
-                assert!(blocks[0].body.ends_with(&format!(
-                    "{}</content>",
-                    super::TOOL_RESULT_TRUNCATION_SUFFIX
-                )));
+                assert!(blocks[0].body.ends_with(super::TOOL_RESULT_TRUNCATION_SUFFIX));
             }
         }
     }

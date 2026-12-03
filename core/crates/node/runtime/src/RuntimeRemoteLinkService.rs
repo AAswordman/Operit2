@@ -22,6 +22,7 @@ use crate::{
     GeneratedRouteLifecycle,
     NodeServices::NodeServices,
     PeerSync::PeerSyncMethod,
+    PeerProtocol::PeerProtocol,
     SpacePersistenceSyncService::SpacePersistenceSyncService,
     SpaceSyncProgress::SpaceSyncObservation,
 };
@@ -38,6 +39,10 @@ use crate::NodeSpaceService::space_join;
 const REMOVAL_NOTICE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(5);
 /// Total budget for the whole notice phase; partial delivery stays best-effort.
 const REMOVAL_NOTICES_BUDGET: std::time::Duration = std::time::Duration::from_secs(8);
+/// Bounds file preparation without committing execution ownership on timeout.
+const CORE_ROUTE_FILES_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(60);
+const CORE_ROUTE_SYNC_PAGE_LIMIT: usize = 512;
+const CORE_ROUTE_FILE_RETRY_DELAY_MS: u64 = 500;
 
 /// 已配对设备的展示投影；不暴露底层会话、端点或传输选择。
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -104,10 +109,14 @@ pub struct RuntimeDeviceSpaceConnection {
     pub firstDeviceId: String,
     pub secondDeviceId: String,
     pub status: RuntimeDeviceSpaceConnectionStatus,
+    /// Stable reason identifier; clients supply localized presentation.
     pub reason: String,
     pub paired: bool,
     pub automatic: bool,
     pub roundTripMs: Option<u64>,
+    /// Negotiation details take precedence over potentially stale device profiles.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reasonDetails: Option<serde_json::Value>,
 }
 
 /// Describes the current device and all visible device-space connections.
@@ -231,9 +240,13 @@ impl RuntimeRemoteLinkService {
                     if result.is_err() { peers.cancelPairing(&pairing.pairingId).await?; }
                     return result;
                 },
-                Err(error) => errors.push((address.clone(), error)),
+                Err(error) => {
+                    operit_util::AppLogger::AppLogger::w("RuntimePeerService", &format!("pairing.address_failed address={address} error={error}"));
+                    errors.push((address.clone(), error));
+                },
             }
         }
+        if let Some((_, error)) = errors.iter().find(|(_, error)| PeerProtocol::rejectsConnection(error)) { return Err(error.clone()); }
         let code = if !errors.is_empty() && errors.iter().all(|(_, error)| matches!(error.code.as_str(), "PAIRING_TIMEOUT" | "PEER_CONNECT_TIMEOUT")) {
             "PAIRING_TIMEOUT"
         } else { "PEER_PAIRING_FAILED" };
@@ -249,9 +262,9 @@ impl RuntimeRemoteLinkService {
         deviceId: String,
         endpoint: String,
         transport: Option<operit_peer_link::PeerTransport>,
-    ) -> Result<(), String> {
-        self.nodeServices()?.peers().updatePeerEndpoint(&deviceId, &endpoint, transport)
-            .await.map_err(|error| error.to_string())
+    ) -> Result<(), operit_link::CoreLinkError> {
+        self.nodeServices().map_err(operit_link::CoreLinkError::internal)?.peers().updatePeerEndpoint(&deviceId, &endpoint, transport)
+            .await
     }
     /// Creates pending pairing for subsequent code confirmation.
     pub async fn startPairing(&self, nodeId: String, address: String,
@@ -785,8 +798,9 @@ impl RuntimeRemoteLinkService {
                     None
                 };
                 let directlyOnline = directPeer.map(|peer| activePeers.contains(peer));
-                let (status, reason) = match directPeer.and_then(|peer| protocolFailures.get(peer)) {
-                    Some(failure) => (RuntimeDeviceSpaceConnectionStatus::VersionMismatch, failure.to_string()),
+                let failure = directPeer.and_then(|peer| protocolFailures.get(peer));
+                let (status, reason) = match failure {
+                    Some(failure) => (RuntimeDeviceSpaceConnectionStatus::VersionMismatch, failure.code.clone()),
                     None if directPeer.is_some_and(|peer| connectingPeers.contains(peer)) && directlyOnline != Some(true) =>
                         (RuntimeDeviceSpaceConnectionStatus::Connecting, "Negotiating an authenticated Space connection".into()),
                     None => runtimeDeviceSpaceConnectionState(first, second, directlyOnline),
@@ -808,6 +822,8 @@ impl RuntimeRemoteLinkService {
                     paired,
                     automatic,
                     roundTripMs,
+                    reasonDetails: failure.and_then(|failure| failure.details.clone())
+                        .and_then(|details| fromCoreValue(details).ok()),
                 })
             })
             .collect::<Result<Vec<_>, String>>()?;
@@ -1139,35 +1155,10 @@ impl RuntimeRemoteLinkService {
             );
         }
 
-        if targetNodeId != localNodeId {
-            operit_util::AppLogger::AppLogger::v_with_level(
-                "CoreRouteTrace",
-                &format!(
-                    "route_change.sync_before_commit.start chatId={} fromOwner={} target={} generation={} elapsedMs={}",
-                    chatId,
-                    currentBinding.nodeId,
-                    targetNodeId,
-                    currentBinding.generation,
-                    currentTimeMillis() - routeChangeStartedAt
-                ),
-                operit_util::AppLogger::VERBOSE_LEVEL_2,
-            );
-            self.persistenceSyncService()
-                .synchronizeReachablePeerForReason(targetNodeId.clone(), 512, &format!("route_change chatId={chatId}"))
-                .await?;
-            operit_util::AppLogger::AppLogger::v_with_level(
-                "CoreRouteTrace",
-                &format!(
-                    "route_change.sync_before_commit.done chatId={} fromOwner={} target={} generation={} elapsedMs={}",
-                    chatId,
-                    currentBinding.nodeId,
-                    targetNodeId,
-                    currentBinding.generation,
-                    currentTimeMillis() - routeChangeStartedAt
-                ),
-                operit_util::AppLogger::VERBOSE_LEVEL_2,
-            );
-        }
+        crate::host_time::timeout(CORE_ROUTE_FILES_TIMEOUT,
+            Box::pin(self.prepareRouteFiles(&chatId, &currentBinding.nodeId, &targetNodeId)))
+            .await.map_err(|error| format!(
+                "Core switch aborted before changing chat ownership: target files were not ready within {} seconds ({error}). Check source connectivity and file sync policy, then retry.", CORE_ROUTE_FILES_TIMEOUT.as_secs()))??;
 
         let commit = bindingStore.compareAndSet(&chatId, &currentBinding.nodeId, &targetNodeId)?;
         if commit.binding.nodeId != targetNodeId {
@@ -1231,6 +1222,76 @@ impl RuntimeRemoteLinkService {
             operit_util::AppLogger::VERBOSE_LEVEL_2,
         );
         lifecycleResult
+    }
+
+    /// Metadata must arrive before subscribing, and all tracked chat files must
+    /// materialize before execution ownership moves. External mounts retain their
+    /// original node-qualified addresses; they are never copied by this step.
+    #[allow(non_snake_case)]
+    async fn prepareRouteFiles(&self, chatId: &str, owner: &str, target: &str) -> Result<(), String> {
+        let local = self.nodeRouter.localNodeId();
+        let args = serde_json::json!({"chatId":chatId});
+        let mut required: operit_store::SyncOperationStore::SyncReceipt = self.callRouteFileSync(
+            &local, PeerSyncMethod::SyncChatFileBoundary, args.clone()).await?;
+        let mut peers = BTreeSet::new();
+        for node in [owner, target] {
+            if node != local && self.networkControlStore.nodeHasCapability(node, "storage.provide", None)? {
+                peers.insert(node);
+            }
+        }
+        if owner != local && peers.contains(owner) {
+            required.merge(self.callRouteFileSync(owner, PeerSyncMethod::SyncChatFileBoundary, args.clone()).await?);
+        }
+        let sync = self.persistenceSyncService();
+        for peer in &peers {
+            Box::pin(sync.synchronizeReachablePeerForReason((*peer).to_string(), CORE_ROUTE_SYNC_PAGE_LIMIT, "route_change_metadata")).await?;
+        }
+        loop {
+            let pending: usize = self.callRouteFileSync(target,
+                PeerSyncMethod::SyncPrepareChatFiles, args.clone()).await?;
+            // An empty target inventory is not proof of readiness when the
+            // metadata exchange failed. Require the captured source boundary too.
+            if pending == 0 && self.routeSyncClock(target).await?.includes(&required) {
+                return Ok(());
+            }
+            operit_util::AppLogger::AppLogger::trace("CoreRouteTrace", &format!(
+                "route_change.files_pending chatId={chatId} target={target} count={}", pending));
+            if peers.is_empty() {
+                return Err(format!("Core switch aborted: {} chat files are not materialized; check sync policy and source availability", pending));
+            }
+            for peer in &peers {
+                Box::pin(sync.synchronizeReachablePeerForReason((*peer).to_string(), CORE_ROUTE_SYNC_PAGE_LIMIT, "route_change_files")).await?;
+            }
+            defaultHostRuntimeTaskSchedulerHost().waitForHostRuntimeDelay(CORE_ROUTE_FILE_RETRY_DELAY_MS).await.map_err(|e|e.to_string())?;
+        }
+    }
+
+    #[allow(non_snake_case)]
+    async fn routeSyncClock(&self, node: &str) -> Result<operit_store::SyncOperationStore::SyncReceipt, String> {
+        let clock: serde_json::Value = self.callRouteFileSync(node, PeerSyncMethod::SyncClock,
+            serde_json::Value::Null).await?;
+        if let Some(errors) = clock.get("errors").and_then(serde_json::Value::as_array).filter(|errors| !errors.is_empty()) {
+            return Err(format!("Core switch aborted: file synchronization on {node} reported {errors:?}"));
+        }
+        let receipt: operit_store::SyncOperationStore::SyncReceipt = serde_json::from_value(clock).map_err(|e|e.to_string())?;
+        receipt.validate()?;
+        Ok(receipt)
+    }
+
+    /// Uses the typed authenticated peer surface and the generated local
+    /// application dispatcher, sharing the same method names and argument shape.
+    #[allow(non_snake_case)]
+    async fn callRouteFileSync<T: serde::de::DeserializeOwned>(&self, node: &str,
+        method: PeerSyncMethod, args: serde_json::Value) -> Result<T, String> {
+        let mut request = method.request(operit_link::nextCoreRouteRequestId("core-route-files"),
+            toCoreValue(args).map_err(|e|e.to_string())?);
+        let response = if node == self.nodeRouter.localNodeId() {
+            request.target = self.nodeRouter.targetForSchema("application").ok_or("Application schema missing")?.into();
+            self.localRuntime.callApplication(request).await
+        } else {
+            self.nodeRouter.callNode(node.to_string(), request).await
+        };
+        fromCoreValue(response.result.map_err(|e|e.to_string())?).map_err(|e|e.to_string())
     }
 
     /// Installs one committed Binding operation on the target without advancing sync clocks.
@@ -1402,48 +1463,22 @@ fn runtimeDeviceSpaceConnectionState(
     second: &RuntimeDeviceSpaceDevice,
     directlyOnline: Option<bool>,
 ) -> (RuntimeDeviceSpaceConnectionStatus, String) {
-    let mut reasons = Vec::new();
-    if !first.online {
-        reasons.push(format!("{} is offline", first.deviceName));
-    }
-    if !second.online {
-        reasons.push(format!("{} is offline", second.deviceName));
-    }
     let firstProtocol = first.protocolVersion;
     let secondProtocol = second.protocolVersion;
-    let versionsMismatch = match (firstProtocol, secondProtocol) {
-        (Some(firstProtocol), Some(secondProtocol)) if firstProtocol != secondProtocol => {
-            reasons.push(format!("Peer protocol mismatch: {}=v{}, {}=v{}",
-                first.deviceName, firstProtocol, second.deviceName, secondProtocol));
-            true
-        }
-        _ => false,
-    };
-    if directlyOnline == Some(false) {
-        reasons.push("Direct Peer Link is offline".to_string());
-    }
-    let status = if versionsMismatch {
-        RuntimeDeviceSpaceConnectionStatus::VersionMismatch
+    let versionsMismatch = matches!((firstProtocol, secondProtocol),
+        (Some(first), Some(second)) if first != second);
+    let (status, reason) = if versionsMismatch {
+        (RuntimeDeviceSpaceConnectionStatus::VersionMismatch, PeerProtocol::MISMATCH)
     } else if !first.online || !second.online || directlyOnline == Some(false) {
-        RuntimeDeviceSpaceConnectionStatus::Offline
+        (RuntimeDeviceSpaceConnectionStatus::Offline, "LINK_OFFLINE")
     } else if firstProtocol.is_none() || secondProtocol.is_none() {
-        reasons.push("Peer protocol version is unavailable".to_string());
-        RuntimeDeviceSpaceConnectionStatus::Unknown
+        (RuntimeDeviceSpaceConnectionStatus::Unknown, PeerProtocol::UPGRADE_REQUIRED)
     } else if directlyOnline.is_none() {
-        reasons.push(
-            "Announced by its owning device; the local device cannot observe this link directly"
-                .to_string(),
-        );
-        RuntimeDeviceSpaceConnectionStatus::Announced
+        (RuntimeDeviceSpaceConnectionStatus::Announced, "LINK_ANNOUNCED")
     } else {
-        RuntimeDeviceSpaceConnectionStatus::Online
+        (RuntimeDeviceSpaceConnectionStatus::Online, "LINK_HEALTHY")
     };
-    let reason = if reasons.is_empty() {
-        "Link is healthy".to_string()
-    } else {
-        reasons.join("; ")
-    };
-    (status, reason)
+    (status, reason.to_string())
 }
 
 /// Maps paired devices to online states using Peer Links.

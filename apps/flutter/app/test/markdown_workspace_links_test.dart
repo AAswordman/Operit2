@@ -1,4 +1,8 @@
 import 'dart:async';
+import 'dart:typed_data';
+
+import 'package:operit2/core/link/CoreLinkCodec.dart';
+import 'package:operit2/core/link/CoreLinkProtocol.dart';
 
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -52,47 +56,47 @@ void main() {
   for (final (source, expected, kind) in [
     (
       'xxx.txt',
-      'origin:/operitapp/outputs/old/xxx.txt',
+      '/operitapp/outputs/old/xxx.txt',
       WorkspaceFilePreviewKind.text,
     ),
     (
       '../src/main.dart',
-      'origin:/operitapp/outputs/src/main.dart',
+      '/operitapp/outputs/src/main.dart',
       WorkspaceFilePreviewKind.text,
     ),
     (
       './中文%20文件.txt',
-      'origin:/operitapp/outputs/old/中文 文件.txt',
+      '/operitapp/outputs/old/中文 文件.txt',
       WorkspaceFilePreviewKind.text,
     ),
     (
       './literal%2520%23%3F.txt',
-      'origin:/operitapp/outputs/old/literal%20#?.txt',
+      '/operitapp/outputs/old/literal%20#?.txt',
       WorkspaceFilePreviewKind.text,
     ),
     (
       '%23notes.txt',
-      'origin:/operitapp/outputs/old/#notes.txt',
+      '/operitapp/outputs/old/#notes.txt',
       WorkspaceFilePreviewKind.text,
     ),
     (
       '/mnt/project/README.md',
-      'origin:/mnt/project/README.md',
+      '/mnt/project/README.md',
       WorkspaceFilePreviewKind.markdown,
     ),
     (
       'file:///mnt/project/report.pdf',
-      'origin:/mnt/project/report.pdf',
+      '/mnt/project/report.pdf',
       WorkspaceFilePreviewKind.pdf,
     ),
     (
       'vfs:///mnt/project/archive.zip',
-      'origin:/mnt/project/archive.zip',
+      '/mnt/project/archive.zip',
       WorkspaceFilePreviewKind.binary,
     ),
     (
       'other-node:/operitapp/outputs/archive.zip',
-      'other-node:/operitapp/outputs/archive.zip',
+      'other-node://operitapp/outputs/archive.zip',
       WorkspaceFilePreviewKind.binary,
     ),
     (
@@ -126,7 +130,7 @@ void main() {
               child: MarkdownFileScope(
                 basePath: '/operitapp/outputs/old',
                 nodeId: 'origin',
-                clients: GeneratedCoreProxyClients(_NoCallsBridge()),
+                clients: GeneratedCoreProxyClients(_AddressBridge(expected)),
                 child: Builder(
                   builder: (context) => Text.rich(
                     buildMarkdownInlineSpannableFromMarkdownNodes(
@@ -215,14 +219,18 @@ void main() {
       final opened = <String>[];
       openMarkdownFileLink(
         '../archive.zip',
-        null,
+        GeneratedCoreProxyClients(
+          _AddressBridge(
+            'folder-owner://operitapp/workspaces/project/archive.zip',
+          ),
+        ),
         basePath: 'folder-owner://operitapp/workspaces/project/reports',
         nodeId: 'message-writer',
         onOpenFile: (path) async => opened.add(path),
       );
-      await Future<void>.value();
+      await Future<void>.delayed(Duration.zero);
       expect(opened, [
-        'folder-owner:/operitapp/workspaces/project/archive.zip',
+        'folder-owner://operitapp/workspaces/project/archive.zip',
       ]);
     },
   );
@@ -231,11 +239,13 @@ void main() {
     final opened = <String>[];
     openMarkdownFileLink(
       'archive.zip',
-      null,
+      GeneratedCoreProxyClients(
+        _AddressBridge('/operitapp/outputs/old/archive.zip'),
+      ),
       basePath: '/operitapp/outputs/old',
       onOpenFile: (path) async => opened.add(path),
     );
-    await Future<void>.value();
+    await Future<void>.delayed(Duration.zero);
     expect(opened, ['/operitapp/outputs/old/archive.zip']);
   });
 
@@ -283,8 +293,17 @@ void main() {
   });
 }
 
-/// A file click routed to the workspace must never invoke an external tool.
-class _NoCallsBridge extends OperitRuntimeBridge {
+/// Workspace preview only asks Core to resolve the saved directory; it does not open an external app.
+class _AddressBridge extends OperitRuntimeBridge {
+  _AddressBridge(this.address);
+  final String address;
+  @override
+  Future<Uint8List> callBytes(CoreCallRequest request) async {
+    expect(request.methodName, 'resolveFileAddress');
+    expect((request.args as Map)['directory'], isNotNull);
+    return encodeCoreLink({'Ok': address});
+  }
+
   @override
   dynamic noSuchMethod(Invocation invocation) =>
       throw StateError('Unexpected Core call: ${invocation.memberName}');

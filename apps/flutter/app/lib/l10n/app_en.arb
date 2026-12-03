@@ -2919,6 +2919,107 @@
     }
   },
   "deviceSpaceSyncBackground": "You can keep using the app while syncing continues.",
+  "chatFileDownloadTitle": "Download chat files",
+  "chatFileDownloadSubtitle": "Choose what to keep on this device",
+  "chatFileDownloadConfirm": "Download and sync",
+  "chatFileDownloadLater": "Not now",
+  "chatFileDownloadEstimate": "Estimated download",
+  "chatFileDownloadCount": "{count} files · Attachments and synced outputs",
+  "chatFileDownloadAutoTitle": "Future changes sync automatically",
+  "chatFileDownloadAutoBody": "Chats sharing a workspace use one local copy.",
+  "chatFileDownloadMountTitle": "Mounted projects stay on their source device",
+  "chatFileDownloadMountBody": "External project folders, dependencies and build outputs are not copied with the chat.",
+  "chatFileDownloadEstimateHint": "Based on the file metadata received so far; actual size may change. You can read the chat now and reopen it to download later.",
+  "workspaceUnboundProjectHint": "Create documents, images and small scripts right away. For project development, create or select a workspace, then mount a local project folder.",
+  "workspaceMountStorageHint": "Synced storage is for documents, images and small scripts. Keep projects, dependencies and build outputs in external mounts on their source device.",
+  "peerProtocolVersion": "Protocol v{version}",
+  "@chatFileDownloadCount": {
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "@peerProtocolVersion": {
+    "placeholders": {
+      "version": {
+        "type": "int"
+      }
+    }
+  },
+  "deviceSpaceVersionIncompatible": "Version incompatible · Connection unavailable",
+  "peerUnreachable": "Cannot reach the other device. Check that it is online, its address is correct, and the network and relay are available.",
+  "peerDisconnected": "The connection to the other device was interrupted. Reconnect and try again.",
+  "peerAuthorizationRequired": "Connection authorization is missing. Complete pairing and confirm both devices belong to the same space.",
+  "peerAccessRevoked": "Connection access was revoked or disabled by space policy. Ask a space administrator to restore access.",
+  "peerPermissionDenied": "Your identity does not have permission for this operation. Ask a space administrator to check the device identity and required permissions.",
+  "peerPairingChanged": "Pairing changed while connecting. Refresh the device list and pair again.",
+  "peerAlreadyPaired": "This device is already paired. Connect from the device list.",
+  "peerPairingExpired": "This pairing expired or was cancelled. Start pairing again and use the new confirmation code.",
+  "peerPairingCodeInvalid": "Enter the current six-digit confirmation code shown on the other device.",
+  "peerPairingRateLimited": "Too many pairing attempts. Wait, then start pairing again with a new confirmation code.",
+  "peerPairingVerificationFailed": "Pairing verification failed. Check the current confirmation code on the other device, or start pairing again.",
+  "peerInvalidConnectionCode": "The connection code is invalid or incomplete. Obtain a new complete code from the other device.",
+  "peerConnectionCodeVersion": "This connection code uses an incompatible format. Update the devices and generate a new code.",
+  "peerConnectionCodeSelf": "This connection code belongs to this device. Use a code from another device.",
+  "peerReceiverUnavailable": "No receiving address is available. Enable incoming connections on the other device or check the configured relay.",
+  "peerRelayUnavailable": "The relay is unavailable. Check its address, service status and access credentials.",
+  "peerSecurityFailed": "Secure connection verification failed. Check the device address and pairing state, and pair again if needed.",
+  "peerServiceUnavailable": "The device connection service is not ready or has closed. Reopen the app and try again.",
+  "peerStreamLimit": "Too many tasks are using this connection. Wait for some to finish, then retry.",
+  "peerMessageLimit": "Sync data exceeds the other device’s message size limit. Check both devices use compatible versions and retry.",
+  "peerInvalidSyncData": "Received sync data does not match the current protocol. Update both devices; if it persists, provide logs for diagnosis.",
+  "peerSyncRepairFailed": "Sync validation or repair failed. Keep the original files and check device storage and sync logs.",
+  "peerSnapshotChanged": "The data inventory changed during sync. Retry to obtain the latest inventory.",
+  "peerSyncMigrationRequired": "The other device’s sync data format needs upgrading. Update and reopen its app, then retry.",
+  "peerSpaceChanged": "The device’s space or entry point changed. Refresh the device list and reconnect to the correct space.",
+  "peerRouteUnavailable": "No device route is available. Check the target device and relay are online, then retry.",
+  "peerInvalidTarget": "The target device identifier is missing or invalid. Refresh the device list and select the device again.",
+  "peerTargetIsLocal": "The selected target is this device. Select another device to connect.",
+  "peerOperationFailed": "The connection or sync operation stopped unexpectedly. Try again; if the problem persists, provide the logs for diagnosis.",
+  "peerProtocolUnavailable": "Not provided",
+  "peerErrorUnknown": "The device connection operation failed ({code}). Retry; if it persists, provide logs for diagnosis.",
+  "peerProtocolEndpointVersions": "{firstDevice}: {firstVersion} · {secondDevice}: {secondVersion}",
+  "@peerErrorUnknown": {
+    "placeholders": {
+      "code": {
+        "type": "String"
+      }
+    }
+  },
+  "@peerProtocolEndpointVersions": {
+    "placeholders": {
+      "firstDevice": {
+        "type": "String"
+      },
+      "firstVersion": {
+        "type": "String"
+      },
+      "secondDevice": {
+        "type": "String"
+      },
+      "secondVersion": {
+        "type": "String"
+      }
+    }
+  },
+  "peerPairingProtocolIncompatible": "The pairing protocols are incompatible. Update both apps and pair again.",
+  "peerProtocolMismatch": "The devices use different sync protocol versions. Update them to compatible versions before syncing or switching Core.",
+  "peerProtocolIdentityMissing": "The other device did not provide a sync protocol identity. Check its version and reconnect.",
+  "peerProtocolVersions": "Local protocol: {localVersion} · Remote protocol: {remoteVersion}",
+  "deviceSpaceLinkHealthy": "The connection is working normally.",
+  "deviceSpaceLinkOffline": "A device or its direct connection is offline.",
+  "deviceSpaceLinkAnnounced": "Reported by the owning device; this device cannot observe the connection directly.",
+  "@peerProtocolVersions": {
+    "placeholders": {
+      "localVersion": {
+        "type": "String"
+      },
+      "remoteVersion": {
+        "type": "String"
+      }
+    }
+  },
   "runtimeActivityTitle": "Background tasks",
   "runtimeActivitySyncing": "Syncing",
   "runtimeActivitySyncCompleted": "Sync complete",

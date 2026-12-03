@@ -1,5 +1,3 @@
-import 'dart:convert';
-
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -49,7 +47,7 @@ void main() {
         ),
         [0, 1, 255],
       );
-      expect(bridge.paths, [path, 'origin:$path']);
+      expect(bridge.paths, [path]);
       bridge.paths.clear();
       expect(
         await readChatAttachmentFileBytes(
@@ -60,6 +58,38 @@ void main() {
         [0, 1, 255],
       );
       expect(bridge.paths, ['origin:$path']);
+    },
+  );
+
+  test(
+    'automatic thumbnails never fetch missing files from another device',
+    () async {
+      const path = '/operitapp/outputs/family/.operit/attachments/id/photo.png';
+      final bridge = _FileBridge(missingLocal: true);
+      final clients = GeneratedCoreProxyClients(bridge);
+      for (final address in [path, 'origin:$path']) {
+        bridge.paths.clear();
+        await expectLater(
+          readChatAttachmentFileBytes(
+            address,
+            sourceNodeId: 'origin',
+            allowRemote: false,
+            clients: clients,
+          ),
+          throwsStateError,
+        );
+        expect(bridge.paths, [address]);
+      }
+      bridge.paths.clear();
+      await expectLater(
+        readChatAttachmentFileBytes(
+          'origin:/virtual/local/project/photo.png',
+          allowRemote: false,
+          clients: clients,
+        ),
+        throwsStateError,
+      );
+      expect(bridge.paths, ['origin:/virtual/local/project/photo.png']);
     },
   );
 
@@ -143,26 +173,16 @@ class _FileBridge extends OperitRuntimeBridge {
 
   @override
   Future<Uint8List> callBytes(CoreCallRequest request) async {
-    expect(request.methodName, 'executeTool');
-    final tool = (request.args as Map)['tool'] as Map;
-    expect(tool['name'], 'read_file_binary');
-    final path =
-        ((tool['parameters'] as List).single as Map)['value'] as String;
+    expect(request.methodName, 'readFileBytes');
+    final args = request.args as Map;
+    final path = args['path'] as String;
     paths.add(path);
-    if (missingLocal && path.startsWith('/')) {
-      throw StateError('not synchronized');
+    if (missingLocal && args['localOnly'] == true) {
+      throw StateError('not downloaded');
     }
-    return encodeCoreLink({'Ok': {
-        'toolName': 'read_file_binary',
-        'success': true,
-        'error': null,
-        'result': {
-          '__type': 'BinaryFileContentData',
-          'path': path,
-          'contentBase64': base64Encode([0, 1, 255]),
-          'size': 3,
-        },
-      }});
+    return encodeCoreLink({
+      'Ok': Uint8List.fromList([0, 1, 255]),
+    });
   }
 
   @override

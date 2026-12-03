@@ -31,6 +31,7 @@ import '../../../main/TopBarController.dart';
 import '../../../main/components/TopBarTitleText.dart';
 import '../PendingChatDraftHandler.dart';
 import '../components/ChatScreenContent.dart';
+import '../components/ChatFileDownloadDialog.dart';
 import '../components/ChatScrollNavigator.dart'
     show ChatMessageNavigationController;
 import '../components/ChatMessageLocatorHost.dart';
@@ -352,6 +353,9 @@ class _AIChatSurfaceState extends State<_AIChatSurface> {
   int _chatUiContextGeneration = 0;
   StreamSubscription<void>? _chatUiCatalogSubscription;
   String? _currentChatId;
+  Timer? _fileSyncPreviewTimer;
+  bool _checkingFileSync = false;
+  final Set<String> _fileSyncPromptedChats = {};
   String? _currentWorkspacePath;
   String? _currentFileDirectory;
   List<core_proxy.Workspace> _workspaces = const <core_proxy.Workspace>[];
@@ -417,6 +421,12 @@ class _AIChatSurfaceState extends State<_AIChatSurface> {
     );
     PluginHotReload.revision.addListener(_requestChatUiContextRefresh);
     unawaited(_reloadChatUiContext());
+    // Metadata can arrive after the chat row. Only inspect the local manifest;
+    // this timer never fetches file bodies or contacts mounted folder owners.
+    _fileSyncPreviewTimer = Timer.periodic(
+      const Duration(seconds: 3),
+      (_) => unawaited(_checkChatFileDownload()),
+    );
     if (!widget.embedded) {
       ChatSelectionTransition.requests.addListener(_onChatSelectionTransition);
       PendingChatDraftHandler.revision.addListener(_consumePendingChatDraft);
@@ -476,6 +486,7 @@ class _AIChatSurfaceState extends State<_AIChatSurface> {
     _toastMessageNotifier.dispose();
     _topBarProcessingStateNotifier.dispose();
     _currentChatIdSubscription?.cancel();
+    _fileSyncPreviewTimer?.cancel();
     _messagesSubscription?.cancel();
     _chatStateSubscription?.cancel();
     _toastEventSubscription?.cancel();
@@ -2481,6 +2492,10 @@ class _AIChatSurfaceState extends State<_AIChatSurface> {
     if (chatChanged) {
       _saveCurrentInputDraft();
       _currentChatId = state.currentChatId;
+      _fileSyncPromptedChats.remove(state.currentChatId);
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted) unawaited(_checkChatFileDownload());
+      });
       _isMultiSelectMode = false;
       _selectedMessageTimestamps = const <int>{};
       _restoreInputDraftForChat(state.currentChatId);
@@ -3165,6 +3180,50 @@ class _AIChatSurfaceState extends State<_AIChatSurface> {
   /// Requests display context after a durable plugin or package catalog change.
   void _requestChatUiContextRefresh() {
     unawaited(_reloadChatUiContext());
+  }
+
+  /// Prompts once per visit; consent belongs to Core and survives restarts.
+  Future<void> _checkChatFileDownload() async {
+    final chatId = _currentChatId;
+    if (!mounted ||
+        chatId == null ||
+        _checkingFileSync ||
+        _fileSyncPromptedChats.contains(chatId) ||
+        ModalRoute.of(context)?.isCurrent == false) {
+      return;
+    }
+    _checkingFileSync = true;
+    try {
+      final service = _viewModel.clients.application.workspaceService();
+      final summary = await service.chatDownloadSummary(chatId: chatId);
+      if (!mounted || _currentChatId != chatId || !summary.requiresActivation) {
+        return;
+      }
+      _fileSyncPromptedChats.add(chatId);
+      final accepted = await showDialog<bool>(
+        context: context,
+        builder: (_) => ChatFileDownloadDialog(
+          downloadBytes: summary.downloadBytes,
+          fileCount: summary.fileCount,
+        ),
+      );
+      if (accepted == true && mounted && _currentChatId == chatId) {
+        await service.enableChatFileSync(chatId: chatId);
+      }
+    } catch (error, stackTrace) {
+      _fileSyncPromptedChats.add(chatId);
+      ClientLogger.e(
+        'Failed to prepare chat file download',
+        tag: 'AIChatScreen',
+        error: error,
+        stackTrace: stackTrace,
+      );
+      if (mounted && _currentChatId == chatId) {
+        _showLocalToast(error.toString());
+      }
+    } finally {
+      _checkingFileSync = false;
+    }
   }
 
   /// Loads the actual current chat profile without interpreting plugin bindings.

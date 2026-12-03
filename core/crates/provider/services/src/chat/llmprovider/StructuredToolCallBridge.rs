@@ -1074,12 +1074,10 @@ impl StructuredToolCallBridge {
         let mut results = Vec::new();
         let mut textContent = content.to_string();
         for block in matches {
-            let fullContent = block.body.trim().to_string();
-            let resultContent = extractContentTag(&fullContent).unwrap_or(fullContent);
             let resultName = attr_value(&block.raw, "name");
             results.push(ToolResultRecord {
                 name: resultName,
-                content: resultContent.trim().to_string(),
+                content: block.body,
             });
             textContent = textContent.replace(&block.raw, "").trim().to_string();
         }
@@ -1269,13 +1267,6 @@ fn extractFencedJsonBlocks(content: &str) -> Vec<String> {
     blocks
 }
 
-fn extractContentTag(content: &str) -> Option<String> {
-    let (start, end) = tag_ranges(content, "content").into_iter().next()?;
-    let raw = &content[start..end];
-    raw.split_once('>')
-        .and_then(|(_, tail)| tail.rsplit_once("</").map(|(body, _)| body.to_string()))
-}
-
 fn toBase36(mut value: u32) -> String {
     if value == 0 {
         return "0".to_string();
@@ -1379,7 +1370,7 @@ mod tests {
                 PromptTurnKind::TOOL_RESULT,
                 concat!(
                     r#"<tool_result name="daily_life:get_current_date" status="success">"#,
-                    r#"<content>{"local":"09/11/2026, 10:10:34 PM"}</content>"#,
+                    r#"{"local":"09/11/2026, 10:10:34 PM"}"#,
                     "</tool_result>"
                 ),
             ),
@@ -1451,7 +1442,7 @@ mod tests {
                 PromptTurn::new(
                     PromptTurnKind::TOOL_RESULT,
                     format!(
-                        r#"<tool_result name="{result_name}"><content>done</content></tool_result>"#
+                        r#"<tool_result name="{result_name}">done</tool_result>"#
                     ),
                 ),
             ];
@@ -1492,9 +1483,9 @@ mod tests {
             PromptTurn::new(
                 PromptTurnKind::TOOL_RESULT,
                 concat!(
-                    r#"<tool_result name="character_memory:query_memory"><content>found</content></tool_result>"#,
-                    r#"<tool_result name="character_memory:create_memory"><content>created first</content></tool_result>"#,
-                    r#"<tool_result name="character_memory:create_memory"><content>created second</content></tool_result>"#,
+                    r#"<tool_result name="character_memory:query_memory">found</tool_result>"#,
+                    r#"<tool_result name="character_memory:create_memory">created first</tool_result>"#,
+                    r#"<tool_result name="character_memory:create_memory">created second</tool_result>"#,
                 ),
             ),
         ];
@@ -1544,8 +1535,20 @@ mod tests {
         assert_eq!(results.len(), calls.len());
         for ((call, result), block) in calls.iter().zip(results).zip(blocks) {
             assert_eq!(result.get("tool_call_id"), call.get("id"));
-            let expected = block.body.strip_prefix("<content>").unwrap().strip_suffix("</content>").unwrap();
+            let expected = block.body.as_str();
             assert_eq!(result.get("content").and_then(Value::as_str), Some(expected));
+        }
+    }
+
+    #[test]
+    fn tool_result_body_keeps_literal_content_tags() {
+        for payload in ["before</content>after", "<content>literal</content>tail", "\n  source  \n"] {
+            let history = vec![
+                PromptTurn::new(PromptTurnKind::ASSISTANT, "<tool name=\"read_file\"></tool>"),
+                PromptTurn::new(PromptTurnKind::TOOL_RESULT, format!("<tool_result_T4g name=\"read_file\" status=\"success\">{payload}</tool_result_T4g>")),
+            ];
+            let messages: Value = serde_json::from_str(&StructuredToolCallBridge::buildMessagesJsonForProvider(&history, true, true)).unwrap();
+            assert_eq!(messages[1]["content"], payload);
         }
     }
 

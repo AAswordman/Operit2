@@ -436,7 +436,7 @@ fn readOperit1RoomV20MessageVariants(
 /// Converts one legacy text payload into the runtime's canonical message parts.
 fn parseOperit1MessageParts(sender: &str, content: String) -> Vec<MessagePart> {
     if sender == "ai" {
-        MessagePartCodec::parseAssistantMarkupForImport(&content)
+        MessagePartCodec::parseLegacyAssistantMarkupForImport(&content)
     } else {
         vec![MessagePart::markdown("part-0".to_string(), 0, content)]
     }

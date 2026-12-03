@@ -75,7 +75,7 @@ void main() {
         ),
       );
       await tester.pumpAndSettle();
-      expect(bridge.paths, ['/operitapp/outputs/session/photo.heic']);
+      expect(bridge.paths, ['photo.heic']);
       expect(bridge.decodes, 1);
       expect(tester.widget<RawImage>(find.byType(RawImage)).image, isNotNull);
       await render(300);
@@ -122,7 +122,7 @@ void main() {
       expect(find.byType(MarkdownVideoRenderer), findsOneWidget);
       expect(find.byType(VideoPlayer), findsOneWidget);
       if (source == 'clip.mp4') {
-        expect(bridge.paths, ['/operitapp/outputs/session/clip.mp4']);
+        expect(bridge.paths, ['clip.mp4']);
         final data = Uri.parse(player.sources.single.uri!).data!;
         expect(data.mimeType, 'video/mp4');
         expect(data.contentAsBytes(), _heic);
@@ -184,24 +184,14 @@ class _MediaBridge extends OperitRuntimeBridge {
   /// Verifies actual proxy method names and payloads from the production widgets.
   @override
   Future<Uint8List> callBytes(CoreCallRequest request) async {
-    expect(request.methodName, 'executeTool');
-    final tool = (request.args as Map)['tool'] as Map;
-    expect(tool['name'], 'read_file_binary');
-    final path =
-        ((tool['parameters'] as List).single as Map)['value'] as String;
+    expect(request.methodName, 'readFileBytes');
+    final args = request.args as Map;
+    expect(args['directory'], startsWith('/operitapp/outputs'));
+    expect(args['preferLocal'], isTrue);
+    final path = args['path'] as String;
     paths.add(path);
     await pendingRead?.future;
-    return encodeCoreLink({'Ok': {
-        'toolName': 'read_file_binary',
-        'success': true,
-        'error': null,
-        'result': {
-          '__type': 'BinaryFileContentData',
-          'path': path,
-          'contentBase64': base64Encode(_heic),
-          'size': _heic.length,
-        },
-      }});
+    return encodeCoreLink({'Ok': _heic});
   }
 
   /// Serves HEIF display bytes over the existing runtime image stream contract.

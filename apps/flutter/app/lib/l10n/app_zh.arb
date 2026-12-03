@@ -2812,6 +2812,107 @@
     }
   },
   "deviceSpaceSyncBackground": "可以继续使用，同步会在后台完成",
+  "chatFileDownloadTitle": "将聊天文件下载到本机",
+  "chatFileDownloadSubtitle": "首次打开，由你决定是否下载",
+  "chatFileDownloadConfirm": "下载并开启同步",
+  "chatFileDownloadLater": "暂不下载",
+  "chatFileDownloadEstimate": "预计下载",
+  "chatFileDownloadCount": "{count} 个文件 · 附件、对话产出和同步目录",
+  "chatFileDownloadAutoTitle": "下载后，后续变更自动同步",
+  "chatFileDownloadAutoBody": "同一工作区的文件只需下载一份。",
+  "chatFileDownloadMountTitle": "挂载的项目文件保留在来源设备",
+  "chatFileDownloadMountBody": "外部项目目录、依赖及编译产物不会随聊天复制。",
+  "chatFileDownloadEstimateHint": "估算基于当前文件清单，实际下载量可能变化。暂不下载也可查看聊天，重新进入时可再次选择。",
+  "workspaceUnboundProjectHint": "可直接生成文档、图片和小脚本。开发项目请先创建或选择工作区，再挂载本地项目文件夹。",
+  "workspaceMountStorageHint": "同步目录用于文档、图片和小脚本。项目、依赖和编译产物请放在外部挂载文件夹，文件保留在来源设备。",
+  "peerProtocolVersion": "协议 v{version}",
+  "@chatFileDownloadCount": {
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "@peerProtocolVersion": {
+    "placeholders": {
+      "version": {
+        "type": "int"
+      }
+    }
+  },
+  "deviceSpaceVersionIncompatible": "版本不兼容 · 连接不可用",
+  "peerUnreachable": "无法连接到对方设备。请确认设备在线、地址正确，并检查网络和中继设置。",
+  "peerDisconnected": "与对方设备的连接已中断，请重新连接后重试。",
+  "peerAuthorizationRequired": "尚未获得对方设备的连接授权，请先完成配对并确认双方已加入同一空间。",
+  "peerAccessRevoked": "此设备的连接授权已被撤销或被空间策略停用，请联系空间管理员恢复授权。",
+  "peerPermissionDenied": "当前身份没有执行此操作的权限，请联系空间管理员检查设备身份及所需权限。",
+  "peerPairingChanged": "配对状态在连接过程中发生变化，请刷新设备列表并重新配对。",
+  "peerAlreadyPaired": "此设备已完成配对，请从设备列表建立连接。",
+  "peerPairingExpired": "此次配对已过期或已取消，请重新发起配对并使用新的确认码。",
+  "peerPairingCodeInvalid": "请输入对方设备当前显示的六位数字确认码。",
+  "peerPairingRateLimited": "配对尝试过于频繁，请稍后重新发起配对并使用新的确认码。",
+  "peerPairingVerificationFailed": "配对验证未通过，请核对对方设备当前显示的确认码，必要时重新发起配对。",
+  "peerInvalidConnectionCode": "连接码无效或不完整，请从对方设备重新获取完整连接码。",
+  "peerConnectionCodeVersion": "此连接码使用了不兼容的格式，请更新设备后重新生成连接码。",
+  "peerConnectionCodeSelf": "这是本机的连接码，请使用另一台设备的连接码。",
+  "peerReceiverUnavailable": "当前没有可用的接收地址，请在对方设备开启接收连接，或检查已配置的中继。",
+  "peerRelayUnavailable": "中继当前不可用，请检查中继服务地址、服务状态和访问凭据。",
+  "peerSecurityFailed": "无法完成安全连接验证，请核对设备地址和配对状态，必要时重新配对。",
+  "peerServiceUnavailable": "设备连接服务尚未就绪或已关闭，请重新打开应用后重试。",
+  "peerStreamLimit": "当前连接上的任务过多，请等待部分任务结束后重试。",
+  "peerMessageLimit": "同步数据超出对方支持的消息大小，请确认双方使用兼容版本后重试。",
+  "peerInvalidSyncData": "收到的同步数据不符合当前协议，请更新双方设备；若持续失败，请提供日志排查。",
+  "peerSyncRepairFailed": "同步数据校验或修复失败，请保留原始文件并检查设备存储及同步日志。",
+  "peerSnapshotChanged": "同步期间数据清单发生变化，请重试以获取最新清单。",
+  "peerSyncMigrationRequired": "对方的同步数据格式需要升级，请更新并重新打开对方应用后重试。",
+  "peerSpaceChanged": "设备所属空间或接入入口已变化，请刷新设备列表并重新连接正确的空间。",
+  "peerRouteUnavailable": "当前没有可用的设备路由，请确认目标设备及中继在线后重试。",
+  "peerInvalidTarget": "目标设备标识缺失或无效，请刷新设备列表并重新选择设备。",
+  "peerTargetIsLocal": "所选目标是本机，请选择另一台设备建立连接。",
+  "peerOperationFailed": "设备连接或同步操作异常中止，请重试；若持续失败，请提供日志排查。",
+  "peerProtocolUnavailable": "未提供",
+  "peerErrorUnknown": "设备连接操作失败（{code}），请重试；若持续失败，请提供日志排查。",
+  "peerProtocolEndpointVersions": "{firstDevice}：{firstVersion} · {secondDevice}：{secondVersion}",
+  "@peerErrorUnknown": {
+    "placeholders": {
+      "code": {
+        "type": "String"
+      }
+    }
+  },
+  "@peerProtocolEndpointVersions": {
+    "placeholders": {
+      "firstDevice": {
+        "type": "String"
+      },
+      "firstVersion": {
+        "type": "String"
+      },
+      "secondDevice": {
+        "type": "String"
+      },
+      "secondVersion": {
+        "type": "String"
+      }
+    }
+  },
+  "peerPairingProtocolIncompatible": "配对协议不兼容，请更新双方应用后重新配对。",
+  "peerProtocolMismatch": "设备的同步协议版本不一致，请将设备更新到兼容版本后再同步或切换 Core。",
+  "peerProtocolIdentityMissing": "对方设备未提供同步协议标识，请检查其版本并重新连接。",
+  "peerProtocolVersions": "本机协议：{localVersion} · 对方协议：{remoteVersion}",
+  "deviceSpaceLinkHealthy": "连接正常。",
+  "deviceSpaceLinkOffline": "设备或其直连连接已离线。",
+  "deviceSpaceLinkAnnounced": "此连接由所属设备上报，本机无法直接观测。",
+  "@peerProtocolVersions": {
+    "placeholders": {
+      "localVersion": {
+        "type": "String"
+      },
+      "remoteVersion": {
+        "type": "String"
+      }
+    }
+  },
   "runtimeActivityTitle": "后台任务",
   "runtimeActivitySyncing": "正在同步",
   "runtimeActivitySyncCompleted": "同步完成",

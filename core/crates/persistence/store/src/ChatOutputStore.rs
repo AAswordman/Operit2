@@ -6,7 +6,7 @@ use crate::{
 };
 use operit_host_api::RuntimeStorageHost;
 use operit_util::RuntimeStorageLayout::{
-    RUNTIME_CHAT_OUTPUTS_DIR_PATH, RUNTIME_CHAT_OUTPUT_BINDINGS_DIR_PATH, RUNTIME_SYNC_DIR_PATH,
+    RUNTIME_CHAT_OUTPUTS_DIR_PATH, RUNTIME_CHAT_OUTPUT_BINDINGS_DIR_PATH, RUNTIME_SYNC_DIR_PATH, VFS_OUTPUT_ROOT,
 };
 use serde::{Deserialize, Serialize};
 use std::sync::Arc;
@@ -66,7 +66,7 @@ impl ChatOutputStore {
                     .ok_or("Invalid conversation creation time")?
                     .with_timezone(&chrono::Local);
                 format!(
-                    "/operitapp/outputs/{}",
+                    "{VFS_OUTPUT_ROOT}/{}",
                     date.format("%Y-%m-%d_%H-%M-%S-%3f")
                 )
             }
@@ -94,7 +94,7 @@ impl ChatOutputStore {
     }
     pub fn storagePath(directory: &str) -> Result<String, String> {
         let name = directory
-            .strip_prefix("/operitapp/outputs/")
+            .strip_prefix(&format!("{VFS_OUTPUT_ROOT}/"))
             .ok_or("Invalid conversation output directory")?;
         if name.is_empty() || name.contains(['/', '\\', '\0']) || matches!(name, "." | "..") {
             return Err("Invalid conversation output directory name".into());

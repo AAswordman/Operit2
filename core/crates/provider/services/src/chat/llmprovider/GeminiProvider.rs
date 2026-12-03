@@ -638,17 +638,7 @@ impl GeminiProvider {
         let mut responses = Vec::new();
         for block in blocks {
             let tool_name = attr_value(&block.raw, "name").unwrap_or_default();
-            let result_content = tag_ranges(&block.body, "content")
-                .into_iter()
-                .next()
-                .and_then(|(start, end)| {
-                    let raw = &block.body[start..end];
-                    raw.split_once('>').and_then(|(_, tail)| {
-                        tail.rsplit_once("</")
-                            .map(|(body, _)| body.trim().to_string())
-                    })
-                })
-                .unwrap_or_else(|| block.body.trim().to_string());
+            let result_content = &block.body;
             responses.push(json!({
                 "name": tool_name,
                 "response": {"result": result_content},

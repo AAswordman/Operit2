@@ -15,8 +15,13 @@ Future<List<MarkdownStreamEvent>> splitMarkdownEventFixture(
   void append(String text, String? type) {
     if (text.isEmpty) return;
     final id = ++blockId;
+    // Tool results carry opaque text, which need not be valid nested XML.
+    final opaqueResult = type == 'XmlBlock' && text.startsWith('<tool_result');
+    final openingEnd = text.indexOf('>') + 1;
     final element = type == 'XmlBlock'
-        ? xml.XmlDocument.parse(text).rootElement
+        ? xml.XmlDocument.parse(
+            opaqueResult ? '${text.substring(0, openingEnd - 1)}/>' : text,
+          ).rootElement
         : null;
     final metadata = element == null
         ? null
@@ -26,9 +31,9 @@ Future<List<MarkdownStreamEvent>> splitMarkdownEventFixture(
               for (final attr in element.attributes)
                 attr.name.local: attr.value,
             },
-            bodyChunk: element.children
-                .map((child) => child.toXmlString())
-                .join(),
+            bodyChunk: opaqueResult
+                ? text.substring(openingEnd, text.lastIndexOf('</tool_result>'))
+                : element.children.map((child) => child.toXmlString()).join(),
             children: [],
             isClosed: true,
           );

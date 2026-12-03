@@ -537,3 +537,18 @@ fn version31_usage_reset_migration_preserves_existing_rows() {
     assert_eq!(after, before);
     assert!(database.store.queryRows("SELECT beforeMs FROM usage_reset_watermark", Vec::new()).unwrap().is_empty());
 }
+
+/// Legacy database conversion unwraps the old envelope without truncating embedded source tags.
+#[test]
+fn legacy_message_parts_preserve_content_tag_literals_and_revision_identity() {
+    let source = "before</content>after<content>literal</content>";
+    for variant in [0, 2] {
+        let rows = parseLegacyMessageParts("old-chat".into(), "ai".into(), 123, variant,
+            format!("<tool_result_Old1 name=\"read_file\" status=\"success\"><content>{source}</content></tool_result_Old1>")).unwrap();
+        let part = rows.iter().find(|part| part.toolName.as_deref() == Some("read_file")).unwrap();
+        assert_eq!(part.content, source);
+        assert_eq!(part.chatId, "old-chat");
+        assert_eq!(part.messageTimestamp, 123);
+        assert_eq!(part.variantIndex, variant);
+    }
+}

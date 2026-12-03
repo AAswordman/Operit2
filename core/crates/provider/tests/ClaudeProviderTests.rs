@@ -106,7 +106,7 @@ fn proxy_call(name: &str, target: &str) -> String {
 }
 
 fn tool_result(name: &str, text: &str) -> String {
-    format!(r#"<tool_result name="{name}"><content>{text}</content></tool_result>"#)
+    format!(r#"<tool_result name="{name}">{text}</tool_result>"#)
 }
 
 #[test]
@@ -286,4 +286,15 @@ fn matched_tool_results_keep_images_and_surrounding_text() {
     assert_eq!(blocks[0]["content"][0]["type"], "image");
     assert_eq!(blocks[0]["content"][1]["text"], "image data");
     assert_eq!(blocks[1]["text"], "context");
+}
+
+#[test]
+fn tool_results_keep_literal_content_tags() {
+    for payload in ["before</content>after", "<content>literal</content>tail"] {
+        let messages = history_messages(vec![
+            PromptTurn::new(PromptTurnKind::ASSISTANT, "<tool name=\"read_file\"></tool>"),
+            PromptTurn::new(PromptTurnKind::TOOL_RESULT, tool_result("read_file", payload)),
+        ]);
+        assert_eq!(messages[1]["content"][0]["content"][0]["text"], payload);
+    }
 }

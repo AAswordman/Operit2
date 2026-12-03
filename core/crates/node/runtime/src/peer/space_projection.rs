@@ -27,12 +27,12 @@ pub(crate) struct ProjectionProtocol {
 }
 impl ProjectionProtocol {
     /// Validates peer identity and the explicitly advertised projection capabilities.
-    pub fn validate(&self, peer: &str) -> Result<(), String> {
-        crate::PeerProtocol::PeerProtocol::requireAdvertised(self.protocol.as_ref(), "space projection reply").map_err(|error| error.to_string())?;
+    pub fn validate(&self, peer: &str) -> Result<(), operit_link::CoreLinkError> {
+        crate::PeerProtocol::PeerProtocol::requireAdvertised(self.protocol.as_ref(), "space projection reply")?;
         if self.version != VERSION || self.nodeId != peer || self.authorityMode != "localReplay"
             || self.maxMessageBytes <= ENVELOPE_BYTES || (self.endpoint && !self.snapshotPaging)
             || (self.projectionReference && !self.snapshotPaging) {
-            return Err("SPACE_PROTOCOL_INCOMPATIBLE: Unsupported projection protocol".into());
+            return Err(operit_link::CoreLinkError::new("SPACE_PROTOCOL_INCOMPATIBLE", "SPACE_PROTOCOL_INCOMPATIBLE"));
         }
         Ok(())
     }
@@ -47,9 +47,9 @@ pub(crate) struct BoundedControlExchange {
 /// Validates the explicit transport contract; peer errors terminate this exchange.
 pub(crate) fn decodeProtocolResponse(
     peer: &str, result: Result<CoreValue, operit_link::CoreLinkError>,
-) -> Result<ProjectionProtocol, String> {
-    let value = result.map_err(|error|error.to_string())?;
-    let protocol: ProjectionProtocol = fromCoreValue(value).map_err(|error|error.to_string())?;
+) -> Result<ProjectionProtocol, operit_link::CoreLinkError> {
+    let value = result?;
+    let protocol: ProjectionProtocol = fromCoreValue(value).map_err(|error| operit_link::CoreLinkError::internal(error.to_string()))?;
     protocol.validate(peer)?;
     Ok(protocol)
 }
@@ -67,7 +67,7 @@ pub(crate) fn negotiate(service: &dyn NodeSpaceContext, args: CoreValue) -> Resu
         endpoint: service.isSpaceEndpoint(), authorityMode: "localReplay".into(),
         maxMessageBytes: peers.maxMessageBytes(), snapshotPaging: true,
         projectionReference: service.isSpaceEndpoint() };
-    protocol.validate(&protocol.nodeId)?;
+    protocol.validate(&protocol.nodeId).map_err(|error| error.to_string())?;
     toCoreValue(protocol).map_err(|error| error.to_string())
 }
 

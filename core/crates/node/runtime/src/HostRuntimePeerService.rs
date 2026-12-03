@@ -444,8 +444,8 @@ impl HostRuntimePeerService {
     fn pending(&self, inbound: bool, id: &str) -> Result<Box<Pending>, CoreLinkError> {
         let path = if inbound { RUNTIME_LINK_ACCESS_PENDING_PAIRINGS_PATH } else { RUNTIME_LINK_ACCESS_PENDING_OUTBOUND_PAIRINGS_PATH };
         let p = self.pendingRecords(path)?.remove(id)
-            .ok_or_else(|| error("Pairing transaction not found"))?;
-        if p.expires <= currentTimeMillis() { self.state.store.deleteRecord(path, id).map_err(error)?; return Err(error("Pairing transaction expired")); }
+            .ok_or_else(|| CoreLinkError::new("PAIRING_NOT_FOUND", "PAIRING_NOT_FOUND"))?;
+        if p.expires <= currentTimeMillis() { self.state.store.deleteRecord(path, id).map_err(error)?; return Err(CoreLinkError::new("PAIRING_EXPIRED", "PAIRING_EXPIRED")); }
         Ok(Box::new(p))
     }
     fn inboundCredential(&self, sessionId: &str) -> Result<Option<StoredInbound>, CoreLinkError> {
@@ -647,7 +647,8 @@ impl HostRuntimePeerService {
                 let spakeKey = crypto::spakeFinish(state, &serverMessage)?;
                 let sessionSecret = crypto::pairingSessionSecret(&spakeKey, &startRoot, &context)?;
                 let proof = accepted.spakeProof.ok_or_else(|| error("Pairing confirmation proof is missing"))?;
-                crypto::verify(&sessionSecret, &context, b"server-spake", &proof)?;
+                crypto::verify(&sessionSecret, &context, b"server-spake", &proof)
+                    .map_err(|_| CoreLinkError::new("PAIRING_CONFIRMATION_FAILED", "PAIRING_CONFIRMATION_FAILED"))?;
                 sessionSecret.to_vec()
             }
             None => root.to_vec(),
@@ -746,12 +747,12 @@ impl HostRuntimePeerService {
         let mut pending = self.pending(false, id)?;
         self.ensureDeviceUnpaired(&pending.peerNodeId)?;
         if pending.attempts >= PAIRING_MAX_ATTEMPTS {
-            return Err(error("Confirmation attempt limit reached"));
+            return Err(CoreLinkError::new("PAIRING_RATE_LIMITED", "PAIRING_RATE_LIMITED"));
         }
         pending.attempts += 1;
         self.state.store.putRecord(RUNTIME_LINK_ACCESS_PENDING_OUTBOUND_PAIRINGS_PATH, id, &pending).map_err(error)?;
         if pending.invitationId.is_none() && (code.len() != 6 || !code.bytes().all(|c| c.is_ascii_digit())) {
-            return Err(error("Enter the six-digit pairing code shown on the receiving device"));
+            return Err(CoreLinkError::new("PAIRING_CODE_INVALID", "PAIRING_CODE_INVALID"));
         }
         Ok(pending)
     }
@@ -1003,7 +1004,7 @@ impl HostRuntimePeerService {
                     let _guard = self.state.mutation.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
                     let mut pending = self.pending(true, &id)?;
                     if pending.attempts >= PAIRING_MAX_ATTEMPTS {
-                        return Err(error("Confirmation attempt limit reached"));
+                        return Err(CoreLinkError::new("PAIRING_RATE_LIMITED", "PAIRING_RATE_LIMITED"));
                     }
                     // Persist the guess before running the PAKE so a crash or a
                     // concurrent confirmation cannot refund attempts.
@@ -1138,7 +1139,8 @@ async fn rawCall<T: Serialize, R: serde::de::DeserializeOwned>(host: &HostManage
             format!("Pairing {method} timed out: the receiver did not reply over {:?}", raw.transport())
         }))??;
     match response {
-        Some(PeerMessage::Response(CoreLinkResponse::Call(r))) if r.requestId == id => fromCoreValue(r.result?).map_err(|e| error(e.to_string())),
+        Some(PeerMessage::Response(CoreLinkResponse::Call(r))) if r.requestId == id =>
+            fromCoreValue(r.result.map_err(crate::PeerProtocol::PeerProtocol::receivedRejection)?).map_err(|e| error(e.to_string())),
         None => Err(CoreLinkError::new("PEER_CONNECTION_CLOSED", "Peer ended the stream before handshake")),
         _ => Err(error("Pairing response correlation mismatch")),
     }
@@ -2329,7 +2331,7 @@ mod single_channel_tests {
 #[cfg(test)]
 mod handshake_response_tests {
     use super::*;
-    enum Outcome { Closed, WrongId, Denied, Accepted }
+    enum Outcome { Closed, WrongId, Denied, Accepted, ProtocolMismatch }
     struct ReplyPeer {
         endpoint: PeerEndpoint,
         outcome: Outcome,
@@ -2353,6 +2355,10 @@ mod handshake_response_tests {
                 Outcome::WrongId => CoreCallResponse::ok(CoreRequestId::new("wrong-response-id"), CoreValue::Null),
                 Outcome::Denied => CoreCallResponse::err(id, CoreLinkError::new("PEER_REVOKED", "Authorization revoked")),
                 Outcome::Accepted => CoreCallResponse::ok(id, CoreValue::Null),
+                Outcome::ProtocolMismatch => CoreCallResponse::err(id, CoreLinkError::withDetails(
+                    crate::PeerProtocol::PeerProtocol::MISMATCH, crate::PeerProtocol::PeerProtocol::MISMATCH,
+                    toCoreValue(serde_json::json!({"localProtocol":crate::PeerProtocol::VERSION + 1,
+                        "remoteProtocol":crate::PeerProtocol::VERSION})).unwrap())),
             };
             Ok(Some(PeerMessage::Response(CoreLinkResponse::Call(response))))
         }
@@ -2372,6 +2378,13 @@ mod handshake_response_tests {
         let failure = rawCall::<_, CoreValue>(&host(), &peer(Outcome::Closed), "hello", &CoreValue::Null).await.unwrap_err();
         assert_eq!(failure.code, "PEER_CONNECTION_CLOSED");
         assert!(failureProvesPeerUnavailable(&failure));
+    }
+    #[tokio::test]
+    async fn remote_protocol_rejection_reports_versions_from_the_callers_perspective() {
+        let failure = rawCall::<_, CoreValue>(&host(), &peer(Outcome::ProtocolMismatch), "hello", &CoreValue::Null).await.unwrap_err();
+        let details: serde_json::Value = fromCoreValue(failure.details.unwrap()).unwrap();
+        assert_eq!(details["localProtocol"], crate::PeerProtocol::VERSION);
+        assert_eq!(details["remoteProtocol"], crate::PeerProtocol::VERSION + 1);
     }
     #[tokio::test]
     async fn response_ids_remain_strict_and_authorization_errors_are_preserved() {

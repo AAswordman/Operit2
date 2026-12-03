@@ -145,15 +145,15 @@ fn software_releases_and_coreless_edge_do_not_change_protocol_compatibility() {
 fn matching_software_does_not_hide_protocol_mismatch_or_missing_advertisement() {
     let core = protocolDevice("core", Some("2.0.0"), Some(crate::PeerProtocol::VERSION));
     let mut peer = protocolDevice("peer", Some("2.0.0"), Some(crate::PeerProtocol::VERSION + 1));
-    assert_eq!(runtimeDeviceSpaceConnectionState(&core, &peer, Some(true)).0,
-        RuntimeDeviceSpaceConnectionStatus::VersionMismatch);
+    assert_eq!(runtimeDeviceSpaceConnectionState(&core, &peer, Some(true)),
+        (RuntimeDeviceSpaceConnectionStatus::VersionMismatch, crate::PeerProtocol::PeerProtocol::MISMATCH.into()));
     peer.online = false;
     assert_eq!(runtimeDeviceSpaceConnectionState(&core, &peer, Some(false)).0,
         RuntimeDeviceSpaceConnectionStatus::VersionMismatch);
     peer.protocolVersion = None;
     peer.online = true;
-    assert_eq!(runtimeDeviceSpaceConnectionState(&core, &peer, Some(true)).0,
-        RuntimeDeviceSpaceConnectionStatus::Unknown);
+    assert_eq!(runtimeDeviceSpaceConnectionState(&core, &peer, Some(true)),
+        (RuntimeDeviceSpaceConnectionStatus::Unknown, crate::PeerProtocol::PeerProtocol::UPGRADE_REQUIRED.into()));
     peer.online = false;
     assert_eq!(runtimeDeviceSpaceConnectionState(&core, &peer, Some(true)).0,
         RuntimeDeviceSpaceConnectionStatus::Offline);

@@ -10,6 +10,66 @@ use crate::VisualFileSystem::VisualFileSystem;
 pub struct VfsPath(String);
 
 impl VfsPath {
+    /// Splits node addresses, reserving native drive paths and resource URI schemes.
+    pub fn splitNodePath(text: &str) -> Option<(&str, &str)> {
+        let (node, path) = text.trim().split_once(':')?;
+        if node.len() <= 1 || node.chars().any(|c| matches!(c, '/' | '\\'))
+            || matches!(node.to_ascii_lowercase().as_str(), "http" | "https" | "file" | "content" | "vfs" | "operit-vfs" | "data" | "blob" | "media") {
+            return None;
+        }
+        Some((node, path.strip_prefix("//").map(|_| &path[1..]).unwrap_or(path)))
+    }
+    /// Formats a node address; callers validate ingress with normalizeAddress.
+    pub fn nodePath(node: &str, path: &str) -> String {
+        format!("{node}://{}", path.trim_start_matches('/'))
+    }
+    /// Validates the VFS component without changing the selected node.
+    pub fn normalizeAddress(text: &str) -> Result<String, String> {
+        match Self::splitNodePath(text) {
+            Some((node, path)) => Ok(Self::nodePath(node, &Self::normalizeVfsPath(path)?)),
+            None => Self::normalizeVfsPath(text),
+        }
+    }
+    /// Resolves relative addresses once, retaining their directory's node.
+    pub fn resolveAddress(directory: Option<&str>, path: &str) -> Result<String, String> {
+        let qualified = directory.and_then(Self::splitNodePath);
+        let base = qualified.map(|(_, path)| path).or(directory);
+        if let Some((node, path)) = Self::splitNodePath(path) {
+            return Ok(Self::nodePath(node, &Self::resolveFileResourcePath(base, path)?));
+        }
+        let resolved = Self::resolveFileResourcePath(base, path)?;
+        Ok(match qualified.filter(|_| !path.trim().starts_with('/') && path.as_bytes().get(1) != Some(&b':')) {
+            Some((node, _)) => Self::nodePath(node, &resolved),
+            None => resolved,
+        })
+    }
+    /// A node prefix is a location, never a permanent owner of received files.
+    pub fn localPath<'a>(address: &'a str, node: Option<&str>) -> Option<&'a str> {
+        match Self::splitNodePath(address) {
+            Some((target, path)) if Some(target) == node => Some(path),
+            Some(_) => None,
+            None => Some(address),
+        }
+    }
+    /// Converts a public address to a replicated storage path on this peer.
+    pub fn managedStoragePath(path: &str) -> Option<String> {
+        operit_host_contract::RuntimeStorageLayout::MANAGED_FILE_ROOTS.iter().find_map(|(vfs, storage)| {
+            Self::relativePath(vfs, path).ok().flatten().filter(|p| !p.is_empty())
+                .map(|relative| format!("{storage}/{relative}"))
+        })
+    }
+    /// Selects the local spelling only when an explicit address names this node.
+    pub fn addressOnNode(address: &str, node: Option<&str>) -> Result<String, String> {
+        Self::normalizeAddress(Self::localPath(address, node).unwrap_or(address))
+    }
+    /// Normalizes shared workspace bindings at ingress, including legacy node prefixes.
+    pub fn workspaceBindingAddress(text: &str) -> Result<String, String> {
+        let address = Self::normalizeAddress(text)?;
+        let path = Self::splitNodePath(&address).map(|(_, p)| p).unwrap_or(&address);
+        if Self::relativePath(Self::workspaceCollectionPath(), path)?.is_some_and(|p| !p.is_empty()) {
+            Ok(path.to_owned())
+        } else { Ok(address) }
+    }
     /// Returns the virtual root shared by managed workspaces.
     pub fn workspaceCollectionPath() -> &'static str {
         PathMapper::workspaceCollectionPath()
@@ -196,6 +256,37 @@ mod tests {
         );
         files.makeDirectory("/operitapp/data/files", true).unwrap();
         (files, root)
+    }
+
+    #[test]
+    fn node_addresses_preserve_targets_and_reject_resource_uris() {
+        for uri in ["https://example.com/a", "file:///operitapp/workspaces/main", "vfs://operitapp/workspaces/main", "content://provider/tree", "C:/Users/a"] {
+            assert!(VfsPath::splitNodePath(uri).is_none(), "{uri}");
+        }
+        let exact = "peer-a://operitapp/workspaces/main/a.txt";
+        assert_eq!(VfsPath::resolveAddress(None, exact).unwrap(), exact);
+        assert_eq!(VfsPath::resolveAddress(Some("peer-a://operitapp/workspaces/main"), "../b.txt").unwrap(), "peer-a://operitapp/workspaces/b.txt");
+        assert_eq!(VfsPath::resolveAddress(Some("/operitapp/workspaces/main"), "peer-a:build/../中文 图.txt").unwrap(), "peer-a://operitapp/workspaces/main/中文 图.txt");
+        assert!(VfsPath::resolveAddress(Some("peer-a://operitapp/workspaces/main"), "../../../../escape").is_err());
+        assert_eq!(VfsPath::workspaceBindingAddress(exact).unwrap(), "/operitapp/workspaces/main/a.txt");
+        assert_eq!(VfsPath::workspaceBindingAddress("peer-a:/virtual/local/project").unwrap(), "peer-a://virtual/local/project");
+        assert!(VfsPath::normalizeAddress("file:///operitapp/workspaces/main").is_err());
+        assert!(VfsPath::normalizeAddress("peer-a://operitapp/workspaces/main/../a").is_err());
+    }
+
+    #[test]
+    fn received_files_are_local_without_retargeting_explicit_addresses() {
+        let (files, root) = filesystem();
+        let path = "/operitapp/workspaces/main/a.txt";
+        let address = VfsPath::nodePath("peer-a", path);
+        assert_eq!(files.localFilePath(&address, Some("peer-b")).unwrap(), None);
+        files.makeDirectory("/operitapp/workspaces/main", true).unwrap();
+        files.writeFileBytes(path, b"received from peer-a").unwrap();
+        assert_eq!(files.localFilePath(&address, Some("peer-b")).unwrap().as_deref(), Some(path));
+        assert_eq!(VfsPath::resolveAddress(None, &address).unwrap(), address);
+        assert_eq!(files.localFilePath("peer-a://virtual/local/project/a.txt", Some("peer-b")).unwrap(), None);
+        assert!(VfsPath::managedStoragePath("/app/workspaces/main/a.txt").is_some());
+        std::fs::remove_dir_all(root).unwrap();
     }
 
     /// Ensures equal virtual addresses never resolve through another runtime's backend.
