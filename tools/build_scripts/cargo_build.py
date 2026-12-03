@@ -16,6 +16,7 @@ REPO_ROOT = Path(os.path.abspath(__file__)).parents[2]
 
 
 def cargo_argument(command: Sequence[str], name: str) -> str | None:
+    """Reads a Cargo option in either its separate or equals form."""
     args = [str(arg) for arg in command]
     for index, value in enumerate(args):
         if value.startswith(name + "="):
@@ -25,43 +26,27 @@ def cargo_argument(command: Sequence[str], name: str) -> str | None:
     return None
 
 
-def tls_toolchain_environment(env: dict[str, str], command: Sequence[str], cwd: Path | None) -> dict[str, str]:
-    """Places the pieces BoringSSL needs (the tls-profiles host feature) where cargo finds them.
-
-    boring-sys runs bindgen, which loads libclang, and assembles with NASM. Windows ships
-    neither, so tools/build_scripts/prepare_tls_toolchain.py keeps both under .ci-tools, and
-    this puts them in front of cargo for the manifests that build desktop targets. Android
-    builds take the toolchain from Gradle (ANDROID_NDK_HOME, the NDK's CMake toolchain and
-    LIBCLANG_PATH); iOS, OpenHarmony and Wasm targets never build BoringSSL; Linux and macOS
-    use their system packages.
-    """
-    if sys.platform != "win32":
-        return env
-    target = cargo_argument(command, "--target") or env.get("CARGO_BUILD_TARGET") or ""
-    if any(name in target for name in ("android", "ohos", "ios", "wasm32")):
-        return env
-    manifest = Path(cargo_argument(command, "--manifest-path") or (cwd or Path.cwd()) / "Cargo.toml")
-    if not manifest.is_file() or "tls-profiles" not in manifest.read_text(encoding="utf-8"):
-        return env
-    nasm = REPO_ROOT / ".ci-tools" / "nasm" / "nasm.exe"
-    libclang = REPO_ROOT / ".ci-tools" / "libclang" / "Lib" / "site-packages" / "clang" / "native"
-    if not nasm.is_file() or not (libclang / "libclang.dll").is_file():
-        raise SystemExit(
-            "BoringSSL's build needs NASM and libclang under .ci-tools: run "
-            ".venv/Scripts/python.exe tools/build_scripts/prepare_tls_toolchain.py")
-    env["PATH"] = os.pathsep.join([str(nasm.parent), env.get("PATH", "")])
-    env["LIBCLANG_PATH"] = str(libclang)
+def managed_toolchain_environment(env: dict[str, str], repo_root: Path) -> dict[str, str]:
+    """Exposes installed managed tools without guessing Cargo's selected features."""
+    if sys.platform == "win32":
+        nasm = repo_root / ".ci-tools" / "nasm"
+        libclang = repo_root / ".ci-tools" / "libclang" / "Lib" / "site-packages" / "clang" / "native"
+        if (nasm / "nasm.exe").is_file():
+            env["PATH"] = os.pathsep.join([str(nasm), env.get("PATH", "")])
+        if "LIBCLANG_PATH" not in env and (libclang / "libclang.dll").is_file():
+            env["LIBCLANG_PATH"] = str(libclang)
     return env
 
 
 def cargo_build_environment(
-    command: Sequence[str, Path],
+    command: Sequence[str | Path],
     environment: Mapping[str, str] | None = None,
     *,
     repo_root: Path = REPO_ROOT,
     cwd: Path | None = None,
 ) -> dict[str, str]:
-    env = tls_toolchain_environment(dict(os.environ if environment is None else environment), command, cwd)
+    """Adds installed build tools and stable source path mappings to the Cargo environment."""
+    env = managed_toolchain_environment(dict(os.environ if environment is None else environment), repo_root)
     args = [str(arg) for arg in command]
 
     def argument(name: str) -> str | None:

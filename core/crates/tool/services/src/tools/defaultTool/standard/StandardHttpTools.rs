@@ -1238,6 +1238,7 @@ mod response {
         /// Builds a request with explicit timeout and transport settings to verify forwarding.
         fn input() -> HttpRequestData {
             HttpRequestData {
+                tlsProfile: None,
                 url: "https://test.invalid/upload".into(),
                 method: "POST".into(),
                 headers: vec![("authorization".into(), "fixture".into())],

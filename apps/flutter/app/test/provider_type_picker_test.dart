@@ -143,9 +143,8 @@ class _LogoBridge extends OperitRuntimeBridge {
   Future<Uint8List> callBytes(CoreCallRequest request) async {
     expect(request.methodName, 'readToolPkgLogoBytes');
     reads += 1;
-    return encodeCoreLink(<Object?>[
-      0,
-      {
+    return encodeCoreLink({
+      'Ok': {
         'resourceKey': 'package_logo',
         'mimeType': 'image/svg+xml',
         'fileName': 'logo.svg',
@@ -155,7 +154,7 @@ class _LogoBridge extends OperitRuntimeBridge {
               .codeUnits,
         ),
       },
-    ]);
+    });
   }
 
   @override

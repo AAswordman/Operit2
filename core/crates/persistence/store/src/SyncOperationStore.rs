@@ -861,11 +861,6 @@ impl SyncOperationStore {
         )
     }
 
-    /// Reads only one preference owner's completed, not-yet-sealed originals.
-    pub fn preferenceHistoryForOwner(&self, path: &str) -> Result<Vec<SyncOperation>, SyncOperationStoreError> {
-        self.archivedPreferenceHistory(path)
-    }
-
     /// Reads one owner's archived originals without exporting or publishing another dataset.
     pub(crate) fn archivedPreferenceHistory(
         &self,

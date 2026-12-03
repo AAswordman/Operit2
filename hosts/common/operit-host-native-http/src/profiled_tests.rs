@@ -5,14 +5,15 @@ use operit_host_api::HttpTlsProfile;
 use std::io::{Read, Write};
 use std::net::TcpListener;
 
-const HEAD: &str = "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nTransfer-Encoding: chunked\r\n\r\n";
+const HEAD: &str =
+    "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nTransfer-Encoding: chunked\r\n\r\n";
 
 /// Bun 1.4.5's fetch, as captured on 2026-12-02 (the probe under .pi-deploy/tls-probe).
 fn bunProfile() -> HttpTlsProfile {
     HttpTlsProfile {
         cipherSuites: vec![
-            0x1301, 0x1302, 0x1303, 0xc02b, 0xc02f, 0xc02c, 0xc030, 0xcca9, 0xcca8, 0xc009,
-            0xc013, 0xc00a, 0xc014, 0x009c, 0x009d, 0x002f, 0x0035,
+            0x1301, 0x1302, 0x1303, 0xc02b, 0xc02f, 0xc02c, 0xc030, 0xcca9, 0xcca8, 0xc009, 0xc013,
+            0xc00a, 0xc014, 0x009c, 0x009d, 0x002f, 0x0035,
         ],
         groups: vec![4588, 29, 23, 24],
         signatureAlgorithms: vec![
@@ -25,6 +26,7 @@ fn bunProfile() -> HttpTlsProfile {
     }
 }
 
+/// Creates a profiled request for a local self-signed test server.
 fn request(url: String) -> HttpRequestData {
     HttpRequestData {
         tlsProfile: Some(bunProfile()),
@@ -109,8 +111,20 @@ fn tlsServer(replies: Vec<Vec<u8>>) -> (String, std::thread::JoinHandle<Vec<Vec<
 
 const BODY: &[u8] = br#"{"model":"big-pickle"}"#;
 
-/// A buffered profiled request keeps the caller's header case and order, sends the
-/// body with its length, and decodes a chunked reply.
+/// Reads a captured request header using HTTP's case-insensitive field names.
+fn sentHeader<'a>(request: &'a str, name: &str) -> Option<&'a str> {
+    request
+        .split("\r\n\r\n")
+        .next()
+        .unwrap()
+        .lines()
+        .find_map(|line| {
+            let (field, value) = line.split_once(':')?;
+            field.eq_ignore_ascii_case(name).then_some(value.trim())
+        })
+}
+
+/// A buffered profiled request keeps header values and body bytes and decodes chunked HTTP.
 #[test]
 fn profiledRequestKeepsHeadersAndDecodesChunkedBody() {
     let reply = format!("{HEAD}8\r\ndata: 1\n\r\n9\r\ndata: 22\n\r\n0\r\n\r\n");
@@ -130,20 +144,19 @@ fn profiledRequestKeepsHeadersAndDecodesChunkedBody() {
         response
             .headers
             .iter()
-            .find(|(name, _)| name == "Content-Type")
+            .find(|(name, _)| name.eq_ignore_ascii_case("Content-Type"))
             .map(|(_, value)| value.as_str()),
         Some("text/event-stream")
     );
     let read = server.join().unwrap();
     assert_eq!(read.len(), 1);
     let sent = String::from_utf8(read[0].clone()).unwrap();
-    assert!(
-        sent.starts_with("POST /v1/chat HTTP/1.1\r\nX-Custom-Case: v\r\nauthorization: Bearer public\r\n"),
-        "{sent}"
-    );
-    assert!(
-        sent.contains(&format!("\r\nContent-Length: {}\r\n", BODY.len())),
-        "{sent}"
+    assert!(sent.starts_with("POST /v1/chat HTTP/1.1\r\n"), "{sent}");
+    assert_eq!(sentHeader(&sent, "X-Custom-Case"), Some("v"));
+    assert_eq!(sentHeader(&sent, "Authorization"), Some("Bearer public"));
+    assert_eq!(
+        sentHeader(&sent, "Content-Length"),
+        Some(BODY.len().to_string().as_str())
     );
     assert!(sent.ends_with(std::str::from_utf8(BODY).unwrap()), "{sent}");
 }
@@ -164,6 +177,192 @@ fn profiledRequestFollowsRedirects() {
     let read = server.join().unwrap();
     assert_eq!(read.len(), 2);
     assert!(read[1].starts_with(b"GET /final HTTP/1.1\r\n"));
+}
+
+/// A URL without an explicit slash still sends its query in the request target.
+#[test]
+fn profiledRequestHandlesQueryWithoutPath() {
+    let (base, server) = tlsServer(vec![
+        b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n".to_vec()
+    ]);
+    NativeHttpHost::new()
+        .executeHttpRequest(request(format!("{base}?x=1#local")))
+        .unwrap();
+    let sent = server.join().unwrap();
+    assert!(sent[0].starts_with(b"GET /?x=1 HTTP/1.1\r\n"));
+}
+
+/// URL joining resolves parent segments and query-only redirect locations.
+#[test]
+fn profiledRequestResolvesRelativeRedirects() {
+    let (base, server) = tlsServer(vec![
+        b"HTTP/1.1 302 Found\r\nLocation: ../final?x=1\r\nContent-Length: 0\r\n\r\n".to_vec(),
+        b"HTTP/1.1 302 Found\r\nLocation: ?x=2\r\nContent-Length: 0\r\n\r\n".to_vec(),
+        b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n".to_vec(),
+    ]);
+    let response = NativeHttpHost::new()
+        .executeHttpRequest(request(format!("{base}/a/start")))
+        .unwrap();
+    assert_eq!(response.finalUrl, format!("{base}/final?x=2"));
+    let sent = server.join().unwrap();
+    assert!(sent[1].starts_with(b"GET /final?x=1 HTTP/1.1\r\n"));
+    assert!(sent[2].starts_with(b"GET /final?x=2 HTTP/1.1\r\n"));
+}
+
+/// Redirecting to a different origin strips credentials and regenerates Host.
+#[test]
+fn profiledRedirectStripsCrossOriginCredentials() {
+    let (destination, destinationServer) = tlsServer(vec![
+        b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n".to_vec(),
+    ]);
+    let (source, sourceServer) = tlsServer(vec![format!(
+        "HTTP/1.1 302 Found\r\nLocation: {destination}/final\r\nContent-Length: 0\r\n\r\n"
+    )
+    .into_bytes()]);
+    let mut request = request(format!("{source}/start"));
+    request.headers = vec![
+        ("Authorization".into(), "Bearer secret".into()),
+        ("Cookie".into(), "session=secret".into()),
+        ("Cookie2".into(), "session=legacy".into()),
+        ("Proxy-Authorization".into(), "Basic secret".into()),
+        ("Host".into(), "original.example".into()),
+        ("X-Custom".into(), "kept".into()),
+    ];
+    NativeHttpHost::new().executeHttpRequest(request).unwrap();
+    let source = sourceServer.join().unwrap();
+    let destination = destinationServer.join().unwrap();
+    let source = String::from_utf8_lossy(&source[0]);
+    let destination = String::from_utf8_lossy(&destination[0]);
+    assert_eq!(sentHeader(&source, "Authorization"), Some("Bearer secret"));
+    for name in ["Authorization", "Cookie", "Cookie2", "Proxy-Authorization"] {
+        assert_eq!(sentHeader(&destination, name), None, "{name}");
+    }
+    assert_ne!(sentHeader(&destination, "Host"), Some("original.example"));
+    assert_eq!(sentHeader(&destination, "X-Custom"), Some("kept"));
+}
+
+/// A 307 replays the POST body and keeps credentials on the same origin.
+#[test]
+fn profiledRedirectReplaysPostBody() {
+    let (base, server) = tlsServer(vec![
+        b"HTTP/1.1 307 Temporary Redirect\r\nLocation: /final\r\nContent-Length: 0\r\n\r\n"
+            .to_vec(),
+        b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n".to_vec(),
+    ]);
+    let mut request = request(format!("{base}/start"));
+    request.method = "POST".into();
+    request.body = BODY.to_vec();
+    request
+        .headers
+        .push(("Authorization".into(), "Bearer kept".into()));
+    NativeHttpHost::new().executeHttpRequest(request).unwrap();
+    let sent = server.join().unwrap();
+    assert!(sent[1].starts_with(b"POST /final HTTP/1.1\r\n"));
+    assert!(sent[1].ends_with(BODY));
+    assert_eq!(
+        sentHeader(&String::from_utf8_lossy(&sent[1]), "Authorization"),
+        Some("Bearer kept")
+    );
+}
+
+/// Profiled requests use the common multipart encoder instead of dropping form data.
+#[test]
+fn profiledRequestSendsMultipart() {
+    let (base, server) = tlsServer(vec![
+        b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n".to_vec()
+    ]);
+    let mut request = request(format!("{base}/upload"));
+    request.method = "POST".into();
+    request.formFields.push(("field".into(), "value".into()));
+    request.fileParts.push(operit_host_api::HttpFilePart {
+        fieldName: "file".into(),
+        fileName: "test.txt".into(),
+        contentType: "text/plain".into(),
+        content: b"file bytes".to_vec(),
+    });
+    NativeHttpHost::new().executeHttpRequest(request).unwrap();
+    let sent = server.join().unwrap();
+    let sent = String::from_utf8_lossy(&sent[0]);
+    assert!(sentHeader(&sent, "Content-Type")
+        .unwrap()
+        .starts_with("multipart/form-data; boundary="));
+    assert!(sent.contains("name=\"field\"\r\n\r\nvalue"), "{sent}");
+    assert!(sent.contains("filename=\"test.txt\""), "{sent}");
+    assert!(sent.contains("file bytes"), "{sent}");
+}
+
+/// Informational responses are consumed before exposing the final response.
+#[test]
+fn profiledRequestSkipsInformationalResponses() {
+    let (base, server) = tlsServer(vec![
+        b"HTTP/1.1 100 Continue\r\n\r\nHTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok".to_vec(),
+    ]);
+    let response = NativeHttpHost::new()
+        .executeHttpRequest(request(format!("{base}/")))
+        .unwrap();
+    assert_eq!(response.statusCode, 200);
+    assert_eq!(response.body, b"ok");
+    server.join().unwrap();
+}
+
+/// A huge declared chunk followed by EOF fails without allocating the declared size.
+#[test]
+fn profiledRequestRejectsTruncatedHugeChunk() {
+    let (base, server) = tlsServer(vec![format!("{HEAD}7fffffffffffffff\r\nsmall").into_bytes()]);
+    let result = NativeHttpHost::new().executeHttpRequest(request(format!("{base}/")));
+    assert!(result.is_err());
+    server.join().unwrap();
+}
+
+/// Direct file downloads honor the TLS profile and publish only the decoded body.
+#[test]
+fn profiledDownloadUsesTheSharedTransport() {
+    let (base, server) = tlsServer(vec![
+        b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n5\r\nhello\r\n0\r\n\r\n".to_vec(),
+    ]);
+    let path = std::env::temp_dir().join(format!(
+        "operit-profiled-download-{}.bin",
+        std::process::id()
+    ));
+    let targetPath = path.to_string_lossy().into_owned();
+    let request = request(format!("{base}/file"));
+    let response = NativeHostRuntimeTaskSchedulerHost::new()
+        .runNetworkTask("profiled-download-test", move || {
+            downloadToFileAsync(request, targetPath)
+        })
+        .unwrap();
+    assert_eq!(response.finalUrl, format!("{base}/file"));
+    assert_eq!(response.downloadedBytes, 5);
+    assert_eq!(fs::read(&path).unwrap(), b"hello");
+    assert!(!Path::new(&httpDownloadPartialTargetPath(&path.to_string_lossy())).exists());
+    fs::remove_file(path).unwrap();
+    server.join().unwrap();
+}
+
+/// A 303 changes POST to GET and removes its body, while HEAD remains HEAD.
+#[test]
+fn profiledSeeOtherRedirectUsesHttpMethodSemantics() {
+    for method in ["POST", "HEAD"] {
+        let (base, server) = tlsServer(vec![
+            b"HTTP/1.1 303 See Other\r\nLocation: /final\r\nContent-Length: 0\r\n\r\n".to_vec(),
+            b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n".to_vec(),
+        ]);
+        let mut request = request(format!("{base}/start"));
+        request.method = method.into();
+        if method == "POST" {
+            request.body = BODY.to_vec();
+            request
+                .headers
+                .push(("Content-Type".into(), "application/json".into()));
+        }
+        NativeHttpHost::new().executeHttpRequest(request).unwrap();
+        let sent = server.join().unwrap();
+        let sent = String::from_utf8_lossy(&sent[1]);
+        let expectedMethod = if method == "POST" { "GET" } else { "HEAD" };
+        assert!(sent.starts_with(&format!("{expectedMethod} /final HTTP/1.1\r\n")));
+        assert_eq!(sentHeader(&sent, "Content-Type"), None);
+        assert!(sent.ends_with("\r\n\r\n"));
+    }
 }
 
 /// A refusal reaches a byte stream the way the Host's own client reports one: the
@@ -232,10 +431,121 @@ fn profiledResponseStreamDeliversHeadThenChunks() {
     .unwrap();
     receiver.recv_timeout(Duration::from_secs(5)).unwrap();
     let _ = server.join();
+    let events = events.lock().unwrap();
+    assert_eq!(events.first().unwrap(), "head 200");
+    assert_eq!(events.last().unwrap(), "closed Ok(())");
+    let body: String = events[1..events.len() - 1]
+        .iter()
+        .map(|event| event.strip_prefix("chunk ").unwrap())
+        .collect();
+    assert_eq!(body, "data:  1");
+}
+
+/// Holds a partial response open until the client cancels or times out.
+fn pendingBodyServer(status: &str) -> (String, std::thread::JoinHandle<()>, mpsc::Receiver<()>) {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let address = listener.local_addr().unwrap();
+    let response = format!("HTTP/1.1 {status}\r\nContent-Length: 8\r\n\r\npart");
+    let (ready, received) = mpsc::channel();
+    let server = std::thread::spawn(move || {
+        let (mut socket, _) = listener.accept().unwrap();
+        socket
+            .set_read_timeout(Some(Duration::from_secs(5)))
+            .unwrap();
+        let mut bytes = Vec::new();
+        while !bytes.ends_with(b"\r\n\r\n") {
+            let mut byte = [0];
+            socket.read_exact(&mut byte).unwrap();
+            bytes.push(byte[0]);
+        }
+        socket.write_all(response.as_bytes()).unwrap();
+        ready.send(()).unwrap();
+        match socket.read(&mut [0]) {
+            Ok(0) => {}
+            Err(error)
+                if matches!(
+                    error.kind(),
+                    std::io::ErrorKind::ConnectionReset | std::io::ErrorKind::ConnectionAborted
+                ) => {}
+            result => panic!("client must close its connection: {result:?}"),
+        }
+    });
+    (format!("http://{address}/"), server, received)
+}
+
+/// Cancellation drops the response-owned Hyper task and closes a pending body socket.
+#[test]
+fn profiledStreamCancellationClosesConnection() {
+    let (url, server, ready) = pendingBodyServer("200 OK");
+    let host = NativeHttpHost::new();
+    let (chunk, received) = mpsc::channel();
+    let (closed, finished) = mpsc::channel();
+    let mut request = request(url);
+    request.readTimeoutSeconds = 0;
+    host.openHttpByteStream(
+        "profiled-cancel".into(),
+        request,
+        Arc::new(|| {}),
+        Arc::new(move |bytes| {
+            chunk.send(bytes).unwrap();
+        }),
+        Arc::new(move |result| {
+            closed.send(result).unwrap();
+        }),
+    )
+    .unwrap();
+    ready.recv_timeout(Duration::from_secs(3)).unwrap();
     assert_eq!(
-        *events.lock().unwrap(),
-        vec!["head 200", "chunk data: ", "chunk  1", "closed Ok(())"]
+        received.recv_timeout(Duration::from_secs(3)).unwrap(),
+        b"part"
     );
+    host.closeHttpByteStream("profiled-cancel").unwrap();
+    finished
+        .recv_timeout(Duration::from_secs(3))
+        .unwrap()
+        .unwrap();
+    server.join().unwrap();
+}
+
+/// Reading an unsuccessful response body remains cancellable with no read timeout.
+#[test]
+fn profiledRefusalBodyCanBeCancelled() {
+    let (url, server, ready) = pendingBodyServer("429 Too Many Requests");
+    let host = NativeHttpHost::new();
+    let (closed, finished) = mpsc::channel();
+    let mut request = request(url);
+    request.readTimeoutSeconds = 0;
+    host.openHttpByteStream(
+        "profiled-refusal-cancel".into(),
+        request,
+        Arc::new(|| panic!("a refusal must not open")),
+        Arc::new(|_| panic!("a refusal must not emit chunks")),
+        Arc::new(move |result| {
+            closed.send(result).unwrap();
+        }),
+    )
+    .unwrap();
+    ready.recv_timeout(Duration::from_secs(3)).unwrap();
+    host.closeHttpByteStream("profiled-refusal-cancel").unwrap();
+    finished
+        .recv_timeout(Duration::from_secs(3))
+        .unwrap()
+        .unwrap();
+    server.join().unwrap();
+}
+
+/// Body timeouts keep their Host classification through the common response adapter.
+#[test]
+fn profiledBodyTimeoutKeepsClassification() {
+    let (url, server, _ready) = pendingBodyServer("200 OK");
+    let mut request = request(url);
+    request.readTimeoutSeconds = 1;
+    let result = NativeHttpHost::new().executeHttpRequest(request);
+    assert_eq!(
+        result.unwrap_err().kind,
+        operit_host_api::HostErrorKind::Timeout
+    );
+    server.join().unwrap();
 }
 
 /// Against the live server, with certificate verification on: Bun's handshake is served

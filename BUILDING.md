@@ -76,8 +76,9 @@ installs NASM 2.16.03 under `.ci-tools/nasm` and a libclang under `.ci-tools/lib
 
 Nothing else needs configuring: every Windows cargo build goes through
 `tools/build_scripts/cargo_build.py`, which puts `.ci-tools/nasm` on `PATH` and that
-libclang into `LIBCLANG_PATH` for the manifests that build the feature, and stops with this
-instruction when either is missing. Linux and macOS use the distribution's `perl` and
+libclang into `LIBCLANG_PATH` when these managed tools are installed, preserving an explicit `LIBCLANG_PATH`.
+It does not infer enabled Cargo features from manifest text or require TLS tools for ordinary builds;
+BoringSSL checks its toolchain when Cargo actually builds `tls-profiles`. Linux and macOS use the distribution's `perl` and
 `libclang-dev`; the script still provides a libclang where the distribution has none.
 
 Android builds the feature through the toolchain Gradle already passes to cargo
@@ -90,6 +91,13 @@ Flutter bridge (`apps/flutter/native/operit-flutter-bridge/Cargo.toml`, desktop 
 targets) and `hosts/{windows,linux,apple}` enable it. Without the toolchain pieces above,
 build only the targets that need them: `cargo check -p operit-host-native-http` without
 `--features tls-profiles` never builds BoringSSL.
+
+TLS profiles configure the BoringSSL handshake; Hyper handles HTTP/1.1 encoding and
+decoding. Header values are preserved, while header casing and ordering follow the
+HTTP library. Profiled requests share ordinary requests' body encoding (including
+multipart), response consumers, cancellation and file downloads. Redirects use URL
+resolution and remove credentials when the destination origin changes. Profiles
+remain direct connections without proxy support or connection pooling.
 
 Flutter app builds:
 

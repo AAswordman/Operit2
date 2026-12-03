@@ -9,7 +9,6 @@ use crate::data::preferences::ApiPreferences::ApiPreferences;
 use crate::data::preferences::GitHubAuthPreferences::GitHubAuthPreferences;
 use crate::data::preferences::PreferenceSpaceMerge;
 use crate::data::preferences::ThemeConfigManager::ThemeConfigManager;
-use crate::data::preferences::ModelConfigManager::ModelConfigManager;
 use crate::plugins::toolpkg::ToolPkgAiProviderRegistry::ToolPkgAiProviderRegistry;
 use crate::plugins::toolpkg::ToolPkgAppLifecycleHookBridge::ToolPkgAppLifecycleHookBridge;
 use crate::plugins::toolpkg::ToolPkgChatComposerSlotBridge::ToolPkgChatComposerSlotBridge;
@@ -515,9 +514,6 @@ impl OperitApplication {
                     .runtimeStorageHost
                     .clone()
                     .expect("Plugin startup requires the runtime storage host");
-                if let Err(error) = ModelConfigManager::withStorage(mcpStorage.clone()).migrateLegacyToolPkgProfiles() {
-                    AppLogger::e("ModelConfig", &format!("legacy ToolPkg profile migration failed: {error}"));
-                }
                 let starter = MCPStarter::new(hostManager.clone());
                 let timeoutSeconds = ApiPreferences::withStorage(mcpStorage)
                     .getMcpStartupTimeoutSeconds()
@@ -1052,10 +1048,7 @@ impl OperitApplication {
             .runtimeStorageHost
             .clone()
             .ok_or("RuntimeStorageHost is not registered for persistent sync")?;
-        let mut errors = PreferenceSpaceMerge::prepare(storage.clone());
-        if let Err(error) = ModelConfigManager::withStorage(storage).migrateLegacyToolPkgProfiles() {
-            errors.push(format!("ToolPkg provider configuration: {error}"));
-        }
+        let mut errors = PreferenceSpaceMerge::prepare(storage);
         if let Err(error) = self
             .runtimeWorkspaceFileSyncStore()
             .and_then(|store| store.scan())
@@ -1113,9 +1106,6 @@ impl OperitApplication {
     pub fn syncResetTransactions(&self) -> Result<serde_json::Value, String> {
         let journal = self.runtimeSyncOperationStore()?;
         let _application = journal.lockApplication().map_err(|e|e.to_string())?;
-        let storage = self.hostManager.runtimeStorageHost.clone().ok_or("Runtime storage is unavailable")?;
-        ModelConfigManager::withStorage(storage)
-            .migrateLegacyToolPkgProfiles().map_err(|error| error.to_string())?;
         let errors = journal.publishPreferenceOutboxes().map_err(|e|e.to_string())?;
         if !errors.is_empty() { return Err(errors.join("\n")); }
         let schema = PreferenceSpaceMerge::schema();
@@ -1172,17 +1162,13 @@ impl OperitApplication {
         let receipt: SyncReceipt = serde_json::from_value(clock).map_err(|e|e.to_string())?;
         receipt.validate()?;
         let storage = self.hostManager.runtimeStorageHost.clone().ok_or("Runtime storage is unavailable")?;
-        let mut errors = PreferenceSpaceMerge::prepare(storage.clone());
-        if let Err(error) = ModelConfigManager::withStorage(storage).migrateLegacyToolPkgProfiles() {
-            errors.push(format!("ToolPkg provider configuration: {error}"));
-        }
+        let mut errors = PreferenceSpaceMerge::prepare(storage);
         let journal = self.runtimeSyncOperationStore()?;
         let schema = PreferenceSpaceMerge::schema();
         let pending = journal.pendingOperations().map_err(|e|e.to_string())?;
         let registry = self.transactionRegistry(&schema,&pending)?;
         let mut inventory = include_progress.then(Default::default);
-        let retain = |operation: &SyncOperation| !ModelConfigManager::isLegacyToolPkgProfileOperation(operation);
-        let (operations,failures) = registry.export_retained(&receipt,&domains,limit,inventory.as_mut(),Some(&retain))?;
+        let (operations,failures) = registry.export(&receipt,&domains,limit,inventory.as_mut())?;
         errors.extend(failures);
         let (ids,progress_errors) = inventory.unwrap_or_default();
         let remaining = (include_progress && progress_errors.is_empty() && errors.is_empty()).then_some(ids.len());
@@ -1220,10 +1206,6 @@ impl OperitApplication {
         }).collect::<Vec<_>>();
         let journal = self.runtimeSyncOperationStore()?;
         let application = journal.lockApplication().map_err(|e|e.to_string())?;
-        let storage = self.hostManager.runtimeStorageHost.clone().ok_or("Runtime storage is unavailable")?;
-        if let Err(error) = ModelConfigManager::withStorage(storage.clone()).migrateLegacyToolPkgProfiles() {
-            errors.push(format!("ToolPkg provider configuration: {error}"));
-        }
         let locked_ms = elapsed()?;
         journal.receiveOperations(&operations).map_err(|e|e.to_string())?;
         let received_ms = elapsed()?;
@@ -1235,14 +1217,12 @@ impl OperitApplication {
         if pending.iter().any(|operation| operation.domain == BINDING_SYNC_DOMAIN) {
             self.runtimeBindingStore()?.prepareSyncedOperations(&pending)?;
         }
+        let storage = self.hostManager.runtimeStorageHost.clone().ok_or("Runtime storage is unavailable")?;
         if let Err(error) = PreferenceSpaceMerge::prepareLayout(storage.clone()) { errors.push(format!("layout: {error}")); }
         let schema = PreferenceSpaceMerge::schema();
         let registry = self.transactionRegistry(&schema,&pending)?;
         let prepared_ms = elapsed()?;
         let mut report = registry.apply_pending()?;
-        if let Err(error) = ModelConfigManager::withStorage(storage.clone()).migrateLegacyToolPkgProfiles() {
-            errors.push(format!("ToolPkg provider configuration: {error}"));
-        }
         let applied_ms = elapsed()?;
         errors.append(&mut report.errors);
         let pending_owners = pending.iter().filter(|op|report.pending.contains(&op.opId)).map(|op|registry.target(op))

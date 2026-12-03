@@ -1,5 +1,5 @@
 use std::collections::BTreeMap;
-use std::sync::{Arc, Mutex, MutexGuard, OnceLock, Weak};
+use std::sync::{Arc, OnceLock};
 
 use base64::{engine::general_purpose::STANDARD, Engine};
 use operit_host_api::RuntimeStorageHost;
@@ -13,54 +13,6 @@ use crate::RuntimeFileSyncStore::RuntimeFileSyncStore;
 
 static CATALOG_REVISION: OnceLock<crate::PreferencesDataStore::MutableStateFlow<i64>> =
     OnceLock::new();
-static PACKAGE_INSTALLATION_LOCKS: OnceLock<Mutex<BTreeMap<String, Weak<Mutex<()>>>>> =
-    OnceLock::new();
-const PROFILE_OWNER_ID: &str = "profileOwnerId";
-
-/// Shares a lock by package id across stores, regardless of installation scope.
-fn installationMutationLock(kind: &str, id: &str) -> Result<Option<Arc<Mutex<()>>>, String> {
-    if kind != "package" {
-        return Ok(None);
-    }
-    let locks = PACKAGE_INSTALLATION_LOCKS.get_or_init(|| Mutex::new(BTreeMap::new()));
-    let mut locks = locks
-        .lock()
-        .map_err(|error| format!("Package installation lock registry poisoned: {error}"))?;
-    locks.retain(|_, lock| lock.strong_count() > 0);
-    if let Some(lock) = locks.get(id).and_then(Weak::upgrade) {
-        return Ok(Some(lock));
-    }
-    let lock = Arc::new(Mutex::new(()));
-    locks.insert(id.to_string(), Arc::downgrade(&lock));
-    Ok(Some(lock))
-}
-
-fn lockInstallationMutation(lock: Option<&Mutex<()>>) -> Result<Option<MutexGuard<'_, ()>>, String> {
-    lock.map(Mutex::lock)
-        .transpose()
-        .map_err(|error| format!("Package installation mutation lock poisoned: {error}"))
-}
-
-fn storedProfileOwnerId(settings: &Value) -> Result<Option<&str>, String> {
-    let Some(value) = settings.get(PROFILE_OWNER_ID) else {
-        return Ok(None);
-    };
-    let owner = value
-        .as_str()
-        .filter(|id| {
-            id.len() == 32
-                && id.bytes().all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
-        })
-        .ok_or("Invalid package profile owner identity")?;
-    Ok(Some(owner))
-}
-
-fn installationJournalPath(kind: &str, id: &str, directory: &str) -> String {
-    format!(
-        "runtime/extensions/device/{directory}/{kind}-{:x}.json",
-        Sha256::digest(id.as_bytes()),
-    )
-}
 
 /// Observes completed local and remote extension catalog mutations.
 pub fn catalogRevisionFlow() -> crate::PreferencesDataStore::StateFlow<i64> {
@@ -134,19 +86,6 @@ impl ExtensionStore {
     /// Opens an explicit host for isolated runtimes and tests.
     pub fn new(storage: Arc<dyn RuntimeStorageHost>) -> Self {
         Self { storage }
-    }
-
-    /// Returns the stable profile owner key. Legacy records use a hash of the package id
-    /// so replicas agree even when they seeded a built-in with different market seals.
-    pub fn packageProfileOwnerId(record: &ExtensionRecord) -> Result<String, String> {
-        if record.kind != "package" {
-            return Err(format!("Extension is not a package installation: {}", record.id));
-        }
-        if let Some(owner) = storedProfileOwnerId(&record.settings)? {
-            return Ok(owner.to_owned());
-        }
-        let legacy = format!("toolpkg-profile-owner-v1:{}", record.id);
-        Ok(format!("{:x}", Sha256::digest(legacy.as_bytes())))
     }
 
     /// Copies pre-scope installations into the local scope once, preserving the original data
@@ -355,7 +294,7 @@ impl ExtensionStore {
                 if entry.isDirectory {
                     return Err("An extension record cannot be a directory".to_string());
                 }
-                let record = self.readRecord(&entry.path, false)?;
+                let record = self.readRecord(&entry.path)?;
                 if record.kind == kind {
                     records.push(record);
                 }
@@ -421,22 +360,8 @@ impl ExtensionStore {
     }
 
     /// Reads and upgrades one descriptor through the same validation used by full scans.
-    fn readRecord(&self, path: &str, installationLocked: bool) -> Result<ExtensionRecord, String> {
-        let record = self.readRecordDescriptor(path)?;
-        if record.schemaVersion != 0 && record.files.is_empty() {
-            return Ok(record);
-        }
-        if record.kind == "package" && !installationLocked {
-            let lock = installationMutationLock(&record.kind, &record.id)?;
-            let _guard = lockInstallationMutation(lock.as_deref())?;
-            // Upgrade the latest descriptor after waiting for any move or deletion.
-            return self.upgradeLegacyRecord(self.readRecordDescriptor(path)?);
-        }
-        self.upgradeLegacyRecord(record)
-    }
-
-    fn readRecordDescriptor(&self, path: &str) -> Result<ExtensionRecord, String> {
-        let record: ExtensionRecord = serde_json::from_slice(
+    fn readRecord(&self, path: &str) -> Result<ExtensionRecord, String> {
+        let mut record: ExtensionRecord = serde_json::from_slice(
             &self.storage.readBytes(path).map_err(|e| e.to_string())?,
         ).map_err(|e| e.to_string())?;
         self.validate(&record)?;
@@ -447,10 +372,6 @@ impl ExtensionStore {
                 record.kind, record.id, record.scope,
             ));
         }
-        Ok(record)
-    }
-
-    fn upgradeLegacyRecord(&self, mut record: ExtensionRecord) -> Result<ExtensionRecord, String> {
         let legacy = record.schemaVersion == 0;
         if legacy {
             if let Some(settings) = self.legacySettingsStore(&record)?.data().map_err(|e| e.to_string())?
@@ -478,17 +399,12 @@ impl ExtensionStore {
     }
 
     /// Checks only the two canonical paths for an identity, independent of catalog size.
-    fn recordsForId(
-        &self,
-        kind: &str,
-        id: &str,
-        installationLocked: bool,
-    ) -> Result<Vec<ExtensionRecord>, String> {
+    fn recordsForId(&self, kind: &str, id: &str) -> Result<Vec<ExtensionRecord>, String> {
         let mut records = Vec::new();
         for scope in EXTENSION_LOAD_SCOPES {
             let path = recordPath(kind, id, scope)?;
             if self.storage.exists(&path).map_err(|e| e.to_string())? {
-                records.push(self.readRecord(&path, installationLocked)?);
+                records.push(self.readRecord(&path)?);
             }
         }
         Ok(records)
@@ -513,44 +429,8 @@ impl ExtensionStore {
 
     /// Reads the effective owner, with space taking precedence over a local duplicate.
     pub fn record(&self, kind: &str, id: &str) -> Result<ExtensionRecord, String> {
-        self.effectiveRecord(kind, id, false)
-    }
-
-    fn effectiveRecord(
-        &self,
-        kind: &str,
-        id: &str,
-        installationLocked: bool,
-    ) -> Result<ExtensionRecord, String> {
-        self.recordsForId(kind, id, installationLocked)?
-            .into_iter()
-            .next()
+        self.recordsForId(kind, id)?.into_iter().next()
             .ok_or_else(|| format!("Extension is not registered: {kind}:{id}"))
-    }
-
-    /// Resolves the current package and runs `operation` under its local installation lock.
-    /// Keep the callback limited to storage work for the supplied record. The lock is non-reentrant.
-    pub fn withPackageInstallation<T>(
-        &self,
-        id: &str,
-        operation: impl FnOnce(&ExtensionRecord) -> Result<T, String>,
-    ) -> Result<T, String> {
-        let lock = installationMutationLock("package", id)?;
-        let _guard = lockInstallationMutation(lock.as_deref())?;
-        self.requireSettledPackageInstallation(id)?;
-        let record = self.effectiveRecord("package", id, true)?;
-        operation(&record)
-    }
-
-    /// Move retries materialize a frozen snapshot. Wait for recovery before writing owned files.
-    fn requireSettledPackageInstallation(&self, id: &str) -> Result<(), String> {
-        for directory in ["moves", "deletions"] {
-            let path = installationJournalPath("package", id, directory);
-            if self.storage.exists(&path).map_err(|error| error.to_string())? {
-                return Err(format!("Package {id} has an unfinished scope move or deletion"));
-            }
-        }
-        Ok(())
     }
 
     /// Registers newly imported device content or a built-in resource with an explicit initial state.
@@ -569,24 +449,13 @@ impl ExtensionStore {
         &self, kind: &str, id: &str, sourceName: &str, settings: Value, scope: &str,
     ) -> Result<(), String> {
         validateScope(scope)?;
-        let lock = installationMutationLock(kind, id)?;
-        let _guard = lockInstallationMutation(lock.as_deref())?;
-        let matching = self.recordsForId(kind, id, true)?;
+        let matching = self.recordsForId(kind, id)?;
         if matching.len() > 1 {
             return Err(format!("Extension ownership conflict: {kind}:{id}"));
         }
         if let Some(record) = matching.first() {
             if record.scope != scope { return Err(format!("Extension scope conflicts with installation: {kind}:{id}")); }
             return Ok(());
-        }
-        let mut settings = settings;
-        if kind == "package" {
-            self.requireSettledPackageInstallation(id)?;
-            let fields = settings.as_object_mut().ok_or("Package settings must be an object")?;
-            fields.insert(
-                PROFILE_OWNER_ID.into(),
-                Value::String(uuid::Uuid::new_v4().simple().to_string()),
-            );
         }
         let record = ExtensionRecord {
             schemaVersion: 1,
@@ -609,7 +478,7 @@ impl ExtensionStore {
 
     /// Selects bundled code from its effective owner while preserving shadowed installations.
     pub fn acceptsBuiltinPackage(&self, id: &str) -> Result<bool, String> {
-        let owner = match self.recordsForId("package", id, false)?.into_iter().next() {
+        let owner = match self.recordsForId("package", id)?.into_iter().next() {
             Some(record) => record,
             None => {
                 let local = recordPath("package", id, "device")?.replace("/records/", "/uninstalled/");
@@ -632,9 +501,7 @@ impl ExtensionStore {
         scope: &str,
     ) -> Result<(), String> {
         validateSegment(sourceName)?;
-        let lock = installationMutationLock("package", id)?;
-        let guard = lockInstallationMutation(lock.as_deref())?;
-        let mut record = self.effectiveRecord("package", id, true)?;
+        let mut record = self.record("package", id)?;
         if record.scope != scope {
             return Err(format!("Extension scope conflicts with installation: package:{id}"));
         }
@@ -650,10 +517,7 @@ impl ExtensionStore {
         record.settings["builtin"] = Value::Bool(false);
         record.settings["members"] =
             serde_json::to_value(members).map_err(|error| error.to_string())?;
-        self.publishPackageSource(&record, &previousSource)?;
-        drop(guard);
-        notifyCatalogChanged();
-        Ok(())
+        self.publishPackageSource(&record, &previousSource)
     }
 
     /// Installs a custom implementation under the built-in identity while retaining its settings.
@@ -663,9 +527,7 @@ impl ExtensionStore {
         sourceName: &str,
         members: Vec<String>,
     ) -> Result<(), String> {
-        let lock = installationMutationLock("package", id)?;
-        let guard = lockInstallationMutation(lock.as_deref())?;
-        let mut record = self.effectiveRecord("package", id, true)?;
+        let mut record = self.record("package", id)?;
         let previousSource = record.sourceName.clone();
         if record.settings["builtin"] == true {
             record.settings["builtinMembers"] = record.settings["members"].clone();
@@ -677,17 +539,12 @@ impl ExtensionStore {
         record.settings["customized"] = Value::Bool(true);
         record.settings["members"] =
             serde_json::to_value(members).map_err(|error| error.to_string())?;
-        self.publishPackageSource(&record, &previousSource)?;
-        drop(guard);
-        notifyCatalogChanged();
-        Ok(())
+        self.publishPackageSource(&record, &previousSource)
     }
 
     /// Removes only custom code and restores the built-in installation with its existing data.
     pub fn removePackageCustomization(&self, id: &str) -> Result<(), String> {
-        let lock = installationMutationLock("package", id)?;
-        let guard = lockInstallationMutation(lock.as_deref())?;
-        let mut record = self.effectiveRecord("package", id, true)?;
+        let mut record = self.record("package", id)?;
         if record.settings["customized"] != true {
             return Err(format!("Package is not customized: {id}"));
         }
@@ -700,10 +557,7 @@ impl ExtensionStore {
         record.settings["customized"] = Value::Bool(false);
         record.settings["members"] =
             serde_json::to_value(members).map_err(|error| error.to_string())?;
-        self.publishPackageSource(&record, &previousSource)?;
-        drop(guard);
-        notifyCatalogChanged();
-        Ok(())
+        self.publishPackageSource(&record, &previousSource)
     }
 
     /// Publishes a source change and retires its previous archive without touching configuration roots.
@@ -736,30 +590,19 @@ impl ExtensionStore {
                 _ => return Err("Unknown extension scope".to_string()),
             }
         }
+        notifyCatalogChanged();
         Ok(())
     }
 
     /// Writes configuration in its owner scope and keeps portable file bytes unchanged.
-    pub fn setSettings(&self, kind: &str, id: &str, mut settings: Value) -> Result<(), String> {
-        let lock = installationMutationLock(kind, id)?;
-        let guard = lockInstallationMutation(lock.as_deref())?;
-        let mut record = self.effectiveRecord(kind, id, true)?;
-        if kind == "package" {
-            // Ownership metadata belongs to the installation, independent of editable settings.
-            let fields = settings.as_object_mut().ok_or("Package settings must be an object")?;
-            if let Some(owner) = record.settings.get(PROFILE_OWNER_ID) {
-                fields.insert(PROFILE_OWNER_ID.into(), owner.clone());
-            } else {
-                fields.remove(PROFILE_OWNER_ID);
-            }
-        }
+    pub fn setSettings(&self, kind: &str, id: &str, settings: Value) -> Result<(), String> {
+        let mut record = self.record(kind, id)?;
         if record.settings == settings {
             return Ok(());
         }
         record.settings = settings;
         self.validate(&record)?;
         self.write(&record)?;
-        drop(guard);
         notifyCatalogChanged();
         Ok(())
     }
@@ -767,9 +610,10 @@ impl ExtensionStore {
     /// Moves a complete extension and its configuration after validating target conflicts and deployment rules.
     pub fn moveScope(&self, kind: &str, id: &str, scope: &str, sqlite: Arc<dyn operit_host_api::RuntimeSqliteHost>) -> Result<(), String> {
         validateScope(scope)?;
-        let lock = installationMutationLock(kind, id)?;
-        let guard = lockInstallationMutation(lock.as_deref())?;
-        let journal = installationJournalPath(kind, id, "moves");
+        let journal = format!(
+            "runtime/extensions/device/moves/{kind}-{:x}.json",
+            Sha256::digest(id.as_bytes())
+        );
         // Persist the source snapshot before touching the target. A failed move can resume even
         // after both records exist or only part of the source has been removed.
         let source = if self.storage.exists(&journal).map_err(|e| e.to_string())? {
@@ -789,7 +633,7 @@ impl ExtensionStore {
             self.requireFileOnlyScopeMove(&source)?;
             source
         } else {
-            let mut source = self.effectiveRecord(kind, id, true)?;
+            let mut source = self.record(kind, id)?;
             if source.scope == scope { return Ok(()); }
             let mut target = source.clone();
             target.scope = scope.to_string();
@@ -825,22 +669,22 @@ impl ExtensionStore {
         self.storage
             .delete(&journal, false)
             .map_err(|e| e.to_string())?;
-        drop(guard);
         notifyCatalogChanged();
         Ok(())
     }
 
     /// Deletes one exact installation and publishes a shared tombstone for a space-owned record.
     pub fn delete(&self, kind: &str, id: &str, sqlite: Arc<dyn operit_host_api::RuntimeSqliteHost>) -> Result<(), String> {
-        let lock = installationMutationLock(kind, id)?;
-        let guard = lockInstallationMutation(lock.as_deref())?;
-        let journal = installationJournalPath(kind, id, "deletions");
+        let journal = format!(
+            "runtime/extensions/device/deletions/{kind}-{:x}.json",
+            Sha256::digest(id.as_bytes())
+        );
         let resuming = self.storage.exists(&journal).map_err(|e| e.to_string())?;
         let mut record: ExtensionRecord = if resuming {
             serde_json::from_slice(&self.storage.readBytes(&journal).map_err(|e| e.to_string())?)
                 .map_err(|e| e.to_string())?
         } else {
-            self.effectiveRecord(kind, id, true)?
+            self.record(kind, id)?
         };
         if record.kind != kind || record.id != id {
             return Err("Deletion journal identity mismatch".into());
@@ -853,7 +697,6 @@ impl ExtensionStore {
         self.retireBuiltinPackage(&record)?;
         self.remove(&record, sqlite)?;
         self.storage.delete(&journal, false).map_err(|e| e.to_string())?;
-        drop(guard);
         notifyCatalogChanged();
         Ok(())
     }
@@ -861,14 +704,15 @@ impl ExtensionStore {
     /// Removes every persisted installation of a failed package, including conflicting owners.
     /// Each record keeps its own scope so shared removals still publish file tombstones.
     pub fn deleteFailedPackageInstallations(&self, id: &str, sqlite: Arc<dyn operit_host_api::RuntimeSqliteHost>) -> Result<bool, String> {
-        let lock = installationMutationLock("package", id)?;
-        let guard = lockInstallationMutation(lock.as_deref())?;
-        let records = self.recordsForId("package", id, true)?;
+        let records = self
+            .records("package")?
+            .into_iter()
+            .filter(|record| record.id == id)
+            .collect::<Vec<_>>();
         for record in &records {
             self.retireBuiltinPackage(record)?;
             self.remove(record, sqlite.clone())?;
         }
-        drop(guard);
         if !records.is_empty() {
             notifyCatalogChanged();
         }
@@ -882,18 +726,6 @@ impl ExtensionStore {
             self.storage.writeBytes(&path, b"true").map_err(|e| e.to_string())?;
         }
         Ok(())
-    }
-
-    /// Resolves the Core-owned profile tree attached to a package installation.
-    pub fn providerProfilesRoot(id: &str, scope: &str) -> Result<String, String> {
-        validateScope(scope)?;
-        if id.trim().is_empty() {
-            return Err("Package id cannot be empty".into());
-        }
-        Ok(format!(
-            "runtime/extensions/{scope}/provider_profiles/{:x}",
-            Sha256::digest(id.as_bytes()),
-        ))
     }
 
     /// Resolves a known package scope before registration without requiring an installation record.
@@ -1139,7 +971,6 @@ impl ExtensionStore {
                 if identity.len() != 32 || !identity.bytes().all(|b| b.is_ascii_hexdigit()) {
                     return Err("Invalid package installation identity".to_string());
                 }
-                storedProfileOwnerId(&record.settings)?;
             }
             "skill" => {
                 if record.settings["visible"].as_bool().is_none() {
@@ -1315,7 +1146,6 @@ impl ExtensionStore {
         if record.kind == "package" {
             paths.push(self.configRoot(record)?);
             paths.push(self.configRoot(record)?.replacen("/plugins/configs/", "/plugins/data/", 1));
-            paths.push(Self::providerProfilesRoot(&record.id, &record.scope)?);
         }
         Ok(paths)
     }
@@ -1359,7 +1189,6 @@ impl ExtensionStore {
         if record.kind == "package" {
             self.snapshotTree(&self.configRoot(record)?, "config", &mut files)?;
             self.snapshotTree(&self.configRoot(record)?.replacen("/plugins/configs/", "/plugins/data/", 1), "data", &mut files)?;
-            self.snapshotTree(&Self::providerProfilesRoot(&record.id, &record.scope)?, "provider_profiles", &mut files)?;
         }
         Ok(files)
     }
@@ -1428,9 +1257,6 @@ impl ExtensionStore {
             }
             "config" if record.kind == "package" => {
                 Ok(format!("{}/{tail}", self.configRoot(record)?))
-            }
-            "provider_profiles" if record.kind == "package" => {
-                Ok(format!("{}/{tail}", Self::providerProfilesRoot(&record.id, &record.scope)?))
             }
             _ => Err("Unknown extension bundle section".to_string()),
         }

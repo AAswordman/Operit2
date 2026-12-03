@@ -307,18 +307,10 @@ impl<'a> Registry<'a> {
     }
 
     /// Plans the journal page and optional inventory together without decoding unselected payloads.
-    pub fn export(&self, receipt: &SyncReceipt, domains: &[String], limit: usize, inventory: Option<&mut (BTreeSet<String>, Vec<String>)>) -> Result<(Vec<SyncOperation>, Vec<String>), String> {
-        self.export_retained(receipt, domains, limit, inventory, None)
-    }
-
-    /// Applies a domain policy before planning a page or counting its remaining originals.
-    pub fn export_retained(&self, receipt: &SyncReceipt, domains: &[String], limit: usize,
-        mut inventory: Option<&mut (BTreeSet<String>, Vec<String>)>,
-        retain: Option<&dyn Fn(&SyncOperation) -> bool>,
-    ) -> Result<(Vec<SyncOperation>, Vec<String>), String> {
+    pub fn export(&self, receipt: &SyncReceipt, domains: &[String], limit: usize, mut inventory: Option<&mut (BTreeSet<String>, Vec<String>)>) -> Result<(Vec<SyncOperation>, Vec<String>), String> {
         let budget = crate::SyncOperationStore::DEFAULT_SYNC_PAGE_BYTES;
         let mut operations = self.journal.operationsSinceWithInventory(receipt, domains, limit, budget,
-            inventory.as_deref_mut().map(|(ids,_)| ids), retain).map_err(|e| e.to_string())?;
+            inventory.as_deref_mut().map(|(ids,_)| ids), None).map_err(|e| e.to_string())?;
         let mut errors = self.prepare();
         for source in &self.sources {
             match (source.export)(receipt, domains, limit, budget) { Ok((page, failures)) => { operations.extend(page); errors.extend(failures); }, Err(error) => errors.push(error) }
@@ -330,11 +322,7 @@ impl<'a> Registry<'a> {
             }
         }
         let operations = super::ordered(operations, |op| &op.opId, Revision::fromOperation)?;
-        let operations = operations.into_iter()
-            .filter(|operation| retain.is_none_or(|predicate| predicate(operation)))
-            .take(limit)
-            .collect();
-        Ok((crate::SyncOperationStore::boundSyncOperationPage(operations, budget), errors))
+        Ok((crate::SyncOperationStore::boundSyncOperationPage(operations.into_iter().take(limit).collect(), budget), errors))
     }
 
     pub fn snapshots(&self) -> Result<(Vec<Snapshot>, BTreeSet<String>, Vec<String>), String> {

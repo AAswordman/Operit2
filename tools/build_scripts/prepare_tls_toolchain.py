@@ -12,7 +12,7 @@ managed toolchains under ``.ci-tools``:
 
 On Windows, ``tools/build_scripts/cargo_build.py`` (which every cargo build goes through)
 puts ``.ci-tools/nasm`` on ``PATH`` and sets ``LIBCLANG_PATH`` to that libclang directory
-for the manifests that build desktop targets, so nothing else needs configuring. Run from the
+when installed, while preserving a caller-provided LIBCLANG_PATH. Run from the
 repository root with the project interpreter::
 
     .venv/Scripts/python.exe tools/build_scripts/prepare_tls_toolchain.py     (Windows)

@@ -50,8 +50,6 @@ pub(crate) mod ThemeAppearanceMigration;
 pub mod ThemeConfigManager;
 #[path = "ThemePreferenceSnapshot.rs"]
 pub mod ThemePreferenceSnapshot;
-#[path = "ToolPkgProviderProfiles.rs"]
-mod ToolPkgProviderProfiles;
 #[path = "TtsConfigManager.rs"]
 pub mod TtsConfigManager;
 #[path = "UserPreferencesManager.rs"]

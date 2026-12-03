@@ -88,12 +88,10 @@ impl FunctionalConfigManager {
 
     /// Opens function bindings backed by an explicit runtime storage host.
     pub fn withStorage(storage: std::sync::Arc<dyn operit_host_api::RuntimeStorageHost>) -> Self {
-        Self {
-            functionalConfigDataStore: Self::preferenceStore(storage.clone(), operit_util::RuntimeStorageLayout::FUNCTIONAL_CONFIGS_PREFERENCES_PATH),
-            modelConfigManager: ModelConfigManager::withStorage(storage),
-        }
+        Self::forModelConfig(ModelConfigManager::withStorage(storage))
     }
 
+    /// Opens both preference owners against the supplied model manager's identity.
     pub(crate) fn forModelConfig(modelConfigManager: ModelConfigManager) -> Self {
         let storage = modelConfigManager.storage.clone();
         Self {
@@ -126,6 +124,7 @@ impl FunctionalConfigManager {
             }))
     }
 
+    /// Reads this node's explicit function selections without changing shared preferences.
     fn readDeviceBinding(
         &self,
     ) -> Result<HashMap<FunctionType, FunctionModelBinding>, PreferencesDataStoreError> {
@@ -268,12 +267,10 @@ impl FunctionalConfigManager {
 
     /// Returns the committed scope, leaving absent provider IDs distinguishable from portable ones.
     fn providerDeviceScope(&self, providerId: &str) -> Result<Option<bool>, FunctionalConfigError> {
-        match self.modelConfigManager.getProviderProfile(providerId) {
-            Ok(provider) => self
-                .modelConfigManager
-                .providerIsDeviceScoped(&provider)
-                .map(Some),
-            Err(ModelConfigError::ProviderNotFound(_)) => Ok(None),
+        match self.modelConfigManager.getProviderProfile(providerId)
+            .and_then(|provider| self.modelConfigManager.providerIsDeviceScoped(&provider)) {
+            Ok(deviceScoped) => Ok(Some(deviceScoped)),
+            Err(ModelConfigError::ProviderNotFound(_) | ModelConfigError::DynamicProviderUnavailable(_)) => Ok(None),
             Err(error) => Err(error),
         }
         .map_err(Self::modelConfigError)
@@ -299,10 +296,12 @@ impl FunctionalConfigManager {
             .map_err(Self::modelConfigError)
     }
 
+    /// Converts model errors at the functional configuration boundary.
     fn modelConfigError(error: ModelConfigError) -> FunctionalConfigError {
         FunctionalConfigError::ModelConfigManager(error.to_string())
     }
 
+    /// Creates a follow-chat link without copying another binding's model identity.
     fn followChatBinding() -> FunctionModelBinding {
         // The link carries no provider/model identity. Each node resolves it from effective Chat.
         FunctionModelBinding {
@@ -532,6 +531,7 @@ impl FunctionalConfigManager {
         )
     }
 
+    /// Saves follow-chat links to the same preference owner as the effective chat choice.
     fn assignFunctionsFollowChat(
         &self,
         functions: impl IntoIterator<Item = FunctionType>,
@@ -792,7 +792,6 @@ mod tests {
             storage.writeBytes(&format!("{catalog}/models.json"), b"{}").unwrap();
             storage.writeBytes(&format!("{catalog}/downloaded.json"), br#"{"updatedAt":1}"#).unwrap();
 
-            setDefaultRuntimeStorageHost(storage.clone());
             let manager = FunctionalConfigManager::withStorage(storage.clone());
             Self {
                 root,
@@ -1031,7 +1030,6 @@ mod tests {
 
     #[test]
     fn device_choices_preserve_the_independent_space_bindings() {
-        use crate::data::preferences::ToolPkgProviderProfiles::Profiles;
         use operit_model::ModelConfigData::{ApiProviderType, ModelProfile, ProviderProfile};
         use operit_store::ExtensionStore::ExtensionStore;
 
@@ -1064,10 +1062,10 @@ mod tests {
         );
         provider.providerTypeId = format!("toolpkg:{package}:chat");
         provider.models = vec![ModelProfile::new("chat".into()), ModelProfile::new("title".into())];
-        Profiles::open(fixture.storage.clone())
-            .unwrap()
-            .write(&provider)
-            .unwrap();
+        fixture.modelStore().edit(|preferences| {
+            preferences.set(&operit_store::PreferencesDataStore::stringPreferencesKey(
+                &format!("provider_{}", provider.id)), serde_json::to_value(&provider).unwrap());
+        }).unwrap();
 
         let flow = manager.functionModelBindingFlow().unwrap();
         flow.first().unwrap();
@@ -1123,6 +1121,7 @@ mod tests {
         manager.saveFunctionModelBinding(moved).unwrap();
         assert_eq!(space.data().unwrap(), shared);
         packages.delete("package", package, sqliteHost()).unwrap();
+        assert_eq!(manager.modelConfigManager.getProviderProfile(&provider.id).unwrap(), provider);
 
         let coldStorage = std::sync::Arc::new(operit_host_native_storage::NativeRuntimeStorageHost::new(
             fixture.root.join("runtime"),
@@ -1151,6 +1150,28 @@ mod tests {
         assert_eq!(reopened.getModelBindingForFunction(FunctionType::TRANSLATION).unwrap(), peerTranslation);
         reopened.resetAllFunctionConfigs().unwrap();
         assert!(reopened.readDeviceBinding().unwrap().is_empty());
+    }
+
+    /// Backup import preserves dormant plugin profiles in the ordinary model preference owner.
+    #[test]
+    fn dormant_plugin_profiles_use_the_existing_model_store() {
+        use operit_model::ModelConfigData::{ApiProviderType, ModelProfile, ProviderProfile};
+        use operit_store::PreferencesDataStore::stringPreferencesKey;
+
+        let fixture = ConfigFixture::isolated();
+        let mut provider = ProviderProfile::new(
+            "dormant-profile".into(), "Dormant plugin".into(), ApiProviderType::OTHER,
+            "https://example.test".into(),
+        );
+        provider.providerTypeId = "toolpkg:uninstalled-package:chat".into();
+        provider.models = vec![ModelProfile::new("saved-model".into())];
+        let backup = serde_json::to_string(&vec![provider.clone()]).unwrap();
+        fixture.manager.modelConfigManager.importAllProvidersFromBackupContent(&backup).unwrap();
+        let values = fixture.modelStore().data().unwrap();
+        assert_eq!(values.get(&stringPreferencesKey("provider_dormant-profile")),
+            Some(&serde_json::to_value(&provider).unwrap()));
+        assert_eq!(fixture.manager.providerDeviceScope(&provider.id).unwrap(), None);
+        assert_eq!(fixture.manager.modelConfigManager.getProviderProfile(&provider.id).unwrap(), provider);
     }
 
     #[test]

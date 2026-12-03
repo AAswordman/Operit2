@@ -36,7 +36,7 @@ operit-plugin-sdk = { path = "../../core/crates/plugin/sdk" }
 operit-core-application = { path = "../../core/crates/application/core" }
 operit-command-core = { path = "../../core/crates/command/core" }
 operit-host-api = { path = "../../core/crates/foundation/host-api" }
-operit-host-native-common = { path = "../../hosts/common/operit-host-native-common", default-features = false, features = ["tcp", "serial", "storage", "daemon", "web-visit", "tls-profiles"] }
+operit-host-native-common = { path = "../../hosts/common/operit-host-native-common", default-features = false, features = ["tcp", "serial", "storage", "daemon", "web-visit", "gateway-client", "tls-profiles"] }
 operit-link = { path = "../../core/crates/foundation/link" }
 operit-model = { path = "../../core/crates/foundation/model" }
 operit-providers = { path = "../../core/crates/provider/services" }

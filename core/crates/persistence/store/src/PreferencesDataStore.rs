@@ -477,28 +477,7 @@ impl<T> Flow<T> {
         self.withAdditionalObservation(changes.observation)
     }
 
-    /// Re-reads the current value when a second state owner publishes a change.
-    pub fn refreshOnState<U>(&self, changes: StateFlow<U>) -> Self
-    where
-        U: Clone + PartialEq + Send + 'static,
-    {
-        let state = FlowObservation {
-            subscribe: Arc::new(move |notify| {
-                let mut last = changes.value();
-                let subscription = changes.subscribe(move |next| {
-                    if last != next {
-                        last = next;
-                        notify();
-                    }
-                });
-                let source = changes.clone();
-                let guard = StateFlowUpstreamSubscription::new(move || source.unsubscribe(subscription));
-                FlowObservationSubscription { _guard: Box::new(guard) }
-            }),
-        };
-        self.withAdditionalObservation(Some(Arc::new(state)))
-    }
-
+    /// Combines change subscriptions while retaining each upstream subscription.
     fn withAdditionalObservation(&self, additional: Option<Arc<FlowObservation>>) -> Self {
         if additional.is_none() {
             return Self {

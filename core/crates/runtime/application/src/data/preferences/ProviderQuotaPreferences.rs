@@ -12,14 +12,14 @@ use operit_model::ProviderQuota::{
     ProviderQuotaSnapshot,
 };
 use operit_store::PreferencesDataStore::{
-    CoreNodeStateStore, Preferences, PreferencesDataStore, PreferencesDataStoreError,
-    stringPreferencesKey,
+    stringPreferencesKey, CoreNodeStateStore, Preferences, PreferencesDataStore,
+    PreferencesDataStoreError,
 };
 use operit_util::RuntimeStorageLayout::{
     PROVIDER_QUOTA_PREFERENCES_PATH, RUNTIME_DEVICE_PROVIDER_QUOTA_PATH,
 };
 
-use super::ModelConfigManager::ModelConfigManager;
+use super::ModelConfigManager::{ModelConfigError, ModelConfigManager};
 
 const SNAPSHOT_KEY_PREFIX: &str = "snapshot_";
 const BUDGET_KEY_PREFIX: &str = "budget_";
@@ -122,8 +122,11 @@ impl ProviderQuotaPreferences {
     /// Saves one provider's automatic check-in switch.
     pub fn saveCheckinAuto(&self, providerId: &str, enabled: bool) -> Result<(), String> {
         let key = stringPreferencesKey(&format!("{CHECKIN_AUTO_KEY_PREFIX}{providerId}"));
-        let encoded = serde_json::to_string(&ProviderCheckinAuto { providerId: providerId.to_string(), enabled })
-            .map_err(|error| error.to_string())?;
+        let encoded = serde_json::to_string(&ProviderCheckinAuto {
+            providerId: providerId.to_string(),
+            enabled,
+        })
+        .map_err(|error| error.to_string())?;
         self.editProvider(providerId, move |preferences| {
             preferences.set(&key, encoded);
         })
@@ -141,7 +144,8 @@ impl ProviderQuotaPreferences {
 
     /// Saves one provider's latest check-in answer.
     pub fn saveCheckinRecord(&self, record: &ProviderCheckinRecord) -> Result<(), String> {
-        let key = stringPreferencesKey(&format!("{CHECKIN_RECORD_KEY_PREFIX}{}", record.providerId));
+        let key =
+            stringPreferencesKey(&format!("{CHECKIN_RECORD_KEY_PREFIX}{}", record.providerId));
         let encoded = serde_json::to_string(record).map_err(|error| error.to_string())?;
         self.editProvider(&record.providerId, move |preferences| {
             preferences.set(&key, encoded);
@@ -153,23 +157,26 @@ impl ProviderQuotaPreferences {
         self.deleteFromStores(CHECKIN_RECORD_KEY_PREFIX, providerId)
     }
 
+    /// Resolves configured providers against the currently installed package scopes.
     fn configuredProviderScopes(&self) -> Result<BTreeMap<String, bool>, String> {
         let profiles = self
             .modelConfigManager
             .getProviderProfiles()
             .map_err(|error| error.to_string())?;
-        profiles
-            .into_iter()
-            .map(|provider| {
-                let deviceScoped = self
-                    .modelConfigManager
-                    .providerIsDeviceScoped(&provider)
-                    .map_err(|error| error.to_string())?;
-                Ok((provider.id, deviceScoped))
-            })
-            .collect()
+        let mut scopes = BTreeMap::new();
+        for provider in profiles {
+            match self.modelConfigManager.providerIsDeviceScoped(&provider) {
+                Ok(deviceScoped) => {
+                    scopes.insert(provider.id, deviceScoped);
+                }
+                Err(ModelConfigError::DynamicProviderUnavailable(_)) => {}
+                Err(error) => return Err(error.to_string()),
+            }
+        }
+        Ok(scopes)
     }
 
+    /// Edits a provider record in the store selected by its installation scope.
     fn editProvider<F>(&self, providerId: &str, edit: F) -> Result<(), String>
     where
         F: FnOnce(&mut Preferences),
@@ -186,21 +193,23 @@ impl ProviderQuotaPreferences {
         result.map_err(|error: PreferencesDataStoreError| error.to_string())
     }
 
+    /// Removes the record from both owners, including records from a previous scope.
     fn deleteFromStores(&self, prefix: &str, providerId: &str) -> Result<(), String> {
         let key = stringPreferencesKey(&format!("{prefix}{providerId}"));
         Self::removeIfPresent(&self.dataStore, &key)?;
         Self::removeIfPresent(&self.deviceDataStore, &key)
     }
 
+    /// Removes a stored key without creating a redundant preference transaction.
     fn removeIfPresent(
         dataStore: &PreferencesDataStore,
         key: &operit_store::PreferencesDataStore::PreferencesKey,
     ) -> Result<(), String> {
-        if !dataStore
+        if dataStore
             .data()
             .map_err(|error| error.to_string())?
             .get(key)
-            .is_some()
+            .is_none()
         {
             return Ok(());
         }
@@ -211,6 +220,7 @@ impl ProviderQuotaPreferences {
             .map_err(|error: PreferencesDataStoreError| error.to_string())
     }
 
+    /// Collects records from each store according to the provider's current scope.
     fn readScopedPrefixedValues<T: serde::de::DeserializeOwned>(
         &self,
         prefix: &str,
@@ -223,48 +233,52 @@ impl ProviderQuotaPreferences {
             prefix,
             &scopes,
             false,
-        );
+        )?;
         Self::appendScopedValues(
             &mut items,
-            &self.deviceDataStore.data().map_err(|error| error.to_string())?,
+            &self
+                .deviceDataStore
+                .data()
+                .map_err(|error| error.to_string())?,
             prefix,
             &scopes,
             true,
-        );
+        )?;
         Ok(items)
     }
 
+    /// Decodes owned records and rejects corrupted values or inconsistent identities.
     fn appendScopedValues<T: serde::de::DeserializeOwned>(
         items: &mut Vec<T>,
         prefs: &Preferences,
         prefix: &str,
         scopes: &BTreeMap<String, bool>,
         deviceScoped: bool,
-    ) {
+    ) -> Result<(), String> {
         for (key, value) in prefs.iterEntries() {
-            if !key.starts_with(prefix) {
-                continue;
-            }
-            let decoded = value
-                .as_str()
-                .and_then(|encoded| serde_json::from_str::<Value>(encoded).ok())
-                .unwrap_or_else(|| value.clone());
             let Some(providerId) = key.strip_prefix(prefix) else {
                 continue;
             };
-            let Some(recordProviderId) = decoded.get("providerId").and_then(Value::as_str) else {
-                continue;
-            };
-            if recordProviderId != providerId {
-                continue;
-            }
             if scopes.get(providerId).copied() != Some(deviceScoped) {
                 continue;
             }
-            if let Ok(item) = serde_json::from_value::<T>(decoded) {
-                items.push(item);
+            let decoded = match value {
+                Value::String(encoded) => serde_json::from_str::<Value>(encoded)
+                    .map_err(|error| format!("Invalid provider quota record {key}: {error}"))?,
+                Value::Object(_) => value.clone(),
+                _ => return Err(format!("Invalid provider quota record {key}")),
+            };
+            if decoded.get("providerId").and_then(Value::as_str) != Some(providerId) {
+                return Err(format!(
+                    "Provider quota record identity does not match {key}"
+                ));
             }
+            items.push(
+                serde_json::from_value::<T>(decoded)
+                    .map_err(|error| format!("Invalid provider quota record {key}: {error}"))?,
+            );
         }
+        Ok(())
     }
 }
 
@@ -274,4 +288,71 @@ fn mask_or_keep_fingerprint(value: &str) -> String {
         return trimmed.to_string();
     }
     mask_api_key_fingerprint(trimmed)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use operit_store::PreferencesDataStore::emptyPreferences;
+
+    /// Scoped quota reads reject corruption and mismatched record identities.
+    #[test]
+    fn scoped_records_validate_identity_and_encoding() {
+        let scopes = BTreeMap::from([("provider".to_string(), true)]);
+        for value in [
+            serde_json::json!("invalid JSON"),
+            serde_json::json!({
+                "providerId": "other", "enabled": true,
+            }),
+        ] {
+            let mut preferences = emptyPreferences();
+            preferences.set(&stringPreferencesKey("checkin_auto_provider"), value);
+            assert!(
+                ProviderQuotaPreferences::appendScopedValues::<ProviderCheckinAuto>(
+                    &mut Vec::new(),
+                    &preferences,
+                    CHECKIN_AUTO_KEY_PREFIX,
+                    &scopes,
+                    true,
+                )
+                .is_err()
+            );
+        }
+    }
+
+    /// Shared and local quota projections select only records owned by that store.
+    #[test]
+    fn scoped_records_preserve_their_owner() {
+        let scopes = BTreeMap::from([("provider".to_string(), true)]);
+        let mut preferences = emptyPreferences();
+        preferences.set(
+            &stringPreferencesKey("checkin_auto_provider"),
+            serde_json::json!({"providerId": "provider", "enabled": true}).to_string(),
+        );
+        let mut records = Vec::<ProviderCheckinAuto>::new();
+        ProviderQuotaPreferences::appendScopedValues(
+            &mut records,
+            &preferences,
+            CHECKIN_AUTO_KEY_PREFIX,
+            &scopes,
+            false,
+        )
+        .unwrap();
+        assert!(records.is_empty());
+        ProviderQuotaPreferences::appendScopedValues(
+            &mut records,
+            &preferences,
+            CHECKIN_AUTO_KEY_PREFIX,
+            &scopes,
+            true,
+        )
+        .unwrap();
+        assert_eq!(
+            records,
+            vec![ProviderCheckinAuto {
+                providerId: "provider".into(),
+                enabled: true
+            }]
+        );
+    }
 }

@@ -2197,6 +2197,7 @@ core_proxy.ToolPkgContainerRuntime _toolpkgRuntime({
   hostEventHooks: [],
   toolLifecycleHooks: [],
   toolPermissionHooks: [],
+  networkTlsProfiles: false,
   promptInputHooks: [],
   promptHistoryHooks: [],
   promptEstimateHistoryHooks: [],
