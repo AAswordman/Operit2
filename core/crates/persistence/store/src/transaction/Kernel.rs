@@ -17,7 +17,6 @@ pub struct OwnerState {
 /// Only the unfinished cross-resource commit is embedded in a file.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct FileCommit {
-    pub id: String,
     pub originals: Vec<SyncOperation>,
     #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
     pub retired: BTreeSet<String>,

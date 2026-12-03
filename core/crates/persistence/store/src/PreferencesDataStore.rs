@@ -3116,9 +3116,15 @@ impl PreferencesDataStore {
         Ok(schema.currentVersion)
     }
 
+    /// Caches business values and unfinished commit intent; replay metadata belongs to the journal.
     pub(crate) fn publishCommitted(&self, preferences: &Preferences) {
         let mut loaded = self.sharedState.preferences.lock().expect("preferences cache mutex");
-        loaded.preferences = preferences.clone();
+        loaded.preferences = Preferences {
+            values: preferences.values.clone(),
+            commit: preferences.commit.clone(),
+            legacy: preferences.legacy.clone(),
+            ..emptyPreferences()
+        };
         loaded.loaded = true;
     }
 
@@ -3228,13 +3234,7 @@ impl PreferencesDataStore {
             return Ok(());
         }
         self.writeStoredPreferencesUnlocked(&preferences)?;
-        let mut loaded = self
-            .sharedState
-            .preferences
-            .lock()
-            .expect("PreferencesDataStore shared state mutex must not be poisoned");
-        loaded.preferences = preferences;
-        drop(loaded);
+        self.publishCommitted(&preferences);
         self.notifyChanged();
         Ok(())
     }
@@ -3473,16 +3473,8 @@ impl PreferencesDataStore {
             self.writeStoredPreferencesUnlocked(&preferences)
                 .map_err(E::from)?;
         }
-        preferences.pendingMutations.clear();
-        let mut loaded = self
-            .sharedState
-            .preferences
-            .lock()
-            .expect("PreferencesDataStore shared state mutex must not be poisoned");
-        let retain = self.syncDescriptor.is_some() || self.storageHost.retainPreferencesCache();
-        loaded.loaded = retain;
-        loaded.preferences = if retain { preferences } else { emptyPreferences() };
-        drop(loaded);
+        self.publishCommitted(&preferences);
+        self.releaseNodeLocalCacheUnlocked();
         drop(_transaction);
         self.notifyChanged();
         Ok(result)
@@ -3524,6 +3516,9 @@ impl PreferencesDataStore {
         let mut currentPreferences = self
             .loadedPreferences()
             .expect("PreferencesDataStore must be loaded before replacement");
+        if self.syncDescriptor.is_some() {
+            crate::Transaction::preference::recover(self, &mut currentPreferences)?;
+        }
         let migrated = self.migratePreferencesToCurrentSchema(&mut currentPreferences)?;
         if let Some(schema) = &self.schema {
             preferences.set(&Self::schemaVersionKey(), schema.currentVersion);
@@ -3533,15 +3528,8 @@ impl PreferencesDataStore {
             return Ok(());
         }
         self.persistEditUnlocked(currentPreferences, &mut preferences)?;
-        let mut loaded = self
-            .sharedState
-            .preferences
-            .lock()
-            .expect("PreferencesDataStore shared state mutex must not be poisoned");
-        let retain = self.syncDescriptor.is_some() || self.storageHost.retainPreferencesCache();
-        loaded.loaded = retain;
-        loaded.preferences = if retain { preferences } else { emptyPreferences() };
-        drop(loaded);
+        self.publishCommitted(&preferences);
+        self.releaseNodeLocalCacheUnlocked();
         drop(_transaction);
         self.notifyChanged();
         Ok(())

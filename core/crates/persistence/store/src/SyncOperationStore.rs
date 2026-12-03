@@ -1769,7 +1769,7 @@ impl SyncOperationStore {
 
     pub(crate) fn retireTransactionJournal(&self) -> Result<(), SyncOperationStoreError> {
         self.withJournal(|journal| journal.transaction(|tx| {
-            for table in ["originals", "legacy_receipts", "transaction_owners", "transaction_files", "transaction_commits"] {
+            for table in ["originals", "legacy_receipts", "transaction_owners", "transaction_files"] {
                 tx.execute(&format!("DELETE FROM {table}"), vec![])?;
             }
             #[cfg(feature = "full")]

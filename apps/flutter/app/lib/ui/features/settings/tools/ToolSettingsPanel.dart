@@ -681,10 +681,8 @@ Color _statusColor(String status, ColorScheme colorScheme) {
   };
 }
 
+/// Shows authorization status while keeping settings actions available.
 String _actionLabel(_HostRequirement requirement, AppLocalizations l10n) {
-  if (requirement.action == 'OpenSystemSettings') {
-    return l10n.settingsToolsOpenSettings;
-  }
   if (requirement.status == 'Satisfied') {
     return l10n.onboardingPermissionGranted;
   }

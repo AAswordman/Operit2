@@ -15,7 +15,10 @@ struct Fixture {
     host: Arc<dyn RuntimeStorageHost>,
 }
 impl Fixture {
+    /// Creates isolated storage with the Host scheduler required by production replay.
     fn new() -> Self {
+        operit_host_api::HostManager::setDefaultHostRuntimeTaskSchedulerHost(Arc::new(
+            operit_host_native_scheduler::NativeHostRuntimeTaskSchedulerHost::new()));
         let root = std::env::temp_dir().join(format!("operit-migration-{}", uuid::Uuid::new_v4()));
         let host = Arc::new(NativeRuntimeStorageHost::new(
             root.join("runtime"),

@@ -183,7 +183,7 @@ impl Journal {
             tx.execute("DELETE FROM sync_blob_leases WHERE expires_ms<=?1",vec![SqliteValue::Integer(now)])?;
             Ok(())
         })?;
-        Ok(())
+        self.reclaim_space()
     }
 
     pub(crate) fn lease_blob(&mut self, hash: &str) -> Result<(), Error> {

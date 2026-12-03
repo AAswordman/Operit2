@@ -9,8 +9,9 @@
 - `AndroidCommandProcessRunner`：直接 exec 和 Shizuku 共用的 stdout/stderr 并发读取、
   超时、关闭 stdin、清理进程和输出流。直接 exec / Shizuku 保留原始字节输出；
   libsu 仍使用其按行文本收集 API。
-- `AndroidPrivilegeAuthorization`：显式用户同意 + 当前 UID 验证，而不是持久化
-  `true` 就永远视为已授权。未同意时，状态查询不调用 su，以免打开界面就触发授权弹窗。
+- `AndroidPrivilegeAuthorization`：状态查询直接使用当前 su 配置验证 UID，识别 Root
+  管理器已经授予的权限，不要求先在应用内保存一次配置。检测结果写入授权标记，供终端等
+  不主动申请授权的入口读取；持久化 `true` 本身不能证明当前仍有 Root 权限。
 
 授权检查和截图默认使用 `RootAuto`，遵循同一套设置。自动选择会优先复查最近成功的
 传输；首次探测遇到 KernelSU / APatch 的版本标识优先直接 exec，否则优先 libsu。
@@ -35,17 +36,20 @@ await channel.invokeMethod<void>('hostOnboardingRequestPermission', {
 });
 ```
 
-在首次引导或「设置 → 工具 → 系统授权 → Root」点击「打开设置」，会显示 Android Host
+首次引导和「设置 → 工具 → 系统授权 → Root」会自动检测当前配置，默认使用 `su`。
+成功时按钮显示「已授权」，仍可点击修改路径；失败时显示「打开设置」。检测会执行 su，
+是否允许访问、是否弹出授权确认由 Root 管理器决定。
+点击按钮会显示 Android Host
 Material 3 配置窗口，与内嵌 Shizuku 共用主题、动态配色和 Material 对话框组件。
 界面只编辑 su 可执行文件路径，默认为 `su`，无需引号；带空格或引号的路径按一个字面参数编码。
 界面保存使用自动模式，自定义路径按直接执行处理，不暴露传输模式或命令参数。
-点击「保存并授权」后验证新配置；取消不会修改配置或触发授权。授权成功后仍可再次打开设置。
+点击「保存并授权」后验证新配置；取消不会修改配置或提交新路径的授权请求。授权成功后仍可再次打开设置。
 不传上述两个可选字段的请求会打开该窗口；显式传入配置的调用直接保存并请求授权。
 自定义 su 按参数列表解析，支持带空格的路径、引号、转义；不会作为 shell 表达式执行。
 填写可执行文件及其固定参数即可，Host 会追加 `-c` 和待执行的命令。
 自动模式使用自定义 su 时只走直接执行，授权失败不会改用标准 libsu。
 libsu 模式只接受标准 `su`，自定义命令会被明确拒绝，避免配置被忽略。
-修改模式或命令会清除旧的用户同意标志，必须通过本次授权探测确认新配置。
+修改模式或命令会清除旧的授权标记，必须通过本次授权探测确认新配置。
 强制模式不会自动切换到另一种执行方式。自定义 su 不会悄悄替换成其他安装路径。
 默认 `su` 在 PATH 不可执行时还会尝试存在的常见 su 绝对路径。
 
@@ -53,7 +57,7 @@ Owner `execute_privileged_command` 支持 `root` / `root_auto`，同时保留
 `root_libsu` / `root_exec` / `shizuku`。显式的 `root_libsu` 和 `root_exec`
 保持指定传输，不会自动切换。
 
-授权请求总预算为 30 秒；已同意后的状态复查总预算为 10 秒，并放到后台线程。
+授权请求总预算为 30 秒；自动状态检测总预算为 10 秒，并放到后台线程。
 RootAuto 单条命令的传输探测与实际执行共用调用者传入的超时预算。
 
 ## Rust Android 系统终端
@@ -62,7 +66,7 @@ Super Admin 的非 Linux/proot 终端走 `hosts/android/src/terminal.rs`，在�
 会话时由 Rust 按 **Root → Shizuku → 普通 sh** 选择身份；TS 不负责这项路由。
 Linux/proot 的 bash 启动链路保持不变。
 
-- Root：已有用户同意后，重新用 `id -u` 验证直接 su argv，再通过该 argv 启动
+- Root：已有成功检测的授权标记后，重新用 `id -u` 验证直接 su argv，再通过该 argv 启动
   持久 PTY。遵循保存的自定义 su 路径和参数；不借用 libsu 的逐行命令会话。
   su 内再次验证 UID 为 0，防止以普通身份执行原本选定的 Root 会话。
 - Shizuku：Root 当前不可用且已有 Shizuku 授权时，通过 `IShizukuService.newProcess` 直接启动终端进程。

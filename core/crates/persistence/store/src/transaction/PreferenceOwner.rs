@@ -190,10 +190,6 @@ pub(crate) fn recover(store: &PreferencesDataStore, values: &mut Preferences) ->
             }
             Journal::retire_ids(tx, commit.retired.iter().cloned())?;
             compact_local(tx, &store.storagePath, owner.format_progress, &owner.current.node, &originals)?;
-            tx.execute(
-                "INSERT OR IGNORE INTO transaction_commits(id) VALUES(?1)",
-                vec![super::text(&commit.id)],
-            )?;
             Ok(())
         })
     })?;
@@ -229,7 +225,6 @@ fn save_file(
     if reset { originals.push(initialization(store,&snapshot)?); }
     values.setReplayContext(&snapshot.data);
     values.commit = Some(Arc::new(FileCommit {
-        id: uuid::Uuid::new_v4().to_string(),
         originals,
         retired,
         completed,

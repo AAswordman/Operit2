@@ -53,6 +53,7 @@ fn small_pages_and_metadata_queries_do_not_materialize_or_pin_business_history()
     operit_host_api::HostManager::setDefaultHostRuntimeTaskSchedulerHost(Arc::new(
         operit_host_native_scheduler::NativeHostRuntimeTaskSchedulerHost::new(),
     ));
+    token_counter_sync_does_not_retain_growing_replay_history();
     production_sync_memory_budget();
     let root = std::env::temp_dir().join(format!("operit-journal-memory-{}", uuid::Uuid::new_v4()));
     let runtime = root.join("runtime");
@@ -148,6 +149,63 @@ fn small_pages_and_metadata_queries_do_not_materialize_or_pin_business_history()
         weak_host.upgrade().is_none(),
         "the registry must not own a Host"
     );
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+/// Repeated real counter commits and bidirectional replication must release their replay worksets.
+fn token_counter_sync_does_not_retain_growing_replay_history() {
+    use operit_store::PreferenceMerge::{applyOperations, PreferenceMergeSchema, PreferenceMergeStore};
+    use operit_store::PreferencesDataStore::{stringPreferencesKey, PreferencesDataStore};
+
+    let root = std::env::temp_dir().join(format!("operit-counter-memory-{}", uuid::Uuid::new_v4()));
+    let hosts = ["phone", "server"].map(|node| Arc::new(NativeRuntimeStorageHost::new(
+        root.join(node).join("runtime"), root.join(node).join("workspaces"))));
+    let path = "runtime/config/preferences/api_settings.json";
+    let schema = PreferenceMergeSchema { stores: vec![PreferenceMergeStore::values(path, false,
+        |host, path| PreferencesDataStore::newWithStorage(host, path).withSchema(1, |_, _| Ok(())))] };
+    let stores = hosts.each_ref().map(|host| (schema.stores[0].open)(host.clone(), path));
+    let journals = hosts.each_ref().map(|host| SyncOperationStore::new(host.clone(), "runtime/sync"));
+    let keys = ["token_input_test", "token_cached_input_test", "token_output_test"].map(stringPreferencesKey);
+    let mut samples = Vec::new();
+    let mut completed = 0;
+    for target in [64, 256, 512] {
+        for round in completed..target {
+            for store in &stores {
+                store.try_edit_result(|values| {
+                    for key in &keys { values.incrementInteger(key, 1)?; }
+                    Ok::<_, operit_store::PreferencesDataStore::PreferencesDataStoreError>(())
+                }).unwrap();
+            }
+            if (round + 1) % 8 != 0 { continue; }
+            for (source, destination) in [(0, 1), (1, 0)] {
+                loop {
+                    let operations = journals[source].operationsSinceWithBudget(
+                        &journals[destination].receipt().unwrap(), &["preferences".into()],
+                        32, 64 * 1024, |_| true).unwrap();
+                    if operations.is_empty() { break; }
+                    // Duplicate transport delivery must neither increase counts nor retain another workset.
+                    for _ in 0..2 {
+                        applyOperations(hosts[destination].clone(), &schema, &[], &operations, |_, _| true).unwrap();
+                    }
+                }
+            }
+        }
+        completed = target;
+        for (store, journal) in stores.iter().zip(&journals) {
+            let values = store.data().unwrap();
+            for key in &keys { assert_eq!(values.get(key), Some(&serde_json::json!(target * 2))); }
+            assert_eq!(journal.pendingOperationCount().unwrap(), 0);
+        }
+        let live = LIVE.load(Ordering::SeqCst);
+        println!("SYNC_MEMORY counter_rounds={target} live_bytes={live}");
+        samples.push(live);
+    }
+    let growth = samples[2].saturating_sub(samples[0]);
+    assert!(growth < 128 * 1024,
+        "settled counter sync retained {growth} bytes of growing history: {samples:?}");
+    drop(stores);
+    drop(journals);
+    drop(hosts);
     std::fs::remove_dir_all(root).unwrap();
 }
 

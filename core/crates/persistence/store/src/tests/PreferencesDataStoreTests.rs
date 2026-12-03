@@ -2284,10 +2284,14 @@ fn committed_outbox_survives_journal_failure_and_restart() {
     let copied = committed.clone();
     assert!(Arc::ptr_eq(committed.commit.as_ref().unwrap(), copied.commit.as_ref().unwrap()),
         "immutable recovery intent must be shared by snapshots");
-    assert!(committed.view.as_ref().unwrap().values.is_empty(),
-        "replay context must not retain another business value tree");
+    assert!(committed.view.is_none(),
+        "business snapshots must not retain the journal's replay workset");
     assert_eq!(committed.get(&key),Some(&json!(2)));
     journal_sql(&host,"DROP TRIGGER reject_original");
+    // An interrupted file from an older version still carries the now-unused handoff ID.
+    let mut legacy_file: Value = serde_json::from_slice(&host.readBytes(path).unwrap()).unwrap();
+    legacy_file["__operit_transaction_commit"]["id"] = json!("old-handoff");
+    host.writeBytesAtomically(path, &serde_json::to_vec(&legacy_file).unwrap()).unwrap();
     let restarted_host = Arc::new((*host).clone());
     let restarted = SyncOperationStore::new(restarted_host.clone(),RUNTIME_SYNC_DIR_PATH);
     assert_eq!(restarted.preferenceHistory().unwrap(),vec![original.clone()]);

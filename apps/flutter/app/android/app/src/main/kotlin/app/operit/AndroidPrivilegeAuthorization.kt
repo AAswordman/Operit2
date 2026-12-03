@@ -38,18 +38,19 @@ object AndroidPrivilegeAuthorization {
         return shizukuAuthorizationStatus() == ShizukuAuthorizationStatus.Authorized
     }
 
-    /** Requires explicit consent AND a fresh Root identity check. Call off the UI thread. */
+    /** Detects Root granted by the manager and records the verified identity. Call off the UI thread. */
     fun isRootAuthorized(context: Context): Boolean {
-        // Merely opening onboarding must not trigger a Root manager's authorization dialog.
-        if (!hasRootConsent(context)) return false
-        return AndroidRootShell.checkAccess(rootExecutionSettings(context), 10_000L).granted
+        val granted = AndroidRootShell.checkAccess(rootExecutionSettings(context), 10_000L).granted
+        setRootAuthorized(context, granted)
+        return granted
     }
 
-    /** Reads consent without starting any su process or authorization prompt. */
+    /** Reads the last verified authorization without starting a su process or prompt. */
     fun hasRootConsent(context: Context): Boolean =
         context.getSharedPreferences(PREFERENCES_NAME, Context.MODE_PRIVATE)
             .getBoolean(ROOT_AUTHORIZED_KEY, false)
 
+    /** Reads the Root transport and executable used by both detection and commands. */
     fun rootExecutionSettings(context: Context): AndroidRootExecutionSettings {
         val preferences = context.getSharedPreferences(PREFERENCES_NAME, Context.MODE_PRIVATE)
         val mode = runCatching {
@@ -62,7 +63,7 @@ object AndroidPrivilegeAuthorization {
         )
     }
 
-    /** Configuration changes require explicit authorization of the new executable/mode. */
+    /** Invalidates the last authorization when the executable or transport changes. */
     fun configureRootExecution(context: Context, settings: AndroidRootExecutionSettings) {
         settings.suArguments() // Validate before committing any preferences.
         if (settings == rootExecutionSettings(context)) return
@@ -73,7 +74,7 @@ object AndroidPrivilegeAuthorization {
             .apply()
     }
 
-    /** Consent is not itself proof that su still grants Root access. */
+    /** Records verification for consumers that must not initiate an authorization probe. */
     fun setRootAuthorized(context: Context, authorized: Boolean = true) {
         context.getSharedPreferences(PREFERENCES_NAME, Context.MODE_PRIVATE).edit()
             .putBoolean(ROOT_AUTHORIZED_KEY, authorized)

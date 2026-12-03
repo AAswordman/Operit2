@@ -357,6 +357,28 @@ void main() {
     },
   );
 
+  testWidgets('an offline execution owner can be replaced by an online device', (
+    tester,
+  ) async {
+    final bridge = _DeviceStatsBridge('offline');
+    await tester.pumpWidget(_app(bridge));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byType(TopBarDynamicCapsule));
+    await tester.pumpAndSettle();
+    expect(_selectedRow('windows-剑'), findsOneWidget);
+
+    await tester.tap(_deviceSemantics('macos-arm64', '本机，在线'));
+    await tester.pumpAndSettle();
+    expect(bridge.switchCalls.single.args, {
+      'chatId': 'chat',
+      'targetNodeId': 'local',
+    });
+    expect(_selectedRow('macos-arm64'), findsOneWidget);
+    expect(_selectedRow('windows-剑'), findsNothing);
+    expect(find.textContaining('切换失败：'), findsNothing);
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
+
   testWidgets('a failed switch preserves selection and allows retry', (
     tester,
   ) async {

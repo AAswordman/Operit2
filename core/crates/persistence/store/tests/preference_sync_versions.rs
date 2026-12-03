@@ -12,7 +12,10 @@ const OTHER: &str = "runtime/config/preferences/healthy.preferences.json";
 const VERSION: &str = "__operit_preferences_schema_version";
 struct Fixture { root: PathBuf, host: Arc<NativeRuntimeStorageHost> }
 impl Fixture {
+    /// Creates isolated storage with the Host scheduler required by production replay.
     fn new() -> Self {
+        operit_host_api::HostManager::setDefaultHostRuntimeTaskSchedulerHost(Arc::new(
+            operit_host_native_scheduler::NativeHostRuntimeTaskSchedulerHost::new()));
         let root = std::env::temp_dir().join(format!("operit-preference-contract-{}", uuid::Uuid::new_v4()));
         std::fs::create_dir_all(&root).unwrap();
         let host = Arc::new(NativeRuntimeStorageHost::new(root.join("runtime"), root.join("workspaces")));

@@ -3666,15 +3666,16 @@ class _OnboardingPermissionBridge {
   }
 }
 
+/// Shows authorization status without disabling access to permission settings.
 String _requirementButtonLabel(
   _OnboardingRequirement requirement,
   AppLocalizations l10n,
 ) {
-  if (requirement.action == 'OpenSystemSettings') {
-    return l10n.settingsToolsOpenSettings;
-  }
   if (requirement.status == 'Satisfied') {
     return l10n.onboardingPermissionGranted;
+  }
+  if (requirement.action == 'OpenSystemSettings') {
+    return l10n.settingsToolsOpenSettings;
   }
   if (requirement.action == 'HostManaged') {
     return l10n.onboardingGrantPermission;

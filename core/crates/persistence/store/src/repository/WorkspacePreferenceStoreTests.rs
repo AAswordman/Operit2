@@ -34,7 +34,7 @@ fn workspace_addresses_round_trip_without_renaming() {
 fn legacy_workspace_node_prefixes_are_resolved_once_at_the_store_boundary() {
     let _guard = DATABASE_MUTEX.lock().unwrap();
     let (paths, _, _) = openTestStore("workspace-peer-addresses");
-    let store = WorkspacePreferenceStore::new(paths);
+    let store = WorkspacePreferenceStore::withStorage(crate::RuntimeStorageHost::defaultRuntimeStorageHost());
     let mut workspace = workspaceFixture("shared", "Main");
     workspace.folders[0].path = "peer-a://operitapp/workspaces/main".into();
     store.dataStore.edit(|preferences| preferences.set(&WorkspacePreferenceStore::workspaceDataKey("shared"), serde_json::to_value(&workspace).unwrap())).unwrap();

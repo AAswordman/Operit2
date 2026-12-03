@@ -16,9 +16,17 @@ const AUTHOR_SEQUENCE_HIGH_WATER_SQL: &str = "SELECT MAX(
     COALESCE((SELECT MAX(last) FROM legacy_receipts WHERE origin=?1),0))";
 
 impl Journal {
+    /// Opens the ledger and upgrades old files to incremental page reclamation once.
     pub(crate) fn open(host: &dyn RuntimeStorageHost, root: &str) -> Result<Self, Error> {
         let mut connection = host.openTransactionDatabase(&format!("{root}/transactions.sqlite"))?;
         connection.executeBatch("PRAGMA synchronous=FULL;
+            DROP TABLE IF EXISTS transaction_commits;
+            PRAGMA auto_vacuum=INCREMENTAL;")?;
+        // Existing NONE databases need a rebuild to create SQLite's page-pointer map.
+        if connection.query("PRAGMA auto_vacuum", vec![])?[0].valueAt(0)?.asI64()? == 0 {
+            connection.executeBatch("VACUUM")?;
+        }
+        connection.executeBatch("
             CREATE TABLE IF NOT EXISTS originals(
                 id TEXT PRIMARY KEY, origin TEXT NOT NULL, sequence INTEGER NOT NULL,
                 domain TEXT NOT NULL, header TEXT NOT NULL, original TEXT NOT NULL,
@@ -33,7 +41,6 @@ impl Journal {
             CREATE TABLE IF NOT EXISTS transaction_owners(path TEXT PRIMARY KEY,state TEXT NOT NULL);
             CREATE TABLE IF NOT EXISTS transaction_files(path TEXT PRIMARY KEY,encrypted INTEGER NOT NULL);
             CREATE TABLE IF NOT EXISTS transaction_authors(origin TEXT PRIMARY KEY,sequence INTEGER NOT NULL,logical_time INTEGER NOT NULL);
-            CREATE TABLE IF NOT EXISTS transaction_commits(id TEXT PRIMARY KEY);
             CREATE INDEX IF NOT EXISTS originals_target ON originals(target,pending,business_time);
             CREATE TABLE IF NOT EXISTS journal_meta(key TEXT PRIMARY KEY, value TEXT NOT NULL);")?;
         connection.executeBatch(super::compaction::SCHEMA)?;
@@ -41,6 +48,17 @@ impl Journal {
         #[cfg(feature = "full")]
         connection.executeBatch(super::file_index::SCHEMA)?;
         Ok(Self(connection))
+    }
+
+    /// Returns at most four MiB of free pages during the existing maintenance pass.
+    pub(crate) fn reclaim_space(&mut self) -> Result<(), Error> {
+        let free = self.0.query("PRAGMA freelist_count", vec![])?[0].valueAt(0)?.asI64()?;
+        let page_size = self.0.query("PRAGMA page_size", vec![])?[0].valueAt(0)?.asI64()?;
+        if free * page_size >= 256 * 1024 {
+            // This PRAGMA yields a row per reclaimed page; consume it through completion.
+            self.0.visitRows(&format!("PRAGMA incremental_vacuum({})", (4 * 1024 * 1024 / page_size).max(1)), vec![], &mut |_| Ok(()))?;
+        }
+        Ok(())
     }
 
     pub(crate) fn transaction<T>(&mut self, action: impl FnOnce(&mut dyn RuntimeSqliteTransaction) -> Result<T, Error>) -> Result<T, Error> {

@@ -130,3 +130,118 @@ fn failed_legacy_import_resets_once_before_deleting_retired_files() {
     assert!(journal.operationsSince(&SyncClock::empty(), &[], 10).unwrap().is_empty());
     assert!(!fixture.host.exists(&log).unwrap());
 }
+
+/// Reads a scalar from the production database without changing its page layout.
+fn journal_scalar(fixture: &Fixture, sql: &str) -> i64 {
+    fixture.host.openTransactionDatabase(&format!("{ROOT}/transactions.sqlite")).unwrap()
+        .query(sql, vec![]).unwrap()[0].valueAt(0).unwrap().asI64().unwrap()
+}
+
+/// Existing installations release obsolete commit IDs while retaining sparse pending receipts.
+#[test]
+fn disk_upgrade_reclaims_unused_commit_history_and_preserves_pending() {
+    let fixture = Fixture::new();
+    let original = operation("offline", 3);
+    let journal = fixture.journal();
+    journal.receiveOperations(&[original.clone()]).unwrap();
+    drop(journal);
+    let mut sql = fixture.host.openTransactionDatabase(&format!("{ROOT}/transactions.sqlite")).unwrap();
+    sql.executeBatch("PRAGMA auto_vacuum=NONE; VACUUM;
+        CREATE TABLE IF NOT EXISTS transaction_commits(id TEXT PRIMARY KEY);
+        WITH RECURSIVE numbers(n) AS (VALUES(1) UNION ALL SELECT n+1 FROM numbers WHERE n<8192)
+        INSERT INTO transaction_commits SELECT printf('%08d',n)||hex(zeroblob(128)) FROM numbers;").unwrap();
+    drop(sql);
+    let file = fixture.root.join("runtime/sync/transactions.sqlite");
+    let before = std::fs::metadata(&file).unwrap().len();
+    let journal = fixture.reopen();
+    assert_eq!(journal.pendingOperations().unwrap(), vec![original.clone()]);
+    assert_eq!(journal_scalar(&fixture, "SELECT COUNT(*) FROM sqlite_master WHERE name='transaction_commits'"), 0);
+    assert_eq!(journal_scalar(&fixture, "PRAGMA auto_vacuum"), 2);
+    let after = std::fs::metadata(&file).unwrap().len();
+    println!("SYNC_DISK upgrade before={before} after={after}");
+    assert!(after < before / 4, "upgrade left obsolete ledger pages allocated");
+    let receipt = journal.receipt().unwrap();
+    assert!(receipt.containsSequence("offline", 3));
+    assert!(!receipt.containsSequence("offline", 2));
+    let mut conflict = original;
+    conflict.payload = json!({"changed":true});
+    assert!(journal.receiveOperations(&[conflict]).is_err());
+}
+
+/// Routine maintenance returns retired payload pages to disk without losing identity verification.
+#[test]
+fn disk_maintenance_shrinks_retired_payloads_across_repeated_sync_batches() {
+    let fixture = Fixture::new();
+    let pending = operation("offline", 3);
+    let mut settled = Vec::new();
+    for batch in 0..3 {
+        let journal = fixture.reopen();
+        journal.receiveOperations(&[pending.clone()]).unwrap();
+        let originals = (1..=16).map(|index| {
+            let mut original = operation("peer:sql", batch * 16 + index);
+            original.domain = "chat".into();
+            original.payload = json!({"content":"x".repeat(128 * 1024)});
+            original
+        }).collect::<Vec<_>>();
+        journal.receiveOperations(&originals).unwrap();
+        let file = fixture.root.join("runtime/sync/transactions.sqlite");
+        let before = std::fs::metadata(&file).unwrap().len();
+        journal.completeOperations(&originals).unwrap();
+        journal.collectBlobs(None);
+        let after = std::fs::metadata(&file).unwrap().len();
+        println!("SYNC_DISK batch={batch} before={before} after={after}");
+        assert!(after < before / 3, "retired payload space was not returned: {before} -> {after}");
+        settled.push(after);
+        journal.receiveOperations(&originals).unwrap();
+        assert_eq!(journal.pendingOperations().unwrap(), vec![pending.clone()]);
+        assert!(journal.receipt().unwrap().containsSequence("peer:sql", (batch + 1) * 16));
+        let mut conflict = originals[0].clone();
+        conflict.payload = json!({"changed":true});
+        assert!(journal.receiveOperations(&[conflict]).is_err());
+    }
+    assert!(settled[2] < settled[0] + 128 * 1024, "retired batches accumulated on disk: {settled:?}");
+    assert_eq!(journal_scalar(&fixture, "SELECT COUNT(*) FROM originals"), 1);
+}
+
+/// Ordinary preference commits must not create a permanent row for each completed handoff.
+#[test]
+fn disk_counter_commits_do_not_accumulate_unused_handoff_ids() {
+    use operit_store::PreferencesDataStore::{stringPreferencesKey, PreferencesDataStore};
+    operit_host_api::HostManager::setDefaultHostRuntimeTaskSchedulerHost(Arc::new(
+        operit_host_native_scheduler::NativeHostRuntimeTaskSchedulerHost::new()));
+    let fixture = Fixture::new();
+    let store = PreferencesDataStore::newWithStorage(fixture.host.clone(), "runtime/config/preferences/api_settings.json");
+    let key = stringPreferencesKey("token_input_test");
+    for _ in 0..64 { store.try_edit_result(|values| values.incrementInteger(&key, 1)).unwrap(); }
+    assert_eq!(store.data().unwrap().get(&key), Some(&json!(64)));
+    assert_eq!(journal_scalar(&fixture, "SELECT COUNT(*) FROM sqlite_master WHERE name='transaction_commits'"), 0);
+    drop(store);
+    let reopened = PreferencesDataStore::newWithStorage(fixture.host.clone(), "runtime/config/preferences/api_settings.json");
+    assert_eq!(reopened.data().unwrap().get(&key), Some(&json!(64)));
+}
+
+/// A large backlog is reclaimed in bounded passes rather than one full rebuild per write.
+#[test]
+fn disk_maintenance_limits_each_pass_and_reuses_the_existing_throttle() {
+    let fixture = Fixture::new();
+    let journal = fixture.journal();
+    let originals = (1..=80).map(|sequence| {
+        let mut original = operation("bulk:sql", sequence);
+        original.domain = "chat".into();
+        original.payload = json!({"content":"x".repeat(128 * 1024)});
+        original
+    }).collect::<Vec<_>>();
+    journal.receiveOperations(&originals).unwrap();
+    journal.completeOperations(&originals).unwrap();
+    let file = fixture.root.join("runtime/sync/transactions.sqlite");
+    let before = std::fs::metadata(&file).unwrap().len();
+    journal.collectBlobs(None);
+    let after = std::fs::metadata(&file).unwrap().len();
+    let reclaimed = before - after;
+    println!("SYNC_DISK budget before={before} after={after} reclaimed={reclaimed}");
+    assert!(reclaimed >= 3 * 1024 * 1024 && reclaimed <= 4 * 1024 * 1024 + 64 * 1024);
+    assert!(journal_scalar(&fixture, "PRAGMA freelist_count") > 0);
+    journal.collectBlobs(None);
+    assert_eq!(std::fs::metadata(&file).unwrap().len(), after);
+    assert!(journal.receipt().unwrap().containsSequence("bulk:sql", 80));
+}

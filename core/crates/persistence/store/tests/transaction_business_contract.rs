@@ -29,6 +29,8 @@ impl Fixture {
     }
     /// Creates an owner with the exact store contract required by the scenario.
     fn with_store(open: fn(Arc<dyn RuntimeStorageHost>, &str) -> PreferencesDataStore) -> Self {
+        operit_host_api::HostManager::setDefaultHostRuntimeTaskSchedulerHost(Arc::new(
+            operit_host_native_scheduler::NativeHostRuntimeTaskSchedulerHost::new()));
         let root =
             std::env::temp_dir().join(format!("operit-business-contract-{}", uuid::Uuid::new_v4()));
         let host = Arc::new(NativeRuntimeStorageHost::new(

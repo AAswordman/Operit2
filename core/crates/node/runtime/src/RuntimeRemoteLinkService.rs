@@ -1072,7 +1072,8 @@ impl RuntimeRemoteLinkService {
         self.changeRoute(chatId, targetNodeId, Some(resumeContext)).await
     }
 
-    /// Selects the Core for subsequent chat execution without starting a new turn.
+    /// Selects the Core for subsequent execution, taking ownership from an offline owner
+    /// using existing replicas without waiting for its lifecycle or unsynchronized files.
     #[allow(non_snake_case)]
     pub async fn changeChatExecutionDevice(
         &self,
@@ -1119,13 +1120,18 @@ impl RuntimeRemoteLinkService {
         }
         let bindingStore = CoreNodeBindingStore::new(self.localRuntime.runtimeStorageHost())?;
         let currentBinding = bindingStore.binding(&chatId)?;
-        self.callChatCoreLifecycle(
-            &currentBinding.nodeId,
-            GeneratedRouteLifecycle::BeforeChangeRoute,
-            chatId.clone(),
-            None,
-        )
-        .await?;
+        let offlineTakeover = resumeContext.is_none()
+            && currentBinding.nodeId != localNodeId
+            && !self.nodeRouter.nodeIsReachable(&currentBinding.nodeId)?;
+        if !offlineTakeover {
+            self.callChatCoreLifecycle(
+                &currentBinding.nodeId,
+                GeneratedRouteLifecycle::BeforeChangeRoute,
+                chatId.clone(),
+                None,
+            )
+            .await?;
+        }
 
         let routeChangeStartedAt = currentTimeMillis();
         operit_util::AppLogger::AppLogger::v_with_level(
@@ -1155,10 +1161,16 @@ impl RuntimeRemoteLinkService {
             );
         }
 
-        crate::host_time::timeout(CORE_ROUTE_FILES_TIMEOUT,
-            Box::pin(self.prepareRouteFiles(&chatId, &currentBinding.nodeId, &targetNodeId)))
-            .await.map_err(|error| format!(
-                "Core switch aborted before changing chat ownership: target files were not ready within {} seconds ({error}). Check source connectivity and file sync policy, then retry.", CORE_ROUTE_FILES_TIMEOUT.as_secs()))??;
+        if offlineTakeover {
+            operit_util::AppLogger::AppLogger::i("CoreRouteTrace", &format!(
+                "route_change.offline_takeover chatId={chatId} previousOwner={} target={targetNodeId} generation={}",
+                currentBinding.nodeId, currentBinding.generation));
+        } else {
+            crate::host_time::timeout(CORE_ROUTE_FILES_TIMEOUT,
+                Box::pin(self.prepareRouteFiles(&chatId, &currentBinding.nodeId, &targetNodeId)))
+                .await.map_err(|error| format!(
+                    "Core switch aborted before changing chat ownership: target files were not ready within {} seconds ({error}). Check source connectivity and file sync policy, then retry.", CORE_ROUTE_FILES_TIMEOUT.as_secs()))??;
+        }
 
         let commit = bindingStore.compareAndSet(&chatId, &currentBinding.nodeId, &targetNodeId)?;
         if commit.binding.nodeId != targetNodeId {

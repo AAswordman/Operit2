@@ -68,7 +68,10 @@ struct Fixture {
     path: String,
 }
 impl Fixture {
+    /// Creates observed native storage with the Host scheduler required by production replay.
     fn new() -> Self {
+        operit_host_api::HostManager::setDefaultHostRuntimeTaskSchedulerHost(Arc::new(
+            operit_host_native_scheduler::NativeHostRuntimeTaskSchedulerHost::new()));
         let root = std::env::temp_dir().join(format!("operit-snapshot-recovery-{}", uuid::Uuid::new_v4()));
         let host = Arc::new(ObservedHost {
             native: NativeRuntimeStorageHost::new(root.join("runtime"), root.join("workspaces")),

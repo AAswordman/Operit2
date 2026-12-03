@@ -15,13 +15,15 @@ function section(content, start, end) {
   return content.slice(begin, finish);
 }
 
-test('Root authorization combines explicit consent with a fresh identity check', () => {
+test('Root status detects manager authorization without requiring a previous in-app grant', () => {
   const authorization = source(android + 'AndroidPrivilegeAuthorization.kt');
   const check = section(authorization, 'fun isRootAuthorized(', 'fun rootExecutionSettings(');
   assert.match(check, /getBoolean\(ROOT_AUTHORIZED_KEY, false\)/);
-  assert.match(check, /if \(!hasRootConsent\(context\)\) return false/);
+  assert.doesNotMatch(check, /if \(!hasRootConsent\(context\)\) return false/);
   assert.match(check, /AndroidRootShell\.checkAccess\(rootExecutionSettings\(context\), 10_000L\)\.granted/);
-  const config = section(authorization, 'fun configureRootExecution(', '/** Consent');
+  assert.match(check, /setRootAuthorized\(context, granted\)/);
+  assert.match(check, /return granted/);
+  const config = section(authorization, 'fun configureRootExecution(', 'fun setRootAuthorized(');
   assert.match(config, /settings\.suArguments\(\)/);
   assert.match(config, /putBoolean\(ROOT_AUTHORIZED_KEY, false\)/);
 });

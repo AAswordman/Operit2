@@ -22,6 +22,8 @@ struct Fixture {
 impl Fixture {
     /// Creates an isolated real host with an explicit plugin data ownership scope.
     fn new(scope: &str) -> Self {
+        operit_host_api::HostManager::setDefaultHostRuntimeTaskSchedulerHost(Arc::new(
+            operit_host_native_scheduler::NativeHostRuntimeTaskSchedulerHost::new()));
         let root = std::env::temp_dir().join(format!("operit-plugin-preferences-{}",uuid::Uuid::new_v4()));
         std::fs::create_dir_all(&root).unwrap();
         let host = Arc::new(NativeRuntimeStorageHost::new(root.join("runtime"), root.join("workspaces")));
