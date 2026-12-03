@@ -9,6 +9,7 @@ import 'package:flutter/foundation.dart';
 import 'CoreLinkProtocol.dart';
 
 part 'CoreLinkSnapshot.dart';
+part 'CoreLinkDecodedValue.dart';
 
 typedef CoreEmbeddedStreamFactory =
     Stream<T> Function<T>(
@@ -35,13 +36,19 @@ CoreLinkMessage encodeCoreLinkMessage(Object? value) {
 
 /// Decodes one complete MessagePack Link value.
 T decodeCoreLink<T>(
-  Uint8List bytes, {
+  Object bytes, {
   T Function(CoreLinkValueReader reader)? decode,
   String? target,
   CoreEmbeddedStreamFactory? embeddedStreamFactory,
 }) {
+  if (bytes is CoreLinkDecodedValue) {
+    final reader = _CoreLinkObjectReader(bytes.value, embeddedStreamFactory);
+    final value = decode == null ? reader.readValue() as T : decode(reader);
+    reader.expectDone();
+    return value;
+  }
   final reader = _CoreLinkMessagePackReader(
-    bytes,
+    bytes as Uint8List,
     target: target,
     embeddedStreamFactory: embeddedStreamFactory,
   );
@@ -55,7 +62,7 @@ T decodeCoreLink<T>(
 /// Flow and State protocols use the incremental decoders below instead.
 class CoreLinkStreamEventValueDecoder {
   /// Passes the original payload directly to the typed decoder without a base.
-  T decode<T>(CoreEvent event, {required T Function(Uint8List bytes) decode}) {
+  T decode<T>(CoreEvent event, {required T Function(Object bytes) decode}) {
     if (event.kind != 'Snapshot' && event.kind != 'Changed') {
       throw FormatException(
         'Unsupported Core stream event kind: ${event.kind}',
@@ -75,14 +82,14 @@ class CoreLinkStreamEventValueDecoder {
 
 /// Measures typed watch decoding independently of the value or stream protocol.
 T _decodeCoreLinkEventBytes<T>(
-  Uint8List bytes,
-  T Function(Uint8List bytes) decode, {
+  Object bytes,
+  T Function(Object bytes) decode, {
   String stage = 'dart-messagepack',
 }) {
   const profile = bool.fromEnvironment('OPERIT_PROFILE_COMPOSE_STAGES');
   final watch = profile ? (Stopwatch()..start()) : null;
   final result = decode(bytes);
-  if (watch != null) {
+  if (watch != null && bytes is Uint8List) {
     _profileCoreLinkDecode(stage, watch, bytes.length);
   }
   return result;
@@ -94,7 +101,7 @@ class CoreLinkEventValueDecoder {
   var _hasPreviousValue = false;
 
   /// Decodes one watch event after applying protocol-level incremental payloads.
-  T decode<T>(CoreEvent event, {required T Function(Uint8List bytes) decode}) {
+  T decode<T>(CoreEvent event, {required T Function(Object bytes) decode}) {
     const profile = bool.fromEnvironment('OPERIT_PROFILE_COMPOSE_STAGES');
     final bytes = completeValueBytes(event, profileStages: profile);
     return _decodeCoreLinkEventBytes(bytes, decode);
@@ -117,14 +124,16 @@ class CoreLinkEventValueDecoder {
   }
 
   /// Returns complete MessagePack bytes for one ordered Core watch event.
-  Uint8List completeValueBytes(CoreEvent event, {bool profileStages = false}) {
+  Object completeValueBytes(CoreEvent event, {bool profileStages = false}) {
     final watch = profileStages ? (Stopwatch()..start()) : null;
     final currentValue = _readEventValue(event);
     if (watch != null) {
       _profileCoreLinkDecode(
         'dart-watch-read',
         watch,
-        event.valueBytes!.length,
+        event.valueBytes is Uint8List
+            ? (event.valueBytes as Uint8List).length
+            : 0,
       );
       watch.reset();
     }
@@ -139,15 +148,23 @@ class CoreLinkEventValueDecoder {
       _profileCoreLinkDecode(
         'dart-watch-retain',
         watch,
-        event.valueBytes!.length,
+        event.valueBytes is Uint8List
+            ? (event.valueBytes as Uint8List).length
+            : 0,
       );
       watch.reset();
     }
     final bytes = event.kind == 'Delta'
-        ? _encodeRetainedCoreLink(completeValue)
+        ? event.valueBytes is CoreLinkDecodedValue
+              ? CoreLinkDecodedValue(completeValue)
+              : _encodeRetainedCoreLink(completeValue)
         : event.valueBytes!;
     if (watch != null && event.kind == 'Delta') {
-      _profileCoreLinkDecode('dart-watch-reencode', watch, bytes.length);
+      _profileCoreLinkDecode(
+        'dart-watch-reencode',
+        watch,
+        bytes is Uint8List ? bytes.length : 0,
+      );
     }
     return bytes;
   }
@@ -188,7 +205,7 @@ class _CoreLinkListEntry<T> {
   /// Holds a freshly decoded item until the current delta has been fully applied.
   _CoreLinkListEntry.pending(this.pendingValue);
 
-  Uint8List? bytes;
+  Object? bytes;
   late T value;
   bool decoded = false;
   Object? pendingValue;
@@ -226,7 +243,10 @@ class CoreLinkListEventDecoder<T> {
       final entry = entries[index];
       if (!entry.decoded) {
         final bytes =
-            entry.bytes ?? _encodeRetainedCoreLink(entry.pendingValue);
+            entry.bytes ??
+            (valueBytes is CoreLinkDecodedValue
+                ? CoreLinkDecodedValue(entry.pendingValue)
+                : _encodeRetainedCoreLink(entry.pendingValue));
         entry.value = decodeCoreLink<T>(
           bytes,
           decode: decodeItem,
@@ -242,7 +262,7 @@ class CoreLinkListEventDecoder<T> {
   }
 
   /// Applies list-indexed operations to a shallow copy of the retained entries.
-  List<_CoreLinkListEntry<T>> _applyListDelta(Uint8List bytes) {
+  List<_CoreLinkListEntry<T>> _applyListDelta(Object bytes) {
     final previous = _entries;
     if (previous == null) {
       throw StateError('Core watch delta arrived before a full value');
@@ -631,13 +651,31 @@ void _writeNativeCorePath(_CoreLinkMessagePackWriter writer, String objectId) {
 
 /// Decodes a native Link result directly into its final value type.
 T decodeNativeCoreResult<T>(
-  Uint8List bytes, {
+  Object bytes, {
   T Function(CoreLinkValueReader reader)? decode,
   String? target,
   CoreEmbeddedStreamFactory? embeddedStreamFactory,
 }) {
+  if (bytes is CoreLinkDecodedValue) {
+    final result = bytes.value as Map;
+    if (result.length != 1)
+      throw const FormatException('Invalid prepared Link result');
+    if (result.containsKey('Err')) {
+      throw CoreLinkError.fromJson(
+        (result['Err'] as Map).cast<String, Object?>(),
+      );
+    }
+    if (!result.containsKey('Ok'))
+      throw const FormatException('Unknown prepared Link result');
+    return decodeCoreLink<T>(
+      CoreLinkDecodedValue(result['Ok']),
+      decode: decode,
+      target: target,
+      embeddedStreamFactory: embeddedStreamFactory,
+    );
+  }
   final reader = _CoreLinkMessagePackReader(
-    bytes,
+    bytes as Uint8List,
     target: target,
     embeddedStreamFactory: embeddedStreamFactory,
   );
@@ -651,18 +689,24 @@ T decodeNativeCoreResult<T>(
 }
 
 /// Decodes one compact native bridge push-open result.
-String decodeNativeCorePushOpenResult(Uint8List bytes) {
+String decodeNativeCorePushOpenResult(Object bytes) {
   return _decodeNativeCoreStringResult(bytes, 'push open');
 }
 
 /// Decodes one compact native bridge watch stream open result.
-String decodeNativeCoreWatchStreamResult(Uint8List bytes) {
+String decodeNativeCoreWatchStreamResult(Object bytes) {
   return _decodeNativeCoreStringResult(bytes, 'watch stream open');
 }
 
 /// Decodes one compact native bridge watch snapshot result.
-CoreEvent decodeNativeCoreWatchSnapshotResult(Uint8List bytes) {
-  final reader = _CoreLinkMessagePackReader(bytes);
+CoreEvent decodeNativeCoreWatchSnapshotResult(Object bytes) {
+  if (bytes is CoreLinkDecodedValue) {
+    return decodeNativeCoreResult<CoreEvent>(
+      bytes,
+      decode: (reader) => _readRelayedWatchEvent(reader, 'Snapshot'),
+    );
+  }
+  final reader = _CoreLinkMessagePackReader(bytes as Uint8List);
   final event = _readNativeCoreResult(
     reader,
     (reader) => _readRelayedWatchEvent(reader, 'Snapshot'),
@@ -672,7 +716,7 @@ CoreEvent decodeNativeCoreWatchSnapshotResult(Uint8List bytes) {
 }
 
 /// Decodes one compact native bridge acknowledgement result.
-void decodeNativeCoreVoidResult(Uint8List bytes) {
+void decodeNativeCoreVoidResult(Object bytes) {
   final value = decodeNativeCoreResult(bytes);
   if (value != null) {
     throw FormatException('Native core acknowledgement value must be null');
@@ -680,8 +724,20 @@ void decodeNativeCoreVoidResult(Uint8List bytes) {
 }
 
 /// Decodes one compact native bridge watch channel event frame.
-NativeCoreWatchFrame decodeNativeCoreWatchFrame(Uint8List bytes) {
-  final reader = _CoreLinkMessagePackReader(bytes);
+NativeCoreWatchFrame decodeNativeCoreWatchFrame(Object bytes) {
+  if (bytes is CoreLinkDecodedValue) {
+    final reader = _CoreLinkObjectReader(bytes.value, null);
+    if (reader.readArrayLength() != 2)
+      throw const FormatException('Invalid prepared watch frame');
+    final id = reader.readString();
+    final event = decodeNativeCoreResult<CoreEvent>(
+      reader.readValueBytes(),
+      decode: (reader) => _readRelayedWatchEvent(reader, 'Event'),
+    );
+    reader.expectDone();
+    return NativeCoreWatchFrame(subscriptionId: id, event: event);
+  }
+  final reader = _CoreLinkMessagePackReader(bytes as Uint8List);
   if (reader.readArrayLength() != 2) {
     throw const FormatException('Native watch frame must contain two values');
   }
@@ -695,7 +751,7 @@ NativeCoreWatchFrame decodeNativeCoreWatchFrame(Uint8List bytes) {
 }
 
 /// Decodes one compact native bridge string result.
-String _decodeNativeCoreStringResult(Uint8List bytes, String operation) {
+String _decodeNativeCoreStringResult(Object bytes, String operation) {
   final value = decodeNativeCoreResult(bytes);
   if (value is! String) {
     throw FormatException('Native core $operation result must be a string');
@@ -740,10 +796,7 @@ T _readNativeCoreResult<T>(
 }
 
 /// Reads standard Watch routing fields through the same view used by generated models.
-CoreEvent _readRelayedWatchEvent(
-  _CoreLinkMessagePackReader reader,
-  String expected,
-) {
+CoreEvent _readRelayedWatchEvent(CoreLinkValueReader reader, String expected) {
   final watch = readCoreLinkStruct(reader);
   final variant = watch.read('type', (reader) => reader.readString());
   if (variant != expected) {
@@ -1263,6 +1316,9 @@ class _CoreLinkMessagePackWriter {
 
 /// Exposes typed reads over a single MessagePack value payload.
 abstract interface class CoreLinkValueReader {
+  /// Verifies that the schema consumed exactly one complete payload.
+  void expectDone();
+
   /// Reads one dynamically typed Link value.
   Object? readValue();
 
@@ -1272,7 +1328,7 @@ abstract interface class CoreLinkValueReader {
   );
 
   /// Reads one untouched MessagePack value as a byte view.
-  Uint8List readValueBytes();
+  Object readValueBytes();
 
   /// Reads one MessagePack array header.
   int readArrayLength();

@@ -58,6 +58,41 @@ pub unsafe extern "C" fn fixture_allocate(length: usize) -> *mut u8 {
     Box::into_raw(vec![0u8; length].into_boxed_slice()).cast::<u8>()
 }
 
+/// Releases request metadata using the same allocator as fixture_allocate.
+#[no_mangle]
+pub unsafe extern "C" fn fixture_free(pointer: *mut u8, length: usize) {
+    drop(Box::from_raw(std::ptr::slice_from_raw_parts_mut(pointer, length)));
+}
+
+/// Prints worker connection diagnostics before the caller releases their bytes.
+#[no_mangle]
+pub unsafe extern "C" fn fixture_report_failure(pointer: *const u8, length: usize) {
+    eprintln!("{}", String::from_utf8_lossy(std::slice::from_raw_parts(pointer, length)));
+}
+
+/// Attaches on the worker thread and notifies the test host asynchronously.
+#[no_mangle]
+pub unsafe extern "C" fn fixture_attach(session: *const usize, post: PostCObject, port: i64) -> bool {
+    let callback: extern "C" fn(*const usize, PostCObject, i64) = std::mem::transmute(*session);
+    callback(session, post, port);
+    true
+}
+
+/// Retains submissions synchronously before handing them to the test host isolate.
+#[no_mangle]
+pub unsafe extern "C" fn fixture_submit(
+    session: *const usize, operation: u32, id: i64, bytes: *mut u8, length: usize,
+    handles: *mut *const BufferHandle, count: usize,
+) {
+    for index in 0..count {
+        let slot = handles.add(index);
+        slot.write(Box::into_raw(BufferHandle::sealed(BufferHandle::retain(slot.read()))));
+    }
+    let callback: extern "C" fn(*const usize, u32, i64, *mut u8, usize, *mut *const BufferHandle, usize)
+        = std::mem::transmute(*session.add(1));
+    callback(session, operation, id, bytes, length, handles, count);
+}
+
 /// Sends the original allocation with the production ABI and native finalizer.
 #[no_mangle]
 pub unsafe extern "C" fn fixture_send(

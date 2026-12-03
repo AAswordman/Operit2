@@ -67,6 +67,9 @@ tar = "0.4"
 lmdb = { package = "lmdb-rkv", version = "0.14" }
 wasmi = { version = "2.0.0-beta.7", default-features = false, features = ["stable", "std", "validate", "auto-dispatch"] }
 
+[profile.dev]
+debug = 1
+
 [profile.dev.package.operit-plugin-theme]
 opt-level = 2
 

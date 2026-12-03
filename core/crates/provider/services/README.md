@@ -165,7 +165,7 @@ provider namespaces, trailing slashes, ports, and percent-encoded prefixes.
 
 ## Gemini Model Discovery
 
-Both `GOOGLE` and `GEMINI_GENERIC` use the Kotlin discovery protocol: the selected
+Both `GOOGLE` and `GEMINI_GENERIC` use Gemini's discovery protocol: the selected
 API key is URL-encoded into the `key` query parameter. Discovery does not generate
 an `Authorization: Bearer` header for these providers. Explicit custom headers
 remain user-controlled.
@@ -176,9 +176,10 @@ path; explicit `/v1` and `/v1beta` endpoints retain their version and select its
 before network execution.
 
 Only models explicitly declaring `generateContent` are listed. Their identifiers
-use the response's non-empty `baseModelId`, matching Kotlin's base-model identity,
-and are sorted by ID. Missing or malformed generation metadata is reported as an
-error rather than assuming a model's capability or inventing an identifier.
+come from the response's `name` resource, with the `models/` prefix removed for
+generation requests, and are sorted by ID. This preserves explicit versions and
+does not depend on `baseModelId`. Invalid resource names or generation metadata
+produce errors.
 
 Source contract checks are in `tools/tests/google_model_catalog.test.mjs`.
 These checks do not compile Rust or contact a provider. An upstream error such as

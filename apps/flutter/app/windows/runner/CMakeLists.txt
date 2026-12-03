@@ -108,8 +108,12 @@ file(GLOB_RECURSE OPERIT_PLUGIN_SYNC_INPUTS CONFIGURE_DEPENDS
 # Node package contents are not inputs to the Python plugin synchronizer.
 # Keeping pnpm's package links out of DEPENDS avoids stale/missing node_modules paths in MSBuild.
 list(FILTER OPERIT_PLUGIN_SYNC_INPUTS EXCLUDE REGEX "(^|[/\\\\])node_modules([/\\\\]|$)")
+list(FILTER OPERIT_PLUGIN_SYNC_INPUTS EXCLUDE REGEX "(^|[/\\\\])(dist|\\.out)([/\\\\]|$)")
+list(FILTER OPERIT_PLUGIN_SYNC_INPUTS EXCLUDE REGEX "[/\\\\]\\.sync_[^/\\\\]*\\.json$")
 list(APPEND OPERIT_PLUGIN_SYNC_INPUTS
   "${OPERIT_PLUGIN_SYNC_SCRIPT}"
+  "${OPERIT_REPO_ROOT}/tools/build_scripts/build_cache.py"
+  "${OPERIT_REPO_ROOT}/tools/build_scripts/cargo_build.py"
   "${OPERIT_REPO_ROOT}/plugins/tools/package.json"
   "${OPERIT_REPO_ROOT}/plugins/tools/package-lock.json"
   "${OPERIT_REPO_ROOT}/core/Cargo.toml"

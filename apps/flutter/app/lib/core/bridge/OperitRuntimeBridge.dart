@@ -18,7 +18,7 @@ abstract class OperitRuntimeBridge {
   );
 
   /// Sends one encoded Core call and returns its MessagePack response unchanged.
-  Future<Uint8List> callBytes(CoreCallRequest request);
+  Future<Object> callBytes(CoreCallRequest request);
 
   /// Decodes one Core call through the generic Link value representation.
   Future<Object?> call(CoreCallRequest request) async {
@@ -26,7 +26,7 @@ abstract class OperitRuntimeBridge {
   }
 
   /// Sends one control call and returns its MessagePack response unchanged.
-  Future<Uint8List> callControlBytes(CoreCallRequest request) =>
+  Future<Object> callControlBytes(CoreCallRequest request) =>
       callBytes(request);
 
   /// Executes a control call concurrently with serialized runtime work.
@@ -141,7 +141,7 @@ class _EmbeddedCoreStream<T> {
   final VoidCallback? _onFailure;
   final String _streamId;
   final Stream<CoreEvent> Function() _open;
-  final T Function(Uint8List bytes, String target) _decode;
+  final T Function(Object bytes, String target) _decode;
   var _done = false;
 
   /// Reports whether one physical watch has reached Core Completed.

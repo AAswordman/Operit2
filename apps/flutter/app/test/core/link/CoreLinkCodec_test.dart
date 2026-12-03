@@ -12,6 +12,110 @@ import 'package:operit2/core/link/CoreLinkProtocol.dart';
 
 /// Verifies Dart preserves MessagePack bin values as Uint8List.
 void main() {
+  test(
+    'prepared data binds generated getters without native backing buffers',
+    () {
+      final binary = Uint8List.fromList([0, 255]);
+      final wire = encodeCoreLink({
+        'bytes': binary,
+        'part': {
+          'partId': 'p1',
+          'sequence': 1,
+          'kind': 'tool_result',
+          'content': '中文输出',
+          'toolCallId': null,
+          'toolName': 'edit_file',
+          'attributes': {'path': 'a.md'},
+        },
+      });
+      final prepared =
+          materializeCoreLinkValue(decodeCoreLink(wire))
+              as Map<String, Object?>;
+      wire.fillRange(0, wire.length, 0);
+      expect(prepared['bytes'], binary);
+      final part = decodeCoreLink<MessagePart>(
+        CoreLinkDecodedValue(prepared['part']),
+        decode: MessagePart.fromMessagePack,
+      );
+      expect(part.content, '中文输出');
+      expect(part.kind, MessagePartKind.toolResult);
+      expect(part.toolCallId, isNull);
+      expect(part.sequence, 1);
+      expect(part.attributes, {'path': 'a.md'});
+      expect(coreLinkSharedSpan(prepared['bytes'] as Uint8List), isNull);
+    },
+  );
+
+  test(
+    'prepared Flow and list deltas preserve state without binary reencoding',
+    () {
+      /// Creates a worker-prepared event with the existing protocol semantics.
+      CoreEvent event(String kind, Object? value) => CoreEvent.raw(
+        requestId: null,
+        target: 'core/test',
+        propertyName: 'items',
+        kind: kind,
+        valueBytes: CoreLinkDecodedValue(value),
+        decodeValue: decodeCoreLink<Object?>,
+      );
+      final flow = CoreLinkEventValueDecoder();
+      final list = CoreLinkListEventDecoder<Map<String, Object?>>();
+      final snapshot = event('Snapshot', [
+        {'text': 'old'},
+        {'text': 'retained'},
+      ]);
+      final first = list.decode(
+        snapshot,
+        decodeItem: (r) => r.readValue() as Map<String, Object?>,
+      );
+      flow.completeValueBytes(snapshot);
+      final delta = event('Delta', {
+        r'$coreDelta': [
+          {
+            'op': 'set',
+            'path': [0, 'text'],
+            'value': 'new',
+          },
+        ],
+      });
+      final full = flow.completeValueBytes(delta);
+      expect(full, isA<CoreLinkDecodedValue>());
+      expect(decodeCoreLink(full), [
+        {'text': 'new'},
+        {'text': 'retained'},
+      ]);
+      final second = list.decode(
+        delta,
+        decodeItem: (r) => r.readValue() as Map<String, Object?>,
+      );
+      expect(second.first, {'text': 'new'});
+      expect(identical(first[1], second[1]), isTrue);
+      expect(first.first, {'text': 'old'});
+    },
+  );
+
+  test('prepared descriptors bind embedded streams on the consumer', () async {
+    final factory = _EmbeddedStreamFactoryRecorder();
+    final streams = decodeCoreLink<List<Stream<String>?>>(
+      CoreLinkDecodedValue([
+        {
+          'contentStream': {
+            r'$coreStream': {
+              'streamId': 'prepared-stream',
+              'target': 'core/test64',
+              'propertyName': 'openCoreStream',
+              'args': null,
+            },
+          },
+        },
+      ]),
+      decode: _decodeStreamList,
+      embeddedStreamFactory: factory.open,
+    );
+    expect(await streams.single!.first, 'stream chunk');
+    expect(factory.openedStreamIds, ['prepared-stream']);
+  });
+
   test('frozen Rust values support custom decoders and shared binary views', () {
     // Goldens produced by CoreValue::freeze, including the producer-built index.
     final goldens = [
@@ -377,7 +481,7 @@ void main() {
 
   test('full stream lists replace earlier values without retaining a base', () {
     final decoder = CoreLinkStreamEventValueDecoder();
-    List<List<int>> read(Uint8List bytes) => decodeCoreLink<List<List<int>>>(
+    List<List<int>> read(Object bytes) => decodeCoreLink<List<List<int>>>(
       bytes,
       decode: (reader) => List.generate(
         reader.readArrayLength(),
@@ -545,6 +649,13 @@ void main() {
           decode: MessageSendOutcome.fromMessagePack,
         );
         expect(fromMessagePack.toJson(), payload);
+        expect(
+          decodeCoreLink<MessageSendOutcome>(
+            CoreLinkDecodedValue(payload),
+            decode: MessageSendOutcome.fromMessagePack,
+          ).toJson(),
+          payload,
+        );
         if (payload['type'] == 'blocked' || payload['type'] == 'consumed') {
           expect(fromJson.status, isNull);
           expect(fromMessagePack.status, isNull);

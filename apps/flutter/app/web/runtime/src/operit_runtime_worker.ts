@@ -133,7 +133,7 @@ interface WorkerCoreRequest {
   type: "coreRequest";
   id: number;
   operation: WorkerCoreOperation;
-  payload: Uint8Array | string;
+  payload: Uint8Array | string | { linkValue: unknown };
   clientId?: string;
 }
 
@@ -379,7 +379,8 @@ function isWorkerCoreRequest(value: unknown): value is WorkerCoreRequest {
   return message.type === "coreRequest" &&
     typeof message.id === "number" &&
     typeof message.operation === "string" &&
-    (message.payload instanceof Uint8Array || typeof message.payload === "string");
+    (message.payload instanceof Uint8Array || typeof message.payload === "string" ||
+      (typeof message.payload === "object" && message.payload !== null && "linkValue" in message.payload));
 }
 
 /** Validates the second phase of a synchronous main-thread host response. */
@@ -405,8 +406,9 @@ async function executeCoreRequest(message: WorkerCoreRequest): Promise<void> {
     }
     const result = await invokeRuntimeOperation(runtime, message);
     const response = Uint8Array.from(result);
+    const decoded = message.operation === "emitRuntimeEvent" ? null : MessagePack.decode(response);
     postWorkerMessage(
-      { type: "coreResult", id: message.id, response, clientId: message.clientId },
+      { type: "coreResult", id: message.id, response, decoded, clientId: message.clientId },
       [response.buffer],
     );
   } catch (error) {
@@ -441,8 +443,10 @@ const workerCoreOperationRegistrations = new Map<WorkerCoreOperation, WorkerCore
   ["watchSnapshot", { execution: "parallel", invoke: (runtime, message) => runtime.watchSnapshot(requireBytesPayload(message)) }],
   ["watchStream", { execution: "parallel", invoke: (runtime, message) => runtime.watchStream(requireBytesPayload(message), event => {
     const copiedEvent = Uint8Array.from(event);
+    if (event.length < 9) throw new Error("Truncated Core watch frame");
+    const decoded = [event[0], event[0] === 3 ? null : MessagePack.decode(event.subarray(9))];
     postWorkerMessage(
-      { type: "coreWatchEvent", id: message.id, event: copiedEvent, clientId: message.clientId },
+      { type: "coreWatchEvent", id: message.id, event: copiedEvent, decoded, clientId: message.clientId },
       [copiedEvent.buffer],
     );
   }) }],
@@ -451,6 +455,9 @@ const workerCoreOperationRegistrations = new Map<WorkerCoreOperation, WorkerCore
 
 /** Returns the binary payload required by a binary Core Link operation. */
 function requireBytesPayload(message: WorkerCoreRequest): Uint8Array {
+  if (typeof message.payload === "object" && "linkValue" in message.payload) {
+    return MessagePack.encode(message.payload.linkValue);
+  }
   if (!(message.payload instanceof Uint8Array)) {
     throw new Error(`worker Core operation ${message.operation} requires binary payload`);
   }

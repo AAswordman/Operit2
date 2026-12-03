@@ -831,6 +831,7 @@ impl SystemPromptComposer for RuntimeSystemPromptComposer {
             SystemPromptConfig::getSystemPromptWithCustomPrompts(prompt_hooks, SystemPromptWithCustomOptions {
                 base: SystemPromptOptions {
                     chat_id: request.chat_id.clone(),
+                    prompt_function_type: Some(request.prompt_function_type.clone()),
                     workspace_path,
                     output_path,
                     workspace_folders,

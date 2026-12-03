@@ -1,11 +1,12 @@
 import screen from "./settings.ui.js";
 import { config } from "./config";
-import { composeContext, onCodingPrompt, onCodingEstimatePrompt } from "./prompt";
+import { composeContext, recordBinding, onCodingPrompt, onCodingBinding } from "./prompt";
 import { enqueueMemory, runMemoryJob, retryMemoryJobs } from "./memory";
 
-export { onCodingPrompt, onCodingEstimatePrompt } from "./prompt";
+export { onCodingPrompt, onCodingBinding } from "./prompt";
 
 ToolPkg.ipc.on("coding.context", composeContext);
+ToolPkg.ipc.on("coding.binding", recordBinding);
 ToolPkg.ipc.on("coding.memory.enqueue", enqueueMemory);
 ToolPkg.ipc.on("coding.memory.tick", runMemoryJob);
 ToolPkg.ipc.on("coding.settings", settingsRequest);
@@ -37,8 +38,8 @@ export async function onCodingClock(): Promise<void> {
 
 /** Registers a coding environment whose activation suspends the character dependency graph. */
 export function registerToolPkg(): boolean {
-    ToolPkg.registerPromptFinalizeHook({ id: "coding-prompt", function: onCodingPrompt });
-    ToolPkg.registerPromptEstimateFinalizeHook({ id: "coding-prompt-estimate", function: onCodingEstimatePrompt });
+    ToolPkg.registerSystemPromptComposeHook({ id: "coding-prompt", function: onCodingPrompt });
+    ToolPkg.registerPromptFinalizeHook({ id: "coding-binding", function: onCodingBinding });
     ToolPkg.registerChatMessageHook({ id: "coding-memory-enqueue", function: onCodingMessage });
     ToolPkg.registerHostEventHook({ id: "coding-memory-worker", source: "interval", trigger: { kind: "interval", intervalMs: 60000 }, function: onCodingClock });
     const route = "toolpkg:com.operit.coding_suite:ui:settings";

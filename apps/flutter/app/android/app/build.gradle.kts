@@ -530,6 +530,10 @@ androidComponents {
                 }
             }
         }
+        // Rust's build script generates the Dart proxy contract consumed by Flutter.
+        tasks.matching { it.name == "compileFlutterBuild$variantTaskSuffix" }.configureEach {
+            dependsOn(cargoBuildOperitFlutterBridgeTasks)
+        }
         val stagedJniLibraries = tasks.register<StageOperitAndroidJniLibraries>(
             "stageOperitAndroidJniLibraries$variantTaskSuffix",
         ) {

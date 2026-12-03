@@ -1,13 +1,8 @@
 import { config, join, memoryPath, type Binding } from "./config";
 
 /** Refreshes project context in the main runtime, including edits made since the last request. */
-export async function composeContext(request: { chatId: string; binding: Binding; recordBinding: boolean }): Promise<string> {
+export async function composeContext(request: { binding: Binding }): Promise<string> {
     const settings = await config();
-    const previous = settings.bindings[request.chatId];
-    if (request.recordBinding && (previous?.base !== request.binding.base || previous?.workspace !== request.binding.workspace)) {
-        settings.bindings = { ...settings.bindings, [request.chatId]: request.binding };
-        await PluginConfig.flush(settings);
-    }
     const sections: string[] = [];
     if (settings.prompt.trim() !== "") sections.push(settings.prompt);
     if (request.binding.workspace !== null) {
@@ -31,32 +26,41 @@ export async function composeContext(request: { chatId: string; binding: Binding
     return sections.join("\n\n");
 }
 
-/** Adds fresh coding instructions once at the final send and token-estimation boundary. */
-export async function onCodingPrompt(event: ToolPkg.PromptFinalizeHookEvent): Promise<ToolPkg.PromptHookObjectResult | null> {
-    return buildCodingPrompt(event, true);
-}
-
-/** Estimates the same context without redirecting pending conversation memory. */
-export async function onCodingEstimatePrompt(event: ToolPkg.PromptEstimateFinalizeHookEvent): Promise<ToolPkg.PromptHookObjectResult | null> {
-    return buildCodingPrompt(event, false);
-}
-
-/** Builds one fresh context contribution without changing any previous history turns. */
-async function buildCodingPrompt(event: ToolPkg.PromptFinalizeHookEvent, recordBinding: boolean): Promise<ToolPkg.PromptHookObjectResult | null> {
+/** Prepends fresh coding instructions to the same system prompt used by character cards. */
+export async function onCodingPrompt(event: ToolPkg.SystemPromptComposeHookEvent): Promise<ToolPkg.PromptHookObjectResult | null> {
     const payload = event.eventPayload;
-    if (payload.stage !== "before_send_to_model" || payload.promptFunctionType !== "CHAT" || !payload.preparedHistory || !payload.chatId) return null;
-    const workspace = payload.metadata?.workspacePath;
-    const output = payload.metadata?.outputPath;
-    if (workspace !== null && workspace !== undefined && (typeof workspace !== "string" || workspace === "")) throw new Error("Invalid workspace VFS path");
-    const binding: Binding = typeof workspace === "string" ? { base: workspace, workspace }
-        : { base: requireOutputPath(output), workspace: null };
-    const content = await ToolPkg.ipc.call<{ chatId: string; binding: Binding; recordBinding: boolean }, string>("coding.context", { chatId: payload.chatId, binding, recordBinding }, { targetRuntime: "main" });
-    const history = payload.preparedHistory.filter(turn => turn.metadata?.contextOwner !== "com.operit.coding_suite");
-    if (content !== "") {
-        const systemIndex = history.findIndex(turn => turn.kind === "SYSTEM");
-        history.splice(systemIndex + 1, 0, { kind: "SYSTEM", content, metadata: { contextOwner: "com.operit.coding_suite" } });
+    if (payload.stage !== "compose_system_prompt_sections" || payload.promptFunctionType !== "CHAT" || !payload.chatId) return null;
+    if (typeof payload.systemPrompt !== "string") throw new Error("Coding Suite requires the composed system prompt");
+    const binding = promptBinding(payload.metadata);
+    const content = await ToolPkg.ipc.call<{ binding: Binding }, string>("coding.context", { binding }, { targetRuntime: "main" });
+    return content === "" ? null : { systemPrompt: content + "\n\n" + payload.systemPrompt };
+}
+
+/** Records the memory destination only for an actual send, never an independent estimate. */
+export async function onCodingBinding(event: ToolPkg.PromptFinalizeHookEvent): Promise<null> {
+    const payload = event.eventPayload;
+    if (payload.stage !== "before_send_to_model" || payload.promptFunctionType !== "CHAT" || !payload.chatId) return null;
+    await ToolPkg.ipc.call("coding.binding", { chatId: payload.chatId, binding: promptBinding(payload.metadata) }, { targetRuntime: "main" });
+    return null;
+}
+
+/** Persists the executing conversation's authoritative destination in the main runtime. */
+export async function recordBinding(request: { chatId: string; binding: Binding }): Promise<void> {
+    const settings = await config();
+    const previous = settings.bindings[request.chatId];
+    if (previous?.base !== request.binding.base || previous?.workspace !== request.binding.workspace) {
+        settings.bindings = { ...settings.bindings, [request.chatId]: request.binding };
+        await PluginConfig.flush(settings);
     }
-    return { preparedHistory: history };
+}
+
+/** Resolves coding context from the same Host-owned roots used by file tools. */
+function promptBinding(metadata: ToolPkg.HookMetadata | undefined): Binding {
+    const workspace = metadata?.workspacePath;
+    const output = metadata?.outputPath;
+    if (workspace !== null && workspace !== undefined && (typeof workspace !== "string" || workspace === "")) throw new Error("Invalid workspace VFS path");
+    return typeof workspace === "string" ? { base: workspace, workspace }
+        : { base: requireOutputPath(output), workspace: null };
 }
 
 /** Requires the host's actual conversation output binding when no workspace is selected. */

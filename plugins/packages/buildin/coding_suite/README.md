@@ -26,8 +26,10 @@ test suites, repeated demonstrations, or additional execution environments.
 It can be cleared. Package usage is described by the host system prompt;
 platform and path guidance belongs to the terminal package's advice.
 Workspace instructions and the optional timeline locator
-are separate dynamic sections. When all coding context is empty, the plugin adds
-no system message. Saved custom text is preserved.
+are separate dynamic sections. Coding context is prepended to the existing system
+prompt during composition, in the same leading position as character instructions;
+it never adds another SYSTEM turn. When all coding context is empty, the host
+system prompt is unchanged. Saved custom text is preserved.
 
 For each chat request and independent token estimate, the plugin reads the current
 workspace root `AGENTS.md` through VFS and includes its current content. A missing
@@ -35,6 +37,8 @@ file contributes no project instructions. Read failures are reported through the
 prompt hook error mechanism; an inaccessible file is not treated as missing.
 Nested directory instructions remain the coding agent's responsibility when it
 works in those directories. The plugin reads the exact `AGENTS.md` filename.
+Send and estimate requests share this composition hook. A separate send-only hook
+records the memory destination without modifying the system prompt or chat history.
 
 ## Project timeline
 

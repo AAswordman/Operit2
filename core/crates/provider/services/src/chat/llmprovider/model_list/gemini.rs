@@ -7,7 +7,7 @@ use serde_json::Value;
 
 use super::response;
 
-/// Builds Gemini's versioned model URL with the configured API key as a query parameter.
+/// Builds Gemini's versioned model URL before shared transport authentication.
 pub(super) fn request_url(
     provider: &ProviderProfile,
     operation: &ProviderOperationSpec,
@@ -35,7 +35,7 @@ pub(super) fn request_url(
     Ok(url.to_string())
 }
 
-/// Parses declared generation models using Kotlin's base model IDs and ordering.
+/// Parses declared generation models using their callable resource names and ordering.
 pub(super) fn parse_items(
     items: &[Value],
     operation: &ProviderOperationSpec,
@@ -45,15 +45,16 @@ pub(super) fn parse_items(
         if !supports_generation(item)? {
             continue;
         }
-        let base_model_id = item
-            .get("baseModelId")
+        let model_id = item
+            .get("name")
             .and_then(Value::as_str)
-            .filter(|id| !id.trim().is_empty())
+            .and_then(|name| name.strip_prefix("models/"))
+            .filter(|id| !id.is_empty() && !id.chars().any(|ch| ch.is_whitespace() || ch == '/'))
             .ok_or_else(|| {
-                "Google generation model baseModelId must be a non-empty string".to_string()
+                "Google generation model name must have format models/{model}".to_string()
             })?;
         let mut model = response::parse_item(item, operation)?;
-        model.modelId = base_model_id.to_string();
+        model.modelId = model_id.to_string();
         models.push(model);
     }
     models.sort_by(|left, right| left.modelId.cmp(&right.modelId));

@@ -192,7 +192,7 @@ fn google_model_list_preserves_explicit_custom_headers() {
         .is_err());
 }
 
-/// Lists only declared generation models with Kotlin's base identities and ordering.
+/// Lists callable resource IDs without requiring base IDs or merging model versions.
 #[test]
 fn google_model_list_filters_and_normalizes_generation_models() {
     let items = vec![
@@ -210,17 +210,40 @@ fn google_model_list_filters_and_normalizes_generation_models() {
             "baseModelId": "gemini-a",
             "supportedGenerationMethods": ["generateContent"]
         }),
+        serde_json::json!({
+            "name": "models/gemini-a-002",
+            "baseModelId": "gemini-a",
+            "supportedGenerationMethods": ["generateContent"]
+        }),
+        serde_json::json!({
+            "name": "models/gemini-no-base-id",
+            "supportedGenerationMethods": ["generateContent"]
+        }),
+        serde_json::json!({
+            "name": "models/gemini-empty-base-id",
+            "baseModelId": "",
+            "supportedGenerationMethods": ["generateContent"]
+        }),
     ];
     for provider_type in [ApiProviderType::GOOGLE, ApiProviderType::GEMINI_GENERIC] {
         let models = DiscoveryProtocol::for_provider(&provider_type)
-            .parse_items(&items, &google_operation(&provider_type))
+            .parse_response(
+                &serde_json::json!({"models": items}),
+                &google_operation(&provider_type),
+            )
             .unwrap();
         assert_eq!(
             models
                 .iter()
                 .map(|model| model.modelId.as_str())
                 .collect::<Vec<_>>(),
-            vec!["gemini-a", "gemini-z"]
+            vec![
+                "gemini-a-001",
+                "gemini-a-002",
+                "gemini-empty-base-id",
+                "gemini-no-base-id",
+                "gemini-z-001",
+            ]
         );
         assert!(models
             .iter()
@@ -237,9 +260,13 @@ fn google_model_list_rejects_invalid_generation_metadata() {
         serde_json::json!({"name": "models/test", "baseModelId": "test"}),
         serde_json::json!({"supportedGenerationMethods": "generateContent"}),
         serde_json::json!({"supportedGenerationMethods": [123]}),
-        serde_json::json!({"name": "models/test", "supportedGenerationMethods": ["generateContent"]}),
-        serde_json::json!({"name": "models/test", "baseModelId": " ", "supportedGenerationMethods": ["generateContent"]}),
-        serde_json::json!({"name": "models/test", "baseModelId": 123, "supportedGenerationMethods": ["generateContent"]}),
+        serde_json::json!({"baseModelId": "test", "supportedGenerationMethods": ["generateContent"]}),
+        serde_json::json!({"name": "", "supportedGenerationMethods": ["generateContent"]}),
+        serde_json::json!({"name": "models/", "supportedGenerationMethods": ["generateContent"]}),
+        serde_json::json!({"name": "models/ ", "supportedGenerationMethods": ["generateContent"]}),
+        serde_json::json!({"name": "models/test/extra", "supportedGenerationMethods": ["generateContent"]}),
+        serde_json::json!({"name": "test", "supportedGenerationMethods": ["generateContent"]}),
+        serde_json::json!({"name": 123, "supportedGenerationMethods": ["generateContent"]}),
     ] {
         assert!(DiscoveryProtocol::for_provider(&provider_type)
             .parse_items(&[item], &operation)

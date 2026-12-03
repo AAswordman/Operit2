@@ -240,6 +240,7 @@ Future<void> _addDirectoryFileDependencies(
       'target',
       'node_modules',
       if (excludeGeneratedOutputs) '.out',
+      if (excludeGeneratedOutputs) 'dist',
     },
   )) {
     final path = entity.path;

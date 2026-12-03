@@ -9,6 +9,7 @@ import sys
 from collections.abc import Mapping, Sequence
 
 from models_dev_bundle import prepare_build_catalog
+from build_cache import maintain_build_cache
 
 
 REPO_ROOT = Path(os.path.abspath(__file__)).parents[2]
@@ -54,7 +55,7 @@ def cargo_build_environment(
         (Path(env.get("RUSTUP_HOME") or home / ".rustup"), "/rustup"),
     ]
     target_dir = argument("--target-dir") or env.get("CARGO_TARGET_DIR") or env.get("CARGO_BUILD_TARGET_DIR")
-    if target_dir:
+    if target_dir and not absolute(Path(target_dir)).is_relative_to(repo_root):
         mappings.append((absolute(Path(target_dir)), "/operit-target"))
     # rustc uses the last matching mapping: keep repository paths more useful
     # than the general home/cache mappings, also for a symlinked checkout.
@@ -68,6 +69,9 @@ def cargo_build_environment(
                     flags.append(flag)
     env["CARGO_ENCODED_RUSTFLAGS"] = "\x1f".join(flags)
     env.pop("RUSTFLAGS", None)
+    # Line tables preserve source locations and backtraces without full type symbols.
+    env.setdefault("CARGO_PROFILE_DEV_DEBUG", "1")
+    env.setdefault("CARGO_PROFILE_TEST_DEBUG", "1")
     return env
 
 
@@ -75,6 +79,7 @@ def main() -> int:
     command = sys.argv[1:]
     if not command:
         raise SystemExit("usage: cargo_build.py <cargo executable> <arguments...>")
+    maintain_build_cache(REPO_ROOT)
     prepare_build_catalog(command)
     return subprocess.run(command, env=cargo_build_environment(command)).returncode
 

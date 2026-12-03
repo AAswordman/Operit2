@@ -4,28 +4,42 @@ import vm from 'node:vm';
 import { loadSuperAdmin } from './fixtures/super_admin_runtime.mjs';
 
 test('terminal context follows the current Host and selected profiles without exposing scripts or device identifiers', async () => {
-  let platform = 'windows', calls = 0;
+  let calls = 0;
+  let info = { platform: 'windows', terminal: 'native', terminalType: 'powershell', defaultProfileId: 'bash',
+    profiles: [
+      { id: 'ps7', name: 'PowerShell 7', terminal: 'native', terminalType: 'powershell', available: true, executable: 'PRIVATE PATH' },
+      { id: 'bash', name: 'Project Bash', terminal: 'native', terminalType: 'bash', available: true },
+    ] };
   const context = vm.createContext({ Tools: { System: { terminal: {
     async info() {
       calls++;
-      return { platform, terminal: 'powershell', terminalType: 'powershell', defaultProfileId: 'ps7',
-        profiles: [{ id: 'ps7', name: 'PowerShell 7', terminal: 'powershell', terminalType: 'powershell', available: true, executable: 'PRIVATE PATH' }] };
+      return info;
     },
   } } } });
   const { main } = loadSuperAdmin(context);
-  const event = { eventPayload: { stage: 'before_send_to_model', promptFunctionType: 'CHAT',
+  const event = { eventPayload: { stage: 'after_compose_system_prompt', promptFunctionType: 'CHAT',
     metadata: { workspacePath: '/operitapp/workspaces/project' },
-    preparedHistory: [{ kind: 'SYSTEM', content: 'Host' }, { kind: 'USER', content: 'Task' }] } };
+    systemPrompt: 'Coding instructions\n\nHost' } };
   const first = await main.onEnvironmentPrompt(event);
-  assert.match(first.preparedHistory[1].content, /windows[\s\S]*PowerShell 7/);
-  assert.doesNotMatch(first.preparedHistory[1].content, /PRIVATE PATH/);
+  assert.match(first.systemPrompt, /^Coding instructions\n\nHost\n\n终端环境（Core）：windows/);
+  assert.match(first.systemPrompt, /默认：Project Bash \(profileId=bash, native\/bash, available=true\)/);
+  assert.match(first.systemPrompt, /其他：PowerShell 7 \(profileId=ps7, native\/powershell, available=true\)/);
+  assert.match(first.systemPrompt, /目录（VFS）：\/operitapp\/workspaces\/project/);
+  assert.doesNotMatch(first.systemPrompt, /PRIVATE PATH/);
+  assert.equal(first.preparedHistory, undefined);
   assert.equal(calls, 1);
-  platform = 'linux';
-  event.eventPayload.preparedHistory = first.preparedHistory;
+  info = { platform: 'linux', terminal: 'native', terminalType: 'bash', defaultProfileId: 'linux-bash',
+    profiles: [{ id: 'linux-bash', name: 'Linux Bash', terminal: 'native', terminalType: 'bash', available: true }] };
+  event.eventPayload.useEnglish = true;
+  event.eventPayload.metadata = { outputPath: '/operitapp/outputs/family' };
   const second = await main.onEnvironmentPrompt(event);
-  assert.equal(second.preparedHistory.length, 3);
-  assert.match(second.preparedHistory[1].content, /linux/);
-  assert.doesNotMatch(second.preparedHistory[1].content, /windows/);
+  assert.match(second.systemPrompt, /^Coding instructions\n\nHost\n\nTerminal environment \(Core\): linux/);
+  assert.match(second.systemPrompt, /Default: Linux Bash \(profileId=linux-bash, native\/bash, available=true\)/);
+  assert.match(second.systemPrompt, /Directory \(VFS\): \/operitapp\/outputs\/family/);
+  assert.doesNotMatch(second.systemPrompt, /PowerShell|Other:|\/operitapp\/workspaces/);
+  assert.doesNotMatch(second.systemPrompt, /windows/);
+  assert.equal(second.preparedHistory, undefined);
+  assert.equal(event.eventPayload.systemPrompt, 'Coding instructions\n\nHost');
   event.eventPayload.promptFunctionType = 'MEMORY';
   assert.equal(await main.onEnvironmentPrompt(event), null);
   assert.equal(calls, 2);

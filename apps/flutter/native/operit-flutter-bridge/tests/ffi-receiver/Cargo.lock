@@ -726,6 +726,7 @@ dependencies = [
  "flume",
  "futures-util",
  "if-addrs",
+ "libc",
  "mdns-sd",
  "operit-host-api",
  "operit-host-native-scheduler",
@@ -736,6 +737,7 @@ dependencies = [
  "sha2",
  "tokio",
  "uuid",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]

@@ -136,9 +136,10 @@ function runtimePages() {
       createRandomUuid: () => `page-${index}`,
       runtimeCoordinatorName: 'test-coordinator', runtimeOwnerLockName: 'test-owner', runtimeIdentityId: 'test',
       runtimeIdentityWorkerUrl: path => path, notifyTerminalFilesystemWorker: null,
+      terminalFilesystemBuffer: null,
     });
     vm.runInContext(`${source}\ninstallRuntimeWorkerProxy();`, context);
-    const page = { runtime: runtimeGlobal.__operitRuntime, errors };
+    const page = { runtime: runtimeGlobal.__operitRuntime, decoded: runtimeGlobal.__operitDecodedRuntime, errors };
     pages.push(page);
     return page;
   }
@@ -146,6 +147,37 @@ function runtimePages() {
   addPage();
   return { pages, workers, addPage };
 }
+
+test('decoded Core calls and watches cross pages without page-side binary decoding', { timeout: 1000 }, async () => {
+  const { pages, workers } = runtimePages();
+  const page = pages[1];
+  const worker = workers[0];
+  const pending = page.decoded.invoke('call', ['request', 'core/test', 'echo', { text: '中文' }]);
+  const call = worker.messages.at(-1);
+  assert.equal(call.payload.linkValue[3].text, '中文');
+  worker.listeners.get('message')({ data: { type: 'coreResult', id: call.id, clientId: call.clientId,
+    response: new Uint8Array([255]), decoded: { Ok: { text: '已解码', bytes: new Uint8Array([1, 2]) } } } });
+  const result = await pending;
+  assert.equal(result.Ok.text, '已解码');
+  assert.deepEqual(result.Ok.bytes, new Uint8Array([1, 2]));
+  const events = [];
+  const opening = page.decoded.invoke('watchStream', ['watch-id', 'request', 'core/test', 'items', null], event => events.push(event));
+  const watch = worker.messages.at(-1);
+  worker.listeners.get('message')({ data: { type: 'coreWatchEvent', id: watch.id, clientId: watch.clientId,
+    event: new Uint8Array([255]), decoded: [1, ['watch-id', { Ok: { type: 'Event' } }]] } });
+  worker.listeners.get('message')({ data: { type: 'coreResult', id: watch.id, clientId: watch.clientId,
+    response: new Uint8Array([255]), decoded: { Ok: 'watch-id' } } });
+  assert.equal((await opening).Ok, 'watch-id');
+  assert.equal(events[0][1][0], 'watch-id');
+  const closing = page.decoded.invoke('closeWatchStream', 'watch-id');
+  const close = worker.messages.at(-1);
+  worker.listeners.get('message')({ data: { type: 'coreResult', id: close.id, clientId: close.clientId,
+    response: new Uint8Array([255]), decoded: { Ok: null } } });
+  await closing;
+  worker.listeners.get('message')({ data: { type: 'coreWatchEvent', id: watch.id, clientId: watch.clientId,
+    event: new Uint8Array([255]), decoded: [3, null] } });
+  assert.equal(events.length, 1);
+});
 
 test('a terminal Wasm panic rejects pending and future calls on every connected page', { timeout: 1000 }, async () => {
   const { pages, workers } = runtimePages();

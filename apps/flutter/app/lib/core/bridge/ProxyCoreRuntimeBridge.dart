@@ -1,7 +1,5 @@
 // ignore_for_file: file_names
 
-import 'dart:typed_data';
-
 import '../link/CoreLinkProtocol.dart';
 import 'CoreProxy.dart';
 import 'OperitRuntimeBridge.dart';
@@ -18,13 +16,13 @@ class ProxyCoreRuntimeBridge extends OperitRuntimeBridge {
 
   /// Sends one Core call through the selected platform proxy without decoding its payload.
   @override
-  Future<Uint8List> callBytes(CoreCallRequest request) {
+  Future<Object> callBytes(CoreCallRequest request) {
     return _coreProxy.callBytes(request);
   }
 
   /// Sends one control call through the selected platform proxy without decoding its payload.
   @override
-  Future<Uint8List> callControlBytes(CoreCallRequest request) {
+  Future<Object> callControlBytes(CoreCallRequest request) {
     return _coreProxy.callControlBytes(request);
   }
 

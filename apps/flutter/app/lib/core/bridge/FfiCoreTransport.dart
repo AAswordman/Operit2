@@ -44,6 +44,20 @@ class FfiCoreTransport implements CoreByteTransport {
   /// Creates a lazily attached connection for this Dart isolate.
   FfiCoreTransport();
 
+  /// Attaches the host descriptor on its background owner instead of opening a UI port.
+  FfiCoreTransport.fromDescriptor(String descriptor) {
+    final connection = _FfiConnection(
+      jsonDecode(descriptor) as Map<String, dynamic>,
+      onClosed: () {
+        _opening = null;
+        _attached = null;
+        _closed = true;
+      },
+    );
+    _attached = connection;
+    _opening = Future.value(connection);
+  }
+
   static final FfiCoreTransport instance = FfiCoreTransport();
   Future<_FfiConnection>? _opening;
   _FfiConnection? _attached;

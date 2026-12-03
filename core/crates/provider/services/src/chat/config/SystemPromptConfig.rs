@@ -64,7 +64,6 @@ const PACKAGE_SYSTEM_GUIDELINES_TOOL_CALL_EN: &str = r#"PACKAGE SYSTEM
 - For package tools, call package_proxy:
   - Set tool_name to the actual package tool name (e.g. packageName:toolName)
   - Put target tool arguments in params as a JSON object
-  - Optional top-level timeout_ms controls foreground waiting from 0 to 20000 milliseconds (default 20000); it is separate from the package's arguments
 - Completed package calls return business results directly. Running work returns execution_id. Use package_wait with that ID for completion, or omit the ID to collect previous executions in this chat. Read extra output pages only if needed. Do not re-run an operation just to wait for its result.
 - Operations in one response execute in order through actual completion, including after foreground expiry. Different response batches can overlap; package_wait reads progress independently of their operation queues."#;
 
@@ -75,7 +74,6 @@ const PACKAGE_SYSTEM_GUIDELINES_TOOL_CALL_CN: &str = r#"包系统：
 - 调用包工具请使用 package_proxy：
   - tool_name 填写真实工具名（例如 packageName:toolName）
   - 将目标工具参数放入 params（JSON对象）
-  - 顶层 timeout_ms 控制前台等待，0至20000毫秒，默认20000，与包内参数独立
 - 包调用完成时直接返回业务结果。running 表示后台仍在执行，并返回 execution_id。用 package_wait 和该 ID 等待完成，省略 ID 可收取当前对话前面的执行。按需读取后续输出分页。不要重复原操作来等待结果。
 - 同一次响应中的操作按实际完成顺序串行执行，前台超时不会放行后续操作；不同响应批次可以并行，package_wait 独立读取进度。"#;
 
@@ -143,6 +141,7 @@ pub struct TerminalPathMapping {
 #[derive(Clone, Debug)]
 pub struct SystemPromptOptions {
     pub chat_id: Option<String>,
+    pub prompt_function_type: Option<String>,
     pub workspace_path: Option<String>,
     pub output_path: Option<String>,
     pub workspace_folders: Vec<String>,
@@ -174,6 +173,7 @@ impl Default for SystemPromptOptions {
     fn default() -> Self {
         Self {
             chat_id: None,
+            prompt_function_type: None,
             workspace_path: None,
             output_path: None,
             workspace_folders: Vec::new(),
@@ -396,6 +396,7 @@ impl SystemPromptConfig {
                 "workspacePath".to_string(),
                 json!(options.base.workspace_path),
             ),
+            ("outputPath".to_string(), json!(options.base.output_path)),
             (
                 "workspaceFolders".to_string(),
                 json!(options.base.workspace_folders),
@@ -464,7 +465,7 @@ impl SystemPromptConfig {
                 stage: "before_compose_system_prompt".to_string(),
                 chat_id: options.base.chat_id.clone(),
                 function_type: None,
-                prompt_function_type: None,
+                prompt_function_type: options.base.prompt_function_type.clone(),
                 use_english: Some(options.base.use_english),
                 raw_input: None,
                 processed_input: None,
@@ -581,9 +582,9 @@ fn getWorkspaceGuidelines(
 ) -> String {
     let Some(workspace_path) = workspace_path.filter(|p| !p.trim().is_empty()) else {
         let text = if use_english {
-            "CONVERSATION OUTPUT DIRECTORY:\n- No workspace is bound. `.` is the conversation output area. Keep it lightweight: documents, images and small standalone scripts only.\n- For a large project, repository, multi-file application or task requiring dependencies/builds, decline to create or run it here. Explicitly guide the user to create or select a workspace, bind this chat to it, then mount a local project folder; do not start scaffolding or redirect the project to a temporary directory. Small one-off outputs can proceed immediately.\n- File tools and terminal sessions start from `.`. Use relative paths for attachments, outputs and Markdown links."
+            "CONVERSATION OUTPUT DIRECTORY:\n- No workspace is bound. `.` is the conversation output area. Keep it lightweight: documents, images and small standalone scripts only.\n- For a large project, repository, multi-file application or task requiring dependencies/builds, decline to create or run it here. Explicitly guide the user to create or select a workspace, bind this chat to it, then mount a local project folder. Small one-off outputs can proceed immediately.\n- File tools and terminal sessions start from `.`. Use relative paths for attachments, outputs and Markdown links."
         } else {
-            "对话产出目录：\n- 当前未绑定工作区；`.` 是对话产出区域。保持轻量，只存放文档、图片和小型独立脚本。\n- 对于大项目、代码仓库、多文件应用或需要安装依赖、编译的任务，拒绝在此创建或执行，并明确引导用户创建或选择工作区、将当前聊天绑定到该工作区，再挂载本地项目文件夹；不要提前搭建项目，也不要绕到临时目录。小型一次性产出可直接完成。\n- 文件工具与终端从 `.` 开始，附件、产出及 Markdown 引用使用相对路径。"
+            "对话产出目录：\n- 当前未绑定工作区；`.` 是对话产出区域。保持轻量，只存放文档、图片和小型独立脚本。\n- 对于大项目、代码仓库、多文件应用或需要安装依赖、编译的任务，拒绝在此创建或执行，并明确引导用户创建或选择工作区、将当前聊天绑定到该工作区，再挂载本地项目文件夹。小型一次性产出可直接完成。\n- 文件工具与终端从 `.` 开始，附件、产出及 Markdown 引用使用相对路径。"
         };
         return match output_path {
             Some(output) => format!("{text}\n\n{}", buildWorkspaceTerminalPathSection(terminal_path_mappings, output, use_english, true)),

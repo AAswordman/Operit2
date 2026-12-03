@@ -55,6 +55,7 @@ function fixture(persisted = null) {
           return channels.get(channel)(request);
         },
       },
+      registerSystemPromptComposeHook(hook) { hooks.push({ kind: 'compose', ...hook }); },
       registerPromptFinalizeHook(hook) { hooks.push({ kind: 'send', ...hook }); },
       registerPromptEstimateFinalizeHook(hook) { hooks.push({ kind: 'estimate', ...hook }); },
       registerChatMessageHook(hook) { hooks.push({ kind: 'message', ...hook }); },
@@ -78,14 +79,22 @@ function fixture(persisted = null) {
   }
   const main = load('main');
   main.registerToolPkg();
-  return { state, files, reads, writes, calls, hooks, main, load };
+  /** Composes a fresh system prompt and records its destination at the actual send boundary. */
+  async function send(input = event()) {
+    const result = await main.onCodingPrompt(input);
+    await main.onCodingBinding({ eventName: 'before_send_to_model', eventPayload: {
+      ...input.eventPayload, stage: 'before_send_to_model',
+    } });
+    return result;
+  }
+  return { state, files, reads, writes, calls, hooks, main, load, send };
 }
 
-/** Constructs the actual final-stage hook payload with authoritative VFS roots. */
+/** Constructs the system-composition hook payload with authoritative VFS roots. */
 function event(chatId = 'chat-a', workspace = '/operitapp/workspaces/project') {
-  return { eventName: 'before_send_to_model', eventPayload: { stage: 'before_send_to_model',
+  return { eventName: 'compose_system_prompt_sections', eventPayload: { stage: 'compose_system_prompt_sections',
     promptFunctionType: 'CHAT', chatId, metadata: { workspacePath: workspace, outputPath: '/operitapp/outputs/family' },
-    preparedHistory: [{ kind: 'SYSTEM', content: 'Host prompt' }, { kind: 'USER', content: 'Implement cancellation' }] } };
+    systemPrompt: 'Host prompt' } };
 }
 
 /** Enqueues one exact persisted revision through the production message hook. */
@@ -104,29 +113,34 @@ test('fresh AGENTS.md and plain prompt edits appear without reading the timeline
   const path = '/operitapp/workspaces/project/AGENTS.md';
   f.files.set(path, 'Use Host APIs.');
   f.files.set('/operitapp/workspaces/project/.operit/coding-memory.md', 'PRIVATE OLD MEMORY');
-  let result = await f.main.onCodingPrompt(event());
-  assert.match(result.preparedHistory[1].content, /Use Host APIs/);
-  assert.match(result.preparedHistory[1].content, /Project timeline:/);
-  assert.doesNotMatch(result.preparedHistory[1].content, /PRIVATE OLD MEMORY/);
+  let result = await f.send();
+  assert.match(result.systemPrompt, /Use Host APIs/);
+  assert.match(result.systemPrompt, /Project timeline:/);
+  assert.doesNotMatch(result.systemPrompt, /PRIVATE OLD MEMORY/);
+  assert.ok(result.systemPrompt.startsWith(f.load('config').DEFAULT_PROMPT));
+  assert.ok(result.systemPrompt.endsWith('\n\nHost prompt'));
+  assert.equal(result.preparedHistory, undefined);
   assert.deepEqual(f.reads, [path]);
   await f.main.settingsRequest({ action: 'save', prompt: 'Editable coding prompt', memoryEnabled: true });
   f.files.set(path, 'New rule.');
-  result = await f.main.onCodingPrompt(event());
-  assert.match(result.preparedHistory[1].content, /Editable coding prompt[\s\S]*New rule/);
+  result = await f.send();
+  assert.match(result.systemPrompt, /^Editable coding prompt[\s\S]*New rule[\s\S]*Host prompt$/);
 });
 
-test('estimate and send use identical fresh context and repeated hooks replace their own contribution', async () => {
+test('send and independent estimates compose the same single system prompt without estimate binding writes', async () => {
   const f = fixture();
-  const send = f.hooks.find(hook => hook.kind === 'send');
-  const estimate = f.hooks.find(hook => hook.kind === 'estimate');
-  await estimate.function(event('estimate-only'));
+  const compose = f.hooks.find(hook => hook.kind === 'compose');
+  assert.equal(f.hooks.filter(hook => hook.kind === 'compose').length, 1);
+  assert.equal(f.hooks.filter(hook => hook.kind === 'estimate').length, 0);
+  await compose.function(event('estimate-only'));
   assert.equal(f.state.settings.bindings['estimate-only'], undefined);
-  const first = await send.function(event());
-  const secondEvent = event();
-  secondEvent.eventPayload.preparedHistory = first.preparedHistory;
-  const second = await estimate.function(secondEvent);
-  assert.equal(second.preparedHistory.length, 3);
-  assert.equal(second.preparedHistory[1].content, first.preparedHistory[1].content);
+  const first = await f.send();
+  const secondEvent = event('chat-a', '/operitapp/workspaces/estimate');
+  const second = await compose.function(secondEvent);
+  assert.equal(second.systemPrompt, first.systemPrompt);
+  assert.equal(second.preparedHistory, undefined);
+  assert.equal(secondEvent.eventPayload.systemPrompt, 'Host prompt');
+  assert.equal(f.state.settings.bindings['chat-a'].workspace, '/operitapp/workspaces/project');
 });
 
 test('functional MEMORY calls and unrelated prompt stages do no context reads or writes', async () => {
@@ -140,19 +154,18 @@ test('functional MEMORY calls and unrelated prompt stages do no context reads or
 
 test('unbound chats use the actual inherited output directory; switching projects changes both rules and memory', async () => {
   const f = fixture();
-  let result = await f.main.onCodingPrompt(event('chat-a', null));
-  assert.doesNotMatch(result.preparedHistory[1].content, /Project timeline:/);
+  let result = await f.send(event('chat-a', null));
+  assert.doesNotMatch(result.systemPrompt, /Project timeline:/);
   const file = '/operitapp/outputs/family/.operit/coding-memory.md';
   f.files.set(file, 'Previous decisions');
-  result = await f.main.onCodingPrompt(event('chat-a', null));
-  assert.match(result.preparedHistory[1].content, /\/operitapp\/outputs\/family\/\.operit\/coding-memory.md/);
+  result = await f.send(event('chat-a', null));
+  assert.match(result.systemPrompt, /\/operitapp\/outputs\/family\/\.operit\/coding-memory.md/);
   assert.deepEqual(f.reads, []);
   f.files.delete(file);
   const input = event('chat-a', null);
-  input.eventPayload.preparedHistory = result.preparedHistory;
-  result = await f.main.onCodingEstimatePrompt(input);
-  assert.doesNotMatch(result.preparedHistory[1].content, /Project timeline:/);
-  await f.main.onCodingPrompt(event('chat-a', '/operitapp/workspaces/second'));
+  result = await f.main.onCodingPrompt(input);
+  assert.doesNotMatch(result.systemPrompt, /Project timeline:/);
+  await f.send(event('chat-a', '/operitapp/workspaces/second'));
   await reply(f);
   assert.equal(f.state.settings.jobs[0].path, '/operitapp/workspaces/second/.operit/coding-memory.md');
 });
@@ -165,7 +178,7 @@ test('missing output identity is an explicit error instead of inventing a folder
 
 test('reply persistence queues work without making a model call; Host clock appends one dated entry', async () => {
   const f = fixture();
-  await f.main.onCodingPrompt(event());
+  await f.send();
   await reply(f);
   assert.equal(f.calls.length, 0);
   assert.equal(f.state.settings.jobs.length, 1);
@@ -186,15 +199,15 @@ test('append preserves existing history, and projects share one file across conv
   const f = fixture();
   const file = '/operitapp/workspaces/project/.operit/coding-memory.md';
   f.files.set(file, '# Historical entry\n');
-  await f.main.onCodingPrompt(event()); await reply(f); await f.main.onCodingClock();
+  await f.send(); await reply(f); await f.main.onCodingClock();
   assert.ok(f.files.get(file).startsWith('# Historical entry\n'));
-  await f.main.onCodingPrompt(event('other-chat'));
+  await f.send(event('other-chat'));
   assert.equal(f.state.settings.bindings['other-chat'].base, f.state.settings.bindings['chat-a'].base);
 });
 
 test('restart resumes a saved summary without another model call; complete append receipts prevent duplicates', async () => {
   const f = fixture();
-  await f.main.onCodingPrompt(event()); await reply(f);
+  await f.send(); await reply(f);
   f.state.failAppend = true;
   await f.main.onCodingClock();
   assert.equal(f.calls.length, 1);
@@ -217,7 +230,7 @@ test('restart resumes a saved summary without another model call; complete appen
 
 test('memory model failure retains a retryable job and does not reject reply or clock hooks', async () => {
   const f = fixture();
-  await f.main.onCodingPrompt(event());
+  await f.send();
   f.state.summaryError = true;
   await reply(f);
   assert.equal(f.calls.length, 0, 'the persisted reply does not wait for the memory model');
@@ -236,15 +249,15 @@ test('memory model failure retains a retryable job and does not reject reply or 
   assert.equal(f.state.settings.jobs.length, 0);
 });
 
-test('empty prompt and disabled memory remove stale coding context and queue no work', async () => {
+test('clearing coding context preserves the host system prompt and queues no memory work', async () => {
   const f = fixture();
-  const first = await f.main.onCodingPrompt(event());
+  await f.send();
   assert.equal(f.state.settings.prompt, f.load('config').DEFAULT_PROMPT);
   await f.main.settingsRequest({ action: 'save', prompt: '', memoryEnabled: false });
   const input = event();
-  input.eventPayload.preparedHistory = first.preparedHistory;
-  const result = await f.main.onCodingPrompt(input);
-  assert.deepEqual(JSON.parse(JSON.stringify(result.preparedHistory)), event().eventPayload.preparedHistory);
+  const result = await f.send(input);
+  assert.equal(result, null);
+  assert.equal(input.eventPayload.systemPrompt, 'Host prompt');
   await reply(f); await f.main.onCodingClock();
   assert.equal(f.calls.length, 0);
   assert.equal(f.state.settings.jobs.length, 0);
@@ -252,7 +265,7 @@ test('empty prompt and disabled memory remove stale coding context and queue no 
 
 test('Host clock overlap is serialized and message revisions have separate append identities', async () => {
   const f = fixture();
-  await f.main.onCodingPrompt(event()); await reply(f);
+  await f.send(); await reply(f);
   await Promise.all([f.main.onCodingClock(), f.main.onCodingClock()]);
   assert.equal(f.writes.length, 1);
   await reply(f, 200, 1); await f.main.onCodingClock();

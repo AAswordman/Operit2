@@ -5,6 +5,7 @@ import test from 'node:test';
 const root = new URL('../../', import.meta.url);
 const providerDirectory = 'core/crates/provider/services/src/chat/llmprovider/';
 const fetcher = readFileSync(new URL(`${providerDirectory}ModelListFetcher.rs`, root), 'utf8');
+const transport = readFileSync(new URL(`${providerDirectory}ProviderHttp.rs`, root), 'utf8');
 const protocol = readFileSync(new URL(`${providerDirectory}model_list/mod.rs`, root), 'utf8');
 const request = readFileSync(new URL(`${providerDirectory}model_list/request.rs`, root), 'utf8');
 const response = readFileSync(new URL(`${providerDirectory}model_list/response.rs`, root), 'utf8');
@@ -25,12 +26,14 @@ test('model discovery selects a protocol once at the shared entry point', () => 
   }
 });
 
-/** Adds one URL-encoded key from the shared provider key selector. */
+/** Routes required query-key authentication through the shared transport. */
 test('Gemini discovery authenticates with a required query key', () => {
-  assert.match(gemini, /request::selected_api_key\(provider\)/);
-  assert.match(gemini, /Google model-list api key is required/);
-  assert.match(gemini, /url\.query_pairs_mut\(\)\.append_pair\("key", api_key\)/);
-  assert.ok(gemini.indexOf('url.set_query(None)') < gemini.indexOf('url.query_pairs_mut()'));
+  assert.match(protocol, /Self::Gemini => KeyAuthentication::Query\("key"\.into\(\)\)/);
+  assert.match(fetcher, /operation\.requiresApiKey \|\| protocol == DiscoveryProtocol::Gemini/);
+  assert.match(fetcher, /getter\.required\(\)/);
+  assert.match(gemini, /url\.set_query\(None\)/);
+  assert.match(transport, /KeyAuthentication::Query\(name\)/);
+  assert.match(transport, /\.append_pair\(name, key\)/);
   assert.doesNotMatch(gemini, /format!\([^\n]*key=|bearer_authorization|unwrap_or|\.or_else\(/);
   for (const providerType of ['GOOGLE', 'GEMINI_GENERIC']) {
     assert.match(catalog, new RegExp(`^${providerType}\\|[^\\n]+list_models:GET:/v1beta/models:\\$\\.models:\\$\\.name`, 'm'));
@@ -54,13 +57,15 @@ test('Gemini discovery headers only use content type and explicit overrides', ()
   assert.match(request, /customHeaders value for \{name\} is not a string/);
 });
 
-/** Filters declared generation methods and exposes Kotlin's base model identities. */
+/** Filters declared generation methods and preserves callable resource identities. */
 test('Gemini discovery lists declared generation models with normalized IDs', () => {
   assert.match(gemini, /if !supports_generation\(item\)\?\s*\{\s*continue;/);
   assert.match(gemini, /\.get\("supportedGenerationMethods"\)/);
   assert.match(gemini, /method == "generateContent"/);
-  assert.match(gemini, /\.get\("baseModelId"\)/);
-  assert.match(gemini, /model\.modelId = base_model_id\.to_string\(\)/);
+  assert.match(gemini, /\.get\("name"\)/);
+  assert.match(gemini, /name\.strip_prefix\("models\/"\)/);
+  assert.match(gemini, /model\.modelId = model_id\.to_string\(\)/);
+  assert.doesNotMatch(gemini, /baseModelId|unwrap_or|\.or_else\(/);
   assert.match(gemini, /models\.sort_by\(/);
 });
 
@@ -68,16 +73,17 @@ test('Gemini discovery lists declared generation models with normalized IDs', ()
 test('Gemini discovery rejects missing and invalid metadata', () => {
   assert.match(gemini, /supportedGenerationMethods must be an array/);
   assert.match(gemini, /supportedGenerationMethods entries must be strings/);
-  assert.match(gemini, /baseModelId must be a non-empty string/);
-  assert.match(gemini, /\.filter\(\|id\| !id\.trim\(\)\.is_empty\(\)\)/);
+  assert.match(gemini, /name must have format models\/\{model\}/);
+  assert.match(gemini, /!id\.is_empty\(\)/);
+  assert.match(gemini, /ch\.is_whitespace\(\) \|\| ch == '\/'/);
 });
 
 /** Enforces the shared HTTP host as the only network execution boundary. */
 test('all discovery network requests execute exclusively through the HTTP host', () => {
-  assert.equal(Array.from(fetcher.matchAll(/\.executeHttpRequest\(/g)).length, 1);
-  assert.match(fetcher, /defaultHttpHost\(\)\s*\.executeHttpRequest\(HttpRequestData/);
-  assert.match(fetcher, /url: request_url/);
-  assert.match(fetcher, /headers: request_headers/);
+  assert.match(fetcher, /execute_with_key_getter\(\s*defaultHttpHost\(\),\s*request,\s*getter,\s*protocol\.authentication\(\)/);
+  assert.match(transport, /host\.executeHttpRequest\(request\)/);
+  assert.match(fetcher, /url: protocol\.request_url\(provider, operation\)\?/);
+  assert.match(fetcher, /headers: protocol\.request_headers\(provider\)\?/);
   assert.match(fetcher, /list_models request failed: \{\} \{body\}/);
   for (const source of [fetcher, protocol, request, response, gemini, endpoint]) {
     assert.doesNotMatch(source, /reqwest|hyper::|ureq|TcpStream|target_arch|target_os|wasm32/);

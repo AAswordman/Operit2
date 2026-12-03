@@ -81,6 +81,9 @@ wasm-bindgen = "0.2"
 wasm-bindgen-futures = "0.4"
 tokio = { version = "1", default-features = false, features = ["macros", "sync"] }
 
+[profile.dev]
+debug = 1
+
 [profile.dev.package.operit-plugin-theme]
 opt-level = 2
 

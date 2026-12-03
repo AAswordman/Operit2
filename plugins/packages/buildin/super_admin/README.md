@@ -90,9 +90,14 @@ in `tools/tests/test_terminal_process_relays.py`.
 ## Prompt environment
 
 The plugin injects the current Core platform, workspace/output VFS roots and
-public terminal profile information at final chat prompt preparation and token
-estimation. It reads the Host terminal catalog directly on each preparation;
+public terminal profile information into the existing system prompt during chat
+composition, shared by sends and token estimates. It never adds a SYSTEM turn.
+It reads the Host terminal catalog directly on each preparation;
 the model does not need a discovery tool call just to learn its default shell.
+The section names the executing Core's operating system and default profile in
+plain text, including the profile's display name, ID, implementation, shell and
+availability. Other profiles are listed separately. Shell details come from the
+selected default profile, which can differ from the Host's built-in terminal.
 Executable paths, command scripts and unrelated device identifiers are excluded.
 
 Package `usage_advice` explains workspace/output directories, relative paths and

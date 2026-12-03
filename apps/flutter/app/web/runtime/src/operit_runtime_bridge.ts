@@ -520,6 +520,7 @@ interface RuntimeGlobals {
   __OPERIT_MODEL_INSTALL_WORKER__?: boolean;
   __OPERIT_RUNTIME_WORKER__?: boolean;
   __operitRuntime?: RuntimeBridge;
+  __operitDecodedRuntime?: { invoke(operation: RuntimeWorkerCoreRequest["operation"], payload: unknown, onEvent?: (event: unknown) => void): Promise<unknown> };
   __operitRuntimeWorkerEnsureStorage?: () => Promise<void>;
   __operitRuntimeWorkerStorage?: RuntimeWorkerStorageBridge;
   __operitRuntimeWorkerArchiveStaging?: RuntimeWorkerArchiveStagingBridge;
@@ -578,7 +579,7 @@ interface RuntimeWorkerCoreRequest {
   type: "coreRequest";
   id: number;
   operation: "call" | "controlCall" | "emitRuntimeEvent" | "pushOpen" | "pushItem" | "pushClose" | "watchSnapshot" | "watchStream" | "closeWatchStream";
-  payload: Uint8Array | string;
+  payload: Uint8Array | string | { linkValue: unknown };
 }
 
 interface RuntimeWorkerCoreResult {
@@ -617,13 +618,13 @@ interface RuntimeWorkerHostPayload {
 }
 
 interface RuntimeWorkerPendingRequest {
-  resolve(response: Uint8Array): void;
+  resolve(response: { response: Uint8Array; decoded: unknown }): void;
   reject(error: Error): void;
 }
 
 interface RuntimeWorkerPendingCommand {
   operation: RuntimeWorkerCoreRequest["operation"];
-  payload: Uint8Array | string;
+  payload: Uint8Array | string | { linkValue: unknown };
 }
 
 interface RuntimeWorkerLeaderRequest {
@@ -631,14 +632,14 @@ interface RuntimeWorkerLeaderRequest {
   clientId: string;
   clientRequestId: number;
   operation: RuntimeWorkerCoreRequest["operation"];
-  payload: Uint8Array | string;
+  payload: Uint8Array | string | { linkValue: unknown };
 }
 
 interface RuntimeWorkerLeaderRequestRoute {
   clientId: string;
   clientRequestId: number;
   operation: RuntimeWorkerCoreRequest["operation"];
-  payload: Uint8Array | string;
+  payload: Uint8Array | string | { linkValue: unknown };
   disconnected: boolean;
 }
 
@@ -653,7 +654,8 @@ interface RuntimeWorkerLeaderMessage {
   clientId?: string;
   clientRequestId?: number;
   operation?: RuntimeWorkerCoreRequest["operation"];
-  payload?: Uint8Array | string | SharedArrayBuffer;
+  payload?: Uint8Array | string | SharedArrayBuffer | { linkValue: unknown };
+  decoded?: unknown;
   response?: Uint8Array;
   event?: Uint8Array;
   message?: unknown;
@@ -5356,7 +5358,7 @@ exec /bin/sh ${session.launch.command === null ? "-i" : "-c " + quote(session.la
     let nextRuntimeRequestId = 0;
     const pendingRequests = new Map<number, RuntimeWorkerPendingRequest>();
     const pendingCommands = new Map<number, RuntimeWorkerPendingCommand>();
-    const watchCallbacks = new Map<number, (event: Uint8Array) => void>();
+    const watchCallbacks = new Map<number, (event: Uint8Array, decoded: unknown) => void>();
     const watchSubscriptions = new Map<string, number>();
     const hostPayloads = new Map<number, Uint8Array>();
     const leaderRequests = new Map<number, RuntimeWorkerLeaderRequestRoute>();
@@ -5541,7 +5543,7 @@ exec /bin/sh ${session.launch.command === null ? "-i" : "-c " + quote(session.la
         return;
       }
       if (message.type === "coreResult" && route.operation === "watchStream") {
-        const subscriptionId = watchSubscriptionId(message.response);
+        const subscriptionId = watchSubscriptionId(message.decoded);
         if (route.disconnected) {
           if (subscriptionId !== null) {
             closeDisconnectedWatch(route.clientId, subscriptionId);
@@ -5627,7 +5629,7 @@ exec /bin/sh ${session.launch.command === null ? "-i" : "-c " + quote(session.la
         if (pending !== undefined) {
           pendingRequests.delete(message.id);
           pendingCommands.delete(message.id);
-          pending.resolve(Uint8Array.from(message.response));
+          pending.resolve({ response: message.response, decoded: message.decoded });
         }
         return;
       }
@@ -5642,7 +5644,7 @@ exec /bin/sh ${session.launch.command === null ? "-i" : "-c " + quote(session.la
         return;
       }
       if (message.type === "coreWatchEvent" && typeof message.id === "number" && message.event instanceof Uint8Array) {
-        watchCallbacks.get(message.id)?.(Uint8Array.from(message.event));
+        watchCallbacks.get(message.id)?.(message.event, message.decoded);
         return;
       }
       if (message.type === "hostCall") {
@@ -5657,9 +5659,9 @@ exec /bin/sh ${session.launch.command === null ? "-i" : "-c " + quote(session.la
     /** Sends one Core command through the origin-wide runtime owner and retains its request identity. */
     function request(
       operation: RuntimeWorkerCoreRequest["operation"],
-      payload: Uint8Array | string,
-      onWatchEvent?: (event: Uint8Array) => void,
-    ): Promise<{ id: number; response: Uint8Array }> {
+      payload: Uint8Array | string | { linkValue: unknown },
+      onWatchEvent?: (event: Uint8Array, decoded: unknown) => void,
+    ): Promise<{ id: number; response: Uint8Array; decoded: unknown }> {
       if (runtimeFailure !== null) {
         return Promise.reject(runtimeFailure);
       }
@@ -5667,7 +5669,7 @@ exec /bin/sh ${session.launch.command === null ? "-i" : "-c " + quote(session.la
         return Promise.reject(new Error("runtime page coordinator is closed"));
       }
       const id = ++nextRequestId;
-      const response = new Promise<Uint8Array>((resolve, reject) => {
+      const response = new Promise<{ response: Uint8Array; decoded: unknown }>((resolve, reject) => {
         pendingRequests.set(id, { resolve, reject });
       });
       pendingCommands.set(id, { operation, payload });
@@ -5675,7 +5677,7 @@ exec /bin/sh ${session.launch.command === null ? "-i" : "-c " + quote(session.la
         watchCallbacks.set(id, onWatchEvent);
       }
       forwardPendingRequest(id, { operation, payload });
-      return response.then(value => ({ id, response: value }));
+      return response.then(value => ({ id, ...value }));
     }
 
     /** Removes a callback after a watch stream has been explicitly closed. */
@@ -5856,19 +5858,31 @@ exec /bin/sh ${session.launch.command === null ? "-i" : "-c " + quote(session.la
         typeof request.clientId === "string" &&
         typeof request.clientRequestId === "number" &&
         typeof request.operation === "string" &&
-        (request.payload instanceof Uint8Array || typeof request.payload === "string");
+        (request.payload instanceof Uint8Array || typeof request.payload === "string" ||
+          (typeof request.payload === "object" && request.payload !== null && "linkValue" in request.payload));
     }
 
-    /** Decodes a successful Watch subscription response emitted by the Core protocol. */
-    function watchSubscriptionId(response: Uint8Array | undefined): string | null {
-      if (response === undefined) {
-        return null;
-      }
-      const decoded = MessagePack.decode(response);
-      return Array.isArray(decoded) && decoded.length === 2 && decoded[0] === 0 && typeof decoded[1] === "string"
-        ? decoded[1]
-        : null;
+    /** Reads the worker-decoded standard Link result without binary work on the page. */
+    function watchSubscriptionId(decoded: unknown): string | null {
+      return typeof decoded === "object" && decoded !== null && "Ok" in decoded && typeof decoded.Ok === "string"
+        ? decoded.Ok : null;
     }
+
+    runtimeGlobal.__operitDecodedRuntime = {
+      /** Keeps protocol encoding and decoding in the existing runtime worker. */
+      async invoke(operation, payload, onEvent): Promise<unknown> {
+        const argument = operation === "pushClose" || operation === "closeWatchStream"
+          ? payload as string : { linkValue: payload };
+        const result = await request(operation, argument,
+          onEvent === undefined ? undefined : (_bytes, decoded) => onEvent(decoded));
+        if (operation === "watchStream") {
+          const subscriptionId = watchSubscriptionId(result.decoded);
+          if (subscriptionId !== null) watchSubscriptions.set(subscriptionId, result.id);
+        }
+        if (operation === "closeWatchStream") forgetWatchSubscription(payload as string);
+        return result.decoded;
+      },
+    };
 
     runtimeGlobal.__operitRuntime = {
       /** Returns the browser Host's default logical storage roots. */
@@ -5922,7 +5936,7 @@ exec /bin/sh ${session.launch.command === null ? "-i" : "-c " + quote(session.la
         onEvent: (event: Uint8Array) => void,
       ): Promise<Uint8Array> {
         const result = await request("watchStream", requestBytes, onEvent);
-        const subscriptionId = watchSubscriptionId(result.response);
+        const subscriptionId = watchSubscriptionId(result.decoded);
         if (subscriptionId !== null) {
           watchSubscriptions.set(subscriptionId, result.id);
         }

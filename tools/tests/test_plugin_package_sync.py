@@ -23,6 +23,38 @@ SPEC.loader.exec_module(SYNC)
 
 
 class PluginPackageSyncTests(unittest.TestCase):
+    # Keep orchestration tests isolated from the developer's real Cargo caches.
+    def setUp(self):
+        patcher = patch.object(SYNC, "maintain_build_cache")
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+    # Separate lockfiles must not overwrite unhashed cdylib dependencies in the product cache.
+    def test_host_codegen_isolates_core_target_and_normalizes_flags(self):
+        home = Path.home()
+        with patch.dict(os.environ, {"CARGO_BUILD_TARGET": "aarch64-linux-android",
+                                     "RUSTFLAGS": "-C link-arg=android-only",
+                                     "CARGO_ENCODED_RUSTFLAGS": "android-only"}, clear=True), \
+                patch.object(SYNC, "_apply_rustup_proxy_environment"), \
+                patch.object(SYNC.Path, "home", return_value=home):
+            environment = SYNC._host_cargo_environment()
+        self.assertEqual(Path(environment["CARGO_TARGET_DIR"]),
+                         REPO_ROOT / "core/target")
+        self.assertNotIn("CARGO_BUILD_TARGET", environment)
+        self.assertNotIn("RUSTFLAGS", environment)
+        self.assertNotIn("android-only", environment["CARGO_ENCODED_RUSTFLAGS"])
+        self.assertEqual(environment["CARGO_PROFILE_DEV_DEBUG"], "1")
+        self.assertEqual(environment["CARGO_PROFILE_TEST_DEBUG"], "1")
+
+    # Preserve a caller's explicit output directory for host generators and validation.
+    def test_host_codegen_preserves_explicit_target_directory(self):
+        home = Path.home()
+        with patch.dict(os.environ, {"CARGO_TARGET_DIR": "custom-host-target"}, clear=True), \
+                patch.object(SYNC, "_apply_rustup_proxy_environment"), \
+                patch.object(SYNC.Path, "home", return_value=home):
+            environment = SYNC._host_cargo_environment()
+        self.assertEqual(environment["CARGO_TARGET_DIR"], "custom-host-target")
+
     # Proves independent package builds overlap while each install finishes before its pack command.
     def test_script_prebuilds_overlap_and_keep_install_before_pack(self):
         with tempfile.TemporaryDirectory() as temporary:
@@ -45,6 +77,9 @@ class PluginPackageSyncTests(unittest.TestCase):
                     barrier.wait()
                 else:
                     self.assertEqual(commands[cwd.name], ["install", "run"])
+                    (cwd / "dist").mkdir()
+                    (cwd / "node_modules").mkdir()
+                    (cwd / "dist" / f"{cwd.name}.toolpkg").write_bytes(b"package")
 
             with patch.object(SYNC.shutil, "which", return_value="corepack"), \
                     patch.object(SYNC, "_run_checked_command", side_effect=run):
@@ -94,6 +129,7 @@ class PluginPackageSyncTests(unittest.TestCase):
     def test_archive_creation_is_parallel_and_bounded(self):
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
+            subprocess.run(["git", "init", "-q", str(root)], check=True)
             source, output = root / "source", root / "output"
             for name in ("first", "second", "third", "fourth"):
                 child = source / name
@@ -162,9 +198,25 @@ class PluginPackageSyncTests(unittest.TestCase):
                              {"desktop_pet.toolpkg", "helper.js", ".gitkeep"})
             for name in ("desktop_pet.toolpkg", "helper.js"):
                 self.assertEqual((source / name).read_bytes(), (output / name).read_bytes())
+            original_mtime = (output / "helper.js").stat().st_mtime_ns
+            os.utime(source / "helper.js", ns=(1900000000000000000, 1900000000000000000))
+            SYNC._stage_flutter_assets(source, output, dry_run=False)
+            self.assertEqual((output / "helper.js").stat().st_mtime_ns, original_mtime)
             (source / "desktop_pet.toolpkg").write_bytes(b"updated contents")
             SYNC._stage_flutter_assets(source, output, dry_run=False)
             self.assertEqual((output / "desktop_pet.toolpkg").read_bytes(), b"updated contents")
+
+    # Equal size and timestamps must never conceal changed package bytes.
+    def test_copy_compares_contents_even_with_identical_metadata(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            source, destination = Path(temporary) / "source", Path(temporary) / "output"
+            source.write_bytes(b"first")
+            SYNC._copy_if_changed(source, destination)
+            original = source.stat()
+            source.write_bytes(b"other")
+            os.utime(source, ns=(original.st_atime_ns, original.st_mtime_ns))
+            SYNC._copy_if_changed(source, destination)
+            self.assertEqual(destination.read_bytes(), b"other")
 
     # A clean build must prepare resources explicitly instead of publishing an empty bundle.
     def test_flutter_resource_staging_rejects_missing_input(self):
@@ -291,6 +343,79 @@ class PluginPackageSyncTests(unittest.TestCase):
                 with self.assertRaisesRegex(RuntimeError, "produced no ToolPkg JavaScript"):
                     SYNC._prebuild_plans(root, source, SYNC._collect_sync_plan(source), dry_run=False)
             self.assertFalse((source / ".sync_state.json").exists())
+
+    # Reuse complete script builds and rebuild changed sources, locks or damaged archives.
+    def test_script_cache_invalidates_inputs_outputs_and_removed_dependencies(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            source = root / "plugins/packages/buildin"
+            child = source / "workflow"
+            child.mkdir(parents=True)
+            (child / "manifest.json").write_text('{}')
+            (child / "package.json").write_text(json.dumps({
+                "scripts": {"pack:toolpkg": "node build.mjs"}, "dependencies": {},
+            }))
+            (child / "pnpm-lock.yaml").write_text('lockfileVersion: 9')
+            (child / "src.ts").write_text('export const value = 1')
+
+            # Emulate both the dependency install and the complete package outputs.
+            def build(command, cwd, **kwargs):
+                if command[2] == "install":
+                    (cwd / "node_modules").mkdir(exist_ok=True)
+                else:
+                    (cwd / "dist").mkdir(exist_ok=True)
+                    (cwd / "dist/main.js").write_bytes(b"code")
+                    (cwd / "dist/workflow.toolpkg").write_bytes(b"archive")
+
+            with patch.object(SYNC, "_run_checked_command", side_effect=build) as run:
+                plans = SYNC._collect_sync_plan(source)
+                SYNC._prebuild_plans(root, source, plans, dry_run=False)
+                self.assertEqual(run.call_count, 2)
+                SYNC._prebuild_plans(root, source, plans, dry_run=False)
+                self.assertEqual(run.call_count, 2)
+                for file in (child / "src.ts", child / "pnpm-lock.yaml",
+                             child / "dist/main.js", child / "dist/workflow.toolpkg"):
+                    file.write_bytes(b"changed")
+                    SYNC._prebuild_plans(root, source, plans, dry_run=False)
+                    before = run.call_count
+                    SYNC._prebuild_plans(root, source, plans, dry_run=False)
+                    self.assertEqual(run.call_count, before)
+                self.assertEqual(run.call_count, 10)
+                (child / "node_modules").rmdir()
+                SYNC._prebuild_plans(root, source, plans, dry_run=False)
+                self.assertEqual(run.call_count, 12)
+
+    # Package caching must preserve mtimes, detect corruption and rebuild deleted outputs.
+    def test_archive_cache_preserves_mtime_and_repairs_corruption(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            subprocess.run(["git", "init", "-q", str(root)], check=True)
+            (root / ".gitignore").write_text('output/\n**/.sync_state.json\n')
+            source, output = root / "source", root / "output"
+            child = source / "demo"
+            child.mkdir(parents=True)
+            (child / "manifest.json").write_text('{}')
+            entry = child / "main.js"
+            entry.write_bytes(b"script")
+            with patch.object(SYNC, "_repo_root", return_value=root), \
+                    patch.object(SYNC, "_pack_toolpkg_folder", wraps=SYNC._pack_toolpkg_folder) as pack:
+                SYNC._sync(source, output, dry_run=False)
+                archive = output / "demo.toolpkg"
+                mtime = archive.stat().st_mtime_ns
+                SYNC._sync(source, output, dry_run=False)
+                self.assertEqual(pack.call_count, 1)
+                self.assertEqual(archive.stat().st_mtime_ns, mtime)
+                archive.write_bytes(b"corrupt")
+                SYNC._sync(source, output, dry_run=False)
+                self.assertEqual(pack.call_count, 2)
+                entry.write_bytes(b"new script")
+                SYNC._sync(source, output, dry_run=False)
+                self.assertEqual(pack.call_count, 3)
+                with zipfile.ZipFile(archive) as package:
+                    self.assertEqual(package.read("main.js"), b"new script")
+                archive.unlink()
+                SYNC._sync(source, output, dry_run=False)
+                self.assertEqual(pack.call_count, 4)
 
     # Requires ignored compiler outputs in archives without bundling old packages.
     def test_repacking_includes_ignored_dist_outputs_without_nested_archives(self):
