@@ -120,7 +120,10 @@ void main() {
       controller.setActive(true);
       await tester.pump();
       expect((bridge.watches.single.args as Map)['fps'], 120);
+      expect((bridge.watches.single.args as Map)['maxWidth'], 2560);
+      expect((bridge.watches.single.args as Map)['bitrateKbps'], 12000);
       expect((bridge.feedbackSinks.single.items.last as Map)['fps'], 120);
+      expect((bridge.feedbackSinks.single.items.last as Map)['bitrateKbps'], 12000);
       controller.maxFps = 15;
       controller.applyVideoSettings(previousWidth: controller.maxWidth);
       await tester.pump();

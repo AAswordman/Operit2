@@ -1,5 +1,6 @@
 import AppKit
 import ApplicationServices
+import Carbon
 
 /// Exercises production Quartz event construction without posting events to the user's desktop.
 @main @MainActor
@@ -16,6 +17,38 @@ struct MacOSSurfaceInputTests {
     }
 
     static func main() async throws {
+        // Consent must launch the target first, and -600 is retried as a launch race.
+        var authorizationSteps: [String] = []
+        var authorizationStatuses: [OSStatus] = [OSStatus(procNotFound), noErr]
+        try await MacOSControlPermissions.authorizeSystemEvents(
+            launch: { authorizationSteps.append("launch") },
+            determine: { authorizationSteps.append("determine"); return authorizationStatuses.removeFirst() },
+            openSettings: { preconditionFailure("Granted consent must not open Settings") }
+        )
+        precondition(authorizationSteps == ["launch", "determine", "launch", "determine"])
+        for status in [OSStatus(errAEEventNotPermitted), OSStatus(errAEEventWouldRequireUserConsent)] {
+            var settingsOpened = 0
+            try await MacOSControlPermissions.authorizeSystemEvents(
+                launch: {}, determine: { status }, openSettings: { settingsOpened += 1 }
+            )
+            precondition(settingsOpened == 1)
+        }
+        var launchAttempts = 0, queryAttempts = 0
+        await expectFailure("System Events could not start") {
+            try await MacOSControlPermissions.authorizeSystemEvents(
+                launch: { launchAttempts += 1 },
+                determine: { queryAttempts += 1; return OSStatus(procNotFound) },
+                openSettings: { preconditionFailure("Launch failure is not denied consent") }
+            )
+        }
+        precondition(launchAttempts == 3 && queryAttempts == 3)
+        await expectFailure("launch unavailable") {
+            try await MacOSControlPermissions.authorizeSystemEvents(
+                launch: { throw NSError(domain: "test", code: 1, userInfo: [NSLocalizedDescriptionKey: "launch unavailable"]) },
+                determine: { preconditionFailure("Do not request consent after a launch failure") },
+                openSettings: { preconditionFailure("Do not open Settings after a launch failure") }
+            )
+        }
         var permission = false, connected = true
         var events: [CGEvent] = []
         let input = DeviceSurfaceInput(permitted: { permission }, post: { events.append($0) }, displayFrame: { identity in

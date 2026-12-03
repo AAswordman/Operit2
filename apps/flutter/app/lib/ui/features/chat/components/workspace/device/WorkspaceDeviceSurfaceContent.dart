@@ -755,8 +755,8 @@ class _DeviceSurfaceViewerState extends State<_DeviceSurfaceViewer>
                 Slider(
                   value: controller.maxWidth.toDouble(),
                   min: 640,
-                  max: 2560,
-                  divisions: 12,
+                  max: 3840,
+                  divisions: 20,
                   onChanged: (v) =>
                       update(() => controller.maxWidth = v.round()),
                 ),

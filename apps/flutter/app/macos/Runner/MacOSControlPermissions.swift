@@ -4,6 +4,7 @@ import Carbon
 
 /// Keeps privacy queries passive; only an explicit Settings action requests consent.
 enum MacOSControlPermissions {
+  @MainActor private static var automationRequest: Task<Void, Error>?
   static var sandboxed: Bool {
     Bundle.main.object(forInfoDictionaryKey: "OperitDistributionType") as? String == "sandbox"
   }
@@ -31,7 +32,7 @@ enum MacOSControlPermissions {
     return AEDeterminePermissionToAutomateTarget(&target, AEEventClass(typeWildCard), AEEventID(typeWildCard), ask)
   }
 
-  static func request(_ requirement: String) throws {
+  @MainActor static func request(_ requirement: String) async throws {
     switch requirement {
     case "macos.screenRecording":
       if !CGPreflightScreenCaptureAccess() && !CGRequestScreenCaptureAccess() {
@@ -45,16 +46,70 @@ enum MacOSControlPermissions {
       }
     case "macos.automation":
       try requireDesktopDistribution()
-      let status = systemEventsAuthorization(ask: true)
-      if status == errAEEventNotPermitted || status == errAEEventWouldRequireUserConsent {
-        try openPrivacy("Privacy_Automation")
-      } else if status != noErr {
-        throw NSError(domain: NSOSStatusErrorDomain, code: Int(status), userInfo: [
-          NSLocalizedDescriptionKey: "Unable to authorize System Events automation (\(status))."
-        ])
+      // Coalesce requests across pages while macOS displays its consent dialog.
+      if let pending = automationRequest { try await pending.value; return }
+      let pending = Task { @MainActor in
+        try await authorizeSystemEvents(
+          launch: launchSystemEvents,
+          determine: { await Task.detached { systemEventsAuthorization(ask: true) }.value },
+          openSettings: { try openPrivacy("Privacy_Automation") }
+        )
       }
+      automationRequest = pending
+      defer { automationRequest = nil }
+      try await pending.value
     default:
       throw NSError(domain: "MacOSControlPermissions", code: 1, userInfo: [NSLocalizedDescriptionKey: "Unknown macOS control permission"])
+    }
+  }
+
+  /// Apple returns procNotFound when the target is stopped; it does not launch it.
+  /// Keep this explicit consent flow separate from the passive snapshot query.
+  @MainActor static func authorizeSystemEvents(
+    launch: () async throws -> Void,
+    determine: () async -> OSStatus,
+    openSettings: () throws -> Void
+  ) async throws {
+    for attempt in 0..<3 {
+      try await launch()
+      let status = await determine()
+      if status == noErr { return }
+      if status == errAEEventNotPermitted || status == errAEEventWouldRequireUserConsent {
+        try openSettings(); return
+      }
+      if status == procNotFound && attempt < 2 {
+        // The launched service can still be registering its Apple Event endpoint.
+        try await Task.sleep(nanoseconds: 150_000_000)
+        continue
+      }
+      let message = status == procNotFound
+        ? "System Events could not start. Please retry application automation authorization."
+        : "macOS could not request application automation authorization (\(status))."
+      throw NSError(domain: NSOSStatusErrorDomain, code: Int(status), userInfo: [NSLocalizedDescriptionKey: message])
+    }
+  }
+
+  /// Starts the installed system service without activating it or prompting for consent.
+  @MainActor static func launchSystemEvents() async throws {
+    guard let url = NSWorkspace.shared.urlForApplication(withBundleIdentifier: "com.apple.systemevents") else {
+      throw NSError(domain: "MacOSControlPermissions", code: 4, userInfo: [
+        NSLocalizedDescriptionKey: "macOS System Events is unavailable on this Mac."
+      ])
+    }
+    let configuration = NSWorkspace.OpenConfiguration()
+    configuration.activates = false
+    configuration.addsToRecentItems = false
+    configuration.hides = true
+    try await withCheckedThrowingContinuation { (completion: CheckedContinuation<Void, Error>) in
+      NSWorkspace.shared.openApplication(at: url, configuration: configuration) { application, error in
+        if let error = error { completion.resume(throwing: error) }
+        else if application != nil { completion.resume(returning: ()) }
+        else {
+          completion.resume(throwing: NSError(domain: "MacOSControlPermissions", code: 4, userInfo: [
+            NSLocalizedDescriptionKey: "macOS could not start System Events."
+          ]))
+        }
+      }
     }
   }
 

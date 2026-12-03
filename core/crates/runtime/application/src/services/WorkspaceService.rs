@@ -139,6 +139,13 @@ impl WorkspaceService {
         self.workspaceSyncStore().downloadSummary(&self.chatSyncRoots(&chatId)?)
     }
 
+    /// Opens this chat's local file sync, automatically activating small downloads.
+    /// The returned summary requests confirmation only when activation is still needed.
+    #[allow(non_snake_case)]
+    pub fn prepareChatFileDownload(&self, chatId: String) -> Result<operit_store::WorkspaceFileSyncStore::WorkspaceDownloadSummary, String> {
+        self.workspaceSyncStore().prepareDownload(&self.chatSyncRoots(&chatId)?)
+    }
+
     /// Consent is local to this device and shared by chats using the same roots.
     #[allow(non_snake_case)]
     pub fn enableChatFileSync(&self, chatId: String) -> Result<(), String> {

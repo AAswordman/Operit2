@@ -9,6 +9,40 @@ import Metal
 
 private let surfaceMaxFPS = 120
 
+/// Negotiates physical pixels independently of the logical coordinates used by input.
+private func surfaceVideoPixelSize(_ points: CGSize, scale: CGFloat, maxWidth: Int) -> CGSize {
+    let nativeWidth = max(2, Int((points.width * scale).rounded()))
+    let width = max(2, min(maxWidth, nativeWidth) & ~1)
+    let height = max(2, Int(points.height * CGFloat(width) / points.width) & ~1)
+    return CGSize(width: width, height: height)
+}
+
+/// Skips composition only when the captured NV12 surface already matches the encoder.
+private func surfaceCanEncodeDirectly(_ buffer: CVPixelBuffer, crop: CGRect, width: Int, height: Int) -> Bool {
+    CVPixelBufferGetPixelFormatType(buffer) == kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange &&
+        CVPixelBufferGetWidth(buffer) == width && CVPixelBufferGetHeight(buffer) == height &&
+        // Even NV12 dimensions can leave subpixel padding on both sides. Keeping
+        // that border avoids a full render/resample just to remove <1 pixel.
+        abs(crop.minX) < 1 && abs(crop.minY) < 1 &&
+        abs(crop.maxX - CGFloat(width)) < 1 && abs(crop.maxY - CGFloat(height)) < 1
+}
+
+/// Copies each NAL once from borrowed VideoToolbox memory into the outgoing access unit.
+private func surfaceAppendAnnexB(_ bytes: UnsafeRawBufferPointer, lengthSize: Int, to data: inout Data) -> Bool {
+    guard [1, 2, 4].contains(lengthSize) else { return false }
+    var offset = 0
+    while offset < bytes.count {
+        guard bytes.count - offset >= lengthSize else { return false }
+        var length = 0
+        for _ in 0..<lengthSize { length = length << 8 | Int(bytes[offset]); offset += 1 }
+        guard length > 0, length <= bytes.count - offset else { return false }
+        data.append(contentsOf: [0, 0, 0, 1])
+        data.append(bytes.baseAddress!.advanced(by: offset).assumingMemoryBound(to: UInt8.self), count: length)
+        offset += length
+    }
+    return offset > 0
+}
+
 /// Keeps the H.264 level 5.2 macroblock budget valid at every output resolution.
 private func surfaceVideoFrameRate(_ requested: Int, width: Int, height: Int) -> Int {
     let blocks = max(1, ((Int64(width) + 15) / 16) * ((Int64(height) + 15) / 16))
@@ -339,10 +373,18 @@ final class WindowPreview: NSObject, SCStreamDelegate, NSWindowDelegate {
 }
 
 /// Retains only the latest complete ScreenCaptureKit buffer, never a growing frame queue.
+private struct DeviceCapturedFrame {
+    // ScreenCaptureKit owns the IOSurface through the sample, including while VT reads it.
+    let sample: CMSampleBuffer
+    let buffer: CVPixelBuffer
+    let crop: CGRect
+    let revision: UInt64
+}
+
 @available(macOS 12.3, *)
 private final class DeviceFrameOutput: NSObject, SCStreamOutput, SCStreamDelegate {
     private let lock = NSLock()
-    private var frame: (CVPixelBuffer, CGRect)?
+    private var frame: DeviceCapturedFrame?
     private var failure: String?
     private var revision: UInt64 = 0
 
@@ -353,7 +395,9 @@ private final class DeviceFrameOutput: NSObject, SCStreamOutput, SCStreamDelegat
               let status = attachments.first?[.status] as? Int, status == SCFrameStatus.complete.rawValue,
               let buffer = CMSampleBufferGetImageBuffer(sampleBuffer), let metadata = attachments.first,
               let crop = surfaceFrameCrop(buffer, metadata: metadata) else { return }
-        lock.lock(); frame = (buffer, crop); revision &+= 1; lock.unlock()
+        lock.lock(); revision &+= 1
+        frame = DeviceCapturedFrame(sample: sampleBuffer, buffer: buffer, crop: crop, revision: revision)
+        lock.unlock()
     }
 
     /// Preserves permission revocation or native capture failure for the next viewer request.
@@ -363,6 +407,11 @@ private final class DeviceFrameOutput: NSObject, SCStreamOutput, SCStreamDelegat
 
     /// Returns the newest immutable native buffer or its actual capture error.
     func latest() throws -> (CVPixelBuffer, CGRect)? {
+        try latestVideo().map { ($0.buffer, $0.crop) }
+    }
+
+    /// Reads the sample, geometry and revision atomically to avoid encoding one frame twice.
+    func latestVideo() throws -> DeviceCapturedFrame? {
         lock.lock(); defer { lock.unlock() }
         if let failure = failure { throw NSError(domain: "DeviceSurface", code: 1, userInfo: [NSLocalizedDescriptionKey: failure]) }
         return frame
@@ -428,7 +477,7 @@ private struct DeviceVideoBatch {
     }
 }
 
-/// Converts retained ScreenCaptureKit IOSurfaces on Metal and encodes hardware-only AVC.
+/// Encodes retained NV12 capture surfaces directly, with Metal composition as a fallback.
 @available(macOS 12.3, *)
 private final class DeviceHardwareVideo {
     let id = UUID().uuidString
@@ -449,9 +498,11 @@ private final class DeviceHardwareVideo {
     private let start = ProcessInfo.processInfo.systemUptime
     private let width: Int, height: Int
     private var fps: Int, bitrate: Int
+    private var directFrames = 0, composedFrames = 0
+    private var lowLatency = false
 
     /// Requires both Metal rendering and a hardware VideoToolbox encoder before starting capture delivery.
-    init(sources: [(DeviceFrameOutput, CGRect)], frame: CGRect, config: [String: Any]) throws {
+    init(sources: [(DeviceFrameOutput, CGRect)], frame: CGRect, config: [String: Any], pixelSize: CGSize? = nil) throws {
         guard let metal = MTLCreateSystemDefaultDevice(), let maxWidth = config["maxWidth"] as? Int,
               (320...3840).contains(maxWidth), frame.width > 0, frame.height > 0,
               let rate = config["fps"] as? Int, let budget = config["bitrateKbps"] as? Int else {
@@ -459,22 +510,42 @@ private final class DeviceHardwareVideo {
         }
         try validateSurfaceVideoBudget(fps: rate, bitrate: budget)
         self.sources = sources; self.frame = frame; self.context = CIContext(mtlDevice: metal)
-        width = min(maxWidth, Int(frame.width)) & ~1
-        height = max(2, Int(frame.height * CGFloat(width) / frame.width) & ~1)
+        let pixels = pixelSize ?? surfaceVideoPixelSize(frame.size, scale: 1, maxWidth: maxWidth)
+        width = Int(pixels.width); height = Int(pixels.height)
         fps = surfaceVideoFrameRate(rate, width: width, height: height); bitrate = budget
-        let status = VTCompressionSessionCreate(allocator: nil, width: Int32(width), height: Int32(height), codecType: kCMVideoCodecType_H264,
-            encoderSpecification: [kVTVideoEncoderSpecification_RequireHardwareAcceleratedVideoEncoder: true] as CFDictionary,
+        func createSession(lowLatency: Bool) -> OSStatus {
+            var specification: [CFString: Any] = [kVTVideoEncoderSpecification_RequireHardwareAcceleratedVideoEncoder: true]
+            if lowLatency { specification[kVTVideoEncoderSpecification_EnableLowLatencyRateControl] = true }
+            return VTCompressionSessionCreate(allocator: nil, width: Int32(width), height: Int32(height), codecType: kCMVideoCodecType_H264,
+            encoderSpecification: specification as CFDictionary,
             imageBufferAttributes: [kCVPixelBufferPixelFormatTypeKey: kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange,
                 kCVPixelBufferWidthKey: width, kCVPixelBufferHeightKey: height,
                 kCVPixelBufferIOSurfacePropertiesKey: [:], kCVPixelBufferMetalCompatibilityKey: true] as CFDictionary,
-            compressedDataAllocator: nil, outputCallback: { owner, _, status, _, sample in
+            compressedDataAllocator: nil, outputCallback: { owner, source, status, _, sample in
+                if let source = source { Unmanaged<CMSampleBuffer>.fromOpaque(source).release() }
                 guard let owner = owner else { return }
                 Unmanaged<DeviceHardwareVideo>.fromOpaque(owner).takeUnretainedValue().encoded(status, sample: sample)
             }, refcon: Unmanaged.passUnretained(self).toOpaque(), compressionSessionOut: &session)
+        }
+        var status: OSStatus
+        #if arch(arm64)
+        status = createSession(lowLatency: true)
+        lowLatency = status == noErr
+        if !lowLatency { status = createSession(lowLatency: false) }
+        #else
+        status = createSession(lowLatency: false)
+        #endif
         try check(status)
         do {
             try property(kVTCompressionPropertyKey_RealTime, kCFBooleanTrue)
             try property(kVTCompressionPropertyKey_AllowFrameReordering, kCFBooleanFalse)
+            // Capture, fallback composition and the AVC VUI must agree; a display
+            // P3 surface tagged as unspecified YUV shifts colors after decoding.
+            try property(kVTCompressionPropertyKey_ColorPrimaries, kCVImageBufferColorPrimaries_ITU_R_709_2)
+            try property(kVTCompressionPropertyKey_TransferFunction, kCVImageBufferTransferFunction_ITU_R_709_2)
+            try property(kVTCompressionPropertyKey_YCbCrMatrix, kCVImageBufferYCbCrMatrix_ITU_R_709_2)
+            // Long-term references in Apple's low-latency mode are incompatible with some receivers.
+            if lowLatency { try property(kVTCompressionPropertyKey_EnableLTR, kCFBooleanFalse) }
             try property(kVTCompressionPropertyKey_ProfileLevel, kVTProfileLevel_H264_High_AutoLevel)
             try property(kVTCompressionPropertyKey_MaxKeyFrameInterval, NSNumber(value: fps * 2))
             try property(kVTCompressionPropertyKey_ExpectedFrameRate, NSNumber(value: fps))
@@ -498,7 +569,7 @@ private final class DeviceHardwareVideo {
         try check(VTSessionSetProperty(session!, key: name, value: value))
     }
 
-    /// Renders one primary display or exact window into an encoder-owned GPU pixel buffer.
+    /// Submits one primary display/window directly when its capture surface matches the encoder.
     private func encode() {
         lock.lock()
         if stopped || failure != nil || paused || pending + packets.count >= 3 { lock.unlock(); return }
@@ -507,30 +578,45 @@ private final class DeviceHardwareVideo {
         if revision == lastVersion && !forceKey { lock.unlock(); return }
         let key = forceKey; forceKey = false; lock.unlock()
         do {
-            let buffers = try sources.compactMap { try $0.0.latest() }
+            let buffers = try sources.compactMap { try $0.0.latestVideo() }
             guard buffers.count == sources.count else { return }
-            var pixel: CVPixelBuffer?
-            try check(CVPixelBufferPoolCreatePixelBuffer(nil, pool!, &pixel))
-            guard let pixel = pixel else { return }
-            let scale = CGFloat(width) / frame.width
-            let output = CGRect(x: 0, y: 0, width: CGFloat(width), height: CGFloat(height))
-            var composed = CIImage(color: .black).cropped(to: output)
-            for (index, source) in sources.enumerated() {
-                let image = CIImage(cvPixelBuffer: buffers[index].0).cropped(to: buffers[index].1)
-                let target = source.1
-                let transform = CGAffineTransform(translationX: -image.extent.minX, y: -image.extent.minY)
-                    .concatenating(CGAffineTransform(scaleX: target.width * scale / image.extent.width, y: target.height * scale / image.extent.height))
-                    .concatenating(CGAffineTransform(translationX: (target.minX - frame.minX) * scale, y: (frame.maxY - target.maxY) * scale))
-                composed = image.transformed(by: transform).composited(over: composed)
+            let pixel: CVPixelBuffer
+            let retainedSample: UnsafeMutableRawPointer?
+            if buffers.count == 1, surfaceCanEncodeDirectly(buffers[0].buffer, crop: buffers[0].crop, width: width, height: height) {
+                pixel = buffers[0].buffer
+                retainedSample = Unmanaged.passRetained(buffers[0].sample).toOpaque()
+                directFrames += 1
+            } else {
+                var allocated: CVPixelBuffer?
+                try check(CVPixelBufferPoolCreatePixelBuffer(nil, pool!, &allocated))
+                guard let allocated = allocated else { return }
+                pixel = allocated; retainedSample = nil; composedFrames += 1
+                CVBufferSetAttachment(pixel, kCVImageBufferColorPrimariesKey, kCVImageBufferColorPrimaries_ITU_R_709_2, .shouldPropagate)
+                CVBufferSetAttachment(pixel, kCVImageBufferTransferFunctionKey, kCVImageBufferTransferFunction_ITU_R_709_2, .shouldPropagate)
+                CVBufferSetAttachment(pixel, kCVImageBufferYCbCrMatrixKey, kCVImageBufferYCbCrMatrix_ITU_R_709_2, .shouldPropagate)
+                let scale = CGFloat(width) / frame.width
+                let output = CGRect(x: 0, y: 0, width: CGFloat(width), height: CGFloat(height))
+                var composed = CIImage(color: .black).cropped(to: output)
+                for (index, source) in sources.enumerated() {
+                    let image = CIImage(cvPixelBuffer: buffers[index].buffer).cropped(to: buffers[index].crop)
+                    let target = source.1
+                    let transform = CGAffineTransform(translationX: -image.extent.minX, y: -image.extent.minY)
+                        .concatenating(CGAffineTransform(scaleX: target.width * scale / image.extent.width, y: target.height * scale / image.extent.height))
+                        .concatenating(CGAffineTransform(translationX: (target.minX - frame.minX) * scale, y: (frame.maxY - target.maxY) * scale))
+                    composed = image.transformed(by: transform).composited(over: composed)
+                }
+                context.render(composed, to: pixel, bounds: output, colorSpace: CGColorSpace(name: CGColorSpace.itur_709)!)
             }
-            context.render(composed, to: pixel, bounds: output, colorSpace: CGColorSpaceCreateDeviceRGB())
             let pts = CMTime(seconds: ProcessInfo.processInfo.systemUptime - start, preferredTimescale: 1_000_000)
             lock.lock(); pending += 1; lock.unlock()
             let status = VTCompressionSessionEncodeFrame(session!, imageBuffer: pixel, presentationTimeStamp: pts,
                 duration: CMTime(value: 1, timescale: Int32(fps)), frameProperties: key ? [kVTEncodeFrameOptionKey_ForceKeyFrame: true] as CFDictionary : nil,
-                sourceFrameRefcon: nil, infoFlagsOut: nil)
-            if status != noErr { lock.lock(); pending -= 1; lock.unlock(); try check(status) }
-            lastVersion = revision
+                sourceFrameRefcon: retainedSample, infoFlagsOut: nil)
+            if status != noErr {
+                if let retainedSample = retainedSample { Unmanaged<CMSampleBuffer>.fromOpaque(retainedSample).release() }
+                lock.lock(); pending -= 1; lock.unlock(); try check(status)
+            }
+            lastVersion = buffers.reduce(UInt64(0)) { $0 &+ $1.revision }
         } catch { lock.lock(); failure = error.localizedDescription; lock.broadcast(); lock.unlock() }
     }
 
@@ -544,9 +630,8 @@ private final class DeviceHardwareVideo {
         let attachments = CMSampleBufferGetSampleAttachmentsArray(sample, createIfNecessary: false) as? [[CFString: Any]]
         let key = attachments?.first?[kCMSampleAttachmentKey_NotSync] as? Bool != true
         let compressedSize = CMBlockBufferGetDataLength(block)
-        var data = Data(), avcc = Data(count: compressedSize)
-        let copied = avcc.withUnsafeMutableBytes { CMBlockBufferCopyDataBytes(block, atOffset: 0, dataLength: compressedSize, destination: $0.baseAddress!) }
-        if copied != noErr { failure = "Could not copy compressed AVC packet"; return }
+        var data = Data()
+        data.reserveCapacity(compressedSize + 256)
         var parameterCount = 0, nalLength: Int32 = 0
         if CMVideoFormatDescriptionGetH264ParameterSetAtIndex(format, parameterSetIndex: 0, parameterSetPointerOut: nil,
             parameterSetSizeOut: nil, parameterSetCountOut: &parameterCount, nalUnitHeaderLengthOut: &nalLength) != noErr {
@@ -561,13 +646,19 @@ private final class DeviceHardwareVideo {
                 data.append(contentsOf: [0, 0, 0, 1]); data.append(pointer!, count: size)
             }
         }
-        var offset = 0
-        while offset + Int(nalLength) <= avcc.count {
-            var length = 0
-            for _ in 0..<Int(nalLength) { length = length << 8 | Int(avcc[offset]); offset += 1 }
-            guard length > 0, offset + length <= avcc.count else { failure = "Invalid AVC access unit"; return }
-            data.append(contentsOf: [0, 0, 0, 1]); data.append(avcc.subdata(in: offset..<offset + length)); offset += length
+        var contiguous = 0, total = 0
+        var pointer: UnsafeMutablePointer<Int8>?
+        let borrowed = CMBlockBufferGetDataPointer(block, atOffset: 0, lengthAtOffsetOut: &contiguous, totalLengthOut: &total, dataPointerOut: &pointer)
+        let valid: Bool
+        if borrowed == noErr, let pointer = pointer, contiguous == compressedSize {
+            valid = surfaceAppendAnnexB(UnsafeRawBufferPointer(start: pointer, count: compressedSize), lengthSize: Int(nalLength), to: &data)
+        } else {
+            var avcc = Data(count: compressedSize)
+            let copied = avcc.withUnsafeMutableBytes { CMBlockBufferCopyDataBytes(block, atOffset: 0, dataLength: compressedSize, destination: $0.baseAddress!) }
+            guard copied == noErr else { failure = "Could not read compressed AVC packet"; return }
+            valid = avcc.withUnsafeBytes { surfaceAppendAnnexB($0, lengthSize: Int(nalLength), to: &data) }
         }
+        guard valid else { failure = "Invalid AVC access unit"; return }
         if packets.count >= 3 || bytes + data.count > 8 * 1024 * 1024 {
             packets.removeAll(); bytes = 0; epoch += 1; waitingForKey = true; forceKey = true
         }
@@ -579,13 +670,18 @@ private final class DeviceHardwareVideo {
 
     /// Describes the negotiated encoder and exact native input geometry.
     func description() -> [String: Any] {
-        ["sessionId": id, "codec": "h264", "encoder": "VideoToolbox hardware AVC", "cursorMode": "embedded", "width": width, "height": height,
+        ["sessionId": id, "codec": "h264", "encoder": "VideoToolbox hardware AVC\(lowLatency ? " low latency" : "")", "cursorMode": "embedded", "width": width, "height": height,
          "sourceWidth": Int(frame.width), "sourceHeight": Int(frame.height)]
     }
 
     /// Returns the output budget after resolution-dependent codec limits.
     func frameRate(for requested: Int) -> Int {
         surfaceVideoFrameRate(requested, width: width, height: height)
+    }
+
+    /// Measures the actual raw-frame path without assuming that hardware encode is zero-copy.
+    func framePaths() -> (direct: Int, composed: Int) {
+        queue.sync { (directFrames, composedFrames) }
     }
 
     /// Applies encoder feedback without waiting for encoded output.
@@ -644,12 +740,16 @@ private final class DeviceHardwareVideo {
     let stream: SCStream
     let output: DeviceFrameOutput
     let size: CGSize
+    let pixelSize: CGSize
+    let pixelFormat: OSType
     private let configuration: SCStreamConfiguration
     private(set) var fps: Int
 
     init(stream: SCStream, output: DeviceFrameOutput, size: CGSize, configuration: SCStreamConfiguration, fps: Int) {
         self.stream = stream; self.output = output; self.size = size
         self.configuration = configuration; self.fps = fps
+        pixelSize = CGSize(width: configuration.width, height: configuration.height)
+        pixelFormat = configuration.pixelFormat
     }
 
     func updateFrameRate(_ rate: Int) async throws {
@@ -686,15 +786,18 @@ private final class DeviceHardwareVideo {
         var targets: [(DeviceFrameOutput, CGRect)] = [], frame = CGRect.null
         let identity = parameters["target_window_id"] as? String
         if let identity = identity, !identity.hasPrefix("display:") {
-            let (output, size) = try await source(identity, display: nil, content: content, fps: rate)
+            let (output, size) = try await source(identity, display: nil, content: content, fps: rate, maxWidth: maxWidth)
             frame = CGRect(origin: .zero, size: size); targets.append((output, frame))
         } else {
             let display = try selectedDisplay(identity, content: content)
-            let (output, _) = try await source(nil, display: display, content: content, fps: rate)
+            let (output, _) = try await source(nil, display: display, content: content, fps: rate, maxWidth: maxWidth)
             frame = display.frame; targets.append((output, frame))
         }
         guard !targets.isEmpty else { throw NSError(domain: "DeviceVideo", code: 6, userInfo: [NSLocalizedDescriptionKey: "No authorized desktop display is available"]) }
-        let encoder = try DeviceHardwareVideo(sources: targets, frame: frame, config: config)
+        guard let selected = streams.values.first(where: { $0.output === targets[0].0 }) else {
+            throw NSError(domain: "DeviceVideo", code: 6, userInfo: [NSLocalizedDescriptionKey: "The selected capture stream is unavailable"])
+        }
+        let encoder = try DeviceHardwareVideo(sources: targets, frame: frame, config: config, pixelSize: selected.pixelSize)
         do {
             for source in streams.values { try await source.updateFrameRate(encoder.frameRate(for: rate)) }
         } catch { encoder.close(); throw error }
@@ -756,7 +859,7 @@ private final class DeviceHardwareVideo {
     }
 
     /// Starts one native stream per selected display/window and retains only its latest buffer.
-    private func source(_ identity: String?, display: SCDisplay?, content: SCShareableContent, fps: Int = 30) async throws -> (DeviceFrameOutput, CGSize) {
+    private func source(_ identity: String?, display: SCDisplay?, content: SCShareableContent, fps: Int = 30, maxWidth: Int? = nil) async throws -> (DeviceFrameOutput, CGSize) {
         let key = identity ?? "display-\(display!.displayID)"
         let filter: SCContentFilter, size: CGSize
         if let identity = identity {
@@ -767,19 +870,43 @@ private final class DeviceHardwareVideo {
             filter = SCContentFilter(display: display, excludingWindows: [])
             size = display.frame.size
         }
-        if let existing = streams[key], existing.size == size {
+        var pixelSize = size
+        if let maxWidth = maxWidth {
+            let scale: CGFloat
+            if #available(macOS 14.0, *) { scale = CGFloat(filter.pointPixelScale) }
+            else {
+                let bounds = identity == nil ? display!.frame : try resolve(identity!, content: content).frame
+                scale = NSScreen.screens.first(where: { screen in
+                    guard let id = screen.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? NSNumber else { return false }
+                    return CGDisplayBounds(id.uint32Value).intersects(bounds)
+                })?.backingScaleFactor ?? 1
+            }
+            pixelSize = surfaceVideoPixelSize(size, scale: max(1, scale), maxWidth: maxWidth)
+        }
+        let pixelFormat = maxWidth == nil ? kCVPixelFormatType_32BGRA : kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange
+        if let existing = streams[key], existing.size == size, existing.pixelSize == pixelSize,
+           existing.pixelFormat == pixelFormat {
             try await existing.updateFrameRate(fps)
             return (existing.output, size)
         }
         if let existing = streams.removeValue(forKey: key) { try await existing.stream.stopCapture() }
         let configuration = SCStreamConfiguration()
-        configuration.width = max(1, Int(size.width.rounded())); configuration.height = max(1, Int(size.height.rounded()))
-        configuration.pixelFormat = kCVPixelFormatType_32BGRA
+        configuration.width = max(1, Int(pixelSize.width.rounded())); configuration.height = max(1, Int(pixelSize.height.rounded()))
+        configuration.pixelFormat = pixelFormat
+        if maxWidth != nil {
+            configuration.colorSpaceName = CGColorSpace.itur_709
+            configuration.colorMatrix = kCVImageBufferYCbCrMatrix_ITU_R_709_2
+        }
+        configuration.scalesToFit = true
         configuration.minimumFrameInterval = surfaceCaptureInterval(fps)
         // Capture surfaces also cover the latest buffer, rendering and encoder references.
         // The encoded packet queue remains independently bounded to three frames.
         configuration.queueDepth = 5; configuration.showsCursor = true
-        if #available(macOS 14.0, *) { configuration.ignoreShadowsSingleWindow = true }
+        if #available(macOS 14.0, *) {
+            configuration.ignoreShadowsSingleWindow = true
+            configuration.captureResolution = .best
+            configuration.preservesAspectRatio = true
+        }
         let output = DeviceFrameOutput()
         let stream = SCStream(filter: filter, configuration: configuration, delegate: output)
         try stream.addStreamOutput(output, type: .screen, sampleHandlerQueue: queue)

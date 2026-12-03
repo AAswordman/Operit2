@@ -80,6 +80,94 @@ impl Drop for Node {
     }
 }
 
+/// Opening a chat activates only downloads below the threshold, through durable
+/// subscriptions and the normal deferred-blob/materialization path.
+#[test]
+fn opening_chat_downloads_respects_activation_threshold_and_persists_subscriptions() {
+    use operit_util::RuntimeStorageLayout::CHAT_FILE_SYNC_AUTO_ACTIVATION_BYTES;
+
+    let threshold = CHAT_FILE_SYNC_AUTO_ACTIVATION_BYTES as usize;
+    for size in [0, threshold - 1, threshold, threshold + 1] {
+        let source = Node::new();
+        let target = Node::new();
+        let roots = vec!["workspaces/project".to_string()];
+        let path = "workspaces/project/report.bin";
+        // Opening before metadata arrives must not pre-approve unknown files.
+        assert!(!target.workspace().prepareDownload(&roots).unwrap().requiresActivation);
+        assert!(target.workspace().subscribedRoots().unwrap().is_empty());
+        let content = vec![42; size];
+        source.write(path, &content);
+        source.write("runtime/data/chat_outputs/unopened/note.txt", b"unopened");
+        source.workspace().scan().unwrap();
+        for operation in source.ops() {
+            target.workspace().applyOperation(&operation, false).unwrap();
+        }
+        // Estimates remain read-only, including for tiny or empty downloads.
+        let summary = target.workspace().downloadSummary(&roots).unwrap();
+        assert!(summary.requiresActivation);
+        assert_eq!(summary.downloadBytes, size as u64);
+        assert!(target.workspace().subscribedRoots().unwrap().is_empty());
+        assert!(target.workspace().deferredBlobs().unwrap().is_empty());
+        let before = target.log().synchronizationSummary(Ok(Default::default())).unwrap();
+        let summary = target.workspace().prepareDownload(&roots).unwrap();
+        assert_eq!(summary.downloadBytes, size as u64);
+        assert_eq!(summary.requiresActivation, size >= threshold);
+        if size >= threshold {
+            assert!(target.workspace().subscribedRoots().unwrap().is_empty());
+            assert!(target.workspace().deferredBlobs().unwrap().is_empty());
+            assert_eq!(before, target.log().synchronizationSummary(Ok(Default::default())).unwrap());
+            assert!(!target.host.exists(path).unwrap());
+            // Larger downloads still proceed after explicit confirmation.
+            target.workspace().subscribe(&roots).unwrap();
+        }
+        assert_ne!(before, target.log().synchronizationSummary(Ok(Default::default())).unwrap());
+        let enabled: std::collections::BTreeSet<String> = serde_json::from_slice(
+            &target.host.readBytes("runtime/sync/workspace_subscriptions.json").unwrap()).unwrap();
+        assert_eq!(enabled, roots.iter().cloned().collect());
+        assert_eq!(target.workspace().subscribedRoots().unwrap(), enabled);
+        assert!(!target.workspace().prepareDownload(&roots).unwrap().requiresActivation);
+        let revision = target.workspace().materializedFilesRevisionFlow();
+        assert_eq!(revision.value(), 0);
+        let references = target.workspace().deferredBlobs().unwrap();
+        assert_eq!(references.len(), 1);
+        for reference in references {
+            let bytes = RuntimeFileSyncStore::new(source.host.clone(), SYNC).readBlob(&reference).unwrap();
+            RuntimeFileSyncStore::new(target.host.clone(), SYNC).writeBlob(&reference, &bytes).unwrap();
+        }
+        target.workspace().scan().unwrap();
+        assert_eq!(target.host.readBytes(path).unwrap(), content);
+        assert_eq!(target.workspace().pendingFileCount(&roots).unwrap(), 0);
+        assert_eq!(revision.value(), 1);
+        assert!(!target.host.exists("runtime/data/chat_outputs/unopened/note.txt").unwrap());
+    }
+}
+
+/// Activation uses the chat's combined missing bytes, deduplicated by blob hash,
+/// rather than applying the threshold to each individual file or directory.
+#[test]
+fn opening_chat_downloads_aggregates_roots_and_deduplicates_blobs() {
+    use operit_util::RuntimeStorageLayout::CHAT_FILE_SYNC_AUTO_ACTIVATION_BYTES;
+
+    let half = CHAT_FILE_SYNC_AUTO_ACTIVATION_BYTES as usize / 2;
+    for duplicate in [false, true] {
+        let source = Node::new();
+        let target = Node::new();
+        let roots = vec!["workspaces/project".to_string(), "runtime/data/chat_outputs/chat".to_string()];
+        source.write("workspaces/project/a.bin", &vec![1; half]);
+        source.write("runtime/data/chat_outputs/chat/b.bin", &vec![if duplicate { 1 } else { 2 }; half]);
+        source.workspace().scan().unwrap();
+        for operation in source.ops() {
+            target.workspace().applyOperation(&operation, false).unwrap();
+        }
+        let summary = target.workspace().prepareDownload(&roots).unwrap();
+        assert_eq!(summary.fileCount, 2);
+        assert_eq!(summary.downloadBytes, if duplicate { half as u64 } else { CHAT_FILE_SYNC_AUTO_ACTIVATION_BYTES });
+        assert_eq!(summary.requiresActivation, !duplicate);
+        assert_eq!(target.workspace().subscribedRoots().unwrap(),
+            if duplicate { roots.into_iter().collect() } else { Default::default() });
+    }
+}
+
 /// Extracted database trees are ordinary files through capture, delivery and later edits.
 #[test]
 fn copied_database_trees_sync_without_policy_or_repeated_inventory_changes() {

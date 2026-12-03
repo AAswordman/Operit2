@@ -3065,18 +3065,18 @@ class AppLocalizationsZh extends AppLocalizations {
     int deviceCount,
     int connectionCount,
   ) {
-    return '$deviceCount 台设备 · $connectionCount 条直连';
+    return '$deviceCount 台设备 · $connectionCount 条设备连接';
   }
 
   @override
   String get settingsRuntimeDisconnectConnection => '断开连接';
 
   @override
-  String get settingsRuntimeDisconnectConnectionTitle => '断开直连';
+  String get settingsRuntimeDisconnectConnectionTitle => '断开本机连接';
 
   @override
   String settingsRuntimeDisconnectConnectionMessage(String deviceName) {
-    return '确定要断开与 $deviceName 的直连吗？配对记录会保留。';
+    return '确定要断开本机与 $deviceName 的连接吗？配对记录会保留，设备仍可能经其他成员可达。';
   }
 
   @override
@@ -4951,20 +4951,35 @@ class AppLocalizationsZh extends AppLocalizations {
   String get deviceSpaceDevices => '设备';
 
   @override
-  String get deviceSpaceMemberNotPaired => '空间成员 · 未直连';
+  String get deviceSpaceMemberNotPaired => '空间成员 · 未配对';
 
   @override
   String get deviceSpaceMemberPaired => '空间成员 · 已配对';
 
   @override
+  String get deviceSpaceNotPaired => '未配对';
+
+  @override
+  String get deviceSpaceMember => '空间成员';
+
+  @override
+  String get deviceSpaceNonMember => '非本空间成员';
+
+  @override
+  String get deviceSpaceReachable => '可达';
+
+  @override
+  String get deviceSpaceUnreachable => '暂不可达';
+
+  @override
   String get deviceSpacePairedOnly => '已配对';
 
   @override
-  String get deviceSpaceDirectLink => '直连';
+  String get deviceSpaceDirectLink => '直链';
 
   @override
   String deviceSpaceRelayHops(int hops) {
-    return '经中继 $hops 跳';
+    return '$hops 跳';
   }
 
   @override
@@ -4977,28 +4992,28 @@ class AppLocalizationsZh extends AppLocalizations {
   String get deviceSpaceManageDevice => '管理设备';
 
   @override
-  String get deviceSpaceConnectDirect => '建立直连';
+  String get deviceSpaceConnectDirect => '与本机配对';
 
   @override
   String get deviceSpaceConnectDirectHint =>
-      '该设备已是本空间成员。与它配对成功即建立直连，无需重新加入空间；配对需要对方显示、由你输入六位确认码。';
+      '该设备已是本空间成员。配对用于建立它与本机的信任关系，无需重新加入空间；未配对时也可能通过自动连接或其他成员通信。请输入对方显示的六位确认码完成配对。';
 
   @override
-  String get deviceSpaceUpdateEndpoint => '更新直连地址';
+  String get deviceSpaceUpdateEndpoint => '更新配对地址';
 
   @override
-  String get deviceSpaceUpdateEndpointLabel => '直连地址';
+  String get deviceSpaceUpdateEndpointLabel => '配对地址';
 
   @override
   String get deviceSpaceUpdateEndpointHint =>
       '例如 ws://主机:端口/link 或 主机:端口 —— 填对方当前的监听端口';
 
   @override
-  String get deviceSpaceUpdateEndpointSaved => '直连地址已更新';
+  String get deviceSpaceUpdateEndpointSaved => '配对地址已更新';
 
   @override
   String deviceSpaceDirectLinkEstablished(String device) {
-    return '已建立直连：$device';
+    return '已与本机配对：$device';
   }
 
   @override
@@ -5527,7 +5542,7 @@ class AppLocalizationsZh extends AppLocalizations {
   String get deviceSpaceLinkHealthy => '连接正常。';
 
   @override
-  String get deviceSpaceLinkOffline => '设备或其直连连接已离线。';
+  String get deviceSpaceLinkOffline => '这条连接当前不可用，设备仍可能经其他连接到达。';
 
   @override
   String get deviceSpaceLinkAnnounced => '此连接由所属设备上报，本机无法直接观测。';
@@ -8234,7 +8249,7 @@ class AppLocalizationsZh extends AppLocalizations {
   String get spaceGraphRelationshipsHint => '悬停或点击查看设备 · 点击中心展开拓扑';
 
   @override
-  String get spaceGraphTopologyHint => '蓝色配对连接 · 青色自动连接 · 虚线为探测或远端宣告';
+  String get spaceGraphTopologyHint => '蓝色配对连接 · 青色自动连接 · 虚线状态见连接详情';
 
   @override
   String get spaceGraphPairedConnection => '配对连接';
@@ -8244,7 +8259,7 @@ class AppLocalizationsZh extends AppLocalizations {
 
   @override
   String spaceGraphActiveConnections(int count) {
-    return '$count 条本机直连';
+    return '$count 条本机连接';
   }
 
   @override
@@ -8259,7 +8274,7 @@ class AppLocalizationsZh extends AppLocalizations {
   String get spaceGraphCompactRelationshipsHint => '点击查看设备 · 点击中心展开拓扑';
 
   @override
-  String get spaceGraphCompactTopologyHint => '蓝色配对 · 青色自动 · 虚线探测或宣告';
+  String get spaceGraphCompactTopologyHint => '蓝色配对 · 青色自动 · 虚线状态见详情';
 
   @override
   String get spaceGraphNoConnections => '尚无连接记录';
@@ -8270,19 +8285,19 @@ class AppLocalizationsZh extends AppLocalizations {
   }
 
   @override
-  String get spaceGraphOnline => '在线';
+  String get spaceGraphOnline => '已连接';
 
   @override
-  String get spaceGraphConnecting => '正在探测连接';
+  String get spaceGraphConnecting => '正在建立本机连接';
 
   @override
-  String get spaceGraphOffline => '离线';
+  String get spaceGraphOffline => '未连接';
 
   @override
   String get spaceGraphVersionMismatch => '版本不兼容 · 连接不可用';
 
   @override
-  String get spaceGraphAnnounced => '已宣告';
+  String get spaceGraphAnnounced => '对端上报';
 
   @override
   String get spaceGraphUnknown => '状态未知';

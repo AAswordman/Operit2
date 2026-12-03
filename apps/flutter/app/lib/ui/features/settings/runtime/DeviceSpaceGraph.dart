@@ -8,6 +8,7 @@ import '../../../../core/proxy/generated/CoreProxyModels.g.dart' as generated;
 import '../../../../l10n/generated/app_localizations.dart';
 import '../../../common/PeerErrorText.dart';
 import '../../../common/device/DeviceSphere.dart';
+import 'DeviceSpaceConnectionLabels.dart';
 
 part 'DeviceSpaceGraphLayout.dart';
 part 'DeviceSpaceGraphPainter.dart';
@@ -627,8 +628,8 @@ class _GraphDeviceNodeState extends State<_GraphDeviceNode>
     final status = widget.incompatible
         ? deviceCompatibilityLabel(context)
         : widget.device.online
-        ? l10n.settingsRuntimePairedOnline
-        : l10n.settingsRuntimePairedOffline;
+        ? l10n.deviceSpaceReachable
+        : l10n.deviceSpaceUnreachable;
     final diameter = current ? metrics.currentDiameter : metrics.remoteDiameter;
 
     return Semantics(
@@ -884,6 +885,25 @@ class _GraphDeviceDetails extends StatelessWidget {
               edge.firstDeviceId == topology.currentDeviceId ||
               edge.secondDeviceId == topology.currentDeviceId,
         );
+    final localConnections = connections.where(
+      (edge) =>
+          edge.firstDeviceId == topology.currentDeviceId ||
+          edge.secondDeviceId == topology.currentDeviceId,
+    );
+    final connectionLabel = deviceSpaceConnectionLabel(
+      l10n,
+      paired: localConnections.any((edge) => edge.paired),
+      reachable: device.online,
+      hops: device.relayHops,
+      connecting: localConnections.any(
+        (edge) =>
+            edge.status ==
+            generated.RuntimeDeviceSpaceConnectionStatus.connecting,
+      ),
+      issue: deviceSpaceVersionMismatch(topology, device)
+          ? deviceCompatibilityLabel(context)
+          : null,
+    );
     return Container(
       margin: compact
           ? const EdgeInsets.fromLTRB(8, 0, 8, 8)
@@ -921,15 +941,7 @@ class _GraphDeviceDetails extends StatelessWidget {
                     ),
                     Text(
                       [
-                        deviceSpaceVersionMismatch(topology, device)
-                            ? deviceCompatibilityLabel(context)
-                            : device.online
-                            ? l10n.settingsRuntimePairedOnline
-                            : l10n.settingsRuntimePairedOffline,
-                        if (!current && device.online)
-                          device.relayHops == null
-                              ? l10n.deviceSpaceDirectLink
-                              : l10n.deviceSpaceRelayHops(device.relayHops!),
+                        current ? l10n.deviceSpaceLocalDevice : connectionLabel,
                         device.platform,
                         if (device.coreVersion != null) device.coreVersion!,
                         if (device.protocolVersion != null &&
@@ -997,11 +1009,10 @@ class _GraphDeviceDetails extends StatelessWidget {
                             color: _connectionColor(edge.status, scheme),
                           ),
                         ),
-                        if (edge.paired || edge.automatic)
-                          TextSpan(
-                            text:
-                                ' · ${edge.paired ? copy.pairedConnection : copy.automaticConnection}',
-                          ),
+                        if (edge.paired)
+                          TextSpan(text: ' · ${copy.pairedConnection}'),
+                        if (edge.automatic)
+                          TextSpan(text: ' · ${copy.automaticConnection}'),
                         if (edge.roundTripMs != null)
                           TextSpan(text: ' · ${edge.roundTripMs} ms'),
                       ],

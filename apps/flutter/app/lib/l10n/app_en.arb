@@ -1580,7 +1580,7 @@
       }
     }
   },
-  "settingsRuntimeSpaceTopologySummary": "{deviceCount} devices · {connectionCount} direct connections",
+  "settingsRuntimeSpaceTopologySummary": "{deviceCount} devices · {connectionCount} device links",
   "@settingsRuntimeSpaceTopologySummary": {
     "placeholders": {
       "deviceCount": {
@@ -1592,8 +1592,8 @@
     }
   },
   "settingsRuntimeDisconnectConnection": "Disconnect",
-  "settingsRuntimeDisconnectConnectionTitle": "Disconnect direct connection",
-  "settingsRuntimeDisconnectConnectionMessage": "Disconnect the direct connection to {deviceName}? Pairing records will be kept.",
+  "settingsRuntimeDisconnectConnectionTitle": "Disconnect local link",
+  "settingsRuntimeDisconnectConnectionMessage": "Disconnect the local link to {deviceName}? Pairing records will be kept. The device may remain reachable through other members.",
   "@settingsRuntimeDisconnectConnectionMessage": {
     "placeholders": {
       "deviceName": {
@@ -2674,9 +2674,14 @@
   "deviceSpaceDevices": "Devices",
   "deviceSpaceMemberNotPaired": "Space member · not paired",
   "deviceSpaceMemberPaired": "Space member · paired",
+  "deviceSpaceNotPaired": "Not paired",
+  "deviceSpaceMember": "Space member",
+  "deviceSpaceNonMember": "Outside this Space",
+  "deviceSpaceReachable": "Reachable",
+  "deviceSpaceUnreachable": "Currently unreachable",
   "deviceSpacePairedOnly": "Paired",
-  "deviceSpaceDirectLink": "Direct",
-  "deviceSpaceRelayHops": "Relayed · {hops} hops",
+  "deviceSpaceDirectLink": "One-hop link",
+  "deviceSpaceRelayHops": "{hops} hops",
   "@deviceSpaceRelayHops": {
     "placeholders": {
       "hops": {
@@ -2687,13 +2692,13 @@
   "deviceSpaceRelayPath": "Path",
   "deviceSpaceLocalDevice": "This device",
   "deviceSpaceManageDevice": "Manage device",
-  "deviceSpaceConnectDirect": "Connect directly",
-  "deviceSpaceConnectDirectHint": "This device is already a Space member. Pairing it adds a direct link without joining again; pairing shows a six-digit code on the other device for you to enter.",
-  "deviceSpaceUpdateEndpoint": "Update direct address",
-  "deviceSpaceUpdateEndpointLabel": "Direct address",
+  "deviceSpaceConnectDirect": "Pair with this device",
+  "deviceSpaceConnectDirectHint": "This device is already a Space member. Pairing establishes trust with this device without joining the Space again. Unpaired members can still communicate through automatic connections or other members. Enter the six-digit code shown on the other device to pair.",
+  "deviceSpaceUpdateEndpoint": "Update pairing address",
+  "deviceSpaceUpdateEndpointLabel": "Pairing address",
   "deviceSpaceUpdateEndpointHint": "e.g. ws://host:port/link or host:port — use the peer's current listen port",
-  "deviceSpaceUpdateEndpointSaved": "Direct address updated",
-  "deviceSpaceDirectLinkEstablished": "Direct link established: {device}",
+  "deviceSpaceUpdateEndpointSaved": "Pairing address updated",
+  "deviceSpaceDirectLinkEstablished": "Paired with this device: {device}",
   "@deviceSpaceDirectLinkEstablished": {
     "placeholders": {
       "device": {
@@ -3030,7 +3035,7 @@
   "peerProtocolIdentityMissing": "The other device did not provide a sync protocol identity. Check its version and reconnect.",
   "peerProtocolVersions": "Local protocol: {localVersion} · Remote protocol: {remoteVersion}",
   "deviceSpaceLinkHealthy": "The connection is working normally.",
-  "deviceSpaceLinkOffline": "A device or its direct connection is offline.",
+  "deviceSpaceLinkOffline": "This link is unavailable. The device may still be reachable through other links.",
   "deviceSpaceLinkAnnounced": "Reported by the owning device; this device cannot observe the connection directly.",
   "@peerProtocolVersions": {
     "placeholders": {
@@ -4480,7 +4485,7 @@
   "spaceGraphShowRelationships": "Back to relationships",
   "spaceGraphDeviceDetails": "View device and connections",
   "spaceGraphRelationshipsHint": "Hover or select a device · Select the center to explore connections",
-  "spaceGraphTopologyHint": "Blue: paired · Teal: automatic · Dashed: probing or announced",
+  "spaceGraphTopologyHint": "Blue: paired · Teal: automatic · See details for dashed link status",
   "spaceGraphPairedConnection": "Paired connection",
   "spaceGraphAutomaticConnection": "Automatic Space connection",
   "spaceGraphActiveConnections": "{count} local links",
@@ -4489,15 +4494,15 @@
   "spaceGraphDeviceCount": "{count} devices",
   "@spaceGraphDeviceCount": {"placeholders": {"count": {"type": "int"}}},
   "spaceGraphCompactRelationshipsHint": "Tap a device for details · Tap the center for connections",
-  "spaceGraphCompactTopologyHint": "Blue: paired · Teal: automatic · Dashed: probing or announced",
+  "spaceGraphCompactTopologyHint": "Blue: paired · Teal: automatic · Dashed: see details",
   "spaceGraphNoConnections": "No recorded connections",
   "spaceGraphProtocolVersion": "Protocol v{version}",
   "@spaceGraphProtocolVersion": {"placeholders": {"version": {"type": "int"}}},
-  "spaceGraphOnline": "Online",
-  "spaceGraphConnecting": "Connecting",
-  "spaceGraphOffline": "Offline",
+  "spaceGraphOnline": "Connected",
+  "spaceGraphConnecting": "Establishing local link",
+  "spaceGraphOffline": "Not connected",
   "spaceGraphVersionMismatch": "Version incompatible · Connection unavailable",
-  "spaceGraphAnnounced": "Announced",
+  "spaceGraphAnnounced": "Reported by peer",
   "spaceGraphUnknown": "Unknown",
   "extensionScopeChoose": "Choose where to store",
   "extensionScopeDevice": "This device only",

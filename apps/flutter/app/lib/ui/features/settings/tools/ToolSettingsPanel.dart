@@ -25,6 +25,7 @@ class ToolSettingsPanel extends StatefulWidget {
 class _ToolSettingsPanelState extends State<ToolSettingsPanel>
     with WidgetsBindingObserver {
   Future<_ToolSettingsData>? _future;
+  String? _requestingRequirement;
 
   @override
   void initState() {
@@ -77,18 +78,28 @@ class _ToolSettingsPanelState extends State<ToolSettingsPanel>
   }
 
   Future<void> _requestHostAuthorization(_HostRequirement requirement) async {
+    if (_requestingRequirement != null) return;
     final l10n = AppLocalizations.of(context)!;
+    setState(() => _requestingRequirement = requirement.id);
     try {
       final data = await _future!;
       await _HostAuthorizationBridge.request(data.host.id, requirement.id);
     } catch (error) {
       if (mounted) {
-        ScaffoldMessenger.of(
-          context,
-        ).showSnackBar(SnackBar(content: Text(l10n.settingsToolsAuthorizationFailed(error.toString()))));
+        final message = error is PlatformException
+            ? error.message ?? error.code
+            : error.toString();
+        ScaffoldMessenger.of(context)
+          ..hideCurrentSnackBar()
+          ..showSnackBar(
+            SnackBar(
+              content: Text(l10n.settingsToolsAuthorizationFailed(message)),
+            ),
+          );
       }
     } finally {
       if (mounted) {
+        _requestingRequirement = null;
         _reload();
       }
     }
@@ -166,6 +177,7 @@ class _ToolSettingsPanelState extends State<ToolSettingsPanel>
                 _HostAuthorizationList(
                   requirements: data.hostRequirements,
                   onRequest: _requestHostAuthorization,
+                  requesting: _requestingRequirement != null,
                 ),
               ],
             ),
@@ -304,10 +316,12 @@ class _HostAuthorizationList extends StatelessWidget {
   const _HostAuthorizationList({
     required this.requirements,
     required this.onRequest,
+    required this.requesting,
   });
 
   final List<_HostRequirement> requirements;
   final ValueChanged<_HostRequirement> onRequest;
+  final bool requesting;
 
   @override
   Widget build(BuildContext context) {
@@ -322,6 +336,7 @@ class _HostAuthorizationList extends StatelessWidget {
           _HostAuthorizationTile(
             requirement: requirement,
             onRequest: () => onRequest(requirement),
+            requesting: requesting,
           ),
       ],
     );
@@ -332,10 +347,12 @@ class _HostAuthorizationTile extends StatelessWidget {
   const _HostAuthorizationTile({
     required this.requirement,
     required this.onRequest,
+    required this.requesting,
   });
 
   final _HostRequirement requirement;
   final VoidCallback onRequest;
+  final bool requesting;
 
   @override
   Widget build(BuildContext context) {
@@ -395,7 +412,7 @@ class _HostAuthorizationTile extends StatelessWidget {
           ),
           const SizedBox(width: 12),
           FilledButton.tonal(
-            onPressed: requirement.canRequest ? onRequest : null,
+            onPressed: requirement.canRequest && !requesting ? onRequest : null,
             child: Text(_actionLabel(requirement, l10n)),
           ),
         ],

@@ -352,6 +352,8 @@ pub const RUNTIME_CHAT_OUTPUTS_DIR_PATH: &str = "runtime/data/chat_outputs";
 pub const RUNTIME_CHAT_OUTPUT_BINDINGS_DIR_PATH: &str = "runtime/data/chat_output_bindings";
 pub const DEFAULT_AUTO_SYNC_FILE_BYTES: u64 = 16 * 1024 * 1024;
 pub const DEFAULT_AUTO_SYNC_TOTAL_BYTES: u64 = 256 * 1024 * 1024;
+/// First downloads strictly below 5 MB start without confirmation (decimal MB).
+pub const CHAT_FILE_SYNC_AUTO_ACTIVATION_BYTES: u64 = 5 * 1000 * 1000;
 /// Historical attachment files remain readable and synchronized; new imports use the current file directory.
 pub const LEGACY_CHAT_ATTACHMENTS: RuntimeStoragePathDefinition =
     RuntimeStoragePathDefinition::tree("runtime/data/chat_attachments", RuntimeStorageOwnership::Space);

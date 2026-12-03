@@ -9,6 +9,7 @@ import 'package:operit2/core/link/CoreLinkProtocol.dart';
 import 'package:operit2/core/proxy/generated/CoreProxyClients.g.dart';
 import 'package:operit2/data/preferences/UserPreferencesManager.dart';
 import 'package:operit2/l10n/generated/app_localizations.dart';
+import 'package:operit2/ui/features/settings/runtime/DeviceSpaceGraph.dart';
 import 'package:operit2/ui/features/settings/runtime/NetworkControlPanel.dart';
 import 'package:operit2/ui/features/settings/runtime/RuntimeSettingsPanel.dart';
 import 'package:operit2/ui/theme/OperitTheme.dart';
@@ -66,8 +67,8 @@ Map<String, Object?> _topology({
       _member(
         deviceId: 'tablet',
         deviceName: 'android-tablet',
-        relayHops: 1,
-        relayPath: <String>['relay'],
+        relayHops: 2,
+        relayPath: <String>['relay', 'tablet'],
         identityName: 'Relay',
         capabilities: <String>[
           'network.devices.view',
@@ -147,17 +148,20 @@ class DeviceSpacePanelBridge extends OperitRuntimeBridge {
     }
     switch (request.methodName) {
       case 'deviceSpace':
-        return encodeCoreLink([
-          0,
-          <String, Object?>{
-            'spaceId': 'space',
+        return encodeCoreLink({
+          'Ok': <String, Object?>{
+            'spaceId': left ? 'new-space' : 'space',
             'spaceName': left ? '恢复后的空间' : '测试空间',
             'spaceRevision': 3,
-            'members': <String>['self', 'tablet', 'relay'],
+            'members': left
+                ? <String>['self']
+                : <String>['self', 'tablet', 'relay'],
           },
-        ]);
+        });
       case 'syncResetTransactions':
-        return encodeCoreLink([0, <String, Object?>{'owners': 3, 'files': 1}]);
+        return encodeCoreLink({
+          'Ok': <String, Object?>{'owners': 3, 'files': 1},
+        });
       case 'leaveDeviceSpace':
         left = true;
         failures.clear();
@@ -166,15 +170,14 @@ class DeviceSpacePanelBridge extends OperitRuntimeBridge {
           'devices': <Object?>[(topology['devices']! as List).first],
           'connections': <Object?>[],
         };
-        return encodeCoreLink([
-          0,
-          <String, Object?>{
+        return encodeCoreLink({
+          'Ok': <String, Object?>{
             'spaceId': 'new-space',
             'spaceName': '恢复后的空间',
             'spaceRevision': 1,
             'members': <String>['self'],
           },
-        ]);
+        });
       case 'deviceSpaceTopology':
         return encodeCoreLink({'Ok': topology});
       case 'deviceSpaceControl':
@@ -362,6 +365,117 @@ void main() {
     await bridge.prompts.close();
   }
 
+  for (final paired in [false, true]) {
+    for (final hops in <int?>[null, 2]) {
+      testWidgets(
+        'pairing and selected route stay independent (paired: $paired, hops: $hops)',
+        (tester) async {
+          final bridge = DeviceSpacePanelBridge(
+            topology: _topology(),
+            control: _control(),
+          );
+          final devices =
+              bridge.topology['devices']! as List<Map<String, Object?>>;
+          final target = devices[1];
+          target['relayHops'] = hops;
+          target['relayPath'] = hops == null ? null : ['relay', 'tablet'];
+          final edge = <String, Object?>{
+            'firstDeviceId': 'self',
+            'secondDeviceId': 'tablet',
+            'paired': paired,
+            'automatic': !paired,
+            'status': hops == null ? 'Online' : 'Offline',
+            'reason': '',
+            'roundTripMs': null,
+          };
+          // A retained pairing edge can be down while the selected route is up.
+          bridge.topology['connections'] = <Map<String, Object?>>[
+            if (paired || hops == null) edge,
+          ];
+          if (paired) {
+            bridge.paired = [
+              {
+                'deviceId': 'tablet',
+                'deviceInfo': {'platform': 'android', 'model': 'tablet'},
+                'inbound': true,
+                'outbound': true,
+              },
+            ];
+            bridge.statuses = {'tablet': hops == null ? 'Online' : 'Offline'};
+          }
+          await mountPanel(tester, bridge);
+          bridge.emitDeviceSpaceSnapshot();
+          await tester.pump();
+          final pairing = paired ? '已配对' : '未配对';
+          final route = hops == null ? '直链' : '2 跳';
+          final targetRow = find
+              .ancestor(
+                of: find.text('android-tablet'),
+                matching: find.byType(InkWell),
+              )
+              .first;
+          expect(
+            find.descendant(
+              of: targetRow,
+              matching: find.text('$pairing · $route · 空间成员'),
+            ),
+            findsOneWidget,
+          );
+          expect(find.textContaining('未直连'), findsNothing);
+
+          // The topology's target summary uses the same local relationship.
+          await tester.tap(
+            find.byWidgetPredicate(
+              (widget) =>
+                  widget is Semantics &&
+                  (widget.properties.label?.startsWith('android-tablet,') ??
+                      false),
+            ),
+          );
+          await tester.pump();
+          void expectConnection(String label) {
+            expect(
+              find.descendant(
+                of: targetRow,
+                matching: find.textContaining(label),
+              ),
+              findsOneWidget,
+            );
+            expect(
+              find.descendant(
+                of: find.byType(DeviceSpaceGraph),
+                matching: find.textContaining(label),
+              ),
+              findsOneWidget,
+            );
+          }
+
+          expectConnection('$pairing · $route');
+
+          target['online'] = false;
+          edge['status'] = 'Offline';
+          bridge.statuses = paired ? {'tablet': 'Offline'} : {};
+          bridge.emitPairedStatuses();
+          bridge.emitDeviceSpaceSnapshot();
+          await tester.pump();
+          expectConnection('$pairing · 暂不可达');
+
+          // Trying a new one-hop connection does not hide an existing route.
+          target['online'] = true;
+          target['relayHops'] = 2;
+          target['relayPath'] = ['relay', 'tablet'];
+          edge['status'] = 'Connecting';
+          bridge.topology['connections'] = <Map<String, Object?>>[edge];
+          bridge.emitDeviceSpaceSnapshot();
+          await tester.pump();
+          expectConnection('$pairing · 2 跳 · 正在建立本机连接');
+          expect(tester.takeException(), isNull);
+          await unmount(tester, bridge);
+        },
+      );
+    }
+  }
+
   testWidgets(
     'reset transactions appears above leave and rebuilds without leaving',
     (tester) async {
@@ -498,6 +612,9 @@ void main() {
           'secondDeviceId': 'tablet',
           'status': 'VersionMismatch',
           'reason': 'Peer protocol mismatch',
+          'paired': false,
+          'automatic': true,
+          'roundTripMs': null,
         },
       ];
       await mountPanel(tester, bridge);
@@ -527,9 +644,12 @@ void main() {
       await mountPanel(tester, bridge);
       expect(find.text('android-tablet'), findsOneWidget);
       expect(find.text('中继节点'), findsOneWidget);
-      expect(find.textContaining('经中继 1 跳'), findsWidgets);
-      expect(find.textContaining('空间成员 · 未直连'), findsWidgets);
-      expect(find.textContaining('路径: 本机 → relay-linux'), findsWidgets);
+      expect(find.textContaining('未配对 · 2 跳'), findsWidgets);
+      expect(find.textContaining('未配对 · 2 跳 · 空间成员'), findsWidgets);
+      expect(
+        find.textContaining('路径: 本机 → relay-linux → android-tablet'),
+        findsWidgets,
+      );
       // Link-layer pairing is not a Space capability: a relayed member offers
       // the direct-link entry even without any management capability, and
       // nothing else.
@@ -538,7 +658,7 @@ void main() {
       await tester.tap(menus.first);
       await tester.pump();
       await tester.pump(const Duration(milliseconds: 400));
-      expect(find.widgetWithText(MenuItemButton, '建立直连'), findsOneWidget);
+      expect(find.widgetWithText(MenuItemButton, '与本机配对'), findsOneWidget);
       expect(find.widgetWithText(MenuItemButton, '移除设备'), findsNothing);
       expect(find.widgetWithText(MenuItemButton, '隔离设备'), findsNothing);
       expect(tester.takeException(), isNull);
@@ -560,8 +680,11 @@ void main() {
     expect(find.text('当前身份: 中继节点'), findsOneWidget);
     expect(find.text('可用权限: 查看设备与当前身份、中继网络流量、保存共享数据副本'), findsOneWidget);
     expect(find.text('设备 ID: tablet'), findsOneWidget);
-    expect(find.textContaining('在线 · 经中继 1 跳'), findsWidgets);
-    expect(find.textContaining('路径: 本机 → relay-linux'), findsWidgets);
+    expect(find.textContaining('未配对 · 2 跳'), findsWidgets);
+    expect(
+      find.textContaining('路径: 本机 → relay-linux → android-tablet'),
+      findsWidgets,
+    );
     expect(tester.takeException(), isNull);
     await unmount(tester, bridge);
   });
@@ -590,35 +713,36 @@ void main() {
     expect(find.widgetWithText(MenuItemButton, '设置设备身份'), findsOneWidget);
     expect(find.widgetWithText(MenuItemButton, '解除隔离设备'), findsNothing);
     expect(find.widgetWithText(MenuItemButton, '移除设备'), findsOneWidget);
-    expect(find.widgetWithText(MenuItemButton, '建立直连'), findsOneWidget);
+    expect(find.widgetWithText(MenuItemButton, '与本机配对'), findsOneWidget);
     expect(tester.takeException(), isNull);
     await unmount(tester, bridge);
   });
 
-  testWidgets(
-    'tapping the direct-link entry opens the focused pairing dialog',
-    (tester) async {
-      final bridge = DeviceSpacePanelBridge(
-        topology: _topology(),
-        control: _control(),
-      );
-      await mountPanel(tester, bridge);
-      final menus = find.byIcon(Icons.more_vert_outlined);
-      await tester.tap(menus.first);
-      await tester.pump();
-      await tester.pump(const Duration(milliseconds: 400));
-      await tester.tap(find.widgetWithText(MenuItemButton, '建立直连'));
-      await tester.pump();
-      await tester.pump(const Duration(milliseconds: 400));
-      expect(
-        find.text('该设备已是本空间成员。与它配对成功即建立直连，无需重新加入空间；配对需要对方显示、由你输入六位确认码。'),
-        findsOneWidget,
-      );
-      expect(find.text('暂未发现可连接的设备'), findsOneWidget);
-      expect(tester.takeException(), isNull);
-      await unmount(tester, bridge);
-    },
-  );
+  testWidgets('tapping the pairing entry opens the focused pairing dialog', (
+    tester,
+  ) async {
+    final bridge = DeviceSpacePanelBridge(
+      topology: _topology(),
+      control: _control(),
+    );
+    await mountPanel(tester, bridge);
+    final menus = find.byIcon(Icons.more_vert_outlined);
+    await tester.tap(menus.first);
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 400));
+    await tester.tap(find.widgetWithText(MenuItemButton, '与本机配对'));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 400));
+    expect(
+      find.text(
+        '该设备已是本空间成员。配对用于建立它与本机的信任关系，无需重新加入空间；未配对时也可能通过自动连接或其他成员通信。请输入对方显示的六位确认码完成配对。',
+      ),
+      findsOneWidget,
+    );
+    expect(find.text('暂未发现可连接的设备'), findsOneWidget);
+    expect(tester.takeException(), isNull);
+    await unmount(tester, bridge);
+  });
 
   testWidgets('paired Space members keep the managed device commands', (
     tester,
@@ -647,7 +771,7 @@ void main() {
     // The synchronized Space profile name wins over the pairing-time record.
     expect(find.text('android-tablet'), findsOneWidget);
     expect(find.text('android-elish'), findsNothing);
-    expect(find.textContaining('空间成员 · 已配对'), findsOneWidget);
+    expect(find.textContaining('已配对 · 2 跳 · 空间成员'), findsOneWidget);
     final menus = find.byIcon(Icons.more_vert_outlined);
     expect(menus, findsWidgets);
     await tester.tap(menus.first);
@@ -657,10 +781,10 @@ void main() {
     expect(find.widgetWithText(MenuItemButton, '移除设备'), findsOneWidget);
     expect(find.widgetWithText(MenuItemButton, '重置为默认身份'), findsOneWidget);
     expect(find.widgetWithText(MenuItemButton, '解除配对'), findsOneWidget);
-    // A paired member already has its edge; the pairing entry would be noise.
-    expect(find.widgetWithText(MenuItemButton, '建立直连'), findsNothing);
+    // A paired member already has local trust; the pairing entry is redundant.
+    expect(find.widgetWithText(MenuItemButton, '与本机配对'), findsNothing);
     // A working direct link never offers rewriting its endpoint by hand.
-    expect(find.widgetWithText(MenuItemButton, '更新直连地址'), findsNothing);
+    expect(find.widgetWithText(MenuItemButton, '更新配对地址'), findsNothing);
     expect(tester.takeException(), isNull);
     await unmount(tester, bridge);
   });
@@ -672,53 +796,54 @@ void main() {
       // routed topology still reaches the member through a relay. The row
       // must follow the route (as list_core_nodes does) and the renamed
       // synchronized profile, not the direct probe or the pairing record.
-      final bridge = DeviceSpacePanelBridge(
-        topology: <String, Object?>{
-          'currentDeviceId': 'self',
-          'devices': <Map<String, Object?>>[
-            _member(
-              deviceId: 'self',
-              deviceName: 'this-linux',
-              identityName: 'Administrator',
-              capabilities: _administratorCapabilities,
-            ),
-            _member(
-              deviceId: 'tablet',
-              deviceName: 'tablet-renamed',
-              online: true,
-              relayHops: 2,
-              relayPath: <String>['relay', 'bridge'],
-              identityName: 'Relay',
-              capabilities: <String>[
-                'network.devices.view',
-                'network.relay',
-                'storage.provide',
-              ],
-            ),
-            _member(deviceId: 'relay', deviceName: 'relay-linux'),
-          ],
-          'connections': <Object?>[],
-        },
-        control: _control(),
-      )
-        ..paired = <Map<String, Object?>>[
-          <String, Object?>{
-            'deviceId': 'tablet',
-            'deviceInfo': <String, Object?>{
-              'platform': 'android',
-              'model': 'elish',
-            },
-            'inbound': true,
-            'outbound': true,
-          },
-        ]
-        ..statuses = <String, String>{'tablet': 'Offline'};
+      final bridge =
+          DeviceSpacePanelBridge(
+              topology: <String, Object?>{
+                'currentDeviceId': 'self',
+                'devices': <Map<String, Object?>>[
+                  _member(
+                    deviceId: 'self',
+                    deviceName: 'this-linux',
+                    identityName: 'Administrator',
+                    capabilities: _administratorCapabilities,
+                  ),
+                  _member(
+                    deviceId: 'tablet',
+                    deviceName: 'tablet-renamed',
+                    online: true,
+                    relayHops: 2,
+                    relayPath: <String>['relay', 'tablet'],
+                    identityName: 'Relay',
+                    capabilities: <String>[
+                      'network.devices.view',
+                      'network.relay',
+                      'storage.provide',
+                    ],
+                  ),
+                  _member(deviceId: 'relay', deviceName: 'relay-linux'),
+                ],
+                'connections': <Object?>[],
+              },
+              control: _control(),
+            )
+            ..paired = <Map<String, Object?>>[
+              <String, Object?>{
+                'deviceId': 'tablet',
+                'deviceInfo': <String, Object?>{
+                  'platform': 'android',
+                  'model': 'elish',
+                },
+                'inbound': true,
+                'outbound': true,
+              },
+            ]
+            ..statuses = <String, String>{'tablet': 'Offline'};
       await mountPanel(tester, bridge);
       // The synchronized profile name wins over the pairing-time record.
       expect(find.text('tablet-renamed'), findsOneWidget);
       expect(find.text('android-elish'), findsNothing);
       // The route-based state wins over the offline direct-link probe.
-      expect(find.textContaining('在线 · 经中继 2 跳'), findsWidgets);
+      expect(find.textContaining('已配对 · 2 跳'), findsWidgets);
       expect(find.byIcon(Icons.cloud_off_outlined), findsNothing);
       expect(tester.takeException(), isNull);
       await unmount(tester, bridge);
@@ -777,8 +902,8 @@ void main() {
         await tester.tap(menus.first);
         await tester.pump();
         await tester.pump(const Duration(milliseconds: 400));
-        expect(find.widgetWithText(MenuItemButton, '更新直连地址'), findsOneWidget);
-        await tester.tap(find.widgetWithText(MenuItemButton, '更新直连地址'));
+        expect(find.widgetWithText(MenuItemButton, '更新配对地址'), findsOneWidget);
+        await tester.tap(find.widgetWithText(MenuItemButton, '更新配对地址'));
         await tester.pump();
         await tester.pump(const Duration(milliseconds: 400));
         await tester.enterText(
@@ -789,7 +914,7 @@ void main() {
         await tester.pump();
         await tester.pump(const Duration(milliseconds: 400));
         expect(bridge.calls.contains('updatePairedDeviceEndpoint'), isTrue);
-        expect(find.text('直连地址已更新'), findsOneWidget);
+        expect(find.text('配对地址已更新'), findsOneWidget);
         // Let the feedback SnackBar's auto-dismiss timer run out before unmount.
         await tester.pump(const Duration(seconds: 5));
         expect(tester.takeException(), isNull);
@@ -834,7 +959,7 @@ void main() {
         await tester.tap(find.byIcon(Icons.more_vert_outlined).first);
         await tester.pump();
         await tester.pump(const Duration(milliseconds: 400));
-        expect(find.widgetWithText(MenuItemButton, '更新直连地址'), findsNothing);
+        expect(find.widgetWithText(MenuItemButton, '更新配对地址'), findsNothing);
         expect(find.widgetWithText(MenuItemButton, '解除配对'), findsOneWidget);
         expect(bridge.calls, isNot(contains('updatePairedDeviceEndpoint')));
         expect(tester.takeException(), isNull);
@@ -843,86 +968,86 @@ void main() {
     );
   }
 
-  testWidgets(
-    'snapshot events refresh the open page without re-entering it',
-    (tester) async {
-      // 直连在中途建立：状态流翻转 + 同步快照推送，页面必须实时跟上，
-      // 而不是停留在旧投影上等待重新进入。
-      final bridge = DeviceSpacePanelBridge(
-        topology: <String, Object?>{
-          'currentDeviceId': 'self',
-          'devices': <Map<String, Object?>>[
-            _member(
-              deviceId: 'self',
-              deviceName: 'this-linux',
-              identityName: 'Administrator',
-              capabilities: _administratorCapabilities,
-            ),
-            _member(
-              deviceId: 'tablet',
-              deviceName: 'tablet-renamed',
-              online: false,
-              identityName: 'Relay',
-              capabilities: <String>[
-                'network.devices.view',
-                'network.relay',
-                'storage.provide',
+  testWidgets('snapshot events refresh the open page without re-entering it', (
+    tester,
+  ) async {
+    // 直连在中途建立：状态流翻转 + 同步快照推送，页面必须实时跟上，
+    // 而不是停留在旧投影上等待重新进入。
+    final bridge =
+        DeviceSpacePanelBridge(
+            topology: <String, Object?>{
+              'currentDeviceId': 'self',
+              'devices': <Map<String, Object?>>[
+                _member(
+                  deviceId: 'self',
+                  deviceName: 'this-linux',
+                  identityName: 'Administrator',
+                  capabilities: _administratorCapabilities,
+                ),
+                _member(
+                  deviceId: 'tablet',
+                  deviceName: 'tablet-renamed',
+                  online: false,
+                  identityName: 'Relay',
+                  capabilities: <String>[
+                    'network.devices.view',
+                    'network.relay',
+                    'storage.provide',
+                  ],
+                ),
               ],
-            ),
-          ],
-          'connections': <Object?>[],
-        },
-        control: _control(),
-      )
-        ..paired = <Map<String, Object?>>[
-          <String, Object?>{
-            'deviceId': 'tablet',
-            'deviceInfo': <String, Object?>{
-              'platform': 'android',
-              'model': 'elish',
+              'connections': <Object?>[],
             },
-            'inbound': true,
-            'outbound': true,
-          },
-        ]
-        ..statuses = <String, String>{'tablet': 'Offline'};
-      await mountPanel(tester, bridge);
-      expect(find.text('tablet-renamed'), findsOneWidget);
-      expect(find.textContaining('离线'), findsWidgets);
-      // 对端直连建立：可用性翻转，同步快照携带新拓扑。
-      bridge.statuses = <String, String>{'tablet': 'Online'};
-      bridge.topology = <String, Object?>{
-        'currentDeviceId': 'self',
-        'devices': <Map<String, Object?>>[
-          _member(
-            deviceId: 'self',
-            deviceName: 'this-linux',
-            identityName: 'Administrator',
-            capabilities: _administratorCapabilities,
-          ),
-          _member(
-            deviceId: 'tablet',
-            deviceName: 'tablet-renamed',
-            online: true,
-            identityName: 'Relay',
-            capabilities: <String>[
-              'network.devices.view',
-              'network.relay',
-              'storage.provide',
-            ],
-          ),
-        ],
-        'connections': <Object?>[],
-      };
-      bridge.emitPairedStatuses();
-      bridge.emitDeviceSpaceSnapshot();
-      await tester.pump();
-      await tester.pump();
-      expect(find.textContaining('在线 · 直连'), findsWidgets);
-      expect(tester.takeException(), isNull);
-      await unmount(tester, bridge);
-    },
-  );
+            control: _control(),
+          )
+          ..paired = <Map<String, Object?>>[
+            <String, Object?>{
+              'deviceId': 'tablet',
+              'deviceInfo': <String, Object?>{
+                'platform': 'android',
+                'model': 'elish',
+              },
+              'inbound': true,
+              'outbound': true,
+            },
+          ]
+          ..statuses = <String, String>{'tablet': 'Offline'};
+    await mountPanel(tester, bridge);
+    expect(find.text('tablet-renamed'), findsOneWidget);
+    expect(find.textContaining('已配对 · 暂不可达'), findsWidgets);
+    // 对端直连建立：可用性翻转，同步快照携带新拓扑。
+    bridge.statuses = <String, String>{'tablet': 'Online'};
+    bridge.topology = <String, Object?>{
+      'currentDeviceId': 'self',
+      'devices': <Map<String, Object?>>[
+        _member(
+          deviceId: 'self',
+          deviceName: 'this-linux',
+          identityName: 'Administrator',
+          capabilities: _administratorCapabilities,
+        ),
+        _member(
+          deviceId: 'tablet',
+          deviceName: 'tablet-renamed',
+          online: true,
+          identityName: 'Relay',
+          capabilities: <String>[
+            'network.devices.view',
+            'network.relay',
+            'storage.provide',
+          ],
+        ),
+      ],
+      'connections': <Object?>[],
+    };
+    bridge.emitPairedStatuses();
+    bridge.emitDeviceSpaceSnapshot();
+    await tester.pump();
+    await tester.pump();
+    expect(find.textContaining('已配对 · 直链'), findsWidgets);
+    expect(tester.takeException(), isNull);
+    await unmount(tester, bridge);
+  });
 
   testWidgets(
     'paired devices outside the Space keep local pairing actions only',

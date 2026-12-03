@@ -693,19 +693,15 @@ final class AppleRuntimeChannel: NSObject {
       return
     }
     if ["macos.screenRecording", "macos.accessibility", "macos.automation"].contains(requirementId) {
-      // Apple Event consent can wait for another process; keep Flutter's main thread responsive.
-      let request = {
+      // Launch the consent target asynchronously; Apple Event queries run off the main thread.
+      Task { @MainActor in
         do {
-          try MacOSControlPermissions.request(requirementId)
-          DispatchQueue.main.async { result(nil) }
+          try await MacOSControlPermissions.request(requirementId)
+          result(nil)
         } catch {
-          DispatchQueue.main.async {
-            result(FlutterError(code: "MACOS_CONTROL_PERMISSION_ERROR", message: error.localizedDescription, details: nil))
-          }
+          result(FlutterError(code: "MACOS_CONTROL_PERMISSION_ERROR", message: error.localizedDescription, details: nil))
         }
       }
-      if requirementId == "macos.automation" { workQueue.async(execute: request) }
-      else { request() }
       return
     }
     guard requirementId == "macos.notifications" else {

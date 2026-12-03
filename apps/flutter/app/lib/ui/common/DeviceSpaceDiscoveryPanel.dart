@@ -320,8 +320,8 @@ class _AddDeviceDialogState extends State<_AddDeviceDialog> {
       }
       if (result != null) {
         if (!mounted) return;
-        // An admitted member needs only the direct link: the join submission
-        // would be rejected as a duplicate membership, so pairing ends here.
+        // Pairing an admitted member establishes local trust. A join submission
+        // would be rejected as duplicate membership, so pairing ends here.
         if (await _isSpaceMember(result.peer.nodeId)) {
           if (!mounted) return;
           ScaffoldMessenger.of(context).showSnackBar(

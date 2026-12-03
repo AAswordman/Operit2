@@ -2,6 +2,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use operit_host_api::HostManager::HostManager;
+use operit_host_api::RuntimeStorageHost;
 use operit_host_native_common::{
     NativeHostJavaScriptRuntimeHost, NativeHostRuntimeTaskSchedulerHost, NativeRuntimeStorageHost, NativeHttpHost,
     PosixFileSystemHost,
@@ -110,7 +111,7 @@ async fn workspace_file_actions_worker() {
             httpHost: Some(Arc::new(NativeHttpHost::new())),
             fileSystemHost: Some(Arc::new(PosixFileSystemHost::new())),
             runtimeStorageHost: Some(storage.clone()),
-            runtimeSqliteHost: Some(storage),
+            runtimeSqliteHost: Some(storage.clone()),
             hostJavaScriptRuntimeHost: Some(Arc::new(NativeHostJavaScriptRuntimeHost::new())),
             hostRuntimeTaskSchedulerHost: Some(Arc::new(NativeHostRuntimeTaskSchedulerHost::new())),
             ..HostManager::default()
@@ -143,6 +144,47 @@ async fn workspace_file_actions_worker() {
                         "destinationPath": $destination})).unwrap())).await.result
             };
         }
+        // The same generated route used when Flutter opens a chat must activate
+        // small received files in Core, while a plain estimate stays read-only.
+        let sync_root = operit_util::RuntimeStorageLayout::RUNTIME_SYNC_DIR_PATH;
+        let source_storage = Arc::new(NativeRuntimeStorageHost::new(
+            root.join("sync-source/runtime"), root.join("sync-source/workspaces")));
+        let source_sync = operit_store::WorkspaceFileSyncStore::WorkspaceFileSyncStore::new(
+            source_storage.clone(), sync_root);
+        let target_sync = operit_store::WorkspaceFileSyncStore::WorkspaceFileSyncStore::new(
+            storage.clone(), sync_root);
+        let attachment = format!("runtime/data/chat_attachments/{chat_id}/received.txt");
+        source_storage.writeBytes(&attachment, b"synced attachment").unwrap();
+        source_sync.scan().unwrap();
+        let operations = operit_store::SyncOperationStore::SyncOperationStore::new(source_storage.clone(), sync_root)
+            .operationsSince(&operit_store::SyncOperationStore::SyncClock::empty(),
+                &[operit_store::RuntimeFileSyncStore::RUNTIME_FILE_SYNC_DOMAIN.into()], 100).unwrap();
+        for operation in operations {
+            target_sync.applyOperation(&operation, false).unwrap();
+        }
+        let estimate: operit_store::WorkspaceFileSyncStore::WorkspaceDownloadSummary = fromCoreValue(
+            CoreLinkSharedClient::call(&proxy, CoreCallRequest::new("estimate-download", service,
+                "chatDownloadSummary", toCoreValue(json!({"chatId": chat_id})).unwrap())).await.result.unwrap()).unwrap();
+        assert!(estimate.requiresActivation);
+        assert_eq!(estimate.downloadBytes, 17);
+        assert!(target_sync.deferredBlobs().unwrap().is_empty());
+        let prepared: operit_store::WorkspaceFileSyncStore::WorkspaceDownloadSummary = fromCoreValue(
+            CoreLinkSharedClient::call(&proxy, CoreCallRequest::new("prepare-download", service,
+                "prepareChatFileDownload", toCoreValue(json!({"chatId": chat_id})).unwrap())).await.result.unwrap()).unwrap();
+        assert!(!prepared.requiresActivation);
+        assert_eq!(prepared.downloadBytes, 17);
+        assert!(target_sync.subscribedRoots().unwrap().contains(&format!("runtime/data/chat_attachments/{chat_id}")));
+        let references = target_sync.deferredBlobs().unwrap();
+        assert_eq!(references.len(), 1);
+        for reference in references {
+            let bytes = operit_store::RuntimeFileSyncStore::RuntimeFileSyncStore::new(source_storage.clone(), sync_root)
+                .readBlob(&reference).unwrap();
+            operit_store::RuntimeFileSyncStore::RuntimeFileSyncStore::new(storage.clone(), sync_root)
+                .writeBlob(&reference, &bytes).unwrap();
+        }
+        target_sync.scan().unwrap();
+        assert_eq!(storage.readBytes(&attachment).unwrap(), b"synced attachment");
+
         // Unbound chat output files use the same operations and cannot escape their base.
         CoreLinkSharedClient::call(&proxy, CoreCallRequest::new("write-output", service,
             "writeWorkspaceTextFile", toCoreValue(json!({"chatId": chat_id,

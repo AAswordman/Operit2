@@ -60,9 +60,6 @@ import '../viewmodel/ChatViewModel.dart';
 const String _packageAttachmentPrefix = 'package_attach:';
 const String _workspaceMentionAttachmentPrefix = 'workspace_mention:';
 
-/// Downloads below 5 MB (decimal, matching the dialog) start without a prompt.
-const int _chatFileAutoSyncThresholdBytes = 5 * 1000 * 1000;
-
 /// Derives text inserted by one editing update from the previous selection.
 String? _insertedTextFromInputChange({
   required TextEditingValue previousValue,
@@ -424,8 +421,8 @@ class _AIChatSurfaceState extends State<_AIChatSurface> {
     );
     PluginHotReload.revision.addListener(_requestChatUiContextRefresh);
     unawaited(_reloadChatUiContext());
-    // Metadata can arrive after the chat row. Recheck the local manifest so
-    // small downloads can start automatically and larger ones can be prompted.
+    // Metadata can arrive after the chat row. Core uses the local manifest to
+    // activate small downloads or request confirmation for larger downloads.
     _fileSyncPreviewTimer = Timer.periodic(
       const Duration(seconds: 3),
       (_) => unawaited(_checkChatFileDownload()),
@@ -3185,8 +3182,7 @@ class _AIChatSurfaceState extends State<_AIChatSurface> {
     unawaited(_reloadChatUiContext());
   }
 
-  /// Auto-enables small downloads or prompts once per visit for larger ones.
-  /// Activation belongs to Core and survives restarts.
+  /// Lets Core activate small downloads; prompts once per visit when needed.
   Future<void> _checkChatFileDownload() async {
     final chatId = _currentChatId;
     if (!mounted ||
@@ -3199,20 +3195,18 @@ class _AIChatSurfaceState extends State<_AIChatSurface> {
     _checkingFileSync = true;
     try {
       final service = _viewModel.clients.application.workspaceService();
-      final summary = await service.chatDownloadSummary(chatId: chatId);
+      final summary = await service.prepareChatFileDownload(chatId: chatId);
       if (!mounted || _currentChatId != chatId || !summary.requiresActivation) {
         return;
       }
       _fileSyncPromptedChats.add(chatId);
-      final accepted = summary.downloadBytes < _chatFileAutoSyncThresholdBytes
-          ? true
-          : await showDialog<bool>(
-              context: context,
-              builder: (_) => ChatFileDownloadDialog(
-                downloadBytes: summary.downloadBytes,
-                fileCount: summary.fileCount,
-              ),
-            );
+      final accepted = await showDialog<bool>(
+        context: context,
+        builder: (_) => ChatFileDownloadDialog(
+          downloadBytes: summary.downloadBytes,
+          fileCount: summary.fileCount,
+        ),
+      );
       if (accepted == true && mounted && _currentChatId == chatId) {
         await service.enableChatFileSync(chatId: chatId);
       }

@@ -112,7 +112,10 @@ for actual frame rates, controlled before/after results and remaining capture li
 The service accepts FPS budgets through 120, Windows advertises a 120 FPS
 capture budget, and the viewer's controls expose 120 FPS and up to 50 Mbps.
 These are configurable upper bounds, not a claim that the monitor, encoder,
-receiver and network sustain them. Existing default quality settings remain.
+receiver and network sustain them. The viewer defaults to 60 FPS, a 2560-pixel
+maximum width and 12 Mbps; the width menu supports up to 3840 pixels. See
+[macOS capture research](macos-high-fps-research.md) for Retina sizing and the
+direct NV12 sender path.
 
 ### Adaptive encoder bitrate
 

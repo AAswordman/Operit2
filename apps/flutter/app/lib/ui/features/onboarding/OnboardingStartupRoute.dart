@@ -1255,6 +1255,7 @@ class _AiSetupGuidePageState extends State<_AiSetupGuidePage>
   }
 
   Future<void> _requestPermission(String requirementId) async {
+    if (_requestingPermission) return;
     setState(() {
       _requestingPermission = true;
       _setupError = null;

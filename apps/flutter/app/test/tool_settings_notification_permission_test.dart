@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -15,6 +17,7 @@ void main() {
   const channel = MethodChannel('operit/runtime');
   var status = 'Missing';
   var failRequest = false;
+  Completer<void>? pendingRequest;
   var requirementAction = 'RuntimePermission';
   late List<MethodCall> requests;
   late AppLanguage previousLanguage;
@@ -25,6 +28,7 @@ void main() {
     UserPreferencesManager.appLanguage.value = AppLanguage.chinese;
     status = 'Missing';
     failRequest = false;
+    pendingRequest = null;
     requirementAction = 'RuntimePermission';
     requests = [];
     TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
@@ -40,6 +44,7 @@ void main() {
               };
             case 'hostOnboardingRequestPermission':
               requests.add(call);
+              await pendingRequest?.future;
               if (failRequest) {
                 throw PlatformException(
                   code: 'MACOS_NOTIFICATION_PERMISSION_ERROR',
@@ -116,6 +121,31 @@ void main() {
     await tester.pumpWidget(const SizedBox.shrink());
   });
 
+  testWidgets('pending authorization disables repeated requests across refreshes', (
+    tester,
+  ) async {
+    pendingRequest = Completer<void>();
+    await pumpSettings(tester);
+    final button = find.widgetWithText(FilledButton, '去授权');
+    await tester.tap(button);
+    await tester.pump();
+    expect(requests, hasLength(1));
+    expect(tester.widget<FilledButton>(button).onPressed, isNull);
+
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.paused);
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+    await tester.pumpAndSettle();
+    expect(tester.widget<FilledButton>(button).onPressed, isNull);
+    expect(requests, hasLength(1));
+
+    pendingRequest!.complete();
+    await tester.pumpAndSettle();
+    expect(find.widgetWithText(FilledButton, '已授权'), findsOneWidget);
+    expect(requests, hasLength(1));
+    expect(tester.takeException(), isNull);
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
+
   for (final state in ['Missing', 'Satisfied', 'Unavailable']) {
     testWidgets('system settings remain manageable when status is $state', (
       tester,
@@ -153,6 +183,8 @@ void main() {
 
     expect(find.text('未授予'), findsOneWidget);
     expect(find.textContaining('授权失败：'), findsOneWidget);
+    expect(find.textContaining('PlatformException('), findsNothing);
+    expect(find.textContaining('Cannot request notifications'), findsOneWidget);
     AppToastController.instance.clearSnackBars();
     expect(tester.takeException(), isNull);
     await tester.pumpWidget(const SizedBox.shrink());

@@ -177,6 +177,18 @@ impl WorkspaceFileSyncStore {
         Ok(result)
     }
 
+    /// Opening a chat opts small downloads into the existing durable sync path.
+    /// Larger downloads remain inactive until the caller confirms explicitly.
+    pub fn prepareDownload(&self, roots: &[String]) -> Result<WorkspaceDownloadSummary, String> {
+        let mut summary = self.downloadSummary(roots)?;
+        if summary.requiresActivation
+            && summary.downloadBytes < operit_util::RuntimeStorageLayout::CHAT_FILE_SYNC_AUTO_ACTIVATION_BYTES {
+            self.subscribe(roots)?;
+            summary.requiresActivation = false;
+        }
+        Ok(summary)
+    }
+
     /// Execution handoff requires live files, not just a cached blob or an
     /// acknowledged manifest. Policy/permission-blocked states stay unresolved.
     pub fn pendingFileCount(&self, roots: &[String]) -> Result<usize, String> {

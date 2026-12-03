@@ -683,7 +683,7 @@ void main() {
       await tester.pumpAndSettle();
       expect(bridge.finishArgs!['confirmationCode'], '123456');
       expect(bridge.calls, isNot(contains('requestDeviceSpaceJoin')));
-      expect(find.text('已建立直连：我的 iPhone'), findsOneWidget);
+      expect(find.text('已与本机配对：我的 iPhone'), findsOneWidget);
       await dispose(tester, bridge);
     },
   );
@@ -700,7 +700,7 @@ void main() {
     await tester.tap(find.text('完成连接'));
     await tester.pumpAndSettle();
     expect(bridge.calls, contains('requestDeviceSpaceJoin'));
-    expect(find.textContaining('已建立直连'), findsNothing);
+    expect(find.textContaining('已与本机配对'), findsNothing);
     await dispose(tester, bridge);
   });
   testWidgets('focused pairing dialog scans only the selected device', (
@@ -730,7 +730,7 @@ void main() {
               onPressed: () => showDeviceSpacePairingDialog(
                 context,
                 clients: GeneratedCoreProxyClients(bridge),
-                title: '建立直连',
+                title: '与本机配对',
                 hint: '该设备已是本空间成员。',
                 onlyNodeId: 'ios',
               ),
@@ -742,7 +742,7 @@ void main() {
     );
     await tester.tap(find.text('打开'));
     await tester.pumpAndSettle();
-    expect(find.text('建立直连'), findsOneWidget);
+    expect(find.text('与本机配对'), findsOneWidget);
     expect(find.text('该设备已是本空间成员。'), findsOneWidget);
     expect(find.text('我的 iPhone'), findsOneWidget);
     expect(find.text('其他设备'), findsNothing);

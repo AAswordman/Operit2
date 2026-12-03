@@ -1581,7 +1581,7 @@
       }
     }
   },
-  "settingsRuntimeSpaceTopologySummary": "{deviceCount} appareils · {connectionCount} connexions directes",
+  "settingsRuntimeSpaceTopologySummary": "{deviceCount} appareils · {connectionCount} liens entre appareils",
   "@settingsRuntimeSpaceTopologySummary": {
     "placeholders": {
       "deviceCount": {
@@ -1593,8 +1593,8 @@
     }
   },
   "settingsRuntimeDisconnectConnection": "Déconnecter",
-  "settingsRuntimeDisconnectConnectionTitle": "Couper la connexion directe",
-  "settingsRuntimeDisconnectConnectionMessage": "Couper la connexion directe avec {deviceName} ? Les enregistrements d'association seront conservés.",
+  "settingsRuntimeDisconnectConnectionTitle": "Déconnecter le lien local",
+  "settingsRuntimeDisconnectConnectionMessage": "Déconnecter le lien local avec {deviceName} ? Les enregistrements d’appairage seront conservés. L’appareil peut rester accessible via d’autres membres.",
   "@settingsRuntimeDisconnectConnectionMessage": {
     "placeholders": {
       "deviceName": {
@@ -2675,9 +2675,14 @@
   "deviceSpaceDevices": "Appareils",
   "deviceSpaceMemberNotPaired": "Membre du Space · non appairé",
   "deviceSpaceMemberPaired": "Membre du Space · appairé",
+  "deviceSpaceNotPaired": "Non appairé",
+  "deviceSpaceMember": "Membre du Space",
+  "deviceSpaceNonMember": "Hors de ce Space",
+  "deviceSpaceReachable": "Accessible",
+  "deviceSpaceUnreachable": "Actuellement inaccessible",
   "deviceSpacePairedOnly": "Appairé",
-  "deviceSpaceDirectLink": "Direct",
-  "deviceSpaceRelayHops": "Relayé · {hops} sauts",
+  "deviceSpaceDirectLink": "Lien à un saut",
+  "deviceSpaceRelayHops": "{hops} sauts",
   "@deviceSpaceRelayHops": {
     "placeholders": {
       "hops": {
@@ -2688,13 +2693,13 @@
   "deviceSpaceRelayPath": "Chemin",
   "deviceSpaceLocalDevice": "Cet appareil",
   "deviceSpaceManageDevice": "Gérer l'appareil",
-  "deviceSpaceConnectDirect": "Connexion directe",
-  "deviceSpaceConnectDirectHint": "Cet appareil est déjà membre du Space. L'appairage ajoute un lien direct sans rejoindre à nouveau ; un code à six chiffres s'affichera sur l'autre appareil pour que vous puissiez le saisir.",
-  "deviceSpaceUpdateEndpoint": "Mettre à jour l'adresse directe",
-  "deviceSpaceUpdateEndpointLabel": "Adresse directe",
+  "deviceSpaceConnectDirect": "Appairer avec cet appareil",
+  "deviceSpaceConnectDirectHint": "Cet appareil est déjà membre du Space. L’appairage établit une relation de confiance avec cet appareil sans rejoindre le Space à nouveau. Les membres non appairés peuvent communiquer via des connexions automatiques ou d’autres membres. Saisissez le code à six chiffres affiché sur l’autre appareil pour terminer l’appairage.",
+  "deviceSpaceUpdateEndpoint": "Modifier l’adresse d’appairage",
+  "deviceSpaceUpdateEndpointLabel": "Adresse d’appairage",
   "deviceSpaceUpdateEndpointHint": "ex. ws://host:port/link ou host:port — utilisez le port d'écoute actuel du pair",
-  "deviceSpaceUpdateEndpointSaved": "Adresse directe mise à jour",
-  "deviceSpaceDirectLinkEstablished": "Lien direct établi : {device}",
+  "deviceSpaceUpdateEndpointSaved": "Adresse d’appairage mise à jour",
+  "deviceSpaceDirectLinkEstablished": "Appairé avec cet appareil : {device}",
   "@deviceSpaceDirectLinkEstablished": {
     "placeholders": {
       "device": {
@@ -3031,7 +3036,7 @@
   "peerProtocolIdentityMissing": "L’autre appareil n’a pas fourni d’identifiant de protocole de synchronisation. Vérifiez sa version et reconnectez-le.",
   "peerProtocolVersions": "Protocole local : {localVersion} · Protocole distant : {remoteVersion}",
   "deviceSpaceLinkHealthy": "La connexion fonctionne normalement.",
-  "deviceSpaceLinkOffline": "Un appareil ou sa connexion directe est hors ligne.",
+  "deviceSpaceLinkOffline": "Ce lien est indisponible. L’appareil peut rester accessible via d’autres liens.",
   "deviceSpaceLinkAnnounced": "Connexion signalée par l’appareil propriétaire ; cet appareil ne peut pas l’observer directement.",
   "@peerProtocolVersions": {
     "placeholders": {
@@ -3989,21 +3994,21 @@
   "spaceGraphShowRelationships": "Retour aux relations",
   "spaceGraphDeviceDetails": "Voir les détails de l’appareil et des connexions",
   "spaceGraphRelationshipsHint": "Survolez ou sélectionnez un appareil · Sélectionnez le centre pour explorer les connexions",
-  "spaceGraphTopologyHint": "Bleu : associé · Turquoise : automatique · Pointillés : sondage ou annoncé",
+  "spaceGraphTopologyHint": "Bleu : appairé · Turquoise : automatique · État des pointillés dans les détails",
   "spaceGraphPairedConnection": "Connexion associée",
   "spaceGraphAutomaticConnection": "Connexion automatique de l’espace",
-  "spaceGraphActiveConnections": "{count} connexions locales",
+  "spaceGraphActiveConnections": "{count} liens locaux",
   "spaceGraphEmpty": "Votre espace est prêt. Connectez un autre appareil pour commencer.",
   "spaceGraphDeviceCount": "{count} appareils",
   "spaceGraphCompactRelationshipsHint": "Touchez un appareil pour les détails · Touchez le centre pour les connexions",
-  "spaceGraphCompactTopologyHint": "Bleu : associé · Turquoise : automatique · Pointillés : sondage ou annoncé",
+  "spaceGraphCompactTopologyHint": "Bleu : appairé · Turquoise : auto · Pointillés : voir détails",
   "spaceGraphNoConnections": "Aucune connexion enregistrée",
   "spaceGraphProtocolVersion": "Protocole v{version}",
-  "spaceGraphOnline": "En ligne",
-  "spaceGraphConnecting": "Connexion en cours",
-  "spaceGraphOffline": "Hors ligne",
+  "spaceGraphOnline": "Connecté",
+  "spaceGraphConnecting": "Établissement du lien local",
+  "spaceGraphOffline": "Non connecté",
   "spaceGraphVersionMismatch": "Version incompatible · Connexion indisponible",
-  "spaceGraphAnnounced": "Annoncé",
+  "spaceGraphAnnounced": "Signalé par un pair",
   "spaceGraphUnknown": "Inconnu",
   "extensionScopeChoose": "Choisir l’emplacement",
   "extensionScopeDevice": "Cet appareil uniquement",

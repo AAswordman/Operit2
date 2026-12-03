@@ -9,6 +9,23 @@
         precondition(surfaceVideoFrameRate(120, width: 3840, height: 2160) == 64)
         precondition(surfaceVideoFrameRate(120, width: 2560, height: 1440) == 120)
         precondition(surfaceVideoFrameRate(120, width: 3840, height: 10000) >= 1)
+        let retinaSize = CGSize(width: 1470, height: 956)
+        precondition(surfaceVideoPixelSize(retinaSize, scale: 2, maxWidth: 2560) == CGSize(width: 2560, height: 1664))
+        precondition(surfaceVideoPixelSize(retinaSize, scale: 2, maxWidth: 3840) == CGSize(width: 2940, height: 1912))
+        precondition(surfaceVideoPixelSize(retinaSize, scale: 1, maxWidth: 2560) == retinaSize)
+        precondition(surfaceVideoPixelSize(CGSize(width: 1441, height: 901), scale: 2, maxWidth: 1601) == CGSize(width: 1600, height: 1000))
+        // Real VideoToolbox length-prefixed NALs, including malformed boundaries.
+        for lengthSize in [1, 2, 4] {
+            let bytes = [UInt8](repeating: 0, count: lengthSize - 1) + [2, 0x65, 0x88] +
+                [UInt8](repeating: 0, count: lengthSize - 1) + [1, 0x41]
+            var annexB = Data()
+            precondition(bytes.withUnsafeBytes { surfaceAppendAnnexB($0, lengthSize: lengthSize, to: &annexB) })
+            precondition(annexB == Data([0, 0, 0, 1, 0x65, 0x88, 0, 0, 0, 1, 0x41]))
+        }
+        for bytes: [UInt8] in [[], [0, 0], [0, 0, 0, 0], [0, 0, 0, 2, 0x65], [255, 255, 255, 255]] {
+            var annexB = Data()
+            precondition(!bytes.withUnsafeBytes { surfaceAppendAnnexB($0, lengthSize: 4, to: &annexB) })
+        }
         for fps in [0, -1, 121, Int.max] {
             do { try validateSurfaceVideoBudget(fps: fps, bitrate: 4000); preconditionFailure("Accepted invalid FPS") }
             catch { }
@@ -25,6 +42,14 @@
              .contentScale: NSNumber(value: contentScale)]
         }
         let full = CGRect(x: 0, y: 0, width: 1470, height: 956)
+        precondition(!surfaceCanEncodeDirectly(buffer, crop: full, width: 1470, height: 956))
+        var nv12: CVPixelBuffer?
+        precondition(CVPixelBufferCreate(nil, 1470, 956, kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange, nil, &nv12) == kCVReturnSuccess)
+        precondition(surfaceCanEncodeDirectly(nv12!, crop: full, width: 1470, height: 956))
+        precondition(surfaceCanEncodeDirectly(nv12!, crop: full.insetBy(dx: 0.7, dy: 0), width: 1470, height: 956))
+        precondition(!surfaceCanEncodeDirectly(nv12!, crop: full, width: 1280, height: 832))
+        precondition(!surfaceCanEncodeDirectly(nv12!, crop: CGRect(x: 0, y: 0, width: 735, height: 478), width: 1470, height: 956))
+        precondition(!surfaceCanEncodeDirectly(nv12!, crop: full.offsetBy(dx: 2, dy: 0), width: 1470, height: 956))
         // Actual Retina metadata: contentScale is already included in contentRect.
         let retina = metadata(CGRect(x: 0, y: 0, width: 735, height: 478), scale: 2, contentScale: 0.5)
         precondition(surfaceFrameCrop(buffer, metadata: retina) == full)
@@ -66,6 +91,6 @@
                          abs(Int(rgba[1]) - Int(expected[1])) < 5 &&
                          abs(Int(rgba[2]) - Int(expected[0])) < 5, "Missing screen quadrant \(index): \(rgba)")
         }
-        print("PASS: Retina crop, offsets, clipping, invalid metadata and all four rendered quadrants")
+        print("PASS: Retina pixel negotiation, direct NV12 eligibility, Annex-B boundaries, crop and all four rendered quadrants")
     }
 }

@@ -5727,7 +5727,7 @@ abstract class AppLocalizations {
   /// No description provided for @settingsRuntimeSpaceTopologySummary.
   ///
   /// In en, this message translates to:
-  /// **'{deviceCount} devices · {connectionCount} direct connections'**
+  /// **'{deviceCount} devices · {connectionCount} device links'**
   String settingsRuntimeSpaceTopologySummary(
     int deviceCount,
     int connectionCount,
@@ -5742,13 +5742,13 @@ abstract class AppLocalizations {
   /// No description provided for @settingsRuntimeDisconnectConnectionTitle.
   ///
   /// In en, this message translates to:
-  /// **'Disconnect direct connection'**
+  /// **'Disconnect local link'**
   String get settingsRuntimeDisconnectConnectionTitle;
 
   /// No description provided for @settingsRuntimeDisconnectConnectionMessage.
   ///
   /// In en, this message translates to:
-  /// **'Disconnect the direct connection to {deviceName}? Pairing records will be kept.'**
+  /// **'Disconnect the local link to {deviceName}? Pairing records will be kept. The device may remain reachable through other members.'**
   String settingsRuntimeDisconnectConnectionMessage(String deviceName);
 
   /// No description provided for @settingsRuntimeDisconnectConnectionFailed.
@@ -9138,6 +9138,36 @@ abstract class AppLocalizations {
   /// **'Space member · paired'**
   String get deviceSpaceMemberPaired;
 
+  /// No description provided for @deviceSpaceNotPaired.
+  ///
+  /// In en, this message translates to:
+  /// **'Not paired'**
+  String get deviceSpaceNotPaired;
+
+  /// No description provided for @deviceSpaceMember.
+  ///
+  /// In en, this message translates to:
+  /// **'Space member'**
+  String get deviceSpaceMember;
+
+  /// No description provided for @deviceSpaceNonMember.
+  ///
+  /// In en, this message translates to:
+  /// **'Outside this Space'**
+  String get deviceSpaceNonMember;
+
+  /// No description provided for @deviceSpaceReachable.
+  ///
+  /// In en, this message translates to:
+  /// **'Reachable'**
+  String get deviceSpaceReachable;
+
+  /// No description provided for @deviceSpaceUnreachable.
+  ///
+  /// In en, this message translates to:
+  /// **'Currently unreachable'**
+  String get deviceSpaceUnreachable;
+
   /// No description provided for @deviceSpacePairedOnly.
   ///
   /// In en, this message translates to:
@@ -9147,13 +9177,13 @@ abstract class AppLocalizations {
   /// No description provided for @deviceSpaceDirectLink.
   ///
   /// In en, this message translates to:
-  /// **'Direct'**
+  /// **'One-hop link'**
   String get deviceSpaceDirectLink;
 
   /// No description provided for @deviceSpaceRelayHops.
   ///
   /// In en, this message translates to:
-  /// **'Relayed · {hops} hops'**
+  /// **'{hops} hops'**
   String deviceSpaceRelayHops(int hops);
 
   /// No description provided for @deviceSpaceRelayPath.
@@ -9177,25 +9207,25 @@ abstract class AppLocalizations {
   /// No description provided for @deviceSpaceConnectDirect.
   ///
   /// In en, this message translates to:
-  /// **'Connect directly'**
+  /// **'Pair with this device'**
   String get deviceSpaceConnectDirect;
 
   /// No description provided for @deviceSpaceConnectDirectHint.
   ///
   /// In en, this message translates to:
-  /// **'This device is already a Space member. Pairing it adds a direct link without joining again; pairing shows a six-digit code on the other device for you to enter.'**
+  /// **'This device is already a Space member. Pairing establishes trust with this device without joining the Space again. Unpaired members can still communicate through automatic connections or other members. Enter the six-digit code shown on the other device to pair.'**
   String get deviceSpaceConnectDirectHint;
 
   /// No description provided for @deviceSpaceUpdateEndpoint.
   ///
   /// In en, this message translates to:
-  /// **'Update direct address'**
+  /// **'Update pairing address'**
   String get deviceSpaceUpdateEndpoint;
 
   /// No description provided for @deviceSpaceUpdateEndpointLabel.
   ///
   /// In en, this message translates to:
-  /// **'Direct address'**
+  /// **'Pairing address'**
   String get deviceSpaceUpdateEndpointLabel;
 
   /// No description provided for @deviceSpaceUpdateEndpointHint.
@@ -9207,13 +9237,13 @@ abstract class AppLocalizations {
   /// No description provided for @deviceSpaceUpdateEndpointSaved.
   ///
   /// In en, this message translates to:
-  /// **'Direct address updated'**
+  /// **'Pairing address updated'**
   String get deviceSpaceUpdateEndpointSaved;
 
   /// No description provided for @deviceSpaceDirectLinkEstablished.
   ///
   /// In en, this message translates to:
-  /// **'Direct link established: {device}'**
+  /// **'Paired with this device: {device}'**
   String deviceSpaceDirectLinkEstablished(String device);
 
   /// No description provided for @deviceSpaceUnpair.
@@ -10148,7 +10178,7 @@ abstract class AppLocalizations {
   /// No description provided for @deviceSpaceLinkOffline.
   ///
   /// In en, this message translates to:
-  /// **'A device or its direct connection is offline.'**
+  /// **'This link is unavailable. The device may still be reachable through other links.'**
   String get deviceSpaceLinkOffline;
 
   /// No description provided for @deviceSpaceLinkAnnounced.
@@ -15097,7 +15127,7 @@ abstract class AppLocalizations {
   /// No description provided for @spaceGraphTopologyHint.
   ///
   /// In en, this message translates to:
-  /// **'Blue: paired · Teal: automatic · Dashed: probing or announced'**
+  /// **'Blue: paired · Teal: automatic · See details for dashed link status'**
   String get spaceGraphTopologyHint;
 
   /// No description provided for @spaceGraphPairedConnection.
@@ -15139,7 +15169,7 @@ abstract class AppLocalizations {
   /// No description provided for @spaceGraphCompactTopologyHint.
   ///
   /// In en, this message translates to:
-  /// **'Blue: paired · Teal: automatic · Dashed: probing or announced'**
+  /// **'Blue: paired · Teal: automatic · Dashed: see details'**
   String get spaceGraphCompactTopologyHint;
 
   /// No description provided for @spaceGraphNoConnections.
@@ -15157,19 +15187,19 @@ abstract class AppLocalizations {
   /// No description provided for @spaceGraphOnline.
   ///
   /// In en, this message translates to:
-  /// **'Online'**
+  /// **'Connected'**
   String get spaceGraphOnline;
 
   /// No description provided for @spaceGraphConnecting.
   ///
   /// In en, this message translates to:
-  /// **'Connecting'**
+  /// **'Establishing local link'**
   String get spaceGraphConnecting;
 
   /// No description provided for @spaceGraphOffline.
   ///
   /// In en, this message translates to:
-  /// **'Offline'**
+  /// **'Not connected'**
   String get spaceGraphOffline;
 
   /// No description provided for @spaceGraphVersionMismatch.
@@ -15181,7 +15211,7 @@ abstract class AppLocalizations {
   /// No description provided for @spaceGraphAnnounced.
   ///
   /// In en, this message translates to:
-  /// **'Announced'**
+  /// **'Reported by peer'**
   String get spaceGraphAnnounced;
 
   /// No description provided for @spaceGraphUnknown.

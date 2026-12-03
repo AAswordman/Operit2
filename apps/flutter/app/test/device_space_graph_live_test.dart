@@ -20,7 +20,9 @@ models.RuntimeDeviceSpaceTopology topology(
           model: '',
           coreVersion: '1',
           protocolVersion: 41,
-          online: true,
+          online:
+              id == 'local' ||
+              status == models.RuntimeDeviceSpaceConnectionStatus.online,
           relayHops: null,
           relayPath: const [],
           currentIdentity: null,
@@ -86,14 +88,17 @@ void main() {
         await tester.tap(find.bySemanticsLabel(RegExp(r'^服务器,')));
         await tester.pump();
         expect(
-          find.textContaining('正在探测连接', findRichText: true),
-          findsOneWidget,
+          find.textContaining('正在建立本机连接', findRichText: true),
+          findsWidgets,
         );
         value.value = topology(
           models.RuntimeDeviceSpaceConnectionStatus.online,
         );
         await tester.pump();
-        expect(find.textContaining('正在探测连接', findRichText: true), findsNothing);
+        expect(
+          find.textContaining('正在建立本机连接', findRichText: true),
+          findsNothing,
+        );
         expect(
           find.textContaining('空间自动连接', findRichText: true),
           findsOneWidget,

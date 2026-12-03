@@ -46,8 +46,8 @@ class DeviceSurfaceController extends ChangeNotifier {
   int _cursorGeneration = 0;
   RuntimeDeviceSurfaceCapabilities? capabilities;
   int sourceWidth = 0, sourceHeight = 0;
-  int maxWidth = 1600, maxFps = 60, bandwidthKbps = 4000;
-  int _effectiveFps = 60, _effectiveBitrateKbps = 4000;
+  int maxWidth = 2560, maxFps = 60, bandwidthKbps = 12000;
+  int _effectiveFps = 60, _effectiveBitrateKbps = 12000;
   int _thermalStatus = 0;
 
   /// Bounds requested FPS by the owning device's capture contract.

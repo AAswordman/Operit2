@@ -1473,7 +1473,7 @@
       }
     }
   },
-  "settingsRuntimeSpaceTopologySummary": "{deviceCount} 台设备 · {connectionCount} 条直连",
+  "settingsRuntimeSpaceTopologySummary": "{deviceCount} 台设备 · {connectionCount} 条设备连接",
   "@settingsRuntimeSpaceTopologySummary": {
     "placeholders": {
       "deviceCount": {
@@ -1485,8 +1485,8 @@
     }
   },
   "settingsRuntimeDisconnectConnection": "断开连接",
-  "settingsRuntimeDisconnectConnectionTitle": "断开直连",
-  "settingsRuntimeDisconnectConnectionMessage": "确定要断开与 {deviceName} 的直连吗？配对记录会保留。",
+  "settingsRuntimeDisconnectConnectionTitle": "断开本机连接",
+  "settingsRuntimeDisconnectConnectionMessage": "确定要断开本机与 {deviceName} 的连接吗？配对记录会保留，设备仍可能经其他成员可达。",
   "@settingsRuntimeDisconnectConnectionMessage": {
     "placeholders": {
       "deviceName": {
@@ -2565,11 +2565,16 @@
   "spaceJoinNoDataYet": "批准前，你当前的空间不会改变。关闭窗口后，申请仍会在后台等待。",
   "deviceSpaceAddDevice": "添加设备",
   "deviceSpaceDevices": "设备",
-  "deviceSpaceMemberNotPaired": "空间成员 · 未直连",
+  "deviceSpaceMemberNotPaired": "空间成员 · 未配对",
   "deviceSpaceMemberPaired": "空间成员 · 已配对",
+  "deviceSpaceNotPaired": "未配对",
+  "deviceSpaceMember": "空间成员",
+  "deviceSpaceNonMember": "非本空间成员",
+  "deviceSpaceReachable": "可达",
+  "deviceSpaceUnreachable": "暂不可达",
   "deviceSpacePairedOnly": "已配对",
-  "deviceSpaceDirectLink": "直连",
-  "deviceSpaceRelayHops": "经中继 {hops} 跳",
+  "deviceSpaceDirectLink": "直链",
+  "deviceSpaceRelayHops": "{hops} 跳",
   "@deviceSpaceRelayHops": {
     "placeholders": {
       "hops": {
@@ -2580,13 +2585,13 @@
   "deviceSpaceRelayPath": "路径",
   "deviceSpaceLocalDevice": "本机",
   "deviceSpaceManageDevice": "管理设备",
-  "deviceSpaceConnectDirect": "建立直连",
-  "deviceSpaceConnectDirectHint": "该设备已是本空间成员。与它配对成功即建立直连，无需重新加入空间；配对需要对方显示、由你输入六位确认码。",
-  "deviceSpaceUpdateEndpoint": "更新直连地址",
-  "deviceSpaceUpdateEndpointLabel": "直连地址",
+  "deviceSpaceConnectDirect": "与本机配对",
+  "deviceSpaceConnectDirectHint": "该设备已是本空间成员。配对用于建立它与本机的信任关系，无需重新加入空间；未配对时也可能通过自动连接或其他成员通信。请输入对方显示的六位确认码完成配对。",
+  "deviceSpaceUpdateEndpoint": "更新配对地址",
+  "deviceSpaceUpdateEndpointLabel": "配对地址",
   "deviceSpaceUpdateEndpointHint": "例如 ws://主机:端口/link 或 主机:端口 —— 填对方当前的监听端口",
-  "deviceSpaceUpdateEndpointSaved": "直连地址已更新",
-  "deviceSpaceDirectLinkEstablished": "已建立直连：{device}",
+  "deviceSpaceUpdateEndpointSaved": "配对地址已更新",
+  "deviceSpaceDirectLinkEstablished": "已与本机配对：{device}",
   "@deviceSpaceDirectLinkEstablished": {
     "placeholders": {
       "device": {
@@ -2923,7 +2928,7 @@
   "peerProtocolIdentityMissing": "对方设备未提供同步协议标识，请检查其版本并重新连接。",
   "peerProtocolVersions": "本机协议：{localVersion} · 对方协议：{remoteVersion}",
   "deviceSpaceLinkHealthy": "连接正常。",
-  "deviceSpaceLinkOffline": "设备或其直连连接已离线。",
+  "deviceSpaceLinkOffline": "这条连接当前不可用，设备仍可能经其他连接到达。",
   "deviceSpaceLinkAnnounced": "此连接由所属设备上报，本机无法直接观测。",
   "@peerProtocolVersions": {
     "placeholders": {
@@ -3881,21 +3886,21 @@
   "spaceGraphShowRelationships": "点击回到关系",
   "spaceGraphDeviceDetails": "查看设备与连接详情",
   "spaceGraphRelationshipsHint": "悬停或点击查看设备 · 点击中心展开拓扑",
-  "spaceGraphTopologyHint": "蓝色配对连接 · 青色自动连接 · 虚线为探测或远端宣告",
+  "spaceGraphTopologyHint": "蓝色配对连接 · 青色自动连接 · 虚线状态见连接详情",
   "spaceGraphPairedConnection": "配对连接",
   "spaceGraphAutomaticConnection": "空间自动连接",
-  "spaceGraphActiveConnections": "{count} 条本机直连",
+  "spaceGraphActiveConnections": "{count} 条本机连接",
   "spaceGraphEmpty": "空间已就绪，连接另一台设备，让协作从这里开始",
   "spaceGraphDeviceCount": "{count} 台设备",
   "spaceGraphCompactRelationshipsHint": "点击查看设备 · 点击中心展开拓扑",
-  "spaceGraphCompactTopologyHint": "蓝色配对 · 青色自动 · 虚线探测或宣告",
+  "spaceGraphCompactTopologyHint": "蓝色配对 · 青色自动 · 虚线状态见详情",
   "spaceGraphNoConnections": "尚无连接记录",
   "spaceGraphProtocolVersion": "协议 v{version}",
-  "spaceGraphOnline": "在线",
-  "spaceGraphConnecting": "正在探测连接",
-  "spaceGraphOffline": "离线",
+  "spaceGraphOnline": "已连接",
+  "spaceGraphConnecting": "正在建立本机连接",
+  "spaceGraphOffline": "未连接",
   "spaceGraphVersionMismatch": "版本不兼容 · 连接不可用",
-  "spaceGraphAnnounced": "已宣告",
+  "spaceGraphAnnounced": "对端上报",
   "spaceGraphUnknown": "状态未知",
   "extensionScopeChoose": "选择存放位置",
   "extensionScopeDevice": "仅本设备",

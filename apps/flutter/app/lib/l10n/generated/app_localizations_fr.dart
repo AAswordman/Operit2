@@ -3253,7 +3253,7 @@ class AppLocalizationsFr extends AppLocalizations {
     int deviceCount,
     int connectionCount,
   ) {
-    return '$deviceCount appareils · $connectionCount connexions directes';
+    return '$deviceCount appareils · $connectionCount liens entre appareils';
   }
 
   @override
@@ -3261,11 +3261,11 @@ class AppLocalizationsFr extends AppLocalizations {
 
   @override
   String get settingsRuntimeDisconnectConnectionTitle =>
-      'Couper la connexion directe';
+      'Déconnecter le lien local';
 
   @override
   String settingsRuntimeDisconnectConnectionMessage(String deviceName) {
-    return 'Couper la connexion directe avec $deviceName ? Les enregistrements d\'association seront conservés.';
+    return 'Déconnecter le lien local avec $deviceName ? Les enregistrements d’appairage seront conservés. L’appareil peut rester accessible via d’autres membres.';
   }
 
   @override
@@ -5292,14 +5292,29 @@ class AppLocalizationsFr extends AppLocalizations {
   String get deviceSpaceMemberPaired => 'Membre du Space · appairé';
 
   @override
+  String get deviceSpaceNotPaired => 'Non appairé';
+
+  @override
+  String get deviceSpaceMember => 'Membre du Space';
+
+  @override
+  String get deviceSpaceNonMember => 'Hors de ce Space';
+
+  @override
+  String get deviceSpaceReachable => 'Accessible';
+
+  @override
+  String get deviceSpaceUnreachable => 'Actuellement inaccessible';
+
+  @override
   String get deviceSpacePairedOnly => 'Appairé';
 
   @override
-  String get deviceSpaceDirectLink => 'Direct';
+  String get deviceSpaceDirectLink => 'Lien à un saut';
 
   @override
   String deviceSpaceRelayHops(int hops) {
-    return 'Relayé · $hops sauts';
+    return '$hops sauts';
   }
 
   @override
@@ -5312,28 +5327,29 @@ class AppLocalizationsFr extends AppLocalizations {
   String get deviceSpaceManageDevice => 'Gérer l\'appareil';
 
   @override
-  String get deviceSpaceConnectDirect => 'Connexion directe';
+  String get deviceSpaceConnectDirect => 'Appairer avec cet appareil';
 
   @override
   String get deviceSpaceConnectDirectHint =>
-      'Cet appareil est déjà membre du Space. L\'appairage ajoute un lien direct sans rejoindre à nouveau ; un code à six chiffres s\'affichera sur l\'autre appareil pour que vous puissiez le saisir.';
+      'Cet appareil est déjà membre du Space. L’appairage établit une relation de confiance avec cet appareil sans rejoindre le Space à nouveau. Les membres non appairés peuvent communiquer via des connexions automatiques ou d’autres membres. Saisissez le code à six chiffres affiché sur l’autre appareil pour terminer l’appairage.';
 
   @override
-  String get deviceSpaceUpdateEndpoint => 'Mettre à jour l\'adresse directe';
+  String get deviceSpaceUpdateEndpoint => 'Modifier l’adresse d’appairage';
 
   @override
-  String get deviceSpaceUpdateEndpointLabel => 'Adresse directe';
+  String get deviceSpaceUpdateEndpointLabel => 'Adresse d’appairage';
 
   @override
   String get deviceSpaceUpdateEndpointHint =>
       'ex. ws://host:port/link ou host:port — utilisez le port d\'écoute actuel du pair';
 
   @override
-  String get deviceSpaceUpdateEndpointSaved => 'Adresse directe mise à jour';
+  String get deviceSpaceUpdateEndpointSaved =>
+      'Adresse d’appairage mise à jour';
 
   @override
   String deviceSpaceDirectLinkEstablished(String device) {
-    return 'Lien direct établi : $device';
+    return 'Appairé avec cet appareil : $device';
   }
 
   @override
@@ -5918,7 +5934,7 @@ class AppLocalizationsFr extends AppLocalizations {
 
   @override
   String get deviceSpaceLinkOffline =>
-      'Un appareil ou sa connexion directe est hors ligne.';
+      'Ce lien est indisponible. L’appareil peut rester accessible via d’autres liens.';
 
   @override
   String get deviceSpaceLinkAnnounced =>
@@ -8862,7 +8878,7 @@ class AppLocalizationsFr extends AppLocalizations {
 
   @override
   String get spaceGraphTopologyHint =>
-      'Bleu : associé · Turquoise : automatique · Pointillés : sondage ou annoncé';
+      'Bleu : appairé · Turquoise : automatique · État des pointillés dans les détails';
 
   @override
   String get spaceGraphPairedConnection => 'Connexion associée';
@@ -8873,7 +8889,7 @@ class AppLocalizationsFr extends AppLocalizations {
 
   @override
   String spaceGraphActiveConnections(int count) {
-    return '$count connexions locales';
+    return '$count liens locaux';
   }
 
   @override
@@ -8891,7 +8907,7 @@ class AppLocalizationsFr extends AppLocalizations {
 
   @override
   String get spaceGraphCompactTopologyHint =>
-      'Bleu : associé · Turquoise : automatique · Pointillés : sondage ou annoncé';
+      'Bleu : appairé · Turquoise : auto · Pointillés : voir détails';
 
   @override
   String get spaceGraphNoConnections => 'Aucune connexion enregistrée';
@@ -8902,20 +8918,20 @@ class AppLocalizationsFr extends AppLocalizations {
   }
 
   @override
-  String get spaceGraphOnline => 'En ligne';
+  String get spaceGraphOnline => 'Connecté';
 
   @override
-  String get spaceGraphConnecting => 'Connexion en cours';
+  String get spaceGraphConnecting => 'Établissement du lien local';
 
   @override
-  String get spaceGraphOffline => 'Hors ligne';
+  String get spaceGraphOffline => 'Non connecté';
 
   @override
   String get spaceGraphVersionMismatch =>
       'Version incompatible · Connexion indisponible';
 
   @override
-  String get spaceGraphAnnounced => 'Annoncé';
+  String get spaceGraphAnnounced => 'Signalé par un pair';
 
   @override
   String get spaceGraphUnknown => 'Inconnu';

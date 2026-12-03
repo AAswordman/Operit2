@@ -167,13 +167,25 @@ pacing and the encoder. Independent retirement feedback releases the sender wind
 Android thermal status also limits FPS. The viewer exposes the
 capture budgets in its menu, including requests up to 120 FPS and 50 Mbps.
 These are requested limits, not measured throughput. The viewer defaults to
-60 FPS and clamps requests to the owning device's advertised limit. macOS
+60 FPS, 2560-pixel maximum width and 12 Mbps, and clamps requests to the owning
+device's advertised limit. The width menu supports up to 3840 pixels. macOS
 advertises up to 120 FPS; its ScreenCaptureKit source follows opening and live
 feedback budgets, using a 0.9/FPS interval for WindowServer clock tolerance.
 The encoder paces output at the requested budget, further bounded by H.264 level
 5.2's macroblock rate at the negotiated output resolution. Source refresh rate,
 scene complexity, hardware, network and receiver display still limit actual FPS.
 Hardware selection failures remain explicit errors.
+
+macOS negotiates video dimensions in Retina physical pixels while preserving
+logical `sourceWidth/sourceHeight` for input. ScreenCaptureKit produces NV12 at
+the encoder dimensions; a matching single surface goes directly to VideoToolbox,
+retaining its CMSampleBuffer until the encode callback. Metal composition is a
+fallback for geometry that needs it. Capture, composition and AVC color metadata
+use BT.709. Apple Silicon prefers low-latency rate control with a standard hardware
+session fallback; frame reordering remains disabled. Compressed AVCC NALs are
+copied directly into the final Annex-B access unit without per-NAL temporary Data.
+See [macOS capture research](macos-high-fps-research.md) for source references and
+the measured boundaries; this does not remove compressed copies across IPC/network.
 
 H.265/HDR negotiation, a separate cursor transport, audio forwarding, receiver
 thermal feedback, editable touch-key layouts and network/thermal endurance tests
@@ -192,7 +204,7 @@ when control opens. The native error retains the HWND and Win32 code.
 | Owner | Capture | Input and current limits |
 | --- | --- | --- |
 | Windows | WGC HWND or primary monitor, D3D11 NV12 conversion and hardware Media Foundation AVC; capture adapter matched by LUID | Primary-screen control uses native physical input. Locked windows receive pointer, wheel, key and text messages within the selected window hierarchy without activating it or moving the local cursor. Pointer coordinates match the captured DWM frame. Window message delivery covers the client area. Apps and shortcuts that require physical input or foreground state use primary-screen control. Protected/secure desktops are outside the supported scope. |
-| macOS 12.3+ | ScreenCaptureKit, Metal/CoreImage composition and hardware-required VideoToolbox AVC | A separate native Quartz worker owns physical keys, pointer, scrolling and Unicode insertion. Viewing requires Screen Recording; control requires Accessibility. Remote screen/window control does not send Apple Events. Native compilation and a local hardware-encoded video packet have been verified; full cross-device interaction and signed-distribution authorization still need acceptance testing. |
+| macOS 12.3+ | ScreenCaptureKit NV12 surfaces directly into hardware-required VideoToolbox AVC; Metal/CoreImage composition when geometry requires it | A separate native Quartz worker owns physical keys, pointer, scrolling and Unicode insertion. Viewing requires Screen Recording; control requires Accessibility. Remote screen/window control does not send Apple Events. Native compilation and local hardware encode/decode have been verified; full cross-device interaction and signed-distribution authorization still need acceptance testing. |
 | Linux/X11 | Native MIT-SHM/XComposite to bounded GStreamer appsrc; VA/NVIDIA GPU conversion and AVC encode | Bundled native provider and plugins; XTest keyboard/pointer activates the selected native window. X11 pixels cross CPU memory and are not zero-copy. Real X11/AT-SPI checks cover discovery, stills, text, input and preview EOF. GPU video remains unverified on real hardware. |
 | Linux/Wayland | Authorized desktop portal / PipeWire into the native hardware pipeline | Capture and input share one portal-selected node and logical coordinate mapping. Media caps permit negotiated DMA-BUF input; zero-copy interoperability and actual compositor behavior require hardware validation. |
 | Android 11+ | One authorized MediaProjection VirtualDisplay, EGL GPU fan-out to a hardware AVC Surface encoder; AI snapshots read pixels only on demand. Hosted displays have a separate native mirror consumer on Android 12+. | Authorized shell/Root uses exact-display native input and advertises physical keyboard injection; the ordinary app capability uses accessibility touch/navigation. Shell automation integration has source checks only. Qualcomm capture/decode and exact hosted-display mirror tested on Android 14. Rotation lifecycle still requires device validation. |
@@ -211,6 +223,12 @@ instruction after changing Screen Recording. System input requires the
 unrestricted desktop distribution; the sandbox distribution marks control and
 Apple Events authorization unavailable. **Application UI Automation** is a separate
 System Events grant used by AI accessibility tools, rather than remote input.
+An explicit automation grant first launches System Events without activating
+it, then requests Apple Event consent off the UI thread. Apple's permission API
+returns `procNotFound` (-600) for a stopped target, which is a startup condition,
+not a user denial. Startup races have bounded retries. Passive permission
+snapshots do not launch the target or request consent. Pending grants are
+coalesced in native code and their UI actions remain disabled across refreshes.
 
 Display discovery uses CoreGraphics without a capture prompt. Window discovery
 uses native AX identities without System Events; before Accessibility is granted,
@@ -234,12 +252,19 @@ and waits for cleanup before using forced termination as a timeout fallback.
 
 `python3 -m unittest discover -s tools/tests -p test_macos_surface_geometry.py -v`
 checks the production ScreenCaptureKit crop and renders all four screen quadrants.
+It also covers Retina physical-pixel negotiation, direct NV12 eligibility and
+malformed/truncated length-prefixed NAL boundaries.
 ScreenCaptureKit content rectangles use points; the crop multiplies by the
 frame's scale factor before converting to CoreImage coordinates. The content
 scale is already included in the rectangle. A Retina hardware check reproduced
 the previous upper-left-only capture with a 1470×956 buffer and a 735×478 content
 rectangle; the corrected crop preserved all four quadrants at output widths 640
 and 1470. A local hardware H.264 encode/decode check also preserved all quadrants.
+The Retina video path now outputs 2560×1664 for a requested width of 2560 on this
+1470×956-point display, rather than capping at 1470 pixels. A subsequent local
+NV12 run recorded 610 direct submissions, zero composition passes and about
+60 FPS at that larger resolution. These counters describe the raw GPU path,
+not compressed IPC/network copies or end-to-end receiver throughput.
 With a changing center patch, the former fixed-30-FPS implementation delivered
 297 encoded frames in 10.016 seconds (29.65 FPS). A high-rate capture diagnostic
 delivered 601 frames in 10.015 seconds (60.01 FPS) on a source screen reporting
