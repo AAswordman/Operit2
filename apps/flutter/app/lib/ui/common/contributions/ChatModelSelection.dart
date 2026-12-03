@@ -48,10 +48,14 @@ class ChatModelSelection {
   }
 
   /// Labels fixed selections and multiple senders without implying a global switch succeeded.
-  String get label {
+  String get label => labelUsing(formatModelDisplayName);
+
+  /// `label` with `nameOf` naming the bound model: the name the provider's own list gave
+  /// it, when the caller knows it, else the formatted id.
+  String labelUsing(String Function(String modelId) nameOf) {
     final binding = singleBinding;
     if (binding == null) return '多模型 · ${participants.length} 个角色';
-    final name = formatModelDisplayName(binding.modelId);
+    final name = nameOf(binding.modelId);
     return canSelectGlobal ? name : '固定 · $name';
   }
 }

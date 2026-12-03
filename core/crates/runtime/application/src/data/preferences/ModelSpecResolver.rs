@@ -330,6 +330,7 @@ impl ModelSpecResolver {
             maxOutputTokens: model.listed.as_ref().and_then(|listed| listed.maxOutputTokens),
             thinking: model.listed.as_ref().and_then(|listed| listed.thinking.clone()),
             creditRate: model.listed.as_ref().and_then(|listed| listed.creditRate),
+            name: model.listed.as_ref().and_then(|listed| listed.name.clone()),
         };
         (listed != ModelListedSpec::default()).then_some(listed)
     }

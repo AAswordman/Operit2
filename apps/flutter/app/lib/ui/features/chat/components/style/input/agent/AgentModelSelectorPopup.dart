@@ -492,7 +492,14 @@ class _AgentModelMenuSectionState extends State<AgentModelMenuSection> {
             _SettingsHeaderRow(
               icon: Icons.data_object_outlined,
               title: '模型',
-              value: formatModelDisplayName(data.currentBinding.modelId),
+              value: modelDisplayName(
+                data.currentBinding.modelId,
+                listedName: listedNameInSummaries(
+                  data.summaries,
+                  providerId: data.currentBinding.providerId,
+                  modelId: data.currentBinding.modelId,
+                ),
+              ),
               expanded: _modelSectionExpanded,
               onTap: () {
                 setState(() {
@@ -1014,7 +1021,16 @@ class _BoundModelSelection extends StatelessWidget {
             Text(
               '${participant.name} · ${participant.followsGlobal ? '跟随全局' : '固定模型'}',
             ),
-            Text(formatModelDisplayName(participant.binding.modelId)),
+            Text(
+              modelDisplayName(
+                participant.binding.modelId,
+                listedName: listedNameInProfiles(
+                  providers,
+                  providerId: participant.binding.providerId,
+                  modelId: participant.binding.modelId,
+                ),
+              ),
+            ),
             Text(
               providers
                       .where(
@@ -1250,7 +1266,14 @@ class _ModelSelectorItem extends StatelessWidget {
           _SettingsHeaderRow(
             icon: headerIcon,
             title: headerTitle,
-            value: formatModelDisplayName(currentBinding.modelId),
+            value: modelDisplayName(
+              currentBinding.modelId,
+              listedName: listedNameInSummaries(
+                summaries,
+                providerId: currentBinding.providerId,
+                modelId: currentBinding.modelId,
+              ),
+            ),
             expanded: expanded,
             onTap: () => onExpandedChanged(!expanded),
             onInfoClick: onInfoClick,
@@ -1772,7 +1795,7 @@ class _CurrentModelLine extends StatelessWidget {
                   Flexible(
                     flex: 3,
                     child: Text(
-                      formatModelDisplayName(model.id),
+                      modelDisplayName(model.id, listedName: model.listed?.name),
                       maxLines: 1,
                       overflow: TextOverflow.ellipsis,
                       style: textTheme.bodySmall!.copyWith(
@@ -1886,7 +1909,7 @@ class _ModelNameRow extends StatelessWidget {
             children: <Widget>[
               Expanded(
                 child: Text(
-                  formatModelDisplayName(model.id),
+                  modelDisplayName(model.id, listedName: model.listed?.name),
                   maxLines: 1,
                   overflow: TextOverflow.ellipsis,
                   style: textTheme.labelSmall!.copyWith(

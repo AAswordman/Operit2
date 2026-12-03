@@ -1518,6 +1518,7 @@ class _ModelSettingsBridge extends OperitRuntimeBridge {
         result = [
           for (final item in provider.models)
             core.ProviderModelSummary(
+              listedName: null,
               providerId: binding.providerId,
               providerName: provider.name,
               providerTypeId: provider.providerTypeId,

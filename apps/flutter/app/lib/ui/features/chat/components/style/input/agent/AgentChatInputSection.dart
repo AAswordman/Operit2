@@ -10,6 +10,7 @@ import 'package:operit_ui/operit_ui.dart';
 import '../../../../../../../core/logging/ClientLogger.dart';
 import '../../../../../../../core/application/PluginHotReload.dart';
 import '../../../../../../common/contributions/ToolPkgChatUiCatalog.dart';
+import '../../../../../../common/ModelDisplayName.dart';
 import '../../../../../../main/navigation/ToolPkgCatalogChangeBus.dart';
 import '../../../../../../../core/proxy/generated/CoreProxyModels.g.dart'
     as core_proxy;
@@ -553,7 +554,16 @@ class _AgentChatInputSectionState extends State<AgentChatInputSection>
         }
       }
       setState(() {
-        _modelLabel = selection.label;
+        _modelLabel = selection.labelUsing(
+          (modelId) => modelDisplayName(
+            modelId,
+            listedName: listedNameInProfiles(
+              _modelProfiles,
+              providerId: binding?.providerId ?? '',
+              modelId: binding?.modelId ?? '',
+            ),
+          ),
+        );
         _modelProviderTypeId = boundProvider?.providerTypeId ?? '';
         _modelProviderName = boundProvider?.name ?? '';
       });
