@@ -34,7 +34,9 @@ rust_version="${RUST_TOOLCHAIN_VERSION:-1.95.0}"
 
 # Nested package scripts call plain `pnpm`; expose the corepack shim on PATH
 # (this directory is a bind mount, so the image itself stays read-only for
-# the non-root build user).
+# the non-root build user). The mount starts empty on a first build, so the
+# shim directory must exist before corepack touches it.
+mkdir -p /opt/operit-cargo/bin
 corepack enable --install-directory /opt/operit-cargo/bin pnpm
 
 if ! command -v cargo >/dev/null 2>&1; then
