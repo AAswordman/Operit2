@@ -2,6 +2,7 @@ import { SidebarChatTree } from './sidebar-chat-tree';
 import { renderGroupAvatar } from './group-avatar';
 import type { ComposeDslContext, ComposeLazyItems, ComposeNode } from '../../../../types/compose-dsl';
 import type { CharacterSidebarSection, ConversationSidebarGroup, CurrentSidebar, SidebarCatalog, SidebarChatSummary } from './ui-sidebar';
+import { text, format } from "./lang.js";
 
 export interface SidebarLayoutState {
   data: SidebarCatalog; query: string; collapsed: string[]; expandedGroups: string[]; busy: boolean;
@@ -30,10 +31,10 @@ type SidebarRowBuilder = () => ComposeNode;
 
 /** Builds the visible hierarchy for the host-owned sidebar scroll surface. */
 function sidebarRowBuilders(ctx: ComposeDslContext, current: CurrentSidebar, state: SidebarLayoutState,
-  actions: SidebarLayoutActions, defaultAvatar: string | null, en: boolean): SidebarRowBuilder[] {
+  actions: SidebarLayoutActions, defaultAvatar: string | null): SidebarRowBuilder[] {
   const colors = ctx.MaterialTheme.colorScheme, m = legacySidebarMetrics;
   const query = state.query.trim().toLocaleLowerCase();
-  const ungroupedName = en ? 'Ungrouped' : '未分组';
+  const ungroupedName = text("ungrouped");
   /** Matches the already lower-cased query against the localized group name. */
   const ungroupedSearch = ungroupedName.toLocaleLowerCase();
   const collapsed = new Set(state.collapsed), expandedGroups = new Set(state.expandedGroups);
@@ -74,7 +75,7 @@ function sidebarRowBuilders(ctx: ComposeDslContext, current: CurrentSidebar, sta
       content.push(ctx.UI.IconButton({ key: 'sidebar-children-' + chat.id,
         content: ctx.UI.Icon({ name: expanded ? 'KeyboardArrowUp' : 'KeyboardArrowDown', size: 16, tint: colors.onSurfaceVariant.copy({ alpha: 0.78 }) }),
         width: 22, height: 22, shape: { cornerRadius: 6 },
-        tooltip: expanded ? (en ? 'Collapse sub-chats' : '收起子会话') : (en ? 'Expand sub-chats (' + children.length + ')' : '展开子会话（' + children.length + '）'),
+        tooltip: expanded ? (text("collapseSubChats")) : (format("expandSubChats", children.length)),
         /** Changes presentation without interrupting any running conversation. */
         onClick: () => actions.toggleGroup('children:' + chat.id),
       }));
@@ -144,7 +145,7 @@ function sidebarRowBuilders(ctx: ComposeDslContext, current: CurrentSidebar, sta
       height: 34, verticalAlignment: 'center', spacing: 8,
       onClick: () => actions.toggleGroup('preview:' + id),
     }, [ctx.UI.Icon({ name: expanded ? 'ExpandLess' : 'ExpandMore', size: 18, tint: colors.onSurfaceVariant.copy({ alpha: 0.72 }) }),
-      ctx.UI.Text({ text: expanded ? (en ? 'Show less' : '收起') : (en ? 'Show more ' + hidden : '展开更多 ' + hidden), style: 'labelMedium', fontWeight: '600', color: colors.onSurfaceVariant.copy({ alpha: 0.72 }) })]));
+      ctx.UI.Text({ text: expanded ? (text("showLess")) : (format("showMore", hidden)), style: 'labelMedium', fontWeight: '600', color: colors.onSurfaceVariant.copy({ alpha: 0.72 }) })]));
     return result;
   }
 
@@ -217,19 +218,17 @@ function sidebarRowBuilders(ctx: ComposeDslContext, current: CurrentSidebar, sta
       if (!collapsed.has('group:' + id)) rows.push(...chats(ungrouped, id, section, null, categoryMatches || ungroupedSearch.includes(query)));
     }
   }
-  if (rows.length === 0) rows.push(() => ctx.UI.Text({ text: query === '' ? (en ? 'No chats yet' : '暂无会话') : (en ? 'No matching chats' : '没有匹配的会话'), height: m.chatHeight, color: muted, fontSize: 12, paddingHorizontal: 20 }));
+  if (rows.length === 0) rows.push(() => ctx.UI.Text({ text: query === '' ? (text("noChatsYet")) : (text("noMatchingChats")), height: m.chatHeight, color: muted, fontSize: 12, paddingHorizontal: 20 }));
   return rows;
 }
 
 /** Retains lightweight row factories and materializes only the viewport's buffered window. */
 export function nativeSidebarItems(ctx: ComposeDslContext, current: CurrentSidebar, state: SidebarLayoutState,
   actions: SidebarLayoutActions, defaultAvatar: string | null): ComposeLazyItems {
-  const [locale] = ctx.useState("locale", "zh");
-  const en = locale.startsWith("en");
   const rows = ctx.useMemo('native-sidebar-row-builders',
-    () => sidebarRowBuilders(ctx, current, state, actions, defaultAvatar, en),
+    () => sidebarRowBuilders(ctx, current, state, actions, defaultAvatar),
     [current.chatSidebar, state.data, state.query, state.collapsed, state.expandedGroups, state.busy,
-      defaultAvatar, ctx.MaterialTheme.colorScheme, en]);
+      defaultAvatar, ctx.MaterialTheme.colorScheme]);
   return ctx.lazyItems({ key: 'native-sidebar-rows', itemCount: rows.length,
     itemExtent: legacySidebarMetrics.chatHeight, initialItemCount: 24, variableExtent: true },
     /** Creates controls and callbacks only for rows entering the live window. */

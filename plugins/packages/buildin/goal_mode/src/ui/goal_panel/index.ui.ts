@@ -3,6 +3,7 @@ import {
   GoalService,
 } from "../../shared/goal_mode_ipc.js";
 import type { GoalRecord } from "../../shared/goal_mode_state.js";
+import { text } from "../../lang.js";
 
 /** Calculates active goal time from its persisted timing checkpoints. */
 function calculateGoalElapsedMs(goal: GoalRecord, now: number): number {
@@ -22,8 +23,6 @@ function formatGoalDuration(durationMs: number): string {
 /** Renders the current goal and its state controls above the chat composer. */
 export default function Screen(ctx: ComposeDslContext): ComposeNode {
   const [chatId] = ctx.useState<string>("chatId", "");
-  const [locale] = ctx.useState("locale", "zh");
-  const en = locale.startsWith("en");
   const [expanded, setExpanded] = ctx.useState("goal.expanded", false);
   const [goal, setGoal] = ctx.useState<GoalRecord | null>("goal", null);
   const goalRef = ctx.useRef<GoalRecord | null>("currentGoal", goal);
@@ -73,7 +72,7 @@ export default function Screen(ctx: ComposeDslContext): ComposeNode {
   }
 
   const paused = goal.status === "paused";
-  const title = active ? (en ? "Goal in progress" : "目标进行中") : paused ? (en ? "Goal paused" : "目标已暂停") : (en ? "Goal completed" : "目标已完成");
+  const title = active ? text("goalInProgress") : paused ? text("goalPaused") : text("goalCompleted");
   const elapsed = formatGoalDuration(calculateGoalElapsedMs(goal, Date.now()));
   /** Changes only the amount of goal context shown above the composer. */
   const toggleExpanded = (): void => { setExpanded(!expanded); };
@@ -88,11 +87,11 @@ export default function Screen(ctx: ComposeDslContext): ComposeNode {
           [
             ctx.UI.Icon({ key: "goal.status-icon", name: "flag", tint: "onSurfaceVariant", size: 16 }),
             ctx.UI.Text({ key: "goal.title", text: goal.objective, style: "labelMedium", color: "onSurfaceVariant", maxLines: 1, overflow: "ellipsis", weight: 1 }),
-            ...(active ? [ctx.UI.IconButton({ key: "goal.pause", content: ctx.UI.Icon({ name: "pause", size: 20 }), tooltip: en ? "Pause goal" : "暂停目标", width: 32, height: 32, onClick: pause })]
-              : paused ? [ctx.UI.IconButton({ key: "goal.resume", content: ctx.UI.Icon({ name: "playArrow", size: 20 }), tooltip: en ? "Resume goal" : "继续目标", width: 32, height: 32, onClick: resume })]
+            ...(active ? [ctx.UI.IconButton({ key: "goal.pause", content: ctx.UI.Icon({ name: "pause", size: 20 }), tooltip: text("pauseGoal"), width: 32, height: 32, onClick: pause })]
+              : paused ? [ctx.UI.IconButton({ key: "goal.resume", content: ctx.UI.Icon({ name: "playArrow", size: 20 }), tooltip: text("resumeGoal"), width: 32, height: 32, onClick: resume })]
               : [ctx.UI.Box({ width: 32, height: 32, contentAlignment: "center" }, ctx.UI.Icon({ name: "checkCircle", tint: "onSurfaceVariant", size: 16 }))]),
-            ctx.UI.IconButton({ key: "goal.clear", content: ctx.UI.Icon({ name: "delete", size: 20 }), tooltip: en ? "Clear goal" : "清除目标", width: 32, height: 32, onClick: clear }),
-            ctx.UI.IconButton({ key: "goal.expand", content: ctx.UI.Icon({ name: expanded ? "keyboardArrowUp" : "keyboardArrowDown", size: 20 }), tooltip: expanded ? (en ? "Collapse goal" : "收起目标") : (en ? "Expand goal" : "展开目标"), width: 32, height: 32, onClick: toggleExpanded }),
+            ctx.UI.IconButton({ key: "goal.clear", content: ctx.UI.Icon({ name: "delete", size: 20 }), tooltip: text("clearGoal"), width: 32, height: 32, onClick: clear }),
+            ctx.UI.IconButton({ key: "goal.expand", content: ctx.UI.Icon({ name: expanded ? "keyboardArrowUp" : "keyboardArrowDown", size: 20 }), tooltip: expanded ? text("collapseGoal") : text("expandGoal"), width: 32, height: 32, onClick: toggleExpanded }),
           ],
         ),
         ...(expanded ? [ctx.UI.Column({ key: "goal.details", fillMaxWidth: true, paddingHorizontal: 12, paddingBottom: 8, spacing: 4 }, [

@@ -20,7 +20,7 @@ function catalog(chats) { return { view: 'characters', sections: [
 ] }; }
 /** Real SDK serialization, callbacks and persistent screen state; only IPC/file/chat transports are labelled test adapters. */
 function mount(current, data, adapters = {}) {
-  const calls = [], globals = { ToolPkg: {
+  const calls = [], globals = { getLang: () => 'zh-CN', ToolPkg: {
     ipc: { call: async (name, request, options) => { calls.push({ name, request, options }); if (name === 'character-sidebar.catalog') return adapters.catalog ? adapters.catalog(request) : data;
       assert.equal(name, 'character-memory.domain');
       if (adapters.domain) return adapters.domain(request);

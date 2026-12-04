@@ -1,5 +1,6 @@
 import type { ComposeDslContext, ComposeNode } from "../../../../types/compose-dsl";
 import type { Request, RequestOutput } from "./model";
+import { text } from "./lang.js";
 
 /** Calls the sole main-runtime service; UI runtimes never own persistence. */
 export function uiRequest<R extends Request>(input: R): Promise<RequestOutput<R>> {
@@ -46,14 +47,12 @@ export function uiDate(value: string, end: boolean): number | null {
 /** Builds shared Material controls with wrapping actions and bounded lazy bodies. */
 export function nativeUi(ctx: ComposeDslContext, enabled = true) {
   const colors = ctx.MaterialTheme.colorScheme;
-  const [locale] = ctx.useState("locale", "zh");
-  const en = locale.startsWith("en");
   /** Resolves the current-selection capsule text once so badge detection matches its rendered label. */
-  const activeLabel = en ? "In use" : "当前使用";
+  const activeLabel = text("inUse");
   const [size, setSize] = ctx.useState("character-ui-size", { width: 0, height: 0 });
   const measure = ctx.Modifier.onSizeChanged(value => { if (value.width !== size.width || value.height !== size.height) setSize(value); });
   /** Creates readable text in the current Material palette. */
-  function text(value: string, title = false, key?: string): ComposeNode { return ctx.UI.Text({ key, text: value, style: title ? "titleMedium" : "bodyMedium", color: title ? colors.onSurface : colors.onSurfaceVariant }); }
+  function bodyLabel(value: string, title = false, key?: string): ComposeNode { return ctx.UI.Text({ key, text: value, style: title ? "titleMedium" : "bodyMedium", color: title ? colors.onSurface : colors.onSurfaceVariant }); }
   /** Creates a stable keyed action with an explicit busy state. */
   function button(key: string, label: string, action: () => unknown, active = true): ComposeNode {
     return ctx.UI.TextButton({ key, height: 38, text: label, enabled: enabled && active, onClick: action as () => Promise<void> });
@@ -112,14 +111,14 @@ export function nativeUi(ctx: ComposeDslContext, enabled = true) {
   }
   /** Displays one selectable configuration without implementing a second dropdown host. */
   function choices(key: string, label: string, selected: string, options: readonly { id: string; label: string }[], change: (id: string) => void): ComposeNode {
-    return ctx.UI.Column({ key, fillMaxWidth: true, spacing: 4 }, [...(label === "" ? [] : [text(label)]), ctx.UI.FlowRow({ spacing: 6, runSpacing: 6 }, options.map(option => ctx.UI.FilterChip({ key: key + ":" + option.id, selected: selected === option.id, enabled, label: ctx.UI.Text({ text: option.label, fontSize: 13 }), onClick: () => change(option.id) })))]);
+    return ctx.UI.Column({ key, fillMaxWidth: true, spacing: 4 }, [...(label === "" ? [] : [bodyLabel(label)]), ctx.UI.FlowRow({ spacing: 6, runSpacing: 6 }, options.map(option => ctx.UI.FilterChip({ key: key + ":" + option.id, selected: selected === option.id, enabled, label: ctx.UI.Text({ text: option.label, fontSize: 13 }), onClick: () => change(option.id) })))]);
   }
   /** Groups a title, descriptive content and wrapping controls in one native surface. */
   function card(key: string, title: string, description: string, controls: ComposeNode[], onClick?: () => void, avatar?: string | null): ComposeNode {
     return ctx.UI.Surface({ key, fillMaxWidth: true, color: colors.surfaceContainer, shape: { cornerRadius: 16 } }, ctx.UI.Column({ fillMaxWidth: true, padding: 16, spacing: 8 }, [
       ctx.UI.Row({ fillMaxWidth: true, verticalAlignment: "center", spacing: 12, ...(enabled && onClick ? { onClick } : {}) }, [
         ...(avatar ? [ctx.UI.Image({ uri: avatar, width: 44, height: 44, contentScale: "crop", modifier: ctx.Modifier.clip({ cornerRadius: 12 }) })] : []),
-        ctx.UI.Column({ weight: 1, spacing: 4 }, [text(title, true), ...(description === "" ? [] : [text(description)])]),
+        ctx.UI.Column({ weight: 1, spacing: 4 }, [bodyLabel(title, true), ...(description === "" ? [] : [bodyLabel(description)])]),
       ]), actions(controls),
     ]));
   }
@@ -134,7 +133,7 @@ export function nativeUi(ctx: ComposeDslContext, enabled = true) {
   }
   /** Preserves the memory editor's 0.01 precision score slider. */
   function score(key: string, label: string, value: string, change: (value: string) => void): ComposeNode {
-    return ctx.UI.Column({ fillMaxWidth: true, spacing: 4 }, [text(label + " " + Number(value).toFixed(2)), ctx.UI.Slider({ key, fillMaxWidth: true, enabled, min: 0, max: 1, divisions: 100, value: Number(value), label: Number(value).toFixed(2), onValueChange: number => change(number.toFixed(2)) })]);
+    return ctx.UI.Column({ fillMaxWidth: true, spacing: 4 }, [bodyLabel(label + " " + Number(value).toFixed(2)), ctx.UI.Slider({ key, fillMaxWidth: true, enabled, min: 0, max: 1, divisions: 100, value: Number(value), label: Number(value).toFixed(2), onValueChange: number => change(number.toFixed(2)) })]);
   }
   /** Keeps the web modal's bounds, fixed heading and fixed footer in the native host. */
   function dialog(key: string, title: string, body: ComposeNode, footer: ComposeNode[], close: () => void, variant: "compact" | "normal" | "large" | "graph" = "normal", onLoad?: () => Promise<void>, header?: ComposeNode, desiredHeight?: number): ComposeNode {
@@ -142,11 +141,11 @@ export function nativeUi(ctx: ComposeDslContext, enabled = true) {
     const width = Math.max(0, Math.min(variant === "compact" ? 500 : variant === "graph" ? 1400 : 760, size.width - margin));
     const height = Math.max(0, Math.min(desiredHeight ?? (variant === "compact" ? 240 : variant === "normal" ? 620 : variant === "large" ? 820 : size.height), size.height - margin));
     return ctx.UI.Dialog({ key, onLoad, closeOnDismissRequest: false, onDismissRequest: () => { if (enabled) close(); }, containerColor: colors.surface.copy({ alpha: 0 }), properties: { fullscreen: true, usePlatformDefaultWidth: false, dismissOnClickOutside: false } }, ctx.UI.Surface({ width, height, color: variant === "graph" ? colors.surface : colors.surfaceContainerHigh, shape: { cornerRadius: phone && variant === "graph" ? 0 : phone ? 20 : 24 } }, ctx.UI.Column({ fillMaxSize: true }, [
-      header ?? ctx.UI.Row({ fillMaxWidth: true, paddingStart: phone ? 18 : 22, paddingTop: phone ? 16 : 18, paddingEnd: 12, paddingBottom: 10, verticalAlignment: "center" }, [ctx.UI.Text({ text: title, fontSize: phone ? 18 : 20, fontWeight: "700", weight: 1 }), iconButton(key + "-close", en ? "Close" : "关闭", "Close", close)]),
+      header ?? ctx.UI.Row({ fillMaxWidth: true, paddingStart: phone ? 18 : 22, paddingTop: phone ? 16 : 18, paddingEnd: 12, paddingBottom: 10, verticalAlignment: "center" }, [ctx.UI.Text({ text: title, fontSize: phone ? 18 : 20, fontWeight: "700", weight: 1 }), iconButton(key + "-close", text("close"), "Close", close)]),
       ...(enabled ? [] : [ctx.UI.LinearProgressIndicator({ fillMaxWidth: true })]),
       ctx.UI.Box({ weight: 1, fillMaxWidth: true }, body),
       ...(footer.length === 0 ? [] : [ctx.UI.FlowRow({ fillMaxWidth: true, paddingHorizontal: 18, paddingTop: 12, paddingBottom: 18, horizontalArrangement: "end", spacing: 8, runSpacing: 8 }, footer)]),
     ])));
   }
-  return { primary, menu, size, measure, choose, score, dialog, text, button, iconButton, sectionAction, section, tile, activePill, actions, field, toggle, list, choices, card };
+  return { primary, menu, size, measure, choose, score, dialog, text: bodyLabel, button, iconButton, sectionAction, section, tile, activePill, actions, field, toggle, list, choices, card };
 }

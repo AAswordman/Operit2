@@ -1,6 +1,7 @@
 import type { ComposeDslContext, ComposeNode } from "../../../../../../types/compose-dsl";
 import { record } from "../../domain";
 import { requireId, assertString } from "../../validation";
+import { text } from "../../lang.js";
 
 /** Reproduces the original memory-status AlertDialog after the generic host dismisses its root menu overlay. */
 export default function Screen(ctx: ComposeDslContext): ComposeNode {
@@ -10,9 +11,7 @@ export default function Screen(ctx: ComposeDslContext): ComposeNode {
   const input = record(value.input, "memory status input"); assertString(input.description, "memory status description");
   const original = ctx.useRef("memory-status-request", requestId);
   if (original.current !== requestId) throw new Error("Memory status presentation changed");
-  const [locale] = ctx.useState("locale", "zh");
-  const en = locale.startsWith("en");
   function close(): ToolPkg.JsonValue { return { type: "toolpkg.presentation.cancel", requestId }; }
-  return ctx.UI.AlertDialog({ key: "memory-status", title: en ? "Memory status" : "记忆状态", text: input.description,
-    confirmText: en ? "Close" : "关闭", onConfirm: close, onDismissRequest: close });
+  return ctx.UI.AlertDialog({ key: "memory-status", title: text("memoryStatus"), text: input.description,
+    confirmText: text("close"), onConfirm: close, onDismissRequest: close });
 }

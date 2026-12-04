@@ -1,5 +1,6 @@
 import type { ComposeDslContext, ComposeNode } from "../../../../../types/compose-dsl";
 import { fileIcon } from "../icons";
+import { format, text } from "../lang.js";
 import { fileIdentity, reviewForMessage, type ReviewFile, type ReviewMessage } from "../model";
 
 const ROUTE = "toolpkg:com.operit.change_review:ui:workspace";
@@ -13,7 +14,6 @@ export default function Summary(ctx: ComposeDslContext): ComposeNode {
   const [expanded, setExpanded] = ctx.useState("files-expanded", true);
   const { UI, Modifier: M } = ctx;
   const c = ctx.MaterialTheme.colorScheme;
-  const en = locale.startsWith("en");
   const dark = ctx.Theme.getCurrent().brightness === "dark";
   const addedColor = dark ? "#FF8DD3A8" : "#FF267344";
   const removedColor = dark ? "#FFF0A5A0" : "#FFB23D38";
@@ -40,7 +40,7 @@ export default function Summary(ctx: ComposeDslContext): ComposeNode {
   function fileRow(file: ReviewFile): ComposeNode {
     const { name, directory } = fileIdentity(file.path);
     return UI.InkWell({ shape: { cornerRadius: 6 }, onClick: () => open(file) },
-      UI.Tooltip({ message: `${en ? "View changes" : "查看变更"} · ${file.path}`, waitMillis: 400 },
+      UI.Tooltip({ message: `${text("viewChanges")} · ${file.path}`, waitMillis: 400 },
         UI.Row({ modifier: M.padding(12, 10), verticalAlignment: "center" }, [
           UI.Svg({ source: fileIcon(name), width: 16, height: 16 }),
           UI.Spacer({ width: 10 }),
@@ -65,22 +65,22 @@ export default function Summary(ctx: ComposeDslContext): ComposeNode {
     UI.Icon({ name: "difference_outlined", size: 15, tint: c.onSurfaceVariant }),
     UI.Spacer({ width: 8 }),
     UI.FlowRow({ weight: 1, spacing: 8, runSpacing: 4, itemVerticalAlignment: "center" }, [
-      UI.Text({ maxLines: 1, overflow: "ellipsis", text: en ? `Edited ${files.length} ${files.length === 1 ? "file" : "files"}` : `已编辑 ${files.length} 个文件`, style: "labelMedium", color: c.onSurface, fontWeight: "600" }),
+      UI.Text({ maxLines: 1, overflow: "ellipsis", text: files.length === 1 ? format("editedFile", files.length) : format("editedFiles", files.length), style: "labelMedium", color: c.onSurface, fontWeight: "600" }),
       count(totals.additions, true),
       count(totals.deletions, false),
     ]),
     UI.Spacer({ width: 8 }),
-    UI.Tooltip({ message: en ? "Undo" : "撤销", waitMillis: 400 },
+    UI.Tooltip({ message: text("undo"), waitMillis: 400 },
       UI.TextButton({ compact: true, contentColor: c.onSurfaceVariant, contentPadding: { horizontal: 6, vertical: 5 },
         onClick: () => ({ type: "toolpkg.message.rollback" }) }, [
         UI.Icon({ name: "undo_rounded", size: 15 }),
         UI.Spacer({ width: 6 }),
-        UI.Text({ inheritStyle: true, text: en ? "Undo" : "撤销", fontSize: 11.5 }),
+        UI.Text({ inheritStyle: true, text: text("undo"), fontSize: 11.5 }),
       ])),
     UI.Spacer({ width: 4 }),
     UI.InkWell({ shape: { cornerRadius: 6 }, onClick: () => open() },
       UI.Box({ modifier: M.padding(6, 5) },
-        UI.Text({ inheritStyle: true, text: en ? "Review" : "查看变更", fontSize: 12, fontWeight: "500", color: c.onSurface }))),
+        UI.Text({ inheritStyle: true, text: text("review"), fontSize: 12, fontWeight: "500", color: c.onSurface }))),
     UI.Spacer({ width: 6 }),
     UI.Icon({ name: "keyboard_arrow_down", size: 16, tint: c.onSurfaceVariant, turns: expanded ? 0.5 : 0, durationMillis: 200 }),
   ]));
