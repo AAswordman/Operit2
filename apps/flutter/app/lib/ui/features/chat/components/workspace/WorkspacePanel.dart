@@ -914,6 +914,12 @@ class _WorkspacePanelState extends State<WorkspacePanel> {
           useEnglish: useEnglish,
         ),
         chats: scope.chats,
+        contextKey: (
+          widget.currentChatId,
+          widget.workspacePath,
+          scope.chats.firstOrNull?.workspaceId,
+          useEnglish,
+        ),
       ),
     );
   }

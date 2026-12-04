@@ -31,20 +31,33 @@
 - 引用路线要求当前账号对所选 Release 所在仓库有写入权限；写不进去时发布终止，错误里写明
   是哪个仓库。
 - 没有声明 `logo` 的 ToolPkg 正常发布，不增加确认步骤；脚本包不读取 LOGO。
-  LOGO 只在发布时读取和校验一次，两种资源来源共用同一上传入口。
+  选择插件时读取 LOGO 并显示预览，预览和发布共用同一份字节；发布前校验，
+  两种资源来源共用同一上传入口。刷新插件列表后重新读取。
 - 市场登记失败后的重试只重发登记请求，不会再次上传插件包或 LOGO。
 
-## 服务端待办
+## 市场显示链路（2026-12-05 更新）
 
-服务端（`api.operit.app`、`static.operit.app`）尚未消费这个资产，Operit2 的市场界面
-也还没有渲染逻辑，目前只有扩展列表在安装后显示 LOGO。需要：
+线上静态列表已输出可选 `logoUrl`。2026-12-04 实测最新列表首页 100 个条目中 7 个带此字段，
+抽查 WorkBuddy 的 SVG 与 ZCode 的 PNG 均返回 HTTP 200。
 
-1. 对每个已登记的版本，在其 `ghOwner/ghRepo/ghReleaseTag` 的 Release 里找到名为
-   `<assetName 去掉扩展名>.logo.<ext>` 的资产，记录它的 `browser_download_url`。
-2. 在条目 JSON 上输出该地址。Operit1 模型里已预留可选的 `logoUrl`，建议沿用这个字段名，
-   Operit2 客户端据此渲染。新增字段必须可选，旧客户端和 Operit1 仍在读同一份 JSON。
-3. 不要把它放进 `assets[]`：安装流程按 `versionId` 取第一个匹配的资产，多出的一条会被
-   当成插件包去安装。
-4. 存量条目：此前发布的 Release 里没有 LOGO 资产，作者重新发布新版本时才会上传。
-   服务端扫描 Release 只能覆盖此后发布的版本；未认证的 GitHub API 每小时 60 次，
-   批量扫描需要令牌。
+- Core `MarketEntrySummary.logo_url` 接收 `logoUrl`，通过生成的 Dart 模型交给市场 UI。
+- 卡片、列表行、详情页共用 `MarketEntryAvatar`，通过 `RuntimeHostInteractionService.imageBytes`
+  调用 Core HTTP 图片 host；host 返回字节时，SVG 按地址扩展名解码，PNG/JPEG/WebP 使用 Flutter 图片解码；
+  host 返回 `displayUrl` 时交给 Flutter 浏览器图片显示。交付方式由 host 决定。
+  GitHub 返回 `application/octet-stream` 不影响选择 SVG 解码器。
+- SVG 的 `currentColor` 使用当前主题图标色；同一 Core 连接中相同 URL 共用读取，
+  新版本 Logo URL 改变会读取新图。已声明 Logo 但加载失败时显示损坏图片标记。
+- 首版接错 `WorkspaceService.readFileBytes`：该接口解析工作区/VFS 文件地址，不能接收 HTTPS
+  图片地址。实机日志报 `Relative file paths require a current file directory`，尚未发出 HTTP 请求。
+  已改为上述图片流接口；回归测试明确拒绝使用文件接口加载 Logo，并覆盖 host 错误结果。
+- 未声明 Logo 的条目显示名称缩写。LOGO 不放进 `assets[]`，避免影响插件包安装。
+
+## 相关历史核对
+
+- PR #617 的 `bce1eb362` 实现发布时上传 Logo，原 PR 未实现市场图标字段与渲染。
+- 后续 `e2fe259ad` 保留上传与校验，但删除了发布表单 Logo 预览；本次恢复预览，
+  同时补齐市场展示链路。
+- PR 中的供应商图标、`currentColor` 处理、模型列表显示名、原生工具调用按索引收集、
+  `RetainedPage` 父级更新修复仍在当前代码中。
+- 安装级供应商配置及选择覆盖曾被后续存储重构调整；这部分不能据文件删除认定功能丢失，
+  需要单独按当前同步与配置生命周期核查。

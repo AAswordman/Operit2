@@ -6,7 +6,9 @@ import 'package:flutter/material.dart';
 
 import '../../../../core/proxy/generated/CoreProxyModels.g.dart' as core_proxy;
 import '../market/MarketInstallStateStore.dart';
+import '../../../../core/proxy/generated/CoreProxyClients.g.dart';
 import 'ExtensionAvatar.dart';
+import 'MarketEntryAvatar.dart';
 import 'ExtensionNavigation.dart';
 import 'StoreVisuals.dart';
 
@@ -85,17 +87,18 @@ bool _hasMarketV2Api(core_proxy.MarketEntrySummary entry) =>
 
 /// Keeps the API marker on the avatar without clipping its kind badge.
 class _MarketAvatar extends StatelessWidget {
-  const _MarketAvatar({required this.entry, this.kind});
+  const _MarketAvatar({required this.clients, required this.entry, this.kind});
 
+  final GeneratedCoreProxyClients clients;
   final core_proxy.MarketEntrySummary entry;
   final StoreKind? kind;
 
   @override
   Widget build(BuildContext context) {
     const size = 44.0;
-    final avatar = ExtensionAvatar(
-      seed: marketEntryAvatarSeed(entry),
-      label: entry.title,
+    final avatar = MarketEntryAvatar(
+      clients: clients,
+      entry: entry,
       kind: kind,
       size: size,
     );
@@ -213,7 +216,7 @@ class StoreMarketCard extends StatelessWidget {
             Row(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: <Widget>[
-                _MarketAvatar(entry: entry),
+                _MarketAvatar(clients: installState.clients, entry: entry),
                 const Spacer(),
                 StoreBadge(label: kind.label, icon: kind.icon),
               ],
@@ -372,7 +375,11 @@ class StoreMarketRow extends StatelessWidget {
     final publisher = marketEntryPublisher(entry);
     return StoreAppRow(
       rank: rank,
-      icon: _MarketAvatar(entry: entry, kind: kind),
+      icon: _MarketAvatar(
+        clients: installState.clients,
+        entry: entry,
+        kind: kind,
+      ),
       title: entry.title,
       subtitle: <String>[
         kind.label,

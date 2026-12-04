@@ -84,6 +84,7 @@ class _ArtifactPublishScreenState extends State<ArtifactPublishScreen> {
   List<core_proxy.PublishablePackageSource> _sources =
       <core_proxy.PublishablePackageSource>[];
   core_proxy.PublishablePackageSource? _selectedSource;
+  Future<core_proxy.ToolPkgLogoBytes?>? _packageLogoRead;
 
   @override
   void initState() {
@@ -162,6 +163,12 @@ class _ArtifactPublishScreenState extends State<ArtifactPublishScreen> {
     final lockedDisplayName = context?.lockedDisplayName.trim();
     setState(() {
       _selectedSource = source;
+      _packageLogoRead = source.isToolPkg
+          ? widget.clients.application.packageManager().readToolPkgLogoBytes(
+              packageName: source.packageName,
+            )
+          : Future.value(null);
+      _packageLogoRead!.ignore();
       _displayNameController.text =
           initialEntry?.title.trim().isNotEmpty == true
           ? initialEntry!.title
@@ -261,6 +268,7 @@ class _ArtifactPublishScreenState extends State<ArtifactPublishScreen> {
       final result = await _publishArtifact(
         clients: widget.clients,
         source: source,
+        packageLogo: await _packageLogoRead!,
         displayName: _displayNameController.text,
         description: _descriptionController.text,
         detail: _detailController.text,
@@ -526,6 +534,10 @@ class _ArtifactPublishScreenState extends State<ArtifactPublishScreen> {
                   ),
                   child: Text(source.apiVersion ?? '1.0.0'),
                 ),
+                const SizedBox(height: 12),
+              ],
+              if (source?.isToolPkg == true) ...<Widget>[
+                ArtifactPublishLogoPreview(read: _packageLogoRead!),
                 const SizedBox(height: 12),
               ],
               Text('发布资源来源', style: Theme.of(context).textTheme.titleSmall),
@@ -1215,6 +1227,7 @@ _GitHubReleaseAssetInfo _requireGitHubReleaseAsset({
 Future<_PublishResult> _publishArtifact({
   required GeneratedCoreProxyClients clients,
   required core_proxy.PublishablePackageSource source,
+  required core_proxy.ToolPkgLogoBytes? packageLogo,
   required String displayName,
   required String description,
   required String detail,
@@ -1243,11 +1256,6 @@ Future<_PublishResult> _publishArtifact({
     throw StateError('分类不能为空');
   }
   final cleanVersion = _normalizeArtifactVersion(version);
-  final packageLogo = source.isToolPkg
-      ? await clients.application.packageManager().readToolPkgLogoBytes(
-          packageName: source.packageName,
-        )
-      : null;
   if (packageLogo != null) validatePublishLogo(packageLogo);
 
   onProgress('正在读取 GitHub 账号');

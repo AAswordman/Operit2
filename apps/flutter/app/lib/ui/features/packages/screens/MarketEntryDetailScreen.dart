@@ -8,7 +8,7 @@ import '../../../../core/bridge/ProxyCoreRuntimeBridge.dart';
 import '../../../../core/proxy/generated/CoreProxyClients.g.dart';
 import '../../../../core/proxy/generated/CoreProxyModels.g.dart' as core_proxy;
 import '../../settings/components/SettingsControlStyles.dart';
-import '../components/ExtensionAvatar.dart';
+import '../components/MarketEntryAvatar.dart';
 import '../components/ExtensionMotion.dart';
 import '../components/ExtensionNavigation.dart';
 import '../components/ExtensionTopBar.dart';
@@ -484,9 +484,9 @@ class _MarketEntryDetailScreenState extends State<MarketEntryDetailScreen> {
     final wide = MediaQuery.sizeOf(context).width >= 600;
     return StoreDetailScaffold(
       header: StoreDetailHeader(
-        icon: ExtensionAvatar(
-          seed: marketEntryAvatarSeed(entry),
-          label: entry.title,
+        icon: MarketEntryAvatar(
+          clients: widget.clients,
+          entry: entry,
           size: wide ? 88 : 72,
         ),
         title: entry.title,

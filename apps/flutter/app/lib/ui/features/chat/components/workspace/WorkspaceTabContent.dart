@@ -196,7 +196,7 @@ class WorkspaceTabContent extends StatelessWidget {
             subtitle: l10n.noWorkspaceBound,
           );
         }
-        return WorkspaceFileBrowserContent(
+        final fileBrowser = WorkspaceFileBrowserContent(
           key: ValueKey<String>('$filesListingRevision:${tab.filePath ?? ''}'),
           rootLabel: rootPath,
           rootRelativePath: initialRelativePath,
@@ -207,6 +207,15 @@ class WorkspaceTabContent extends StatelessWidget {
           protectWorkspaceRoots: workspacePath?.trim().isNotEmpty == true,
           onOpenFile: onOpenFile,
           onOpenWorkspaceFile: onOpenWorkspaceFile,
+        );
+        // Match Core's managed workspace VFS root, regardless of the mount name.
+        final isSyncedFolder =
+            folder?.path.startsWith('/operitapp/workspaces/') == true;
+        return Column(
+          children: [
+            if (isSyncedFolder) const _WorkspaceSyncedFolderNotice(),
+            Expanded(child: fileBrowser),
+          ],
         );
       case WorkspaceTabKind.terminal:
         final sessionId = tab.terminalSessionId;
@@ -322,6 +331,39 @@ class WorkspaceTabContent extends StatelessWidget {
           title: tab.title,
         ).build(context);
     }
+  }
+}
+
+class _WorkspaceSyncedFolderNotice extends StatelessWidget {
+  /// Creates a read-only notice for the synced file browser.
+  const _WorkspaceSyncedFolderNotice();
+
+  /// Places the storage guidance above the path and file tree.
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final colors = theme.colorScheme;
+    final l10n = AppLocalizations.of(context)!;
+    return ColoredBox(
+      color: colors.secondaryContainer,
+      child: Padding(
+        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+        child: Row(
+          children: [
+            Icon(Icons.sync, size: 18, color: colors.onSecondaryContainer),
+            const SizedBox(width: 8),
+            Expanded(
+              child: Text(
+                l10n.workspaceMountStorageHint,
+                style: theme.textTheme.bodySmall?.copyWith(
+                  color: colors.onSecondaryContainer,
+                ),
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
   }
 }
 

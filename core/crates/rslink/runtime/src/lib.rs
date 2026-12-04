@@ -1009,7 +1009,6 @@ fn core_route_embedded_stream_source(
                             _ = sender.closed() => {},
                             _ = async {
                                 let request_id = routed_open_request.requestId.clone();
-                                let target_route = routed_open_request.target.clone();
                                 let property_name = routed_open_request.propertyName.clone();
                                 let stream_id = core_stream_id_argument(&routed_open_request.args)
                                     .unwrap_or_else(|| "<missing>".to_string());
@@ -1086,13 +1085,8 @@ fn core_route_embedded_stream_source(
                                                 request_id.0, stream_id, property_name, error.code, error
                                             ),
                                         );
-                                        let _ = sender.send(CoreEvent {
-                                            requestId: Some(request_id),
-                                            target: target_route.clone(),
-                                            propertyName: property_name,
-                                            kind: CoreEventKind::Completed,
-                                            value: CoreValue::Null,
-                                        });
+                                        // Closing this observation without Completed preserves
+                                        // the producer's unknown state across a failed connection.
                                     }
                                 }
                             } => {},
@@ -1542,6 +1536,7 @@ mod tests {
     #[derive(Clone)]
     struct EmbeddedStreamRouteRuntime {
         openedEmbeddedStream: Arc<AtomicBool>,
+        failEmbeddedStream: bool,
     }
 
     impl EmbeddedStreamRouteRuntime {
@@ -1549,8 +1544,28 @@ mod tests {
         fn new() -> Self {
             Self {
                 openedEmbeddedStream: Arc::new(AtomicBool::new(false)),
+                failEmbeddedStream: false,
             }
         }
+    }
+
+    /// Keeps failed source admission distinguishable from producer completion.
+    #[tokio::test(flavor = "current_thread")]
+    async fn routed_embedded_open_failure_never_fabricates_completed() {
+        installTestRuntimeScheduler();
+        let runtime = EmbeddedStreamRouteRuntime {
+            failEmbeddedStream: true,
+            ..EmbeddedStreamRouteRuntime::new()
+        };
+        let source = core_route_embedded_stream_source(
+            Arc::new(runtime), "watch", "chatMessagesFlow".into(), CoreValue::Null,
+        );
+        let mut observation = source.open(CoreWatchRequest::new(
+            "failed-admission", CORE_STREAM_TARGET, "openCoreStream",
+            CoreValue::Map(BTreeMap::from([("streamId".into(), CoreValue::String("offline-stream".into()))])),
+        )).expect("the source schedules asynchronous admission");
+        assert!(observation.recv().await.is_none(),
+            "an unknown remote execution must not be reported as Completed");
     }
 
     impl CoreRouteRuntime for EmbeddedStreamRouteRuntime {
@@ -1579,6 +1594,7 @@ mod tests {
         ) -> Pin<Box<dyn std::future::Future<Output = Result<CoreEventStream, CoreLinkError>>>>
         {
             let openedEmbeddedStream = self.openedEmbeddedStream.clone();
+            let failEmbeddedStream = self.failEmbeddedStream;
             Box::pin(async move {
                 if request.target == CORE_INTERNAL_TARGET
                     && request.propertyName == "chatMessagesFlow"
@@ -1618,6 +1634,9 @@ mod tests {
                 if request.target == CORE_STREAM_TARGET
                     && request.propertyName == "openCoreStream"
                 {
+                    if failEmbeddedStream {
+                        return Err(CoreLinkError::new("CORE_NODE_UNREACHABLE", "producer is offline"));
+                    }
                     openedEmbeddedStream.store(true, Ordering::Release);
                     let arguments = object_args(request.args.clone())?;
                     assert_eq!(

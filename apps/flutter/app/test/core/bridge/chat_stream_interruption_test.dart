@@ -20,6 +20,80 @@ enum _Interruption { transportError, eofWithoutCompleted, malformedFrame }
 void main() {
   setUpAll(ClientLogger.initialize);
 
+  for (final interrupted in [false, true]) {
+    testWidgets(
+      'authoritative completion releases the ${interrupted ? 'interrupted' : 'pending'} stream',
+      (tester) async {
+        final source = StreamController<MarkdownStreamEvent>();
+        final state = StreamMarkdownRendererState();
+        addTearDown(source.close);
+
+        /// Keeps one renderer mounted while the final message replaces its stream.
+        Widget surface({required bool complete}) => MaterialApp(
+          home: Scaffold(
+            body: StreamingStructuredMessageRenderer(
+              parts: complete
+                  ? const [
+                      MessagePart(
+                        partId: 'final',
+                        sequence: 0,
+                        kind: MessagePartKind.markdown,
+                        content: 'authoritative final output',
+                        toolCallId: null,
+                        toolName: null,
+                        attributes: {},
+                      ),
+                    ]
+                  : const [],
+              contentStream: complete ? null : source.stream,
+              isComplete: complete,
+              textColor: Colors.black,
+              backgroundColor: Colors.white,
+              showThinkingProcess: true,
+              nodeGrouper: const NoopMarkdownNodeGrouper(),
+              streamState: state,
+              rendererId: 'final:chat-1:1',
+              splitMarkdownContent: (content) async => [
+                MarkdownStreamEvent.fromJson(_markdown('reset')),
+                MarkdownStreamEvent.fromJson(_markdown('chunk', content)),
+                MarkdownStreamEvent.fromJson(
+                  _markdown('markdownBlockStart', null, 1),
+                ),
+                MarkdownStreamEvent.fromJson(
+                  _markdown('markdownBlockChunk', content, 1),
+                ),
+                MarkdownStreamEvent.fromJson(_markdown('completed')),
+              ],
+            ),
+          ),
+        );
+
+        await tester.pumpWidget(surface(complete: false));
+        source.add(MarkdownStreamEvent.fromJson(_markdown('chunk', 'partial')));
+        await _pumpOutput(tester);
+        if (interrupted) {
+          source.addError(StateError('remote disconnected'));
+          await _pumpOutput(tester);
+        }
+        await tester.pumpWidget(surface(complete: true));
+        await _pumpOutput(tester);
+        expect(state.collectedContent.toString(), 'authoritative final output');
+        expect(state.streamParsingCompletedSuccessfully, isTrue);
+        expect(find.byType(StreamingCursor), findsNothing);
+        expect(
+          tester
+              .widget<StreamMarkdownRenderer>(
+                find.byType(StreamMarkdownRenderer),
+              )
+              .contentStream,
+          isNull,
+        );
+        await tester.pumpWidget(const SizedBox.shrink());
+        expect(tester.takeException(), isNull);
+      },
+    );
+  }
+
   testWidgets(
     'embedded child observes live main-runtime messages while selection stays local',
     (tester) async {
@@ -95,6 +169,93 @@ void main() {
   );
 
   for (final interruption in _Interruption.values) {
+    testWidgets(
+      'offline snapshot stops the cursor after ${interruption.name} without completing the turn',
+      (tester) async {
+        final bridge = _LiveChatBridge();
+        final rendererState = StreamMarkdownRendererState();
+        addTearDown(bridge.dispose);
+        final states = bridge
+            .watchStream(
+              const CoreWatchRequest(
+                requestId: 'offline-state',
+                target: r'$core.internal',
+                propertyName: 'chatStateFlow',
+                args: {'chatId': 'chat-1'},
+              ),
+            )
+            .listen((_) {});
+        addTearDown(states.cancel);
+        final messages = GeneratedCoreProxyClients(
+          bridge,
+        ).chatRuntimeHolderMain.chatMessagesFlow(chatId: 'chat-1');
+        await tester.pumpWidget(
+          MaterialApp(
+            home: Scaffold(
+              body: StreamBuilder<List<ChatMessage>>(
+                stream: messages,
+                builder: (context, snapshot) {
+                  if (!snapshot.hasData) return const SizedBox();
+                  final message = snapshot.requireData.single;
+                  return StreamingStructuredMessageRenderer(
+                    parts: message.parts,
+                    contentStream: message.contentStream,
+                    isComplete: message.completedAt > 0,
+                    showThinkingProcess: true,
+                    nodeGrouper: const NoopMarkdownNodeGrouper(),
+                    textColor: Colors.black,
+                    backgroundColor: Colors.white,
+                    rendererId: 'offline:chat-1:1',
+                    streamState: rendererState,
+                    splitMarkdownContent: (_) async => <MarkdownStreamEvent>[],
+                  );
+                },
+              ),
+            ),
+          ),
+        );
+        await _pumpOutput(tester);
+        bridge.produce('already received');
+        await _pumpOutput(tester);
+        bridge.interrupt(interruption);
+        bridge.publishMessageDescriptor(offlineSnapshot: true);
+        await _pumpOutput(tester);
+
+        expect(rendererState.collectedContent.toString(), 'already received');
+        expect(rendererState.streamParsingCompletedSuccessfully, isFalse);
+        expect(
+          tester
+              .widget<StreamMarkdownRenderer>(
+                find.byType(StreamMarkdownRenderer),
+              )
+              .isStreaming,
+          isFalse,
+        );
+        expect(find.byType(StreamingCursor), findsNothing);
+        expect(bridge.backendRunning, isTrue);
+        expect(bridge.cancelCalls, 0);
+        expect(bridge.messageWatchOpenCount, 1);
+
+        bridge.produce(' after reconnect');
+        await _pumpOutput(tester);
+        expect(
+          rendererState.collectedContent.toString(),
+          'already received after reconnect',
+        );
+        expect(bridge.messageWatchOpenCount, 2);
+        expect(
+          tester
+              .widget<StreamMarkdownRenderer>(
+                find.byType(StreamMarkdownRenderer),
+              )
+              .isStreaming,
+          isTrue,
+        );
+        await tester.pumpWidget(const SizedBox.shrink());
+        expect(tester.takeException(), isNull);
+      },
+    );
+
     test(
       'live chat resumes on its next descriptor after ${interruption.name}, without cancelling AI',
       () async {
@@ -455,7 +616,14 @@ class _LiveChatBridge extends OperitRuntimeBridge {
         unawaited(_outputs.last.close());
       case _Interruption.malformedFrame:
         _outputs.last.add(
-          _event(_outputRequest!, 'Changed', {'invalid': true}),
+          CoreEvent.raw(
+            requestId: _outputRequest!.requestId,
+            target: _outputRequest!.target,
+            propertyName: _outputRequest!.propertyName,
+            kind: 'Changed',
+            valueBytes: Uint8List.fromList([0xc1]),
+            decodeValue: (bytes) => decodeCoreLink<Object?>(bytes),
+          ),
         );
     }
   }
@@ -466,8 +634,9 @@ class _LiveChatBridge extends OperitRuntimeBridge {
     unawaited(_outputs.last.close());
   }
 
-  void publishMessageDescriptor() {
-    if (incrementalDescriptors && _descriptorPublished) {
+  /// Publishes either the producer descriptor or a stale local persistence snapshot.
+  void publishMessageDescriptor({bool offlineSnapshot = false}) {
+    if (incrementalDescriptors && _descriptorPublished && !offlineSnapshot) {
       _messages.add(
         _event(_messagesRequest!, 'Delta', {
           r'$coreDelta': [
@@ -503,14 +672,16 @@ class _LiveChatBridge extends OperitRuntimeBridge {
           'displayMode': 'NORMAL',
           'isFavorite': false,
           'pluginExtensions': <String, Object?>{},
-          'contentStream': {
-            r'$coreStream': {
-              'streamId': streamId,
-              'target': r'$core.stream.open',
-              'propertyName': 'openCoreStream',
-              'args': {'streamId': streamId},
-            },
-          },
+          'contentStream': offlineSnapshot
+              ? null
+              : {
+                  r'$coreStream': {
+                    'streamId': streamId,
+                    'target': r'$core.stream.open',
+                    'propertyName': 'openCoreStream',
+                    'args': {'streamId': streamId},
+                  },
+                },
         },
       ]),
     );

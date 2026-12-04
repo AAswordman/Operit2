@@ -551,9 +551,10 @@ impl WorkspaceService {
                     "workspace is not an unbound runtime workspace: {workspaceName}"
                 ));
             }
-            storage
-                .delete(&format!("{WORKSPACE_DIR_PATH}/{workspaceName}"), true)
-                .map_err(|error| error.to_string())?;
+            let path = format!("{WORKSPACE_DIR_PATH}/{workspaceName}");
+            self.workspaceSyncStore().trackPaths(&[path.as_str()], || {
+                storage.delete(&path, true).map_err(|error| error.to_string())
+            })?;
             deletedCount += 1;
         }
         Ok(deletedCount)

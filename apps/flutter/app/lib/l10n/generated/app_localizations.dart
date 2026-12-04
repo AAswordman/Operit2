@@ -9930,10 +9930,16 @@ abstract class AppLocalizations {
   /// **'Create documents, images and small scripts right away. For project development, create or select a workspace, then mount a local project folder.'**
   String get workspaceUnboundProjectHint;
 
+  /// No description provided for @workspaceMountFolder.
+  ///
+  /// In en, this message translates to:
+  /// **'Mount folder'**
+  String get workspaceMountFolder;
+
   /// No description provided for @workspaceMountStorageHint.
   ///
   /// In en, this message translates to:
-  /// **'Synced storage is for documents, images and small scripts. Keep projects, dependencies and build outputs in external mounts on their source device.'**
+  /// **'This synced folder is suitable for a few documents and attachments. Store large files and projects in a mounted folder.'**
   String get workspaceMountStorageHint;
 
   /// No description provided for @peerProtocolVersion.

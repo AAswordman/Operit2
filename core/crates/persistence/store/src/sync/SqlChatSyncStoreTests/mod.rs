@@ -247,6 +247,60 @@ fn chat_deletion_survives_rejoin_and_late_writes_on_three_replicas() {
     assert!(reopened.chatDao().getChatById("deleted-chat").unwrap().is_none());
 }
 
+/// A snapshot captured before deletion must not undo the lifecycle or discard historical accounting.
+#[test]
+fn chat_deletion_during_snapshot_transfer_preserves_tombstones_and_usage() {
+    use crate::repository::UsageStatisticsStore::{UsageRequestSource, UsageStatisticsStore};
+    let _guard = DATABASE_MUTEX.lock().unwrap_or_else(|error| error.into_inner());
+    let (_, source_database, source) = openTestStore("delete-transfer-source");
+    insertChatMessage(&source_database, "deleted-chat", 100, "captured before deletion");
+    source.recordChatSnapshot("deleted-chat").unwrap();
+    let initial = source.operationsSince(&SyncClock::empty(), &[], 100).unwrap();
+    let (paths, database, target) = openTestStore("delete-transfer-target");
+    let storage = crate::RuntimeStorageHost::defaultRuntimeStorageHost();
+    let sqlite = crate::RuntimeStorageHost::defaultRuntimeSqliteHost();
+    target.applyOperations(&initial).unwrap();
+    insertChatMessage(&source_database, "independent-chat", 200, "must arrive with the in-flight snapshot");
+    source.recordChatSnapshot("independent-chat").unwrap();
+    let in_flight = crate::Transaction::compaction::Initialization::from_snapshot(source.syncSnapshot().unwrap())
+        .operation(CHAT_SYNC_DOMAIN, false).unwrap();
+    let usage = UsageStatisticsStore::new(storage.clone(), sqlite.clone());
+    let recorded = usage.recordProviderModelRequest("provider-id".into(), "provider:model".into(),
+        operit_model::FunctionType::FunctionType::CHAT, UsageRequestSource::CHAT_RESPONSE,
+        Some("deleted-chat".into()), 100, 20, 10).unwrap();
+    let ledger = usage.getAllTokenUsageRecords().unwrap();
+    let before_deletion = target.syncSnapshot().unwrap();
+    assert!(target.deleteChat("deleted-chat").unwrap());
+    let after_deletion = target.syncSnapshot().unwrap();
+
+    // A correction prepared before the deletion loses its CAS, without changing any state.
+    assert!(!target.repairSyncedSnapshot(&before_deletion.token().unwrap(), &source.syncSnapshot().unwrap()).unwrap());
+    assert_eq!(target.syncSnapshot().unwrap().data, after_deletion.data);
+    target.applyOperation(&in_flight).unwrap();
+    assert!(target.chatIsDeleted("deleted-chat").unwrap());
+    assert!(database.chatDao().getChatById("deleted-chat").unwrap().is_none());
+    assert!(database.chatDao().getChatById("independent-chat").unwrap().is_some());
+    assert_eq!(usage.getAllRequestRecords().unwrap(), vec![recorded.clone()]);
+    assert_eq!(usage.getAllTokenUsageRecords().unwrap(), ledger);
+
+    // Seal the deletion as an initializer and verify that its terminal fact survives a fresh replica.
+    let sealed = target.syncSnapshot().unwrap();
+    assert!(target.repairSyncedSnapshot(&sealed.token().unwrap(), &sealed).unwrap());
+    let initializer = target.operationsSince(&SyncClock::empty(), &[], 100).unwrap().remove(0);
+    drop(target); drop(database); AppDatabase::closeDatabase();
+    let (_, fresh_database, fresh) = openTestStore("delete-transfer-fresh");
+    fresh.applyOperation(&initializer).unwrap();
+    fresh.applyOperation(&in_flight).unwrap();
+    assert!(fresh.chatIsDeleted("deleted-chat").unwrap());
+    assert!(fresh_database.chatDao().getChatById("deleted-chat").unwrap().is_none());
+    drop(fresh); drop(fresh_database); AppDatabase::closeDatabase();
+    let reopened = AppDatabase::getDatabaseWithStorage(sqlite, paths.clone()).unwrap();
+    let restarted = SqlChatSyncStore::newWithStorage(storage, paths, &reopened).unwrap();
+    assert!(restarted.chatIsDeleted("deleted-chat").unwrap());
+    assert_eq!(usage.getAllRequestRecords().unwrap(), vec![recorded]);
+    assert_eq!(usage.getAllTokenUsageRecords().unwrap(), ledger);
+}
+
 /// A failed journal insert rolls back the chat, its children and its deletion marker together.
 #[test]
 fn chat_deletion_is_atomic_and_respects_the_local_lock() {

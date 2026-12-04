@@ -24,6 +24,8 @@ pub struct MarketEntrySummary {
     pub id: String,
     #[serde(default)]
     pub title: String,
+    #[serde(rename = "logoUrl", default)]
+    pub logo_url: Option<String>,
     #[serde(default)]
     pub description: String,
     #[serde(default)]
@@ -1537,6 +1539,18 @@ mod tests {
         HttpStreamOpenedCallback,
     };
     use std::sync::Arc;
+
+    /// Keeps optional marketplace logos across parsing and proxy serialization.
+    #[test]
+    fn entry_logo_url_survives_serialization() {
+        let entry: super::MarketEntrySummary = serde_json::from_value(serde_json::json!({
+            "id": "package-logo", "logoUrl": "https://github.com/owner/repo/releases/download/v1/package.logo.svg"
+        })).unwrap();
+        assert_eq!(entry.logo_url.as_deref(), Some("https://github.com/owner/repo/releases/download/v1/package.logo.svg"));
+        assert_eq!(serde_json::to_value(&entry).unwrap()["logoUrl"], entry.logo_url.unwrap());
+        let legacy: super::MarketEntrySummary = serde_json::from_value(serde_json::json!({"id": "legacy"})).unwrap();
+        assert!(legacy.logo_url.is_none());
+    }
 
     /// Matches server shard vectors, including the theme whose hash has seven hex digits.
     #[test]

@@ -176,6 +176,7 @@ impl LocalCoreProxy {
                 let executor: operit_host_api::HostManager::CoreCommandExecutor =
                     Arc::new(move |args| {
                         let runtime = runtime.clone();
+                        let executionContext = operit_tools::ToolExecutionManager::ToolExecutionManager::currentToolRuntimeContext();
                         Box::pin(async move {
                             let runtime = runtime.upgrade().ok_or_else(|| {
                                 "Core command runtime has been released.".to_string()
@@ -195,11 +196,14 @@ impl LocalCoreProxy {
                                     "core-tool-command",
                                     Box::new(move || {
                                         Box::pin(async move {
-                                            let result = operit_command_core::run_core_command(
+                                            let command = operit_command_core::run_core_command(
                                                 &mut commandApplication,
                                                 &args,
-                                            )
-                                            .await
+                                            );
+                                            let result = match executionContext {
+                                                Some(context) => operit_tools::ToolExecutionManager::ToolExecutionManager::scopeToolRuntimeContext(context, command).await,
+                                                None => command.await,
+                                            }
                                             .map(|output| {
                                                 format!("{}{}", output.stdout, output.stderr)
                                             });

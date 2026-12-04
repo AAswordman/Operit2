@@ -100,6 +100,7 @@ class _AiMessageComposableState extends State<AiMessageComposable> {
       child: StreamingStructuredMessageRenderer(
         parts: widget.message.parts,
         contentStream: widget.message.contentStream,
+        isComplete: widget.message.completedAt > 0,
         textColor: aiTextColor,
         backgroundColor: colorScheme.surface,
         nodeGrouper: nodeGrouper,

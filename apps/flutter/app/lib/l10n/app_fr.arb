@@ -2959,7 +2959,8 @@
   "chatFileDownloadMountBody": "Les dossiers de projet externes, dépendances et résultats de compilation ne sont pas copiés avec la conversation.",
   "chatFileDownloadEstimateHint": "Estimation basée sur les métadonnées reçues ; la taille réelle peut varier. Vous pouvez consulter la conversation et la rouvrir pour télécharger plus tard.",
   "workspaceUnboundProjectHint": "Créez directement des documents, images et petits scripts. Pour un projet, créez ou sélectionnez un espace de travail, puis montez un dossier de projet local.",
-  "workspaceMountStorageHint": "Le stockage synchronisé est destiné aux documents, images et petits scripts. Conservez les projets, dépendances et résultats de compilation dans des dossiers externes montés, sur leur appareil d’origine.",
+  "workspaceMountFolder": "Monter un dossier",
+  "workspaceMountStorageHint": "Ce dossier synchronisé convient à quelques documents et pièces jointes. Placez les fichiers volumineux et les projets dans un dossier monté.",
   "peerProtocolVersion": "Protocole v{version}",
   "@chatFileDownloadCount": {
     "placeholders": {

@@ -2851,7 +2851,8 @@
   "chatFileDownloadMountBody": "外部项目目录、依赖及编译产物不会随聊天复制。",
   "chatFileDownloadEstimateHint": "估算基于当前文件清单，实际下载量可能变化。暂不下载也可查看聊天，重新进入时可再次选择。",
   "workspaceUnboundProjectHint": "可直接生成文档、图片和小脚本。开发项目请先创建或选择工作区，再挂载本地项目文件夹。",
-  "workspaceMountStorageHint": "同步目录用于文档、图片和小脚本。项目、依赖和编译产物请放在外部挂载文件夹，文件保留在来源设备。",
+  "workspaceMountFolder": "挂载文件夹",
+  "workspaceMountStorageHint": "此文件夹为同步目录，适合放入少量文档以及附件。对于大文件以及项目工程，请放在挂载文件夹内。",
   "peerProtocolVersion": "协议 v{version}",
   "@chatFileDownloadCount": {
     "placeholders": {

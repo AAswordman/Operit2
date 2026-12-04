@@ -153,6 +153,24 @@ async fn workspace_file_actions_worker() {
             source_storage.clone(), sync_root);
         let target_sync = operit_store::WorkspaceFileSyncStore::WorkspaceFileSyncStore::new(
             storage.clone(), sync_root);
+        // Workspace management must persist discovery before removing an entire directory.
+        let removed_file = "workspaces/unbound-sync/nested/report.txt";
+        storage.writeBytes(removed_file, b"delete with workspace").unwrap();
+        target_sync.scan().unwrap();
+        let removed_count: i32 = fromCoreValue(CoreLinkSharedClient::call(&proxy,
+            CoreCallRequest::new("delete-unbound", service, "deleteUnboundWorkspaces",
+                toCoreValue(json!({"workspaceNames": ["unbound-sync"]})).unwrap()))
+            .await.result.unwrap()).unwrap();
+        assert_eq!(removed_count, 1);
+        assert!(!storage.exists("workspaces/unbound-sync").unwrap());
+        let dirty: Vec<String> = serde_json::from_slice(&storage.readBytes(
+            &format!("{sync_root}/workspace_dirty.json")).unwrap()).unwrap();
+        assert!(dirty.iter().any(|scope| scope == "workspaces/unbound-sync"));
+        target_sync.scan().unwrap();
+        let tombstones = operit_store::SyncOperationStore::SyncOperationStore::new(storage.clone(), sync_root)
+            .operationsSince(&operit_store::SyncOperationStore::SyncClock::empty(),
+                &[operit_store::RuntimeFileSyncStore::RUNTIME_FILE_SYNC_DOMAIN.into()], 1000).unwrap();
+        assert!(tombstones.iter().any(|operation| operation.entityId == removed_file && operation.operation == "delete"));
         let attachment = format!("runtime/data/chat_attachments/{chat_id}/received.txt");
         source_storage.writeBytes(&attachment, b"synced attachment").unwrap();
         source_sync.scan().unwrap();

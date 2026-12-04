@@ -15,6 +15,7 @@ import 'package:operit2/core/proxy/generated/CoreProxyModels.g.dart'
 import 'package:operit2/data/preferences/UserPreferencesManager.dart';
 import 'package:operit2/ui/features/packages/screens/ArtifactPublishScreen.dart';
 import 'package:operit2/ui/features/packages/market/ArtifactPublishLogo.dart';
+import 'package:operit2/ui/features/packages/components/ExtensionAvatar.dart';
 import 'package:operit2/ui/theme/OperitTheme.dart';
 
 /// Exercises the real publish page with the Core ABI and local HTTP responses.
@@ -269,6 +270,25 @@ void main() {
       },
     );
   }
+
+  testWidgets(
+    'publish form previews the exact ToolPkg logo before publishing',
+    (tester) async {
+      final fixture = _PublishFixture(isToolPkg: true);
+      await _mount(tester, fixture);
+      expect(find.byType(ExtensionLogoImage), findsOneWidget);
+      expect(
+        tester
+            .widget<ExtensionLogoImage>(find.byType(ExtensionLogoImage))
+            .logo
+            .bytes,
+        orderedEquals(fixture.logo!.bytes),
+      );
+      expect(fixture.callsNamed('readToolPkgLogoBytes'), hasLength(1));
+      expect(fixture.httpRequests, isEmpty);
+      expect(tester.takeException(), isNull);
+    },
+  );
 
   testWidgets('Release toolpkg writes the logo beside the verified asset', (
     tester,

@@ -5766,8 +5766,11 @@ class AppLocalizationsFr extends AppLocalizations {
       'Créez directement des documents, images et petits scripts. Pour un projet, créez ou sélectionnez un espace de travail, puis montez un dossier de projet local.';
 
   @override
+  String get workspaceMountFolder => 'Monter un dossier';
+
+  @override
   String get workspaceMountStorageHint =>
-      'Le stockage synchronisé est destiné aux documents, images et petits scripts. Conservez les projets, dépendances et résultats de compilation dans des dossiers externes montés, sur leur appareil d’origine.';
+      'Ce dossier synchronisé convient à quelques documents et pièces jointes. Placez les fichiers volumineux et les projets dans un dossier monté.';
 
   @override
   String peerProtocolVersion(int version) {

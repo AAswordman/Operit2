@@ -49,13 +49,42 @@ void main() {
     expect(bindings, isEmpty);
     expect(tester.takeException(), isNull);
   });
+
+  testWidgets('only the synced folder tab shows the storage notice', (
+    tester,
+  ) async {
+    tester.view.devicePixelRatio = 1;
+    tester.view.physicalSize = const Size(340, 600);
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+    const synced = WorkspaceMountedFolder(
+      name: 'notes',
+      path: '/operitapp/workspaces/notes',
+      relativePath: 'notes',
+    );
+    const external = WorkspaceMountedFolder(
+      name: 'default',
+      path: 'desktop:/mnt/d/default',
+      relativePath: 'default',
+    );
+    final notice = find.text('此文件夹为同步目录，适合放入少量文档以及附件。对于大文件以及项目工程，请放在挂载文件夹内。');
+    await _mountWorkspacePicker(tester, [], openedFolder: synced);
+    expect(notice, findsOneWidget);
+    expect(find.text('挂载文件夹'), findsNothing);
+    expect(tester.takeException(), isNull);
+
+    await _mountWorkspacePicker(tester, [], openedFolder: external);
+    expect(notice, findsNothing);
+    expect(tester.takeException(), isNull);
+  });
 }
 
-/// Mounts the production workspace picker tab with inert unrelated capabilities.
+/// Mounts the production workspace picker or folder tab with inert services.
 Future<void> _mountWorkspacePicker(
   WidgetTester tester,
-  List<String> bindings,
-) async {
+  List<String> bindings, {
+  WorkspaceMountedFolder? openedFolder,
+}) async {
   final sessions = ValueNotifier<int>(0);
   addTearDown(sessions.dispose);
   await tester.pumpWidget(
@@ -71,13 +100,25 @@ Future<void> _mountWorkspacePicker(
         localizationsDelegates: AppLocalizations.localizationsDelegates,
         home: Scaffold(
           body: WorkspaceTabContent(
-            tab: const WorkspaceTab(
-              kind: WorkspaceTabKind.workspacePicker,
-              title: '工作区',
+            tab: WorkspaceTab(
+              kind: openedFolder == null
+                  ? WorkspaceTabKind.workspacePicker
+                  : WorkspaceTabKind.files,
+              title: openedFolder?.name ?? '工作区',
               icon: Icons.folder_outlined,
+              filePath: openedFolder?.relativePath,
             ),
-            workspacePath: null,
-            workspaceUsage: WorkspaceOverviewUsage.empty,
+            workspacePath: openedFolder?.path,
+            workspaceUsage: openedFolder == null
+                ? WorkspaceOverviewUsage.empty
+                : WorkspaceOverviewUsage(
+                    workspaceName: '测试工作区',
+                    conversationCount: 0,
+                    contributions: const WorkspaceContributionsReady([]),
+                    mountedFolders: [openedFolder],
+                    mountedFoldersLoading: false,
+                    mountedFoldersError: null,
+                  ),
             terminalSessionCountListenable: sessions,
             browserSessionCountListenable: sessions,
             onListWorkspaceFiles: (_) async => const [],

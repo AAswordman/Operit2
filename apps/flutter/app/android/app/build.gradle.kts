@@ -472,6 +472,7 @@ androidComponents {
                 val ccEnvTarget = target.rustTarget.replace("-", "_")
                 // CMake's Ninja generator needs the SDK's build tools in the Cargo process.
                 environment("CMAKE", operitCmakeBin.resolve("cmake${if (operitIsWindows) ".exe" else ""}").absolutePath)
+                environment("CMAKE_GENERATOR_$ccEnvTarget", "Ninja")
                 environment("PATH", "${operitCmakeBin.absolutePath}${File.pathSeparator}${System.getenv("PATH")}")
                 environment("ANDROID_NDK_HOME", android.ndkDirectory.absolutePath)
                 // The NDK's CMake toolchain rewrites the compiler it is given to its generic clang with

@@ -5407,8 +5407,11 @@ class AppLocalizationsZh extends AppLocalizations {
       '可直接生成文档、图片和小脚本。开发项目请先创建或选择工作区，再挂载本地项目文件夹。';
 
   @override
+  String get workspaceMountFolder => '挂载文件夹';
+
+  @override
   String get workspaceMountStorageHint =>
-      '同步目录用于文档、图片和小脚本。项目、依赖和编译产物请放在外部挂载文件夹，文件保留在来源设备。';
+      '此文件夹为同步目录，适合放入少量文档以及附件。对于大文件以及项目工程，请放在挂载文件夹内。';
 
   @override
   String peerProtocolVersion(int version) {

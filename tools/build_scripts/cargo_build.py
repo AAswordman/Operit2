@@ -29,6 +29,22 @@ def cargo_argument(command: Sequence[str], name: str) -> str | None:
 def managed_toolchain_environment(env: dict[str, str], repo_root: Path) -> dict[str, str]:
     """Exposes installed managed tools without guessing Cargo's selected features."""
     if sys.platform == "win32":
+        # cmake-rs replaces CMake's default C++ flags. MSVC still needs exception
+        # unwinding for BoringSSL's benchmark std::regex configuration probe.
+        for target in ("x86_64-pc-windows-msvc", "aarch64-pc-windows-msvc"):
+            variable = f"CXXFLAGS_{target}"
+            flags = env.get(variable, "")
+            if "/EHsc" not in flags.split():
+                env[variable] = (flags + " /EHsc").strip()
+            # bindgen omits --target for host builds, but a caller's libclang
+            # can have an embedded target default (for example ESP32).
+            variable = f"BINDGEN_EXTRA_CLANG_ARGS_{target}"
+            names = (variable, variable.replace("-", "_"), "BINDGEN_EXTRA_CLANG_ARGS")
+            flags = next((env[name] for name in names if name in env), "")
+            target_flag = f"--target={target}"
+            if target_flag not in flags.split():
+                flags = (flags + " " + target_flag).strip()
+            env[variable] = flags
         nasm = repo_root / ".ci-tools" / "nasm"
         libclang = repo_root / ".ci-tools" / "libclang" / "Lib" / "site-packages" / "clang" / "native"
         if (nasm / "nasm.exe").is_file():

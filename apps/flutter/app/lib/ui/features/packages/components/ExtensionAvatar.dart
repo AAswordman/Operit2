@@ -490,7 +490,6 @@ class ExtensionLogoImage extends StatelessWidget {
 /// Icon sets ship monochrome glyphs as `currentColor` so the host tints them;
 /// flutter_svg would otherwise paint them black, invisible on a dark theme.
 /// Logos that name their colours are returned as they are.
-@visibleForTesting
 Uint8List resolveSvgCurrentColor(Uint8List bytes, Color color) {
   final text = utf8.decode(bytes, allowMalformed: true);
   if (!text.contains('currentColor')) {

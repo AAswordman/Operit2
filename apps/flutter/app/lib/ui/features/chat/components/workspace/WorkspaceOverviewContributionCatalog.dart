@@ -13,10 +13,11 @@ class WorkspaceOverviewContributionCatalog extends ChangeNotifier {
   WorkspaceOverviewContributionCatalog();
 
   WorkspaceContributionsState _state = const WorkspaceContributionsLoading();
+  Object? _contextKey;
   int _generation = 0;
   bool _disposed = false;
 
-  /// Returns the current request state without exposing stale successful results.
+  /// Retains the visible result during refreshes within the same workspace context.
   WorkspaceContributionsState get state => _state;
 
   /// Invalidates pending requests while the authoritative history stream is pending.
@@ -35,16 +36,20 @@ class WorkspaceOverviewContributionCatalog extends ChangeNotifier {
     notifyListeners();
   }
 
-  /// Loads the existing catalog with an immutable snapshot of the actual workspace.
+  /// Loads current summaries, showing loading only without a result for this context.
   Future<void> refresh({
     required ToolPkgChatUiCatalog catalog,
     required List<core_proxy.ChatHistoryListItem> chats,
+    Object? contextKey,
   }) async {
     _ensureActive();
     final generation = ++_generation;
     final summaries = List<core_proxy.ChatHistoryListItem>.unmodifiable(chats);
-    _state = const WorkspaceContributionsLoading();
-    notifyListeners();
+    if (_contextKey != contextKey || _state is! WorkspaceContributionsReady) {
+      _state = const WorkspaceContributionsLoading();
+      notifyListeners();
+    }
+    _contextKey = contextKey;
     try {
       final sections = await catalog.loadWorkspaceUsages(chats: summaries);
       if (_disposed || generation != _generation) {

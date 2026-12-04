@@ -5631,8 +5631,11 @@ class AppLocalizationsEn extends AppLocalizations {
       'Create documents, images and small scripts right away. For project development, create or select a workspace, then mount a local project folder.';
 
   @override
+  String get workspaceMountFolder => 'Mount folder';
+
+  @override
   String get workspaceMountStorageHint =>
-      'Synced storage is for documents, images and small scripts. Keep projects, dependencies and build outputs in external mounts on their source device.';
+      'This synced folder is suitable for a few documents and attachments. Store large files and projects in a mounted folder.';
 
   @override
   String peerProtocolVersion(int version) {

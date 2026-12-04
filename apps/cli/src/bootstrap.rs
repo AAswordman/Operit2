@@ -182,38 +182,8 @@ fn create_cli_host_manager_for_roots_with_toast_host(
             .withBrowserAutomationHost(Arc::new(NativeBrowserAutomationHost::new()))
             .withClipboardHost(Arc::new(console_clipboard));
     }
-    context = context.withPluginSdkIpcHost(pluginSdkIpcHost);
-    let commandContext = context.clone();
-    context.withCoreCommandExecutor(Arc::new(move |args: Vec<String>| {
-        let commandContext = commandContext.clone();
-        // JS/plugin command futures stay on their owning local runtime; the host boundary awaits a Send receipt.
-        let executionContext = operit_tools::ToolExecutionManager::ToolExecutionManager::currentToolRuntimeContext();
-        let (mut sender, receiver) = tokio::sync::oneshot::channel();
-        let scheduler = commandContext.hostRuntimeTaskSchedulerHost.clone()
-            .expect("CLI requires its configured host runtime task scheduler");
-        let scheduled = scheduler.scheduleHostRuntimeAsyncTask("cli-core-command", Box::new(move || {
-                Box::pin(async move {
-                    let command = async move {
-                        let output = operit_command_core::run_core_command_with_context(commandContext, &args).await?;
-                        persist_cli_storage_config(&output.stdout)?;
-                        Ok(output.stdout)
-                    };
-                    let result = async { match executionContext {
-                        Some(context) => operit_tools::ToolExecutionManager::ToolExecutionManager::scopeToolRuntimeContext(context, command).await,
-                        None => command.await,
-                    } };
-                    tokio::select! {
-                        biased;
-                        _ = sender.closed() => {},
-                        result = result => { let _ = sender.send(result); }
-                    }
-                })
-            }));
-        Box::pin(async move {
-            scheduled.map_err(|error| format!("CLI command scheduling failed: {error}"))?;
-            receiver.await.map_err(|error| format!("CLI command ended without a result: {error}"))?
-        })
-    }))
+    // LocalCoreProxy binds commands to the owning application's live services.
+    context.withPluginSdkIpcHost(pluginSdkIpcHost)
 }
 
 /// Creates the CLI application with the configured runtime and workspace roots.
@@ -725,6 +695,14 @@ mod tests {
     use operit_tools::tools::AIToolHandler::AIToolHandler;
     use operit_tools::tools::ToolResultDataClasses::ToolResultData;
     use operit_tools::ToolExecutionManager::{AITool, ToolParameter};
+
+    /// Leaves command lifecycle ownership to the unified Core instead of restarting it per call.
+    #[test]
+    fn cli_hosts_do_not_override_the_live_core_command_executor() {
+        let hosts = create_cli_host_manager();
+        assert!(hosts.coreCommandExecutor.is_none(),
+            "LocalCoreProxy must install the executor that shares its application services");
+    }
 
     #[test]
     fn short_lived_cores_get_a_process_unique_plugin_sdk_instance() {

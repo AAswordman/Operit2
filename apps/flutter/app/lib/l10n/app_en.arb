@@ -2958,7 +2958,8 @@
   "chatFileDownloadMountBody": "External project folders, dependencies and build outputs are not copied with the chat.",
   "chatFileDownloadEstimateHint": "Based on the file metadata received so far; actual size may change. You can read the chat now and reopen it to download later.",
   "workspaceUnboundProjectHint": "Create documents, images and small scripts right away. For project development, create or select a workspace, then mount a local project folder.",
-  "workspaceMountStorageHint": "Synced storage is for documents, images and small scripts. Keep projects, dependencies and build outputs in external mounts on their source device.",
+  "workspaceMountFolder": "Mount folder",
+  "workspaceMountStorageHint": "This synced folder is suitable for a few documents and attachments. Store large files and projects in a mounted folder.",
   "peerProtocolVersion": "Protocol v{version}",
   "@chatFileDownloadCount": {
     "placeholders": {

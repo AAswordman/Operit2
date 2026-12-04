@@ -167,7 +167,7 @@ class _AgentChatInputSectionState extends State<AgentChatInputSection>
   List<core_proxy.ProviderProfile> _modelProfiles = const [];
   bool _draggingFiles = false;
   bool _inputExpanded = false;
-  String _modelLabel = '';
+  String _modelLabel = '加载中...';
   String _modelProviderTypeId = '';
   String _modelProviderName = '';
 
@@ -190,6 +190,9 @@ class _AgentChatInputSectionState extends State<AgentChatInputSection>
       // A new conversation must not queue behind the previous conversation's lookup.
       _modelRefreshContext++;
       _modelRefreshRunning = false;
+      _modelLabel = '加载中...';
+      _modelProviderTypeId = '';
+      _modelProviderName = '';
       _inputMenuContextGeneration++;
       _removePopupImmediately(_inputMenuPopup, rebuild: false);
       _removePopupImmediately(_modelPopup, rebuild: false);
@@ -531,14 +534,9 @@ class _AgentChatInputSectionState extends State<AgentChatInputSection>
     );
   }
 
-  /// Resolves display metadata from the same owner and model rule as execution.
+  /// Refreshes authoritative metadata while preserving this context's display.
   Future<void> _refreshCurrentModelLabel(int generation) async {
     if (!mounted) return;
-    setState(() {
-      _modelLabel = '加载中...';
-      _modelProviderTypeId = '';
-      _modelProviderName = '';
-    });
     try {
       final selection = await ToolPkgChatUiCatalog(
         clients: widget.viewModel.clients,

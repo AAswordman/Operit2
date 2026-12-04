@@ -86,8 +86,11 @@ async fn editor_executes_against_the_live_runtime_without_reentering_the_applica
             let proxy = LocalCoreProxy::new(application);
             let executor = proxy.hostManager().coreCommandExecutor.clone().unwrap();
             assert!(handler.getContext().coreCommandExecutor.is_some());
+            let loading = operit_tools::tools::PackageLoadingProgress::observePluginLoadingProgress().value();
             let help = executor(vec![]).await.unwrap();
             assert!(help.contains("operit2 package"), "help must come from the live command executor");
+            assert_eq!(operit_tools::tools::PackageLoadingProgress::observePluginLoadingProgress().value(), loading,
+                "an internal command must not restart application plugin loading");
 
             // Import a real target, then let the editor enable it via the real JS-to-host bridge.
             let target = root.join("editor_target.js");

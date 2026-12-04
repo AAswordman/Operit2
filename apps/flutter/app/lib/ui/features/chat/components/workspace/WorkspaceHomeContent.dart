@@ -955,7 +955,7 @@ class _WorkspaceFoldersCard extends StatelessWidget {
                 ),
                 IconButton(
                   onPressed: onAddFolder,
-                  tooltip: '挂载文件夹',
+                  tooltip: AppLocalizations.of(context)!.workspaceMountFolder,
                   visualDensity: VisualDensity.compact,
                   color: colorScheme.onSurfaceVariant,
                   icon: const Icon(Icons.add_rounded, size: 18),
@@ -963,14 +963,6 @@ class _WorkspaceFoldersCard extends StatelessWidget {
               ],
             ),
             const SizedBox(height: 6),
-            Text(
-              AppLocalizations.of(context)!.workspaceMountStorageHint,
-              style: theme.textTheme.bodySmall?.copyWith(
-                color: colorScheme.onSurfaceVariant,
-                height: 1.5,
-              ),
-            ),
-            const SizedBox(height: 8),
             if (workspaceUsage.mountedFoldersLoading)
               const Text('正在加载文件夹…')
             else if (workspaceUsage.mountedFoldersError != null)

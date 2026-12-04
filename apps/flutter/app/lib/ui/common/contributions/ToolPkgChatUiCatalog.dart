@@ -209,9 +209,16 @@ class ToolPkgChatUiCatalog {
     final payload = <String, Object?>{
       'chats': chats
           .map(
-            (chat) => chat.toJson()
-              ..remove('group')
-              ..remove('parentChatId'),
+            (chat) => <String, Object?>{
+              'id': chat.id,
+              'title': chat.title,
+              'updatedAt': chat.updatedAt,
+              'displayOrder': chat.displayOrder,
+              'workspaceId': chat.workspaceId,
+              'workspaceName': chat.workspaceName,
+              'locked': chat.locked,
+              'pinned': chat.pinned,
+            },
           )
           .toList(growable: false),
     };

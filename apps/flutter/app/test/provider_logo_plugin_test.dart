@@ -13,14 +13,14 @@ import 'package:operit2/ui/features/settings/model/ProviderLogo.dart';
 class _LogoBridge extends OperitRuntimeBridge {
   final reads = <String>[];
 
+  /// Returns the current Result envelope and the real logo DTO shape.
   @override
   Future<Uint8List> callBytes(CoreCallRequest request) async {
     if (request.methodName == 'readToolPkgLogoBytes') {
       final args = request.args as Map;
       reads.add(args['packageName'] as String);
-      return encodeCoreLink(<Object?>[
-        0,
-        <String, Object?>{
+      return encodeCoreLink({
+        'Ok': <String, Object?>{
           'resourceKey': 'package_logo',
           'mimeType': 'image/svg+xml',
           'fileName': 'logo.svg',
@@ -30,7 +30,7 @@ class _LogoBridge extends OperitRuntimeBridge {
                 .codeUnits,
           ),
         },
-      ]);
+      });
     }
     throw UnsupportedError('Unexpected Core call: ${request.methodName}');
   }
