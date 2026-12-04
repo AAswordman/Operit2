@@ -1,4 +1,5 @@
 import { PROVIDERS, validateImageRequest, validateVideoRequest } from './catalog';
+import { providerName } from './lang.js';
 import type { GeneratedAsset, GenerationResult, ImageRequest, Provider, VideoRequest } from './model';
 import { generateImage as openai } from './providers/openai_draw';
 import { generateImage as qwen } from './providers/qwen_draw';
@@ -17,7 +18,7 @@ export function listMethods() {
 
 /** Requires only the selected provider's credential before starting network or file operations. */
 function requireCredentials(provider: Provider, references: string[] = []): void {
-  if (!getEnv(provider.apiKey)?.trim()) throw new Error(`请在生图工作台中配置 ${provider.title} 的 API Key。`);
+  if (!getEnv(provider.apiKey)?.trim()) throw new Error(`请在生图工作台中配置 ${providerName(provider.id)} 的 API Key。`);
   if (references.some(uri => !/^https?:\/\//.test(uri)) && !getEnv('BEEIMG_API_KEY')?.trim()) throw new Error('使用本地参考图需要先配置 Beeimg API Key，参考图将上传到 Beeimg。');
 }
 

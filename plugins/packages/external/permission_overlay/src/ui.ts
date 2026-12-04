@@ -1,39 +1,9 @@
 import type { ComposeDslContext, ComposeNode, ComposeShape } from "../../../../types/compose-dsl";
+import { text } from "./lang.js";
 
 const CARD: ComposeShape = { type: "rounded", cornerRadius: 24 };
 const DETAILS: ComposeShape = { type: "rounded", cornerRadius: 16 };
 const CONTROL: ComposeShape = { type: "rounded", cornerRadius: 12 };
-
-const labels = {
-  title: ["权限请求", "Permission request"],
-  subtitle: ["AI 助手请求执行以下操作", "The assistant is requesting to run the following action"],
-  pending: ["还有 {n} 项待批准，将依次显示", "{n} more awaiting approval, shown one by one"],
-  action: ["请求的操作", "Requested action"],
-  tool: ["使用的工具", "Tool used"],
-  parameters: ["参数详情", "Parameter details"],
-  deny: ["拒绝", "Deny"],
-  allow: ["允许", "Allow"],
-  allowing: ["处理中…", "Processing…"],
-  allowSession: ["本次运行始终允许", "Always allow this run"],
-  sessionHint: ["持续授权仅在本次运行中生效，重启后清除。", "Persistent grants apply only to this run and are cleared after a restart."],
-  settingsTitle: ["权限悬浮窗", "Permission Overlay"],
-  settingsDescription: ["工具需要批准时，显示一代风格的权限弹窗。聊天中的权限卡片同步可用，任意一处处理后会同时更新。", "Shows a classic permission dialog when a tool needs approval. The permission cards in chat stay in sync, and responding in either place updates both."],
-  statusChecking: ["正在查询悬浮窗状态…", "Checking overlay status…"],
-  unsupported: ["当前宿主不支持悬浮窗。", "Floating windows are not supported on this host."],
-  permissionMissing: ["尚未授予系统悬浮窗权限。授权并返回应用后，会自动显示待批准的请求。", "System overlay permission has not been granted. After granting it and returning to the app, pending requests appear automatically."],
-  readySystem: ["已就绪：需要批准时，会在其他应用上方显示权限弹窗。", "Ready: when approval is needed, the permission dialog appears above other apps."],
-  readyApplication: ["已就绪：需要批准时，会在 Operit 应用内显示权限弹窗。", "Ready: when approval is needed, the permission dialog appears inside the Operit app."],
-  grant: ["授予系统悬浮窗权限", "Grant system overlay permission"],
-  refresh: ["刷新状态", "Refresh status"],
-  onceHint: ["一次允许仅放行当前调用；持续授权会记住这个工具，作用于本次运行中的所有聊天，重启后清除。", "Allowing once clears only the current call; a persistent grant remembers this tool for every chat in this run and is cleared after a restart."],
-} as const;
-
-type Label = keyof typeof labels;
-
-/** Selects plugin UI text using the host locale. */
-function text(label: Label): string {
-  return labels[label][getLang().startsWith("zh") ? 0 : 1];
-}
 
 /** Renders the original generation's centered shield card over a translucent full-scope scrim. */
 export function approvalScreen(ctx: ComposeDslContext): ComposeNode {

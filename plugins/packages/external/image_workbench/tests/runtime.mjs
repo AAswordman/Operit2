@@ -48,7 +48,7 @@ export function host(responses = [], environment = {}) {
     } }) };
     return builder;
   }
-  return { tools, environment, requests, writes, uploads, clipboard, globals: { console, Tools: tools, OkHttp: { newBuilder }, getEnv: key => environment[key], getPluginConfigDir: () => '/operitapp/plugins/image_workbench', Date: class extends Date { static now() { return now; } } } };
+  return { tools, environment, requests, writes, uploads, clipboard, globals: { console, Tools: tools, OkHttp: { newBuilder }, getEnv: key => environment[key], getLang: () => 'zh-CN', getPluginConfigDir: () => '/operitapp/plugins/image_workbench', Date: class extends Date { static now() { return now; } } } };
 }
 
 /** Executes the actual unified tools with the provided Host IO boundary. */
