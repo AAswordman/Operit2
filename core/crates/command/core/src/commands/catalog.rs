@@ -26,6 +26,7 @@ pub(super) enum BuiltinRoot {
     Sync,
     Update,
     Usage,
+    Developer,
 }
 
 /// Declares only inherent Core commands; plugin roots come exclusively from registered metadata.

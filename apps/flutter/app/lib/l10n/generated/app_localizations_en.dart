@@ -8968,4 +8968,121 @@ class AppLocalizationsEn extends AppLocalizations {
   ) {
     return '$description $versions';
   }
+
+  @override
+  String get settingsCategoryDeveloperTitle {
+    return 'Developer Mode';
+  }
+  @override
+  String get settingsCategoryDeveloperSubtitle {
+    return 'Advanced maintenance tools';
+  }
+  @override
+  String get settingsCategoryDeveloperDescription {
+    return 'Repair chat-deletion residue and edit the local usage ledger. For advanced users only.';
+  }
+  @override
+  String get developerResidueSection {
+    return 'Residue cleanup';
+  }
+  @override
+  String get developerResidueDescription {
+    return 'When a chat is deleted during an in-flight workspace transfer, orphaned records can remain and cause repeated deletions or transfer failures. Scan first, then clean.';
+  }
+  @override
+  String get developerResidueScan {
+    return 'Scan residue';
+  }
+  @override
+  String get developerResidueClean {
+    return 'Clean residue';
+  }
+  @override
+  String get developerResidueScanning {
+    return 'Scanning…';
+  }
+  @override
+  String get developerResidueCleaning {
+    return 'Cleaning…';
+  }
+  @override
+  String developerResidueResult(String matched, String removed) {
+    return 'Matched $matched row(s); removed $removed row(s).';
+  }
+  @override
+  String developerResidueScanResult(String matched) {
+    return 'Found $matched orphaned row(s) (read-only).';
+  }
+  @override
+  String get developerResidueNoResidue {
+    return 'No residue found. Nothing to clean.';
+  }
+  @override
+  String get developerUsageSection {
+    return 'Usage ledger editor';
+  }
+  @override
+  String get developerUsageDescription {
+    return 'Edit local token usage records. Changes are validated and applied in a single transaction. Use with care.';
+  }
+  @override
+  String get developerUsageRefresh {
+    return 'Refresh';
+  }
+  @override
+  String developerUsageLoadError(String error) {
+    return 'Failed to load usage ledger: $error';
+  }
+  @override
+  String developerResidueError(String error) {
+    return 'Maintenance command failed: $error';
+  }
+  @override
+  String developerUsageRow(String id) {
+    return 'Row #$id';
+  }
+  @override
+  String get developerUsageRequests {
+    return 'Requests';
+  }
+  @override
+  String get developerUsageInput {
+    return 'Input (uncached)';
+  }
+  @override
+  String get developerUsageCached {
+    return 'Cached input';
+  }
+  @override
+  String get developerUsageCacheWrite {
+    return 'Cache write';
+  }
+  @override
+  String get developerUsageTotalInput {
+    return 'Total input';
+  }
+  @override
+  String get developerUsageOutput {
+    return 'Output';
+  }
+  @override
+  String get developerUsageEdit {
+    return 'Edit';
+  }
+  @override
+  String get developerUsageSave {
+    return 'Save';
+  }
+  @override
+  String get developerUsageCancel {
+    return 'Cancel';
+  }
+  @override
+  String developerUsageSaved(String id) {
+    return 'Ledger row #$id updated.';
+  }
+  @override
+  String get developerUsageInvalid {
+    return 'Enter a non-negative whole number.';
+  }
 }

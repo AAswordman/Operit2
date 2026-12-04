@@ -2,6 +2,7 @@ mod approval;
 mod catalog;
 mod chat;
 mod delegated;
+mod developer;
 mod extension;
 mod host;
 mod local_models;
@@ -105,6 +106,7 @@ async fn run_core_owned_command(
         BuiltinRoot::Sync => sync::run_sync_command(application, args, output),
         BuiltinRoot::Update => update::run_update_command(&application.hostManager, args, output).await,
         BuiltinRoot::Usage => usage::run_usage_command(application, args, output),
+        BuiltinRoot::Developer => developer::run_developer_command(application, args, output),
     }
 }
 
@@ -155,6 +157,7 @@ fn print_core_usage(
         "operit2 sync <reset-transactions>",
         "operit2 update <run|check|target>",
         "operit2 usage <summary|records|models|clear>",
+        "operit2 developer <residue scan|residue clean [--all|...]|usage list|usage set <id> [--field N]>",
     ].into_iter().map(str::to_string));
     for command in &commands {
         lines.push(format!(

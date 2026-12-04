@@ -6,6 +6,8 @@ pub mod AvatarRepository;
 pub mod ChatHistoryManager;
 #[path = "CustomEmojiRepository.rs"]
 pub mod CustomEmojiRepository;
+#[path = "DeveloperMaintenanceStore.rs"]
+pub mod DeveloperMaintenanceStore;
 #[path = "RuntimeStorageRepository.rs"]
 pub mod RuntimeStorageRepository;
 #[path = "UIHierarchyManager.rs"]
@@ -18,6 +20,7 @@ pub mod WorkspacePreferenceStore;
 pub use AvatarRepository::*;
 pub use ChatHistoryManager::*;
 pub use CustomEmojiRepository::*;
+pub use DeveloperMaintenanceStore::*;
 pub use RuntimeStorageRepository::*;
 pub use UIHierarchyManager::*;
 pub use UsageStatisticsStore::*;

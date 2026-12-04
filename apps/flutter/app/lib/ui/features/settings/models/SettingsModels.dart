@@ -17,6 +17,7 @@ enum SettingsCategory {
   appearance,
   data,
   accessLinks,
+  developer,
   about,
 }
 
@@ -104,6 +105,12 @@ class SettingsCategorySpec {
         subtitle: l10n.settingsCategoryAccessLinksSubtitle,
         description: l10n.settingsCategoryAccessLinksDescription,
         icon: Icons.devices_outlined,
+      ),
+      SettingsCategory.developer => SettingsCategorySpec(
+        title: l10n.settingsCategoryDeveloperTitle,
+        subtitle: l10n.settingsCategoryDeveloperSubtitle,
+        description: l10n.settingsCategoryDeveloperDescription,
+        icon: Icons.developer_mode_outlined,
       ),
       SettingsCategory.about => SettingsCategorySpec(
         title: l10n.settingsCategoryAboutTitle,

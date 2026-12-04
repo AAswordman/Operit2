@@ -15594,6 +15594,65 @@ abstract class AppLocalizations {
     String description,
     String versions,
   );
+
+  /// No description provided for @settingsCategoryDeveloperTitle.
+  String get settingsCategoryDeveloperTitle;
+  /// No description provided for @settingsCategoryDeveloperSubtitle.
+  String get settingsCategoryDeveloperSubtitle;
+  /// No description provided for @settingsCategoryDeveloperDescription.
+  String get settingsCategoryDeveloperDescription;
+  /// No description provided for @developerResidueSection.
+  String get developerResidueSection;
+  /// No description provided for @developerResidueDescription.
+  String get developerResidueDescription;
+  /// No description provided for @developerResidueScan.
+  String get developerResidueScan;
+  /// No description provided for @developerResidueClean.
+  String get developerResidueClean;
+  /// No description provided for @developerResidueScanning.
+  String get developerResidueScanning;
+  /// No description provided for @developerResidueCleaning.
+  String get developerResidueCleaning;
+  /// No description provided for @developerResidueResult.
+  String developerResidueResult(String matched, String removed);
+  /// No description provided for @developerResidueScanResult.
+  String developerResidueScanResult(String matched);
+  /// No description provided for @developerResidueNoResidue.
+  String get developerResidueNoResidue;
+  /// No description provided for @developerUsageSection.
+  String get developerUsageSection;
+  /// No description provided for @developerUsageDescription.
+  String get developerUsageDescription;
+  /// No description provided for @developerUsageRefresh.
+  String get developerUsageRefresh;
+  /// No description provided for @developerUsageLoadError.
+  String developerUsageLoadError(String error);
+  /// No description provided for @developerResidueError.
+  String developerResidueError(String error);
+  /// No description provided for @developerUsageRow.
+  String developerUsageRow(String id);
+  /// No description provided for @developerUsageRequests.
+  String get developerUsageRequests;
+  /// No description provided for @developerUsageInput.
+  String get developerUsageInput;
+  /// No description provided for @developerUsageCached.
+  String get developerUsageCached;
+  /// No description provided for @developerUsageCacheWrite.
+  String get developerUsageCacheWrite;
+  /// No description provided for @developerUsageTotalInput.
+  String get developerUsageTotalInput;
+  /// No description provided for @developerUsageOutput.
+  String get developerUsageOutput;
+  /// No description provided for @developerUsageEdit.
+  String get developerUsageEdit;
+  /// No description provided for @developerUsageSave.
+  String get developerUsageSave;
+  /// No description provided for @developerUsageCancel.
+  String get developerUsageCancel;
+  /// No description provided for @developerUsageSaved.
+  String developerUsageSaved(String id);
+  /// No description provided for @developerUsageInvalid.
+  String get developerUsageInvalid;
 }
 
 class _AppLocalizationsDelegate

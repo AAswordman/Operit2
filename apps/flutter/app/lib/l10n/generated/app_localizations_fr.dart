@@ -9170,4 +9170,121 @@ class AppLocalizationsFr extends AppLocalizations {
   ) {
     return '$description $versions';
   }
+
+  @override
+  String get settingsCategoryDeveloperTitle {
+    return 'Mode développeur';
+  }
+  @override
+  String get settingsCategoryDeveloperSubtitle {
+    return 'Outils de maintenance avancés';
+  }
+  @override
+  String get settingsCategoryDeveloperDescription {
+    return 'Réparez les résidus de suppression de discussion et modifiez le registre d’utilisation local. Réservé aux utilisateurs avancés.';
+  }
+  @override
+  String get developerResidueSection {
+    return 'Nettoyage des résidus';
+  }
+  @override
+  String get developerResidueDescription {
+    return 'Lorsqu’une discussion est supprimée pendant un transfert d’espace de travail, des enregistrements orphelins peuvent rester et provoquer des suppressions répétées ou des échecs de transfert. Analysez d’abord, puis nettoyez.';
+  }
+  @override
+  String get developerResidueScan {
+    return 'Analyser les résidus';
+  }
+  @override
+  String get developerResidueClean {
+    return 'Nettoyer les résidus';
+  }
+  @override
+  String get developerResidueScanning {
+    return 'Analyse…';
+  }
+  @override
+  String get developerResidueCleaning {
+    return 'Nettoyage…';
+  }
+  @override
+  String developerResidueResult(String matched, String removed) {
+    return '$matched ligne(s) correspondante(s) ; $removed ligne(s) supprimée(s).';
+  }
+  @override
+  String developerResidueScanResult(String matched) {
+    return '$matched ligne(s) orpheline(s) trouvée(s) (lecture seule).';
+  }
+  @override
+  String get developerResidueNoResidue {
+    return 'Aucun résidu trouvé. Rien à nettoyer.';
+  }
+  @override
+  String get developerUsageSection {
+    return 'Éditeur du registre d’utilisation';
+  }
+  @override
+  String get developerUsageDescription {
+    return 'Modifiez les enregistrements d’utilisation des jetons locaux. Les modifications sont validées et appliquées dans une seule transaction. À utiliser avec précaution.';
+  }
+  @override
+  String get developerUsageRefresh {
+    return 'Actualiser';
+  }
+  @override
+  String developerUsageLoadError(String error) {
+    return 'Échec du chargement du registre : $error';
+  }
+  @override
+  String developerResidueError(String error) {
+    return 'Échec de la commande de maintenance : $error';
+  }
+  @override
+  String developerUsageRow(String id) {
+    return 'Ligne #$id';
+  }
+  @override
+  String get developerUsageRequests {
+    return 'Requêtes';
+  }
+  @override
+  String get developerUsageInput {
+    return 'Entrée (non mise en cache)';
+  }
+  @override
+  String get developerUsageCached {
+    return 'Entrée mise en cache';
+  }
+  @override
+  String get developerUsageCacheWrite {
+    return 'Écriture du cache';
+  }
+  @override
+  String get developerUsageTotalInput {
+    return 'Entrée totale';
+  }
+  @override
+  String get developerUsageOutput {
+    return 'Sortie';
+  }
+  @override
+  String get developerUsageEdit {
+    return 'Modifier';
+  }
+  @override
+  String get developerUsageSave {
+    return 'Enregistrer';
+  }
+  @override
+  String get developerUsageCancel {
+    return 'Annuler';
+  }
+  @override
+  String developerUsageSaved(String id) {
+    return 'Ligne #$id mise à jour.';
+  }
+  @override
+  String get developerUsageInvalid {
+    return 'Saisissez un nombre entier non négatif.';
+  }
 }

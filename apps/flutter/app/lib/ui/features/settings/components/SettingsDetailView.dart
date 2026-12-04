@@ -8,6 +8,7 @@ import '../access_links/AccessLinksSettingsPanel.dart';
 import '../about/AboutOperitScreen.dart';
 import '../data/DataSettingsPanel.dart';
 import '../data/UsageStatisticsDetailScreen.dart';
+import '../developer/DeveloperSettingsPanel.dart';
 import '../global_behavior/GlobalBehaviorSettingsPanel.dart';
 import '../model/ModelSettingsPanel.dart';
 import '../local_models/LocalModelSettingsPanel.dart';
@@ -50,6 +51,7 @@ class SettingsDetailView extends StatelessWidget {
         SettingsCategory.accessLinks => AccessLinksSettingsPanel(
           onOpenProfile: onOpenProfile,
         ),
+        SettingsCategory.developer => const DeveloperSettingsPanel(),
         SettingsCategory.about => const AboutOperitScreen(),
       },
     );

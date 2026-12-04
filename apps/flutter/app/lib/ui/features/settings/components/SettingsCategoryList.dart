@@ -48,6 +48,7 @@ class SettingsCategoryList extends StatelessWidget {
         title: l10n.settingsCategoryGroupSystem,
         categories: const <SettingsCategory>[
           SettingsCategory.data,
+          SettingsCategory.developer,
           SettingsCategory.about,
         ],
       ),

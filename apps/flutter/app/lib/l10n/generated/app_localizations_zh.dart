@@ -8527,4 +8527,121 @@ class AppLocalizationsZh extends AppLocalizations {
   ) {
     return '$description $versions';
   }
+
+  @override
+  String get settingsCategoryDeveloperTitle {
+    return '开发者模式';
+  }
+  @override
+  String get settingsCategoryDeveloperSubtitle {
+    return '高级维护工具';
+  }
+  @override
+  String get settingsCategoryDeveloperDescription {
+    return '修复对话删除残留，编辑本地用量账本。仅限高级用户使用。';
+  }
+  @override
+  String get developerResidueSection {
+    return '残留清除';
+  }
+  @override
+  String get developerResidueDescription {
+    return '对话在工作区状态传输过程中被删除时，可能残留孤儿记录，导致对话被重复删除或传输失败。请先扫描，再执行清除。';
+  }
+  @override
+  String get developerResidueScan {
+    return '扫描残留';
+  }
+  @override
+  String get developerResidueClean {
+    return '清除残留';
+  }
+  @override
+  String get developerResidueScanning {
+    return '扫描中…';
+  }
+  @override
+  String get developerResidueCleaning {
+    return '清除中…';
+  }
+  @override
+  String developerResidueResult(String matched, String removed) {
+    return '匹配 $matched 行；已清除 $removed 行。';
+  }
+  @override
+  String developerResidueScanResult(String matched) {
+    return '发现 $matched 行孤儿数据（只读扫描）。';
+  }
+  @override
+  String get developerResidueNoResidue {
+    return '未发现残留，无需清除。';
+  }
+  @override
+  String get developerUsageSection {
+    return '用量账本编辑';
+  }
+  @override
+  String get developerUsageDescription {
+    return '编辑本地 token 用量记录。所有修改都会校验并在单个事务内提交，请谨慎操作。';
+  }
+  @override
+  String get developerUsageRefresh {
+    return '刷新';
+  }
+  @override
+  String developerUsageLoadError(String error) {
+    return '加载用量账本失败：$error';
+  }
+  @override
+  String developerResidueError(String error) {
+    return '维护命令执行失败：$error';
+  }
+  @override
+  String developerUsageRow(String id) {
+    return '第 #$id 行';
+  }
+  @override
+  String get developerUsageRequests {
+    return '请求数';
+  }
+  @override
+  String get developerUsageInput {
+    return '输入（未缓存）';
+  }
+  @override
+  String get developerUsageCached {
+    return '缓存输入';
+  }
+  @override
+  String get developerUsageCacheWrite {
+    return '缓存写入';
+  }
+  @override
+  String get developerUsageTotalInput {
+    return '总输入';
+  }
+  @override
+  String get developerUsageOutput {
+    return '输出';
+  }
+  @override
+  String get developerUsageEdit {
+    return '编辑';
+  }
+  @override
+  String get developerUsageSave {
+    return '保存';
+  }
+  @override
+  String get developerUsageCancel {
+    return '取消';
+  }
+  @override
+  String developerUsageSaved(String id) {
+    return '第 #$id 行已更新。';
+  }
+  @override
+  String get developerUsageInvalid {
+    return '请输入非负整数。';
+  }
 }
