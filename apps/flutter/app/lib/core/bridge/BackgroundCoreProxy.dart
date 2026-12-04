@@ -2,6 +2,7 @@
 import 'dart:async';
 import 'dart:isolate';
 
+import 'package:flutter/foundation.dart' show debugPrint;
 import 'package:flutter/services.dart';
 
 import '../link/CoreLinkCodec.dart';
@@ -18,8 +19,20 @@ class BackgroundCoreProxy extends CoreProxy {
   static final _host = MethodChannelRuntimeHost();
   static Future<_CoreWorkerClient>? _opening;
 
-  /// Starts one persistent owner; failures propagate without changing execution mode.
-  Future<_CoreWorkerClient> _worker() => _opening ??= _CoreWorkerClient.open();
+  /// Shares one worker startup and releases failed attempts for subsequent callers.
+  Future<_CoreWorkerClient> _worker() {
+    final opening = _opening;
+    if (opening != null) return opening;
+    late final Future<_CoreWorkerClient> pending;
+    pending = _CoreWorkerClient.open().catchError((
+      Object error,
+      StackTrace stack,
+    ) {
+      if (identical(_opening, pending)) _opening = null;
+      Error.throwWithStackTrace(error, stack);
+    });
+    return _opening = pending;
+  }
 
   /// Releases the connection worker after its native subscriptions have closed.
   Future<void> close() async {
@@ -121,6 +134,7 @@ class _CoreWorkerClient {
   final Map<int, StreamController<CoreEvent>> _watches = {};
   int _nextId = 0;
   Object? _failure;
+  StackTrace? _failureStack;
   bool _closing = false;
 
   /// Opens the native descriptor on the main platform channel and attaches it in the worker.
@@ -132,18 +146,23 @@ class _CoreWorkerClient {
     final replies = ReceivePort('operit-core-worker-results');
     final client = _CoreWorkerClient(replies);
     replies.listen(client._receive);
+    Isolate? isolate;
     try {
-      await Isolate.spawn(
+      isolate = await Isolate.spawn(
         _runCoreWorker,
         (descriptor, replies.sendPort),
         debugName: 'operit-core-bridge',
         onError: replies.sendPort,
         onExit: replies.sendPort,
         errorsAreFatal: true,
+        paused: true,
       );
+      // Install the readiness await before the worker can report a startup error.
+      isolate.resume(isolate.pauseCapability!);
       await client._ready.future;
       return client;
     } catch (_) {
+      isolate?.kill(priority: Isolate.immediate);
       replies.close();
       rethrow;
     }
@@ -151,7 +170,9 @@ class _CoreWorkerClient {
 
   /// Sends a value request without serializing protocol bytes on the caller isolate.
   Future<Object?> request(_WorkerOperation operation, Object? payload) {
-    if (_failure case final failure?) return Future.error(failure);
+    if (_failure case final failure?) {
+      return Future.error(failure, _failureStack);
+    }
     if (_closing && operation != _WorkerOperation.close) {
       return Future.error(StateError('Core connection worker is closing'));
     }
@@ -174,16 +195,27 @@ class _CoreWorkerClient {
     controller = StreamController<CoreEvent>(
       onListen: () {
         if (_failure case final failure?) {
-          controller.addError(failure);
+          controller.addError(failure, _failureStack);
+          unawaited(controller.close());
+          return;
+        }
+        if (_closing) {
+          controller.addError(StateError('Core connection worker is closing'));
           unawaited(controller.close());
           return;
         }
         _watches[id] = controller;
-        _commands.send((id, _WorkerOperation.watch, request));
+        try {
+          _commands.send((id, _WorkerOperation.watch, request));
+        } catch (error, stack) {
+          _watches.remove(id);
+          controller.addError(error, stack);
+          unawaited(controller.close());
+        }
       },
       onCancel: () async {
-        _watches.remove(id);
-        if (_failure == null && !_closing) {
+        final registered = _watches.remove(id);
+        if (registered != null && _failure == null && !_closing) {
           await this.request(_WorkerOperation.cancelWatch, id);
         }
       },
@@ -199,11 +231,19 @@ class _CoreWorkerClient {
       return;
     }
     if (message == null || message is List) {
-      _fail(
-        message == null
-            ? StateError('Core connection worker exited')
-            : RemoteError(message[0].toString(), message[1].toString()),
-      );
+      final error = message == null
+          ? StateError('Core connection worker exited')
+          : RemoteError(message[0].toString(), message[1].toString());
+      final stack = message == null
+          ? StackTrace.current
+          : StackTrace.fromString(message[1].toString());
+      _fail(error, stack);
+      if (!_closing) {
+        // Reporting bridge failures must not issue another request through Core.
+        debugPrint(
+          'E/CoreWorker: Core connection worker terminated\n$error\n$stack',
+        );
+      }
       _replies.close();
       return;
     }
@@ -217,8 +257,10 @@ class _CoreWorkerClient {
       return;
     }
     if (kind == 2) {
-      _pending.remove(id)?.completeError(value!);
-      _watches[id]?.addError(value!);
+      final (error, trace) = value as (Object, String);
+      final stack = StackTrace.fromString(trace);
+      _pending.remove(id)?.completeError(error, stack);
+      _watches[id]?.addError(error, stack);
       return;
     }
     final controller = _watches.remove(id);
@@ -226,15 +268,17 @@ class _CoreWorkerClient {
   }
 
   /// Terminates pending consumers when the connection worker fails.
-  void _fail(Object error) {
+  void _fail(Object error, StackTrace stack) {
+    if (_failure != null) return;
     _failure = error;
-    if (!_ready.isCompleted) _ready.completeError(error);
+    _failureStack = stack;
+    if (!_ready.isCompleted) _ready.completeError(error, stack);
     for (final pending in _pending.values) {
-      pending.completeError(error);
+      pending.completeError(error, stack);
     }
     _pending.clear();
     for (final watch in _watches.values) {
-      watch.addError(error);
+      watch.addError(error, stack);
       unawaited(watch.close());
     }
     _watches.clear();
@@ -246,7 +290,7 @@ class _CoreWorkerClient {
     try {
       await request(_WorkerOperation.close, null);
     } finally {
-      _fail(StateError('Core connection worker is closed'));
+      _fail(StateError('Core connection worker is closed'), StackTrace.current);
       _replies.close();
     }
   }
@@ -287,8 +331,9 @@ class _WorkerPushSink extends CorePushSink {
     } catch (error, stack) {
       failure ??= AsyncError(error, stack);
     }
-    if (failure != null)
+    if (failure != null) {
       Error.throwWithStackTrace(failure.error, failure.stackTrace);
+    }
   }
 }
 
@@ -345,8 +390,11 @@ void _runCoreWorker((String, SendPort) bootstrap) {
               .map(_prepareCoreEvent)
               .listen(
                 (event) => replies.send((id, 1, event)),
-                onError: (Object error, StackTrace stack) =>
-                    replies.send((id, 2, _prepareCoreError(error, stack))),
+                onError: (Object error, StackTrace stack) => replies.send((
+                  id,
+                  2,
+                  (_prepareCoreError(error, stack), stack.toString()),
+                )),
                 onDone: () {
                   watches.remove(id);
                   replies.send((id, 3, null));
@@ -377,7 +425,11 @@ void _runCoreWorker((String, SendPort) bootstrap) {
       replies.send((id, 0, result));
       if (operation == _WorkerOperation.close) Isolate.exit();
     } catch (error, stack) {
-      replies.send((id, 2, _prepareCoreError(error, stack)));
+      replies.send((
+        id,
+        2,
+        (_prepareCoreError(error, stack), stack.toString()),
+      ));
       if (operation == _WorkerOperation.close) Isolate.exit();
     }
   });
