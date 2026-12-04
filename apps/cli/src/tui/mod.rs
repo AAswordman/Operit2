@@ -140,7 +140,20 @@ pub(crate) async fn run_tui_command(args: &[String]) -> Result<(), String> {
             let chats = core.chat_runtime_holder_main().chatHistoriesFlowSnapshot().await.map_err(|error| error.to_string())?;
             Some(chats.into_iter().max_by_key(|chat| chat.updatedAt.parse::<i64>().unwrap_or(0))
                 .ok_or_else(|| "no previous chat to resume".to_string())?.id)
-        } else { None };
+        } else if shell_args.sourceChatId.is_some() || shell_args.input.is_some() {
+            // Explicit creation requests always build the derived conversation.
+            None
+        } else {
+            // Plain starts reuse an existing empty conversation so repeated
+            // startups stop stacking blank chats; a new chat is created only
+            // when none exists.
+            let current_chat_id = core.chat_runtime_holder_main().currentChatIdFlowSnapshot().await.ok().flatten();
+            let chats = core.chat_runtime_holder_main().chatHistoriesFlowSnapshot().await.map_err(|error| error.to_string())?;
+            crate::chat_runtime::reusable_empty_chat_id_from_histories(
+                &chats,
+                current_chat_id.as_deref(),
+            )
+        };
     let command = match existing_chat_id {
         Some(chat_id) => vec!["chat".to_string(), "switch".to_string(), chat_id, "--json".to_string()],
         None => shell_args.new_chat_command_args(),

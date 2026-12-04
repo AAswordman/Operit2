@@ -5859,6 +5859,39 @@ impl OperitTui {
     }
 
     async fn create_new_chat(&mut self, shell_args: ShellArgs) -> Result<(), String> {
+        // Explicit source/input requests always build the derived conversation;
+        // plain requests reuse an existing empty conversation first so repeated
+        // `/new` (and Ctrl+N) do not stack blank chats.
+        if shell_args.sourceChatId.is_none() && shell_args.input.is_none() {
+            let current_chat_id = self.current_chat_id().ok();
+            let chats = self
+                .core
+                .chat_runtime_holder_main()
+                .chatHistoriesFlowSnapshot()
+                .await
+                .map_err(|error| error.to_string())?;
+            if let Some(chat_id) =
+                crate::chat_runtime::reusable_empty_chat_id_from_histories(
+                    &chats,
+                    current_chat_id.as_deref(),
+                )
+            {
+                if Some(chat_id.as_str()) == current_chat_id.as_deref() {
+                    self.status_message = self.text().already_in_new_chat().to_string();
+                    return Ok(());
+                }
+                let title = self
+                    .chats
+                    .iter()
+                    .find(|chat| chat.id == chat_id)
+                    .map(|chat| chat.title.clone())
+                    .unwrap_or_else(|| chat_id.clone());
+                self.switch_to_chat(chat_id.clone()).await?;
+                self.status_message =
+                    self.text().reused_empty_chat(&title).to_string();
+                return Ok(());
+            }
+        }
         self.core
             .runCoreCommand(&shell_args.new_chat_command_args())
             .await
