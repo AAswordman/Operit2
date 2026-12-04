@@ -304,6 +304,9 @@ struct JsEngineState {
     toolPkgContext: Option<ToolPkgExecutionContext>,
     composeDslTextResources: Option<Arc<PreparedComposeSources>>,
     detachedCallContexts: BTreeMap<String, JsCallContext>,
+    /// F3: calls whose detached-context bookkeeping was deferred off the completion path.
+    /// `advanceDetachedJavaScriptExecution` drains this without blocking a caller.
+    deferredFinalizeCalls: Vec<(String, JsCallContext)>,
     pendingScriptExecutions: BTreeMap<String, JsPendingScriptExecution>,
     registeredScriptSources: BTreeMap<String, String>,
     packageBinding: Arc<OnceLock<JsPackageBinding>>,
@@ -1227,6 +1230,7 @@ impl JsEngineState {
             toolPkgContext,
             composeDslTextResources: None,
             detachedCallContexts: BTreeMap::new(),
+            deferredFinalizeCalls: Vec::new(),
             pendingScriptExecutions: BTreeMap::new(),
             registeredScriptSources: BTreeMap::new(),
             packageBinding,
@@ -1830,35 +1834,15 @@ impl JsEngineState {
                     "kind=js_published callId={callId}",
                 ));
                 if result.is_ok() {
-                    // Detached-context bookkeeping is auxiliary; failure or a stalled realm
-                    // command only logs. The primary result is already delivered above.
-                    let finalizeStartedAt = std::time::Instant::now();
-                    match self.rememberDetachedCallContext(&pending).await {
-                        Ok(()) => {}
-                        Err(error) => {
-                            AppLogger::w(
-                                "JsEngine",
-                                &format!(
-                                    "js.detached_finalize.error callId={} elapsedMs={} error={}",
-                                    callId,
-                                    finalizeStartedAt.elapsed().as_millis(),
-                                    summarizeText(&error),
-                                ),
-                            );
-                        }
-                    }
-                    let finalizeElapsed = finalizeStartedAt.elapsed().as_millis();
-                    if finalizeElapsed >= 2000 {
-                        AppLogger::w(
-                            "JsEngine",
-                            &format!(
-                                "js.detached_finalize.slow callId={} elapsedMs={}",
-                                callId, finalizeElapsed,
-                            ),
-                        );
-                    }
+                    // F3: detached-context bookkeeping never runs on the completion path.
+                    // RETEST-F1b: the primary result was already published (js_published) yet
+                    // the finalize command await never returned and js_deadline_fired could not
+                    // rescue it, so the caller's worker stayed wedged. Queue the callId and let
+                    // advanceDetachedJavaScriptExecution drain it on its own schedule.
+                    self.deferredFinalizeCalls
+                        .push((callId.clone(), pending.context.clone()));
                     AppLogger::trace("JsExecutionTiming", &format!(
-                        "kind=js_finalize_done callId={callId} elapsedMs={finalizeElapsed}",
+                        "kind=js_finalize_deferred callId={callId}",
                     ));
                 }
             }
@@ -1871,6 +1855,41 @@ impl JsEngineState {
     /// Advances detached JavaScript calls after their original request has returned.
     async fn advanceDetachedJavaScriptExecution(&mut self) -> Result<(), String> {
         self.installActiveCallContexts();
+        // F3: drain bookkeeping deferred off completion paths. A stalled realm command here
+        // only delays this loop; no caller is waiting on it (RETEST-F1b).
+        if !self.deferredFinalizeCalls.is_empty() {
+            let deferred = std::mem::take(&mut self.deferredFinalizeCalls);
+            for (callId, context) in deferred {
+                let startedAt = std::time::Instant::now();
+                match self.rememberDetachedCallContext(&callId, &context).await {
+                    Ok(()) => {}
+                    Err(error) => {
+                        AppLogger::w(
+                            "JsEngine",
+                            &format!(
+                                "js.detached_finalize.error callId={} elapsedMs={} error={}",
+                                callId,
+                                startedAt.elapsed().as_millis(),
+                                summarizeText(&error),
+                            ),
+                        );
+                    }
+                }
+                let elapsed = startedAt.elapsed().as_millis();
+                if elapsed >= 2000 {
+                    AppLogger::w(
+                        "JsEngine",
+                        &format!(
+                            "js.detached_finalize.slow callId={} elapsedMs={}",
+                            callId, elapsed,
+                        ),
+                    );
+                }
+                AppLogger::trace("JsExecutionTiming", &format!(
+                    "kind=js_finalize_done callId={callId} elapsedMs={elapsed} deferred=true",
+                ));
+            }
+        }
         let ids = self
             .runtime
             .executeHostJavaScriptCommand(HostJavaScriptCommand::Call("__operitGetDetachedCallIds", &[])).await
@@ -1939,36 +1958,40 @@ impl JsEngineState {
     }
 
     /// Retains the callback context while a call owns pending Promise reactions or host work.
+    ///
+    /// F3: runs only from the detached loop. Callers must never await this on a completion path
+    /// (RETEST-F1b): a stalled realm command there wedges the affine worker with no rescue.
     async fn rememberDetachedCallContext(
         &mut self,
-        pending: &JsPendingScriptExecution,
+        callId: &str,
+        context: &JsCallContext,
     ) -> Result<(), String> {
         AppLogger::trace("JsExecutionTiming", &format!(
-            "kind=js_finalize_enter callId={} step=finalize_command", pending.callId,
+            "kind=js_finalize_enter callId={callId} step=finalize_command",
         ));
         self.runtime.executeHostJavaScriptCommand(HostJavaScriptCommand::Call(
             "__operitFinalizeDetachedCall",
-            &[Value::String(pending.callId.clone())],
+            &[Value::String(callId.to_owned())],
         )).await.map_err(|error| error.to_string())?;
         AppLogger::trace("JsExecutionTiming", &format!(
-            "kind=js_finalize_enter callId={} step=predicate_command", pending.callId,
+            "kind=js_finalize_enter callId={callId} step=predicate_command",
         ));
         let detached = self
             .runtime
             .executeHostJavaScriptCommand(HostJavaScriptCommand::Call(
                 "__operitIsCallDetached",
-                &[Value::String(pending.callId.clone())],
+                &[Value::String(callId.to_owned())],
             )).await
             .map_err(|error| error.to_string())?;
         let detached = detached
             .as_bool()
             .ok_or("Detached-call predicate must return a boolean")?;
         if detached {
-            let mut context = pending.context.clone();
+            let mut retained = context.clone();
             // The successful primary result ends its before-hook deadline; retained work owns its lifetime.
-            context.interrupt = HostJavaScriptExecutionInterrupt::unlimited();
+            retained.interrupt = HostJavaScriptExecutionInterrupt::unlimited();
             self.detachedCallContexts
-                .insert(pending.callId.clone(), context);
+                .insert(callId.to_owned(), retained);
         }
         Ok(())
     }
