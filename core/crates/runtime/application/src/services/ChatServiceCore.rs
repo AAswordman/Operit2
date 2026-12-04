@@ -1323,20 +1323,10 @@ impl ChatServiceCore {
     #[operit_route_macros::operit_core_route(binding = chatId)]
     pub fn chatModelBinding(&self, chatId: String) -> Result<FunctionModelBinding, String> {
         self.chatHistoryDelegate.requireChatExists(&chatId)?;
-        let models = self.modelConfigManager();
-        if let Some(binding) = ChatModelBindingService::read(
-            &self.chatHistoryDelegate.chatHistoryManager,
-            &models,
-            &chatId,
-        )? {
-            return Ok(binding);
-        }
-        self.functionalConfigManager()
-            .getModelBindingForFunction(FunctionType::CHAT)
-            .map_err(|error| error.to_string())
+        ChatModelBindingService::resolve(&self.chatHistoryDelegate.chatHistoryManager, &chatId)
     }
 
-    /// Persists this conversation's model; an explicit device model never clears a shared selection.
+    /// Saves the conversation's SQL selection; selecting the global pair resumes inheritance.
     #[operit_route_macros::operit_core_route(binding = chatId)]
     pub fn setChatModelBinding(
         &self,
@@ -1344,22 +1334,15 @@ impl ChatServiceCore {
         binding: Option<FunctionModelBinding>,
     ) -> Result<(), String> {
         self.chatHistoryDelegate.requireChatExists(&chatId)?;
-        let models = self.modelConfigManager();
-        let binding = match binding {
-            Some(binding) => {
-                let global = self.functionalConfigManager()
-                    .getModelBindingForFunction(FunctionType::CHAT)
-                    .map_err(|error| error.to_string())?;
-                let samePair = binding.providerId == global.providerId && binding.modelId == global.modelId;
-                let provider = models.getProviderProfile(&binding.providerId).map_err(|error| error.to_string())?;
-                let deviceScoped = models.providerIsDeviceScoped(&provider).map_err(|error| error.to_string())?;
-                (!samePair || deviceScoped).then_some(binding)
-            }
-            None => None,
-        };
+        let global = self.functionalConfigManager()
+            .getModelBindingForFunction(FunctionType::CHAT)
+            .map_err(|error| error.to_string())?;
+        let binding = binding.filter(|binding| {
+            binding.providerId != global.providerId || binding.modelId != global.modelId
+        });
         ChatModelBindingService::write(
             &self.chatHistoryDelegate.chatHistoryManager,
-            &models,
+            &self.modelConfigManager(),
             &chatId,
             binding,
         )

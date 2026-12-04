@@ -1,11 +1,13 @@
-use crate::data::preferences::FunctionalConfigManager::FunctionModelBinding;
+use crate::data::preferences::FunctionalConfigManager::{
+    FunctionModelBinding, FunctionalConfigManager,
+};
 use crate::data::preferences::ModelConfigManager::ModelConfigManager;
+use operit_model::FunctionType::FunctionType;
 use operit_model::PluginExtensionTarget::PluginExtensionTarget;
 use operit_store::repository::ChatHistoryManager::ChatHistoryManager;
-use operit_store::PreferencesDataStore::CoreNodeStateStore;
 use serde::Deserialize;
 
-/// Owns native per-conversation model selections across the CoreNode and Space stores.
+/// Owns conversation model selections in the synchronized SQL chat record.
 pub(crate) struct ChatModelBindingService;
 
 /// Keeps model selection separate from plugin configuration and message author identity.
@@ -17,31 +19,31 @@ impl ChatModelBindingService {
         history: &ChatHistoryManager,
         chat_id: &str,
     ) -> Result<operit_store::ChatExecutionLease::ChatExecutionLease, String> {
-        // Model configuration must come from the manager bound to the same
-        // identity root as the history store; the process-default host would
-        // read whichever identity assembled first in a multi-identity gateway.
-        let models = ModelConfigManager::withStorage(history.storageHost());
-        Self::read(history, &models, chat_id)?;
+        // Validate the stored SQL value through this history owner's identity.
+        Self::read(history, chat_id)?;
         history
             .beginChatExecution(chat_id)
             .map_err(|error| error.to_string())
     }
 
-    /// Reads the exact local selection, or the synchronized selection if this node has none.
+    /// Resolves the conversation selection, with absence explicitly inheriting the global chat model.
+    pub(crate) fn resolve(
+        history: &ChatHistoryManager,
+        chat_id: &str,
+    ) -> Result<FunctionModelBinding, String> {
+        match Self::read(history, chat_id)? {
+            Some(binding) => Ok(binding),
+            None => FunctionalConfigManager::withStorage(history.storageHost())
+                .getModelBindingForFunction(FunctionType::CHAT)
+                .map_err(|error| error.to_string()),
+        }
+    }
+
+    /// Reads the saved SQL selection without changing it when its model is unavailable.
     pub(crate) fn read(
         history: &ChatHistoryManager,
-        models: &ModelConfigManager,
         chat_id: &str,
     ) -> Result<Option<FunctionModelBinding>, String> {
-        let node_selections = Self::nodeSelections(models);
-        if let Some(binding) = node_selections
-            .typedEntry::<FunctionModelBinding>(&format!("chat:{chat_id}"))
-            .map_err(|error| error.to_string())?
-        {
-            Self::requireChat(history, chat_id)?;
-            return Ok(Some(binding));
-        }
-
         let target = PluginExtensionTarget::Chat {
             chatId: chat_id.into(),
         };
@@ -66,75 +68,24 @@ impl ChatModelBindingService {
         let target = PluginExtensionTarget::Chat {
             chatId: chat_id.into(),
         };
-        let node_selections = Self::nodeSelections(models);
-        let key = format!("chat:{chat_id}");
         match binding {
             Some(binding) => {
                 models
                     .getModelProfile(&binding.providerId, &binding.modelId)
                     .map_err(|error| error.to_string())?;
-                let provider = models
-                    .getProviderProfile(&binding.providerId)
-                    .map_err(|error| error.to_string())?;
-                if models
-                    .providerIsDeviceScoped(&provider)
-                    .map_err(|error| error.to_string())?
-                {
-                    Self::requireChat(history, chat_id)?;
-                    let binding = FunctionModelBinding::new(binding.providerId, binding.modelId);
-                    // The shared selection still applies on the other nodes.
-                    return node_selections
-                        .setTypedEntry(&key, &binding)
-                        .map_err(|error| error.to_string());
-                }
-
                 let value = serde_json::json!({
                     "providerId": binding.providerId,
                     "modelId": binding.modelId,
                 });
                 history
                     .writePluginExtension(OWNER, &target, value)
-                    .map_err(|error| error.to_string())?;
+                    .map_err(|error| error.to_string())
             }
-            None => {
-                history
-                    .deletePluginExtension(OWNER, &target)
-                    .map_err(|error| error.to_string())?;
-            }
+            None => history
+                .deletePluginExtension(OWNER, &target)
+                .map(|_| ())
+                .map_err(|error| error.to_string()),
         }
-        Self::removeLocalSelection(models, chat_id)
-    }
-
-    /// Removes the node's independent selection when it is cleared or the chat is deleted.
-    pub(crate) fn removeLocalSelection(
-        models: &ModelConfigManager,
-        chat_id: &str,
-    ) -> Result<(), String> {
-        Self::nodeSelections(models)
-            .removeEntry(&format!("chat:{chat_id}"))
-            .map_err(|error| error.to_string())
-    }
-
-    /// Opens the node-local selection owner bound to the model manager's storage identity.
-    fn nodeSelections(models: &ModelConfigManager) -> CoreNodeStateStore {
-        CoreNodeStateStore::newWithStorage(
-            models.storage.clone(),
-            operit_util::RuntimeStorageLayout::RUNTIME_DEVICE_CHAT_MODEL_SELECTION_PATH,
-        )
-    }
-
-    /// Validates the chat before a node-local selection can reference it.
-    fn requireChat(history: &ChatHistoryManager, chat_id: &str) -> Result<(), String> {
-        if chat_id.trim().is_empty() {
-            return Err("Chat id is empty".to_string());
-        }
-        if !history
-            .chatExists(chat_id.into())
-            .map_err(|error| error.to_string())?
-        {
-            return Err(format!("Chat does not exist: {chat_id}"));
-        }
-        Ok(())
     }
 }
 
@@ -147,7 +98,7 @@ mod tests {
 
     /// Reading a selection preserves its synchronized value while the provider is unavailable.
     #[test]
-    fn unavailable_provider_keeps_saved_chat_and_node_selections() {
+    fn unavailable_provider_keeps_the_sql_selection() {
         operit_host_api::HostManager::setDefaultHostRuntimeTaskSchedulerHost(Arc::new(
             operit_host_native_scheduler::NativeHostRuntimeTaskSchedulerHost::new(),
         ));
@@ -167,7 +118,6 @@ mod tests {
             .newChatDraft("Saved selection".into(), Default::default(), None, None)
             .unwrap();
         let chat = history.commitChatDraft(draft, None).unwrap();
-        let models = ModelConfigManager::withStorage(storage);
         let target = PluginExtensionTarget::Chat {
             chatId: chat.id.clone(),
         };
@@ -178,7 +128,7 @@ mod tests {
 
         for _ in 0..2 {
             assert_eq!(
-                ChatModelBindingService::read(&history, &models, &chat.id).unwrap(),
+                ChatModelBindingService::read(&history, &chat.id).unwrap(),
                 Some(FunctionModelBinding::new(
                     "unavailable".into(),
                     "saved-model".into()
@@ -190,25 +140,16 @@ mod tests {
             );
         }
 
-        let local = FunctionModelBinding::new("device-provider".into(), "device-model".into());
-        ChatModelBindingService::nodeSelections(&models)
-            .setTypedEntry(&format!("chat:{}", chat.id), &local)
-            .unwrap();
+        ChatModelBindingService::write(
+            &history,
+            &ModelConfigManager::withStorage(storage),
+            &chat.id,
+            None,
+        )
+        .unwrap();
         assert_eq!(
-            ChatModelBindingService::read(&history, &models, &chat.id).unwrap(),
-            Some(local)
-        );
-        ChatModelBindingService::removeLocalSelection(&models, &chat.id).unwrap();
-        assert_eq!(
-            history.readPluginExtension(OWNER, &target).unwrap(),
-            Some(saved)
-        );
-        assert_eq!(
-            ChatModelBindingService::read(&history, &models, &chat.id).unwrap(),
-            Some(FunctionModelBinding::new(
-                "unavailable".into(),
-                "saved-model".into()
-            ))
+            ChatModelBindingService::read(&history, &chat.id).unwrap(),
+            None
         );
         let _ = std::fs::remove_dir_all(root);
     }

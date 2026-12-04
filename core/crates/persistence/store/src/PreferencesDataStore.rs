@@ -472,55 +472,6 @@ impl<T> Flow<T> {
         }
     }
 
-    /// Re-reads the current value when another observed preference source changes.
-    pub fn refreshOnFlow<U>(&self, changes: Flow<U>) -> Self {
-        self.withAdditionalObservation(changes.observation)
-    }
-
-    /// Combines change subscriptions while retaining each upstream subscription.
-    fn withAdditionalObservation(&self, additional: Option<Arc<FlowObservation>>) -> Self {
-        if additional.is_none() {
-            return Self {
-                producer: self.producer.clone(),
-                waitChanged: self.waitChanged.clone(),
-                observation: self.observation.clone(),
-            };
-        }
-        let primary = self.observation.clone();
-        let observation = FlowObservation {
-            subscribe: Arc::new(move |notify| {
-                let original = primary.as_ref().map(|source| (source.subscribe)(notify.clone()));
-                let second = additional.as_ref().map(|source| (source.subscribe)(notify));
-                FlowObservationSubscription { _guard: Box::new((original, second)) }
-            }),
-        };
-        let observed = observation.clone();
-        Self {
-            producer: self.producer.clone(),
-            waitChanged: Some(Arc::new(move |cancellation| {
-                let wake = Arc::new((Mutex::new(false), Condvar::new()));
-                let signaled = wake.clone();
-                let guard = (observed.subscribe)(Arc::new(move || {
-                    *signaled.0.lock().expect("Flow change signal poisoned") = true;
-                    signaled.1.notify_all();
-                }));
-                let cancelled = wake.clone();
-                let cancel = cancellation.addCancelHook(move || {
-                    let _lock = cancelled.0.lock().expect("Flow change signal poisoned");
-                    cancelled.1.notify_all();
-                });
-                let pending = wake.0.lock().expect("Flow change signal poisoned");
-                let pending = wake.1.wait_while(pending, |changed| !*changed && !cancellation.isCancelled())
-                    .expect("Flow change signal poisoned");
-                drop(pending);
-                drop(cancel);
-                drop(guard);
-                !cancellation.isCancelled()
-            })),
-            observation: Some(Arc::new(observation)),
-        }
-    }
-
     /// Replaces producer errors with a handler result.
     pub fn catch<F>(&self, handler: F) -> Flow<T>
     where

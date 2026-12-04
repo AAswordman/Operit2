@@ -512,10 +512,6 @@ pub const DATABASE_BACKUP_SETTINGS_PREFERENCES_PATH: &str =
 pub const PERSONA_CARD_CHAT_HISTORY_PREFERENCES_PATH: &str =
     "runtime/config/preferences/persona_card_chat_history.preferences.json";
 pub const CURRENT_CHAT_ID_PREFERENCES_PATH: &str = "runtime/state/current_chat_id.preferences.json";
-/// Holds per-node picks for providers installed only on this device.
-pub const RUNTIME_DEVICE_CHAT_MODEL_SELECTION_PATH: &str = "runtime/state/chat_model_selection.preferences.json";
-pub const RUNTIME_DEVICE_FUNCTION_MODEL_BINDINGS_PATH: &str = "runtime/state/function_model_bindings.preferences.json";
-pub const RUNTIME_DEVICE_PROVIDER_QUOTA_PATH: &str = "runtime/state/provider_quota.preferences.json";
 pub const SQLITE_DATABASE_PATH: &str = "runtime/data/database/operit2.sqlite";
 pub const MCP_CONFIG_PATH: &str = "runtime/extensions/device/mcp/mcp_config.json";
 pub const MCP_SERVER_STATUS_PATH: &str = "runtime/extensions/device/mcp/server_status.json";
@@ -562,9 +558,6 @@ pub const RUNTIME_STORAGE_PATH_DEFINITIONS: &[RuntimeStoragePathDefinition] = &[
     TERMINAL_PROFILES,
     TERMINAL_ROOTFS,
     RuntimeStoragePathDefinition::exact(CURRENT_CHAT_ID_PREFERENCES_PATH, RuntimeStorageOwnership::CoreNode),
-    RuntimeStoragePathDefinition::exact(RUNTIME_DEVICE_CHAT_MODEL_SELECTION_PATH, RuntimeStorageOwnership::CoreNode),
-    RuntimeStoragePathDefinition::exact(RUNTIME_DEVICE_FUNCTION_MODEL_BINDINGS_PATH, RuntimeStorageOwnership::CoreNode),
-    RuntimeStoragePathDefinition::exact(RUNTIME_DEVICE_PROVIDER_QUOTA_PATH, RuntimeStorageOwnership::CoreNode),
     CLIENT_RUNTIME_BOOTSTRAP,
     RUNTIME_APPLICATION_ZOOM,
     APP_LANGUAGE_PREFERENCES,

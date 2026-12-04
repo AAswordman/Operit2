@@ -709,14 +709,11 @@ impl ProviderRuntimeSupport for RuntimeProviderSupport {
                     operit_store::RuntimeStorePaths::RuntimeStorePaths::default(),
                 )
                 .map_err(|error| error.to_string())?;
-                if let Some(binding) = ChatModelBindingService::read(
-                    &history, &ModelConfigManager::withStorage(self.chatStorageHost()), chatId,
-                )? {
-                    return Ok(ProviderFunctionModelBinding {
-                        providerId: binding.providerId,
-                        modelId: binding.modelId,
-                    });
-                }
+                let binding = ChatModelBindingService::resolve(&history, chatId)?;
+                return Ok(ProviderFunctionModelBinding {
+                    providerId: binding.providerId,
+                    modelId: binding.modelId,
+                });
             }
         }
         self.modelBindingForFunction(functionType)

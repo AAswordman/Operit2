@@ -258,26 +258,6 @@ impl ModelConfigManager {
         Ok(providers)
     }
 
-    /// Resolves installation scope without moving configuration out of its preference owner.
-    pub(crate) fn providerIsDeviceScoped(&self, provider: &ProviderProfile) -> Result<bool, ModelConfigError> {
-        if !ApiProviderType::isToolPkgProviderTypeId(&provider.providerTypeId) {
-            return Ok(false);
-        }
-        let (_, identity) = provider.providerTypeId.split_once(':')
-            .ok_or_else(|| ModelConfigError::InvalidProviderType(provider.providerTypeId.clone()))?;
-        let (package, local) = identity.split_once(':')
-            .ok_or_else(|| ModelConfigError::InvalidProviderType(provider.providerTypeId.clone()))?;
-        if package.is_empty() || local.is_empty() || local.contains(':') {
-            return Err(ModelConfigError::InvalidProviderType(provider.providerTypeId.clone()));
-        }
-        let owner = operit_store::ExtensionStore::ExtensionStore::new(self.storage.clone())
-            .activeRecords("package")
-            .map_err(|error| PreferencesDataStoreError::Message(error))?
-            .into_iter().find(|owner| owner.id == package)
-            .ok_or_else(|| ModelConfigError::DynamicProviderUnavailable(provider.providerTypeId.clone()))?;
-        Ok(owner.scope == "device")
-    }
-
     /// Reads one provider profile by id.
     pub fn getProviderProfile(
         &self,
