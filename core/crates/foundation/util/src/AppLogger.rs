@@ -39,9 +39,15 @@ pub const VERBOSE_LEVEL_6: i32 = 6;
 const TOOLPKG_LOG_TAG: &str = "ToolPkg";
 
 /// Size cap for one log file; crossing it evicts the oldest records.
-const LOG_FILE_MAX_BYTES: i64 = 4 * 1024 * 1024;
+///
+/// Sized for post-hoc diagnosis of intermittent stalls. An active session rotated
+/// three 8 MiB files in one hour, which discarded the very window an investigation
+/// needed; a few hundred megabytes of logs is a cheap price for retaining it.
+const LOG_FILE_MAX_BYTES: i64 = 32 * 1024 * 1024;
 /// Newest bytes kept after one log file eviction pass.
-const LOG_FILE_KEEP_BYTES: i64 = 2 * 1024 * 1024;
+const LOG_FILE_KEEP_BYTES: i64 = 16 * 1024 * 1024;
+/// Archive generations retained beside the live log (`.1` newest … `.N` oldest).
+const LOG_ARCHIVE_GENERATIONS: usize = 15;
 /// Cap for the in-memory entry history.
 const MAX_MEMORY_ENTRIES: usize = 4096;
 /// Entries kept after one in-memory eviction pass.
@@ -650,29 +656,50 @@ fn append_line_with_rotation_cap(
 /// Size cap before a log file rotates (bytes).
 const LOG_ROTATE_BYTES: i64 = LOG_FILE_MAX_BYTES;
 
-/// Rotates one log file once it exceeds the size cap, keeping a single `.1` archive.
-/// Returns an error before appending when any rotation operation fails.
+/// Rotates one log file once it exceeds the size cap, shifting archives so the
+/// newest rotated generation stays at `.1` and up to [`LOG_ARCHIVE_GENERATIONS`]
+/// generations survive. Returns an error before appending when any rotation
+/// operation fails.
 fn rotate_log_file(file_system_host: &Arc<VisualFileSystem>, path: &str) -> Result<(), ()> {
-    let archive = format!("{path}.1");
-    // Only touch a stale archive that actually exists — a missing archive is
-    // the normal first rotation, not a failure worth reporting.
-    match file_system_host.fileExists(&archive) {
+    // Drop the oldest generation, then shift `.N-1`→`.N` … `.1`→`.2` so the
+    // incoming rotation can claim `.1`. Missing intermediate archives are the
+    // normal warm-up state, not a failure worth reporting.
+    let oldest = format!("{path}.{LOG_ARCHIVE_GENERATIONS}");
+    match file_system_host.fileExists(&oldest) {
         Ok(existence) if !existence.exists => {}
         Ok(_) => {
             file_system_host
-                .deleteFile(&archive, false)
-                .map_err(|error| report_log_io_error("delete-archive", &archive, &error.to_string()))?;
+                .deleteFile(&oldest, false)
+                .map_err(|error| report_log_io_error("delete-archive", &oldest, &error.to_string()))?;
         }
         Err(error) => {
             return Err(report_log_io_error(
                 "inspect-archive",
-                &archive,
+                &oldest,
                 &error.to_string(),
             ));
         }
     }
+    for generation in (1..LOG_ARCHIVE_GENERATIONS).rev() {
+        let source = format!("{path}.{generation}");
+        let destination = format!("{path}.{}", generation + 1);
+        match file_system_host.fileExists(&source) {
+            Ok(existence) if !existence.exists => continue,
+            Ok(_) => {}
+            Err(error) => {
+                return Err(report_log_io_error(
+                    "inspect-archive",
+                    &source,
+                    &error.to_string(),
+                ));
+            }
+        }
+        file_system_host
+            .moveFile(&source, &destination)
+            .map_err(|error| report_log_io_error("shift-archive", &source, &error.to_string()))?;
+    }
     file_system_host
-        .moveFile(path, &archive)
+        .moveFile(path, &format!("{path}.1"))
         .map_err(|error| report_log_io_error("rotate-move", path, &error.to_string()))?;
     file_system_host
         .writeFile(path, "", false)
