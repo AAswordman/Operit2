@@ -79,16 +79,6 @@ pub(crate) fn stop_gateway(bridge: &crate::OperitFlutterBridge) -> Result<(), St
     desktop_gateway::stop_gateway(bridge)
 }
 
-/// Rejects live switching for embedded runtimes whose lifecycle requires a restart.
-#[cfg(not(any(windows, target_os = "macos", all(target_os = "linux", not(target_env = "ohos")))))]
-pub(crate) fn switch_gateway_identity(
-    _bridge: &crate::OperitFlutterBridge,
-    _runtime: &std::path::Path,
-    _workspace: &std::path::Path,
-) -> Result<String, String> {
-    Err("This runtime uses restart-based identity switching".into())
-}
-
 /// Embedded runtimes own their Core in-process; there is no external gateway to stop.
 #[cfg(not(any(windows, target_os = "macos", all(target_os = "linux", not(target_env = "ohos")))))]
 pub(crate) fn stop_gateway(

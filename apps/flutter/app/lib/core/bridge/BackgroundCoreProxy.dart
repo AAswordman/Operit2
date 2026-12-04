@@ -106,6 +106,10 @@ class BackgroundCoreProxy extends CoreProxy {
   @override
   Future<void> restartApplication() => _host.restartApplication();
 
+  /// Stops the external gateway through the platform lifecycle owner.
+  @override
+  Future<void> stopGateway() => _host.stopGateway();
+
   /// Changes the selected identity without moving the worker's native connection.
   @override
   Future<String?> switchRuntimeIdentity(String runtime, String workspace) =>

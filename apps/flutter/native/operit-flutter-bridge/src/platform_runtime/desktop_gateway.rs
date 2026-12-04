@@ -122,18 +122,13 @@ pub(super) fn switch_identity(
 
 /// Asks the attached identity's device gateway to shut down. Plain frontend
 /// exits leave the gateway running for other frontends; this is the explicit
-/// full-stop path (the app tray's stop-core exit). Nothing answering the
-/// device endpoint means the gateway is already gone, which still succeeds.
+/// full-stop path for tray exits and update installation. Shutdown errors
+/// propagate so callers never mistake an unresponsive gateway for a stopped one.
 pub(super) fn stop_gateway(bridge: &crate::OperitFlutterBridge) -> Result<(), String> {
     let roots = bridge
         .gatewayRoots
         .as_ref()
         .ok_or("Runtime is not attached to a gateway")?;
-    let identity = roots
-        .0
-        .file_name()
-        .and_then(|name| name.to_str())
-        .ok_or("Identity runtime root must name an identity")?;
     let runtime_base = roots
         .0
         .parent()
@@ -149,14 +144,12 @@ pub(super) fn stop_gateway(bridge: &crate::OperitFlutterBridge) -> Result<(), St
         "",
     );
     let connector = connector();
-    if !gateway_control_probe(&socket, identity, &connector) {
-        return Ok(());
-    }
     gateway_shutdown_request(&socket, &connector)
 }
 
 /// Requires an identity root rather than deriving or guessing alternate storage locations.
-fn identity_base(root: &std::path::Path, identity: &str) -> Result<PathBuf, String> {    if root.file_name().and_then(|name| name.to_str()) != Some(identity) {
+fn identity_base(root: &std::path::Path, identity: &str) -> Result<PathBuf, String> {
+    if root.file_name().and_then(|name| name.to_str()) != Some(identity) {
         return Err("Runtime and workspace roots must belong to the same identity".into());
     }
     let identities = root.parent().ok_or("Identity root has no parent")?;

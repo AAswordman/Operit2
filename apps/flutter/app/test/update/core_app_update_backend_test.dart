@@ -1,6 +1,6 @@
 import 'dart:async';
-import 'dart:typed_data';
 
+import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:operit2/core/link/CoreLinkCodec.dart';
 import 'package:operit2/core/link/CoreLinkProtocol.dart';
@@ -120,7 +120,67 @@ class UpdateBridge extends NativeSidebarBridge {
 }
 
 void main() {
+  TestWidgetsFlutterBinding.ensureInitialized();
   setUpAll(ClientLogger.initialize);
+
+  test(
+    'update restart waits for gateway shutdown before closing the frontend',
+    () async {
+      const channel = MethodChannel('operit/runtime');
+      final messenger =
+          TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+      final stopped = Completer<String>();
+      final methods = <String>[];
+      messenger.setMockMethodCallHandler(channel, (call) async {
+        methods.add(call.method);
+        switch (call.method) {
+          case 'stopGateway':
+            return stopped.future;
+          case 'restartApplication':
+            return null;
+          default:
+            throw StateError('Unexpected lifecycle method: ${call.method}');
+        }
+      });
+      try {
+        final pending = CoreAppUpdateBackend().restartToInstall();
+        await Future<void>.delayed(Duration.zero);
+        expect(methods, ['stopGateway']);
+        stopped.complete('{"ok":true}');
+        await pending;
+        expect(methods, ['stopGateway', 'restartApplication']);
+      } finally {
+        messenger.setMockMethodCallHandler(channel, null);
+      }
+    },
+  );
+
+  test('failed gateway shutdown keeps the update frontend open', () async {
+    const channel = MethodChannel('operit/runtime');
+    final messenger =
+        TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+    final methods = <String>[];
+    messenger.setMockMethodCallHandler(channel, (call) async {
+      methods.add(call.method);
+      return '{"ok":false,"error":"shutdown rejected"}';
+    });
+    try {
+      await expectLater(
+        CoreAppUpdateBackend().restartToInstall(),
+        throwsA(
+          isA<StateError>().having(
+            (error) => error.message,
+            'message',
+            'shutdown rejected',
+          ),
+        ),
+      );
+      expect(methods, ['stopGateway']);
+    } finally {
+      messenger.setMockMethodCallHandler(channel, null);
+    }
+  });
+
   test(
     'manual sources and external package URLs use the generated Core API',
     () async {
