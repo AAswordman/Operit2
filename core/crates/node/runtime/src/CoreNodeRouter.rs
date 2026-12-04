@@ -435,10 +435,10 @@ impl CoreNodeRouter {
         }
     }
 
-    /// Resolves one Binding to its selected device.
+    /// Resolves one Binding to its reachable owner or the local execution source.
     #[allow(non_snake_case)]
     fn bindingRouteNodeId(&self, key: &str) -> Result<String, CoreLinkError> {
-        let targetNodeId = self.bindingStore.bindingNodeId(key)?;
+        let targetNodeId = self.effectiveBinding(key)?.nodeId;
         operit_util::AppLogger::AppLogger::trace(
             "CoreNodeRouteTrace",
             &format!(
@@ -449,8 +449,8 @@ impl CoreNodeRouter {
         Ok(targetNodeId)
     }
 
-    /// Selects a persisted observation snapshot without granting local execution ownership.
-    fn observationBinding(&self, key: &str) -> Result<CoreNodeBindingRecord, CoreLinkError> {
+    /// Selects local execution while the bound owner is unavailable without mutating ownership.
+    fn effectiveBinding(&self, key: &str) -> Result<CoreNodeBindingRecord, CoreLinkError> {
         let mut binding = self.bindingStore.binding(key)?;
         if !self.nodeIsReachable(&binding.nodeId).map_err(CoreLinkError::internal)? {
             binding.nodeId = self.localNodeId.clone();
@@ -468,8 +468,8 @@ impl CoreNodeRouter {
         })?;
         let ownerIsLocal = binding.nodeId == self.localNodeId;
         Ok(BindingRouteStatus {
-            activeNodeId: binding.nodeId.clone(),
-            activeIsLocal: ownerIsLocal,
+            activeNodeId: if ownerReachable { binding.nodeId.clone() } else { self.localNodeId.clone() },
+            activeIsLocal: ownerIsLocal || !ownerReachable,
             ownerNodeId: binding.nodeId,
             ownerPlatform: profile.platform.clone(),
             ownerIsLocal,
@@ -1428,7 +1428,7 @@ impl CoreNodeRouter {
             let _ = changes.try_send(());
         });
         'outer: loop {
-            let binding = match self.observationBinding(&bindingKey) {
+            let binding = match self.effectiveBinding(&bindingKey) {
                 Ok(binding) => binding,
                 Err(error) => {
                     operit_util::AppLogger::AppLogger::e(
@@ -1671,7 +1671,7 @@ impl CoreNodeRouter {
     /// Reports whether a Binding record still selects the same physical watch segment.
     #[allow(non_snake_case)]
     fn bindingStillCurrent(&self, bindingKey: &str, previous: &CoreNodeBindingRecord) -> bool {
-        self.observationBinding(bindingKey)
+        self.effectiveBinding(bindingKey)
             .map(|current| {
                 current.nodeId == previous.nodeId && current.generation == previous.generation
             })
@@ -2410,7 +2410,8 @@ impl CoreRouteRuntime for CoreNodeRouter {
                     Err(error) if error.code == "CORE_BINDING_NOT_FOUND" => return Ok(false),
                     Err(error) => return Err(error),
                 };
-                Ok(targetNodeId != self.localNodeId)
+                Ok(targetNodeId != self.localNodeId
+                    && self.nodeIsReachable(&targetNodeId).map_err(CoreLinkError::internal)?)
             }
         }
     }
@@ -3348,7 +3349,7 @@ mod tests {
         assert_eq!(*inputs.lock().unwrap(), vec![value]);
     }
 
-    /// Selects local sources without rewriting the persisted remote owner while offline.
+    /// Routes offline chat calls and observations locally without rewriting the remote owner.
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn offline_binding_uses_local_source_without_changing_owner() {
         let _globalGuard = routeTestGlobalLock().lock().await;
@@ -3365,23 +3366,28 @@ mod tests {
         let status = router.bindingRouteStatus("offline-chat".into()).unwrap();
         assert_eq!(status.ownerNodeId, "offline-owner");
         assert!(!status.ownerReachable);
-        assert!(!status.activeIsLocal);
-        assert_eq!(status.activeNodeId, "offline-owner");
-        assert_eq!(router.bindingRouteNodeId("offline-chat").unwrap(), "offline-owner");
+        assert!(status.activeIsLocal);
+        assert_eq!(status.activeNodeId, "offline-client");
+        assert_eq!(router.bindingRouteNodeId("offline-chat").unwrap(), "offline-client");
         assert_eq!(router.bindingStore.bindingNodeId("offline-chat").unwrap(), "offline-owner");
         let binding = router.bindingStore.binding("offline-chat").unwrap();
-        for (method, argument) in [("sendUserMessage", "chatIdOverride"), ("cancelMessage", "chatId")] {
+        for (method, argument) in [("sendUserMessage", "chatIdOverride"), ("cancelMessage", "chatId"), ("chatModelBinding", "chatId")] {
             let commandArgs = CoreValue::Map(BTreeMap::from([
                 (argument.into(), CoreValue::String("offline-chat".into())),
             ]));
-            assert!(router.shouldRoute(method, &commandArgs).unwrap(),
-                "an offline owner must not enable local execution of {method}");
-            let response = embeddedWatchResult(router.callSpace(CoreCallRequest::new(
+            assert!(!router.shouldRoute(method, &commandArgs).unwrap(),
+                "an offline owner must select local execution of {method}");
+            let request = CoreCallRequest::new(
                 format!("offline-{method}"), CORE_INTERNAL_TARGET, method, commandArgs,
-            ))).await;
-            assert_eq!(response.result.unwrap_err().code, "CORE_NODE_UNREACHABLE");
+            );
+            let route = crate::generated_core_call_route(&request).unwrap();
+            assert_eq!(router.routeNodeId(route).await.unwrap(), "offline-client",
+                "offline {method} must dispatch locally");
             assert_eq!(router.bindingStore.binding("offline-chat").unwrap(), binding);
         }
+        assert_eq!(router.routeNodeId(GeneratedCoreRoute::Node {
+            nodeId: "offline-owner".into(),
+        }).await.unwrap(), "offline-owner");
         for method in ["chatMessagesFlow", "chatStateFlow"] {
             assert!(!router.shouldRouteWatch(method, &args).unwrap());
             assert!(router.shouldUseLocalWatchSource(method, &args).unwrap());
@@ -3389,7 +3395,10 @@ mod tests {
         peers.attach(Arc::new(TestClientEndpoint));
         let restored = router.bindingRouteStatus("offline-chat".into()).unwrap();
         assert!(restored.ownerReachable);
+        assert!(!restored.activeIsLocal);
         assert_eq!(restored.activeNodeId, "offline-owner");
+        assert_eq!(router.bindingRouteNodeId("offline-chat").unwrap(), "offline-owner");
+        assert!(router.shouldRoute("chatModelBinding", &args).unwrap());
         assert_eq!(router.bindingStore.binding("offline-chat").unwrap(), binding);
         peers.close();
     }
@@ -5415,7 +5424,7 @@ mod tests {
                 CoreValue::String("before disconnect".into()));
             if disconnectPeer {
                 peer.close();
-                assert_eq!(router.observationBinding(chatId).unwrap().nodeId, local);
+                assert_eq!(router.effectiveBinding(chatId).unwrap().nodeId, local);
             }
             drop(sender);
             assert!(embeddedWatchResult(watch.recv()).await.is_none(),

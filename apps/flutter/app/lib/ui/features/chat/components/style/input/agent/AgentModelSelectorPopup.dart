@@ -2215,6 +2215,7 @@ void prewarmAgentModelSelectorData(
   );
 }
 
+/// Shares one load and keeps cleanup on the same Future observed by its caller.
 Future<_AgentModelSelectorData> _fetchAndCacheAgentModelSelectorData(
   GeneratedCoreProxyClients clients,
   String? chatId, {
@@ -2227,17 +2228,18 @@ Future<_AgentModelSelectorData> _fetchAndCacheAgentModelSelectorData(
       return existing;
     }
   }
-  final future = _loadAgentModelSelectorData(clients, chatId).then((data) {
-    cache.entries[chatId] = data;
-    return data;
-  });
-  cache.inFlight[chatId] = future;
-  future.whenComplete(() {
-    if (identical(cache.inFlight[chatId], future)) {
-      cache.inFlight.remove(chatId);
-    }
-  });
-  return future;
+  late final Future<_AgentModelSelectorData> future;
+  future = _loadAgentModelSelectorData(clients, chatId)
+      .then((data) {
+        cache.entries[chatId] = data;
+        return data;
+      })
+      .whenComplete(() {
+        if (identical(cache.inFlight[chatId], future)) {
+          cache.inFlight.remove(chatId);
+        }
+      });
+  return cache.inFlight[chatId] = future;
 }
 
 /// Loads selectable models even when the current binding no longer exists.

@@ -7,9 +7,11 @@ import 'package:operit2/core/bridge/OperitRuntimeBridge.dart';
 import 'package:operit2/core/link/CoreLinkCodec.dart';
 import 'package:operit2/core/link/CoreLinkProtocol.dart';
 import 'package:operit2/core/logging/ClientLogger.dart';
+import 'package:operit2/core/proxy/generated/CoreProxyClients.g.dart';
 import 'package:operit2/core/proxy/generated/CoreProxyModels.g.dart';
 import 'package:operit2/data/preferences/UserPreferencesManager.dart';
 import 'package:operit2/ui/features/chat/components/style/input/agent/AgentChatInputSection.dart';
+import 'package:operit2/ui/features/chat/components/style/input/agent/AgentModelSelectorPopup.dart';
 import 'package:operit2/ui/features/chat/viewmodel/ChatViewModel.dart';
 import 'package:operit2/ui/main/navigation/ToolPkgCatalogChangeBus.dart';
 import 'package:operit2/ui/theme/OperitTheme.dart';
@@ -19,6 +21,40 @@ import 'support/chat_voice_input_session.dart';
 /// Exercises overlapping catalog notifications and chat switches in the real composer.
 void main() {
   setUp(ClientLogger.initialize);
+  testWidgets('failed model prewarm stays handled and releases its request', (
+    tester,
+  ) async {
+    final bridge = _ModelBridge();
+    final clients = GeneratedCoreProxyClients(bridge);
+    prewarmAgentModelSelectorData(clients, 'offline');
+    prewarmAgentModelSelectorData(clients, 'offline');
+    await tester.pump();
+    expect(bridge.bindings, hasLength(1));
+    bridge.bindings.single.completeError(
+      const CoreLinkError(
+        code: 'CORE_NODE_UNREACHABLE',
+        message: 'The selected device is offline',
+      ),
+    );
+    await tester.pumpAndSettle();
+    expect(tester.takeException(), isNull);
+
+    prewarmAgentModelSelectorData(clients, 'offline');
+    await tester.pump();
+    expect(bridge.bindings, hasLength(2));
+    bridge.bindings.last.complete(
+      encodeCoreLink({
+        'Ok': {
+          'providerId': 'provider',
+          'modelId': 'local-model',
+          'followsChat': false,
+        },
+      }),
+    );
+    await tester.pumpAndSettle();
+    expect(tester.takeException(), isNull);
+  });
+
   testWidgets('model refreshes coalesce and never publish an obsolete chat', (
     tester,
   ) async {
