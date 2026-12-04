@@ -216,9 +216,20 @@ export function parseCharacterCommand(args: readonly string[]): CommandInvocatio
     }
     case "import": {
       arity(args, 3, 3, CHARACTER_USAGE[11]);
-      const payload = parseDomainPayload("character.import", { format: args[1], content: args[2] });
-      /** Returns the full character created by the importer. */
-      return invocation("character.import", payload, value => result(characterText(value), value));
+      const source = parseImportSource(args[2]);
+      /** Keeps the inline form synchronous and reads a JSON or PNG path at execution time. */
+      if (source.kind === "inline") {
+        const payload = parseDomainPayload("character.import", { format: args[1], content: source.content });
+        return invocation("character.import", payload, value => result(characterText(value), value));
+      }
+      return {
+        kind: "deferred",
+        async execute(): Promise<ToolPkg.CoreCommandResult> {
+          const content = await readImportSource(source);
+          const payload = parseDomainPayload("character.import", { format: args[1], content });
+          return invocation("character.import", payload, value => result(characterText(value), value)).execute();
+        },
+      };
     }
     case "export-backup": {
       arity(args, 1, 1, CHARACTER_USAGE[12]);

@@ -2,7 +2,7 @@ import type { ComposeDslContext, ComposeNode } from "../../../../types/compose-d
 import type { BindableChat, Card, Snapshot, StoreValues } from "./model";
 import { renderManagedEntityScreen, type ManagedEntityRequest, type NativeEntityInput } from "./ui-entity-native";
 import { initializationRecoveryUi } from "./ui-initialization-recovery";
-import { nativeUi, readUiJson, uiRequest, uiState } from "./ui-controls";
+import { nativeUi, readUiCharacterCard, readUiJson, uiRequest, uiState } from "./ui-controls";
 import { renderMemoryWorkspace, type MemoryTarget } from "./ui-memory-workspace";
 import { groupPortrait, renderGroupAvatar } from "./group-avatar";
 import { requireChatSelection } from "./chat-bindings";
@@ -104,8 +104,20 @@ export function renderManagement(ctx: ComposeDslContext, view: "characters" | "m
       case "store": return [ui.field("store-name", "名称", panel.store.name, name => update({ panel: { ...panel, store: { ...panel.store, name } } })), ui.primary("store-save", "保存", () => act(async () => { const current = live.current.panel; if (current?.type !== "store") return; update({ snapshot: await uiRequest({ action: "saveStore", store: current.store, create: current.create }), panel: null }); }))];
       case "delete-store": return [ui.text("删除共享记忆库「" + panel.name + "」？此操作会影响关联角色。"), ui.primary("store-delete-confirm", "确认删除", () => act(async () => update({ snapshot: await uiRequest({ action: "deleteStore", id: panel.id }), panel: null })))];
       case "import": return [...(panel.entity === "card" ? [ui.choose("import-format", "角色格式", panel.format, [{ id: "operit", label: "Operit JSON" }, { id: "tavern", label: "Tavern JSON" }], format => update({ panel: { ...panel, format: format as "operit" | "tavern" } }))] : []),
-        ui.text(panel.entity === "card" ? "选择角色卡 JSON 文件，支持 Operit 和 Tavern 格式。" : "选择群组导出的 Operit JSON 文件。"),
-        ui.primary("import-submit", "选择 JSON 文件并导入", () => act(async () => { const current = live.current.panel; if (current?.type !== "import") return; const content = await readUiJson(ctx); if (content === null) return; update({ snapshot: await uiRequest(current.entity === "card" ? { action: "importCharacter", format: current.format, content } : { action: "importGroup", content }), panel: null, notice: "导入完成" }); }))];
+        ui.text(panel.entity === "card" ? "选择角色卡文件：酒馆 JSON，或直接选酒馆角色卡 PNG（PNG 一律按酒馆格式导入）。" : "选择群组导出的 Operit JSON 文件。"),
+        ui.primary("import-submit", panel.entity === "card" ? "选择角色卡文件并导入" : "选择 JSON 文件并导入", () => act(async () => {
+          const current = live.current.panel;
+          if (current?.type !== "import") return;
+          if (current.entity === "card") {
+            const card = await readUiCharacterCard(ctx);
+            if (card === null) return;
+            update({ snapshot: await uiRequest({ action: "importCharacter", format: card.png ? "tavern" : current.format, content: card.content }), panel: null, notice: "导入完成" });
+            return;
+          }
+          const content = await readUiJson(ctx);
+          if (content === null) return;
+          update({ snapshot: await uiRequest({ action: "importGroup", content }), panel: null, notice: "导入完成" });
+        }))];
       case "binding": {
         const draft = panel.draft, snapshot = state.snapshot!;
         const query = draft.query.trim().toLocaleLowerCase();
