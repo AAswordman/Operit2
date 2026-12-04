@@ -1,5 +1,6 @@
 import type { ComposeDslContext, ComposeNode } from "../../../../types/compose-dsl";
 import type { Request, RequestOutput } from "./model";
+import { readImportSource } from "./import-source";
 
 /** Calls the sole main-runtime service; UI runtimes never own persistence. */
 export function uiRequest<R extends Request>(input: R): Promise<RequestOutput<R>> {
@@ -24,6 +25,17 @@ export async function readUiJson(ctx: ComposeDslContext): Promise<string | null>
   const content = file.content.replace(/^\uFEFF/, "");
   if (content.trim() === "") throw new Error("所选 JSON 文件为空");
   return content;
+}
+
+/** Reads one explicitly selected character card, accepting tavern JSON or a tavern PNG card. */
+export async function readUiCharacterCard(ctx: ComposeDslContext): Promise<{ content: string; png: boolean } | null> {
+  const result = await ctx.openFilePicker({ picker: "document", allowMultiple: false, mimeTypes: ["application/json", "image/png"] });
+  if (result.cancelled) return null;
+  if (result.files.length !== 1) throw new Error("请选择一个 JSON 或 PNG 角色卡文件");
+  const path = result.files[0].path;
+  const content = await readImportSource({ kind: "file", path });
+  if (content.trim() === "") throw new Error("所选角色卡文件为空");
+  return { content, png: /\.png$/i.test(path) };
 }
 
 /** Validates numeric drafts only on submission so incomplete input remains editable. */
