@@ -795,13 +795,23 @@ const COMMAND_SPECS: &[TuiCommandSpec] = &[
     TuiCommandSpec {
         name: "quit",
         description_key: TuiTextKey::CommandQuitDescription,
-        args: &[],
+        args: &[TuiCommandArgSpec {
+            label: "core",
+            kind: TuiCommandArgKind::Enum(&["core"]),
+            required: false,
+            source: ArgSource::None,
+        }],
         options: &[],
     },
     TuiCommandSpec {
         name: "exit",
         description_key: TuiTextKey::CommandQuitDescription,
-        args: &[],
+        args: &[TuiCommandArgSpec {
+            label: "core",
+            kind: TuiCommandArgKind::Enum(&["core"]),
+            required: false,
+            source: ArgSource::None,
+        }],
         options: &[],
     },
     TuiCommandSpec {

@@ -36,6 +36,8 @@ char *operit_flutter_bridge_runtime_bootstrap_write(
 /// Creates a retained direct Dart FFI connection.
 char *operit_flutter_bridge_ffi_connect(void *handle);
 char *operit_flutter_bridge_switch_identity(void *handle, const char *runtime_root, const char *workspace_root);
+/// Asks the attached identity gateway to shut down (explicit full stop).
+char *operit_flutter_bridge_gateway_stop(void *handle);
 void operit_flutter_bridge_destroy(void *handle);
 char *operit_flutter_bridge_emit_runtime_event(void *handle, const char *event_json);
 void operit_flutter_bridge_free_string(char *value);

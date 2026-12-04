@@ -3069,7 +3069,7 @@ impl OperitTui {
                 self.open_diff_viewer().await?;
             }
             "quit" | "exit" => {
-                self.should_quit = true;
+                self.handle_quit_command(&parts[1..]).await?;
             }
             "new" => {
                 let shell_args = Self::parse_new_chat_args(&parts[1..])
@@ -4226,6 +4226,30 @@ impl OperitTui {
                 Ok(())
             }
         }
+    }
+
+    /// Quits the TUI without touching the Core; the gateway keeps serving
+    /// other frontends after this process is gone. `/exit core` additionally
+    /// asks the gateway to shut down: the owner records its stop intent first,
+    /// so the auto-restart supervisor in every attached TUI pauses instead of
+    /// immediately pulling the Core back up. A failed stop request keeps the
+    /// TUI open so the user can retry or fall back to a plain quit.
+    async fn handle_quit_command(&mut self, args: &[String]) -> Result<(), String> {
+        let stop_core = match parse_quit_args(args) {
+            Ok(stop_core) => stop_core,
+            Err(()) => {
+                self.status_message = self.text().usage_quit().to_string();
+                return Ok(());
+            }
+        };
+        if stop_core {
+            if let Err(error) = crate::gateway::request_shutdown().await {
+                self.status_message = self.text().quit_core_stop_failed(error);
+                return Ok(());
+            }
+        }
+        self.should_quit = true;
+        Ok(())
     }
 
     async fn handle_approval_key(&mut self, key: KeyEvent) {
@@ -8502,6 +8526,16 @@ fn read_log_tail(path: &str, max_lines: usize) -> Vec<String> {
     lines
 }
 
+/// Parses `/exit` arguments. No argument quits the TUI only — the gateway
+/// keeps running for whatever attaches next; `core` additionally stops it.
+fn parse_quit_args(args: &[String]) -> Result<bool, ()> {
+    match args {
+        [] => Ok(false),
+        [target] if target.eq_ignore_ascii_case("core") => Ok(true),
+        _ => Err(()),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -8574,6 +8608,26 @@ mod tests {
     fn osc52_payload_is_standard_base64() {
         assert_eq!(osc52_payload("abc"), "YWJj");
         assert_eq!(osc52_payload("已复制"), "5bey5aSN5Yi2");
+    }
+
+    /// `/exit` quits the TUI only; `/exit core` additionally stops the
+    /// gateway. Anything else is a usage error.
+    #[test]
+    fn quit_args_select_the_exit_mode() {
+        assert_eq!(parse_quit_args(&[]), Ok(false));
+        assert_eq!(
+            parse_quit_args(&["core".to_string()]),
+            Ok(true)
+        );
+        assert_eq!(
+            parse_quit_args(&["CORE".to_string()]),
+            Ok(true)
+        );
+        assert_eq!(parse_quit_args(&["session".to_string()]), Err(()));
+        assert_eq!(
+            parse_quit_args(&["core".to_string(), "extra".to_string()]),
+            Err(())
+        );
     }
 
     /// Pasted CRLF endings become plain newlines and stray CR characters

@@ -489,6 +489,39 @@ pub unsafe extern "C" fn operit_flutter_bridge_switch_identity(
     string_to_ptr(result.to_string())
 }
 
+/// Asks the attached desktop identity gateway to shut down. Plain frontend
+/// exits never stop the gateway; this export backs the explicit full-stop
+/// exit (the app tray's stop-core action).
+#[no_mangle]
+#[cfg(any(windows, target_os = "macos", all(target_os = "linux", not(target_env = "ohos"))))]
+pub unsafe extern "C" fn operit_flutter_bridge_gateway_stop(
+    handle: *mut OperitFlutterBridge,
+) -> *mut c_char {
+    if handle.is_null() {
+        return string_to_ptr(
+            serde_json::json!({
+                "ok": false,
+                "error": "runtime bridge is not initialized",
+            })
+            .to_string(),
+        );
+    }
+    let result = match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        crate::PlatformRuntimeFactory::stop_gateway(&*handle)
+    })) {
+        Ok(Ok(())) => serde_json::json!({ "ok": true }),
+        Ok(Err(error)) => serde_json::json!({
+            "ok": false,
+            "error": error,
+        }),
+        Err(payload) => serde_json::json!({
+            "ok": false,
+            "error": format!("FATAL_CORE_PANIC: {}", panic_payload_message(payload.as_ref())),
+        }),
+    };
+    string_to_ptr(result.to_string())
+}
+
 #[no_mangle]
 pub unsafe extern "C" fn operit_flutter_bridge_free_string(value: *mut c_char) {
     if !value.is_null() {

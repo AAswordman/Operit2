@@ -49,47 +49,6 @@ const GATEWAY_OUT_MAX_BYTES: u64 = 4 * 1024 * 1024;
 /// Newest bytes kept when the detached gateway output file is trimmed.
 const GATEWAY_OUT_KEEP_BYTES: usize = 1024 * 1024;
 const GATEWAY_READY_TIMEOUT: Duration = Duration::from_secs(60);
-/// Allows connection handoffs and final response delivery before releasing the Core process.
-const GATEWAY_IDLE_TIMEOUT: Duration = Duration::from_secs(1);
-
-/// Counts connected users across all identity Cores without heartbeat polling.
-#[derive(Clone)]
-struct GatewayClients(watch::Sender<(usize, bool)>);
-
-struct GatewayClientLease(GatewayClients);
-
-impl GatewayClients {
-    /// Starts the admission deadline for a gateway whose first frontend may still be booting.
-    fn new() -> Self {
-        Self(watch::channel((0, false)).0)
-    }
-
-    /// Holds the process for a Link connection or an admitted management operation.
-    fn acquire(&self) -> GatewayClientLease {
-        self.0.send_modify(|(count, used)| { *count += 1; *used = true; });
-        GatewayClientLease(self.clone())
-    }
-
-    /// Waits for the last user to leave, or for an abandoned startup to expire.
-    async fn unused(&self, startup: Duration, idle: Duration) {
-        let mut state = self.0.subscribe();
-        loop {
-            let (count, used) = *state.borrow_and_update();
-            tokio::select! {
-                biased;
-                _ = state.changed() => {},
-                _ = tokio::time::sleep(if used { idle } else { startup }), if count == 0 => return,
-            }
-        }
-    }
-}
-
-impl Drop for GatewayClientLease {
-    /// Releases ownership on EOF, cancellation, business failure or unwinding.
-    fn drop(&mut self) {
-        self.0.0.send_modify(|(count, _)| *count -= 1);
-    }
-}
 
 /// Whether this process owns the identity's Core. Short-lived CLI Cores must
 /// use a different plugin SDK IPC instance so they do not fight the owner for
@@ -562,34 +521,19 @@ impl Drop for IdentityCore {
 }
 
 /// Serves standard Link sessions permanently bound to one identity Core.
+/// Connections are served for the process lifetime: the gateway stays up
+/// until an explicit shutdown request, so sessions never retain it.
 async fn serve_identity_link(
     mut listener: IncomingConnections,
     client: Arc<LocalCoreProxy>,
-    users: GatewayClients,
-    peers: Arc<dyn operit_node_runtime::RuntimePeerService::RuntimePeerService>,
 ) {
     let mut connections = JoinSet::new();
-    let mut peer_changes = peers.subscribePeerChanges();
-    let mut remote_user = None;
     loop {
-        match peers.activePeerNodeIds() {
-            Ok(active) if active.is_empty() => remote_user = None,
-            Ok(_) => { remote_user.get_or_insert_with(|| users.acquire()); },
-            Err(error) => {
-                AppLogger::e("GatewayLink", &format!("Cannot track remote Core users: {error}"));
-                break;
-            }
-        }
         tokio::select! {
-            change = peer_changes.recv() => {
-                if matches!(change, Err(tokio::sync::broadcast::error::RecvError::Closed)) { break; }
-            },
             accepted = listener.accept() => match accepted {
                 Ok(stream) => {
                     let client = client.clone();
-                    let lease = users.acquire();
                     connections.spawn_local(async move {
-                        let _lease = lease;
                         if let Err(error) = serve_link_connection(stream, SharedLocalCore(client)).await {
                             AppLogger::v_with_level("GatewayLink", &error, 5);
                         }
@@ -623,7 +567,6 @@ struct IdentityCores {
     assembly: tokio::sync::Mutex<()>,
     cores: RefCell<HashMap<String, Rc<IdentityCore>>>,
     applications: RefCell<HashMap<String, operit_core_application::CoreApplication>>,
-    clients: GatewayClients,
 }
 
 impl IdentityCores {
@@ -633,7 +576,6 @@ impl IdentityCores {
             assembly: tokio::sync::Mutex::new(()),
             cores: RefCell::new(HashMap::new()),
             applications: RefCell::new(HashMap::new()),
-            clients: GatewayClients::new(),
         }
     }
 
@@ -651,7 +593,7 @@ impl IdentityCores {
         if let Some(core) = self.cores.borrow().get(identity_id) {
             return Ok((core.clone(), false));
         }
-        let (core, application) = assemble_identity_core(identity_id, options, self.clients.clone()).await?;
+        let (core, application) = assemble_identity_core(identity_id, options).await?;
         self.applications
             .borrow_mut()
             .insert(identity_id.to_string(), application);
@@ -695,7 +637,6 @@ impl IdentityCores {
 async fn assemble_identity_core(
     identity_id: &str,
     options: &RunOptions,
-    clients: GatewayClients,
 ) -> Result<(IdentityCore, operit_core_application::CoreApplication), String> {
     let (identity, identity_root, _) = crate::bootstrap::resolve_cli_identity(identity_id)?;
     let guard = IdentityCoreGuard::acquire(&identity, &identity_root)?;
@@ -723,8 +664,7 @@ async fn assemble_identity_core(
         let listener = ControlListener::bind(&link_path)
             .map_err(|error| format!("cannot bind {}: {error}", link_path.display()))?;
         let listener = IncomingConnections::new(listener)?;
-        let peers = application.nodeServices()?.peers();
-        let link_task = tokio::task::spawn_local(serve_identity_link(listener, client.clone(), clients, peers));
+        let link_task = tokio::task::spawn_local(serve_identity_link(listener, client.clone()));
         guard.mark_ready()?;
         let core = IdentityCore {
             identity,
@@ -1016,7 +956,6 @@ async fn serve_gateway_connection(
             }
         }
         "attach" | "peer-connection-code" | "link" => {
-            let _lease = identities.clients.acquire();
             let dispatch = match resolve_dispatch(&identities, &request, &options, &status).await {
                 Ok(dispatch) => dispatch,
                 Err(response) => return respond(stream, response).await,
@@ -1913,9 +1852,12 @@ fn tool_to_permission_payload(tool: &AITool) -> RuntimeHostInteractionToolPermis
     }
 }
 
-/// Owns the device gateway until a control or host shutdown request arrives.
-/// The socket binds before any Core exists; identity Cores assemble lazily on
-/// the first request that names them.
+/// Owns the device gateway until an explicit shutdown request or a host
+/// signal arrives. Client disconnects never stop the process: frontends may
+/// detach for many reasons (SSH drops, terminal closes, app restarts) and a
+/// running Core must stay available to whatever attaches next. The socket
+/// binds before any Core exists; identity Cores assemble lazily on the first
+/// request that names them.
 async fn run_foreground(args: &[String]) -> Result<(), String> {
     let options = RunOptions::parse(args)?;
     let guard = GatewayDeviceGuard::acquire("gateway")?;
@@ -1950,10 +1892,6 @@ async fn run_foreground(args: &[String]) -> Result<(), String> {
                 let outcome = tokio::select! {
                     biased;
                     _ = stopped.wait_for(|value| *value) => Ok(()),
-                    _ = identities.clients.unused(GATEWAY_READY_TIMEOUT, GATEWAY_IDLE_TIMEOUT) => {
-                        AppLogger::i("Gateway", "last client disconnected; shutting down unused Core");
-                        Ok(())
-                    },
                     signal = tokio::signal::ctrl_c() => signal.map_err(|error| error.to_string()),
                     signal = GatewayHost::termination_signal() => signal.map_err(|error| error.to_string()),
                     result = &mut server_task => {
@@ -2278,6 +2216,33 @@ async fn stop_command(json: bool) -> Result<(), String> {
     Ok(())
 }
 
+/// Asks the running device gateway to shut down and reports whether one was
+/// running. The owner records its stop intent before acknowledging, so
+/// attached TUIs pause their auto-restart supervisor instead of immediately
+/// pulling the gateway back up. Used by the TUI's `/exit core`.
+pub(crate) async fn request_shutdown() -> Result<bool, String> {
+    let paths = GatewayDevicePaths::resolve()?;
+    let Some(_) = query_device_status(&paths).await? else {
+        return Ok(false);
+    };
+    let response = request_at_with_timeout(
+        &paths.socket_path,
+        &ControlRequest {
+            op: "shutdown".to_string(),
+            argv: Vec::new(),
+            identityId: None,
+        },
+        Duration::from_secs(10),
+    )
+    .await?;
+    if !response.ok {
+        return Err(response
+            .error
+            .unwrap_or_else(|| "shutdown request failed".to_string()));
+    }
+    Ok(true)
+}
+
 /// Prints the human-readable device gateway diagnostics.
 fn print_device_status_human(status: &GatewayDeviceStatus) {
     println!(
@@ -2355,36 +2320,36 @@ fn now_millis() -> u64 {
 mod tests {
     use super::*;
 
-    /// Idle clients, multiple identities, reconnects and aborted sessions share one lifetime.
-    #[tokio::test]
-    async fn gateway_exits_only_after_its_last_client_leaves() {
-        let users = GatewayClients::new();
-        let first = users.acquire();
-        let second = users.acquire();
-        let mut unused = Box::pin(users.unused(Duration::from_millis(20), Duration::from_millis(40)));
-        assert!(tokio::time::timeout(Duration::from_millis(60), &mut unused).await.is_err());
-        drop(first);
-        assert!(tokio::time::timeout(Duration::from_millis(60), &mut unused).await.is_err());
-        drop(second);
-        assert!(tokio::time::timeout(Duration::from_millis(10), &mut unused).await.is_err());
-        let reconnected = users.acquire();
-        assert!(tokio::time::timeout(Duration::from_millis(60), &mut unused).await.is_err());
-        let session = tokio::spawn(async move {
-            let _lease = reconnected;
-            std::future::pending::<()>().await;
-        });
-        session.abort();
-        let _ = session.await;
-        tokio::time::timeout(Duration::from_millis(200), &mut unused).await.unwrap();
-    }
-
-    /// A launch abandoned before admission must not leave a permanent empty gateway.
-    #[tokio::test]
-    async fn gateway_exits_when_no_frontend_finishes_starting() {
-        tokio::time::timeout(
-            Duration::from_millis(200),
-            GatewayClients::new().unused(Duration::from_millis(20), Duration::from_secs(1)),
-        ).await.unwrap();
+    /// The manual-stop marker round-trips through the identity paths so an
+    /// explicit stop survives until the next gateway becomes owner. Client
+    /// disconnects no longer stop the gateway at all: frontends detach for
+    /// many transient reasons and a running Core must stay available.
+    #[test]
+    fn manual_stop_marker_persists_until_the_next_owner() {
+        let unique = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|duration| duration.as_nanos())
+            .unwrap_or_default();
+        let root = std::env::temp_dir().join(format!(
+            "operit-gateway-stop-marker-{}-{unique}",
+            std::process::id()
+        ));
+        let identity = CliIdentity {
+            id: "test".to_string(),
+            name: "Test".to_string(),
+            createdAt: 0,
+        };
+        let paths = GatewayPaths::at(&root, &identity);
+        std::fs::create_dir_all(&paths.daemon_dir).expect("daemon dir must be creatable");
+        write_manual_stop_marker(&paths).expect("stop marker must be writable");
+        assert!(paths.stop_marker_path.exists());
+        assert_eq!(
+            fs::read_to_string(&paths.stop_marker_path).unwrap(),
+            std::process::id().to_string()
+        );
+        fs::remove_file(&paths.stop_marker_path).expect("clearing must succeed");
+        assert!(!paths.stop_marker_path.exists());
+        let _ = fs::remove_dir_all(root);
     }
 
     /// Checks that interactive and local-only commands bypass owner routing.

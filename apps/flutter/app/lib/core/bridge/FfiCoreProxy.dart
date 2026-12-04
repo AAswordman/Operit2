@@ -70,6 +70,10 @@ class FfiCoreProxy extends CoreProxy {
     String workspaceRoot,
   ) => _host.switchRuntimeIdentity(runtimeRoot, workspaceRoot);
 
+  /// Asks the attached gateway to shut down through the lifecycle owner.
+  @override
+  Future<void> stopGateway() => _host.stopGateway();
+
   /// Sends one call directly to Rust without platform-channel serialization.
   @override
   Future<Uint8List> callBytes(CoreCallRequest request) => _transport.request(

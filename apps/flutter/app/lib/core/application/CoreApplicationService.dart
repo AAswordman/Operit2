@@ -9,6 +9,7 @@ import 'package:flutter/foundation.dart';
 import 'package:operit_keep_alive/operit_keep_alive.dart';
 import 'package:flutter/widgets.dart';
 
+import '../bridge/PlatformCoreProxy.dart';
 import '../bridge/ProxyCoreRuntimeBridge.dart';
 import '../host/RuntimeHostInteractionSubscriber.dart';
 import '../logging/ClientLogger.dart';
@@ -37,6 +38,7 @@ class CoreApplicationService with WidgetsBindingObserver {
   AppVisibility? _lastEmittedVisibility;
   Future<void> _visibilityDelivery = Future.value();
   KeepAliveLease? _coreResidency;
+  StreamSubscription<KeepAliveExitRequest>? _exitActions;
   Future<void>? _runtimeServicesStart;
   Object? _pendingStartupError;
   String? _activeIdentityId;
@@ -70,6 +72,16 @@ class CoreApplicationService with WidgetsBindingObserver {
     _ownsRuntime = ownsRuntime;
     if (_ownsRuntime) {
       OperitKeepAlive.instance.report.addListener(_handleResidencyChanged);
+      _exitActions ??= OperitKeepAlive.instance.exitActions.listen(
+        (action) { unawaited(_handleTrayExitAction(action)); },
+        onError: (Object error) {
+          ClientLogger.e(
+            'invalid tray exit request',
+            tag: _logTag,
+            error: error,
+          );
+        },
+      );
     }
     PluginHotReload.register(_coreClients);
     WidgetsBinding.instance.addObserver(this);
@@ -404,6 +416,28 @@ class CoreApplicationService with WidgetsBindingObserver {
       tag: _logTag,
     );
   }
+
+  /// Handles the tray's explicit stop-core exit: shuts the gateway down (best
+  /// effort — a gateway that is already gone must not block quitting) and
+  /// then quits through the native residency owner. Plain frontend exits
+  /// never touch the gateway; it keeps serving whatever attaches next.
+  Future<void> _handleTrayExitAction(KeepAliveExitRequest action) async {
+    switch (action.mode) {
+      case KeepAliveExitMode.stopCore:
+        ClientLogger.i('tray exit requested mode=stopCore', tag: _logTag);
+        try {
+          await platformCoreProxy.stopGateway();
+        } catch (error) {
+          ClientLogger.e(
+            'gateway stop during tray exit failed',
+            tag: _logTag,
+            error: error,
+          );
+        }
+        await OperitKeepAlive.instance.quit();
+    }
+  }
+
 
   /// Synchronizes owner-host event handling with the selected runtime role.
   Future<void> _syncHostSubscriber() async {
