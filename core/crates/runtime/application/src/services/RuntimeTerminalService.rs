@@ -9,6 +9,7 @@ use operit_host_api::TerminalProfiles::{
 };
 use operit_host_api::{HostRuntimeTaskSchedulerHost, TerminalHost, TerminalSessionListEntry};
 use operit_store::{
+    CoreNodeIdentityStore::CoreNodeIdentityStore,
     PreferencesDataStore::{mutableStateFlow, MutableStateFlow, StateFlow},
     RuntimeStorePaths::RuntimeStorePaths,
 };
@@ -18,7 +19,6 @@ use operit_host_api::HostManager::HostManager;
 use operit_util::stream::HotStream::MutableSharedStreamImpl;
 use operit_util::stream::Stream::{CollectFuture, Stream};
 use operit_vfs::VfsPath;
-use operit_vfs::VisualFileSystem::VisualFileSystem;
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 /// Published terminal session metadata for UI session lists.
@@ -607,12 +607,13 @@ impl RuntimeTerminalService {
         rows: i32,
         cols: i32,
     ) -> Result<String, String> {
+        let localWorkingDir = CoreNodeIdentityStore::localVfsPath(&workingDir, self.context.runtimeStorageHost.clone())?;
         let resolvedWorkingDir = self
             .terminalHost
             .resolveWorkingDirectory(
                 &terminal,
                 &terminalType,
-                &workingDir,
+                localWorkingDir,
                 &|path| resolve_terminal_working_dir(&self.context, self.terminalHost.as_ref(), path)
                     .map_err(operit_host_api::HostError::new),
             )
@@ -799,7 +800,7 @@ fn resolve_terminal_working_dir(
     terminalHost: &dyn TerminalHost,
     workingDir: &str,
 ) -> Result<String, String> {
-    let filesystem = terminal_vfs(context)?;
+    let filesystem = context.vfs()?;
     let path = filesystem.resolveResourcePath(None, workingDir.trim())?;
     if path.rsplit_once('/').is_some_and(|(parent, name)| {
         parent == "/operitapp/outputs" && !name.is_empty()
@@ -831,9 +832,4 @@ mod binary_output_tests {
             _ => panic!("PTY output must use the binary Core Link representation"),
         }
     }
-}
-
-/// Builds the host VFS used only for directories owned by the current runtime.
-fn terminal_vfs(context: &HostManager) -> Result<VisualFileSystem, String> {
-    context.vfs()
 }

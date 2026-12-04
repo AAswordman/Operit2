@@ -13,7 +13,7 @@ import 'package:operit2/core/link/CoreLinkProtocol.dart';
 /// Verifies Dart preserves MessagePack bin values as Uint8List.
 void main() {
   test(
-    'prepared data binds generated getters without native backing buffers',
+    'transferred binary data binds generated getters without native backing buffers',
     () {
       final binary = Uint8List.fromList([0, 255]);
       final wire = encodeCoreLink({
@@ -29,12 +29,12 @@ void main() {
         },
       });
       final prepared =
-          materializeCoreLinkValue(decodeCoreLink(wire))
+          decodeCoreLink(_transferredCoreLink(decodeCoreLink(wire)))
               as Map<String, Object?>;
       wire.fillRange(0, wire.length, 0);
       expect(prepared['bytes'], binary);
       final part = decodeCoreLink<MessagePart>(
-        CoreLinkDecodedValue(prepared['part']),
+        _transferredCoreLink(prepared['part']),
         decode: MessagePart.fromMessagePack,
       );
       expect(part.content, '中文输出');
@@ -46,62 +46,59 @@ void main() {
     },
   );
 
-  test(
-    'prepared Flow and list deltas preserve state without binary reencoding',
-    () {
-      /// Creates a worker-prepared event with the existing protocol semantics.
-      CoreEvent event(String kind, Object? value) => CoreEvent.raw(
-        requestId: null,
-        target: 'core/test',
-        propertyName: 'items',
-        kind: kind,
-        valueBytes: CoreLinkDecodedValue(value),
-        decodeValue: decodeCoreLink<Object?>,
-      );
-      final flow = CoreLinkEventValueDecoder();
-      final list = CoreLinkListEventDecoder<Map<String, Object?>>();
-      final snapshot = event('Snapshot', [
-        {'text': 'old'},
-        {'text': 'retained'},
-      ]);
-      final first = list.decode(
-        snapshot,
-        decodeItem: (r) => r.readValue() as Map<String, Object?>,
-      );
-      flow.completeValueBytes(snapshot);
-      final delta = event('Delta', {
-        r'$coreDelta': [
-          {
-            'op': 'set',
-            'path': [0, 'text'],
-            'value': 'new',
-          },
-        ],
-      });
-      final full = flow.completeValueBytes(delta);
-      expect(full, isA<CoreLinkDecodedValue>());
-      expect(decodeCoreLink(full), [
-        {'text': 'new'},
-        {'text': 'retained'},
-      ]);
-      final second = list.decode(
-        delta,
-        decodeItem: (r) => r.readValue() as Map<String, Object?>,
-      );
-      expect(second.first, {'text': 'new'});
-      expect(identical(first[1], second[1]), isTrue);
-      expect(first.first, {'text': 'old'});
-    },
-  );
+  test('transferred binary Flow and list deltas preserve state', () {
+    /// Creates a transferred binary event with the existing protocol semantics.
+    CoreEvent event(String kind, Object? value) => CoreEvent.raw(
+      requestId: null,
+      target: 'core/test',
+      propertyName: 'items',
+      kind: kind,
+      valueBytes: _transferredCoreLink(value),
+      decodeValue: decodeCoreLink<Object?>,
+    );
+    final flow = CoreLinkEventValueDecoder();
+    final list = CoreLinkListEventDecoder<Map<String, Object?>>();
+    final snapshot = event('Snapshot', [
+      {'text': 'old'},
+      {'text': 'retained'},
+    ]);
+    final first = list.decode(
+      snapshot,
+      decodeItem: (r) => r.readValue() as Map<String, Object?>,
+    );
+    flow.completeValueBytes(snapshot);
+    final delta = event('Delta', {
+      r'$coreDelta': [
+        {
+          'op': 'set',
+          'path': [0, 'text'],
+          'value': 'new',
+        },
+      ],
+    });
+    final full = flow.completeValueBytes(delta);
+    expect(full, isA<Uint8List>());
+    expect(decodeCoreLink(full), [
+      {'text': 'new'},
+      {'text': 'retained'},
+    ]);
+    final second = list.decode(
+      delta,
+      decodeItem: (r) => r.readValue() as Map<String, Object?>,
+    );
+    expect(second.first, {'text': 'new'});
+    expect(identical(first[1], second[1]), isTrue);
+    expect(first.first, {'text': 'old'});
+  });
 
-  test('prepared descriptors bind embedded streams on the consumer', () async {
+  test('binary descriptors bind embedded streams on the consumer', () async {
     final factory = _EmbeddedStreamFactoryRecorder();
     final streams = decodeCoreLink<List<Stream<String>?>>(
-      CoreLinkDecodedValue([
+      _transferredCoreLink([
         {
           'contentStream': {
             r'$coreStream': {
-              'streamId': 'prepared-stream',
+              'streamId': 'binary-stream',
               'target': 'core/test64',
               'propertyName': 'openCoreStream',
               'args': null,
@@ -113,7 +110,7 @@ void main() {
       embeddedStreamFactory: factory.open,
     );
     expect(await streams.single!.first, 'stream chunk');
-    expect(factory.openedStreamIds, ['prepared-stream']);
+    expect(factory.openedStreamIds, ['binary-stream']);
   });
 
   test('frozen Rust values support custom decoders and shared binary views', () {
@@ -651,7 +648,7 @@ void main() {
         expect(fromMessagePack.toJson(), payload);
         expect(
           decodeCoreLink<MessageSendOutcome>(
-            CoreLinkDecodedValue(payload),
+            _transferredCoreLink(payload),
             decode: MessageSendOutcome.fromMessagePack,
           ).toJson(),
           payload,
@@ -1614,3 +1611,9 @@ class _EmbeddedStreamFactoryRecorder {
     return Stream<T>.value('stream chunk' as T);
   }
 }
+
+/// Copies frame storage as an isolate transfer does, retaining the common binary codec.
+Uint8List _transferredCoreLink(Object? value) => restoreCoreLinkFrame([
+  for (final part in coreLinkFrameParts(encodeCoreLink(value)))
+    Uint8List.fromList(part),
+]);

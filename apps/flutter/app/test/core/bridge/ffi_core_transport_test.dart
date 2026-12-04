@@ -665,7 +665,7 @@ void main() {
             'nested': [true, null, 42],
           }),
         );
-        expect(result, isA<CoreLinkDecodedValue>());
+        expect(result, isA<Uint8List>());
         expect(decodeNativeCoreResult(result), {
           '文本': '中文',
           'binary': [0, 255],

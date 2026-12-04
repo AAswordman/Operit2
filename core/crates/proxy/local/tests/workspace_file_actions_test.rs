@@ -264,6 +264,15 @@ async fn workspace_file_actions_worker() {
             .await.result.unwrap()).unwrap();
         let mounted = roots.iter().find(|entry| entry.name == "mounted-project").unwrap();
         assert!(mounted.path.starts_with(&format!("{local_node}://virtual/local/folders/")));
+        let picker_entries: Vec<WorkspaceFileEntry> = fromCoreValue(CoreLinkSharedClient::call(&proxy,
+            CoreCallRequest::new("mount-picker", service, "listWorkspaceBindingDirectories",
+                toCoreValue(json!({"path": mounted.path})).unwrap()))
+            .await.result.unwrap()).unwrap();
+        assert_eq!(picker_entries[0].name, "src");
+        assert!(picker_entries[0].isDirectory);
+        let existing = picker_entries.iter().find(|entry| entry.name == "existing.txt").unwrap();
+        assert!(!existing.isDirectory);
+        assert_eq!(existing.path, format!("{}/existing.txt", mounted.path));
 
         let remote_project = root.join("remote-project");
         std::fs::create_dir_all(remote_project.join("src")).unwrap();

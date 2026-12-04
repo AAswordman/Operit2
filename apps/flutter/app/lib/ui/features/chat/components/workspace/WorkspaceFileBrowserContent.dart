@@ -211,15 +211,11 @@ class _WorkspaceFileBrowserContentState
                                             theme.colorScheme.onSurfaceVariant,
                                       )
                                     : null,
-                                onTap: _selectingCurrentDirectory
-                                    ? null
-                                    : () {
-                                        if (entry.isDirectory) {
-                                          _openDirectory(entry.relativePath);
-                                          return;
-                                        }
-                                        widget.onOpenFile(entry);
-                                      },
+                                onTap:
+                                    entry.isDirectory &&
+                                        !_selectingCurrentDirectory
+                                    ? () => _openDirectory(entry.relativePath)
+                                    : null,
                               );
                             },
                           ),

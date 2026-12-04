@@ -246,27 +246,7 @@ impl WorkspaceService {
             return Ok(workspaceEntries);
         }
         let directoryPath = self.filePathForChat(&chatId, &relativePath)?;
-        let entries = self.listFiles(&directoryPath).await?;
-        let mut workspaceEntries = Vec::new();
-        for entry in entries {
-            let childRelativePath = joinRelativePath(&relativePath, &entry.name)?;
-            let path = joinFilePath(&directoryPath, &entry.name)?;
-            workspaceEntries.push(WorkspaceFileEntry {
-                name: entry.name,
-                path,
-                relativePath: childRelativePath,
-                isDirectory: entry.isDirectory,
-                size: entry.size,
-                lastModified: entry.lastModified,
-            });
-        }
-        workspaceEntries.sort_by(|left, right| {
-            left.isDirectory
-                .cmp(&right.isDirectory)
-                .reverse()
-                .then_with(|| left.name.to_lowercase().cmp(&right.name.to_lowercase()))
-        });
-        Ok(workspaceEntries)
+        self.listBrowserEntries(&directoryPath, Some(&relativePath)).await
     }
 
     /// Lists ranked file suggestions from the bound workspace or the chat output directory.
@@ -332,7 +312,7 @@ impl WorkspaceService {
             .collect())
     }
 
-    /// Lists directories that can be selected as workspace binding targets.
+    /// Lists the contents of a directory in the workspace binding browser.
     #[allow(non_snake_case)]
     pub async fn listWorkspaceBindingDirectories(
         &self,
@@ -342,28 +322,39 @@ impl WorkspaceService {
             Some((node, path)) => VfsPath::nodePath(node, &VfsPath::normalizeVfsPath(path)?),
             None => VfsPath::nodePath(
                 &operit_store::CoreNodeIdentityStore::CoreNodeIdentityStore::new(self.runtimeStorageHost.clone()).identity()?.nodeId,
-                &VfsPath::normalizeVfsPath(&path)?,
+                &match path.trim() {
+                    "/" => "/".into(),
+                    path => VfsPath::storageLocationPath(path)?,
+                },
             ),
         };
-        let entries = self.listFiles(&directoryPath).await?;
-        let mut directoryEntries = Vec::new();
+        self.listBrowserEntries(&directoryPath, None).await
+    }
+
+    /// Builds browser entries with workspace-relative paths or full binding addresses.
+    async fn listBrowserEntries(&self, directory: &str, workspaceRelative: Option<&str>) -> Result<Vec<WorkspaceFileEntry>, String> {
+        let entries = self.listFiles(directory).await?;
+        let mut browserEntries = Vec::with_capacity(entries.len());
         for entry in entries {
-            if !entry.isDirectory {
-                continue;
-            }
-            let childPath = joinFilePath(&directoryPath, &entry.name)?;
-            directoryEntries.push(WorkspaceFileEntry {
+            let path = joinFilePath(directory, &entry.name)?;
+            let relativePath = match workspaceRelative {
+                Some(parent) => joinRelativePath(parent, &entry.name)?,
+                None => path.clone(),
+            };
+            browserEntries.push(WorkspaceFileEntry {
                 name: entry.name,
-                path: childPath.clone(),
-                relativePath: childPath,
-                isDirectory: true,
+                path,
+                relativePath,
+                isDirectory: entry.isDirectory,
                 size: entry.size,
                 lastModified: entry.lastModified,
             });
         }
-        directoryEntries
-            .sort_by(|left, right| left.name.to_lowercase().cmp(&right.name.to_lowercase()));
-        Ok(directoryEntries)
+        browserEntries.sort_by(|left, right| {
+            right.isDirectory.cmp(&left.isDirectory)
+                .then_with(|| left.name.to_lowercase().cmp(&right.name.to_lowercase()))
+        });
+        Ok(browserEntries)
     }
 
     /// Lists every persisted workspace independently from chat history.

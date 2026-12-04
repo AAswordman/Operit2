@@ -34,6 +34,83 @@ Map<String, Object?> _participantModel({required bool followsGlobal}) => {
 };
 
 void main() {
+  testWidgets('function model mappings expand without decoding errors', (
+    tester,
+  ) async {
+    tester.view.devicePixelRatio = 1;
+    tester.view.physicalSize = const Size(1600, 1000);
+    addTearDown(tester.view.resetDevicePixelRatio);
+    addTearDown(tester.view.resetPhysicalSize);
+    final key = GlobalKey<ModelSettingsPanelState>();
+    await _pumpModelSettings(tester, _ModelSettingsBridge(), key);
+    final l10n = AppLocalizations.of(key.currentContext!)!;
+    final section = find.text(l10n.settingsModelFunctionMappingsSection);
+    await tester.ensureVisible(section);
+    await tester.tap(section);
+    await tester.pumpAndSettle();
+    expect(tester.takeException(), isNull);
+    final advanced = find.text(l10n.settingsModelAdvancedConfigurations(6));
+    await tester.ensureVisible(advanced);
+    await tester.tap(advanced);
+    await tester.pumpAndSettle();
+    expect(tester.takeException(), isNull);
+  });
+
+  for (final transferredSnapshots in [false, true]) {
+    test(
+      'function binding keys support iteration and lookup with transferred snapshots=$transferredSnapshots',
+      () async {
+        final bridge = _ModelSettingsBridge()
+          ..transferredSnapshots = transferredSnapshots;
+        final bindings = StreamIterator(
+          GeneratedCoreProxyClients(
+            bridge,
+          ).preferencesFunctionalConfigManager.functionModelBindingFlow(),
+        );
+        addTearDown(bindings.cancel);
+        expect(await bindings.moveNext(), isTrue);
+        expect(
+          bindings.current.keys,
+          unorderedEquals(core.FunctionType.values),
+        );
+        for (final function in core.FunctionType.values) {
+          expect(bindings.current.containsKey(function), isTrue);
+          expect(
+            bindings.current[function]!.toJson(),
+            _ModelSettingsBridge.binding.toJson(),
+          );
+        }
+        expect(
+          bindings.current.entries,
+          hasLength(core.FunctionType.values.length),
+        );
+
+        const summary = core.FunctionModelBinding(
+          providerId: 'summary-provider',
+          modelId: 'summary-model',
+          followsChat: false,
+        );
+        final next = bindings.moveNext();
+        await pumpEventQueue();
+        bridge.emitBindings({
+          for (final type in core.FunctionType.values)
+            type: type == core.FunctionType.summary
+                ? summary
+                : _ModelSettingsBridge.binding,
+        });
+        expect(await next, isTrue);
+        expect(
+          bindings.current[core.FunctionType.summary]!.toJson(),
+          summary.toJson(),
+        );
+        expect(
+          bindings.current[core.FunctionType.chat]!.toJson(),
+          _ModelSettingsBridge.binding.toJson(),
+        );
+      },
+    );
+  }
+
   for (final initialSize in [const Size(600, 900), const Size(900, 600)]) {
     testWidgets('provider actions survive rotation from $initialSize', (
       tester,
@@ -1203,6 +1280,7 @@ class _ModelSettingsBridge extends OperitRuntimeBridge {
 
   final _bindings = StreamController<Object?>.broadcast();
   final _profiles = StreamController<Object?>.broadcast();
+  bool transferredSnapshots = false;
 
   /// Reports whether a mounted consumer still observes model settings.
   bool get hasListeners => _bindings.hasListener || _profiles.hasListener;
@@ -1240,7 +1318,12 @@ class _ModelSettingsBridge extends OperitRuntimeBridge {
       target: request.target,
       propertyName: request.propertyName,
       kind: 'Snapshot',
-      valueBytes: encodeCoreLink(value),
+      valueBytes: transferredSnapshots
+          ? restoreCoreLinkFrame([
+              for (final part in coreLinkFrameParts(encodeCoreLink(value)))
+                Uint8List.fromList(part),
+            ])
+          : encodeCoreLink(value),
       decodeValue: (bytes) => decodeCoreLink<Object?>(bytes),
     );
     yield snapshot(initial);

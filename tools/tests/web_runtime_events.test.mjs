@@ -46,7 +46,7 @@ function registrations() {
   });
 }
 
-test('worker owns Core request encoding and response and watch decoding', async () => {
+test('worker preserves binary Core calls and watches without a parallel decoded payload', async () => {
   const vendor = vm.createContext({ TextEncoder, TextDecoder });
   vm.runInContext(source('apps/flutter/app/web/runtime/vendor/msgpack.min.js'), vendor);
   const codec = vendor.MessagePack;
@@ -75,14 +75,15 @@ test('worker owns Core request encoding and response and watch decoding', async 
     postWorkerMessage(message) { replies.push(message); }, errorMessage: String,
   });
   vm.runInContext(code, context);
-  await vm.runInContext(`executeCoreRequest({id: 1, operation: 'call', payload: {linkValue: ['r', 'core/test', 'echo', '中文']}})`, context);
+  await vm.runInContext(`executeCoreRequest({id: 1, operation: 'call', payload: Uint8Array.from(MessagePack.encode(['r', 'core/test', 'echo', '中文']))})`, context);
   assert.equal(calls[0][3], '中文');
-  assert.equal(replies[0].decoded.Ok.text, '输出');
-  assert.deepEqual(Array.from(replies[0].decoded.Ok.binary), [0, 255]);
-  await vm.runInContext(`executeCoreRequest({id: 2, operation: 'watchStream', payload: {linkValue: ['w', 'r', 'core/test', 'items', null]}})`, context);
-  assert.equal(replies[1].decoded[0], 1);
-  assert.equal(replies[1].decoded[1][1].Ok.body.value, '内容');
-  assert.equal(replies[2].decoded.Ok, 'w');
+  assert.equal(codec.decode(replies[0].response).Ok.text, '输出');
+  assert.deepEqual(Array.from(codec.decode(replies[0].response).Ok.binary), [0, 255]);
+  await vm.runInContext(`executeCoreRequest({id: 2, operation: 'watchStream', payload: Uint8Array.from(MessagePack.encode(['w', 'r', 'core/test', 'items', null]))})`, context);
+  assert.equal(replies[1].event[0], 1);
+  assert.ok(replies.every(reply => !('decoded' in reply)));
+  assert.equal(codec.decode(replies[1].event.subarray(9))[1].Ok.body.value, '内容');
+  assert.equal(codec.decode(replies[2].response).Ok, 'w');
 });
 
 test('owner events reach the worker ABI and preserve UTF-8 responses', async () => {

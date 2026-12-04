@@ -1300,6 +1300,7 @@ mod tests {
         ] {
             let normalized = PathMapper::normalizeWorkspaceBindingPathForHost(input, HostFileSystemRoots::Android).unwrap();
             assert_eq!(normalized, expected, "incorrect workspace mount for {input}");
+            assert_eq!(PathMapper::storageLocationPathForHost(input, HostFileSystemRoots::Android).unwrap(), expected);
             assert_eq!(
                 PathMapper::normalizeWorkspaceBindingPath(&normalized).unwrap(),
                 normalized,

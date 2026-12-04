@@ -17,6 +17,7 @@ use operit_tools::ToolExecutionManager::{
 };
 use operit_vfs::VisualFileSystem::VisualFileSystem;
 use operit_host_api::TerminalWorkingDirectory::{directoryChangeCommand, enterTerminalDirectory};
+use operit_store::CoreNodeIdentityStore::CoreNodeIdentityStore;
 
 const HIDDEN_TERMINAL_TIMEOUT_MS: u64 = 120000;
 
@@ -218,9 +219,12 @@ impl StandardTerminalTools {
         Ok(directory)
     }
 
+    /// Resolves the workspace on the executing CoreNode before applying the terminal profile.
     fn resolveFileDirectory(
         &self, host: &dyn TerminalHost, terminal: &str, terminalType: &str, path: &str,
     ) -> HostResult<String> {
+        let path = CoreNodeIdentityStore::localVfsPath(path, self.storage.clone())
+            .map_err(HostError::new)?;
         host.resolveWorkingDirectory(terminal, terminalType, path, &|path| {
             self.filesystem.as_ref()
                 .ok_or_else(|| HostError::new("Workspace VFS is not configured for terminal tools"))?
@@ -853,8 +857,7 @@ mod tests {
         );
     }
 
-    /// Real interactive and hidden shells share the file-tool base, and a
-    /// missing directory must fail before a user command can execute.
+    /// Runs local directory variants through real shells and rejects unusable directories before launch.
     #[cfg(all(not(target_arch = "wasm32"), not(target_os = "windows")))]
     #[tokio::test(flavor = "current_thread")]
     async fn shells_enter_workspace_or_persistent_outputs_and_reject_missing_directories() {
@@ -872,7 +875,7 @@ mod tests {
             root.join("runtime"),
             root.join("workspaces"),
         ));
-        operit_store::CoreNodeIdentityStore::CoreNodeIdentityStore::new(storage.clone())
+        CoreNodeIdentityStore::new(storage.clone())
             .writeNodeId("shell-test".into())
             .unwrap();
         let output = operit_store::ChatOutputStore::ChatOutputStore::new(storage.clone())
@@ -881,7 +884,8 @@ mod tests {
         let filesystem = VisualFileSystem::fromStorage(
             Arc::new(operit_host_native_filesystem::PosixFileSystemHost::new()), storage.clone(),
         ).unwrap();
-        let host = Arc::new(NativePtyTerminalHost::loginShell("/bin/bash", "bash", "/").unwrap());
+        let shell = Arc::new(NativePtyTerminalHost::loginShell("/bin/bash", "bash", "/").unwrap());
+        let host = Arc::new(operit_host_api::ProfileTerminalHost::ProfileTerminalHost::new(shell, storage.clone()));
         let tools = StandardTerminalTools::new(Some(host.clone()))
             .withVfs(filesystem.clone())
             .withStorage(storage.clone());
@@ -897,7 +901,7 @@ mod tests {
         };
         for workspace in [
             None,
-            Some("/operitapp/workspaces/project"),
+            Some("shell-test://operitapp/workspaces/project"),
             Some("/operitapp/workspaces/missing"),
         ] {
             let context = ToolRuntimeContext {
@@ -913,7 +917,7 @@ mod tests {
             ToolExecutionManager::scopeToolRuntimeContext(context, async {
                 let created = tools.createOrGetSession(&tool(
                     "terminal_create",
-                    &[("session_name", "directory-test"), ("type", "bash")],
+                    &[("session_name", "directory-test")],
                 ));
                 if workspace == Some("/operitapp/workspaces/missing") {
                     assert!(!created.success);
@@ -928,18 +932,20 @@ mod tests {
                 let ToolResultData::TerminalSessionCreationResultData(session) = created.result else {
                     panic!("Expected session");
                 };
-                let base = workspace.unwrap_or(&output);
+                let base = operit_vfs::VfsPath::localPath(workspace.unwrap_or(&output), Some("shell-test")).unwrap();
                 let pwd_command = "printf '__operit_pwd__%s__operit_pwd_end__\\n' \"$PWD\"";
                 let expected = operit_host_api::FileSource::nativePath(&filesystem.file(base).unwrap()).unwrap();
+                let marker = format!("__operit_pwd__{expected}__operit_pwd_end__");
+                let process = tools.openSelectedSession("current-directory", None, Some("builtin_0"), Some(pwd_command.into())).unwrap();
+                let mut output = Vec::new();
+                while let Some(chunk) = host.nextPtySessionOutput(&process.sessionId).await.unwrap() {
+                    output.extend_from_slice(&chunk);
+                }
+                host.closePtySession(&process.sessionId).unwrap();
+                assert!(String::from_utf8_lossy(&output).contains(&marker));
                 let command = host.executeInSession(&session.sessionId, pwd_command, 5000).unwrap();
                 assert_eq!(command.exitCode, 0);
-                assert!(
-                    command
-                        .output
-                        .contains(&format!("__operit_pwd__{expected}__operit_pwd_end__")),
-                    "{}",
-                    command.output
-                );
+                assert!(command.output.contains(&marker), "{}", command.output);
                 let hidden =
                     tools.executeHiddenCommand(&tool("terminal_execute", &[("command", pwd_command)]));
                 assert!(hidden.success, "{:?}", hidden.error);
@@ -947,13 +953,7 @@ mod tests {
                     panic!("Expected hidden command");
                 };
                 assert_eq!(command.exitCode, 0);
-                assert!(
-                    command
-                        .output
-                        .contains(&format!("__operit_pwd__{expected}__operit_pwd_end__")),
-                    "{}",
-                    command.output
-                );
+                assert!(command.output.contains(&marker), "{}", command.output);
                 // Reuse must cd back after the user changes the live session.
                 host.executeInSession(&session.sessionId, "cd /", 5000)
                     .unwrap();
@@ -966,12 +966,7 @@ mod tests {
                     .executeInSession(&session.sessionId, pwd_command, 5000)
                     .unwrap();
                 assert_eq!(pwd.exitCode, 0);
-                assert!(
-                    pwd.output
-                        .contains(&format!("__operit_pwd__{expected}__operit_pwd_end__")),
-                    "{}",
-                    pwd.output
-                );
+                assert!(pwd.output.contains(&marker), "{}", pwd.output);
                 host.closeSession(&session.sessionId).unwrap();
             })
             .await;

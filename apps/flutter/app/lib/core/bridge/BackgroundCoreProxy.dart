@@ -8,11 +8,12 @@ import 'package:flutter/services.dart';
 import '../link/CoreLinkCodec.dart';
 import '../link/CoreLinkProtocol.dart';
 import 'CoreProxy.dart';
+import 'CoreByteTransport.dart';
 import 'FfiCoreProxy.dart';
 import 'FfiCoreTransport.dart';
 import 'MethodChannelRuntimeHost.dart';
 
-/// Keeps every native Core operation and binary decode on one connection-owned isolate.
+/// Owns native Core operations and transfers unchanged wire frames to typed consumers.
 class BackgroundCoreProxy extends CoreProxy {
   /// Uses the platform host only for lifecycle and descriptor initialization.
   const BackgroundCoreProxy();
@@ -41,7 +42,7 @@ class BackgroundCoreProxy extends CoreProxy {
     if (opening != null) await (await opening).close();
   }
 
-  /// Encodes, submits, receives, and decodes one call on the connection worker.
+  /// Encodes and submits calls on the worker while preserving the indexed wire result.
   @override
   Future<Object> callBytes(CoreCallRequest request) async =>
       (await (await _worker()).request(_WorkerOperation.call, request))!;
@@ -57,11 +58,12 @@ class BackgroundCoreProxy extends CoreProxy {
     yield* (await _worker()).watch(request);
   }
 
-  /// Receives an already decoded snapshot from the worker.
+  /// Receives one indexed snapshot through the common binary codec.
   @override
   Future<CoreEvent> watchSnapshot(CoreWatchRequest request) async =>
-      (await (await _worker()).request(_WorkerOperation.snapshot, request))
-          as CoreEvent;
+      decodeNativeCoreWatchSnapshotResult(
+        (await (await _worker()).request(_WorkerOperation.snapshot, request))!,
+      );
 
   /// Keeps reverse-stream item encoding and native acknowledgements off the UI isolate.
   @override
@@ -227,7 +229,7 @@ class _CoreWorkerClient {
     return controller.stream;
   }
 
-  /// Delivers prepared values and already decoded errors to their UI-side owners.
+  /// Restores unchanged binary frames and settles their UI-side consumers.
   void _receive(dynamic message) {
     if (message is SendPort) {
       _commands = message;
@@ -253,15 +255,35 @@ class _CoreWorkerClient {
     }
     final (id, kind, value) = message as (int, int, Object?);
     if (kind == 0) {
-      _pending.remove(id)?.complete(value);
+      final pending = _pending.remove(id);
+      try {
+        pending?.complete(value is _WorkerFrame ? value.restore() : value);
+      } catch (error, stack) {
+        pending?.completeError(error, stack);
+      }
       return;
     }
     if (kind == 1) {
-      _watches[id]?.add(value as CoreEvent);
+      try {
+        final frame = decodeNativeCoreWatchFrame(
+          (value as _WorkerFrame).restore(),
+        );
+        if (frame.subscriptionId != 'worker-watch-$id') {
+          throw StateError('Core worker watch subscription mismatch');
+        }
+        _watches[id]?.add(frame.event);
+      } catch (error, stack) {
+        _watches[id]?.addError(error, stack);
+      }
       return;
     }
     if (kind == 2) {
-      final (error, trace) = value as (Object, String);
+      final (failure, trace) = value as (Object, String);
+      final error = failure is _WorkerFrame
+          ? CoreLinkError.fromJson(
+              decodeCoreLink<Map<String, Object?>>(failure.restore()),
+            )
+          : failure;
       final stack = StackTrace.fromString(trace);
       _pending.remove(id)?.completeError(error, stack);
       _watches[id]?.addError(error, stack);
@@ -341,37 +363,57 @@ class _WorkerPushSink extends CorePushSink {
   }
 }
 
-/// Fully resolves one event payload before it leaves its native allocation owner.
-CoreEvent _prepareCoreEvent(CoreEvent event) => CoreEvent.raw(
-  requestId: event.requestId,
-  target: event.target,
-  propertyName: event.propertyName,
-  kind: event.kind,
-  valueBytes: CoreLinkDecodedValue(materializeCoreLinkValue(event.value)),
-  decodeValue: decodeCoreLink<Object?>,
-);
+/// Transfers binary storage without traversing or re-encoding any result value.
+class _WorkerFrame {
+  /// Detaches all wire allocations in one contiguous transferable buffer.
+  _WorkerFrame(Uint8List bytes) {
+    final parts = coreLinkFrameParts(bytes);
+    lengths = [for (final part in parts) part.length];
+    data = TransferableTypedData.fromList(parts);
+  }
+  late final List<int> lengths;
+  late final TransferableTypedData data;
+
+  /// Restores the original indexed frame for the existing lazy schema readers.
+  Uint8List restore() {
+    final bytes = data.materialize().asUint8List().asUnmodifiableView();
+    var offset = 0;
+    return restoreCoreLinkFrame([
+      for (final length in lengths)
+        Uint8List.sublistView(bytes, offset, offset += length),
+    ]);
+  }
+}
 
 /// Keeps failure diagnostics sendable without retaining worker-native shared allocations.
 Object _prepareCoreError(Object error, StackTrace stack) => switch (error) {
-  CoreLinkError() => CoreLinkError(
-    code: error.code,
-    message: error.message,
-    details: materializeCoreLinkValue(error.details),
-    location: error.location,
-    backtrace: error.backtrace,
+  CoreLinkError() => _WorkerFrame(
+    encodeCoreLink({
+      'code': error.code,
+      'message': error.message,
+      'details': error.details,
+      'location': error.location == null
+          ? null
+          : {
+              'file': error.location!.file,
+              'line': error.location!.line,
+              'column': error.location!.column,
+            },
+      'backtrace': error.backtrace,
+    }),
   ),
   FormatException() => FormatException(error.message),
   StateError() => StateError(error.message),
   _ => RemoteError(error.toString(), stack.toString()),
 };
 
-/// Owns native requests, all watch ingress, byte decoding, and reverse-stream handles.
+/// Owns native requests, watch ingress, binary transfer, and reverse-stream handles.
 void _runCoreWorker((String, SendPort) bootstrap) {
   final (descriptor, replies) = bootstrap;
   final commands = ReceivePort('operit-core-worker-commands');
   final transport = FfiCoreTransport.fromDescriptor(descriptor);
   final proxy = FfiCoreProxy(transport: transport);
-  final watches = <int, StreamSubscription<CoreEvent>>{};
+  final watches = <int, StreamSubscription<_WorkerFrame>>{};
   final sinks = <int, CorePushSink>{};
   commands.listen((dynamic message) async {
     final (id, operation, payload) =
@@ -381,17 +423,25 @@ void _runCoreWorker((String, SendPort) bootstrap) {
       switch (operation) {
         case _WorkerOperation.call:
           final bytes = await proxy.callBytes(payload as CoreCallRequest);
-          result = CoreLinkDecodedValue({
-            'Ok': materializeCoreLinkValue(decodeNativeCoreResult(bytes)),
-          });
+          result = _WorkerFrame(bytes);
         case _WorkerOperation.snapshot:
-          result = _prepareCoreEvent(
-            await proxy.watchSnapshot(payload as CoreWatchRequest),
+          result = _WorkerFrame(
+            await transport.request(
+              CoreTransportOperation.watchSnapshot,
+              encodeNativeCoreWatchSnapshotRequest(payload as CoreWatchRequest),
+            ),
           );
         case _WorkerOperation.watch:
-          watches[id] = proxy
-              .watchStream(payload as CoreWatchRequest)
-              .map(_prepareCoreEvent)
+          final subscription = 'worker-watch-$id';
+          watches[id] = transport
+              .watch(
+                subscription,
+                encodeNativeCoreWatchStreamRequest(
+                  subscription,
+                  payload as CoreWatchRequest,
+                ),
+              )
+              .map(_WorkerFrame.new)
               .listen(
                 (event) => replies.send((id, 1, event)),
                 onError: (Object error, StackTrace stack) => replies.send((

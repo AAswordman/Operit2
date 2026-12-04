@@ -153,19 +153,6 @@ final class WindowChrome {
     /** Returns the gutter required for the native elevation shadow. */
     int shadow() { return shadow; }
 
-    /** Releases the next relayout only after this draw's Surface transaction is committed. */
-    void onFrameCommitted(Runnable committed) {
-        if (Build.VERSION.SDK_INT >= 33) {
-            try (SurfaceControl.Transaction transaction = new SurfaceControl.Transaction()) {
-                transaction.addTransactionCommittedListener(root::post, committed::run);
-                root.getRootSurfaceControl().applyTransactionOnDraw(transaction);
-            }
-        } else {
-            root.getViewTreeObserver().registerFrameCommitCallback(() -> root.post(committed));
-        }
-        root.invalidate();
-    }
-
     /** Creates a rounded native background in physical display coordinates. */
     private GradientDrawable rounded(int color, int radius) {
         GradientDrawable shape = new GradientDrawable();

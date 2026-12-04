@@ -4,6 +4,7 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:js_interop';
 import 'dart:js_interop_unsafe';
+import 'dart:typed_data';
 
 import '../link/CoreLinkCodec.dart';
 import '../link/CoreLinkProtocol.dart';
@@ -94,34 +95,25 @@ class WebWasmCoreProxy extends CoreProxy {
 
   /// Sends one Core call through the browser carrier without decoding its payload.
   @override
-  Future<Object> callBytes(CoreCallRequest request) async {
-    return _invokeCore('call', [
-      request.requestId,
-      request.target,
-      request.methodName,
-      request.args,
+  Future<Uint8List> callBytes(CoreCallRequest request) async {
+    return _invokeBytes('call', <JSAny?>[
+      encodeNativeCoreCallRequest(request).toBytes().toJS,
     ]);
   }
 
   /// Sends one control call through the browser carrier without decoding its payload.
   @override
-  Future<Object> callControlBytes(CoreCallRequest request) async {
-    return _invokeCore('controlCall', [
-      request.requestId,
-      request.target,
-      request.methodName,
-      request.args,
+  Future<Uint8List> callControlBytes(CoreCallRequest request) async {
+    return _invokeBytes('controlCall', <JSAny?>[
+      encodeNativeCoreCallRequest(request).toBytes().toJS,
     ]);
   }
 
   /// Opens a client-owned Link input stream through the web runtime carrier.
   @override
   Future<CorePushSink> push(CorePushRequest request) async {
-    final responseBytes = await _invokeCore('pushOpen', [
-      request.requestId,
-      request.target,
-      request.methodName,
-      request.args,
+    final responseBytes = await _invokeBytes('pushOpen', <JSAny?>[
+      encodeNativeCorePushOpenRequest(request).toBytes().toJS,
     ]);
     final pushId = decodeNativeCorePushOpenResult(responseBytes);
     if (pushId != request.requestId) {
@@ -135,11 +127,8 @@ class WebWasmCoreProxy extends CoreProxy {
 
   @override
   Future<CoreEvent> watchSnapshot(CoreWatchRequest request) async {
-    final responseBytes = await _invokeCore('watchSnapshot', [
-      request.requestId,
-      request.target,
-      request.propertyName,
-      request.args,
+    final responseBytes = await _invokeBytes('watchSnapshot', <JSAny?>[
+      encodeNativeCoreWatchSnapshotRequest(request).toBytes().toJS,
     ]);
     return decodeNativeCoreWatchSnapshotResult(responseBytes);
   }
@@ -151,24 +140,20 @@ class WebWasmCoreProxy extends CoreProxy {
     final controller = StreamController<CoreEvent>();
     var openingFailed = false;
     late final JSFunction onEvent;
-    onEvent = ((JSAny? frame) {
-      _dispatchWatchFrame(
-        controller,
-        subscriptionId,
-        frame.dartify() as List<Object?>,
-      );
+    onEvent = ((JSUint8Array frameBytes) {
+      _dispatchWatchFrame(controller, subscriptionId, frameBytes.toDart);
     }).toJS;
 
     controller.onListen = () {
       unawaited(() async {
         try {
-          final subscriptionBytes = await _invokeCore('watchStream', [
-            subscriptionId,
-            request.requestId,
-            request.target,
-            request.propertyName,
-            request.args,
-          ], onEvent: onEvent);
+          final subscriptionBytes = await _invokeBytes('watchStream', <JSAny?>[
+            encodeNativeCoreWatchStreamRequest(
+              subscriptionId,
+              request,
+            ).toBytes().toJS,
+            onEvent,
+          ]);
           final openedSubscriptionId = decodeNativeCoreWatchStreamResult(
             subscriptionBytes,
           );
@@ -214,10 +199,8 @@ class _WebCorePushSink implements CorePushSink {
     }
     final sequence = _sequence++;
     _tail = _tail.then((_) async {
-      final responseBytes = await _invokeCore('pushItem', [
-        _pushId,
-        sequence,
-        args,
+      final responseBytes = await _invokeBytes('pushItem', <JSAny?>[
+        encodeNativeCorePushItem(_pushId, sequence, args).toBytes().toJS,
       ]);
       decodeNativeCoreVoidResult(responseBytes);
     });
@@ -232,7 +215,9 @@ class _WebCorePushSink implements CorePushSink {
     }
     _closed = true;
     await _tail;
-    final responseBytes = await _invokeCore('pushClose', _pushId);
+    final responseBytes = await _invokeBytes('pushClose', <JSAny?>[
+      _pushId.toJS,
+    ]);
     decodeNativeCoreVoidResult(responseBytes);
   }
 }
@@ -243,31 +228,36 @@ int _nextWebWatchSubscriptionIndex = 0;
 void _dispatchWatchFrame(
   StreamController<CoreEvent> controller,
   String subscriptionId,
-  List<Object?> frame,
+  Uint8List frameBytes,
 ) {
   if (controller.isClosed) {
     return;
   }
   try {
-    final payload = CoreLinkDecodedValue(frame[1]);
-    switch (frame[0]) {
+    if (frameBytes.length < 9) {
+      throw const FormatException('Truncated Core watch frame');
+    }
+    final payload = Uint8List.sublistView(frameBytes, 9);
+    switch (frameBytes[0]) {
       case 1:
-        final eventFrame = decodeNativeCoreWatchFrame(payload);
-        if (eventFrame.subscriptionId != subscriptionId) {
+        final frame = decodeNativeCoreWatchFrame(payload);
+        if (frame.subscriptionId != subscriptionId) {
           throw CoreLinkError(
             code: 'INVALID_RESPONSE',
             message:
-                'web watch subscription id mismatch: ${eventFrame.subscriptionId}',
+                'web watch subscription id mismatch: ${frame.subscriptionId}',
           );
         }
-        controller.add(eventFrame.event);
+        controller.add(frame.event);
       case 2:
         decodeNativeCoreVoidResult(payload);
         throw const FormatException('Expected Core watch error');
       case 3:
         unawaited(controller.close());
       default:
-        throw FormatException('Unknown Core watch frame kind: ${frame[0]}');
+        throw FormatException(
+          'Unknown Core watch frame kind: ${frameBytes[0]}',
+        );
     }
   } catch (error, stackTrace) {
     controller.addError(error, stackTrace);
@@ -277,27 +267,22 @@ void _dispatchWatchFrame(
 
 /// Closes one wasm watch subscription and validates its direct acknowledgement.
 Future<void> _closeNativeWebWatchStream(String subscriptionId) async {
-  final responseBytes = await _invokeCore('closeWatchStream', subscriptionId);
+  final responseBytes = await _invokeBytes('closeWatchStream', <JSAny?>[
+    subscriptionId.toJS,
+  ]);
   decodeNativeCoreVoidResult(responseBytes);
 }
 
-/// Sends prepared arguments to the existing worker and binds its decoded response.
-Future<CoreLinkDecodedValue> _invokeCore(
-  String operation,
-  Object? payload, {
-  JSFunction? onEvent,
-}) async {
-  await globalContext
-      .getProperty<JSPromise<JSAny?>>('__operitRuntimeReady'.toJS)
-      .toDart;
-  final runtime = globalContext.getProperty<JSObject>(
-    '__operitDecodedRuntime'.toJS,
+/// Invokes one binary wasm runtime method.
+Future<Uint8List> _invokeBytes(String method, List<JSAny?> args) async {
+  final value = await _invokeValue(method, args);
+  if (value.isA<JSUint8Array>()) {
+    return (value as JSUint8Array).toDart;
+  }
+  throw CoreLinkError(
+    code: 'WEB_WASM_BRIDGE_INVALID_RESPONSE',
+    message: 'window.__operitRuntime.$method returned a non-binary value',
   );
-  final result = await runtime.callMethodVarArgs<JSPromise<JSAny?>>(
-    'invoke'.toJS,
-    [operation.toJS, payload.jsify(), onEvent],
-  ).toDart;
-  return CoreLinkDecodedValue(result.dartify());
 }
 
 /// Invokes one web Runtime method and returns its JavaScript value.

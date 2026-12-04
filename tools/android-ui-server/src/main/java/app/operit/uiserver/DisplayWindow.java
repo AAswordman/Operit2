@@ -93,7 +93,6 @@ final class DisplayWindow implements SurfaceHolder.Callback {
     private float downY;
     private boolean moved;
     private boolean layoutScheduled;
-    private boolean layoutInFlight;
     private boolean layoutPending;
     private VelocityTracker velocity;
     private ValueAnimator transition;
@@ -190,25 +189,20 @@ final class DisplayWindow implements SurfaceHolder.Callback {
         scheduleLayout();
     }
 
-    /** Coalesces pointer samples until the compositor has presented the preceding window frame. */
+    /** Coalesces pointer samples at the display cadence without waiting for a content draw. */
     private void scheduleLayout() {
-        if (attached && !closed && layoutPending && !layoutScheduled && !layoutInFlight) {
+        if (attached && !closed && layoutPending && !layoutScheduled) {
             layoutScheduled = true;
             chrome.root.postOnAnimation(layoutFrame);
         }
     }
 
-    /** Keeps window movement and resized content in the same committed compositor frame. */
+    /** Applies the latest geometry even when a position-only change produces no content frame. */
     private void applyFrame() {
         layoutScheduled = false;
         if (!attached || closed) return;
         layoutPending = false;
-        layoutInFlight = true;
         manager.updateViewLayout(chrome.root, layout);
-        chrome.onFrameCommitted(() -> {
-            layoutInFlight = false;
-            scheduleLayout();
-        });
     }
 
     /** Delivers Back to the hosted application. */
