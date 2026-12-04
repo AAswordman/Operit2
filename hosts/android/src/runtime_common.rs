@@ -166,6 +166,12 @@ fn ensureRootfsAbsolutePath(rootfsDir: &Path, absolutePath: &Path) -> HostResult
 /// `create_dir_all` for the workspace bind chain fails with EACCES and the
 /// terminal never starts. Only empty, permission-less directories are repaired;
 /// populated or already-accessible directories are left untouched.
+///
+/// A mode-000 directory cannot be listed by its own owner either, so emptiness is
+/// decided by temporarily granting owner read/execute and restoring the original
+/// mode unless the directory proves empty. Skipping the repair on an unreadable
+/// directory would make the whole function a no-op for exactly the directories it
+/// exists for.
 fn repairInaccessibleMountPointAncestors(rootfsDir: &Path, target: &Path) -> HostResult<()> {
     use std::os::unix::fs::PermissionsExt;
     let Ok(relative) = target.strip_prefix(rootfsDir) else { return Ok(()); };
@@ -176,11 +182,20 @@ fn repairInaccessibleMountPointAncestors(rootfsDir: &Path, target: &Path) -> Hos
         if !metadata.is_dir() || metadata.permissions().mode() & 0o777 != 0 {
             continue;
         }
-        let empty = std::fs::read_dir(&current).map(|mut entries| entries.next().is_none());
-        if !matches!(empty, Ok(true)) {
+        let original = metadata.permissions();
+        // Probe with owner-only access: enough to enumerate, nothing world-readable.
+        if std::fs::set_permissions(&current, std::fs::Permissions::from_mode(0o700)).is_err() {
             continue;
         }
-        std::fs::set_permissions(&current, std::fs::Permissions::from_mode(0o755))?;
+        let isEmpty = std::fs::read_dir(&current)
+            .map(|mut entries| entries.next().is_none())
+            .unwrap_or(false);
+        let granted = if isEmpty {
+            std::fs::Permissions::from_mode(0o755)
+        } else {
+            original
+        };
+        std::fs::set_permissions(&current, granted)?;
     }
     Ok(())
 }
