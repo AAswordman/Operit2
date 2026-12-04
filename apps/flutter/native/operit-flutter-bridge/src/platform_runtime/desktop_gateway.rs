@@ -6,7 +6,7 @@ use operit_host_native_common::GatewayControlClient::{
 use operit_host_native_common::GatewayLinkClient::{
     GatewayCoreLinkClient,
 };
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 /// Starts the bundled gateway against the exact roots selected by the App.
@@ -21,8 +21,8 @@ pub(super) fn connect(
         .ok_or("Identity runtime root must name an identity")?;
     let runtime = identity_base(&startup.runtimeRoot, identity)?;
     let workspace = identity_base(&startup.workspaceRoot, identity)?;
-    let directory = gateway_device_socket_dir(&runtime, &workspace);
-    let socket = gateway_host::control_endpoint(&directory, "");
+    let directory = gateway_device_socket_dir(runtime, workspace);
+    let socket = control_endpoint(runtime, workspace);
     let connector = connector();
     if !gateway_control_probe(&socket, identity, &connector) {
         let profile = serde_json::json!({
@@ -92,20 +92,7 @@ pub(super) fn switch_identity(
         .ok_or("Identity runtime root must name an identity")?;
     let runtime_base = identity_base(runtime, identity)?;
     let workspace_base = identity_base(workspace, identity)?;
-    let roots = bridge
-        .gatewayRoots
-        .as_ref()
-        .ok_or("Runtime is not attached to a gateway")?;
-    let initial_runtime = roots
-        .0
-        .parent()
-        .and_then(|path| path.parent())
-        .ok_or("Initial runtime base missing")?;
-    let initial_workspace = roots
-        .1
-        .parent()
-        .and_then(|path| path.parent())
-        .ok_or("Initial workspace base missing")?;
+    let (initial_runtime, initial_workspace) = attached_profile_roots(bridge)?;
     if runtime_base != initial_runtime || workspace_base != initial_workspace {
         return Err("Live identity switching must retain its configured storage profile".into());
     }
@@ -113,7 +100,7 @@ pub(super) fn switch_identity(
         .gatewayClient
         .as_ref()
         .ok_or("Runtime is not attached to a gateway")?;
-    let socket = gateway_host::control_endpoint(&gateway_device_socket_dir(&runtime_base, &workspace_base), "");
+    let socket = control_endpoint(runtime_base, workspace_base);
     let connector = connector();
     let endpoint = gateway_attach(&socket, identity, &connector)?;
     client.replace(Arc::new(connected_client(endpoint, connector)?));
@@ -125,30 +112,33 @@ pub(super) fn switch_identity(
 /// full-stop path for tray exits and update installation. Shutdown errors
 /// propagate so callers never mistake an unresponsive gateway for a stopped one.
 pub(super) fn stop_gateway(bridge: &crate::OperitFlutterBridge) -> Result<(), String> {
-    let roots = bridge
+    let (runtime, workspace) = attached_profile_roots(bridge)?;
+    gateway_shutdown_request(&control_endpoint(runtime, workspace), &connector())
+}
+
+/// Resolves both attached roots through the same identity ownership validation.
+fn attached_profile_roots(bridge: &crate::OperitFlutterBridge) -> Result<(&Path, &Path), String> {
+    let (runtime, workspace) = bridge
         .gatewayRoots
         .as_ref()
         .ok_or("Runtime is not attached to a gateway")?;
-    let runtime_base = roots
-        .0
-        .parent()
-        .and_then(|path| path.parent())
-        .ok_or("Initial runtime base missing")?;
-    let workspace_base = roots
-        .1
-        .parent()
-        .and_then(|path| path.parent())
-        .ok_or("Initial workspace base missing")?;
-    let socket = gateway_host::control_endpoint(
-        &gateway_device_socket_dir(&runtime_base, &workspace_base),
-        "",
-    );
-    let connector = connector();
-    gateway_shutdown_request(&socket, &connector)
+    let identity = runtime
+        .file_name()
+        .and_then(|name| name.to_str())
+        .ok_or("Identity runtime root must name an identity")?;
+    Ok((
+        identity_base(runtime, identity)?,
+        identity_base(workspace, identity)?,
+    ))
+}
+
+/// Names the device control endpoint from its complete storage profile.
+fn control_endpoint(runtime: &Path, workspace: &Path) -> PathBuf {
+    gateway_host::control_endpoint(&gateway_device_socket_dir(runtime, workspace), "")
 }
 
 /// Requires an identity root rather than deriving or guessing alternate storage locations.
-fn identity_base(root: &std::path::Path, identity: &str) -> Result<PathBuf, String> {
+fn identity_base<'a>(root: &'a Path, identity: &str) -> Result<&'a Path, String> {
     if root.file_name().and_then(|name| name.to_str()) != Some(identity) {
         return Err("Runtime and workspace roots must belong to the same identity".into());
     }
@@ -158,7 +148,6 @@ fn identity_base(root: &std::path::Path, identity: &str) -> Result<PathBuf, Stri
     }
     identities
         .parent()
-        .map(std::path::Path::to_path_buf)
         .ok_or("Identity root has no storage base".into())
 }
 

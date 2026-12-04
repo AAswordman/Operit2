@@ -20,40 +20,34 @@ Future<String?> sidebarNewChatWorkspaceId({
   return null;
 }
 
-/// Picks an existing empty conversation for reuse so startup and plain
-/// new-chat requests stop accumulating blank conversations.
-///
-/// The current conversation wins when it is already empty; otherwise the most
-/// recently updated empty conversation inside [workspaceId] is returned. A null
-/// workspace selects unbound conversations. Null means a new chat is needed.
-String? pickReusableEmptyChatId({
-  required List<core_proxy.ChatHistoryListItem> histories,
-  required String? currentChatId,
-  String? workspaceId,
+/// Selects the current empty chat or the most recently updated empty candidate.
+core_proxy.ChatHistoryListItem? pickReusableEmptyChat({
+  required Iterable<core_proxy.ChatHistoryListItem> histories,
+  String? currentChatId,
 }) {
-  if (currentChatId != null) {
-    for (final history in histories) {
-      if (history.id == currentChatId &&
-          history.messageCount == 0 &&
-          history.workspaceId == workspaceId) {
-        return currentChatId;
-      }
-    }
-  }
-  String? target;
+  core_proxy.ChatHistoryListItem? target;
   var targetUpdatedAt = -1;
   for (final history in histories) {
-    if (history.messageCount != 0 || history.workspaceId != workspaceId) {
-      continue;
-    }
+    if (history.messageCount != 0) continue;
+    if (history.id == currentChatId) return history;
     final updatedAt = int.tryParse(history.updatedAt) ?? 0;
     if (updatedAt > targetUpdatedAt) {
       targetUpdatedAt = updatedAt;
-      target = history.id;
+      target = history;
     }
   }
   return target;
 }
+
+/// Restricts new-chat reuse to the requested workspace; null selects unbound chats.
+String? pickReusableEmptyChatId({
+  required List<core_proxy.ChatHistoryListItem> histories,
+  required String? currentChatId,
+  String? workspaceId,
+}) => pickReusableEmptyChat(
+  histories: histories.where((history) => history.workspaceId == workspaceId),
+  currentChatId: currentChatId,
+)?.id;
 
 /// Loads the conversation list and resolves the reusable empty conversation.
 Future<String?> reusableEmptyChatId({

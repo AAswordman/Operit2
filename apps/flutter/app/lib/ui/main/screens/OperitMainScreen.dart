@@ -21,6 +21,7 @@ import '../../features/chat/components/NewChatIntro.dart';
 import '../../features/chat/viewmodel/ChatSelectionTransition.dart';
 import '../components/AppContent.dart';
 import '../components/DrawerConversationState.dart';
+import '../components/SidebarChatCreation.dart';
 import '../layout/NavigationLayoutMetrics.dart';
 import '../layout/PhoneLayout.dart';
 import '../MainLayoutController.dart';
@@ -55,21 +56,7 @@ StartupConversationResolution resolveStartupConversation({
 /// when one exists (newest first), otherwise the top of the sidebar order.
 core_proxy.ChatHistoryListItem resolveStartupOpenTarget(
   List<core_proxy.ChatHistoryListItem> histories,
-) {
-  core_proxy.ChatHistoryListItem? emptyTarget;
-  var emptyUpdatedAt = -1;
-  for (final history in histories) {
-    if (history.messageCount != 0) {
-      continue;
-    }
-    final updatedAt = int.tryParse(history.updatedAt) ?? 0;
-    if (updatedAt > emptyUpdatedAt) {
-      emptyUpdatedAt = updatedAt;
-      emptyTarget = history;
-    }
-  }
-  return emptyTarget ?? histories.first;
-}
+) => pickReusableEmptyChat(histories: histories) ?? histories.first;
 
 class OperitMainScreen extends StatefulWidget {
   const OperitMainScreen({super.key});

@@ -30,8 +30,8 @@ void main() {
   test('startup opens the newest empty conversation when one exists', () {
     final target = resolveStartupOpenTarget([
       history('full-newest', messageCount: 3, updatedAt: '300'),
-      history('older-empty', updatedAt: '100'),
-      history('newer-empty', updatedAt: '200'),
+      history('older-empty', updatedAt: '100', workspaceId: 'ws-a'),
+      history('newer-empty', updatedAt: '200', workspaceId: 'ws-b'),
     ]);
     expect(target.id, 'newer-empty');
   });
@@ -176,8 +176,8 @@ void main() {
       expect(
         pickReusableEmptyChatId(
           histories: [
-            history('current-empty', workspaceId: 'ws-a', updatedAt: '100'),
             history('newer-empty', workspaceId: 'ws-a', updatedAt: '200'),
+            history('current-empty', workspaceId: 'ws-a', updatedAt: '100'),
           ],
           currentChatId: 'current-empty',
           workspaceId: 'ws-a',
