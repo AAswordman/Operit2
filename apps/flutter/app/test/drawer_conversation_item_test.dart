@@ -21,6 +21,7 @@ void main() {
               updatedAt: '2026-09-02T00:00:00Z',
 
               displayOrder: 0,
+              messageCount: 0,
               workspaceId: null,
               workspaceName: null,
 
@@ -79,6 +80,7 @@ void main() {
               updatedAt: '2026-09-02T00:00:00Z',
 
               displayOrder: 1,
+              messageCount: 0,
               workspaceId: null,
               workspaceName: null,
 

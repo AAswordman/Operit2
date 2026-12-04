@@ -65,6 +65,7 @@ impl ChatEntity {
             updatedAt: self.updatedAt.to_string(),
             inputTokens: self.inputTokens,
             outputTokens: self.outputTokens,
+            messageCount: 0,
             currentWindowSize: self.currentWindowSize,
             displayOrder: self.displayOrder,
             workspaceId: self.workspaceId.clone(),

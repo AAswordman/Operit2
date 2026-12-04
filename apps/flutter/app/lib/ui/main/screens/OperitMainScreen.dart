@@ -51,6 +51,26 @@ StartupConversationResolution resolveStartupConversation({
   return StartupConversationResolution.openExisting;
 }
 
+/// Chooses which conversation startup opens: an accumulated empty conversation
+/// when one exists (newest first), otherwise the top of the sidebar order.
+core_proxy.ChatHistoryListItem resolveStartupOpenTarget(
+  List<core_proxy.ChatHistoryListItem> histories,
+) {
+  core_proxy.ChatHistoryListItem? emptyTarget;
+  var emptyUpdatedAt = -1;
+  for (final history in histories) {
+    if (history.messageCount != 0) {
+      continue;
+    }
+    final updatedAt = int.tryParse(history.updatedAt) ?? 0;
+    if (updatedAt > emptyUpdatedAt) {
+      emptyUpdatedAt = updatedAt;
+      emptyTarget = history;
+    }
+  }
+  return emptyTarget ?? histories.first;
+}
+
 class OperitMainScreen extends StatefulWidget {
   const OperitMainScreen({super.key});
 
@@ -274,9 +294,10 @@ class _OperitMainScreenState extends State<OperitMainScreen> {
         }
         return;
       case StartupConversationResolution.openExisting:
+        final target = resolveStartupOpenTarget(state.histories);
         try {
           await _clients.chatRuntimeHolderMain.switchChat(
-            chatId: state.histories.first.id,
+            chatId: target.id,
           );
         } catch (error, stackTrace) {
           debugPrint(

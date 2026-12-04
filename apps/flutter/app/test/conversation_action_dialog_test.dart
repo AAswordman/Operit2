@@ -98,6 +98,7 @@ Future<void> _pumpDialog(
                         group: null,
                         updatedAt: '2026-10-19T00:00:00Z',
                         displayOrder: 0,
+                        messageCount: 0,
                         workspaceId: 'workspace-1',
                         workspaceName: 'Workspace',
                         locked: false,

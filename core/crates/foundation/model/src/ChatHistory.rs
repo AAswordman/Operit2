@@ -17,6 +17,10 @@ pub struct ChatHistory {
     pub updatedAt: String,
     pub inputTokens: i64,
     pub outputTokens: i64,
+    /// Persisted message count carried by metadata-only views, so empty
+    /// conversations stay recognizable without hydrating message rows.
+    #[serde(default)]
+    pub messageCount: i64,
     pub currentWindowSize: i64,
     pub displayOrder: i64,
     pub workspaceId: Option<String>,
