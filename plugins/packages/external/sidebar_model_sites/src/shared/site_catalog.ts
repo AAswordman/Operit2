@@ -1,3 +1,5 @@
+import { isChinese } from "../lang.js";
+
 export interface ModelSiteEntry {
   id: string;
   name: string;
@@ -29,11 +31,6 @@ export const MODEL_SITES_LIST_ROUTE =
 export const MODEL_SITES_VIEWER_ROUTE =
   "toolpkg:com.operit.sidebar_model_sites:ui:model_sites_viewer";
 
-/** True when the host locale asks for Chinese text. */
-function prefersChinese(): boolean {
-  return getLang().startsWith("zh");
-}
-
 /** Exposes the entry as plain strings in the current host language. */
 export interface LocalizedSite {
   id: string;
@@ -50,7 +47,7 @@ export interface LocalizedSite {
 
 /** Selects every user-facing field of one entry using the host locale. */
 export function localizeSite(entry: ModelSiteEntry): LocalizedSite {
-  const zh = prefersChinese();
+  const zh = isChinese();
   return {
     id: entry.id,
     name: zh ? entry.name : entry.nameEn ?? entry.name,

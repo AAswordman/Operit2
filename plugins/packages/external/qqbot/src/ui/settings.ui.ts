@@ -1,3 +1,6 @@
+import { text, format } from "../lang.js";
+export { text, format, type Label } from "../lang.js";
+
 import type { ComposeDslContext, ComposeNode } from "../../../../../types/compose-dsl";
 import { call } from "../rpc.js";
 import type { AutoReplyParams, ConfigureParams, GroupReplyMode, InboundEvent, ReplyRole, Status } from "../model.js";
@@ -5,126 +8,7 @@ import { errorText } from "../model.js";
 
 type Section = "status" | "connection" | "reply" | "diagnostics";
 
-const labels = {
-  groupReplyMentioned: ["仅被 @ 时回复", "Reply only when mentioned"],
-  groupReplyAll: ["回复所有收到的群消息", "Reply to all group messages"],
-  groupReplyAi: ["AI 判断是否接话", "Let the AI decide when to reply"],
-
-  appIdRequired: ["请先填写 QQ 机器人的 AppID。", "Enter the AppID of your QQ bot first."],
-  appSecretRequired: ["请填写这个机器人的 AppSecret。", "Enter the AppSecret for this bot."],
-  replyScopeRequired: ["请至少选择一种回复范围：私聊或群消息。", "Select at least one reply scope: direct messages or group messages."],
-  replyTimeoutInvalid: ["回复等待时间请填写 1～600 秒。", "Enter a reply wait time between 1 and 600 seconds."],
-  waifuProfileRequired: ["请填写回复效果配置，默认使用 default。", "Enter a reply effect profile; defaults to \"default\"."],
-
-  verifyingConnection: ["正在验证连接…", "Verifying connection…"],
-  connectionSaved: ["接入信息已保存，连接验证通过。", "Connection details saved; verification passed."],
-  savingReplySettings: ["正在保存回复设置…", "Saving reply settings…"],
-  replySettingsSaved: ["回复设置已保存。", "Reply settings saved."],
-  startingBot: ["正在启动机器人…", "Starting the bot…"],
-  botStarted: ["机器人已启动，可以在 QQ 中发消息试试。下次打开应用时会自动恢复运行。", "The bot is running. Try sending a message in QQ. It will resume automatically the next time the app opens."],
-
-  readingStatus: ["正在读取状态…", "Reading status…"],
-  notConnected: ["尚未接入 QQ", "QQ not connected yet"],
-  botStopped: ["机器人已停止", "Bot stopped"],
-  connectingQQ: ["正在连接 QQ…", "Connecting to QQ…"],
-  botRunning: ["机器人运行中", "Bot running"],
-  connectedIdle: ["QQ 已连接，自动回复未运行", "QQ connected; auto-reply is not running"],
-  connectionFailed: ["QQ 连接失败", "QQ connection failed"],
-
-  followCurrentRole: ["跟随当前角色", "Follow current character"],
-  modelChat: ["模型对话", "Model chat"],
-  savedRoleUnlisted: ["已保存的角色（不在当前列表中）", "Saved character (not in the current list)"],
-
-  credentialsHint: ["从 QQ 开放平台的机器人管理页面获取 AppID 和 AppSecret。", "Get the AppID and AppSecret from the bot management page on the QQ Open Platform."],
-  appIdLabel: ["AppID", "AppID"],
-  appSecretSavedLabel: ["AppSecret（已保存，留空保留）", "AppSecret (saved; leave blank to keep)"],
-  appSecretLabel: ["AppSecret", "AppSecret"],
-  sandboxToggle: ["使用沙箱环境（测试机器人）", "Use sandbox environment (test bot)"],
-  saveAndVerify: ["保存并验证", "Save and verify"],
-  readingConnection: ["正在读取接入信息…", "Reading connection details…"],
-  connectionSummary: ["AppID：{0} · {1} · 密钥已保存", "AppID: {0} · {1} · secret saved"],
-  sandboxEnv: ["沙箱环境", "Sandbox"],
-  productionEnv: ["正式环境", "Production"],
-  connectionUnsaved: ["接入信息有未保存的修改，启动时会一起保存并验证。", "Connection details have unsaved changes; they will be saved and verified when you start."],
-  editConnection: ["修改接入信息", "Edit connection details"],
-
-  replyRoleLabel: ["回复角色", "Reply role"],
-  replyRoleHint: ["每个私聊和群聊都有独立会话。更换角色用于新会话，已有会话会保留原来的角色。", "Each direct and group chat has its own conversation. Changing the role applies to new conversations; existing ones keep their original role."],
-  reloadRoles: ["重新读取角色", "Reload roles"],
-  replyC2c: ["回复私聊消息", "Reply to direct messages"],
-  replyGroup: ["回复群消息", "Reply to group messages"],
-  listenGroupMessages: ["记录群友普通消息", "Record ordinary group messages"],
-  listenGroupMessagesHint: ["保存实际收到的群消息。AI 可读取最近 80 条，已绑定的聊天也会显示新消息。能否收到未 @ 消息取决于 QQ 开放平台授予的事件权限。", "Stores the group messages actually received. The AI can read the latest 80, and bound chats also show new messages. Whether you receive messages without an @ mention depends on the event permissions granted by the QQ Open Platform."],
-  isolateMembers: ["按成员隔离群上下文", "Isolate group context per member"],
-  groupContextShared: ["同群共享一个会话。触发自动回复的新消息会打断正在生成的回复。不同群和私聊互相独立。", "All members of a group share one conversation. A new message that triggers auto-reply interrupts the reply being generated. Different groups and direct chats are independent."],
-  groupContextMember: ["每位成员使用独立 AI 会话。触发自动回复的新消息只会打断同一成员的回复，读取前文也只返回该成员的消息。", "Each member uses a separate AI conversation. A new message that triggers auto-reply only interrupts that member's reply, and reading history returns only that member's messages."],
-  groupReplyModeLabel: ["群消息回复条件", "Group reply condition"],
-  groupReplyModeHintAi: ["被 @ 时直接回复。普通群消息会先由模型结合近期文本判断。评估通过后才生成回复。", "Replies directly when mentioned. Ordinary group messages are first judged by the model using recent text; a reply is generated only if it passes."],
-  collapseAdvanced: ["收起高级设置", "Hide advanced settings"],
-  advancedSettings: ["高级设置", "Advanced settings"],
-  replyDeadlineLabel: ["回复等待时间（秒，1～600）", "Reply wait time (seconds, 1–600)"],
-  replyInstructionLabel: ["回复要求", "Reply instructions"],
-  chatGroupLabel: ["聊天记录分组", "Chat history group"],
-  waifuProfileLabel: ["回复效果配置", "Reply effect profile"],
-  waifuProfileHint: ["默认使用 default。分句、表情等效果在 Waifu 插件中配置。", "Defaults to \"default\". Sentence splitting, emoji, and other effects are configured in the Waifu plugin."],
-  saveReplySettings: ["保存回复设置", "Save reply settings"],
-  replyUnsavedActive: ["修改尚未保存。保存后会用于后续回复。", "Changes are not saved yet. They will apply to future replies after saving."],
-  replyUnsavedIdle: ["修改尚未保存。启动机器人时也会一起保存。", "Changes are not saved yet. They will also be saved when you start the bot."],
-  stoppingBot: ["正在停止机器人…", "Stopping the bot…"],
-  botStoppedPersistent: ["机器人已停止，下次打开应用时也会保持停止。", "The bot is stopped and will stay stopped the next time the app opens."],
-  stopBot: ["停止机器人", "Stop bot"],
-  saveAndStartBot: ["保存并启动机器人", "Save and start bot"],
-  startBot: ["启动机器人", "Start bot"],
-
-  repliedCount: ["已回复 {0} 条消息", "Replied to {0} messages"],
-  statusHint: ["先完成接入和回复设置，再启动机器人。", "Finish the connection and reply settings, then start the bot."],
-  connectionError: ["连接错误：{0}", "Connection error: {0}"],
-  replyError: ["回复错误：{0}", "Reply error: {0}"],
-  reloadConfig: ["重新读取配置", "Reload configuration"],
-  refreshStatus: ["刷新状态", "Refresh status"],
-  refreshingStatus: ["正在刷新状态…", "Refreshing status…"],
-
-  connectionCardTitle: ["1. 接入 QQ", "1. Connect QQ"],
-  replyCardTitle: ["2. 设置回复", "2. Set up replies"],
-  pageTitle: ["QQ 机器人", "QQ Bot"],
-  pageSubtitle: ["接入 QQ，选择一个角色，就能自动回复消息。", "Connect QQ and choose a character to reply automatically."],
-  collapseDiagnostics: ["收起诊断信息", "Hide diagnostics"],
-  diagnostics: ["诊断信息", "Diagnostics"],
-
-  eventsSummary: ["收到事件：{0} · 待处理：{1}/{2}", "Events received: {0} · pending: {1}/{2}"],
-  viewPending: ["查看待处理消息", "View pending messages"],
-  readingMessages: ["正在读取消息…", "Reading messages…"],
-  noPendingEvents: ["暂无待处理消息。自动回复已处理的消息可在聊天记录中查看。", "No pending messages. Messages already handled by auto-reply can be viewed in the chat history."],
-  sceneC2c: ["私聊", "Direct"],
-  sceneGroup: ["群消息", "Group"],
-  nonTextMessage: ["[非文本消息]", "[non-text message]"],
-  deliveryFailed: ["回复未完成 · 已发送 {0} 段\n{1}\n重试可能重复发送，请先核对 QQ 中的回复。", "Reply incomplete · {0} segment(s) sent\n{1}\nRetrying may send duplicates; check the reply in QQ first."],
-  confirmRetry: ["确认后重试", "Retry after confirming"],
-  recoveringReply: ["正在恢复回复…", "Recovering the reply…"],
-  addedToQueue: ["已加入回复队列。", "Added to the reply queue."],
-  skipReply: ["跳过这条回复", "Skip this reply"],
-  skipping: ["正在跳过…", "Skipping…"],
-  replySkipped: ["已跳过这条回复。", "This reply was skipped."],
-  clearEvents: ["清空待处理事件", "Clear pending events"],
-  clearingEvents: ["正在清空事件…", "Clearing events…"],
-  clearedEvents: ["已清空 {0} 条待处理事件。", "Cleared {0} pending events."],
-  readingConfig: ["正在读取配置…", "Reading configuration…"],
-  statusReadFailed: ["状态读取失败：{0}", "Failed to read status: {0}"],
-  roleListFailed: ["角色列表读取失败：{0}", "Failed to load the role list: {0}"],
-  configReadFailed: ["配置读取失败：{0}", "Failed to read configuration: {0}"],
-} as const;
-
-type Label = keyof typeof labels;
-
-/** Selects user-facing text using the host locale, defaulting to Chinese. */
-function text(label: Label): string {
-  return labels[label][getLang().startsWith("zh") ? 0 : 1];
-}
-
 /** Fills positional {0}, {1}… placeholders without treating values as replacement patterns. */
-function format(label: Label, ...values: (string | number)[]): string {
-  return values.reduce<string>((message, value, index) => message.replace(`{${index}}`, () => String(value)), text(label));
-}
 
 function groupReplyOptions(): { mode: GroupReplyMode; label: string }[] {
   return [

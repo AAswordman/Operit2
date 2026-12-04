@@ -1,7 +1,7 @@
 import type { ComposeDslContext, ComposeNode } from "../../../../../types/compose-dsl.js";
 import { Agents } from "../client.js";
 import { MAX_ACTIVE_AGENTS, errorText, type AgentSettings, type Capacity } from "../model.js";
-import { text } from "./shared.js";
+import { text } from "../lang.js";
 
 /** Presents all space-wide subagent preferences on one themed settings page. */
 export default function Settings(ctx: ComposeDslContext): ComposeNode {

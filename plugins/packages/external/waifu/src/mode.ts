@@ -1,6 +1,6 @@
 import type { Settings } from "./api.js";
 import { defaultSettings, identifier, validateSettings } from "./settings.js";
-import { text } from "./ui/i18n.js";
+import { text } from "./lang.js";
 
 export interface Mode {
   enabled: boolean;

@@ -5,11 +5,7 @@ import {
   getLocalizedSitesByCategory,
   type LocalizedSite,
 } from "../../shared/site_catalog.js";
-
-/** Selects user-facing text using the host locale; the Chinese entry keeps the original wording. */
-function text(zh: string, en: string): string {
-  return getLang().startsWith("zh") ? zh : en;
-}
+import { text } from "../../lang.js";
 
 function renderSiteCard(
   ctx: ComposeDslContext,
@@ -18,7 +14,7 @@ function renderSiteCard(
   const { UI } = ctx;
   const colors = ctx.MaterialTheme.colorScheme;
 
-  const subtitle = [site.provider, site.requiresLogin ? text("需登录", "Sign-in required") : text("直达", "Direct link")]
+  const subtitle = [site.provider, site.requiresLogin ? text("signInRequired") : text("directLink")]
     .filter(Boolean)
     .join(" · ");
   const tagLine = site.tags.slice(0, 3).join(" · ");
@@ -159,8 +155,8 @@ export default function Screen(ctx: ComposeDslContext): ComposeNode {
       spacing: 10,
     },
     [
-      ...renderSection(ctx, text("国内站点", "Domestic sites"), domesticSites),
-      ...renderSection(ctx, text("国际站点", "Global sites"), globalSites),
+      ...renderSection(ctx, text("domesticSites"), domesticSites),
+      ...renderSection(ctx, text("globalSites"), globalSites),
     ]
   );
 }

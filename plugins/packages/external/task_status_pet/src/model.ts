@@ -1,3 +1,5 @@
+import { format, text, type Label } from "./lang.js";
+
 export const PACKAGE = "com.operit.task_status_pet";
 export const CHANNEL = "task-status-pet";
 export const PET_ROUTE = `toolpkg:${PACKAGE}:ui:pet`;
@@ -15,17 +17,18 @@ export type Request = { kind: "status" } | { kind: "save"; settings: Settings } 
   | { kind: "respond"; chatId: string; requestId: string; decision: ToolPkg.ToolPermissionDecision };
 export interface Status { settings: Settings; scope: string; permissionGranted: boolean; view: View; presentation: string; }
 
-/** Selects user-facing text using the host locale; the Chinese entry matches the original wording. */
-export function localized(zh: string, en: string): string { return getLang().startsWith("zh") ? zh : en; }
-
-export const LABELS: Record<Mood, string> = {
-  working: localized("正在执行", "Running"),
-  thinking: localized("正在思考", "Thinking"),
-  approval: localized("等待批准", "Waiting for approval"),
-  completed: localized("任务完成", "Task complete"),
-  idle: localized("空闲待命", "Idle"),
-  error: localized("需要处理", "Needs attention"),
+/** Maps each mood to its dictionary key so component text follows the current host locale. */
+const MOOD_KEYS: Record<Mood, Label> = {
+  working: "moodWorking",
+  thinking: "moodThinking",
+  approval: "moodApproval",
+  completed: "moodCompleted",
+  idle: "moodIdle",
+  error: "moodError",
 };
+
+/** Selects the localized caption for a mood in the current host locale. */
+export function moodLabel(mood: Mood): string { return text(MOOD_KEYS[mood]); }
 
 /** Rejects invalid settings before changing storage or the host window. */
 export function validateSettings(value: Settings): Settings {
@@ -40,28 +43,30 @@ export function selectView(tasks: Task[], approvals: ToolPkg.ToolPermissionReque
   const errors = tasks.filter(task => task.state === "error");
   const request = approvals[0];
   const task = errors[0] ?? active[0];
-  let mood: Mood = "idle", chatId = "", message = localized("随时待命", "Standing by");
-  if (request) { mood = "approval"; chatId = request.chatId; message = `${approvals.length} ${localized("项待批准", "pending approvals")} · ${request.tool.name}`; }
+  let mood: Mood = "idle", chatId = "", message = text("standingBy");
+  if (request) { mood = "approval"; chatId = request.chatId; message = format("pendingApprovalsWithTool", approvals.length, request.tool.name); }
   else if (task) {
     chatId = task.chatId;
     mood = task.state === "error" ? "error" : task.state === "connecting" || task.state === "processing" ? "thinking" : "working";
-    message = task.message || LABELS[mood];
-  } else if (completed !== null) { mood = "completed"; chatId = completed; message = localized("任务完成啦", "Task complete"); }
+    message = task.message || moodLabel(mood);
+  } else if (completed !== null) { mood = "completed"; chatId = completed; message = text("completeMessage"); }
   return { mood, chatId, message, count: active.length, approvals, tasks, sequence };
 }
 
 /** Describes real work without treating tool invocations or animation frames as rounds. */
 export function taskProgress(task: Task): string {
-  const phase = task.toolName ? `${localized("执行", "Running")} ${task.toolName}` : task.state === "completed" ? localized("已完成", "Done") : task.state === "connecting" ? localized("连接中", "Connecting")
-    : task.state === "processing" ? localized("思考中", "Thinking") : task.state === "summarizing" ? localized("整理上下文", "Summarizing") : task.state === "error" ? localized("需要处理", "Needs attention") : localized("处理中", "Working");
-  return task.round !== undefined && task.round > 0 ? `${localized(`第 ${task.round} 轮`, `Round ${task.round}`)} · ${phase}` : phase;
+  const phase = task.toolName ? format("actionWithTool", task.toolName) : task.state === "completed" ? text("taskDone") : task.state === "connecting" ? text("taskConnecting")
+    : task.state === "processing" ? text("taskThinking") : task.state === "summarizing" ? text("taskSummarizing") : task.state === "error" ? text("moodError") : text("taskWorking");
+  return task.round !== undefined && task.round > 0 ? format("progressWithRound", format("roundLabel", task.round), phase) : phase;
 }
 
 /** Supplies two compact lines for the selected task or its approval. */
 export function petCaption(view: View): string {
   const task = view.tasks.find(task => task.chatId === view.chatId);
-  const title = (task?.title || (view.chatId ? localized("当前任务", "Current task") : LABELS[view.mood])).replace(/\s+/g, " ").trim();
-  const progress = view.mood === "approval" ? `${task?.round ? `${localized(`第 ${task.round} 轮`, `Round ${task.round}`)} · ` : ""}${localized("待批准", "Pending approval")} · ${view.approvals[0].tool.name}`
+  const title = (task?.title || (view.chatId ? text("currentTask") : moodLabel(view.mood))).replace(/\s+/g, " ").trim();
+  const progress = view.mood === "approval" ? (task?.round
+      ? format("approvalLineRound", format("roundLabel", task.round), view.approvals[0].tool.name)
+      : format("approvalLineTool", view.approvals[0].tool.name))
     : task ? taskProgress(task) : view.message;
-  return `${title}\n${progress}${view.count > 1 ? ` · ${localized(`共 ${view.count} 个任务`, `${view.count} tasks`)}` : ""}`;
+  return `${title}\n${progress}${view.count > 1 ? format("taskCountSuffix", view.count) : ""}`;
 }

@@ -1,7 +1,8 @@
 import type { ComposeDslContext, ComposeNode } from "../../../../../types/compose-dsl.js";
 import { Agents } from "../client.js";
 import { errorText, isActive, type AgentSummary, type ParentSnapshot } from "../model.js";
-import { CONVERSATION_ROUTE, statusIcons, text } from "./shared.js";
+import { CONVERSATION_ROUTE, statusIcons } from "./shared.js";
+import { text } from "../lang.js";
 
 /** Owns only subscriptions and presentation; every execution and control lives in the retained main service. */
 export default function Screen(ctx: ComposeDslContext): ComposeNode {

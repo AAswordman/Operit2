@@ -1,7 +1,7 @@
 import type { ComposeDslContext, ComposeNode } from "../../../../../types/compose-dsl.js";
 import { Agents } from "../client.js";
 import { DEFAULT_WAIT_MS, errorText, isActive, requireText, type Agent } from "../model.js";
-import { format, text } from "./shared.js";
+import { format, text } from "../lang.js";
 
 /** Owns the selected child's presentation; closing this tab only releases its observers. */
 export default function Conversation(ctx: ComposeDslContext): ComposeNode {
