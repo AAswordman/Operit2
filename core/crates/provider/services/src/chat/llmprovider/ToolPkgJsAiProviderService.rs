@@ -8,7 +8,6 @@ use crate::chat::EnhancedAIService::MessageCancellationToken;
 use crate::chat::llmprovider::AIService::{
     AIService, AiServiceError, SendMessageRequest, SharedAiResponseStream,
 };
-use crate::chat::llmprovider::OpenAIProvider::{StreamingJsonXmlConverter, StreamingJsonXmlEvent};
 use crate::runtime_support::{ProviderRuntimeContext, ProviderToolPkgAiProviderRegistration};
 use operit_host_api::HostManager::defaultHostRuntimeTaskSchedulerHost;
 use operit_model::ModelConfigData::ResolvedModelConfig;
@@ -46,9 +45,7 @@ struct ToolPkgProviderTokenCounts {
     output: i64,
 }
 
-/// Accumulates the structured function deltas emitted by an OpenAI-compatible SSE.
-/// Arguments are kept as provider bytes and converted to Operit's canonical tool
-/// markup only after the provider marks one call complete.
+/// Collects calls by request-local index until the provider hook completes.
 #[derive(Default)]
 struct ToolPkgToolCallStreamState {
     calls: BTreeMap<i64, ToolPkgToolCallAccumulator>,
@@ -56,15 +53,15 @@ struct ToolPkgToolCallStreamState {
 
 #[derive(Default)]
 struct ToolPkgToolCallAccumulator {
-    id: String,
     name: String,
     arguments: String,
-    notified: bool,
-    emitted: bool,
-    closed: bool,
-    fedArgumentLength: usize,
-    tagName: String,
-    parser: StreamingJsonXmlConverter,
+    complete: bool,
+}
+
+#[derive(Clone, Copy)]
+enum ToolPkgToolCallUpdate {
+    Intermediate { done: bool },
+    Complete,
 }
 
 impl ToolPkgJsAiProviderService {
@@ -123,6 +120,28 @@ impl ToolPkgJsAiProviderService {
             Some(token) => token,
         };
         payload["config"]["apiKey"] = Value::String(apiKey);
+        // The signed-in facts (auth method, account label, plugin data) travel beside the
+        // token so a plugin can address the vendor as the account it signed in as.
+        let auth = self
+            .runtimeContext
+            .support()
+            .toolPkgProviderAuthContext(
+                &self.config.apiProviderTypeId,
+                &self.config.providerId,
+                &self.config.apiEndpoint,
+            )
+            .await
+            .map_err(AiServiceError::RequestFailed)?;
+        if let (Some(auth), Value::Object(object)) = (auth, &mut payload) {
+            object.insert(
+                "auth".to_string(),
+                serde_json::json!({
+                    "authMethodId": auth.authMethodId,
+                    "accountLabel": auth.accountLabel,
+                    "pluginData": auth.pluginData,
+                }),
+            );
+        }
         if let Value::Object(object) = &mut payload {
             object.insert(
                 "chatId".to_string(),
@@ -230,7 +249,6 @@ impl ToolPkgJsAiProviderService {
         let stream_for_intermediate = producer.clone();
         let tool_call_state = Arc::new(Mutex::new(ToolPkgToolCallStreamState::default()));
         let tool_call_state_for_callback = tool_call_state.clone();
-        let on_tool_invocation_for_callback = on_tool_invocation.clone();
         let decoded = self
             .invokeProviderFunction(
                 &self.provider.sendMessageFunctionName,
@@ -256,12 +274,10 @@ impl ToolPkgJsAiProviderService {
                         }
                     }
                     if enable_tool_call {
-                        processToolPkgIntermediate(
-                            &decoded,
-                            &stream_for_intermediate,
-                            &tool_call_state_for_callback,
-                            on_tool_invocation_for_callback.as_ref(),
-                        );
+                        tool_call_state_for_callback
+                            .lock()
+                            .expect("ToolPkg tool-call mutex poisoned")
+                            .record_intermediate(&decoded, on_tool_invocation.as_ref());
                     }
                 })),
             )
@@ -271,17 +287,6 @@ impl ToolPkgJsAiProviderService {
         if let Some(error) = extractNonFatalError(&decoded) {
             if let Some(callback) = &request.on_non_fatal_error {
                 callback(error);
-            }
-        }
-        if enable_tool_call {
-            for tool_call in extractFinalToolCalls(&decoded) {
-                processToolPkgToolCallValue(
-                    &tool_call,
-                    true,
-                    producer,
-                    &tool_call_state,
-                    request.on_tool_invocation.as_ref(),
-                );
             }
         }
         if !*has_intermediate_text_chunk
@@ -294,53 +299,150 @@ impl ToolPkgJsAiProviderService {
                 }
             }
         }
+        if enable_tool_call {
+            let mut state = std::mem::take(
+                &mut *tool_call_state
+                    .lock()
+                    .expect("ToolPkg tool-call mutex poisoned"),
+            );
+            state.record_complete_calls(
+                &extractFinalToolCalls(&decoded),
+                request.on_tool_invocation.as_ref(),
+            );
+            // Keep sibling calls contiguous at the end of the model round. Both
+            // execution and rendering consume the markup from this text stream.
+            let markup = state.into_markup()?;
+            if !markup.is_empty() {
+                producer.emit_chunk(markup);
+            }
+        }
         Ok(())
     }
 }
 
-/// Handles semantic provider events produced by the real HTTP SSE parser.
-fn processToolPkgIntermediate(
-    decoded: &Value,
-    producer: &SharedAiResponseStream,
-    state: &Arc<Mutex<ToolPkgToolCallStreamState>>,
-    on_tool_invocation: Option<&Arc<dyn Fn(String) + Send + Sync>>,
-) {
-    let Some(object) = decoded.as_object() else {
-        return;
-    };
-    if let Some(tool_call) = object.get("toolCall") {
-        let done = object
-            .get("toolCallDone")
-            .and_then(Value::as_bool)
-            .unwrap_or(false);
-        processToolPkgToolCallValue(tool_call, done, producer, state, on_tool_invocation);
-    }
-    if let Some(Value::Array(tool_calls)) = object.get("toolCalls") {
-        for tool_call in tool_calls {
-            processToolPkgToolCallValue(tool_call, true, producer, state, on_tool_invocation);
-        }
-    }
-    if object
-        .get("toolCallsDone")
-        .and_then(Value::as_bool)
-        .unwrap_or(false)
-    {
-        let indexes = state
-            .lock()
-            .expect("ToolPkg tool-call mutex poisoned")
-            .calls
-            .keys()
-            .copied()
-            .collect::<Vec<_>>();
-        for index in indexes {
-            processToolPkgToolCallValue(
-                &serde_json::json!({"index": index, "done": true}),
-                true,
-                producer,
-                state,
+impl ToolPkgToolCallStreamState {
+    fn record_intermediate(
+        &mut self,
+        decoded: &Value,
+        on_tool_invocation: Option<&Arc<dyn Fn(String) + Send + Sync>>,
+    ) {
+        if let Some(tool_call) = decoded.get("toolCall") {
+            let done = decoded.get("toolCallDone").and_then(Value::as_bool) == Some(true);
+            self.record_call(
+                tool_call,
+                0,
+                ToolPkgToolCallUpdate::Intermediate { done },
                 on_tool_invocation,
             );
         }
+        if let Some(Value::Array(tool_calls)) = decoded.get("toolCalls") {
+            self.record_complete_calls(tool_calls, on_tool_invocation);
+        }
+        if decoded.get("toolCallsDone").and_then(Value::as_bool) == Some(true) {
+            for call in self.calls.values_mut() {
+                call.complete = true;
+            }
+        }
+    }
+
+    fn record_complete_calls(
+        &mut self,
+        tool_calls: &[Value],
+        on_tool_invocation: Option<&Arc<dyn Fn(String) + Send + Sync>>,
+    ) {
+        for (position, tool_call) in tool_calls.iter().enumerate() {
+            self.record_call(
+                tool_call,
+                position as i64,
+                ToolPkgToolCallUpdate::Complete,
+                on_tool_invocation,
+            );
+        }
+    }
+
+    fn record_call(
+        &mut self,
+        raw: &Value,
+        position: i64,
+        update: ToolPkgToolCallUpdate,
+        on_tool_invocation: Option<&Arc<dyn Fn(String) + Send + Sync>>,
+    ) {
+        let index = raw
+            .get("index")
+            .and_then(Value::as_i64)
+            .unwrap_or(position);
+        let function = raw.get("function");
+        let call = self.calls.entry(index).or_default();
+        if let Some(name) = function
+            .and_then(|function| function.get("name"))
+            .and_then(Value::as_str)
+            .or_else(|| raw.get("name").and_then(Value::as_str))
+            .filter(|name| !name.is_empty())
+        {
+            let first_name = call.name.is_empty();
+            name.clone_into(&mut call.name);
+            if first_name {
+                if let Some(callback) = on_tool_invocation {
+                    callback(call.name.clone());
+                }
+            }
+        }
+        if let Some(arguments) = function
+            .and_then(|function| function.get("arguments"))
+            .and_then(Value::as_str)
+        {
+            if !arguments.is_empty() {
+                // A completed array entry carries the full arguments. Earlier
+                // intermediate events can carry fragments or cumulative snapshots.
+                if matches!(update, ToolPkgToolCallUpdate::Complete)
+                    || arguments.starts_with(&call.arguments)
+                {
+                    arguments.clone_into(&mut call.arguments);
+                } else {
+                    call.arguments.push_str(arguments);
+                }
+            }
+        } else if let Some(delta) = raw.get("argumentsDelta").and_then(Value::as_str) {
+            call.arguments.push_str(delta);
+        }
+        call.complete |= matches!(
+            update,
+            ToolPkgToolCallUpdate::Intermediate { done: true } | ToolPkgToolCallUpdate::Complete
+        );
+    }
+
+    fn into_markup(self) -> Result<String, AiServiceError> {
+        let mut markup = String::new();
+        for call in self
+            .calls
+            .into_values()
+            .filter(|call| call.complete && !call.name.is_empty())
+        {
+            let tag = ChatMarkupRegex::generate_random_tool_tag_name();
+            markup.push_str(&format!("\n<{tag} name=\"{}\">", escape_xml(&call.name)));
+            if !call.arguments.trim().is_empty() {
+                let parameters: serde_json::Map<String, Value> = serde_json::from_str(&call.arguments)
+                    .map_err(|_| {
+                        AiServiceError::RequestFailed(format!(
+                            "ToolPkg AI provider returned invalid arguments for tool `{}` (expected a JSON object)",
+                            call.name,
+                        ))
+                    })?;
+                for (name, value) in parameters {
+                    let value = match value {
+                        Value::String(text) => text,
+                        value => value.to_string(),
+                    };
+                    markup.push_str(&format!(
+                        "\n  <param name=\"{}\">{}</param>",
+                        escape_xml(&name),
+                        escape_xml(&value),
+                    ));
+                }
+            }
+            markup.push_str(&format!("\n</{tag}>"));
+        }
+        Ok(markup)
     }
 }
 
@@ -368,105 +470,11 @@ fn extractFinalToolCalls(decoded: &Value) -> Vec<Value> {
     Vec::new()
 }
 
-/// Converts one complete provider tool call into the canonical Operit markup.
-fn processToolPkgToolCallValue(
-    raw: &Value,
-    final_call: bool,
-    producer: &SharedAiResponseStream,
-    state: &Arc<Mutex<ToolPkgToolCallStreamState>>,
-    on_tool_invocation: Option<&Arc<dyn Fn(String) + Send + Sync>>,
-) {
-    let object = raw.as_object();
-    let index = object
-        .and_then(|object| object.get("index"))
-        .and_then(Value::as_i64)
-        .unwrap_or(0);
-    let function = object
-        .and_then(|object| object.get("function"))
-        .and_then(Value::as_object);
-    let name = function
-        .and_then(|function| function.get("name"))
-        .and_then(Value::as_str)
-        .or_else(|| object.and_then(|object| object.get("name")).and_then(Value::as_str))
-        .unwrap_or_default();
-    let id = object
-        .and_then(|object| object.get("id"))
-        .and_then(Value::as_str)
-        .unwrap_or_default();
-    let arguments = function
-        .and_then(|function| function.get("arguments"))
-        .and_then(Value::as_str)
-        .or_else(|| object.and_then(|object| object.get("argumentsDelta")).and_then(Value::as_str))
-        .unwrap_or_default();
-    let mut state = state.lock().expect("ToolPkg tool-call mutex poisoned");
-    let call = state.calls.entry(index).or_default();
-    if call.tagName.is_empty() {
-        call.tagName = ChatMarkupRegex::generate_random_tool_tag_name();
-    }
-    if !id.is_empty() {
-        call.id = id.to_string();
-    }
-    if !name.is_empty() {
-        call.name = name.to_string();
-    }
-    if !call.emitted && !call.name.is_empty() {
-        call.emitted = true;
-        producer.emit_chunk(format!("\n<{} name=\"{}\">", call.tagName, escapeXmlAttribute(&call.name)));
-        if !call.notified {
-            call.notified = true;
-            if let Some(callback) = on_tool_invocation {
-                callback(call.name.clone());
-            }
-        }
-    }
-    if !arguments.is_empty() {
-        let next = if arguments.starts_with(&call.arguments) {
-            arguments.to_string()
-        } else if call.arguments.is_empty() {
-            arguments.to_string()
-        } else {
-            format!("{}{}", call.arguments, arguments)
-        };
-        call.arguments = next;
-        if call.emitted && call.fedArgumentLength < call.arguments.len() {
-            let delta = &call.arguments[call.fedArgumentLength..];
-            for event in call.parser.feed(delta) {
-                producer.emit_chunk(toolCallXmlEventText(event));
-            }
-            call.fedArgumentLength = call.arguments.len();
-        }
-    }
-    if call.emitted && call.fedArgumentLength < call.arguments.len() {
-        let delta = &call.arguments[call.fedArgumentLength..];
-        for event in call.parser.feed(delta) {
-            producer.emit_chunk(toolCallXmlEventText(event));
-        }
-        call.fedArgumentLength = call.arguments.len();
-    }
-    if final_call && !call.closed {
-        for event in call.parser.flush() {
-            producer.emit_chunk(toolCallXmlEventText(event));
-        }
-        if call.parser.hasUnfinishedParam() && serde_json::from_str::<Value>(&call.arguments).is_ok() {
-            producer.emit_chunk("</param>".to_string());
-        }
-        if call.emitted {
-            producer.emit_chunk(format!("\n</{}>", call.tagName));
-        }
-        call.closed = true;
-    }
-}
-
-fn toolCallXmlEventText(event: StreamingJsonXmlEvent) -> String {
-    match event {
-        StreamingJsonXmlEvent::Tag(value) | StreamingJsonXmlEvent::Content(value) => value,
-    }
-}
-
-fn escapeXmlAttribute(value: &str) -> String {
+fn escape_xml(value: &str) -> String {
     value
         .replace('&', "&amp;")
         .replace('"', "&quot;")
+        .replace('\'', "&apos;")
         .replace('<', "&lt;")
         .replace('>', "&gt;")
 }
@@ -793,7 +801,27 @@ fn listedSpec(object: &serde_json::Map<String, Value>) -> ModelListedSpec {
             .map(|tokens| tokens.min(i32::MAX as f64) as i32),
         thinking,
         creditRate: number("creditRate").filter(|rate| *rate >= 0.0),
+        name: listedName(object),
     }
+}
+
+/// The name a plugin's model list gives a model, when it is a name: `name`, `displayName` or
+/// `title`, other than the id. Operit's labels show it in place of the formatted id, since
+/// a vendor's keys (`qmodel_38max`) are not what its users read (`Qwen3.8-Max`).
+fn listedName(object: &serde_json::Map<String, Value>) -> Option<String> {
+    let id = object
+        .get("id")
+        .and_then(Value::as_str)
+        .unwrap_or_default()
+        .trim();
+    object
+        .get("name")
+        .and_then(Value::as_str)
+        .or_else(|| object.get("displayName").and_then(Value::as_str))
+        .or_else(|| object.get("title").and_then(Value::as_str))
+        .map(str::trim)
+        .filter(|name| !name.is_empty() && *name != id)
+        .map(str::to_string)
 }
 
 #[allow(non_snake_case)]
@@ -986,17 +1014,20 @@ mod usage_tests {
     }
 
     /// A plugin's list may describe its models; numbers may come as JSON strings and the
-    /// "none" effort becomes the on/off switch rather than a level.
+    /// "none" effort becomes the on/off switch rather than a level. The name a plugin gives
+    /// a model is kept for the UI's labels, unless it only repeats the id.
     #[test]
     fn listed_facts_come_from_the_plugin_model_list() {
         let decoded = serde_json::json!({"models": [
             {"id": "glm-5.3", "name": "GLM-5.3", "contextTokens": "1000000", "outputTokens": 64000,
              "capabilities": {"imageInput": true, "toolCall": true},
              "efforts": ["high", "low", "none"], "canDisableThinking": true, "creditRate": "x0.03"},
-            {"id": "hy4-flash-free", "name": "Hy4flash Free", "creditRate": 0}
+            {"id": "hy4-flash-free", "name": "Hy4flash Free", "creditRate": 0},
+            {"id": "ultimate", "displayName": "ultimate"},
+            {"id": "smodel", "displayName": " Sonus "}
         ]});
         let options = parseModelOptions(&decoded);
-        assert_eq!(options.len(), 2);
+        assert_eq!(options.len(), 4);
         let glm = &options[0];
         assert_eq!(glm.listed.context.as_ref().map(|c| c.maxContextTokens), Some(1_000_000));
         assert_eq!(glm.listed.maxOutputTokens, Some(64000));
@@ -1009,5 +1040,9 @@ mod usage_tests {
         let free = &options[1];
         assert_eq!(free.listed.creditRate, Some(0.0));
         assert_eq!(free.listed.thinking, None);
+        assert_eq!(glm.listed.name.as_deref(), Some("GLM-5.3"));
+        assert_eq!(free.listed.name.as_deref(), Some("Hy4flash Free"));
+        assert_eq!(options[2].listed.name, None, "a name that only repeats the id is no name");
+        assert_eq!(options[3].listed.name.as_deref(), Some("Sonus"), "displayName is read too, trimmed");
     }
 }

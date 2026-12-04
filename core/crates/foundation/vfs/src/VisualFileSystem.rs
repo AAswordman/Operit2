@@ -582,6 +582,7 @@ mod tests {
         vfs.makeDirectory(&directory, true).unwrap();
         let path = PathMapper::joinVfsPath(&directory, "plugin.toolpkg").unwrap();
         let request = HttpRequestData {
+            tlsProfile: None,
             url: "https://market.test/asset".into(),
             method: "GET".into(),
             headers: vec![],

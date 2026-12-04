@@ -10,9 +10,11 @@ import 'package:operit2/core/bridge/OperitRuntimeBridge.dart';
 import 'package:operit2/core/link/CoreLinkCodec.dart';
 import 'package:operit2/core/link/CoreLinkProtocol.dart';
 import 'package:operit2/core/proxy/generated/CoreProxyClients.g.dart';
-import 'package:operit2/core/proxy/generated/CoreProxyModels.g.dart' as core_proxy;
+import 'package:operit2/core/proxy/generated/CoreProxyModels.g.dart'
+    as core_proxy;
 import 'package:operit2/data/preferences/UserPreferencesManager.dart';
 import 'package:operit2/ui/features/packages/screens/ArtifactPublishScreen.dart';
+import 'package:operit2/ui/features/packages/market/ArtifactPublishLogo.dart';
 import 'package:operit2/ui/theme/OperitTheme.dart';
 
 /// Exercises the real publish page with the Core ABI and local HTTP responses.
@@ -20,56 +22,47 @@ void main() {
   for (final isToolPkg in [false, true]) {
     final kind = isToolPkg ? 'toolpkg' : 'script';
 
-    testWidgets('Release $kind reads the original VFS path before registering', (
-      tester,
-    ) async {
-      final fixture = _PublishFixture(isToolPkg: isToolPkg);
-      await _mount(tester, fixture);
-      await _selectRelease(tester, fixture);
-      await _publish(tester, fixture);
+    testWidgets(
+      'Release $kind reads the original VFS path before registering',
+      (tester) async {
+        final fixture = _PublishFixture(isToolPkg: isToolPkg);
+        await _mount(tester, fixture);
+        await _selectRelease(tester, fixture);
+        await _publish(tester, fixture);
 
-      expect(find.text('发布完成'), findsOneWidget);
-      expect(fixture.releaseReloads, hasLength(1));
-      expect(fixture.downloads, hasLength(1));
-      _expectOriginalRead(fixture);
-      expect(fixture.protectionCalls, isEmpty);
-      _expectAssetRegistration(
-        fixture.registrations.single,
-        fixture,
-        bytes: fixture.remoteBytes,
-        downloadUrl: fixture.downloadUrl,
-      );
-      expect(tester.takeException(), isNull);
-    });
+        expect(find.text('发布完成'), findsOneWidget);
+        expect(fixture.releaseReloads, hasLength(1));
+        expect(fixture.downloads, hasLength(1));
+        _expectOriginalRead(fixture);
+        expect(fixture.protectionCalls, isEmpty);
+        _expectAssetRegistration(
+          fixture.registrations.single,
+          fixture,
+          bytes: fixture.remoteBytes,
+          downloadUrl: fixture.downloadUrl,
+        );
+        if (isToolPkg) {
+          _expectLogoUpload(fixture, direct: false);
+        } else {
+          expect(fixture.logoUploads, isEmpty);
+          expect(fixture.callsNamed('readToolPkgLogoBytes'), isEmpty);
+        }
+        expect(tester.takeException(), isNull);
+      },
+    );
 
     final failures = <_FailureCase>[
-      _FailureCase(
-        'different local bytes',
-        (fixture) {
-          fixture.localBytes = Uint8List.fromList([
-            ...fixture.localBytes,
-            42,
-          ]);
-        },
-        '与本地插件文件不一致',
-      ),
-      _FailureCase(
-        'Core read rejection',
-        (fixture) {
-          fixture.readSuccess = false;
-          fixture.readError = 'Fixture VFS access denied';
-        },
-        'Fixture VFS access denied',
-      ),
+      _FailureCase('different local bytes', (fixture) {
+        fixture.localBytes = Uint8List.fromList([...fixture.localBytes, 42]);
+      }, '与本地插件文件不一致'),
+      _FailureCase('Core read rejection', (fixture) {
+        fixture.readSuccess = false;
+        fixture.readError = 'Fixture VFS access denied';
+      }, 'Fixture VFS access denied'),
       _FailureCase(
         'nonbinary Core response',
         (fixture) => fixture.nonbinaryResult = true,
-        'binary file content',
-      ),
-      _FailureCase(
-        'malformed Base64',
-        (fixture) => fixture.contentBase64 = '!!!invalid-base64!!!',
-        'Invalid Base64 file content',
+        'Expected MessagePack binary',
       ),
       _FailureCase(
         'asset download failure',
@@ -102,6 +95,7 @@ void main() {
         if (failure.readCount > 0) _expectOriginalRead(fixture);
         expect(fixture.registrations, isEmpty);
         expect(fixture.protectionCalls, isEmpty);
+        expect(fixture.uploads, isEmpty);
         expect(find.textContaining(failure.errorText), findsOneWidget);
         expect(find.text('发布完成'), findsNothing);
         expect(find.text('重试市场登记'), findsNothing);
@@ -158,15 +152,13 @@ void main() {
 
           expect(fixture.registrations, hasLength(1));
           _expectOriginalRead(fixture);
-          expect(find.textContaining('Fixture registration unavailable'),
-              findsOneWidget);
+          expect(
+            find.textContaining('Fixture registration unavailable'),
+            findsOneWidget,
+          );
           final first = fixture.registrations.single;
           final httpCount = fixture.httpRequests.length;
-          await _activateHttpButton(
-            tester,
-            fixture,
-            _buttonWithText('重试市场登记'),
-          );
+          await _activateHttpButton(tester, fixture, _buttonWithText('重试市场登记'));
 
           expect(find.text('发布完成'), findsOneWidget);
           expect(fixture.registrations, hasLength(2));
@@ -196,9 +188,7 @@ void main() {
         final fixture = _PublishFixture(isToolPkg: isToolPkg);
         await _mount(tester, fixture);
         if (minify) {
-          await tester.tap(
-            find.widgetWithText(SwitchListTile, '压缩并混淆插件脚本'),
-          );
+          await tester.tap(find.widgetWithText(SwitchListTile, '压缩并混淆插件脚本'));
           await _settle(tester);
         }
         await _publish(tester, fixture);
@@ -213,10 +203,21 @@ void main() {
         expect(args['version'], _version);
         expect(args['author'], ['publisher']);
         expect(args['minifyArtifact'], minify);
-        expect(fixture.uploads, hasLength(1));
-        expect(fixture.uploads.single.bodyBytes,
-            orderedEquals(fixture.processedBytes));
-        expect(fixture.processedBytes, isNot(orderedEquals(fixture.localBytes)));
+        expect(fixture.artifactUploads, hasLength(1));
+        expect(
+          fixture.artifactUploads.single.bodyBytes,
+          orderedEquals(fixture.processedBytes),
+        );
+        expect(
+          fixture.processedBytes,
+          isNot(orderedEquals(fixture.localBytes)),
+        );
+        if (isToolPkg) {
+          _expectLogoUpload(fixture, direct: true);
+        } else {
+          expect(fixture.logoUploads, isEmpty);
+          expect(fixture.callsNamed('readToolPkgLogoBytes'), isEmpty);
+        }
         _expectAssetRegistration(
           fixture.registrations.single,
           fixture,
@@ -254,7 +255,8 @@ void main() {
           utf8.decode(base64Decode(body['content'] as String)),
           '# OperitForge\n\nThis repository stores release assets published from Operit.\n',
         );
-        expect(fixture.uploads, hasLength(1));
+        expect(fixture.artifactUploads, hasLength(1));
+        _expectLogoUpload(fixture, direct: true);
         _expectAssetRegistration(
           fixture.registrations.single,
           fixture,
@@ -263,6 +265,94 @@ void main() {
           direct: true,
           continuation: true,
         );
+        expect(tester.takeException(), isNull);
+      },
+    );
+  }
+
+  testWidgets('Release toolpkg writes the logo beside the verified asset', (
+    tester,
+  ) async {
+    final fixture = _PublishFixture(isToolPkg: true);
+    await _mount(tester, fixture);
+    await _selectRelease(tester, fixture);
+    await _publish(tester, fixture);
+
+    expect(find.text('发布完成'), findsOneWidget);
+    expect(fixture.artifactUploads, isEmpty);
+    _expectLogoUpload(fixture, direct: false);
+    // The logo is written to the author's release only after the asset matched.
+    expect(
+      fixture.httpRequests.indexOf(fixture.logoUploads.single),
+      greaterThan(fixture.httpRequests.indexOf(fixture.downloads.single)),
+    );
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets(
+    'Toolpkg without a logo publishes without an extra confirmation',
+    (tester) async {
+      final fixture = _PublishFixture(isToolPkg: true)..logo = null;
+      await _mount(tester, fixture);
+      await _publish(tester, fixture);
+      expect(find.text('发布完成'), findsOneWidget);
+      expect(fixture.artifactUploads, hasLength(1));
+      expect(fixture.logoUploads, isEmpty);
+      expect(fixture.callsNamed('readToolPkgLogoBytes'), hasLength(1));
+      expect(tester.takeException(), isNull);
+    },
+  );
+
+  testWidgets('Toolpkg logo over 512 KiB blocks publishing', (tester) async {
+    final fixture = _PublishFixture(isToolPkg: true)
+      ..logo = core_proxy.ToolPkgLogoBytes(
+        resourceKey: 'package_logo',
+        mimeType: 'image/png',
+        fileName: 'logo.png',
+        bytes: Uint8List(publishLogoMaxBytes + 1),
+      );
+    await _mount(tester, fixture);
+    await _publish(tester, fixture);
+
+    expect(find.textContaining('exceeds 512 KiB'), findsOneWidget);
+    expect(fixture.protectionCalls, isEmpty);
+    expect(fixture.httpRequests, isEmpty);
+    expect(fixture.registrations, isEmpty);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('Toolpkg logo read failure stops publishing', (tester) async {
+    final fixture = _PublishFixture(isToolPkg: true)..logoReadFails = true;
+    await _mount(tester, fixture);
+    await _publish(tester, fixture);
+
+    expect(find.textContaining('Fixture logo read unavailable'), findsWidgets);
+    expect(fixture.protectionCalls, isEmpty);
+    expect(fixture.httpRequests, isEmpty);
+    expect(fixture.registrations, isEmpty);
+    expect(tester.takeException(), isNull);
+  });
+
+  for (final direct in [false, true]) {
+    testWidgets(
+      'Logo upload failure stops before registration (direct: $direct)',
+      (tester) async {
+        final fixture = _PublishFixture(isToolPkg: true)
+          ..logoUploadStatus = 403;
+        await _mount(tester, fixture);
+        if (!direct) await _selectRelease(tester, fixture);
+        await _publish(tester, fixture);
+
+        expect(
+          find.textContaining(
+            'GitHub asset upload ${direct ? 'publisher/OperitForge' : 'publisher/fixture-project'}',
+          ),
+          findsOneWidget,
+        );
+        expect(find.textContaining('HTTP 403'), findsOneWidget);
+        expect(fixture.logoUploads, hasLength(1));
+        expect(fixture.registrations, isEmpty);
+        expect(find.text('重试市场登记'), findsNothing);
         expect(tester.takeException(), isNull);
       },
     );
@@ -291,16 +381,18 @@ void main() {
   testWidgets('Direct registration retry does not protect or upload again', (
     tester,
   ) async {
-    final fixture = _PublishFixture(isToolPkg: true)
-      ..registrationFailures = 1;
+    final fixture = _PublishFixture(isToolPkg: true)..registrationFailures = 1;
     await _mount(tester, fixture);
     await _publish(tester, fixture);
 
     expect(fixture.protectionCalls, hasLength(1));
-    expect(fixture.uploads, hasLength(1));
+    expect(fixture.artifactUploads, hasLength(1));
+    expect(fixture.logoUploads, hasLength(1));
     expect(fixture.registrations, hasLength(1));
-    expect(find.textContaining('Fixture registration unavailable'),
-        findsOneWidget);
+    expect(
+      find.textContaining('Fixture registration unavailable'),
+      findsOneWidget,
+    );
     final first = fixture.registrations.single;
     final httpCount = fixture.httpRequests.length;
     await _activateHttpButton(tester, fixture, _buttonWithText('重试市场登记'));
@@ -310,7 +402,8 @@ void main() {
     expect(fixture.registrations.last.args, equals(first.args));
     expect(fixture.httpRequests, hasLength(httpCount));
     expect(fixture.protectionCalls, hasLength(1));
-    expect(fixture.uploads, hasLength(1));
+    expect(fixture.artifactUploads, hasLength(1));
+    expect(fixture.logoUploads, hasLength(1));
     expect(fixture.binaryReads, isEmpty);
     expect(tester.takeException(), isNull);
   });
@@ -337,8 +430,8 @@ class _FailureCase {
 }
 
 Finder _field(String label) => find.byWidgetPredicate(
-      (widget) => widget is TextField && widget.decoration?.labelText == label,
-    );
+  (widget) => widget is TextField && widget.decoration?.labelText == label,
+);
 
 Future<void> _mount(
   WidgetTester tester,
@@ -372,8 +465,10 @@ Future<void> _mount(
   );
   await _settle(tester);
   expect(find.text('加载失败'), findsNothing);
-  expect(tester.widget<TextField>(_field('简介')).controller!.text,
-      'Fixture description');
+  expect(
+    tester.widget<TextField>(_field('简介')).controller!.text,
+    'Fixture description',
+  );
   expect(tester.takeException(), isNull);
 }
 
@@ -403,12 +498,11 @@ Future<void> _publish(
   WidgetTester tester,
   _PublishFixture fixture, {
   bool continuation = false,
-}) =>
-    _activateHttpButton(
-      tester,
-      fixture,
-      _buttonWithText(continuation ? '发布更新版本' : '发布到市场'),
-    );
+}) => _activateHttpButton(
+  tester,
+  fixture,
+  _buttonWithText(continuation ? '发布更新版本' : '发布到市场'),
+);
 
 /// Runs the rendered button's real callback in the HTTP zone. Flutter gesture
 /// callbacks need not retain a Zone, so tapping alone cannot guarantee isolation.
@@ -430,19 +524,18 @@ Future<void> _settle(WidgetTester tester) async {
 
 /// Matches the rendered button regardless of the `.icon` implementation type.
 Finder _buttonWithText(String label) => find.ancestor(
-      of: find.text(label),
-      matching: find.byWidgetPredicate(
-        (widget) => widget is ButtonStyleButton,
-      ),
-    );
+  of: find.text(label),
+  matching: find.byWidgetPredicate((widget) => widget is ButtonStyleButton),
+);
 
 void _expectOriginalRead(_PublishFixture fixture) {
   expect(fixture.binaryReads, hasLength(1));
-  expect((fixture.binaryReads.single.args as Map)['tool'], {
-    'name': 'read_file_binary',
-    'parameters': [
-      {'name': 'path', 'value': fixture.source.sourcePath},
-    ],
+  expect(fixture.binaryReads.single.args, {
+    'path': fixture.source.sourcePath,
+    'directory': null,
+    'sourceNode': null,
+    'localOnly': false,
+    'preferLocal': false,
   });
 }
 
@@ -454,8 +547,10 @@ void _expectAssetRegistration(
   bool direct = false,
   bool continuation = false,
 }) {
-  expect(request.methodName,
-      continuation ? 'publish_artifact_version' : 'publish_artifact');
+  expect(
+    request.methodName,
+    continuation ? 'publish_artifact_version' : 'publish_artifact',
+  );
   final args = request.args as Map;
   expect(args['runtime_package_id'], fixture.source.packageName);
   expect(args['version'], _version);
@@ -465,10 +560,30 @@ void _expectAssetRegistration(
   expect(args['gh_owner'], 'publisher');
   expect(args['gh_repo'], direct ? 'OperitForge' : 'fixture-project');
   expect(args['gh_release_tag'], direct ? fixture.directTag : _releaseTag);
-  expect(args['asset_name'], direct ? fixture.directAssetName : fixture.assetName);
+  expect(
+    args['asset_name'],
+    direct ? fixture.directAssetName : fixture.assetName,
+  );
   expect(args['sha256'], crypto.sha256.convert(bytes).toString());
   expect(args['api_version'], fixture.isToolPkg ? '2.0.0' : null);
   expect(args.containsKey('sha'), isFalse);
+}
+
+/// Matches the release asset that carries the ToolPkg logo beside the package.
+void _expectLogoUpload(_PublishFixture fixture, {required bool direct}) {
+  final upload = fixture.logoUploads.single;
+  expect(
+    upload.url.path,
+    direct
+        ? '/repos/publisher/OperitForge/releases/401/assets'
+        : '/repos/publisher/fixture-project/releases/401/assets',
+  );
+  expect(
+    upload.url.queryParameters['name'],
+    direct ? fixture.directLogoAssetName : fixture.releaseLogoAssetName,
+  );
+  expect(upload.headers['Content-Type'], 'image/svg+xml');
+  expect(upload.bodyBytes, orderedEquals(fixture.logo!.bytes));
 }
 
 class _PublishFixture {
@@ -477,6 +592,7 @@ class _PublishFixture {
     // not parse, install, repackage, or register a plugin from their contents.
     localBytes = Uint8List.fromList([0x50, 0x4b, 0x03, 0x04, 0, 127, 255]);
     remoteBytes = Uint8List.fromList(localBytes);
+    logo = isToolPkg ? _packageLogo() : null;
     bridge = _PublishBridge(this);
     client = MockClient(_respond);
   }
@@ -484,6 +600,11 @@ class _PublishFixture {
   final bool isToolPkg;
   late Uint8List localBytes;
   late Uint8List remoteBytes;
+
+  /// Manifest logo Core reports for the ToolPkg source; null declares none.
+  core_proxy.ToolPkgLogoBytes? logo;
+  bool logoReadFails = false;
+  int logoUploadStatus = 201;
   final processedBytes = Uint8List.fromList([99, 111, 114, 101, 0, 255, 42]);
   late final _PublishBridge bridge;
   late final MockClient client;
@@ -491,7 +612,6 @@ class _PublishFixture {
   bool readSuccess = true;
   String? readError;
   bool nonbinaryResult = false;
-  String? contentBase64;
   int downloadStatus = 200;
   bool assetRemovedOnReload = false;
   int registrationFailures = 0;
@@ -500,12 +620,14 @@ class _PublishFixture {
 
   String get extension => isToolPkg ? 'toolpkg' : 'js';
   String get assetName => 'fixture.$extension';
+  String get releaseLogoAssetName => 'fixture.logo.svg';
   String get downloadUrl =>
       'https://github.com/publisher/fixture-project/releases/download/'
       '$_releaseTag/$assetName';
   String get directTag =>
       '${isToolPkg ? 'package' : 'script'}-dev-fixture-v$_version';
   String get directAssetName => 'dev-fixture-v$_version.$extension';
+  String get directLogoAssetName => 'dev-fixture-v$_version.logo.svg';
   String get directDownloadUrl =>
       'https://github.com/publisher/OperitForge/releases/download/'
       '$directTag/$directAssetName';
@@ -524,30 +646,53 @@ class _PublishFixture {
         apiVersion: isToolPkg ? '2.0.0' : null,
       );
 
-  List<CoreCallRequest> callsNamed(String method) => bridge.calls
-      .where((request) => request.methodName == method)
-      .toList();
-  List<CoreCallRequest> get binaryReads => callsNamed('executeTool');
-  List<CoreCallRequest> get protectionCalls => callsNamed('protectArtifactFile');
+  List<CoreCallRequest> callsNamed(String method) =>
+      bridge.calls.where((request) => request.methodName == method).toList();
+  List<CoreCallRequest> get binaryReads => callsNamed('readFileBytes');
+  List<CoreCallRequest> get protectionCalls =>
+      callsNamed('protectArtifactFile');
   List<CoreCallRequest> get registrations => bridge.calls
-      .where((request) => {
-            'publish_artifact',
-            'publish_artifact_version',
-          }.contains(request.methodName))
+      .where(
+        (request) => {
+          'publish_artifact',
+          'publish_artifact_version',
+        }.contains(request.methodName),
+      )
       .toList();
   List<http.Request> get catalogLoads => httpRequests
-      .where((request) => request.url.path ==
-          '/repos/publisher/fixture-project/releases')
+      .where(
+        (request) =>
+            request.url.path == '/repos/publisher/fixture-project/releases',
+      )
       .toList();
   List<http.Request> get releaseReloads => httpRequests
-      .where((request) => request.url.path ==
-          '/repos/publisher/fixture-project/releases/tags/$_releaseTag')
+      .where(
+        (request) =>
+            request.url.path ==
+            '/repos/publisher/fixture-project/releases/tags/$_releaseTag',
+      )
       .toList();
   List<http.Request> get downloads => httpRequests
       .where((request) => request.url.toString() == downloadUrl)
       .toList();
   List<http.Request> get uploads => httpRequests
       .where((request) => request.url.host == 'uploads.github.com')
+      .toList();
+
+  /// Uploads of the package or script asset itself.
+  List<http.Request> get artifactUploads => uploads
+      .where(
+        (request) =>
+            (request.url.queryParameters['name'] ?? '').endsWith('.$extension'),
+      )
+      .toList();
+
+  /// Uploads of the ToolPkg logo placed beside the package.
+  List<http.Request> get logoUploads => uploads
+      .where(
+        (request) =>
+            (request.url.queryParameters['name'] ?? '').contains('.logo.'),
+      )
       .toList();
 
   /// Returns README reads and writes in the order sent to GitHub.
@@ -559,24 +704,31 @@ class _PublishFixture {
       )
       .toList();
 
-  Map<String, Object?> _asset({bool direct = false}) => {
-        'id': 402,
-        'name': direct ? directAssetName : assetName,
-        'browser_download_url': direct ? directDownloadUrl : downloadUrl,
-      };
+  /// Answers one uploaded asset. The logo gets its own id so tests can tell
+  /// the two release entries apart.
+  Map<String, Object?> _asset(String name, {bool direct = false}) => {
+    'id': name.contains('.logo.') ? 403 : 402,
+    'name': name,
+    'browser_download_url': direct
+        ? 'https://github.com/publisher/OperitForge/releases/download/'
+              '$directTag/$name'
+        : 'https://github.com/publisher/fixture-project/releases/download/'
+              '$_releaseTag/$name',
+  };
 
-  Map<String, Object?> _release({bool direct = false, bool removed = false}) => {
+  Map<String, Object?> _release({bool direct = false, bool removed = false}) =>
+      {
         'id': 401,
         'tag_name': direct ? directTag : _releaseTag,
         'name': null,
-        'assets': direct || removed ? <Object?>[] : [_asset()],
+        'assets': direct || removed ? <Object?>[] : [_asset(assetName)],
       };
 
   http.Response _json(Object? value, [int status = 200]) => http.Response(
-        jsonEncode(value),
-        status,
-        headers: {'content-type': 'application/json'},
-      );
+    jsonEncode(value),
+    status,
+    headers: {'content-type': 'application/json'},
+  );
 
   Future<http.Response> _respond(http.Request request) async {
     httpRequests.add(request);
@@ -639,12 +791,46 @@ class _PublishFixture {
     if (request.method == 'POST' &&
         uri.host == 'uploads.github.com' &&
         uri.path == '/repos/publisher/OperitForge/releases/401/assets') {
-      expectSync(uri.queryParameters['name'], directAssetName);
-      return _json(_asset(direct: true), 201);
+      return _uploadResponse(uri, direct: true);
+    }
+    if (request.method == 'POST' &&
+        uri.host == 'uploads.github.com' &&
+        uri.path == '/repos/publisher/fixture-project/releases/401/assets') {
+      return _uploadResponse(uri, direct: false);
     }
     throw StateError('Unexpected fixture HTTP: ${request.method} $uri');
   }
+
+  /// Accepts the artifact or its logo, answering with the uploaded asset.
+  http.Response _uploadResponse(Uri uri, {required bool direct}) {
+    final name = uri.queryParameters['name']!;
+    expectSync(
+      name == (direct ? directAssetName : assetName) ||
+          name == (direct ? directLogoAssetName : releaseLogoAssetName),
+      isTrue,
+      reason: 'Unexpected uploaded asset name: $name',
+    );
+    if (name.contains('.logo.') && logoUploadStatus != 201) {
+      return _json({
+        'message': 'Fixture logo upload unavailable',
+      }, logoUploadStatus);
+    }
+    return _json(_asset(name, direct: direct), 201);
+  }
 }
+
+/// A small valid SVG, so the form decodes the real preview while the test
+/// still checks that the uploaded bytes are exactly what Core reported.
+core_proxy.ToolPkgLogoBytes _packageLogo() => core_proxy.ToolPkgLogoBytes(
+  resourceKey: 'package_logo',
+  mimeType: 'image/svg+xml',
+  fileName: 'logo.svg',
+  bytes: Uint8List.fromList(
+    '<svg xmlns="http://www.w3.org/2000/svg" width="40" height="40">'
+            '<rect width="40" height="40" fill="red"/></svg>'
+        .codeUnits,
+  ),
+);
 
 /// Uses generated client decoding, with no permissive fallbacks for Core calls.
 class _PublishBridge extends OperitRuntimeBridge {
@@ -695,29 +881,29 @@ class _PublishBridge extends OperitRuntimeBridge {
         };
       case 'getCurrentAccessToken':
         result = 'fixture-token';
-      case 'executeTool':
-        expectSync((request.args as Map)['tool'], {
-          'name': 'read_file_binary',
-          'parameters': [
-            {'name': 'path', 'value': fixture.source.sourcePath},
-          ],
-        });
-        result = {
-          'toolName': 'read_file_binary',
-          'success': fixture.readSuccess,
-          'error': fixture.readError,
-          'result': fixture.nonbinaryResult
-              ? {'__type': 'StringResultData', 'value': 'not binary'}
-              : {
-                  '__type': 'BinaryFileContentData',
-                  'path': fixture.source.sourcePath,
-                  'size': fixture.localBytes.length,
-                  'contentBase64': fixture.contentBase64 ??
-                      base64Encode(fixture.localBytes),
-                },
-        };
+      case 'readFileBytes':
+        expectSync((request.args as Map)['path'], fixture.source.sourcePath);
+        if (!fixture.readSuccess) throw StateError(fixture.readError!);
+        result = fixture.nonbinaryResult ? 'not binary' : fixture.localBytes;
       case 'protectArtifactFile':
         result = fixture.processedBytes;
+      case 'readToolPkgLogoBytes':
+        expectSync(
+          (request.args as Map)['packageName'],
+          fixture.source.packageName,
+        );
+        if (fixture.logoReadFails) {
+          throw StateError('Fixture logo read unavailable');
+        }
+        final logo = fixture.logo;
+        result = logo == null
+            ? null
+            : {
+                'resourceKey': logo.resourceKey,
+                'mimeType': logo.mimeType,
+                'fileName': logo.fileName,
+                'bytes': logo.bytes,
+              };
       case 'publish_artifact':
       case 'publish_artifact_version':
         if (fixture.registrationFailures > 0) {

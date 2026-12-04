@@ -12,6 +12,9 @@ app-install = ["dep:flate2", "dep:tar", "dep:zip"]
 daemon = ["dep:tokio"]
 fs = ["dep:operit-host-native-filesystem"]
 http = ["dep:operit-host-native-http"]
+# Presents another program's TLS client for packages that declare network.tls_profiles
+# (BoringSSL: cmake, libclang and, on x86_64, NASM at build time).
+tls-profiles = ["http", "operit-host-native-http/tls-profiles"]
 web-visit = ["http", "operit-host-native-http/web-visit"]
 scheduler = ["operit-host-native-scheduler/javascript"]
 storage = ["dep:operit-host-native-storage"]

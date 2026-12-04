@@ -13,6 +13,7 @@ import '../../../../core/runtime/RuntimeFileBytes.dart';
 import '../../../theme/OperitFormStyles.dart';
 import '../../../theme/OperitGlassSurface.dart';
 import '../components/EmptyState.dart';
+import '../market/ArtifactPublishLogo.dart';
 import '../market/ArtifactMarketSupport.dart';
 import 'package:operit2/l10n/generated/app_localizations.dart';
 
@@ -107,7 +108,8 @@ class _ArtifactPublishScreenState extends State<ArtifactPublishScreen> {
       _errorMessage = null;
     });
     try {
-      final manifest = await widget.clients.application.marketStatsApiService()
+      final manifest = await widget.clients.application
+          .marketStatsApiService()
           .getManifest();
       final loadedSources = await _loadPublishablePackageSources(
         widget.clients,
@@ -1001,7 +1003,7 @@ class _ResolvedReleaseAsset {
   const _ResolvedReleaseAsset({
     required this.owner,
     required this.repository,
-    required this.releaseTag,
+    required this.release,
     required this.assetName,
     required this.downloadUrl,
     required this.sha256,
@@ -1009,7 +1011,8 @@ class _ResolvedReleaseAsset {
 
   final String owner;
   final String repository;
-  final String releaseTag;
+  final _GitHubReleaseInfo release;
+  String get releaseTag => release.tagName;
   final String assetName;
   final String downloadUrl;
   final String sha256;
@@ -1207,7 +1210,8 @@ _GitHubReleaseAssetInfo _requireGitHubReleaseAsset({
   return asset;
 }
 
-/// Validates local publish metadata, resolves the selected resource, and registers it in the market.
+/// Validates local publish metadata, resolves the selected resource, publishes the
+/// package logo beside it, and registers it in the market.
 Future<_PublishResult> _publishArtifact({
   required GeneratedCoreProxyClients clients,
   required core_proxy.PublishablePackageSource source,
@@ -1239,9 +1243,16 @@ Future<_PublishResult> _publishArtifact({
     throw StateError('分类不能为空');
   }
   final cleanVersion = _normalizeArtifactVersion(version);
+  final packageLogo = source.isToolPkg
+      ? await clients.application.packageManager().readToolPkgLogoBytes(
+          packageName: source.packageName,
+        )
+      : null;
+  if (packageLogo != null) validatePublishLogo(packageLogo);
 
   onProgress('正在读取 GitHub 账号');
-  final currentUser = await clients.application.marketStatsApiService()
+  final currentUser = await clients.application
+      .marketStatsApiService()
       .getCurrentGithubUser();
   final normalizedRuntimePackageId = _normalizeMarketArtifactId(
     source.packageName,
@@ -1329,7 +1340,7 @@ Future<_PublishResult> _publishArtifact({
     resolvedAsset = _ResolvedReleaseAsset(
       owner: currentUser.login,
       repository: forgeRepo.repoName,
-      releaseTag: releaseTag,
+      release: release,
       assetName: asset.name,
       downloadUrl: asset.browserDownloadUrl,
       sha256: crypto.sha256.convert(fileBytes).toString(),
@@ -1358,13 +1369,29 @@ Future<_PublishResult> _publishArtifact({
     resolvedAsset = _ResolvedReleaseAsset(
       owner: publishAssetSource.owner,
       repository: publishAssetSource.repository,
-      releaseTag: release.tagName,
+      release: release,
       assetName: asset.name,
       downloadUrl: asset.browserDownloadUrl,
       sha256: remoteSha256,
     );
   } else {
     throw StateError('未知的发布资源来源。');
+  }
+
+  if (packageLogo != null) {
+    onProgress('正在上传资源文件');
+    await _uploadReleaseAsset(
+      clients: clients,
+      owner: resolvedAsset.owner,
+      repo: resolvedAsset.repository,
+      release: resolvedAsset.release,
+      assetName: publishLogoAssetName(
+        resolvedAsset.assetName,
+        packageLogo.mimeType,
+      ),
+      contentType: packageLogo.mimeType,
+      content: packageLogo.bytes,
+    );
   }
 
   final payload = <String, Object?>{
@@ -1615,7 +1642,7 @@ Future<_GitHubReleaseAssetInfo> _uploadReleaseAsset({
   );
   if (!_isSuccess(response.statusCode)) {
     throw StateError(
-      'HTTP ${response.statusCode}: ${_summarizeHttpBody(response.body)}',
+      'GitHub asset upload $owner/$repo/$assetName: HTTP ${response.statusCode}: ${_summarizeHttpBody(response.body)}',
     );
   }
   return _GitHubReleaseAssetInfo.fromJson(

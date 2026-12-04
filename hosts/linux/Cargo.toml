@@ -17,7 +17,7 @@ globset = "0.4.18"
 ignore = "0.4.26"
 image = { version = "0.25", default-features = false, features = ["jpeg", "png"] }
 operit-host-api = { path = "../../core/crates/foundation/host-api" }
-operit-host-native-common = { path = "../common/operit-host-native-common", default-features = false, features = ["tcp", "serial", "fs", "http", "scheduler", "storage", "app-install"] }
+operit-host-native-common = { path = "../common/operit-host-native-common", default-features = false, features = ["tcp", "serial", "fs", "http", "scheduler", "storage", "app-install", "tls-profiles"] }
 operit-host-native-plugin-sdk-ipc = { path = "../common/operit-host-native-plugin-sdk-ipc" }
 portable-pty = "0.9.0"
 regex = "1"

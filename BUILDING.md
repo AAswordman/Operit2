@@ -33,6 +33,9 @@ Windows desktop CLI builds:
 Visual Studio 2022 C++ build tools
 MSVC x64 and ARM64 components
 LLVM clang at C:\Program Files\LLVM\bin\clang.exe
+CMake and Ninja
+Perl (Git for Windows ships one on PATH), NASM and libclang from
+`tools/build_scripts/prepare_tls_toolchain.py` (the `tls-profiles` host feature, see below)
 ```
 
 The GNU toolchain is not a supported alternative; see
@@ -42,10 +45,59 @@ Linux desktop App builds:
 
 ```text
 CMake, Ninja, pkg-config, clang, and GTK development headers
+Perl and libclang (the `tls-profiles` host feature, see below; the distribution's `perl` and
+`libclang-dev` packages cover both)
 GStreamer development headers exposing gstreamer-1.0, gstreamer-app-1.0, and
 gstreamer-audio-1.0 through pkg-config
 WebKitGTK 4.1 development headers exposing pkg-config package webkit2gtk-4.1
 ```
+
+### TLS profiles for packages (`tls-profiles`)
+
+Desktop hosts (Windows, Linux, macOS) and the Android bridge build
+`operit-host-native-http` with its `tls-profiles` feature, which lets a package that declares
+`network.tls_profiles` in its manifest present another program's TLS client
+(`RequestBuilder.tlsProfile`). The client is BoringSSL, built from source by `boring-sys`, so
+the build needs:
+
+```text
+CMake and Ninja (BoringSSL's build)
+Perl (BoringSSL generates its assembly with it on every platform)
+NASM on x86_64 Windows (assembles the generated files there)
+libclang (bindgen)
+```
+
+Windows ships neither NASM nor libclang, so `tools/build_scripts/prepare_tls_toolchain.py`
+installs NASM 2.16.03 under `.ci-tools/nasm` and a libclang under `.ci-tools/libclang`:
+
+```powershell
+.venv\Scripts\python.exe tools\build_scripts\prepare_tls_toolchain.py
+```
+
+Nothing else needs configuring: every Windows cargo build goes through
+`tools/build_scripts/cargo_build.py`, which puts `.ci-tools/nasm` on `PATH` and that
+libclang into `LIBCLANG_PATH` when these managed tools are installed, preserving an explicit `LIBCLANG_PATH`.
+It does not infer enabled Cargo features from manifest text or require TLS tools for ordinary builds;
+BoringSSL checks its toolchain when Cargo actually builds `tls-profiles`. Linux and macOS use the distribution's `perl` and
+`libclang-dev`; the script still provides a libclang where the distribution has none.
+
+Android builds the feature through the toolchain Gradle already passes to cargo
+(`ANDROID_NDK_HOME`, which `boring-sys` turns into the NDK's CMake toolchain, and
+`LIBCLANG_PATH` for bindgen); its trust roots are Android's own CA store, the PEM files under
+`/system/etc/security/cacerts` and the Conscrypt module. iOS and OpenHarmony hosts are built
+without the feature and answer
+"This host does not present TLS profiles" to such requests; the Windows desktop CLI, the
+Flutter bridge (`apps/flutter/native/operit-flutter-bridge/Cargo.toml`, desktop and Android
+targets) and `hosts/{windows,linux,apple}` enable it. Without the toolchain pieces above,
+build only the targets that need them: `cargo check -p operit-host-native-http` without
+`--features tls-profiles` never builds BoringSSL.
+
+TLS profiles configure the BoringSSL handshake; Hyper handles HTTP/1.1 encoding and
+decoding. Header values are preserved, while header casing and ordering follow the
+HTTP library. Profiled requests share ordinary requests' body encoding (including
+multipart), response consumers, cancellation and file downloads. Redirects use URL
+resolution and remove credentials when the destination origin changes. Profiles
+remain direct connections without proxy support or connection pooling.
 
 Flutter app builds:
 

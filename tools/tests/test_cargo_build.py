@@ -7,6 +7,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from unittest.mock import patch
 
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
@@ -15,6 +16,41 @@ from cargo_build import cargo_build_environment
 
 
 class CargoBuildTests(unittest.TestCase):
+    def test_declared_tls_feature_does_not_require_tools_when_disabled(self):
+        """A manifest declaration alone must not force BoringSSL build prerequisites."""
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            manifest = root / "Cargo.toml"
+            manifest.write_text('[features]\ntls-profiles = []\n', encoding="utf-8")
+            with patch("cargo_build.sys.platform", "win32"):
+                env = cargo_build_environment(
+                    ["cargo", "check", "--manifest-path", str(manifest), "--no-default-features"],
+                    {"PATH": "original"}, repo_root=root, cwd=root,
+                )
+            self.assertEqual(env["PATH"], "original")
+            self.assertNotIn("LIBCLANG_PATH", env)
+
+    def test_managed_tools_do_not_override_explicit_libclang(self):
+        """Managed tools augment PATH while the caller keeps ownership of its SDK."""
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            nasm = root / ".ci-tools/nasm"
+            libclang = root / ".ci-tools/libclang/Lib/site-packages/clang/native"
+            nasm.mkdir(parents=True)
+            libclang.mkdir(parents=True)
+            (nasm / "nasm.exe").touch()
+            (libclang / "libclang.dll").touch()
+            with patch("cargo_build.sys.platform", "win32"):
+                env = cargo_build_environment(["cargo", "check"], {
+                    "PATH": "original", "LIBCLANG_PATH": "selected-sdk",
+                }, repo_root=root, cwd=root)
+                managed = cargo_build_environment(["cargo", "check"], {
+                    "PATH": "original",
+                }, repo_root=root, cwd=root)
+            self.assertEqual(env["PATH"], str(nasm) + os.pathsep + "original")
+            self.assertEqual(env["LIBCLANG_PATH"], "selected-sdk")
+            self.assertEqual(managed["LIBCLANG_PATH"], str(libclang))
+
     def test_preserves_encoded_flags_with_spaces_and_takes_precedence(self):
         encoded = "-C\x1flink-arg=/a directory/library.a"
         env = cargo_build_environment(["cargo", "build"], {

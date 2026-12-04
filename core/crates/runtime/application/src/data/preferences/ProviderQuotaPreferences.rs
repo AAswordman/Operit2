@@ -10,7 +10,7 @@ use operit_model::ProviderQuota::{
     ProviderQuotaSnapshot,
 };
 use operit_store::PreferencesDataStore::{
-    Preferences, PreferencesDataStore, PreferencesDataStoreError, stringPreferencesKey,
+    stringPreferencesKey, Preferences, PreferencesDataStore, PreferencesDataStoreError,
 };
 use operit_util::RuntimeStorageLayout::PROVIDER_QUOTA_PREFERENCES_PATH;
 
@@ -119,8 +119,11 @@ impl ProviderQuotaPreferences {
     /// Saves one provider's automatic check-in switch.
     pub fn saveCheckinAuto(&self, providerId: &str, enabled: bool) -> Result<(), String> {
         let key = stringPreferencesKey(&format!("{CHECKIN_AUTO_KEY_PREFIX}{providerId}"));
-        let encoded = serde_json::to_string(&ProviderCheckinAuto { providerId: providerId.to_string(), enabled })
-            .map_err(|error| error.to_string())?;
+        let encoded = serde_json::to_string(&ProviderCheckinAuto {
+            providerId: providerId.to_string(),
+            enabled,
+        })
+        .map_err(|error| error.to_string())?;
         self.dataStore
             .edit(|preferences: &mut Preferences| {
                 preferences.set(&key, encoded);
@@ -145,7 +148,8 @@ impl ProviderQuotaPreferences {
 
     /// Saves one provider's latest check-in answer.
     pub fn saveCheckinRecord(&self, record: &ProviderCheckinRecord) -> Result<(), String> {
-        let key = stringPreferencesKey(&format!("{CHECKIN_RECORD_KEY_PREFIX}{}", record.providerId));
+        let key =
+            stringPreferencesKey(&format!("{CHECKIN_RECORD_KEY_PREFIX}{}", record.providerId));
         let encoded = serde_json::to_string(record).map_err(|error| error.to_string())?;
         self.dataStore
             .edit(|preferences: &mut Preferences| {
@@ -164,26 +168,46 @@ impl ProviderQuotaPreferences {
             .map_err(|error: PreferencesDataStoreError| error.to_string())
     }
 
+    /// Reads quota records from their single preference owner without consulting plugin installation scope.
     fn readPrefixedValues<T: serde::de::DeserializeOwned>(
         &self,
         prefix: &str,
     ) -> Result<Vec<T>, String> {
-        let prefs = self
-            .dataStore
-            .data()
-            .map_err(|error| error.to_string())?;
+        let preferences = self.dataStore.data().map_err(|error| error.to_string())?;
+        Self::decodeValues(&preferences, prefix)
+    }
+
+    /// Decodes persisted records and rejects corrupted values or mismatched provider identities.
+    fn decodeValues<T: serde::de::DeserializeOwned>(
+        preferences: &Preferences,
+        prefix: &str,
+    ) -> Result<Vec<T>, String> {
         let mut items = Vec::new();
-        for (key, value) in prefs.iterEntries() {
-            if !key.starts_with(prefix) {
+        for (key, value) in preferences.iterEntries() {
+            let Some(providerId) = key.strip_prefix(prefix) else {
                 continue;
-            }
-            if let Some(encoded) = value.as_str() {
-                if let Ok(item) = serde_json::from_str::<T>(encoded) {
-                    items.push(item);
+            };
+            let decoded = match value {
+                serde_json::Value::String(encoded) => {
+                    serde_json::from_str::<serde_json::Value>(encoded)
+                        .map_err(|error| format!("Invalid provider quota record {key}: {error}"))?
                 }
-            } else if let Ok(item) = serde_json::from_value::<T>(value.clone()) {
-                items.push(item);
+                serde_json::Value::Object(_) => value.clone(),
+                _ => return Err(format!("Invalid provider quota record {key}")),
+            };
+            if decoded
+                .get("providerId")
+                .and_then(serde_json::Value::as_str)
+                != Some(providerId)
+            {
+                return Err(format!(
+                    "Provider quota record identity does not match {key}"
+                ));
             }
+            items.push(
+                serde_json::from_value(decoded)
+                    .map_err(|error| format!("Invalid provider quota record {key}: {error}"))?,
+            );
         }
         Ok(items)
     }
@@ -195,4 +219,53 @@ fn mask_or_keep_fingerprint(value: &str) -> String {
         return trimmed.to_string();
     }
     mask_api_key_fingerprint(trimmed)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use operit_store::PreferencesDataStore::emptyPreferences;
+
+    /// Saved quota records remain visible without a provider installation lookup.
+    #[test]
+    fn records_use_the_existing_preference_owner() {
+        let mut preferences = emptyPreferences();
+        preferences.set(
+            &stringPreferencesKey("checkin_auto_provider"),
+            serde_json::json!({"providerId": "provider", "enabled": true}).to_string(),
+        );
+        let records = ProviderQuotaPreferences::decodeValues::<ProviderCheckinAuto>(
+            &preferences,
+            CHECKIN_AUTO_KEY_PREFIX,
+        )
+        .unwrap();
+        assert_eq!(
+            records,
+            vec![ProviderCheckinAuto {
+                providerId: "provider".into(),
+                enabled: true
+            }]
+        );
+    }
+
+    /// Invalid quota records fail explicitly instead of disappearing from the returned list.
+    #[test]
+    fn records_validate_identity_and_encoding() {
+        for value in [
+            serde_json::json!("invalid JSON"),
+            serde_json::json!({
+                "providerId": "other", "enabled": true,
+            }),
+        ] {
+            let mut preferences = emptyPreferences();
+            preferences.set(&stringPreferencesKey("checkin_auto_provider"), value);
+            assert!(
+                ProviderQuotaPreferences::decodeValues::<ProviderCheckinAuto>(
+                    &preferences,
+                    CHECKIN_AUTO_KEY_PREFIX,
+                )
+                .is_err()
+            );
+        }
+    }
 }

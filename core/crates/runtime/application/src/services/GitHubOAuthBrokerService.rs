@@ -193,6 +193,7 @@ impl GitHubOAuthBrokerService {
         let response = self
             .http_host()?
             .executeHttpRequest(HttpRequestData {
+                tlsProfile: None,
                 url: url.to_string(),
                 method: "POST".to_string(),
                 headers: vec![

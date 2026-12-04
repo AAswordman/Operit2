@@ -77,7 +77,8 @@ import {
     HttpRequest as OkHttpRequestType,
     HttpStreamEvent as OkHttpStreamEventType,
     OkHttpExecuteOptions as OkHttpExecuteOptionsType,
-    OkHttpResponse as OkHttpResponseType
+    OkHttpResponse as OkHttpResponseType,
+    TlsProfile as TlsProfileType
 } from './okhttp';
 
 // Export core interfaces and functions
@@ -170,6 +171,8 @@ declare global {
     type JavaBridgeExternalCodeLoadOptions = JavaBridgeExternalCodeLoadOptionsType;
     type JavaBridgeLoadedCodePath = JavaBridgeLoadedCodePathType;
     type OkHttpConfig = OkHttpConfigType;
+    /** The TLS client a request asks the host to present (RequestBuilder.tlsProfile). */
+    type TlsProfile = TlsProfileType;
     type HttpRequest = OkHttpRequestType;
     type HttpStreamEvent = OkHttpStreamEventType;
     type OkHttpExecuteOptions = OkHttpExecuteOptionsType;

@@ -1975,6 +1975,9 @@ pub struct ToolPkgAiProviderBaseEventPayload {
     pub providerDescription: Option<String>,
     /// Contains active host configuration for the provider.
     pub config: ToolPkgAiProviderConfig,
+    /// The auth method the profile authenticates through and the account facts it stored at
+    /// sign-in; absent when the host has no binding for the profile.
+    pub auth: Option<ToolPkgAiProviderAuthContext>,
 }
 /// Carries a request to list the models available from an AI provider.
 pub struct ToolPkgAiProviderListModelsEvent {

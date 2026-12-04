@@ -31,7 +31,19 @@ Codex、本地模型和使用浏览器/设备码登录的插件供应商只有�
 
 ## ToolPkg 供应商
 
-启用的 ToolPkg 在 `registerToolPkg()` 中调用 `ToolPkg.registerAiProvider` 注册供应商。其 `id` 是包内稳定 ID；Core 根据实际包名生成 `toolpkg:<packageName>:<providerId>`，并作为配置中稳定的 `providerTypeId`。包名由启用的 Core 注册表绑定，不由插件自报。仅当前活动注册出现在共享供应商目录中，停用或卸载插件后，既有配置保留，但该节点不能继续解析或执行它。
+启用的 ToolPkg 在 `registerToolPkg()` 中调用 `ToolPkg.registerAiProvider` 注册供应商。其 `id` 是包内稳定 ID；Core 根据实际包名生成 `toolpkg:<packageName>:<providerId>`，并作为配置中稳定的 `providerTypeId`。包名由启用的 Core 注册表绑定，不由插件自报。活动注册才能用于模型发现、连接测试和对话执行。
+
+供应商档案（含模型）继续由 `ModelConfigManager` 的模型偏好 owner 保存，沿用原有事务、
+身份合并和备份导入机制。安装范围只决定插件代码在当前节点是否可执行，不建立安装目录内的
+第二套模型配置存储；停用或卸载插件保留已保存档案，执行时验证活动注册和认证方式。
+模型选择沿用唯一的存储归属：全局及各功能绑定保存在功能偏好中，单个对话的覆盖项
+保存在 SQL 对话记录的 `host.chat.model.selection` 中。插件安装范围不改变这些设置的
+存储位置，不建立节点文件覆盖层。对话没有覆盖项时明确继承全局聊天绑定；界面读取与
+请求执行通过同一个解析入口获取这组选择。缺少插件或模型时保留选择，执行时报告不可用。
+额度、预算、查询配置和签到状态继续使用原有供应商额度偏好 owner。
+
+角色卡的固定模型或跟随模型规则属于插件自己的参与者配置。插件显示和执行共用其
+模型绑定解析规则，收到的默认模型是 Core 已解析的对话模型；该规则不新增 Core 模型存储。
 
 注册可声明 `displayNames`（`en`、`zh`、`fr`）、`defaultEndpoint`、`endpointOptions` 和 `authMethods`。端点选项有 `endpoint` 与 `label`。验证后的元数据用于默认地址和端点选择；Core 将所有活动的 ToolPkg 供应商归入「来自插件」（`plugin`），不受注册中 `category` 的影响。无内置品牌图标的插件供应商使用名称缩写图标。
 
@@ -49,7 +61,7 @@ Codex、本地模型和使用浏览器/设备码登录的插件供应商只有�
 
 `checkin` 按厂商的每日签到（签到），返回 `outcome`（`claimed`、`done`、`ineligible`、`inactive`、`captcha`、`failed`、`own_app`）及可选的 `credit`、`streak`、`message`、`until`（毫秒时间戳，到时即使同一天也再问一次）。Core 以北京时间（UTC+8）划分厂商日：`claimed`、`done`、`ineligible`、`captcha`、`own_app` 当天不再询问；`failed` 与 `inactive` 30 分钟后重试，同一天最多 8 次；hook 抛错按 `failed` 记录原因，未知的 `outcome` 也按 `failed` 记录。Core 不解验证码，`captcha` 提示用户在厂商自己的应用里签到。
 
-统计页每张支持签到的供应商卡片显示今日结果，并提供「签到」按钮；顶部的「全部签到」对所有当天未结算的供应商各按一次；每张卡片的「自动签到」开关默认关闭，打开后 Core 在插件注册表就绪 2 分钟后以及之后每 30 分钟检查一次，只对已打开且到期的供应商执行。签到成功后立即重新读取该供应商的额度快照。开关与结果保存在用量偏好里，随 Space 同步。
+统计页每张支持签到的供应商卡片显示今日结果，并提供「签到」按钮。顶部的「全部签到」对所有当天未结算的供应商各按一次。每张卡片的「自动签到」开关默认关闭，打开后 Core 在插件注册表就绪 2 分钟后以及之后每 30 分钟检查一次，只对已打开且到期的供应商执行。签到成功后立即重新读取该供应商的额度快照。仅当前设备的供应商在本机保存用量、预算和签到偏好，设备空间的供应商使用共享偏好。
 
 `listModels` 返回的每个模型除 `id`、`name` 外可以声明厂商列表给出的事实：`contextTokens`、`outputTokens`、`capabilities`（`imageInput`、`toolCall`）、`efforts`（`minimal`…`max`，可含 `none`）、`canDisableThinking`、`creditRate`（套餐积分倍率，`0` 表示套餐内免费；数字可以是 `"x0.03"` 这样的字符串）。这些保存在 profile 的 `listed` 里，在 models.dev 不认识该模型时作为上下文窗口、能力、思考档位的来源（思考来源记为 `Listed`）；同步模型时列表里的免费模型显示「免费」徽标，其余按倍率显示「0.03×」。
 
@@ -74,7 +86,9 @@ Codex、本地模型和使用浏览器/设备码登录的插件供应商只有�
 
 模型列表、连接检测和对话经 ToolPkg 已注册 handler 执行，不按目录中的 HTTP 操作调用内置协议适配器。handler 配置使用 `config.modelId`、`apiEndpoint` 与 Core 注入的 `apiKey`；API Key 方法沿用 profile 的密钥/key pool，`none` 注入空密钥，OAuth/device-code 在请求时取得 access token 并由 Core 按需刷新。
 
-流式 provider 可通过 `OkHttp3` 请求的 `onIntermediateResult` 接收真实响应头与网络 chunk，并按 OpenAI-compatible SSE 自行解析。provider service 将文本、usage、结构化 tool-call delta 转为 Operit 流；取消执行会关闭对应的 HTTP response stream。这个流式入口只接受 Core provider runtime；普通插件 `toolCall` 的中间结果约束仍然有效。
+流式 provider 可通过 `OkHttp3` 请求的 `onIntermediateResult` 接收真实响应头与网络 chunk，并按 OpenAI-compatible SSE 自行解析。取消执行会关闭对应的 HTTP response stream。这个流式入口只接受 Core provider runtime；普通插件 `toolCall` 的中间结果约束仍然有效。
+
+Core 实时转发插件的正文和用量，按请求内的 `index` 分别收集结构化工具调用的参数。插件通过 `toolCall` 上报增量，通过 `toolCallDone` 标记单个调用结束，或通过 `toolCallsDone` 标记已经上报的调用全部结束。插件也可用 `toolCalls` 数组提交完整调用，省略 `index` 的调用使用数组位置作为序号。`sendMessage` 成功返回后，Core 在正文末尾按序号输出完整调用。非空参数必须是 JSON 对象，参数无效时这一批调用返回请求错误。
 
 ## 数据来源与更新
 

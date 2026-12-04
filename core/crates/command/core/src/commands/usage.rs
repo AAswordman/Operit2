@@ -485,6 +485,7 @@ mod tests {
             capabilities: ModelCapabilities::default(),
             context: ModelContextSpec::default(),
             thinking: ModelThinkingSpec::default(),
+            listedName: None,
         }
     }
 

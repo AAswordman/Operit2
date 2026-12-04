@@ -258,7 +258,7 @@ fn lightweight_skill_install_and_update_preserve_settings_and_installed_plugins(
     );
 
     // Explicit updates preserve space ownership as well as visibility.
-    store.moveScope("skill", &skill.name, "space").unwrap();
+    store.moveScope("skill", &skill.name, "space", operit_store::RuntimeStorageHost::defaultRuntimeSqliteHost()).unwrap();
     let shared = repository
         .getAvailableSkillPackages()
         .remove(&skill.name)

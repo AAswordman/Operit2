@@ -191,6 +191,25 @@ impl ProviderRuntimeSupport for TestRuntimeSupport {
         Box::pin(async { Ok(None) })
     }
 
+    fn toolPkgProviderAuthContext(
+        &self,
+        _providerTypeId: &str,
+        _providerId: &str,
+        _endpoint: &str,
+    ) -> std::pin::Pin<
+        Box<
+            dyn std::future::Future<
+                    Output = Result<
+                        Option<crate::runtime_support::ProviderToolPkgAuthContext>,
+                        String,
+                    >,
+            > + Send
+            + '_,
+        >,
+    > {
+        Box::pin(async { Ok(None) })
+    }
+
     /// Reports that no package AI provider is registered in the test runtime.
     fn hasToolPkgAiProvider(&self, _providerId: &str) -> bool {
         false

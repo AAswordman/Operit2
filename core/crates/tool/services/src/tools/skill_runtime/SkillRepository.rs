@@ -500,6 +500,7 @@ fn getGithubDefaultBranch(owner: &str, repoName: &str) -> Option<String> {
     let url = format!("https://api.github.com/repos/{owner}/{repoName}");
     let response = defaultHttpHost()
         .executeHttpRequest(HttpRequestData {
+            tlsProfile: None,
             url,
             method: "GET".to_string(),
             headers: vec![
@@ -534,6 +535,7 @@ fn getGithubDefaultBranch(owner: &str, repoName: &str) -> Option<String> {
 fn downloadArchiveBytes(url: &str) -> Result<Vec<u8>, String> {
     let response = defaultHttpHost()
         .executeHttpRequest(HttpRequestData {
+            tlsProfile: None,
             url: url.to_string(),
             method: "GET".to_string(),
             headers: vec![(

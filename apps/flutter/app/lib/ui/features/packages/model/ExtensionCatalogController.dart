@@ -324,9 +324,12 @@ class ExtensionCatalogController extends ChangeNotifier {
     return _mutate(entryKey(entry), () async {
       switch (entry.kind) {
         case 'toolpkg' || 'script':
-          await clients.application.packageManager().deletePackage(
-            packageName: entry.id,
-          );
+          final packageDeleted = await clients.application
+              .packageManager()
+              .deletePackage(packageName: entry.id);
+          if (!packageDeleted) {
+            throw StateError('移除扩展失败：${entry.id}');
+          }
         case 'skill':
           final deleted = await clients.application
               .skillRepository()

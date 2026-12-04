@@ -1,17 +1,14 @@
 use std::collections::{BTreeMap, HashMap, HashSet};
-use std::path::PathBuf;
 
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
-use crate::data::preferences::ApiPreferences::ApiPreferences;
 use crate::data::preferences::ModelConfigManager::ModelConfigManager;
 use operit_model::FunctionType::FunctionType;
 use operit_model::ModelConfigData::ModelBindingAdjustment;
 use operit_store::PreferencesDataStore::{
     stringPreferencesKey, Flow, Preferences, PreferencesDataStore, PreferencesDataStoreError,
 };
-use operit_store::RuntimeStorePaths::RuntimeStorePaths;
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[allow(non_snake_case)]
@@ -95,6 +92,7 @@ impl FunctionalConfigManager {
         }
     }
 
+    /// Opens the functional preference owner against the supplied model manager.
     pub(crate) fn forModelConfig(modelConfigManager: ModelConfigManager) -> Self {
         Self {
             functionalConfigDataStore: Self::preferenceStore(
@@ -574,9 +572,6 @@ mod tests {
         /// Creates isolated preferences with a local catalog instead of making network requests.
         fn new() -> Self {
             use operit_host_native_storage::NativeRuntimeStorageHost;
-            use operit_store::RuntimeStorageHost::setDefaultRuntimeStorageHost;
-
-
             let root = std::env::temp_dir()
                 .join(format!("operit-default-config-{}", uuid::Uuid::new_v4()));
             let runtime = root.join("runtime");
@@ -591,7 +586,6 @@ mod tests {
             storage.writeBytes(&format!("{catalog}/models.json"), b"{}").unwrap();
             storage.writeBytes(&format!("{catalog}/downloaded.json"), br#"{"updatedAt":1}"#).unwrap();
 
-            setDefaultRuntimeStorageHost(storage.clone());
             let manager = FunctionalConfigManager::withStorage(storage.clone());
             Self {
                 root,
@@ -826,6 +820,27 @@ mod tests {
             .data()
             .unwrap()
             .contains(&FunctionalConfigManager::FUNCTION_MODEL_BINDING()));
+    }
+
+    /// Backup import preserves dormant plugin profiles in the ordinary model preference owner.
+    #[test]
+    fn dormant_plugin_profiles_use_the_existing_model_store() {
+        use operit_model::ModelConfigData::{ApiProviderType, ModelProfile, ProviderProfile};
+        use operit_store::PreferencesDataStore::stringPreferencesKey;
+
+        let fixture = ConfigFixture::new();
+        let mut provider = ProviderProfile::new(
+            "dormant-profile".into(), "Dormant plugin".into(), ApiProviderType::OTHER,
+            "https://example.test".into(),
+        );
+        provider.providerTypeId = "toolpkg:uninstalled-package:chat".into();
+        provider.models = vec![ModelProfile::new("saved-model".into())];
+        let backup = serde_json::to_string(&vec![provider.clone()]).unwrap();
+        fixture.manager.modelConfigManager.importAllProvidersFromBackupContent(&backup).unwrap();
+        let values = fixture.modelStore().data().unwrap();
+        assert_eq!(values.get(&stringPreferencesKey("provider_dormant-profile")),
+            Some(&serde_json::to_value(&provider).unwrap()));
+        assert_eq!(fixture.manager.modelConfigManager.getProviderProfile(&provider.id).unwrap(), provider);
     }
 
     #[test]

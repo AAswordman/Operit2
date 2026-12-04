@@ -136,5 +136,7 @@ operit_editor 的 `operit_editor` 工具实际调用 `Tools.SoftwareSettings.exe
 
 - 直接发布本地插件：页面处理当前成品，在当前 GitHub 账号的 OperitForge 仓库保存 Release 资产并登记市场条目。
 - 引用 GitHub Release 资产：选择自己仓库的 Release 与资产；页面核对所选资产与当前本地成品，并提交登记。
+- ToolPkg 的包内 LOGO（`manifest.logo` 指向的文件）在两条路线下都会作为第二个 Release 资产写入同一个 Release，文件名为 `<插件包资产名去掉扩展名>.logo.<扩展名>`，单个文件不超过 512 KiB；引用路线在 SHA-256 核对通过后才写入。发布请求本身不携带 LOGO 数据。
+- 没有声明 `logo` 的 ToolPkg 可以发布，但页面会在表单里提示，并在提交时弹窗给出 manifest 写法，由用户选择返回添加或继续。脚本包没有 LOGO 机制，不做检查。写法见 [ToolPkg 格式说明](./TOOLPKG_FORMAT_GUIDE.md) 3.2.7 末尾的“包 LOGO”。
 
 发布需要登录、用户确认及真实服务响应，不是创作入口自动完成的动作。交付时分别列出源码目录、成品路径、包 id、安装与启用状态、已执行的测试和结果，以及发布状态。未测试或未发布的环节要明确标注。

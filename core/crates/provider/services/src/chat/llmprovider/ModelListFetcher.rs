@@ -82,6 +82,7 @@ impl ModelListFetcher {
         protocol: DiscoveryProtocol,
     ) -> Result<HttpRequestData, String> {
         Ok(HttpRequestData {
+            tlsProfile: None,
             url: protocol.request_url(provider, operation)?,
             method: operation.method.clone(),
             headers: protocol.request_headers(provider)?,

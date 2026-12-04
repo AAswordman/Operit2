@@ -747,6 +747,7 @@ export interface ToolPkgContainerRuntime {
   readonly hostEventHooks: Array<ToolPkgHostEventHookRuntime>;
   readonly toolLifecycleHooks: Array<ToolPkgFunctionHookRuntime>;
   readonly toolPermissionHooks: Array<ToolPkgFunctionHookRuntime>;
+  readonly networkTlsProfiles: boolean;
   readonly promptInputHooks: Array<ToolPkgFunctionHookRuntime>;
   readonly promptHistoryHooks: Array<ToolPkgFunctionHookRuntime>;
   readonly promptEstimateHistoryHooks: Array<ToolPkgFunctionHookRuntime>;
@@ -809,6 +810,7 @@ export function decodeToolPkgContainerRuntime(value: unknown): ToolPkgContainerR
     hostEventHooks: (input['hostEventHooks'] as unknown[]).map((item) => decodeToolPkgHostEventHookRuntime(item)) as Array<ToolPkgHostEventHookRuntime>,
     toolLifecycleHooks: (input['toolLifecycleHooks'] as unknown[]).map((item) => decodeToolPkgFunctionHookRuntime(item)) as Array<ToolPkgFunctionHookRuntime>,
     toolPermissionHooks: (input['toolPermissionHooks'] as unknown[]).map((item) => decodeToolPkgFunctionHookRuntime(item)) as Array<ToolPkgFunctionHookRuntime>,
+    networkTlsProfiles: input['networkTlsProfiles'] as boolean,
     promptInputHooks: (input['promptInputHooks'] as unknown[]).map((item) => decodeToolPkgFunctionHookRuntime(item)) as Array<ToolPkgFunctionHookRuntime>,
     promptHistoryHooks: (input['promptHistoryHooks'] as unknown[]).map((item) => decodeToolPkgFunctionHookRuntime(item)) as Array<ToolPkgFunctionHookRuntime>,
     promptEstimateHistoryHooks: (input['promptEstimateHistoryHooks'] as unknown[]).map((item) => decodeToolPkgFunctionHookRuntime(item)) as Array<ToolPkgFunctionHookRuntime>,
@@ -872,6 +874,7 @@ export function encodeToolPkgContainerRuntime(value: ToolPkgContainerRuntime): R
     'hostEventHooks': value.hostEventHooks.map(item => encodeToolPkgHostEventHookRuntime(item)),
     'toolLifecycleHooks': value.toolLifecycleHooks.map(item => encodeToolPkgFunctionHookRuntime(item)),
     'toolPermissionHooks': value.toolPermissionHooks.map(item => encodeToolPkgFunctionHookRuntime(item)),
+    'networkTlsProfiles': value.networkTlsProfiles,
     'promptInputHooks': value.promptInputHooks.map(item => encodeToolPkgFunctionHookRuntime(item)),
     'promptHistoryHooks': value.promptHistoryHooks.map(item => encodeToolPkgFunctionHookRuntime(item)),
     'promptEstimateHistoryHooks': value.promptEstimateHistoryHooks.map(item => encodeToolPkgFunctionHookRuntime(item)),

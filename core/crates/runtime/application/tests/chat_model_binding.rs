@@ -67,7 +67,7 @@ impl HostRuntimeTaskSchedulerHost for SelectionScheduler {
 
 /// Exercises durable isolation, global updates, exact provider IDs and switching during execution.
 #[test]
-fn conversation_model_selection_is_isolated_and_removed_models_use_global() {
+fn conversation_model_selection_uses_sql_and_preserves_unavailable_choices() {
     let root = std::env::temp_dir().join(format!("operit-chat-model-{}", uuid::Uuid::new_v4()));
     let host = Arc::new(NativeRuntimeStorageHost::new(
         root.join("runtime"),
@@ -87,8 +87,8 @@ fn conversation_model_selection_is_isolated_and_removed_models_use_global() {
     let mut provider = ProviderProfile::new(
         "provider-a".into(),
         "A".into(),
-        ApiProviderType::LOCAL_MODEL,
-        String::new(),
+        ApiProviderType::OTHER,
+        "https://example.test".into(),
     );
     provider.models = vec![
         ModelProfile::new("shared-model".into()),
@@ -168,33 +168,19 @@ fn conversation_model_selection_is_isolated_and_removed_models_use_global() {
     let history = ChatHistoryManager::getInstanceWithStorage(operit_store::RuntimeStorageHost::defaultRuntimeStorageHost(), operit_store::RuntimeStorageHost::defaultRuntimeSqliteHost(), operit_store::RuntimeStorePaths::RuntimeStorePaths::default()).unwrap();
     let target = PluginExtensionTarget::Chat { chatId: "chat-a".into() };
     models.deleteModel("provider-b", "shared-model").unwrap();
-    assert_eq!(core.chatModelBinding("chat-a".into()).unwrap(), next);
+    assert_eq!(core.chatModelBinding("chat-a".into()).unwrap(), fixed);
+    assert!(models.getResolvedModelConfig(&fixed.providerId, &fixed.modelId).is_err());
     lease.release().unwrap();
-    assert!(history
-        .readPluginExtension("host.chat.model.selection", &target)
-        .unwrap()
-        .is_none());
-    models
-        .importAllProvidersFromBackupContent(&serde_json::to_string(&vec![other.clone()]).unwrap())
-        .unwrap();
-    assert_eq!(core.chatModelBinding("chat-a".into()).unwrap(), next);
+    assert!(history.readPluginExtension("host.chat.model.selection", &target).unwrap().is_some());
+    models.importAllProvidersFromBackupContent(&serde_json::to_string(&vec![other.clone()]).unwrap()).unwrap();
+    assert_eq!(core.chatModelBinding("chat-a".into()).unwrap(), fixed);
     let replacement = FunctionModelBinding::new("provider-b".into(), "global-next".into());
-    core.setChatModelBinding("chat-a".into(), Some(replacement))
-        .unwrap();
-    assert_eq!(
-        core.chatModelBinding("chat-a".into()).unwrap().modelId,
-        "global-next"
-    );
+    core.setChatModelBinding("chat-a".into(), Some(replacement.clone())).unwrap();
     models.deleteProvider("provider-b").unwrap();
-    assert_eq!(core.chatModelBinding("chat-a".into()).unwrap(), next);
-    assert!(history
-        .readPluginExtension("host.chat.model.selection", &target)
-        .unwrap()
-        .is_none());
-    models
-        .importAllProvidersFromBackupContent(&serde_json::to_string(&vec![other]).unwrap())
-        .unwrap();
-    assert_eq!(core.chatModelBinding("chat-a".into()).unwrap(), next);
+    assert_eq!(core.chatModelBinding("chat-a".into()).unwrap(), replacement);
+    assert!(history.readPluginExtension("host.chat.model.selection", &target).unwrap().is_some());
+    models.importAllProvidersFromBackupContent(&serde_json::to_string(&vec![other]).unwrap()).unwrap();
+    assert_eq!(core.chatModelBinding("chat-a".into()).unwrap(), replacement);
 
     core.setChatModelBinding("chat-a".into(), Some(global.clone()))
         .unwrap();
@@ -245,7 +231,7 @@ fn conversation_model_selection_is_isolated_and_removed_models_use_global() {
 
     core.setChatModelBinding("chat-a".into(), Some(fixed.clone()))
         .unwrap();
-    assert_eq!(operation_count(), before + 1);
+    let after_clear = operation_count();
     assert!(history
         .readPluginExtension("host.chat.model.selection", &target)
         .unwrap()
@@ -256,7 +242,7 @@ fn conversation_model_selection_is_isolated_and_removed_models_use_global() {
     );
     core.setChatModelBinding("chat-a".into(), Some(fixed.clone()))
         .unwrap();
-    assert_eq!(operation_count(), before + 1);
+    assert_eq!(operation_count(), after_clear);
 
     functional
         .setModelForFunction(
@@ -265,9 +251,39 @@ fn conversation_model_selection_is_isolated_and_removed_models_use_global() {
             next.modelId.clone(),
         )
         .unwrap();
-    assert_eq!(operation_count(), before + 1);
+    assert_eq!(operation_count(), after_clear);
     assert_eq!(core.chatModelBinding("chat-a".into()).unwrap(), next);
     assert_eq!(reopened.chatModelBinding("chat-a".into()).unwrap(), next);
     assert_eq!(core.chatModelBinding("chat-b".into()).unwrap(), next);
     assert_eq!(core.chatModelBinding("chat-c".into()).unwrap(), fixed);
+
+    // Plugin installation scope must not create a second model-selection store.
+    let storage = operit_store::RuntimeStorageHost::defaultRuntimeStorageHost();
+    let packages = operit_store::ExtensionStore::ExtensionStore::new(storage.clone());
+    packages.registerDevice("package", "fixture-provider", "", serde_json::json!({
+        "builtin": false, "members": ["fixture-provider"], "enabledNames": [],
+        "disabledNames": [], "subpackageStates": {}, "order": 0,
+        "installationId": "11111111111111111111111111111111",
+    })).unwrap();
+    let mut plugin = ProviderProfile::new(
+        "plugin-provider".into(), "Plugin".into(), ApiProviderType::OTHER, "https://example.test".into(),
+    );
+    plugin.providerTypeId = "toolpkg:fixture-provider:chat".into();
+    plugin.models = vec![ModelProfile::new("plugin-model".into())];
+    models.importAllProvidersFromBackupContent(&serde_json::to_string(&vec![plugin]).unwrap()).unwrap();
+    let plugin_binding = FunctionModelBinding::new("plugin-provider".into(), "plugin-model".into());
+    core.setChatModelBinding("chat-a".into(), Some(plugin_binding.clone())).unwrap();
+    assert_eq!(history.readPluginExtension("host.chat.model.selection", &target).unwrap(),
+        Some(serde_json::json!({"providerId": "plugin-provider", "modelId": "plugin-model"})));
+    functional.setModelForFunction(FunctionType::CHAT, "plugin-provider".into(), "plugin-model".into()).unwrap();
+    let persisted = operit_store::PreferencesDataStore::PreferencesDataStore::newWithStorage(
+        storage.clone(), operit_util::RuntimeStorageLayout::FUNCTIONAL_CONFIGS_PREFERENCES_PATH,
+    ).data().unwrap();
+    assert_eq!(persisted.get(&operit_store::PreferencesDataStore::stringPreferencesKey("function_model_binding"))
+        .unwrap()["CHAT"]["providerId"], "plugin-provider");
+    assert_eq!(reopened.chatModelBinding("chat-b".into()).unwrap(), plugin_binding);
+    for path in ["runtime/state/chat_model_selection.preferences.json",
+        "runtime/state/function_model_bindings.preferences.json", "runtime/state/provider_quota.preferences.json"] {
+        assert!(!storage.exists(path).unwrap(), "unexpected duplicate store: {path}");
+    }
 }

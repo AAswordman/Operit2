@@ -1444,7 +1444,6 @@ impl ChatHistoryDelegate {
                     if current.workspaceId == draft.workspaceId
                         && crate::services::ChatModelBindingService::ChatModelBindingService::read(
                             &self.chatHistoryManager,
-                            &self.modelConfigManager(),
                             &currentId,
                         )?.is_none()
                         && !self

@@ -266,6 +266,7 @@ impl A2ARepository {
             request_headers.push(("Content-Type".into(), "application/json".into()));
         }
         let request = HttpRequestData {
+            tlsProfile: None,
             url: url.into(),
             method: method.into(),
             headers: request_headers,

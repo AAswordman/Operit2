@@ -3,6 +3,8 @@ pub mod server;
 mod web_visit;
 #[cfg(feature = "web-visit")]
 pub use web_visit::NativeHttpWebVisitHost;
+#[cfg(feature = "tls-profiles")]
+mod profiled;
 mod connector;
 use futures_util::{SinkExt, StreamExt};
 use operit_host_native_scheduler::NativeHostRuntimeTaskSchedulerHost;
@@ -428,7 +430,13 @@ async fn executeHttpByteStream(
         });
     } else if !response.status().is_success() {
         let status = response.status();
-        let body = response.text().await.map_err(httpError)?;
+        let body = tokio::select! {
+            changed = cancelReceiver.changed() => {
+                changed.map_err(|error| HostError::new(error.to_string()))?;
+                return Ok(());
+            }
+            body = response.text() => body.map_err(httpError)?,
+        };
         return Err(HostError::new(format!("HTTP {status}: {body}")));
     }
     onOpened();
@@ -497,35 +505,7 @@ async fn downloadToFileAsync(
     if targetPath.trim().is_empty() {
         return Err(HostError::new("HTTP download target path is empty"));
     }
-    let client = buildHttpStreamClient(
-        request.connectTimeoutSeconds,
-        request.readTimeoutSeconds,
-        request.followRedirects,
-        request.ignoreSsl,
-        &request.proxyHost,
-        request.proxyPort,
-    )?;
-    let method = Method::from_bytes(request.method.as_bytes())
-        .map_err(|error| HostError::new(error.to_string()))?;
-    let mut httpRequest = client.request(method, request.url);
-    httpRequest = httpRequest.headers(headersToReqwest(&request.headers)?);
-    if !request.fileParts.is_empty() || !request.formFields.is_empty() {
-        let mut form = reqwest::multipart::Form::new();
-        for (name, value) in request.formFields {
-            form = form.text(name, value);
-        }
-        for file in request.fileParts {
-            let part = reqwest::multipart::Part::bytes(file.content)
-                .file_name(file.fileName)
-                .mime_str(&file.contentType)
-                .map_err(httpError)?;
-            form = form.part(file.fieldName, part);
-        }
-        httpRequest = httpRequest.multipart(form);
-    } else if !request.body.is_empty() {
-        httpRequest = httpRequest.body(request.body);
-    }
-    let mut response = sendOnNetworkTask(httpRequest).await?;
+    let mut response = sendHttpRequestAsync(request, Arc::new(Mutex::new(BTreeMap::new()))).await?;
     if !response.status().is_success() {
         let status = response.status();
         let body = response.text().await.map_err(httpError)?;
@@ -627,6 +607,17 @@ async fn sendHttpRequestAsync(
             client
         }
     };
+    if request.tlsProfile.is_some() {
+        return sendProfiledRequest(request, &client).await;
+    }
+    sendOnNetworkTask(buildHttpRequest(&client, request)?).await
+}
+
+/// Encodes headers and bodies identically for the default and profiled transports.
+fn buildHttpRequest(
+    client: &AsyncClient,
+    request: HttpRequestData,
+) -> HostResult<reqwest::RequestBuilder> {
     let method = Method::from_bytes(request.method.as_bytes())
         .map_err(|error| HostError::new(error.to_string()))?;
     let mut httpRequest = client.request(method, request.url);
@@ -647,7 +638,27 @@ async fn sendHttpRequestAsync(
     } else if !request.body.is_empty() {
         httpRequest = httpRequest.body(request.body);
     }
-    sendOnNetworkTask(httpRequest).await
+    Ok(httpRequest)
+}
+
+/// Sends an explicitly profiled request through the Host's BoringSSL transport.
+#[cfg(feature = "tls-profiles")]
+async fn sendProfiledRequest(
+    request: HttpRequestData,
+    client: &AsyncClient,
+) -> HostResult<reqwest::Response> {
+    profiled::send(request, client).await
+}
+
+/// Rejects unsupported TLS profiles before sending any request.
+#[cfg(not(feature = "tls-profiles"))]
+async fn sendProfiledRequest(
+    _request: HttpRequestData,
+    _client: &AsyncClient,
+) -> HostResult<reqwest::Response> {
+    Err(HostError::new(
+        "This host does not present TLS profiles (built without the tls-profiles feature)",
+    ))
 }
 
 /// Isolates request construction and HTTP handshaking from the caller's poll frame.
@@ -1272,6 +1283,7 @@ mod tests {
         for _ in 0..2 {
             let response = host
                 .executeHttpRequest(HttpRequestData {
+                    tlsProfile: None,
                     url: format!("http://{address}/reuse"),
                     method: "GET".to_string(),
                     headers: Vec::new(),
@@ -1318,6 +1330,7 @@ mod tests {
         let response = NativeHttpHost::new()
             .downloadToFile(
                 HttpRequestData {
+                    tlsProfile: None,
                     url: format!("http://{address}/file"),
                     method: "GET".to_string(),
                     headers: Vec::new(),
@@ -1735,6 +1748,8 @@ mod tests {
 }
 
 #[cfg(test)]
+#[cfg(feature = "tls-profiles")]
+mod profiled_tests;
 mod response_stream_tests;
 
 mod stream;

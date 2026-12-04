@@ -1323,20 +1323,10 @@ impl ChatServiceCore {
     #[operit_route_macros::operit_core_route(binding = chatId)]
     pub fn chatModelBinding(&self, chatId: String) -> Result<FunctionModelBinding, String> {
         self.chatHistoryDelegate.requireChatExists(&chatId)?;
-        let models = self.modelConfigManager();
-        if let Some(binding) = ChatModelBindingService::read(
-            &self.chatHistoryDelegate.chatHistoryManager,
-            &models,
-            &chatId,
-        )? {
-            return Ok(binding);
-        }
-        self.functionalConfigManager()
-            .getModelBindingForFunction(FunctionType::CHAT)
-            .map_err(|error| error.to_string())
+        ChatModelBindingService::resolve(&self.chatHistoryDelegate.chatHistoryManager, &chatId)
     }
 
-    /// Persists a model for this exact conversation; selecting the global pair resumes global updates.
+    /// Saves the conversation's SQL selection; selecting the global pair resumes inheritance.
     #[operit_route_macros::operit_core_route(binding = chatId)]
     pub fn setChatModelBinding(
         &self,

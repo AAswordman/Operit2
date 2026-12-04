@@ -250,6 +250,7 @@ impl LocalModelHubClient {
         let response = self
             .httpHost
             .executeHttpRequest(HttpRequestData {
+                tlsProfile: None,
                 url: url.to_string(),
                 method: method.to_string(),
                 headers,

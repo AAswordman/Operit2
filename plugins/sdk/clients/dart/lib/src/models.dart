@@ -894,6 +894,7 @@ class ToolPkgContainerRuntime {
     required this.hostEventHooks,
     required this.toolLifecycleHooks,
     required this.toolPermissionHooks,
+    required this.networkTlsProfiles,
     required this.promptInputHooks,
     required this.promptHistoryHooks,
     required this.promptEstimateHistoryHooks,
@@ -955,6 +956,7 @@ class ToolPkgContainerRuntime {
     hostEventHooks: (value['hostEventHooks'] as List<Object?>).map((item) => ToolPkgHostEventHookRuntime.fromMessagePackValue(item as Map<String, Object?>)).toList(growable: false),
     toolLifecycleHooks: (value['toolLifecycleHooks'] as List<Object?>).map((item) => ToolPkgFunctionHookRuntime.fromMessagePackValue(item as Map<String, Object?>)).toList(growable: false),
     toolPermissionHooks: (value['toolPermissionHooks'] as List<Object?>).map((item) => ToolPkgFunctionHookRuntime.fromMessagePackValue(item as Map<String, Object?>)).toList(growable: false),
+    networkTlsProfiles: value['networkTlsProfiles'] as bool,
     promptInputHooks: (value['promptInputHooks'] as List<Object?>).map((item) => ToolPkgFunctionHookRuntime.fromMessagePackValue(item as Map<String, Object?>)).toList(growable: false),
     promptHistoryHooks: (value['promptHistoryHooks'] as List<Object?>).map((item) => ToolPkgFunctionHookRuntime.fromMessagePackValue(item as Map<String, Object?>)).toList(growable: false),
     promptEstimateHistoryHooks: (value['promptEstimateHistoryHooks'] as List<Object?>).map((item) => ToolPkgFunctionHookRuntime.fromMessagePackValue(item as Map<String, Object?>)).toList(growable: false),
@@ -1016,6 +1018,7 @@ class ToolPkgContainerRuntime {
     'hostEventHooks': hostEventHooks.map((item) => item.toMessagePackValue()).toList(growable: false),
     'toolLifecycleHooks': toolLifecycleHooks.map((item) => item.toMessagePackValue()).toList(growable: false),
     'toolPermissionHooks': toolPermissionHooks.map((item) => item.toMessagePackValue()).toList(growable: false),
+    'networkTlsProfiles': networkTlsProfiles,
     'promptInputHooks': promptInputHooks.map((item) => item.toMessagePackValue()).toList(growable: false),
     'promptHistoryHooks': promptHistoryHooks.map((item) => item.toMessagePackValue()).toList(growable: false),
     'promptEstimateHistoryHooks': promptEstimateHistoryHooks.map((item) => item.toMessagePackValue()).toList(growable: false),
@@ -1075,6 +1078,7 @@ class ToolPkgContainerRuntime {
   final List<ToolPkgHostEventHookRuntime> hostEventHooks;
   final List<ToolPkgFunctionHookRuntime> toolLifecycleHooks;
   final List<ToolPkgFunctionHookRuntime> toolPermissionHooks;
+  final bool networkTlsProfiles;
   final List<ToolPkgFunctionHookRuntime> promptInputHooks;
   final List<ToolPkgFunctionHookRuntime> promptHistoryHooks;
   final List<ToolPkgFunctionHookRuntime> promptEstimateHistoryHooks;

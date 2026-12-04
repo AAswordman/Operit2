@@ -1242,7 +1242,12 @@ fn installTestHostSecrets() {
         }
     }
     static INSTALL: std::sync::Once = std::sync::Once::new();
-    INSTALL.call_once(|| operit_store::setDefaultHostSecretStore(Arc::new(TestSecrets)));
+    INSTALL.call_once(|| {
+        operit_store::setDefaultHostSecretStore(Arc::new(TestSecrets));
+        operit_host_api::HostManager::setDefaultHostRuntimeTaskSchedulerHost(Arc::new(
+            operit_host_native_scheduler::NativeHostRuntimeTaskSchedulerHost::new(),
+        ));
+    });
 }
 
 #[cfg(test)]

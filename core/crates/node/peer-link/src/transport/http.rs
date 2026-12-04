@@ -25,6 +25,7 @@ use tokio::sync::{mpsc, oneshot, Mutex};
 const CONNECTION_HEADER: &str = "x-operit-link-connection";
 fn request(url: String, method: &str, id: &str, body: Vec<u8>) -> HttpRequestData {
     HttpRequestData {
+        tlsProfile: None,
         url,
         method: method.into(),
         headers: vec![

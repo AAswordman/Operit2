@@ -10,7 +10,7 @@ use operit_providers::runtime_support::{
     ChatConfigurationDisplayResult, ChatConfigurationPurpose, ChatConfigurationRequest, ChatConfigurationResult,
     ChatDisplayIdentity, ChatDisplayParticipant, ChatParticipantProfile, ChatToolAccess, ProviderFunctionModelBinding,
     ProviderMessageTiming, ProviderPackageInfo, ProviderRuntimeContext, ProviderRuntimeSupport,
-    ProviderRuntimeSupportFuture, ProviderToolPkgAiProviderRegistration,
+    ProviderRuntimeSupportFuture, ProviderToolPkgAiProviderRegistration, ProviderToolPkgAuthContext,
 };
 use operit_tools::tools::AIToolHandler::AIToolHandler;
 use operit_tools::tools::packTool::RuntimePackageManager::RuntimePackageManager;
@@ -18,7 +18,7 @@ use operit_tools::tools::skill_runtime::SkillRepository::SkillRepository;
 
 use crate::data::preferences::ApiPreferences::ApiPreferences;
 use crate::data::preferences::FunctionalConfigManager::FunctionalConfigManager;
-use crate::data::preferences::ModelConfigManager::ModelConfigManager;
+use crate::data::preferences::ModelConfigManager::{ModelConfigError, ModelConfigManager};
 use crate::data::preferences::TtsConfigManager::TtsConfigManager;
 use crate::plugins::toolpkg::ToolPkgAiProviderRegistry::ToolPkgAiProviderRegistry;
 use crate::services::ChatModelBindingService::ChatModelBindingService;
@@ -305,26 +305,46 @@ impl ChatConfigurationApi {
         })
     }
 
-    /// Presents the ordinary model conversation when the ready catalog has no configuration plugin.
+    /// Presents the saved model binding independently of execution readiness.
     fn modelDisplay(&self, request: &ChatConfigurationRequest) -> Result<ChatConfigurationDisplayResult, String> {
-        let profile = self.modelProfile(request)?;
-        let result = ChatConfigurationDisplayResult {
-            contextKey: Some("model:chat".into()),
-            identity: Some(ChatDisplayIdentity {
-                title: profile.name.clone(),
-                avatarUri: profile.avatarUri.clone(),
-            }),
-            participants: vec![ChatDisplayParticipant {
-                id: profile.id,
-                name: profile.name,
-                avatarUri: profile.avatarUri,
-            }],
-            initialMessages: vec![],
-            extensionOwner: MODEL_CONFIGURATION_OWNER.into(),
-        };
-        result.validate()?;
-        Ok(result)
+        let binding = &request.defaultModelBinding;
+        let storage = self.toolHandler.getContext().runtimeStorageHost.clone()
+            .ok_or("Chat display requires runtime storage")?;
+        nativeModelDisplay(
+            &binding.modelId,
+            ModelConfigManager::withStorage(storage).getProviderProfile(&binding.providerId),
+        )
     }
+}
+
+/// Builds a bound display only when the saved provider contains the exact configured model.
+fn nativeModelDisplay(
+    modelId: &str,
+    provider: Result<ProviderProfile, ModelConfigError>,
+) -> Result<ChatConfigurationDisplayResult, String> {
+    let participant = match provider {
+        Ok(provider) if provider.models.iter().any(|model| model.id == modelId) => {
+            Some(ChatDisplayParticipant {
+                id: "model:chat".into(),
+                name: modelId.into(),
+                avatarUri: Some(format!("provider-logo:{}", provider.providerTypeId)),
+            })
+        }
+        Ok(_) | Err(ModelConfigError::ProviderNotFound(_)) => None,
+        Err(error) => return Err(error.to_string()),
+    };
+    let result = ChatConfigurationDisplayResult {
+        contextKey: participant.as_ref().map(|participant| participant.id.clone()),
+        identity: participant.as_ref().map(|participant| ChatDisplayIdentity {
+            title: participant.name.clone(),
+            avatarUri: participant.avatarUri.clone(),
+        }),
+        participants: participant.into_iter().collect(),
+        initialMessages: vec![],
+        extensionOwner: MODEL_CONFIGURATION_OWNER.into(),
+    };
+    result.validate()?;
+    Ok(result)
 }
 
 /// Builds the standalone native descriptor without any plugin identity, policy, prompt or resource data.
@@ -689,14 +709,11 @@ impl ProviderRuntimeSupport for RuntimeProviderSupport {
                     operit_store::RuntimeStorePaths::RuntimeStorePaths::default(),
                 )
                 .map_err(|error| error.to_string())?;
-                if let Some(binding) = ChatModelBindingService::read(
-                    &history, &ModelConfigManager::withStorage(self.chatStorageHost()), chatId,
-                )? {
-                    return Ok(ProviderFunctionModelBinding {
-                        providerId: binding.providerId,
-                        modelId: binding.modelId,
-                    });
-                }
+                let binding = ChatModelBindingService::resolve(&history, chatId)?;
+                return Ok(ProviderFunctionModelBinding {
+                    providerId: binding.providerId,
+                    modelId: binding.modelId,
+                });
             }
         }
         self.modelBindingForFunction(functionType)
@@ -790,6 +807,29 @@ impl ProviderRuntimeSupport for RuntimeProviderSupport {
         })
     }
 
+    /// Resolves a ToolPkg provider's auth method and account facts through the same auth service.
+    fn toolPkgProviderAuthContext(
+        &self,
+        providerTypeId: &str,
+        providerId: &str,
+        endpoint: &str,
+    ) -> std::pin::Pin<
+        Box<dyn std::future::Future<Output = Result<Option<ProviderToolPkgAuthContext>, String>> + Send + '_>,
+    > {
+        let auth = self.tool_pkg_provider_auth.clone();
+        let providerTypeId = providerTypeId.to_string();
+        let providerId = providerId.to_string();
+        let endpoint = endpoint.to_string();
+        Box::pin(async move {
+            let facts = auth.providerAuthFacts(&providerTypeId, &providerId, &endpoint).await?;
+            Ok(Some(ProviderToolPkgAuthContext {
+                authMethodId: facts.authMethodId,
+                accountLabel: facts.accountLabel,
+                pluginData: facts.pluginData,
+            }))
+        })
+    }
+
     fn hasToolPkgAiProvider(&self, providerId: &str) -> bool {
         let packageManager = self.tool_handler.getOrCreatePackageManager();
         packageManager.lock().ok().is_some_and(|manager| {
@@ -872,13 +912,92 @@ impl ProviderRuntimeSupport for RuntimeProviderSupport {
 #[cfg(test)]
 mod chat_configuration_contract_tests {
     use super::{
-        decodeConfigurationResult, decodeDisplayConfigurationResult, requireChatId,
-        selectChatConfigurationOwner, validateNativeModelExecutionData, MODEL_CONFIGURATION_OWNER,
+        decodeConfigurationResult, decodeDisplayConfigurationResult, nativeModelDisplay,
+        nativeModelExecution, reportConfigurationFallback, requireChatId, selectChatConfigurationOwner,
+        validateNativeModelExecutionData, ModelConfigError, MODEL_CONFIGURATION_OWNER,
     };
-
-    use super::{nativeModelExecution, reportConfigurationFallback};
-    use operit_providers::runtime_support::ChatParticipantProfile;
+    use operit_model::ModelConfigData::{ApiProviderType, ModelProfile, ProviderProfile};
+    use operit_providers::runtime_support::{
+        ChatConfigurationDisplayResult, ChatDisplayIdentity, ChatDisplayParticipant,
+        ChatParticipantProfile,
+    };
+    use operit_store::PreferencesDataStore::PreferencesDataStoreError;
     use std::sync::{Arc, Mutex};
+
+    fn savedDisplayProvider() -> ProviderProfile {
+        let mut provider = ProviderProfile::new(
+            "saved-provider".into(),
+            "Saved provider".into(),
+            ApiProviderType::OTHER,
+            String::new(),
+        );
+        provider.providerTypeId = "toolpkg:example.unavailable:chat".into();
+        provider.models = vec![
+            ModelProfile::new("other-model".into()),
+            ModelProfile::new("saved-model".into()),
+        ];
+        provider
+    }
+
+    #[test]
+    fn native_display_uses_the_exact_saved_model_and_provider_type() {
+        let display = nativeModelDisplay("saved-model", Ok(savedDisplayProvider())).unwrap();
+        let avatar_uri = Some("provider-logo:toolpkg:example.unavailable:chat".into());
+        assert_eq!(
+            display,
+            ChatConfigurationDisplayResult {
+                contextKey: Some("model:chat".into()),
+                identity: Some(ChatDisplayIdentity {
+                    title: "saved-model".into(),
+                    avatarUri: avatar_uri.clone(),
+                }),
+                participants: vec![ChatDisplayParticipant {
+                    id: "model:chat".into(),
+                    name: "saved-model".into(),
+                    avatarUri: avatar_uri,
+                }],
+                initialMessages: vec![],
+                extensionOwner: MODEL_CONFIGURATION_OWNER.into(),
+            }
+        );
+    }
+
+    #[test]
+    fn native_display_is_unbound_when_the_provider_or_model_is_missing() {
+        let missing_provider = ModelConfigError::ProviderNotFound("saved-provider".into());
+        for display in [
+            nativeModelDisplay("saved-model", Err(missing_provider)),
+            nativeModelDisplay("missing-model", Ok(savedDisplayProvider())),
+        ] {
+            assert_eq!(
+                display.unwrap(),
+                ChatConfigurationDisplayResult {
+                    contextKey: None,
+                    identity: None,
+                    participants: vec![],
+                    initialMessages: vec![],
+                    extensionOwner: MODEL_CONFIGURATION_OWNER.into(),
+                }
+            );
+        }
+    }
+
+    #[test]
+    fn native_display_propagates_provider_read_and_json_errors() {
+        let errors = [
+            ModelConfigError::Store(PreferencesDataStoreError::Message(
+                "cannot read model configuration".into(),
+            )),
+            ModelConfigError::Json(serde_json::from_str::<ProviderProfile>("{}").unwrap_err()),
+        ];
+        for error in errors {
+            let expected = error.to_string();
+            assert_eq!(
+                nativeModelDisplay("saved-model", Err(error)).unwrap_err(),
+                expected
+            );
+        }
+    }
 
     fn defaultProfile() -> ChatParticipantProfile {
         serde_json::from_value(serde_json::json!({

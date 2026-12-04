@@ -307,6 +307,7 @@ impl ModelConfigManager {
                     context: resolved.context,
                     pricing: resolved.pricing,
                     thinking: resolved.thinking.spec,
+                    listedName: model.listed.as_ref().and_then(|listed| listed.name.clone()),
                 });
             }
         }
@@ -3746,12 +3747,14 @@ mod tests {
                 context: Some(ModelContextSpec {
                     maxContextTokens: 128_000,
                 }),
+                name: Some("GPT Kept".to_string()),
                 ..ModelListedSpec::default()
             };
             let newListed = ModelListedSpec {
                 context: Some(ModelContextSpec {
                     maxContextTokens: 256_000,
                 }),
+                name: Some("GPT New".to_string()),
                 ..ModelListedSpec::default()
             };
             let customListed = ModelListedSpec {
@@ -3796,6 +3799,15 @@ mod tests {
 
             assert!(!updated.models[3].custom);
             assert_eq!(updated.models[3].listed, Some(newListed));
+
+            let summaries = manager.getAllModelSummaries().expect("model summaries");
+            let named: Vec<_> = summaries.iter()
+                .filter(|summary| summary.providerId == providerId)
+                .map(|summary| (summary.modelId.as_str(), summary.listedName.as_deref()))
+                .collect();
+            assert!(named.contains(&("gpt-kept", Some("GPT Kept"))), "{named:?}");
+            assert!(named.contains(&("gpt-new", Some("GPT New"))), "{named:?}");
+            assert!(named.contains(&("user-custom-1", None)), "{named:?}");
 
             let storedEntries: Vec<String> = manager
                 .connectionTestDataStore

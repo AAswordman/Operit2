@@ -1379,6 +1379,27 @@ pub struct HttpFilePart {
     pub content: Vec<u8>,
 }
 
+/// The TLS client a request asks the Host to present in place of its own: the parts of
+/// a TLS ClientHello a TLS library lets its caller choose, as the client being imitated
+/// sends them. A Host that cannot present profiles refuses the request.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct HttpTlsProfile {
+    /// TLS cipher suites by IANA id, in the order they are offered.
+    pub cipherSuites: Vec<u16>,
+    /// Key exchange groups by IANA id, in the order they are offered.
+    pub groups: Vec<u16>,
+    /// Signature algorithms offered for the peer's certificate, in order.
+    pub signatureAlgorithms: Vec<u16>,
+    /// ALPN protocol ids, in order; HTTP/1.1 only (`b"http/1.1"`).
+    pub alpn: Vec<Vec<u8>>,
+    /// Ask for a stapled OCSP response (the `status_request` extension).
+    pub ocspStapling: bool,
+    /// Ask for signed certificate timestamps (the `sct` extension).
+    pub signedCertificateTimestamps: bool,
+    /// Send GREASE values the way BoringSSL's `SSL_CTX_set_grease_enabled` does.
+    pub grease: bool,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct HttpRequestData {
     pub url: String,
@@ -1393,6 +1414,9 @@ pub struct HttpRequestData {
     pub ignoreSsl: bool,
     pub proxyHost: String,
     pub proxyPort: u16,
+    /// The TLS client to present instead of the Host's own, for a package that declares
+    /// the capability; `None` keeps the Host's own TLS stack.
+    pub tlsProfile: Option<HttpTlsProfile>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]

@@ -711,6 +711,9 @@ pub struct ToolPkgContainerRuntime {
     pub toolLifecycleHooks: Vec<ToolPkgFunctionHookRuntime>,
     #[serde(default)]
     pub toolPermissionHooks: Vec<ToolPkgFunctionHookRuntime>,
+    /// The manifest's `network.tls_profiles`: whether this package's HTTP calls may name a TLS profile.
+    #[serde(rename = "networkTlsProfiles", default)]
+    pub networkTlsProfiles: bool,
     #[serde(rename = "promptInputHooks")]
     pub promptInputHooks: Vec<ToolPkgFunctionHookRuntime>,
     #[serde(rename = "promptHistoryHooks")]
@@ -803,8 +806,20 @@ pub struct ToolPkgManifest {
     pub wasmModules: Vec<ToolPkgManifestWasmModule>,
     #[serde(rename = "workspace_templates", default)]
     pub workspaceTemplates: Vec<ToolPkgManifestWorkspaceTemplate>,
+    /// Network capabilities beyond plain HTTP that the package asks for.
+    #[serde(default)]
+    pub network: Option<ToolPkgManifestNetwork>,
     #[serde(flatten)]
     pub extensionFields: BTreeMap<String, Value>,
+}
+
+/// The network capabilities a package declares in its manifest.
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+pub struct ToolPkgManifestNetwork {
+    /// Lets the package's `http_request` calls name a TLS profile (`tls_profile`): the
+    /// ClientHello of another program's TLS client, which the Host then presents.
+    #[serde(rename = "tls_profiles", default)]
+    pub tlsProfiles: bool,
 }
 
 /// Describes one unsatisfied prerequisite declared by a ToolPkg manifest.
@@ -1831,6 +1846,7 @@ impl ToolPkgArchiveParser {
             hostEventHooks,
             toolLifecycleHooks,
             toolPermissionHooks,
+            networkTlsProfiles: manifest.network.as_ref().is_some_and(|network| network.tlsProfiles),
             promptInputHooks,
             promptHistoryHooks,
             promptEstimateHistoryHooks,
