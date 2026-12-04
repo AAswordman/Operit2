@@ -509,8 +509,22 @@ impl JsEngineWorker {
                 Some(_) => return Err(JsExecutionError::invalid_request("Module snapshot requires Compose execution")),
                 None => None,
             };
-            let deadlineMillis = timeout.map(scriptRequestDeadline).transpose()?;
-            let interrupt = match timeout {
+            // Only finite requests schedule a wall-clock completion deadline.
+            // F1': every script request gets a wall-clock completion bound. An unlimited request
+            // (lifecycle/intercept hooks without explicit timeout) previously had NO deadline: a
+            // wedged completion path left the caller's cooperative worker polling forever and
+            // starved the tool timeout gate on the same LocalSet (G2-VERDICT). The default bound
+            // is generous so legitimate long package work keeps running.
+            let effectiveTimeout = timeout.or_else(|| {
+                let defaultMs = std::env::var("OPERIT_JS_SCRIPT_DEFAULT_TIMEOUT_MS")
+                    .ok()
+                    .and_then(|raw| raw.trim().parse::<u64>().ok())
+                    .filter(|value| *value >= 10_000)
+                    .unwrap_or(300_000);
+                Some(Duration::from_millis(defaultMs))
+            });
+            let deadlineMillis = effectiveTimeout.map(scriptRequestDeadline).transpose()?;
+            let interrupt = match effectiveTimeout {
                 Some(duration) => HostJavaScriptExecutionInterrupt::new(
                     u64::try_from(duration.as_millis()).map_err(|_| JsExecutionError::invalid_request("Before hook timeout exceeds the host range"))?,
                 ).map_err(javaScriptExecutionErrorFromHost)?,
@@ -538,7 +552,7 @@ impl JsEngineWorker {
                 params,
                 envOverrides,
                 onIntermediateResult: on_intermediate_result,
-                timeout,
+                timeout: effectiveTimeout,
                 interrupt: interrupt.clone(),
                 executionListener,
                 textResources,
@@ -548,12 +562,13 @@ impl JsEngineWorker {
                 deadlineMillis,
                 ipcTiming: ipcTiming.clone(),
             };
-            // Only finite requests schedule a wall-clock completion deadline.
+            // Every request now carries a wall-clock completion bound (F1' default included).
             if let Some(deadlineMillis) = deadlineMillis {
                 let weakCompletion = Arc::downgrade(&completion);
                 let deadlineWorker = worker.clone();
                 let deadlineCallId = request.callId.clone();
                 let deadlineInterrupt = interrupt.clone();
+                let deadlineTimeout = effectiveTimeout;
                 defaultHostRuntimeTaskSchedulerHost()
                     .scheduleDelayedHostRuntimeTask(
                         "operit-js-deadline",
@@ -568,7 +583,7 @@ impl JsEngineWorker {
                                     deadlineWorker.cancelScriptRequest(deadlineCallId, &cancelled, &deadlineInterrupt);
                                     let _ = sender.send(Err(JsExecutionError::timeout(format!(
                                         "Script execution timed out after {} milliseconds",
-                                        timeout.expect("Timed before hook must own a duration").as_millis(),
+                                        deadlineTimeout.expect("Bounded script request must own a duration").as_millis(),
                                     ))));
                                 }
                             }
@@ -1788,8 +1803,33 @@ impl JsEngineState {
                     .expect("terminal JavaScript session must remain registered");
                 installThreadLocalCallContext(&pending.context);
                 if result.is_ok() {
-                    if let Err(error) = self.rememberDetachedCallContext(&pending).await {
-                        result = Err(JsExecutionError::runtime(error));
+                    // F1': detached-context bookkeeping is auxiliary. Its failure (or a stalled
+                    // realm command) must never discard the primary result — G2-VERDICT showed a
+                    // wedged post-completion await starves the caller's worker and its timeout gate.
+                    let finalizeStartedAt = std::time::Instant::now();
+                    match self.rememberDetachedCallContext(&pending).await {
+                        Ok(()) => {}
+                        Err(error) => {
+                            AppLogger::w(
+                                "JsEngine",
+                                &format!(
+                                    "js.detached_finalize.error callId={} elapsedMs={} error={}",
+                                    callId,
+                                    finalizeStartedAt.elapsed().as_millis(),
+                                    summarizeText(&error),
+                                ),
+                            );
+                        }
+                    }
+                    if finalizeStartedAt.elapsed().as_millis() >= 2000 {
+                        AppLogger::w(
+                            "JsEngine",
+                            &format!(
+                                "js.detached_finalize.slow callId={} elapsedMs={}",
+                                callId,
+                                finalizeStartedAt.elapsed().as_millis(),
+                            ),
+                        );
                     }
                 }
                 if result.is_err() {
