@@ -84,6 +84,7 @@ impl OperitArchivedChat {
             updatedAt: localDateTimeStringToMillisString(&self.updatedAt)?,
             inputTokens: self.inputTokens,
             outputTokens: self.outputTokens,
+            messageCount: self.messages.len() as i64,
             currentWindowSize: self.currentWindowSize,
             displayOrder: self.displayOrder,
             workspaceId: self.workspaceId.clone(),

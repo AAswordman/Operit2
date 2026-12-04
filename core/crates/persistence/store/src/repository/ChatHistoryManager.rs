@@ -3,7 +3,7 @@ use std::sync::{Arc, Mutex, Weak};
 
 use crate::CoreNodeBindingStore::CoreNodeBindingStore;
 use crate::PreferencesDataStore::{
-    combine2, stringPreferencesKey, CoroutineScope, CoreNodeStateStore, PreferencesDataStoreError,
+    combine3, stringPreferencesKey, CoroutineScope, CoreNodeStateStore, PreferencesDataStoreError,
     PreferencesKey, SharingStarted, StateFlow,
 };
 use operit_host_api::RuntimeStorageHost;
@@ -361,10 +361,13 @@ impl ChatHistoryManager {
             SharingStarted::Lazily,
             workspacesFlow.first()?,
         );
-        let chatHistoriesFlow = combine2(
+        let chatHistoriesFlow = combine3(
             &chatDao.getAllChats()?,
             &workspaceStateFlow,
-            |chatEntities, workspaces| attachWorkspaceNames(workspaces, chatEntities),
+            &chatDao.getMessageCountsByChatId()?,
+            |chatEntities, workspaces, messageCounts| {
+                attachWorkspaceNames(workspaces, chatEntities, &messageCounts)
+            },
         );
         let currentChatIdFlow = currentChatIdDataStore
             .dataFlow()
@@ -561,9 +564,11 @@ impl ChatHistoryManager {
 
     /// Loads the current chat history list directly from persistent storage.
     pub fn loadChatHistories(&self) -> ChatHistoryManagerResult<Vec<ChatHistory>> {
+        let messageCounts = self.chatDao.getMessageCountsByChatIdDirectly()?;
         Ok(attachWorkspaceNames(
             self.workspaceStore.getAll()?,
             self.chatDao.getAllChatsDirectly()?,
+            &messageCounts,
         ))
     }
 
@@ -2002,6 +2007,7 @@ fn currentTimeMillis() -> i64 {
 fn attachWorkspaceNames(
     workspaces: Vec<Workspace>,
     chatEntities: Vec<ChatEntity>,
+    messageCounts: &HashMap<String, i64>,
 ) -> Vec<ChatHistory> {
     let workspaces = workspaces
         .into_iter()
@@ -2017,6 +2023,7 @@ fn attachWorkspaceNames(
             let mut history = chatEntity.toChatHistory(Vec::new());
             history.workspaceName = workspace.map(|item| item.name.clone());
             history.workspacePrimaryPath = workspace.map(|item| item.primaryFolder().path.clone());
+            history.messageCount = messageCounts.get(&chatEntity.id).copied().unwrap_or(0);
             history
         })
         .collect()
