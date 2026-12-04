@@ -280,6 +280,28 @@ impl HostRuntimeTaskSchedulerHost for NativeHostRuntimeTaskSchedulerHost {
         )
     }
 
+    /// Guard completions bypass worker admission and run on the central timer driver (F2').
+    fn scheduleImmediateDelayedHostRuntimeTask(
+        &self,
+        name: &str,
+        delayMs: u64,
+        task: HostRuntimeTask,
+    ) -> HostResult<()> {
+        let factory = Box::new(
+            move || -> std::pin::Pin<Box<dyn std::future::Future<Output = ()>>> {
+                Box::pin(async move {
+                    task();
+                })
+            },
+        );
+        runtimeTaskQueue(ExecutionClass::Blocking)?.sendDelayedWithDelivery(
+            name,
+            delayMs,
+            crate::task_poll_monitor::monitorTask(name, factory)?,
+            true,
+        )
+    }
+
     /// Registers one delay on the shared Host event driver without reserving a worker thread.
     fn waitForHostRuntimeDelay(&self, delayMs: u64) -> HostRuntimeTurnFuture {
         Box::pin(async move {

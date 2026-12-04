@@ -570,10 +570,14 @@ impl JsEngineWorker {
                 let deadlineInterrupt = interrupt.clone();
                 let deadlineTimeout = effectiveTimeout;
                 defaultHostRuntimeTaskSchedulerHost()
-                    .scheduleDelayedHostRuntimeTask(
+                    .scheduleImmediateDelayedHostRuntimeTask(
                         "operit-js-deadline",
                         remainingScriptRequestMillis(deadlineMillis)?,
                         Box::new(move || {
+                            // D3: prove the guard fired even when the completion was already taken.
+                            AppLogger::trace("JsExecutionTiming", &format!(
+                                "kind=js_deadline_fired callId={deadlineCallId}",
+                            ));
                             if let Some(completion) = weakCompletion.upgrade() {
                                 let sender = completion
                                     .lock()
@@ -1802,10 +1806,32 @@ impl JsEngineState {
                     .remove(&callId)
                     .expect("terminal JavaScript session must remain registered");
                 installThreadLocalCallContext(&pending.context);
+                // D3: bracket every step between terminal detection and caller completion so a
+                // wedged publish path leaves exact evidence of the last reached stage.
+                AppLogger::trace("JsExecutionTiming", &format!(
+                    "kind=js_terminal callId={callId} ok={}", result.is_ok(),
+                ));
+                if result.is_err() {
+                    self.cancelJavaScriptExecutionAsync(&callId).await;
+                    AppLogger::trace("JsExecutionTiming", &format!(
+                        "kind=js_cancel_done callId={callId}",
+                    ));
+                }
+                if let Some(timing) = &pending.context.ipcTiming {
+                    if let Err(error) = timing.mark("activeMs") {
+                        result = Err(javaScriptExecutionErrorFromHost(error));
+                    }
+                }
+                // F1'': publish the primary result BEFORE any auxiliary bookkeeping. A stalled
+                // realm command after completion must never keep the caller's worker polling
+                // (G2-VERDICT / RETEST-F1): the caller resumes on its own executor immediately.
+                completeScriptExecution(&pending.completion, result.clone());
+                AppLogger::trace("JsExecutionTiming", &format!(
+                    "kind=js_published callId={callId}",
+                ));
                 if result.is_ok() {
-                    // F1': detached-context bookkeeping is auxiliary. Its failure (or a stalled
-                    // realm command) must never discard the primary result — G2-VERDICT showed a
-                    // wedged post-completion await starves the caller's worker and its timeout gate.
+                    // Detached-context bookkeeping is auxiliary; failure or a stalled realm
+                    // command only logs. The primary result is already delivered above.
                     let finalizeStartedAt = std::time::Instant::now();
                     match self.rememberDetachedCallContext(&pending).await {
                         Ok(()) => {}
@@ -1821,27 +1847,20 @@ impl JsEngineState {
                             );
                         }
                     }
-                    if finalizeStartedAt.elapsed().as_millis() >= 2000 {
+                    let finalizeElapsed = finalizeStartedAt.elapsed().as_millis();
+                    if finalizeElapsed >= 2000 {
                         AppLogger::w(
                             "JsEngine",
                             &format!(
                                 "js.detached_finalize.slow callId={} elapsedMs={}",
-                                callId,
-                                finalizeStartedAt.elapsed().as_millis(),
+                                callId, finalizeElapsed,
                             ),
                         );
                     }
+                    AppLogger::trace("JsExecutionTiming", &format!(
+                        "kind=js_finalize_done callId={callId} elapsedMs={finalizeElapsed}",
+                    ));
                 }
-                if result.is_err() {
-                    self.cancelJavaScriptExecutionAsync(&callId).await;
-                }
-                if let Some(timing) = &pending.context.ipcTiming {
-                    if let Err(error) = timing.mark("activeMs") {
-                        result = Err(javaScriptExecutionErrorFromHost(error));
-                    }
-                }
-                // Retain detached context before publishing the primary result.
-                completeScriptExecution(&pending.completion, result);
             }
         }
         clearThreadLocalCallState();
@@ -1924,10 +1943,16 @@ impl JsEngineState {
         &mut self,
         pending: &JsPendingScriptExecution,
     ) -> Result<(), String> {
+        AppLogger::trace("JsExecutionTiming", &format!(
+            "kind=js_finalize_enter callId={} step=finalize_command", pending.callId,
+        ));
         self.runtime.executeHostJavaScriptCommand(HostJavaScriptCommand::Call(
             "__operitFinalizeDetachedCall",
             &[Value::String(pending.callId.clone())],
         )).await.map_err(|error| error.to_string())?;
+        AppLogger::trace("JsExecutionTiming", &format!(
+            "kind=js_finalize_enter callId={} step=predicate_command", pending.callId,
+        ));
         let detached = self
             .runtime
             .executeHostJavaScriptCommand(HostJavaScriptCommand::Call(
