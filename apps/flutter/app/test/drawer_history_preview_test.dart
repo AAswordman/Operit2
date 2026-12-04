@@ -1875,6 +1875,7 @@ core.ChatHistoryListItem _history(
   updatedAt: updatedAt,
 
   displayOrder: index,
+  messageCount: 0,
   workspaceId: group,
   workspaceName: group,
 

@@ -70,6 +70,7 @@ void main() {
                   parentChatId: null,
                   updatedAt: '2026-12-03T00:00:00Z',
                   displayOrder: 0,
+                  messageCount: 0,
                   workspaceId: null,
                   workspaceName: null,
                   locked: false,

@@ -208,6 +208,7 @@ Future<void> _pumpLayout(
           title: 'A long conversation title that must stay inside the sidebar',
           updatedAt: '2026-11-10T00:00:00Z',
           displayOrder: 0,
+          messageCount: 0,
           parentChatId: null,
           group: 'A long group name that must remain inside the sidebar',
           workspaceId: null,

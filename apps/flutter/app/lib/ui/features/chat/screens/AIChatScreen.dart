@@ -29,6 +29,7 @@ import '../../../main/navigation/ToolPkgCatalogChangeBus.dart';
 import '../../../main/MainLayoutController.dart';
 import '../../../main/TopBarController.dart';
 import '../../../main/components/TopBarTitleText.dart';
+import '../../../main/components/SidebarChatCreation.dart';
 import '../PendingChatDraftHandler.dart';
 import '../components/ChatScreenContent.dart';
 import '../components/ChatFileDownloadDialog.dart';
@@ -936,9 +937,29 @@ class _AIChatSurfaceState extends State<_AIChatSurface> {
   ) async {
     switch (commandId) {
       case BuiltinSlashCommandId.newChat:
+        final chatCore = _viewModel.chatCore;
         newChatIntroArmed.value = true;
         try {
-          await _viewModel.chatCore.createNewChat(
+          // Plain requests reuse an existing empty conversation first, so
+          // repeated `/new` does not stack blank conversations.
+          final currentChatId = await chatCore.currentChatIdFlow().first;
+          final reusableChatId = await reusableEmptyChatId(
+            chatRuntimeHolderMain: chatCore,
+            currentChatId: currentChatId,
+          );
+          if (reusableChatId != null) {
+            if (reusableChatId != currentChatId) {
+              await chatCore.switchChat(chatId: reusableChatId);
+            } else if (mounted) {
+              _showLocalToast(
+                useEnglish
+                    ? 'Already in a new chat'
+                    : '已处于新的空对话中',
+              );
+            }
+            return;
+          }
+          await chatCore.createNewChat(
             setAsCurrentChat: true,
             sourceChatId: null,
             parentChatId: null,

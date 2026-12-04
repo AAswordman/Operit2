@@ -19,3 +19,51 @@ Future<String?> sidebarNewChatWorkspaceId({
   }
   return null;
 }
+
+/// Picks an existing empty conversation for reuse so startup and plain
+/// new-chat requests stop accumulating blank conversations.
+///
+/// The current conversation wins when it is already empty; otherwise the most
+/// recently updated empty conversation inside [workspaceId] (all conversations
+/// when null) is returned, or null when a new conversation must be created.
+String? pickReusableEmptyChatId({
+  required List<core_proxy.ChatHistoryListItem> histories,
+  required String? currentChatId,
+  String? workspaceId,
+}) {
+  if (currentChatId != null) {
+    for (final history in histories) {
+      if (history.id == currentChatId && history.messageCount == 0) {
+        return currentChatId;
+      }
+    }
+  }
+  String? target;
+  var targetUpdatedAt = -1;
+  for (final history in histories) {
+    if (history.messageCount != 0 || history.workspaceId != workspaceId) {
+      continue;
+    }
+    final updatedAt = int.tryParse(history.updatedAt) ?? 0;
+    if (updatedAt > targetUpdatedAt) {
+      targetUpdatedAt = updatedAt;
+      target = history.id;
+    }
+  }
+  return target;
+}
+
+/// Loads the conversation list and resolves the reusable empty conversation.
+Future<String?> reusableEmptyChatId({
+  required GeneratedChatRuntimeHolderMainCoreProxy chatRuntimeHolderMain,
+  required String? currentChatId,
+  String? workspaceId,
+}) async {
+  final histories =
+      await chatRuntimeHolderMain.chatHistoryListItemsFlow().first;
+  return pickReusableEmptyChatId(
+    histories: histories,
+    currentChatId: currentChatId,
+    workspaceId: workspaceId,
+  );
+}
