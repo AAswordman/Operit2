@@ -49,34 +49,40 @@ impl RawSnapshotBackupManager {
         }
     }
 
-    /// Copies runtime files unchanged into a ZIP, applying only path exclusions.
+    /// Copies accessible runtime files and records omitted paths without aborting the snapshot.
     #[allow(non_snake_case)]
     pub(crate) fn exportSnapshot<W: Write + Seek>(&self, output: W) -> Result<(), String> {
         let secretBytes = serde_json::to_vec(&secrets::read_secrets(self.secretStore.as_deref())?)
             .map_err(|error| error.to_string())?;
-        let mut files =
-            self.collectFileEntries(RuntimeStorageLayout::RUNTIME_ROOT_DIR_PATH)?;
+        let mut skipped = Vec::new();
+        let mut files = self.collectFileEntries(RuntimeStorageLayout::RUNTIME_ROOT_DIR_PATH, &mut skipped)?;
         files.push(RescueFile {
             path: SYSTEM_SECRETS.into(),
             byte_length: secretBytes.len() as u64,
             sha256: String::new(),
         });
-        archive::write_archive(
+        archive::write_archive_with_skips(
             output,
             SNAPSHOT_LAYOUT,
-            serde_json::json!({"createdAt": operit_host_api::TimeUtils::currentTimeMillis()}),
+            |_| Ok(serde_json::json!({"createdAt": operit_host_api::TimeUtils::currentTimeMillis(), "skippedFiles": skipped})),
             files,
             |path, offset, length| {
                 if path == SYSTEM_SECRETS {
                     let start = usize::try_from(offset)
-                        .map_err(|error| error.to_string())?
+                        .map_err(|error| archive::ArchiveReadError::Fatal(error.to_string()))?
                         .min(secretBytes.len());
                     let end = start.saturating_add(length).min(secretBytes.len());
                     return Ok(secretBytes[start..end].to_vec());
                 }
                 self.storageHost
                     .readBytesRange(path, offset, length)
-                    .map_err(|error| error.to_string())
+                    .map_err(|error| {
+                        if operit_host_api::FileScan::isSkippable(&error) {
+                            operit_util::AppLogger::AppLogger::w("RawSnapshotBackupManager",
+                                &format!("Skipping inaccessible snapshot file {path}: {error}"));
+                            archive::ArchiveReadError::Skip(error.to_string())
+                        } else { archive::ArchiveReadError::Fatal(error.to_string()) }
+                    })
             },
             |_| Ok(None),
             |_| {},
@@ -178,20 +184,21 @@ impl RawSnapshotBackupManager {
 
     /// Lists runtime payloads for the shared archive writer to sort and hash.
     #[allow(non_snake_case)]
-    fn collectFileEntries(&self, prefix: &str) -> Result<Vec<RescueFile>, String> {
+    fn collectFileEntries(&self, prefix: &str, skipped: &mut Vec<serde_json::Value>) -> Result<Vec<RescueFile>, String> {
         let mut files = Vec::new();
-        for entry in self
-            .storageHost
-            .list(prefix)
-            .map_err(|error| error.to_string())?
-        {
+        let Some(entries) = operit_host_api::FileScan::read(self.storageHost.list(prefix), |error| {
+            operit_util::AppLogger::AppLogger::w("RawSnapshotBackupManager",
+                &format!("Skipping inaccessible snapshot directory {prefix}: {error}"));
+            skipped.push(serde_json::json!({"path": prefix, "reason": error.to_string()}));
+        }).map_err(|error| error.to_string())? else { return Ok(files); };
+        for entry in entries {
             if self.storageHost.isSnapshotExcludedPath(&entry.path)
                 || LIVE_ONLY_PATHS.iter().any(|path| *path == entry.path)
             {
                 continue;
             }
             if entry.isDirectory {
-                files.extend(self.collectFileEntries(&entry.path)?);
+                files.extend(self.collectFileEntries(&entry.path, skipped)?);
             } else {
                 files.push(RescueFile {
                     path: entry.path,

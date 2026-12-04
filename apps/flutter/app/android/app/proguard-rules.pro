@@ -24,6 +24,11 @@
     *;
 }
 
+# Root launches the chroot identity boundary by its exact JVM and JNI names.
+-keep class app.operit.AndroidChrootProcess {
+    *;
+}
+
 # Sherpa ONNX JNI resolves binding classes, constructors, fields, and methods by exact JVM names.
 -keep class com.k2fsa.sherpa.onnx.** {
     *;

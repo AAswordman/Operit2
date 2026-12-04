@@ -510,6 +510,9 @@ struct CountingHost {
     batchFlushes: AtomicUsize,
     directoryListings: std::sync::Mutex<Vec<String>>,
     removeBeforeMetadata: std::sync::Mutex<Option<String>>,
+    deniedReads: std::sync::Mutex<std::collections::BTreeSet<String>>,
+    deniedExists: std::sync::Mutex<std::collections::BTreeSet<String>>,
+    deniedListings: std::sync::Mutex<std::collections::BTreeSet<String>>,
 }
 
 impl RuntimeStorageHost for CountingHost {
@@ -530,6 +533,9 @@ impl RuntimeStorageHost for CountingHost {
         self.inner.readBytes(path)
     }
     fn readBytesRange(&self, path: &str, offset: u64, length: usize) -> HostResult<Vec<u8>> {
+        if self.deniedReads.lock().unwrap().contains(path) {
+            return Err(std::io::Error::from(std::io::ErrorKind::PermissionDenied).into());
+        }
         if path.starts_with("workspaces/") && offset == 0 { self.workspaceReads.fetch_add(1, Ordering::SeqCst); }
         self.inner.readBytesRange(path, offset, length)
     }
@@ -573,9 +579,15 @@ impl RuntimeStorageHost for CountingHost {
         self.inner.delete(path, recursive)
     }
     fn exists(&self, path: &str) -> HostResult<bool> {
+        if self.deniedExists.lock().unwrap().contains(path) {
+            return Err(std::io::Error::from(std::io::ErrorKind::PermissionDenied).into());
+        }
         self.inner.exists(path)
     }
     fn list(&self, prefix: &str) -> HostResult<Vec<RuntimeStorageEntry>> {
+        if self.deniedListings.lock().unwrap().contains(prefix) {
+            return Err(std::io::Error::from(std::io::ErrorKind::PermissionDenied).into());
+        }
         self.directoryListings.lock().unwrap().push(prefix.to_string());
         self.inner.list(prefix)
     }
@@ -593,7 +605,7 @@ impl CountedNode {
     /// Reuses the native node fixture while instrumenting only workspace content reads.
     fn new() -> Self {
         let node = Node::new();
-        let host = Arc::new(CountingHost { inner: node.host.clone(), workspaceReads: AtomicUsize::new(0), inventoryWrites: AtomicUsize::new(0), failInventoryAt: AtomicUsize::new(0), failFlush: Default::default(), batchFlushes: AtomicUsize::new(0), directoryListings: Default::default(), removeBeforeMetadata: Default::default() });
+        let host = Arc::new(CountingHost { inner: node.host.clone(), workspaceReads: AtomicUsize::new(0), inventoryWrites: AtomicUsize::new(0), failInventoryAt: AtomicUsize::new(0), failFlush: Default::default(), batchFlushes: AtomicUsize::new(0), directoryListings: Default::default(), removeBeforeMetadata: Default::default(), deniedReads: Default::default(), deniedExists: Default::default(), deniedListings: Default::default() });
         let journal = SyncOperationStore::new(host.clone(), SYNC);
         Self { host, _node: node, _journal: journal }
     }
@@ -604,6 +616,37 @@ impl CountedNode {
         self.host.workspaceReads.load(Ordering::SeqCst)
     }
 
+}
+
+/// Inaccessible files and trees retain their observations while readable siblings keep syncing.
+#[test]
+fn permission_denials_skip_sources_without_publishing_deletions() {
+    for denied_operation in ["read", "list", "exists"] {
+        let node = CountedNode::new();
+        let path = "workspaces/project/private/file.txt";
+        node.host.writeBytes(path, b"original").unwrap();
+        node.workspace().scan().unwrap();
+        let before = node._node.ops().len();
+        match denied_operation {
+            "read" => {
+                node.host.writeBytes(path, b"changed and inaccessible").unwrap();
+                node.host.deniedReads.lock().unwrap().insert(path.into());
+            }
+            "list" => { node.host.deniedListings.lock().unwrap().insert("workspaces/project/private".into()); }
+            "exists" => {
+                node.host.delete(path, false).unwrap();
+                node.host.deniedExists.lock().unwrap().insert(path.into());
+            }
+            _ => unreachable!(),
+        }
+        node.host.writeBytes("workspaces/project/public.txt", b"readable").unwrap();
+        node.workspace().scan().unwrap();
+        let operations = node._node.ops();
+        assert_eq!(operations.len(), before + 1);
+        assert!(!operations.iter().any(|operation| operation.operation == "delete"));
+        let inventory: serde_json::Value = serde_json::from_slice(&node.host.readBytes("runtime/sync/workspace_inventory.json").unwrap()).unwrap();
+        assert!(inventory["files"].get(path).is_some());
+    }
 }
 
 /// A tracked write commits local bytes and intent without traversing unrelated trees.

@@ -61,6 +61,9 @@ class AndroidTerminalPrivileges private constructor(private val context: Context
     fun execute(encoded: String): String = try {
         val request = JSONObject(encoded)
         when (request.getString("operation")) {
+            "chrootBootstrap" -> JSONObject()
+                .put("classpath", context.applicationInfo.sourceDir)
+                .put("nativeLibraryDir", context.applicationInfo.nativeLibraryDir)
             "rootfsAuthorization" -> JSONObject().put("authorized", AndroidPrivilegeAuthorization.hasRootConsent(context))
             "rootfs" -> AndroidTerminalStorage.execute(context, request.getJSONObject("request"))
             "privileges" -> {

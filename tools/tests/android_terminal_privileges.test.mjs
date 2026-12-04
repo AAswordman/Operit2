@@ -28,6 +28,25 @@ test('native bridge exposes the same terminal method and keeps direct process en
   assert.match(source('apps/flutter/app/android/app/proguard-rules.pro'), /-keep class app\.operit\.AndroidTerminalProcess/);
 });
 
+/** Verifies the cross-language bootstrap boundary used by both chroot execution modes. */
+test('chroot enters through the host JNI bootstrap and executes guest code only as the app', () => {
+  const bootstrap = source('hosts/android/src/terminal_chroot.sh');
+  assert.match(bootstrap, /exec \/system\/bin\/app_process \/ app\.operit\.AndroidChrootProcess/);
+  assert.doesNotMatch(bootstrap, /exec \/system\/bin\/chroot|\/usr\/bin\/env|\/bin\/bash/);
+  assert.match(source(android + 'AndroidChrootProcess.kt'), /external fun enter\(rootfs: String, request: String\)/);
+  assert.match(source('apps/flutter/native/operit-flutter-bridge/src/AndroidJni.rs'), /Java_app_operit_AndroidChrootProcess_enter/);
+  assert.match(source('apps/flutter/app/android/app/proguard-rules.pro'), /-keep class app\.operit\.AndroidChrootProcess/);
+  const native = source('hosts/android/src/terminal_chroot.rs');
+  const enter = native.slice(native.indexOf('pub fn enter('));
+  const order = ['libc::chroot(', 'libc::setgroups(', 'libc::setresgid(', 'libc::setresuid(', 'libc::execve('].map(call => enter.indexOf(call));
+  assert.ok(order.every((position, index) => position >= 0 && (index === 0 || position > order[index - 1])));
+  assert.match(enter, /libc::SYS_capset/);
+  assert.doesNotMatch(enter, /PR_SET_NO_NEW_PRIVS/);
+  const launcher = source('hosts/android/src/terminal.rs');
+  assert.match(launcher, /buildAndroidChrootProcess\(rootfs, workingDir, mounts, None, true\)/);
+  assert.match(launcher, /buildAndroidChrootProcess\(&rootfs, directory, &mounts, script, false\)/);
+});
+
 test('Shizuku owns the PTY and transports ordinary pipes with the same process lifecycle', () => {
   const client = source(android + 'AndroidTerminalPrivileges.kt');
   const service = source(android + 'AndroidTerminalProcess.kt');

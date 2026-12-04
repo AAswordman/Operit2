@@ -16,8 +16,28 @@ pub fn write_archive<W: Write + Seek>(
     output: W,
     layout: &str,
     metadata: Value,
-    mut files: Vec<RescueFile>,
+    files: Vec<RescueFile>,
     mut read: impl FnMut(&str, u64, usize) -> Result<Vec<u8>, String>,
+    preferences: impl FnMut(&RescueFile) -> Result<Option<Vec<u8>>, String>,
+    report: impl FnMut(RescueProgress),
+) -> Result<RescueManifest, String> {
+    write_archive_with_skips(output, layout, |_| Ok(metadata), files,
+        |path, offset, length| read(path, offset, length).map_err(ArchiveReadError::Fatal), preferences, report)
+}
+
+/// Distinguishes an explicitly skippable source from fatal archive or storage failures.
+pub enum ArchiveReadError {
+    Skip(String),
+    Fatal(String),
+}
+
+/// Omits unreadable sources, including partially copied entries, and records them in metadata.
+pub fn write_archive_with_skips<W: Write + Seek>(
+    output: W,
+    layout: &str,
+    metadata: impl FnOnce(&[RescueFile]) -> Result<Value, String>,
+    mut files: Vec<RescueFile>,
+    mut read: impl FnMut(&str, u64, usize) -> Result<Vec<u8>, ArchiveReadError>,
     mut preferences: impl FnMut(&RescueFile) -> Result<Option<Vec<u8>>, String>,
     mut report: impl FnMut(RescueProgress),
 ) -> Result<RescueManifest, String> {
@@ -29,21 +49,43 @@ pub fn write_archive<W: Write + Seek>(
         .compression_method(CompressionMethod::Deflated);
     let mut progress = RescueProgress::new("export", None, "bytes");
     report(progress.clone());
-    for file in &mut files {
+    let mut copied = Vec::new();
+    let mut skipped = Vec::new();
+    'files: for mut file in files {
+        let mut first = Some(match read(&file.path, 0, CHUNK_BYTES) {
+            Ok(bytes) => bytes,
+            Err(ArchiveReadError::Fatal(error)) => return Err(error),
+            Err(ArchiveReadError::Skip(error)) => {
+                skipped.push(serde_json::json!({"path": file.path, "reason": error}));
+                continue;
+            }
+        });
         zip.start_file(format!("payload/{}", file.path), options)
             .map_err(text)?;
-        if let Some(plaintext) = preferences(file)? {
+        if let Some(plaintext) = preferences(&file)? {
             file.byte_length = plaintext.len() as u64;
             file.sha256 = format!("{:x}", Sha256::digest(&plaintext));
             zip.write_all(&plaintext).map_err(text)?;
             progress.completed += file.byte_length;
             report(progress.clone());
+            copied.push(file);
             continue;
         }
         let mut offset = 0;
         let mut hash = Sha256::new();
         loop {
-            let bytes = read(&file.path, offset, CHUNK_BYTES)?;
+            let chunk = match first.take() { Some(bytes) => Ok(bytes), None => read(&file.path, offset, CHUNK_BYTES) };
+            let bytes = match chunk {
+                Ok(bytes) => bytes,
+                Err(ArchiveReadError::Fatal(error)) => return Err(error),
+                Err(ArchiveReadError::Skip(error)) => {
+                    zip.abort_file().map_err(text)?;
+                    skipped.push(serde_json::json!({"path": file.path, "reason": error}));
+                    progress.completed -= offset;
+                    report(progress.clone());
+                    continue 'files;
+                }
+            };
             if bytes.is_empty() {
                 break;
             }
@@ -55,12 +97,21 @@ pub fn write_archive<W: Write + Seek>(
         }
         file.byte_length = offset;
         file.sha256 = format!("{:x}", hash.finalize());
+        copied.push(file);
+    }
+    let mut metadata = metadata(&copied)?;
+    if !skipped.is_empty() {
+        let metadata = metadata.as_object_mut().ok_or("Skipped-file metadata requires an object")?;
+        let entries = metadata.entry("skippedFiles").or_insert_with(|| Value::Array(Vec::new()))
+            .as_array_mut().ok_or("Skipped-file metadata must be an array")?;
+        let mut paths = entries.iter().filter_map(|entry| entry["path"].as_str().map(str::to_owned)).collect::<BTreeSet<_>>();
+        entries.extend(skipped.into_iter().filter(|entry| entry["path"].as_str().is_some_and(|path| paths.insert(path.to_owned()))));
     }
     let manifest = RescueManifest {
         format: "operit.data-rescue".into(),
         version: 1,
         layout: layout.into(),
-        files,
+        files: copied,
         metadata,
     };
     let bytes = serde_json::to_vec(&manifest).map_err(text)?;
@@ -203,6 +254,45 @@ pub fn read_payload<R: Read + Seek>(
 mod tests {
     use super::*;
     use std::io::Cursor;
+
+    /// Skips access failures before and after payload bytes without leaving invalid ZIP members.
+    #[test]
+    fn skipped_sources_leave_a_verified_restorable_archive() {
+        for fail_at in [0, CHUNK_BYTES as u64] {
+            let mut output = Cursor::new(Vec::new());
+            let files = ["runtime/a-good", "runtime/b-denied", "runtime/c-good"].map(|path| RescueFile {
+                path: path.into(), byte_length: 0, sha256: String::new(),
+            }).to_vec();
+            let written = write_archive_with_skips(&mut output, "test", |_| Ok(serde_json::json!({})), files,
+                |path, offset, length| {
+                    if path == "runtime/b-denied" {
+                        if offset == fail_at { return Err(ArchiveReadError::Skip("permission denied".into())); }
+                        return Ok(vec![42; length]);
+                    }
+                    Ok(if offset == 0 { b"retained".to_vec() } else { Vec::new() })
+                }, |_| Ok(None), |_| {}).unwrap();
+            assert_eq!(written.files.len(), 2);
+            assert_eq!(written.metadata["skippedFiles"][0]["path"], "runtime/b-denied");
+            let mut zip = ZipArchive::new(Cursor::new(output.into_inner())).unwrap();
+            let verified = inspect_archive(&mut zip, "test", |_| {}).unwrap();
+            assert_eq!(verified.files.len(), 2);
+            assert!(zip.by_name("payload/runtime/b-denied").is_err());
+            for file in verified.files {
+                let mut bytes = Vec::new();
+                read_payload(&mut zip, &file, |chunk| { bytes.extend_from_slice(chunk); Ok(()) }).unwrap();
+                assert_eq!(bytes, b"retained");
+            }
+        }
+    }
+
+    /// Fatal storage failures still abort instead of producing an apparently successful backup.
+    #[test]
+    fn fatal_source_errors_are_not_skipped() {
+        let result = write_archive_with_skips(Cursor::new(Vec::new()), "test", |_| Ok(serde_json::json!({})),
+            vec![RescueFile { path: "runtime/file".into(), byte_length: 0, sha256: String::new() }],
+            |_, _, _| Err(ArchiveReadError::Fatal("I/O failure".into())), |_| Ok(None), |_| {});
+        assert_eq!(result.unwrap_err(), "I/O failure");
+    }
 
     /// Copies to EOF despite stale sizes and short reads, with a restorable manifest.
     #[test]

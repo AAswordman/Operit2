@@ -11,6 +11,24 @@ use std::sync::Arc;
 #[path = "AndroidJniTaskScheduler.rs"]
 mod task_scheduler;
 
+/// Enters the mounted guest and replaces the bootstrap with an app-owned shell.
+#[no_mangle]
+pub unsafe extern "system" fn Java_app_operit_AndroidChrootProcess_enter(
+    mut env: JNIEnv,
+    _class: JClass,
+    rootfs: JString,
+    request: JString,
+) {
+    let result = (|| -> Result<(), String> {
+        let rootfs = String::from(env.get_string(&rootfs).map_err(|error| error.to_string())?);
+        let request = String::from(env.get_string(&request).map_err(|error| error.to_string())?);
+        operit_host_android_native::androidEnterChroot(&rootfs, &request).map_err(|error| error.to_string())
+    })();
+    if let Err(error) = result {
+        let _ = env.throw_new("java/lang/SecurityException", error);
+    }
+}
+
 /// Executes the fixed terminal storage protocol in the Root helper without starting Core.
 #[no_mangle]
 pub unsafe extern "system" fn Java_app_operit_AndroidTerminalStorage_operation(

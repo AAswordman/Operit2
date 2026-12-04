@@ -88,7 +88,14 @@ Android 的 PRoot 启动保持其默认 seccomp 行为。自定义 rootfs 与托
 
 Android 可在添加或编辑配置时切换到 `Chroot（需要 Root）`。可以填写自行准备的
 Linux rootfs，也可编辑已下载发行版的配置并沿用其路径。Chroot 使用会话独立的
-挂载命名空间，Shell 以 Root 身份运行，请使用可信的 rootfs。
+挂载命名空间，Root 仅负责挂载和进入 rootfs。交互 Shell 和一次性命令均以
+Operit 应用的 UID/GID 及附加组运行，新建文件保持应用所有权。用户需要提权时
+显式使用 `su`，它调用 Operit 已获授权的 Android su，并选择当前 rootfs 的
+`/bin/bash`；不依赖发行版的 root 密码或 setuid 程序。默认启动不会自动提权。
+Android 系统、运行时链接器配置和 root 管理器目录在会话命名空间内挂载，
+保持原有文件权限。请使用可信的 rootfs。
+默认 HOME 位于应用私有的 `android-runtime/chroot-home`，不再使用 `/root`。
+此前已经由 Root 创建的文件不会自动改写所有权。
 
 ### Termux
 

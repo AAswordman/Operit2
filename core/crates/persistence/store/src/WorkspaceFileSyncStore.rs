@@ -8,7 +8,7 @@ use std::sync::{Arc, Mutex, OnceLock, Weak};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
 use operit_util::FileUtils::FileUtils;
-use operit_host_api::{HostError, HostErrorKind, HostResult, RuntimeStorageHost};
+use operit_host_api::{HostError, HostResult, RuntimeStorageHost};
 use operit_util::RuntimeStorageLayout::{runtimeStorageOwnership, RuntimeStorageOwnership, MANAGED_FILE_ROOTS};
 use crate::FileSyncPolicy::{FileSyncPolicy, FileReference, POLICY_PATH, REFERENCE_SUFFIX, MAX_POLICY_BYTES, readLimitedForScan, ignored, readIgnoreForScan, isControl};
 use serde::{Deserialize, Serialize};
@@ -478,7 +478,11 @@ impl WorkspaceFileSyncStore {
             let _mutation = self.lock.mutation.lock().map_err(|e| e.to_string())?;
             if self.lock.revision.load(Ordering::Acquire) != revision { return Ok(changes); }
             if isSkipped(&path, &skipped.paths) { continue; }
-            if self.host.exists(&path).map_err(|e| e.to_string())? {
+            let Some(exists) = self.scanRead(self.host.exists(&path), &path, &mut skipped)? else {
+                if let Some(stamp) = state.files.get(&path) { current.insert(path.clone(), stamp.clone()); }
+                continue;
+            };
+            if exists {
                 if let Some(stamp) = state.files.get(&path) { current.insert(path.clone(), stamp.clone()); }
                 skipped.unresolved.insert(path);
                 continue;
@@ -521,22 +525,12 @@ impl WorkspaceFileSyncStore {
 
     /// Retains prior inventory when access is denied or a file disappears during scanning.
     fn scanRead<T>(&self, result: HostResult<T>, path: &str, skipped: &mut ScanSkips) -> Result<Option<T>, String> {
-        match result {
-            Ok(value) => Ok(Some(value)),
-            Err(error) if error.kind == HostErrorKind::NotFound => {
-                skipped.unresolved.insert(path.to_string());
-                skipped.paths.insert(path.to_string());
-                Ok(None)
-            }
-            Err(error) if error.kind == HostErrorKind::PermissionDenied => {
-                skipped.unresolved.insert(path.to_string());
-                operit_util::AppLogger::AppLogger::w("WorkspaceFileSyncStore",
-                    &format!("Skipping inaccessible workspace path {path}; retaining prior sync state: {error}"));
-                skipped.paths.insert(path.to_string());
-                Ok(None)
-            }
-            Err(error) => Err(format!("Workspace path {path}: {error}")),
-        }
+        operit_host_api::FileScan::read(result, |error| {
+            skipped.unresolved.insert(path.to_string());
+            skipped.paths.insert(path.to_string());
+            operit_util::AppLogger::AppLogger::w("WorkspaceFileSyncStore",
+                &format!("Skipping inaccessible workspace path {path}; retaining prior sync state: {error}"));
+        }).map_err(|error| format!("Workspace path {path}: {error}"))
     }
 
     /// Updates a large-file locator while preserving typed access failures.

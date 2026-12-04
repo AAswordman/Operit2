@@ -17,6 +17,31 @@ fn test_provider() -> GeminiProvider {
     )
 }
 
+/// Keeps a real function-call signature on its original call part during history replay.
+#[test]
+fn signed_function_call_response_round_trips_into_continuation() {
+    use serde_json::json;
+
+    for signature_key in ["thoughtSignature", "thought_signature"] {
+        let mut provider = test_provider();
+        let mut call_part = json!({"functionCall": {"name": "echo", "args": {"text": "ping"}}});
+        call_part[signature_key] = json!("opaque-signature+/=");
+        let response = json!({"candidates": [{"content": {"parts": [call_part]}}]});
+        let (content, _) = provider.extract_content_from_json(&response).unwrap();
+        let history = vec![
+            PromptTurn::new(PromptTurnKind::USER, "Call echo with ping."),
+            PromptTurn::new(PromptTurnKind::ASSISTANT, content),
+            PromptTurn::new(PromptTurnKind::TOOL_RESULT, "<tool_result name=\"echo\" status=\"success\">ping</tool_result>"),
+        ];
+        let (contents, _, _) = provider.build_contents_and_count_tokens(&history, None, false).unwrap();
+        assert_eq!(contents[1]["role"], "model");
+        assert_eq!(contents[1]["parts"][0]["functionCall"], json!({"name": "echo", "args": {"text": "ping"}}));
+        assert_eq!(contents[1]["parts"][0]["thought_signature"], "opaque-signature+/=");
+        assert_eq!(contents[2]["parts"][0]["functionResponse"]["name"], "echo");
+        assert_eq!(contents[2]["parts"][0]["functionResponse"]["response"]["result"], "ping");
+    }
+}
+
 /// Negotiates SSE while deferring credential encoding to the shared HTTP transport.
 #[test]
 fn streaming_request_negotiates_sse_and_encodes_query_authentication() {

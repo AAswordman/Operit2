@@ -137,7 +137,7 @@ test('snapshot export uses host files throughout generation and saving', () => {
   const exportCode = section(backup, 'pub(crate) fn exportSnapshot', '/// Replaces runtime storage contents');
   const archive = source('core/crates/persistence/rescue/src/archive.rs');
   const writer = section(archive, 'pub fn write_archive', 'fn archive_names');
-  assert.match(exportCode, /archive::write_archive\(\s*output,/);
+  assert.match(exportCode, /archive::write_archive_with_skips\(\s*output,/);
   assert.match(writer, /ZipWriter::new\(output\)/);
   assert.match(writer, /large_file\(true\)/);
   assert.doesNotMatch(exportCode, /Cursor|into_inner|to_string_pretty/);

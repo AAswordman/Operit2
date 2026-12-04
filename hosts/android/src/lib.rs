@@ -34,6 +34,9 @@ mod secret_store;
 mod service_discovery;
 mod system_operation;
 mod terminal;
+mod terminal_chroot;
+#[cfg(target_os = "android")]
+pub use terminal_chroot::enter as androidEnterChroot;
 mod terminal_termux;
 #[path = "../../common/terminal_command.rs"]
 mod terminal_command;

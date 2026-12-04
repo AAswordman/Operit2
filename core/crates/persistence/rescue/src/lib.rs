@@ -76,6 +76,10 @@ pub trait RescueHost: Send + Sync {
     fn list_files(&self) -> Result<Vec<RescueFile>, String>;
     /// Reads a bounded range without allocating the entire source file.
     fn read_file(&self, path: &str, offset: u64, length: usize) -> Result<Vec<u8>, String>;
+    /// Preserves source access failures so export can omit one file without aborting its siblings.
+    fn read_export_file(&self, path: &str, offset: u64, length: usize) -> Result<Vec<u8>, archive::ArchiveReadError>;
+    /// Describes only files actually copied, keeping Host node metadata consistent with ZIP membership.
+    fn export_metadata(&self, files: &[RescueFile]) -> Result<Value, String>;
     /// Supplies plaintext preferences for export through the Host storage contract.
     fn export_preferences(&self, path: &str) -> Result<Option<Vec<u8>>, String>;
     /// Selects portable payloads and matching Host metadata after archive integrity validation.
@@ -179,10 +183,10 @@ impl DataRescue {
     /// Hashes each exported payload while writing its portable archive entry.
     fn write_export(&self, id: &str) -> Result<Value, String> {
         self.host.report_progress(RescueProgress::new("scan", None, "files"));
-        let manifest = archive::write_archive(
+        let manifest = archive::write_archive_with_skips(
             ArchiveIo::new(self.archives.clone(), id, 0), self.host.layout(),
-            self.host.describe()?, self.host.list_files()?,
-            |path, offset, length| self.host.read_file(path, offset, length),
+            |files| self.host.export_metadata(files), self.host.list_files()?,
+            |path, offset, length| self.host.read_export_file(path, offset, length),
             |file| self.host.export_preferences(&file.path),
             |progress| self.host.report_progress(progress),
         )?;
