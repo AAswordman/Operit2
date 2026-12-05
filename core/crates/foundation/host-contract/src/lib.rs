@@ -2828,6 +2828,20 @@ pub trait HostRuntimeTaskSchedulerHost: Send + Sync {
         task: HostRuntimeTask,
     ) -> HostResult<()>;
 
+    /// Schedules a short synchronous guard completion that runs directly on the platform
+    /// timer driver when the delay expires. Guard callbacks (script deadlines) must not queue
+    /// behind the workers they protect: a wedged pool would starve its own timeout (RETEST-F1).
+    /// The callback must finish synchronously; long work is scheduled onward by the callback.
+    /// Hosts without a dedicated driver fall back to ordinary delayed scheduling.
+    fn scheduleImmediateDelayedHostRuntimeTask(
+        &self,
+        taskName: &str,
+        delayMs: u64,
+        task: HostRuntimeTask,
+    ) -> HostResult<()> {
+        self.scheduleDelayedHostRuntimeTask(taskName, delayMs, task)
+    }
+
     /// Waits for a platform-owned delay without using a shared runtime timer.
     fn waitForHostRuntimeDelay(&self, delayMs: u64) -> HostRuntimeTurnFuture;
 }

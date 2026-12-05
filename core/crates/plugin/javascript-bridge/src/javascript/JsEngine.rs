@@ -304,6 +304,9 @@ struct JsEngineState {
     toolPkgContext: Option<ToolPkgExecutionContext>,
     composeDslTextResources: Option<Arc<PreparedComposeSources>>,
     detachedCallContexts: BTreeMap<String, JsCallContext>,
+    /// F3: calls whose detached-context bookkeeping was deferred off the completion path.
+    /// `advanceDetachedJavaScriptExecution` drains this without blocking a caller.
+    deferredFinalizeCalls: Vec<(String, JsCallContext)>,
     pendingScriptExecutions: BTreeMap<String, JsPendingScriptExecution>,
     registeredScriptSources: BTreeMap<String, String>,
     packageBinding: Arc<OnceLock<JsPackageBinding>>,
@@ -509,8 +512,22 @@ impl JsEngineWorker {
                 Some(_) => return Err(JsExecutionError::invalid_request("Module snapshot requires Compose execution")),
                 None => None,
             };
-            let deadlineMillis = timeout.map(scriptRequestDeadline).transpose()?;
-            let interrupt = match timeout {
+            // Only finite requests schedule a wall-clock completion deadline.
+            // F1': every script request gets a wall-clock completion bound. An unlimited request
+            // (lifecycle/intercept hooks without explicit timeout) previously had NO deadline: a
+            // wedged completion path left the caller's cooperative worker polling forever and
+            // starved the tool timeout gate on the same LocalSet (G2-VERDICT). The default bound
+            // is generous so legitimate long package work keeps running.
+            let effectiveTimeout = timeout.or_else(|| {
+                let defaultMs = std::env::var("OPERIT_JS_SCRIPT_DEFAULT_TIMEOUT_MS")
+                    .ok()
+                    .and_then(|raw| raw.trim().parse::<u64>().ok())
+                    .filter(|value| *value >= 10_000)
+                    .unwrap_or(300_000);
+                Some(Duration::from_millis(defaultMs))
+            });
+            let deadlineMillis = effectiveTimeout.map(scriptRequestDeadline).transpose()?;
+            let interrupt = match effectiveTimeout {
                 Some(duration) => HostJavaScriptExecutionInterrupt::new(
                     u64::try_from(duration.as_millis()).map_err(|_| JsExecutionError::invalid_request("Before hook timeout exceeds the host range"))?,
                 ).map_err(javaScriptExecutionErrorFromHost)?,
@@ -538,7 +555,7 @@ impl JsEngineWorker {
                 params,
                 envOverrides,
                 onIntermediateResult: on_intermediate_result,
-                timeout,
+                timeout: effectiveTimeout,
                 interrupt: interrupt.clone(),
                 executionListener,
                 textResources,
@@ -548,17 +565,22 @@ impl JsEngineWorker {
                 deadlineMillis,
                 ipcTiming: ipcTiming.clone(),
             };
-            // Only finite requests schedule a wall-clock completion deadline.
+            // Every request now carries a wall-clock completion bound (F1' default included).
             if let Some(deadlineMillis) = deadlineMillis {
                 let weakCompletion = Arc::downgrade(&completion);
                 let deadlineWorker = worker.clone();
                 let deadlineCallId = request.callId.clone();
                 let deadlineInterrupt = interrupt.clone();
+                let deadlineTimeout = effectiveTimeout;
                 defaultHostRuntimeTaskSchedulerHost()
-                    .scheduleDelayedHostRuntimeTask(
+                    .scheduleImmediateDelayedHostRuntimeTask(
                         "operit-js-deadline",
                         remainingScriptRequestMillis(deadlineMillis)?,
                         Box::new(move || {
+                            // D3: prove the guard fired even when the completion was already taken.
+                            AppLogger::trace("JsExecutionTiming", &format!(
+                                "kind=js_deadline_fired callId={deadlineCallId}",
+                            ));
                             if let Some(completion) = weakCompletion.upgrade() {
                                 let sender = completion
                                     .lock()
@@ -568,7 +590,7 @@ impl JsEngineWorker {
                                     deadlineWorker.cancelScriptRequest(deadlineCallId, &cancelled, &deadlineInterrupt);
                                     let _ = sender.send(Err(JsExecutionError::timeout(format!(
                                         "Script execution timed out after {} milliseconds",
-                                        timeout.expect("Timed before hook must own a duration").as_millis(),
+                                        deadlineTimeout.expect("Bounded script request must own a duration").as_millis(),
                                     ))));
                                 }
                             }
@@ -1208,6 +1230,7 @@ impl JsEngineState {
             toolPkgContext,
             composeDslTextResources: None,
             detachedCallContexts: BTreeMap::new(),
+            deferredFinalizeCalls: Vec::new(),
             pendingScriptExecutions: BTreeMap::new(),
             registeredScriptSources: BTreeMap::new(),
             packageBinding,
@@ -1787,21 +1810,41 @@ impl JsEngineState {
                     .remove(&callId)
                     .expect("terminal JavaScript session must remain registered");
                 installThreadLocalCallContext(&pending.context);
-                if result.is_ok() {
-                    if let Err(error) = self.rememberDetachedCallContext(&pending).await {
-                        result = Err(JsExecutionError::runtime(error));
-                    }
-                }
+                // D3: bracket every step between terminal detection and caller completion so a
+                // wedged publish path leaves exact evidence of the last reached stage.
+                AppLogger::trace("JsExecutionTiming", &format!(
+                    "kind=js_terminal callId={callId} ok={}", result.is_ok(),
+                ));
                 if result.is_err() {
                     self.cancelJavaScriptExecutionAsync(&callId).await;
+                    AppLogger::trace("JsExecutionTiming", &format!(
+                        "kind=js_cancel_done callId={callId}",
+                    ));
                 }
                 if let Some(timing) = &pending.context.ipcTiming {
                     if let Err(error) = timing.mark("activeMs") {
                         result = Err(javaScriptExecutionErrorFromHost(error));
                     }
                 }
-                // Retain detached context before publishing the primary result.
-                completeScriptExecution(&pending.completion, result);
+                // F1'': publish the primary result BEFORE any auxiliary bookkeeping. A stalled
+                // realm command after completion must never keep the caller's worker polling
+                // (G2-VERDICT / RETEST-F1): the caller resumes on its own executor immediately.
+                completeScriptExecution(&pending.completion, result.clone());
+                AppLogger::trace("JsExecutionTiming", &format!(
+                    "kind=js_published callId={callId}",
+                ));
+                if result.is_ok() {
+                    // F3: detached-context bookkeeping never runs on the completion path.
+                    // RETEST-F1b: the primary result was already published (js_published) yet
+                    // the finalize command await never returned and js_deadline_fired could not
+                    // rescue it, so the caller's worker stayed wedged. Queue the callId and let
+                    // advanceDetachedJavaScriptExecution drain it on its own schedule.
+                    self.deferredFinalizeCalls
+                        .push((callId.clone(), pending.context.clone()));
+                    AppLogger::trace("JsExecutionTiming", &format!(
+                        "kind=js_finalize_deferred callId={callId}",
+                    ));
+                }
             }
         }
         clearThreadLocalCallState();
@@ -1812,6 +1855,41 @@ impl JsEngineState {
     /// Advances detached JavaScript calls after their original request has returned.
     async fn advanceDetachedJavaScriptExecution(&mut self) -> Result<(), String> {
         self.installActiveCallContexts();
+        // F3: drain bookkeeping deferred off completion paths. A stalled realm command here
+        // only delays this loop; no caller is waiting on it (RETEST-F1b).
+        if !self.deferredFinalizeCalls.is_empty() {
+            let deferred = std::mem::take(&mut self.deferredFinalizeCalls);
+            for (callId, context) in deferred {
+                let startedAt = std::time::Instant::now();
+                match self.rememberDetachedCallContext(&callId, &context).await {
+                    Ok(()) => {}
+                    Err(error) => {
+                        AppLogger::w(
+                            "JsEngine",
+                            &format!(
+                                "js.detached_finalize.error callId={} elapsedMs={} error={}",
+                                callId,
+                                startedAt.elapsed().as_millis(),
+                                summarizeText(&error),
+                            ),
+                        );
+                    }
+                }
+                let elapsed = startedAt.elapsed().as_millis();
+                if elapsed >= 2000 {
+                    AppLogger::w(
+                        "JsEngine",
+                        &format!(
+                            "js.detached_finalize.slow callId={} elapsedMs={}",
+                            callId, elapsed,
+                        ),
+                    );
+                }
+                AppLogger::trace("JsExecutionTiming", &format!(
+                    "kind=js_finalize_done callId={callId} elapsedMs={elapsed} deferred=true",
+                ));
+            }
+        }
         let ids = self
             .runtime
             .executeHostJavaScriptCommand(HostJavaScriptCommand::Call("__operitGetDetachedCallIds", &[])).await
@@ -1880,30 +1958,40 @@ impl JsEngineState {
     }
 
     /// Retains the callback context while a call owns pending Promise reactions or host work.
+    ///
+    /// F3: runs only from the detached loop. Callers must never await this on a completion path
+    /// (RETEST-F1b): a stalled realm command there wedges the affine worker with no rescue.
     async fn rememberDetachedCallContext(
         &mut self,
-        pending: &JsPendingScriptExecution,
+        callId: &str,
+        context: &JsCallContext,
     ) -> Result<(), String> {
+        AppLogger::trace("JsExecutionTiming", &format!(
+            "kind=js_finalize_enter callId={callId} step=finalize_command",
+        ));
         self.runtime.executeHostJavaScriptCommand(HostJavaScriptCommand::Call(
             "__operitFinalizeDetachedCall",
-            &[Value::String(pending.callId.clone())],
+            &[Value::String(callId.to_owned())],
         )).await.map_err(|error| error.to_string())?;
+        AppLogger::trace("JsExecutionTiming", &format!(
+            "kind=js_finalize_enter callId={callId} step=predicate_command",
+        ));
         let detached = self
             .runtime
             .executeHostJavaScriptCommand(HostJavaScriptCommand::Call(
                 "__operitIsCallDetached",
-                &[Value::String(pending.callId.clone())],
+                &[Value::String(callId.to_owned())],
             )).await
             .map_err(|error| error.to_string())?;
         let detached = detached
             .as_bool()
             .ok_or("Detached-call predicate must return a boolean")?;
         if detached {
-            let mut context = pending.context.clone();
+            let mut retained = context.clone();
             // The successful primary result ends its before-hook deadline; retained work owns its lifetime.
-            context.interrupt = HostJavaScriptExecutionInterrupt::unlimited();
+            retained.interrupt = HostJavaScriptExecutionInterrupt::unlimited();
             self.detachedCallContexts
-                .insert(pending.callId.clone(), context);
+                .insert(callId.to_owned(), retained);
         }
         Ok(())
     }

@@ -116,11 +116,29 @@ impl FfiSession {
             let weak = Arc::downgrade(self);
             let result = scheduler.scheduleHostRuntimeAsyncTask("operit-connection-call", Box::new(move || Box::pin(async move {
                 let mut active = FuturesUnordered::<std::pin::Pin<Box<dyn std::future::Future<Output = NativeFrame>>>>::new();
+                // D5: the ANR monitor reports this loop holding a poll for up to 92s, but not
+                // which segment holds it. Record each segment so one stall names its own cause.
+                let mut segment = 0u64;
+                let mut previousSegmentEndedAt = operit_host_api::TimeUtils::currentTimeMillis();
                 loop {
+                    segment = segment.wrapping_add(1);
+                    let segmentStartedAt = operit_host_api::TimeUtils::currentTimeMillis();
+                    let enterActive = active.len();
+                    // D5: a long gap here means this task was not polled at all between
+                    // segments, which is distinct from one segment running slowly.
+                    operit_util::AppLogger::AppLogger::v_with_level(
+                        "CoreFfiTransport",
+                        &format!(
+                            "ffi.loop.enter segment={segment} active={enterActive} sinceLastSegmentMs={}",
+                            segmentStartedAt - previousSegmentEndedAt,
+                        ),
+                        operit_util::AppLogger::AppLogger::VERBOSE_LEVEL_3,
+                    );
                     tokio::select! {
                         biased;
                         _ = stopped.changed() => return,
                         Some(response) = active.next(), if !active.is_empty() => {
+                            let polledAt = operit_host_api::TimeUtils::currentTimeMillis();
                             let mut ready = vec![response];
                             while ready.len() < WATCH_BATCH_CAPACITY {
                                 match active.next().now_or_never() {
@@ -128,9 +146,26 @@ impl FfiSession {
                                     _ => break,
                                 }
                             }
-                            if outbox.send(ready).await.is_err() { return; }
+                            let drainedAt = operit_host_api::TimeUtils::currentTimeMillis();
+                            // D5: `outbox.send` awaits the delivery channel; a full or stalled
+                            // outbox holds this poll without any Core call running.
+                            let sendResult = outbox.send(ready).await;
+                            let sentAt = operit_host_api::TimeUtils::currentTimeMillis();
+                            operit_util::AppLogger::AppLogger::v_with_level(
+                                "CoreFfiTransport",
+                                &format!(
+                                    "ffi.loop.delivered segment={segment} drainMs={} sendMs={} active={}",
+                                    drainedAt - polledAt,
+                                    sentAt - drainedAt,
+                                    active.len(),
+                                ),
+                                operit_util::AppLogger::AppLogger::VERBOSE_LEVEL_3,
+                            );
+                            if sendResult.is_err() { return; }
+                            previousSegmentEndedAt = sentAt;
                         }
                         submission = incoming.recv_async(), if active.len() < 256 => {
+                            let receivedAt = operit_host_api::TimeUtils::currentTimeMillis();
                             let Ok(submission) = submission else { return; };
                             let mut submissions = vec![submission];
                             while submissions.len() < (256 - active.len()).min(WATCH_BATCH_CAPACITY) {
@@ -143,12 +178,36 @@ impl FfiSession {
                                 let Some(session) = weak.upgrade() else { return; };
                                 active.push(Box::pin(async move {
                                     let CallSubmission { core, operation, request, bytes, length, buffers } = submission;
-                                    std::panic::AssertUnwindSafe(session.dispatch(core, operation, request, &bytes[..length], buffers))
+                                    let dispatchStartedAt = operit_host_api::TimeUtils::currentTimeMillis();
+                                    let frame = std::panic::AssertUnwindSafe(session.dispatch(core, operation, request, &bytes[..length], buffers))
                                         .catch_unwind().await.unwrap_or_else(|payload| NativeFrame::error(
                                             0, request, "FATAL_CORE_PANIC", BridgeExports::panic_payload_message(payload.as_ref()),
-                                        ))
+                                        ));
+                                    let dispatchElapsedMs = operit_host_api::TimeUtils::currentTimeMillis() - dispatchStartedAt;
+                                    // D5: one slow Core call is the other way this poll can hold.
+                                    if dispatchElapsedMs >= 1_000 {
+                                        operit_util::AppLogger::AppLogger::e(
+                                            "CoreFfiTransport",
+                                            &format!(
+                                                "ffi.dispatch.slow operation={operation} request={request} elapsedMs={dispatchElapsedMs}",
+                                            ),
+                                        );
+                                    }
+                                    frame
                                 }));
                             }
+                            let queuedAt = operit_host_api::TimeUtils::currentTimeMillis();
+                            operit_util::AppLogger::AppLogger::v_with_level(
+                                "CoreFfiTransport",
+                                &format!(
+                                    "ffi.loop.queued segment={segment} recvMs={} queueMs={} active={}",
+                                    receivedAt - segmentStartedAt,
+                                    queuedAt - receivedAt,
+                                    active.len(),
+                                ),
+                                operit_util::AppLogger::AppLogger::VERBOSE_LEVEL_3,
+                            );
+                            previousSegmentEndedAt = queuedAt;
                         }
                     }
                 }
