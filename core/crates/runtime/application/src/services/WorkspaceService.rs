@@ -482,17 +482,14 @@ impl WorkspaceService {
                 continue;
             };
             for folder in &workspace.folders {
-                let path = folder.path.as_str();
-                let Some(relativePath) =
-                    VfsPath::relativePath(VfsPath::workspaceCollectionPath(), path)?
-                else {
-                    continue;
-                };
-                let components = relativePath.split('/').collect::<Vec<_>>();
-                if components.len() != 1 || components[0].is_empty() {
-                    continue;
+                // Compare folder paths within the shared workspace namespace.
+                let path = VfsPath::splitNodePath(&folder.path)
+                    .map_or(folder.path.as_str(), |(_, path)| path);
+                if let Some(name) = VfsPath::relativePath(&workspaceRootText, path)?
+                    .filter(|name| !name.is_empty() && !name.contains('/'))
+                {
+                    boundWorkspaceNames.insert(name);
                 }
-                boundWorkspaceNames.insert(components[0].to_string());
             }
         }
 
