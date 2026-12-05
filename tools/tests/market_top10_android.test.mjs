@@ -135,7 +135,8 @@ test('market #8: original Moodlet force directive and XML renderer run', {skip: 
 });
 
 function contextSafeWebView(context) {
-  context.__operitNativeComposeWebViewControllerCommand = () => ({success: true, data: {}});
+  context.__operitInvokeHostAsync = async (binding, args, decode) => decode(await binding("fixture", ...args));
+  context.__operitNativeComposeWebViewControllerCommandSuspend = async () => ({success: true, data: {}});
 }
 
 /** Renders with the real Compose context; Android widgets/WebViews still need a device check. */

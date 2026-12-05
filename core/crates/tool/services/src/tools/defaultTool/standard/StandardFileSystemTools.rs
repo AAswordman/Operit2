@@ -504,7 +504,7 @@ impl StandardFileSystemTools {
             }
         }
 
-        let content = match vfs.file(path).and_then(|source| self.recognizeImageText(&source)) {
+        let content = match async { self.recognizeImageText(&vfs.file(path)?).await }.await {
             Ok(ocrText) if ocrText.trim().is_empty() => "No text detected in image.".to_string(),
             Ok(ocrText) => ocrText,
             Err(error) => format!("Error extracting text from image: {error}"),
@@ -621,7 +621,7 @@ impl StandardFileSystemTools {
 
     #[allow(non_snake_case)]
     /// Recognizes text contained in an image through the system operation host.
-    fn recognizeImageText(&self, source: &dyn operit_host_api::FileSource) -> Result<String, String> {
+    async fn recognizeImageText(&self, source: &dyn operit_host_api::FileSource) -> Result<String, String> {
         let Some(systemOperationHost) = self.systemOperationHost.clone() else {
             return Err("SystemOperationHost is required for OCR".to_string());
         };
@@ -629,7 +629,7 @@ impl StandardFileSystemTools {
             systemOperationHost: Some(systemOperationHost),
             ..HostManager::new()
         };
-        let text = OCRUtils::recognizeFile(&context, source, OCRQuality::LOW);
+        let text = OCRUtils::recognizeFile(&context, source, OCRQuality::LOW).await;
         Ok(text)
     }
 
@@ -1263,7 +1263,7 @@ impl StandardFileSystemTools {
             ignoreSsl: false,
             proxyHost: String::new(),
             proxyPort: 0,
-        }) {
+        }).await {
             Ok(response) => response,
             Err(error) => {
                 let message = format!("Error downloading file: {error}");
@@ -1512,7 +1512,7 @@ impl StandardFileSystemTools {
         let tool = &route_file!(self, tool, self.fileRouting.prepare(tool, &["path"]));
         let path = parameterValue(tool, "path");
         let vfs = self.vfs();
-        match vfs.openFile(&path) {
+        match vfs.openFile(&path).await {
             Ok(()) => successData(
                 tool,
                 fileOperationResult("open", &path, true, format!("Requested open for {path}")),
@@ -1532,7 +1532,7 @@ impl StandardFileSystemTools {
         let title =
             optionalParameterValue(tool, "title").unwrap_or_else(|| "Share File".to_string());
         let vfs = self.vfs();
-        match vfs.shareFile(&path, &title) {
+        match vfs.shareFile(&path, &title).await {
             Ok(()) => successData(
                 tool,
                 fileOperationResult("share", &path, true, format!("Requested share for {path}")),

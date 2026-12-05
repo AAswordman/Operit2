@@ -1,7 +1,7 @@
 import type { OutgoingMedia } from "./channel-api.js";
 import type { RecordSend } from "./channel-store.js";
 import { externalText } from "./messages.js";
-import type { Net } from "../../../../types/network";
+import type { Net } from "../../../../types/v200/network";
 import type { Config, JsonObject, SendParams } from "./model.js";
 import { text, integer, nonblank, object } from "./model.js";
 

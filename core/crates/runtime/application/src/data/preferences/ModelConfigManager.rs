@@ -703,7 +703,7 @@ impl ModelConfigManager {
                     "listLocalGatewayModels", serde_json::json!({"bindingKey": provider.id}),
                 ).await.map_err(ModelConfigError::ModelListFetch);
             }
-            manager.availableProviderModelsLocal(&providerId)
+            manager.availableProviderModelsLocal(&providerId).await
         }
     }
 
@@ -761,7 +761,7 @@ impl ModelConfigManager {
     }
 
     /// Fetches model inventory only after the gateway route has selected its owner.
-    pub(crate) fn availableProviderModelsLocal(&self, providerId: &str)
+    pub(crate) async fn availableProviderModelsLocal(&self, providerId: &str)
         -> Result<Vec<AvailableProviderModel>, ModelConfigError> {
         let provider = self.getProviderProfile(providerId)?;
         if ApiProviderType::isToolPkgProviderTypeId(&provider.providerTypeId) {
@@ -798,6 +798,7 @@ impl ModelConfigManager {
                     .map_err(ModelConfigError::ModelListFetch)?;
             }
             let remoteModels = ModelListFetcher::fetch(&discoveryProvider, &providerCatalog, getter)
+                .await
                 .map_err(ModelConfigError::ModelListFetch)?;
             for remoteModel in remoteModels {
                 if seenModelIds.insert(remoteModel.modelId.to_ascii_lowercase()) {
@@ -826,7 +827,7 @@ impl ModelConfigManager {
 
     /// Syncs a provider's configured models against its live listing, replacing stale fetched
     /// models while keeping user-added custom models and existing per-model settings.
-    pub fn syncProviderModels(
+    pub async fn syncProviderModels(
         &self,
         providerId: &str,
     ) -> Result<ProviderModelSyncResult, ModelConfigError> {
@@ -842,12 +843,12 @@ impl ModelConfigManager {
             ));
         }
         let resolver = ModelSpecResolver::new(&provider)?;
-        let liveModels = self.fetchRemoteProviderModels(&provider, &resolver, true)?;
+        let liveModels = self.fetchRemoteProviderModels(&provider, &resolver, true).await?;
         self.syncProviderModelsWithFetched(providerId, liveModels)
     }
 
     /// Discovers and syncs a provider through its active ToolPkg runtime service. Built-in
-    /// providers reuse the original synchronous HTTP/local implementation.
+    /// providers reuse the shared HTTP/local implementation.
     pub(crate) async fn syncProviderModelsWithRuntime(
         &self,
         providerId: &str,
@@ -855,7 +856,7 @@ impl ModelConfigManager {
     ) -> Result<ProviderModelSyncResult, ModelConfigError> {
         let provider = self.getProviderProfile(providerId)?;
         if !ApiProviderType::isToolPkgProviderTypeId(&provider.providerTypeId) {
-            return self.syncProviderModels(providerId);
+            return self.syncProviderModels(providerId).await;
         }
         let liveModels = self
             .getAvailableProviderModelsWithRuntime(providerId, providerRuntimeContext)
@@ -864,7 +865,7 @@ impl ModelConfigManager {
     }
 
     /// Fetches the provider's live model listing (or fixed list for Codex).
-    fn fetchRemoteProviderModels(
+    async fn fetchRemoteProviderModels(
         &self,
         provider: &ProviderProfile,
         resolver: &ModelSpecResolver,
@@ -910,6 +911,7 @@ impl ModelConfigManager {
             }),
         );
         let remoteModels = ModelListFetcher::fetch(provider, &providerCatalog, getter)
+            .await
             .map_err(ModelConfigError::ModelListFetch)?;
         let mut seenModelIds = HashSet::new();
         let mut models = Vec::new();
@@ -1201,8 +1203,8 @@ impl ModelConfigManager {
     }
 
     /// Downloads the model catalog now and reports the result.
-    pub fn refreshModelCatalog(&self) -> Result<ModelCatalogStatus, ModelConfigError> {
-        Ok(ModelCatalogService::refreshCatalog())
+    pub async fn refreshModelCatalog(&self) -> Result<ModelCatalogStatus, ModelConfigError> {
+        Ok(ModelCatalogService::refreshCatalog().await)
     }
 
     /// Updates summary settings for one provider/model pair.
@@ -3926,15 +3928,15 @@ mod tests {
         let _ = fs::remove_dir_all(root);
     }
 
-    #[test]
-    fn sync_provider_models_handles_fixed_codex_and_rejects_unsupported() {
+    #[tokio::test]
+    async fn sync_provider_models_handles_fixed_codex_and_rejects_unsupported() {
         let root = unique_test_root("sync_codex_and_rejects_unsupported");
         setup_test_runtime(root.clone());
         {
             let manager = ModelConfigManager::withStorage(operit_store::RuntimeStorageHost::defaultRuntimeStorageHost());
             let localId = local_provider(&manager);
             assert!(matches!(
-                manager.syncProviderModels(&localId),
+                manager.syncProviderModels(&localId).await,
                 Err(ModelConfigError::ModelListFetch(_))
             ));
 
@@ -3946,7 +3948,7 @@ mod tests {
                 )
                 .expect("create baidu provider");
             assert!(matches!(
-                manager.syncProviderModels(&baiduId),
+                manager.syncProviderModels(&baiduId).await,
                 Err(ModelConfigError::ModelListFetch(_))
             ));
 
@@ -3962,7 +3964,7 @@ mod tests {
                 .expect("create custom codex model");
 
             let syncResult = manager
-                .syncProviderModels(&codexId)
+                .syncProviderModels(&codexId).await
                 .expect("sync fixed codex catalog");
             assert!(syncResult.addedCount > 0);
             assert_eq!(syncResult.keptCustomCount, 1);

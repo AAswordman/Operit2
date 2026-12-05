@@ -7,7 +7,7 @@ use operit_host_api::{
     GrepCodeResult, HostEnvironmentDescriptor, HostError, HostResult,
 };
 
-type FilePresentation = Arc<dyn Fn(&str, &str, &str) -> HostResult<()> + Send + Sync>;
+type FilePresentation = Arc<dyn for<'a> Fn(&'a str, &'a str, &'a str) -> operit_host_api::HostOperationFuture<'a, ()> + Send + Sync>;
 
 #[derive(Clone, Default)]
 pub struct AndroidFileSystemHost {
@@ -28,6 +28,7 @@ impl AndroidFileSystemHost {
     }
 }
 
+#[operit_host_api::async_trait]
 impl FileSystemHost for AndroidFileSystemHost {
     /// Opens an app-owned log file through the native file host.
     fn openAppendFile(&self, path: &str) -> HostResult<Box<dyn operit_host_api::FileAppendHandle>> {
@@ -220,10 +221,10 @@ impl FileSystemHost for AndroidFileSystemHost {
         self.inner.unzipFiles(source, destination)
     }
 
-    fn openFile(&self, path: &str) -> HostResult<()> {
+    async fn openFile(&self, path: &str) -> HostResult<()> {
         self.validatePath(path, "path")?;
         if let Some(presentation) = &self.presentation {
-            return presentation("openFile", path, "");
+            return presentation("openFile", path, "").await;
         }
         let value = crate::document_filesystem::call(json!({
             "operation": "openFile", "path": path
@@ -235,10 +236,10 @@ impl FileSystemHost for AndroidFileSystemHost {
         }
     }
 
-    fn shareFile(&self, path: &str, title: &str) -> HostResult<()> {
+    async fn shareFile(&self, path: &str, title: &str) -> HostResult<()> {
         self.validatePath(path, "path")?;
         if let Some(presentation) = &self.presentation {
-            return presentation("shareFile", path, title);
+            return presentation("shareFile", path, title).await;
         }
         let value = crate::document_filesystem::call(json!({"operation": "shareFile", "path": path, "title": title}))?;
         if value.is_null() { Ok(()) } else { Err(HostError::new("Invalid Android share-file response")) }
@@ -258,18 +259,17 @@ mod presentation_tests {
     use super::*;
     use std::sync::Mutex;
 
-    #[test]
-    fn open_and_share_forward_only_valid_paths_and_preserve_errors() {
+    #[tokio::test]
+    async fn open_and_share_forward_only_valid_paths_and_preserve_errors() {
         let calls = Arc::new(Mutex::new(Vec::new()));
         let saved = calls.clone();
         let host = AndroidFileSystemHost::withPresentation(Arc::new(move |operation, path, title| {
             saved.lock().unwrap().push((operation.to_string(), path.to_string(), title.to_string()));
-            if operation == "shareFile" { return Err(HostError::new("share denied")); }
-            Ok(())
+            Box::pin(std::future::ready(if operation == "shareFile" { Err(HostError::new("share denied")) } else { Ok(()) }))
         }));
-        host.openFile("/tmp/a").unwrap();
-        assert!(host.shareFile("/tmp/a", "Example").unwrap_err().to_string().contains("share denied"));
-        assert!(host.openFile("relative").is_err());
+        host.openFile("/tmp/a").await.unwrap();
+        assert!(host.shareFile("/tmp/a", "Example").await.unwrap_err().to_string().contains("share denied"));
+        assert!(host.openFile("relative").await.is_err());
         let calls = calls.lock().unwrap();
         assert_eq!(calls.len(), 2);
         assert_eq!(calls[1], ("shareFile".into(), "/tmp/a".into(), "Example".into()));

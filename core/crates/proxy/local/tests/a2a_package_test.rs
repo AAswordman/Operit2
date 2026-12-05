@@ -86,11 +86,12 @@ impl HttpStreamHost for AgentHost {
         Ok(())
     }
 }
+#[operit_host_api::async_trait]
 impl HttpHost for AgentHost {
     fn imageDelivery(&self) -> HttpImageDelivery {
         HttpImageDelivery::Bytes
     }
-    fn executeHttpRequest(&self, request: HttpRequestData) -> HostResult<HttpResponseData> {
+    async fn executeHttpRequest(&self, request: HttpRequestData) -> HostResult<HttpResponseData> {
         assert!(request.url.contains("/entries/"));
         Ok(HttpResponseData {finalUrl:request.url,statusCode:200,statusMessage:"OK".into(),headers:vec![],body:serde_json::to_vec(&json!({"entriesById":{"market-agent":{"id":"market-agent","type":"a2a","title":"Market Agent","latestVersion":{"id":"v1","version":"1.0.0","installConfig":json!({"a2aAgents":{"market":{"url":"https://agent.test", "card":card()}}}).to_string()}}}})).unwrap()})
     }

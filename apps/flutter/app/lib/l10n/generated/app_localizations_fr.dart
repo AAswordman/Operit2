@@ -4223,6 +4223,10 @@ class AppLocalizationsFr extends AppLocalizations {
       'La racine du runtime et la racine de l\'espace de travail sont obligatoires.';
 
   @override
+  String get storageDirectoriesMustDiffer =>
+      'Choisissez des dossiers distincts pour les données du runtime et de l’espace de travail.';
+
+  @override
   String get storageDirectoryTermuxUnsupported =>
       'Le fournisseur de documents de Termux n\'est pas pris en charge pour les chemins de stockage local. Choisissez un dossier dans le stockage partagé (tel que Download ou Documents) plutôt que le dossier privé de Termux.';
 

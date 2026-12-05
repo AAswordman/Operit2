@@ -35,6 +35,7 @@ impl HttpStreamHost for SpeechHttpHost {
     }
 }
 
+#[operit_host_api::async_trait]
 impl HttpHost for SpeechHttpHost {
     fn downloadFiles(
         &self,
@@ -47,7 +48,7 @@ impl HttpHost for SpeechHttpHost {
     fn imageDelivery(&self) -> HttpImageDelivery {
         HttpImageDelivery::Bytes
     }
-    fn executeHttpRequest(&self, request: HttpRequestData) -> HostResult<HttpResponseData> {
+    async fn executeHttpRequest(&self, request: HttpRequestData) -> HostResult<HttpResponseData> {
         assert_eq!(request.url, "https://speech.test/speak");
         self.0
             .lock()
@@ -105,11 +106,12 @@ impl PlaybackHost {
     }
 }
 
+#[operit_host_api::async_trait]
 impl TtsPlaybackHost for PlaybackHost {
     fn supportsSystemSpeech(&self) -> bool {
         true
     }
-    fn playAudio(&self, path: &str) -> HostResult<TtsPlaybackStatus> {
+    async fn playAudio(&self, path: &str) -> HostResult<TtsPlaybackStatus> {
         let bytes = std::fs::read(path)?;
         let mut state = self.0.lock().unwrap();
         state.audio.push(bytes);
@@ -118,26 +120,26 @@ impl TtsPlaybackHost for PlaybackHost {
         self.1.notify_all();
         Ok(state.status.clone())
     }
-    fn speakText(&self, request: TtsPlaybackRequest) -> HostResult<TtsPlaybackStatus> {
+    async fn speakText(&self, request: TtsPlaybackRequest) -> HostResult<TtsPlaybackStatus> {
         let mut state = self.0.lock().unwrap();
         state.spoken.push(request);
         state.status.path.clear();
         state.status.active = true;
         Ok(state.status.clone())
     }
-    fn pauseSpeech(&self) -> HostResult<TtsPlaybackStatus> {
+    async fn pauseSpeech(&self) -> HostResult<TtsPlaybackStatus> {
         self.0.lock().unwrap().status.paused = true;
-        self.speechState()
+        self.speechState().await
     }
-    fn resumeSpeech(&self) -> HostResult<TtsPlaybackStatus> {
+    async fn resumeSpeech(&self) -> HostResult<TtsPlaybackStatus> {
         self.0.lock().unwrap().status.paused = false;
-        self.speechState()
+        self.speechState().await
     }
-    fn stopSpeech(&self) -> HostResult<TtsPlaybackStatus> {
+    async fn stopSpeech(&self) -> HostResult<TtsPlaybackStatus> {
         self.complete();
-        self.speechState()
+        self.speechState().await
     }
-    fn speechState(&self) -> HostResult<TtsPlaybackStatus> {
+    async fn speechState(&self) -> HostResult<TtsPlaybackStatus> {
         Ok(self.0.lock().unwrap().status.clone())
     }
 }
@@ -195,8 +197,8 @@ fn request(text: &str) -> TtsSpeakRequest {
     }
 }
 
-#[test]
-fn public_speech_uses_selected_provider_overrides_and_all_generated_segments() {
+#[tokio::test]
+async fn public_speech_uses_selected_provider_overrides_and_all_generated_segments() {
     let root = std::env::temp_dir().join(format!("operit-public-speech-{}", uuid::Uuid::new_v4()));
     let storage = Arc::new(NativeRuntimeStorageHost::new(
         root.join("runtime"),
@@ -239,7 +241,7 @@ fn public_speech_uses_selected_provider_overrides_and_all_generated_segments() {
         [b"generated audio".to_vec()]
     );
     assert_eq!(manager.getTtsConfig(&http_config.id).unwrap().speed, 1.0);
-    controls.stopSpeech().unwrap();
+    controls.stopSpeech().await.unwrap();
 
     // Explicit system voices share the public entry point without changing the current selection.
     let system_config = manager.createTtsConfig(config("SYSTEM_TTS")).unwrap();
@@ -257,7 +259,7 @@ fn public_speech_uses_selected_provider_overrides_and_all_generated_segments() {
     );
     assert_eq!(manager.getCurrentTtsConfigId().unwrap(), http_config.id);
     assert_eq!(http.0.lock().unwrap().len(), 1);
-    controls.stopSpeech().unwrap();
+    controls.stopSpeech().await.unwrap();
 
     // Existing provider synthesis segments long text; public playback must consume every file.
     let result = speak(&scheduler, support.clone(), request(&"word ".repeat(900))).unwrap();
@@ -266,7 +268,7 @@ fn public_speech_uses_selected_provider_overrides_and_all_generated_segments() {
     assert_eq!(playback_host.0.lock().unwrap().audio.len(), 2);
     playback_host.complete();
     playback_host.wait_for_audio(3);
-    controls.stopSpeech().unwrap();
+    controls.stopSpeech().await.unwrap();
 
     let mut utterance = request("Unsupported pitch");
     utterance.pitch = Some(1.2);

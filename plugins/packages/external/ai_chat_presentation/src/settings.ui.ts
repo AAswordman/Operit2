@@ -1,4 +1,4 @@
-import type { ComposeDslContext, ComposeNode } from "../../../../types/compose-dsl";
+import type { ComposeDslContext, ComposeNode } from "../../../../types/v200/compose-dsl";
 import { defaultRule, type Rule } from "./model";
 import type { Snapshot } from "./service";
 

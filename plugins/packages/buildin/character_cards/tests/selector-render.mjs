@@ -45,10 +45,9 @@ export function mountRegisteredComposeRoute(plugin, presentation, routeId, hostS
   context.module = module;
   context.exports = module.exports;
   /** Uses the documented async host ABI for actual file-picker and file-save callbacks. */
-  context.__operitInvokeHostAsync = async (command, args, decode = value => value) => decode(await command(...args));
+  context.__operitInvokeHostAsync = async (command, args, decode = value => value) => decode(await command(...(command.length === 1 && args.length === 0 ? ["fixture"] : args)));
   if (webViewCommands !== null) {
-    context.__operitNativeComposeWebViewControllerCommand = request => ({ success: true, data: webViewCommands(request) ?? null });
-    context.__operitNativeComposeWebViewControllerCommandSuspend = async request => ({ success: true, data: await webViewCommands(request) ?? null });
+    context.__operitNativeComposeWebViewControllerCommandSuspend = async (_owner, request) => ({ success: true, data: await webViewCommands(request) ?? null });
   }
   if (!context.OperitComposeDslRuntime) {
     vm.runInContext(sdkScript("ToolPkgComposeDslBridge.rs", "buildComposeDslContextBridgeDefinition"), context);

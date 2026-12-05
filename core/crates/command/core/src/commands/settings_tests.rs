@@ -14,8 +14,8 @@ use operit_tools::tools::packTool::RuntimePackageManager::RuntimePackageManager;
 use serde_json::{json, Value};
 
 /// Gives the complete application and command futures a dedicated test stack.
-#[test]
-fn settings_commands_share_gui_stores_and_reject_invalid_edits() {
+#[tokio::test]
+async fn settings_commands_share_gui_stores_and_reject_invalid_edits() {
     std::thread::Builder::new()
         .name("cli-settings-regression".into())
         .stack_size(32 * 1024 * 1024)
@@ -214,8 +214,7 @@ async fn exercise_settings() {
         &app,
         &["config".into(), "show".into(), voice_id.into()],
         &mut human,
-    )
-    .unwrap();
+    ).await.unwrap();
     assert!(!human.stdout.contains("test-secret"));
 
     let stt = json!({"id":"", "name":"CLI recognition", "providerType":"OPENAI_COMPATIBLE", "endpoint":"https://example.test", "apiKey":"stt-key", "model":"whisper-1", "fileFieldName":"file", "modelFieldName":"model", "languageFieldName":"language", "responseTextJsonPath":"text", "headers":[{"name":"X-Source", "value":"cli"}], "createdAt":0, "updatedAt":0});

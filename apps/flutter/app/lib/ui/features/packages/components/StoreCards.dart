@@ -78,12 +78,12 @@ class _MarketStats extends StatelessWidget {
   }
 }
 
-/// Marks script and ToolPkg releases that declare the supported v2 contract.
-bool _hasMarketV2Api(core_proxy.MarketEntrySummary entry) =>
-    (entry.type == 'script' ||
-        entry.type == 'package' ||
-        entry.type == 'toolpkg') &&
-    entry.latestVersion?.apiVersion?.trim() == '2.0.0';
+/// Returns the declared v2 contract displayed by the market badge.
+String? _marketV2ApiVersion(core_proxy.MarketEntrySummary entry) {
+  if (!const {'script', 'package', 'toolpkg'}.contains(entry.type)) return null;
+  final version = entry.latestVersion?.apiVersion?.trim();
+  return const {'2.0.0', '2.0.1'}.contains(version) ? version : null;
+}
 
 /// Keeps the API marker on the avatar without clipping its kind badge.
 class _MarketAvatar extends StatelessWidget {
@@ -102,7 +102,8 @@ class _MarketAvatar extends StatelessWidget {
       kind: kind,
       size: size,
     );
-    if (!_hasMarketV2Api(entry)) {
+    final apiVersion = _marketV2ApiVersion(entry);
+    if (apiVersion == null) {
       return avatar;
     }
     return Stack(
@@ -116,9 +117,9 @@ class _MarketAvatar extends StatelessWidget {
                 borderRadius: BorderRadius.circular(size * 0.3),
               ),
             ),
-            child: const Align(
+            child: Align(
               alignment: Alignment.topLeft,
-              child: _MarketV2CornerMark(size: 20),
+              child: _MarketV2CornerMark(size: 20, apiVersion: apiVersion),
             ),
           ),
         ),
@@ -129,16 +130,17 @@ class _MarketAvatar extends StatelessWidget {
 
 /// Shared triangular API mark for avatar and promotional banner corners.
 class _MarketV2CornerMark extends StatelessWidget {
-  const _MarketV2CornerMark({required this.size});
+  const _MarketV2CornerMark({required this.size, required this.apiVersion});
 
   final double size;
+  final String apiVersion;
 
   @override
   Widget build(BuildContext context) {
     final colors = Theme.of(context).colorScheme;
     return IgnorePointer(
       child: Semantics(
-        label: 'API 2.0.0',
+        label: 'ToolPkg API $apiVersion',
         excludeSemantics: true,
         child: ClipPath(
           clipper: const _MarketCornerClipper(),
@@ -517,11 +519,14 @@ class StoreFeaturedBanner extends StatelessWidget {
                     ],
                   ),
                 ),
-                if (_hasMarketV2Api(entry))
-                  const Positioned(
+                if (_marketV2ApiVersion(entry) case final apiVersion?)
+                  Positioned(
                     top: 0,
                     left: 0,
-                    child: _MarketV2CornerMark(size: 32),
+                    child: _MarketV2CornerMark(
+                      size: 32,
+                      apiVersion: apiVersion,
+                    ),
                   ),
               ],
             ),

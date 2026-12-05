@@ -886,14 +886,14 @@ impl UpdatePlan {
 }
 
 /// Resolves an installed or retained original through the Host without prompting the UI.
-fn automaticBase(
+async fn automaticBase(
     release: &ReleaseInfo,
     currentAsset: &str,
     context: &HostManager,
 ) -> Result<Option<Box<dyn FileSource>>, String> {
     let source = match &context.systemOperationHost {
         Some(host) => host
-            .applicationUpdateBase()
+            .applicationUpdateBase().await
             .map_err(|error| error.to_string())?,
         None => operit_host_api::ApplicationUpdateBase::RetainedPackage,
     };
@@ -991,8 +991,8 @@ pub async fn planUpdateFromSource(
     if plan.candidates.is_empty() {
         return Ok(plan);
     }
-    let select = || -> Result<Option<(Box<dyn FileSource>, usize)>, String> {
-        let Some(base) = automaticBase(&plan.release, &plan.currentAsset, context)? else {
+    let selected: Result<Option<(Box<dyn FileSource>, usize)>, String> = async {
+        let Some(base) = automaticBase(&plan.release, &plan.currentAsset, context).await? else {
             return Ok(None);
         };
         let (hash, size) = hashSource(base.as_ref(), &control)?;
@@ -1005,8 +1005,8 @@ pub async fn planUpdateFromSource(
                 patch.baseSha256 == hash && patch.baseSize == size
             });
         Ok(index.map(|index| (base, index)))
-    };
-    match select()
+    }.await;
+    match selected
         .map_err(|error| recordIncrementalFailure(&plan.release, context, &control, error))?
     {
         Some((base, index)) => {

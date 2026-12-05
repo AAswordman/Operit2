@@ -10,6 +10,7 @@ default = []
 daemon = ["operit-host-native-common/daemon", "tokio/macros", "tokio/rt", "tokio/signal", "tokio/sync", "tokio/time", "windows-sys/Win32_Security_Authorization"]
 
 [dependencies]
+flume = { version = "0.11", default-features = false, features = ["async"] }
 operit-host-local-inference = { path = "../common/operit-host-local-inference" }
 tokio = { version = "1", features = ["io-util", "net"] }
 base64 = "0.22"
@@ -35,6 +36,7 @@ windows-collections = "0.3.2"
 zip = { version = "2", default-features = false, features = ["deflate"] }
 
 [dev-dependencies]
+tokio = { version = "1", features = ["macros", "rt"] }
 operit-util = { path = "../../core/crates/foundation/util" }
 
 [build-dependencies]

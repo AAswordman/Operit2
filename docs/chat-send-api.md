@@ -16,7 +16,7 @@ separate existing conversation/model capabilities. `startTurn`, `waitTurn`,
 handles are not part of the current author contract.
 
 The Rust authority is `core/crates/plugin/sdk/src/js_sdk/chat.rs`; TypeScript
-exports are in `plugins/types/chat.d.ts`. Native handles and finalization records
+exports are in `plugins/types/v201/chat.d.ts`. Native handles and finalization records
 are internal runtime-support types, not plugin SDK results.
 
 ## Functional model response text
@@ -329,11 +329,9 @@ A generation is limited to 100 model rounds. If the model needs another round, t
 `chat send` attaches an observer to its originating turn through
 `ChatTurnOptions.outputObserver`. Native parsing publishes complete message-part
 snapshots containing markdown, thinking, tool calls, tool results, and status.
-The command emits `chat_submitting` when it submits the request and
-`chat_snapshot` when native semantic state changes. Retried or removed text is
-represented by a replacement snapshot with the same message timestamp, rather
-than being appended to the previous attempt. No timer invents progress when
-the model or a tool is silent.
+Core emits `chat_submitting` when it submits the request and `chat_snapshot`
+when native semantic state changes. The snapshots include any replacement or
+removal produced by a retry.
 
 The CLI uses `runCoreCommandStream` for command execution. The generated proxy
 opens a Host-owned command task and streams `progress`, followed by exactly one
@@ -344,12 +342,18 @@ through the owner's persistent binary Link endpoint; no separate JSON command
 stream or gateway payload protocol exists. Owners predating this endpoint must
 be restarted; incompatible versions are rejected explicitly.
 
-Progress goes to stderr in both text and JSON modes; stdout retains the final
-command result, including a single receipt document in JSON mode. JSON progress
-is newline-delimited `CoreCommandProgress` data. Snapshots replace the previous
-snapshot for their `(chatId, messageTimestamp)`; they are observations, not a
-lossless token or tool audit log. Slow readers receive the latest pending
-snapshot. Native execution does not wait for their reads. Each snapshot is
+Progress goes to stderr in both text and JSON modes. In JSON mode, stdout holds
+a single final receipt and stderr emits newline-delimited `chat_submitting`,
+`chat_delta` and `observation_failed` events. For each `chat_delta`, apply
+`changes` in order to the parts for its `(chatId, messageTimestamp)`. `append`
+adds `text` to the existing part's content at the zero-based `index`. `set`
+writes the supplied `part` at that index. Trim the list to `partCount` after
+applying the changes. The first delta for a message supplies its current parts
+using `set` operations. Identical snapshots emit no delta.
+
+Slow readers receive the latest pending Core snapshot. The CLI computes each
+delta from the preceding snapshot it received. Native execution does not wait
+for their reads. Each Core snapshot is
 capped at 1 MiB before copying; exceeding the limit emits `observation_failed`
 without changing the native execution result. The final receipt retains the
 original completion, cancellation, blocked, consumed, or nonpersistent outcome,

@@ -1,4 +1,4 @@
-import type { ComposeDslContext, ComposeNode } from "../../../../../../types/compose-dsl";
+import type { ComposeDslContext, ComposeNode } from "../../../../../../types/v201/compose-dsl";
 import { renderScreen } from "../../ui-editor";
 import { renderEntityScreen } from "../../ui-entity-native";
 import type { UiPresentation } from "../../ui-contributions";

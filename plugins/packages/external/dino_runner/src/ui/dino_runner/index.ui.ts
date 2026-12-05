@@ -6,7 +6,7 @@ import type {
   ComposeWebViewJavascriptInterface,
   ComposeWebViewResourceDecision,
   ComposeWebViewResourceRequest,
-} from "../../../../../../types/compose-dsl";
+} from "../../../../../../types/v201/compose-dsl";
 import {
   ARCADE_BONUS_TOKEN_BASE64,
   ARCADE_HOST_INTERFACE_NAME,
@@ -155,8 +155,8 @@ export default function Screen(ctx: ComposeDslContext): ComposeNode {
     }
   }
 
-  function registerJavascriptInterface(): void {
-    controller.removeJavascriptInterface(ARCADE_HOST_INTERFACE_NAME);
+  async function registerJavascriptInterface(): Promise<void> {
+    await controller.removeJavascriptInterface(ARCADE_HOST_INTERFACE_NAME);
 
     const arcadeHost: ComposeWebViewJavascriptInterface = {
       pageLog: (...args: unknown[]) => {
@@ -181,7 +181,7 @@ export default function Screen(ctx: ComposeDslContext): ComposeNode {
       },
     };
 
-    controller.addJavascriptInterface(ARCADE_HOST_INTERFACE_NAME, arcadeHost);
+    await controller.addJavascriptInterface(ARCADE_HOST_INTERFACE_NAME, arcadeHost);
   }
 
   async function bootArcadeBrowser(): Promise<void> {
@@ -228,7 +228,7 @@ export default function Screen(ctx: ComposeDslContext): ComposeNode {
     setThemeCssPath(resolvedThemeCss);
     setConsoleJsPath(resolvedConsoleJs);
     setSpritePngPath(resolvedSpritePng);
-    registerJavascriptInterface();
+    await registerJavascriptInterface();
     setResourcesReady(true);
   }
 

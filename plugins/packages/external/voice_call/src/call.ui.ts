@@ -1,5 +1,5 @@
-import type { ComposeDslContext, ComposeNode } from "../../../../types/compose-dsl";
-import type { Chat } from "../../../../types/chat";
+import type { ComposeDslContext, ComposeNode } from "../../../../types/v200/compose-dsl";
+import type { Chat } from "../../../../types/v200/chat";
 import { characterCards, type ChatDisplayIdentity, type ChatDisplayParticipant } from "./dependencies/character_cards/api.js";
 
 const CONTROL_ROUTE = "toolpkg:com.operit.voice_call:ui:control";

@@ -2,7 +2,7 @@ import type {
   ComposeDslContext,
   ComposeNode,
   ComposeThemeSnapshot,
-} from "../../../../../types/compose-dsl";
+} from "../../../../../types/v201/compose-dsl";
 import type { Request } from "../service";
 import type { Run, Snapshot } from "../model";
 
@@ -31,7 +31,7 @@ export default function screen(ctx: ComposeDslContext): ComposeNode {
         }
         return true;
       });
-      controller.addJavascriptInterface("WorkflowHost", {
+      await controller.addJavascriptInterface("WorkflowHost", {
         /** Marks the page ready and returns the current public theme snapshot. */
         currentTheme: () => {
           pageReady.current = true;

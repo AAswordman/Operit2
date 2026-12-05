@@ -535,27 +535,27 @@ impl MarketStatsApiService {
     // ── Read ───────────────────────────────────────────────
 
     /// Loads the marketplace manifest.
-    pub fn get_manifest(&self) -> Result<MarketManifest, String> {
-        self.request_static_json(&["manifest.json"])
+    pub async fn get_manifest(&self) -> Result<MarketManifest, String> {
+        self.request_static_json(&["manifest.json"]).await
     }
 
     /// Loads a paginated all-entry marketplace list.
-    pub fn get_list_page(&self, sort: &str, page: i32) -> Result<MarketListPage, String> {
-        self.request_static_json(&["lists", "all", sort, &format!("page-{page}.json")])
+    pub async fn get_list_page(&self, sort: &str, page: i32) -> Result<MarketListPage, String> {
+        self.request_static_json(&["lists", "all", sort, &format!("page-{page}.json")]).await
     }
 
     /// Loads a paginated marketplace list filtered by type.
-    pub fn get_type_page(
+    pub async fn get_type_page(
         &self,
         r#type: &str,
         sort: &str,
         page: i32,
     ) -> Result<MarketListPage, String> {
-        self.request_static_json(&["lists", "type", r#type, sort, &format!("page-{page}.json")])
+        self.request_static_json(&["lists", "type", r#type, sort, &format!("page-{page}.json")]).await
     }
 
     /// Loads a paginated marketplace list filtered by category.
-    pub fn get_category_page(
+    pub async fn get_category_page(
         &self,
         category_id: &str,
         sort: &str,
@@ -567,11 +567,11 @@ impl MarketStatsApiService {
             category_id,
             sort,
             &format!("page-{page}.json"),
-        ])
+        ]).await
     }
 
     /// Loads a paginated marketplace list filtered by type and category.
-    pub fn get_type_category_page(
+    pub async fn get_type_category_page(
         &self,
         r#type: &str,
         category_id: &str,
@@ -586,18 +586,18 @@ impl MarketStatsApiService {
             category_id,
             sort,
             &format!("page-{page}.json"),
-        ])
+        ]).await
     }
 
     /// Loads one static entries shard.
-    pub fn get_entries_shard(&self, shard: &str) -> Result<MarketEntriesShard, String> {
-        self.request_static_json(&["entries", &format!("{shard}.json")])
+    pub async fn get_entries_shard(&self, shard: &str) -> Result<MarketEntriesShard, String> {
+        self.request_static_json(&["entries", &format!("{shard}.json")]).await
     }
 
     /// Loads one marketplace entry by id.
-    pub fn get_entry_by_id(&self, entry_id: &str) -> Result<MarketEntrySummary, String> {
+    pub async fn get_entry_by_id(&self, entry_id: &str) -> Result<MarketEntrySummary, String> {
         let shard = entry_shard(entry_id);
-        let shard_resp: MarketEntriesShard = self.get_entries_shard(&shard)?;
+        let shard_resp: MarketEntriesShard = self.get_entries_shard(&shard).await?;
         shard_resp
             .entries_by_id
             .get(entry_id)
@@ -606,12 +606,12 @@ impl MarketStatsApiService {
     }
 
     /// Loads a paginated comment page for an entry.
-    pub fn get_comments_page(
+    pub async fn get_comments_page(
         &self,
         entry_id: &str,
         page: i32,
     ) -> Result<MarketCommentPage, String> {
-        match self.request_static_json(&["comments", entry_id, &format!("page-{page}.json")]) {
+        match self.request_static_json(&["comments", entry_id, &format!("page-{page}.json")]).await {
             Ok(page_data) => Ok(page_data),
             Err(error) if error.contains("HTTP 404") => Ok(MarketCommentPage {
                 ok: true,
@@ -627,11 +627,11 @@ impl MarketStatsApiService {
     }
 
     /// Builds aggregate stats for marketplace entries of one type.
-    pub fn get_stats(&self, r#type: &str) -> Result<MarketTypeStatsResponse, String> {
+    pub async fn get_stats(&self, r#type: &str) -> Result<MarketTypeStatsResponse, String> {
         let mut page = 1;
         let mut items = BTreeMap::new();
         loop {
-            let list = self.get_type_page(r#type, "updated", page)?;
+            let list = self.get_type_page(r#type, "updated", page).await?;
             for entry in &list.items {
                 items.insert(
                     entry.id.clone(),
@@ -656,7 +656,7 @@ impl MarketStatsApiService {
     // ── Auth ───────────────────────────────────────────────
 
     /// Returns the GitHub user associated with the configured token.
-    pub fn get_current_github_user(&self) -> Result<GitHubUser, String> {
+    pub async fn get_current_github_user(&self) -> Result<GitHubUser, String> {
         self.decode_git(
             "GET",
             &format!("{GITHUB_API_BASE_URL}/user"),
@@ -665,23 +665,31 @@ impl MarketStatsApiService {
                 "application/vnd.github+json".to_string(),
             )],
             Vec::new(),
-        )
+        ).await
     }
 
     /// Exchanges the configured GitHub token for a marketplace session.
-    pub fn exchange_github_token_for_market_session(&self) -> Result<MarketAuthInfo, String> {
-        self.decode_v2("POST", &["auth", "github"], Vec::new(), Vec::new(), false)
+    pub async fn exchange_github_token_for_market_session(&self) -> Result<MarketAuthInfo, String> {
+        let url = self.v2_url(&["auth", "github"])?;
+        let token = self.github_token()?.ok_or("GitHub login required")?;
+        let headers = vec![("Authorization".to_string(), format!("Bearer {token}"))];
+        let response = self.request("POST", url.as_str(), headers, Vec::new(), true).await?;
+        let body = body_text(&response.body);
+        if !is_success(response.statusCode) {
+            return Err(format!("HTTP {}: {}", response.statusCode, summarize_body(&body)));
+        }
+        serde_json::from_str(&body).map_err(|error| error.to_string())
     }
 
     // ── Comments ───────────────────────────────────────────
 
     /// Creates a comment on a marketplace entry.
-    pub fn create_entry_comment(&self, entry_id: &str, body: &str) -> Result<String, String> {
-        self.create_comment(entry_id, body, None)
+    pub async fn create_entry_comment(&self, entry_id: &str, body: &str) -> Result<String, String> {
+        self.create_comment(entry_id, body, None).await
     }
 
     /// Replies to an existing marketplace comment, preserving its parent relation.
-    pub fn reply_entry_comment(
+    pub async fn reply_entry_comment(
         &self,
         entry_id: &str,
         body: &str,
@@ -690,10 +698,10 @@ impl MarketStatsApiService {
         if parent_id.trim().is_empty() {
             return Err("A reply requires a parent comment".to_string());
         }
-        self.create_comment(entry_id, body, Some(parent_id))
+        self.create_comment(entry_id, body, Some(parent_id)).await
     }
 
-    fn create_comment(
+    async fn create_comment(
         &self,
         entry_id: &str,
         body: &str,
@@ -710,38 +718,38 @@ impl MarketStatsApiService {
             vec![("Content-Type".to_string(), "application/json".to_string())],
             serde_json::to_vec(&market_comment_body(body, parent_id)).map_err(|e| e.to_string())?,
             true,
-        )?;
+        ).await?;
         Ok(resp.comment_id)
     }
 
     /// Edits an existing marketplace comment.
-    pub fn edit_entry_comment(&self, comment_id: &str, body: &str) -> Result<(), String> {
+    pub async fn edit_entry_comment(&self, comment_id: &str, body: &str) -> Result<(), String> {
         let _: serde_json::Value = self.decode_v2(
             "PATCH",
             &["comments", comment_id],
             vec![("Content-Type".to_string(), "application/json".to_string())],
             serde_json::to_vec(&serde_json::json!({"body": body})).map_err(|e| e.to_string())?,
             true,
-        )?;
+        ).await?;
         Ok(())
     }
 
     /// Deletes an existing marketplace comment.
-    pub fn delete_entry_comment(&self, comment_id: &str) -> Result<(), String> {
+    pub async fn delete_entry_comment(&self, comment_id: &str) -> Result<(), String> {
         let _: serde_json::Value = self.decode_v2(
             "DELETE",
             &["comments", comment_id],
             Vec::new(),
             Vec::new(),
             true,
-        )?;
+        ).await?;
         Ok(())
     }
 
     // ── Reactions ──────────────────────────────────────────
 
     /// Adds a positive reaction to a marketplace entry.
-    pub fn create_entry_reaction(&self, entry_id: &str) -> Result<(), String> {
+    pub async fn create_entry_reaction(&self, entry_id: &str) -> Result<(), String> {
         let _: serde_json::Value = self.decode_v2(
             "POST",
             &["entries", entry_id, "reactions"],
@@ -749,14 +757,14 @@ impl MarketStatsApiService {
             serde_json::to_vec(&serde_json::json!({"reaction": "+1"}))
                 .map_err(|e| e.to_string())?,
             true,
-        )?;
+        ).await?;
         Ok(())
     }
 
     // ── Notifications ──────────────────────────────────────
 
     /// Loads authenticated marketplace notifications.
-    pub fn get_notifications(
+    pub async fn get_notifications(
         &self,
         limit: i32,
         offset: i32,
@@ -771,31 +779,31 @@ impl MarketStatsApiService {
                 query.append_pair("since", &since);
             }
         }
-        self.decode_url("GET", url.as_str(), Vec::new(), Vec::new(), true)
+        self.decode_url("GET", url.as_str(), Vec::new(), Vec::new(), true).await
     }
 
     // ── My entries ─────────────────────────────────────────
 
     /// Loads entries owned by the authenticated user.
-    pub fn get_my_entries(&self) -> Result<MarketMyEntriesResponse, String> {
+    pub async fn get_my_entries(&self) -> Result<MarketMyEntriesResponse, String> {
         let url = self.v2_url(&["my", "entries"])?;
-        self.decode_my_entries(url.as_str())
+        self.decode_my_entries(url.as_str()).await
     }
 
     /// Loads authenticated user entries filtered by type.
-    pub fn get_my_entries_by_type(&self, r#type: &str) -> Result<MarketMyEntriesResponse, String> {
+    pub async fn get_my_entries_by_type(&self, r#type: &str) -> Result<MarketMyEntriesResponse, String> {
         let mut url = self.v2_url(&["my", "entries"])?;
         url.query_pairs_mut().append_pair("type", r#type);
-        self.decode_my_entries(url.as_str())
+        self.decode_my_entries(url.as_str()).await
     }
 
-    fn decode_my_entries(&self, url: &str) -> Result<MarketMyEntriesResponse, String> {
-        let body = self.send_url("GET", url, Vec::new(), Vec::new(), true)?;
+    async fn decode_my_entries(&self, url: &str) -> Result<MarketMyEntriesResponse, String> {
+        let body = self.send_url("GET", url, Vec::new(), Vec::new(), true).await?;
         parse_my_entries(&body)
     }
 
     /// Loads full data for one entry submitted by the authenticated publisher.
-    pub fn get_my_entry_detail(&self, entry_id: &str) -> Result<MarketEntrySummary, String> {
+    pub async fn get_my_entry_detail(&self, entry_id: &str) -> Result<MarketEntrySummary, String> {
         let entry_id = entry_id.trim();
         if entry_id.is_empty() {
             return Err("entry id is empty".to_string());
@@ -806,7 +814,7 @@ impl MarketStatsApiService {
             Vec::new(),
             Vec::new(),
             true,
-        )?;
+        ).await?;
         if response.item.id.trim().is_empty() {
             return Err("market entry detail not found".to_string());
         }
@@ -816,7 +824,7 @@ impl MarketStatsApiService {
     // ── Publish ────────────────────────────────────────────
 
     /// Publishes a marketplace artifact entry.
-    pub fn publish_artifact(
+    pub async fn publish_artifact(
         &self,
         r#type: &str,
         title: &str,
@@ -874,11 +882,11 @@ impl MarketStatsApiService {
             }))
             .map_err(|e| e.to_string())?,
             true,
-        )
+        ).await
     }
 
     /// Publishes a marketplace entry backed by a GitHub repository.
-    pub fn publish_repo_entry(
+    pub async fn publish_repo_entry(
         &self,
         r#type: &str,
         title: &str,
@@ -919,11 +927,11 @@ impl MarketStatsApiService {
             }))
             .map_err(|e| e.to_string())?,
             true,
-        )
+        ).await
     }
 
     /// Updates mutable metadata for a marketplace entry.
-    pub fn update_entry(
+    pub async fn update_entry(
         &self,
         entry_id: &str,
         title: Option<String>,
@@ -945,22 +953,22 @@ impl MarketStatsApiService {
             vec![("Content-Type".to_string(), "application/json".to_string())],
             serde_json::to_vec(&patch).map_err(|e| e.to_string())?,
             true,
-        )
+        ).await
     }
 
     /// Withdraws an entry owned by the authenticated user from the public marketplace.
-    pub fn withdraw_entry(&self, entry_id: &str) -> Result<(), String> {
+    pub async fn withdraw_entry(&self, entry_id: &str) -> Result<(), String> {
         let entry_id = entry_id.trim();
         if entry_id.is_empty() {
             return Err("entry id is empty".to_string());
         }
         let url = self.v2_url(&["entries", entry_id])?;
-        self.send_url("DELETE", url.as_str(), Vec::new(), Vec::new(), true)?;
+        self.send_url("DELETE", url.as_str(), Vec::new(), Vec::new(), true).await?;
         Ok(())
     }
 
     /// Publishes a new artifact version for an existing marketplace entry.
-    pub fn publish_artifact_version(
+    pub async fn publish_artifact_version(
         &self,
         entry_id: &str,
         version: &str,
@@ -1019,11 +1027,11 @@ impl MarketStatsApiService {
             vec![("Content-Type".to_string(), "application/json".to_string())],
             serde_json::to_vec(&body).map_err(|e| e.to_string())?,
             true,
-        )
+        ).await
     }
 
     /// Publishes a new repository version for an existing marketplace entry.
-    pub fn publish_repo_version(
+    pub async fn publish_repo_version(
         &self,
         entry_id: &str,
         version: &str,
@@ -1062,19 +1070,19 @@ impl MarketStatsApiService {
             vec![("Content-Type".to_string(), "application/json".to_string())],
             serde_json::to_vec(&body).map_err(|e| e.to_string())?,
             true,
-        )
+        ).await
     }
 
     // ── Download ───────────────────────────────────────────
 
     /// Downloads a marketplace asset by id.
-    pub fn download_asset(&self, asset_id: &str) -> Result<Vec<u8>, String> {
+    pub async fn download_asset(&self, asset_id: &str) -> Result<Vec<u8>, String> {
         let trimmed_asset_id = asset_id.trim();
         if trimmed_asset_id.is_empty() {
             return Err("asset id is empty".to_string());
         }
         let url = self.v2_url(&["assets", trimmed_asset_id, "download"])?;
-        let resp = self.request("GET", url.as_str(), Vec::new(), Vec::new(), true)?;
+        let resp = self.request("GET", url.as_str(), Vec::new(), Vec::new(), true).await?;
         if is_success(resp.statusCode) {
             Ok(resp.body)
         } else {
@@ -1117,20 +1125,20 @@ impl MarketStatsApiService {
 
     // ── Internal: HTTP helpers ─────────────────────────────
 
-    fn request_v2_json<T: for<'de> Deserialize<'de>>(
+    async fn request_v2_json<T: for<'de> Deserialize<'de>>(
         &self,
         path_segments: &[&str],
     ) -> Result<T, String> {
         let url = self.v2_url(path_segments)?;
-        self.decode_url("GET", url.as_str(), Vec::new(), Vec::new(), false)
+        self.decode_url("GET", url.as_str(), Vec::new(), Vec::new(), false).await
     }
 
-    fn request_static_json<T: for<'de> Deserialize<'de>>(
+    async fn request_static_json<T: for<'de> Deserialize<'de>>(
         &self,
         path_segments: &[&str],
     ) -> Result<T, String> {
         let url = self.static_url(path_segments)?;
-        self.decode_url("GET", url.as_str(), Vec::new(), Vec::new(), false)
+        self.decode_url("GET", url.as_str(), Vec::new(), Vec::new(), false).await
     }
 
     fn static_url(&self, path_segments: &[&str]) -> Result<Url, String> {
@@ -1159,7 +1167,7 @@ impl MarketStatsApiService {
         Ok(url)
     }
 
-    fn decode_v2<T: for<'de> Deserialize<'de>>(
+    async fn decode_v2<T: for<'de> Deserialize<'de>>(
         &self,
         method: &str,
         path_segments: &[&str],
@@ -1168,17 +1176,17 @@ impl MarketStatsApiService {
         use_session: bool,
     ) -> Result<T, String> {
         let url = self.v2_url(path_segments)?;
-        self.decode_url(method, url.as_str(), headers, body, use_session)
+        self.decode_url(method, url.as_str(), headers, body, use_session).await
     }
 
-    fn decode_git<T: for<'de> Deserialize<'de>>(
+    async fn decode_git<T: for<'de> Deserialize<'de>>(
         &self,
         method: &str,
         url: &str,
         headers: Vec<(String, String)>,
         body: Vec<u8>,
     ) -> Result<T, String> {
-        let resp = self.send_github(method, url, headers, body)?;
+        let resp = self.send_github(method, url, headers, body).await?;
         let body = body_text(&resp.body);
         if !is_success(resp.statusCode) {
             return Err(format!(
@@ -1197,7 +1205,7 @@ impl MarketStatsApiService {
             .filter(|token| !token.trim().is_empty()))
     }
 
-    fn send_github(
+    async fn send_github(
         &self,
         method: &str,
         url: &str,
@@ -1207,11 +1215,11 @@ impl MarketStatsApiService {
         if let Some(token) = self.github_token()? {
             headers.push(("Authorization".to_string(), format!("Bearer {token}")));
         }
-        self.request(method, url, headers, body, true)
+        self.request(method, url, headers, body, true).await
     }
 
     /// Sends one marketplace request and returns the response body of a successful status.
-    fn send_url(
+    async fn send_url(
         &self,
         method: &str,
         url: &str,
@@ -1220,18 +1228,13 @@ impl MarketStatsApiService {
         use_session: bool,
     ) -> Result<String, String> {
         if use_session {
-            let auth = self.exchange_github_token_for_market_session()?;
+            let auth = self.exchange_github_token_for_market_session().await?;
             headers.push((
                 "Authorization".to_string(),
                 format!("Bearer {}", auth.session),
             ));
-        } else if url.ends_with("/auth/github") {
-            let token = self
-                .github_token()?
-                .ok_or_else(|| "GitHub login required".to_string())?;
-            headers.push(("Authorization".to_string(), format!("Bearer {token}")));
         }
-        let resp = self.request(method, url, headers, body, true)?;
+        let resp = self.request(method, url, headers, body, true).await?;
         let body = body_text(&resp.body);
         if !is_success(resp.statusCode) {
             return Err(format!(
@@ -1243,7 +1246,7 @@ impl MarketStatsApiService {
         Ok(body)
     }
 
-    fn decode_url<T: for<'de> Deserialize<'de>>(
+    async fn decode_url<T: for<'de> Deserialize<'de>>(
         &self,
         method: &str,
         url: &str,
@@ -1251,11 +1254,11 @@ impl MarketStatsApiService {
         body: Vec<u8>,
         use_session: bool,
     ) -> Result<T, String> {
-        let body = self.send_url(method, url, headers, body, use_session)?;
+        let body = self.send_url(method, url, headers, body, use_session).await?;
         serde_json::from_str::<T>(&body).map_err(|e| e.to_string())
     }
 
-    fn request(
+    async fn request(
         &self,
         method: &str,
         url: &str,
@@ -1294,7 +1297,7 @@ impl MarketStatsApiService {
             ignoreSsl: false,
             proxyHost: String::new(),
             proxyPort: 0,
-        });
+        }).await;
         match response {
             Ok(response) => {
                 if is_market_request {
@@ -1624,6 +1627,7 @@ mod tests {
         }
     }
 
+    #[operit_host_api::async_trait]
     impl HttpHost for ReqwestTestHttpHost {
         /// Declares the image delivery supported by this HTTP host.
         fn imageDelivery(&self) -> operit_host_api::HttpImageDelivery {
@@ -1631,7 +1635,7 @@ mod tests {
         }
 
         /// Executes one test HTTP request through reqwest.
-        fn executeHttpRequest(&self, request: HttpRequestData) -> HostResult<HttpResponseData> {
+        async fn executeHttpRequest(&self, request: HttpRequestData) -> HostResult<HttpResponseData> {
             let method = reqwest::Method::from_bytes(request.method.as_bytes())
                 .map_err(|e| HostError::new(e.to_string()))?;
             let client = reqwest::blocking::Client::builder()

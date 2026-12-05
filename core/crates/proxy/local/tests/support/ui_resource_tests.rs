@@ -9,16 +9,8 @@ use operit_host_api::{
 /// Supplies a deterministic locale and rejects unrelated system side effects.
 struct TestSystemLocale;
 
-macro_rules! unsupported_system_operations {
-    ($($name:ident($($arg:ident: $ty:ty),*) -> $result:ty;)*) => {
-        $(/// Rejects system operations outside this test fixture.
-        #[allow(non_snake_case, unused_variables)]
-        fn $name(&self, $($arg: $ty),*) -> HostResult<$result> {
-            panic!("unexpected system operation: {}", stringify!($name));
-        })*
-    };
-}
 
+#[operit_host_api::async_trait]
 impl SystemOperationHost for TestSystemLocale {
     /// Returns the fixed locale used by embedded package registration.
     #[allow(non_snake_case)]
@@ -26,22 +18,25 @@ impl SystemOperationHost for TestSystemLocale {
         Ok("zh-CN".to_string())
     }
 
-    unsupported_system_operations! {
-        sendNotification(request: &SystemNotificationRequest) -> ();
-        modifySystemSetting(namespace: &str, setting: &str, value: &str) -> SystemSettingData;
-        getSystemSetting(namespace: &str, setting: &str) -> SystemSettingData;
-        installApp(source: &dyn operit_host_api::FileSource, timing: operit_host_api::AppInstallTiming) -> AppOperationData;
-        uninstallApp(packageName: &str) -> AppOperationData;
-        listInstalledApps(includeSystemApps: bool) -> AppListData;
-        startApp(packageName: &str) -> AppOperationData;
-        stopApp(packageName: &str) -> AppOperationData;
-        getNotifications(limit: i32, includeOngoing: bool) -> NotificationData;
-        getAppUsageTime(packageName: &str, sinceHours: i32, limit: i32, includeSystemApps: bool) -> AppUsageTimeResultData;
-        getDeviceLocation(timeout: i32, highAccuracy: bool, includeAddress: bool) -> LocationData;
-        getDeviceInfo() -> DeviceInfoData;
-        captureScreenshot() -> String;
-        recognizeText(imagePath: &dyn operit_host_api::FileSource, language: OCRLanguage, quality: OCRQuality) -> String;
+    async fn modifySystemSetting(&self, namespace: &str, setting: &str, value: &str) -> HostResult<SystemSettingData> { unreachable!() }
+    async fn getSystemSetting(&self, namespace: &str, setting: &str) -> HostResult<SystemSettingData> { unreachable!() }
+    async fn installApp(&self, source: &dyn operit_host_api::FileSource, timing: operit_host_api::AppInstallTiming) -> HostResult<AppOperationData> { unreachable!() }
+    async fn uninstallApp(&self, packageName: &str) -> HostResult<AppOperationData> { unreachable!() }
+    async fn listInstalledApps(&self, includeSystemApps: bool) -> HostResult<AppListData> { unreachable!() }
+    async fn startApp(&self, packageName: &str) -> HostResult<AppOperationData> { unreachable!() }
+    async fn stopApp(&self, packageName: &str) -> HostResult<AppOperationData> { unreachable!() }
+    async fn getNotifications(&self, limit: i32, includeOngoing: bool) -> HostResult<NotificationData> { unreachable!() }
+    async fn getAppUsageTime(&self, packageName: &str, sinceHours: i32, limit: i32, includeSystemApps: bool) -> HostResult<AppUsageTimeResultData> { unreachable!() }
+    async fn getDeviceLocation(&self, timeout: i32, highAccuracy: bool, includeAddress: bool) -> HostResult<LocationData> { unreachable!() }
+    async fn getDeviceInfo(&self) -> HostResult<DeviceInfoData> { unreachable!() }
+    async fn captureScreenshot(&self) -> HostResult<String> { unreachable!() }
+    async fn recognizeText(&self, imagePath: &dyn operit_host_api::FileSource, language: OCRLanguage, quality: OCRQuality) -> HostResult<String> { unreachable!() }
+
+    /// Rejects notifications outside this fixture's scope.
+    fn sendNotification(&self, _: operit_host_api::SystemNotificationRequest) -> operit_host_api::SystemNotificationFuture<'_> {
+        panic!("Unexpected host call: sendNotification")
     }
+
 }
 
 /// Runs the opt-in real-package latency probe without starting Flutter or creating user data.
@@ -247,7 +242,16 @@ macro_rules! delegate_filesystem {
     };
 }
 
+#[operit_host_api::async_trait]
 impl FileSystemHost for GatedFileSystem {
+    /// Delegates file sharing to the underlying host.
+    async fn shareFile(&self, path: &str, title: &str) -> HostResult<()> {
+        self.inner.shareFile(path, title).await
+    }
+    /// Delegates file opening to the underlying host.
+    async fn openFile(&self, path: &str) -> HostResult<()> {
+        self.inner.openFile(path).await
+    }
     /// Reads the real file after passing the controlled read gate.
     fn readFileBytes(&self, path: &str) -> HostResult<Vec<u8>> {
         self.gate.intercept("read", path);
@@ -276,8 +280,6 @@ impl FileSystemHost for GatedFileSystem {
         grepCode(request: GrepCodeRequest) -> HostResult<GrepCodeResult>;
         zipFiles(source: &str, destination: &str) -> HostResult<()>;
         unzipFiles(source: &str, destination: &str) -> HostResult<()>;
-        openFile(path: &str) -> HostResult<()>;
-        shareFile(path: &str, title: &str) -> HostResult<()>;
     }
 }
 
@@ -496,13 +498,14 @@ async fn blocked_ui_resources_do_not_block_engines_or_resurrect_closed_sessions(
 
 /// Provides the required HTTP capability while rejecting network use in resource tests.
 struct NoNetworkHttpHost;
+#[operit_host_api::async_trait]
 impl operit_host_api::HttpHost for NoNetworkHttpHost {
     /// Declares buffered image delivery for tool registration.
     fn imageDelivery(&self) -> operit_host_api::HttpImageDelivery {
         operit_host_api::HttpImageDelivery::Bytes
     }
     /// Rejects unexpected network requests.
-    fn executeHttpRequest(
+    async fn executeHttpRequest(
         &self,
         _: operit_host_api::HttpRequestData,
     ) -> HostResult<operit_host_api::HttpResponseData> {

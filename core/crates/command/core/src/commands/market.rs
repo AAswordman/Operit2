@@ -126,14 +126,14 @@ pub async fn run_market_command(
         "rank" => {
             let sort = normalize_sort(args.get(1).map(String::as_str).unwrap_or("updated"))?;
             let page = parse_i32_opt(args.get(2), 1)?;
-            print_list(core, sort, page, output)
+            print_list(core, sort, page, output).await
         }
         "list" => {
             let sort = normalize_sort(args.get(1).map(String::as_str).unwrap_or("updated"))?;
             let type_filter = args.get(2).map(String::as_str);
             let category = args.get(3).map(String::as_str);
             let page = parse_i32_opt(args.get(4), 1)?;
-            print_list_filtered(core, sort, type_filter, category, page, output)
+            print_list_filtered(core, sort, type_filter, category, page, output).await
         }
         "search" => {
             let query = args.get(1).ok_or_else(|| {
@@ -142,28 +142,28 @@ pub async fn run_market_command(
             let sort = normalize_sort(args.get(2).map(String::as_str).unwrap_or("updated"))?;
             let type_filter = args.get(3).map(String::as_str);
             let category = args.get(4).map(String::as_str);
-            print_search(core, query, sort, type_filter, category, output)
+            print_search(core, query, sort, type_filter, category, output).await
         }
         "show" => {
             let entry_id = args
                 .get(1)
                 .ok_or_else(|| "usage: operit2 market show <entryId>".to_string())?;
-            print_entry(core, entry_id, output)
+            print_entry(core, entry_id, output).await
         }
         "comments" => {
             let entry_id = args
                 .get(1)
                 .ok_or_else(|| "usage: operit2 market comments <entryId> [page]".to_string())?;
             let page = parse_i32_opt(args.get(2), 1)?;
-            print_comments(core, entry_id, page, output)
+            print_comments(core, entry_id, page, output).await
         }
-        "comment" => run_comment(core, &args[1..], output),
+        "comment" => run_comment(core, &args[1..], output).await,
         "like" => {
             let entry_id = args
                 .get(1)
                 .ok_or_else(|| "usage: operit2 market like <entryId>".to_string())?;
             require_login(core)?;
-            core.api().create_entry_reaction(entry_id)?;
+            core.api().create_entry_reaction(entry_id).await?;
             output.push_stdout_line(format!("Liked market entry: {entry_id}"));
             output.setJsonStdout(json!({
                 "entryId": entry_id,
@@ -174,10 +174,10 @@ pub async fn run_market_command(
         "notifications" => {
             let limit = parse_i32_opt(args.get(1), 50)?;
             let offset = parse_i32_opt(args.get(2), 0)?;
-            print_notifications(core, limit, offset, output)
+            print_notifications(core, limit, offset, output).await
         }
-        "my" => print_my_entries(core, output),
-        "publish" => run_publish(core, &args[1..], output),
+        "my" => print_my_entries(core, output).await,
+        "publish" => run_publish(core, &args[1..], output).await,
         "install" => {
             let entry_id = args
                 .get(1)
@@ -189,7 +189,7 @@ pub async fn run_market_command(
             let asset_id = args
                 .get(1)
                 .ok_or_else(|| "usage: operit2 market download <assetId>".to_string())?;
-            let bytes = core.api().download_asset(asset_id)?;
+            let bytes = core.api().download_asset(asset_id).await?;
             output.push_stdout_line(format!(
                 "Downloaded market asset: {asset_id} ({} bytes)",
                 bytes.len()
@@ -235,13 +235,13 @@ fn print_usage(output: &mut CoreCommandOutput) {
 // ── List ────────────────────────────────────────────────────
 
 /// Prints one marketplace rank page.
-fn print_list(
+async fn print_list(
     core: &mut MarketCommand,
     sort: &str,
     page: i32,
     output: &mut CoreCommandOutput,
 ) -> Result<(), String> {
-    let list = core.api().get_list_page(sort, page)?;
+    let list = core.api().get_list_page(sort, page).await?;
     let total_pages = market_total_pages(list.total, list.page_size)?;
     output.push_stdout_line("Market entries");
     output.push_stdout_line(format!("Sort: {sort}"));
@@ -267,7 +267,7 @@ fn print_list(
 }
 
 /// Prints one filtered marketplace list page.
-fn print_list_filtered(
+async fn print_list_filtered(
     core: &mut MarketCommand,
     sort: &str,
     type_filter: Option<&str>,
@@ -280,11 +280,11 @@ fn print_list_filtered(
     let list = match (type_filter, category) {
         (Some(r#type), Some(category_id)) => {
             core.api()
-                .get_type_category_page(r#type, category_id, sort, page)?
+                .get_type_category_page(r#type, category_id, sort, page).await?
         }
-        (Some(r#type), None) => core.api().get_type_page(r#type, sort, page)?,
-        (None, Some(category_id)) => core.api().get_category_page(category_id, sort, page)?,
-        (None, None) => core.api().get_list_page(sort, page)?,
+        (Some(r#type), None) => core.api().get_type_page(r#type, sort, page).await?,
+        (None, Some(category_id)) => core.api().get_category_page(category_id, sort, page).await?,
+        (None, None) => core.api().get_list_page(sort, page).await?,
     };
     let total_pages = market_total_pages(list.total, list.page_size)?;
     output.push_stdout_line("Market entries");
@@ -311,7 +311,7 @@ fn print_list_filtered(
 }
 
 /// Prints exact marketplace field matches across the selected list scope.
-fn print_search(
+async fn print_search(
     core: &mut MarketCommand,
     query: &str,
     sort: &str,
@@ -323,7 +323,7 @@ fn print_search(
     if query.is_empty() {
         return Err("market search query is empty".to_string());
     }
-    let entries = load_all_market_pages(core, sort, type_filter, category)?;
+    let entries = load_all_market_pages(core, sort, type_filter, category).await?;
     let type_filter = clean_optional_arg(type_filter);
     let category = clean_optional_arg(category);
     let matched = entries
@@ -354,7 +354,7 @@ fn print_search(
 }
 
 /// Loads every market list page for the selected scope.
-fn load_all_market_pages(
+async fn load_all_market_pages(
     core: &mut MarketCommand,
     sort: &str,
     type_filter: Option<&str>,
@@ -362,11 +362,11 @@ fn load_all_market_pages(
 ) -> Result<Vec<MarketEntrySummary>, String> {
     let type_filter = clean_optional_arg(type_filter);
     let category = clean_optional_arg(category);
-    let first_page = load_market_page(core, sort, type_filter, category, 1)?;
+    let first_page = load_market_page(core, sort, type_filter, category, 1).await?;
     let total_pages = market_total_pages(first_page.total, first_page.page_size)?;
     let mut entries = first_page.items;
     for page in 2..=total_pages {
-        entries.extend(load_market_page(core, sort, type_filter, category, page)?.items);
+        entries.extend(load_market_page(core, sort, type_filter, category, page).await?.items);
     }
     Ok(entries)
 }
@@ -380,7 +380,7 @@ fn market_total_pages(total: i32, page_size: i32) -> Result<i32, String> {
 }
 
 /// Loads one market list page from the selected scope.
-fn load_market_page(
+async fn load_market_page(
     core: &mut MarketCommand,
     sort: &str,
     type_filter: Option<&str>,
@@ -390,11 +390,11 @@ fn load_market_page(
     match (type_filter, category) {
         (Some(r#type), Some(category_id)) => {
             core.api()
-                .get_type_category_page(r#type, category_id, sort, page)
+                .get_type_category_page(r#type, category_id, sort, page).await
         }
-        (Some(r#type), None) => core.api().get_type_page(r#type, sort, page),
-        (None, Some(category_id)) => core.api().get_category_page(category_id, sort, page),
-        (None, None) => core.api().get_list_page(sort, page),
+        (Some(r#type), None) => core.api().get_type_page(r#type, sort, page).await,
+        (None, Some(category_id)) => core.api().get_category_page(category_id, sort, page).await,
+        (None, None) => core.api().get_list_page(sort, page).await,
     }
 }
 
@@ -428,12 +428,12 @@ fn market_field_matches(value: &str, query: &str) -> bool {
 }
 
 /// Prints one market entry detail.
-fn print_entry(
+async fn print_entry(
     core: &mut MarketCommand,
     entry_id: &str,
     output: &mut CoreCommandOutput,
 ) -> Result<(), String> {
-    let entry = core.api().get_entry_by_id(entry_id)?;
+    let entry = core.api().get_entry_by_id(entry_id).await?;
     output.push_stdout_line(format!("Market entry: {}", entry.title));
     output.push_stdout_line(format!("ID: {}", entry.id));
     output.push_stdout_line(format!("Type: {}", entry.r#type));
@@ -512,13 +512,13 @@ fn print_entry(
 }
 
 /// Prints one page of market entry comments.
-fn print_comments(
+async fn print_comments(
     core: &mut MarketCommand,
     entry_id: &str,
     page: i32,
     output: &mut CoreCommandOutput,
 ) -> Result<(), String> {
-    let comments_page = core.api().get_comments_page(entry_id, page)?;
+    let comments_page = core.api().get_comments_page(entry_id, page).await?;
     output.push_stdout_line(format!("Comments for market entry: {entry_id}"));
     output.push_stdout_line(format!(
         "Page: {} | Total: {}",
@@ -538,13 +538,13 @@ fn print_comments(
 }
 
 /// Prints authenticated marketplace notifications.
-fn print_notifications(
+async fn print_notifications(
     core: &mut MarketCommand,
     limit: i32,
     offset: i32,
     output: &mut CoreCommandOutput,
 ) -> Result<(), String> {
-    let resp = core.api().get_notifications(limit, offset, None)?;
+    let resp = core.api().get_notifications(limit, offset, None).await?;
     output.push_stdout_line(format!("Market notifications: {}", resp.items.len()));
     output.push_stdout_line(format!("Window: {limit} items starting at {offset}"));
     for n in &resp.items {
@@ -562,11 +562,11 @@ fn print_notifications(
 }
 
 /// Prints marketplace entries owned by the authenticated user.
-fn print_my_entries(
+async fn print_my_entries(
     core: &mut MarketCommand,
     output: &mut CoreCommandOutput,
 ) -> Result<(), String> {
-    let resp = core.api().get_my_entries()?;
+    let resp = core.api().get_my_entries().await?;
     output.push_stdout_line(format!("My market entries: {}", resp.entries.len()));
     for e in &resp.entries {
         output.push_stdout_line(format!(
@@ -580,7 +580,7 @@ fn print_my_entries(
 }
 
 /// Executes marketplace comment mutation commands.
-fn run_comment(
+async fn run_comment(
     core: &mut MarketCommand,
     args: &[String],
     output: &mut CoreCommandOutput,
@@ -591,7 +591,7 @@ fn run_comment(
             let body_arg = args.get(2).ok_or_else(|| "usage: operit2 market comment edit <commentId> <body-or-@file>".to_string())?;
             require_login(core)?;
             let body = read_content_arg(&core.context, body_arg)?;
-            core.api().edit_entry_comment(comment_id, &body)?;
+            core.api().edit_entry_comment(comment_id, &body).await?;
             output.push_stdout_line(format!("Edited market comment: {comment_id}"));
             output.setJsonStdout(json!({
                 "action": "edit",
@@ -602,7 +602,7 @@ fn run_comment(
         Some("delete") => {
             let comment_id = args.get(1).ok_or_else(|| "usage: operit2 market comment delete <commentId>".to_string())?;
             require_login(core)?;
-            core.api().delete_entry_comment(comment_id)?;
+            core.api().delete_entry_comment(comment_id).await?;
             output.push_stdout_line(format!("Deleted market comment: {comment_id}"));
             output.setJsonStdout(json!({
                 "action": "delete",
@@ -614,7 +614,7 @@ fn run_comment(
             let body_arg = args.get(1).ok_or_else(|| "usage: operit2 market comment <entryId> <body-or-@file>".to_string())?;
             require_login(core)?;
             let body = read_content_arg(&core.context, body_arg)?;
-            let comment_id = core.api().create_entry_comment(entry_id, &body)?;
+            let comment_id = core.api().create_entry_comment(entry_id, &body).await?;
             output.push_stdout_line(format!("Created market comment: {comment_id}"));
             output.setJsonStdout(json!({
                 "action": "create",
@@ -630,16 +630,16 @@ fn run_comment(
 // ── Publish ────────────────────────────────────────────────
 
 /// Dispatches marketplace publish subcommands.
-fn run_publish(
+async fn run_publish(
     core: &mut MarketCommand,
     args: &[String],
     output: &mut CoreCommandOutput,
 ) -> Result<(), String> {
     match args.first().map(String::as_str) {
-        Some("artifact") => publish_artifact_cli(core, &args[1..], output),
-        Some("repo") => publish_repo_cli(core, &args[1..], output),
-        Some("version") => publish_version_cli(core, &args[1..], output),
-        Some("update-entry") => update_entry_cli(core, &args[1..], output),
+        Some("artifact") => publish_artifact_cli(core, &args[1..], output).await,
+        Some("repo") => publish_repo_cli(core, &args[1..], output).await,
+        Some("version") => publish_version_cli(core, &args[1..], output).await,
+        Some("update-entry") => update_entry_cli(core, &args[1..], output).await,
         _ => Err(
             "usage: operit2 market publish <artifact|repo|version|update-entry> ...".to_string(),
         ),
@@ -647,7 +647,7 @@ fn run_publish(
 }
 
 /// Publishes one artifact-backed marketplace entry.
-fn publish_artifact_cli(
+async fn publish_artifact_cli(
     core: &mut MarketCommand,
     args: &[String],
     output: &mut CoreCommandOutput,
@@ -681,13 +681,13 @@ fn publish_artifact_cli(
         &args[16],
         &args[17],
         parse_optional_string_arg(args.get(18)),
-    )?;
+    ).await?;
     write_publish_response(resp, output);
     Ok(())
 }
 
 /// Publishes one repository-backed marketplace entry.
-fn publish_repo_cli(
+async fn publish_repo_cli(
     core: &mut MarketCommand,
     args: &[String],
     output: &mut CoreCommandOutput,
@@ -718,26 +718,26 @@ fn publish_repo_cli(
             &core.context,
             args.get(12).map(String::as_str).unwrap_or("-"),
         )?,
-    )?;
+    ).await?;
     write_publish_response(resp, output);
     Ok(())
 }
 
 /// Dispatches marketplace version publishing commands.
-fn publish_version_cli(
+async fn publish_version_cli(
     core: &mut MarketCommand,
     args: &[String],
     output: &mut CoreCommandOutput,
 ) -> Result<(), String> {
     match args.first().map(String::as_str) {
-        Some("artifact") => publish_artifact_version_cli(core, &args[1..], output),
-        Some("repo") => publish_repo_version_cli(core, &args[1..], output),
+        Some("artifact") => publish_artifact_version_cli(core, &args[1..], output).await,
+        Some("repo") => publish_repo_version_cli(core, &args[1..], output).await,
         _ => Err("usage: operit2 market publish version <artifact|repo> ...".to_string()),
     }
 }
 
 /// Publishes one artifact-backed marketplace entry version.
-fn publish_artifact_version_cli(
+async fn publish_artifact_version_cli(
     core: &mut MarketCommand,
     args: &[String],
     output: &mut CoreCommandOutput,
@@ -774,13 +774,13 @@ fn publish_artifact_version_cli(
         parse_optional_string_arg(args.get(16)),
         parse_optional_bool_arg(args.get(17))?,
         parse_optional_string_arg(args.get(18)),
-    )?;
+    ).await?;
     write_publish_response(resp, output);
     Ok(())
 }
 
 /// Publishes one repository-backed marketplace entry version.
-fn publish_repo_version_cli(
+async fn publish_repo_version_cli(
     core: &mut MarketCommand,
     args: &[String],
     output: &mut CoreCommandOutput,
@@ -811,13 +811,13 @@ fn publish_repo_version_cli(
         )?,
         parse_optional_string_arg(args.get(10)),
         parse_optional_bool_arg(args.get(11))?,
-    )?;
+    ).await?;
     write_publish_response(resp, output);
     Ok(())
 }
 
 /// Updates marketplace entry metadata.
-fn update_entry_cli(
+async fn update_entry_cli(
     core: &mut MarketCommand,
     args: &[String],
     output: &mut CoreCommandOutput,
@@ -833,7 +833,7 @@ fn update_entry_cli(
         parse_optional_content_arg(&core.context, &args[3])?,
         parse_optional_string(&args[4]),
         parse_optional_bool_str(&args[5])?,
-    )?;
+    ).await?;
     write_update_entry_response(resp, output);
     Ok(())
 }
@@ -871,7 +871,7 @@ async fn install_entry(
     version_id: Option<&str>,
     output: &mut CoreCommandOutput,
 ) -> Result<(), String> {
-    let entry = core.api().get_entry_by_id(entry_id)?;
+    let entry = core.api().get_entry_by_id(entry_id).await?;
     match entry.r#type.as_str() {
         "a2a" => {
             let version = version_id
@@ -908,21 +908,21 @@ async fn install_entry(
             );
             Ok(())
         }
-        "skill" => install_skill_from_entry(core, entry, output),
-        "mcp" => install_mcp_from_entry(core, entry, output),
+        "skill" => install_skill_from_entry(core, entry, output).await,
+        "mcp" => install_mcp_from_entry(core, entry, output).await,
         "package" | "script" => install_artifact_from_entry(core, entry, version_id, output).await,
         other => Err(format!("unknown market type: {other}")),
     }
 }
 
 /// Installs a skill marketplace entry from its repository source.
-fn install_skill_from_entry(
+async fn install_skill_from_entry(
     core: &mut MarketCommand,
     entry: MarketEntrySummary,
     output: &mut CoreCommandOutput,
 ) -> Result<(), String> {
     let source_url = entry_source_url(&entry, "skill")?;
-    let result = core.skill_repo().importSkillFromGitHubRepo(&source_url);
+    let result = core.skill_repo().importSkillFromGitHubRepo(&source_url).await;
     output.push_stdout_line("Skill import");
     output.push_stdout_line(format!("Entry: {} ({})", entry.title, entry.id));
     output.push_stdout_line(format!("Source: {source_url}"));
@@ -938,7 +938,7 @@ fn install_skill_from_entry(
 }
 
 /// Installs an MCP marketplace entry from its repository source.
-fn install_mcp_from_entry(
+async fn install_mcp_from_entry(
     core: &mut MarketCommand,
     entry: MarketEntrySummary,
     output: &mut CoreCommandOutput,
@@ -961,7 +961,7 @@ fn install_mcp_from_entry(
         metadata,
         String::new(),
         |_| {},
-    ) {
+    ).await {
         operit_tools::tools::mcp_runtime::MCPRepository::InstallResult::Success { pluginPath } => {
             output.push_stdout_line("MCP install");
             output.push_stdout_line(format!("Entry: {} ({})", entry.title, entry.id));
@@ -1024,7 +1024,7 @@ async fn install_artifact_from_entry(
     let entry_id = entry.id.clone();
     let entry_type = entry.r#type.clone();
     let entry_title = entry.title.clone();
-    let temp_file = download_asset_to_temp_file(core, asset)?;
+    let temp_file = download_asset_to_temp_file(core, asset).await?;
     let package_manager = core.package_manager();
     let import_result = package_manager.add_from_external(&temp_file.to_string_lossy()).await;
     core.context
@@ -1071,11 +1071,11 @@ fn write_external_package_import_result(
 }
 
 /// Downloads one market asset to a temporary file whose extension matches the published asset.
-fn download_asset_to_temp_file(
+async fn download_asset_to_temp_file(
     core: &mut MarketCommand,
     asset: &MarketEntryAsset,
 ) -> Result<PathBuf, String> {
-    let bytes = core.api().download_asset(&asset.id)?;
+    let bytes = core.api().download_asset(&asset.id).await?;
     verify_market_asset_sha256(&bytes, &asset.sha256)?;
     let tmp = market_asset_temp_path(asset)?;
     core.context
@@ -1341,6 +1341,7 @@ mod tests {
         }
     }
 
+    #[operit_host_api::async_trait]
     impl HttpHost for ReqwestTestHttpHost {
         /// Declares the image delivery supported by this HTTP host.
         fn imageDelivery(&self) -> operit_host_api::HttpImageDelivery {
@@ -1348,7 +1349,7 @@ mod tests {
         }
 
         /// Executes one test HTTP request through reqwest.
-        fn executeHttpRequest(&self, request: HttpRequestData) -> HostResult<HttpResponseData> {
+        async fn executeHttpRequest(&self, request: HttpRequestData) -> HostResult<HttpResponseData> {
             let method = reqwest::Method::from_bytes(request.method.as_bytes())
                 .map_err(|e| HostError::new(e.to_string()))?;
             let client = reqwest::blocking::Client::builder()

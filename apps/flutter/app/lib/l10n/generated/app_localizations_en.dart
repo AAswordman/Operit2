@@ -4121,6 +4121,10 @@ class AppLocalizationsEn extends AppLocalizations {
       'Runtime root and workspace root are required.';
 
   @override
+  String get storageDirectoriesMustDiffer =>
+      'Choose different directories for runtime and workspace storage.';
+
+  @override
   String get storageDirectoryTermuxUnsupported =>
       'Termux\'s document provider is not supported for local storage paths. Choose a directory in shared storage (such as Download or Documents) instead of Termux\'s private directory.';
 

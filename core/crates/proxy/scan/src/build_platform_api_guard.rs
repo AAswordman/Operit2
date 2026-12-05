@@ -7,9 +7,9 @@ use syn::parse::Parser;
 use syn::punctuated::Punctuated;
 use syn::visit::Visit;
 use syn::{
-    Attribute, ExprBlock, ExprPath, ImplItemFn, ItemConst, ItemExternCrate, ItemFn, ItemImpl,
-    ItemMod, ItemStatic, ItemUse, Lit, Meta, Path as SynPath, Token, TraitItemFn, TypePath,
-    UseTree,
+    Attribute, ExprBlock, ExprMethodCall, ExprPath, ImplItemFn, ItemConst, ItemExternCrate,
+    ItemFn, ItemImpl, ItemMod, ItemStatic, ItemUse, Lit, Meta, Path as SynPath, Token,
+    TraitItemFn, TypePath, UseTree,
 };
 
 use super::SourceRoot;
@@ -34,10 +34,9 @@ pub(crate) fn enforce_host_platform_boundaries(source_roots: &[SourceRoot], targ
             messages
         );
     }
-    println!(
-        "cargo:warning=Host platform boundary audit found {} native-source violation(s); Wasm builds reject these APIs.",
-        violations.len()
-    );
+    for violation in &violations {
+        println!("cargo:warning={}", violation.message());
+    }
 }
 
 /// Recursively parses one crate source directory and records restricted platform API usage.
@@ -216,6 +215,17 @@ impl<'ast> Visit<'ast> for PlatformApiVisitor<'_> {
         syn::visit::visit_expr_path(self, expression);
     }
 
+    /// Rejects methods whose names identify thread-blocking operations.
+    fn visit_expr_method_call(&mut self, expression: &ExprMethodCall) {
+        if is_excluded_from_wasm(&expression.attrs) {
+            return;
+        }
+        if let Some(api) = prohibited_blocking_method(&expression.method.to_string()) {
+            self.report(api);
+        }
+        syn::visit::visit_expr_method_call(self, expression);
+    }
+
     /// Rejects restricted platform types used through fully qualified paths.
     fn visit_type_path(&mut self, type_path: &TypePath) {
         if let Some(api) = prohibited_path_api(&type_path.path) {
@@ -339,10 +349,16 @@ fn prohibited_path_api(path: &SynPath) -> Option<&'static str> {
 
 /// Identifies restricted platform file, network, clock, thread, and timer API paths.
 fn prohibited_segments_api(segments: &[String]) -> Option<&'static str> {
-    match segments {
+    let platform_api = match segments {
         [std, fs, ..] if std == "std" && fs == "fs" => Some("std::fs"),
         [std, net, ..] if std == "std" && net == "net" => Some("std::net"),
         [std, thread, ..] if std == "std" && thread == "thread" => Some("std::thread"),
+        [std, process, api, ..] if std == "std" && process == "process"
+            && matches!(api.as_str(), "Command" | "Child") => Some("std::process subprocess API"),
+        [std, sync, primitive, ..] if std == "std" && sync == "sync"
+            && matches!(primitive.as_str(), "Condvar" | "Barrier") => Some("blocking synchronization primitive"),
+        [parking_lot, primitive, ..] if parking_lot == "parking_lot"
+            && matches!(primitive.as_str(), "Condvar" | "Barrier") => Some("blocking synchronization primitive"),
         [std, time, clock, ..]
             if std == "std"
                 && time == "time"
@@ -355,6 +371,35 @@ fn prohibited_segments_api(segments: &[String]) -> Option<&'static str> {
             Some("reqwest::blocking")
         }
         [tokio, time, ..] if tokio == "tokio" && time == "time" => Some("tokio::time"),
+        [tokio, task, method, ..] if tokio == "tokio" && task == "task"
+            && matches!(method.as_str(), "block_in_place" | "spawn_blocking") => Some("tokio::task blocking API"),
+        [std, sync, mpsc, ..] if std == "std" && sync == "sync" && mpsc == "mpsc"
+            => Some("std::sync::mpsc blocking channel"),
+        [channel, ..] if channel == "crossbeam_channel" => Some("crossbeam blocking channel"),
+        [crossbeam, channel, ..] if crossbeam == "crossbeam" && channel == "channel"
+            => Some("crossbeam blocking channel"),
+        [.., owner, method] if matches!((owner.as_str(), method.as_str()),
+            ("Condvar" | "Barrier", "wait") | ("JoinHandle", "join")
+            | ("SyncSender", "send") | ("Child", "wait" | "wait_with_output"))
+            => Some("blocking wait"),
+        _ => None,
+    };
+    platform_api.or_else(|| prohibited_blocking_method(segments.last()?.as_str()))
+}
+
+/// Recognizes unambiguous blocking method names without banning async wait or recv methods.
+fn prohibited_blocking_method(method: &str) -> Option<&'static str> {
+    match method {
+        "wait_timeout" | "wait_timeout_while" | "wait_while" => Some("Condvar wait"),
+        "runNetworkTask" => Some("blocking network executor API"),
+        "block_on" | "block_in_place" | "spawn_blocking" => Some("blocking executor API"),
+        "blocking_recv" | "blocking_recv_many" | "blocking_send" | "recv_timeout" | "recv_deadline" => {
+            Some("blocking channel operation")
+        }
+        "blocking_lock" | "blocking_lock_owned" | "blocking_read" | "blocking_write"
+        | "lock_blocking" | "read_blocking" | "write_blocking"
+        | "acquire_blocking" => Some("blocking lock acquisition"),
+        "wait_with_output" => Some("blocking subprocess wait"),
         _ => None,
     }
 }
@@ -495,6 +540,63 @@ mod tests {
         "#
             ),
             vec!["std::net"]
+        );
+    }
+
+    /// Rejects both Rust spellings of timed waits in production code.
+    #[test]
+    fn timed_condvar_waits_are_restricted() {
+        for expression in [
+            "changed.wait_timeout(state, timeout)",
+            "changed.wait_timeout_while(state, timeout, ready)",
+            "Condvar::wait_timeout(&changed, state, timeout)",
+        ] {
+            assert_eq!(violations(&format!("fn block() {{ {expression}; }}")), vec!["Condvar wait"]);
+        }
+        assert_eq!(
+            violations("use std::sync::{Condvar as Signal, Mutex};"),
+            vec!["blocking synchronization primitive"],
+        );
+        assert!(violations("#[cfg(test)] fn fixture() { changed.wait_timeout(state, timeout); }").is_empty());
+    }
+
+    /// Keeps cooperative channel and task waits valid while rejecting synchronous equivalents.
+    #[test]
+    fn synchronous_executor_and_channel_operations_are_restricted() {
+        assert!(violations(r#"
+            use tokio::sync::mpsc;
+            async fn run() {
+                let (_, mut receiver) = mpsc::channel::<u8>(1);
+                receiver.recv().await;
+                task.wait().await;
+            }
+        "#).is_empty());
+        assert_eq!(
+            violations(r#"
+                use std::{sync::mpsc as inbox};
+                async fn run() {
+                    let (_, receiver) = inbox::sync_channel::<u8>(1);
+                    receiver.recv();
+                }
+            "#),
+            vec!["std::sync::mpsc blocking channel"],
+        );
+        assert_eq!(
+            violations("fn run() { channel.blocking_send(message); runtime.block_on(work()); }"),
+            vec!["blocking channel operation", "blocking executor API"],
+        );
+    }
+
+    /// Detects qualified blocking calls and renamed imports through the same path rules.
+    #[test]
+    fn qualified_blocking_apis_are_restricted() {
+        assert_eq!(
+            violations(r#"
+                use std::process::Command as Process;
+                use tokio::task::spawn_blocking as run_blocking;
+                fn receive() { std::sync::mpsc::Receiver::recv(&channel); }
+            "#),
+            vec!["std::process subprocess API", "std::sync::mpsc blocking channel", "tokio::task blocking API"],
         );
     }
 }

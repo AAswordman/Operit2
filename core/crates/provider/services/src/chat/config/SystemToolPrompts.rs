@@ -794,22 +794,11 @@ fn basic_tools_en() -> SystemToolPromptCategory {
         vec![
             tool(
                 "package_wait",
-                "Wait for an earlier package execution in this chat to finish or for the timeout. Output accumulates during the wait. Omit execution_id to observe existing uncollected executions in this chat.",
+                "Collect new output and results from an existing execution. If the next step can proceed without a pending result, use the tools that advance that step and leave the execution in the background. For example, inspect existing logs during a build. Call package_wait when the next step needs the result. To collect several results concurrently, specify a distinct execution_id for each wait in the same response. Omitting the ID collects one pending result. current_time records when the receipt was returned.",
                 vec![
-                    param("execution_id", "string", "Execution ID returned by a package call; omit to collect earlier executions in this chat", false, None),
-                    param("timeout_ms", "integer", &format!("Foreground wait from 0 to {PACKAGE_WAIT_MS} milliseconds. Omit to use the maximum; 0 reads immediately."), false, Some(&default_wait_ms)),
+                    param("execution_id", "string", "Execution ID returned by a package call", false, None),
+                    param("timeout_ms", "integer", &format!("Maximum wait in milliseconds (0 to {PACKAGE_WAIT_MS}, defaults to {PACKAGE_WAIT_MS}). Use 0 to read immediately, a small positive value for a brief check, or a longer budget when the next step requires completion. Returns early on completion."), false, Some(&default_wait_ms)),
                 ],
-            ),
-            tool(
-                "sleep",
-                "Wait for the specified duration before continuing.",
-                vec![param(
-                    "duration_ms",
-                    "integer",
-                    "milliseconds, default 1000, integer from 0 to 2147483647",
-                    false,
-                    Some("1000"),
-                )],
             ),
             tool(
                 "use_package",
@@ -849,22 +838,11 @@ fn basic_tools_cn() -> SystemToolPromptCategory {
         vec![
             tool(
                 "package_wait",
-                "等待当前对话前面的包执行结束或等到超时。期间产生的输出会累积，随结果一起返回。省略 execution_id 可等待当前已有的未领取执行。",
+                "领取已有执行的新增输出和结果。如果下一步暂时用不到后台任务的结果，就继续调用能推进任务的其他工具，让该任务留在后台执行，例如在构建期间查阅已有日志。下一步需要该结果时再调用 package_wait。需要同轮并发领取多个结果时，为每次等待指定不同的 execution_id。省略 ID 时领取一份待领取结果。current_time 记录回执返回时间。",
                 vec![
-                    param("execution_id", "string", "包调用返回的执行 ID；省略时收取当前对话前面的执行", false, None),
-                    param("timeout_ms", "integer", &format!("前台等待毫秒数，0 至 {PACKAGE_WAIT_MS}。省略时使用最大值，0 表示立即读取。"), false, Some(&default_wait_ms)),
+                    param("execution_id", "string", "包调用返回的执行 ID", false, None),
+                    param("timeout_ms", "integer", &format!("等待上限为 0 至 {PACKAGE_WAIT_MS} 毫秒，省略时为 {PACKAGE_WAIT_MS}。0 表示立即读取，较小的正值用于短暂查看，下一步必须等到任务结束时可给更长预算。任务完成会提前返回。"), false, Some(&default_wait_ms)),
                 ],
-            ),
-            tool(
-                "sleep",
-                "等待指定时长后再继续执行。",
-                vec![param(
-                    "duration_ms",
-                    "integer",
-                    "毫秒，默认1000，0 到 2147483647 之间的整数",
-                    false,
-                    Some("1000"),
-                )],
             ),
             tool(
                 "use_package",

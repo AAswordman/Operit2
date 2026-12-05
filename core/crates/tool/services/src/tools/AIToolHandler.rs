@@ -1045,17 +1045,10 @@ impl AIToolHandler {
                 }
             }
         }
-        let batchTurn = if matches!(policy, ToolExecutionPolicy::Ai)
-            && request.resolveTarget().is_ok_and(|target| target.name != "package_wait") {
-            ToolExecutionManager::reserveBatchTurn()
-        } else { None };
-        if let Some(turn) = &batchTurn { turn.wait().await; }
         let mut handler = self.clone();
-        let result = operit_util::AppLogger::AppLogger::batch_future_file_writes(
+        operit_util::AppLogger::AppLogger::batch_future_file_writes(
             context.clone().scope(handler.executeInvocationInContext(request, policy, &context)),
-        ).await;
-        drop(batchTurn);
-        result
+        ).await
     }
 
     /// Shares the runtime-owned execution registry across turns and handler clones.
@@ -1080,19 +1073,16 @@ impl AIToolHandler {
             .ok_or("Runtime task scheduler host is unavailable")?;
         let manager = self.packageExecutions();
         let execution = manager.create(toolName.clone(), &context)?;
-        let batchTurn = ToolExecutionManager::reserveBatchTurn();
         let running = execution.clone();
         let request = request.clone();
         let mut handler = self.clone();
         let task: operit_host_api::HostRuntimeAsyncTask = Box::new(move || Box::pin(async move {
-            if let Some(turn) = &batchTurn { turn.wait().await; }
             let output = running.clone().scope(context.clone().scope(async {
                 operit_util::AppLogger::AppLogger::batch_future_file_writes(
                     handler.executeInvocationInContext(&request, policy, &context),
                 ).await
             })).await;
             running.finish(output);
-            drop(batchTurn);
         }));
         if let Err(error) = scheduler.scheduleHostRuntimeBlockingAsyncTask("package-execution", task) {
             execution.finish(Err(error.to_string()));
@@ -1918,26 +1908,32 @@ impl JsExecutionHost for AIToolHandler {
     /// Dispatches one Compose DSL controller command.
     fn handle_compose_webview_controller_command(
         &self,
-        payload: &serde_json::Value,
-    ) -> Result<serde_json::Value, String> {
-        if let Some(host) = self.getContext().composeDslWebViewHost.as_ref() {
-            return host.handleControllerCommand(payload).map_err(|error| error.to_string());
-        }
-        // Gateway-owned Core: forward the command to the attached UI owner.
-        self.runtimeSupport().composeWebViewControllerCommand(payload.clone())
+        payload: serde_json::Value,
+    ) -> operit_plugin_sdk::javascript::JsExecutionFuture<Result<serde_json::Value, String>> {
+        let handler = self.clone();
+        Box::pin(async move {
+            if let Some(host) = handler.getContext().composeDslWebViewHost.as_ref() {
+                return host.handleControllerCommand(payload).await.map_err(|error| error.to_string());
+            }
+            // Gateway-owned Core: forward the command to the attached UI owner.
+            handler.runtimeSupport().composeWebViewControllerCommand(payload).await
+        })
     }
 
     /// Validates and forwards one structured file-picker request to the registered host owner.
     fn open_compose_file_picker(
         &self,
-        payload: &serde_json::Value,
-    ) -> Result<serde_json::Value, String> {
-        let request = operit_host_api::ComposeDslFilePickerRequest::fromValue(payload.clone())
-            .map_err(|error| error.to_string())?;
-        if let Some(host) = self.getContext().composeDslWebViewHost.as_ref() {
-            return host.openFilePicker(request).map_err(|error| error.to_string());
-        }
-        self.runtimeSupport().composeFilePickerCommand(request)
+        payload: serde_json::Value,
+    ) -> operit_plugin_sdk::javascript::JsExecutionFuture<Result<serde_json::Value, String>> {
+        let handler = self.clone();
+        Box::pin(async move {
+            let request = operit_host_api::ComposeDslFilePickerRequest::fromValue(payload)
+                .map_err(|error| error.to_string())?;
+            if let Some(host) = handler.getContext().composeDslWebViewHost.as_ref() {
+                return host.openFilePicker(request).await.map_err(|error| error.to_string());
+            }
+            handler.runtimeSupport().composeFilePickerCommand(request).await
+        })
     }
 
     /// Authenticates surface ownership and resolves only this package's enabled UI routes.
@@ -1987,13 +1983,16 @@ impl JsExecutionHost for AIToolHandler {
     }
 
     /// Validates and forwards an export to the registered host file-save owner.
-    fn save_compose_file(&self, payload: &serde_json::Value) -> Result<serde_json::Value, String> {
-        let request = operit_host_api::ComposeDslFileSaveRequest::fromValue(payload.clone())
-            .map_err(|error| error.to_string())?;
-        if let Some(host) = self.getContext().composeDslWebViewHost.as_ref() {
-            return host.saveFile(request).map_err(|error| error.to_string());
-        }
-        self.runtimeSupport().composeFileSaveCommand(request)
+    fn save_compose_file(&self, payload: serde_json::Value) -> operit_plugin_sdk::javascript::JsExecutionFuture<Result<serde_json::Value, String>> {
+        let handler = self.clone();
+        Box::pin(async move {
+            let request = operit_host_api::ComposeDslFileSaveRequest::fromValue(payload)
+                .map_err(|error| error.to_string())?;
+            if let Some(host) = handler.getContext().composeDslWebViewHost.as_ref() {
+                return host.saveFile(request).await.map_err(|error| error.to_string());
+            }
+            handler.runtimeSupport().composeFileSaveCommand(request).await
+        })
     }
 
     /// Returns whether one package is imported.
@@ -2593,22 +2592,23 @@ mod tests {
     }
 
     struct LanguageHost;
+    #[operit_host_api::async_trait]
     impl operit_host_api::SystemOperationHost for LanguageHost {
         fn getSystemLanguageCode(&self) -> operit_host_api::HostResult<String> { Ok("en".into()) }
-        fn sendNotification(&self, request: &operit_host_api::SystemNotificationRequest) -> operit_host_api::HostResult<()> { panic!("Unexpected host call: sendNotification") }
-        fn modifySystemSetting(&self, namespace: &str, setting: &str, value: &str,) -> operit_host_api::HostResult<operit_host_api::SystemSettingData> { panic!("Unexpected host call: modifySystemSetting") }
-        fn getSystemSetting(&self, namespace: &str, setting: &str) -> operit_host_api::HostResult<operit_host_api::SystemSettingData> { panic!("Unexpected host call: getSystemSetting") }
-        fn installApp(&self, source: &dyn operit_host_api::FileSource, timing: operit_host_api::AppInstallTiming) -> operit_host_api::HostResult<operit_host_api::AppOperationData> { panic!("Unexpected host call: installApp") }
-        fn uninstallApp(&self, packageName: &str) -> operit_host_api::HostResult<operit_host_api::AppOperationData> { panic!("Unexpected host call: uninstallApp") }
-        fn listInstalledApps(&self, includeSystemApps: bool) -> operit_host_api::HostResult<operit_host_api::AppListData> { panic!("Unexpected host call: listInstalledApps") }
-        fn startApp(&self, packageName: &str) -> operit_host_api::HostResult<operit_host_api::AppOperationData> { panic!("Unexpected host call: startApp") }
-        fn stopApp(&self, packageName: &str) -> operit_host_api::HostResult<operit_host_api::AppOperationData> { panic!("Unexpected host call: stopApp") }
-        fn getNotifications(&self, limit: i32, includeOngoing: bool) -> operit_host_api::HostResult<operit_host_api::NotificationData> { panic!("Unexpected host call: getNotifications") }
-        fn getAppUsageTime(&self, packageName: &str, sinceHours: i32, limit: i32, includeSystemApps: bool,) -> operit_host_api::HostResult<operit_host_api::AppUsageTimeResultData> { panic!("Unexpected host call: getAppUsageTime") }
-        fn getDeviceLocation(&self, timeout: i32, highAccuracy: bool, includeAddress: bool,) -> operit_host_api::HostResult<operit_host_api::LocationData> { panic!("Unexpected host call: getDeviceLocation") }
-        fn getDeviceInfo(&self) -> operit_host_api::HostResult<operit_host_api::DeviceInfoData> { panic!("Unexpected host call: getDeviceInfo") }
-        fn captureScreenshot(&self) -> operit_host_api::HostResult<String> { panic!("Unexpected host call: captureScreenshot") }
-        fn recognizeText(&self, imagePath: &dyn operit_host_api::FileSource, language: operit_host_api::OCRLanguage, quality: operit_host_api::OCRQuality,) -> operit_host_api::HostResult<String> { panic!("Unexpected host call: recognizeText") }
+        fn sendNotification(&self, request: operit_host_api::SystemNotificationRequest) -> operit_host_api::SystemNotificationFuture<'_> { panic!("Unexpected host call: sendNotification") }
+        async fn modifySystemSetting(&self, namespace: &str, setting: &str, value: &str,) -> operit_host_api::HostResult<operit_host_api::SystemSettingData> { panic!("Unexpected host call: modifySystemSetting") }
+        async fn getSystemSetting(&self, namespace: &str, setting: &str) -> operit_host_api::HostResult<operit_host_api::SystemSettingData> { panic!("Unexpected host call: getSystemSetting") }
+        async fn installApp(&self, source: &dyn operit_host_api::FileSource, timing: operit_host_api::AppInstallTiming) -> operit_host_api::HostResult<operit_host_api::AppOperationData> { panic!("Unexpected host call: installApp") }
+        async fn uninstallApp(&self, packageName: &str) -> operit_host_api::HostResult<operit_host_api::AppOperationData> { panic!("Unexpected host call: uninstallApp") }
+        async fn listInstalledApps(&self, includeSystemApps: bool) -> operit_host_api::HostResult<operit_host_api::AppListData> { panic!("Unexpected host call: listInstalledApps") }
+        async fn startApp(&self, packageName: &str) -> operit_host_api::HostResult<operit_host_api::AppOperationData> { panic!("Unexpected host call: startApp") }
+        async fn stopApp(&self, packageName: &str) -> operit_host_api::HostResult<operit_host_api::AppOperationData> { panic!("Unexpected host call: stopApp") }
+        async fn getNotifications(&self, limit: i32, includeOngoing: bool) -> operit_host_api::HostResult<operit_host_api::NotificationData> { panic!("Unexpected host call: getNotifications") }
+        async fn getAppUsageTime(&self, packageName: &str, sinceHours: i32, limit: i32, includeSystemApps: bool,) -> operit_host_api::HostResult<operit_host_api::AppUsageTimeResultData> { panic!("Unexpected host call: getAppUsageTime") }
+        async fn getDeviceLocation(&self, timeout: i32, highAccuracy: bool, includeAddress: bool,) -> operit_host_api::HostResult<operit_host_api::LocationData> { panic!("Unexpected host call: getDeviceLocation") }
+        async fn getDeviceInfo(&self) -> operit_host_api::HostResult<operit_host_api::DeviceInfoData> { panic!("Unexpected host call: getDeviceInfo") }
+        async fn captureScreenshot(&self) -> operit_host_api::HostResult<String> { panic!("Unexpected host call: captureScreenshot") }
+        async fn recognizeText(&self, imagePath: &dyn operit_host_api::FileSource, language: operit_host_api::OCRLanguage, quality: operit_host_api::OCRQuality,) -> operit_host_api::HostResult<String> { panic!("Unexpected host call: recognizeText") }
     }
     /// Counts registration engines while retaining the production JavaScript implementation.
     struct CountingPackageProvider {
@@ -2873,12 +2873,13 @@ mod tests {
         fn closeHttpByteStream(&self, _: &str) -> operit_host_api::HostResult<()> { unreachable!() }
     }
 
+    #[operit_host_api::async_trait]
     impl operit_host_api::HttpHost for TransferTestHttp {
         /// Rejects image delivery unrelated to byte transfers.
         fn imageDelivery(&self) -> operit_host_api::HttpImageDelivery { unreachable!() }
 
         /// Rejects accidental buffered network reads in local transfer tests.
-        fn executeHttpRequest(&self, _: operit_host_api::HttpRequestData)
+        async fn executeHttpRequest(&self, _: operit_host_api::HttpRequestData)
             -> operit_host_api::HostResult<operit_host_api::HttpResponseData> { unreachable!() }
 
         /// Rejects accidental bulk downloads in local transfer tests.
@@ -3842,9 +3843,9 @@ mod tests {
         assert!(result.success, "{:?}", result.error);
     }
 
-    /// AI batches retain serial admission and result order even though their executor is concurrent.
+    /// Starts repeated calls together and returns their results in call order.
     #[tokio::test]
-    async fn ai_tool_batch_keeps_repeated_calls_serial_and_ordered() {
+    async fn ai_tool_batch_runs_repeated_calls_concurrently_and_returns_ordered_results() {
         let mut fixture = PipelineFixture::new();
         let context = fixture.handler.getContext();
         operit_store::RuntimeStorageHost::setDefaultRuntimeStorageHost(context.runtimeStorageHost.unwrap());
@@ -3877,18 +3878,16 @@ mod tests {
             &invocations, &mut fixture.handler, None, Some("chat".into()), None,
             None, Vec::new(), "configuration-owner".into(), Default::default(),
         ));
-        for index in 0..3 {
-            assert!(futures_util::poll!(&mut batch).is_pending());
-            assert_eq!(*entered.lock().unwrap(), (0..=index).map(|value| value.to_string()).collect::<Vec<_>>());
-            release.notify_one();
-        }
+        assert!(futures_util::poll!(&mut batch).is_pending());
+        assert_eq!(*entered.lock().unwrap(), ["0", "1", "2"]);
+        release.notify_waiters();
         let results = batch.await.unwrap().results;
         assert_eq!(results.iter().map(|result| result.result.toString()).collect::<Vec<_>>(), ["0", "1", "2"]);
     }
 
-    /// Keeps timed-out package tasks ordered while another batch uses the same handler concurrently.
+    /// Lets siblings complete while a same-batch package continues after foreground expiry.
     #[tokio::test]
-    async fn ai_package_batches_preserve_actual_order_after_foreground_expiry_and_run_independently() {
+    async fn ai_package_batch_runs_siblings_during_background_execution() {
         operit_host_api::HostManager::setDefaultHostJavaScriptRuntimeHost(Arc::new(
             operit_host_native_scheduler::NativeHostJavaScriptRuntimeHost::new(),
         ));
@@ -3931,28 +3930,24 @@ mod tests {
                 ToolParameter { name: "timeout_ms".into(), value: timeout.into() },
             ] }, rawText: String::new(), responseLocation: (0, 0),
         };
-        let observe = crate::ToolExecutionManager::ToolInvocation {
-            tool: AITool { name: "package_wait".into(), parameters: vec![ToolParameter {
-                name: "timeout_ms".into(), value: "0".into(),
-            }] }, rawText: String::new(), responseLocation: (0, 0),
-        };
         let first = hostTimeout(5_000, ToolExecutionManager::executeInvocations(
-            &[invocation("a0", "0"), invocation("a1", "0"), observe], &fixture.handler,
+            &[invocation("a0", "0"), invocation("a1", "20000")], &fixture.handler,
             None, Some("shared-chat".into()), None, None, Vec::new(), "configuration-owner".into(), Default::default(),
-        )).await.expect("Foreground receipts and observations must not wait for queued work").unwrap();
-        let queued: Value = serde_json::from_str(&first.results[1].result.toString()).unwrap();
-        assert_eq!(queued["status"], "running");
+        )).await.expect("The second package must finish while the first is blocked").unwrap();
+        let running: Value = serde_json::from_str(&first.results[0].result.toString()).unwrap();
+        assert_eq!(running["status"], "running");
+        assert_eq!(first.results[1].result.toString(), "a1");
         hostTimeout(5_000, started.notified()).await.unwrap();
         let second = hostTimeout(5_000, ToolExecutionManager::executeInvocations(
             &[invocation("b0", "20000")], &fixture.handler,
             None, Some("shared-chat".into()), None, None, Vec::new(), "configuration-owner".into(), Default::default(),
         )).await.unwrap().unwrap();
         assert_eq!(second.results[0].result.toString(), "b0");
-        assert_eq!(*events.lock().unwrap(), ["start:a0", "start:b0", "finish:b0"]);
+        assert!(!events.lock().unwrap().iter().any(|event| event == "finish:a0"));
         release.notify_one();
         let wait = crate::ToolExecutionManager::ToolInvocation {
             tool: AITool { name: "package_wait".into(), parameters: vec![ToolParameter {
-                name: "execution_id".into(), value: queued["execution_id"].as_str().unwrap().into(),
+                name: "execution_id".into(), value: running["execution_id"].as_str().unwrap().into(),
             }] }, rawText: String::new(), responseLocation: (0, 0),
         };
         let finalBatch = hostTimeout(5_000, ToolExecutionManager::executeInvocations(
@@ -3961,7 +3956,7 @@ mod tests {
         )).await.unwrap().unwrap();
         let finalReceipt: Value = serde_json::from_str(&finalBatch.results[0].result.toString()).unwrap();
         assert_eq!(finalReceipt["status"], "completed");
-        assert_eq!(*events.lock().unwrap(), ["start:a0", "start:b0", "finish:b0", "finish:a0", "start:a1", "finish:a1"]);
+        assert_eq!(finalReceipt["result"], "a0");
     }
 
     /// Runs Promise.all through the real native JS bridge and repeated ordinary tool dispatch.
@@ -4048,7 +4043,7 @@ mod tests {
         }
         fixture.handler.registerAsyncTool("parallel_probe:run".into(), Box::new(
             crate::tools::PackageToolExecutor::PackageToolExecutor::new("parallel_probe".into(), packages)));
-        let barrier = Arc::new(tokio::sync::Barrier::new(2));
+        let barrier = Arc::new(tokio::sync::Barrier::new(4));
         let events = Arc::new(Mutex::new(Vec::new()));
         let observed = events.clone();
         fixture.handler.registerAsyncTool("pipeline_probe".into(), Box::new(AsyncFnToolExecutor {
@@ -4078,7 +4073,7 @@ mod tests {
                 None, Some("shared-chat".into()), None, None, Vec::new(), "configuration-owner".into(), Default::default()),
             ToolExecutionManager::executeInvocations(&second, &fixture.handler,
                 None, Some("shared-chat".into()), None, None, Vec::new(), "configuration-owner".into(), Default::default()),
-        )).await.expect("Different batches must enter the same JS realm concurrently").unwrap();
+        )).await.expect("All calls must enter the same JS realm concurrently").unwrap();
         let mut orders = Vec::new();
         for (batch, labels) in [(batches.0, ["a0", "a1"]), (batches.1, ["b0", "b1"])] {
             for (result, label) in batch.results.iter().zip(labels) {
@@ -4091,11 +4086,8 @@ mod tests {
         orders.sort();
         assert_eq!(orders, [1, 2, 3, 4], "Every invocation must share the original package realm");
         let events = events.lock().unwrap();
-        for group in ["a", "b"] {
-            let finish = events.iter().position(|event| event == &format!("finish:{group}0")).unwrap();
-            let start = events.iter().position(|event| event == &format!("start:{group}1")).unwrap();
-            assert!(finish < start, "{events:?}");
-        }
+        assert!(events[..4].iter().all(|event| event.starts_with("start:")), "{events:?}");
+        assert!(events[4..].iter().all(|event| event.starts_with("finish:")), "{events:?}");
     }
 
     /// Proves captured hosts retain turn and hook state independently across a scheduler boundary.

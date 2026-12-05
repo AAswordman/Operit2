@@ -1,4 +1,4 @@
-import type { ComposeDslContext, ComposeNode } from "../../../../../../types/compose-dsl";
+import type { ComposeDslContext, ComposeNode } from "../../../../../../types/v201/compose-dsl";
 import { record } from "../../domain";
 import { requireId, assertString } from "../../validation";
 

@@ -9,7 +9,7 @@ use operit_runtime::data::preferences::SttConfigManager::SttConfigManager;
 use operit_runtime::services::SttRecognitionService::SttRecognitionService;
 
 /// Runs speech-to-text provider configuration and transcription commands.
-pub fn run_stt_command(
+pub async fn run_stt_command(
     application: &OperitApplication,
     args: &[String],
     output: &mut CoreCommandOutput,
@@ -19,13 +19,13 @@ pub fn run_stt_command(
         Some("provider-model-list") if args.len() == 2 => print_available_stt_models(application, &args[1], output),
         Some("config") => run_config_command(application, &args[1..], output),
         Some("transcribe") if args.len() == 2 => {
-            transcribe_current(application, &args[1], None, output)
+            transcribe_current(application, &args[1], None, output).await
         }
         Some("transcribe") if args.len() == 4 && args[2] == "--language" => {
-            transcribe_current(application, &args[1], Some(args[3].clone()), output)
+            transcribe_current(application, &args[1], Some(args[3].clone()), output).await
         }
         Some("transcribe-config") if args.len() == 3 => {
-            transcribe_config(application, &args[1], &args[2], None, output)
+            transcribe_config(application, &args[1], &args[2], None, output).await
         }
         Some("transcribe-config") if args.len() == 5 && args[3] == "--language" => {
             transcribe_config(
@@ -34,7 +34,7 @@ pub fn run_stt_command(
                 &args[2],
                 Some(args[4].clone()),
                 output,
-            )
+            ).await
         }
         _ => {
             print_stt_usage(output);
@@ -293,7 +293,7 @@ fn update_config_field(config: &mut SttConfig, field: &str, value: &str) -> Resu
 }
 
 /// Transcribes one audio file with the current STT configuration.
-fn transcribe_current(
+async fn transcribe_current(
     application: &OperitApplication,
     audioPath: &str,
     language: Option<String>,
@@ -305,7 +305,7 @@ fn transcribe_current(
         fileName,
         contentType,
         language,
-    )?;
+    ).await?;
     let text = result.text;
     output.push_stdout_line(&text);
     output.setJsonStdout(serde_json::json!({"text": text}));
@@ -313,7 +313,7 @@ fn transcribe_current(
 }
 
 /// Transcribes one audio file with an explicit STT configuration id.
-fn transcribe_config(
+async fn transcribe_config(
     application: &OperitApplication,
     configId: &str,
     audioPath: &str,
@@ -328,7 +328,7 @@ fn transcribe_config(
             fileName,
             contentType,
             language,
-        )?;
+        ).await?;
     let text = result.text;
     output.push_stdout_line(&text);
     output.setJsonStdout(serde_json::json!({"text": text}));

@@ -228,7 +228,8 @@ test('WebView interface decodes browser argument arrays through the production a
   let registered;
   const commands = [];
   /** Captures the structured action descriptor installed into the host WebView registry. */
-  context.__operitNativeComposeWebViewControllerCommand = function(command) {
+  context.__operitInvokeHostAsync = async (binding, args, decode) => decode(await binding("fixture", ...args));
+  context.__operitNativeComposeWebViewControllerCommandSuspend = async function(_owner, command) {
       commands.push(command);
       if (command.command === 'addJavascriptInterface') registered = command.payload.object;
       return { success: true, data: null };

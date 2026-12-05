@@ -1,5 +1,5 @@
-import type { Storage } from "../../../../types/storage";
-import type { ChatScheduledMessage } from "../../../../types/results";
+import type { Storage } from "../../../../types/v200/storage";
+import type { ChatScheduledMessage } from "../../../../types/v200/results";
 import { defaultRule, hits, MAX_PENDING, nextOccurrence, pending, validateRule, validateState, type Job, type Rule, type State } from "./model";
 
 export interface Snapshot { state: State; foreground: boolean; chats: { id: string; title: string }[] }

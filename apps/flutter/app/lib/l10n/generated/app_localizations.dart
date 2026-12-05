@@ -7416,6 +7416,12 @@ abstract class AppLocalizations {
   /// **'Runtime root and workspace root are required.'**
   String get settingsDataStorageRootsRequired;
 
+  /// No description provided for @storageDirectoriesMustDiffer.
+  ///
+  /// In en, this message translates to:
+  /// **'Choose different directories for runtime and workspace storage.'**
+  String get storageDirectoriesMustDiffer;
+
   /// No description provided for @storageDirectoryTermuxUnsupported.
   ///
   /// In en, this message translates to:

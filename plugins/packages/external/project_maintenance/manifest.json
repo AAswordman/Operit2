@@ -2,7 +2,7 @@
   "schema_version": 1,
   "toolpkg_id": "com.operit.project_maintenance",
   "version": "0.4.1",
-  "api_version": "2.0.0",
+  "api_version": "2.0.1",
   "main": "dist/main.js",
   "display_name": {
     "zh": "维护中控",

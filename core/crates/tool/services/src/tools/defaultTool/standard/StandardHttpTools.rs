@@ -197,7 +197,7 @@ impl StandardHttpTools {
         messagePrefix: &str,
     ) -> ToolResult {
         let url = request.url.clone();
-        match response::request(self.httpHost.clone(), request).await {
+        match self.httpHost.executeHttpRequest(request).await {
             Ok(response) => successData(tool, responseToData(&url, response)),
             Err(error) => toolError(tool, String::new(), format!("{messagePrefix}: {error}")),
         }
@@ -1018,363 +1018,232 @@ mod binary_body_tests {
     }
 }
 
-mod response {
-    //! Buffered HTTP results collected from cancellable Host response callbacks.
-
-    use operit_host_api::{HttpHost, HttpRequestData, HttpResponseData, HttpResponseHead};
+#[cfg(test)]
+mod response_tests {
+    use super::{HttpRequestData, HostHttpResponseData as HttpResponseData};
+    use operit_host_api::HttpResponseHead;
     use std::sync::{Arc, Mutex};
-    use tokio::sync::oneshot;
+    use operit_host_api::{
+        HostError, HostResult, HttpHost, HttpDownloadControl, HttpDownloadProgressCallback, HttpDownloadRequest,
+        HttpDownloadResult, HttpImageDelivery, HttpStreamChunkCallback, HttpStreamClosedCallback,
+        HttpStreamHost, HttpStreamOpenedCallback, HttpStreamResponseCallback,
+    };
+    use std::task::Poll;
 
-    struct ResponseState {
-        response: Option<HttpResponseData>,
-        completion: Option<oneshot::Sender<Result<HttpResponseData, String>>>,
+    struct Callbacks {
+        head: HttpStreamResponseCallback,
+        bytes: HttpStreamChunkCallback,
+        closed: HttpStreamClosedCallback,
     }
 
-    impl ResponseState {
-        /// Accepts exactly one response head before any body bytes.
-        fn head(&mut self, head: HttpResponseHead) {
-            if self.completion.is_none() {
-                return;
-            }
-            if self.response.is_some() {
-                self.finish(Err("HTTP Host sent duplicate response headers".into()));
-                return;
-            }
-            self.response = Some(HttpResponseData {
-                finalUrl: head.finalUrl,
-                statusCode: head.statusCode,
-                statusMessage: head.statusMessage,
-                headers: head.headers,
-                body: Vec::new(),
-            });
-        }
-
-        /// Appends ordered chunks directly without retaining an unconsumed event queue.
-        fn bytes(&mut self, bytes: Vec<u8>) {
-            if self.completion.is_none() {
-                return;
-            }
-            match &mut self.response {
-                Some(response) => response.body.extend_from_slice(&bytes),
-                None => self.finish(Err(
-                    "HTTP Host sent body bytes before response headers".into()
-                )),
-            }
-        }
-
-        /// Completes a fully read response or preserves the Host's transport error.
-        fn closed(&mut self, result: Result<(), String>) {
-            let response = result.and_then(|()| {
-                self.response
-                    .take()
-                    .ok_or_else(|| "HTTP Host closed without response headers".into())
-            });
-            self.finish(response);
-        }
-
-        /// Releases partial data before waking the asynchronous caller.
-        fn finish(&mut self, result: Result<HttpResponseData, String>) {
-            self.response = None;
-            if let Some(completion) = self.completion.take() {
-                let _ = completion.send(result);
-            }
-        }
+    #[derive(Default)]
+    struct PendingHost {
+        callbacks: Mutex<Option<Callbacks>>,
+        requests: Mutex<Vec<HttpRequestData>>,
+        cancelled: Mutex<Vec<String>>,
+        rejectOpen: bool,
     }
 
-    struct RequestGuard {
-        host: Arc<dyn HttpHost>,
-        id: String,
-        state: Arc<Mutex<ResponseState>>,
-    }
-
-    impl Drop for RequestGuard {
-        /// Cancels connection and body reads on completion, error, or dropped invocation.
-        fn drop(&mut self) {
-            self.state
-                .lock()
-                .expect("HTTP response state poisoned")
-                .finish(Err("HTTP request dropped".into()));
-            let _ = self.host.closeHttpByteStream(&self.id);
+    impl HttpStreamHost for PendingHost {
+        /// Rejects the byte-only API because buffered tools need HTTP error metadata too.
+        fn openHttpByteStream(
+            &self,
+            _id: String,
+            _request: HttpRequestData,
+            _opened: HttpStreamOpenedCallback,
+            _bytes: HttpStreamChunkCallback,
+            _closed: HttpStreamClosedCallback,
+        ) -> HostResult<()> {
+            panic!("HTTP tools must request response metadata")
         }
-    }
 
-    /// Awaits a buffered response through the Host's asynchronous stream and timeout policy.
-    pub(super) async fn request(
-        host: Arc<dyn HttpHost>,
-        request: HttpRequestData,
-    ) -> Result<HttpResponseData, String> {
-        let (completion, receiver) = oneshot::channel();
-        let state = Arc::new(Mutex::new(ResponseState {
-            response: None,
-            completion: Some(completion),
-        }));
-        let guard = RequestGuard {
-            host,
-            id: format!("http-tool-{}", uuid::Uuid::new_v4()),
-            state: state.clone(),
-        };
-        let headState = state.clone();
-        let bytesState = state.clone();
-        guard
-            .host
-            .openHttpResponseStream(
-                guard.id.clone(),
-                request,
-                Arc::new(move |head| {
-                    headState
-                        .lock()
-                        .expect("HTTP response state poisoned")
-                        .head(head)
-                }),
-                Arc::new(move |bytes| {
-                    bytesState
-                        .lock()
-                        .expect("HTTP response state poisoned")
-                        .bytes(bytes)
-                }),
-                Arc::new(move |result| {
-                    state
-                        .lock()
-                        .expect("HTTP response state poisoned")
-                        .closed(result)
-                }),
-            )
-            .map_err(|error| error.to_string())?;
-        receiver
-            .await
-            .map_err(|_| "HTTP Host disconnected without completion".to_string())?
-    }
-
-    #[cfg(test)]
-    mod tests {
-        use super::*;
-        use operit_host_api::{
-            HostError, HostResult, HttpDownloadControl, HttpDownloadProgressCallback, HttpDownloadRequest,
-            HttpDownloadResult, HttpImageDelivery, HttpStreamChunkCallback, HttpStreamClosedCallback,
-            HttpStreamHost, HttpStreamOpenedCallback, HttpStreamResponseCallback,
-        };
-        use std::task::Poll;
-
-        struct Callbacks {
+        /// Retains callbacks while allowing the caller's first poll to return immediately.
+        fn openHttpResponseStream(
+            &self,
+            _id: String,
+            request: HttpRequestData,
             head: HttpStreamResponseCallback,
             bytes: HttpStreamChunkCallback,
             closed: HttpStreamClosedCallback,
+        ) -> HostResult<()> {
+            self.requests.lock().unwrap().push(request);
+            if self.rejectOpen {
+                return Err(HostError::new("cannot open stream"));
+            }
+            *self.callbacks.lock().unwrap() = Some(Callbacks {
+                head,
+                bytes,
+                closed,
+            });
+            Ok(())
         }
 
-        #[derive(Default)]
-        struct PendingHost {
-            callbacks: Mutex<Option<Callbacks>>,
-            requests: Mutex<Vec<HttpRequestData>>,
-            cancelled: Mutex<Vec<String>>,
-            rejectOpen: bool,
+        /// Calls close reentrantly to verify cancellation does not retain the response mutex.
+        fn closeHttpByteStream(&self, id: &str) -> HostResult<()> {
+            self.cancelled.lock().unwrap().push(id.to_string());
+            if let Some(callbacks) = self.callbacks.lock().unwrap().take() {
+                (callbacks.closed)(Err("cancelled".into()));
+            }
+            Ok(())
         }
+    }
 
-        impl HttpStreamHost for PendingHost {
-            /// Rejects the byte-only API because buffered tools need HTTP error metadata too.
-            fn openHttpByteStream(
-                &self,
-                _id: String,
-                _request: HttpRequestData,
-                _opened: HttpStreamOpenedCallback,
-                _bytes: HttpStreamChunkCallback,
-                _closed: HttpStreamClosedCallback,
-            ) -> HostResult<()> {
-                panic!("HTTP tools must request response metadata")
-            }
-
-            /// Retains callbacks while allowing the caller's first poll to return immediately.
-            fn openHttpResponseStream(
-                &self,
-                _id: String,
-                request: HttpRequestData,
-                head: HttpStreamResponseCallback,
-                bytes: HttpStreamChunkCallback,
-                closed: HttpStreamClosedCallback,
-            ) -> HostResult<()> {
-                self.requests.lock().unwrap().push(request);
-                if self.rejectOpen {
-                    return Err(HostError::new("cannot open stream"));
-                }
-                *self.callbacks.lock().unwrap() = Some(Callbacks {
-                    head,
-                    bytes,
-                    closed,
-                });
-                Ok(())
-            }
-
-            /// Calls close reentrantly to verify cancellation does not retain the response mutex.
-            fn closeHttpByteStream(&self, id: &str) -> HostResult<()> {
-                self.cancelled.lock().unwrap().push(id.to_string());
-                if let Some(callbacks) = self.callbacks.lock().unwrap().take() {
-                    (callbacks.closed)(Err("cancelled".into()));
-                }
-                Ok(())
-            }
+    impl HttpHost for PendingHost {
+        /// Declares byte delivery for this deterministic Host.
+        fn imageDelivery(&self) -> HttpImageDelivery {
+            HttpImageDelivery::Bytes
         }
-
-        impl HttpHost for PendingHost {
-            /// Declares byte delivery for this deterministic Host.
-            fn imageDelivery(&self) -> HttpImageDelivery {
-                HttpImageDelivery::Bytes
-            }
-
-            /// Fails immediately if the synchronous request path is ever reintroduced.
-            fn executeHttpRequest(&self, _request: HttpRequestData) -> HostResult<HttpResponseData> {
-                panic!("HTTP tools must not execute blocking requests")
-            }
 
             /// Rejects unrelated download operations.
-            fn downloadFiles(
-                &self,
-                _request: HttpDownloadRequest,
-                _control: HttpDownloadControl,
-                _progress: HttpDownloadProgressCallback,
-            ) -> HostResult<HttpDownloadResult> {
-                panic!("unexpected download")
-            }
+        fn downloadFiles(
+            &self,
+            _request: HttpDownloadRequest,
+            _control: HttpDownloadControl,
+            _progress: HttpDownloadProgressCallback,
+        ) -> HostResult<HttpDownloadResult> {
+            panic!("unexpected download")
         }
+    }
 
-        /// Builds a request with explicit timeout and transport settings to verify forwarding.
-        fn input() -> HttpRequestData {
-            HttpRequestData {
-                tlsProfile: None,
-                url: "https://test.invalid/upload".into(),
-                method: "POST".into(),
-                headers: vec![("authorization".into(), "fixture".into())],
-                body: vec![0, 255],
-                formFields: vec![],
-                fileParts: vec![],
-                connectTimeoutSeconds: 7,
-                readTimeoutSeconds: 11,
-                followRedirects: false,
-                ignoreSsl: false,
-                proxyHost: String::new(),
-                proxyPort: 0,
-            }
+    /// Builds a request with explicit timeout and transport settings to verify forwarding.
+    fn input() -> HttpRequestData {
+        HttpRequestData {
+            tlsProfile: None,
+            url: "https://test.invalid/upload".into(),
+            method: "POST".into(),
+            headers: vec![("authorization".into(), "fixture".into())],
+            body: vec![0, 255],
+            formFields: vec![],
+            fileParts: vec![],
+            connectTimeoutSeconds: 7,
+            readTimeoutSeconds: 11,
+            followRedirects: false,
+            ignoreSsl: false,
+            proxyHost: String::new(),
+            proxyPort: 0,
         }
+    }
 
-        /// Builds response metadata, including a final URL different from the request URL.
-        fn head() -> HttpResponseHead {
-            HttpResponseHead {
-                finalUrl: "https://test.invalid/final".into(),
+    /// Builds response metadata, including a final URL different from the request URL.
+    fn head() -> HttpResponseHead {
+        HttpResponseHead {
+            finalUrl: "https://test.invalid/final".into(),
+            statusCode: 403,
+            statusMessage: "Forbidden".into(),
+            headers: vec![("x-fixture".into(), "value".into())],
+        }
+    }
+
+    /// Returns Pending during header and body waits, preserving status, binary bytes and policy.
+    #[tokio::test(flavor = "current_thread")]
+    async fn response_waits_yield_and_preserve_http_results() {
+        let host = Arc::new(PendingHost::default());
+        let mut response = Box::pin(host.executeHttpRequest(input()));
+        assert!(matches!(
+            futures_util::poll!(response.as_mut()),
+            Poll::Pending
+        ));
+        let sent = host.requests.lock().unwrap()[0].clone();
+        assert_eq!(sent, input());
+        {
+            let callbacks = host.callbacks.lock().unwrap();
+            let callbacks = callbacks.as_ref().unwrap();
+            (callbacks.head)(head());
+            (callbacks.bytes)(vec![0, 255]);
+        }
+        assert!(matches!(
+            futures_util::poll!(response.as_mut()),
+            Poll::Pending
+        ));
+        {
+            let callbacks = host.callbacks.lock().unwrap();
+            let callbacks = callbacks.as_ref().unwrap();
+            (callbacks.bytes)(vec![128, 1]);
+            (callbacks.closed)(Ok(()));
+        }
+        assert_eq!(
+            response.await.unwrap(),
+            HttpResponseData {
+                finalUrl: head().finalUrl,
                 statusCode: 403,
-                statusMessage: "Forbidden".into(),
-                headers: vec![("x-fixture".into(), "value".into())],
+                statusMessage: head().statusMessage,
+                headers: head().headers,
+                body: vec![0, 255, 128, 1],
             }
-        }
+        );
+        assert_eq!(host.cancelled.lock().unwrap().len(), 1);
+    }
 
-        /// Returns Pending during header and body waits, preserving status, binary bytes and policy.
-        #[tokio::test(flavor = "current_thread")]
-        async fn response_waits_yield_and_preserve_http_results() {
+    /// Dropping either a header wait or a partial-body wait cancels the Host immediately.
+    #[tokio::test(flavor = "current_thread")]
+    async fn dropping_invocation_cancels_header_and_body_reads() {
+        for partialBody in [false, true] {
             let host = Arc::new(PendingHost::default());
-            let mut response = Box::pin(request(host.clone(), input()));
-            assert!(matches!(
-                futures_util::poll!(response.as_mut()),
-                Poll::Pending
-            ));
-            let sent = host.requests.lock().unwrap()[0].clone();
-            assert_eq!(sent, input());
+            let mut response = Box::pin(host.executeHttpRequest(input()));
+            assert!(futures_util::poll!(response.as_mut()).is_pending());
+            if partialBody {
+                let callbacks = host.callbacks.lock().unwrap();
+                let callbacks = callbacks.as_ref().unwrap();
+                (callbacks.head)(head());
+                (callbacks.bytes)(vec![42; 4096]);
+            }
+            drop(response);
+            assert_eq!(host.cancelled.lock().unwrap().len(), 1);
+            assert!(host.callbacks.lock().unwrap().is_none());
+        }
+    }
+
+    /// Host timeout and network errors terminate without returning a partial success or retrying.
+    #[tokio::test(flavor = "current_thread")]
+    async fn host_failures_preserve_cause_and_never_replay() {
+        for cause in ["response body timed out", "connection reset"] {
+            let host = Arc::new(PendingHost::default());
+            let mut response = Box::pin(host.executeHttpRequest(input()));
+            assert!(futures_util::poll!(response.as_mut()).is_pending());
             {
                 let callbacks = host.callbacks.lock().unwrap();
                 let callbacks = callbacks.as_ref().unwrap();
                 (callbacks.head)(head());
-                (callbacks.bytes)(vec![0, 255]);
+                (callbacks.bytes)(vec![42]);
+                (callbacks.closed)(Err(cause.into()));
             }
-            assert!(matches!(
-                futures_util::poll!(response.as_mut()),
-                Poll::Pending
-            ));
-            {
-                let callbacks = host.callbacks.lock().unwrap();
-                let callbacks = callbacks.as_ref().unwrap();
-                (callbacks.bytes)(vec![128, 1]);
-                (callbacks.closed)(Ok(()));
-            }
-            assert_eq!(
-                response.await.unwrap(),
-                HttpResponseData {
-                    finalUrl: head().finalUrl,
-                    statusCode: 403,
-                    statusMessage: head().statusMessage,
-                    headers: head().headers,
-                    body: vec![0, 255, 128, 1],
-                }
-            );
-            assert_eq!(host.cancelled.lock().unwrap().len(), 1);
-        }
-
-        /// Dropping either a header wait or a partial-body wait cancels the Host immediately.
-        #[tokio::test(flavor = "current_thread")]
-        async fn dropping_invocation_cancels_header_and_body_reads() {
-            for partialBody in [false, true] {
-                let host = Arc::new(PendingHost::default());
-                let mut response = Box::pin(request(host.clone(), input()));
-                assert!(futures_util::poll!(response.as_mut()).is_pending());
-                if partialBody {
-                    let callbacks = host.callbacks.lock().unwrap();
-                    let callbacks = callbacks.as_ref().unwrap();
-                    (callbacks.head)(head());
-                    (callbacks.bytes)(vec![42; 4096]);
-                }
-                drop(response);
-                assert_eq!(host.cancelled.lock().unwrap().len(), 1);
-                assert!(host.callbacks.lock().unwrap().is_none());
-            }
-        }
-
-        /// Host timeout and network errors terminate without returning a partial success or retrying.
-        #[tokio::test(flavor = "current_thread")]
-        async fn host_failures_preserve_cause_and_never_replay() {
-            for cause in ["response body timed out", "connection reset"] {
-                let host = Arc::new(PendingHost::default());
-                let mut response = Box::pin(request(host.clone(), input()));
-                assert!(futures_util::poll!(response.as_mut()).is_pending());
-                {
-                    let callbacks = host.callbacks.lock().unwrap();
-                    let callbacks = callbacks.as_ref().unwrap();
-                    (callbacks.head)(head());
-                    (callbacks.bytes)(vec![42]);
-                    (callbacks.closed)(Err(cause.into()));
-                }
-                assert_eq!(response.await.unwrap_err(), cause);
-                assert_eq!(host.requests.lock().unwrap().len(), 1);
-                assert_eq!(host.cancelled.lock().unwrap().len(), 1);
-            }
-        }
-
-        /// Invalid callback ordering and opening failures release the request on every exit path.
-        #[tokio::test(flavor = "current_thread")]
-        async fn invalid_responses_and_open_failures_cancel() {
-            for mode in 0..3 {
-                let host = Arc::new(PendingHost::default());
-                let mut response = Box::pin(request(host.clone(), input()));
-                assert!(futures_util::poll!(response.as_mut()).is_pending());
-                {
-                    let callbacks = host.callbacks.lock().unwrap();
-                    let callbacks = callbacks.as_ref().unwrap();
-                    match mode {
-                        0 => (callbacks.bytes)(vec![42]),
-                        1 => (callbacks.closed)(Ok(())),
-                        _ => {
-                            (callbacks.head)(head());
-                            (callbacks.head)(head());
-                        }
-                    }
-                }
-                assert!(response.await.is_err());
-                assert_eq!(host.cancelled.lock().unwrap().len(), 1);
-            }
-            let host = Arc::new(PendingHost {
-                rejectOpen: true,
-                ..PendingHost::default()
-            });
-            assert_eq!(
-                request(host.clone(), input()).await.unwrap_err(),
-                "cannot open stream"
-            );
+            assert_eq!(response.await.unwrap_err().message, cause);
             assert_eq!(host.requests.lock().unwrap().len(), 1);
             assert_eq!(host.cancelled.lock().unwrap().len(), 1);
         }
+    }
+
+    /// Invalid callback ordering and opening failures release the request on every exit path.
+    #[tokio::test(flavor = "current_thread")]
+    async fn invalid_responses_and_open_failures_cancel() {
+        for mode in 0..3 {
+            let host = Arc::new(PendingHost::default());
+            let mut response = Box::pin(host.executeHttpRequest(input()));
+            assert!(futures_util::poll!(response.as_mut()).is_pending());
+            {
+                let callbacks = host.callbacks.lock().unwrap();
+                let callbacks = callbacks.as_ref().unwrap();
+                match mode {
+                    0 => (callbacks.bytes)(vec![42]),
+                    1 => (callbacks.closed)(Ok(())),
+                    _ => {
+                        (callbacks.head)(head());
+                        (callbacks.head)(head());
+                    }
+                }
+            }
+            assert!(response.await.is_err());
+            assert_eq!(host.cancelled.lock().unwrap().len(), 1);
+        }
+        let host = Arc::new(PendingHost {
+            rejectOpen: true,
+            ..PendingHost::default()
+        });
+        assert_eq!(
+            host.executeHttpRequest(input()).await.unwrap_err().message,
+            "cannot open stream"
+        );
+        assert_eq!(host.requests.lock().unwrap().len(), 1);
+        assert_eq!(host.cancelled.lock().unwrap().len(), 1);
     }
 }

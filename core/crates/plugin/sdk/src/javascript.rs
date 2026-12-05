@@ -337,10 +337,10 @@ pub trait JsExecutionHost: Send + Sync {
     ) -> Result<JsToolPkgWasmResult, String>;
 
     /// Handles one Compose DSL WebView controller command.
-    fn handle_compose_webview_controller_command(&self, payload: &Value) -> Result<Value, String>;
+    fn handle_compose_webview_controller_command(&self, payload: Value) -> JsExecutionFuture<Result<Value, String>>;
 
     /// Opens one Compose DSL file picker through the embedding application's host UI.
-    fn open_compose_file_picker(&self, payload: &Value) -> Result<Value, String>;
+    fn open_compose_file_picker(&self, payload: Value) -> JsExecutionFuture<Result<Value, String>>;
 
     /// Controls a floating surface with identity supplied by the authenticated engine.
     fn floating_window_command(&self, _payload: Value) -> JsExecutionFuture<Result<Value, String>> {
@@ -353,7 +353,7 @@ pub trait JsExecutionHost: Send + Sync {
     }
 
     /// Saves a UTF-8 export through the embedding application's file selector.
-    fn save_compose_file(&self, payload: &Value) -> Result<Value, String>;
+    fn save_compose_file(&self, payload: Value) -> JsExecutionFuture<Result<Value, String>>;
 
     /// Returns whether one package is currently imported.
     fn is_package_imported(&self, package_name: &str) -> Result<bool, String>;

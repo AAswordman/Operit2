@@ -1,5 +1,5 @@
-import type { ToolPkg as ToolPkgTypes } from "../../../../types/toolpkg";
-import type { Storage } from "../../../../types/storage";
+import type { ToolPkg as ToolPkgTypes } from "../../../../types/v201/toolpkg";
+import type { Storage } from "../../../../types/v201/storage";
 import type { ChatParticipantProfile } from "./api";
 import { parseChatSelection } from "./chat-bindings";
 import { assertBoolean, assertNullableString, assertObject, assertString, requireId } from "./validation";

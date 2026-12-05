@@ -1,4 +1,4 @@
-import type { ComposeDslContext, ComposeNode } from "../../../../types/compose-dsl";
+import type { ComposeDslContext, ComposeNode } from "../../../../types/v201/compose-dsl";
 import { connectWatch, discoverWatches, readConfig, writeConfig, sendMood, type WatchTarget } from "./driver";
 import { WatchService, type Task } from "./service";
 
@@ -118,12 +118,12 @@ export function studio(ctx: ComposeDslContext): ComposeNode {
   const [file, setFile] = ctx.useState("watch-studio-file", "");
   const [error, setError] = ctx.useState("watch-studio-error", "");
   const [images, setImages] = ctx.useState<Record<string, string>>("watch-studio-images", {});
-  ctx.useEffect("watch-studio-cleanup", () => () => controller.removeJavascriptInterface("WatchStudio"), []);
+  ctx.useEffect("watch-studio-cleanup", () => () => { void controller.removeJavascriptInterface("WatchStudio").catch(ctx.reportError); }, []);
 
   /** Prepares the packaged document before the WebView navigates to it. */
   async function initialize(): Promise<void> {
     try {
-      controller.addJavascriptInterface("WatchStudio", {
+      await controller.addJavascriptInterface("WatchStudio", {
         /** Returns operation errors through the same bridge as successful settings. */
         request: async (args) => {
           try {

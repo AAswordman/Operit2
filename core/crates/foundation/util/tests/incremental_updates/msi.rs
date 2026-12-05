@@ -25,19 +25,7 @@ async fn msi_update_reports_expansion_and_recompression_progress() {
     .await;
 }
 
-/// Keeps unrelated platform capabilities outside the isolated installer-codec test.
-macro_rules! unused_operations {
-    ($(fn $name:ident(&self $(, $arg:ident: $ty:ty)*) -> $result:ty;)*) => {
-        $(
-            #[doc = "Rejects unrelated system operations in the isolated codec test host."]
-            fn $name(&self $(, $arg: $ty)*) -> $result {
-                $(let _ = $arg;)*
-                panic!(concat!("unexpected system operation: ", stringify!($name)))
-            }
-        )*
-    };
-}
-
+#[operit_host_api::async_trait]
 impl SystemOperationHost for MsiHost {
     /// Calls the production Windows codec with the same native capability boundary as its owner.
     fn transformApplicationUpdate(
@@ -58,23 +46,26 @@ impl SystemOperationHost for MsiHost {
         .map_err(|error| HostError::new(error.to_string()))
     }
 
-    unused_operations! {
-        fn getSystemLanguageCode(&self) -> HostResult<String>;
-        fn sendNotification(&self, request: &SystemNotificationRequest) -> HostResult<()>;
-        fn modifySystemSetting(&self, namespace: &str, setting: &str, value: &str) -> HostResult<SystemSettingData>;
-        fn getSystemSetting(&self, namespace: &str, setting: &str) -> HostResult<SystemSettingData>;
-        fn installApp(&self, source: &dyn FileSource, timing: AppInstallTiming) -> HostResult<AppOperationData>;
-        fn uninstallApp(&self, packageName: &str) -> HostResult<AppOperationData>;
-        fn listInstalledApps(&self, includeSystemApps: bool) -> HostResult<AppListData>;
-        fn startApp(&self, packageName: &str) -> HostResult<AppOperationData>;
-        fn stopApp(&self, packageName: &str) -> HostResult<AppOperationData>;
-        fn getNotifications(&self, limit: i32, includeOngoing: bool) -> HostResult<NotificationData>;
-        fn getAppUsageTime(&self, packageName: &str, sinceHours: i32, limit: i32, includeSystemApps: bool) -> HostResult<AppUsageTimeResultData>;
-        fn getDeviceLocation(&self, timeout: i32, highAccuracy: bool, includeAddress: bool) -> HostResult<LocationData>;
-        fn getDeviceInfo(&self) -> HostResult<DeviceInfoData>;
-        fn captureScreenshot(&self) -> HostResult<String>;
-        fn recognizeText(&self, imagePath: &dyn FileSource, language: OCRLanguage, quality: OCRQuality) -> HostResult<String>;
+    /// Rejects notifications outside the installer fixture's scope.
+    fn sendNotification(&self, _: SystemNotificationRequest) -> operit_host_api::SystemNotificationFuture<'_> {
+        panic!("Unexpected host call: sendNotification")
     }
+
+    fn getSystemLanguageCode(&self) -> HostResult<String> { unreachable!() }
+
+    async fn modifySystemSetting(&self, _namespace: &str, _setting: &str, _value: &str) -> HostResult<SystemSettingData> { unreachable!() }
+    async fn getSystemSetting(&self, _namespace: &str, _setting: &str) -> HostResult<SystemSettingData> { unreachable!() }
+    async fn installApp(&self, _source: &dyn FileSource, _timing: AppInstallTiming) -> HostResult<AppOperationData> { unreachable!() }
+    async fn uninstallApp(&self, _packageName: &str) -> HostResult<AppOperationData> { unreachable!() }
+    async fn listInstalledApps(&self, _includeSystemApps: bool) -> HostResult<AppListData> { unreachable!() }
+    async fn startApp(&self, _packageName: &str) -> HostResult<AppOperationData> { unreachable!() }
+    async fn stopApp(&self, _packageName: &str) -> HostResult<AppOperationData> { unreachable!() }
+    async fn getNotifications(&self, _limit: i32, _includeOngoing: bool) -> HostResult<NotificationData> { unreachable!() }
+    async fn getAppUsageTime(&self, _packageName: &str, _sinceHours: i32, _limit: i32, _includeSystemApps: bool) -> HostResult<AppUsageTimeResultData> { unreachable!() }
+    async fn getDeviceLocation(&self, _timeout: i32, _highAccuracy: bool, _includeAddress: bool) -> HostResult<LocationData> { unreachable!() }
+    async fn getDeviceInfo(&self) -> HostResult<DeviceInfoData> { unreachable!() }
+    async fn captureScreenshot(&self) -> HostResult<String> { unreachable!() }
+    async fn recognizeText(&self, _imagePath: &dyn FileSource, _language: OCRLanguage, _quality: OCRQuality) -> HostResult<String> { unreachable!() }
 }
 
 /// Loads Python-generated CAB deltas without linking unrelated native inference dependencies.

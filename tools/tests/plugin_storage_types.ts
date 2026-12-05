@@ -1,5 +1,5 @@
-import "../../plugins/types/index";
-import type { Storage, StorageRequest, StorageSqlValue } from "../../plugins/types/storage";
+import "../../plugins/types/v201/index";
+import type { Storage, StorageRequest, StorageSqlValue } from "../../plugins/types/v201/storage";
 
 /** Checks the public author-facing facade and generated wire discriminators together. */
 async function exerciseStorage(path: string): Promise<void> {

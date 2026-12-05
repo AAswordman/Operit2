@@ -423,10 +423,10 @@ impl ApplicationUpdateManager {
         let scheduler = context.hostRuntimeTaskSchedulerHost
             .ok_or("HostRuntimeTaskSchedulerHost is not registered for application updates")?;
         let (sender, receiver) = tokio::sync::oneshot::channel();
-        scheduler.scheduleHostRuntimeTask("application-update-install", Box::new(move || {
-            let result = host.installApp(&source, timing);
+        scheduler.scheduleHostRuntimeAsyncTask("application-update-install", Box::new(move || Box::pin(async move {
+            let result = host.installApp(&source, timing).await;
             let _ = sender.send((busy, result));
-        })).map_err(|error| error.to_string())?;
+        }))).map_err(|error| error.to_string())?;
         // Keep operation ownership through the Host wait and receipt update, even on cancellation.
         let (_busy, data) = receiver.await
             .map_err(|error| format!("Application update installer task stopped: {error}"))?;

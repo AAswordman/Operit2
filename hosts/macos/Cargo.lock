@@ -2081,6 +2081,7 @@ dependencies = [
 name = "operit-host-macos-native"
 version = "0.1.0"
 dependencies = [
+ "flume",
  "operit-host-api",
  "operit-host-apple-native",
  "operit-host-local-inference",

@@ -1983,6 +1983,7 @@
   "settingsDataChooseStorageRoots": "Modifier les emplacements",
   "settingsDataEditStorageRootsTitle": "Modifier les emplacements de stockage",
   "settingsDataStorageRootsRequired": "La racine du runtime et la racine de l'espace de travail sont obligatoires.",
+  "storageDirectoriesMustDiffer": "Choisissez des dossiers distincts pour les données du runtime et de l’espace de travail.",
   "storageDirectoryTermuxUnsupported": "Le fournisseur de documents de Termux n'est pas pris en charge pour les chemins de stockage local. Choisissez un dossier dans le stockage partagé (tel que Download ou Documents) plutôt que le dossier privé de Termux.",
   "storageDirectoryProviderUnsupported": "Le dossier sélectionné ne correspond pas à un chemin de stockage local pris en charge. Choisissez un dossier dans le stockage partagé (tel que Download ou Documents) ou saisissez un chemin local accessible par cette application.",
   "storageDirectorySelectionFailed": "Impossible de sélectionner un dossier : {error}",

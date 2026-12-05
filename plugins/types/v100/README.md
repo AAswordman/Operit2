@@ -14,7 +14,7 @@ Annotations document availability; TypeScript does not enforce manifest versions
 
 ## Selecting types
 
-Use this tree instead of `plugins/types` for a v1 plugin. For example, a plugin
+Use `plugins/types/v100` for a v1 plugin. For example, a plugin
 located at `plugins/packages/external/my_plugin` can use:
 
 ```json
@@ -27,14 +27,12 @@ located at `plugins/packages/external/my_plugin` can use:
     "skipLibCheck": true,
     "types": []
   },
-  "files": ["../../../types-v1/index.d.ts", "../../../types-v1/quickjs-runtime.d.ts"],
+  "files": ["../../../types/v100/index.d.ts", "../../../types/v100/quickjs-runtime.d.ts"],
   "include": ["src/**/*.ts"]
 }
 ```
 
-Adjust explicit type-reference paths in plugin sources as well. Do not include
-both v1 and v2 global entry points in one plugin compilation. The existing
-`plugins/types` directory remains the v2 generated declaration destination.
+Use the same version directory for explicit type references in plugin sources.
 
 ## Updating the snapshot
 

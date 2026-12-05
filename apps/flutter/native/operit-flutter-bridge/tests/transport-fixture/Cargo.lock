@@ -596,7 +596,6 @@ dependencies = [
  "mdns-sd",
  "operit-host-api",
  "operit-host-native-scheduler",
- "uuid",
 ]
 
 [[package]]

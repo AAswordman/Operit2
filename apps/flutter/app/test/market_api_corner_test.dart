@@ -16,8 +16,9 @@ class _UnusedBridge extends OperitRuntimeBridge {
 
 void main() {
   for (final brightness in Brightness.values) {
+    final apiVersion = brightness == Brightness.light ? '2.0.0' : '2.0.1';
     testWidgets(
-      'API corners stay on banner and avatars in ${brightness.name}',
+      'API $apiVersion corners stay on banner and avatars in ${brightness.name}',
       (tester) async {
         final installState = MarketInstallStateStore.of(
           GeneratedCoreProxyClients(_UnusedBridge()),
@@ -27,14 +28,14 @@ void main() {
           'type': 'package',
           'title': 'Music Studio',
           'description': 'Music tools',
-          'latestVersion': {'apiVersion': '2.0.0'},
+          'latestVersion': {'apiVersion': apiVersion},
         });
         await tester.pumpWidget(_testApp(entry, installState, brightness));
         await tester.pumpAndSettle();
         expect(tester.takeException(), isNull);
 
         final banner = find.byType(StoreFeaturedBanner);
-        final bannerMark = _cornerIn(banner);
+        final bannerMark = _cornerIn(banner, apiVersion);
         expect(bannerMark, findsOneWidget);
         expect(tester.getSize(bannerMark), const Size.square(32));
         expect(tester.getTopLeft(bannerMark), tester.getTopLeft(banner));
@@ -43,7 +44,7 @@ void main() {
           find.byType(StoreMarketCard),
           find.byType(StoreMarketRow),
         ]) {
-          final mark = _cornerIn(host);
+          final mark = _cornerIn(host, apiVersion);
           final avatar = find.descendant(
             of: host,
             matching: find.byType(ExtensionAvatar),
@@ -92,9 +93,20 @@ void main() {
 
 final _corners = find.byWidgetPredicate(
   (widget) =>
-      widget is Semantics && widget.properties.label == 'ToolPkg API 2.0.0',
+      widget is Semantics &&
+      const {
+        'ToolPkg API 2.0.0',
+        'ToolPkg API 2.0.1',
+      }.contains(widget.properties.label),
 );
-Finder _cornerIn(Finder host) => find.descendant(of: host, matching: _corners);
+Finder _cornerIn(Finder host, String apiVersion) => find.descendant(
+  of: host,
+  matching: find.byWidgetPredicate(
+    (widget) =>
+        widget is Semantics &&
+        widget.properties.label == 'ToolPkg API $apiVersion',
+  ),
+);
 
 Widget _testApp(
   MarketEntrySummary entry,

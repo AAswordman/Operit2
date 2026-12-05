@@ -1,4 +1,4 @@
-import type { Storage } from "../../../../types/storage";
+import type { Storage } from "../../../../types/v200/storage";
 
 export interface ReminderParams {
   title: string;

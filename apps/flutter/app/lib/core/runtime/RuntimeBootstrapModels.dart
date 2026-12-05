@@ -187,6 +187,7 @@ class RuntimeStoragePaths {
   const RuntimeStoragePaths({
     required this.runtimeRoot,
     required this.workspaceRoot,
+    this.sameDirectory = false,
   });
 
   /// Creates a storage path snapshot from native channel values.
@@ -194,9 +195,16 @@ class RuntimeStoragePaths {
     return RuntimeStoragePaths(
       runtimeRoot: map['runtimeRoot'] as String,
       workspaceRoot: map['workspaceRoot'] as String,
+      sameDirectory: map['sameDirectory'] == true,
     );
   }
 
   final String runtimeRoot;
   final String workspaceRoot;
+  final bool sameDirectory;
+}
+
+class SameStorageDirectoryException implements Exception {
+  /// Indicates that both storage roots point to one directory.
+  const SameStorageDirectoryException();
 }

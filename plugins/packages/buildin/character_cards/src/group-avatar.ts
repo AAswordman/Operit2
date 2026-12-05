@@ -1,4 +1,4 @@
-import type { ComposeDslContext, ComposeNode } from "../../../../types/compose-dsl";
+import type { ComposeDslContext, ComposeNode } from "../../../../types/v201/compose-dsl";
 import type { Card, Group } from "./model";
 
 /** Carries only the ordered portrait sources needed by the plugin's group views. */

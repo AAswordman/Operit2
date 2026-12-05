@@ -2,8 +2,8 @@
 apps/flutter/packages/operit_ui/assets/licenses/*.txt -text
 
 # Preserve provenance hashes of the imported v1 declaration snapshot.
-plugins/types-v1/*.d.ts -text
-plugins/types-v1/LICENSE -text
+plugins/types/v100/*.d.ts -text
+plugins/types/v100/LICENSE -text
 
 hosts/android/src/terminal_chroot.sh text eol=lf
 hosts/android/src/system_shell_init.sh text eol=lf

@@ -1,5 +1,5 @@
 import { characterModelBindingStatus } from "./model-binding";
-import type { ComposeDslContext, ComposeNode } from "../../../../types/compose-dsl";
+import type { ComposeDslContext, ComposeNode } from "../../../../types/v201/compose-dsl";
 import type { Card, Group, Snapshot, TagEdit } from "./model";
 import type { ThemeChoice } from "./selection-application";
 import { groupPortrait, renderGroupAvatar } from "./group-avatar";

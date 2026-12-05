@@ -17,6 +17,7 @@ impl WebTtsPlaybackHost {
     }
 }
 
+#[operit_host_api::async_trait]
 impl TtsPlaybackHost for WebTtsPlaybackHost {
     /// Reports browser speechSynthesis availability through the web host.
     fn supportsSystemSpeech(&self) -> bool {
@@ -24,12 +25,12 @@ impl TtsPlaybackHost for WebTtsPlaybackHost {
     }
 
     /// Starts one generated speech audio file in the browser host.
-    fn playAudio(&self, path: &str) -> HostResult<TtsPlaybackStatus> {
+    async fn playAudio(&self, path: &str) -> HostResult<TtsPlaybackStatus> {
         tts_status(call_tts_playback("playAudio", &[JsValue::from_str(path)])?)
     }
 
     /// Starts one browser system speech request.
-    fn speakText(&self, request: TtsPlaybackRequest) -> HostResult<TtsPlaybackStatus> {
+    async fn speakText(&self, request: TtsPlaybackRequest) -> HostResult<TtsPlaybackStatus> {
         tts_status(call_tts_playback(
             "speakText",
             &[tts_request_to_js(request)],
@@ -37,22 +38,22 @@ impl TtsPlaybackHost for WebTtsPlaybackHost {
     }
 
     /// Pauses the active browser speech session.
-    fn pauseSpeech(&self) -> HostResult<TtsPlaybackStatus> {
+    async fn pauseSpeech(&self) -> HostResult<TtsPlaybackStatus> {
         tts_status(call_tts_playback("pauseSpeech", &[])?)
     }
 
     /// Resumes the active browser speech session.
-    fn resumeSpeech(&self) -> HostResult<TtsPlaybackStatus> {
+    async fn resumeSpeech(&self) -> HostResult<TtsPlaybackStatus> {
         tts_status(call_tts_playback("resumeSpeech", &[])?)
     }
 
     /// Stops the active browser speech session.
-    fn stopSpeech(&self) -> HostResult<TtsPlaybackStatus> {
+    async fn stopSpeech(&self) -> HostResult<TtsPlaybackStatus> {
         tts_status(call_tts_playback("stopSpeech", &[])?)
     }
 
     /// Returns the current browser speech session state.
-    fn speechState(&self) -> HostResult<TtsPlaybackStatus> {
+    async fn speechState(&self) -> HostResult<TtsPlaybackStatus> {
         tts_status(call_tts_playback("speechState", &[])?)
     }
 }

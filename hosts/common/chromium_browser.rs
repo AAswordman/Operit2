@@ -31,10 +31,11 @@ pub fn visit_with_chromium(
     result
 }
 
+#[derive(Clone)]
 pub struct ChromiumBrowserAutomationHost {
     candidates: Vec<String>,
     extra_args: Vec<String>,
-    state: Mutex<Option<BrowserState>>,
+    state: std::sync::Arc<Mutex<Option<BrowserState>>>,
 }
 
 impl ChromiumBrowserAutomationHost {
@@ -42,7 +43,7 @@ impl ChromiumBrowserAutomationHost {
         Self {
             candidates,
             extra_args,
-            state: Mutex::new(None),
+            state: std::sync::Arc::new(Mutex::new(None)),
         }
     }
 
@@ -185,7 +186,21 @@ impl ChromiumBrowserAutomationHost {
 }
 
 impl BrowserAutomationHost for ChromiumBrowserAutomationHost {
+    /// Runs browser subprocess I/O on dedicated Host blocking capacity.
     fn executeBrowserTool(
+        &self,
+        request: BrowserAutomationRequest,
+    ) -> operit_host_api::HostOperationFuture<'_, BrowserAutomationResponse> {
+        let host = self.clone();
+        Box::pin(operit_host_native_common::runNativeBlockingOperation("browser-automation", move || {
+            host.execute(request)
+        }))
+    }
+}
+
+impl ChromiumBrowserAutomationHost {
+    /// Applies one automation command to the existing browser session.
+    fn execute(
         &self,
         request: BrowserAutomationRequest,
     ) -> HostResult<BrowserAutomationResponse> {

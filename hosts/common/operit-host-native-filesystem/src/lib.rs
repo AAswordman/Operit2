@@ -128,6 +128,7 @@ impl Default for PosixFileSystemHost {
     }
 }
 
+#[operit_host_contract::async_trait]
 impl FileSystemHost for PosixFileSystemHost {
     /// Opens a persistent append descriptor after validating the native path.
     fn openAppendFile(&self, path: &str) -> HostResult<Box<dyn operit_host_contract::FileAppendHandle>> {
@@ -488,13 +489,13 @@ impl FileSystemHost for PosixFileSystemHost {
         Ok(())
     }
 
-    fn openFile(&self, path: &str) -> HostResult<()> {
+    async fn openFile(&self, path: &str) -> HostResult<()> {
         Err(HostError::new(format!(
             "Shared POSIX file host does not own platform open_file: {path}"
         )))
     }
 
-    fn shareFile(&self, path: &str, title: &str) -> HostResult<()> {
+    async fn shareFile(&self, path: &str, title: &str) -> HostResult<()> {
         Err(HostError::new(format!(
             "Shared POSIX file host does not own platform share_file: {path} ({title})"
         )))

@@ -1,4 +1,4 @@
-import type { ComposeDslContext, ComposeNode } from "../../../../../types/compose-dsl";
+import type { ComposeDslContext, ComposeNode } from "../../../../../types/v201/compose-dsl";
 import type { Request } from "../shared/model";
 const URL = "https://music.operit.local/";
 /** Only the bundled page gets a bridge; remote navigation and resources are rejected. */
@@ -9,12 +9,12 @@ export default function screen(ctx: ComposeDslContext): ComposeNode {
     const unsubscribe = ctx.Theme.subscribe(async theme => {
       if (themeReady.current) await controller.evaluateJavascript("window.MusicStudioTheme?.apply(" + JSON.stringify({ brightness: theme.brightness }) + ");");
     });
-    return () => { themeReady.current = false; unsubscribe(); controller.removeJavascriptInterface("MusicHost"); };
+    return () => { themeReady.current = false; unsubscribe(); void controller.removeJavascriptInterface("MusicHost").catch(ctx.reportError); };
   }, []);
   const [path, setPath] = ctx.useState("music-path", ""); const [error, setError] = ctx.useState("music-error", "");
   async function initialize(): Promise<void> {
     try {
-      controller.addJavascriptInterface("MusicHost", {
+      await controller.addJavascriptInterface("MusicHost", {
         getTheme: () => { themeReady.current = true; return { brightness: ctx.Theme.getCurrent().brightness }; },
         request: async (...args: unknown[]) => { const [request] = args[0] as [Request]; return ToolPkg.ipc.call<Request, unknown>("music.service", request, { targetRuntime: "main" }); },
         saveFile: async (...args: unknown[]) => {

@@ -1,4 +1,4 @@
-import type { ComposeDslContext, ComposeNode, ComposeThemeSnapshot } from "../../../../types/compose-dsl";
+import type { ComposeDslContext, ComposeNode, ComposeThemeSnapshot } from "../../../../types/v201/compose-dsl";
 
 export interface Definition { id: string; title: string; icon: string; order: number }
 

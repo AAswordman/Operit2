@@ -4,12 +4,12 @@ import 'dart:async';
 import 'dart:math' as math;
 import 'dart:ui' show lerpDouble;
 
-import 'package:operit_folder_access/operit_folder_access.dart';
 import 'package:flutter/material.dart';
 import 'package:operit2/ui/common/markdown/MarkdownCodeTypeface.dart';
 import 'package:flutter/services.dart';
 
 import '../../../core/bridge/ProxyCoreRuntimeBridge.dart';
+import '../../../core/host/SelectedFileInput.dart' show SelectedFileInput;
 import '../../../core/logging/ClientLogger.dart';
 import '../../../core/proxy/generated/CoreProxyClients.g.dart';
 import '../../../core/proxy/generated/CoreProxyModels.g.dart' as core_proxy;
@@ -497,7 +497,9 @@ class _AiSetupGuidePageState extends State<_AiSetupGuidePage>
         return;
       }
       setState(() {
-        _setupError = '$error';
+        _setupError = error is SameStorageDirectoryException
+            ? AppLocalizations.of(context)!.storageDirectoriesMustDiffer
+            : '$error';
       });
     } finally {
       if (mounted) {
@@ -737,36 +739,19 @@ class _AiSetupGuidePageState extends State<_AiSetupGuidePage>
       });
 
   /// Selects a new runtime root directory.
-  Future<void> _selectRuntimeRoot() =>
-      _selectStorageRoot(_runtimeRootController);
+  Future<void> _selectRuntimeRoot() => _selectStorageRoot(true);
 
   /// Selects a new workspace root directory.
-  Future<void> _selectWorkspaceRoot() =>
-      _selectStorageRoot(_workspaceRootController);
+  Future<void> _selectWorkspaceRoot() => _selectStorageRoot(false);
 
-  /// Keeps picker failures in the storage UI instead of the unhandled zone.
-  Future<void> _selectStorageRoot(TextEditingController controller) async {
-    try {
-      final path = await OperitFolderAccess.pickDirectory();
-      if (!mounted || path == null || path.trim().isEmpty) {
-        return;
-      }
-      setState(() {
-        controller.text = path.trim();
-        _setupError = null;
-      });
-    } catch (error) {
-      if (!mounted) {
-        return;
-      }
-      setState(() {
-        _setupError = storageDirectorySelectionErrorMessage(
-          AppLocalizations.of(context)!,
-          error,
-        );
-      });
-    }
-  }
+  /// Validates a picked root before updating the storage form.
+  Future<void> _selectStorageRoot(bool selectingRuntime) => pickStorageRoot(
+    context: context,
+    runtime: _runtimeRootController,
+    workspace: _workspaceRootController,
+    selectingRuntime: selectingRuntime,
+    showError: (error) => setState(() => _setupError = error),
+  );
 
   /// Clears storage errors after either editable path changes.
   void _handleStoragePathChanged(String _) {
@@ -821,7 +806,9 @@ class _AiSetupGuidePageState extends State<_AiSetupGuidePage>
         return;
       }
       setState(() {
-        _setupError = '$error';
+        _setupError = error is SameStorageDirectoryException
+            ? l10n.storageDirectoriesMustDiffer
+            : '$error';
       });
     } finally {
       if (mounted) {

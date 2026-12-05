@@ -39,7 +39,7 @@ impl SharedToolExecutor for TtsToolExecutor {
                 let args: RequestArguments<operit_plugin_sdk::js_sdk::tts::TtsSynthesizeRequest> = decodeArguments(request)?;
                 if args.request.text.trim().is_empty() { return Err("TTS text is empty".into()); }
                 Ok(prepareInvocation(request, checkAccess, ToolEffect::READ, async move {
-                    Ok(ToolResultData::TtsSynthesizeResultData(context.host().runtimeSupport().synthesizeSpeech(args.request)?))
+                    Ok(ToolResultData::TtsSynthesizeResultData(context.host().runtimeSupport().synthesizeSpeech(args.request).await?))
                 }))
             }
             TtsToolOperation::Speak => {
@@ -64,7 +64,7 @@ impl SharedToolExecutor for TtsToolExecutor {
                 let owner = context.host().authenticatedExtensionOwner.as_deref()
                     .ok_or("Named speech requires an authenticated plugin")?;
                 Ok(prepareInvocation(request, checkAccess, ToolEffect::WRITE, async move {
-                    let value = context.host().runtimeSupport().cancelSpeech(owner, &args.id)?;
+                    let value = context.host().runtimeSupport().cancelSpeech(owner, &args.id).await?;
                     Ok(ToolResultData::BooleanResultData(BooleanResultData { value }))
                 }))
             }
@@ -125,7 +125,7 @@ impl SharedToolExecutor for SttToolExecutor {
         let args: RequestArguments<operit_plugin_sdk::js_sdk::stt::SttTranscribeRequest> = decodeArguments(request)?;
         if args.request.audio.is_empty() { return Err("STT audio is empty".into()); }
         Ok(prepareInvocation(request, checkAccess, ToolEffect::READ, async move {
-            Ok(ToolResultData::SttTranscribeResultData(context.host().runtimeSupport().transcribeSpeech(args.request)?))
+            Ok(ToolResultData::SttTranscribeResultData(context.host().runtimeSupport().transcribeSpeech(args.request).await?))
         }))
     }
 }

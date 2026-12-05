@@ -34,44 +34,45 @@ impl OhosAudioPlaybackHost {
     }
 }
 
+#[operit_host_api::async_trait]
 impl AudioPlaybackHost for OhosAudioPlaybackHost {
     /// Plays a local audio file through the OpenHarmony owner app.
-    fn playAudio(&self, path: &str) -> HostResult<AudioPlaybackStatus> {
+    async fn playAudio(&self, path: &str) -> HostResult<AudioPlaybackStatus> {
         (self.player)(path)
     }
 
     /// Starts music playback through the OpenHarmony owner app.
-    fn playMusic(&self, request: MusicPlaybackRequest) -> HostResult<MusicPlaybackStatus> {
+    async fn playMusic(&self, request: MusicPlaybackRequest) -> HostResult<MusicPlaybackStatus> {
         (self.musicPlayer)(OhosMusicCommand::Play(request))
     }
 
     /// Pauses music playback through the OpenHarmony owner app.
-    fn pauseMusic(&self) -> HostResult<MusicPlaybackStatus> {
+    async fn pauseMusic(&self) -> HostResult<MusicPlaybackStatus> {
         (self.musicPlayer)(OhosMusicCommand::Pause)
     }
 
     /// Resumes music playback through the OpenHarmony owner app.
-    fn resumeMusic(&self) -> HostResult<MusicPlaybackStatus> {
+    async fn resumeMusic(&self) -> HostResult<MusicPlaybackStatus> {
         (self.musicPlayer)(OhosMusicCommand::Resume)
     }
 
     /// Stops music playback through the OpenHarmony owner app.
-    fn stopMusic(&self) -> HostResult<MusicPlaybackStatus> {
+    async fn stopMusic(&self) -> HostResult<MusicPlaybackStatus> {
         (self.musicPlayer)(OhosMusicCommand::Stop)
     }
 
     /// Seeks music playback through the OpenHarmony owner app.
-    fn seekMusic(&self, positionMs: i64) -> HostResult<MusicPlaybackStatus> {
+    async fn seekMusic(&self, positionMs: i64) -> HostResult<MusicPlaybackStatus> {
         (self.musicPlayer)(OhosMusicCommand::Seek(positionMs))
     }
 
     /// Updates music playback volume through the OpenHarmony owner app.
-    fn setMusicVolume(&self, volume: f64) -> HostResult<MusicPlaybackStatus> {
+    async fn setMusicVolume(&self, volume: f64) -> HostResult<MusicPlaybackStatus> {
         (self.musicPlayer)(OhosMusicCommand::SetVolume(volume))
     }
 
     /// Reads music playback status through the OpenHarmony owner app.
-    fn musicStatus(&self) -> HostResult<MusicPlaybackStatus> {
+    async fn musicStatus(&self) -> HostResult<MusicPlaybackStatus> {
         (self.musicPlayer)(OhosMusicCommand::Status)
     }
 }

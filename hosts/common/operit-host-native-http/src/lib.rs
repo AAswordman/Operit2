@@ -23,7 +23,7 @@ use operit_host_api::{
     httpDownloadPartialTargetPath, HostError, HostResult, HttpDownloadControl,
     HttpDownloadFileRequest, HttpDownloadFileResult, HttpDownloadProgress,
     HttpDownloadProgressCallback, HttpDownloadProgressState, HttpDownloadRequest,
-    HttpDownloadResult, HttpFileDownloadResult, HttpHost, HttpRequestData, HttpResponseData,
+    HttpDownloadResult, HttpFileDownloadResult, HttpHost, HttpRequestData,
     HttpResponseHead, HttpStreamChunkCallback, HttpStreamClosedCallback, HttpStreamHost,
     HttpStreamOpenedCallback, HttpStreamResponseCallback, WebSocketClosedCallback, WebSocketHost,
     WebSocketMessageCallback, WebSocketOpenedCallback, WebSocketRequestData,
@@ -462,14 +462,6 @@ impl HttpHost for NativeHttpHost {
         operit_host_api::HttpImageDelivery::Bytes
     }
 
-    /// Executes buffered HTTP through the shared asynchronous network executor.
-    fn executeHttpRequest(&self, request: HttpRequestData) -> HostResult<HttpResponseData> {
-        let clients = self.state.httpClients.clone();
-        NativeHostRuntimeTaskSchedulerHost::new().runNetworkTask("native-http-request", move || {
-            executeHttpRequestAsync(request, clients)
-        })
-    }
-
     /// Streams a response to disk through the same Host network executor.
     fn downloadToFile(
         &self,
@@ -543,38 +535,6 @@ async fn downloadToFileAsync(
 }
 
 /// Executes a buffered request on its Host-owned asynchronous network context.
-async fn executeHttpRequestAsync(
-    request: HttpRequestData,
-    clients: Arc<Mutex<BTreeMap<HttpClientPolicy, AsyncClient>>>,
-) -> HostResult<HttpResponseData> {
-    let response = sendHttpRequestAsync(request, clients).await?;
-    let finalUrl = response.url().to_string();
-    let status = response.status();
-    let statusCode = status.as_u16() as i32;
-    let statusMessage = match status.canonical_reason() {
-        Some(reason) => reason.to_string(),
-        None => String::new(),
-    };
-    let headers = response
-        .headers()
-        .iter()
-        .map(|(name, value)| {
-            value
-                .to_str()
-                .map(|text| (name.to_string(), text.to_string()))
-                .map_err(|error| HostError::new(error.to_string()))
-        })
-        .collect::<HostResult<Vec<_>>>()?;
-    let body = response.bytes().await.map_err(httpError)?.to_vec();
-    Ok(HttpResponseData {
-        finalUrl,
-        statusCode,
-        statusMessage,
-        headers,
-        body,
-    })
-}
-
 /// Sends buffered and file requests with the same headers, body, proxy and redirect policy.
 async fn sendHttpRequestAsync(
     request: HttpRequestData,

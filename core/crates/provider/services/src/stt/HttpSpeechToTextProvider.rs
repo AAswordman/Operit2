@@ -16,9 +16,10 @@ impl HttpSpeechToTextProvider {
     }
 }
 
+#[operit_host_api::async_trait]
 impl SpeechToTextService for HttpSpeechToTextProvider {
     /// Uploads one in-memory audio payload and extracts text from the configured JSON response path.
-    fn transcribe(
+    async fn transcribe(
         &self,
         config: &SttConfig,
         audioBytes: &[u8],
@@ -83,7 +84,7 @@ impl SpeechToTextService for HttpSpeechToTextProvider {
                 ignoreSsl: false,
                 proxyHost: String::new(),
                 proxyPort: 0,
-            })
+            }).await
             .map_err(|error| error.to_string())?;
         if response.statusCode < 200 || response.statusCode >= 300 {
             let body = String::from_utf8_lossy(&response.body);
@@ -193,6 +194,7 @@ mod tests {
         }
     }
 
+    #[operit_host_api::async_trait]
     impl HttpHost for CapturingHttpHost {
         /// Declares the image delivery supported by this HTTP host.
         fn imageDelivery(&self) -> operit_host_api::HttpImageDelivery {
@@ -200,7 +202,7 @@ mod tests {
         }
 
         /// Captures one buffered HTTP request and returns a valid STT response.
-        fn executeHttpRequest(&self, request: HttpRequestData) -> HostResult<HttpResponseData> {
+        async fn executeHttpRequest(&self, request: HttpRequestData) -> HostResult<HttpResponseData> {
             *self.request.lock().unwrap() = Some(request);
             Ok(HttpResponseData {
                 finalUrl: "https://speech.example.test/transcribe".to_string(),
@@ -253,8 +255,8 @@ mod tests {
     }
 
     /// Verifies in-memory audio metadata reaches the multipart HTTP host unchanged.
-    #[test]
-    fn uploadsInMemoryAudioPayload() {
+    #[tokio::test]
+    async fn uploadsInMemoryAudioPayload() {
         let captured = Arc::new(Mutex::new(None));
         setDefaultHttpHost(Arc::new(CapturingHttpHost {
             request: captured.clone(),
@@ -267,6 +269,7 @@ mod tests {
                 "audio/wav",
                 Some("zh"),
             )
+            .await
             .unwrap();
         assert_eq!(response.text, "recognized");
 

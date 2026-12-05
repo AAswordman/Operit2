@@ -13,7 +13,7 @@
       "target": "references/TOOLPKG_FORMAT_GUIDE.md"
     },
     {
-      "source": "../../../types",
+      "source": "../../../types/v201",
       "target": "types"
     }
   ]

@@ -5,7 +5,7 @@ use operit_tools::tools::ToolResultDataClasses::{
 };
 use operit_tools::ConversationMarkupManager::ToolResult;
 use operit_tools::ToolExecutionManager::{
-    AITool, ToolAccessSpec, ToolBoundary, ToolEffect, ToolExecutor, ToolValidationResult,
+    AITool, ToolAccessSpec, ToolBoundary, ToolEffect, AsyncToolExecutor, ToolInvocationContext, ToolInvocationFuture, ToolValidationResult,
 };
 use serde_json::{Map, Value};
 use std::sync::Arc;
@@ -17,7 +17,7 @@ pub struct UiToolExecutor {
 
 impl UiToolExecutor {
     /// Validates arguments and dispatches a snapshot or input command.
-    fn execute(&self, tool: &AITool) -> Result<ToolResultData, String> {
+    async fn execute(&self, tool: &AITool) -> Result<ToolResultData, String> {
         let host = self
             .host
             .as_ref()
@@ -33,7 +33,7 @@ impl UiToolExecutor {
             if !tool.parameters.is_empty() {
                 return Err("list_windows accepts no parameters".into());
             }
-            let windows = host.list_windows().map_err(|error| error.message)?;
+            let windows = host.list_windows().await.map_err(|error| error.message)?;
             return Ok(ToolResultData::JsonResultData(JsonResultData {
                 value: serde_json::json!({"windows": windows}),
             }));
@@ -43,7 +43,7 @@ impl UiToolExecutor {
                 return Err("get_page_info accepts only an optional nonempty window_id".into());
             }
             let window_id = tool.parameters.first().map(|p| p.value.as_str());
-            let page = host.get_page_info(window_id).map_err(|error| error.message)?;
+            let page = host.get_page_info(window_id).await.map_err(|error| error.message)?;
             let ui_elements = plugin_node(page.ui_elements);
             let summary = ui_elements.toTreeString(None);
             let data = UIPageResultData {
@@ -87,7 +87,7 @@ impl UiToolExecutor {
         }
         if operation == "click_element" {
             let criteria = click_criteria(&parameters)?;
-            let page = host.get_page_info(None).map_err(|error| error.message)?;
+            let page = host.get_page_info(None).await.map_err(|error| error.message)?;
             let mut matches = Vec::new();
             collect_matches(&page.ui_elements, &criteria, &mut matches)?;
             let index = criteria
@@ -158,7 +158,7 @@ impl UiToolExecutor {
             "operation": operation, "parameters": parameters,
         }))
         .map_err(|error| format!("Invalid UI action: {error}"))?;
-        host.perform_action(&action)
+        host.perform_action(&action).await
             .map_err(|error| error.message)?;
         Ok(ToolResultData::UIActionResultData(UIActionResultData {
             action_type: tool.name.clone(),
@@ -183,7 +183,7 @@ fn plugin_node(node: UiNode) -> SimplifiedUINode {
     }
 }
 
-impl ToolExecutor for UiToolExecutor {
+impl AsyncToolExecutor for UiToolExecutor {
     /// Performs semantic validation before any input is sent to the host.
     fn validateParameters(&self, _tool: &AITool) -> ToolValidationResult {
         ToolValidationResult {
@@ -203,8 +203,8 @@ impl ToolExecutor for UiToolExecutor {
         })
     }
     /// Returns a typed result or an explicit provider error through the ordinary pipeline.
-    fn invokeAndStream(&self, tool: &AITool) -> Vec<ToolResult> {
-        vec![match self.execute(tool) {
+    fn invokeAndStreamAsync<'a>(&'a self, tool: &'a AITool, _: &'a ToolInvocationContext) -> ToolInvocationFuture<'a> {
+        Box::pin(async move { vec![match self.execute(tool).await {
             Ok(result) => ToolResult {
                 toolName: tool.name.clone(),
                 success: true,
@@ -217,7 +217,7 @@ impl ToolExecutor for UiToolExecutor {
                 result: stringResultData(""),
                 error: Some(error),
             },
-        }]
+        }] })
     }
 }
 
@@ -396,20 +396,21 @@ mod tests {
     struct FakeHost {
         actions: Mutex<Vec<(String, Value)>>,
     }
+    #[operit_host_api::async_trait]
     impl UiAutomationHost for FakeHost {
         /// Rejects screenshots in tests that exercise only tree and input operations.
-        fn capture_screenshot(&self) -> HostResult<Vec<u8>> {
+        async fn capture_screenshot(&self) -> HostResult<Vec<u8>> {
             Err(operit_host_api::HostError::new("Unexpected screenshot"))
         }
         /// Supplies a stable native window identity for discovery tests.
-        fn list_windows(&self) -> HostResult<Vec<operit_host_api::UiAutomation::UiWindow>> {
+        async fn list_windows(&self) -> HostResult<Vec<operit_host_api::UiAutomation::UiWindow>> {
             Ok(vec![operit_host_api::UiAutomation::UiWindow {
                 window_id: "editor:1".into(), title: "editor".into(), package_name: "test".into(),
                 bounds: Some("[0,0][400,400]".into()), is_active: true, is_focused: true, is_minimized: false,
             }])
         }
         /// Supplies a real nested canonical snapshot to the common executor.
-        fn get_page_info(&self, window_id: Option<&str>) -> HostResult<UiPage> {
+        async fn get_page_info(&self, window_id: Option<&str>) -> HostResult<UiPage> {
             if window_id.is_some_and(|id| id != "editor:1") {
                 return Err(operit_host_api::HostError::new("Window no longer exists"));
             }
@@ -438,7 +439,7 @@ mod tests {
             })
         }
         /// Records input without touching the user's desktop.
-        fn perform_action(&self, action: &UiAction) -> HostResult<()> {
+        async fn perform_action(&self, action: &UiAction) -> HostResult<()> {
             let envelope = serde_json::to_value(action).unwrap();
             self.actions.lock().unwrap().push((
                 envelope["operation"].as_str().unwrap().into(),
@@ -463,8 +464,8 @@ mod tests {
     }
 
     /// Rejects every UI entry point when no whole-device provider is registered.
-    #[test]
-    fn unavailable_system_provider_is_an_explicit_error() {
+    #[tokio::test]
+    async fn unavailable_system_provider_is_an_explicit_error() {
         let executor = UiToolExecutor { host: None };
         for name in [
             "list_windows",
@@ -478,21 +479,21 @@ mod tests {
             "press_key",
         ] {
             assert_eq!(
-                executor.execute(&call(name, &[])).err().as_deref(),
+                executor.execute(&call(name, &[])).await.err().as_deref(),
                 Some("This host does not support whole-device UI automation"),
             );
         }
     }
 
     /// Verifies scope metadata and recursive fields survive the host-to-plugin conversion.
-    #[test]
-    fn snapshot_keeps_scope_and_hierarchy() {
+    #[tokio::test]
+    async fn snapshot_keeps_scope_and_hierarchy() {
         let host = Arc::new(FakeHost {
             actions: Mutex::new(vec![]),
         });
         let executor = UiToolExecutor { host: Some(host) };
         let ToolResultData::UIPageResultData(page) =
-            executor.execute(&call("get_page_info", &[])).unwrap()
+            executor.execute(&call("get_page_info", &[])).await.unwrap()
         else {
             panic!("page result")
         };
@@ -505,33 +506,33 @@ mod tests {
     }
 
     /// Keeps discovery read-only, forwards focus and rejects stale explicit targets.
-    #[test]
-    fn windows_are_discoverable_focusable_and_explicitly_addressable() {
+    #[tokio::test]
+    async fn windows_are_discoverable_focusable_and_explicitly_addressable() {
         let host = Arc::new(FakeHost { actions: Mutex::new(vec![]) });
         let executor = UiToolExecutor { host: Some(host.clone()) };
-        let ToolResultData::JsonResultData(list) = executor.execute(&call("list_windows", &[])).unwrap() else {
+        let ToolResultData::JsonResultData(list) = executor.execute(&call("list_windows", &[])).await.unwrap() else {
             panic!("window list")
         };
         assert_eq!(list.value["windows"][0]["windowId"], "editor:1");
         assert_eq!(executor.accessSpec(&call("list_windows", &[])).unwrap().effect, ToolEffect::READ);
-        executor.execute(&call("focus_window", &[("window_id", "editor:1")])).unwrap();
+        executor.execute(&call("focus_window", &[("window_id", "editor:1")])).await.unwrap();
         assert_eq!(host.actions.lock().unwrap()[0], ("focus_window".into(), serde_json::json!({"window_id": "editor:1"})));
-        assert!(executor.execute(&call("get_page_info", &[("window_id", "editor:1")])).is_ok());
-        assert!(executor.execute(&call("get_page_info", &[("window_id", "closed")])).is_err());
-        assert!(executor.execute(&call("focus_window", &[("window_id", "")])).is_err());
-        assert!(executor.execute(&call("get_page_info", &[("window_id", "")])).is_err());
-        assert!(executor.execute(&call("list_windows", &[("window_id", "editor:1")])).is_err());
-        executor.execute(&call("focus_window", &[])).unwrap();
+        assert!(executor.execute(&call("get_page_info", &[("window_id", "editor:1")])).await.is_ok());
+        assert!(executor.execute(&call("get_page_info", &[("window_id", "closed")])).await.is_err());
+        assert!(executor.execute(&call("focus_window", &[("window_id", "")])).await.is_err());
+        assert!(executor.execute(&call("get_page_info", &[("window_id", "")])).await.is_err());
+        assert!(executor.execute(&call("list_windows", &[("window_id", "editor:1")])).await.is_err());
+        executor.execute(&call("focus_window", &[])).await.unwrap();
         assert_eq!(host.actions.lock().unwrap().last().unwrap(), &("focus_window".into(), serde_json::json!({})));
-        executor.execute(&call("focus_window", &[("close_windows", "true")])).unwrap();
+        executor.execute(&call("focus_window", &[("close_windows", "true")])).await.unwrap();
         assert_eq!(host.actions.lock().unwrap().last().unwrap(), &("focus_window".into(), serde_json::json!({"close_windows": true})));
-        assert!(executor.execute(&call("focus_window", &[("window_id", "editor:1"), ("close_windows", "true")])).is_err());
-        assert!(executor.execute(&call("focus_window", &[("close_windows", "invalid")])).is_err());
+        assert!(executor.execute(&call("focus_window", &[("window_id", "editor:1"), ("close_windows", "true")])).await.is_err());
+        assert!(executor.execute(&call("focus_window", &[("close_windows", "invalid")])).await.is_err());
     }
 
     /// Exercises exact selection, partial matching, indexes and negative monitor coordinates.
-    #[test]
-    fn click_selects_the_requested_match() {
+    #[tokio::test]
+    async fn click_selects_the_requested_match() {
         let host = Arc::new(FakeHost {
             actions: Mutex::new(vec![]),
         });
@@ -539,13 +540,13 @@ mod tests {
             host: Some(host.clone()),
         };
         executor
-            .execute(&call("click_element", &[("text", "Save")]))
+            .execute(&call("click_element", &[("text", "Save")])).await
             .unwrap();
         executor
             .execute(&call(
                 "click_element",
                 &[("text", "Save"), ("partialMatch", "true"), ("index", "1")],
-            ))
+            )).await
             .unwrap();
         let actions = host.actions.lock().unwrap();
         assert_eq!(
@@ -559,8 +560,8 @@ mod tests {
     }
 
     /// Invalid input and unsupported display targets must never dispatch an action.
-    #[test]
-    fn invalid_actions_do_not_reach_the_provider() {
+    #[tokio::test]
+    async fn invalid_actions_do_not_reach_the_provider() {
         let host = Arc::new(FakeHost {
             actions: Mutex::new(vec![]),
         });
@@ -573,7 +574,7 @@ mod tests {
             call("click_element", &[("resourceId", "save"), ("index", "0.5")]),
             call("tap", &[("x", "1"), ("y", "2"), ("display", "7")]),
         ] {
-            assert!(executor.execute(&tool).is_err());
+            assert!(executor.execute(&tool).await.is_err());
         }
         assert!(host.actions.lock().unwrap().is_empty());
     }
@@ -601,8 +602,8 @@ mod tests {
     }
 
     /// Empty input remains a valid request to clear the selected text field.
-    #[test]
-    fn text_can_be_cleared() {
+    #[tokio::test]
+    async fn text_can_be_cleared() {
         let host = Arc::new(FakeHost {
             actions: Mutex::new(vec![]),
         });
@@ -610,7 +611,7 @@ mod tests {
             host: Some(host.clone()),
         };
         executor
-            .execute(&call("set_input_text", &[("text", "")]))
+            .execute(&call("set_input_text", &[("text", "")])).await
             .unwrap();
         assert_eq!(host.actions.lock().unwrap()[0].1["text"], "");
     }

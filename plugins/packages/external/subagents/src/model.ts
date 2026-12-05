@@ -1,5 +1,5 @@
-import type { Chat } from "../../../../types/chat.js";
-import type { MessageSendOutcome } from "../../../../types/results.js";
+import type { Chat } from "../../../../types/v200/chat.js";
+import type { MessageSendOutcome } from "../../../../types/v200/results.js";
 
 export const PACKAGE_ID = "com.operit.subagents";
 export const CHANNEL = "subagents.control";

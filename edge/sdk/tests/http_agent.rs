@@ -55,11 +55,12 @@ impl HttpStreamHost for Http {
         Ok(())
     }
 }
+#[operit_host_api::async_trait]
 impl HttpHost for Http {
     fn imageDelivery(&self) -> HttpImageDelivery {
         HttpImageDelivery::Bytes
     }
-    fn executeHttpRequest(&self, _: HttpRequestData) -> HostResult<HttpResponseData> {
+    async fn executeHttpRequest(&self, _: HttpRequestData) -> HostResult<HttpResponseData> {
         unreachable!()
     }
     fn downloadFiles(

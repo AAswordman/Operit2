@@ -39,15 +39,16 @@ impl LocalModelVoiceProvider {
     }
 }
 
+#[operit_host_api::async_trait]
 impl VoiceService for LocalModelVoiceProvider {
     /// Synthesizes one text segment through the installed local TTS engine.
-    fn synthesize(&self, config: &TtsConfig, text: &str) -> Result<Vec<u8>, String> {
+    async fn synthesize(&self, config: &TtsConfig, text: &str) -> Result<Vec<u8>, String> {
         let response = self.service.synthesizeAudio(
             self.model.clone(),
             text.to_string(),
             config.voice.clone(),
             config.speed,
-        )?;
+        ).await?;
         if response.outputFormat != "wav" {
             return Err(format!(
                 "LOCAL_MODEL TTS returned unsupported format: {}",
@@ -94,7 +95,7 @@ impl TtsSynthesisService {
     }
 
     /// Synthesizes text with the exact configuration selected by a resolved chat profile.
-    pub fn synthesizeWithConfig(
+    pub async fn synthesizeWithConfig(
         &self,
         ttsConfigId: &str,
         text: &str,
@@ -111,11 +112,11 @@ impl TtsSynthesisService {
             .ttsConfigManager
             .getTtsConfig(ttsConfigId)
             .map_err(|error| error.to_string())?;
-        self.synthesizeWithResolvedConfig(ttsConfigId, &config, &cleanedText)
+        self.synthesizeWithResolvedConfig(ttsConfigId, &config, &cleanedText).await
     }
 
     /// Returns provider audio directly for host plugins and remote device playback.
-    pub fn synthesizeAudioWithConfig(&self, id: &str, text: &str)
+    pub async fn synthesizeAudioWithConfig(&self, id: &str, text: &str)
         -> Result<operit_plugin_sdk::js_sdk::results::TtsSynthesizeResultData, String> {
         if id.trim().is_empty() { return Err("tts config id is empty".into()); }
         let text = TtsCleaner::clean(text);
@@ -131,7 +132,7 @@ impl TtsSynthesisService {
         };
         let mut segments = Vec::new();
         for segment in TtsSegmenter::segment(&text, 4000) {
-            let audio = provider.synthesize(&config, &segment)?;
+            let audio = provider.synthesize(&config, &segment).await?;
             if audio.is_empty() { return Err("TTS provider returned empty audio".into()); }
             segments.push(operit_plugin_sdk::js_sdk::results::TtsAudioSegment { audio, contentType: contentType.into() });
         }
@@ -139,7 +140,7 @@ impl TtsSynthesisService {
     }
 
     /// Synthesizes cleaned text and writes every generated segment to runtime storage.
-    pub(crate) fn synthesizeWithResolvedConfig(
+    pub(crate) async fn synthesizeWithResolvedConfig(
         &self,
         audioNamePrefix: &str,
         config: &TtsConfig,
@@ -151,7 +152,7 @@ impl TtsSynthesisService {
         let mut audioPaths = Vec::new();
         let mut audioStoragePaths = Vec::new();
         for (index, segment) in segments.iter().enumerate() {
-            let bytes = voiceService.synthesize(config, segment)?;
+            let bytes = voiceService.synthesize(config, segment).await?;
             if bytes.is_empty() {
                 return Err("TTS provider returned empty audio".into());
             }

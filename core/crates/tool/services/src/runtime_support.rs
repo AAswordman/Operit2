@@ -360,18 +360,18 @@ pub trait ToolRuntimeSupport: Send + Sync {
     }
 
     /// Executes one Compose DSL WebView controller command through the UI owner.
-    fn composeWebViewControllerCommand(&self, _payload: serde_json::Value) -> Result<serde_json::Value, String> {
-        Err("Compose DSL WebView host is unavailable".into())
+    fn composeWebViewControllerCommand(&self, _payload: serde_json::Value) -> ToolRuntimeSupportFuture<'_, Result<serde_json::Value, String>> {
+        Box::pin(async { Err("Compose DSL WebView host is unavailable".into()) })
     }
 
     /// Opens one Compose DSL file picker through the UI owner.
-    fn composeFilePickerCommand(&self, _request: operit_host_api::ComposeDslFilePickerRequest) -> Result<serde_json::Value, String> {
-        Err("Compose DSL file picker host is unavailable".into())
+    fn composeFilePickerCommand(&self, _request: operit_host_api::ComposeDslFilePickerRequest) -> ToolRuntimeSupportFuture<'_, Result<serde_json::Value, String>> {
+        Box::pin(async { Err("Compose DSL file picker host is unavailable".into()) })
     }
 
     /// Saves a Compose DSL export through the UI owner.
-    fn composeFileSaveCommand(&self, _request: operit_host_api::ComposeDslFileSaveRequest) -> Result<serde_json::Value, String> {
-        Err("Compose DSL file save host is unavailable".into())
+    fn composeFileSaveCommand(&self, _request: operit_host_api::ComposeDslFileSaveRequest) -> ToolRuntimeSupportFuture<'_, Result<serde_json::Value, String>> {
+        Box::pin(async { Err("Compose DSL file save host is unavailable".into()) })
     }
 
     /// Runs the v1 migrator import with the current runtime's file and chat services.
@@ -418,8 +418,8 @@ pub trait ToolRuntimeSupport: Send + Sync {
     ) -> Result<Vec<operit_plugin_sdk::js_sdk::models::ModelsSummary>, String>;
     /// Synthesizes encoded audio through the configured provider on this host.
     fn synthesizeSpeech(&self, _request: operit_plugin_sdk::js_sdk::tts::TtsSynthesizeRequest)
-        -> Result<operit_plugin_sdk::js_sdk::results::TtsSynthesizeResultData, String> {
-        Err("Speech synthesis is unavailable on this host".into())
+        -> futures_util::future::BoxFuture<'_, Result<operit_plugin_sdk::js_sdk::results::TtsSynthesizeResultData, String>> {
+        Box::pin(async { Err("Speech synthesis is unavailable on this host".into()) })
     }
     /// Starts configured speech through this runtime's shared playback host.
     #[allow(non_snake_case)]
@@ -429,13 +429,14 @@ pub trait ToolRuntimeSupport: Send + Sync {
         owner: Option<String>,
     ) -> futures_util::future::BoxFuture<'_, Result<operit_plugin_sdk::js_sdk::results::TtsSpeakResultData, String>>;
     /// Cancels one utterance belonging to the authenticated plugin.
-    fn cancelSpeech(&self, _owner: &str, _id: &str) -> Result<bool, String> {
-        Err("Speech cancellation is unavailable on this host".into())
+    fn cancelSpeech<'a>(&'a self, _owner: &'a str, _id: &'a str)
+        -> futures_util::future::BoxFuture<'a, Result<bool, String>> {
+        Box::pin(async { Err("Speech cancellation is unavailable on this host".into()) })
     }
     /// Recognizes supplied audio through the configured provider on this host.
     fn transcribeSpeech(&self, _request: operit_plugin_sdk::js_sdk::stt::SttTranscribeRequest)
-        -> Result<operit_plugin_sdk::js_sdk::results::SttTranscribeResultData, String> {
-        Err("Speech recognition is unavailable on this host".into())
+        -> futures_util::future::BoxFuture<'_, Result<operit_plugin_sdk::js_sdk::results::SttTranscribeResultData, String>> {
+        Box::pin(async { Err("Speech recognition is unavailable on this host".into()) })
     }
     /// Reads complete configured speech records directly from the canonical configuration manager.
     #[allow(non_snake_case)]

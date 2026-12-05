@@ -1,5 +1,5 @@
-import type { ComposeDslContext, ComposeNode, ComposeThemeSnapshot, ComposeWebViewResourceDecision, ComposeWebViewResourceRequest } from "../../../../../types/compose-dsl";
-import type { JsonObject } from "../../../../../types/core";
+import type { ComposeDslContext, ComposeNode, ComposeThemeSnapshot, ComposeWebViewResourceDecision, ComposeWebViewResourceRequest } from "../../../../../types/v201/compose-dsl";
+import type { JsonObject } from "../../../../../types/v201/core";
 import { browserArguments, ORIGIN, parseOpenUi, requireAction, requireObject, requireWebUrl, type ProgramInput } from "../protocol";
 
 const RESOURCES = [
@@ -63,7 +63,7 @@ export default function OpenUiScreen(ctx: ComposeDslContext): ComposeNode {
     return function dispose(): void {
       ready.current = false;
       unsubscribe();
-      controller.removeJavascriptInterface("OpenUiHost");
+      void controller.removeJavascriptInterface("OpenUiHost").catch(ctx.reportError);
     };
   }
   ctx.useEffect("openui-theme-subscription", subscribeTheme, []);
@@ -78,7 +78,7 @@ export default function OpenUiScreen(ctx: ComposeDslContext): ComposeNode {
   /** Registers the sole privileged bridge before loading the offline package document. */
   async function initialize(): Promise<void> {
     try {
-      controller.addJavascriptInterface("OpenUiHost", {
+      await controller.addJavascriptInterface("OpenUiHost", {
         /** Hydrates this exact block from the current stream, form state and host theme. */
         bootstrap: (...args: unknown[]) => {
           browserArguments(args, 0);

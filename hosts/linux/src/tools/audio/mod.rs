@@ -136,8 +136,9 @@ impl Default for LinuxAudioPlaybackHost {
     }
 }
 
+#[operit_host_api::async_trait]
 impl AudioPlaybackHost for LinuxAudioPlaybackHost {
-    fn playAudio(&self, path: &str) -> HostResult<AudioPlaybackStatus> {
+    async fn playAudio(&self, path: &str) -> HostResult<AudioPlaybackStatus> {
         let path = path.trim();
         if path.is_empty() {
             return Err(HostError::new("audio path is empty"));
@@ -158,7 +159,7 @@ impl AudioPlaybackHost for LinuxAudioPlaybackHost {
         })
     }
 
-    fn playMusic(&self, request: MusicPlaybackRequest) -> HostResult<MusicPlaybackStatus> {
+    async fn playMusic(&self, request: MusicPlaybackRequest) -> HostResult<MusicPlaybackStatus> {
         if request.source.trim().is_empty() {
             return Err(HostError::new("music source is empty"));
         }
@@ -206,7 +207,7 @@ impl AudioPlaybackHost for LinuxAudioPlaybackHost {
         Self::statusForSession(session, "Linux music playback started")
     }
 
-    fn pauseMusic(&self) -> HostResult<MusicPlaybackStatus> {
+    async fn pauseMusic(&self) -> HostResult<MusicPlaybackStatus> {
         let mut guard = self.lockMusic()?;
         let Some(session) = guard.as_mut() else {
             return Ok(Self::idleStatus("Linux music playback is stopped"));
@@ -219,7 +220,7 @@ impl AudioPlaybackHost for LinuxAudioPlaybackHost {
         Self::statusForSession(session, "Linux music playback paused")
     }
 
-    fn resumeMusic(&self) -> HostResult<MusicPlaybackStatus> {
+    async fn resumeMusic(&self) -> HostResult<MusicPlaybackStatus> {
         let mut guard = self.lockMusic()?;
         let Some(session) = guard.as_mut() else {
             return Ok(Self::idleStatus("Linux music playback is stopped"));
@@ -242,7 +243,7 @@ impl AudioPlaybackHost for LinuxAudioPlaybackHost {
         Self::statusForSession(session, "Linux music playback resumed")
     }
 
-    fn stopMusic(&self) -> HostResult<MusicPlaybackStatus> {
+    async fn stopMusic(&self) -> HostResult<MusicPlaybackStatus> {
         let mut guard = self.lockMusic()?;
         let Some(mut session) = guard.take() else {
             return Ok(Self::idleStatus("Linux music playback is stopped"));
@@ -251,7 +252,7 @@ impl AudioPlaybackHost for LinuxAudioPlaybackHost {
         Ok(Self::idleStatus("Linux music playback stopped"))
     }
 
-    fn seekMusic(&self, positionMs: i64) -> HostResult<MusicPlaybackStatus> {
+    async fn seekMusic(&self, positionMs: i64) -> HostResult<MusicPlaybackStatus> {
         if positionMs < 0 {
             return Err(HostError::new("music position_ms must be non-negative"));
         }
@@ -279,7 +280,7 @@ impl AudioPlaybackHost for LinuxAudioPlaybackHost {
         Self::statusForSession(session, "Linux music playback seeked")
     }
 
-    fn setMusicVolume(&self, volume: f64) -> HostResult<MusicPlaybackStatus> {
+    async fn setMusicVolume(&self, volume: f64) -> HostResult<MusicPlaybackStatus> {
         if !(0.0..=1.0).contains(&volume) {
             return Err(HostError::new("music volume must be between 0 and 1"));
         }
@@ -307,7 +308,7 @@ impl AudioPlaybackHost for LinuxAudioPlaybackHost {
         Self::statusForSession(session, "Linux music volume updated")
     }
 
-    fn musicStatus(&self) -> HostResult<MusicPlaybackStatus> {
+    async fn musicStatus(&self) -> HostResult<MusicPlaybackStatus> {
         let mut guard = self.lockMusic()?;
         let Some(session) = guard.as_mut() else {
             return Ok(Self::idleStatus("Linux music playback is stopped"));

@@ -163,6 +163,7 @@ impl HttpStreamHost for HttpFixture {
     }
 }
 
+#[operit_host_api::async_trait]
 impl HttpHost for HttpFixture {
     /// Declares in-memory image delivery for this network-only fixture.
     fn imageDelivery(&self) -> HttpImageDelivery {
@@ -170,7 +171,7 @@ impl HttpHost for HttpFixture {
     }
 
     /// Rejects blocking transport on the asynchronous provider path.
-    fn executeHttpRequest(&self, _: HttpRequestData) -> HostResult<HttpResponseData> {
+    async fn executeHttpRequest(&self, _: HttpRequestData) -> HostResult<HttpResponseData> {
         panic!("async transport required")
     }
 

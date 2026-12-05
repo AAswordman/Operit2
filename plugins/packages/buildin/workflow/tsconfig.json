@@ -15,7 +15,7 @@
   },
   "include": [
     "src/**/*.ts",
-    "../../../types/**/*.d.ts"
+    "../../../types/v201/**/*.d.ts"
   ],
   "exclude": [
     "dist"

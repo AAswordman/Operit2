@@ -18,9 +18,10 @@ impl AndroidLocalInferenceHost {
     }
 }
 
+#[operit_host_api::async_trait]
 impl LocalInferenceHost for AndroidLocalInferenceHost {
     /// Transcribes one local audio request through the Android Sherpa ONNX host.
-    fn transcribeLocalSpeech(
+    async fn transcribeLocalSpeech(
         &self,
         request: LocalSttInferenceHostRequest,
     ) -> HostResult<LocalSttInferenceHostResponse> {
@@ -28,7 +29,7 @@ impl LocalInferenceHost for AndroidLocalInferenceHost {
     }
 
     /// Synthesizes one local speech request through the Android Sherpa ONNX host.
-    fn synthesizeLocalSpeech(
+    async fn synthesizeLocalSpeech(
         &self,
         request: LocalTtsInferenceHostRequest,
     ) -> HostResult<LocalTtsInferenceHostResponse> {

@@ -1,4 +1,4 @@
-import type { Chat } from "../../../../types/chat";
+import type { Chat } from "../../../../types/v200/chat";
 
 export interface Rule {
   chatId: string; title: string; enabled: boolean; originalChatId: string | null;

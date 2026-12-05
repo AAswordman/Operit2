@@ -3,11 +3,11 @@ use std::collections::hash_map::DefaultHasher;
 use std::collections::BTreeMap;
 use std::hash::{Hash, Hasher};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::mpsc;
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
 
 use serde_json::Value;
+use tokio::sync::mpsc;
 use uuid::Uuid;
 
 use crate::javascript::JsHostOperations;
@@ -297,8 +297,8 @@ struct JsEngineState {
     lifetimeInterrupt: HostJavaScriptExecutionInterrupt,
     routeLifetime: tokio::sync::watch::Sender<()>,
     runtime: Box<dyn HostJavaScriptRuntime>,
-    asyncCallbackSender: mpsc::Sender<JsAsyncCallback>,
-    asyncCallbackReceiver: mpsc::Receiver<JsAsyncCallback>,
+    asyncCallbackSender: mpsc::UnboundedSender<JsAsyncCallback>,
+    asyncCallbackReceiver: mpsc::UnboundedReceiver<JsAsyncCallback>,
     backgroundWake: Arc<Mutex<Option<JsBackgroundWake>>>,
     executionHost: Option<Arc<dyn JsExecutionHost>>,
     toolPkgContext: Option<ToolPkgExecutionContext>,
@@ -1196,7 +1196,7 @@ impl JsEngineState {
                 executionHost: host.clone(), context: context.clone(),
             }).map_err(|_| "ToolPkg execution context is already bound".to_string())?;
         }
-        let (asyncCallbackSender, asyncCallbackReceiver) = mpsc::channel();
+        let (asyncCallbackSender, asyncCallbackReceiver) = mpsc::unbounded_channel();
         let mut state = Self {
             lifetimeInterrupt,
             routeLifetime: tokio::sync::watch::channel(()).0,
@@ -1824,8 +1824,8 @@ impl JsEngineState {
                     self.deliverAsyncCallback(callback).await?;
                     self.runJavaScriptJobsAsync().await?;
                 }
-                Err(mpsc::TryRecvError::Empty) => break,
-                Err(mpsc::TryRecvError::Disconnected) => {
+                Err(mpsc::error::TryRecvError::Empty) => break,
+                Err(mpsc::error::TryRecvError::Disconnected) => {
                     return Err("JavaScript asynchronous callback queue disconnected".to_string())
                 }
             }
@@ -1848,8 +1848,8 @@ impl JsEngineState {
                     self.deliverAsyncCallback(callback).await?;
                     self.runJavaScriptJobsAsync().await?;
                 }
-                Err(mpsc::TryRecvError::Empty) => break,
-                Err(mpsc::TryRecvError::Disconnected) => {
+                Err(mpsc::error::TryRecvError::Empty) => break,
+                Err(mpsc::error::TryRecvError::Disconnected) => {
                     return Err("JavaScript asynchronous callback queue disconnected".to_string())
                 }
             }
@@ -1929,12 +1929,18 @@ impl JsEngineState {
         callId: &str,
         timeoutSec: u64,
     ) -> JsExecutionResult<Option<String>> {
-        let timeout = Duration::from_secs(timeoutSec);
-        let deadlineMillis = currentTimeMillisU128()
-            .checked_add(timeout.as_millis())
+        let scheduler = defaultHostRuntimeTaskSchedulerHost();
+        let timeoutMillis = timeoutSec.saturating_mul(1000);
+        let nowMillis = scheduler.monotonicTimeMillis()
+            .map_err(|error| JsExecutionError::runtime(error.to_string()))?;
+        let deadlineMillis = nowMillis
+            .checked_add(timeoutMillis)
             .ok_or_else(|| {
                 JsExecutionError::timeout("Script execution deadline exceeds host clock range")
             })?;
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .build()
+            .map_err(|error| JsExecutionError::runtime(error.to_string()))?;
         loop {
             if let Err(error) = self.runJavaScriptJobs() {
                 self.cancelJavaScriptExecution(callId);
@@ -1943,29 +1949,35 @@ impl JsEngineState {
             if let Some(output) = readNativeExecutionSession(callId) {
                 return textScriptResult(output.map(Some));
             }
-            let nowMillis = currentTimeMillisU128();
+            let nowMillis = scheduler.monotonicTimeMillis()
+                .map_err(|error| JsExecutionError::runtime(error.to_string()))?;
             if nowMillis >= deadlineMillis {
                 self.cancelJavaScriptExecution(callId);
                 return Err(JsExecutionError::timeout(format!(
                     "Script execution timed out after {} milliseconds",
-                    timeout.as_millis()
+                    timeoutMillis
                 )));
             }
-            let waitDuration = Duration::from_millis(
-                deadlineMillis
-                    .saturating_sub(nowMillis)
-                    .try_into()
-                    .expect("JavaScript deadline must fit in milliseconds"),
-            );
-            match self.asyncCallbackReceiver.recv_timeout(waitDuration) {
-                Ok(callback) => {
+            let callback = runtime.block_on(async {
+                tokio::select! {
+                    callback = self.asyncCallbackReceiver.recv() => Ok(callback),
+                    delay = scheduler.waitForHostRuntimeDelay(deadlineMillis - nowMillis) => {
+                        delay.map_err(|error| JsExecutionError::runtime(error.to_string()))?;
+                        self.cancelJavaScriptExecution(callId);
+                        return Err(JsExecutionError::timeout(format!(
+                            "Script execution timed out after {timeoutMillis} milliseconds"
+                        )));
+                    }
+                }
+            })?;
+            match callback {
+                Some(callback) => {
                     if let Err(error) = self.deliverAsyncCallbackSynchronously(callback) {
                         self.cancelJavaScriptExecution(callId);
                         return Err(JsExecutionError::runtime(error));
                     }
                 }
-                Err(mpsc::RecvTimeoutError::Timeout) => {}
-                Err(mpsc::RecvTimeoutError::Disconnected) => {
+                None => {
                     self.cancelJavaScriptExecution(callId);
                     return Err(JsExecutionError::worker_unavailable(
                         "JavaScript asynchronous callback queue disconnected",
@@ -2129,7 +2141,6 @@ impl JsEngineState {
             "__operitNativeSetEnvs",
             "__operitNativeGetScopedPluginConfigDir",
             "__operitNativeGetToolCatalog",
-            "__operitNativeComposeWebViewControllerCommand",
             "__operitNativeLog",
             "__operitNativeLogVerbose",
             "__operitNativeRegisterMedia",
@@ -2393,13 +2404,22 @@ impl JsEngineState {
                 host.import_package(package.trim()).await.map(Value::String)
             })))
         })?;
+        self.registerCoreRoute("__operitNativeComposeWebViewControllerCommandSuspend", asyncCallbackSink.clone(), |host, [payload]| {
+            requireHostObject(&payload)?;
+            Ok(Box::new(move || host.handle_compose_webview_controller_command(payload)))
+        })?;
+        self.registerCoreRoute("__operitNativeComposeFilePickerCommand", asyncCallbackSink.clone(), |host, [payload]| {
+            requireHostObject(&payload)?;
+            Ok(Box::new(move || host.open_compose_file_picker(payload)))
+        })?;
+        self.registerCoreRoute("__operitNativeComposeFileSaveCommand", asyncCallbackSink.clone(), |host, [payload]| {
+            requireHostObject(&payload)?;
+            Ok(Box::new(move || host.save_compose_file(payload)))
+        })?;
         let asyncNames = [
             "__operitNativeReadToolPkgResource",
             "__operitNativeCallToolPkgWasm",
             "__operitNativeImageProcessing",
-            "__operitNativeComposeWebViewControllerCommandSuspend",
-            "__operitNativeComposeFilePickerCommand",
-            "__operitNativeComposeFileSaveCommand",
             "__operitNativeIsPackageImported",
             "__operitNativeRemovePackage",
             "__operitNativeUsePackage",
@@ -3355,28 +3375,6 @@ fn executeHostOperation(name: &str, arguments: Vec<impl Into<operit_host_api::Ho
             currentExecutionHost()
                 .and_then(|host| host.call_toolpkg_wasm(request))
                 .map(|result| result.value)
-                .map_err(HostError::new)
-        }
-        "__operitNativeComposeWebViewControllerCommand"
-        | "__operitNativeComposeWebViewControllerCommandSuspend" => {
-            let [payload] = exactHostJavaScriptJsonArguments(name, arguments)?;
-            requireHostObject(&payload)?;
-            currentExecutionHost()
-                .and_then(|host| host.handle_compose_webview_controller_command(&payload))
-                .map_err(HostError::new)
-        }
-        "__operitNativeComposeFilePickerCommand" => {
-            let [payload] = exactHostJavaScriptJsonArguments(name, arguments)?;
-            requireHostObject(&payload)?;
-            currentExecutionHost()
-                .and_then(|host| host.open_compose_file_picker(&payload))
-                .map_err(HostError::new)
-        }
-        "__operitNativeComposeFileSaveCommand" => {
-            let [payload] = exactHostJavaScriptJsonArguments(name, arguments)?;
-            requireHostObject(&payload)?;
-            currentExecutionHost()
-                .and_then(|host| host.save_compose_file(&payload))
                 .map_err(HostError::new)
         }
         "__operitNativeGetEnvForCall" => {

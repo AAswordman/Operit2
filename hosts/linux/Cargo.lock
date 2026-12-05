@@ -2384,6 +2384,7 @@ name = "operit-host-linux-native"
 version = "0.1.0"
 dependencies = [
  "base64",
+ "flume",
  "globset",
  "ignore",
  "image",

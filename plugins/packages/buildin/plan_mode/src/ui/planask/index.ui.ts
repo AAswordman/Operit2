@@ -1,4 +1,4 @@
-import type { ComposeDslContext, ComposeNode } from "../../../../../../types/compose-dsl";
+import type { ComposeDslContext, ComposeNode } from "../../../../../../types/v200/compose-dsl";
 import { parsePlanaskXml } from "../../shared/plan_mode_ask.js";
 import { submitPlanaskAnswers } from "../../shared/plan_mode_ask_execution.js";
 import { resolvePlanModeI18n } from "../../shared/plan_mode_i18n.js";

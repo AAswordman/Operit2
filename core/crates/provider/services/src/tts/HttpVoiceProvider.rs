@@ -20,11 +20,12 @@ impl HttpVoiceProvider {
     }
 }
 
+#[operit_host_api::async_trait]
 impl VoiceService for HttpVoiceProvider {
-    fn synthesize(&self, config: &TtsConfig, text: &str) -> Result<Vec<u8>, String> {
+    async fn synthesize(&self, config: &TtsConfig, text: &str) -> Result<Vec<u8>, String> {
         let placeholders = placeholders(config, text);
-        let initialPayload = executeConfiguredRequest(config, &placeholders)?;
-        let payload = resolvePipelineAudio(initialPayload, &config.responsePipeline)?;
+        let initialPayload = executeConfiguredRequest(config, &placeholders).await?;
+        let payload = resolvePipelineAudio(initialPayload, &config.responsePipeline).await?;
         Ok(payload.bytes)
     }
 
@@ -119,7 +120,7 @@ fn placeholders(config: &TtsConfig, text: &str) -> BTreeMap<String, PlaceholderV
     values
 }
 
-fn executeConfiguredRequest(
+async fn executeConfiguredRequest(
     config: &TtsConfig,
     placeholders: &BTreeMap<String, PlaceholderValue>,
 ) -> Result<BinaryPayload, String> {
@@ -138,7 +139,7 @@ fn executeConfiguredRequest(
     } else {
         Vec::new()
     };
-    executeBinaryRequest(method, url, headers, body, "HTTP TTS request")
+    executeBinaryRequest(method, url, headers, body, "HTTP TTS request").await
 }
 
 fn replaceHeaders(
@@ -258,7 +259,7 @@ fn placeholderModeFromContentType(contentType: &str) -> PlaceholderMode {
     }
 }
 
-fn resolvePipelineAudio(
+async fn resolvePipelineAudio(
     initialPayload: BinaryPayload,
     steps: &[TtsHttpResponsePipelineStep],
 ) -> Result<BinaryPayload, String> {
@@ -276,10 +277,10 @@ fn resolvePipelineAudio(
                 PipelineValue::Json(parseJsonStringValue(current, index)?)
             }
             HttpTtsResponsePipelineStepType::HTTP_GET => {
-                PipelineValue::Binary(followHttpUrl(current, step, index)?)
+                PipelineValue::Binary(followHttpUrl(current, step, index).await?)
             }
             HttpTtsResponsePipelineStepType::HTTP_REQUEST_FROM_OBJECT => {
-                PipelineValue::Binary(followHttpRequestObject(current, index)?)
+                PipelineValue::Binary(followHttpRequestObject(current, index).await?)
             }
             HttpTtsResponsePipelineStepType::BASE64_DECODE => {
                 PipelineValue::Binary(decodeBase64Value(current, index)?)
@@ -353,7 +354,8 @@ fn parseJsonStringValue(current: PipelineValue, stepIndex: usize) -> Result<Valu
     })
 }
 
-fn followHttpUrl(
+/// Downloads the audio URL selected by the response pipeline.
+async fn followHttpUrl(
     current: PipelineValue,
     step: &TtsHttpResponsePipelineStep,
     stepIndex: usize,
@@ -377,10 +379,10 @@ fn followHttpUrl(
         headers,
         Vec::new(),
         &format!("HTTP TTS pipeline http_get step {}", stepIndex + 1),
-    )
+    ).await
 }
 
-fn followHttpRequestObject(
+async fn followHttpRequestObject(
     current: PipelineValue,
     stepIndex: usize,
 ) -> Result<BinaryPayload, String> {
@@ -412,7 +414,7 @@ fn followHttpRequestObject(
             "HTTP TTS pipeline http_request_from_object step {}",
             stepIndex + 1
         ),
-    )
+    ).await
 }
 
 fn requestObjectHeaders(object: &Map<String, Value>) -> Result<Vec<(String, String)>, String> {
@@ -541,7 +543,7 @@ fn requiredObjectString(
     })
 }
 
-fn executeBinaryRequest(
+async fn executeBinaryRequest(
     method: String,
     url: String,
     headers: Vec<(String, String)>,
@@ -564,7 +566,7 @@ fn executeBinaryRequest(
             ignoreSsl: false,
             proxyHost: String::new(),
             proxyPort: 0,
-        })
+        }).await
         .map_err(|error| error.to_string())?;
     if response.statusCode < 200 || response.statusCode >= 300 {
         let body = String::from_utf8_lossy(&response.body);

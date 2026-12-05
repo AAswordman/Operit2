@@ -34,11 +34,12 @@ impl HttpStreamHost for SpeechHttp {
         NativeHttpHost::new().closeHttpByteStream(id)
     }
 }
+#[operit_host_api::async_trait]
 impl HttpHost for SpeechHttp {
     fn imageDelivery(&self) -> HttpImageDelivery {
         HttpImageDelivery::Bytes
     }
-    fn executeHttpRequest(&self, request: HttpRequestData) -> HostResult<HttpResponseData> {
+    async fn executeHttpRequest(&self, request: HttpRequestData) -> HostResult<HttpResponseData> {
         if !request.url.starts_with("https://speech.test/") {
             return NativeHttpHost::new().executeHttpRequest(request);
         }

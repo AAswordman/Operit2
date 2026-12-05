@@ -96,6 +96,32 @@ void main() {
   );
 
   testWidgets(
+    'normal sidebar keeps its theme color over the global background image',
+    (tester) async {
+      final snapshot = ThemePreferenceSnapshot.fromJson(
+        ThemePreferenceDefaults.snapshot.toJson()..addAll({
+          'useBackgroundImage': true,
+          'backgroundImageUri': 'background.png',
+        }),
+      );
+      final scheme = ColorScheme.fromSeed(seedColor: Colors.blue);
+      final color = ThemeDrawerPalette.fromScheme(
+        scheme,
+        transparentSurface: false,
+      ).containerColor;
+      await tester.pumpWidget(
+        ThemeDesktopSidebarSurface(
+          snapshot: snapshot,
+          color: color,
+          child: const SizedBox.expand(),
+        ),
+      );
+      final fill = tester.widget<DecoratedBox>(find.byType(DecoratedBox));
+      expect((fill.decoration as BoxDecoration).color, color);
+    },
+  );
+
+  testWidgets(
     'sidebar image fits the preview in scrollable background settings',
     (tester) async {
       final bytes = Uint8List.fromList(

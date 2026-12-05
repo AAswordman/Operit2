@@ -496,9 +496,13 @@ impl ChatServiceCore {
     /// Fetches gateway models from the same device that owns its inference requests.
     #[operit_route_macros::operit_core_route(binding = bindingKey, permission = "target:runtime.execute")]
     pub fn listLocalGatewayModels(&self, bindingKey: String)
-        -> Result<Vec<operit_model::ModelConfigData::AvailableProviderModel>, String> {
-        super::LocalGatewayService::requireOwner(&self.runtimeToolHandler().getContext(), &bindingKey)?;
-        ModelConfigManager::withStorage(self.storageHost.clone()).availableProviderModelsLocal(&bindingKey).map_err(|error| error.to_string())
+        -> impl std::future::Future<Output = Result<Vec<operit_model::ModelConfigData::AvailableProviderModel>, String>> + 'static {
+        let context = self.runtimeToolHandler().getContext();
+        let models = ModelConfigManager::withStorage(self.storageHost.clone());
+        async move {
+            super::LocalGatewayService::requireOwner(&context, &bindingKey)?;
+            models.availableProviderModelsLocal(&bindingKey).await.map_err(|error| error.to_string())
+        }
     }
 
     /// Clones the plugin execution host before releasing the borrowed chat core.
@@ -2438,7 +2442,7 @@ impl ChatServiceCore {
         };
 
         let ocrText =
-            OCRUtils::recognizeText(&toolHandler.getContext(), &screenshotPath, OCRQuality::HIGH);
+            OCRUtils::recognizeText(&toolHandler.getContext(), &screenshotPath, OCRQuality::HIGH).await;
         let ocrText = ocrText.trim().to_string();
         if ocrText.is_empty() {
             self.messageProcessingDelegate

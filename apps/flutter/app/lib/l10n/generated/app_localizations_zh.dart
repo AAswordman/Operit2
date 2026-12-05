@@ -3961,6 +3961,9 @@ class AppLocalizationsZh extends AppLocalizations {
   String get settingsDataStorageRootsRequired => '运行时目录和工作区目录都不能为空。';
 
   @override
+  String get storageDirectoriesMustDiffer => '运行时目录和工作区目录不能是同一个位置，请选择不同的目录。';
+
+  @override
   String get storageDirectoryTermuxUnsupported =>
       '不支持将 Termux 文档提供器中的目录用作本地存储路径。请选择共享存储中的目录（如 Download 或 Documents），而不是 Termux 私有目录。';
 

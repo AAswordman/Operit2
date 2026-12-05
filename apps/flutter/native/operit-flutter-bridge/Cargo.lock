@@ -3509,6 +3509,7 @@ dependencies = [
  "base64 0.22.1",
  "bytes",
  "chrono",
+ "futures-channel",
  "http",
  "http-body-util",
  "js-sys",
@@ -3553,6 +3554,7 @@ name = "operit-host-linux-native"
 version = "0.1.0"
 dependencies = [
  "base64 0.22.1",
+ "flume",
  "globset",
  "ignore",
  "image",
@@ -3588,6 +3590,7 @@ dependencies = [
 name = "operit-host-macos-native"
 version = "0.1.0"
 dependencies = [
+ "flume",
  "operit-host-api",
  "operit-host-apple-native",
  "operit-host-local-inference",
@@ -3769,6 +3772,7 @@ version = "0.1.0"
 dependencies = [
  "base64 0.22.1",
  "cc",
+ "flume",
  "globset",
  "ignore",
  "image",

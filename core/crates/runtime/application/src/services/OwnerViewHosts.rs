@@ -3,7 +3,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use super::RuntimeHostInteractionService::{
-    requestOwnerSystemOperation, requestOwnerSystemOperationAsync, RuntimeHostInteractionSystemOperationPayload,
+    requestOwnerSystemOperationAsync, RuntimeHostInteractionSystemOperationPayload,
     requestOwnerComposeFilePickerScoped,
     requestOwnerComposeFileSaveScoped, requestOwnerComposeWebViewControllerScoped, requestOwnerWebVisit,
     RuntimeHostInteractionComposeFilePickerPayload,
@@ -41,65 +41,67 @@ impl operit_host_api::WebVisitHost for OwnerWebVisitHost {
     fn visitWeb(
         &self,
         request: operit_host_api::WebVisitRequest,
-    ) -> operit_host_api::HostResult<operit_host_api::WebVisitResult> {
-        static NEXT_WEB_VISIT_REQUEST_ID: AtomicU64 = AtomicU64::new(1);
-        let requestId = format!(
-            "web-visit-{}-{}",
-            current_time_millis_u64(),
-            NEXT_WEB_VISIT_REQUEST_ID.fetch_add(1, Ordering::Relaxed)
-        );
-        let pending = RuntimeHostInteractionWebVisitPayload {
-            requestId: requestId.clone(),
-            url: request.url,
-            headers: request
-                .headers
-                .into_iter()
-                .map(|(name, value)| RuntimeHostInteractionWebVisitHeader { name, value })
-                .collect(),
-            userAgent: request.userAgent,
-            includeImageLinks: request.includeImageLinks,
-            requestedAtMillis: current_time_millis_u64(),
-        };
-        let response = requestOwnerWebVisit(&self.scope, pending, Duration::from_secs(60))
-            .map_err(operit_host_api::HostError::new)?;
-        if response.requestId != requestId {
-            return Err(operit_host_api::HostError::new(format!(
-                "web visit response requestId mismatch: {} != {requestId}",
-                response.requestId
-            )));
-        }
-        if response.success {
-            let Some(result) = response.result else {
+    ) -> operit_host_api::HostOperationFuture<'_, operit_host_api::WebVisitResult> {
+        Box::pin(async move {
+            static NEXT_WEB_VISIT_REQUEST_ID: AtomicU64 = AtomicU64::new(1);
+            let requestId = format!(
+                "web-visit-{}-{}",
+                current_time_millis_u64(),
+                NEXT_WEB_VISIT_REQUEST_ID.fetch_add(1, Ordering::Relaxed)
+            );
+            let pending = RuntimeHostInteractionWebVisitPayload {
+                requestId: requestId.clone(),
+                url: request.url,
+                headers: request
+                    .headers
+                    .into_iter()
+                    .map(|(name, value)| RuntimeHostInteractionWebVisitHeader { name, value })
+                    .collect(),
+                userAgent: request.userAgent,
+                includeImageLinks: request.includeImageLinks,
+                requestedAtMillis: current_time_millis_u64(),
+            };
+            let response = requestOwnerWebVisit(&self.scope, pending, Duration::from_secs(60)).await
+                .map_err(operit_host_api::HostError::new)?;
+            if response.requestId != requestId {
+                return Err(operit_host_api::HostError::new(format!(
+                    "web visit response requestId mismatch: {} != {requestId}",
+                    response.requestId
+                )));
+            }
+            if response.success {
+                let Some(result) = response.result else {
+                    return Err(operit_host_api::HostError::new(
+                        "web visit result is missing",
+                    ));
+                };
+                return Ok(operit_host_api::WebVisitResult {
+                    url: result.url,
+                    title: result.title,
+                    content: result.content,
+                    metadata: result
+                        .metadata
+                        .into_iter()
+                        .map(|entry| (entry.name, entry.value))
+                        .collect(),
+                    links: result
+                        .links
+                        .into_iter()
+                        .map(|link| operit_host_api::WebVisitLinkData {
+                            url: link.url,
+                            text: link.text,
+                        })
+                        .collect(),
+                    imageLinks: result.imageLinks,
+                });
+            }
+            let Some(error) = response.error else {
                 return Err(operit_host_api::HostError::new(
-                    "web visit result is missing",
+                    "web visit error is missing",
                 ));
             };
-            return Ok(operit_host_api::WebVisitResult {
-                url: result.url,
-                title: result.title,
-                content: result.content,
-                metadata: result
-                    .metadata
-                    .into_iter()
-                    .map(|entry| (entry.name, entry.value))
-                    .collect(),
-                links: result
-                    .links
-                    .into_iter()
-                    .map(|link| operit_host_api::WebVisitLinkData {
-                        url: link.url,
-                        text: link.text,
-                    })
-                    .collect(),
-                imageLinks: result.imageLinks,
-            });
-        }
-        let Some(error) = response.error else {
-            return Err(operit_host_api::HostError::new(
-                "web visit error is missing",
-            ));
-        };
-        Err(operit_host_api::HostError::new(error))
+            Err(operit_host_api::HostError::new(error))
+        })
     }
 }
 
@@ -176,19 +178,21 @@ impl operit_host_api::ComposeDslWebViewHost for OwnerComposeDslWebViewHost {
     /// Handles one Compose DSL controller command through the Flutter owner.
     fn handleControllerCommand(
         &self,
-        payload: &serde_json::Value,
-    ) -> operit_host_api::HostResult<serde_json::Value> {
-        let response = requestOwnerComposeWebViewControllerScoped(&self.scope,
-            RuntimeHostInteractionComposeWebViewControllerPayload {
-                commandJson: payload.to_string(),
-            },
-            Duration::from_secs(60),
-        )
-        .map_err(operit_host_api::HostError::new)?;
-        serde_json::from_str(&response.result).map_err(|error| {
-            operit_host_api::HostError::new(format!(
-                "Invalid Compose controller owner response: {error}"
-            ))
+        payload: serde_json::Value,
+    ) -> operit_host_api::HostOperationFuture<'_, serde_json::Value> {
+        Box::pin(async move {
+            let response = requestOwnerComposeWebViewControllerScoped(&self.scope,
+                RuntimeHostInteractionComposeWebViewControllerPayload {
+                    commandJson: payload.to_string(),
+                },
+                Duration::from_secs(60),
+            ).await
+            .map_err(operit_host_api::HostError::new)?;
+            serde_json::from_str(&response.result).map_err(|error| {
+                operit_host_api::HostError::new(format!(
+                    "Invalid Compose controller owner response: {error}"
+                ))
+            })
         })
     }
 
@@ -196,50 +200,54 @@ impl operit_host_api::ComposeDslWebViewHost for OwnerComposeDslWebViewHost {
     fn openFilePicker(
         &self,
         request: operit_host_api::ComposeDslFilePickerRequest,
-    ) -> operit_host_api::HostResult<serde_json::Value> {
-        let requestJson = serde_json::to_string(&request).map_err(|error| {
-            operit_host_api::HostError::new(format!(
-                "Compose DSL file picker request encode failed: {error}"
-            ))
-        })?;
-        let response = requestOwnerComposeFilePickerScoped(&self.scope,
-            RuntimeHostInteractionComposeFilePickerPayload { requestJson },
-            Duration::from_secs(600),
-        )
-        .map_err(operit_host_api::HostError::new)?;
-        let result = serde_json::from_str(&response.resultJson).map_err(|error| {
-            HostError::new(format!("Invalid Compose file-picker owner response: {error}"))
-        })?;
-        self.validateFilePickerResult(
-            result,
-            request.picker == operit_host_api::ComposeDslFilePickerMode::Directory,
-        )
+    ) -> operit_host_api::HostOperationFuture<'_, serde_json::Value> {
+        Box::pin(async move {
+            let requestJson = serde_json::to_string(&request).map_err(|error| {
+                operit_host_api::HostError::new(format!(
+                    "Compose DSL file picker request encode failed: {error}"
+                ))
+            })?;
+            let response = requestOwnerComposeFilePickerScoped(&self.scope,
+                RuntimeHostInteractionComposeFilePickerPayload { requestJson },
+                Duration::from_secs(600),
+            ).await
+            .map_err(operit_host_api::HostError::new)?;
+            let result = serde_json::from_str(&response.resultJson).map_err(|error| {
+                HostError::new(format!("Invalid Compose file-picker owner response: {error}"))
+            })?;
+            self.validateFilePickerResult(
+                result,
+                request.picker == operit_host_api::ComposeDslFilePickerMode::Directory,
+            )
+        })
     }
     /// Saves text or binary content through the same Flutter owner as file selection.
     fn saveFile(
         &self,
         request: operit_host_api::ComposeDslFileSaveRequest,
-    ) -> operit_host_api::HostResult<serde_json::Value> {
-        let requestJson = serde_json::to_string(&request).map_err(|error| {
-            HostError::new(format!("Compose DSL file save request encode failed: {error}"))
-        })?;
-        let response = requestOwnerComposeFileSaveScoped(&self.scope,
-            RuntimeHostInteractionComposeFileSavePayload { requestJson },
-            Duration::from_secs(600),
-        ).map_err(HostError::new)?;
-        serde_json::from_str(&response.resultJson).map_err(|error| {
-            HostError::new(format!("Invalid Compose file-save owner response: {error}"))
+    ) -> operit_host_api::HostOperationFuture<'_, serde_json::Value> {
+        Box::pin(async move {
+            let requestJson = serde_json::to_string(&request).map_err(|error| {
+                HostError::new(format!("Compose DSL file save request encode failed: {error}"))
+            })?;
+            let response = requestOwnerComposeFileSaveScoped(&self.scope,
+                RuntimeHostInteractionComposeFileSavePayload { requestJson },
+                Duration::from_secs(600),
+            ).await.map_err(HostError::new)?;
+            serde_json::from_str(&response.resultJson).map_err(|error| {
+                HostError::new(format!("Invalid Compose file-save owner response: {error}"))
+            })
         })
     }
 }
 
 /// Executes one owner system operation with its exact expected response schema.
-pub fn ownerSystemOperation<T: serde::de::DeserializeOwned>(
+pub async fn ownerSystemOperation<T: serde::de::DeserializeOwned>(
     scope: &str,
     operation: &str,
     params: serde_json::Value,
 ) -> HostResult<T> {
-    let response = requestOwnerSystemOperation(scope,
+    let response = requestOwnerSystemOperationAsync(scope,
         RuntimeHostInteractionSystemOperationPayload {
             operation: operation.to_string(),
             paramsJson: serde_json::to_string(&params).map_err(|error| {
@@ -247,7 +255,7 @@ pub fn ownerSystemOperation<T: serde::de::DeserializeOwned>(
             })?,
         },
         Duration::from_secs(120),
-    )
+    ).await
     .map_err(HostError::new)?;
     if operation == "ui_automation" {
         return operit_host_api::UiAutomation::decode_ui_json(response.resultJson.as_bytes());
@@ -270,12 +278,12 @@ pub async fn floatingWindowCommand(scope: String, request: serde_json::Value) ->
 }
 
 /// Requires an explicit success acknowledgement from an owner operation.
-pub fn ownerConfirmed(scope: &str, operation: &str, params: serde_json::Value) -> HostResult<()> {
+pub async fn ownerConfirmed(scope: &str, operation: &str, params: serde_json::Value) -> HostResult<()> {
     #[derive(serde::Deserialize)]
     struct Confirmation {
         success: bool,
     }
-    let response: Confirmation = ownerSystemOperation(scope, operation, params)?;
+    let response: Confirmation = ownerSystemOperation(scope, operation, params).await?;
     if !response.success {
         return Err(HostError::new(format!(
             "{operation} was not confirmed by the owner"
@@ -286,11 +294,20 @@ pub fn ownerConfirmed(scope: &str, operation: &str, params: serde_json::Value) -
 
 /// Presents an application toast through the existing owner interaction boundary.
 pub fn presentOwnerToast(scope: &str, message: &str) -> HostResult<()> {
-    ownerConfirmed(scope, "toast", serde_json::json!({ "message": message }))
+    let scope = scope.to_owned();
+    let params = serde_json::json!({ "message": message });
+    operit_host_api::HostManager::defaultHostRuntimeTaskSchedulerHost().scheduleHostRuntimeAsyncTask(
+        "owner-toast",
+        Box::new(move || Box::pin(async move {
+            if let Err(error) = ownerConfirmed(&scope, "toast", params).await {
+                operit_util::AppLogger::AppLogger::e("OwnerToast", &error.message);
+            }
+        })),
+    )
 }
 
 /// Writes system clipboard text through the owner interaction boundary.
-pub fn setOwnerClipboardText(scope: &str, text: &str) -> HostResult<String> {
+pub async fn setOwnerClipboardText(scope: &str, text: &str) -> HostResult<String> {
     #[derive(serde::Deserialize)]
     struct ClipboardWrite {
         success: bool,
@@ -299,7 +316,7 @@ pub fn setOwnerClipboardText(scope: &str, text: &str) -> HostResult<String> {
     let response: ClipboardWrite = ownerSystemOperation(scope,
         "set_clipboard_text",
         serde_json::json!({ "text": text }),
-    )?;
+    ).await?;
     if !response.success {
         return Err(HostError::new(
             "set_clipboard_text was not confirmed by the owner",
@@ -308,6 +325,16 @@ pub fn setOwnerClipboardText(scope: &str, text: &str) -> HostResult<String> {
     Ok(response.text)
 }
 
+
+struct OwnerClipboardHost(String);
+
+impl operit_host_api::ClipboardHost for OwnerClipboardHost {
+    /// Waits asynchronously for the owner to commit the clipboard write.
+    fn setClipboardText(&self, text: &str) -> operit_host_api::HostOperationFuture<'_, String> {
+        let text = text.to_owned();
+        Box::pin(async move { setOwnerClipboardText(&self.0, &text).await })
+    }
+}
 
 /// Installs App-owned presentation capabilities on the runtime's explicit owner scope.
 pub fn installOwnerViewHosts(mut context: operit_host_api::HostManager::HostManager) -> HostResult<operit_host_api::HostManager::HostManager> {
@@ -324,5 +351,5 @@ pub fn installOwnerViewHosts(mut context: operit_host_api::HostManager::HostMana
         .withComposeDslWebViewHost(Arc::new(compose))
         .withFloatingWindowHost(Arc::new(move |request| floatingWindowCommand(floating_scope.clone(), request)))
         .withToastHost(Arc::new(move |message: &str| presentOwnerToast(&toast_scope, message)))
-        .withClipboardHost(Arc::new(move |text: &str| setOwnerClipboardText(&clipboard_scope, text))))
+        .withClipboardHost(Arc::new(OwnerClipboardHost(clipboard_scope))))
 }

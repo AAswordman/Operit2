@@ -1,4 +1,4 @@
 {
   "compilerOptions": { "target": "ES2022", "lib": ["ES2022", "DOM"], "module": "ESNext", "moduleResolution": "bundler", "jsx": "react-jsx", "strict": true, "skipLibCheck": true, "noEmit": true, "esModuleInterop": true },
-  "include": ["**/*.tsx", "**/*.ts", "*.d.ts", "../../../../types/**/*.d.ts"]
+  "include": ["**/*.tsx", "**/*.ts", "*.d.ts", "../../../../types/v201/**/*.d.ts"]
 }

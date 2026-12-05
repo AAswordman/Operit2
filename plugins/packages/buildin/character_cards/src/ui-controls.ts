@@ -1,4 +1,4 @@
-import type { ComposeDslContext, ComposeNode } from "../../../../types/compose-dsl";
+import type { ComposeDslContext, ComposeNode } from "../../../../types/v201/compose-dsl";
 import type { Request, RequestOutput } from "./model";
 
 /** Calls the sole main-runtime service; UI runtimes never own persistence. */

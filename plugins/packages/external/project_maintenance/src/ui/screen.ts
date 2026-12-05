@@ -1,4 +1,4 @@
-import type { ComposeDslContext, ComposeNode } from "../../../../../types/compose-dsl.js";
+import type { ComposeDslContext, ComposeNode } from "../../../../../types/v201/compose-dsl.js";
 import { call } from "../client.js";
 import type { Request } from "../model.js";
 const ORIGIN = "https://maintenance.operit.local/";
@@ -8,10 +8,10 @@ export default function screen(ctx: ComposeDslContext): ComposeNode {
   const controller = ctx.createWebViewController("maintenance-control");
   const [file, setFile] = ctx.useState("maintenance-web-file", "");
   const [error, setError] = ctx.useState("maintenance-web-error", "");
-  ctx.useEffect("maintenance-web-cleanup", () => () => controller.removeJavascriptInterface("MaintenanceHost"), []);
+  ctx.useEffect("maintenance-web-cleanup", () => () => { void controller.removeJavascriptInterface("MaintenanceHost").catch(ctx.reportError); }, []);
   async function initialize(): Promise<void> {
     try {
-      controller.addJavascriptInterface("MaintenanceHost", {
+      await controller.addJavascriptInterface("MaintenanceHost", {
         request: async (...args: unknown[]) => {
           // Action failures must return through the WebView, not escape into Compose.
           try {

@@ -1,5 +1,5 @@
-import type { StorageRecordGuard } from "../../../../../types/storage.generated";
-import type { Storage } from "../../../../../types/storage";
+import type { StorageRecordGuard } from "../../../../../types/v201/storage.generated";
+import type { Storage } from "../../../../../types/v201/storage";
 import type { DocumentChunk, Memory, MemoryAutoSaveStatus, MemoryGraph, MemoryImportResult, MemoryJobState, MemoryLink, MemoryLinkUpdate, MemoryLinkValues, MemoryRebuildProgress, MemorySearchConfig, MemorySearchDebug, MemorySearchOptions, MemorySettings, MemorySpace, MemoryValues } from "../model";
 import { uuid } from "../identity";
 import { assertMemory, assertMemoryValues, assertObject, assertMemorySettings, normalizeMemorySettings, assertNumber, assertSearchConfig, assertSearchOptions, assertString, normalizeNames, requireId, requireName } from "../validation";

@@ -37,13 +37,14 @@ impl HttpStreamHost for UnusedHttp {
         panic!("unexpected HTTP stream")
     }
 }
+#[operit_host_api::async_trait]
 impl HttpHost for UnusedHttp {
     /// Declares host-owned byte delivery.
     fn imageDelivery(&self) -> HttpImageDelivery {
         HttpImageDelivery::Bytes
     }
     /// Rejects buffered network requests.
-    fn executeHttpRequest(&self, _: HttpRequestData) -> HostResult<HttpResponseData> {
+    async fn executeHttpRequest(&self, _: HttpRequestData) -> HostResult<HttpResponseData> {
         panic!("unexpected HTTP request")
     }
     /// Rejects network downloads.
@@ -150,9 +151,10 @@ impl HostJavaScriptRuntimeHost for UnusedJavaScript {
 
 /// Counts owner package queries and rejects all unrelated system operations.
 struct OwnerSystem(AtomicUsize);
+#[operit_host_api::async_trait]
 impl SystemOperationHost for OwnerSystem {
     /// Models Android's package query crossing an owner interaction boundary.
-    fn applicationUpdateBase(&self) -> HostResult<ApplicationUpdateBase> {
+    async fn applicationUpdateBase(&self) -> HostResult<ApplicationUpdateBase> {
         self.0.fetch_add(1, Ordering::SeqCst);
         Err(HostError::new("owner package query"))
     }
@@ -169,43 +171,43 @@ impl SystemOperationHost for OwnerSystem {
         Ok("en".into())
     }
     /// Rejects notifications.
-    fn sendNotification(&self, _: &SystemNotificationRequest) -> HostResult<()> {
+    fn sendNotification(&self, _: SystemNotificationRequest) -> operit_host_api::SystemNotificationFuture<'_> {
         panic!("unexpected system operation")
     }
     /// Rejects settings writes.
-    fn modifySystemSetting(&self, _: &str, _: &str, _: &str) -> HostResult<SystemSettingData> {
+    async fn modifySystemSetting(&self, _: &str, _: &str, _: &str) -> HostResult<SystemSettingData> {
         panic!("unexpected system operation")
     }
     /// Rejects settings reads.
-    fn getSystemSetting(&self, _: &str, _: &str) -> HostResult<SystemSettingData> {
+    async fn getSystemSetting(&self, _: &str, _: &str) -> HostResult<SystemSettingData> {
         panic!("unexpected system operation")
     }
     /// Rejects installation.
-    fn installApp(&self, _: &dyn FileSource, _: AppInstallTiming) -> HostResult<AppOperationData> {
+    async fn installApp(&self, _: &dyn FileSource, _: AppInstallTiming) -> HostResult<AppOperationData> {
         panic!("unexpected system operation")
     }
     /// Rejects uninstallation.
-    fn uninstallApp(&self, _: &str) -> HostResult<AppOperationData> {
+    async fn uninstallApp(&self, _: &str) -> HostResult<AppOperationData> {
         panic!("unexpected system operation")
     }
     /// Rejects package listing.
-    fn listInstalledApps(&self, _: bool) -> HostResult<AppListData> {
+    async fn listInstalledApps(&self, _: bool) -> HostResult<AppListData> {
         panic!("unexpected system operation")
     }
     /// Rejects application launch.
-    fn startApp(&self, _: &str) -> HostResult<AppOperationData> {
+    async fn startApp(&self, _: &str) -> HostResult<AppOperationData> {
         panic!("unexpected system operation")
     }
     /// Rejects application termination.
-    fn stopApp(&self, _: &str) -> HostResult<AppOperationData> {
+    async fn stopApp(&self, _: &str) -> HostResult<AppOperationData> {
         panic!("unexpected system operation")
     }
     /// Rejects notification reads.
-    fn getNotifications(&self, _: i32, _: bool) -> HostResult<NotificationData> {
+    async fn getNotifications(&self, _: i32, _: bool) -> HostResult<NotificationData> {
         panic!("unexpected system operation")
     }
     /// Rejects usage reads.
-    fn getAppUsageTime(
+    async fn getAppUsageTime(
         &self,
         _: &str,
         _: i32,
@@ -215,19 +217,19 @@ impl SystemOperationHost for OwnerSystem {
         panic!("unexpected system operation")
     }
     /// Rejects location reads.
-    fn getDeviceLocation(&self, _: i32, _: bool, _: bool) -> HostResult<LocationData> {
+    async fn getDeviceLocation(&self, _: i32, _: bool, _: bool) -> HostResult<LocationData> {
         panic!("unexpected system operation")
     }
     /// Rejects device information reads.
-    fn getDeviceInfo(&self) -> HostResult<DeviceInfoData> {
+    async fn getDeviceInfo(&self) -> HostResult<DeviceInfoData> {
         panic!("unexpected system operation")
     }
     /// Rejects screenshot capture.
-    fn captureScreenshot(&self) -> HostResult<String> {
+    async fn captureScreenshot(&self) -> HostResult<String> {
         panic!("unexpected system operation")
     }
     /// Rejects OCR.
-    fn recognizeText(
+    async fn recognizeText(
         &self,
         _: &dyn FileSource,
         _: OCRLanguage,

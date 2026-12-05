@@ -16,7 +16,7 @@ pub struct ModelListFetcher;
 
 impl ModelListFetcher {
     /// Fetches provider models through the catalog operation and selected discovery protocol.
-    pub fn fetch(
+    pub async fn fetch(
         provider: &ProviderProfile,
         provider_catalog: &ProviderCatalogEntry,
         getter: KeyGetter,
@@ -30,12 +30,12 @@ impl ModelListFetcher {
             None => return Ok(Vec::new()),
         };
         let protocol = DiscoveryProtocol::for_provider(&provider.providerType);
-        let response = Self::request_json(provider, operation, protocol, getter)?;
+        let response = Self::request_json(provider, operation, protocol, getter).await?;
         protocol.parse_response(&response, operation)
     }
 
     /// Executes model discovery exclusively through the shared HTTP host.
-    fn request_json(
+    async fn request_json(
         provider: &ProviderProfile,
         operation: &ProviderOperationSpec,
         protocol: DiscoveryProtocol,
@@ -64,7 +64,7 @@ impl ModelListFetcher {
             request,
             getter,
             protocol.authentication(),
-        )?;
+        ).await?;
         let body = String::from_utf8(response.body)
             .map_err(|error| format!("list_models response body is not UTF-8: {error}"))?;
         if response.statusCode < 200 || response.statusCode >= 300 {

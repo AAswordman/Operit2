@@ -46,6 +46,7 @@ impl operit_host_api::FileAppendHandle for WebFileAppendHandle {
     }
 }
 
+#[operit_host_api::async_trait]
 impl FileSystemHost for WebFileSystemHost {
     /// Resolves the starting length once before repeated worker-owned appends.
     fn openAppendFile(&self, path: &str) -> HostResult<Box<dyn operit_host_api::FileAppendHandle>> {
@@ -272,12 +273,12 @@ impl FileSystemHost for WebFileSystemHost {
         Ok(())
     }
 
-    fn openFile(&self, path: &str) -> HostResult<()> {
+    async fn openFile(&self, path: &str) -> HostResult<()> {
         call_file_system("openFile", &[JsValue::from_str(path)])?;
         Ok(())
     }
 
-    fn shareFile(&self, path: &str, title: &str) -> HostResult<()> {
+    async fn shareFile(&self, path: &str, title: &str) -> HostResult<()> {
         call_file_system(
             "shareFile",
             &[JsValue::from_str(path), JsValue::from_str(title)],

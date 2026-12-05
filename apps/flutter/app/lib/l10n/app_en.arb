@@ -1982,6 +1982,7 @@
   "settingsDataChooseStorageRoots": "Edit locations",
   "settingsDataEditStorageRootsTitle": "Edit storage locations",
   "settingsDataStorageRootsRequired": "Runtime root and workspace root are required.",
+  "storageDirectoriesMustDiffer": "Choose different directories for runtime and workspace storage.",
   "storageDirectoryTermuxUnsupported": "Termux's document provider is not supported for local storage paths. Choose a directory in shared storage (such as Download or Documents) instead of Termux's private directory.",
   "storageDirectoryProviderUnsupported": "The selected directory cannot be resolved to a supported local storage path. Choose a directory in shared storage (such as Download or Documents), or enter a local path that this app can access.",
   "storageDirectorySelectionFailed": "Could not select a directory: {error}",

@@ -90,11 +90,11 @@ impl RemoteAnnouncementService {
     ///
     /// The launch that first pulls a version stores it and returns nothing.
     /// The next time this process starts, that same version becomes displayable.
-    pub fn fetchDisplayableAnnouncement(
+    pub async fn fetchDisplayableAnnouncement(
         &self,
     ) -> Result<Option<RemoteAnnouncementDisplay>, String> {
         let pointerUrl = Url::parse(POINTER_URL).map_err(|error| error.to_string())?;
-        let pointer: AnnouncementPointer = serde_json::from_slice(&self.fetch(&pointerUrl)?)
+        let pointer: AnnouncementPointer = serde_json::from_slice(&self.fetch(&pointerUrl).await?)
             .map_err(|error| format!("Invalid announcement pointer: {error}"))?;
         if pointer.schemaVersion != 1 {
             return Err(format!(
@@ -108,7 +108,7 @@ impl RemoteAnnouncementService {
         let payloadUrl = pointerUrl
             .join(pointer.latestFile.trim())
             .map_err(|error| error.to_string())?;
-        let payload: AnnouncementPayload = serde_json::from_slice(&self.fetch(&payloadUrl)?)
+        let payload: AnnouncementPayload = serde_json::from_slice(&self.fetch(&payloadUrl).await?)
             .map_err(|error| format!("Invalid announcement payload: {error}"))?;
         let Some(display) = prepareAnnouncement(payload)? else {
             return Ok(None);
@@ -154,7 +154,7 @@ impl RemoteAnnouncementService {
     }
 
     /// Loads fresh JSON using the same host API on every runtime platform.
-    fn fetch(&self, url: &Url) -> Result<Vec<u8>, String> {
+    async fn fetch(&self, url: &Url) -> Result<Vec<u8>, String> {
         if !matches!(url.scheme(), "https" | "http") {
             return Err("Announcement URL must use HTTP or HTTPS".to_string());
         }
@@ -181,7 +181,7 @@ impl RemoteAnnouncementService {
                 ignoreSsl: false,
                 proxyHost: String::new(),
                 proxyPort: 0,
-            })
+            }).await
             .map_err(|error| format!("Announcement request failed: {error}"))?;
         if !(200..300).contains(&response.statusCode) {
             return Err(format!(

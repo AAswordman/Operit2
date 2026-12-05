@@ -158,15 +158,10 @@ fn registerPublicTools(handler: &mut AIToolHandler, context: &HostManager) {
         ToolRegistrationVisibility::PUBLIC);
     for name in [BuiltinToolName::ListWindows, BuiltinToolName::FocusWindow, BuiltinToolName::GetPageInfo, BuiltinToolName::Tap, BuiltinToolName::LongPress,
         BuiltinToolName::ClickElement, BuiltinToolName::SetInputText, BuiltinToolName::PressKey, BuiltinToolName::Swipe] {
-        handler.registerBuiltinTool(name, Box::new(
+        handler.registerBuiltinTool(name, RegisteredToolExecutor::Asynchronous(Box::new(
             crate::tools::defaultTool::standard::StandardUiTools::UiToolExecutor { host: context.uiAutomationHost.clone() }
-        ), ToolRegistrationVisibility::PUBLIC);
+        )),  ToolRegistrationVisibility::PUBLIC);
     }
-    handler.registerBuiltinTool(
-        BuiltinToolName::Sleep,
-        RegisteredToolExecutor::Shared(Arc::new(SleepToolExecutor)),
-        ToolRegistrationVisibility::PUBLIC,
-    );
     let coreNodeRuntimeSupport = handler.runtimeSupport();
     handler.registerBuiltinTool(
         BuiltinToolName::ListCoreNodes,
@@ -277,7 +272,7 @@ fn registerPublicTools(handler: &mut AIToolHandler, context: &HostManager) {
     }
     handler.registerBuiltinTool(
         BuiltinToolName::VisitWeb,
-        Box::new(ToolGetter::getWebVisitTool(context)),
+        RegisteredToolExecutor::Asynchronous(Box::new(ToolGetter::getWebVisitTool(context))),
         ToolRegistrationVisibility::PUBLIC,
     );
     registerSystemOperationTools(
@@ -577,10 +572,10 @@ fn registerSystemOperationTool(
 ) {
     handler.registerBuiltinTool(
         name,
-        Box::new(SystemOperationToolExecutor {
+        RegisteredToolExecutor::Asynchronous(Box::new(SystemOperationToolExecutor {
             tools: systemOperationTools.clone(),
             operation,
-        }),
+        })),
         ToolRegistrationVisibility::INTERNAL,
     );
 }
@@ -657,10 +652,10 @@ fn registerTerminalTool(
 ) {
     handler.registerBuiltinTool(
         name,
-        Box::new(TerminalToolExecutor {
+        RegisteredToolExecutor::Asynchronous(Box::new(TerminalToolExecutor {
             tools: terminalTools.clone(),
             operation,
-        }),
+        })), 
         ToolRegistrationVisibility::PUBLIC,
     );
 }
@@ -720,10 +715,10 @@ fn registerMusicTool(
 ) {
     handler.registerBuiltinTool(
         name,
-        Box::new(MusicToolExecutor {
+        RegisteredToolExecutor::Asynchronous(Box::new(MusicToolExecutor {
             tools: musicTools.clone(),
             operation,
-        }),
+        })),
         ToolRegistrationVisibility::PUBLIC,
     );
 }
@@ -855,16 +850,21 @@ fn registerBluetoothTool(
 ) {
     handler.registerBuiltinTool(
         name,
-        Box::new(BluetoothToolExecutor {
+        RegisteredToolExecutor::Asynchronous(Box::new(BluetoothToolExecutor {
             tools: bluetoothTools.clone(),
             operation,
-        }),
+        })),
         ToolRegistrationVisibility::PUBLIC,
     );
 }
 
 #[allow(non_snake_case)]
 fn registerInternalTools(handler: &mut AIToolHandler, context: &HostManager) {
+    handler.registerBuiltinTool(
+        BuiltinToolName::Sleep,
+        RegisteredToolExecutor::Shared(Arc::new(SleepToolExecutor)),
+        ToolRegistrationVisibility::INTERNAL,
+    );
     handler.registerBuiltinTool(BuiltinToolName::PackageProxy, crate::ToolExecutionManager::RegisteredToolExecutor::Alias,
         ToolRegistrationVisibility::INTERNAL);
     handler.registerBuiltinTool(
@@ -1219,9 +1219,9 @@ fn registerBrowserAutomationTools(
     ] {
         handler.registerBuiltinTool(
             name,
-            Box::new(BrowserAutomationToolExecutor {
+            RegisteredToolExecutor::Asynchronous(Box::new(BrowserAutomationToolExecutor {
                 tools: browserTools.clone(),
-            }),
+            })),
             ToolRegistrationVisibility::INTERNAL,
         );
     }

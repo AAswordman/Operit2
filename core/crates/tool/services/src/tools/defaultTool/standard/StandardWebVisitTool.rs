@@ -10,7 +10,7 @@ use operit_tools::tools::ToolResultDataClasses::{
 };
 use operit_tools::ConversationMarkupManager::ToolResult;
 use operit_tools::ToolExecutionManager::{
-    AITool, ToolAccessSpec, ToolBoundary, ToolEffect, ToolExecutor, ToolValidationResult,
+    AITool, ToolAccessSpec, ToolBoundary, ToolEffect, AsyncToolExecutor, ToolInvocationContext, ToolInvocationFuture, ToolValidationResult,
 };
 
 #[derive(Clone)]
@@ -107,7 +107,7 @@ impl StandardWebVisitTool {
     }
 
     #[allow(non_snake_case)]
-    fn visitWebPage(
+    async fn visitWebPage(
         &self,
         url: &str,
         headers: &HashMap<String, String>,
@@ -126,7 +126,7 @@ impl StandardWebVisitTool {
             userAgent: userAgent.to_string(),
             includeImageLinks,
         })
-        .map(webVisitResultToVisitData)
+        .await.map(webVisitResultToVisitData)
         .map_err(|error| error.message)
     }
 
@@ -191,7 +191,7 @@ impl StandardWebVisitTool {
     }
 }
 
-impl ToolExecutor for StandardWebVisitTool {
+impl AsyncToolExecutor for StandardWebVisitTool {
     fn validateParameters(&self, tool: &AITool) -> ToolValidationResult {
         let url = parameterValue(tool, "url");
         let visitKey = parameterValue(tool, "visit_key");
@@ -221,15 +221,15 @@ impl ToolExecutor for StandardWebVisitTool {
     }
 
     /// Executes an independent request through the owning resource services.
-    fn invokeAndStream(&self, tool: &AITool) -> Vec<ToolResult> {
-        vec![self.invoke(tool)]
+    fn invokeAndStreamAsync<'a>(&'a self, tool: &'a AITool, _: &'a ToolInvocationContext) -> ToolInvocationFuture<'a> {
+        Box::pin(async move { vec![self.invoke(tool).await] })
     }
 }
 
 impl StandardWebVisitTool {
     #[allow(non_snake_case)]
     /// Visits a URL or a cached result link and returns extracted page content.
-    pub fn invoke(&self, tool: &AITool) -> ToolResult {
+    pub async fn invoke(&self, tool: &AITool) -> ToolResult {
         let url = parameterValue(tool, "url");
         let visitKey = parameterValue(tool, "visit_key");
         let linkNumberStr = parameterValue(tool, "link_number");
@@ -268,7 +268,7 @@ impl StandardWebVisitTool {
         let userAgent =
             resolveUserAgent(userAgentPresetParam.as_deref(), userAgentParam.as_deref());
 
-        match self.visitWebPage(&targetUrl, &headers, &userAgent, includeImageLinks) {
+        match self.visitWebPage(&targetUrl, &headers, &userAgent, includeImageLinks).await {
             Ok(resultData) => {
                 let visitKey = uuid::Uuid::new_v4().to_string();
                 let mut stored = resultData.clone();

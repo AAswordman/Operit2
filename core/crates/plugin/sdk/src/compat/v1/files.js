@@ -1,13 +1,13 @@
 /**
  * Adapts the handwritten v1 Files contract to the canonical v2 Files implementation.
- * @param {typeof import('../../../../../../../plugins/types/files').Files} current
- * @returns {typeof import('../../../../../../../plugins/types-v1/files').Files}
+ * @param {typeof import('../../../../../../../plugins/types/v201/files').Files} current
+ * @returns {typeof import('../../../../../../../plugins/types/v100/files').Files}
  */
 /**
  * Converts a legacy environment/path pair to a host-owned VFS address.
  * The omitted environment is the documented v1 Android environment, not the host OS.
  * @param {string} path
- * @param {import('../../../../../../../plugins/types-v1/files').FileEnvironment} environment
+ * @param {import('../../../../../../../plugins/types/v100/files').FileEnvironment} environment
  */
 function __operitV1FileAddress(path, environment) {
     if (typeof path !== 'string' || path[0] !== '/' || path.indexOf('\\') !== -1) {
@@ -41,7 +41,7 @@ function __operitCreateV1Files(current) {
     /**
      * Converts a legacy environment/path pair to a host-owned VFS address.
      * @param {string} path
-     * @param {import('../../../../../../../plugins/types-v1/files').FileEnvironment} environment
+     * @param {import('../../../../../../../plugins/types/v100/files').FileEnvironment} environment
      */
     function address(path, environment) {
         return __operitV1FileAddress(path, environment);
@@ -65,7 +65,7 @@ function __operitCreateV1Files(current) {
      * @template {{path: string}} T
      * @param {T} value
      * @param {string} path
-     * @param {import('../../../../../../../plugins/types-v1/files').FileEnvironment} environment
+     * @param {import('../../../../../../../plugins/types/v100/files').FileEnvironment} environment
      */
     function result(value, path, environment) {
         return Object.assign({}, value, {
@@ -76,9 +76,9 @@ function __operitCreateV1Files(current) {
 
     /**
      * Converts the nested operation returned by apply/create/edit.
-     * @param {import('../../../../../../../plugins/types/results').FileApplyResultData} value
+     * @param {import('../../../../../../../plugins/types/v201/results').FileApplyResultData} value
      * @param {string} path
-     * @param {import('../../../../../../../plugins/types-v1/files').FileEnvironment} environment
+     * @param {import('../../../../../../../plugins/types/v100/files').FileEnvironment} environment
      */
     function applied(value, path, environment) {
         return Object.assign({}, value, { operation: result(value.operation, path, environment) });
@@ -86,11 +86,11 @@ function __operitCreateV1Files(current) {
 
     /**
      * Restores environment and per-match paths on a search result.
-     * @param {import('../../../../../../../plugins/types/results').GrepResultData} value
+     * @param {import('../../../../../../../plugins/types/v201/results').GrepResultData} value
      * @param {string} path
-     * @param {import('../../../../../../../plugins/types-v1/files').FileEnvironment} environment
+     * @param {import('../../../../../../../plugins/types/v100/files').FileEnvironment} environment
      * @param {string | undefined} filePattern
-     * @returns {import('../../../../../../../plugins/types-v1/results').GrepResultData}
+     * @returns {import('../../../../../../../plugins/types/v100/results').GrepResultData}
      */
     function searched(value, path, environment, filePattern) {
         var mapped = address(path, environment);
@@ -113,7 +113,7 @@ function __operitCreateV1Files(current) {
         });
     }
 
-    /** @type {typeof import('../../../../../../../plugins/types-v1/files').Files} */
+    /** @type {typeof import('../../../../../../../plugins/types/v100/files').Files} */
     var legacy = {
         /** Lists a legacy environment directory using the current VFS. */
         async list(path, environment = 'android') {
@@ -218,9 +218,9 @@ function __operitCreateV1Files(current) {
         },
         /**
          * Preserves both download overloads and the legacy headers position.
-         * @param {string | Parameters<typeof import('../../../../../../../plugins/types-v1/files').Files.download>[0]} urlOrOptions
+         * @param {string | Parameters<typeof import('../../../../../../../plugins/types/v100/files').Files.download>[0]} urlOrOptions
          * @param {string} [destination]
-         * @param {import('../../../../../../../plugins/types-v1/files').FileEnvironment} [environment]
+         * @param {import('../../../../../../../plugins/types/v100/files').FileEnvironment} [environment]
          * @param {Record<string, string>} [headers]
          */
         async download(urlOrOptions, destination, environment = 'android', headers) {

@@ -4,11 +4,11 @@
 
 ## ToolPkg API 版本与跨平台要求
 
-Operit2 的 ToolPkg API 支持版本为 `2.0.0`；对 `1.0.0` 和 `1.0.1` 的加载支持并不完整。Operit1 完整支持 ToolPkg API `1.0.0` 和 `1.0.1`，这两个版本主要面向 Android，是旧版 API 形式。
+Operit2 的 ToolPkg API 支持版本为 `2.0.0` 和 `2.0.1`；对 `1.0.0` 和 `1.0.1` 的加载支持并不完整。Operit1 完整支持 ToolPkg API `1.0.0` 和 `1.0.1`，这两个版本主要面向 Android，是旧版 API 形式。
 
-为 Operit2 新建 ToolPkg 时，在 manifest 中显式声明 `"api_version": "2.0.0"`，并使用 Operit 插件开发套件 随包携带的当前版本 `types/`。解析器接受旧版本号不等于完整实现旧接口；旧包需要逐项验证所用能力，不能仅凭导入成功宣称兼容。迁移旧包需要同步检查接口、路径和平台语义，不能只修改版本号。
+为 Operit2 新建 ToolPkg 时，在 manifest 中显式声明 `"api_version": "2.0.1"`，并使用 Operit 插件开发套件 随包携带的当前版本 `types/`。解析器接受旧版本号不等于完整实现旧接口；旧包需要逐项验证所用能力，不能仅凭导入成功宣称兼容。迁移旧包需要同步检查接口、路径和平台语义，不能只修改版本号。
 
-独立脚本包同样需要在 `METADATA` 根对象中声明 `"api_version": "2.0.0"`（JSON/HJSON 包写在元数据根对象中）。未声明的脚本包默认按 `1.0.0` 兼容解析和执行；显式支持 `1.0.0`、`1.0.1`、`2.0.0`。ToolPkg 子包继承所属 manifest 的版本。
+独立脚本包同样需要在 `METADATA` 根对象中声明 `"api_version": "2.0.1"`（JSON/HJSON 包写在元数据根对象中）。未声明的脚本包默认按 `1.0.0` 兼容解析和执行；显式支持 `1.0.0`、`1.0.1`、`2.0.0`、`2.0.1`。ToolPkg 子包继承所属 manifest 的版本。
 
 ToolPkg API `2.0.0` 面向多平台开发，基本所有公共接口都通过统一 host 能力提供跨平台兼容。常规功能直接使用当前版本接口即可，不必为每个平台重复实现。作者仍需注重跨平台兼容性：遇到平台特异接口时，明确其适用范围，考虑并验证其他平台的安装、界面与核心功能；不能把某个平台的专用能力当作所有平台都具备的接口。
 
@@ -89,7 +89,7 @@ operit_editor 的 `operit_editor` 工具实际调用 `Tools.SoftwareSettings.exe
 
 ## 3. 编写与构建
 
-- 完整复制 Skill 的 `types/`，不从旧仓库或云端下载另一版声明。项目通过 `../types` 引用声明；位于 `src/` 的三斜线引用是 `../../types/index.d.ts`。
+- 完整复制 Skill 的 `types/`，不从旧仓库或云端下载另一版声明。项目通过 `../types/v201` 引用声明；位于 `src/` 的三斜线引用是 `../../types/v201/index.d.ts`。
 - TypeScript 输出可读的 CommonJS JavaScript。Compose UI 保留 `ctx.UI.*` 界面声明和回调，由运行时完成 Compose 编译与缓存；交付文件供用户直接编辑，不生成 Compose 内部预编译产物。按实际 shell 执行项目已声明的构建命令，检查退出码、超时状态和真实输出文件。没有可用编译器时说明环境未准备完成。
 - 网络、文件与终端操作使用 `Tools.Network`、`Tools.Files`、`Tools.System.terminal` 及其 host API。不要用平台分支实现另一套插件运行链路。声明文件的存在不代表当前 host 实现了所有能力。
 - 单文件脚本包保留 `METADATA` 与导出函数；ToolPkg 在归档根目录放置 manifest，并按清单路径包含编译后的入口、子包、UI、资源与二次开发源码。

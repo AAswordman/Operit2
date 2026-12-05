@@ -254,6 +254,10 @@ class _PhoneLayoutState extends State<PhoneLayout>
   @override
   Widget build(BuildContext context) {
     final appearance = navigationDrawerAppearanceOf(context);
+    final drawerBorderRadius = const BorderRadiusDirectional.only(
+      topEnd: Radius.circular(16),
+      bottomEnd: Radius.circular(16),
+    ).resolve(Directionality.of(context));
     final layout = MainLayoutScope.maybeOf(context);
     final dock = SidebarDockScope.maybeOf(context);
     final animatedChild = _PhoneLayoutAnimatedChild(
@@ -449,6 +453,7 @@ class _PhoneLayoutState extends State<PhoneLayout>
                         // Isolate the complete sidebar surface as well as its controls.
                         child: DecoratedBox(
                           decoration: BoxDecoration(
+                            borderRadius: drawerBorderRadius,
                             boxShadow: <BoxShadow>[
                               if (drawerProgress > 0.001)
                                 BoxShadow(
@@ -464,10 +469,7 @@ class _PhoneLayoutState extends State<PhoneLayout>
                             snapshot: OperitTheme.of(
                               context,
                             ).themePreferenceSnapshot,
-                            borderRadius: const BorderRadiusDirectional.only(
-                              topEnd: Radius.circular(16),
-                              bottomEnd: Radius.circular(16),
-                            ).resolve(Directionality.of(context)),
+                            borderRadius: drawerBorderRadius,
                             // Fade controls without isolating the backdrop.
                             child: Opacity(
                               opacity: clampedDrawerContentAlpha,

@@ -18,7 +18,7 @@ export type RepositoryConfigurationBoundary = Assert<Equal<
 /** Keeps the Files write declaration identical to the executor payload, including its diff envelope. */
 export type FileWriteResultContract = Assert<Equal<
   Awaited<ReturnType<typeof Tools.Files.write>>,
-  import("../../../../types/tool-types").ToolResultMap["write_file"]
+  import("../../../../types/v201/tool-types").ToolResultMap["write_file"]
 >>;
 
 /** Preserves complete plugin domain records across its editor and public API models. */
@@ -54,12 +54,12 @@ export type FileRepositoryIdentifierContracts = [
 
 /** The list API exposes viewport geometry and optional natural row sizing; content invalidation belongs to the engine. */
 export type LazyItemOptionContract = Assert<Equal<
-  keyof import("../../../../types/compose-dsl").ComposeLazyItemOptions,
+  keyof import("../../../../types/v201/compose-dsl").ComposeLazyItemOptions,
   "key" | "itemCount" | "itemExtent" | "initialItemCount" | "variableExtent"
 >>;
 
 /** Natural row sizing remains optional so fixed-extent lists retain their existing contract. */
 export type LazyItemVariableExtentContract = Assert<Equal<
-  Pick<import("../../../../types/compose-dsl").ComposeLazyItemOptions, "variableExtent">,
+  Pick<import("../../../../types/v201/compose-dsl").ComposeLazyItemOptions, "variableExtent">,
   { variableExtent?: boolean }
 >>;

@@ -1,4 +1,4 @@
-import type { ComposeDslContext, ComposeNode } from "../../../../../types/compose-dsl";
+import type { ComposeDslContext, ComposeNode } from "../../../../../types/v201/compose-dsl";
 import { copy, id, newNode, STYLES, values, type NodeKind, type Run, type Snapshot, type ToolDefinition, type Workflow, type WorkflowNode } from "../model";
 import type { Request } from "../service";
 import { errorText } from "../engine";
