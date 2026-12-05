@@ -140,7 +140,9 @@ final class ShellContext extends ContextWrapper {
         Configuration configuration = new Configuration(displayContext.getResources().getConfiguration());
         Object window = Configuration.class.getField("windowConfiguration").get(configuration);
         window.getClass().getMethod("setBounds", Rect.class).invoke(window, bounds);
-        window.getClass().getMethod("setMaxBounds", Rect.class).invoke(window, bounds);
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            window.getClass().getMethod("setMaxBounds", Rect.class).invoke(window, bounds);
+        }
         ShellContext context = new ShellContext(displayContext.createConfigurationContext(configuration), ownerUid, ownerPackage);
         Application application = new Application();
         set(ContextWrapper.class, application, "mBase", context);

@@ -138,6 +138,7 @@ test('standalone rendering initializes platform libraries and uses public displa
   assert.ok(main.indexOf('"setArgV0", String.class') < main.indexOf('Looper.prepare();'));
   assert.match(context, /set\(bindClass, bind, "processName", PROCESS_NAME\)/);
   assert.match(context, /ZygoteInit.*getDeclaredMethod\("preloadSharedLibraries"\)/);
+  assert.match(context, /getMethod\("setBounds", Rect\.class\)\.invoke\(window, bounds\);\s*if \(Build\.VERSION\.SDK_INT >= Build\.VERSION_CODES\.S\) \{\s*window\.getClass\(\)\.getMethod\("setMaxBounds", Rect\.class\)/);
   assert.match(context, /getMaximumWindowMetrics\(\)/);
   assert.match(context, /getInsetsIgnoringVisibility\(WindowInsets\.Type\.systemBars\(\) \| WindowInsets\.Type\.displayCutout\(\)\)/);
   assert.doesNotMatch(context, /calculateInsets|ApplicationSharedMemory/);
