@@ -178,7 +178,7 @@ class _MarkdownTextState extends State<_MarkdownText>
   void _animateRevealTo(int targetLength, double previousValue) {
     final controller = _controller ??= AnimationController(
       vsync: this,
-      duration: _streamRenderInterval,
+      duration: markdownStreamRenderInterval,
     );
     final current = previousValue.clamp(0, targetLength).toDouble();
     _revealAnimation = Tween<double>(
