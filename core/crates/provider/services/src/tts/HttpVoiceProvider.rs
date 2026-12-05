@@ -235,6 +235,7 @@ fn percentEncode(value: &str) -> String {
     url::form_urlencoded::byte_serialize(value.as_bytes()).collect()
 }
 
+/// Selects the escaping required by the request body's media type.
 fn placeholderModeFromContentType(contentType: &str) -> PlaceholderMode {
     let normalized = contentType
         .split(';')
@@ -242,7 +243,9 @@ fn placeholderModeFromContentType(contentType: &str) -> PlaceholderMode {
         .unwrap_or("")
         .trim()
         .to_ascii_lowercase();
-    if normalized == "application/json" || normalized.ends_with("+json") {
+    if normalized == "application/x-www-form-urlencoded" {
+        PlaceholderMode::Url
+    } else if normalized == "application/json" || normalized.ends_with("+json") {
         PlaceholderMode::JsonBody
     } else if normalized == "application/xml"
         || normalized == "text/xml"

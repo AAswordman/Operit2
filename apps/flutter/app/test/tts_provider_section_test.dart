@@ -16,6 +16,47 @@ import 'package:operit2/ui/theme/OperitTheme.dart';
 
 /// Verifies global voice selection preserves the existing provider widget tree.
 void main() {
+  testWidgets('HTTP TTS reports missing JSON fields before saving', (tester) async {
+    final bridge = _TtsSettingsBridge();
+    await _pumpSection(tester, bridge);
+    await tester.tap(find.byTooltip('添加 TTS 供应商'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byType(DropdownButtonFormField<String>));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('HTTP TTS').last);
+    await tester.pumpAndSettle();
+
+    final endpoint = find.widgetWithText(TextFormField, 'Endpoint');
+    final headers = find.widgetWithText(TextFormField, 'Headers JSON');
+    final pipeline = find.widgetWithText(TextFormField, '响应管道 JSON');
+    final save = find.widgetWithText(FilledButton, '保存');
+    await tester.enterText(endpoint, 'http://localhost/tts');
+    await tester.enterText(headers, '[{"key":"X-Test","value":"1"}]');
+    await tester.enterText(pipeline, '[{"type":"pick","expression":"audio"}]');
+    await tester.tap(save);
+    await tester.pumpAndSettle();
+    expect(find.textContaining('Headers JSON.name'), findsOneWidget);
+    expect(bridge.calls.where((call) => call.methodName == 'createTtsConfig'), isEmpty);
+
+    await tester.pump(const Duration(seconds: 5));
+    await tester.pumpAndSettle();
+    await tester.enterText(headers, '[{"name":"X-Test","value":"1"}]');
+    await tester.tap(save);
+    await tester.pumpAndSettle();
+    expect(find.textContaining('响应管道 JSON[1].path'), findsOneWidget);
+    await tester.enterText(pipeline, r'[{"stepType":"parse_json","path":""},{"stepType":"pick","path":"$.audio_files[0].url"},{"stepType":"http_get","path":""}]');
+    await tester.tap(save);
+    await tester.pumpAndSettle();
+    final saved = bridge.configs.last;
+    expect(saved.providerType, 'HTTP_TTS');
+    expect(saved.apiKey, isEmpty);
+    expect(saved.model, isEmpty);
+    expect(saved.responsePipeline[1].path, r'$.audio_files[0].url');
+    expect(tester.takeException(), isNull);
+    await tester.pump(const Duration(seconds: 5));
+    await tester.pumpAndSettle();
+  });
+
   testWidgets(
     'global selection keeps the section and both providers expanded',
     (tester) async {
@@ -173,8 +214,10 @@ Future<void> _pumpSection(
 ) async {
   tester.view.devicePixelRatio = 1;
   tester.view.physicalSize = const Size(600, 1200);
+  tester.platformDispatcher.localesTestValue = const [Locale('zh')];
   addTearDown(tester.view.resetDevicePixelRatio);
   addTearDown(tester.view.resetPhysicalSize);
+  addTearDown(tester.platformDispatcher.clearLocalesTestValue);
   await tester.pumpWidget(
     OperitTheme(
       initialThemePreferenceSnapshot:
@@ -260,6 +303,19 @@ class _TtsSettingsBridge extends OperitRuntimeBridge {
       case 'getProviderCatalogEntries':
         result = <Object?>[
           const core.TtsProviderCatalogEntry(
+            providerTypeId: 'HTTP_TTS',
+            displayName: 'HTTP TTS',
+            defaultEndpoint: '',
+            defaultModel: '',
+            defaultResponseFormat: 'wav',
+            defaultHttpMethod: 'POST',
+            defaultContentType: 'application/x-www-form-urlencoded',
+            defaultRequestBody: 'text={text}',
+            defaultHeaders: [],
+            defaultResponsePipeline: [],
+            operations: [],
+          ).toJson(),
+          const core.TtsProviderCatalogEntry(
             providerTypeId: 'SYSTEM_TTS',
             displayName: '系统 TTS',
             defaultEndpoint: '',
@@ -281,6 +337,14 @@ class _TtsSettingsBridge extends OperitRuntimeBridge {
         final count = configs.length;
         configs.removeWhere((config) => config.id == id);
         result = configs.length != count;
+      case 'createTtsConfig':
+        final args = request.args as Map<String, Object?>;
+        final saved = <String, Object?>{
+          ...args['config'] as Map<String, Object?>,
+          'id': 'custom',
+        };
+        configs.add(core.CoreOperitModelTtsConfigTtsConfig.fromJson(saved));
+        result = saved;
       case 'setCurrentTtsConfigId':
         requestedConfigId = (request.args as Map)['id'] as String;
         selection = Completer<Uint8List>();

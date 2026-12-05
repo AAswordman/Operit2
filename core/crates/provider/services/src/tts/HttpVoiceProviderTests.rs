@@ -103,6 +103,23 @@ fn catalog_requests_preserve_text_and_provider_fields() {
     }
 }
 
+/// Preserves form structure and encodes placeholder values exactly once.
+#[test]
+fn form_requests_preserve_text_and_voice() {
+    let config = catalog_config("HTTP_TTS");
+    let text = "你好 A&B+100%=\n";
+    let body = replacePlaceholders(
+        "text={text}&voice={voice}",
+        &placeholders(&config, text),
+        placeholderModeFromContentType("application/x-www-form-urlencoded; charset=UTF-8"),
+    )
+    .unwrap();
+    let fields: BTreeMap<_, _> = url::form_urlencoded::parse(body.as_bytes()).collect();
+    assert_eq!(fields.len(), 2);
+    assert_eq!(fields["text"], text);
+    assert_eq!(fields["voice"], config.voice);
+}
+
 /// Renders DeepSeek's model-free request using each bundled voice and escaped text.
 #[test]
 fn deepseek_request_uses_voice_without_model_or_speed() {

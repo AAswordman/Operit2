@@ -5,6 +5,7 @@ import 'dart:convert';
 import 'package:flutter/material.dart';
 
 import '../../../../core/bridge/ProxyCoreRuntimeBridge.dart';
+import '../../../../core/link/CoreLinkProtocol.dart';
 import '../../../../core/proxy/generated/CoreProxyClients.g.dart';
 import '../../../../core/proxy/generated/CoreProxyModels.g.dart' as core_proxy;
 import '../../../../l10n/generated/app_localizations.dart';
@@ -128,14 +129,22 @@ class _TtsProviderSectionState extends State<TtsProviderSection> {
     }
   }
 
+  /// Persists a voice configuration and reports validation errors from Core.
   Future<void> _save(core_proxy.CoreOperitModelTtsConfigTtsConfig config) async {
     final manager = widget.clients.preferencesTtsConfigManager;
-    if (config.id.isEmpty) {
-      await manager.createTtsConfig(config: config);
-    } else {
-      await manager.updateTtsConfig(config: config);
+    try {
+      if (config.id.isEmpty) {
+        await manager.createTtsConfig(config: config);
+      } else {
+        await manager.updateTtsConfig(config: config);
+      }
+      if (mounted) _reload();
+    } on CoreLinkError catch (error) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text(error.message)),
+      );
     }
-    _reload();
   }
 
   /// Deletes an independent voice configuration while protecting the current one.

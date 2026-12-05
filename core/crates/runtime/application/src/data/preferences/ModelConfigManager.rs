@@ -2196,6 +2196,8 @@ impl ModelConfigManager {
                     .is_some_and(|binding| binding.nodeId != identity.nodeId);
             // Installing matching weights here must preserve an explicitly selected remote owner.
             if !uses_remote_inference {
+                model.listed.get_or_insert_with(Default::default).name =
+                    Some(installed.manifest.displayName);
                 model.localRuntime.inferenceBindingKey =
                     crate::services::LocalLlmService::ensureLocalLlmBinding(storage.clone(), &id)
                         .map_err(ModelConfigError::ModelListFetch)?;
@@ -2667,6 +2669,7 @@ mod tests {
             let registry_store = LocalModelRegistryStore::forRuntimeStorage(storage.clone());
             let manifest = LocalModelCatalog::qwen3LlamaCpp();
             let model_id = manifest.registryKey();
+            let model_name = manifest.displayName.clone();
             let mut registry = LocalModelRegistrySnapshot::empty();
             registry.installedModels.push(InstalledLocalModel {
                 manifest,
@@ -2678,6 +2681,7 @@ mod tests {
             let manager = ModelConfigManager::withStorage(operit_store::RuntimeStorageHost::defaultRuntimeStorageHost());
             let provider_id = local_provider(&manager);
             let mut model = manager.getModelProfile(&provider_id, &model_id).unwrap();
+            assert_eq!(model.listed.as_ref().unwrap().name.as_ref(), Some(&model_name));
             assert!(!model.localRuntime.inferenceBindingKey.is_empty());
             model.localRuntime.llamaThreadCount = 7;
             model.localRuntime.llamaContextSize = 4096;
