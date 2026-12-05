@@ -20,7 +20,7 @@ plugins {
     id("dev.flutter.flutter-gradle-plugin")
 }
 
-// Resolve patched Android embeddings and the arm64 release engine from our Maven repository.
+// Resolve patched Android embeddings and arm64 engines from our Maven repository.
 repositories {
     maven { url = uri("https://aaswordman.github.io/flutter-ohos-engine-maven") }
 }
@@ -28,8 +28,8 @@ configurations.configureEach {
     resolutionStrategy.eachDependency {
         if (requested.group == "io.flutter" &&
             (requested.name.startsWith("flutter_embedding_") ||
-                (name.contains("release", ignoreCase = true) && requested.name == "arm64_v8a_release"))) {
-            useVersion("1.0.0-42d3d75a-operit.13")
+                requested.name.startsWith("arm64_v8a_"))) {
+            useVersion("1.0.0-42d3d75a-operit.15-a0cb92615")
         }
     }
 }
