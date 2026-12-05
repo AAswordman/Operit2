@@ -25,7 +25,8 @@ function engineModuleHelpers() {
 
 /** Loads package JS through the SDK source compiler with real engine metadata tagging. */
 export function packageRuntime(modules, globals = {}, registrationOnly = false) {
-  const context = vm.createContext({ console: runtimeConsole, TextEncoder, TextDecoder, setTimeout, clearTimeout, ...globals });
+  /** The production execution prelude injects getLang into every plugin realm. */
+  const context = vm.createContext({ console: runtimeConsole, TextEncoder, TextDecoder, setTimeout, clearTimeout, getLang: () => 'zh-CN', ...globals });
   vm.runInContext(engineModuleHelpers(), context);
   // Built screen functions close over their defining realm, just like the real
   // engine. Supply the production runtime in that realm, not a second VM.

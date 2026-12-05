@@ -9,6 +9,7 @@ import { MAX_AVATAR_BYTES, readAvatarImport } from "./image-source";
 import { renderEntityPreview } from "./ui-entity-preview";
 import { characterModelBindingMode, characterModelBindingStatus, sameCharacterModelBinding } from "./model-binding";
 import { groupPortrait, renderGroupAvatar } from "./group-avatar";
+import { text, format } from "./lang.js";
 
 interface ExpandedField { key: string; label: string; value: string; apply: (value: string) => void }
 interface NativePicker { title: string; key: string; value: string | null; choices: readonly { id: string; label: string; subtitle?: string }[]; apply: (id: string | null) => void; query: string }
@@ -246,11 +247,11 @@ function renderNativeEntity(ctx: ComposeDslContext, input: NativeEntityInput, li
   // not a host-owned character widget: header 24/22/16/12, actions 24/0/24/20,
   // body 18/10/18/10, field bottom gap 12, radius 28, 760 x 820 bounds.
   const colors = ctx.MaterialTheme.colorScheme, enabled = !state.busy && !state.finished;
-  const text = (value: string): ComposeNode => ctx.UI.Text({ text: value, fillMaxWidth: true, style: "bodyMedium" });
+  const paragraph = (value: string): ComposeNode => ctx.UI.Text({ text: value, fillMaxWidth: true, style: "bodyMedium" });
   const caption = (value: string): ComposeNode => ctx.UI.Text({ text: value, fillMaxWidth: true, style: "bodySmall", color: colors.onSurfaceVariant });
   const section = (title: string, value: string): ComposeNode => ctx.UI.Column({ key: "preview-" + title, fillMaxWidth: true, paddingBottom: 12, spacing: 6 }, [
     ctx.UI.Text({ text: title, style: "labelLarge", color: colors.onSurfaceVariant }),
-    ctx.UI.SelectionContainer({}, text(value)),
+    ctx.UI.SelectionContainer({}, paragraph(value)),
   ]);
   /** A single native field with the same fullscreen suffix and line limits as main. */
   const field = (key: string, label: string, value: string, apply: (value: string) => void, maxLines = 1): ComposeNode =>
@@ -264,9 +265,9 @@ function renderNativeEntity(ctx: ComposeDslContext, input: NativeEntityInput, li
   const configure = (key: string, label: string, value: string, apply: () => void): ComposeNode => ctx.UI.Box({ fillMaxWidth: true, paddingBottom: 12 },
     ctx.UI.Surface({ key, fillMaxWidth: true, color: "transparent", onClick: enabled ? apply : undefined },
       ctx.UI.InputDecorator({ label, enabled }, ctx.UI.Row({ fillMaxWidth: true, verticalAlignment: "center", spacing: 12 }, [ctx.UI.Text({ text: value, weight: 1, maxLines: 1, overflow: "ellipsis", style: "bodyMedium" }), ctx.UI.Icon({ name: "Tune", size: 24 })]))));
-  const select = (key: string, label: string, value: string | null, choices: readonly { id: string; label: string; subtitle?: string }[], apply: (value: string | null) => void, empty = "不绑定"): ComposeNode =>
-    configure(key, label, choices.find(option => option.id === value)?.label ?? (value === null ? empty : "已绑定配置不存在：" + value), () => {
-      assertOwner(); update({ picker: { title: "选择" + label, key, value, choices, apply, query: "" } });
+  const select = (key: string, label: string, value: string | null, choices: readonly { id: string; label: string; subtitle?: string }[], apply: (value: string | null) => void, empty = text("unbound")): ComposeNode =>
+    configure(key, label, choices.find(option => option.id === value)?.label ?? (value === null ? empty : (format("boundConfigurationNotFound", value))), () => {
+      assertOwner(); update({ picker: { title: (format("select", label)), key, value, choices, apply, query: "" } });
     });
   const binding = (key: string, title: string, subtitleOff: string, subtitleOn: string, checked: boolean, apply: (checked: boolean) => void, children: ComposeNode[], switchEnabled = true): ComposeNode =>
     ctx.UI.Box({ key, fillMaxWidth: true, paddingBottom: 7 }, ctx.UI.Box({ fillMaxWidth: true, modifier: ctx.Modifier.border(1, colors.outlineVariant.copy({ alpha: 0.24 }), { cornerRadius: 12 }), paddingHorizontal: 10, paddingVertical: 6 },
@@ -305,11 +306,11 @@ function renderNativeEntity(ctx: ComposeDslContext, input: NativeEntityInput, li
     ]);
   }
   let panel: ComposeNode;
-  const cancel = standardButton("entity-cancel", "取消", close);
+  const cancel = standardButton("entity-cancel", text("cancel"), close);
   if (state.expanded !== null) {
     const expanded = state.expanded;
     panel = shell(expanded.label, ctx.UI.TextField({ key: "entity-expanded-input", label: expanded.label, value: expanded.value, fillMaxSize: true, minLines: 16, maxLines: 40, enabled, onValueChange: value => { assertOwner(); if (live.current.expanded !== null) update({ expanded: { ...live.current.expanded, value } }); } }), [cancel,
-      standardButton("entity-primary", "保存", () => { assertOwner(); const draft = live.current.expanded; if (draft !== null) { draft.apply(draft.value); update({ expanded: null, fullscreen: false }); } }, true),
+      standardButton("entity-primary", text("save"), () => { assertOwner(); const draft = live.current.expanded; if (draft !== null) { draft.apply(draft.value); update({ expanded: null, fullscreen: false }); } }, true),
     ], 760, 620);
   } else if (state.picker !== null) {
     const picker = state.picker;
@@ -317,20 +318,20 @@ function renderNativeEntity(ctx: ComposeDslContext, input: NativeEntityInput, li
     const choose = (id: string | null): void => { assertOwner(); picker.apply(id); update({ picker: null }); };
     const choices = picker.choices.filter(option => (option.label + " " + (option.subtitle ?? "")).toLowerCase().includes(picker.query.trim().toLowerCase()));
     panel = shell(picker.title, ctx.UI.Column({ fillMaxSize: true }, [
-      field("picker-query", "搜索", picker.query, query => { assertOwner(); if (live.current.picker !== null) update({ picker: { ...live.current.picker, query } }); }),
-      ...(themePending ? [state.themeError === "" ? caption("正在读取主题配置…") : ctx.UI.Column({ fillMaxWidth: true }, [ctx.UI.Text({ text: state.themeError, color: colors.error }), standardButton("entity-picker-retry", "重新加载主题", loadThemes)])] : []),
+      field("picker-query", text("search"), picker.query, query => { assertOwner(); if (live.current.picker !== null) update({ picker: { ...live.current.picker, query } }); }),
+      ...(themePending ? [state.themeError === "" ? caption(text("loadingThemeConfigurations")) : ctx.UI.Column({ fillMaxWidth: true }, [ctx.UI.Text({ text: state.themeError, color: colors.error }), standardButton("entity-picker-retry", text("reloadThemes"), loadThemes)])] : []),
       ctx.UI.LazyColumn({ key: "entity-picker-list", weight: 1, fillMaxWidth: true }, [
-        ctx.UI.Row({ key: "entity-picker-clear", fillMaxWidth: true, paddingHorizontal: 8, paddingVertical: 9, verticalAlignment: "center", spacing: 10, onClick: () => choose(null) }, [ctx.UI.Icon({ name: picker.value === null ? "CheckCircle" : "CircleOutlined", size: 20, tint: picker.value === null ? colors.primary : colors.onSurfaceVariant }), text("跟随全局 / 不绑定")]),
-        ...choices.map(option => ctx.UI.Row({ key: "entity-picker-" + option.id, fillMaxWidth: true, paddingHorizontal: 8, paddingVertical: 9, verticalAlignment: "center", spacing: 10, onClick: () => choose(option.id) }, [ctx.UI.Icon({ name: picker.value === option.id ? "CheckCircle" : "CircleOutlined", size: 20, tint: picker.value === option.id ? colors.primary : colors.onSurfaceVariant }), ctx.UI.Column({ weight: 1 }, [text(option.label), ...(option.subtitle === undefined ? [] : [caption(option.subtitle)])])])),
+        ctx.UI.Row({ key: "entity-picker-clear", fillMaxWidth: true, paddingHorizontal: 8, paddingVertical: 9, verticalAlignment: "center", spacing: 10, onClick: () => choose(null) }, [ctx.UI.Icon({ name: picker.value === null ? "CheckCircle" : "CircleOutlined", size: 20, tint: picker.value === null ? colors.primary : colors.onSurfaceVariant }), paragraph(text("followGlobalUnbound"))]),
+        ...choices.map(option => ctx.UI.Row({ key: "entity-picker-" + option.id, fillMaxWidth: true, paddingHorizontal: 8, paddingVertical: 9, verticalAlignment: "center", spacing: 10, onClick: () => choose(option.id) }, [ctx.UI.Icon({ name: picker.value === option.id ? "CheckCircle" : "CircleOutlined", size: 20, tint: picker.value === option.id ? colors.primary : colors.onSurfaceVariant }), ctx.UI.Column({ weight: 1 }, [paragraph(option.label), ...(option.subtitle === undefined ? [] : [caption(option.subtitle)])])])),
       ]),
     ]), [cancel], 580, 560);
   } else if (state.toolDraft !== null && state.snapshot !== null) {
     const draft = state.toolDraft, catalog = state.snapshot.toolCatalog;
-    const names = ["内置工具", "插件", "技能", "MCP"], keys = ["allowedBuiltinTools", "allowedPackages", "allowedSkills", "allowedMcpServers"] as const;
+    const names = [text("builtInTools"), text("plugins"), text("skills"), text("mcp")], keys = ["allowedBuiltinTools", "allowedPackages", "allowedSkills", "allowedMcpServers"] as const;
     const key = keys[state.toolTab], available = [catalog.builtinTools, catalog.packages, catalog.skills, catalog.mcpServers][state.toolTab];
     // Keep stored sources removable after a tool is renamed, uninstalled or disconnected.
     const options = [...available, ...[...new Set(draft[key])].filter(name => !available.some(option => option.name === name))
-      .map(name => ({ name, displayName: name + "（来源已不可用）", description: "" }))];
+      .map(name => ({ name, displayName: format("sourceUnavailable", name), description: "" }))];
     const visible = options.filter(option => (option.name + " " + option.displayName + " " + option.description).toLowerCase().includes(state.toolQuery.toLowerCase()));
     const allSelected = visible.length > 0 && visible.every(option => draft[key].includes(option.name));
     /** Toggles the current search results without changing selections in other tabs. */
@@ -343,13 +344,13 @@ function renderNativeEntity(ctx: ComposeDslContext, input: NativeEntityInput, li
     const children = visible.map(option => check("entity-tool-" + key + "-" + option.name, option.displayName, draft[key].includes(option.name), checked => {
       assertOwner(); const policy = live.current.toolDraft; if (policy !== null) update({ toolDraft: { ...policy, [key]: checked ? [...policy[key], option.name] : policy[key].filter(name => name !== option.name) } });
     }));
-    panel = shell("配置允许使用的工具", ctx.UI.Column({ fillMaxSize: true }, [tabs("entity-tool-tabs", names, state.toolTab, toolTab => update({ toolTab })),
+    panel = shell(text("configureAllowedTools"), ctx.UI.Column({ fillMaxSize: true }, [tabs("entity-tool-tabs", names, state.toolTab, toolTab => update({ toolTab })),
       ctx.UI.Row({ fillMaxWidth: true, paddingHorizontal: 18, paddingTop: 10, spacing: 8, verticalAlignment: "center" }, [
-        ctx.UI.Box({ weight: 1 }, field("tool-query", "搜索", state.toolQuery, toolQuery => update({ toolQuery }))),
-        ctx.UI.TextButton({ key: "entity-tool-select-all", text: allSelected ? "取消全选" : "全选", enabled: enabled && visible.length > 0, onClick: toggleAll }),
+        ctx.UI.Box({ weight: 1 }, field("tool-query", text("search"), state.toolQuery, toolQuery => update({ toolQuery }))),
+        ctx.UI.TextButton({ key: "entity-tool-select-all", text: allSelected ? (text("deselectAll")) : (text("selectAll")), enabled: enabled && visible.length > 0, onClick: toggleAll }),
       ]),
       ctx.UI.Box({ weight: 1, fillMaxWidth: true }, body("entity-tool-list", children)),
-    ]), [cancel, standardButton("entity-primary", "确定", () => { assertOwner(); if (live.current.toolDraft !== null) changeCard({ toolAccessConfig: copy(live.current.toolDraft) }); update({ toolDraft: null }); }, true)], 760, 620, true);
+    ]), [cancel, standardButton("entity-primary", text("ok"), () => { assertOwner(); if (live.current.toolDraft !== null) changeCard({ toolAccessConfig: copy(live.current.toolDraft) }); update({ toolDraft: null }); }, true)], 760, 620, true);
   } else if (state.exporting) {
     /** Serializes saved entity data and suggests a portable export file name. */
     const exportFile = async (format: "operit" | "tavern"): Promise<void> => { await act(async () => {
@@ -365,75 +366,74 @@ function renderNativeEntity(ctx: ComposeDslContext, input: NativeEntityInput, li
       if (result.cancelled) return;
       update({ exporting: false, exportContent: "", exportName: "" });
     }); };
-    panel = shell("导出", state.exportContent === "" ? ctx.UI.Column({ fillMaxWidth: true, spacing: 8 }, [standardButton("entity-export-json", "导出 JSON", () => exportFile("operit")), ...(input.entity === "card" ? [standardButton("entity-export-tavern", "导出酒馆 JSON", () => exportFile("tavern"))] : [])]) : body("entity-export-body", [caption("点击保存文件选择保存位置。"), section("JSON", state.exportContent)]), [cancel, ...(state.exportContent === "" ? [] : [standardButton("entity-export-save", "保存文件", writeExport, true)])], state.exportContent === "" ? 420 : 760, state.exportContent === "" ? 240 : 620);
+    panel = shell(text("export"), state.exportContent === "" ? ctx.UI.Column({ fillMaxWidth: true, spacing: 8 }, [standardButton("entity-export-json", text("exportJson"), () => exportFile("operit")), ...(input.entity === "card" ? [standardButton("entity-export-tavern", text("exportTavernJson"), () => exportFile("tavern"))] : [])]) : body("entity-export-body", [caption(text("clickSaveFileToChooseWhereToStoreIt")), section("JSON", state.exportContent)]), [cancel, ...(state.exportContent === "" ? [] : [standardButton("entity-export-save", text("saveFile"), writeExport, true)])], state.exportContent === "" ? 420 : 760, state.exportContent === "" ? 240 : 620);
   } else if (state.tagDraft !== null) {
     const draft = state.tagDraft;
-    const children = state.tagDeleting ? [text(`确定删除标签“${draft.name}”？`)] : ([ ["name", "标签名称", 1], ["description", "描述", 1], ["promptContent", "提示词内容", 6] ] as const).map(([key, label, lines]) => field("tag-" + key, label, draft[key], value => { assertOwner(); if (live.current.tagDraft !== null) update({ tagDraft: { ...live.current.tagDraft, [key]: value } }); }, lines));
-    panel = shell(state.tagDeleting ? "删除标签" : draft.id === "" ? "创建标签" : "编辑标签", body("entity-tag-body", children, { paddingStart: 0, paddingTop: 0, paddingEnd: 0, paddingBottom: 0 }), [
-      ...(draft.id === "" || state.tagDeleting ? [] : [standardButton("entity-tag-delete", "删除", () => { assertOwner(); update({ tagDeleting: true }); })]), cancel, standardButton("entity-primary", state.tagDeleting ? "删除" : "保存", stageTag, true),
+    const children = state.tagDeleting ? [paragraph(format("deleteTag", draft.name))] : ([ ["name", text("tagName"), 1], ["description", text("description"), 1], ["promptContent", text("promptContent"), 6] ] as const).map(([key, label, lines]) => field("tag-" + key, label, draft[key], value => { assertOwner(); if (live.current.tagDraft !== null) update({ tagDraft: { ...live.current.tagDraft, [key]: value } }); }, lines));
+    panel = shell(state.tagDeleting ? (text("deleteTag2")) : draft.id === "" ? (text("createTag")) : (text("editTag")), body("entity-tag-body", children, { paddingStart: 0, paddingTop: 0, paddingEnd: 0, paddingBottom: 0 }), [
+      ...(draft.id === "" || state.tagDeleting ? [] : [standardButton("entity-tag-delete", text("delete"), () => { assertOwner(); update({ tagDeleting: true }); })]), cancel, standardButton("entity-primary", state.tagDeleting ? (text("delete")) : (text("save")), stageTag, true),
     ], 620, state.tagDeleting ? 240 : 520);
   } else if (state.tagManaging) {
-    panel = shell("管理标签", body("entity-tag-manager", state.tags.map(tag => ctx.UI.Row({ key: "entity-tag-row-" + tag.id, fillMaxWidth: true, verticalAlignment: "center" }, [
+    panel = shell(text("manageTags"), body("entity-tag-manager", state.tags.map(tag => ctx.UI.Row({ key: "entity-tag-row-" + tag.id, fillMaxWidth: true, verticalAlignment: "center" }, [
       ctx.UI.Box({ weight: 1 }, check("entity-tag-" + tag.id, tag.name, state.card?.attachedTagIds.includes(tag.id) ?? false, checked => changeCard({ attachedTagIds: checked ? [...card().attachedTagIds, tag.id] : card().attachedTagIds.filter(id => id !== tag.id) }))),
-      standardButton("entity-tag-edit-" + tag.id, "编辑", () => { assertOwner(); update({ tagDraft: copy(tag) }); }),
-      standardButton("entity-tag-remove-" + tag.id, "删除", () => { assertOwner(); update({ tagDraft: copy(tag), tagDeleting: true }); }),
-    ])), { paddingStart: 0, paddingTop: 0, paddingEnd: 0, paddingBottom: 0 }), [standardButton("entity-tag-create", "创建标签", () => { assertOwner(); update({ tagDraft: { id: "", name: "", description: "", promptContent: "", tagType: "CUSTOM" } }); }), standardButton("entity-cancel", "完成", close)], 620, 560);
+      standardButton("entity-tag-edit-" + tag.id, text("edit"), () => { assertOwner(); update({ tagDraft: copy(tag) }); }),
+      standardButton("entity-tag-remove-" + tag.id, text("delete"), () => { assertOwner(); update({ tagDraft: copy(tag), tagDeleting: true }); }),
+    ])), { paddingStart: 0, paddingTop: 0, paddingEnd: 0, paddingBottom: 0 }), [standardButton("entity-tag-create", text("createTag"), () => { assertOwner(); update({ tagDraft: { id: "", name: "", description: "", promptContent: "", tagType: "CUSTOM" } }); }), standardButton("entity-cancel", text("done"), close)], 620, 560);
   } else if (state.deleting) {
     const name = state.card?.name ?? state.group?.name;
-    const zh = getLang().toLowerCase().startsWith("zh");
-    panel = shell(zh ? "确认删除" : "Confirm deletion", text(zh ? `确定删除“${name}”？绑定它的聊天将解除绑定。此操作不可撤销。` : `Delete “${name}”? Chats bound to it will be unbound. This cannot be undone.`), [standardButton("entity-cancel", zh ? "取消" : "Cancel", close), standardButton("entity-primary", zh ? "删除" : "Delete", remove, true)], 560, 240);
+    panel = shell(text("confirmDeletion"), paragraph(format("deleteChatsBoundToItWillBeUnboundThisCannotBeUndone", name ?? "")), [standardButton("entity-cancel", text("cancel"), close), standardButton("entity-primary", text("delete"), remove, true)], 560, 240);
   } else {
     const pages: ComposeNode[][] = [[], [], []];
     if (state.loading) pages[0].push(ctx.UI.Box({ fillMaxSize: true, contentAlignment: "center" }, ctx.UI.LoadingIndicator({ size: 32 })));
-    else if (state.snapshot === null) pages[0].push(standardButton("entity-retry", "重新加载", load));
+    else if (state.snapshot === null) pages[0].push(standardButton("entity-retry", text("reload"), load));
     else if (state.card !== null) {
       const draft = state.card, snapshot = state.snapshot;
       if (!state.editing) {
         pages[0].push(...renderEntityPreview(ctx, { card: draft, group: null, snapshot, tags: state.tags, avatar: state.avatar, themes: state.themes,
           themeError: state.themeError, configurationExpanded: state.previewConfigurationExpanded, onToggleConfiguration: togglePreviewConfiguration }));
       } else {
-        pages[0].push(field("name", "角色名称", draft.name, name => changeCard({ name })), field("description", "描述", draft.description, description => changeCard({ description })),
-          ctx.UI.Box({ fillMaxWidth: true, paddingBottom: 12 }, ctx.UI.InputDecorator({ label: "角色头像", enabled }, ctx.UI.Row({ fillMaxWidth: true, verticalAlignment: "center" }, [
-            ctx.UI.Image({ key: "entity-edit-avatar", ...(draft.avatarUri === null ? { path: state.avatar ?? undefined } : { uri: draft.avatarUri }), width: 44, height: 44, contentScale: "crop", contentDescription: "角色头像", modifier: ctx.Modifier.clip({ type: "circle" }) }), ctx.UI.Spacer({ width: 12 }), ctx.UI.Text({ text: draft.avatarUri ?? "未设置", style: "bodyMedium", weight: 1, maxLines: 1, overflow: "ellipsis" }), ctx.UI.Spacer({ width: 8 }), standardButton("entity-choose-avatar", "选择", chooseAvatar),
-            ...(draft.avatarUri === null ? [] : [standardButton("entity-clear-avatar", "清除", async () => { await act(async () => { assertOwner(); update({ card: { ...card(), avatarUri: null } }); if (live.current.avatar === null) void loadDefaultAvatar(); }); })]),
+        pages[0].push(field("name", text("characterName"), draft.name, name => changeCard({ name })), field("description", text("description"), draft.description, description => changeCard({ description })),
+          ctx.UI.Box({ fillMaxWidth: true, paddingBottom: 12 }, ctx.UI.InputDecorator({ label: text("characterAvatar"), enabled }, ctx.UI.Row({ fillMaxWidth: true, verticalAlignment: "center" }, [
+            ctx.UI.Image({ key: "entity-edit-avatar", ...(draft.avatarUri === null ? { path: state.avatar ?? undefined } : { uri: draft.avatarUri }), width: 44, height: 44, contentScale: "crop", contentDescription: text("characterAvatar"), modifier: ctx.Modifier.clip({ type: "circle" }) }), ctx.UI.Spacer({ width: 12 }), ctx.UI.Text({ text: draft.avatarUri ?? (text("notSet")), style: "bodyMedium", weight: 1, maxLines: 1, overflow: "ellipsis" }), ctx.UI.Spacer({ width: 8 }), standardButton("entity-choose-avatar", text("choose"), chooseAvatar),
+            ...(draft.avatarUri === null ? [] : [standardButton("entity-clear-avatar", text("clear"), async () => { await act(async () => { assertOwner(); update({ card: { ...card(), avatarUri: null } }); if (live.current.avatar === null) void loadDefaultAvatar(); }); })]),
           ]))),
-          field("characterSetting", "角色设定", draft.characterSetting, characterSetting => changeCard({ characterSetting }), 6), field("openingStatement", "开场白", draft.openingStatement, openingStatement => changeCard({ openingStatement }), 3),
-          ctx.UI.Column({ fillMaxWidth: true, paddingBottom: 12 }, [ctx.UI.Row({ fillMaxWidth: true, verticalAlignment: "center" }, [ctx.UI.Text({ text: "标签", weight: 1, fontWeight: "700" }), ctx.UI.TextButton({ key: "entity-tags-manage", enabled, onClick: () => { assertOwner(); update({ tagManaging: true }); } }, ctx.UI.Row({ spacing: 8, verticalAlignment: "center" }, [ctx.UI.Icon({ name: "Tune", size: 18 }), ctx.UI.Text({ text: "管理标签" })]))]), ctx.UI.Spacer({ height: 6 }),
-            state.tags.length === 0 ? caption("暂无提示词标签") : ctx.UI.FlowRow({ spacing: 8, runSpacing: 8 }, state.tags.map(tag => ctx.UI.FilterChip({ key: "entity-tag-" + tag.id, selected: draft.attachedTagIds.includes(tag.id), enabled, label: ctx.UI.Text({ text: tag.name, maxLines: 1, overflow: "ellipsis", modifier: ctx.Modifier.widthIn({ maxWidth: 160 }) }), onClick: () => { assertOwner(); changeCard({ attachedTagIds: card().attachedTagIds.includes(tag.id) ? card().attachedTagIds.filter(id => id !== tag.id) : [...card().attachedTagIds, tag.id] }); } }))),
+          field("characterSetting", text("characterSetting"), draft.characterSetting, characterSetting => changeCard({ characterSetting }), 6), field("openingStatement", text("openingStatement"), draft.openingStatement, openingStatement => changeCard({ openingStatement }), 3),
+          ctx.UI.Column({ fillMaxWidth: true, paddingBottom: 12 }, [ctx.UI.Row({ fillMaxWidth: true, verticalAlignment: "center" }, [ctx.UI.Text({ text: text("tags"), weight: 1, fontWeight: "700" }), ctx.UI.TextButton({ key: "entity-tags-manage", enabled, onClick: () => { assertOwner(); update({ tagManaging: true }); } }, ctx.UI.Row({ spacing: 8, verticalAlignment: "center" }, [ctx.UI.Icon({ name: "Tune", size: 18 }), ctx.UI.Text({ text: text("manageTags") })]))]), ctx.UI.Spacer({ height: 6 }),
+            state.tags.length === 0 ? caption(text("noPromptTagsYet")) : ctx.UI.FlowRow({ spacing: 8, runSpacing: 8 }, state.tags.map(tag => ctx.UI.FilterChip({ key: "entity-tag-" + tag.id, selected: draft.attachedTagIds.includes(tag.id), enabled, label: ctx.UI.Text({ text: tag.name, maxLines: 1, overflow: "ellipsis", modifier: ctx.Modifier.widthIn({ maxWidth: 160 }) }), onClick: () => { assertOwner(); changeCard({ attachedTagIds: card().attachedTagIds.includes(tag.id) ? card().attachedTagIds.filter(id => id !== tag.id) : [...card().attachedTagIds, tag.id] }); } }))),
           ]),
         );
-        for (const [key, label, lines] of [["otherContentChat", "聊天附加内容", 4], ["otherContentVoice", "语音附加内容", 4], ["advancedCustomPrompt", "高级自定义 Prompt", 4], ["marks", "备注", 3]] as const) pages[1].push(field(key, label, draft[key], value => changeCard({ [key]: value }), lines));
+        for (const [key, label, lines] of [["otherContentChat", text("additionalChatContent"), 4], ["otherContentVoice", text("additionalVoiceContent"), 4], ["advancedCustomPrompt", text("customAdvancedPrompt"), 4], ["marks", text("notes"), 3]] as const) pages[1].push(field(key, label, draft[key], value => changeCard({ [key]: value }), lines));
         const modelStatus = characterModelBindingStatus(draft, snapshot.models);
         const tts = snapshot.ttsConfigs.find(config => config.id === draft.ttsConfigId);
         const policy = draft.toolAccessConfig, count = policy.allowedBuiltinTools.length + policy.allowedPackages.length + policy.allowedSkills.length + policy.allowedMcpServers.length;
         pages[2].push(
           ...(modelStatus.needsRebind ? [
             ctx.UI.Text({ key: "entity-model-binding-error", text: modelStatus.label, color: colors.error, style: "bodyMedium" }),
-            standardButton("entity-model-follow-global", "跟随全局模型", () => changeCard({ chatModelBindingMode: "FOLLOW_GLOBAL", chatProviderId: null, chatModelId: null })),
+            standardButton("entity-model-follow-global", text("followGlobalModel"), () => changeCard({ chatModelBindingMode: "FOLLOW_GLOBAL", chatProviderId: null, chatModelId: null })),
           ] : []),
-          binding("entity-model", "聊天模型", modelStatus.label, "使用固定模型配置", characterModelBindingMode(draft.chatModelBindingMode) === "FIXED_MODEL", checked => changeCard({ chatModelBindingMode: checked ? "FIXED_MODEL" : "FOLLOW_GLOBAL", chatModelId: checked ? card().chatModelId : null, chatProviderId: checked ? card().chatProviderId : null }), [select("entity-model-picker", "聊天模型配置", draft.chatProviderId === null || draft.chatModelId === null ? null : JSON.stringify([draft.chatProviderId, draft.chatModelId]), snapshot.models.map(value => ({ id: JSON.stringify([value.providerId, value.modelId]), label: value.modelId, subtitle: value.providerName })), selected => { const model = snapshot.models.find(value => JSON.stringify([value.providerId, value.modelId]) === selected); if (model === undefined) throw new Error("请选择有效的提供商与模型"); changeCard({ chatModelBindingMode: "FIXED_MODEL", chatProviderId: model.providerId, chatModelId: model.modelId }); }, "请选择聊天模型")]),
-          binding("entity-theme", "主题配置", "不改变当前独立主题", "使用角色卡主题配置", draft.themeConfigId !== null, checked => { if (!checked) changeCard({ themeConfigId: null }); else update({ picker: { title: "选择主题配置", key: "theme", value: draft.themeConfigId, choices: state.themes ?? [], apply: themeConfigId => changeCard({ themeConfigId }), query: "" } }); }, [select("entity-theme-picker", "主题配置", draft.themeConfigId, state.themes ?? [], themeConfigId => changeCard({ themeConfigId }))]),
-          binding("entity-tts", "TTS 配置", "跟随全局 TTS 配置", "使用角色卡 TTS 配置", draft.ttsConfigId !== null, checked => { if (!checked) changeCard({ ttsConfigId: null }); else update({ picker: { title: "选择 TTS 配置", key: "tts", value: draft.ttsConfigId, choices: snapshot.ttsConfigs.map(config => ({ id: config.id, label: config.name, subtitle: config.providerType + " · " + config.voice })), apply: ttsConfigId => changeCard({ ttsConfigId }), query: "" } }); }, [select("entity-tts-picker", "TTS 配置", draft.ttsConfigId, snapshot.ttsConfigs.map(config => ({ id: config.id, label: config.name, subtitle: config.providerType + " · " + config.voice })), ttsConfigId => changeCard({ ttsConfigId }), tts?.name ?? "请选择 TTS 配置")]),
-          binding("entity-memory", "记忆绑定", "使用角色记忆", "使用共享记忆", draft.memoryBindingMode === "SHARED", checked => changeCard({ memoryBindingMode: checked ? "SHARED" : "CHARACTER", sharedMemoryId: checked ? card().sharedMemoryId : null }), [snapshot.stores.length === 0 ? caption("还没有共享记忆库") : select("entity-store-picker", "共享记忆库", draft.sharedMemoryId, snapshot.stores.map(store => ({ id: store.id, label: store.name })), sharedMemoryId => changeCard({ sharedMemoryId }), "请选择共享记忆库")], snapshot.stores.length !== 0 || draft.memoryBindingMode === "SHARED"),
-          binding("entity-tool", "工具访问", "跟随全局工具配置", "自定义允许使用的工具", policy.enabled, checked => changeCard({ toolAccessConfig: { ...card().toolAccessConfig, enabled: checked } }), [configure("entity-tool-configure", "配置允许使用的工具", "已配置 " + count + " 个工具来源", () => { assertOwner(); update({ toolDraft: copy(card().toolAccessConfig), toolTab: 0, toolQuery: "" }); })]),
+          binding("entity-model", text("chatModel"), modelStatus.label, text("useAFixedModelConfiguration"), characterModelBindingMode(draft.chatModelBindingMode) === "FIXED_MODEL", checked => changeCard({ chatModelBindingMode: checked ? "FIXED_MODEL" : "FOLLOW_GLOBAL", chatModelId: checked ? card().chatModelId : null, chatProviderId: checked ? card().chatProviderId : null }), [select("entity-model-picker", text("chatModelConfiguration"), draft.chatProviderId === null || draft.chatModelId === null ? null : JSON.stringify([draft.chatProviderId, draft.chatModelId]), snapshot.models.map(value => ({ id: JSON.stringify([value.providerId, value.modelId]), label: value.modelId, subtitle: value.providerName })), selected => { const model = snapshot.models.find(value => JSON.stringify([value.providerId, value.modelId]) === selected); if (model === undefined) throw new Error("请选择有效的提供商与模型"); changeCard({ chatModelBindingMode: "FIXED_MODEL", chatProviderId: model.providerId, chatModelId: model.modelId }); }, text("selectAChatModel"))]),
+          binding("entity-theme", text("themeConfiguration"), text("keepTheCurrentStandaloneTheme"), text("useTheCardSThemeConfiguration"), draft.themeConfigId !== null, checked => { if (!checked) changeCard({ themeConfigId: null }); else update({ picker: { title: text("selectThemeConfiguration"), key: "theme", value: draft.themeConfigId, choices: state.themes ?? [], apply: themeConfigId => changeCard({ themeConfigId }), query: "" } }); }, [select("entity-theme-picker", text("themeConfiguration"), draft.themeConfigId, state.themes ?? [], themeConfigId => changeCard({ themeConfigId }))]),
+          binding("entity-tts", text("ttsConfiguration"), text("followGlobalTtsConfiguration"), text("useTheCardSTtsConfiguration"), draft.ttsConfigId !== null, checked => { if (!checked) changeCard({ ttsConfigId: null }); else update({ picker: { title: text("selectTtsConfiguration"), key: "tts", value: draft.ttsConfigId, choices: snapshot.ttsConfigs.map(config => ({ id: config.id, label: config.name, subtitle: config.providerType + " · " + config.voice })), apply: ttsConfigId => changeCard({ ttsConfigId }), query: "" } }); }, [select("entity-tts-picker", text("ttsConfiguration"), draft.ttsConfigId, snapshot.ttsConfigs.map(config => ({ id: config.id, label: config.name, subtitle: config.providerType + " · " + config.voice })), ttsConfigId => changeCard({ ttsConfigId }), tts?.name ?? (text("selectATtsConfiguration")))]),
+          binding("entity-memory", text("memoryBinding"), text("useCharacterMemory"), text("useSharedMemory"), draft.memoryBindingMode === "SHARED", checked => changeCard({ memoryBindingMode: checked ? "SHARED" : "CHARACTER", sharedMemoryId: checked ? card().sharedMemoryId : null }), [snapshot.stores.length === 0 ? caption(text("noSharedMemoryStoreYet")) : select("entity-store-picker", text("sharedMemoryStore"), draft.sharedMemoryId, snapshot.stores.map(store => ({ id: store.id, label: store.name })), sharedMemoryId => changeCard({ sharedMemoryId }), text("selectASharedMemoryStore"))], snapshot.stores.length !== 0 || draft.memoryBindingMode === "SHARED"),
+          binding("entity-tool", text("toolAccess"), text("followGlobalToolConfiguration"), text("chooseWhichToolsAreAllowed"), policy.enabled, checked => changeCard({ toolAccessConfig: { ...card().toolAccessConfig, enabled: checked } }), [configure("entity-tool-configure", text("configureAllowedTools"), format("configuredToolSources", count), () => { assertOwner(); update({ toolDraft: copy(card().toolAccessConfig), toolTab: 0, toolQuery: "" }); })]),
         );
         // References introduced by the plugin stay visible, without replacing main's sections.
-        if (draft.sharedMemoryMounts.length !== 0) pages[2].push(section("共享记忆挂载", JSON.stringify(draft.sharedMemoryMounts, null, 2)));
-        if (state.themeError !== "") pages[2].push(ctx.UI.Text({ text: state.themeError, color: colors.error }), standardButton("entity-theme-retry", "重新加载主题", async () => { await act(loadThemes); }));
+        if (draft.sharedMemoryMounts.length !== 0) pages[2].push(section(text("sharedMemoryMounts"), JSON.stringify(draft.sharedMemoryMounts, null, 2)));
+        if (state.themeError !== "") pages[2].push(ctx.UI.Text({ text: state.themeError, color: colors.error }), standardButton("entity-theme-retry", text("reloadThemes"), async () => { await act(loadThemes); }));
       }
     } else if (state.group !== null && state.snapshot !== null) {
       const draft = state.group, snapshot = state.snapshot;
       if (!state.editing) pages[0].push(...renderEntityPreview(ctx, { card: null, group: draft, snapshot, tags: state.tags, avatar: state.avatar, themes: state.themes,
         themeError: state.themeError, configurationExpanded: state.previewConfigurationExpanded, onToggleConfiguration: togglePreviewConfiguration }));
       else {
-        pages[0].push(field("name", "群组名称", draft.name, name => changeGroup({ name })), field("description", "描述", draft.description, description => changeGroup({ description })),
-          ctx.UI.Box({ fillMaxWidth: true, paddingBottom: 12 }, ctx.UI.InputDecorator({ label: "群组头像", enabled }, ctx.UI.Row({ fillMaxWidth: true, verticalAlignment: "center", spacing: 12 }, [
+        pages[0].push(field("name", text("groupName"), draft.name, name => changeGroup({ name })), field("description", text("description"), draft.description, description => changeGroup({ description })),
+          ctx.UI.Box({ fillMaxWidth: true, paddingBottom: 12 }, ctx.UI.InputDecorator({ label: text("groupAvatar"), enabled }, ctx.UI.Row({ fillMaxWidth: true, verticalAlignment: "center", spacing: 12 }, [
             renderGroupAvatar(ctx, groupPortrait(draft, snapshot.cards), state.avatar, 44, "entity-edit-avatar"),
-            ctx.UI.Text({ text: draft.avatarUri == null ? "按成员顺序自动拼图（最多 9 位）" : "自定义头像", style: "bodyMedium", weight: 1 }),
-            standardButton("entity-choose-avatar", "选择", chooseAvatar),
-            ...(draft.avatarUri == null ? [] : [standardButton("entity-clear-avatar", "使用成员拼图", () => changeGroup({ avatarUri: null }))]),
+            ctx.UI.Text({ text: draft.avatarUri == null ? (text("autoComposedFromMembersInOrderUpTo9")) : (text("customAvatar")), style: "bodyMedium", weight: 1 }),
+            standardButton("entity-choose-avatar", text("choose"), chooseAvatar),
+            ...(draft.avatarUri == null ? [] : [standardButton("entity-clear-avatar", text("useTheMemberCollage"), () => changeGroup({ avatarUri: null }))]),
           ]))),
-          select("entity-theme-picker", "主题配置", draft.themeConfigId, state.themes ?? [], themeConfigId => changeGroup({ themeConfigId })), ctx.UI.Text({ text: "组内角色", style: "titleSmall", fontWeight: "700", paddingTop: 8, paddingBottom: 8 }));
+          select("entity-theme-picker", text("themeConfiguration"), draft.themeConfigId, state.themes ?? [], themeConfigId => changeGroup({ themeConfigId })), ctx.UI.Text({ text: text("charactersInGroup"), style: "titleSmall", fontWeight: "700", paddingTop: 8, paddingBottom: 8 }));
         for (const option of snapshot.cards) {
           const selected = draft.members.some(member => member.characterCardId === option.id);
           pages[0].push(ctx.UI.Box({ fillMaxWidth: true, paddingBottom: 6 }, ctx.UI.Surface({ key: "entity-member-" + option.id, fillMaxWidth: true, color: selected ? colors.primaryContainer.copy({ alpha: 0.16 }) : colors.surfaceContainerHighest.copy({ alpha: 0.28 }), shape: { cornerRadius: 10 }, modifier: ctx.Modifier.border(1, selected ? colors.primary.copy({ alpha: 0.45 }) : colors.outlineVariant.copy({ alpha: 0.28 }), { cornerRadius: 10 }),
@@ -444,15 +444,15 @@ function renderNativeEntity(ctx: ComposeDslContext, input: NativeEntityInput, li
     }
     const isCard = state.card !== null;
     const reading = !state.editing;
-    const page = reading ? body("entity-preview-body", pages[0], { paddingStart: 24, paddingTop: 8, paddingEnd: 24, paddingBottom: 24 }) : isCard ? ctx.UI.Column({ fillMaxSize: true }, [tabs("entity-tab", ["基础", "内容", "绑定"], state.tab, tab => update({ tab })), ctx.UI.HorizontalPager({ key: "entity-pager", weight: 1, fillMaxWidth: true, currentPage: state.tab, onPageChanged: tab => { assertOwner(); if (tab >= 0 && tab < 3) update({ tab }); } }, pages.map((children, index) => body("entity-body-" + index, children)))]) : body("entity-body", pages[0], { paddingStart: 0, paddingTop: 0, paddingEnd: 0, paddingBottom: 0 });
-    const title = state.editing ? input.mode === "create" ? input.entity === "card" ? "创建角色卡" : "创建群组" : input.entity === "card" ? "编辑角色卡" : "编辑群组" : input.entity === "card" ? "角色卡" : "角色群组";
+    const page = reading ? body("entity-preview-body", pages[0], { paddingStart: 24, paddingTop: 8, paddingEnd: 24, paddingBottom: 24 }) : isCard ? ctx.UI.Column({ fillMaxSize: true }, [tabs("entity-tab", [text("basics"), text("content"), text("bindings")], state.tab, tab => update({ tab })), ctx.UI.HorizontalPager({ key: "entity-pager", weight: 1, fillMaxWidth: true, currentPage: state.tab, onPageChanged: tab => { assertOwner(); if (tab >= 0 && tab < 3) update({ tab }); } }, pages.map((children, index) => body("entity-body-" + index, children)))]) : body("entity-body", pages[0], { paddingStart: 0, paddingTop: 0, paddingEnd: 0, paddingBottom: 0 });
+    const title = state.editing ? input.mode === "create" ? input.entity === "card" ? (text("createCharacterCard")) : (text("createGroup")) : input.entity === "card" ? (text("editCharacterCard")) : (text("editGroup")) : input.entity === "card" ? (text("characterCard")) : (text("characterGroup"));
     panel = shell(title, page, [
       ...(state.editing && input.mode !== "create" ? [
-        standardButton("entity-delete", "删除", () => { assertOwner(); update({ deleting: true }); }),
-        standardButton("entity-export", "导出", () => { assertOwner(); update({ exporting: true }); }),
+        standardButton("entity-delete", text("delete"), () => { assertOwner(); update({ deleting: true }); }),
+        standardButton("entity-export", text("export"), () => { assertOwner(); update({ exporting: true }); }),
       ] : []),
-      standardButton("entity-cancel", state.editing ? "取消" : "关闭", close),
-      ...(state.snapshot === null || state.finished ? [] : [standardButton("entity-primary", state.editing ? "保存" : "编辑", state.editing ? save : edit, true)]),
+      standardButton("entity-cancel", state.editing ? (text("cancel")) : (text("close")), close),
+      ...(state.snapshot === null || state.finished ? [] : [standardButton("entity-primary", state.editing ? (text("save")) : (text("edit")), state.editing ? save : edit, true)]),
     ], reading ? isCard ? 680 : 620 : isCard ? 760 : 620, reading ? 760 : 820, reading || isCard, reading);
   }
   return ctx.UI.Dialog({ key: "character-presentation", onLoad: load, closeOnDismissRequest: false, onDismissRequest: close,

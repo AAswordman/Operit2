@@ -41,7 +41,7 @@ export function mountRegisteredComposeRoute(plugin, presentation, routeId, hostS
   const exportName = screen.__operit_toolpkg_export_name ?? "default";
   const module = { exports: { [exportName]: screen } };
   Object.defineProperty(module.exports, "__operit_compose_entry_export", { value: exportName });
-  const context = pageRuntime?.context ?? vm.createContext({ console, setTimeout, clearTimeout });
+  const context = pageRuntime?.context ?? vm.createContext({ console, setTimeout, clearTimeout, getLang: () => 'zh-CN' });
   context.module = module;
   context.exports = module.exports;
   /** Uses the documented async host ABI for actual file-picker and file-save callbacks. */

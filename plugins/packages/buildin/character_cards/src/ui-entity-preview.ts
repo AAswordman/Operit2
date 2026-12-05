@@ -3,6 +3,7 @@ import type { ComposeDslContext, ComposeNode } from "../../../../types/compose-d
 import type { Card, Group, Snapshot, TagEdit } from "./model";
 import type { ThemeChoice } from "./selection-application";
 import { groupPortrait, renderGroupAvatar } from "./group-avatar";
+import { text, format } from "./lang.js";
 
 interface PreviewContent {
   card: Card | null;
@@ -36,7 +37,7 @@ export function renderEntityPreview(ctx: ComposeDslContext, input: PreviewConten
           contentScale: "crop", contentDescription: card.name, modifier: ctx.Modifier.clip({ cornerRadius: 20 }) }),
       ctx.UI.Column({ weight: 1, spacing: 6 }, [
         ctx.UI.Text({ key: "entity-preview-name", text: entity.name, style: "headlineSmall", fontSize: 24, fontWeight: "700", fillMaxWidth: true }),
-        ...(card === null ? [ctx.UI.Text({ text: input.group!.members.length + " 位角色", style: "labelMedium", color: colors.onSurfaceVariant })] : []),
+        ...(card === null ? [ctx.UI.Text({ text: input.group!.members.length === 1 ? format("groupMemberCountOne", input.group!.members.length) : format("groupMemberCountMany", input.group!.members.length), style: "labelMedium", color: colors.onSurfaceVariant })] : []),
       ]),
     ]),
     ...(entity.description.trim() === "" ? [] : [selectable("entity-preview-description", entity.description, true)]),
@@ -54,21 +55,21 @@ export function renderEntityPreview(ctx: ComposeDslContext, input: PreviewConten
         selectable("entity-preview-" + key + "-text", value),
       ])),
   ];
-  const themeLabel = entity.themeConfigId === null ? "跟随当前主题" : input.themeError !== "" ? "主题名称暂时无法读取" : input.themes === null ? "正在读取主题名称…" : input.themes.find(theme => theme.id === entity.themeConfigId)?.label ?? "主题配置已不可用";
+  const themeLabel = entity.themeConfigId === null ? (text("followCurrentTheme")) : input.themeError !== "" ? (text("themeNameIsTemporarilyUnavailable")) : input.themes === null ? (text("readingThemeName")) : input.themes.find(theme => theme.id === entity.themeConfigId)?.label ?? (text("themeConfigurationIsUnavailable"));
   const rows: { key: string; label: string; value: string }[] = [];
   const contents: ComposeNode[] = [identity];
   if (card !== null) {
-    contents.push(...contentSection("opening", "开场白", card.openingStatement, true), ...contentSection("setting", "角色设定", card.characterSetting),
-      ...contentSection("chat", "聊天附加内容", card.otherContentChat), ...contentSection("voice", "语音附加内容", card.otherContentVoice),
-      ...contentSection("prompt", "高级自定义 Prompt", card.advancedCustomPrompt), ...contentSection("notes", "备注", card.marks));
-    rows.push({ key: "model", label: "聊天模型", value: characterModelBindingStatus(card, input.snapshot.models).label },
-      { key: "theme", label: "主题", value: themeLabel },
-      { key: "tts", label: "语音", value: card.ttsConfigId === null ? "跟随全局语音配置" : input.snapshot.ttsConfigs.find(config => config.id === card.ttsConfigId)?.name ?? "语音配置已不可用" },
-      { key: "memory", label: "记忆库", value: card.memoryBindingMode === "SHARED" ? input.snapshot.stores.find(store => store.id === card.sharedMemoryId)?.name ?? "共享记忆库已不可用" : "角色独立记忆库" });
-    if (card.sharedMemoryMounts.length !== 0) rows.push({ key: "mounts", label: "共享记忆挂载", value: card.sharedMemoryMounts.map(mount => {
-      const name = input.snapshot.stores.find(store => store.id === mount.sharedMemoryId)?.name ?? "记忆库已不可用";
-      const permissions = [mount.readable ? "可读" : "", mount.writable ? "可写" : ""].filter(Boolean).join("、") || "无访问权限";
-      return name + "（" + permissions + "）";
+    contents.push(...contentSection("opening", text("openingStatement"), card.openingStatement, true), ...contentSection("setting", text("characterSetting"), card.characterSetting),
+      ...contentSection("chat", text("additionalChatContent"), card.otherContentChat), ...contentSection("voice", text("additionalVoiceContent"), card.otherContentVoice),
+      ...contentSection("prompt", text("advancedCustomPrompt"), card.advancedCustomPrompt), ...contentSection("notes", text("notes"), card.marks));
+    rows.push({ key: "model", label: text("chatModel"), value: characterModelBindingStatus(card, input.snapshot.models).label },
+      { key: "theme", label: text("theme"), value: themeLabel },
+      { key: "tts", label: text("voice"), value: card.ttsConfigId === null ? (text("followGlobalVoiceConfiguration")) : input.snapshot.ttsConfigs.find(config => config.id === card.ttsConfigId)?.name ?? (text("voiceConfigurationIsUnavailable")) },
+      { key: "memory", label: text("memoryStore"), value: card.memoryBindingMode === "SHARED" ? input.snapshot.stores.find(store => store.id === card.sharedMemoryId)?.name ?? (text("sharedMemoryStoreIsUnavailable")) : (text("characterSpecificMemoryStore")) });
+    if (card.sharedMemoryMounts.length !== 0) rows.push({ key: "mounts", label: text("sharedMemoryMounts"), value: card.sharedMemoryMounts.map(mount => {
+      const name = input.snapshot.stores.find(store => store.id === mount.sharedMemoryId)?.name ?? (text("memoryStoreIsUnavailable"));
+      const permissions = [mount.readable ? (text("read")) : "", mount.writable ? (text("write")) : ""].filter(Boolean).join(text("label")) || (text("noAccess"));
+      return format("label2", name, permissions);
     }).join("\n") });
     const policy = card.toolAccessConfig;
     const toolNames = [
@@ -76,30 +77,30 @@ export function renderEntityPreview(ctx: ComposeDslContext, input: PreviewConten
       { ids: policy.allowedPackages, catalog: input.snapshot.toolCatalog.packages },
       { ids: policy.allowedSkills, catalog: input.snapshot.toolCatalog.skills },
       { ids: policy.allowedMcpServers, catalog: input.snapshot.toolCatalog.mcpServers },
-    ].flatMap(source => source.ids.map(id => source.catalog.find(item => item.name === id)?.displayName ?? "来源已不可用"));
-    rows.push({ key: "tools", label: "工具访问", value: !policy.enabled ? "跟随全局工具配置" : toolNames.length === 0 ? "未允许任何工具来源" : toolNames.join("、") });
+    ].flatMap(source => source.ids.map(id => source.catalog.find(item => item.name === id)?.displayName ?? (text("sourceUnavailable2"))));
+    rows.push({ key: "tools", label: text("toolAccess"), value: !policy.enabled ? (text("followGlobalToolConfiguration")) : toolNames.length === 0 ? (text("noToolSourceAllowed")) : toolNames.join(text("label")) });
   } else {
     const members = [...input.group!.members].sort((a, b) => a.orderIndex - b.orderIndex);
     contents.push(ctx.UI.Column({ key: "entity-preview-members", fillMaxWidth: true, spacing: 10, paddingBottom: 22 }, [
-      ctx.UI.Text({ text: "组内角色", style: "titleSmall", fontWeight: "600", color: colors.onSurfaceVariant }),
-      ...(members.length === 0 ? [ctx.UI.Text({ text: "暂未添加角色", style: "bodyMedium", color: colors.onSurfaceVariant })] : members.map((member, index) => {
+      ctx.UI.Text({ text: text("groupMembers"), style: "titleSmall", fontWeight: "600", color: colors.onSurfaceVariant }),
+      ...(members.length === 0 ? [ctx.UI.Text({ text: text("noCharactersAddedYet"), style: "bodyMedium", color: colors.onSurfaceVariant })] : members.map((member, index) => {
         const record = input.snapshot.cards.find(card => card.id === member.characterCardId);
         return ctx.UI.Row({ key: "entity-preview-member-" + member.characterCardId, fillMaxWidth: true, paddingVertical: 10, spacing: 12, verticalAlignment: "center" }, [
           ctx.UI.Text({ text: String(index + 1).padStart(2, "0"), style: "labelMedium", color: colors.onSurfaceVariant }),
-          ctx.UI.Image({ width: 40, height: 40, ...(record?.avatarUri == null ? { path: input.avatar ?? undefined } : { uri: record.avatarUri }), contentScale: "crop", contentDescription: record?.name ?? "角色已移除", modifier: ctx.Modifier.clip({ cornerRadius: 12 }) }),
-          ctx.UI.Column({ weight: 1, spacing: 4 }, [ctx.UI.Text({ text: record?.name ?? "角色已移除", style: "titleSmall", fontWeight: "600", fillMaxWidth: true }),
+          ctx.UI.Image({ width: 40, height: 40, ...(record?.avatarUri == null ? { path: input.avatar ?? undefined } : { uri: record.avatarUri }), contentScale: "crop", contentDescription: record?.name ?? (text("characterRemoved")), modifier: ctx.Modifier.clip({ cornerRadius: 12 }) }),
+          ctx.UI.Column({ weight: 1, spacing: 4 }, [ctx.UI.Text({ text: record?.name ?? (text("characterRemoved")), style: "titleSmall", fontWeight: "600", fillMaxWidth: true }),
             ...(record?.description.trim() ? [ctx.UI.Text({ text: record.description, style: "bodySmall", color: colors.onSurfaceVariant, fillMaxWidth: true })] : [])]),
         ]);
       })),
     ]));
-    rows.push({ key: "theme", label: "主题", value: themeLabel });
+    rows.push({ key: "theme", label: text("theme"), value: themeLabel });
   }
   contents.push(ctx.UI.Column({ key: "entity-preview-config", fillMaxWidth: true, backgroundColor: colors.surfaceContainerLow, backgroundShape: { cornerRadius: 16 } }, [
     ctx.UI.Surface({ key: "entity-preview-config-toggle", fillMaxWidth: true, color: "transparent", shape: { cornerRadius: 16 }, onClick: input.onToggleConfiguration },
       ctx.UI.Row({ fillMaxWidth: true, padding: 16, spacing: 10, verticalAlignment: "center" }, [
         ctx.UI.Icon({ name: "Tune", size: 20, tint: colors.onSurfaceVariant }),
-        ctx.UI.Column({ weight: 1, spacing: 3 }, [ctx.UI.Text({ text: "配置摘要", style: "titleSmall", fontWeight: "600" }),
-          ctx.UI.Text({ text: card === null ? "主题配置" : "模型、语音与记忆", style: "bodySmall", color: colors.onSurfaceVariant })]),
+        ctx.UI.Column({ weight: 1, spacing: 3 }, [ctx.UI.Text({ text: text("configurationSummary"), style: "titleSmall", fontWeight: "600" }),
+          ctx.UI.Text({ text: card === null ? (text("themeConfiguration")) : (text("modelVoiceAndMemory")), style: "bodySmall", color: colors.onSurfaceVariant })]),
         ctx.UI.Icon({ name: input.configurationExpanded ? "ExpandLess" : "ExpandMore", size: 20, tint: colors.onSurfaceVariant }),
       ])),
     ...(input.configurationExpanded ? [ctx.UI.Column({ key: "entity-preview-config-details", fillMaxWidth: true, paddingStart: 16, paddingEnd: 16, paddingBottom: 18, spacing: 14 },

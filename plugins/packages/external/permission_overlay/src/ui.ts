@@ -1,4 +1,5 @@
 import type { ComposeDslContext, ComposeNode, ComposeShape } from "../../../../types/compose-dsl";
+import { text } from "./lang.js";
 
 const CARD: ComposeShape = { type: "rounded", cornerRadius: 24 };
 const DETAILS: ComposeShape = { type: "rounded", cornerRadius: 16 };
@@ -54,16 +55,16 @@ export function approvalScreen(ctx: ComposeDslContext): ComposeNode {
       UI.ScrollArea({ fillMaxWidth: true, weight: 1 }, [
         UI.Column({ fillMaxWidth: true, spacing: 8, horizontalAlignment: "center" }, [
           UI.Icon({ name: "Shield", size: 36, tint: colors.primary }),
-          UI.Text({ text: "权限请求", fontSize: 20, fontWeight: "bold", color: colors.onSurface }),
-          UI.Text({ text: "AI 助手请求执行以下操作", fontSize: 15, textAlign: "center", color: colors.onSurfaceVariant }),
-          ...(pendingCount > 1 ? [UI.Text({ text: `还有 ${pendingCount - 1} 项待批准，将依次显示`, fontSize: 12, color: colors.primary })] : []),
+          UI.Text({ text: text("title"), fontSize: 20, fontWeight: "bold", color: colors.onSurface }),
+          UI.Text({ text: text("subtitle"), fontSize: 15, textAlign: "center", color: colors.onSurfaceVariant }),
+          ...(pendingCount > 1 ? [UI.Text({ text: text("pending").replace("{n}", `${pendingCount - 1}`), fontSize: 12, color: colors.primary })] : []),
           UI.Spacer({ height: 8 }),
           UI.Column({ fillMaxWidth: true, padding: 16, spacing: 16,
             modifier: Modifier.background(colors.surfaceContainer, DETAILS).clip(DETAILS) }, [
-            detail("请求的操作", request.description),
-            detail("使用的工具", request.tool.name),
+            detail(text("action"), request.description),
+            detail(text("tool"), request.tool.name),
             ...(request.tool.parameters.length === 0 ? [] : [
-              UI.Text({ text: "参数详情", fontSize: 17, fontWeight: "medium", color: colors.onSurface }),
+              UI.Text({ text: text("parameters"), fontSize: 17, fontWeight: "medium", color: colors.onSurface }),
               UI.Column({ fillMaxWidth: true, padding: 10, spacing: 8,
                 modifier: Modifier.background(colors.surfaceContainerLow, CONTROL).clip(CONTROL) },
               request.tool.parameters.map(parameter => UI.Column({ fillMaxWidth: true, spacing: 2 }, [
@@ -76,17 +77,17 @@ export function approvalScreen(ctx: ComposeDslContext): ComposeNode {
       ]),
       ...(error ? [UI.Text({ text: error, color: colors.error, fontSize: 12, maxLines: 3 })] : []),
       UI.Row({ fillMaxWidth: true, spacing: 12, verticalAlignment: "topStart" }, [
-        UI.Button({ text: "拒绝", weight: 1, height: 44, shape: CONTROL, enabled: !busy,
+        UI.Button({ text: text("deny"), weight: 1, height: 44, shape: CONTROL, enabled: !busy,
           containerColor: colors.surfaceContainerHigh, contentColor: colors.primary,
           border: { width: 1, color: colors.outline }, onClick: () => respond("deny") }),
         UI.Column({ weight: 1, spacing: 4, horizontalAlignment: "center" }, [
-          UI.Button({ text: busy ? "处理中…" : "允许", fillMaxWidth: true, height: 44, shape: CONTROL,
+          UI.Button({ text: busy ? text("allowing") : text("allow"), fillMaxWidth: true, height: 44, shape: CONTROL,
             enabled: !busy, onClick: () => respond("allow") }),
-          UI.TextButton({ text: "本次运行始终允许", compact: true, enabled: !busy,
+          UI.TextButton({ text: text("allowSession"), compact: true, enabled: !busy,
             onClick: () => respond("allow_session") }),
         ]),
       ]),
-      UI.Text({ text: "持续授权仅在本次运行中生效，重启后清除。", fontSize: 12,
+      UI.Text({ text: text("sessionHint"), fontSize: 12,
         textAlign: "center", color: colors.onSurfaceVariant }),
     ])]),
   ];
@@ -97,7 +98,7 @@ export function approvalScreen(ctx: ComposeDslContext): ComposeNode {
 /** Shows the host's actual overlay scope and an explicit system permission action. */
 export function settingsScreen(ctx: ComposeDslContext): ComposeNode {
   const { UI } = ctx;
-  const [status, setStatus] = ctx.useState("status", "正在查询悬浮窗状态…");
+  const [status, setStatus] = ctx.useState("status", text("statusChecking"));
   const [busy, setBusy] = ctx.useState("busy", false);
   const [canRequest, setCanRequest] = ctx.useState("canRequest", false);
 
@@ -107,10 +108,10 @@ export function settingsScreen(ctx: ComposeDslContext): ComposeNode {
     try {
       const caps = await ToolPkg.ui.floatingWindows.capabilities();
       setCanRequest(caps.supported && !caps.permissionGranted);
-      setStatus(!caps.supported ? "当前宿主不支持悬浮窗。" : !caps.permissionGranted
-        ? "尚未授予系统悬浮窗权限。授权并返回应用后，会自动显示待批准的请求。"
-        : caps.scope === "system" ? "已就绪：需要批准时，会在其他应用上方显示权限弹窗。"
-        : "已就绪：需要批准时，会在 Operit 应用内显示权限弹窗。");
+      setStatus(!caps.supported ? text("unsupported") : !caps.permissionGranted
+        ? text("permissionMissing")
+        : caps.scope === "system" ? text("readySystem")
+        : text("readyApplication"));
     } catch (error) {
       console.error("Unable to read permission overlay capabilities", error);
       setStatus(error instanceof Error ? error.message : String(error));
@@ -129,11 +130,11 @@ export function settingsScreen(ctx: ComposeDslContext): ComposeNode {
 
   ctx.useEffect("capabilities", () => { void refresh(); return () => {}; }, []);
   return UI.Column({ padding: 20, spacing: 16 }, [
-    UI.Text({ text: "权限悬浮窗", style: "headlineSmall" }),
-    UI.Text({ text: "工具需要批准时，显示一代风格的权限弹窗。聊天中的权限卡片同步可用，任意一处处理后会同时更新。" }),
+    UI.Text({ text: text("settingsTitle"), style: "headlineSmall" }),
+    UI.Text({ text: text("settingsDescription") }),
     UI.Text({ text: status }),
-    UI.Button({ text: "授予系统悬浮窗权限", enabled: canRequest && !busy, onClick: requestPermission }),
-    UI.TextButton({ text: "刷新状态", enabled: !busy, onClick: refresh }),
-    UI.Text({ text: "一次允许仅放行当前调用；持续授权会记住这个工具，作用于本次运行中的所有聊天，重启后清除。" }),
+    UI.Button({ text: text("grant"), enabled: canRequest && !busy, onClick: requestPermission }),
+    UI.TextButton({ text: text("refresh"), enabled: !busy, onClick: refresh }),
+    UI.Text({ text: text("onceHint") }),
   ]);
 }

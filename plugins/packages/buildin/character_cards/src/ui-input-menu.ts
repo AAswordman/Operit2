@@ -4,6 +4,7 @@ import { readSelectorData, loadSelectorAvatars, type SelectorData, type Selector
 import { chatIdentity } from "./ui-contributions";
 import { chatUiRoutes } from "./definition";
 import { renderGroupAvatar } from "./group-avatar";
+import { text } from "./lang.js";
 
 /** Keeps the plugin's authoritative selection and avatar resource inside its own DSL runtime. */
 interface MenuState { data: SelectorData | null; unboundAvatar: string | null; error: string }
@@ -24,7 +25,7 @@ function menuAvatar(ctx: ComposeDslContext, option: SelectorOption | null, unbou
   const props = { width: 32, height: 32, contentScale: "crop" as const, modifier: ctx.Modifier.clip({ type: "circle" }) };
   if (option === null) {
     if (unboundAvatar === null) return ctx.UI.Box({ width: 32, height: 32, contentAlignment: "center" }, ctx.UI.Icon({ name: "Person", size: 24, tint: ctx.MaterialTheme.colorScheme.onSurfaceVariant }));
-    return ctx.UI.Image({ ...props, path: unboundAvatar, contentDescription: "未绑定" });
+    return ctx.UI.Image({ ...props, path: unboundAvatar, contentDescription: text("unbound2") });
   }
   switch (option.avatar.type) {
     case "uri": return ctx.UI.Image({ ...props, uri: option.avatar.uri, contentDescription: option.title });
@@ -85,8 +86,8 @@ export function renderChatInputMenu(ctx: ComposeDslContext): ComposeNode {
   }, [
     menuAvatar(ctx, option, state.unboundAvatar), ctx.UI.Spacer({ width: 10 }),
     ctx.UI.Column({ weight: 1 }, [
-      ctx.UI.Text({ text: "当前角色 / 群组", style: "labelSmall", color: colors.onSurfaceVariant }),
-      ctx.UI.Text({ text: option === null ? "未绑定" : option.title, style: "bodySmall", color: colors.onSurface, fontWeight: "600", maxLines: 1, overflow: "ellipsis" }),
+      ctx.UI.Text({ text: text("currentCharacterGroup"), style: "labelSmall", color: colors.onSurfaceVariant }),
+      ctx.UI.Text({ text: option === null ? (text("unbound2")) : option.title, style: "bodySmall", color: colors.onSurface, fontWeight: "600", maxLines: 1, overflow: "ellipsis" }),
     ]),
     ctx.UI.Icon({ name: "ChevronRight", size: 20, tint: colors.onSurfaceVariant }),
   ]);

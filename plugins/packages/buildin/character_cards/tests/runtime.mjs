@@ -31,6 +31,8 @@ export function loadModule(relative, globals = {}) {
   vm.runInNewContext(result.outputFiles[0].text, { module, exports: module.exports, console: runtimeConsole, Uint8Array, Float32Array, Float64Array, BigUint64Array, ArrayBuffer, DataView, WebAssembly, TextEncoder, TextDecoder, setTimeout, clearTimeout,
     /** Supplies an explicitly absent native caller to domain-only fixtures. */
     getChatId: () => undefined, getCallerParticipantId: () => undefined, getCallerName: () => undefined,
+    /** The production execution prelude injects getLang into every plugin realm. */
+    getLang: () => "zh-CN",
     Tools: forbidden, ...globals }, { filename: file });
   return module.exports;
 }

@@ -1,13 +1,14 @@
 import type { Provider, ProviderId, ImageRequest, VideoRequest } from './model';
+import { providerName } from './lang.js';
 
 export const PACKAGE_NAME = 'image_workbench';
 export const PROVIDERS: Provider[] = [
-  { id: 'openai', title: 'OpenAI', description: 'OpenAI 与兼容图像接口', model: 'gpt-image-1', apiKey: 'OPENAI_API_KEY', endpointKey: 'OPENAI_API_BASE_URL', endpoint: 'https://api.openai.com', options: ['size'] },
-  { id: 'qwen', title: '通义千问', description: '百炼 / 通义万相，支持负面提示词', model: 'qwen-image-plus', apiKey: 'DASHSCOPE_API_KEY', endpointKey: 'DASHSCOPE_API_BASE_URL', endpoint: 'https://dashscope.aliyuncs.com', options: ['size', 'count', 'negative_prompt', 'optimize_prompt', 'watermark'] },
-  { id: 'zhipu', title: '智谱', description: 'GLM Image 图像生成', model: 'glm-image', apiKey: 'ZHIPU_API_KEY', options: ['size'] },
-  { id: 'xai', title: 'xAI / Grok', description: '图像生成，也可切换到视频', model: 'grok-2-image-1212', apiKey: 'XAI_API_KEY', options: ['size'] },
-  { id: 'minimax', title: 'MiniMax', description: '文生图、参考图与批量生成', model: 'image-01', apiKey: 'MINIMAX_API_KEY', endpointKey: 'MINIMAX_API_BASE_URL', endpoint: 'https://api.minimaxi.com', options: ['size', 'aspect_ratio', 'count', 'optimize_prompt', 'watermark', 'seed', 'reference_images'] },
-  { id: 'nanobanana', title: 'Nano Banana', description: 'Grsai 接口，支持参考图与高分辨率', model: 'nano-banana-pro', apiKey: 'NANOBANANA_API_KEY', endpointKey: 'NANOBANANA_API_BASE_URL', endpoint: 'https://grsai.dakka.com.cn', options: ['aspect_ratio', 'resolution', 'reference_images'] },
+  { id: 'openai', model: 'gpt-image-1', apiKey: 'OPENAI_API_KEY', endpointKey: 'OPENAI_API_BASE_URL', endpoint: 'https://api.openai.com', options: ['size'] },
+  { id: 'qwen', model: 'qwen-image-plus', apiKey: 'DASHSCOPE_API_KEY', endpointKey: 'DASHSCOPE_API_BASE_URL', endpoint: 'https://dashscope.aliyuncs.com', options: ['size', 'count', 'negative_prompt', 'optimize_prompt', 'watermark'] },
+  { id: 'zhipu', model: 'glm-image', apiKey: 'ZHIPU_API_KEY', options: ['size'] },
+  { id: 'xai', model: 'grok-2-image-1212', apiKey: 'XAI_API_KEY', options: ['size'] },
+  { id: 'minimax', model: 'image-01', apiKey: 'MINIMAX_API_KEY', endpointKey: 'MINIMAX_API_BASE_URL', endpoint: 'https://api.minimaxi.com', options: ['size', 'aspect_ratio', 'count', 'optimize_prompt', 'watermark', 'seed', 'reference_images'] },
+  { id: 'nanobanana', model: 'nano-banana-pro', apiKey: 'NANOBANANA_API_KEY', endpointKey: 'NANOBANANA_API_BASE_URL', endpoint: 'https://grsai.dakka.com.cn', options: ['aspect_ratio', 'resolution', 'reference_images'] },
 ];
 
 /** Resolves a provider by its exact public identifier. */
@@ -30,7 +31,7 @@ export function validateImageRequest(input: ImageRequest): Provider {
   validateCommon(input);
   const allowed = new Set<string>(['provider', 'prompt', 'model', 'file_name', ...provider.options]);
   for (const [key, value] of Object.entries(input)) {
-    if (value !== undefined && !allowed.has(key)) throw new Error(`${provider.title} 不支持参数 ${key}。`);
+    if (value !== undefined && !allowed.has(key)) throw new Error(`${providerName(provider.id)} 不支持参数 ${key}。`);
   }
   for (const key of ['size', 'aspect_ratio', 'resolution', 'negative_prompt'] as const) {
     if (input[key] !== undefined && (typeof input[key] !== 'string' || !input[key]!.trim())) throw new Error(`${key} 需要填写非空文字。`);
