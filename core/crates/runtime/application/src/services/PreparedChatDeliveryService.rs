@@ -158,7 +158,7 @@ impl PreparedChatDeliveryService {
             .await
             .commitPreparedAssistantMessage(&request.chatId, Self::textMessage(&request.text, request.timestamp))?;
         let error = if request.notify && !duplicate {
-            send(host, &request.chatId, "Operit", &request.text).err()
+            send(host, &request.chatId, "Operit", &request.text).await.err()
         } else {
             None
         };
@@ -504,7 +504,7 @@ impl PreparedChatDeliveryService {
                     if !duplicate && !cfg!(target_os = "ios") {
                         entries[index].notificationAttempted = true;
                         Self::save(storage.as_ref(), &entries)?;
-                        entries[index].notificationError = send(host, &request.chatId, &request.title, &entries[index].text()).err();
+                        entries[index].notificationError = send(host, &request.chatId, &request.title, &entries[index].text()).await.err();
                         entries[index].notificationRegistered = entries[index].notificationError.is_none();
                     }
                 }
@@ -581,17 +581,25 @@ async fn context(
     Ok((history.getRuntimeChatHistory(chatId.into()), options))
 }
 
-fn send(host: &HostManager, chatId: &str, title: &str, text: &str) -> Result<(), String> {
-    host.systemOperationHost
-        .as_ref()
-        .ok_or("System notification host is unavailable")?
-        .sendNotification(&SystemNotificationRequest {
-            title: title.into(),
-            message: text.into(),
-            activation: SystemNotificationActivation::OpenChat {
-                chatId: chatId.into(),
-            },
-        })
+async fn send(host: &HostManager, chatId: &str, title: &str, text: &str) -> Result<(), String> {
+    let notificationHost = host
+        .systemOperationHost
+        .clone()
+        .ok_or("System notification host is unavailable")?;
+    let request = SystemNotificationRequest {
+        title: title.into(),
+        message: text.into(),
+        activation: SystemNotificationActivation::OpenChat {
+            chatId: chatId.into(),
+        },
+    };
+    // The owner interaction behind sendNotification waits synchronously (Condvar, up to
+    // 120s) for the Flutter owner to acknowledge. Running it on a cooperative worker
+    // wedges every batch co-scheduled on that thread (see iOS nativeNotification below
+    // for the existing spawn_blocking precedent). Move the wait off the worker.
+    tokio::task::spawn_blocking(move || notificationHost.sendNotification(&request))
+        .await
+        .map_err(|e| e.to_string())?
         .map_err(|e| e.message)
 }
 #[cfg(any(target_os = "ios", test))]
