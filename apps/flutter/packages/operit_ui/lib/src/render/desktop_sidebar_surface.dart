@@ -55,6 +55,7 @@ class ThemeDesktopSidebarSurface extends StatelessWidget {
     return ClipRRect(
       borderRadius: borderRadius,
       child: LiquidGlassBackdrop(
+        fit: StackFit.passthrough,
         background: Stack(
           fit: StackFit.expand,
           children: [

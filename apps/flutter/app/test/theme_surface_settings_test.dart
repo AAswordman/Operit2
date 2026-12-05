@@ -96,7 +96,7 @@ void main() {
   );
 
   testWidgets(
-    'sidebar image remains bounded while normal material uses no glass',
+    'sidebar image fits the preview in scrollable background settings',
     (tester) async {
       final bytes = Uint8List.fromList(
         base64Decode(
@@ -115,22 +115,20 @@ void main() {
         MaterialApp(
           home: ThemeAssetScope(
             resolver: MemoryThemeAssetResolver({'sidebar.png': bytes}),
-            child: Row(
+            child: ListView(
               children: [
-                SizedBox(
-                  width: 240,
-                  child: ThemeDesktopSidebarSurface(
-                    snapshot: snapshot,
-                    color: Colors.white,
-                    child: const Center(child: Text('Sidebar')),
+                Align(
+                  alignment: AlignmentDirectional.centerStart,
+                  child: SizedBox(
+                    width: 240,
+                    child: ThemeDesktopSidebarSurface(
+                      snapshot: snapshot,
+                      color: Colors.white,
+                      child: const SizedBox(height: 96),
+                    ),
                   ),
                 ),
-                const Expanded(
-                  child: ColoredBox(
-                    color: Colors.orange,
-                    child: Center(child: Text('Chat')),
-                  ),
-                ),
+                const Text('Sidebar image options'),
               ],
             ),
           ),
@@ -139,10 +137,10 @@ void main() {
       await tester.pumpAndSettle();
       final image = find.byType(ResolvedThemeImage);
       expect(image, findsOneWidget);
-      expect(tester.getSize(image).width, 240);
+      expect(tester.getSize(image), const Size(240, 96));
       expect(find.byType(LiquidGlassSurface), findsNothing);
       expect(find.byType(BackdropFilter), findsNothing);
-      expect(find.text('Chat'), findsOneWidget);
+      expect(find.text('Sidebar image options').hitTestable(), findsOneWidget);
       expect(tester.takeException(), isNull);
     },
   );
