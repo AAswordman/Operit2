@@ -349,6 +349,62 @@ async fn paused_openai_keeps_live_output_count() {
     assert_eq!(control.output_token_count(), count);
 }
 
+/// A silently wedged stream must fail into the retry loop instead of holding the turn.
+#[tokio::test(start_paused = true)]
+async fn openai_silent_stream_fails_after_idle_window() {
+    let host = ControlledHost::new("data: {\"choices\":[{\"delta\":{\"content\":\"partial\"}}]}\n\n");
+    let response = post("https://fixture.invalid").send_with_host(host).await.unwrap();
+    let provider = OpenAIProvider::new("https://fixture.invalid".into(), String::new().into(), "test".into(), "OPENAI_GENERIC".into(), Vec::new(), true);
+    let output = output();
+    let mut emitter = StreamEmitter::new(output.clone());
+    let first_output = FirstOutputDeadline::default();
+    let mut read = Box::pin(provider.read_streaming_response(response, None, &output, &mut emitter, &first_output));
+    assert!(futures_util::poll!(&mut read).is_pending());
+    // No further bytes ever arrive; the paused clock makes the idle window deterministic.
+    tokio::time::advance(std::time::Duration::from_millis(90_001)).await;
+    let error = read.await.unwrap_err();
+    assert!(matches!(error, AiServiceError::ConnectionFailed(ref msg) if msg.contains("idle")), "{error:?}");
+    // Partial output stays available for the retry rollback path.
+    assert_eq!(output.current_render_content(), "partial");
+}
+
+/// Any received bytes reset the idle window: slow relays with keep-alives are not killed.
+#[tokio::test(start_paused = true)]
+async fn openai_keepalive_bytes_reset_the_idle_window() {
+    let host = ControlledHost::new("data: {\"choices\":[{\"delta\":{\"content\":\"partial\"}}]}\n\n");
+    let response = post("https://fixture.invalid").send_with_host(host.clone()).await.unwrap();
+    let provider = OpenAIProvider::new("https://fixture.invalid".into(), String::new().into(), "test".into(), "OPENAI_GENERIC".into(), Vec::new(), true);
+    let output = output();
+    let mut emitter = StreamEmitter::new(output.clone());
+    let first_output = FirstOutputDeadline::default();
+    let mut read = Box::pin(provider.read_streaming_response(response, None, &output, &mut emitter, &first_output));
+    assert!(futures_util::poll!(&mut read).is_pending());
+    // Three quarters of the window passes, then a keep-alive comment arrives.
+    tokio::time::advance(std::time::Duration::from_millis(70_000)).await;
+    host.emit(": keep-alive\n\n");
+    assert!(futures_util::poll!(&mut read).is_pending());
+    // Another full window from the keep-alive would expire without the reset;
+    // completing before it proves the window restarted on received bytes.
+    tokio::time::advance(std::time::Duration::from_millis(70_000)).await;
+    host.emit("data: [DONE]\n\n");
+    read.await.unwrap();
+}
+
+/// Claude streams share the same silence bound.
+#[tokio::test(start_paused = true)]
+async fn claude_silent_stream_fails_after_idle_window() {
+    let host = ControlledHost::new("data: {\"type\":\"content_block_delta\",\"delta\":{\"type\":\"text_delta\",\"text\":\"partial\"}}\n\n");
+    let response = post("https://fixture.invalid").send_with_host(host).await.unwrap();
+    let mut provider = claude();
+    let output = output();
+    let first_output = FirstOutputDeadline::default();
+    let mut read = Box::pin(provider.process_streaming_response(response, &output, &first_output));
+    assert!(futures_util::poll!(&mut read).is_pending());
+    tokio::time::advance(std::time::Duration::from_millis(90_001)).await;
+    let error = read.await.unwrap_err();
+    assert!(matches!(error, AiServiceError::ConnectionFailed(ref msg) if msg.contains("idle")), "{error:?}");
+}
+
 /// Checks model POSTs and OAuth forms share the exact same Host-owned network policy.
 #[tokio::test]
 async fn model_and_oauth_requests_use_the_host_policy() {
