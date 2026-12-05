@@ -97,10 +97,132 @@ mod append_tests {
     }
 }
 
+/// A resource address must never reach the native filesystem on any platform.
+#[cfg(test)]
+mod resource_address_tests {
+    use super::*;
+    use operit_host_contract::FileSystemResource::FileSystemResource;
+
+    /// Encoded resource addresses are rejected before any host directory is created.
+    #[test]
+    fn resource_addresses_are_rejected_without_touching_the_filesystem() {
+        let host = PosixFileSystemHost::new();
+        let resource = FileSystemResource {
+            backend: "android_documents".into(),
+            root: "content://provider/tree/opaque%2Fid".into(),
+            path: "task/notes.txt".into(),
+        };
+        let encoded = resource.encode().unwrap();
+        let error = host.validatePath(&encoded, "path").unwrap_err();
+        assert!(
+            error.message.contains("document filesystem backend"),
+            "unexpected error: {}",
+            error.message
+        );
+    }
+
+    /// Writes through an encoded resource must fail instead of inventing a host directory.
+    #[test]
+    fn resource_writes_do_not_create_directories_or_files() {
+        let host = PosixFileSystemHost::new();
+        let resource = FileSystemResource {
+            backend: "android_documents".into(),
+            root: "content://provider/tree/opaque%2Fid".into(),
+            path: "task/notes.txt".into(),
+        };
+        let encoded = resource.encode().unwrap();
+        assert!(host.writeFile(&encoded, "payload", false).is_err());
+        assert!(host.writeFileBytes(&encoded, b"payload").is_err());
+        assert!(host.makeDirectory(&encoded, true).is_err());
+        // The rejected address must not have produced a directory named after its prefix.
+        assert!(!Path::new("operit-resource:").exists());
+    }
+
+    /// Ordinary absolute paths keep working, so the guard cannot break native hosts.
+    #[test]
+    fn absolute_native_paths_are_still_accepted() {
+        let host = PosixFileSystemHost::new();
+        let directory = std::env::temp_dir().join(format!(
+            "operit-native-guard-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos()
+        ));
+        fs::create_dir_all(&directory).unwrap();
+        let file = directory.join("plain.txt");
+        host.writeFile(file.to_str().unwrap(), "payload", false).unwrap();
+        assert_eq!(fs::read_to_string(&file).unwrap(), "payload");
+        fs::remove_dir_all(directory).unwrap();
+    }
+
+    /// A bare VFS namespace path is what actually reaches this host when the
+    /// document resolver falls through. It carries no `operit-resource:` prefix, so
+    /// the encoded-resource guard above never sees it.
+    #[test]
+    fn bare_vfs_namespace_paths_are_rejected() {
+        let host = PosixFileSystemHost::new();
+        for path in [
+            "/virtual/android/documents/opaque-id/task/notes.txt",
+            "/virtual/android/sdcard/Documents/project/main.dart",
+            "/operitapp/workspaces/project/src/main.rs",
+            "/operitapp/outputs/2026-12-05/report.md",
+            "/virtual",
+            "/operitapp",
+        ] {
+            let error = host.validatePath(path, "path").unwrap_err();
+            assert!(
+                error.message.contains("VFS namespaces"),
+                "unexpected error for {path}: {}",
+                error.message
+            );
+        }
+    }
+
+    /// Writing a bare VFS path must not invent a `task (n)` directory on the real filesystem.
+    #[test]
+    fn bare_vfs_writes_do_not_create_directories() {
+        let host = PosixFileSystemHost::new();
+        let before = std::env::current_dir().unwrap();
+        let path = "/virtual/android/documents/opaque-id/task/vfs-guard-probe.txt";
+        assert!(host.writeFile(path, "payload", false).is_err());
+        assert!(host.writeFileBytes(path, b"payload").is_err());
+        assert!(host.makeDirectory(path, true).is_err());
+        // No relative spill next to the working directory.
+        for entry in fs::read_dir(&before).unwrap().flatten() {
+            let name = entry.file_name().to_string_lossy().to_string();
+            assert!(
+                !name.starts_with("task (") && !name.starts_with(".operit ("),
+                "write spilled into real directory: {name}"
+            );
+        }
+    }
+}
+
 #[derive(Clone, Debug)]
 pub struct PosixFileSystemHost {
     envLabel: &'static str,
     environmentDescriptor: HostEnvironmentDescriptor,
+}
+
+/// VFS namespaces are resolved by the owning document/mount backend before a
+/// host call. A path in one of these namespaces reaching a native host means
+/// the resolver fell through, so writing it would create directories on the real
+/// filesystem while reads still resolve through the owning backend.
+pub fn rejectVfsNamespacePath(path: &str) -> HostResult<()> {
+    const VFS_NAMESPACES: &[&str] = &[
+        "/virtual/",
+        "/operitapp/",
+    ];
+    let normalized = path.trim();
+    for namespace in VFS_NAMESPACES {
+        if normalized == namespace.trim_end_matches('/')
+            || normalized.starts_with(namespace)
+        {
+            return Err(HostError::new(format!(
+                "Invalid path: '{path}'. VFS namespaces are resolved by their owning backend and must not reach the native host."
+            )));
+        }
+    }
+    Ok(())
 }
 
 impl PosixFileSystemHost {
@@ -146,6 +268,16 @@ impl FileSystemHost for PosixFileSystemHost {
     fn validatePath(&self, path: &str, paramName: &str) -> HostResult<()> {
         if path.trim().is_empty() {
             return Err(HostError::new(format!("{paramName} parameter is required")));
+        }
+        rejectVfsNamespacePath(path)?;
+        // Resource addresses belong to a document backend, never to this native host.
+        // Without this guard an encoded resource reaches `fs::create_dir_all` and
+        // `fs::write`, so the bytes land on the real filesystem under a directory this
+        // host invents, while reads still resolve through the owning backend.
+        if operit_host_contract::FileSystemResource::FileSystemResource::parse(path)?.is_some() {
+            return Err(HostError::new(format!(
+                "Invalid path: '{path}'. Resource addresses require a document filesystem backend, not the native host."
+            )));
         }
         let pathValue = Path::new(path);
         if !pathValue.is_absolute() {

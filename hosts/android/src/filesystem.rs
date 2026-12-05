@@ -58,9 +58,16 @@ impl FileSystemHost for AndroidFileSystemHost {
         if path.trim().is_empty() {
             return Err(HostError::new(format!("{paramName} parameter is required")));
         }
+        // A bare VFS namespace path means the resolver fell through: writing it would
+        // land on the real filesystem under a directory this host invents.
+        operit_host_native_common::rejectVfsNamespacePath(path)?;
         if let Some(resource) = FileSystemResource::parse(path)? {
             if resource.backend != "android_documents" { return Err(HostError::new("Unsupported Android filesystem backend")); }
-            return Ok(());
+            // Encoded resource addresses are served by the document backend. Accepting
+            // them here would let the inner native host create the target instead.
+            return Err(HostError::new(format!(
+                "Invalid path: '{path}'. Resource addresses are handled by the document backend, not the native host."
+            )));
         }
         if !std::path::Path::new(path).is_absolute() {
             return Err(HostError::new(format!(
