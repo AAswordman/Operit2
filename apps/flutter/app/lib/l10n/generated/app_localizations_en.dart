@@ -7275,6 +7275,21 @@ class AppLocalizationsEn extends AppLocalizations {
   String get onboardingPreparingRuntime => 'Preparing the local runtime';
 
   @override
+  String runtimeStartupFailed(String error) {
+    return 'The local runtime failed to start: $error';
+  }
+
+  @override
+  String runtimeStartupRootfsStale(String error) {
+    return 'The previous runtime environment could not be replaced: $error';
+  }
+
+  @override
+  String runtimeStartupRootfsForeignOwner(String error) {
+    return 'The runtime environment directory belongs to another user and this app cannot clear it: $error';
+  }
+
+  @override
   String get onboardingSkip => 'Skip';
 
   @override
