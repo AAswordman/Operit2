@@ -97,6 +97,64 @@ mod append_tests {
     }
 }
 
+/// A resource address must never reach the native filesystem on any platform.
+#[cfg(test)]
+mod resource_address_tests {
+    use super::*;
+    use operit_host_contract::FileSystemResource::FileSystemResource;
+
+    /// Encoded resource addresses are rejected before any host directory is created.
+    #[test]
+    fn resource_addresses_are_rejected_without_touching_the_filesystem() {
+        let host = PosixFileSystemHost::new();
+        let resource = FileSystemResource {
+            backend: "android_documents".into(),
+            root: "content://provider/tree/opaque%2Fid".into(),
+            path: "task/notes.txt".into(),
+        };
+        let encoded = resource.encode().unwrap();
+        let error = host.validatePath(&encoded, "path").unwrap_err();
+        assert!(
+            error.message.contains("document filesystem backend"),
+            "unexpected error: {}",
+            error.message
+        );
+    }
+
+    /// Writes through an encoded resource must fail instead of inventing a host directory.
+    #[test]
+    fn resource_writes_do_not_create_directories_or_files() {
+        let host = PosixFileSystemHost::new();
+        let resource = FileSystemResource {
+            backend: "android_documents".into(),
+            root: "content://provider/tree/opaque%2Fid".into(),
+            path: "task/notes.txt".into(),
+        };
+        let encoded = resource.encode().unwrap();
+        assert!(host.writeFile(&encoded, "payload", false).is_err());
+        assert!(host.writeFileBytes(&encoded, b"payload").is_err());
+        assert!(host.makeDirectory(&encoded, true).is_err());
+        // The rejected address must not have produced a directory named after its prefix.
+        assert!(!Path::new("operit-resource:").exists());
+    }
+
+    /// Ordinary absolute paths keep working, so the guard cannot break native hosts.
+    #[test]
+    fn absolute_native_paths_are_still_accepted() {
+        let host = PosixFileSystemHost::new();
+        let directory = std::env::temp_dir().join(format!(
+            "operit-native-guard-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos()
+        ));
+        fs::create_dir_all(&directory).unwrap();
+        let file = directory.join("plain.txt");
+        host.writeFile(file.to_str().unwrap(), "payload", false).unwrap();
+        assert_eq!(fs::read_to_string(&file).unwrap(), "payload");
+        fs::remove_dir_all(directory).unwrap();
+    }
+}
+
 #[derive(Clone, Debug)]
 pub struct PosixFileSystemHost {
     envLabel: &'static str,
@@ -146,6 +204,15 @@ impl FileSystemHost for PosixFileSystemHost {
     fn validatePath(&self, path: &str, paramName: &str) -> HostResult<()> {
         if path.trim().is_empty() {
             return Err(HostError::new(format!("{paramName} parameter is required")));
+        }
+        // Resource addresses belong to a document backend, never to this native host.
+        // Without this guard an encoded resource reaches `fs::create_dir_all` and
+        // `fs::write`, so the bytes land on the real filesystem under a directory this
+        // host invents, while reads still resolve through the owning backend.
+        if operit_host_contract::FileSystemResource::FileSystemResource::parse(path)?.is_some() {
+            return Err(HostError::new(format!(
+                "Invalid path: '{path}'. Resource addresses require a document filesystem backend, not the native host."
+            )));
         }
         let pathValue = Path::new(path);
         if !pathValue.is_absolute() {
