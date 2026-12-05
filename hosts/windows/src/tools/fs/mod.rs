@@ -41,6 +41,15 @@ impl FileSystemHost for WindowsFileSystemHost {
         if path.trim().is_empty() {
             return Err(HostError::new(format!("{paramName} parameter is required")));
         }
+        // Resource addresses belong to a document backend, never to this native host.
+        // Without this guard an encoded resource reaches `fs::create_dir_all` and
+        // `fs::write`, so the bytes land on the real filesystem under a directory this
+        // host invents, while reads still resolve through the owning backend.
+        if operit_host_api::FileSystemResource::FileSystemResource::parse(path)?.is_some() {
+            return Err(HostError::new(format!(
+                "Invalid path: '{path}'. Resource addresses require a document filesystem backend, not the native host."
+            )));
+        }
         let pathValue = Path::new(path);
         if !pathValue.is_absolute() {
             return Err(HostError::new(format!(
