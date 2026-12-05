@@ -175,22 +175,15 @@ final class WorkNotificationPresenter {
             service.getString(focus.getString("status").equals("waiting") ? R.string.operit_work_review : R.string.operit_work_open), open).build());
         if (ongoing && focus.getBoolean("canStop")) builder.addAction(new Notification.Action.Builder(null,
             service.getString(R.string.operit_work_stop), serviceAction(STOP_ACTION, focus.getString("workId"))).build());
+        if (ongoing && progress != null) builder.setProgress(100, (int) Math.round(progress.getDouble("value")), false);
         if (Build.VERSION.SDK_INT >= 36 && ongoing) {
             builder.setShortCriticalText(service.getString(focus.getString("status").equals("waiting")
                 ? R.string.operit_work_chip_waiting : R.string.operit_work_chip_running));
-            Notification.ProgressStyle style = new Notification.ProgressStyle()
-                .addProgressSegment(new Notification.ProgressStyle.Segment(100))
-                .setStyledByProgress(false).setProgressTrackerIcon(null);
-            style.setProgressIndeterminate(progress == null);
-            if (progress != null) style.setProgress((int) Math.round(progress.getDouble("value")));
-            builder.setStyle(style);
             if (manager.canPostPromotedNotifications()) {
                 Bundle extras = new Bundle();
                 extras.putBoolean("android.requestPromotedOngoing", true);
                 builder.addExtras(extras);
             }
-        } else if (ongoing && progress != null) {
-            builder.setProgress(100, (int) Math.round(progress.getDouble("value")), false);
         }
         manager.notify(notificationId, builder.build());
         if (!ongoing) {
