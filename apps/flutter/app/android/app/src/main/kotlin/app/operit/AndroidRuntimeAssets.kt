@@ -79,7 +79,7 @@ object AndroidRuntimeAssets {
             Log.i(TAG, "runtime rootfs install start")
             copyAsset(context, "$runtimeAssetsDirectory/$abi/rootfs.tar.gz.bin", rootfsArchive)
             Log.i(TAG, "runtime rootfs copy done elapsedMs=" + (System.currentTimeMillis() - startedAtMillis))
-            rootfsDir.deleteRecursively()
+            removeStaleRootfs(rootfsDir)
             rootfsDir.mkdirs()
             runBusybox(
                 busybox,
@@ -168,6 +168,46 @@ object AndroidRuntimeAssets {
                 input.copyTo(output)
             }
         }
+    }
+
+    /// Clears the previous rootfs, refusing to extract over entries this process cannot unlink.
+    ///
+    /// `deleteRecursively()` reports failure by returning false instead of throwing, and an
+    /// earlier build may have left Root-owned directories behind: the app UID cannot unlink
+    /// anything inside them, so tar later fails on the surviving entry with a bare
+    /// `can't remove old file ...: Permission denied`. Naming the blocking path here keeps a
+    /// stalled runtime install diagnosable without a root shell.
+    private fun removeStaleRootfs(rootfsDir: File) {
+        if (!rootfsDir.exists()) return
+        if (rootfsDir.deleteRecursively()) return
+        val blocked = findUndeletableEntry(rootfsDir) ?: rootfsDir
+        throw IllegalStateException(
+            "Android runtime rootfs cannot be replaced: ${blocked.absolutePath} is owned by another user " +
+                "and cannot be removed by this app. A root manager shell must clear it first: " +
+                "rm -rf ${rootfsDir.absolutePath}",
+        )
+    }
+
+    /// Returns the first entry that survived a failed recursive delete, or null when none is found.
+    private fun findUndeletableEntry(directory: File): File? {
+        val children = directory.listFiles() ?: return null
+        for (child in children) {
+            // A dangling symlink reports exists() == false, so read the link itself.
+            val link = try {
+                Os.lstat(child.absolutePath)
+            } catch (error: ErrnoException) {
+                if (error.errno != OsConstants.ENOENT) throw error
+                null
+            }
+            if (link == null) continue
+            if (OsConstants.S_ISLNK(link.st_mode)) return child
+            if (OsConstants.S_ISDIR(link.st_mode)) {
+                val nested = findUndeletableEntry(child)
+                if (nested != null) return nested
+            }
+            return child
+        }
+        return null
     }
 
     private fun ensureRootfsAbsolutePath(rootfsDir: File, absolutePath: String) {

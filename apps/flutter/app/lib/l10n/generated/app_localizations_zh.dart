@@ -6920,6 +6920,21 @@ class AppLocalizationsZh extends AppLocalizations {
   String get onboardingPreparingRuntime => '正在准备本地运行时';
 
   @override
+  String runtimeStartupFailed(String error) {
+    return '本地运行时启动失败：$error';
+  }
+
+  @override
+  String runtimeStartupRootfsStale(String error) {
+    return '无法替换旧的运行时环境：$error';
+  }
+
+  @override
+  String runtimeStartupRootfsForeignOwner(String error) {
+    return '运行时环境目录属于其他用户，当前应用无权清理：$error';
+  }
+
+  @override
   String get onboardingSkip => '跳过';
 
   @override
