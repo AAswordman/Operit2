@@ -2033,7 +2033,38 @@ pub fn androidExecShellProcess(arguments: &[String]) -> HostResult<()> {
     )))
 }
 
+/// Reports one child launch failure through the close-on-exec diagnostics pipe.
+#[cfg(target_os = "android")]
+unsafe fn reportAndroidPtyLaunchFailure(
+    pipeFd: libc::c_int,
+    stage: &[u8],
+    executable: &std::ffi::CStr,
+    directory: &std::ffi::CStr,
+) -> ! {
+    let error = std::io::Error::last_os_error();
+    let errno = error.raw_os_error().unwrap_or(0);
+    let mut message = Vec::with_capacity(160);
+    message.extend_from_slice(b"stage=");
+    message.extend_from_slice(stage);
+    message.extend_from_slice(b" errno=");
+    message.extend_from_slice(errno.to_string().as_bytes());
+    message.extend_from_slice(b" exec=");
+    message.extend_from_slice(executable.to_bytes());
+    message.extend_from_slice(b" cwd=");
+    message.extend_from_slice(directory.to_bytes());
+    message.push(b'\n');
+    // The parent reads this before the descriptor closes, so a short write is sufficient.
+    let _ = libc::write(pipeFd, message.as_ptr().cast(), message.len());
+    libc::_exit(1);
+}
+
 /// Forks the PTY child in the current process's Android security context.
+///
+/// A close-on-exec pipe carries the child's own launch failure back to the parent:
+/// `execve` succeeding closes it with no payload, while `chdir`/`execve` failures
+/// report their stage and errno. Without this the parent cannot distinguish a
+/// healthy shell from a child that exited immediately, and the only later signal
+/// is an opaque EIO from the PTY reader.
 fn forkPtyExecve(
     command: &AndroidPtyCommand,
     rows: u16,
@@ -2049,6 +2080,13 @@ fn forkPtyExecve(
 
     #[cfg(target_os = "android")]
     {
+        let mut errorPipe: [libc::c_int; 2] = [-1, -1];
+        if unsafe { libc::pipe2(errorPipe.as_mut_ptr(), libc::O_CLOEXEC) } < 0 {
+            return Err(HostError::new(format!(
+                "Could not create Android PTY launch diagnostics pipe: {}",
+                std::io::Error::last_os_error()
+            )));
+        }
         let mut masterFd: libc::c_int = -1;
         let mut termios = operitTermios();
         let mut winsize = libc::winsize {
@@ -2061,20 +2099,25 @@ fn forkPtyExecve(
             unsafe { libc::forkpty(&mut masterFd, ptr::null_mut(), &mut termios, &mut winsize) };
         if pid < 0 {
             androidLogError("forkpty failed");
+            unsafe {
+                libc::close(errorPipe[0]);
+                libc::close(errorPipe[1]);
+            }
             return Err(HostError::new("forkpty failed"));
         }
         if pid == 0 {
             unsafe {
+                libc::close(errorPipe[0]);
                 if command.dropRootToShell && libc::geteuid() == 0 {
                     dropRootToShellIdentity();
                 }
                 if libc::chdir(command.cwd.as_ptr()) != 0 {
-                    libc::write(
-                        libc::STDERR_FILENO,
-                        b"chdir failed\n".as_ptr().cast(),
-                        b"chdir failed\n".len(),
+                    reportAndroidPtyLaunchFailure(
+                        errorPipe[1],
+                        b"chdir",
+                        command.executable.as_c_str(),
+                        command.cwd.as_c_str(),
                     );
-                    libc::_exit(1);
                 }
                 let mut argv = command
                     .argv
@@ -2089,13 +2132,29 @@ fn forkPtyExecve(
                     .collect::<Vec<_>>();
                 envp.push(ptr::null());
                 libc::execve(command.executable.as_ptr(), argv.as_ptr(), envp.as_ptr());
-                libc::write(
-                    libc::STDERR_FILENO,
-                    b"execve failed\n".as_ptr().cast(),
-                    b"execve failed\n".len(),
+                reportAndroidPtyLaunchFailure(
+                    errorPipe[1],
+                    b"execve",
+                    command.executable.as_c_str(),
+                    command.cwd.as_c_str(),
                 );
-                libc::_exit(1);
             }
+        }
+        unsafe {
+            libc::close(errorPipe[1]);
+        }
+        let failure = readAndroidPtyLaunchFailure(errorPipe[0]);
+        unsafe {
+            libc::close(errorPipe[0]);
+        }
+        if let Some(failure) = failure {
+            terminateAndroidPtyProcess(&AndroidPtyProcess::Local(pid));
+            unsafe {
+                libc::close(masterFd);
+            }
+            return Err(HostError::new(format!(
+                "Android PTY child failed to launch: {failure}"
+            )));
         }
         if unsafe { libc::fcntl(masterFd, libc::F_SETFD, libc::FD_CLOEXEC) } < 0 {
             terminateAndroidPtyProcess(&AndroidPtyProcess::Local(pid));
@@ -2106,6 +2165,23 @@ fn forkPtyExecve(
         }
         Ok((pid, masterFd))
     }
+}
+
+/// Reads the child's launch failure payload, or None once execve closed the pipe.
+#[cfg(target_os = "android")]
+fn readAndroidPtyLaunchFailure(fd: libc::c_int) -> Option<String> {
+    let mut buffer = [0u8; 512];
+    let read = unsafe { libc::read(fd, buffer.as_mut_ptr().cast(), buffer.len()) };
+    if read <= 0 {
+        return None;
+    }
+    let text = String::from_utf8_lossy(&buffer[..read as usize])
+        .trim()
+        .to_string();
+    if text.is_empty() {
+        return None;
+    }
+    Some(text)
 }
 
 /// Forks a noninteractive child with separate stdout/stderr pipes so binary
