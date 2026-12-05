@@ -3217,13 +3217,13 @@ abstract class AppLocalizations {
   /// No description provided for @settingsModelPoolPaste.
   ///
   /// In en, this message translates to:
-  /// **'Paste one key per line to add several at once.'**
+  /// **'One key per line'**
   String get settingsModelPoolPaste;
 
   /// No description provided for @settingsModelPoolNoEligible.
   ///
   /// In en, this message translates to:
-  /// **'Enable at least one nonempty key that is not marked unavailable.'**
+  /// **'Add or enable an available API key.'**
   String get settingsModelPoolNoEligible;
 
   /// No description provided for @settingsModelPoolUntested.

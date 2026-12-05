@@ -1780,12 +1780,11 @@ class AppLocalizationsFr extends AppLocalizations {
   String get settingsModelApiKeyEnabled => 'Activer cette clé';
 
   @override
-  String get settingsModelPoolPaste =>
-      'Collez une clé par ligne pour en ajouter plusieurs à la fois.';
+  String get settingsModelPoolPaste => 'Une clé par ligne';
 
   @override
   String get settingsModelPoolNoEligible =>
-      'Activez au moins une clé non vide qui n\'est pas marquée comme indisponible.';
+      'Ajoutez ou activez une clé API disponible.';
 
   @override
   String get settingsModelPoolUntested => 'Non testée';

@@ -581,10 +581,17 @@ void main() {
       await tester.pumpAndSettle();
       expect(bridge.savedProvider, isNull);
       expect(find.text(l10n.settingsModelPoolNoEligible), findsOneWidget);
-      final addInput = find.byKey(const ValueKey('account-add-input'));
-      await tester.enterText(addInput, 'first-key\nsecond-key');
       await tester.tap(find.byTooltip(l10n.settingsModelAddApiKey));
       await tester.pumpAndSettle();
+      await tester.enterText(
+        find.byKey(const ValueKey('pool-key-input')),
+        'first-key\nsecond-key',
+      );
+      await tester.tap(
+        find.widgetWithText(FilledButton, l10n.settingsSectionAdd),
+      );
+      await tester.pumpAndSettle();
+      expect(bridge.savedProvider, isNull);
       await tester.tap(find.text(l10n.save).last);
       await tester.pumpAndSettle();
       final saved = bridge.savedProvider!;

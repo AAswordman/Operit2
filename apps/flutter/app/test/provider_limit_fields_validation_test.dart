@@ -197,7 +197,7 @@ void main() {
 
       final testButton = find.descendant(
         of: dialog,
-        matching: find.text(l10n.settingsModelPoolTest),
+        matching: find.byTooltip(l10n.settingsModelPoolTest),
       );
       await tester.ensureVisible(testButton);
       await tester.tap(testButton);

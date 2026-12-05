@@ -1686,10 +1686,10 @@ class AppLocalizationsZh extends AppLocalizations {
   String get settingsModelApiKeyEnabled => '启用这个 Key';
 
   @override
-  String get settingsModelPoolPaste => '每行粘贴一个 Key，可批量添加。';
+  String get settingsModelPoolPaste => '每行一个 Key';
 
   @override
-  String get settingsModelPoolNoEligible => '请至少启用一个非空且未标记为不可用的 Key。';
+  String get settingsModelPoolNoEligible => '请添加或启用一个可用的 Key。';
 
   @override
   String get settingsModelPoolUntested => '未测试';

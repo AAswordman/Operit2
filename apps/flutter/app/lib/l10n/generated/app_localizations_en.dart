@@ -1751,12 +1751,11 @@ class AppLocalizationsEn extends AppLocalizations {
   String get settingsModelApiKeyEnabled => 'Enable this key';
 
   @override
-  String get settingsModelPoolPaste =>
-      'Paste one key per line to add several at once.';
+  String get settingsModelPoolPaste => 'One key per line';
 
   @override
   String get settingsModelPoolNoEligible =>
-      'Enable at least one nonempty key that is not marked unavailable.';
+      'Add or enable an available API key.';
 
   @override
   String get settingsModelPoolUntested => 'Untested';

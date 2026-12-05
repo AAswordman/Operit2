@@ -1687,6 +1687,7 @@ class _ProviderEditorDialogState extends State<_ProviderEditorDialog> {
                   )
                 else if (_usesApiKey)
                   ApiKeyPoolEditor(
+                    key: ValueKey((_selectedProviderTypeId, _authMethodId)),
                     onResetHealth: widget.provider == null
                         ? null
                         : () => widget.clients.preferencesModelConfigManager
