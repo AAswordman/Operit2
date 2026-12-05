@@ -6,10 +6,13 @@ import android.graphics.Canvas;
 import android.graphics.Color;
 import android.graphics.Paint;
 import android.graphics.Region;
-import android.graphics.Typeface;
 import android.graphics.drawable.GradientDrawable;
 import android.graphics.drawable.RippleDrawable;
 import android.os.Build;
+import android.text.Layout;
+import android.text.StaticLayout;
+import android.text.TextPaint;
+import android.util.TypedValue;
 import android.view.Gravity;
 import android.view.SurfaceControl;
 import android.view.SurfaceView;
@@ -17,7 +20,6 @@ import android.view.View;
 import android.view.ViewTreeObserver;
 import android.widget.FrameLayout;
 import android.widget.LinearLayout;
-import android.widget.TextView;
 import java.lang.reflect.Method;
 import java.lang.reflect.Proxy;
 
@@ -34,7 +36,7 @@ final class WindowChrome {
     private final FrameLayout card;
     private final FrameLayout actions;
     private final View restore;
-    private final TextView errorLabel;
+    private final ChromeLabel errorLabel;
     private final GradientDrawable background;
     private final Method setViewportRadius;
     private final Method getSurfaceControl;
@@ -111,8 +113,7 @@ final class WindowChrome {
         addAction(menu, "Close", close);
         dismissActions();
 
-        errorLabel = new TextView(context);
-        errorLabel.setTextColor(INK);
+        errorLabel = new ChromeLabel(context);
         errorLabel.setPadding(dp(12), dp(8), dp(12), dp(8));
         errorLabel.setBackground(rounded(PANEL, 12));
         FrameLayout.LayoutParams errorFrame = new FrameLayout.LayoutParams(-2, -2, Gravity.TOP | Gravity.CENTER_HORIZONTAL);
@@ -176,13 +177,9 @@ final class WindowChrome {
 
     /** Adds one clearly labeled action with press feedback. */
     private void addAction(LinearLayout menu, String label, Runnable action) {
-        TextView item = new TextView(menu.getContext());
+        ChromeLabel item = new ChromeLabel(menu.getContext());
         item.setText(label);
-        item.setTextColor(INK);
-        item.setTextSize(14);
-        item.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
         item.setPadding(dp(13), 0, dp(13), 0);
-        item.setGravity(Gravity.CENTER_VERTICAL);
         item.setBackground(new RippleDrawable(ColorStateList.valueOf(0x33ffffff), null, rounded(Color.WHITE, 9)));
         item.setOnClickListener(view -> {
             dismissActions();
@@ -233,6 +230,52 @@ final class WindowChrome {
             return true;
         } catch (ReflectiveOperationException error) {
             throw new IllegalStateException("Cannot round the native display layer", error);
+        }
+    }
+
+    /** Draws plain labels without entering vendor font replacement in the shell process. */
+    private static final class ChromeLabel extends View {
+        private final TextPaint paint = new TextPaint(Paint.ANTI_ALIAS_FLAG | Paint.SUBPIXEL_TEXT_FLAG);
+        private String text = "";
+        private StaticLayout layout;
+
+        /** Uses the native paint's default font at the configured text scale. */
+        ChromeLabel(Context context) {
+            super(context);
+            paint.setColor(INK);
+            paint.setTextSize(TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_SP, 14,
+                    getResources().getDisplayMetrics()));
+        }
+
+        /** Updates the visible label and its spoken description together. */
+        void setText(String text) {
+            this.text = text;
+            setContentDescription(text);
+            requestLayout();
+            invalidate();
+        }
+
+        /** Sizes the label to its text and wraps it within the available width. */
+        @Override protected void onMeasure(int widthSpec, int heightSpec) {
+            int horizontalPadding = getPaddingLeft() + getPaddingRight();
+            int desiredWidth = (int) Math.ceil(Layout.getDesiredWidth(text, paint)) + horizontalPadding;
+            int width = resolveSize(desiredWidth, widthSpec);
+            layout = StaticLayout.Builder.obtain(text, 0, text.length(), paint,
+                    Math.max(0, width - horizontalPadding)).build();
+            int desiredHeight = layout.getHeight() + getPaddingTop() + getPaddingBottom();
+            setMeasuredDimension(width, resolveSize(desiredHeight, heightSpec));
+        }
+
+        /** Centers the text vertically and clips it to the label's padded content bounds. */
+        @Override protected void onDraw(Canvas canvas) {
+            int top = getPaddingTop();
+            int bottom = getHeight() - getPaddingBottom();
+            float offset = Math.max(0, bottom - top - layout.getHeight()) / 2f;
+            canvas.save();
+            canvas.clipRect(getPaddingLeft(), top, getWidth() - getPaddingRight(), bottom);
+            canvas.translate(getPaddingLeft(), top + offset);
+            layout.draw(canvas);
+            canvas.restore();
         }
     }
 

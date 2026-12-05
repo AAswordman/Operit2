@@ -17,6 +17,11 @@ test('floating windows bound their input layer to the card and expose the entire
   assert.match(chrome, /addView\(grip, new FrameLayout\.LayoutParams\(-1, dp\(28\), Gravity\.TOP\)\)/);
 });
 
+test('shell window labels skip themed widgets and typeface factories that can recurse on HyperOS', () => {
+  const chrome = source(payload + 'src/main/java/app/operit/uiserver/WindowChrome.java');
+  assert.doesNotMatch(chrome, /\b(?:TextView|Button)\b|\bTypeface\.create\w*\s*\(/);
+});
+
 /** Reads each side of an Android build, Binder or JNI contract. */
 function source(path) { return readFileSync(new URL(path, root), 'utf8'); }
 
