@@ -1434,6 +1434,53 @@ fn androidChrootHome() -> HostResult<std::path::PathBuf> {
     Ok(home)
 }
 
+/// Rejects chroot trees the dropped app identity cannot read or write.
+///
+/// Builds released before the chroot identity boundary ran the guest as Root, so
+/// their rootfs and guest home are still Root-owned. Dropping to the app UID leaves
+/// those host paths unreachable, and the launch then fails inside the child with
+/// nothing but a PTY EIO. Refusing here names the migration instead. Guest-internal
+/// paths are not inspected: only the host side decides whether the identity can enter.
+fn verifyAndroidChrootOwnership(
+    rootfs: &Path,
+    home: &Path,
+    appUid: u32,
+) -> HostResult<()> {
+    let mut foreign: Vec<(String, u32)> = Vec::new();
+    for path in [rootfs, home] {
+        let Ok(metadata) = std::fs::metadata(path) else {
+            continue;
+        };
+        #[cfg(unix)]
+        let owner = {
+            use std::os::unix::fs::MetadataExt;
+            metadata.uid()
+        };
+        #[cfg(not(unix))]
+        let owner = appUid;
+        if owner != appUid {
+            foreign.push((path.to_string_lossy().into_owned(), owner));
+        }
+    }
+    if foreign.is_empty() {
+        return Ok(());
+    }
+    let targets = foreign
+        .iter()
+        .map(|(path, _)| path.as_str())
+        .collect::<Vec<_>>()
+        .join(" ");
+    let found = foreign
+        .iter()
+        .map(|(path, owner)| format!("{path} (uid {owner})"))
+        .collect::<Vec<_>>()
+        .join(", ");
+    Err(HostError::new(format!(
+        "Android chroot cannot start: {found} still belongs to another user, but the guest now runs as uid {appUid}. \
+         A root manager shell must restore app ownership first: chown -R {appUid}:{appUid} {targets}"
+    )))
+}
+
 /// Stages the explicitly authorized Android su command ahead of guest distribution utilities.
 fn androidChrootSuDirectory(rootArguments: &[String], systemPath: &str) -> HostResult<std::path::PathBuf> {
     let program = rootArguments.first().ok_or_else(|| HostError::new("Chroot su requires an authorized Android su executable"))?;
@@ -1465,6 +1512,7 @@ fn buildAndroidChrootProcess(rootfs: &Path, workingDir: &str, mounts: &[Terminal
         androidChrootHome()?.to_string_lossy().into_owned(), workingDir.into(),
         if managedPrompt { androidPtyPromptCommand() } else { String::new() }, script.map(str::to_owned),
     )?;
+    verifyAndroidChrootOwnership(rootfs, Path::new(&launch.home), launch.uid)?;
     let bootstrap = crate::terminal_privilege::call(serde_json::json!({"operation": "chrootBootstrap"}))?;
     let classpath = bootstrap.get("classpath").and_then(serde_json::Value::as_str)
         .ok_or_else(|| HostError::new("Android chroot bootstrap classpath is missing"))?;
@@ -2775,5 +2823,29 @@ mod tests {
         .unwrap_err();
         assert_eq!(broken.kind(), std::io::ErrorKind::BrokenPipe);
         assert_eq!(writePtyBytesWith(|_| panic!("empty input must not write"), b"").unwrap(), 0);
+    }
+
+    /// An app-owned tree passes; a foreign owner names the chown migration.
+    #[test]
+    fn chroot_ownership_guard_accepts_app_tree_and_rejects_foreign_owner() {
+        let root = tempfile::tempdir().unwrap();
+        let rootfs = root.path().join("rootfs");
+        let home = root.path().join("home");
+        std::fs::create_dir_all(&rootfs).unwrap();
+        std::fs::create_dir_all(&home).unwrap();
+        let appUid = {
+            use std::os::unix::fs::MetadataExt;
+            std::fs::metadata(root.path()).unwrap().uid()
+        };
+        assert!(verifyAndroidChrootOwnership(&rootfs, &home, appUid).is_ok());
+        // A missing path cannot be judged and must not block the launch.
+        assert!(verifyAndroidChrootOwnership(&root.path().join("absent"), &home, appUid).is_ok());
+        // Root-owned trees are the pre-identity-boundary layout and must be refused.
+        let foreign = appUid.checked_add(1).unwrap();
+        let error = verifyAndroidChrootOwnership(&rootfs, &home, foreign).unwrap_err();
+        assert!(error.message.contains("still belongs to another user"));
+        assert!(error.message.contains(&format!("chown -R {foreign}:{foreign}")));
+        assert!(error.message.contains(rootfs.to_string_lossy().as_ref()));
+        assert!(error.message.contains(home.to_string_lossy().as_ref()));
     }
 }
