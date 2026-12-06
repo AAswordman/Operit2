@@ -1826,7 +1826,7 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String settingsModelProviderAddAnotherAccountHint(Object provider) {
-    return 'The new key joins $provider\'s key pool and rotates with the existing accounts.';
+    return 'Use the same API endpoint to add the key to $provider\'s key pool, or change the endpoint to create a separate profile.';
   }
 
   @override

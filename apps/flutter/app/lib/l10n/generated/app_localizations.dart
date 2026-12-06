@@ -3355,7 +3355,7 @@ abstract class AppLocalizations {
   /// No description provided for @settingsModelProviderAddAnotherAccountHint.
   ///
   /// In en, this message translates to:
-  /// **'The new key joins {provider}\'s key pool and rotates with the existing accounts.'**
+  /// **'Use the same API endpoint to add the key to {provider}\'s key pool, or change the endpoint to create a separate profile.'**
   String settingsModelProviderAddAnotherAccountHint(Object provider);
 
   /// No description provided for @settingsModelProviderOpenExisting.

@@ -837,7 +837,7 @@
     }
   },
   "settingsModelProviderAddAnotherAccount": "Ajouter un autre compte",
-  "settingsModelProviderAddAnotherAccountHint": "La nouvelle clé rejoint le groupe de clés de {provider} et alterne avec les comptes existants.",
+  "settingsModelProviderAddAnotherAccountHint": "Gardez la même adresse API pour ajouter la clé au groupe de {provider}, ou modifiez l’adresse pour créer un profil distinct.",
   "@settingsModelProviderAddAnotherAccountHint": {
     "placeholders": {
       "provider": {}

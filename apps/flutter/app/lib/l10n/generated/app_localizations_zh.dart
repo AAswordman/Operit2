@@ -1759,7 +1759,7 @@ class AppLocalizationsZh extends AppLocalizations {
 
   @override
   String settingsModelProviderAddAnotherAccountHint(Object provider) {
-    return '新 Key 会加入「$provider」的密钥池，和已有账号一起轮换使用。';
+    return '使用相同 API 地址可将新 Key 加入「$provider」的密钥池。修改地址会创建独立的供应商配置。';
   }
 
   @override

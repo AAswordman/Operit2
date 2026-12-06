@@ -838,7 +838,7 @@
     }
   },
   "settingsModelProviderAddAnotherAccount": "Add another account",
-  "settingsModelProviderAddAnotherAccountHint": "The new key joins {provider}'s key pool and rotates with the existing accounts.",
+  "settingsModelProviderAddAnotherAccountHint": "Use the same API endpoint to add the key to {provider}'s key pool, or change the endpoint to create a separate profile.",
   "@settingsModelProviderAddAnotherAccountHint": {
     "placeholders": {
       "provider": {}

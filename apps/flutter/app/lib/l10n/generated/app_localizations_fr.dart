@@ -1857,7 +1857,7 @@ class AppLocalizationsFr extends AppLocalizations {
 
   @override
   String settingsModelProviderAddAnotherAccountHint(Object provider) {
-    return 'La nouvelle clé rejoint le groupe de clés de $provider et alterne avec les comptes existants.';
+    return 'Gardez la même adresse API pour ajouter la clé au groupe de $provider, ou modifiez l’adresse pour créer un profil distinct.';
   }
 
   @override
