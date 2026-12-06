@@ -37,6 +37,7 @@ zip.workspace = true
 
 [dev-dependencies]
 reqwest.workspace = true
+tokio = { workspace = true, features = ["test-util"] }
 
 [target.'cfg(not(target_arch = "wasm32"))'.dev-dependencies]
 operit-host-native-filesystem = { path = "../../../../hosts/common/operit-host-native-filesystem" }

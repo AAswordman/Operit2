@@ -1375,12 +1375,32 @@ impl OpenAIProvider {
         let observed_generation = *receiver.borrow();
         let cancelled = Self::waitForCancellation(receiver, observed_generation);
         tokio::pin!(cancelled);
+        // A relay can hold an accepted stream open forever without bytes or an error.
+        // Bound each inter-chunk gap so a dead attempt fails into the existing retry loop
+        // instead of wedging the turn; healthy streams (including keep-alive comments) reset it.
+        let idle_timeout = std::time::Duration::from_millis(stream_idle_timeout_ms());
 
         let result = async {
             loop {
                 let item = tokio::select! {
                     item = response_stream.next() => item,
                     _ = &mut cancelled => return Err(AiServiceError::RequestCancelled),
+                    _ = tokio::time::sleep(idle_timeout) => {
+                        AppLogger::e(
+                            PROVIDER_TRANSPORT_LOG_TAG,
+                            &format!(
+                                "provider.http.response.idle_timeout providerModel={} idleMs={} bytesReceived={} firstOutput={}",
+                                provider_model,
+                                idle_timeout.as_millis(),
+                                received_byte_count,
+                                received_first_byte,
+                            ),
+                        );
+                        return Err(AiServiceError::ConnectionFailed(format!(
+                            "response stream idle for {}ms without data",
+                            idle_timeout.as_millis()
+                        )));
+                    }
                 };
                 let Some(item) = item else { break; };
                 if self.is_cancelled() {
@@ -3079,6 +3099,17 @@ fn finish_response_stream(output: &SharedAiResponseStream, result: Result<(), Ai
         Err(error) => output.set_terminal_failure(error.to_string()),
     }
     output.close();
+}
+
+/// Inter-chunk silence bound for streaming responses; overridable for slow relays.
+/// Any received bytes (including SSE keep-alive comments) reset the window, so this
+/// only fires on a truly silent connection, never on a merely slow model.
+pub(super) fn stream_idle_timeout_ms() -> u64 {
+    std::env::var("OPERIT_PROVIDER_STREAM_IDLE_TIMEOUT_MS")
+        .ok()
+        .and_then(|value| value.parse::<u64>().ok())
+        .filter(|ms| *ms >= 10_000)
+        .unwrap_or(90_000)
 }
 
 #[cfg(test)]

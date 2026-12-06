@@ -1025,6 +1025,11 @@ impl ClaudeProvider {
         let mut completed = false;
         let cancelled = self.clone().waitUntilCancelled();
         tokio::pin!(cancelled);
+        // Same inter-chunk bound as the OpenAI path: a silently wedged relay stream must
+        // fail into the retry loop rather than hold the turn open indefinitely.
+        let idle_timeout = std::time::Duration::from_millis(
+            super::OpenAIProvider::stream_idle_timeout_ms(),
+        );
         loop {
             if self.is_cancelled() {
                 return Err(AiServiceError::RequestCancelled);
@@ -1032,6 +1037,12 @@ impl ClaudeProvider {
             let item = tokio::select! {
                 item = bytes_stream.next() => item,
                 _ = &mut cancelled => return Err(AiServiceError::RequestCancelled),
+                _ = tokio::time::sleep(idle_timeout) => {
+                    return Err(AiServiceError::ConnectionFailed(format!(
+                        "Claude response stream idle for {}ms without data",
+                        idle_timeout.as_millis()
+                    )));
+                }
             };
             let Some(item) = item else {
                 break;
