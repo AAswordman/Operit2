@@ -8826,54 +8826,6 @@ abstract class AppLocalizations {
   /// **'Automatic port'**
   String get settingsPeerPortModeAutomatic;
 
-  /// No description provided for @settingsPeerNetworkDiscoveryHelp.
-  ///
-  /// In en, this message translates to:
-  /// **'For discovery across routed networks, configure a shared directory and group key. To host the directory, leave the address empty and set a group key.'**
-  String get settingsPeerNetworkDiscoveryHelp;
-
-  /// No description provided for @settingsPeerDiscoveryDirectory.
-  ///
-  /// In en, this message translates to:
-  /// **'Discovery directory (optional)'**
-  String get settingsPeerDiscoveryDirectory;
-
-  /// No description provided for @settingsPeerDiscoveryGroup.
-  ///
-  /// In en, this message translates to:
-  /// **'Discovery group key'**
-  String get settingsPeerDiscoveryGroup;
-
-  /// No description provided for @settingsPeerDiscoveryGenerateKey.
-  ///
-  /// In en, this message translates to:
-  /// **'Generate new group key'**
-  String get settingsPeerDiscoveryGenerateKey;
-
-  /// No description provided for @settingsPeerDiscoveryCopyKey.
-  ///
-  /// In en, this message translates to:
-  /// **'Copy group key'**
-  String get settingsPeerDiscoveryCopyKey;
-
-  /// No description provided for @settingsPeerDiscoveryPort.
-  ///
-  /// In en, this message translates to:
-  /// **'Directory listener port'**
-  String get settingsPeerDiscoveryPort;
-
-  /// No description provided for @settingsPeerDiscoveryPortHelp.
-  ///
-  /// In en, this message translates to:
-  /// **'Only used on the directory host. Other devices use the port in the directory URL.'**
-  String get settingsPeerDiscoveryPortHelp;
-
-  /// No description provided for @settingsPeerNetworkDiscoveryInvalid.
-  ///
-  /// In en, this message translates to:
-  /// **'Check the discovery settings: use an HTTP(S) origin without a path, a shared key of 16–128 bytes, and a nonzero port when hosting the directory.'**
-  String get settingsPeerNetworkDiscoveryInvalid;
-
   /// No description provided for @settingsPeerAdvanced.
   ///
   /// In en, this message translates to:
@@ -14672,7 +14624,7 @@ abstract class AppLocalizations {
   /// No description provided for @peerRelayReceivingHint.
   ///
   /// In en, this message translates to:
-  /// **'After server authorization, online devices with the same discovery group token appear in Add device. Clear the address to disable.'**
+  /// **'Discover each other across networks using a relay. Clear the relay address to disable it.'**
   String get peerRelayReceivingHint;
 
   /// No description provided for @peerRelayServer.
@@ -14702,19 +14654,19 @@ abstract class AppLocalizations {
   /// No description provided for @peerRelayDiscoveryToken.
   ///
   /// In en, this message translates to:
-  /// **'Discovery group token'**
+  /// **'Discovery group key'**
   String get peerRelayDiscoveryToken;
 
   /// No description provided for @peerRelayDiscoveryTokenHint.
   ///
   /// In en, this message translates to:
-  /// **'Choose any value. Devices using the same value discover each other; no server registration is needed.'**
+  /// **'Choose a key. Online devices with the same key on this relay can find each other in Add device.'**
   String get peerRelayDiscoveryTokenHint;
 
   /// No description provided for @peerRelayDiscoveryTokenInvalid.
   ///
   /// In en, this message translates to:
-  /// **'Enter a discovery group token (1–256 bytes).'**
+  /// **'Enter a discovery group key (1–256 bytes).'**
   String get peerRelayDiscoveryTokenInvalid;
 
   /// No description provided for @appUpdateDownloadOptions.

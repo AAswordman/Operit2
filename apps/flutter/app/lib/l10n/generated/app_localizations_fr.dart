@@ -5108,35 +5108,6 @@ class AppLocalizationsFr extends AppLocalizations {
   String get settingsPeerPortModeAutomatic => 'Port automatique';
 
   @override
-  String get settingsPeerNetworkDiscoveryHelp =>
-      'Pour la découverte à travers des réseaux routés, configurez un annuaire partagé et une clé de groupe. Pour héberger l\'annuaire, laissez l\'adresse vide et définissez une clé de groupe.';
-
-  @override
-  String get settingsPeerDiscoveryDirectory =>
-      'Annuaire de découverte (facultatif)';
-
-  @override
-  String get settingsPeerDiscoveryGroup => 'Clé de groupe de découverte';
-
-  @override
-  String get settingsPeerDiscoveryGenerateKey =>
-      'Générer une nouvelle clé de groupe';
-
-  @override
-  String get settingsPeerDiscoveryCopyKey => 'Copier la clé de groupe';
-
-  @override
-  String get settingsPeerDiscoveryPort => 'Port d\'écoute de l\'annuaire';
-
-  @override
-  String get settingsPeerDiscoveryPortHelp =>
-      'Utilisé uniquement sur l\'hôte de l\'annuaire. Les autres appareils utilisent le port indiqué dans l\'URL de l\'annuaire.';
-
-  @override
-  String get settingsPeerNetworkDiscoveryInvalid =>
-      'Vérifiez les paramètres de découverte : utilisez une origine HTTP(S) sans chemin, une clé partagée de 16 à 128 octets et un port non nul pour héberger l\'annuaire.';
-
-  @override
   String get settingsPeerAdvanced => 'Options avancées';
 
   @override
@@ -8613,7 +8584,7 @@ class AppLocalizationsFr extends AppLocalizations {
 
   @override
   String get peerRelayReceivingHint =>
-      'Après autorisation du serveur, les appareils ayant le même jeton de groupe apparaissent dans Ajouter un appareil. Effacez l’adresse pour désactiver.';
+      'Utilisez un relais pour vous découvrir entre réseaux. Effacez l’adresse du relais pour le désactiver.';
 
   @override
   String get peerRelayServer => 'Adresse du relais';
@@ -8629,15 +8600,15 @@ class AppLocalizationsFr extends AppLocalizations {
   String get peerRelayDevice => 'Découvert via le relais';
 
   @override
-  String get peerRelayDiscoveryToken => 'Jeton du groupe de découverte';
+  String get peerRelayDiscoveryToken => 'Clé de groupe de découverte';
 
   @override
   String get peerRelayDiscoveryTokenHint =>
-      'Choisissez une valeur. Les appareils ayant la même valeur se découvrent, sans inscription sur le serveur.';
+      'Choisissez une clé. Les appareils en ligne qui utilisent la même clé sur ce relais se retrouvent dans Ajouter un appareil.';
 
   @override
   String get peerRelayDiscoveryTokenInvalid =>
-      'Saisissez un jeton de groupe (1 à 256 octets).';
+      'Saisissez une clé de groupe de découverte (1 à 256 octets).';
 
   @override
   String get appUpdateDownloadOptions => 'Options de téléchargement';

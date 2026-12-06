@@ -4987,33 +4987,6 @@ class AppLocalizationsEn extends AppLocalizations {
   String get settingsPeerPortModeAutomatic => 'Automatic port';
 
   @override
-  String get settingsPeerNetworkDiscoveryHelp =>
-      'For discovery across routed networks, configure a shared directory and group key. To host the directory, leave the address empty and set a group key.';
-
-  @override
-  String get settingsPeerDiscoveryDirectory => 'Discovery directory (optional)';
-
-  @override
-  String get settingsPeerDiscoveryGroup => 'Discovery group key';
-
-  @override
-  String get settingsPeerDiscoveryGenerateKey => 'Generate new group key';
-
-  @override
-  String get settingsPeerDiscoveryCopyKey => 'Copy group key';
-
-  @override
-  String get settingsPeerDiscoveryPort => 'Directory listener port';
-
-  @override
-  String get settingsPeerDiscoveryPortHelp =>
-      'Only used on the directory host. Other devices use the port in the directory URL.';
-
-  @override
-  String get settingsPeerNetworkDiscoveryInvalid =>
-      'Check the discovery settings: use an HTTP(S) origin without a path, a shared key of 16–128 bytes, and a nonzero port when hosting the directory.';
-
-  @override
   String get settingsPeerAdvanced => 'Advanced options';
 
   @override
@@ -8420,7 +8393,7 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String get peerRelayReceivingHint =>
-      'After server authorization, online devices with the same discovery group token appear in Add device. Clear the address to disable.';
+      'Discover each other across networks using a relay. Clear the relay address to disable it.';
 
   @override
   String get peerRelayServer => 'Relay address';
@@ -8436,15 +8409,15 @@ class AppLocalizationsEn extends AppLocalizations {
   String get peerRelayDevice => 'Discovered through relay';
 
   @override
-  String get peerRelayDiscoveryToken => 'Discovery group token';
+  String get peerRelayDiscoveryToken => 'Discovery group key';
 
   @override
   String get peerRelayDiscoveryTokenHint =>
-      'Choose any value. Devices using the same value discover each other; no server registration is needed.';
+      'Choose a key. Online devices with the same key on this relay can find each other in Add device.';
 
   @override
   String get peerRelayDiscoveryTokenInvalid =>
-      'Enter a discovery group token (1–256 bytes).';
+      'Enter a discovery group key (1–256 bytes).';
 
   @override
   String get appUpdateDownloadOptions => 'Download options';
