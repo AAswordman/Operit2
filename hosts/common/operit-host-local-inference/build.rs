@@ -104,7 +104,9 @@ fn main() {
                 .define("CMAKE_C_COMPILER_TARGET", "aarch64-pc-windows-msvc")
                 .define("CMAKE_CXX_COMPILER_TARGET", "aarch64-pc-windows-msvc")
                 .define("CMAKE_ASM_COMPILER_TARGET", "aarch64-pc-windows-msvc")
-                .define("GGML_CPU_ARM_ARCH", "armv8-a");
+                .define("GGML_CPU_ARM_ARCH", "armv8-a")
+                // MNN's pinned KleidiAI kernels use assembler macros unsupported by COFF.
+                .define("MNN_KLEIDIAI", "OFF");
         }
         let windows = os == "windows";
         let shared = windows || os == "android" || target_env == "ohos";
