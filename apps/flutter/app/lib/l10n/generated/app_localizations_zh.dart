@@ -5591,6 +5591,33 @@ class AppLocalizationsZh extends AppLocalizations {
       '二维码有效期为 5 分钟，请仅分享给可信设备。对方确认加入后即可连接；本机有管理员审批权限时会自动批准加入。';
 
   @override
+  String get peerIceGenerate => '生成跨网连接码';
+
+  @override
+  String get peerIceScanAnswer => '扫描应答码';
+
+  @override
+  String get peerIceShowAnswer => '显示应答码';
+
+  @override
+  String get peerIceOfferRequired => '请先在本机生成跨网连接码，再扫描对应的应答码。';
+
+  @override
+  String get peerIceOfferHint => '用另一台设备扫描此码，然后扫描对方显示的应答码。';
+
+  @override
+  String get peerIceAnswerHint => '保持此页面打开，等待另一台设备扫描应答码。';
+
+  @override
+  String get peerIceTrustHint => '连接码有效期为 3 分钟，仅与可信设备分享。公共 STUN 服务用于发现直连地址。';
+
+  @override
+  String get peerIceOfferConfirmHint => '显示应答码，供另一台设备扫描并开始连接。';
+
+  @override
+  String get peerIceAnswerConfirmHint => '使用已扫描的应答码，与此设备建立直连。';
+
+  @override
   String get peerQrConfirmJoin => '确认加入';
 
   @override

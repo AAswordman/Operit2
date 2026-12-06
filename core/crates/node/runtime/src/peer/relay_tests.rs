@@ -74,6 +74,36 @@ async fn relay_pairing_is_end_to_end_single_use_and_reconnects_with_saved_creden
     pairing_scenario(false).await;
 }
 
+/// Uses two visual codes to authenticate and reconnect over a native ICE data channel without a relay.
+#[tokio::test]
+async fn visual_ice_pairs_and_reconnects_without_a_relay() {
+    let (mut receiver, _receiver_router) = device("receiver");
+    let (mut caller, _caller_router) = device("caller");
+    for peer in [&mut receiver, &mut caller] {
+        let state = Arc::get_mut(&mut peer.state).unwrap();
+        Arc::get_mut(&mut state.host).unwrap().iceHost = Some(Arc::new(operit_host_native_common::NativeIceHost));
+    }
+    for _ in 0..2 {
+        let offer = receiver.prepareIceQr(None, "test-space").await.unwrap();
+        let answer = caller.prepareIceQr(Some(offer), "caller-space").await.unwrap();
+        let (inbound, outbound) = tokio::join!(receiver.completeIceQr(answer.clone()), caller.completeIceQr(answer));
+        assert!(inbound.unwrap().is_none());
+        assert_eq!(outbound.unwrap().unwrap().nodeId, "receiver");
+        assert!(receiver.hasLiveChannel("caller"));
+        assert!(caller.hasLiveChannel("receiver"));
+        assert_eq!(receiver.qrJoinConsent("caller").unwrap().unwrap().spaceId, "test-space");
+        assert_eq!(caller.pairedPeers().unwrap().len(), 1);
+        let reply = caller.call("receiver", RoutedCoreRequest {
+            spaceId: "test-space".into(), originNodeId: "caller".into(), targetNodeId: "receiver".into(),
+            ttl: 8, routeKind: RoutedCoreRequestKind::Target,
+            payload: CoreCallRequest::new("ice-qr-echo", "test", "echo", CoreValue::Bool(true)),
+        }).await;
+        assert_eq!(reply.result.unwrap(), CoreValue::Bool(true));
+        caller.disconnectPeer("receiver").await.unwrap();
+        receiver.disconnectPeer("caller").await.unwrap();
+    }
+}
+
 /// Runs the same authenticated pairing lifecycle with real ICE direct transport enabled.
 #[tokio::test]
 async fn ice_pairing_is_end_to_end_single_use_and_reconnects_with_saved_credentials() {

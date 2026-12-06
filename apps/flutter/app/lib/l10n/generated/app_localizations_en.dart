@@ -5851,6 +5851,39 @@ class AppLocalizationsEn extends AppLocalizations {
       'This QR code is valid for 5 minutes. Share it only with trusted devices. Confirming joins directly; this device automatically approves when it has administrator approval permissions.';
 
   @override
+  String get peerIceGenerate => 'Generate a cross-network code';
+
+  @override
+  String get peerIceScanAnswer => 'Scan answer code';
+
+  @override
+  String get peerIceShowAnswer => 'Show answer code';
+
+  @override
+  String get peerIceOfferRequired =>
+      'Generate a cross-network code on this device before scanning its answer.';
+
+  @override
+  String get peerIceOfferHint =>
+      'Scan this code on the other device, then scan the answer it displays.';
+
+  @override
+  String get peerIceAnswerHint =>
+      'Keep this screen open while the other device scans this answer.';
+
+  @override
+  String get peerIceTrustHint =>
+      'This code expires in 3 minutes. Share it only with a trusted device. Public STUN services discover addresses for the direct connection.';
+
+  @override
+  String get peerIceOfferConfirmHint =>
+      'Show an answer for the other device to scan and begin connecting.';
+
+  @override
+  String get peerIceAnswerConfirmHint =>
+      'Connect directly to this device using the scanned answer.';
+
+  @override
   String get peerQrConfirmJoin => 'Confirm join';
 
   @override

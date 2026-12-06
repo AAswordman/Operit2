@@ -85,6 +85,7 @@ fn transport_spelling(transport: &PeerTransport) -> &'static str {
         PeerTransport::Serial => "serial",
         PeerTransport::Bluetooth => "bluetooth",
         PeerTransport::Relay => "relay",
+        PeerTransport::Ice => "ice",
     }
 }
 

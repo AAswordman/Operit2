@@ -66,6 +66,19 @@ pub trait RuntimePeerService: Send + Sync {
         Err(CoreLinkError::new("PAIRING_QR_UNAVAILABLE", "This Host cannot share listener addresses"))
     }
 
+    /// Gathers a live ICE offer or answers a scanned offer.
+    async fn prepareIceQr(&self, _offer: Option<String>, _spaceId: &str) -> Result<String, CoreLinkError> {
+        Err(CoreLinkError::new("PAIRING_QR_UNAVAILABLE", "This Host cannot use ICE connection codes"))
+    }
+
+    /// Activates a scanned answer or waits for the local answer to be scanned.
+    async fn completeIceQr(&self, _answer: String) -> Result<Option<PairedPeer>, CoreLinkError> {
+        Err(CoreLinkError::new("PAIRING_QR_UNAVAILABLE", "This Host cannot use ICE connection codes"))
+    }
+
+    /// Cancels a pending visual exchange when its code is dismissed.
+    async fn cancelIceQr(&self, _code: String) -> Result<(), CoreLinkError> { Ok(()) }
+
     /// Reports the configured relay origin without exposing its registration token.
     fn relayServer(&self) -> Result<String, CoreLinkError> { Ok(String::new()) }
 

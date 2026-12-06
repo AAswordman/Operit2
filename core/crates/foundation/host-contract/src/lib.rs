@@ -901,7 +901,7 @@ fn androidOnboardingRequirements() -> Vec<HostOnboardingRequirement> {
         HostOnboardingRequirement {
             id: "android.batteryOptimization".to_string(),
             title: "持续任务".to_string(),
-            description: "Host 需要电池优化例外来保持同步、协作和长任务连续。".to_string(),
+            description: "用于后台同步、协作和长任务。「已授权」表示已忽略 Android 电池优化。若后台仍被系统冻结，可打开设置，将应用电池用量设为「无限制」。".to_string(),
             capabilityIds: vec!["runtime.background".to_string()],
             isRequired: true,
             status: HostRequirementStatus::Missing,

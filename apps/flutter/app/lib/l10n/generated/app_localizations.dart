@@ -10271,6 +10271,60 @@ abstract class AppLocalizations {
   /// **'This QR code is valid for 5 minutes. Share it only with trusted devices. Confirming joins directly; this device automatically approves when it has administrator approval permissions.'**
   String get peerQrTrustHint;
 
+  /// No description provided for @peerIceGenerate.
+  ///
+  /// In en, this message translates to:
+  /// **'Generate a cross-network code'**
+  String get peerIceGenerate;
+
+  /// No description provided for @peerIceScanAnswer.
+  ///
+  /// In en, this message translates to:
+  /// **'Scan answer code'**
+  String get peerIceScanAnswer;
+
+  /// No description provided for @peerIceShowAnswer.
+  ///
+  /// In en, this message translates to:
+  /// **'Show answer code'**
+  String get peerIceShowAnswer;
+
+  /// No description provided for @peerIceOfferRequired.
+  ///
+  /// In en, this message translates to:
+  /// **'Generate a cross-network code on this device before scanning its answer.'**
+  String get peerIceOfferRequired;
+
+  /// No description provided for @peerIceOfferHint.
+  ///
+  /// In en, this message translates to:
+  /// **'Scan this code on the other device, then scan the answer it displays.'**
+  String get peerIceOfferHint;
+
+  /// No description provided for @peerIceAnswerHint.
+  ///
+  /// In en, this message translates to:
+  /// **'Keep this screen open while the other device scans this answer.'**
+  String get peerIceAnswerHint;
+
+  /// No description provided for @peerIceTrustHint.
+  ///
+  /// In en, this message translates to:
+  /// **'This code expires in 3 minutes. Share it only with a trusted device. Public STUN services discover addresses for the direct connection.'**
+  String get peerIceTrustHint;
+
+  /// No description provided for @peerIceOfferConfirmHint.
+  ///
+  /// In en, this message translates to:
+  /// **'Show an answer for the other device to scan and begin connecting.'**
+  String get peerIceOfferConfirmHint;
+
+  /// No description provided for @peerIceAnswerConfirmHint.
+  ///
+  /// In en, this message translates to:
+  /// **'Connect directly to this device using the scanned answer.'**
+  String get peerIceAnswerConfirmHint;
+
   /// No description provided for @peerQrConfirmJoin.
   ///
   /// In en, this message translates to:

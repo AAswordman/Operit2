@@ -997,6 +997,7 @@ pub(super) fn peer_transport_label(transport: &PeerTransport) -> &'static str {
         PeerTransport::Serial => "serial",
         PeerTransport::Bluetooth => "bluetooth",
         PeerTransport::Relay => "relay",
+        PeerTransport::Ice => "ice",
     }
 }
 

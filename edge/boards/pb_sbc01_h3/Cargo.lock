@@ -2289,6 +2289,7 @@ name = "operit-node-runtime"
 version = "0.1.0"
 dependencies = [
  "async-trait",
+ "flate2",
  "base64",
  "futures-util",
  "operit-host-api",

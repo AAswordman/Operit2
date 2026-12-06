@@ -30,7 +30,6 @@
     <string name="notification_adb_pairing_succeed_title">配對成功</string>
     <string name="notification_adb_pairing_succeed_text">您現在可以啟動 Shizuku 服務了。</string>
     <string name="notification_adb_pairing_failed_title">配對失敗</string>
-    <string name="notification_adb_pairing_retry">重試</string>
     <string name="adb_pairing_tutorial_content_notification_blocked">配對過程需要您與 Shizuku 的通知互動。請允許 Shizuku 發布通知。</string>
     <string name="notification_settings">通知設定</string>
     <string name="adb_pairing_tutorial_content_miui">MIUI 使用者可能需要在系統設定中從「通知管理」-「通知顯示設定」將通知樣式切換為「原生樣式」。</string>
@@ -39,6 +38,8 @@
     <string name="adb_pairing_tutorial_content_left_is_clickable">請注意，「無線偵錯」選項的左側是可點選的，輕觸它將開啟一個新的頁面。僅開啟右側的開關是錯誤的。</string>
     <string name="home_wireless_adb_view_guide_button">分步驟指南</string>
     <string name="adb_pairing_tutorial_content_network">Shizuku 需要存取本機網路。它由網路權限控制。</string>
-    <string name="adb_pairing_tutorial_content_network_limation_not_foreground">某些系統 (例如 MIUI) 不允許應用程式在不可見時存取網路，即使應用程式已按標準使用前景服務。請在此類系統上為 Shizuku 停用電池效能最佳化功能。</string>
+    <string name="adb_pairing_tutorial_content_network_limation_not_foreground">部分系統（如 MIUI）會限制 Operit 在背景存取網路。如果通知一直顯示「正在搜尋配對服務」，請停用 Operit 的電池效能最佳化。</string>
+    <string name="adb_pairing_tutorial_vivo_background">vivo 系統可能會在配對時凍結背景的 Operit。配對前請將應用程式的電池用量設為「無限制」，以允許背景高耗電。</string>
+    <string name="adb_pairing_tutorial_battery_settings">開啟電池用量設定</string>
     <string name="adb_pairing_tutorial_content_finish">回到 Shizuku 並啟動 Shizuku。</string>
 </resources>

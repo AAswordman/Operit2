@@ -26,7 +26,9 @@
     <string name="adb_pairing_tutorial_content_left_is_clickable">Please note, left part of the \"Wireless debugging\" option is clickable, tapping it will open a new page. Only turing on the switch on the right is incorrect.</string>
     <string name="adb_pairing_tutorial_content_finish">Back to Shizuku and start Shizuku.</string>
     <string name="adb_pairing_tutorial_content_network">Shizuku needs to access local network. It is controlled by the network permission.</string>
-    <string name="adb_pairing_tutorial_content_network_limation_not_foreground">Some systems (such as MIUI) disallow apps to access the network when they are not visible, even if the app uses foreground service as standard. Please disable battery optimization features for Shizuku on such systems.</string>
+    <string name="adb_pairing_tutorial_content_network_limation_not_foreground">Some systems (such as MIUI) restrict network access when Operit is in the background. If the notification stays on “Searching for pairing service”, disable battery optimization for Operit.</string>
+    <string name="adb_pairing_tutorial_vivo_background">vivo can freeze Operit in the background during pairing. Set the app’s battery usage to “Unrestricted” to allow high background power consumption.</string>
+    <string name="adb_pairing_tutorial_battery_settings">Open battery usage settings</string>
     <string name="home_root_title"><![CDATA[Start (for rooted devices)]]></string>
     <string name="home_root_description"><![CDATA[In addition, Shizuku can be started automatically on boot. If not, please check if your system or third-party tools have restricted Shizuku.<br>You can refer to %s.]]></string>
     <string name="home_root_button_start">Start</string>
@@ -40,5 +42,4 @@
     <string name="notification_adb_pairing_succeed_title">Pairing successful</string>
     <string name="notification_adb_pairing_succeed_text">You can start Shizuku service now.</string>
     <string name="notification_adb_pairing_failed_title">Pairing failed</string>
-    <string name="notification_adb_pairing_retry">Retry</string>
 </resources>

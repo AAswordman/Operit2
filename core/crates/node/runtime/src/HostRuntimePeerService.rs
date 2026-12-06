@@ -25,6 +25,7 @@ use crypto::{Channel, MultiplexedChannel, error};
 #[path = "peer/directory.rs"] mod directory;
 #[path = "peer/mesh.rs"] mod mesh;
 #[path = "peer/pairing_throttle.rs"] mod pairing_throttle;
+#[path = "peer/ice_qr.rs"] pub(crate) mod ice_qr;
 #[cfg(test)]
 #[path = "peer/relay_tests.rs"] mod relay_tests;
 use pairing_throttle::{pairingSource, PairingThrottle};
@@ -281,6 +282,7 @@ struct State {
     /// Cross-session budgets for unauthenticated pairing work.
     pairingThrottle: Mutex<PairingThrottle>,
     invitation: Mutex<Option<PairingInvitation>>,
+    iceQr: AsyncMutex<Option<Arc<ice_qr::Exchange>>>,
     /// 本节点的配对/撤销持久化操作串行化，不持锁执行网络 I/O。
     mutation: Mutex<()>,
 }
@@ -341,7 +343,8 @@ impl HostRuntimePeerService {
                 connectLocks: Mutex::new(BTreeMap::new()),
                 protocolFailures: Mutex::new(BTreeMap::new()),
                 pairingThrottle: Mutex::new(PairingThrottle::default()),
-            invitation: Mutex::new(None),
+                invitation: Mutex::new(None),
+                iceQr: AsyncMutex::new(None),
                 mutation: Mutex::new(()),
             }),
         });
@@ -393,6 +396,12 @@ impl HostRuntimePeerService {
             }
         };
         raw.close().await;
+        self.savePendingOutbound(id, node, info, root, address, transport, invitationId)
+    }
+
+    /// Records an authenticated start handshake for the shared PAKE confirmation.
+    fn savePendingOutbound(&self, id: String, node: String, info: LinkDeviceInfo, root: Vec<u8>,
+        address: String, transport: PeerTransport, invitationId: Option<&str>) -> Result<PendingPairing, CoreLinkError> {
         {
             let _guard = self.state.mutation.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
             self.ensureDeviceUnpaired(&node)?;
@@ -872,17 +881,29 @@ impl HostRuntimePeerService {
         let delay = self.state.host.hostRuntimeTaskSchedulerHost.as_ref().ok_or_else(|| error("Host scheduler missing"))?.waitForHostRuntimeDelay(15_000);
         tokio::select! { r = readCall(raw, method) => r, _ = delay => Err(error("Unauthenticated handshake deadline reached")) }
     }
+    /// Authenticates an ordinary accepted connection.
     async fn serve(&self, raw: Arc<dyn PeerConnection>) -> Result<(), CoreLinkError> {
+        self.serveHandshake(raw, None).await
+    }
+
+    /// Runs one handshake, optionally binding it to a specific visual exchange.
+    async fn serveHandshake(&self, raw: Arc<dyn PeerConnection>, qr: Option<ice_qr::Handshake<'_>>) -> Result<(), CoreLinkError> {
         let permit = self.reserveConnection()?;
         let helloRequest = match self.readHandshake(&raw, "hello").await {
             Ok(request) => request,
             // Serial initialization may deliberately finish an abandoned
             // stream before sending a fresh handshake on the next UART lease.
-            Err(e) if e.code == "PEER_CONNECTION_CLOSED" => return Ok(()),
+            Err(e) if qr.is_none() && e.code == "PEER_CONNECTION_CLOSED" => return Ok(()),
             Err(e) => return Err(e),
         };
         let hello: Hello =
             fromCoreValue(helloRequest.args).map_err(|e| error(e.to_string()))?;
+        if let Some(qr) = &qr {
+            if hello.nodeId != raw.target().nodeId || (hello.purpose != qr.phase && !(qr.phase == "start" && hello.purpose == "session"))
+                || (hello.purpose == "start" && hello.invitationId.as_deref() != Some(qr.invitation)) {
+                return sendError(&raw, helloRequest.requestId, error("ICE QR handshake does not match the visual exchange")).await;
+            }
+        }
         if matches!(hello.purpose.as_str(), "start" | "finish") {
             operit_util::AppLogger::AppLogger::i("RuntimePeerService", &format!(
                 "pairing.hello.received local={:?} peer={:?} platform={:?} purpose={:?} localProtocol=v{} remoteProtocol={:?}",
@@ -916,7 +937,7 @@ impl HostRuntimePeerService {
         let saved = match hello.purpose.as_str() {
             "start" => None,
             "finish" => match self.pending(true, &hello.sessionId) {
-                Ok(p) if p.clientDeviceId == hello.nodeId => {
+                Ok(p) if p.clientDeviceId == hello.nodeId && qr.as_ref().is_none_or(|qr| p.invitationId.as_deref() == Some(qr.invitation)) => {
                     if p.qrJoinConsent.as_ref().is_some_and(|consent| consent.expiresAt <= currentTimeMillis()) {
                         return sendError(&raw, helloRequest.requestId, error("QR invitation expired; refresh the QR code")).await;
                     }
@@ -1106,6 +1127,7 @@ impl HostRuntimePeerService {
             previous.close().await;
         }
         let channel = self.startPeerChannel(&hello.nodeId, channel, id, authorization, permit).await?;
+        if let Some(ready) = qr.and_then(|qr| qr.ready.take()) { let _ = ready.send(()); }
         channel.waitStopped().await;
         Ok(())
     }
@@ -1156,11 +1178,12 @@ fn transportName(t: PeerTransport) -> &'static str { match t {
     PeerTransport::Http => "http", PeerTransport::WebSocket => "ws", PeerTransport::Tcp => "tcp",
     PeerTransport::Serial => "serial", PeerTransport::Bluetooth => "bluetooth",
     PeerTransport::Relay => "relay",
+    PeerTransport::Ice => "ice",
 } }
 fn parseTransport(t: &str) -> Result<PeerTransport, CoreLinkError> { match t {
     "http" => Ok(PeerTransport::Http), "ws" => Ok(PeerTransport::WebSocket), "tcp" => Ok(PeerTransport::Tcp),
     "serial" => Ok(PeerTransport::Serial), "bluetooth" => Ok(PeerTransport::Bluetooth),
-    "relay" => Ok(PeerTransport::Relay), _ => Err(error("Unknown transport")),
+    "relay" => Ok(PeerTransport::Relay), "ice" => Ok(PeerTransport::Ice), _ => Err(error("Unknown transport")),
 } }
 #[async_trait(?Send)]
 impl RuntimePeerService for HostRuntimePeerService {
@@ -1240,6 +1263,21 @@ impl RuntimePeerService for HostRuntimePeerService {
             return Ok(vec![operit_peer_link::relay_protocol::endpoint(&config.server, &id).map_err(error)?]);
         }
         self.listeningAddresses().await
+    }
+
+    /// Gathers a live visual offer or answer on the installed Host.
+    async fn prepareIceQr(&self, offer: Option<String>, spaceId: &str) -> Result<String, CoreLinkError> {
+        self.prepareVisualIce(offer, spaceId).await
+    }
+
+    /// Consumes an answer and authenticates the ICE data channel.
+    async fn completeIceQr(&self, answer: String) -> Result<Option<PairedPeer>, CoreLinkError> {
+        self.completeVisualIce(answer).await
+    }
+
+    /// Releases a visual exchange when the user dismisses it.
+    async fn cancelIceQr(&self, code: String) -> Result<(), CoreLinkError> {
+        self.cancelVisualIce(code).await
     }
 
     /// Reports only public relay configuration to application clients.
@@ -1873,6 +1911,7 @@ mod single_channel_tests {
             discovery: discovery::DiscoveryState::default(),
             pairingThrottle: Mutex::new(PairingThrottle::default()),
             invitation: Mutex::new(None),
+            iceQr: AsyncMutex::new(None),
         })}
     }
 

@@ -152,6 +152,7 @@
                     android:textColor="?colorOnSecondaryContainer" />
 
                 <TextView
+                    android:id="@+id/background_restriction"
                     style="@style/TerminalTutorialText"
                     android:layout_width="match_parent"
                     android:layout_height="wrap_content"
@@ -161,6 +162,14 @@
                     android:text="@string/adb_pairing_tutorial_content_network_limation_not_foreground"
                     android:textAppearance="?textAppearanceBodyMedium"
                     android:textColor="?colorOnSecondaryContainer" />
+
+                <Button
+                    android:id="@+id/background_options"
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="8dp"
+                    android:text="@string/adb_pairing_tutorial_battery_settings"
+                    android:visibility="gone" />
 
             </LinearLayout>
 

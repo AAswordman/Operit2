@@ -5986,6 +5986,39 @@ class AppLocalizationsFr extends AppLocalizations {
       'Ce code QR est valide pendant 5 minutes. Ne le partagez qu\'avec des appareils de confiance. La confirmation permet de rejoindre directement ; cet appareil approuve automatiquement s\'il dispose des droits d\'approbation administrateur.';
 
   @override
+  String get peerIceGenerate => 'Générer un code interréseau';
+
+  @override
+  String get peerIceScanAnswer => 'Scanner le code de réponse';
+
+  @override
+  String get peerIceShowAnswer => 'Afficher le code de réponse';
+
+  @override
+  String get peerIceOfferRequired =>
+      'Générez un code interréseau sur cet appareil avant de scanner sa réponse.';
+
+  @override
+  String get peerIceOfferHint =>
+      'Scannez ce code sur le second appareil, puis scannez sa réponse.';
+
+  @override
+  String get peerIceAnswerHint =>
+      'Gardez cet écran ouvert pendant que le second appareil scanne cette réponse.';
+
+  @override
+  String get peerIceTrustHint =>
+      'Ce code expire dans 3 minutes. Partagez-le uniquement avec un appareil de confiance. Les services STUN publics découvrent les adresses de connexion directe.';
+
+  @override
+  String get peerIceOfferConfirmHint =>
+      'Affichez une réponse que le second appareil pourra scanner pour établir la connexion.';
+
+  @override
+  String get peerIceAnswerConfirmHint =>
+      'Utilisez la réponse scannée pour vous connecter directement à cet appareil.';
+
+  @override
   String get peerQrConfirmJoin => 'Confirmer l\'adhésion';
 
   @override
