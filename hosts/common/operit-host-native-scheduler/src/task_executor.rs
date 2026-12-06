@@ -268,6 +268,19 @@ impl RuntimeTaskQueue {
         delayMs: u64,
         factory: HostRuntimeAsyncTask,
     ) -> HostResult<()> {
+        self.sendDelayedWithDelivery(name, delayMs, factory, false)
+    }
+
+    /// Guard delivery (`direct`): an expired callback runs on the central timer driver instead
+    /// of queueing behind busy workers (F2', RETEST-F1). Direct callbacks must be short and
+    /// synchronous; a callback that suspends is reported rather than wedging the driver.
+    pub(crate) fn sendDelayedWithDelivery(
+        &self,
+        name: &str,
+        delayMs: u64,
+        factory: HostRuntimeAsyncTask,
+        direct: bool,
+    ) -> HostResult<()> {
         let shared = &self.owner.shared;
         let mut state = shared.state.lock().expect("Host executor state");
         if state.occupied() == TASK_CAPACITY {
@@ -288,15 +301,35 @@ impl RuntimeTaskQueue {
         );
         drop(state);
         let weak = Arc::downgrade(shared);
+        let timerName = name.to_string();
         shared.runtime.spawn(async move {
             tokio::time::sleep(std::time::Duration::from_millis(delayMs)).await;
             if let Some(executor) = weak.upgrade() {
-                let mut state = executor.state.lock().expect("Host executor state");
-                if let Some(task) = state.delayed.remove(&id) {
-                    state.pending.push_back(task);
+                let task = {
+                    let mut state = executor.state.lock().expect("Host executor state");
+                    state.delayed.remove(&id)
+                };
+                if let Some(task) = task {
+                    if direct {
+                        // F2': run the guard completion on the driver thread. Queueing it behind
+                        // busy workers let a wedged Blocking pool starve its own script deadline
+                        // (RETEST-F1). The callback is a short lock + channel send.
+                        let mut future = (task.factory)();
+                        let waker = std::task::Waker::noop();
+                        let mut cx = std::task::Context::from_waker(waker);
+                        if future.as_mut().poll(&mut cx).is_pending() {
+                            operit_host_api::logHostError(
+                                "HostRuntimeTimer",
+                                &format!("direct deadline callback suspended name={timerName}"),
+                            );
+                        }
+                    } else {
+                        let mut state = executor.state.lock().expect("Host executor state");
+                        state.pending.push_back(task);
+                        drop(state);
+                        executor.changed.notify_one();
+                    }
                 }
-                drop(state);
-                executor.changed.notify_one();
             }
         });
         Ok(())
