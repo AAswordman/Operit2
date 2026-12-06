@@ -15,6 +15,8 @@ import '../../../theme/OperitGlassSurface.dart';
 import '../../chat/tts/TtsPlaybackController.dart';
 import '../components/ApiKeyTextField.dart';
 import '../components/SettingsControlStyles.dart';
+import '../model/ProviderLogo.dart';
+import '../model/ProviderTypePicker.dart';
 
 part 'TtsProviderWidgets.dart';
 part 'TtsProviderDialogs.dart';
@@ -568,32 +570,18 @@ class _SttProviderSectionState extends State<SttProviderSection> {
     });
   }
 
-  /// Opens the STT provider creation dialog.
-  Future<void> _createSttProviderConfig(
-    List<core_proxy.SttProviderCatalogEntry> providerCatalogEntries,
-  ) async {
-    final config = await _SttConfigDialog.show(
-      context: context,
-      config: null,
-      providerCatalogEntries: providerCatalogEntries,
-      loadModels: (providerTypeId) => widget.clients.preferencesSttConfigManager
-          .getAvailableSttModels(providerTypeId: providerTypeId),
-    );
-    if (config == null) {
-      return;
-    }
-    await _saveSttConfig(config);
-  }
-
-  /// Opens the STT provider editor for one persisted configuration.
+  /// Opens the STT provider editor for a new or existing configuration.
   Future<void> _editSttProviderConfig(
-    core_proxy.SttConfig config,
-    List<core_proxy.SttProviderCatalogEntry> providerCatalogEntries,
+    _SttSectionData data,
+    core_proxy.SttConfig? config,
   ) async {
     final edited = await _SttConfigDialog.show(
       context: context,
       config: config,
-      providerCatalogEntries: providerCatalogEntries,
+      configuredProviderTypeIds: data.sttConfigs
+          .map((config) => config.providerType)
+          .toSet(),
+      providerCatalogEntries: data.sttProviderCatalogEntries,
       loadModels: (providerTypeId) => widget.clients.preferencesSttConfigManager
           .getAvailableSttModels(providerTypeId: providerTypeId),
     );
@@ -610,9 +598,9 @@ class _SttProviderSectionState extends State<SttProviderSection> {
   ) async {
     final l10n = AppLocalizations.of(context)!;
     if (config.id == currentConfigId) {
-      ScaffoldMessenger.of(
-        context,
-      ).showSnackBar(SnackBar(content: Text(l10n.speechSttCurrentCannotDelete)));
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text(l10n.speechSttCurrentCannotDelete)),
+      );
       return;
     }
     final confirmed = await showDialog<bool>(
@@ -653,9 +641,9 @@ class _SttProviderSectionState extends State<SttProviderSection> {
         return;
       }
       final l10n = AppLocalizations.of(context)!;
-      ScaffoldMessenger.of(
-        context,
-      ).showSnackBar(SnackBar(content: Text(l10n.speechSttFailed(error.toString()))));
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text(l10n.speechSttFailed(error.toString()))),
+      );
     }
   }
 
@@ -669,7 +657,9 @@ class _SttProviderSectionState extends State<SttProviderSection> {
           return const Center(child: M3LoadingIndicator());
         }
         if (snapshot.hasError) {
-          return Center(child: Text(l10n.speechLoadConfigFailed(snapshot.error.toString())));
+          return Center(
+            child: Text(l10n.speechLoadConfigFailed(snapshot.error.toString())),
+          );
         }
         final data = snapshot.data!;
         return _SectionCard(
@@ -678,17 +668,13 @@ class _SttProviderSectionState extends State<SttProviderSection> {
           initiallyExpanded: widget.initiallyExpanded,
           action: SettingsSectionAddButton(
             tooltip: l10n.speechAddSttProvider,
-            onPressed: () =>
-                _createSttProviderConfig(data.sttProviderCatalogEntries),
+            onPressed: () => _editSttProviderConfig(data, null),
           ),
           children: <Widget>[
             _SttProviderManager(
               configs: data.sttConfigs,
               currentConfigId: data.currentSttConfigId,
-              onEdit: (config) => _editSttProviderConfig(
-                config,
-                data.sttProviderCatalogEntries,
-              ),
+              onEdit: (config) => _editSttProviderConfig(data, config),
               onDelete: (config) =>
                   _deleteSttProviderConfig(config, data.currentSttConfigId),
               onSetCurrent: _setCurrentSttConfigId,

@@ -3687,6 +3687,8 @@
   "speechNewSttProvider": "New STT provider",
   "speechEditSttProvider": "Edit STT provider",
   "speechMultipart": "Multipart request settings",
+  "speechMultimodalStt": "Multimodal speech recognition",
+  "speechJsonRequest": "JSON request settings",
   "speechAudioField": "Audio field name",
   "speechModelField": "Model field name",
   "speechModelFieldHelp": "Leave blank if the endpoint does not accept a model parameter",

@@ -3428,6 +3428,8 @@
   "speechNewSttProvider": "新建 STT 供应商",
   "speechEditSttProvider": "编辑 STT 供应商",
   "speechMultipart": "Multipart 请求配置",
+  "speechMultimodalStt": "多模态语音识别",
+  "speechJsonRequest": "JSON 请求配置",
   "speechAudioField": "音频字段名",
   "speechModelField": "模型字段名",
   "speechModelFieldHelp": "留空表示接口不接收模型参数",

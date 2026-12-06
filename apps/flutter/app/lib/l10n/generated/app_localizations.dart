@@ -12383,6 +12383,18 @@ abstract class AppLocalizations {
   /// **'Multipart request settings'**
   String get speechMultipart;
 
+  /// No description provided for @speechMultimodalStt.
+  ///
+  /// In en, this message translates to:
+  /// **'Multimodal speech recognition'**
+  String get speechMultimodalStt;
+
+  /// No description provided for @speechJsonRequest.
+  ///
+  /// In en, this message translates to:
+  /// **'JSON request settings'**
+  String get speechJsonRequest;
+
   /// No description provided for @speechAudioField.
   ///
   /// In en, this message translates to:

@@ -3536,6 +3536,8 @@
   "speechNewSttProvider": "Nouveau fournisseur STT",
   "speechEditSttProvider": "Modifier le fournisseur STT",
   "speechMultipart": "Paramètres de la requête multipart",
+  "speechMultimodalStt": "Reconnaissance vocale multimodale",
+  "speechJsonRequest": "Paramètres de la requête JSON",
   "speechAudioField": "Nom du champ audio",
   "speechModelField": "Nom du champ du modèle",
   "speechModelFieldHelp": "Laissez vide si le point d’accès n’accepte pas de paramètre de modèle",

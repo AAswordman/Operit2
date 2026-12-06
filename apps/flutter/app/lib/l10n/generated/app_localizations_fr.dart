@@ -7274,6 +7274,12 @@ class AppLocalizationsFr extends AppLocalizations {
   String get speechMultipart => 'Paramètres de la requête multipart';
 
   @override
+  String get speechMultimodalStt => 'Reconnaissance vocale multimodale';
+
+  @override
+  String get speechJsonRequest => 'Paramètres de la requête JSON';
+
+  @override
   String get speechAudioField => 'Nom du champ audio';
 
   @override

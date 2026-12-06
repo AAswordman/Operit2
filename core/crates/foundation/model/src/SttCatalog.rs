@@ -1,4 +1,4 @@
-use crate::SttConfig::{AvailableSttModel, SttHttpHeader, SttProviderCatalogEntry};
+use crate::SttConfig::{AvailableSttModel, SttHttpHeader, SttProviderCatalogEntry, SttProviderType};
 
 const STT_PROVIDER_ROWS: &str = r#"
 LOCAL_MODEL|本地模型||||||$.text|[]
@@ -8,6 +8,8 @@ DEEPSEEK_STT|DeepSeek|https://api.deepseek.com/v1/tools/asr||file|||$.text|[{"na
 SILICONFLOW_STT|硅基流动 SiliconFlow|https://api.siliconflow.cn/v1/audio/transcriptions|FunAudioLLM/SenseVoiceSmall|file|model||$.text|[{"name":"Authorization","value":"Bearer {apiKey}"}]
 ZHIPU_STT|智谱 GLM|https://open.bigmodel.cn/api/paas/v4/audio/transcriptions|glm-asr-2512|file|model||$.text|[{"name":"Authorization","value":"Bearer {apiKey}"}]
 GROQ_STT|Groq|https://api.groq.com/openai/v1/audio/transcriptions|whisper-large-v3-turbo|file|model|language|$.text|[{"name":"Authorization","value":"Bearer {apiKey}"}]
+MIMO_STT|小米 MiMo|https://api.xiaomimimo.com/v1/chat/completions|mimo-v2.5-asr||||$.choices[0].message.content|[{"name":"api-key","value":"{apiKey}"}]
+MULTIMODAL_STT|Multimodal STT||||||$.choices[0].message.content|[{"name":"Authorization","value":"Bearer {apiKey}"}]
 "#;
 
 const STT_MODEL_ROWS: &str = r#"
@@ -19,7 +21,26 @@ GROQ_STT|whisper-large-v3|Whisper Large V3|Groq multilingual speech recognition|
 SILICONFLOW_STT|FunAudioLLM/SenseVoiceSmall|SenseVoice Small|硅基流动多语言语音识别，自动检测语言|multilingual
 SILICONFLOW_STT|TeleAI/TeleSpeechASR|TeleSpeech ASR|硅基流动语音识别|multilingual
 ZHIPU_STT|glm-asr-2512|GLM-ASR-2512|智谱语音识别，支持 WAV、MP3，最长 30 秒|multilingual
+MIMO_STT|mimo-v2.5-asr|MiMo-V2.5-ASR|Xiaomi MiMo multilingual speech recognition|multilingual
 "#;
+
+const MIMO_REQUEST: &str = r#"{
+  "model": "{model}",
+  "messages": [{"role": "user", "content": [
+    {"type": "input_audio", "input_audio": {"data": "{audioDataUrl}"}}
+  ]}],
+  "asr_options": {"language": "{language}"},
+  "stream": false
+}"#;
+
+const MULTIMODAL_REQUEST: &str = r#"{
+  "model": "{model}",
+  "messages": [{"role": "user", "content": [
+    {"type": "text", "text": "Transcribe the audio in its original language. Return only the transcript."},
+    {"type": "input_audio", "input_audio": {"data": "{audioBase64}", "format": "{audioFormat}"}}
+  ]}],
+  "stream": false
+}"#;
 
 pub struct SttCatalog;
 
@@ -67,6 +88,11 @@ fn parseProviderRow(line: &str) -> Result<SttProviderCatalogEntry, String> {
         defaultFileFieldName: parts[4].trim().to_string(),
         defaultModelFieldName: parts[5].trim().to_string(),
         defaultLanguageFieldName: parts[6].trim().to_string(),
+        defaultRequestBody: match parts[0] {
+            SttProviderType::MIMO_STT => Some(MIMO_REQUEST.to_string()),
+            SttProviderType::MULTIMODAL_STT => Some(MULTIMODAL_REQUEST.to_string()),
+            _ => None,
+        },
         defaultResponseTextJsonPath: parts[7].trim().to_string(),
         defaultHeaders: serde_json::from_str(parts[8].trim())
             .map_err(|error| format!("invalid stt provider headers: {error}"))?,

@@ -278,26 +278,19 @@ impl ExtensionStore {
         Self::root(kind, "device")?;
         let mut records = Vec::new();
         for scope in EXTENSION_LOAD_SCOPES {
-            for entry in self
-                .storage
-                .list(&format!("runtime/extensions/{scope}/records"))
-                .map_err(|e| e.to_string())?
-            {
-                let name = entry
-                    .path
-                    .rsplit('/')
-                    .next()
-                    .ok_or("Invalid extension record path")?;
-                if !name.starts_with(&format!("{kind}-")) {
+            let directory = format!("runtime/extensions/{scope}/records");
+            let prefix = format!("{directory}/{kind}-");
+            for entry in self.storage.list(&directory).map_err(|e| e.to_string())? {
+                let hash = entry.path.strip_prefix(&prefix).and_then(|name| name.strip_suffix(".json"));
+                if !hash.is_some_and(|hash| {
+                    hash.len() == 64 && hash.bytes().all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f'))
+                }) {
                     continue;
                 }
                 if entry.isDirectory {
                     return Err("An extension record cannot be a directory".to_string());
                 }
-                let record = self.readRecord(&entry.path)?;
-                if record.kind == kind {
-                    records.push(record);
-                }
+                records.push(self.readRecord(&entry.path)?);
             }
         }
         Ok(records)

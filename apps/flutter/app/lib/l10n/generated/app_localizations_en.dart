@@ -7099,6 +7099,12 @@ class AppLocalizationsEn extends AppLocalizations {
   String get speechMultipart => 'Multipart request settings';
 
   @override
+  String get speechMultimodalStt => 'Multimodal speech recognition';
+
+  @override
+  String get speechJsonRequest => 'JSON request settings';
+
+  @override
   String get speechAudioField => 'Audio field name';
 
   @override

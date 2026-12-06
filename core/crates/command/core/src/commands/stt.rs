@@ -216,6 +216,7 @@ fn stt_config_json(config: &SttConfig) -> serde_json::Value {
         "fileFieldName": config.fileFieldName,
         "modelFieldName": config.modelFieldName,
         "languageFieldName": config.languageFieldName,
+        "requestBody": config.requestBody,
         "responseTextJsonPath": config.responseTextJsonPath,
         "headers": config.headers,
         "createdAt": config.createdAt,
@@ -236,6 +237,7 @@ fn create_local_config(name: &str, modelId: &str, version: &str) -> Result<SttCo
         fileFieldName: catalog.defaultFileFieldName,
         modelFieldName: catalog.defaultModelFieldName,
         languageFieldName: catalog.defaultLanguageFieldName,
+        requestBody: catalog.defaultRequestBody,
         responseTextJsonPath: catalog.defaultResponseTextJsonPath,
         headers: catalog.defaultHeaders,
         createdAt: 0,
@@ -265,6 +267,7 @@ fn create_remote_config(
         fileFieldName: catalog.defaultFileFieldName,
         modelFieldName: catalog.defaultModelFieldName,
         languageFieldName: catalog.defaultLanguageFieldName,
+        requestBody: catalog.defaultRequestBody,
         responseTextJsonPath: catalog.defaultResponseTextJsonPath,
         headers: catalog.defaultHeaders,
         createdAt: 0,
@@ -282,6 +285,7 @@ fn update_config_field(config: &mut SttConfig, field: &str, value: &str) -> Resu
         "file-field" => config.fileFieldName = value.to_string(),
         "model-field" => config.modelFieldName = value.to_string(),
         "language-field" => config.languageFieldName = value.to_string(),
+        "request-body" => config.requestBody = Some(value.to_string()),
         "response-text-json-path" => config.responseTextJsonPath = value.to_string(),
         "headers" => {
             config.headers = serde_json::from_str::<Vec<SttHttpHeader>>(value)

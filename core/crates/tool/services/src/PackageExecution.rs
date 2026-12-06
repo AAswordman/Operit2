@@ -14,6 +14,7 @@ use crate::tools::ToolResultDataClasses::{stringResultData, JsonResultData, Tool
 
 pub const PACKAGE_CALL_WAIT_MS: u64 = 20_000;
 pub const PACKAGE_WAIT_MS: u64 = 30_000;
+pub const PACKAGE_WAIT_MAX_MS: u64 = 120_000;
 const MAX_OUTPUT_JSON_BYTES: usize = 20_000;
 
 tokio::task_local! {
@@ -306,10 +307,10 @@ mod tests {
         assert_eq!(waitBudget(None, PACKAGE_CALL_WAIT_MS).unwrap(), 20_000);
         assert!(waitBudget(Some(&json!(30_000)), PACKAGE_CALL_WAIT_MS).is_err());
         assert_eq!(waitBudget(None, PACKAGE_WAIT_MS).unwrap(), 30_000);
-        assert_eq!(waitBudget(Some(&json!("30000")), PACKAGE_WAIT_MS).unwrap(), 30_000);
-        assert_eq!(waitBudget(Some(&json!("0")), PACKAGE_WAIT_MS).unwrap(), 0);
-        for value in [json!(-1), json!(30_001), json!(0.5), json!("invalid")] {
-            assert!(waitBudget(Some(&value), PACKAGE_WAIT_MS).is_err());
+        assert_eq!(waitBudget(Some(&json!("120000")), PACKAGE_WAIT_MAX_MS).unwrap(), 120_000);
+        assert_eq!(waitBudget(Some(&json!("0")), PACKAGE_WAIT_MAX_MS).unwrap(), 0);
+        for value in [json!(-1), json!(120_001), json!(0.5), json!("invalid")] {
+            assert!(waitBudget(Some(&value), PACKAGE_WAIT_MAX_MS).is_err());
         }
     }
 
@@ -618,7 +619,8 @@ impl crate::ToolExecutionManager::SharedToolExecutor for PackageWaitExecutor {
         let id = request.parameters.get("execution_id").map(|value| value.as_str()
             .filter(|value| !value.is_empty() && value.trim() == *value)
             .ok_or("execution_id must be exact nonblank text")).transpose()?;
-        let waitMs = waitBudget(request.parameters.get("timeout_ms"), PACKAGE_WAIT_MS)?;
+        let waitMs = request.parameters.get("timeout_ms")
+            .map_or(Ok(PACKAGE_WAIT_MS), |value| waitBudget(Some(value), PACKAGE_WAIT_MAX_MS))?;
         let manager = context.host().packageExecutions();
         let executions = manager.select(context, id)?;
         let scheduler = context.host().getContext().hostRuntimeTaskSchedulerHost

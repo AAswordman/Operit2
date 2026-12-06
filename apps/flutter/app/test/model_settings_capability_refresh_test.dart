@@ -1768,6 +1768,7 @@ class _ModelSettingsBridge extends OperitRuntimeBridge {
                   defaultFileFieldName: 'file',
                   defaultModelFieldName: 'model',
                   defaultLanguageFieldName: 'language',
+                  defaultRequestBody: null,
                   defaultResponseTextJsonPath: 'text',
                   defaultHeaders: [],
                 ).toJson(),

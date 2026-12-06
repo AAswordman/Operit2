@@ -6749,6 +6749,12 @@ class AppLocalizationsZh extends AppLocalizations {
   String get speechMultipart => 'Multipart 请求配置';
 
   @override
+  String get speechMultimodalStt => '多模态语音识别';
+
+  @override
+  String get speechJsonRequest => 'JSON 请求配置';
+
+  @override
   String get speechAudioField => '音频字段名';
 
   @override
