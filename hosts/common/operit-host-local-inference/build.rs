@@ -100,7 +100,7 @@ fn main() {
                 .generator("Ninja")
                 .define("CMAKE_C_COMPILER", "clang-cl")
                 .define("CMAKE_CXX_COMPILER", "clang-cl")
-                .define("CMAKE_ASM_COMPILER", "clang")
+                .define("CMAKE_ASM_COMPILER", "clang-cl")
                 .define("CMAKE_C_COMPILER_TARGET", "aarch64-pc-windows-msvc")
                 .define("CMAKE_CXX_COMPILER_TARGET", "aarch64-pc-windows-msvc")
                 .define("CMAKE_ASM_COMPILER_TARGET", "aarch64-pc-windows-msvc")
