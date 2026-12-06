@@ -2608,7 +2608,14 @@ mod tests {
         async fn getDeviceLocation(&self, timeout: i32, highAccuracy: bool, includeAddress: bool,) -> operit_host_api::HostResult<operit_host_api::LocationData> { panic!("Unexpected host call: getDeviceLocation") }
         async fn getDeviceInfo(&self) -> operit_host_api::HostResult<operit_host_api::DeviceInfoData> { panic!("Unexpected host call: getDeviceInfo") }
         async fn captureScreenshot(&self) -> operit_host_api::HostResult<String> { panic!("Unexpected host call: captureScreenshot") }
-        async fn recognizeText(&self, imagePath: &dyn operit_host_api::FileSource, language: operit_host_api::OCRLanguage, quality: operit_host_api::OCRQuality,) -> operit_host_api::HostResult<String> { panic!("Unexpected host call: recognizeText") }
+        /// Checks that file-tool OCR receives the HEIF fixture as a readable PNG.
+        async fn recognizeText(&self, source: &dyn operit_host_api::FileSource, _: operit_host_api::OCRLanguage, _: operit_host_api::OCRQuality) -> operit_host_api::HostResult<String> {
+            assert!(source.vfsPath().ends_with(".png"));
+            let bytes = source.readBytes()?;
+            let image = image::load_from_memory_with_format(&bytes, image::ImageFormat::Png).unwrap();
+            assert_eq!((image.width(), image.height()), (64, 64));
+            Ok("OCR host received PNG".into())
+        }
     }
     /// Counts registration engines while retaining the production JavaScript implementation.
     struct CountingPackageProvider {
@@ -2932,6 +2939,40 @@ mod tests {
         AITool { name: name.into(), parameters: parameters.iter().map(|(name, value)| ToolParameter {
             name: (*name).into(), value: (*value).into(),
         }).collect() }
+    }
+
+    /// Routes both HEIF extensions through model image registration and host OCR.
+    #[tokio::test]
+    async fn read_file_accepts_heic_and_heif() {
+        let mut fixture = TransferFixture::new();
+        fixture.tools.systemOperationHost = Some(Arc::new(LanguageHost));
+        let bytes = include_bytes!("../../../../foundation/util/tests/fixtures/heif-checker-64.heic");
+        for path in ["/operitapp/data/photo.HEIC", "/operitapp/data/photo.heif"] {
+            fixture.files.writeFileBytes(path, bytes).unwrap();
+            let direct = fixture.tools.readFile(&transfer_call("read_file", &[
+                ("path", path), ("direct_image", "true"),
+            ])).await;
+            let ToolResultData::FileContentData(direct) = direct.result else {
+                panic!("Expected image link: {:?}", direct.error);
+            };
+            let id = direct.content.strip_prefix("<link type=\"image\" id=\"")
+                .and_then(|tag| tag.strip_suffix("\"></link>"))
+                .expect("canonical image link");
+            let pool = operit_util::ImagePoolManager::ImagePoolManager::get_image(id).unwrap();
+            assert!(matches!(pool.mime_type.as_str(), "image/jpeg" | "image/png"));
+            assert_eq!((pool.width, pool.height), (64, 64));
+            operit_util::ImagePoolManager::ImagePoolManager::remove_image(id);
+
+            let ocr = fixture.tools.readFile(&transfer_call("read_file", &[("path", path)])).await;
+            let ToolResultData::FileContentData(ocr) = ocr.result else {
+                panic!("Expected OCR output: {:?}", ocr.error);
+            };
+            assert_eq!(ocr.content, "OCR host received PNG");
+        }
+        let temp = operit_vfs::VfsPath::runtimeDataPath(
+            operit_util::RuntimeStorageLayout::RUNTIME_CLEAN_ON_EXIT_DIR_PATH,
+        ).unwrap();
+        assert!(fixture.files.listFiles(&temp).unwrap().is_empty());
     }
 
     /// Requires the typed response emitted by a successful local transfer endpoint.

@@ -28,6 +28,16 @@ pub(crate) struct PreparedImage {
 pub struct ImageBitmapLimiter;
 
 impl ImageBitmapLimiter {
+    /// Encodes an oriented, full-resolution image for a host OCR decoder.
+    pub fn prepare_ocr_png(bytes: &[u8]) -> Result<Vec<u8>, String> {
+        let options = ImageRegistrationOptions {
+            max_long_edge: Some(0),
+            output_format: ImageOutputFormat::PNG,
+            ..ImageRegistrationOptions::default()
+        };
+        Self::prepare(bytes, &options).map(|image| image.bytes)
+    }
+
     /// Decodes, orients, resizes, and encodes a single still image for model input.
     pub(crate) fn prepare(
         bytes: &[u8],
