@@ -3483,6 +3483,30 @@
   "onboardingPermissions": "系统授权",
   "onboardingWelcome": "欢迎",
   "onboardingPreparingRuntime": "正在准备本地运行时",
+  "runtimeStartupFailed": "本地运行时启动失败：{error}",
+  "@runtimeStartupFailed": {
+    "placeholders": {
+      "error": {
+        "type": "String"
+      }
+    }
+  },
+  "runtimeStartupRootfsStale": "无法替换旧的运行时环境：{error}",
+  "@runtimeStartupRootfsStale": {
+    "placeholders": {
+      "error": {
+        "type": "String"
+      }
+    }
+  },
+  "runtimeStartupRootfsForeignOwner": "运行时环境目录属于其他用户，当前应用无权清理：{error}",
+  "@runtimeStartupRootfsForeignOwner": {
+    "placeholders": {
+      "error": {
+        "type": "String"
+      }
+    }
+  },
   "onboardingSkip": "跳过",
   "onboardingPreviousPage": "上一页",
   "onboardingStart": "开始",

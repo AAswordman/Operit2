@@ -12713,6 +12713,24 @@ abstract class AppLocalizations {
   /// **'Preparing the local runtime'**
   String get onboardingPreparingRuntime;
 
+  /// No description provided for @runtimeStartupFailed.
+  ///
+  /// In en, this message translates to:
+  /// **'The local runtime failed to start: {error}'**
+  String runtimeStartupFailed(String error);
+
+  /// No description provided for @runtimeStartupRootfsStale.
+  ///
+  /// In en, this message translates to:
+  /// **'The previous runtime environment could not be replaced: {error}'**
+  String runtimeStartupRootfsStale(String error);
+
+  /// No description provided for @runtimeStartupRootfsForeignOwner.
+  ///
+  /// In en, this message translates to:
+  /// **'The runtime environment directory belongs to another user and this app cannot clear it: {error}'**
+  String runtimeStartupRootfsForeignOwner(String error);
+
   /// No description provided for @onboardingSkip.
   ///
   /// In en, this message translates to:

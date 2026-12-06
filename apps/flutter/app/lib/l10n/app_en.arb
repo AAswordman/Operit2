@@ -3805,6 +3805,30 @@
   "onboardingPermissions": "System permissions",
   "onboardingWelcome": "Welcome",
   "onboardingPreparingRuntime": "Preparing the local runtime",
+  "runtimeStartupFailed": "The local runtime failed to start: {error}",
+  "@runtimeStartupFailed": {
+    "placeholders": {
+      "error": {
+        "type": "String"
+      }
+    }
+  },
+  "runtimeStartupRootfsStale": "The previous runtime environment could not be replaced: {error}",
+  "@runtimeStartupRootfsStale": {
+    "placeholders": {
+      "error": {
+        "type": "String"
+      }
+    }
+  },
+  "runtimeStartupRootfsForeignOwner": "The runtime environment directory belongs to another user and this app cannot clear it: {error}",
+  "@runtimeStartupRootfsForeignOwner": {
+    "placeholders": {
+      "error": {
+        "type": "String"
+      }
+    }
+  },
   "onboardingSkip": "Skip",
   "onboardingPreviousPage": "Previous page",
   "onboardingStart": "Start",

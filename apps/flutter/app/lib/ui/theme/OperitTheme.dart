@@ -20,6 +20,7 @@ import '../../l10n/generated/app_localizations.dart';
 import '../common/AppToastHost.dart';
 import '../common/MacNoticeScaffoldMessenger.dart';
 import '../common/RuntimeBootstrapScreen.dart';
+import '../common/RuntimeStartupError.dart';
 import '../common/layout/ApplicationZoom.dart';
 import '../common/layout/ApplicationZoomPreferences.dart';
 import '../features/chat/tts/TtsFloatingPanel.dart';
@@ -435,7 +436,12 @@ class _OperitThemeState extends State<OperitTheme> {
                             : !runtimeConfigured
                             ? '请先在主窗口配置运行时目录和工作区目录'
                             : _runtimeStartupMessage,
-                        errorText: _runtimeStartupError?.toString(),
+                        errorText: _runtimeStartupError == null
+                            ? null
+                            : runtimeStartupErrorMessage(
+                                AppLocalizations.of(context)!,
+                                _runtimeStartupError,
+                              ),
                       ),
               ),
           ],
