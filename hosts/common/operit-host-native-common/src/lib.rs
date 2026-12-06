@@ -32,7 +32,7 @@ mod SerialPort;
 pub use SerialPort::NativeSerialPortHost;
 
 #[cfg(feature = "fs")]
-pub use operit_host_native_filesystem::{grepCode, NativeFileAppendHandle, PosixFileSystemHost};
+pub use operit_host_native_filesystem::{grepCode, NativeFileAppendHandle, PosixFileSystemHost, rejectVfsNamespacePath};
 #[cfg(feature = "http")]
 pub use operit_host_native_http::{NativeHttpHost, NativeHttpServerHost};
 #[cfg(feature = "web-visit")]
