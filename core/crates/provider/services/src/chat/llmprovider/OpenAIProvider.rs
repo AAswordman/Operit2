@@ -2774,6 +2774,7 @@ impl OpenAIProvider {
                                         ),
                                     );
                                     if !enable_retry
+                                        || !super::LlmRetryPolicy::LlmRetryPolicy::isRetryable(&error)
                                         || retryCount
                                             > super::LlmRetryPolicy::LlmRetryPolicy::MAX_RETRY_ATTEMPTS
                                     {
@@ -2878,7 +2879,9 @@ impl OpenAIProvider {
                     }
                     Err(error) => {
                         let errorText = retry_error_text(&error);
-                        if !enable_retry {
+                        if !enable_retry
+                            || !super::LlmRetryPolicy::LlmRetryPolicy::isRetryable(&error)
+                        {
                             return Err(error);
                         }
                         let newRetryCount = retryCount + 1;
