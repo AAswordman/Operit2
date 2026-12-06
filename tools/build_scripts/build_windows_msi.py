@@ -132,10 +132,17 @@ def build_windows_msi(release_dir: Path, destination: Path) -> Path:
     arch = executable_arch(release_dir / "operit2.exe")
     wix_arch, msbuild_platform = WINDOWS_ARCHITECTURES[arch]
     for name in REQUIRED_FILES:
+        # PortableGit's ARM64 launcher starts a separate x64 MSYS process.
+        if name.startswith("bash/"):
+            continue
         native = release_dir / name
         if native.suffix == ".dll" and executable_arch(native) != arch:
             raise RuntimeError(f"Installer contains a different native architecture: {native}")
-    prepare_windows_bash(release_dir, arch=arch)
+    bash = prepare_windows_bash(release_dir, arch=arch)
+    for relative, expected in (("bin/bash.exe", arch), ("usr/bin/bash.exe", "x86_64"),
+                               ("usr/bin/msys-2.0.dll", "x86_64")):
+        if executable_arch(bash / relative) != expected:
+            raise RuntimeError(f"Bundled Bash architecture mismatch: {bash / relative}")
     version = release_version()
     windows_version = msi_version(version)
     WORK_DIR.mkdir(parents=True, exist_ok=True)
