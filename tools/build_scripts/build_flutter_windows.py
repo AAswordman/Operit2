@@ -5,7 +5,7 @@ import argparse
 import sys
 from pathlib import Path
 from tempfile import TemporaryDirectory
-from build_windows_msi import build_windows_msi
+from build_windows_msi import WINDOWS_ARCHITECTURES, build_windows_msi
 
 from common import (
     DIST_DIR,
@@ -14,6 +14,7 @@ from common import (
     RELEASE_DIR,
     flutter_command,
     flutter_pub_get,
+    host_arch,
     prepare_plugin_assets,
     require_command,
     run,
@@ -21,6 +22,7 @@ from common import (
 
 # Installs only the current CMake payload into a fresh tree before packaging it.
 def package_windows_app(installer_path: Path) -> None:
+    cmake_arch, _ = WINDOWS_ARCHITECTURES[host_arch()]
     work = (RELEASE_DIR / "work").resolve()
     work.mkdir(parents=True, exist_ok=True)
     with TemporaryDirectory(dir=work, prefix="windows-app-") as temporary:
@@ -29,7 +31,7 @@ def package_windows_app(installer_path: Path) -> None:
             raise RuntimeError(f"Windows release staging escapes its workspace: {release_dir}")
         run([
             require_command("cmake"), "--install",
-            FLUTTER_APP_DIR / "build/windows/x64", "--config", "Release",
+            FLUTTER_APP_DIR / "build/windows" / cmake_arch, "--config", "Release",
             "--prefix", release_dir, "--component", "Runtime",
         ])
         build_windows_msi(release_dir, installer_path)
@@ -59,7 +61,7 @@ def main() -> int:
     if args.build_number:
         command.extend(["--build-number", args.build_number])
     run(command, cwd=FLUTTER_APP_DIR)
-    installer_path = args.installer_path or DIST_DIR / release_asset_name("app", "windows", "x86_64", "msi")
+    installer_path = args.installer_path or DIST_DIR / release_asset_name("app", "windows", host_arch(), "msi")
     package_windows_app(installer_path)
     print(f"Windows installer: {installer_path}", flush=True)
     return 0
