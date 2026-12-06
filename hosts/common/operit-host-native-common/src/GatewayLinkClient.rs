@@ -15,7 +15,7 @@ use operit_link::{
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
-use tokio::sync::{mpsc, oneshot, watch, OnceCell, OwnedSemaphorePermit, Semaphore};
+use tokio::sync::{mpsc, oneshot, watch, Mutex as AsyncMutex, OwnedSemaphorePermit, Semaphore};
 
 /// Resolves a separate binary endpoint under the same private identity namespace.
 pub fn gateway_link_socket_path(control: &Path) -> PathBuf {
@@ -103,6 +103,18 @@ struct Submission {
 struct RpcConnection {
     outgoing: mpsc::Sender<Submission>,
     slots: Arc<Semaphore>,
+    failure: Arc<Mutex<Option<CoreLinkError>>>,
+}
+
+impl RpcConnection {
+    /// Keeps the carrier's first failure visible after its dispatcher has exited.
+    fn closed_error(&self) -> CoreLinkError {
+        self.failure
+            .lock()
+            .unwrap()
+            .clone()
+            .unwrap_or_else(|| transport_error("Link RPC connection is closed"))
+    }
 }
 
 /// Uses standard operation family and request correlation without a gateway identifier.
@@ -119,7 +131,11 @@ fn request_key(request: &CoreLinkRequest) -> Result<(u8, String), CoreLinkError>
 }
 
 /// Multiplexes independent standard Link responses while preserving their original IDs.
-async fn run_rpc(channel: Channel, mut outgoing: mpsc::Receiver<Submission>) {
+async fn run_rpc(
+    channel: Channel,
+    mut outgoing: mpsc::Receiver<Submission>,
+    failure: Arc<Mutex<Option<CoreLinkError>>>,
+) {
     let (mut reader, mut writer) = tokio::io::split(channel.stream);
     let pending = Mutex::new(HashMap::<(u8, String), (Reply, OwnedSemaphorePermit)>::new());
     let write = async {
@@ -179,8 +195,17 @@ async fn run_rpc(channel: Channel, mut outgoing: mpsc::Receiver<Submission>) {
     };
     let result = tokio::select! { result = write => result, result = read => result };
     let error = result
+        .as_ref()
         .err()
+        .cloned()
         .unwrap_or_else(|| transport_error("Link RPC connection closed"));
+    *failure.lock().unwrap() = Some(error.clone());
+    if result.is_err() {
+        operit_util::AppLogger::AppLogger::e(
+            "GatewayLink",
+            &format!("RPC dispatcher stopped: {}: {}", error.code, error.message),
+        );
+    }
     outgoing.close();
     for (_, (reply, _permit)) in pending.into_inner().unwrap() {
         let _ = reply.send(Err(error.clone()));
@@ -196,7 +221,7 @@ async fn run_rpc(channel: Channel, mut outgoing: mpsc::Receiver<Submission>) {
 pub struct GatewayCoreLinkClient {
     socket_path: PathBuf,
     connect: GatewayConnector,
-    rpc: Arc<OnceCell<Result<Arc<RpcConnection>, CoreLinkError>>>,
+    rpc: Arc<AsyncMutex<Option<Arc<RpcConnection>>>>,
 }
 
 impl GatewayCoreLinkClient {
@@ -205,7 +230,7 @@ impl GatewayCoreLinkClient {
         Self {
             socket_path,
             connect,
-            rpc: Arc::new(OnceCell::new()),
+            rpc: Arc::new(AsyncMutex::new(None)),
         }
     }
 
@@ -233,24 +258,26 @@ impl GatewayCoreLinkClient {
         self.connection().await.map(|_| ())
     }
 
-    /// Opens the shared dispatcher once, independently of the first business request.
-    async fn connection(&self) -> Result<&Arc<RpcConnection>, CoreLinkError> {
-        self.rpc
-            .get_or_init(|| async {
-                let channel = self.connect_channel("RPC").await?;
-                let (outgoing, incoming) = mpsc::channel(1024);
-                tokio::task::spawn(run_rpc(channel, incoming));
-                Ok(Arc::new(RpcConnection {
-                    outgoing,
-                    slots: Arc::new(Semaphore::new(1024)),
-                }))
-            })
-            .await
-            .as_ref()
-            .map_err(Clone::clone)
+    /// Reuses a live dispatcher or opens a fresh carrier for a new request.
+    async fn connection(&self) -> Result<Arc<RpcConnection>, CoreLinkError> {
+        let mut rpc = self.rpc.lock().await;
+        if let Some(connection) = rpc.as_ref().filter(|connection| !connection.outgoing.is_closed()) {
+            return Ok(connection.clone());
+        }
+        let channel = self.connect_channel("RPC").await?;
+        let (outgoing, incoming) = mpsc::channel(1024);
+        let failure = Arc::new(Mutex::new(None));
+        tokio::task::spawn(run_rpc(channel, incoming, failure.clone()));
+        let connection = Arc::new(RpcConnection {
+            outgoing,
+            slots: Arc::new(Semaphore::new(1024)),
+            failure,
+        });
+        *rpc = Some(connection.clone());
+        Ok(connection)
     }
 
-    /// Shares one multiplexed RPC dispatcher; carrier failure never triggers a replay or reconnect.
+    /// Shares a multiplexed dispatcher without replaying calls whose outcome is uncertain.
     async fn exchange(&self, request: CoreLinkRequest) -> Result<CoreLinkResponseFrame, CoreLinkError> {
         let connection = self.connection().await?;
         let (reply, response) = oneshot::channel();
@@ -269,10 +296,10 @@ impl GatewayCoreLinkClient {
                     permit,
                 })
                 .await
-                .map_err(|_| transport_error("Link RPC connection is closed"))?;
+                .map_err(|_| connection.closed_error())?;
             response
                 .await
-                .map_err(|_| transport_error("Link RPC response channel closed"))?
+                .map_err(|_| connection.closed_error())?
         };
         tokio::time::timeout(CONTROL_READ_TIMEOUT, exchange)
             .await
