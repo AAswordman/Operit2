@@ -16,6 +16,17 @@ class UIDelegateProxyAPITests: XCTestCase {
     XCTAssertNotNil(instance)
   }
 
+  #if os(macOS)
+    /// Verifies WebKit can find the native callback used by HTML file inputs.
+    @MainActor func testFileInputsHaveOpenPanelDelegate() {
+      let registrar = TestProxyApiRegistrar()
+      let instance = UIDelegateImpl(api: TestDelegateApi(), registrar: registrar)
+      XCTAssertTrue(instance.responds(to: #selector(
+        WKUIDelegate.webView(_:runOpenPanelWith:initiatedByFrame:completionHandler:)
+      )))
+    }
+  #endif
+
   @MainActor func testOnCreateWebView() {
     let api = TestDelegateApi()
     let registrar = TestProxyApiRegistrar()

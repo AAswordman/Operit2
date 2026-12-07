@@ -89,6 +89,9 @@ public class WebChromeClientProxyApi extends PigeonApiWebChromeClient {
                 if (reply.isFailure()) {
                   api.getPigeonRegistrar()
                       .logError(TAG, Objects.requireNonNull(reply.exceptionOrNull()));
+                  if (currentReturnValueForOnShowFileChooser) {
+                    filePathCallback.onReceiveValue(null);
+                  }
                   return null;
                 }
 
@@ -97,11 +100,8 @@ public class WebChromeClientProxyApi extends PigeonApiWebChromeClient {
                 // The returned list of file paths can only be passed to `filePathCallback` if the
                 // `onShowFileChooser` method returned true.
                 if (currentReturnValueForOnShowFileChooser) {
-                  final Uri[] filePaths = new Uri[value.size()];
-                  for (int i = 0; i < value.size(); i++) {
-                    filePaths[i] = Uri.parse(value.get(i));
-                  }
-                  filePathCallback.onReceiveValue(filePaths);
+                  filePathCallback.onReceiveValue(
+                      value.isEmpty() ? null : value.stream().map(Uri::parse).toArray(Uri[]::new));
                 }
 
                 return null;

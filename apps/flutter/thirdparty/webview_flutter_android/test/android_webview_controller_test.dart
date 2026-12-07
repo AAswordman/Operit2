@@ -1046,6 +1046,54 @@ void main() {
       expect(fileSelectorParams.acceptTypes, <String>['png']);
       expect(fileSelectorParams.filenameHint, 'filenameHint');
       expect(fileSelectorParams.mode, FileSelectorMode.open);
+
+      const channel = MethodChannel('operit/file_input');
+      final messenger =
+          TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+      final selected = <String>[
+        'content://documents/first',
+        'content://documents/second',
+      ];
+      var pickerResult = selected;
+      messenger.setMockMethodCallHandler(channel, (call) async {
+        expect(call.method, 'pickWebViewFiles');
+        expect(call.arguments, <String, Object>{
+          'acceptTypes': <String>['image/*'],
+          'multiple': true,
+        });
+        return pickerResult;
+      });
+      addTearDown(() => messenger.setMockMethodCallHandler(channel, null));
+
+      await controller.enableFileChooser();
+      verify(
+        mockWebChromeClient.setSynchronousReturnValueForOnShowFileChooser(
+          true,
+        ),
+      ).called(1);
+      final pickerParams = android_webview.FileChooserParams.pigeon_detached(
+        isCaptureEnabled: false,
+        acceptTypes: const <String>['image/*'],
+        mode: android_webview.FileChooserMode.openMultiple,
+      );
+      final webView = MockWebView();
+      expect(
+        await onShowFileChooserCallback(
+          mockWebChromeClient,
+          webView,
+          pickerParams,
+        ),
+        selected,
+      );
+      pickerResult = <String>[];
+      expect(
+        await onShowFileChooserCallback(
+          mockWebChromeClient,
+          webView,
+          pickerParams,
+        ),
+        isEmpty,
+      );
     });
 
     test('setGeolocationPermissionsPromptCallbacks', () async {

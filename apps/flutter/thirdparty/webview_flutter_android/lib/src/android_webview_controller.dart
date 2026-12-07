@@ -767,6 +767,18 @@ class AndroidWebViewController extends PlatformWebViewController {
   Future<void> setGeolocationEnabled(bool enabled) =>
       _webView.settings.setGeolocationEnabled(enabled);
 
+  /// Connects HTML upload inputs to the Android host's document picker.
+  @override
+  Future<void> enableFileChooser() => setOnShowFileSelector((params) async {
+    if (params.mode == FileSelectorMode.save) return const <String>[];
+    final uris = await const MethodChannel('operit/file_input')
+        .invokeListMethod<String>('pickWebViewFiles', <String, Object>{
+          'acceptTypes': params.acceptTypes,
+          'multiple': params.mode == FileSelectorMode.openMultiple,
+        });
+    return uris!;
+  });
+
   /// Sets the callback that is invoked when the client should show a file
   /// selector.
   Future<void> setOnShowFileSelector(

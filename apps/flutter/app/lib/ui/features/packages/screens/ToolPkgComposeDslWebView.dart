@@ -636,7 +636,7 @@ class _ComposeDslWebViewState extends State<ComposeDslWebView> {
   bool _servingVfsFiles = false;
   Brightness? _brightness;
   Future<void> _themeUpdate = Future<void>.value();
-  Future<void> _bridgeChannelRegistration = Future<void>.value();
+  late final Future<void> _hostCallbackRegistration;
   Future<void> _bridgeScriptUpdate = Future<void>.value();
   String? _bridgeUserScriptIdentifier;
   String? _bridgeUserScriptSource;
@@ -691,11 +691,16 @@ class _ComposeDslWebViewState extends State<ComposeDslWebView> {
             child: webView,
           )
         : webView;
-    if (_supportsComposeDslPageHooks) {
-      _bridgeChannelRegistration = _controller.addJavaScriptChannel(
-        composeDslWebViewBridgeChannelName,
-        onMessageReceived: _handleBridgeMessage,
-      );
+    final supportsPageHooks = _supportsComposeDslPageHooks;
+    _hostCallbackRegistration = Future.wait<void>([
+      _controller.platform.enableFileChooser(),
+      if (supportsPageHooks)
+        _controller.addJavaScriptChannel(
+          composeDslWebViewBridgeChannelName,
+          onMessageReceived: _handleBridgeMessage,
+        ),
+    ]);
+    if (supportsPageHooks) {
       _controller.setOnConsoleMessage(_handleConsoleMessage);
     }
     if (_supportsJavaScriptDialogCallbacks) {
@@ -1053,7 +1058,7 @@ class _ComposeDslWebViewState extends State<ComposeDslWebView> {
   /// Serializes native document-start registration before navigation or interface updates.
   Future<void> _prepareDocumentStartBridge() {
     _bridgeScriptUpdate = _bridgeScriptUpdate.then((_) async {
-      await _bridgeChannelRegistration;
+      await _hostCallbackRegistration;
       if (!mounted || !_supportsComposeDslPageHooks) return;
       final source = buildComposeDslWebViewBridgeRuntimeScript(
         javascriptInterfaces: _javascriptInterfaces,
@@ -1221,7 +1226,7 @@ class _ComposeDslWebViewState extends State<ComposeDslWebView> {
   Future<void> _load() async {
     try {
       await _themeUpdate;
-      await _bridgeChannelRegistration;
+      await _hostCallbackRegistration;
       await _prepareDocumentStartBridge();
       if (!mounted) return;
       if (mounted) {
