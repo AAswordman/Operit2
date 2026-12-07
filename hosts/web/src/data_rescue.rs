@@ -69,6 +69,12 @@ impl RescueHost for WebRescueHost {
         let value = call_data_rescue("readFile", &[JsValue::from_str(path), JsValue::from_f64(offset as f64), JsValue::from_f64(length as f64)]).map_err(|error| error.to_string())?;
         Ok(Uint8Array::new(&value).to_vec())
     }
+    /// Keeps browser Host failures explicit without interpreting exception messages as native errno.
+    fn read_export_file(&self, path: &str, offset: u64, length: usize) -> Result<Vec<u8>, operit_data_rescue::archive::ArchiveReadError> {
+        self.read_file(path, offset, length).map_err(operit_data_rescue::archive::ArchiveReadError::Fatal)
+    }
+    /// Uses browser metadata captured independently of POSIX filesystem node ownership.
+    fn export_metadata(&self, _files: &[RescueFile]) -> Result<Value, String> { self.describe() }
     /// Uses preferences already converted while the browser Host captures its snapshot.
     fn export_preferences(&self, _path: &str) -> Result<Option<Vec<u8>>, String> { Ok(None) }
     /// Creates a private import staging tree after the shared engine verifies the entire archive.

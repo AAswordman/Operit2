@@ -75,7 +75,7 @@ def publish_runs(run_ids: list[str], dist: Path, retained: int, draft: bool,
         raise ValueError("Choose either patch-only or full-only publication")
     from download_action_artifacts import collect_run
     from gh_publish import publish
-    sys.path.insert(0, str(ROOT / "tools/updates"))
+    sys.path.insert(0, str(ROOT / "tools/release/updates"))
     from prepare import prepare
     from archive import DEFAULT_ROOT, history, retain
     history_root = history_root or DEFAULT_ROOT

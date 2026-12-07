@@ -52,11 +52,17 @@ mdns-sd = "0.12"
 uuid = { version = "1", features = ["v4"] }
 x25519-dalek = { version = "2", features = ["static_secrets"] }
 
+# Desktop and Android runtimes present TLS profiles for packages that declare them (BoringSSL:
+# cmake, libclang and Perl; on x86_64 Windows NASM, on Android the NDK toolchain Gradle passes).
+[target.'cfg(any(windows, all(target_os = "linux", not(target_env = "ohos")), target_os = "macos"))'.dependencies]
+operit-host-native-common = { path = "../../../../hosts/common/operit-host-native-common", features = ["tls-profiles"] }
+
 [target.'cfg(target_os = "android")'.dependencies]
 jni = "0.21"
 libc = "0.2"
 fs2 = "0.4"
 operit-host-android-native = { path = "../../../../hosts/android" }
+operit-host-native-common = { path = "../../../../hosts/common/operit-host-native-common", features = ["tls-profiles"] }
 
 [target.'cfg(windows)'.dependencies]
 operit-host-windows-native = { path = "../../../../hosts/windows", features = ["daemon"] }

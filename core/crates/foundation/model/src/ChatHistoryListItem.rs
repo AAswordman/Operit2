@@ -13,6 +13,10 @@ pub struct ChatHistoryListItem {
     pub parentChatId: Option<String>,
     pub updatedAt: String,
     pub displayOrder: i64,
+    /// Persisted message count, so empty conversations stay recognizable
+    /// without loading message rows.
+    #[serde(default)]
+    pub messageCount: i64,
     pub workspaceId: Option<String>,
     pub workspaceName: Option<String>,
     pub locked: bool,
@@ -29,6 +33,7 @@ impl ChatHistoryListItem {
             parentChatId: history.parentChatId.clone(),
             updatedAt: history.updatedAt.clone(),
             displayOrder: history.displayOrder,
+            messageCount: history.messageCount,
             workspaceId: history.workspaceId.clone(),
             workspaceName: history.workspaceName.clone(),
             locked: history.locked,

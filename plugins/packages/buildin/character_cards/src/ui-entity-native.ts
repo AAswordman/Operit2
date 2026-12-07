@@ -1,5 +1,5 @@
-import type { ComposeDslContext, ComposeNode } from "../../../../types/compose-dsl";
-import type { ToolPkg as ToolPkgTypes } from "../../../../types/toolpkg";
+import type { ComposeDslContext, ComposeNode } from "../../../../types/v201/compose-dsl";
+import type { ToolPkg as ToolPkgTypes } from "../../../../types/v201/toolpkg";
 import type { Card, Group, Snapshot, Request, RequestOutput, ToolAccessConfig, TagEdit, TagChanges } from "./model";
 import type { ThemeChoice } from "./selection-application";
 import type { UiPresentation, UiScreenSession } from "./ui-contributions";

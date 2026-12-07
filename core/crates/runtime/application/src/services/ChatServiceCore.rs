@@ -496,9 +496,13 @@ impl ChatServiceCore {
     /// Fetches gateway models from the same device that owns its inference requests.
     #[operit_route_macros::operit_core_route(binding = bindingKey, permission = "target:runtime.execute")]
     pub fn listLocalGatewayModels(&self, bindingKey: String)
-        -> Result<Vec<operit_model::ModelConfigData::AvailableProviderModel>, String> {
-        super::LocalGatewayService::requireOwner(&self.runtimeToolHandler().getContext(), &bindingKey)?;
-        ModelConfigManager::withStorage(self.storageHost.clone()).availableProviderModelsLocal(&bindingKey).map_err(|error| error.to_string())
+        -> impl std::future::Future<Output = Result<Vec<operit_model::ModelConfigData::AvailableProviderModel>, String>> + 'static {
+        let context = self.runtimeToolHandler().getContext();
+        let models = ModelConfigManager::withStorage(self.storageHost.clone());
+        async move {
+            super::LocalGatewayService::requireOwner(&context, &bindingKey)?;
+            models.availableProviderModelsLocal(&bindingKey).await.map_err(|error| error.to_string())
+        }
     }
 
     /// Clones the plugin execution host before releasing the borrowed chat core.
@@ -1323,20 +1327,10 @@ impl ChatServiceCore {
     #[operit_route_macros::operit_core_route(binding = chatId)]
     pub fn chatModelBinding(&self, chatId: String) -> Result<FunctionModelBinding, String> {
         self.chatHistoryDelegate.requireChatExists(&chatId)?;
-        let models = self.modelConfigManager();
-        if let Some(binding) = ChatModelBindingService::read(
-            &self.chatHistoryDelegate.chatHistoryManager,
-            &models,
-            &chatId,
-        )? {
-            return Ok(binding);
-        }
-        self.functionalConfigManager()
-            .getModelBindingForFunction(FunctionType::CHAT)
-            .map_err(|error| error.to_string())
+        ChatModelBindingService::resolve(&self.chatHistoryDelegate.chatHistoryManager, &chatId)
     }
 
-    /// Persists a model for this exact conversation; selecting the global pair resumes global updates.
+    /// Saves the conversation's SQL selection; selecting the global pair resumes inheritance.
     #[operit_route_macros::operit_core_route(binding = chatId)]
     pub fn setChatModelBinding(
         &self,
@@ -2448,7 +2442,7 @@ impl ChatServiceCore {
         };
 
         let ocrText =
-            OCRUtils::recognizeText(&toolHandler.getContext(), &screenshotPath, OCRQuality::HIGH);
+            OCRUtils::recognizeText(&toolHandler.getContext(), &screenshotPath, OCRQuality::HIGH).await;
         let ocrText = ocrText.trim().to_string();
         if ocrText.is_empty() {
             self.messageProcessingDelegate

@@ -127,7 +127,7 @@ void main() {
     expect(sizes.last.scaleFactor, 1.25);
   });
 
-  test('default viewport is a no-op on non-Windows platforms', () async {
+  test('hosts with a fixed viewport reject automation resize', () async {
     final platform = _NonWindowsController();
     final browser = RuntimeBrowserAutomationController(
       controller: WebViewController.fromPlatform(platform),
@@ -135,6 +135,10 @@ void main() {
       onSurfaceError: (_, _) async {},
     );
     await browser.applyDefaultSurfaceSize();
+    await expectLater(
+      browser.resizeViewport(const Size(400, 850)),
+      throwsUnsupportedError,
+    );
     expect(platform.calls, 0);
   });
 }

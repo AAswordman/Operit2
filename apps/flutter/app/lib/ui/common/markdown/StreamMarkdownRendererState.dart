@@ -2,6 +2,8 @@
 
 import 'dart:async';
 
+import 'package:flutter/foundation.dart' show mapEquals;
+
 import '../../../core/proxy/generated/CoreProxyModels.g.dart' as core_proxy;
 import 'MarkdownNodeGrouper.dart';
 import 'Utf16Text.dart';
@@ -25,30 +27,32 @@ class StreamMarkdownRendererState {
   /// The sole event-to-node path, shared by live rendering, static rendering,
   /// table cells and plain-text copy. Syntax is owned by Core's state machines.
   String applyEvent(Object raw) {
-    final event = MarkdownRenderEvent.from(raw);
-    if (event.type == 'error') {
-      throw StateError(event.value ?? 'Message display transformation failed');
+    final event = raw as core_proxy.MarkdownStreamEvent;
+    if (event.eventType == 'error') {
+      throw StateError(
+        _markdownEventText(event) ?? 'Message display transformation failed',
+      );
     }
     final parent = event.parentBlockId;
     if (parent != null) {
       final owner = eventBuilder.xmlMarkdownStreamOwner(parent);
       eventBuilder.appendXmlMarkdownEvent(
         parentBlockId: parent,
-        event: event.withParent(parentBlockId: owner == parent ? null : parent),
+        event: _withMarkdownParent(event, owner == parent ? null : parent),
         xmlBlockId:
-            event.type == 'markdownBlockStart' &&
+            event.eventType == 'markdownBlockStart' &&
                 (event.nodeType == 'XmlBlock' || event.nodeType == 'BlockQuote')
             ? event.blockId
             : null,
       );
       return '';
     }
-    switch (event.type) {
+    switch (event.eventType) {
       case 'reset':
         reset();
         break;
       case 'chunk':
-        collectedContent.write(event.value ?? '');
+        collectedContent.write(_markdownEventText(event) ?? '');
         break;
       case 'markdownBlockStart':
         eventBuilder.startBlock(
@@ -58,11 +62,13 @@ class StreamMarkdownRendererState {
         );
         break;
       case 'markdownBlockChunk':
-        eventBuilder.appendBlock(
+        if (!eventBuilder.appendBlock(
           blockId: event.blockId!,
-          content: event.value!,
+          content: _markdownEventText(event)!,
           xml: event.xml,
-        );
+        )) {
+          return '';
+        }
         break;
       case 'markdownBlockEnd':
         eventBuilder.completeBlock(blockId: event.blockId!, xml: event.xml);
@@ -70,7 +76,7 @@ class StreamMarkdownRendererState {
       case 'markdownBlockPrefix':
         eventBuilder.setBlockPrefix(
           blockId: event.blockId!,
-          prefix: event.value!,
+          prefix: _markdownEventText(event)!,
         );
         break;
       case 'markdownInlineStyleStart':
@@ -78,7 +84,7 @@ class StreamMarkdownRendererState {
           blockId: event.blockId!,
           inlineId: event.inlineId!,
           type: markdownNodeTypeFromLabel(event.nodeType),
-          linkUrl: event.value,
+          linkUrl: _markdownEventText(event),
         );
         break;
       case 'markdownInlineStyleEnd':
@@ -98,7 +104,7 @@ class StreamMarkdownRendererState {
         eventBuilder.appendInline(
           blockId: event.blockId!,
           inlineId: event.inlineId!,
-          content: event.value!,
+          content: _markdownEventText(event)!,
         );
         break;
       case 'savepoint':
@@ -111,9 +117,9 @@ class StreamMarkdownRendererState {
         eventBuilder.complete();
         break;
       default:
-        throw StateError('Unknown markdown event type ${event.type}');
+        throw StateError('Unknown markdown event type ${event.eventType}');
     }
-    return event.type;
+    return event.eventType;
   }
 
   void updateRendererId(String id) {
@@ -164,6 +170,10 @@ class MutableMarkdownNode {
   List<MarkdownXmlChildStable> xmlChildren;
   bool? xmlIsClosed;
   final StringBuffer content = StringBuffer();
+  late final liveXmlSource = LiveXmlSource(content);
+
+  /// Reports whether Core has identified this open XML element.
+  bool get isOpenXml => xmlIsClosed == false && xmlTagName != null;
   final List<MutableMarkdownNode> children = <MutableMarkdownNode>[];
   bool isStreaming = false;
 
@@ -190,12 +200,14 @@ class MutableMarkdownNode {
     return node;
   }
 
+  /// Freezes the structure of a live XML node without copying its contents.
   MarkdownNodeStable toStable() {
     final cached = _stable;
     if (cached != null && cached.isStreaming == isStreaming) return cached;
+    final source = isStreaming && isOpenXml ? liveXmlSource : null;
     return _stable = MarkdownNodeStable(
       type: type,
-      content: content.toString(),
+      content: source == null ? content.toString() : '',
       isStreaming: isStreaming,
       stableKey: stableKey,
       headerLevel: headerLevel,
@@ -206,6 +218,7 @@ class MutableMarkdownNode {
       xmlBody: xmlBody,
       xmlChildren: xmlChildren,
       xmlIsClosed: xmlIsClosed,
+      liveXmlSource: source,
       children: <MarkdownNodeStable>[
         for (final child in children) child.toStable(),
       ],
@@ -359,23 +372,37 @@ class MarkdownEventNodeBuilder {
     _pendingHtmlBreakCount = 0;
   }
 
-  /// Appends one block chunk and applies metadata emitted by the Rust stream.
-  void appendBlock({
+  /// Appends a chunk and reports whether the parent renderer needs a new node.
+  bool appendBlock({
     required int blockId,
     required String content,
     core_proxy.MarkdownXmlStreamEvent? xml,
   }) {
     if (_htmlBreakBlocks.contains(blockId)) {
-      return;
+      return false;
     }
     final node = _blocks[blockId];
     if (node == null) {
       throw StateError('Missing markdown block $blockId');
     }
     node.content.write(content);
-    node.invalidate();
     _xmlControllers[blockId]?.add(content);
+    if (node.isOpenXml) {
+      node.liveXmlSource.contentChanged();
+      if (xml != null &&
+          xml.isClosed == false &&
+          xml.tagName == node.xmlTagName &&
+          mapEquals(xml.attributes, node.xmlAttributes) &&
+          xml.bodyChunk == null &&
+          node.xmlBody == null &&
+          xml.children.isEmpty &&
+          node.xmlChildren.isEmpty) {
+        return false;
+      }
+    }
+    node.invalidate();
     _applyXmlMetadata(node, xml);
+    return true;
   }
 
   /// Marks one block boundary and stores its final structured XML metadata.
@@ -753,7 +780,9 @@ class MarkdownEventNodeBuilder {
 
 /// Reports whether a node should own the live streaming indicator.
 bool _isRenderableStreamingNode(MutableMarkdownNode node) {
-  return node.children.isNotEmpty || node.content.toString().trim().isNotEmpty;
+  return node.xmlTagName != null ||
+      node.children.isNotEmpty ||
+      node.content.toString().trim().isNotEmpty;
 }
 
 const int _maxConsecutiveRenderedNewlines = 2;
@@ -1048,62 +1077,28 @@ class _MarkdownEventNodeBuilderSnapshot {
   }
 }
 
-class MarkdownRenderEvent {
-  const MarkdownRenderEvent({
-    required this.type,
-    required this.id,
-    required this.value,
-    required this.blockId,
-    required this.inlineId,
-    required this.parentBlockId,
-    required this.nodeType,
-    required this.headerLevel,
-    required this.xml,
-  });
-
-  factory MarkdownRenderEvent.from(Object event) {
-    if (event is core_proxy.MarkdownStreamEvent) {
-      return MarkdownRenderEvent(
-        type: event.eventType,
-        id: event.id,
-        value: event.value == null ? null : sanitizeUtf16(event.value!),
-        blockId: event.blockId,
-        inlineId: event.inlineId,
-        parentBlockId: event.parentBlockId,
-        nodeType: event.nodeType,
-        headerLevel: event.headerLevel,
-        xml: event.xml,
-      );
-    }
-    if (event is MarkdownRenderEvent) return event;
-    throw StateError('Unsupported markdown event ${event.runtimeType}');
-  }
-
-  /// Preserves metadata and the remaining nesting while forwarding an XML event.
-  MarkdownRenderEvent withParent({required int? parentBlockId}) {
-    return MarkdownRenderEvent(
-      type: type,
-      id: id,
-      value: value,
-      blockId: blockId,
-      inlineId: inlineId,
-      parentBlockId: parentBlockId,
-      nodeType: nodeType,
-      headerLevel: headerLevel,
-      xml: xml,
-    );
-  }
-
-  final String type;
-  final String? id;
-  final String? value;
-  final int? blockId;
-  final int? inlineId;
-  final int? parentBlockId;
-  final String? nodeType;
-  final int? headerLevel;
-  final core_proxy.MarkdownXmlStreamEvent? xml;
+/// Sanitizes text only when the shared renderer consumes an event payload.
+String? _markdownEventText(core_proxy.MarkdownStreamEvent event) {
+  final value = event.value;
+  return value == null ? null : sanitizeUtf16(value);
 }
+
+/// Reparents nested XML events while preserving the same generated event schema.
+core_proxy.MarkdownStreamEvent _withMarkdownParent(
+  core_proxy.MarkdownStreamEvent event,
+  int? parentBlockId,
+) => core_proxy.MarkdownStreamEvent(
+  chatId: event.chatId,
+  eventType: event.eventType,
+  id: event.id,
+  value: event.value,
+  blockId: event.blockId,
+  inlineId: event.inlineId,
+  parentBlockId: parentBlockId,
+  nodeType: event.nodeType,
+  headerLevel: event.headerLevel,
+  xml: event.xml,
+);
 
 MarkdownNodeType markdownNodeTypeFromLabel(String? label) {
   return switch (label) {

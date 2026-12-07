@@ -17,7 +17,7 @@ use zip::write::SimpleFileOptions;
 use zip::{CompressionMethod, ZipArchive, ZipWriter};
 
 /// Platform-owned file presentation (UIKit on iOS; system open on macOS).
-pub type AppleFileOpener = Arc<dyn Fn(&str) -> HostResult<()> + Send + Sync>;
+pub type AppleFileOpener = Arc<dyn for<'a> Fn(&'a str) -> operit_host_api::HostOperationFuture<'a, ()> + Send + Sync>;
 
 #[derive(Clone, Default)]
 pub struct AppleFileSystemHost {
@@ -45,6 +45,7 @@ impl AppleFileSystemHost {
     }
 }
 
+#[operit_host_api::async_trait]
 impl FileSystemHost for AppleFileSystemHost {
     /// Keeps the descriptor open for repeated log appends.
     fn openAppendFile(&self, path: &str) -> HostResult<Box<dyn operit_host_api::FileAppendHandle>> {
@@ -407,10 +408,10 @@ impl FileSystemHost for AppleFileSystemHost {
         Ok(())
     }
 
-    fn openFile(&self, path: &str) -> HostResult<()> {
+    async fn openFile(&self, path: &str) -> HostResult<()> {
         self.validateReadableFile(path)?;
         if let Some(opener) = &self.opener {
-            return opener(path);
+            return opener(path).await;
         }
         #[cfg(target_os = "macos")]
         {
@@ -432,7 +433,7 @@ impl FileSystemHost for AppleFileSystemHost {
         ))
     }
 
-    fn shareFile(&self, path: &str, title: &str) -> HostResult<()> {
+    async fn shareFile(&self, path: &str, title: &str) -> HostResult<()> {
         self.validateReadableFile(path)?;
         #[cfg(target_os = "macos")]
         {
@@ -813,8 +814,8 @@ mod file_open_tests {
         }
     }
 
-    #[test]
-    fn opensValidatedFileThroughOwnerAndPreservesErrors() {
+    #[tokio::test]
+    async fn opensValidatedFileThroughOwnerAndPreservesErrors() {
         let directory = std::env::temp_dir().join(uuid::Uuid::new_v4().to_string());
         fs::create_dir(&directory).unwrap();
         let path = directory.join("中文 file & 100%.txt");
@@ -823,20 +824,20 @@ mod file_open_tests {
         let calls = called.clone();
         let host = AppleFileSystemHost::fromFileOpener(Arc::new(move |path| {
             calls.lock().unwrap().push(path.to_string());
-            Ok(())
+            Box::pin(std::future::ready(Ok(())))
         }));
-        host.openFile(path.to_str().unwrap()).unwrap();
+        host.openFile(path.to_str().unwrap()).await.unwrap();
         assert_eq!(*called.lock().unwrap(), vec![path.to_str().unwrap()]);
-        assert!(host.openFile(directory.to_str().unwrap()).is_err());
+        assert!(host.openFile(directory.to_str().unwrap()).await.is_err());
         assert!(host
-            .openFile(directory.join("missing").to_str().unwrap())
+            .openFile(directory.join("missing").to_str().unwrap()).await
             .is_err());
-        assert!(host.openFile("relative.txt").is_err());
+        assert!(host.openFile("relative.txt").await.is_err());
         assert_eq!(called.lock().unwrap().len(), 1);
         let host =
-            AppleFileSystemHost::fromFileOpener(Arc::new(|_| Err(HostError::new("viewer denied"))));
+            AppleFileSystemHost::fromFileOpener(Arc::new(|_| Box::pin(std::future::ready(Err(HostError::new("viewer denied"))))));
         assert!(host
-            .openFile(path.to_str().unwrap())
+            .openFile(path.to_str().unwrap()).await
             .unwrap_err()
             .to_string()
             .contains("viewer denied"));

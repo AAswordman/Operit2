@@ -19,37 +19,33 @@ use serde_json::json;
 /// Supplies a deterministic locale and rejects unrelated system side effects.
 struct TestSystemLocale;
 
-macro_rules! unsupported_system_operations {
-    ($($name:ident($($arg:ident: $ty:ty),*) -> $result:ty;)*) => {
-        $(#[allow(non_snake_case, unused_variables)]
-        fn $name(&self, $($arg: $ty),*) -> HostResult<$result> {
-            panic!("unexpected system operation: {}", stringify!($name));
-        })*
-    };
-}
 
+#[operit_host_api::async_trait]
 impl SystemOperationHost for TestSystemLocale {
     #[allow(non_snake_case)]
     fn getSystemLanguageCode(&self) -> HostResult<String> {
         Ok("zh-CN".to_string())
     }
 
-    unsupported_system_operations! {
-        sendNotification(request: &SystemNotificationRequest) -> ();
-        modifySystemSetting(namespace: &str, setting: &str, value: &str) -> SystemSettingData;
-        getSystemSetting(namespace: &str, setting: &str) -> SystemSettingData;
-        installApp(source: &dyn operit_host_api::FileSource, timing: operit_host_api::AppInstallTiming) -> AppOperationData;
-        uninstallApp(packageName: &str) -> AppOperationData;
-        listInstalledApps(includeSystemApps: bool) -> AppListData;
-        startApp(packageName: &str) -> AppOperationData;
-        stopApp(packageName: &str) -> AppOperationData;
-        getNotifications(limit: i32, includeOngoing: bool) -> NotificationData;
-        getAppUsageTime(packageName: &str, sinceHours: i32, limit: i32, includeSystemApps: bool) -> AppUsageTimeResultData;
-        getDeviceLocation(timeout: i32, highAccuracy: bool, includeAddress: bool) -> LocationData;
-        getDeviceInfo() -> DeviceInfoData;
-        captureScreenshot() -> String;
-        recognizeText(imagePath: &dyn operit_host_api::FileSource, language: OCRLanguage, quality: OCRQuality) -> String;
+    async fn modifySystemSetting(&self, namespace: &str, setting: &str, value: &str) -> HostResult<SystemSettingData> { unreachable!() }
+    async fn getSystemSetting(&self, namespace: &str, setting: &str) -> HostResult<SystemSettingData> { unreachable!() }
+    async fn installApp(&self, source: &dyn operit_host_api::FileSource, timing: operit_host_api::AppInstallTiming) -> HostResult<AppOperationData> { unreachable!() }
+    async fn uninstallApp(&self, packageName: &str) -> HostResult<AppOperationData> { unreachable!() }
+    async fn listInstalledApps(&self, includeSystemApps: bool) -> HostResult<AppListData> { unreachable!() }
+    async fn startApp(&self, packageName: &str) -> HostResult<AppOperationData> { unreachable!() }
+    async fn stopApp(&self, packageName: &str) -> HostResult<AppOperationData> { unreachable!() }
+    async fn getNotifications(&self, limit: i32, includeOngoing: bool) -> HostResult<NotificationData> { unreachable!() }
+    async fn getAppUsageTime(&self, packageName: &str, sinceHours: i32, limit: i32, includeSystemApps: bool) -> HostResult<AppUsageTimeResultData> { unreachable!() }
+    async fn getDeviceLocation(&self, timeout: i32, highAccuracy: bool, includeAddress: bool) -> HostResult<LocationData> { unreachable!() }
+    async fn getDeviceInfo(&self) -> HostResult<DeviceInfoData> { unreachable!() }
+    async fn captureScreenshot(&self) -> HostResult<String> { unreachable!() }
+    async fn recognizeText(&self, imagePath: &dyn operit_host_api::FileSource, language: OCRLanguage, quality: OCRQuality) -> HostResult<String> { unreachable!() }
+
+    /// Rejects notifications outside this fixture's scope.
+    fn sendNotification(&self, _: operit_host_api::SystemNotificationRequest) -> operit_host_api::SystemNotificationFuture<'_> {
+        panic!("Unexpected host call: sendNotification")
     }
+
 }
 
 /// Exercises the actual built-in script, SDK bridge, tool executor and Flutter's proxy route.
@@ -86,8 +82,11 @@ async fn editor_executes_against_the_live_runtime_without_reentering_the_applica
             let proxy = LocalCoreProxy::new(application);
             let executor = proxy.hostManager().coreCommandExecutor.clone().unwrap();
             assert!(handler.getContext().coreCommandExecutor.is_some());
+            let loading = operit_tools::tools::PackageLoadingProgress::observePluginLoadingProgress().value();
             let help = executor(vec![]).await.unwrap();
             assert!(help.contains("operit2 package"), "help must come from the live command executor");
+            assert_eq!(operit_tools::tools::PackageLoadingProgress::observePluginLoadingProgress().value(), loading,
+                "an internal command must not restart application plugin loading");
 
             // Import a real target, then let the editor enable it via the real JS-to-host bridge.
             let target = root.join("editor_target.js");

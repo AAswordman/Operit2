@@ -38,7 +38,8 @@ prompt hook error mechanism; an inaccessible file is not treated as missing.
 Nested directory instructions remain the coding agent's responsibility when it
 works in those directories. The plugin reads the exact `AGENTS.md` filename.
 Send and estimate requests share this composition hook. A separate send-only hook
-records the memory destination without modifying the system prompt or chat history.
+records the memory destination and appends the current UTC time to the model's
+input for the message as supplementary information.
 
 ## Project timeline
 

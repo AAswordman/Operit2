@@ -1,5 +1,5 @@
-import type { ComposeDslContext, ComposeNode } from "../../../../../types/compose-dsl";
-import type { ToolPkg as ToolPkgTypes } from "../../../../../types/toolpkg";
+import type { ComposeDslContext, ComposeNode } from "../../../../../types/v201/compose-dsl";
+import type { ToolPkg as ToolPkgTypes } from "../../../../../types/v201/toolpkg";
 import type { PresentationCancel } from "../presentation";
 import type { GroupExecutionRequest, GroupExecutionStatus } from "./hooks";
 import { assertObject, requireId } from "../validation";

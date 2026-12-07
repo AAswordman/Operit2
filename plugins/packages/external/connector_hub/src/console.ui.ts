@@ -1,4 +1,4 @@
-import type { ComposeDslContext, ComposeNode, ComposePickedFile } from "../../../../types/compose-dsl";
+import type { ComposeDslContext, ComposeNode, ComposePickedFile } from "../../../../types/v200/compose-dsl";
 import { CHANNELS, type Channel, type Conversation, type History, type Media } from "./api.js";
 import { IPC, type ConsoleAttachment, type ConsoleDashboard, type ConsoleRequest, type Manage, type ManagementStatus } from "./service.js";
 import { consoleLayout, platformName, platformSettings, platformShort } from "./console-layout.js";

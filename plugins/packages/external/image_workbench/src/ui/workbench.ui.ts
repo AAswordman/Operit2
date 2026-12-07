@@ -1,4 +1,4 @@
-import type { ComposeDslContext, ComposeNode } from '../../../../../types/compose-dsl';
+import type { ComposeDslContext, ComposeNode } from '../../../../../types/v200/compose-dsl';
 import { imageRequestFromFields, PACKAGE_NAME, PROVIDERS, providerById } from '../catalog';
 import type { GenerationResult, Provider, ToolResponse, VideoRequest } from '../model';
 import { format, providerName, providerSummary, text, type Label } from '../lang.js';

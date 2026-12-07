@@ -226,7 +226,7 @@ impl LocalModelService {
     }
 
     /// Searches Hugging Face or ModelScope for compatible model repositories.
-    pub fn searchHubModels(
+    pub async fn searchHubModels(
         &self,
         query: String,
         sourceKind: Option<LocalModelSourceKind>,
@@ -236,11 +236,11 @@ impl LocalModelService {
             None => self.getPreferredSource()?,
         };
         let hubClient = LocalModelHubClient::new(self.httpHost.clone());
-        hubClient.searchRepositories(activeSource, &query, 20)
+        hubClient.searchRepositories(activeSource, &query, 20).await
     }
 
     /// Inspects one remote repository on Hugging Face or ModelScope and imports it into the local catalog.
-    pub fn importModelFromHub(
+    pub async fn importModelFromHub(
         &self,
         repository: String,
         revision: Option<String>,
@@ -255,7 +255,7 @@ impl LocalModelService {
             activeSource,
             &repository,
             revision.as_deref(),
-        )?;
+        ).await?;
         self.registryStore()?
             .update(|registry| registry.upsertCustomModel(manifest.clone()))
             .map_err(errorString)?;

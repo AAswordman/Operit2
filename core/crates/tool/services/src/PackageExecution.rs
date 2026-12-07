@@ -5,6 +5,7 @@ use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
 
 use operit_host_api::HostRuntimeTaskSchedulerHost;
+use operit_host_api::TimeUtils::currentLocalDateTime;
 use serde_json::{json, Value};
 
 use crate::ConversationMarkupManager::ToolResult;
@@ -13,6 +14,7 @@ use crate::tools::ToolResultDataClasses::{stringResultData, JsonResultData, Tool
 
 pub const PACKAGE_CALL_WAIT_MS: u64 = 20_000;
 pub const PACKAGE_WAIT_MS: u64 = 30_000;
+pub const PACKAGE_WAIT_MAX_MS: u64 = 120_000;
 const MAX_OUTPUT_JSON_BYTES: usize = 20_000;
 
 tokio::task_local! {
@@ -128,7 +130,10 @@ impl PackageExecutionManager {
                 let currentPending = selected.is_some_and(|execution|
                     !execution.state.lock().expect("Package execution is poisoned").finalDelivered);
                 if pending > usize::from(currentPending) {
-                    addPendingExecutionCount(&mut result.result, pending);
+                    setReceiptField(&mut result.result, "pending_execution_count", &json!(pending));
+                }
+                if forWait {
+                    setReceiptField(&mut result.result, "current_time", &json!(currentLocalDateTime()));
                 }
                 return Ok(result);
             }
@@ -162,7 +167,7 @@ mod tests {
         execution.state.lock().unwrap().output.push("progress".into());
         for forWait in [false, true] {
             let mut receipt = execution.receipt(forWait);
-            addPendingExecutionCount(&mut receipt.result, 2);
+            setReceiptField(&mut receipt.result, "pending_execution_count", &json!(2));
             let display = receipt.result.toBusinessValue();
             let model = receipt.result.modelData().toBusinessValue();
             assert_eq!(display["result"], json!({"diff":"+private source"}));
@@ -219,10 +224,14 @@ mod tests {
         let snapshot = payload(manager.wait(&selected, &scheduler, 0, true).await.unwrap());
         assert_eq!(snapshot["status"], "running");
         assert_eq!(snapshot["output"], json!(["first"]));
+        chrono::DateTime::parse_from_rfc3339(snapshot["current_time"].as_str().unwrap()).unwrap();
         emit("last".into());
         assert!(futures_util::poll!(&mut observing).is_pending());
+        let before_completion = operit_host_api::TimeUtils::currentTimeMillis();
         execution.finish(result());
         let completed = payload(observing.await.unwrap());
+        let observed = chrono::DateTime::parse_from_rfc3339(completed["current_time"].as_str().unwrap()).unwrap();
+        assert!((before_completion..=operit_host_api::TimeUtils::currentTimeMillis()).contains(&observed.timestamp_millis()));
         assert_eq!(completed["status"], "completed");
         assert_eq!(completed["result"], "done");
         assert_eq!(completed["output"], json!(["last"]));
@@ -298,10 +307,10 @@ mod tests {
         assert_eq!(waitBudget(None, PACKAGE_CALL_WAIT_MS).unwrap(), 20_000);
         assert!(waitBudget(Some(&json!(30_000)), PACKAGE_CALL_WAIT_MS).is_err());
         assert_eq!(waitBudget(None, PACKAGE_WAIT_MS).unwrap(), 30_000);
-        assert_eq!(waitBudget(Some(&json!("30000")), PACKAGE_WAIT_MS).unwrap(), 30_000);
-        assert_eq!(waitBudget(Some(&json!("0")), PACKAGE_WAIT_MS).unwrap(), 0);
-        for value in [json!(-1), json!(30_001), json!(0.5), json!("invalid")] {
-            assert!(waitBudget(Some(&value), PACKAGE_WAIT_MS).is_err());
+        assert_eq!(waitBudget(Some(&json!("120000")), PACKAGE_WAIT_MAX_MS).unwrap(), 120_000);
+        assert_eq!(waitBudget(Some(&json!("0")), PACKAGE_WAIT_MAX_MS).unwrap(), 0);
+        for value in [json!(-1), json!(120_001), json!(0.5), json!("invalid")] {
+            assert!(waitBudget(Some(&value), PACKAGE_WAIT_MAX_MS).is_err());
         }
     }
 
@@ -411,7 +420,9 @@ mod tests {
         let result = manager.wait(&[], &scheduler, 20_000, true).await.unwrap();
         assert_eq!(result.toolName, "package_wait");
         assert!(result.success);
-        let result = payload(result);
+        let mut result = payload(result);
+        let current_time = result.as_object_mut().unwrap().remove("current_time").unwrap();
+        chrono::DateTime::parse_from_rfc3339(current_time.as_str().unwrap()).unwrap();
         assert_eq!(result, json!({"status":"idle"}));
     }
 }
@@ -551,14 +562,14 @@ fn receiptResultValue(result: &ToolResultData, forModel: bool) -> Value {
     }
 }
 
-/// Adds queue metadata to both receipt projections without exposing either channel to the other.
-fn addPendingExecutionCount(result: &mut ToolResultData, pending: usize) {
+/// Adds shared metadata to both receipt projections without exposing either channel to the other.
+fn setReceiptField(result: &mut ToolResultData, key: &str, value: &Value) {
     match result {
         ToolResultData::PresentedResultData(data) => {
-            addPendingExecutionCount(&mut data.display, pending);
-            addPendingExecutionCount(&mut data.model, pending);
+            setReceiptField(&mut data.display, key, value);
+            setReceiptField(&mut data.model, key, value);
         }
-        ToolResultData::JsonResultData(data) => data.value["pending_execution_count"] = json!(pending),
+        ToolResultData::JsonResultData(data) => data.value[key] = value.clone(),
         _ => unreachable!("Package receipts contain JSON objects"),
     }
 }
@@ -608,7 +619,8 @@ impl crate::ToolExecutionManager::SharedToolExecutor for PackageWaitExecutor {
         let id = request.parameters.get("execution_id").map(|value| value.as_str()
             .filter(|value| !value.is_empty() && value.trim() == *value)
             .ok_or("execution_id must be exact nonblank text")).transpose()?;
-        let waitMs = waitBudget(request.parameters.get("timeout_ms"), PACKAGE_WAIT_MS)?;
+        let waitMs = request.parameters.get("timeout_ms")
+            .map_or(Ok(PACKAGE_WAIT_MS), |value| waitBudget(Some(value), PACKAGE_WAIT_MAX_MS))?;
         let manager = context.host().packageExecutions();
         let executions = manager.select(context, id)?;
         let scheduler = context.host().getContext().hostRuntimeTaskSchedulerHost

@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import vm from 'node:vm';
 import test from 'node:test';
-import { wrapComposeScript } from '../runtime/compose_scripts.mjs';
+import { wrapComposeScript } from '../../plugins/tools/compose_scripts.mjs';
 import { compileComposeModule } from '../../plugins/tools/compile_compose_module.mjs';
 
 const sdk = new URL('../../core/crates/plugin/sdk/src/toolpkg/', import.meta.url);

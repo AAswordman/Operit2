@@ -214,6 +214,7 @@ class WindowsWebViewController extends PlatformWebViewController {
   }
 
   /// Resizes the real WebView compositor surface.
+  @override
   Future<void> resizeBrowserSurface(Size size, double scaleFactor) async {
     await _ensureInitialized();
     await _webviewController.setSurfaceSize(size, scaleFactor);

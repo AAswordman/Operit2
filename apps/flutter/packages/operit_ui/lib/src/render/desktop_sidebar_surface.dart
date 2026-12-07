@@ -6,7 +6,7 @@ import 'theme_glass_surface.dart';
 import '../model/theme_surface_style.dart';
 import 'liquid_glass.dart';
 
-/// Exact sidebar container paint shared by the desktop client and Studio.
+/// Sidebar background shared by the client and Studio.
 /// Navigation data and interactions remain owned by the caller.
 class ThemeDesktopSidebarSurface extends StatelessWidget {
   /// Creates a sidebar with independently configured background and material.
@@ -15,6 +15,7 @@ class ThemeDesktopSidebarSurface extends StatelessWidget {
     required this.child,
     required this.color,
     required this.snapshot,
+    this.showGlobalBackground = false,
     this.borderRadius = BorderRadius.zero,
     this.shadows = const <BoxShadow>[],
   });
@@ -22,6 +23,9 @@ class ThemeDesktopSidebarSurface extends StatelessWidget {
   final Widget child;
   final Color color;
   final ThemePreferenceSnapshot snapshot;
+
+  /// Lets the desktop surround show through a normal sidebar with no custom background.
+  final bool showGlobalBackground;
   final BorderRadius borderRadius;
   final List<BoxShadow> shadows;
 
@@ -33,7 +37,10 @@ class ThemeDesktopSidebarSurface extends StatelessWidget {
     final customColor = snapshot.sidebarBackgroundColor;
     final base = customColor == null ? color : Color(customColor);
     final clearFill =
-        hasImage || (customColor == null && snapshot.useBackgroundImage);
+        hasImage ||
+        (showGlobalBackground &&
+            customColor == null &&
+            snapshot.useBackgroundImage);
     final surface = ThemeGlassSurface(
       color: clearFill && style == ThemeSurfaceStyle.normal
           ? Colors.transparent
@@ -55,6 +62,7 @@ class ThemeDesktopSidebarSurface extends StatelessWidget {
     return ClipRRect(
       borderRadius: borderRadius,
       child: LiquidGlassBackdrop(
+        fit: StackFit.passthrough,
         background: Stack(
           fit: StackFit.expand,
           children: [
@@ -75,10 +83,10 @@ class ThemeDesktopSidebarSurface extends StatelessWidget {
   }
 }
 
-/// Preserves the original sidebar surface in opaque and transparent modes.
+/// Uses the opaque theme surface for the normal sidebar material.
 Color themeSidebarContainerColor(
   ColorScheme scheme, {
   required bool transparentSurface,
 }) => transparentSurface
     ? scheme.surface.withValues(alpha: 0.04)
-    : scheme.surface.withValues(alpha: 0.88);
+    : scheme.surface;

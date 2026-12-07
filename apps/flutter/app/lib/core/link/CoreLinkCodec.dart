@@ -4,12 +4,9 @@ import 'dart:convert';
 import 'dart:collection';
 import 'dart:typed_data';
 
-import 'package:flutter/foundation.dart';
-
 import 'CoreLinkProtocol.dart';
 
 part 'CoreLinkSnapshot.dart';
-part 'CoreLinkDecodedValue.dart';
 
 typedef CoreEmbeddedStreamFactory =
     Stream<T> Function<T>(
@@ -41,12 +38,6 @@ T decodeCoreLink<T>(
   String? target,
   CoreEmbeddedStreamFactory? embeddedStreamFactory,
 }) {
-  if (bytes is CoreLinkDecodedValue) {
-    final reader = _CoreLinkObjectReader(bytes.value, embeddedStreamFactory);
-    final value = decode == null ? reader.readValue() as T : decode(reader);
-    reader.expectDone();
-    return value;
-  }
   final reader = _CoreLinkMessagePackReader(
     bytes as Uint8List,
     target: target,
@@ -155,9 +146,7 @@ class CoreLinkEventValueDecoder {
       watch.reset();
     }
     final bytes = event.kind == 'Delta'
-        ? event.valueBytes is CoreLinkDecodedValue
-              ? CoreLinkDecodedValue(completeValue)
-              : _encodeRetainedCoreLink(completeValue)
+        ? _encodeRetainedCoreLink(completeValue)
         : event.valueBytes!;
     if (watch != null && event.kind == 'Delta') {
       _profileCoreLinkDecode(
@@ -243,10 +232,7 @@ class CoreLinkListEventDecoder<T> {
       final entry = entries[index];
       if (!entry.decoded) {
         final bytes =
-            entry.bytes ??
-            (valueBytes is CoreLinkDecodedValue
-                ? CoreLinkDecodedValue(entry.pendingValue)
-                : _encodeRetainedCoreLink(entry.pendingValue));
+            entry.bytes ?? _encodeRetainedCoreLink(entry.pendingValue);
         entry.value = decodeCoreLink<T>(
           bytes,
           decode: decodeItem,
@@ -656,24 +642,6 @@ T decodeNativeCoreResult<T>(
   String? target,
   CoreEmbeddedStreamFactory? embeddedStreamFactory,
 }) {
-  if (bytes is CoreLinkDecodedValue) {
-    final result = bytes.value as Map;
-    if (result.length != 1)
-      throw const FormatException('Invalid prepared Link result');
-    if (result.containsKey('Err')) {
-      throw CoreLinkError.fromJson(
-        (result['Err'] as Map).cast<String, Object?>(),
-      );
-    }
-    if (!result.containsKey('Ok'))
-      throw const FormatException('Unknown prepared Link result');
-    return decodeCoreLink<T>(
-      CoreLinkDecodedValue(result['Ok']),
-      decode: decode,
-      target: target,
-      embeddedStreamFactory: embeddedStreamFactory,
-    );
-  }
   final reader = _CoreLinkMessagePackReader(
     bytes as Uint8List,
     target: target,
@@ -700,12 +668,6 @@ String decodeNativeCoreWatchStreamResult(Object bytes) {
 
 /// Decodes one compact native bridge watch snapshot result.
 CoreEvent decodeNativeCoreWatchSnapshotResult(Object bytes) {
-  if (bytes is CoreLinkDecodedValue) {
-    return decodeNativeCoreResult<CoreEvent>(
-      bytes,
-      decode: (reader) => _readRelayedWatchEvent(reader, 'Snapshot'),
-    );
-  }
   final reader = _CoreLinkMessagePackReader(bytes as Uint8List);
   final event = _readNativeCoreResult(
     reader,
@@ -725,18 +687,6 @@ void decodeNativeCoreVoidResult(Object bytes) {
 
 /// Decodes one compact native bridge watch channel event frame.
 NativeCoreWatchFrame decodeNativeCoreWatchFrame(Object bytes) {
-  if (bytes is CoreLinkDecodedValue) {
-    final reader = _CoreLinkObjectReader(bytes.value, null);
-    if (reader.readArrayLength() != 2)
-      throw const FormatException('Invalid prepared watch frame');
-    final id = reader.readString();
-    final event = decodeNativeCoreResult<CoreEvent>(
-      reader.readValueBytes(),
-      decode: (reader) => _readRelayedWatchEvent(reader, 'Event'),
-    );
-    reader.expectDone();
-    return NativeCoreWatchFrame(subscriptionId: id, event: event);
-  }
   final reader = _CoreLinkMessagePackReader(bytes as Uint8List);
   if (reader.readArrayLength() != 2) {
     throw const FormatException('Native watch frame must contain two values');
@@ -845,9 +795,12 @@ class CoreLinkSharedBuffer {
   CoreLinkSharedBuffer(this.bytes, this.token, this.domain) {
     _sharedByteSpans[bytes] = CoreLinkBufferSpan(this, 0, bytes.length);
   }
+
+  /// Owns portable frame storage without representing a native allocation token.
+  CoreLinkSharedBuffer.owned(this.bytes) : token = null, domain = null;
   final Uint8List bytes;
-  final Object token;
-  final Object domain;
+  final Object? token;
+  final Object? domain;
 }
 
 /// Identifies an immutable range while retaining its complete backing allocation.
@@ -872,8 +825,27 @@ final _sharedDecodeBuffers = Expando<List<CoreLinkSharedBuffer>>(
 );
 
 /// Finds the explicit ownership retained by an external byte view.
-CoreLinkBufferSpan? coreLinkSharedSpan(Uint8List bytes) =>
-    _sharedByteSpans[bytes];
+CoreLinkBufferSpan? coreLinkSharedSpan(Uint8List bytes) {
+  final span = _sharedByteSpans[bytes];
+  return span?.buffer.domain == null ? null : span;
+}
+
+/// Exposes one wire frame and its indexed allocations without decoding values.
+List<Uint8List> coreLinkFrameParts(Uint8List bytes) => [
+  bytes,
+  for (final buffer
+      in _sharedDecodeBuffers[bytes] ?? const <CoreLinkSharedBuffer>[])
+    buffer.bytes,
+];
+
+/// Reattaches portable storage to the same wire frame used by native consumers.
+Uint8List restoreCoreLinkFrame(List<Uint8List> parts) {
+  final bytes = parts.first;
+  attachCoreLinkBuffers(bytes, [
+    for (final part in parts.skip(1)) CoreLinkSharedBuffer.owned(part),
+  ]);
+  return bytes;
+}
 
 /// Retains a frame's shared allocations for every later typed decode.
 void attachCoreLinkBuffers(
@@ -1988,7 +1960,8 @@ class _CoreLinkMessagePackReader implements CoreLinkValueReader {
 /// Measures generic watch decoding when the diagnostic flag is enabled.
 void _profileCoreLinkDecode(String stage, Stopwatch watch, int bytes) {
   final duration = watch.elapsedMicroseconds / 1000;
-  debugPrintSynchronously(
+  // ignore: avoid_print
+  print(
     'event=compose_pipeline_stage stage=$stage durationMs=${duration.toStringAsFixed(3)} '
     'wallMicros=${DateTime.now().microsecondsSinceEpoch} bytes=$bytes',
   );

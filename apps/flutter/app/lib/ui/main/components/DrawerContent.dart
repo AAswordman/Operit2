@@ -350,6 +350,21 @@ class _DrawerContentState extends State<DrawerContent> {
           currentChatId: widget.currentChatId,
         );
       }
+      // Plain requests reuse an existing empty conversation first, so
+      // repeated new-chat taps stop stacking blank conversations.
+      final reusableChatId = await reusableEmptyChatId(
+        chatRuntimeHolderMain: chatCore,
+        currentChatId: widget.currentChatId,
+        workspaceId: workspaceId,
+      );
+      if (reusableChatId != null) {
+        if (reusableChatId != widget.currentChatId) {
+          await _activateChat(reusableChatId);
+        } else {
+          onActivated();
+        }
+        return;
+      }
       await chatCore.createNewChat(
         setAsCurrentChat: true,
         sourceChatId: null,

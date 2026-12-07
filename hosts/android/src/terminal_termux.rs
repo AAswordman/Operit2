@@ -8,7 +8,7 @@ use operit_host_api::{HostError, HostResult};
 use serde_json::Value;
 
 pub(crate) const HOME: &str = "/data/data/com.termux/files/home";
-pub type TermuxLauncher = Arc<dyn Fn(Value) -> HostResult<()> + Send + Sync>;
+pub type TermuxLauncher = Arc<dyn Fn(Value) -> operit_host_api::HostOperationFuture<'static, ()> + Send + Sync>;
 
 pub(crate) struct TermuxControl {
     socket: TcpStream,
@@ -60,27 +60,45 @@ pub(crate) fn start(
 ) -> HostResult<(TermuxControl, i32, i32)> {
     use std::net::{Ipv4Addr, TcpListener};
     use std::os::fd::{AsRawFd, IntoRawFd};
+    use std::os::unix::net::UnixStream;
+    use operit_host_api::HostRuntimeTaskSchedulerHost;
     use std::time::{Duration, Instant};
 
     let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0))?;
     let port = listener.local_addr()?.port();
     let token = uuid::Uuid::new_v4().simple().to_string();
-    launch(serde_json::json!({
+    let request = serde_json::json!({
         "port": port, "token": token, "rows": rows, "cols": cols,
         "script": include_str!("terminal_termux.py"), "prompt": prompt, "directory": directory,
         "mode": if command.is_some() { "command" } else { "interactive" }, "command": command.unwrap_or_default(),
-    }))?;
+    });
+    let (receipt, reply) = UnixStream::pair()?;
+    let launch = launch.clone();
+    let (complete, launch_result) = std::sync::mpsc::channel();
+    operit_host_native_common::NativeHostRuntimeTaskSchedulerHost::new()
+        .scheduleHostRuntimeAsyncTask("termux-launch", Box::new(move || Box::pin(async move {
+            let _ = complete.send(launch(request).await);
+            drop(reply);
+        })))?;
 
-    let deadline = Instant::now() + Duration::from_secs(12);
+    let mut deadline: Option<Instant> = None;
     let mut data = None;
     let mut control = None;
-    while data.is_none() || control.is_none() {
-        let mut descriptor = libc::pollfd { fd: listener.as_raw_fd(), events: libc::POLLIN, revents: 0 };
-        let timeout = deadline.saturating_duration_since(Instant::now());
-        if timeout.is_zero() {
-            return Err(termuxStartupTimeout());
-        }
-        let ready = unsafe { libc::poll(&mut descriptor, 1, timeout.as_millis().max(1) as i32) };
+    // The PTY worker waits for OS descriptors while the launch future can yield independently.
+    while deadline.is_none() || data.is_none() || control.is_none() {
+        let mut descriptors = [
+            libc::pollfd { fd: listener.as_raw_fd(), events: libc::POLLIN, revents: 0 },
+            libc::pollfd { fd: if deadline.is_none() { receipt.as_raw_fd() } else { -1 }, events: libc::POLLIN, revents: 0 },
+        ];
+        let timeout = match deadline {
+            Some(deadline) => {
+                let duration = deadline.saturating_duration_since(Instant::now());
+                if duration.is_zero() { return Err(termuxStartupTimeout()); }
+                duration.as_millis().max(1) as i32
+            }
+            None => -1,
+        };
+        let ready = unsafe { libc::poll(descriptors.as_mut_ptr(), descriptors.len() as _, timeout) };
         if ready == 0 {
             return Err(termuxStartupTimeout());
         }
@@ -89,6 +107,11 @@ pub(crate) fn start(
             if error.kind() == std::io::ErrorKind::Interrupted { continue; }
             return Err(error.into());
         }
+        if descriptors[1].revents != 0 {
+            launch_result.try_recv().map_err(|_| HostError::new("Termux launch task stopped"))??;
+            deadline = Some(Instant::now() + Duration::from_secs(12));
+        }
+        if descriptors[0].revents & libc::POLLIN == 0 { continue; }
         let (mut socket, _) = listener.accept()?;
         let mut hello = [0; 33];
         socket.set_read_timeout(Some(Duration::from_millis(500)))?;

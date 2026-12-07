@@ -1,4 +1,4 @@
-import type { ComposeDslContext, ComposeNode } from "../../../../types/compose-dsl";
+import type { ComposeDslContext, ComposeNode } from "../../../../types/v201/compose-dsl";
 import type { Memory, Snapshot } from "./model";
 import type { UiPresentation, UiScreenSession } from "./ui-contributions";
 import { createUiScreenSession } from "./ui-contributions";

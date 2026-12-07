@@ -1206,7 +1206,6 @@ fn state_in_releases_observation_on_last_state_drop() {
     let callbacksForObservation = callbacks.clone();
     let source = super::Flow::newObservedWithObservation(
         || Ok(7),
-        |_| false,
         super::FlowObservation {
             subscribe: Arc::new(move |callback| {
                 callbacksForObservation.lock().unwrap().push(callback);

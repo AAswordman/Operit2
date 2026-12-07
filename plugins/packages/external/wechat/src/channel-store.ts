@@ -1,4 +1,4 @@
-import type { Storage } from "../../../../types/storage.js";
+import type { Storage } from "../../../../types/v200/storage.js";
 import type { ChannelConversation, ChannelMessage, ChannelSubscription, ContextMessage, ConversationHistory } from "./channel-api.js";
 import { mediaReference, type MediaReference } from "./media.js";
 

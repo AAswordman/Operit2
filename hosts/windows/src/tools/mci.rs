@@ -111,27 +111,27 @@ mod tests {
         close.unwrap();
     }
 
-    #[test]
+    #[tokio::test]
     #[ignore = "requires a Windows audio output device"]
-    fn tts_can_be_polled_paused_resumed_and_stopped_from_other_threads() {
+    async fn tts_can_be_polled_paused_resumed_and_stopped_from_other_threads() {
         let wav = SilentWave::new();
         let host = WindowsTtsPlaybackHost::new();
-        assert!(host.playAudio(wav.0.to_str().unwrap()).unwrap().active);
+        assert!(host.playAudio(wav.0.to_str().unwrap()).await.unwrap().active);
         let other = host.clone();
-        let result = thread::spawn(move || -> HostResult<()> {
-            assert!(other.speechState()?.active);
-            assert!(other.pauseSpeech()?.paused);
-            assert!(!other.resumeSpeech()?.paused);
-            Ok(())
+        let result = tokio::spawn(async move {
+            assert!(other.speechState().await?.active);
+            assert!(other.pauseSpeech().await?.paused);
+            assert!(!other.resumeSpeech().await?.paused);
+            Ok::<(), operit_host_api::HostError>(())
         })
-        .join()
+        .await
         .unwrap();
         let other = host.clone();
-        let stopped = thread::spawn(move || other.stopSpeech()).join().unwrap();
-        let _ = host.stopSpeech();
+        let stopped = tokio::spawn(async move { other.stopSpeech().await }).await.unwrap();
+        let _ = host.stopSpeech().await;
         result.unwrap();
         assert!(!stopped.unwrap().active);
-        assert!(!host.speechState().unwrap().active);
+        assert!(!host.speechState().await.unwrap().active);
         assert!(wav.0.is_file(), "Caller-owned audio must not be removed");
     }
 }

@@ -31,9 +31,9 @@ rootfs 或绑定源已有 `/etc/resolv.conf` 时使用其内容；缺失时可�
 
 ```sh
 python3 hosts/ios/linux-runtime/tests/probe_python.py \
-  --runtime tools/ios-runtime/arm64/build/host/operit-arm64 \
-  --root tools/ios-runtime/arm64/build/node-rootfs \
-  --output tools/ios-runtime/arm64/build/python-probe.json --external-network
+  --runtime tools/runtime/ios/arm64/build/host/operit-arm64 \
+  --root tools/runtime/ios/arm64/build/node-rootfs \
+  --output tools/runtime/ios/arm64/build/python-probe.json --external-network
 ```
 
 Node 探针也支持 `--external-network`，测试集合及返回码规则见 [Node 专题](node-probe.md)。网络子项通过不能掩盖 Worker 或其他子项失败。

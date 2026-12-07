@@ -4,6 +4,18 @@ pub use bundled_resources::{ArchiveBundledResourceHost, DirectoryBundledResource
 
 pub use grep::grepCode;
 
+/// Preserves walker I/O error kinds for the shared file scan policy.
+fn scanWalkEntry(entry: Result<ignore::DirEntry, ignore::Error>) -> operit_host_contract::HostResult<Option<ignore::DirEntry>> {
+    match entry {
+        Ok(entry) => Ok(Some(entry)),
+        Err(error) => {
+            let Some(io) = error.io_error() else { return Err(HostError::new(format!("walk error: {error}"))); };
+            let typed = HostError::from(std::io::Error::new(io.kind(), error.to_string()));
+            operit_host_contract::FileScan::readPath("file search", Err(typed))
+        }
+    }
+}
+
 use std::fs::{self, File};
 use std::io::{Read, Seek, SeekFrom, Write};
 use std::path::Path;
@@ -116,6 +128,7 @@ impl Default for PosixFileSystemHost {
     }
 }
 
+#[operit_host_contract::async_trait]
 impl FileSystemHost for PosixFileSystemHost {
     /// Opens a persistent append descriptor after validating the native path.
     fn openAppendFile(&self, path: &str) -> HostResult<Box<dyn operit_host_contract::FileAppendHandle>> {
@@ -156,9 +169,9 @@ impl FileSystemHost for PosixFileSystemHost {
 
         let mut entries = Vec::new();
         for item in fs::read_dir(directory)? {
-            let item = item?;
-            let metadata = item.metadata()?;
+            let Some(item) = operit_host_contract::FileScan::readPath(path, item.map_err(Into::into))? else { continue; };
             let itemPath = item.path();
+            let Some(metadata) = operit_host_contract::FileScan::readPath(&itemPath.to_string_lossy(), item.metadata().map_err(Into::into))? else { continue; };
             entries.push(FileEntry {
                 name: item.file_name().to_string_lossy().to_string(),
                 isDirectory: metadata.is_dir(),
@@ -344,7 +357,7 @@ impl FileSystemHost for PosixFileSystemHost {
         }
         let mut files = Vec::new();
         for entry in walkBuilder.build() {
-            let entry = entry.map_err(|error| HostError::new(format!("walk error: {error}")))?;
+            let Some(entry) = scanWalkEntry(entry)? else { continue; };
             let entryPath = entry.path();
             if !entryPath.is_file() {
                 continue;
@@ -476,13 +489,13 @@ impl FileSystemHost for PosixFileSystemHost {
         Ok(())
     }
 
-    fn openFile(&self, path: &str) -> HostResult<()> {
+    async fn openFile(&self, path: &str) -> HostResult<()> {
         Err(HostError::new(format!(
             "Shared POSIX file host does not own platform open_file: {path}"
         )))
     }
 
-    fn shareFile(&self, path: &str, title: &str) -> HostResult<()> {
+    async fn shareFile(&self, path: &str, title: &str) -> HostResult<()> {
         Err(HostError::new(format!(
             "Shared POSIX file host does not own platform share_file: {path} ({title})"
         )))
@@ -574,8 +587,9 @@ fn zip_directory(
             .add_directory(format!("{entryName}/"), options)
             .map_err(|error| HostError::new(format!("Error writing zip directory: {error}")))?;
     }
-    for entry in fs::read_dir(current)? {
-        let entry = entry?;
+    let Some(entries) = operit_host_contract::FileScan::readPath(&current.to_string_lossy(), fs::read_dir(current).map_err(Into::into))? else { return Ok(()); };
+    for entry in entries {
+        let Some(entry) = operit_host_contract::FileScan::readPath(&current.to_string_lossy(), entry.map_err(Into::into))? else { continue; };
         let path = entry.path();
         if path.is_dir() {
             zip_directory(root, &path, zipPrefix, zipWriter, options)?;
@@ -593,16 +607,25 @@ fn zip_directory(
     Ok(())
 }
 
+/// Streams accessible files and removes an incomplete ZIP member when source access is lost.
 fn zip_file(
     path: &Path,
     entryName: &str,
     zipWriter: &mut ZipWriter<File>,
     options: SimpleFileOptions,
 ) -> HostResult<()> {
+    let Some(mut file) = operit_host_contract::FileScan::readPath(&path.to_string_lossy(), File::open(path).map_err(Into::into))? else { return Ok(()); };
     zipWriter
         .start_file(entryName, options)
         .map_err(|error| HostError::new(format!("Error writing zip entry: {error}")))?;
-    let mut file = File::open(path)?;
-    std::io::copy(&mut file, zipWriter)?;
+    let mut buffer = [0; 64 * 1024];
+    loop {
+        let Some(count) = operit_host_contract::FileScan::readPath(&path.to_string_lossy(), file.read(&mut buffer).map_err(Into::into))? else {
+            zipWriter.abort_file().map_err(|error| HostError::new(error.to_string()))?;
+            return Ok(());
+        };
+        if count == 0 { break; }
+        zipWriter.write_all(&buffer[..count])?;
+    }
     Ok(())
 }

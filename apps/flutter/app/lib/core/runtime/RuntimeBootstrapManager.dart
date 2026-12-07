@@ -203,8 +203,16 @@ class RuntimeBootstrapManager extends ChangeNotifier {
   Future<RuntimeStoragePaths> localRuntimeStoragePathsForRoots(
     String runtimeRoot,
     String workspaceRoot,
-  ) {
-    return LocalRuntimeStorageBridge.pathsForRoots(runtimeRoot, workspaceRoot);
+  ) async {
+    final roots = await LocalRuntimeStorageBridge.pathsForRoots(
+      runtimeRoot,
+      workspaceRoot,
+    );
+    if (roots.sameDirectory ||
+        path.equals(roots.runtimeRoot, roots.workspaceRoot)) {
+      throw const SameStorageDirectoryException();
+    }
+    return roots;
   }
 
   /// Resolves candidate base roots into the active identity's isolated roots.

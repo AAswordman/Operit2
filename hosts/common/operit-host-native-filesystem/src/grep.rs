@@ -42,18 +42,21 @@ pub fn grepCode(request: GrepCodeRequest) -> HostResult<GrepCodeResult> {
         .before_context(request.contextLines)
         .after_context(request.contextLines);
     for entry in WalkBuilder::new(&request.path).build() {
-        let entry = entry.map_err(|error| HostError::new(format!("walk error: {error}")))?;
+        let Some(entry) = crate::scanWalkEntry(entry)? else { continue; };
         let filePath = entry.path();
         if !filePath.is_file() || !fileMatcher.is_match(filePath) {
             continue;
         }
         let remaining = request.maxResults - result.totalMatches;
         let mut sink = GrepSink::new(remaining, request.contextLines);
-        result.filesSearched += 1;
-        builder
+        let searched = builder
             .max_matches(Some(remaining as u64))
             .build()
-            .search_path(&matcher, filePath, &mut sink)?;
+            .search_path(&matcher, filePath, &mut sink);
+        if operit_host_contract::FileScan::readPath(&filePath.to_string_lossy(), searched.map_err(Into::into))?.is_none() {
+            continue;
+        }
+        result.filesSearched += 1;
         let lineMatches = sink.intoMatches();
         if !lineMatches.is_empty() {
             result.totalMatches += lineMatches.len();

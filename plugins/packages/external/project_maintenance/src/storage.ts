@@ -1,4 +1,4 @@
-import type { Storage } from "../../../../types/storage.js";
+import type { Storage } from "../../../../types/v201/storage.js";
 import type { CaptureRecord, Ticket } from "./model.js";
 import type { Store } from "./engine.js";
 import { CHANNELS, type Channel } from "./dependencies/connector_hub/api.js";

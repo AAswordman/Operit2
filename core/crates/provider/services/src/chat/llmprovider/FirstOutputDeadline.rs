@@ -24,6 +24,11 @@ impl FirstOutputDeadline {
         }
     }
 
+    /// Reports whether the provider has decoded its first model output.
+    pub(super) fn has_output(&self) -> bool {
+        self.received_output.load(Ordering::Acquire)
+    }
+
     /// Starts one Host-owned deadline covering request dispatch, headers and model decoding.
     pub(super) async fn run<T>(
         &self,
@@ -49,7 +54,7 @@ impl FirstOutputDeadline {
             result = &mut operation => result,
             result = elapsed => {
                 // Output decoded by this poll takes precedence over the still-ready timer.
-                if self.received_output.load(Ordering::Acquire) {
+                if self.has_output() {
                     return operation.await;
                 }
                 result.map_err(|error| AiServiceError::RequestFailed(error.to_string()))?;

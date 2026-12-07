@@ -15,6 +15,28 @@ use crate::SyncOperationStore::{
 pub const RUNTIME_FILE_SYNC_DOMAIN: &str = "runtime_file";
 const RUNTIME_FILE_SYNC_ENTITY_TYPE: &str = "file";
 
+/// Separates unreadable scopes from observed absence while tracking filesystem mutations.
+#[derive(Default)]
+struct CapturedFiles {
+    files: std::collections::BTreeMap<String, (i64, i64)>,
+    skipped: std::collections::BTreeSet<String>,
+}
+
+impl CapturedFiles {
+    /// Retains typed scan isolation and records the scope that must not publish deletions.
+    fn read<T>(&mut self, path: &str, result: operit_host_api::HostResult<T>) -> Result<Option<T>, String> {
+        operit_host_api::FileScan::read(result, |error| {
+            self.skipped.insert(path.to_string());
+            operit_util::AppLogger::AppLogger::w("RuntimeFileSyncStore", &format!("Skipping inaccessible path {path}: {error}"));
+        }).map_err(|error| error.to_string())
+    }
+
+    /// Tests exact paths and descendants without conflating adjacent directory names.
+    fn excludes(&self, path: &str) -> bool {
+        self.skipped.iter().any(|scope| path == scope || path.starts_with(&format!("{scope}/")))
+    }
+}
+
 pub use crate::SyncBlobIo::RuntimeFileSyncReference;
 pub(crate) use crate::SyncBlobIo::{validateBlobReference,validateContentHash,verifyBlob};
 
@@ -224,13 +246,19 @@ impl RuntimeFileSyncStore {
         let tracked = || {
             let before = self.captureFiles(paths)?;
             let result = change();
-            let after = self.captureFiles(paths)?;
-            for (path, stamp) in &after {
-                if before.get(path) != Some(stamp) {
-                    self.recordSnapshot(path, &self.storageHost.readBytes(path).map_err(|e|e.to_string())?, false)?;
+            let mut after = self.captureFiles(paths)?;
+            let changed = after.files.iter().filter(|(path, stamp)| before.files.get(*path) != Some(*stamp))
+                .map(|(path, _)| path.clone()).collect::<Vec<_>>();
+            for path in changed {
+                let Some(bytes) = after.read(&path, self.storageHost.readBytes(&path))? else { continue; };
+                self.recordSnapshot(&path, &bytes, false)?;
+            }
+            for path in before.files.keys() {
+                if after.files.contains_key(path) || after.excludes(path) { continue; }
+                if after.read(path, self.storageHost.exists(path))? == Some(false) {
+                    self.recordDeletion(path)?;
                 }
             }
-            for path in before.keys().filter(|path| !after.contains_key(*path)) { self.recordDeletion(path)?; }
             result
         };
         let managed = paths.iter().filter(|path| crate::WorkspaceFileSyncStore::WorkspaceFileSyncStore::affectedBy(path)).collect::<Vec<_>>();
@@ -242,36 +270,43 @@ impl RuntimeFileSyncStore {
     }
 
     /// Captures metadata for registered files under the requested VFS paths.
-    fn captureFiles(&self, paths: &[String]) -> Result<std::collections::BTreeMap<String, (i64, i64)>, String> {
-        let mut files = std::collections::BTreeMap::new();
+    fn captureFiles(&self, paths: &[String]) -> Result<CapturedFiles, String> {
+        let mut files = CapturedFiles::default();
         for path in paths {
             if !FileUtils::isPortableFilePath(path) { continue; }
             if crate::WorkspaceFileSyncStore::WorkspaceFileSyncStore::manages(path) { continue; }
-            if !self.storageHost.exists(path).map_err(|e|e.to_string())? { continue; }
+            if files.read(path, self.storageHost.exists(path))? != Some(true) { continue; }
             let Some((parent, _)) = path.rsplit_once('/') else {
-                for entry in self.storageHost.list(path).map_err(|e|e.to_string())? { self.captureEntry(entry, &mut files)?; }
+                let Some(entries) = files.read(path, self.storageHost.list(path))? else { continue; };
+                for entry in entries { self.captureEntry(entry, &mut files)?; }
                 continue;
             };
-            let entry = self.storageHost.list(parent).map_err(|e|e.to_string())?.into_iter()
-                .find(|entry| entry.path == *path).ok_or("Missing runtime file entry")?;
+            let Some(entries) = files.read(parent, self.storageHost.list(parent))? else { continue; };
+            let Some(entry) = entries.into_iter().find(|entry| entry.path == *path) else {
+                files.skipped.insert(path.clone());
+                continue;
+            };
             self.captureEntry(entry, &mut files)?;
         }
         Ok(files)
     }
 
     /// Visits each listed entry once, excluding registered databases and device-local files.
-    fn captureEntry(&self, entry: operit_host_api::RuntimeStorageEntry, files: &mut std::collections::BTreeMap<String, (i64, i64)>) -> Result<(), String> {
+    fn captureEntry(&self, entry: operit_host_api::RuntimeStorageEntry, files: &mut CapturedFiles) -> Result<(), String> {
         let path = &entry.path;
         if !FileUtils::isPortableFilePath(path) { return Ok(()); }
         if crate::WorkspaceFileSyncStore::WorkspaceFileSyncStore::manages(path) { return Ok(()); }
         if crate::PluginStorage::ownsFile(self.storageHost.clone(), path).map_err(|e|e.to_string())? { return Ok(()); }
         if entry.isDirectory {
-            for child in self.storageHost.list(path).map_err(|e|e.to_string())? {
+            let Some(entries) = files.read(path, self.storageHost.list(path))? else { return Ok(()); };
+            for child in entries {
                 if !child.path.starts_with(&format!("{path}/")) { return Err("Storage entry escaped directory".into()); }
                 self.captureEntry(child, files)?;
             }
         } else if runtimeStorageOwnership(path) == Ok(RuntimeStorageOwnership::Space) {
-            files.insert(path.clone(), (entry.size, self.storageHost.modifiedAt(path).map_err(|e|e.to_string())?));
+            if let Some(modified) = files.read(path, self.storageHost.modifiedAt(path))? {
+                files.files.insert(path.clone(), (entry.size, modified));
+            }
         }
         Ok(())
     }

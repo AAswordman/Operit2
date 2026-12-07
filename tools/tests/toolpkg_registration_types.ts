@@ -1,4 +1,4 @@
-import "../../plugins/types/index";
+import "../../plugins/types/v201/index";
 
 /** Checks that plugin registration is available only through the injected ToolPkg object. */
 function verifyRegistrationNamespace(): void {

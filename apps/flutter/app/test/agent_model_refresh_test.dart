@@ -7,9 +7,11 @@ import 'package:operit2/core/bridge/OperitRuntimeBridge.dart';
 import 'package:operit2/core/link/CoreLinkCodec.dart';
 import 'package:operit2/core/link/CoreLinkProtocol.dart';
 import 'package:operit2/core/logging/ClientLogger.dart';
+import 'package:operit2/core/proxy/generated/CoreProxyClients.g.dart';
 import 'package:operit2/core/proxy/generated/CoreProxyModels.g.dart';
 import 'package:operit2/data/preferences/UserPreferencesManager.dart';
 import 'package:operit2/ui/features/chat/components/style/input/agent/AgentChatInputSection.dart';
+import 'package:operit2/ui/features/chat/components/style/input/agent/AgentModelSelectorPopup.dart';
 import 'package:operit2/ui/features/chat/viewmodel/ChatViewModel.dart';
 import 'package:operit2/ui/main/navigation/ToolPkgCatalogChangeBus.dart';
 import 'package:operit2/ui/theme/OperitTheme.dart';
@@ -19,6 +21,40 @@ import 'support/chat_voice_input_session.dart';
 /// Exercises overlapping catalog notifications and chat switches in the real composer.
 void main() {
   setUp(ClientLogger.initialize);
+  testWidgets('failed model prewarm stays handled and releases its request', (
+    tester,
+  ) async {
+    final bridge = _ModelBridge();
+    final clients = GeneratedCoreProxyClients(bridge);
+    prewarmAgentModelSelectorData(clients, 'offline');
+    prewarmAgentModelSelectorData(clients, 'offline');
+    await tester.pump();
+    expect(bridge.bindings, hasLength(1));
+    bridge.bindings.single.completeError(
+      const CoreLinkError(
+        code: 'CORE_NODE_UNREACHABLE',
+        message: 'The selected device is offline',
+      ),
+    );
+    await tester.pumpAndSettle();
+    expect(tester.takeException(), isNull);
+
+    prewarmAgentModelSelectorData(clients, 'offline');
+    await tester.pump();
+    expect(bridge.bindings, hasLength(2));
+    bridge.bindings.last.complete(
+      encodeCoreLink({
+        'Ok': {
+          'providerId': 'provider',
+          'modelId': 'local-model',
+          'followsChat': false,
+        },
+      }),
+    );
+    await tester.pumpAndSettle();
+    expect(tester.takeException(), isNull);
+  });
+
   testWidgets('model refreshes coalesce and never publish an obsolete chat', (
     tester,
   ) async {
@@ -55,20 +91,21 @@ void main() {
     );
     await mount('old');
     await tester.pump();
-    expect(bridge.bindings.length, 1);
+    expect(bridge.bindings.length, 2);
+    expect(find.text('加载中...'), findsOneWidget);
     for (var index = 0; index < 20; index++) {
       ToolPkgCatalogChangeBus.notifyCatalogChanged();
     }
     await tester.pump();
     expect(
       bridge.bindings.length,
-      1,
+      2,
       reason: 'An in-flight request must not fan out',
     );
     await mount('current');
     await tester.pump();
-    expect(bridge.bindings.length, 2);
-    expect(bridge.chats, ['old', 'current']);
+    expect(bridge.bindings.length, 4);
+    expect(bridge.chats, ['old', 'old', 'current', 'current']);
     bridge.complete(1, 'current-model');
     await tester.pumpAndSettle();
     expect(find.text('Current Model'), findsWidgets);
@@ -76,7 +113,27 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.text('Obsolete Model'), findsNothing);
     expect(find.text('Current Model'), findsWidgets);
-    expect(bridge.bindings.length, 2);
+    expect(bridge.bindings.length, 4);
+
+    ToolPkgCatalogChangeBus.notifyCatalogChanged();
+    await tester.pumpAndSettle();
+    expect(bridge.bindings.length, 6);
+    expect(find.text('Current Model'), findsWidgets);
+    expect(find.text('加载中...'), findsNothing);
+    bridge.complete(2, 'updated-model');
+    await tester.pumpAndSettle();
+    expect(find.text('Updated Model'), findsWidgets);
+    expect(find.text('Current Model'), findsNothing);
+
+    await mount('next');
+    await tester.pumpAndSettle();
+    expect(bridge.bindings.length, 8);
+    expect(find.text('加载中...'), findsOneWidget);
+    expect(find.text('Updated Model'), findsNothing);
+    bridge.complete(3, 'next-model');
+    await tester.pumpAndSettle();
+    expect(find.text('Next Model'), findsWidgets);
+    expect(find.text('加载中...'), findsNothing);
     expect(tester.takeException(), isNull);
     await tester.pumpWidget(const SizedBox.shrink());
   });
@@ -97,16 +154,28 @@ class _ModelBridge extends OperitRuntimeBridge {
       return pending.future;
     }
     if (request.methodName == 'getToolPkgPublicApiOwners' ||
-        request.methodName == 'createSlotDefinitions') {
+        request.methodName == 'createSlotDefinitions' ||
+        request.methodName == 'getProviderProfiles' ||
+        request.methodName == 'getAllModelSummaries') {
       return encodeCoreLink({'Ok': <Object?>[]});
     }
     throw StateError('Unexpected call: ${request.methodName}');
   }
 
-  /// Completes one authoritative binding using the production wire schema.
-  void complete(int index, String model) => bindings[index].complete(
-    encodeCoreLink({'Ok': {'providerId': 'provider', 'modelId': model, 'followsChat': false}}),
-  );
+  /// Completes both label and selector prewarm reads for one refresh generation.
+  void complete(int generation, String model) {
+    for (final binding in bindings.skip(generation * 2).take(2)) {
+      binding.complete(
+        encodeCoreLink({
+          'Ok': {
+            'providerId': 'provider',
+            'modelId': model,
+            'followsChat': false,
+          },
+        }),
+      );
+    }
+  }
 
   /// Keeps unrelated preference streams idle during this scheduling test.
   @override

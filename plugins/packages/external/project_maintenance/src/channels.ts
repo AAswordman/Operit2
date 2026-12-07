@@ -1,4 +1,4 @@
-import type { Storage } from "../../../../types/storage.js";
+import type { Storage } from "../../../../types/v201/storage.js";
 import { NotificationOutbox, type Notice } from "./channel-notifications.js";
 import type { CapturedMessage } from "./model.js";
 import type { AvailableChat, ChatBinding, ChannelReport, ChannelSession } from "./api.js";

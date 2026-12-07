@@ -70,7 +70,12 @@ macro_rules! delegate_filesystem {
     };
 }
 
+#[operit_host_api::async_trait]
 impl FileSystemHost for OwnerOpenFileSystem {
+    /// Delegates file sharing to the underlying host.
+    async fn shareFile(&self, path: &str, title: &str) -> HostResult<()> {
+        self.inner.shareFile(path, title).await
+    }
     fn readFile(&self, path: &str) -> HostResult<String> {
         self.observeRead(path);
         self.inner.readFile(path)
@@ -91,7 +96,7 @@ impl FileSystemHost for OwnerOpenFileSystem {
         self.inner.readFileBytesRange(path, offset, length)
     }
 
-    fn openFile(&self, path: &str) -> HostResult<()> {
+    async fn openFile(&self, path: &str) -> HostResult<()> {
         self.inner.validatePath(path, "path")?;
         if !Path::new(path).is_file() {
             return Err(HostError::new("test opener requires a regular sample file"));
@@ -100,14 +105,14 @@ impl FileSystemHost for OwnerOpenFileSystem {
         self.workerNames.lock().unwrap().push(
             std::thread::current().name().unwrap_or("unnamed").to_string(),
         );
-        let result = requestOwnerFileOpen(
-            RuntimeHostInteractionFileOpenPayload {
-                path: path.to_string(),
-            },
-            Duration::from_millis(self.timeoutMillis.load(Ordering::SeqCst)),
-        );
+        let payload = RuntimeHostInteractionFileOpenPayload { path: path.to_string() };
+        let timeout = Duration::from_millis(self.timeoutMillis.load(Ordering::SeqCst));
+        let result = operit_host_native_common::NativeHostRuntimeTaskSchedulerHost::new()
+            .runNetworkTask("test-owner-file-open", move || async move {
+                requestOwnerFileOpen(payload, timeout).await.map_err(HostError::new)
+            });
         self.completedCalls.fetch_add(1, Ordering::SeqCst);
-        let response = result.map_err(HostError::new)?;
+        let response = result?;
         if response.success {
             Ok(())
         } else {
@@ -132,7 +137,6 @@ impl FileSystemHost for OwnerOpenFileSystem {
         grepCode(request: GrepCodeRequest) -> HostResult<GrepCodeResult>;
         zipFiles(source: &str, destination: &str) -> HostResult<()>;
         unzipFiles(source: &str, destination: &str) -> HostResult<()>;
-        shareFile(path: &str, title: &str) -> HostResult<()>;
     }
 }
 

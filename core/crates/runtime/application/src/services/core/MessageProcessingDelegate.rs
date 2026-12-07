@@ -523,8 +523,7 @@ pub struct BuildUserMessageContentForSendRequest {
     pub replyToMessage: Option<ChatMessage>,
     pub chatId: String,
     pub participantId: String,
-    pub chatProviderIdOverride: Option<String>,
-    pub chatModelIdOverride: Option<String>,
+    pub modelBinding: operit_providers::runtime_support::ProviderFunctionModelBinding,
 }
 
 /// End-to-end request for sending a user message through enhanced AI processing.
@@ -1464,39 +1463,12 @@ impl MessageProcessingDelegate {
         &self,
         request: BuildUserMessageContentForSendRequest,
     ) -> Result<String, operit_providers::chat::llmprovider::AIService::AiServiceError> {
-        let (providerId, modelId) = match (
-            request.chatProviderIdOverride.as_ref(),
-            request.chatModelIdOverride.as_ref(),
-        ) {
-            (Some(providerId), Some(modelId))
-                if !providerId.trim().is_empty() && !modelId.trim().is_empty() =>
-            {
-                (providerId.clone(), modelId.clone())
-            }
-            (None, None) => {
-                let binding = self
-                    .functionalConfigManager
-                    .getModelBindingForFunction(FunctionType::CHAT)
-                    .map_err(|error| {
-                        operit_providers::chat::llmprovider::AIService::AiServiceError::RequestFailed(
-                            error.to_string(),
-                        )
-                    })?;
-                (binding.providerId, binding.modelId)
-            }
-            _ => {
-                return Err(
-                    operit_providers::chat::llmprovider::AIService::AiServiceError::RequestFailed(
-                        "chat provider and model override must be set together".to_string(),
-                    ),
-                );
-            }
-        };
+        let binding = &request.modelBinding;
 
         let loadModelConfigStartTime = messageTimingNow();
         let currentModelConfig = self
             .modelConfigManager
-            .getResolvedModelConfig(&providerId, &modelId)
+            .getResolvedModelConfig(&binding.providerId, &binding.modelId)
             .map_err(|error| {
                 operit_providers::chat::llmprovider::AIService::AiServiceError::RequestFailed(
                     error.to_string(),
@@ -1508,7 +1480,7 @@ impl MessageProcessingDelegate {
         logMessageTiming(
             "delegate.loadModelConfig",
             loadModelConfigStartTime,
-            Some(format!("chatId={}, modelId={modelId}", request.chatId)),
+            Some(format!("chatId={}, modelId={}", request.chatId, binding.modelId)),
         );
 
         let buildUserMessageStartTime = messageTimingNow();
@@ -1572,8 +1544,7 @@ impl MessageProcessingDelegate {
                         replyToMessage: None,
                         chatId: chatId.to_string(),
                         participantId: configuration.profile.id.clone(),
-                        chatProviderIdOverride: Some(configuration.profile.modelBinding.providerId.clone()),
-                        chatModelIdOverride: Some(configuration.profile.modelBinding.modelId.clone()),
+                        modelBinding: configuration.profile.modelBinding.clone(),
                     })
                     .await
                     .map_err(|error| error.to_string())?;
@@ -1963,8 +1934,7 @@ impl MessageProcessingDelegate {
                 replyToMessage: request.replyToMessage.clone(),
                 chatId: chatId.clone(),
                 participantId: configuration.profile.id.clone(),
-                chatProviderIdOverride: Some(configuration.profile.modelBinding.providerId.clone()),
-                chatModelIdOverride: Some(configuration.profile.modelBinding.modelId.clone()),
+                modelBinding: configuration.profile.modelBinding.clone(),
             })
             .await
         {

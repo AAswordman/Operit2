@@ -6,6 +6,7 @@ import 'dart:isolate';
 import 'dart:typed_data';
 
 import 'package:ffi/ffi.dart';
+import 'package:flutter/foundation.dart' show debugPrint;
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:operit2/core/bridge/FfiCoreProxy.dart';
@@ -664,7 +665,7 @@ void main() {
             'nested': [true, null, 42],
           }),
         );
-        expect(result, isA<CoreLinkDecodedValue>());
+        expect(result, isA<Uint8List>());
         expect(decodeNativeCoreResult(result), {
           '文本': '中文',
           'binary': [0, 255],
@@ -718,6 +719,28 @@ void main() {
           ),
         );
         expect(host.closedPushes, ['push-1']);
+        final unsendable = ReceivePort();
+        try {
+          await expectLater(
+            background
+                .watchStream(
+                  CoreWatchRequest(
+                    requestId: 'unsendable',
+                    target: 'core/test7',
+                    propertyName: 'items',
+                    args: unsendable,
+                  ),
+                )
+                .toList(),
+            throwsA(isA<ArgumentError>()),
+          );
+          expect(
+            await background.call(_call('alive', 'echo', 'alive')),
+            'alive',
+          );
+        } finally {
+          unsendable.close();
+        }
       } finally {
         await background.close();
         attach.close();
@@ -726,13 +749,59 @@ void main() {
     },
   );
 
-  test('background startup failures settle callers without a UI execution path', () async {
+  test(
+    'background startup failures settle callers without a UI execution path',
+    () async {
+      const background = BackgroundCoreProxy();
+      TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+          .setMockMethodCallHandler(
+            const MethodChannel('operit/runtime'),
+            (_) async => '{"version":0}',
+          );
+      final messages = <String?>[];
+      final previousDebugPrint = debugPrint;
+      debugPrint = (String? message, {int? wrapWidth}) => messages.add(message);
+      try {
+        await expectLater(
+          background.call(_call('bad', 'echo', null)),
+          throwsA(isA<RemoteError>()),
+        );
+        expect(messages.single, contains('Core connection worker terminated'));
+        expect(messages.single, contains('_runCoreWorker'));
+      } finally {
+        debugPrint = previousDebugPrint;
+        await background.close();
+      }
+    },
+  );
+
+  test('background startup releases a failed host bootstrap', () async {
     const background = BackgroundCoreProxy();
-    TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger.setMockMethodCallHandler(
-      const MethodChannel('operit/runtime'), (_) async => '{"version":0}',
-    );
-    await expectLater(background.call(_call('bad', 'echo', null)), throwsA(isA<RemoteError>()));
-    await expectLater(background.close(), throwsA(isA<RemoteError>()));
+    var attempts = 0;
+    TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+        .setMockMethodCallHandler(const MethodChannel('operit/runtime'), (
+          _,
+        ) async {
+          attempts++;
+          throw PlatformException(code: 'BOOTSTRAP_$attempts');
+        });
+    try {
+      await expectLater(
+        background.call(_call('before', 'echo', null)),
+        throwsA(
+          isA<PlatformException>().having((e) => e.code, 'code', 'BOOTSTRAP_1'),
+        ),
+      );
+      await expectLater(
+        background.call(_call('after', 'echo', null)),
+        throwsA(
+          isA<PlatformException>().having((e) => e.code, 'code', 'BOOTSTRAP_2'),
+        ),
+      );
+      expect(attempts, 2);
+    } finally {
+      await background.close();
+    }
   });
 
   test('retries connection after storage becomes configured', () async {

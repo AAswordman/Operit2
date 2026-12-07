@@ -36,36 +36,41 @@ impl ToastHost for WebSystemOperationHost {
 
 impl ClipboardHost for WebSystemOperationHost {
     /// Writes clipboard text through the browser application host.
-    fn setClipboardText(&self, text: &str) -> HostResult<String> {
-        let result = call_system("setClipboardText", &[JsValue::from_str(text)])?;
-        let stored = read_string_property(&result, "text")?;
-        Ok(stored)
+    fn setClipboardText(&self, text: &str) -> operit_host_api::HostOperationFuture<'_, String> {
+        let text = text.to_owned();
+        Box::pin(async move {
+            let result = call_system("setClipboardText", &[JsValue::from_str(&text)])?;
+            read_string_property(&result, "text")
+        })
     }
 }
 
+#[operit_host_api::async_trait]
 impl SystemOperationHost for WebSystemOperationHost {
     fn getSystemLanguageCode(&self) -> HostResult<String> {
         read_string_property(&call_system("getSystemLanguageCode", &[])?, "languageCode")
     }
 
-    fn sendNotification(&self, request: &SystemNotificationRequest) -> HostResult<()> {
-        let activation = serde_json::to_string(&request.activation).map_err(|error| {
-            js_error(JsValue::from_str(&format!(
-                "notification activation serialization failed: {error}"
-            )))
-        })?;
-        call_system(
-            "sendNotification",
-            &[
-                JsValue::from_str(&request.title),
-                JsValue::from_str(&request.message),
-                JsValue::from_str(&activation),
-            ],
-        )?;
-        Ok(())
+    fn sendNotification(&self, request: SystemNotificationRequest) -> operit_host_api::SystemNotificationFuture<'_> {
+        Box::pin(async move {
+            let activation = serde_json::to_string(&request.activation).map_err(|error| {
+                js_error(JsValue::from_str(&format!(
+                    "notification activation serialization failed: {error}"
+                )))
+            })?;
+            call_system(
+                "sendNotification",
+                &[
+                    JsValue::from_str(&request.title),
+                    JsValue::from_str(&request.message),
+                    JsValue::from_str(&activation),
+                ],
+            )?;
+            Ok(())
+        })
     }
 
-    fn modifySystemSetting(
+    async fn modifySystemSetting(
         &self,
         namespace: &str,
         setting: &str,
@@ -82,7 +87,7 @@ impl SystemOperationHost for WebSystemOperationHost {
         system_setting_data(value)
     }
 
-    fn getSystemSetting(&self, namespace: &str, setting: &str) -> HostResult<SystemSettingData> {
+    async fn getSystemSetting(&self, namespace: &str, setting: &str) -> HostResult<SystemSettingData> {
         let value = call_system(
             "getSystemSetting",
             &[JsValue::from_str(namespace), JsValue::from_str(setting)],
@@ -91,20 +96,20 @@ impl SystemOperationHost for WebSystemOperationHost {
     }
 
     /// Installs a VFS file reference using the requested platform execution timing.
-    fn installApp(&self, source: &dyn operit_host_api::FileSource, timing: operit_host_api::AppInstallTiming) -> HostResult<AppOperationData> {
+    async fn installApp(&self, source: &dyn operit_host_api::FileSource, timing: operit_host_api::AppInstallTiming) -> HostResult<AppOperationData> {
         timing.requireImmediate()?;
         let path = source.nativePath()?;
         app_operation_data(call_system("installApp", &[JsValue::from_str(&path)])?)
     }
 
-    fn uninstallApp(&self, packageName: &str) -> HostResult<AppOperationData> {
+    async fn uninstallApp(&self, packageName: &str) -> HostResult<AppOperationData> {
         app_operation_data(call_system(
             "uninstallApp",
             &[JsValue::from_str(packageName)],
         )?)
     }
 
-    fn listInstalledApps(&self, includeSystemApps: bool) -> HostResult<AppListData> {
+    async fn listInstalledApps(&self, includeSystemApps: bool) -> HostResult<AppListData> {
         let value = call_system(
             "listInstalledApps",
             &[JsValue::from_bool(includeSystemApps)],
@@ -118,15 +123,15 @@ impl SystemOperationHost for WebSystemOperationHost {
         })
     }
 
-    fn startApp(&self, packageName: &str) -> HostResult<AppOperationData> {
+    async fn startApp(&self, packageName: &str) -> HostResult<AppOperationData> {
         app_operation_data(call_system("startApp", &[JsValue::from_str(packageName)])?)
     }
 
-    fn stopApp(&self, packageName: &str) -> HostResult<AppOperationData> {
+    async fn stopApp(&self, packageName: &str) -> HostResult<AppOperationData> {
         app_operation_data(call_system("stopApp", &[JsValue::from_str(packageName)])?)
     }
 
-    fn getNotifications(&self, limit: i32, includeOngoing: bool) -> HostResult<NotificationData> {
+    async fn getNotifications(&self, limit: i32, includeOngoing: bool) -> HostResult<NotificationData> {
         let value = call_system(
             "getNotifications",
             &[
@@ -152,7 +157,7 @@ impl SystemOperationHost for WebSystemOperationHost {
         })
     }
 
-    fn getAppUsageTime(
+    async fn getAppUsageTime(
         &self,
         packageName: &str,
         sinceHours: i32,
@@ -192,7 +197,7 @@ impl SystemOperationHost for WebSystemOperationHost {
         })
     }
 
-    fn getDeviceLocation(
+    async fn getDeviceLocation(
         &self,
         timeout: i32,
         highAccuracy: bool,
@@ -220,7 +225,52 @@ impl SystemOperationHost for WebSystemOperationHost {
         })
     }
 
-    fn getDeviceInfo(&self) -> HostResult<DeviceInfoData> {
+    async fn getDeviceInfo(&self) -> HostResult<DeviceInfoData> {
+        Self::readDeviceInfo()
+    }
+
+    /// Persists browser display bytes in the runtime worker's file-system host.
+    async fn captureScreenshot(&self) -> HostResult<String> {
+        let response = call_system("captureScreenshot", &[])?;
+        let path = read_string_property(&response, "path")?;
+        let value = Reflect::get(&response, &JsValue::from_str("bytes")).map_err(js_error)?;
+        let bytes = Uint8Array::new(&value).to_vec();
+        if bytes.is_empty() {
+            return Err(HostError::new("Browser screen capture returned no image bytes"));
+        }
+        let (directory, _) = path.rsplit_once('/')
+            .ok_or_else(|| HostError::new("Browser screen capture path has no parent directory"))?;
+        let files = WebFileSystemHost::new();
+        files.makeDirectory(directory, true)?;
+        files.writeFileBytes(&path, &bytes)?;
+        Ok(path)
+    }
+
+    /// Sends runtime-owned image bytes to the browser UI OCR host.
+    async fn recognizeText(
+        &self,
+        imagePath: &dyn operit_host_api::FileSource,
+        language: OCRLanguage,
+        quality: OCRQuality,
+    ) -> HostResult<String> {
+        let bytes = imagePath.readBytes()?;
+        read_string_property(
+            &call_system(
+                "recognizeText",
+                &[
+                    Uint8Array::from(bytes.as_slice()).into(),
+                    JsValue::from_str(language.asHostValue()),
+                    JsValue::from_str(quality.asHostValue()),
+                ],
+            )?,
+            "text",
+        )
+    }
+}
+
+impl WebSystemOperationHost {
+    /// Reads device identity before the runtime begins serving requests.
+    pub fn readDeviceInfo() -> HostResult<DeviceInfoData> {
         let value = call_system("getDeviceInfo", &[])?;
         Ok(DeviceInfoData {
             deviceId: read_string_property(&value, "deviceId")?,
@@ -243,43 +293,5 @@ impl SystemOperationHost for WebSystemOperationHost {
                 "additionalInfo",
             )?,
         })
-    }
-
-    /// Persists browser display bytes in the runtime worker's file-system host.
-    fn captureScreenshot(&self) -> HostResult<String> {
-        let response = call_system("captureScreenshot", &[])?;
-        let path = read_string_property(&response, "path")?;
-        let value = Reflect::get(&response, &JsValue::from_str("bytes")).map_err(js_error)?;
-        let bytes = Uint8Array::new(&value).to_vec();
-        if bytes.is_empty() {
-            return Err(HostError::new("Browser screen capture returned no image bytes"));
-        }
-        let (directory, _) = path.rsplit_once('/')
-            .ok_or_else(|| HostError::new("Browser screen capture path has no parent directory"))?;
-        let files = WebFileSystemHost::new();
-        files.makeDirectory(directory, true)?;
-        files.writeFileBytes(&path, &bytes)?;
-        Ok(path)
-    }
-
-    /// Sends runtime-owned image bytes to the browser UI OCR host.
-    fn recognizeText(
-        &self,
-        imagePath: &dyn operit_host_api::FileSource,
-        language: OCRLanguage,
-        quality: OCRQuality,
-    ) -> HostResult<String> {
-        let bytes = imagePath.readBytes()?;
-        read_string_property(
-            &call_system(
-                "recognizeText",
-                &[
-                    Uint8Array::from(bytes.as_slice()).into(),
-                    JsValue::from_str(language.asHostValue()),
-                    JsValue::from_str(quality.asHostValue()),
-                ],
-            )?,
-            "text",
-        )
     }
 }

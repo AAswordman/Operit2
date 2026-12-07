@@ -1,5 +1,5 @@
-import type { Chat } from "../../../../types/chat";
-import type { Storage } from "../../../../types/storage";
+import type { Chat } from "../../../../types/v200/chat";
+import type { Storage } from "../../../../types/v200/storage";
 import { defaultRule, validateRule, validateSegments, validateState, type PublishRequest, type Rule, type Segment, type State, type Task } from "./model";
 
 export interface Snapshot { state: State; chats: { id: string; title: string }[] }

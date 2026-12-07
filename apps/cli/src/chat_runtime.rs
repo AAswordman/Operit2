@@ -1,8 +1,43 @@
 use std::io::{self, Write};
 
 use crate::core_proxy::{local_cli_core, CliCore};
+use operit_model::ChatHistory::ChatHistory;
 use operit_model::ChatMessage::ChatMessage;
 use operit_store::repository::ChatHistoryManager::ChatHistoryManager;
+
+/// Picks an existing empty conversation for reuse so startup and `/new` do not
+/// stack blank conversations. The current conversation wins when it is empty;
+/// otherwise the most recently updated empty conversation is returned.
+pub(crate) fn reusable_empty_chat_id_from_histories(
+    chats: &[ChatHistory],
+    currentChatId: Option<&str>,
+) -> Option<String> {
+    if let Some(currentChatId) = currentChatId {
+        if chats
+            .iter()
+            .any(|chat| chat.id == currentChatId && chat.messageCount == 0)
+        {
+            return Some(currentChatId.to_string());
+        }
+    }
+    chats
+        .iter()
+        .filter(|chat| chat.messageCount == 0)
+        .max_by(|left, right| {
+            let leftUpdated = left
+                .updatedAt
+                .parse::<i64>()
+                .expect("chat.updatedAt must be epoch millis");
+            let rightUpdated = right
+                .updatedAt
+                .parse::<i64>()
+                .expect("chat.updatedAt must be epoch millis");
+            leftUpdated
+                .cmp(&rightUpdated)
+                .then_with(|| right.displayOrder.cmp(&left.displayOrder))
+        })
+        .map(|chat| chat.id.clone())
+}
 
 /// Runs the chat shell through an existing CoreNode-aware CLI proxy.
 pub(super) async fn run_chat_shell_command_with_core(
@@ -455,6 +490,18 @@ async fn initialize_shell_chat_with_core(
             .map_err(|error| error.to_string())?;
         Ok(chatId)
     } else {
+        // Plain starts reuse an existing empty conversation first, so repeated
+        // startups stop stacking blank chats; explicit source/input requests
+        // always create the requested derived conversation.
+        if shellArgs.sourceChatId.is_none() && shellArgs.input.is_none() {
+            if let Some(chatId) = reusable_empty_chat_id_with_core(core).await? {
+                core.chat_runtime_holder_main()
+                    .switchChat(chatId.clone())
+                    .await
+                    .map_err(|error| error.to_string())?;
+                return Ok(chatId);
+            }
+        }
         let output = core
             .runCoreCommand(&shellArgs.new_chat_command_args())
             .await
@@ -467,6 +514,22 @@ async fn initialize_shell_chat_with_core(
             .map(str::to_string)
             .ok_or_else(|| "chat creation did not return a chatId".to_string())
     }
+}
+
+/// Finds a reusable empty conversation through the live chat history snapshot.
+async fn reusable_empty_chat_id_with_core(core: &mut CliCore) -> Result<Option<String>, String> {
+    let currentChatId = core
+        .chat_runtime_holder_main()
+        .currentChatIdFlowSnapshot()
+        .await
+        .ok()
+        .flatten();
+    let chats = core
+        .chat_runtime_holder_main()
+        .chatHistoriesFlowSnapshot()
+        .await
+        .map_err(|error| error.to_string())?;
+    Ok(reusable_empty_chat_id_from_histories(&chats, currentChatId.as_deref()))
 }
 
 async fn latest_chat_id_with_core(core: &mut CliCore) -> Result<String, String> {
@@ -526,11 +589,32 @@ async fn handle_shell_command_with_core(
             if shellArgs.chatId.is_some() {
                 return Err("shell /new does not accept --chat".to_string());
             }
-            core.runCoreCommand(&shellArgs.new_chat_command_args())
-                .await
-                .map_err(|error| error.to_string())?;
-            let chatId = current_shell_chat_id_with_core(core).await?;
-            println!("Chat: {chatId}");
+            // Plain requests reuse an existing empty conversation; explicit
+            // source/input requests always create the derived conversation.
+            let reused = if shellArgs.sourceChatId.is_none() && shellArgs.input.is_none() {
+                reusable_empty_chat_id_with_core(core).await?
+            } else {
+                None
+            };
+            match reused {
+                Some(chatId) => {
+                    let currentChatId = current_shell_chat_id_with_core(core).await.ok();
+                    if currentChatId.as_deref() != Some(chatId.as_str()) {
+                        core.chat_runtime_holder_main()
+                            .switchChat(chatId.clone())
+                            .await
+                            .map_err(|error| error.to_string())?;
+                    }
+                    println!("Chat: {chatId}");
+                }
+                None => {
+                    core.runCoreCommand(&shellArgs.new_chat_command_args())
+                        .await
+                        .map_err(|error| error.to_string())?;
+                    let chatId = current_shell_chat_id_with_core(core).await?;
+                    println!("Chat: {chatId}");
+                }
+            }
         }
         "switch" => {
             let chatId = args
@@ -824,5 +908,56 @@ mod shell_argument_tests {
                     .is_err()
             );
         }
+    }
+
+    fn chat(id: &str, updatedAt: &str, messageCount: i64) -> ChatHistory {
+        ChatHistory {
+            id: id.to_string(),
+            title: id.to_string(),
+            group: None,
+            pluginExtensions: Default::default(),
+            messages: Vec::new(),
+            createdAt: "0".to_string(),
+            updatedAt: updatedAt.to_string(),
+            inputTokens: 0,
+            outputTokens: 0,
+            messageCount,
+            currentWindowSize: 0,
+            displayOrder: 0,
+            workspaceId: None,
+            workspaceName: None,
+            workspacePrimaryPath: None,
+            parentChatId: None,
+            locked: false,
+            pinned: false,
+        }
+    }
+
+    #[test]
+    fn reuses_the_current_chat_when_it_is_empty() {
+        let chats = [chat("empty", "200", 0), chat("full", "100", 3)];
+        // A non-empty current conversation falls back to any other empty chat.
+        assert_eq!(
+            reusable_empty_chat_id_from_histories(&chats, Some("full")).as_deref(),
+            Some("empty")
+        );
+        assert_eq!(
+            reusable_empty_chat_id_from_histories(&chats, Some("empty")).as_deref(),
+            Some("empty")
+        );
+    }
+
+    #[test]
+    fn reuses_the_newest_empty_chat_without_a_current_selection() {
+        let chats = [
+            chat("full", "300", 5),
+            chat("older-empty", "100", 0),
+            chat("newer-empty", "200", 0),
+        ];
+        assert_eq!(
+            reusable_empty_chat_id_from_histories(&chats, None).as_deref(),
+            Some("newer-empty")
+        );
+        assert_eq!(reusable_empty_chat_id_from_histories(&[], None), None);
     }
 }

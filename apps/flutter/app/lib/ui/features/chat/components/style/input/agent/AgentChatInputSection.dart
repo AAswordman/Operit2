@@ -10,6 +10,7 @@ import 'package:operit_ui/operit_ui.dart';
 import '../../../../../../../core/logging/ClientLogger.dart';
 import '../../../../../../../core/application/PluginHotReload.dart';
 import '../../../../../../common/contributions/ToolPkgChatUiCatalog.dart';
+import '../../../../../../common/ModelDisplayName.dart';
 import '../../../../../../main/navigation/ToolPkgCatalogChangeBus.dart';
 import '../../../../../../../core/proxy/generated/CoreProxyModels.g.dart'
     as core_proxy;
@@ -166,7 +167,7 @@ class _AgentChatInputSectionState extends State<AgentChatInputSection>
   List<core_proxy.ProviderProfile> _modelProfiles = const [];
   bool _draggingFiles = false;
   bool _inputExpanded = false;
-  String _modelLabel = '';
+  String _modelLabel = '加载中...';
   String _modelProviderTypeId = '';
   String _modelProviderName = '';
 
@@ -189,6 +190,9 @@ class _AgentChatInputSectionState extends State<AgentChatInputSection>
       // A new conversation must not queue behind the previous conversation's lookup.
       _modelRefreshContext++;
       _modelRefreshRunning = false;
+      _modelLabel = '加载中...';
+      _modelProviderTypeId = '';
+      _modelProviderName = '';
       _inputMenuContextGeneration++;
       _removePopupImmediately(_inputMenuPopup, rebuild: false);
       _removePopupImmediately(_modelPopup, rebuild: false);
@@ -530,14 +534,9 @@ class _AgentChatInputSectionState extends State<AgentChatInputSection>
     );
   }
 
-  /// Resolves display metadata from the same owner and model rule as execution.
+  /// Refreshes authoritative metadata while preserving this context's display.
   Future<void> _refreshCurrentModelLabel(int generation) async {
     if (!mounted) return;
-    setState(() {
-      _modelLabel = '加载中...';
-      _modelProviderTypeId = '';
-      _modelProviderName = '';
-    });
     try {
       final selection = await ToolPkgChatUiCatalog(
         clients: widget.viewModel.clients,
@@ -553,7 +552,16 @@ class _AgentChatInputSectionState extends State<AgentChatInputSection>
         }
       }
       setState(() {
-        _modelLabel = selection.label;
+        _modelLabel = selection.labelUsing(
+          (modelId) => modelDisplayName(
+            modelId,
+            listedName: listedNameInProfiles(
+              _modelProfiles,
+              providerId: binding?.providerId ?? '',
+              modelId: binding?.modelId ?? '',
+            ),
+          ),
+        );
         _modelProviderTypeId = boundProvider?.providerTypeId ?? '';
         _modelProviderName = boundProvider?.name ?? '';
       });

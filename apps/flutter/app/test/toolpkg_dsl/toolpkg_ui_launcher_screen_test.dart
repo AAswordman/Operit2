@@ -3081,6 +3081,7 @@ core_proxy.ToolPkgContainerRuntime _pluginRuntime() {
     messageTransformHooks: [],
     chatLifecycleHooks: [],
     toolPermissionHooks: [],
+    networkTlsProfiles: false,
     packageName: 'demo_toolpkg',
     displayName: core_proxy.LocalizedText(
       values: <String, String>{'default': 'Demo ToolPkg'},
@@ -3172,6 +3173,7 @@ core_proxy.ToolPkgContainerRuntime _moduleOnlyPluginRuntime() {
     messageTransformHooks: [],
     chatLifecycleHooks: [],
     toolPermissionHooks: [],
+    networkTlsProfiles: false,
     packageName: 'module_only_toolpkg',
     displayName: core_proxy.LocalizedText(
       values: <String, String>{'default': 'Module ToolPkg'},

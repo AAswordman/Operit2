@@ -2,9 +2,10 @@
 
 use operit_model::SttConfig::{SttConfig, SttRecognitionResult};
 
+#[operit_host_api::async_trait]
 pub trait SpeechToTextService: Send + Sync {
     /// Transcribes one in-memory audio payload with the supplied provider configuration.
-    fn transcribe(
+    async fn transcribe(
         &self,
         config: &SttConfig,
         audioBytes: &[u8],

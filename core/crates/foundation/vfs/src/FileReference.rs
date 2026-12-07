@@ -372,6 +372,7 @@ mod tests {
         };
     }
 
+    #[operit_host_contract::async_trait]
     impl FileSystemHost for ResourceHost {
         /// Reads an opaque resource through its selected backend.
         fn readFileBytes(&self, path: &str) -> HostResult<Vec<u8>> {

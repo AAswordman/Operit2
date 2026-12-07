@@ -1580,9 +1580,10 @@ fn dart_message_pack_decode_expr(
             }
             if let Some((key, value_type)) = map_inner(dart_type) {
                 return format!(
-                    "readCoreLinkMap<{}, {}>({reader}, (value) => {})",
+                    "readCoreLinkMap<{}, {}>({reader}, (key) => {}, (value) => {})",
                     key,
                     value_type,
+                    dart_message_pack_decode_expr("key", key, serializable_types),
                     dart_message_pack_decode_expr("value", value_type, serializable_types),
                 );
             }

@@ -21,9 +21,10 @@ impl WebLocalInferenceHost {
     }
 }
 
+#[operit_host_api::async_trait]
 impl LocalInferenceHost for WebLocalInferenceHost {
     /// Transcribes one local audio request through the browser inference host.
-    fn transcribeLocalSpeech(
+    async fn transcribeLocalSpeech(
         &self,
         request: LocalSttInferenceHostRequest,
     ) -> HostResult<LocalSttInferenceHostResponse> {
@@ -31,7 +32,7 @@ impl LocalInferenceHost for WebLocalInferenceHost {
     }
 
     /// Synthesizes one local speech request through the browser inference host.
-    fn synthesizeLocalSpeech(
+    async fn synthesizeLocalSpeech(
         &self,
         request: LocalTtsInferenceHostRequest,
     ) -> HostResult<LocalTtsInferenceHostResponse> {

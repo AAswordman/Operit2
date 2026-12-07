@@ -28,9 +28,10 @@ impl AppleLocalInferenceHost {
     }
 }
 
+#[operit_host_api::async_trait]
 impl LocalInferenceHost for AppleLocalInferenceHost {
     /// Transcribes one local audio request through the Apple owner host.
-    fn transcribeLocalSpeech(
+    async fn transcribeLocalSpeech(
         &self,
         request: LocalSttInferenceHostRequest,
     ) -> HostResult<LocalSttInferenceHostResponse> {
@@ -38,7 +39,7 @@ impl LocalInferenceHost for AppleLocalInferenceHost {
     }
 
     /// Synthesizes one local speech request through the Apple owner host.
-    fn synthesizeLocalSpeech(
+    async fn synthesizeLocalSpeech(
         &self,
         request: LocalTtsInferenceHostRequest,
     ) -> HostResult<LocalTtsInferenceHostResponse> {

@@ -1,5 +1,6 @@
 //! Native ICE/STUN and SCTP over DTLS. Only this Host owns OS sockets and timers.
 #![allow(non_snake_case)]
+mod nat64;
 use async_trait::async_trait;
 use operit_host_api::{HostError, HostResult, IceHost, IceSession, TcpConnection};
 use std::sync::{
@@ -15,6 +16,7 @@ use webrtc::{
         configuration::RTCConfiguration, peer_connection_state::RTCPeerConnectionState,
         sdp::session_description::RTCSessionDescription, RTCPeerConnection,
     },
+    stats::StatsReportType,
 };
 
 #[derive(Default)]
@@ -70,8 +72,37 @@ impl IceHost for NativeIceHost {
         stunServers: Vec<String>,
         offer: Option<String>,
     ) -> HostResult<Arc<dyn IceSession>> {
+        Self::open(stunServers, offer, None).await
+    }
+
+    /// Keeps native checks alive while the user exchanges visual codes.
+    async fn createVisualSession(
+        &self,
+        stunServers: Vec<String>,
+        offer: Option<String>,
+        windowMillis: u64,
+    ) -> HostResult<Arc<dyn IceSession>> {
+        Self::open(
+            stunServers,
+            offer,
+            Some(std::time::Duration::from_millis(windowMillis)),
+        )
+        .await
+    }
+}
+
+impl NativeIceHost {
+    /// Configures and opens the same reliable channel for both signaling mechanisms.
+    async fn open(
+        stunServers: Vec<String>,
+        offer: Option<String>,
+        visualWindow: Option<std::time::Duration>,
+    ) -> HostResult<Arc<dyn IceSession>> {
         let mut settings = SettingEngine::default();
         settings.set_include_loopback_candidate(true);
+        if let Some(window) = visualWindow {
+            settings.set_ice_timeouts(None, Some(window), None);
+        }
         let api = APIBuilder::new().with_setting_engine(settings).build();
         let peer = Arc::new(
             api.new_peer_connection(RTCConfiguration {
@@ -176,9 +207,12 @@ impl IceHost for NativeIceHost {
         }));
         let local = match offer {
             Some(offer) => {
-                peer.set_remote_description(RTCSessionDescription::offer(offer).map_err(failure)?)
-                    .await
-                    .map_err(failure)?;
+                peer.set_remote_description(
+                    RTCSessionDescription::offer(nat64::remoteCandidates(offer).await)
+                        .map_err(failure)?,
+                )
+                .await
+                .map_err(failure)?;
                 peer.create_answer(None).await.map_err(failure)?
             }
             None => peer.create_offer(None).await.map_err(failure)?,
@@ -203,7 +237,10 @@ impl IceSession for Session {
     /// Applies a peer answer containing its own ICE candidates and DTLS fingerprint.
     async fn setRemoteDescription(&self, description: String) -> HostResult<()> {
         self.peer
-            .set_remote_description(RTCSessionDescription::answer(description).map_err(failure)?)
+            .set_remote_description(
+                RTCSessionDescription::answer(nat64::remoteCandidates(description).await)
+                    .map_err(failure)?,
+            )
             .await
             .map_err(failure)
     }
@@ -211,8 +248,34 @@ impl IceSession for Session {
     async fn waitOpen(&self) -> HostResult<()> {
         let mut state = self.state.subscribe();
         loop {
-            match *state.borrow_and_update() {
-                1 => return Ok(()),
+            let current = *state.borrow_and_update();
+            match current {
+                1 => {
+                    let stats = self.peer.get_stats().await;
+                    for report in stats.reports.values() {
+                        if let StatsReportType::CandidatePair(pair) = report {
+                            if let (
+                                true,
+                                Some(StatsReportType::LocalCandidate(local)),
+                                Some(StatsReportType::RemoteCandidate(remote)),
+                            ) = (
+                                pair.nominated,
+                                stats.reports.get(&pair.local_candidate_id),
+                                stats.reports.get(&pair.remote_candidate_id),
+                            ) {
+                                operit_host_api::tryLogHostConsole(
+                                    1,
+                                    "PeerPath",
+                                    &format!(
+                                        "ICE nominated {} → {}",
+                                        local.network_type, remote.network_type
+                                    ),
+                                );
+                            }
+                        }
+                    }
+                    return Ok(());
+                }
                 2 => return Err(HostError::new("ICE channel closed")),
                 _ => {}
             }

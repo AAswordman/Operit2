@@ -9,7 +9,7 @@ from pathlib import Path
 import subprocess
 
 ROOT = Path(__file__).resolve().parents[2]
-DESTINATION = ROOT / "plugins" / "types-v1"
+DESTINATION = ROOT / "plugins" / "types" / "v100"
 
 
 def digest(data: bytes) -> str:

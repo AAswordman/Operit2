@@ -25,6 +25,7 @@ use tokio::sync::{mpsc, oneshot, Mutex};
 const CONNECTION_HEADER: &str = "x-operit-link-connection";
 fn request(url: String, method: &str, id: &str, body: Vec<u8>) -> HttpRequestData {
     HttpRequestData {
+        tlsProfile: None,
         url,
         method: method.into(),
         headers: vec![
@@ -81,9 +82,8 @@ async fn sendBatches(
     url: &str,
 ) -> Result<(), String> {
     while let Some(bytes) = outbox.nextBatch(scheduler.as_ref()).await? {
-        let host = host.clone();
         let request = request(url.to_owned(), "POST", id, bytes);
-        let result = hostTask(scheduler, move || host.executeHttpRequest(request)).await?;
+        let result = host.executeHttpRequest(request).await.map_err(|error| error.message)?;
         if result.statusCode != 204 {
             return Err(format!("HTTP Link send failed: {}", result.statusCode));
         }

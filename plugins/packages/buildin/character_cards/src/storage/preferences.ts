@@ -1,7 +1,7 @@
 import schema from "./meta-schema.json";
-import type { Storage } from "../../../../../types/storage";
+import type { Storage } from "../../../../../types/v201/storage";
 import declarations from "./merge.json";
-import type { StoragePreferencesMergeDescriptor } from "../../../../../types/storage.generated";
+import type { StoragePreferencesMergeDescriptor } from "../../../../../types/v201/storage.generated";
 const merge = declarations as Record<keyof typeof declarations, StoragePreferencesMergeDescriptor>;
 import { clone } from "./records";
 import { finishOperit1Import } from "./operit1-import-repair";

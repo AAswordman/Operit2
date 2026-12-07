@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import vm from 'node:vm';
 import test from 'node:test';
-import { readSdkScript } from '../runtime/compose_scripts.mjs';
+import { readSdkScript } from '../../plugins/tools/compose_scripts.mjs';
 
 /** Loads the real SDK transport with an observable authenticated host binding. */
 function setup(registration) {

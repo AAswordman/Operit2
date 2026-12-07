@@ -11,6 +11,7 @@ use operit_runtime::ui::features::chat::webview::workspace::WorkspaceUtils;
 use operit_store::repository::ChatHistoryManager::{
     ChatHistoryManager, ChatHistoryManagerError, ChatHistoryManagerResult,
 };
+use operit_store::CoreNodeIdentityStore::CoreNodeIdentityStore;
 use operit_tools::tools::AIToolHandler::AIToolHandler;
 use operit_tools::tools::ToolResultDataClasses::ToolResultData;
 use operit_tools::ConversationMarkupManager::ToolResult;
@@ -150,7 +151,7 @@ fn execute_workspace_program(
     let workspacePath = workspaceRecord.primaryFolder().path.clone();
     let context = &application.hostManager;
     let vfs = context.vfs()?;
-    let cwd = vfs.file(&local_workspace_path(&application.hostManager, &workspacePath)?)?;
+    let cwd = vfs.file(CoreNodeIdentityStore::localVfsPath(&workspacePath, context.runtimeStorageHost.clone())?)?;
     let host = context
         .managedRuntimeHost
         .as_ref()
@@ -441,21 +442,6 @@ fn delete_workspace(
     Ok(())
 }
 
-/// Restricts local process execution and config reads to folders owned by this node.
-fn local_workspace_path(host: &HostManager, path: &str) -> Result<String, String> {
-    match VfsPath::splitNodePath(path) {
-        Some((node, path))
-            if Some(node)
-                == operit_store::CoreNodeIdentityStore::CoreNodeIdentityStore::new(host.runtimeStorageHost.clone().ok_or("Workspace requires runtime storage")?).identity().ok().map(|identity| identity.nodeId)
-                    .as_deref() =>
-        {
-            Ok(path.to_owned())
-        }
-        Some(_) => Err("workspace execution requires a folder owned by the current node".into()),
-        None => Ok(path.to_owned()),
-    }
-}
-
 /// Binds one chat to an existing workspace id without creating or mounting folders.
 fn bind_workspace(
     application: &mut OperitApplication,
@@ -567,13 +553,9 @@ fn list_workspace_commands(
         return Err("usage: operit2 workspace commands <workspace-id>".into());
     };
     let workspace = get_workspace(application, workspaceId)?;
-    let workspacePath = local_workspace_path(&application.hostManager, &workspace.primaryFolder().path)?;
-    list_commands_at_path(
-        &application.hostManager,
-        workspaceId,
-        &workspacePath,
-        output,
-    )
+    let host = &application.hostManager;
+    let workspacePath = CoreNodeIdentityStore::localVfsPath(&workspace.primaryFolder().path, host.runtimeStorageHost.clone())?;
+    list_commands_at_path(host, workspaceId, workspacePath, output)
 }
 
 /// Runs a shortcut within the selected workspace's complete folder context.
@@ -586,7 +568,8 @@ async fn run_workspace_shortcut(
         return Err("usage: operit2 workspace run <workspace-id> <command-id>".into());
     };
     let workspace = get_workspace(application, workspaceId)?;
-    let workspacePath = local_workspace_path(&application.hostManager, &workspace.primaryFolder().path)?;
+    let storage = application.hostManager.runtimeStorageHost.clone();
+    let workspacePath = CoreNodeIdentityStore::localVfsPath(&workspace.primaryFolder().path, storage)?;
     use operit_tools::ToolExecutionManager::{
         ToolExecutionManager, ToolRuntimeContext,
     };
@@ -594,7 +577,7 @@ async fn run_workspace_shortcut(
         callerName: None,
         callerChatId: None,
         callerParticipantId: None,
-        workspacePath: Some(workspacePath.clone()),
+        workspacePath: Some(workspacePath.to_owned()),
         workspaceFolders: workspace.folderPaths(),
 
         extensionOwner: "core:cli".into(),
@@ -602,7 +585,7 @@ async fn run_workspace_shortcut(
     };
     ToolExecutionManager::scopeToolRuntimeContext(
         context,
-        run_command_at_path(application, workspaceId, &workspacePath, commandId, output),
+        run_command_at_path(application, workspaceId, workspacePath, commandId, output),
     )
     .await
 }

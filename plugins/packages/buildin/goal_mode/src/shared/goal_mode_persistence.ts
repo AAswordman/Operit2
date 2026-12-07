@@ -1,4 +1,4 @@
-import type { Storage } from "../../../../../types/storage";
+import type { Storage } from "../../../../../types/v200/storage";
 import { clearGoal, restoreGoal, type GoalRecord } from "./goal_mode_state.js";
 
 let database: Promise<Storage.ObjectDatabase> | null = null;

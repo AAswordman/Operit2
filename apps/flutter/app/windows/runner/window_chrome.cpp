@@ -1,6 +1,5 @@
 #include "window_chrome.h"
 
-#include <algorithm>
 #include <commctrl.h>
 #include <dwmapi.h>
 #include <windowsx.h>
@@ -46,25 +45,25 @@ LRESULT CALLBACK ClientFrameProc(HWND window, UINT message, WPARAM wparam,
     RemoveWindowSubclass(window, ClientFrameProc, id);
   } else if (HasClientFrame(window)) {
     switch (message) {
-      case WM_NCCALCSIZE: {
-        auto* bounds = wparam
-            ? &reinterpret_cast<NCCALCSIZE_PARAMS*>(lparam)->rgrc[0]
-            : reinterpret_cast<RECT*>(lparam);
-        if (IsZoomed(window)) {
-          // Maximized outer bounds include invisible resize strips. Keep the
-          // client within the monitor work area so the taskbar remains usable.
-          MONITORINFO monitor{};
-          monitor.cbSize = sizeof(monitor);
-          if (GetMonitorInfo(MonitorFromWindow(window, MONITOR_DEFAULTTONEAREST),
-                             &monitor)) {
-            bounds->left = std::max(bounds->left, monitor.rcWork.left);
-            bounds->top = std::max(bounds->top, monitor.rcWork.top);
-            bounds->right = std::min(bounds->right, monitor.rcWork.right);
-            bounds->bottom = std::min(bounds->bottom, monitor.rcWork.bottom);
-          }
-        }
-        return 0;
+      case WM_WINDOWPOSCHANGING: {
+        auto* position = reinterpret_cast<WINDOWPOS*>(lparam);
+        if (!IsZoomed(window) || (position->flags & (SWP_NOMOVE | SWP_NOSIZE))) break;
+        // The shell detects fullscreen from the outer frame. Keep the entire
+        // maximized window within the destination monitor's work area.
+        const RECT bounds{position->x, position->y, position->x + position->cx,
+                          position->y + position->cy};
+        MONITORINFO monitor{sizeof(monitor)};
+        if (!GetMonitorInfo(MonitorFromRect(&bounds, MONITOR_DEFAULTTONEAREST),
+                            &monitor)) break;
+        const RECT& work = monitor.rcWork;
+        position->x = work.left;
+        position->y = work.top;
+        position->cx = work.right - work.left;
+        position->cy = work.bottom - work.top;
+        break;
       }
+      case WM_NCCALCSIZE:
+        return 0;
       case WM_NCACTIVATE:
         // Documented -1 updates activation without repainting the nonclient area.
         return DefWindowProc(window, message, wparam, -1);

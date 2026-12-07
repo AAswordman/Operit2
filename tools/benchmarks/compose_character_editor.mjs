@@ -6,7 +6,7 @@ import vm from 'node:vm';
 import { buildUiScreenScripts } from '../../plugins/packages/buildin/character_cards/scripts/build.mjs';
 import { fixture } from '../../plugins/packages/buildin/character_cards/tests/fixtures.mjs';
 import { packageRuntime } from '../../plugins/packages/buildin/character_cards/tests/package-runtime.mjs';
-import { composeExecutionScript } from '../runtime/compose_scripts.mjs';
+import { composeExecutionScript } from '../../plugins/tools/compose_scripts.mjs';
 import { composeStreamFixture } from '../tests/support/compose_stream_fixture.mjs';
 
 const scripts = await buildUiScreenScripts();

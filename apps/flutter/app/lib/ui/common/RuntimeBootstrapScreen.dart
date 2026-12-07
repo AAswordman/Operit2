@@ -86,23 +86,24 @@ class _RuntimeBootstrapScreenState extends State<RuntimeBootstrapScreen>
                     fontSize: textTheme.headlineMedium?.fontSize ?? 28,
                     height: 1.18,
                   ),
-                  const SizedBox(height: 28),
-                  RuntimeBootstrapLiquidProgress(
-                    color: colorScheme.primary,
-                    trackColor: colorScheme.surfaceContainerHighest,
-                    progress: _progressController.value,
-                  ),
-                  const SizedBox(height: 12),
-                  Text(
-                    widget.message,
-                    textAlign: TextAlign.center,
-                    style: textTheme.labelMedium?.copyWith(
-                      color: colorScheme.onSurfaceVariant,
-                      fontWeight: FontWeight.w700,
-                      letterSpacing: 0,
+                  if (widget.errorText == null) ...<Widget>[
+                    const SizedBox(height: 28),
+                    RuntimeBootstrapLiquidProgress(
+                      color: colorScheme.primary,
+                      trackColor: colorScheme.surfaceContainerHighest,
+                      progress: _progressController.value,
                     ),
-                  ),
-                  if (widget.errorText != null) ...<Widget>[
+                    const SizedBox(height: 12),
+                    Text(
+                      widget.message,
+                      textAlign: TextAlign.center,
+                      style: textTheme.labelMedium?.copyWith(
+                        color: colorScheme.onSurfaceVariant,
+                        fontWeight: FontWeight.w700,
+                        letterSpacing: 0,
+                      ),
+                    ),
+                  ] else ...<Widget>[
                     const SizedBox(height: 18),
                     ConstrainedBox(
                       constraints: const BoxConstraints(maxWidth: 560),

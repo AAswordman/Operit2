@@ -230,6 +230,7 @@ class _ClaudeSettingsBridge extends OperitRuntimeBridge {
       case 'getAllModelSummaries':
         result = [
           core.ProviderModelSummary(
+            listedName: null,
             providerId: binding.providerId,
             providerName: provider.name,
             providerTypeId: provider.providerTypeId,
@@ -295,6 +296,7 @@ class _ClaudeSettingsBridge extends OperitRuntimeBridge {
                   defaultFileFieldName: 'file',
                   defaultModelFieldName: 'model',
                   defaultLanguageFieldName: 'language',
+                  defaultRequestBody: null,
                   defaultResponseTextJsonPath: 'text',
                   defaultHeaders: [],
                 ).toJson(),

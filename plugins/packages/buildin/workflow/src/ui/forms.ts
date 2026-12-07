@@ -1,4 +1,4 @@
-import type { ComposeDslContext, ComposeNode } from "../../../../../types/compose-dsl";
+import type { ComposeDslContext, ComposeNode } from "../../../../../types/v201/compose-dsl";
 import { copy, type ToolDefinition, type ToolParameterSchema, type Workflow, type WorkflowNode, type Value, type Trigger } from "../model";
 import { parseNode } from "../validation";
 import { format, text } from "../lang.js";

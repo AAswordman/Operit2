@@ -3,12 +3,7 @@ use std::path::{Path, PathBuf};
 
 use crate::output::CoreCommandOutput;
 use operit_runtime::core::application::OperitApplication::OperitApplication;
-use operit_util::RuntimeStorageLayout::RUNTIME_ROOT_DIR_PATH;
-/// Describes virtual storage roots exposed by the command interface.
-struct StoragePaths {
-    runtime_root: PathBuf,
-    workspace_root: PathBuf,
-}
+use operit_util::RuntimeStorageLayout::{RUNTIME_ROOT_DIR_PATH, VFS_RUNTIME_ROOT, VFS_WORKSPACE_ROOT};
 
 /// Runs storage path inspection and migration commands.
 pub fn run_storage_command(
@@ -62,12 +57,9 @@ fn print_storage_paths(
     application: &OperitApplication,
     output: &mut CoreCommandOutput,
 ) -> Result<(), String> {
-    let config = storage_root_config(application)?;
-    let runtimeRoot = config.runtime_root.display().to_string();
-    let workspaceRoot = config.workspace_root.display().to_string();
     let locations = application.hostManager.vfs()?.storageLocations()?;
-    output.push_stdout_line(format!("Runtime root: {runtimeRoot}"));
-    output.push_stdout_line(format!("Workspace root: {workspaceRoot}"));
+    output.push_stdout_line(format!("Runtime root: {VFS_RUNTIME_ROOT}"));
+    output.push_stdout_line(format!("Workspace root: {VFS_WORKSPACE_ROOT}"));
     for location in &locations {
         output.push_stdout_line(format!(
             "{} = {} ({})",
@@ -75,8 +67,8 @@ fn print_storage_paths(
         ));
     }
     output.setJsonStdout(serde_json::json!({
-        "runtimeRoot": runtimeRoot,
-        "workspaceRoot": workspaceRoot,
+        "runtimeRoot": VFS_RUNTIME_ROOT,
+        "workspaceRoot": VFS_WORKSPACE_ROOT,
         "locations": locations,
     }));
     Ok(())
@@ -89,26 +81,30 @@ fn migrate_storage_roots(
     output: &mut CoreCommandOutput,
 ) -> Result<(), String> {
     let plan = parse_migrate_args(args)?;
-    let current = storage_root_config(application)?;
     let filesystem = application.hostManager.vfs()?;
+    let runtimeRoot = plan.runtime_root.display().to_string();
+    let workspaceRoot = plan.workspace_root.display().to_string();
+    if filesystem.isWithin(&runtimeRoot, &workspaceRoot)?
+        || filesystem.isWithin(&workspaceRoot, &runtimeRoot)?
+    {
+        return Err("Runtime and workspace storage targets must be separate directories".into());
+    }
 
     let runtimeOperation = migrate_named_root(
         &filesystem,
         RUNTIME_ROOT_DIR_PATH,
-        &current.runtime_root,
+        Path::new(VFS_RUNTIME_ROOT),
         &plan.runtime_root,
         output,
     )?;
     let workspaceOperation = migrate_named_root(
         &filesystem,
         "workspace",
-        &current.workspace_root,
+        Path::new(VFS_WORKSPACE_ROOT),
         &plan.workspace_root,
         output,
     )?;
 
-    let runtimeRoot = plan.runtime_root.display().to_string();
-    let workspaceRoot = plan.workspace_root.display().to_string();
     output.push_stdout_line(format!("Runtime root: {runtimeRoot}"));
     output.push_stdout_line(format!("Workspace root: {workspaceRoot}"));
     output.push_stdout_line(format!("runtimeRoot={runtimeRoot}"));
@@ -121,15 +117,6 @@ fn migrate_storage_roots(
         "operations": [runtimeOperation, workspaceOperation],
     }));
     Ok(())
-}
-
-/// Returns the root configuration exposed by the active runtime storage host.
-fn storage_root_config(application: &OperitApplication) -> Result<StoragePaths, String> {
-    application.hostManager.vfs()?;
-    Ok(StoragePaths {
-        runtime_root: "/operitapp/data".into(),
-        workspace_root: "/operitapp/workspaces".into(),
-    })
 }
 
 #[derive(Debug)]
@@ -187,42 +174,30 @@ fn migrate_named_root(
 ) -> Result<serde_json::Value, String> {
     let sourcePath = source.display().to_string();
     let targetPath = target.display().to_string();
-    if filesystem.isWithin(&sourcePath, &targetPath)?
+    let (status, message) = if filesystem.isWithin(&sourcePath, &targetPath)?
         && filesystem.isWithin(&targetPath, &sourcePath)?
     {
-        output.push_stdout_line(format!("{name}: already using {targetPath}"));
-        return Ok(serde_json::json!({
-            "name": name,
-            "status": "unchanged",
-            "source": sourcePath,
-            "target": targetPath,
-        }));
-    }
-    if !filesystem.fileExists(&sourcePath)?.exists {
+        ("unchanged", format!("{name}: already using {targetPath}"))
+    } else {
+        let source = filesystem.fileExists(&sourcePath)?;
+        if source.exists && !source.isDirectory {
+            return Err(format!("{name} source root must be a directory: {sourcePath}"));
+        }
+        if source.exists && filesystem.isWithin(&sourcePath, &targetPath)? {
+            return Err("storage migration target cannot be inside its source".into());
+        }
         filesystem.makeDirectory(&targetPath, true)?;
-        output.push_stdout_line(format!("{name}: created {targetPath}"));
-        return Ok(serde_json::json!({
-            "name": name,
-            "status": "created",
-            "source": sourcePath,
-            "target": targetPath,
-        }));
-    }
-    if !filesystem.fileExists(&sourcePath)?.isDirectory {
-        return Err(format!(
-            "{name} source root must be a directory: {}",
-            source.display()
-        ));
-    }
-    if filesystem.isWithin(&sourcePath, &targetPath)? {
-        return Err("storage migration target cannot be inside its source".into());
-    }
-    filesystem.makeDirectory(&targetPath, true)?;
-    filesystem.copyFile(&sourcePath, &targetPath, true)?;
-    output.push_stdout_line(format!("{name}: migrated {sourcePath} -> {targetPath}"));
+        if source.exists {
+            filesystem.copyFile(&sourcePath, &targetPath, true)?;
+            ("migrated", format!("{name}: migrated {sourcePath} -> {targetPath}"))
+        } else {
+            ("created", format!("{name}: created {targetPath}"))
+        }
+    };
+    output.push_stdout_line(message);
     Ok(serde_json::json!({
         "name": name,
-        "status": "migrated",
+        "status": status,
         "source": sourcePath,
         "target": targetPath,
     }))

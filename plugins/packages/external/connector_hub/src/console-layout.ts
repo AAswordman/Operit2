@@ -1,4 +1,4 @@
-import type { ComposeColor, ComposeDslContext, ComposeNode, TextProps } from "../../../../types/compose-dsl";
+import type { ComposeColor, ComposeDslContext, ComposeNode, TextProps } from "../../../../types/v200/compose-dsl";
 import type { Channel, Connector } from "./api.js";
 import { text as l10n, type Label } from "./lang.js";
 

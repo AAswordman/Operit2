@@ -8,6 +8,7 @@ const options = KeepAliveOptions(
   applicationName: 'Test',
   androidServiceClassName: 'test.CoreService',
   openLabel: 'Open',
+  exitKeepCoreLabel: 'Quit keeping the core',
   exitLabel: 'Quit',
 );
 
@@ -203,4 +204,31 @@ void main() {
       expect(keepAlive.report.value!.activeLeases, 1);
     },
   );
+
+  test('native exit requests decode and quit reaches the native owner', () async {
+    await keepAlive.initialize(options);
+    final exits = <KeepAliveExitRequest>[];
+    final subscription = keepAlive.exitActions.listen(exits.add);
+    final response = Completer<void>();
+    await messenger.handlePlatformMessage(
+      channel.name,
+      const StandardMethodCodec().encodeMethodCall(
+        MethodCall('exitRequested', <Object?, Object?>{'mode': 'stopCore'}),
+      ),
+      (_) => response.complete(),
+    );
+    await response.future;
+    await Future<void>.delayed(Duration.zero);
+    expect(exits.single.mode, KeepAliveExitMode.stopCore);
+    await keepAlive.quit();
+    expect(calls.last.method, 'quit');
+    await subscription.cancel();
+  });
+
+  test('unknown exit modes are rejected instead of guessed', () {
+    expect(
+      () => KeepAliveExitRequest.fromMap(<Object?, Object?>{'mode': 'later'}),
+      throwsFormatException,
+    );
+  });
 }

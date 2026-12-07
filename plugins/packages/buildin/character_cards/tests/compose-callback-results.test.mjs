@@ -1,6 +1,6 @@
 import { readComposeBuffer } from "../../../../../tools/tests/support/compose_buffer_fixture.mjs";
 import { compileComposeModule } from "../../../../../plugins/tools/compile_compose_module.mjs";
-import { readSdkScript, wrapComposeScript } from "../../../../../tools/runtime/compose_scripts.mjs";
+import { readSdkScript, wrapComposeScript } from "../../../../tools/compose_scripts.mjs";
 import { productionBootstrap, bootstrapLibrarySource, installTestJavaScriptCompiler } from '../../../../../tools/tests/fixtures/production_bootstrap.mjs';
 import { composeStreamFixture } from '../../../../../tools/tests/support/compose_stream_fixture.mjs';
 import assert from "node:assert/strict";

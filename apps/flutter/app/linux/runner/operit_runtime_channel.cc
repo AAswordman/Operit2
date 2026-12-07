@@ -33,6 +33,7 @@ using BridgeFreeString = void (*)(char*);
 using BridgeRuntimeBootstrapRead = char* (*)(const char*);
 using BridgeRuntimeBootstrapWrite = char* (*)(const char*, const char*);
 using BridgeSwitchIdentity = char* (*)(BridgeHandle, const char*, const char*);
+using BridgeGatewayStop = char* (*)(BridgeHandle);
 
 std::vector<FlMethodChannel*> g_operit_runtime_channels;
 
@@ -272,6 +273,23 @@ class OperitRuntimeLibrary {
         configured_workspace_root_ = resolved_workspace_root;
       }
     }
+    return true;
+  }
+
+  /// Asks the attached identity gateway to shut down through the bridge.
+  /// Plain frontend exits leave the gateway running; this is the explicit
+  /// full-stop exit. Returns the raw bridge JSON envelope for Dart to decode.
+  bool StopGateway(std::string* response, std::string* error) {
+    if (!EnsureReady(error)) return false;
+    const auto gateway_stop =
+        reinterpret_cast<BridgeGatewayStop>(dlsym(
+            library_, "operit_flutter_bridge_gateway_stop"));
+    if (gateway_stop == nullptr) {
+      AssignError(error,
+                  "operit flutter bridge gateway stop export is missing");
+      return false;
+    }
+    if (!TakeBridgeString(gateway_stop(handle_), response, error)) return false;
     return true;
   }
 
@@ -738,6 +756,16 @@ void operit_runtime_method_call_cb(FlMethodChannel* channel,
     if (!g_operit_runtime_library->SwitchIdentity(runtime_root, workspace_root,
                                                   &response, &error)) {
       respond_error(method_call, "RUNTIME_IDENTITY_SWITCH_ERROR", error);
+      return;
+    }
+    g_autoptr(FlValue) result = fl_value_new_string(response.c_str());
+    respond_success_value(method_call, result);
+    return;
+  }
+  if (strcmp(method, "stopGateway") == 0) {
+    std::string response;
+    if (!g_operit_runtime_library->StopGateway(&response, &error)) {
+      respond_error(method_call, "RUNTIME_GATEWAY_STOP_ERROR", error);
       return;
     }
     g_autoptr(FlValue) result = fl_value_new_string(response.c_str());

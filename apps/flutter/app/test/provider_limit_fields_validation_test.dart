@@ -41,6 +41,7 @@ void main() {
             budget: null,
           ),
           creditRate: 0,
+          name: null,
         );
       await tester.pumpWidget(
         OperitTheme(
@@ -196,7 +197,7 @@ void main() {
 
       final testButton = find.descendant(
         of: dialog,
-        matching: find.text(l10n.settingsModelPoolTest),
+        matching: find.byTooltip(l10n.settingsModelPoolTest),
       );
       await tester.ensureVisible(testButton);
       await tester.tap(testButton);
@@ -395,6 +396,7 @@ class _ProviderLimitBridge extends OperitRuntimeBridge {
       case 'getAllModelSummaries':
         result = [
           core.ProviderModelSummary(
+            listedName: null,
             providerId: binding.providerId,
             providerName: provider.name,
             providerTypeId: provider.providerTypeId,

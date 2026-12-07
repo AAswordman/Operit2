@@ -1,4 +1,4 @@
-import type { ComposeDslContext, ComposeNode } from "../../../../../types/compose-dsl";
+import type { ComposeDslContext, ComposeNode } from "../../../../../types/v200/compose-dsl";
 
 /** Adapts worldbook panes and card rows to the measured plugin viewport. */
 export function useWorldBookLayout(ctx: ComposeDslContext) {

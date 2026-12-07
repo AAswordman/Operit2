@@ -15,7 +15,7 @@ use operit_link::{
 use tokio::sync::{mpsc, oneshot, watch, Mutex};
 
 const COMMAND_CAPACITY: usize = 64;
-const PUSH_CAPACITY: usize = 16;
+const PUSH_CAPACITY: usize = 64;
 pub(crate) const WATCH_BATCH_CAPACITY: usize = 64;
 
 type Reply = oneshot::Sender<Result<Option<String>, CoreLinkError>>;

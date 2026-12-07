@@ -807,6 +807,7 @@ mod tests {
 
     struct RejectingHttpHost;
 
+    #[operit_host_api::async_trait]
     impl HttpHost for RejectingHttpHost {
         /// Declares the image delivery supported by this HTTP host.
         fn imageDelivery(&self) -> operit_host_api::HttpImageDelivery {
@@ -814,7 +815,7 @@ mod tests {
         }
 
         /// Rejects buffered HTTP because embedded engine installation must remain offline.
-        fn executeHttpRequest(&self, _request: HttpRequestData) -> HostResult<HttpResponseData> {
+        async fn executeHttpRequest(&self, _request: HttpRequestData) -> HostResult<HttpResponseData> {
             panic!("embedded engine installation called executeHttpRequest")
         }
 

@@ -183,6 +183,7 @@ class _BubbleAiMessageComposableState extends State<BubbleAiMessageComposable> {
           child: StreamingStructuredMessageRenderer(
             parts: widget.message.parts,
             contentStream: widget.message.contentStream,
+            isComplete: widget.message.completedAt > 0,
             textColor: textColor,
             backgroundColor: backgroundColor,
             nodeGrouper: nodeGrouper,

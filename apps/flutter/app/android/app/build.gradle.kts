@@ -20,7 +20,7 @@ plugins {
     id("dev.flutter.flutter-gradle-plugin")
 }
 
-// Resolve patched Android embeddings and the arm64 release engine from our Maven repository.
+// Resolve patched Android embeddings and arm64 engines from our Maven repository.
 repositories {
     maven { url = uri("https://aaswordman.github.io/flutter-ohos-engine-maven") }
 }
@@ -28,8 +28,8 @@ configurations.configureEach {
     resolutionStrategy.eachDependency {
         if (requested.group == "io.flutter" &&
             (requested.name.startsWith("flutter_embedding_") ||
-                (name.contains("release", ignoreCase = true) && requested.name == "arm64_v8a_release"))) {
-            useVersion("1.0.0-42d3d75a-operit.13")
+                requested.name.startsWith("arm64_v8a_"))) {
+            useVersion("1.0.0-42d3d75a-operit.15-a0cb92615")
         }
     }
 }
@@ -97,7 +97,7 @@ val localProperties = Properties()
 val localPropertiesFile = rootProject.file("local.properties")
 localProperties.load(FileInputStream(localPropertiesFile))
 val accessibilityProviderVersion = Properties().apply {
-    layout.projectDirectory.file("../../../../../tools/android-accessibility/version.properties")
+    layout.projectDirectory.file("../../../../../tools/apps/builtin/android-accessibility/version.properties")
         .asFile.inputStream().use { load(it) }
 }
 
@@ -150,8 +150,8 @@ android {
     compileSdk = flutter.compileSdkVersion
     ndkVersion = flutter.ndkVersion
     buildFeatures { buildConfig = true; aidl = true }
-    sourceSets.getByName("main").aidl.srcDir("../../../../../tools/android-accessibility/contract/src/main/aidl")
-    sourceSets.getByName("main").aidl.srcDir("../../../../../tools/android-ui-server/contract/src/main/aidl")
+    sourceSets.getByName("main").aidl.srcDir("../../../../../tools/apps/builtin/android-accessibility/contract/src/main/aidl")
+    sourceSets.getByName("main").aidl.srcDir("../../../../../tools/apps/builtin/android-ui-server/contract/src/main/aidl")
 
     signingConfigs {
         create("release") {
@@ -472,10 +472,20 @@ androidComponents {
                 val ccEnvTarget = target.rustTarget.replace("-", "_")
                 // CMake's Ninja generator needs the SDK's build tools in the Cargo process.
                 environment("CMAKE", operitCmakeBin.resolve("cmake${if (operitIsWindows) ".exe" else ""}").absolutePath)
+                environment("CMAKE_GENERATOR_$ccEnvTarget", "Ninja")
                 environment("PATH", "${operitCmakeBin.absolutePath}${File.pathSeparator}${System.getenv("PATH")}")
                 environment("ANDROID_NDK_HOME", android.ndkDirectory.absolutePath)
-                environment("CC_$ccEnvTarget", linker.absolutePath)
-                environment("CXX_$ccEnvTarget", ndkToolchain.resolve("${linkerPrefix}${apiLevel}-clang++${if (operitIsWindows) ".cmd" else ""}").absolutePath)
+                // The NDK's CMake toolchain rewrites the compiler it is given to its generic clang with
+                // its own --target, and boring-sys (BoringSSL) configures once per library: the second
+                // configure saw the API-level wrapper again, reset its cache against the rewritten one
+                // and failed BoringSSL's C++ checks. So cargo gets the generic clang carrying the
+                // wrapper's target flag; the linker keeps the wrapper.
+                val clangSuffix = if (operitIsWindows) ".exe" else ""
+                val targetFlag = "--target=${linkerPrefix}${apiLevel}"
+                environment("CC_$ccEnvTarget", ndkToolchain.resolve("clang$clangSuffix").absolutePath)
+                environment("CXX_$ccEnvTarget", ndkToolchain.resolve("clang++$clangSuffix").absolutePath)
+                environment("CFLAGS_$ccEnvTarget", targetFlag)
+                environment("CXXFLAGS_$ccEnvTarget", targetFlag)
                 environment("AR_$ccEnvTarget", ar.absolutePath)
                 environment("CARGO_TARGET_${target.envTarget}_LINKER", linker.absolutePath)
                 environment("CARGO_TARGET_${target.envTarget}_AR", ar.absolutePath)

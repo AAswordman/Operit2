@@ -3,7 +3,9 @@ package app.operit
 import app.operit.shizuku.EmbeddedShizukuActivity
 
 import android.Manifest
+import android.app.AlertDialog
 import android.app.AppOpsManager
+import android.content.ActivityNotFoundException
 import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
@@ -400,10 +402,7 @@ class AndroidPlatformChannel(
                 openOverlayPermissionSettings()
                 result.success(null)
             }
-            "android.batteryOptimization" -> {
-                openBatteryOptimizationSettings()
-                result.success(null)
-            }
+            "android.batteryOptimization" -> openBackgroundTaskSettings(result)
             "android.shizuku" -> requestShizukuAuthorization(result)
             "android.accessibility" -> {
                 try {
@@ -591,14 +590,37 @@ class AndroidPlatformChannel(
         }
     }
 
-    private fun openBatteryOptimizationSettings() {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
-            val intent =
-                Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS).apply {
-                    data = Uri.parse("package:${activity.packageName}")
-                }
-            activity.startActivity(intent)
+    /** Lets the user choose the app's battery usage page or the Android exemption prompt. */
+    private fun openBackgroundTaskSettings(result: MethodChannel.Result) {
+        val exemption = Intent(
+            Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS,
+            Uri.fromParts("package", activity.packageName, null),
+        )
+        val open: (Intent) -> Unit = { intent ->
+            try {
+                activity.startActivity(intent)
+                result.success(null)
+            } catch (error: ActivityNotFoundException) {
+                result.error("BACKGROUND_SETTINGS_UNAVAILABLE", error.message, null)
+            }
         }
+        val batteryUsage = appBatteryUsageIntent(activity)
+        if (batteryUsage == null) {
+            open(exemption)
+            return
+        }
+
+        val choices = arrayOf(
+            activity.getText(R.string.background_battery_usage),
+            activity.getText(R.string.background_ignore_optimization),
+        )
+        AlertDialog.Builder(activity)
+            .setTitle(R.string.background_task_settings)
+            .setItems(choices) { _, selected ->
+                open(if (selected == 0) batteryUsage else exemption)
+            }
+            .setOnCancelListener { result.success(null) }
+            .show()
     }
 
     /** Opens Android usage-access settings for app foreground-time statistics. */

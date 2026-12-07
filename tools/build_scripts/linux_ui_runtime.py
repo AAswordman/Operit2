@@ -126,7 +126,14 @@ def collect_notices(files: list[Path], destination: Path) -> None:
                 if source.is_file() and source.is_relative_to("/usr/share/licenses"):
                     copy_library(source, destination / owner / source.name)
         elif shutil.which("dpkg-query"):
-            owner = command(["dpkg-query", "-S", file]).split(": ", 1)[0].split(":", 1)[0]
+            try:
+                listing = command(["dpkg-query", "-S", file])
+            except subprocess.CalledProcessError:
+                # Debian keeps pre-usr-merge paths in the dpkg database while ldd
+                # reports the resolved /usr locations; retry with the alias stripped.
+                aliased = Path("/") / file.relative_to("/usr") if file.is_relative_to("/usr") else file
+                listing = command(["dpkg-query", "-S", aliased])
+            owner = listing.split(": ", 1)[0].split(":", 1)[0]
             if owner in owners:
                 continue
             owners.add(owner)

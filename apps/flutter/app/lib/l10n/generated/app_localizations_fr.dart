@@ -1780,12 +1780,11 @@ class AppLocalizationsFr extends AppLocalizations {
   String get settingsModelApiKeyEnabled => 'Activer cette clé';
 
   @override
-  String get settingsModelPoolPaste =>
-      'Collez une clé par ligne pour en ajouter plusieurs à la fois.';
+  String get settingsModelPoolPaste => 'Une clé par ligne';
 
   @override
   String get settingsModelPoolNoEligible =>
-      'Activez au moins une clé non vide qui n\'est pas marquée comme indisponible.';
+      'Ajoutez ou activez une clé API disponible.';
 
   @override
   String get settingsModelPoolUntested => 'Non testée';
@@ -1858,7 +1857,7 @@ class AppLocalizationsFr extends AppLocalizations {
 
   @override
   String settingsModelProviderAddAnotherAccountHint(Object provider) {
-    return 'La nouvelle clé rejoint le groupe de clés de $provider et alterne avec les comptes existants.';
+    return 'Gardez la même adresse API pour ajouter la clé au groupe de $provider, ou modifiez l’adresse pour créer un profil distinct.';
   }
 
   @override
@@ -4224,6 +4223,10 @@ class AppLocalizationsFr extends AppLocalizations {
       'La racine du runtime et la racine de l\'espace de travail sont obligatoires.';
 
   @override
+  String get storageDirectoriesMustDiffer =>
+      'Choisissez des dossiers distincts pour les données du runtime et de l’espace de travail.';
+
+  @override
   String get storageDirectoryTermuxUnsupported =>
       'Le fournisseur de documents de Termux n\'est pas pris en charge pour les chemins de stockage local. Choisissez un dossier dans le stockage partagé (tel que Download ou Documents) plutôt que le dossier privé de Termux.';
 
@@ -5105,35 +5108,6 @@ class AppLocalizationsFr extends AppLocalizations {
   String get settingsPeerPortModeAutomatic => 'Port automatique';
 
   @override
-  String get settingsPeerNetworkDiscoveryHelp =>
-      'Pour la découverte à travers des réseaux routés, configurez un annuaire partagé et une clé de groupe. Pour héberger l\'annuaire, laissez l\'adresse vide et définissez une clé de groupe.';
-
-  @override
-  String get settingsPeerDiscoveryDirectory =>
-      'Annuaire de découverte (facultatif)';
-
-  @override
-  String get settingsPeerDiscoveryGroup => 'Clé de groupe de découverte';
-
-  @override
-  String get settingsPeerDiscoveryGenerateKey =>
-      'Générer une nouvelle clé de groupe';
-
-  @override
-  String get settingsPeerDiscoveryCopyKey => 'Copier la clé de groupe';
-
-  @override
-  String get settingsPeerDiscoveryPort => 'Port d\'écoute de l\'annuaire';
-
-  @override
-  String get settingsPeerDiscoveryPortHelp =>
-      'Utilisé uniquement sur l\'hôte de l\'annuaire. Les autres appareils utilisent le port indiqué dans l\'URL de l\'annuaire.';
-
-  @override
-  String get settingsPeerNetworkDiscoveryInvalid =>
-      'Vérifiez les paramètres de découverte : utilisez une origine HTTP(S) sans chemin, une clé partagée de 16 à 128 octets et un port non nul pour héberger l\'annuaire.';
-
-  @override
   String get settingsPeerAdvanced => 'Options avancées';
 
   @override
@@ -5766,8 +5740,11 @@ class AppLocalizationsFr extends AppLocalizations {
       'Créez directement des documents, images et petits scripts. Pour un projet, créez ou sélectionnez un espace de travail, puis montez un dossier de projet local.';
 
   @override
+  String get workspaceMountFolder => 'Monter un dossier';
+
+  @override
   String get workspaceMountStorageHint =>
-      'Le stockage synchronisé est destiné aux documents, images et petits scripts. Conservez les projets, dépendances et résultats de compilation dans des dossiers externes montés, sur leur appareil d’origine.';
+      'Ce dossier synchronisé convient à quelques documents et pièces jointes. Placez les fichiers volumineux et les projets dans un dossier monté.';
 
   @override
   String peerProtocolVersion(int version) {
@@ -5978,6 +5955,39 @@ class AppLocalizationsFr extends AppLocalizations {
   @override
   String get peerQrTrustHint =>
       'Ce code QR est valide pendant 5 minutes. Ne le partagez qu\'avec des appareils de confiance. La confirmation permet de rejoindre directement ; cet appareil approuve automatiquement s\'il dispose des droits d\'approbation administrateur.';
+
+  @override
+  String get peerIceGenerate => 'Générer un code interréseau';
+
+  @override
+  String get peerIceScanAnswer => 'Scanner le code de réponse';
+
+  @override
+  String get peerIceShowAnswer => 'Afficher le code de réponse';
+
+  @override
+  String get peerIceOfferRequired =>
+      'Générez un code interréseau sur cet appareil avant de scanner sa réponse.';
+
+  @override
+  String get peerIceOfferHint =>
+      'Scannez ce code sur le second appareil, puis scannez sa réponse.';
+
+  @override
+  String get peerIceAnswerHint =>
+      'Gardez cet écran ouvert pendant que le second appareil scanne cette réponse.';
+
+  @override
+  String get peerIceTrustHint =>
+      'Ce code expire dans 3 minutes. Partagez-le uniquement avec un appareil de confiance. Les services STUN publics découvrent les adresses de connexion directe.';
+
+  @override
+  String get peerIceOfferConfirmHint =>
+      'Affichez une réponse que le second appareil pourra scanner pour établir la connexion.';
+
+  @override
+  String get peerIceAnswerConfirmHint =>
+      'Utilisez la réponse scannée pour vous connecter directement à cet appareil.';
 
   @override
   String get peerQrConfirmJoin => 'Confirmer l\'adhésion';
@@ -7266,6 +7276,12 @@ class AppLocalizationsFr extends AppLocalizations {
 
   @override
   String get speechMultipart => 'Paramètres de la requête multipart';
+
+  @override
+  String get speechMultimodalStt => 'Reconnaissance vocale multimodale';
+
+  @override
+  String get speechJsonRequest => 'Paramètres de la requête JSON';
 
   @override
   String get speechAudioField => 'Nom du champ audio';
@@ -8568,7 +8584,7 @@ class AppLocalizationsFr extends AppLocalizations {
 
   @override
   String get peerRelayReceivingHint =>
-      'Après autorisation du serveur, les appareils ayant le même jeton de groupe apparaissent dans Ajouter un appareil. Effacez l’adresse pour désactiver.';
+      'Utilisez un relais pour vous découvrir entre réseaux. Effacez l’adresse du relais pour le désactiver.';
 
   @override
   String get peerRelayServer => 'Adresse du relais';
@@ -8584,15 +8600,15 @@ class AppLocalizationsFr extends AppLocalizations {
   String get peerRelayDevice => 'Découvert via le relais';
 
   @override
-  String get peerRelayDiscoveryToken => 'Jeton du groupe de découverte';
+  String get peerRelayDiscoveryToken => 'Clé de groupe de découverte';
 
   @override
   String get peerRelayDiscoveryTokenHint =>
-      'Choisissez une valeur. Les appareils ayant la même valeur se découvrent, sans inscription sur le serveur.';
+      'Choisissez une clé. Les appareils en ligne qui utilisent la même clé sur ce relais se retrouvent dans Ajouter un appareil.';
 
   @override
   String get peerRelayDiscoveryTokenInvalid =>
-      'Saisissez un jeton de groupe (1 à 256 octets).';
+      'Saisissez une clé de groupe de découverte (1 à 256 octets).';
 
   @override
   String get appUpdateDownloadOptions => 'Options de téléchargement';

@@ -33,36 +33,37 @@ impl AppleAudioPlaybackHost {
     }
 }
 
+#[operit_host_api::async_trait]
 impl AudioPlaybackHost for AppleAudioPlaybackHost {
-    fn playAudio(&self, path: &str) -> HostResult<AudioPlaybackStatus> {
+    async fn playAudio(&self, path: &str) -> HostResult<AudioPlaybackStatus> {
         (self.player)(path)
     }
 
-    fn playMusic(&self, request: MusicPlaybackRequest) -> HostResult<MusicPlaybackStatus> {
+    async fn playMusic(&self, request: MusicPlaybackRequest) -> HostResult<MusicPlaybackStatus> {
         (self.musicPlayer)(AppleMusicCommand::Play(request))
     }
 
-    fn pauseMusic(&self) -> HostResult<MusicPlaybackStatus> {
+    async fn pauseMusic(&self) -> HostResult<MusicPlaybackStatus> {
         (self.musicPlayer)(AppleMusicCommand::Pause)
     }
 
-    fn resumeMusic(&self) -> HostResult<MusicPlaybackStatus> {
+    async fn resumeMusic(&self) -> HostResult<MusicPlaybackStatus> {
         (self.musicPlayer)(AppleMusicCommand::Resume)
     }
 
-    fn stopMusic(&self) -> HostResult<MusicPlaybackStatus> {
+    async fn stopMusic(&self) -> HostResult<MusicPlaybackStatus> {
         (self.musicPlayer)(AppleMusicCommand::Stop)
     }
 
-    fn seekMusic(&self, positionMs: i64) -> HostResult<MusicPlaybackStatus> {
+    async fn seekMusic(&self, positionMs: i64) -> HostResult<MusicPlaybackStatus> {
         (self.musicPlayer)(AppleMusicCommand::Seek(positionMs))
     }
 
-    fn setMusicVolume(&self, volume: f64) -> HostResult<MusicPlaybackStatus> {
+    async fn setMusicVolume(&self, volume: f64) -> HostResult<MusicPlaybackStatus> {
         (self.musicPlayer)(AppleMusicCommand::SetVolume(volume))
     }
 
-    fn musicStatus(&self) -> HostResult<MusicPlaybackStatus> {
+    async fn musicStatus(&self) -> HostResult<MusicPlaybackStatus> {
         (self.musicPlayer)(AppleMusicCommand::Status)
     }
 }

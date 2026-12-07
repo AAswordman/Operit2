@@ -1,6 +1,6 @@
 import { SidebarChatTree } from './sidebar-chat-tree';
 import { renderGroupAvatar } from './group-avatar';
-import type { ComposeDslContext, ComposeLazyItems, ComposeNode } from '../../../../types/compose-dsl';
+import type { ComposeDslContext, ComposeLazyItems, ComposeNode } from '../../../../types/v201/compose-dsl';
 import type { CharacterSidebarSection, ConversationSidebarGroup, CurrentSidebar, SidebarCatalog, SidebarChatSummary } from './ui-sidebar';
 import { text, format } from "./lang.js";
 

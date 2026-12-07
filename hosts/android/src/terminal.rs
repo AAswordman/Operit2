@@ -1293,6 +1293,9 @@ fn initialAndroidWorkingDir(terminal: &str, terminalType: &str) -> HostResult<St
     if terminal == TERMUX_TERMINAL {
         return Ok(terminal_termux::HOME.into());
     }
+    if terminal == CHROOT_TERMINAL {
+        return androidChrootHome().map(|path| path.to_string_lossy().into_owned());
+    }
     match terminalType {
         "bash" => Ok("/root".to_string()),
         "shell" => requiredAndroidRuntimePath("OPERIT_ANDROID_INTERNAL_ROOT")
@@ -1398,6 +1401,9 @@ fn androidProfileMounts(profile: &operit_host_api::TerminalProfile) -> HostResul
     }
     let mut reserved = androidWorkspaceRoots()?;
     reserved.extend(["/dev", "/proc", "/sys", "/storage", "/sdcard", "/data/local/tmp"].map(std::path::PathBuf::from));
+    if profile.terminal == CHROOT_TERMINAL {
+        reserved.extend(["/system", "/apex", "/linkerconfig", "/data/adb", "/run/operit"].map(std::path::PathBuf::from));
+    }
     for mount in &mounts {
         let source = Path::new(&mount.source);
         let target = Path::new(&mount.target);
@@ -1421,22 +1427,68 @@ fn buildAndroidChrootCommand(rootfs: &Path, workingDir: &str, mounts: &[Terminal
     buildAndroidChrootProcess(rootfs, workingDir, mounts, None, true)
 }
 
+/// Keeps the unprivileged guest home in app-owned storage mounted at the same path.
+fn androidChrootHome() -> HostResult<std::path::PathBuf> {
+    let home = requiredAndroidRuntimePath("OPERIT_ANDROID_INTERNAL_ROOT")?.join("android-runtime/chroot-home");
+    std::fs::create_dir_all(&home)?;
+    Ok(home)
+}
+
+/// Stages the explicitly authorized Android su command ahead of guest distribution utilities.
+fn androidChrootSuDirectory(rootArguments: &[String], systemPath: &str) -> HostResult<std::path::PathBuf> {
+    let program = rootArguments.first().ok_or_else(|| HostError::new("Chroot su requires an authorized Android su executable"))?;
+    let program = if Path::new(program).is_absolute() {
+        std::path::PathBuf::from(program)
+    } else {
+        env::split_paths(systemPath).map(|directory| directory.join(program)).find(|path| path.is_file())
+            .ok_or_else(|| HostError::new("Authorized Android su executable is not on the host PATH"))?
+    };
+    let directory = androidChrootHome()?.join(".operit-su");
+    std::fs::create_dir_all(&directory)?;
+    let mut arguments = vec![program.to_string_lossy().into_owned()];
+    arguments.extend_from_slice(&rootArguments[1..]);
+    let command = arguments.iter().map(|argument| quoteAndroidShellArgument(argument)).collect::<Vec<_>>().join(" ");
+    let temporary = directory.join(format!("su-{}", Uuid::new_v4()));
+    std::fs::write(&temporary, format!("#!/bin/bash\nexec {command} -s /bin/bash \"$@\"\n"))?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&temporary, std::fs::Permissions::from_mode(0o700))?;
+    }
+    std::fs::rename(&temporary, directory.join("su"))?;
+    Ok(directory)
+}
+
 /// Passes launch mode and script literally across the root and mount namespace boundary.
 fn buildAndroidChrootProcess(rootfs: &Path, workingDir: &str, mounts: &[TerminalMount], script: Option<&str>, managedPrompt: bool) -> HostResult<AndroidPtyCommand> {
+    let launch = crate::terminal_chroot::launch(
+        androidChrootHome()?.to_string_lossy().into_owned(), workingDir.into(),
+        if managedPrompt { androidPtyPromptCommand() } else { String::new() }, script.map(str::to_owned),
+    )?;
+    let bootstrap = crate::terminal_privilege::call(serde_json::json!({"operation": "chrootBootstrap"}))?;
+    let classpath = bootstrap.get("classpath").and_then(serde_json::Value::as_str)
+        .ok_or_else(|| HostError::new("Android chroot bootstrap classpath is missing"))?;
+    let nativeLibraryDir = bootstrap.get("nativeLibraryDir").and_then(serde_json::Value::as_str)
+        .ok_or_else(|| HostError::new("Android chroot native library directory is missing"))?;
     let rootArguments = crate::terminal_privilege::requireRootArguments()?;
     let systemPath = env::var("PATH")
         .map_err(|error| HostError::new(format!("Android terminal PATH is required: {error}")))?;
+    let suDirectory = androidChrootSuDirectory(&rootArguments, &systemPath)?;
     let shell = "/system/bin/sh";
     let mut arguments = vec![
         "/system/bin/unshare".to_string(), "-m".into(), shell.into(), "-c".into(),
         include_str!("terminal_chroot.sh").into(), "operit-chroot".into(),
-        rootfs.to_string_lossy().into_owned(), workingDir.into(),
-        if managedPrompt { androidPtyPromptCommand() } else { String::new() },
-        if script.is_some() { "command" } else { "interactive" }.into(), script.unwrap_or_default().into(),
+        rootfs.to_string_lossy().into_owned(),
+        serde_json::to_string(&launch).map_err(|error| HostError::new(error.to_string()))?,
+        classpath.into(), nativeLibraryDir.into(),
     ];
     for path in ["/proc", "/dev", "/sys", "/storage", "/sdcard", "/data/local/tmp"] {
         arguments.extend([path.into(), path.into(), "rbind".into()]);
     }
+    for path in ["/system", "/apex", "/linkerconfig"] {
+        arguments.extend([path.into(), path.into(), "rbind".into()]);
+    }
+    arguments.extend([suDirectory.to_string_lossy().into_owned(), "/run/operit/bin".into(), "bind".into()]);
     let mut workspaceRoots = androidWorkspaceRoots()?;
     workspaceRoots.sort_unstable();
     workspaceRoots.dedup();
@@ -1981,6 +2033,46 @@ pub fn androidExecShellProcess(arguments: &[String]) -> HostResult<()> {
     )))
 }
 
+#[cfg(target_os = "android")]
+const PTY_LAUNCH_CHDIR: u8 = 0;
+#[cfg(target_os = "android")]
+const PTY_LAUNCH_EXECVE: u8 = 1;
+
+/// Sends the failed syscall and errno without allocating in the forked child.
+#[cfg(target_os = "android")]
+fn reportAndroidPtyLaunchFailure(mut writer: std::io::PipeWriter, stage: u8) -> ! {
+    let errno = unsafe { *libc::__errno() };
+    let mut report = [0; 5];
+    report[0] = stage;
+    report[1..].copy_from_slice(&errno.to_ne_bytes());
+    let _ = writer.write_all(&report);
+    unsafe { libc::_exit(1) }
+}
+
+/// Waits for exec to close the diagnostics pipe or for the child to report a failure.
+#[cfg(target_os = "android")]
+fn readAndroidPtyLaunchFailure(
+    mut reader: std::io::PipeReader,
+    command: &AndroidPtyCommand,
+) -> HostResult<()> {
+    use std::io::Read;
+
+    let stage = match reader.by_ref().bytes().next().transpose()? {
+        None => return Ok(()),
+        Some(PTY_LAUNCH_CHDIR) => "chdir",
+        Some(PTY_LAUNCH_EXECVE) => "execve",
+        Some(_) => return Err(HostError::new("Invalid Android PTY launch failure stage")),
+    };
+    let mut errno = [0; 4];
+    reader.read_exact(&mut errno)?;
+    let errno = i32::from_ne_bytes(errno);
+    Err(HostError::new(format!(
+        "Android PTY child failed to launch: stage={stage} errno={errno} exec={} cwd={}",
+        command.executable.to_string_lossy(),
+        command.cwd.to_string_lossy(),
+    )))
+}
+
 /// Forks the PTY child in the current process's Android security context.
 fn forkPtyExecve(
     command: &AndroidPtyCommand,
@@ -1997,6 +2089,21 @@ fn forkPtyExecve(
 
     #[cfg(target_os = "android")]
     {
+        let argv: Vec<_> = command
+            .argv
+            .iter()
+            .map(|item| item.as_ptr())
+            .chain(std::iter::once(ptr::null()))
+            .collect();
+        let envp: Vec<_> = command
+            .envp
+            .iter()
+            .map(|item| item.as_ptr())
+            .chain(std::iter::once(ptr::null()))
+            .collect();
+        let (reader, writer) = std::io::pipe().map_err(|error| {
+            HostError::new(format!("Could not create Android PTY diagnostics pipe: {error}"))
+        })?;
         let mut masterFd: libc::c_int = -1;
         let mut termios = operitTermios();
         let mut winsize = libc::winsize {
@@ -2012,45 +2119,30 @@ fn forkPtyExecve(
             return Err(HostError::new("forkpty failed"));
         }
         if pid == 0 {
+            drop(reader);
             unsafe {
                 if command.dropRootToShell && libc::geteuid() == 0 {
                     dropRootToShellIdentity();
                 }
                 if libc::chdir(command.cwd.as_ptr()) != 0 {
-                    libc::write(
-                        libc::STDERR_FILENO,
-                        b"chdir failed\n".as_ptr().cast(),
-                        b"chdir failed\n".len(),
-                    );
-                    libc::_exit(1);
+                    reportAndroidPtyLaunchFailure(writer, PTY_LAUNCH_CHDIR);
                 }
-                let mut argv = command
-                    .argv
-                    .iter()
-                    .map(|item| item.as_ptr())
-                    .collect::<Vec<_>>();
-                argv.push(ptr::null());
-                let mut envp = command
-                    .envp
-                    .iter()
-                    .map(|item| item.as_ptr())
-                    .collect::<Vec<_>>();
-                envp.push(ptr::null());
                 libc::execve(command.executable.as_ptr(), argv.as_ptr(), envp.as_ptr());
-                libc::write(
-                    libc::STDERR_FILENO,
-                    b"execve failed\n".as_ptr().cast(),
-                    b"execve failed\n".len(),
-                );
-                libc::_exit(1);
             }
+            reportAndroidPtyLaunchFailure(writer, PTY_LAUNCH_EXECVE);
         }
-        if unsafe { libc::fcntl(masterFd, libc::F_SETFD, libc::FD_CLOEXEC) } < 0 {
+        drop(writer);
+        let launch = if unsafe { libc::fcntl(masterFd, libc::F_SETFD, libc::FD_CLOEXEC) } < 0 {
+            Err(HostError::new("Could not mark Android PTY close-on-exec"))
+        } else {
+            readAndroidPtyLaunchFailure(reader, command)
+        };
+        if let Err(error) = launch {
             terminateAndroidPtyProcess(&AndroidPtyProcess::Local(pid));
             unsafe {
                 libc::close(masterFd);
             }
-            return Err(HostError::new("Could not mark Android PTY close-on-exec"));
+            return Err(error);
         }
         Ok((pid, masterFd))
     }

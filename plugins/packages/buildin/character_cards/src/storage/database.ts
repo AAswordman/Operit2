@@ -1,6 +1,6 @@
 import { CharacterChatStore } from "./chats";
 import { readCharacter } from "../drafts";
-import type { Storage } from "../../../../../types/storage";
+import type { Storage } from "../../../../../types/v201/storage";
 import type {
   CharacterDirectories,
   CharacterState,

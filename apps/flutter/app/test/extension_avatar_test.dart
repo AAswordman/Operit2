@@ -1,3 +1,4 @@
+import 'dart:convert';
 import 'dart:typed_data';
 
 import 'package:flutter/material.dart';
@@ -43,6 +44,23 @@ void main() {
     await tester.pumpAndSettle();
     expect(tester.element(find.byType(ExtensionLogoImage)), same(logoElement));
     expect(tester.takeException(), isNull);
+  });
+
+  test('an SVG logo naming currentColor takes the theme icon colour', () {
+    final glyph = Uint8List.fromList(
+      utf8.encode(
+        '<svg xmlns="http://www.w3.org/2000/svg"><path fill="currentColor"/></svg>',
+      ),
+    );
+    final tinted = utf8.decode(
+      resolveSvgCurrentColor(glyph, const Color(0xFF112233)),
+    );
+    expect(tinted, contains('fill="#112233"'));
+    expect(tinted, isNot(contains('currentColor')));
+    final coloured = Uint8List.fromList(
+      utf8.encode('<svg><path fill="#ABCDEF"/></svg>'),
+    );
+    expect(resolveSvgCurrentColor(coloured, Colors.white), same(coloured));
   });
 
   test(

@@ -5,7 +5,7 @@ import vm from 'node:vm';
 import { join } from 'node:path';
 import test from 'node:test';
 import { installScopedHostRuntime } from './fixtures/scoped_host_runtime.mjs';
-import { composeContextScript } from '../runtime/compose_scripts.mjs';
+import { composeContextScript } from '../../plugins/tools/compose_scripts.mjs';
 import { createDiskHarness } from '../../plugins/packages/buildin/character_cards/tests/disk-files.mjs';
 import { loadModule } from '../../plugins/packages/buildin/character_cards/tests/runtime.mjs';
 
@@ -157,7 +157,7 @@ test('browser dialog v1 method retains original host errors', async () => {
 
 /** Checks the copied handwritten contract remains byte-identical to its recorded source. */
 test('v1 declarations match their recorded source hashes', () => {
-  const directory = new URL('plugins/types-v1/', root);
+  const directory = new URL('plugins/types/v100/', root);
   const provenance = JSON.parse(readFileSync(new URL('source.json', directory), 'utf8'));
   assert.match(provenance.commit, /^[0-9a-f]{40}$/);
   assert.deepEqual(readdirSync(directory).filter(name => name.endsWith('.d.ts')).sort(), Object.keys(provenance.files).sort());
@@ -405,8 +405,8 @@ test('v1 image registration returns a link and maps Android paths', () => {
 test('legacy role compatibility leaves SoftwareSettings unchanged', () => {
   const { tools } = engine();
   assert.deepEqual(Object.keys(tools.SoftwareSettings), ['readEnvironmentVariable', 'writeEnvironmentVariable']);
-  assert.doesNotMatch(source('plugins/types/index.d.ts'), /function getCallerCardId\(/);
-  assert.match(source('plugins/types/index.d.ts'), /function getCallerParticipantId\(\): string \| undefined/);
+  assert.doesNotMatch(source('plugins/types/v201/index.d.ts'), /function getCallerCardId\(/);
+  assert.match(source('plugins/types/v201/index.d.ts'), /function getCallerParticipantId\(\): string \| undefined/);
 });
 
 /** Verifies both historical API versions preserve one-shot speech controls and host receipts. */

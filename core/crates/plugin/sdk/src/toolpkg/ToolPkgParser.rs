@@ -711,6 +711,9 @@ pub struct ToolPkgContainerRuntime {
     pub toolLifecycleHooks: Vec<ToolPkgFunctionHookRuntime>,
     #[serde(default)]
     pub toolPermissionHooks: Vec<ToolPkgFunctionHookRuntime>,
+    /// The manifest's `network.tls_profiles`: whether this package's HTTP calls may name a TLS profile.
+    #[serde(rename = "networkTlsProfiles", default)]
+    pub networkTlsProfiles: bool,
     #[serde(rename = "promptInputHooks")]
     pub promptInputHooks: Vec<ToolPkgFunctionHookRuntime>,
     #[serde(rename = "promptHistoryHooks")]
@@ -803,8 +806,20 @@ pub struct ToolPkgManifest {
     pub wasmModules: Vec<ToolPkgManifestWasmModule>,
     #[serde(rename = "workspace_templates", default)]
     pub workspaceTemplates: Vec<ToolPkgManifestWorkspaceTemplate>,
+    /// Network capabilities beyond plain HTTP that the package asks for.
+    #[serde(default)]
+    pub network: Option<ToolPkgManifestNetwork>,
     #[serde(flatten)]
     pub extensionFields: BTreeMap<String, Value>,
+}
+
+/// The network capabilities a package declares in its manifest.
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+pub struct ToolPkgManifestNetwork {
+    /// Lets the package's `http_request` calls name a TLS profile (`tls_profile`): the
+    /// ClientHello of another program's TLS client, which the Host then presents.
+    #[serde(rename = "tls_profiles", default)]
+    pub tlsProfiles: bool,
 }
 
 /// Describes one unsatisfied prerequisite declared by a ToolPkg manifest.
@@ -1831,6 +1846,7 @@ impl ToolPkgArchiveParser {
             hostEventHooks,
             toolLifecycleHooks,
             toolPermissionHooks,
+            networkTlsProfiles: manifest.network.as_ref().is_some_and(|network| network.tlsProfiles),
             promptInputHooks,
             promptHistoryHooks,
             promptEstimateHistoryHooks,
@@ -3200,6 +3216,7 @@ mod api_compatibility_tests {
             (Some("1.0.0"), "1.0.0"),
             (Some("1.0.1"), "1.0.1"),
             (Some("2.0.0"), "2.0.0"),
+            (Some("2.0.1"), "2.0.1"),
         ] {
             let mut manifest = serde_json::json!({
                 "schema_version": 1,
@@ -3258,7 +3275,7 @@ mod api_compatibility_tests {
             let catalog = ToolPkgArchiveParser::readToolPkgCatalog(&archive, ToolPkgSourceType::EXTERNAL, "compat_fixture.toolpkg", false).unwrap();
             assert_eq!(catalog.subpackagePackages[0].api_version, version);
             let requirements = &loaded.containerRuntime.requires;
-            if version == "2.0.0" {
+            if version.starts_with("2.") {
                 assert!(requirements.is_empty());
             } else {
                 assert_eq!(requirements.len(), 2);
@@ -3450,7 +3467,7 @@ mod api_compatibility_tests {
         )
         .expect("legacy manifest must parse");
         assert_eq!(manifest.apiVersion, "1.0.0");
-        for version in ["1.0.2", "2.0.1", "3.0.0"] {
+        for version in ["1.0.2", "2.0.2", "3.0.0"] {
             assert!(requireSupportedToolPkgApiVersion(version).is_err());
         }
     }

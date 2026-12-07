@@ -720,22 +720,22 @@ impl JsExecutionHost for TestPluginConfigExecutionHost {
     /// Rejects unexpected Compose DSL controller commands.
     fn handle_compose_webview_controller_command(
         &self,
-        _payload: &serde_json::Value,
-    ) -> Result<serde_json::Value, String> {
-        panic!("Compose DSL WebView control is not part of the plugin config test")
+        _payload: serde_json::Value,
+    ) -> operit_plugin_sdk::javascript::JsExecutionFuture<Result<serde_json::Value, String>> {
+        Box::pin(async { panic!("Compose DSL WebView control is not part of the plugin config test") })
     }
 
     /// Rejects unexpected Compose DSL file-picker requests.
     fn open_compose_file_picker(
         &self,
-        _payload: &serde_json::Value,
-    ) -> Result<serde_json::Value, String> {
-        panic!("Compose DSL file picking is not part of the plugin config test")
+        _payload: serde_json::Value,
+    ) -> operit_plugin_sdk::javascript::JsExecutionFuture<Result<serde_json::Value, String>> {
+        Box::pin(async { panic!("Compose DSL file picking is not part of the plugin config test") })
     }
 
     /// Rejects unexpected Compose DSL file-save requests.
-    fn save_compose_file(&self, _payload: &serde_json::Value) -> Result<serde_json::Value, String> {
-        panic!("Compose DSL file saving is not part of the plugin config test")
+    fn save_compose_file(&self, _payload: serde_json::Value) -> operit_plugin_sdk::javascript::JsExecutionFuture<Result<serde_json::Value, String>> {
+        Box::pin(async { panic!("Compose DSL file saving is not part of the plugin config test") })
     }
 
     /// Rejects unexpected package state access.
@@ -4150,7 +4150,7 @@ fn finishGatedTool(host: &TestPluginConfigExecutionHost) {
         .expect("gated tool must still own its receiver");
 }
 
-/// Primary completion releases the request while a detached Promise retains its original context.
+/// Primary completion needs no realm query while a detached Promise retains its original context.
 #[tokio::test(flavor = "current_thread")]
 async fn completion_retains_detached_promise_context_until_host_event() {
     let host = Arc::new(TestPluginConfigExecutionHost::default());
@@ -4165,6 +4165,9 @@ async fn completion_retains_detached_promise_context_until_host_event() {
     let output = engine
         .execute_script_function(
             r#"exports.main = function() {
+            globalThis.__operitIsCallDetached = function() {
+                throw new Error('completed calls must not query the realm');
+            };
             globalThis.detachedRuns = 0;
             toolCall('gate', {}).then(function() {
                 globalThis.detachedRuns++;
@@ -5223,7 +5226,7 @@ async fn compose_dsl_retained_state_stays_in_native_js_session() {
 async fn compose_dsl_webview_interface_actions_survive_retained_commits() {
     let engine = newTestToolPkgRegistrationEngine();
     let script = r#"
-        __operitNativeComposeWebViewControllerCommand = function(command) {
+        __operitNativeComposeWebViewControllerCommandSuspend = async function(_owner, command) {
             globalThis.lastWebViewCommand = command;
             return {success: true, data: null};
         };
@@ -5259,7 +5262,7 @@ async fn compose_dsl_character_card_webview_interface_survives_native_commits() 
     let engine = newTestToolPkgRegistrationEngine();
     let source = std::fs::read_to_string(testRepositoryRoot().join("plugins/packages/buildin/character_cards/dist/ui/main/index.ui.js")).unwrap();
     let script = format!(r#"
-        __operitNativeComposeWebViewControllerCommand = function(command) {{
+        __operitNativeComposeWebViewControllerCommandSuspend = async function(_owner, command) {{
             globalThis.characterWebViewCommand = command;
             return {{success: true, data: null}};
         }};
@@ -5869,7 +5872,7 @@ async fn collector_owned_execution_has_no_wall_deadline_and_cancels_cleanly() {
     let output=engine.worker.runtimeHost.executeHostJavaScriptRuntimeStateAsyncTask(
         engine.worker.stateHandle, operit_host_api::HostJavaScriptExecutionInterrupt::unlimited(),Box::new(|state,_|Box::pin(async move {
             let state=state.downcast_mut::<JsEngineState>().unwrap();
-            Ok(Box::new(state.pendingScriptExecutions.len()==1 && state.pendingScriptExecutions.values().all(|pending|pending.deadlineMillis.is_none())) as operit_host_api::HostJavaScriptRuntimeStateOutput)
+            Ok(Box::new(state.pendingScriptExecutions.len()==1 && state.pendingScriptExecutions.values().all(|pending|pending.context.interrupt.deadlineMillis().is_none())) as operit_host_api::HostJavaScriptRuntimeStateOutput)
         })),
     ).await.unwrap();assert!(*output.downcast::<bool>().unwrap());
     drop(waiting);

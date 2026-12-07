@@ -302,3 +302,17 @@ pub fn gateway_control_probe(socket: &Path, identity: &str, connector: &GatewayC
         payload["controlProtocol"].as_u64() == Some(CONTROL_PROTOCOL_VERSION as u64)
             && payload["identityId"].as_str() == Some(identity)))
 }
+
+/// Asks the device gateway at `socket` to shut down. The owner records its
+/// stop intent before acknowledging, so attached TUIs pause their
+/// auto-restart supervisor instead of immediately restarting the Core.
+/// Client exits never stop the gateway; this is the explicit full-stop path.
+pub fn gateway_shutdown_request(socket: &Path, connector: &GatewayConnector) -> Result<(), String> {
+    let response = management_request(socket, ControlRequest {
+        op: "shutdown".into(), argv: Vec::new(), identityId: None,
+    }, connector)?;
+    if !response.ok {
+        return Err(response.error.ok_or("Gateway shutdown failed without an error")?);
+    }
+    Ok(())
+}

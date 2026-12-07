@@ -1,4 +1,4 @@
-import type { Storage } from "../../../../types/storage.js";
+import type { Storage } from "../../../../types/v200/storage.js";
 
 import type { ChannelMessage } from "./channel-api.js";
 

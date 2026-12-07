@@ -1,4 +1,4 @@
-import type { ComposeDslContext, ComposeNode } from "../../../../../types/compose-dsl.js";
+import type { ComposeDslContext, ComposeNode } from "../../../../../types/v200/compose-dsl.js";
 import { Agents } from "../client.js";
 import { errorText, isActive, type AgentSummary, type ParentSnapshot } from "../model.js";
 import { CONVERSATION_ROUTE, statusIcons } from "./shared.js";

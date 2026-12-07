@@ -108,8 +108,9 @@ impl Default for WindowsAudioPlaybackHost {
     }
 }
 
+#[operit_host_api::async_trait]
 impl AudioPlaybackHost for WindowsAudioPlaybackHost {
-    fn playAudio(&self, path: &str) -> HostResult<AudioPlaybackStatus> {
+    async fn playAudio(&self, path: &str) -> HostResult<AudioPlaybackStatus> {
         let path = path.trim();
         if path.is_empty() {
             return Err(HostError::new("audio path is empty"));
@@ -146,7 +147,7 @@ impl AudioPlaybackHost for WindowsAudioPlaybackHost {
         })
     }
 
-    fn playMusic(&self, request: MusicPlaybackRequest) -> HostResult<MusicPlaybackStatus> {
+    async fn playMusic(&self, request: MusicPlaybackRequest) -> HostResult<MusicPlaybackStatus> {
         if request.source.trim().is_empty() {
             return Err(HostError::new("music source is empty"));
         }
@@ -200,7 +201,7 @@ impl AudioPlaybackHost for WindowsAudioPlaybackHost {
         self.statusForSession(&session, "Windows music playback started")
     }
 
-    fn pauseMusic(&self) -> HostResult<MusicPlaybackStatus> {
+    async fn pauseMusic(&self) -> HostResult<MusicPlaybackStatus> {
         let guard = self.lockMusic()?;
         let Some(session) = guard.as_ref() else {
             return Ok(Self::idleStatus("Windows music playback is stopped"));
@@ -209,7 +210,7 @@ impl AudioPlaybackHost for WindowsAudioPlaybackHost {
         self.statusForSession(session, "Windows music playback paused")
     }
 
-    fn resumeMusic(&self) -> HostResult<MusicPlaybackStatus> {
+    async fn resumeMusic(&self) -> HostResult<MusicPlaybackStatus> {
         let guard = self.lockMusic()?;
         let Some(session) = guard.as_ref() else {
             return Ok(Self::idleStatus("Windows music playback is stopped"));
@@ -218,7 +219,7 @@ impl AudioPlaybackHost for WindowsAudioPlaybackHost {
         self.statusForSession(session, "Windows music playback resumed")
     }
 
-    fn stopMusic(&self) -> HostResult<MusicPlaybackStatus> {
+    async fn stopMusic(&self) -> HostResult<MusicPlaybackStatus> {
         let mut guard = self.lockMusic()?;
         let Some(session) = guard.take() else {
             return Ok(Self::idleStatus("Windows music playback is stopped"));
@@ -227,7 +228,7 @@ impl AudioPlaybackHost for WindowsAudioPlaybackHost {
         Ok(Self::idleStatus("Windows music playback stopped"))
     }
 
-    fn seekMusic(&self, positionMs: i64) -> HostResult<MusicPlaybackStatus> {
+    async fn seekMusic(&self, positionMs: i64) -> HostResult<MusicPlaybackStatus> {
         if positionMs < 0 {
             return Err(HostError::new("music position_ms must be non-negative"));
         }
@@ -251,7 +252,7 @@ impl AudioPlaybackHost for WindowsAudioPlaybackHost {
         self.statusForSession(session, "Windows music playback seeked")
     }
 
-    fn setMusicVolume(&self, volume: f64) -> HostResult<MusicPlaybackStatus> {
+    async fn setMusicVolume(&self, volume: f64) -> HostResult<MusicPlaybackStatus> {
         let mut guard = self.lockMusic()?;
         let Some(session) = guard.as_mut() else {
             return Ok(Self::idleStatus("Windows music playback is stopped"));
@@ -261,7 +262,7 @@ impl AudioPlaybackHost for WindowsAudioPlaybackHost {
         self.statusForSession(session, "Windows music volume updated")
     }
 
-    fn musicStatus(&self) -> HostResult<MusicPlaybackStatus> {
+    async fn musicStatus(&self) -> HostResult<MusicPlaybackStatus> {
         let guard = self.lockMusic()?;
         let Some(session) = guard.as_ref() else {
             return Ok(Self::idleStatus("Windows music playback is stopped"));

@@ -34,7 +34,7 @@ impl OwnerBrowserAutomationHost {
     }
 
     /// Reads upload inputs through VFS and prepares the owner payload.
-    fn fileUpload(
+    async fn fileUpload(
         &self,
         mut request: BrowserAutomationRequest,
     ) -> HostResult<BrowserAutomationResponse> {
@@ -63,11 +63,11 @@ impl OwnerBrowserAutomationHost {
         };
         request.parametersJson =
             serde_json::to_string(&payload).map_err(|error| HostError::new(error.to_string()))?;
-        self.forward(request)
+        self.forward(request).await
     }
 
     /// Persists an owner screenshot through the runtime VFS when requested.
-    fn screenshot(
+    async fn screenshot(
         &self,
         request: BrowserAutomationRequest,
     ) -> HostResult<BrowserAutomationResponse> {
@@ -78,7 +78,7 @@ impl OwnerBrowserAutomationHost {
             .and_then(serde_json::Value::as_str)
             .map(str::trim)
             .filter(|value| !value.is_empty());
-        let response = self.forward(request)?;
+        let response = self.forward(request).await?;
         let Some(filename) = filename else {
             return Ok(response);
         };
@@ -108,7 +108,7 @@ impl OwnerBrowserAutomationHost {
     }
 
     /// Sends one prepared request and validates the owner response envelope.
-    fn forward(&self, request: BrowserAutomationRequest) -> HostResult<BrowserAutomationResponse> {
+    async fn forward(&self, request: BrowserAutomationRequest) -> HostResult<BrowserAutomationResponse> {
         let requestId = request.requestId.clone();
         let pending = RuntimeHostInteractionBrowserAutomationPayload {
             requestId: request.requestId,
@@ -117,7 +117,7 @@ impl OwnerBrowserAutomationHost {
             requestedAtMillis: operit_host_api::TimeUtils::currentTimeMillisU128()
                 .min(u64::MAX as u128) as u64,
         };
-        let response = requestOwnerBrowserAutomationScoped(&self.scope, pending, Duration::from_secs(60))
+        let response = requestOwnerBrowserAutomationScoped(&self.scope, pending, Duration::from_secs(60)).await
             .map_err(HostError::new)?;
         if response.requestId != requestId {
             return Err(HostError::new(format!(
@@ -142,12 +142,14 @@ impl operit_host_api::BrowserAutomationHost for OwnerBrowserAutomationHost {
     fn executeBrowserTool(
         &self,
         request: BrowserAutomationRequest,
-    ) -> HostResult<BrowserAutomationResponse> {
-        match request.toolName.as_str() {
-            "browser_file_upload" => self.fileUpload(request),
-            "browser_take_screenshot" => self.screenshot(request),
-            _ => self.forward(request),
-        }
+    ) -> operit_host_api::HostOperationFuture<'_, BrowserAutomationResponse> {
+        Box::pin(async move {
+            match request.toolName.as_str() {
+                "browser_file_upload" => self.fileUpload(request).await,
+                "browser_take_screenshot" => self.screenshot(request).await,
+                _ => self.forward(request).await,
+            }
+        })
     }
 }
 

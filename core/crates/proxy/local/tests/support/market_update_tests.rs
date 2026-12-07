@@ -33,7 +33,16 @@ macro_rules! delegate_filesystem {
     };
 }
 
+#[operit_host_api::async_trait]
 impl FileSystemHost for FaultFileSystem {
+    /// Delegates file sharing to the underlying host.
+    async fn shareFile(&self, path: &str, title: &str) -> HostResult<()> {
+        self.inner.shareFile(path, title).await
+    }
+    /// Delegates file opening to the underlying host.
+    async fn openFile(&self, path: &str) -> HostResult<()> {
+        self.inner.openFile(path).await
+    }
     fn readFileBytes(&self, path: &str) -> HostResult<Vec<u8>> {
         let mut failure = self.failure.lock().unwrap();
         if path == failure.path && failure.moved && failure.fail_read_after_move {
@@ -74,8 +83,6 @@ impl FileSystemHost for FaultFileSystem {
         grepCode(request: GrepCodeRequest) -> HostResult<GrepCodeResult>;
         zipFiles(source: &str, destination: &str) -> HostResult<()>;
         unzipFiles(source: &str, destination: &str) -> HostResult<()>;
-        openFile(path: &str) -> HostResult<()>;
-        shareFile(path: &str, title: &str) -> HostResult<()>;
     }
 }
 

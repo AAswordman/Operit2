@@ -1004,6 +1004,7 @@ dependencies = [
  "async-trait",
  "base64",
  "bytes",
+ "flate2",
  "futures-util",
  "http",
  "http-body-util",

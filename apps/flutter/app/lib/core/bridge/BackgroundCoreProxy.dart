@@ -2,24 +2,38 @@
 import 'dart:async';
 import 'dart:isolate';
 
+import 'package:flutter/foundation.dart' show debugPrint;
 import 'package:flutter/services.dart';
 
 import '../link/CoreLinkCodec.dart';
 import '../link/CoreLinkProtocol.dart';
 import 'CoreProxy.dart';
+import 'CoreByteTransport.dart';
 import 'FfiCoreProxy.dart';
 import 'FfiCoreTransport.dart';
 import 'MethodChannelRuntimeHost.dart';
 
-/// Keeps every native Core operation and binary decode on one connection-owned isolate.
+/// Owns native Core operations and transfers unchanged wire frames to typed consumers.
 class BackgroundCoreProxy extends CoreProxy {
   /// Uses the platform host only for lifecycle and descriptor initialization.
   const BackgroundCoreProxy();
   static final _host = MethodChannelRuntimeHost();
   static Future<_CoreWorkerClient>? _opening;
 
-  /// Starts one persistent owner; failures propagate without changing execution mode.
-  Future<_CoreWorkerClient> _worker() => _opening ??= _CoreWorkerClient.open();
+  /// Shares one worker startup and releases failed attempts for subsequent callers.
+  Future<_CoreWorkerClient> _worker() {
+    final opening = _opening;
+    if (opening != null) return opening;
+    late final Future<_CoreWorkerClient> pending;
+    pending = _CoreWorkerClient.open().catchError((
+      Object error,
+      StackTrace stack,
+    ) {
+      if (identical(_opening, pending)) _opening = null;
+      Error.throwWithStackTrace(error, stack);
+    });
+    return _opening = pending;
+  }
 
   /// Releases the connection worker after its native subscriptions have closed.
   Future<void> close() async {
@@ -28,7 +42,7 @@ class BackgroundCoreProxy extends CoreProxy {
     if (opening != null) await (await opening).close();
   }
 
-  /// Encodes, submits, receives, and decodes one call on the connection worker.
+  /// Encodes and submits calls on the worker while preserving the indexed wire result.
   @override
   Future<Object> callBytes(CoreCallRequest request) async =>
       (await (await _worker()).request(_WorkerOperation.call, request))!;
@@ -44,11 +58,12 @@ class BackgroundCoreProxy extends CoreProxy {
     yield* (await _worker()).watch(request);
   }
 
-  /// Receives an already decoded snapshot from the worker.
+  /// Receives one indexed snapshot through the common binary codec.
   @override
   Future<CoreEvent> watchSnapshot(CoreWatchRequest request) async =>
-      (await (await _worker()).request(_WorkerOperation.snapshot, request))
-          as CoreEvent;
+      decodeNativeCoreWatchSnapshotResult(
+        (await (await _worker()).request(_WorkerOperation.snapshot, request))!,
+      );
 
   /// Keeps reverse-stream item encoding and native acknowledgements off the UI isolate.
   @override
@@ -93,6 +108,10 @@ class BackgroundCoreProxy extends CoreProxy {
   @override
   Future<void> restartApplication() => _host.restartApplication();
 
+  /// Stops the external gateway through the platform lifecycle owner.
+  @override
+  Future<void> stopGateway() => _host.stopGateway();
+
   /// Changes the selected identity without moving the worker's native connection.
   @override
   Future<String?> switchRuntimeIdentity(String runtime, String workspace) =>
@@ -121,6 +140,7 @@ class _CoreWorkerClient {
   final Map<int, StreamController<CoreEvent>> _watches = {};
   int _nextId = 0;
   Object? _failure;
+  StackTrace? _failureStack;
   bool _closing = false;
 
   /// Opens the native descriptor on the main platform channel and attaches it in the worker.
@@ -132,18 +152,23 @@ class _CoreWorkerClient {
     final replies = ReceivePort('operit-core-worker-results');
     final client = _CoreWorkerClient(replies);
     replies.listen(client._receive);
+    Isolate? isolate;
     try {
-      await Isolate.spawn(
+      isolate = await Isolate.spawn(
         _runCoreWorker,
         (descriptor, replies.sendPort),
         debugName: 'operit-core-bridge',
         onError: replies.sendPort,
         onExit: replies.sendPort,
         errorsAreFatal: true,
+        paused: true,
       );
+      // Install the readiness await before the worker can report a startup error.
+      isolate.resume(isolate.pauseCapability!);
       await client._ready.future;
       return client;
     } catch (_) {
+      isolate?.kill(priority: Isolate.immediate);
       replies.close();
       rethrow;
     }
@@ -151,7 +176,9 @@ class _CoreWorkerClient {
 
   /// Sends a value request without serializing protocol bytes on the caller isolate.
   Future<Object?> request(_WorkerOperation operation, Object? payload) {
-    if (_failure case final failure?) return Future.error(failure);
+    if (_failure case final failure?) {
+      return Future.error(failure, _failureStack);
+    }
     if (_closing && operation != _WorkerOperation.close) {
       return Future.error(StateError('Core connection worker is closing'));
     }
@@ -174,16 +201,27 @@ class _CoreWorkerClient {
     controller = StreamController<CoreEvent>(
       onListen: () {
         if (_failure case final failure?) {
-          controller.addError(failure);
+          controller.addError(failure, _failureStack);
+          unawaited(controller.close());
+          return;
+        }
+        if (_closing) {
+          controller.addError(StateError('Core connection worker is closing'));
           unawaited(controller.close());
           return;
         }
         _watches[id] = controller;
-        _commands.send((id, _WorkerOperation.watch, request));
+        try {
+          _commands.send((id, _WorkerOperation.watch, request));
+        } catch (error, stack) {
+          _watches.remove(id);
+          controller.addError(error, stack);
+          unawaited(controller.close());
+        }
       },
       onCancel: () async {
-        _watches.remove(id);
-        if (_failure == null && !_closing) {
+        final registered = _watches.remove(id);
+        if (registered != null && _failure == null && !_closing) {
           await this.request(_WorkerOperation.cancelWatch, id);
         }
       },
@@ -191,7 +229,7 @@ class _CoreWorkerClient {
     return controller.stream;
   }
 
-  /// Delivers prepared values and already decoded errors to their UI-side owners.
+  /// Restores unchanged binary frames and settles their UI-side consumers.
   void _receive(dynamic message) {
     if (message is SendPort) {
       _commands = message;
@@ -199,26 +237,56 @@ class _CoreWorkerClient {
       return;
     }
     if (message == null || message is List) {
-      _fail(
-        message == null
-            ? StateError('Core connection worker exited')
-            : RemoteError(message[0].toString(), message[1].toString()),
-      );
+      final error = message == null
+          ? StateError('Core connection worker exited')
+          : RemoteError(message[0].toString(), message[1].toString());
+      final stack = message == null
+          ? StackTrace.current
+          : StackTrace.fromString(message[1].toString());
+      _fail(error, stack);
+      if (!_closing) {
+        // Reporting bridge failures must not issue another request through Core.
+        debugPrint(
+          'E/CoreWorker: Core connection worker terminated\n$error\n$stack',
+        );
+      }
       _replies.close();
       return;
     }
     final (id, kind, value) = message as (int, int, Object?);
     if (kind == 0) {
-      _pending.remove(id)?.complete(value);
+      final pending = _pending.remove(id);
+      try {
+        pending?.complete(value is _WorkerFrame ? value.restore() : value);
+      } catch (error, stack) {
+        pending?.completeError(error, stack);
+      }
       return;
     }
     if (kind == 1) {
-      _watches[id]?.add(value as CoreEvent);
+      try {
+        final frame = decodeNativeCoreWatchFrame(
+          (value as _WorkerFrame).restore(),
+        );
+        if (frame.subscriptionId != 'worker-watch-$id') {
+          throw StateError('Core worker watch subscription mismatch');
+        }
+        _watches[id]?.add(frame.event);
+      } catch (error, stack) {
+        _watches[id]?.addError(error, stack);
+      }
       return;
     }
     if (kind == 2) {
-      _pending.remove(id)?.completeError(value!);
-      _watches[id]?.addError(value!);
+      final (failure, trace) = value as (Object, String);
+      final error = failure is _WorkerFrame
+          ? CoreLinkError.fromJson(
+              decodeCoreLink<Map<String, Object?>>(failure.restore()),
+            )
+          : failure;
+      final stack = StackTrace.fromString(trace);
+      _pending.remove(id)?.completeError(error, stack);
+      _watches[id]?.addError(error, stack);
       return;
     }
     final controller = _watches.remove(id);
@@ -226,15 +294,17 @@ class _CoreWorkerClient {
   }
 
   /// Terminates pending consumers when the connection worker fails.
-  void _fail(Object error) {
+  void _fail(Object error, StackTrace stack) {
+    if (_failure != null) return;
     _failure = error;
-    if (!_ready.isCompleted) _ready.completeError(error);
+    _failureStack = stack;
+    if (!_ready.isCompleted) _ready.completeError(error, stack);
     for (final pending in _pending.values) {
-      pending.completeError(error);
+      pending.completeError(error, stack);
     }
     _pending.clear();
     for (final watch in _watches.values) {
-      watch.addError(error);
+      watch.addError(error, stack);
       unawaited(watch.close());
     }
     _watches.clear();
@@ -246,7 +316,7 @@ class _CoreWorkerClient {
     try {
       await request(_WorkerOperation.close, null);
     } finally {
-      _fail(StateError('Core connection worker is closed'));
+      _fail(StateError('Core connection worker is closed'), StackTrace.current);
       _replies.close();
     }
   }
@@ -287,42 +357,63 @@ class _WorkerPushSink extends CorePushSink {
     } catch (error, stack) {
       failure ??= AsyncError(error, stack);
     }
-    if (failure != null)
+    if (failure != null) {
       Error.throwWithStackTrace(failure.error, failure.stackTrace);
+    }
   }
 }
 
-/// Fully resolves one event payload before it leaves its native allocation owner.
-CoreEvent _prepareCoreEvent(CoreEvent event) => CoreEvent.raw(
-  requestId: event.requestId,
-  target: event.target,
-  propertyName: event.propertyName,
-  kind: event.kind,
-  valueBytes: CoreLinkDecodedValue(materializeCoreLinkValue(event.value)),
-  decodeValue: decodeCoreLink<Object?>,
-);
+/// Transfers binary storage without traversing or re-encoding any result value.
+class _WorkerFrame {
+  /// Detaches all wire allocations in one contiguous transferable buffer.
+  _WorkerFrame(Uint8List bytes) {
+    final parts = coreLinkFrameParts(bytes);
+    lengths = [for (final part in parts) part.length];
+    data = TransferableTypedData.fromList(parts);
+  }
+  late final List<int> lengths;
+  late final TransferableTypedData data;
+
+  /// Restores the original indexed frame for the existing lazy schema readers.
+  Uint8List restore() {
+    final bytes = data.materialize().asUint8List().asUnmodifiableView();
+    var offset = 0;
+    return restoreCoreLinkFrame([
+      for (final length in lengths)
+        Uint8List.sublistView(bytes, offset, offset += length),
+    ]);
+  }
+}
 
 /// Keeps failure diagnostics sendable without retaining worker-native shared allocations.
 Object _prepareCoreError(Object error, StackTrace stack) => switch (error) {
-  CoreLinkError() => CoreLinkError(
-    code: error.code,
-    message: error.message,
-    details: materializeCoreLinkValue(error.details),
-    location: error.location,
-    backtrace: error.backtrace,
+  CoreLinkError() => _WorkerFrame(
+    encodeCoreLink({
+      'code': error.code,
+      'message': error.message,
+      'details': error.details,
+      'location': error.location == null
+          ? null
+          : {
+              'file': error.location!.file,
+              'line': error.location!.line,
+              'column': error.location!.column,
+            },
+      'backtrace': error.backtrace,
+    }),
   ),
   FormatException() => FormatException(error.message),
   StateError() => StateError(error.message),
   _ => RemoteError(error.toString(), stack.toString()),
 };
 
-/// Owns native requests, all watch ingress, byte decoding, and reverse-stream handles.
+/// Owns native requests, watch ingress, binary transfer, and reverse-stream handles.
 void _runCoreWorker((String, SendPort) bootstrap) {
   final (descriptor, replies) = bootstrap;
   final commands = ReceivePort('operit-core-worker-commands');
   final transport = FfiCoreTransport.fromDescriptor(descriptor);
   final proxy = FfiCoreProxy(transport: transport);
-  final watches = <int, StreamSubscription<CoreEvent>>{};
+  final watches = <int, StreamSubscription<_WorkerFrame>>{};
   final sinks = <int, CorePushSink>{};
   commands.listen((dynamic message) async {
     final (id, operation, payload) =
@@ -332,21 +423,32 @@ void _runCoreWorker((String, SendPort) bootstrap) {
       switch (operation) {
         case _WorkerOperation.call:
           final bytes = await proxy.callBytes(payload as CoreCallRequest);
-          result = CoreLinkDecodedValue({
-            'Ok': materializeCoreLinkValue(decodeNativeCoreResult(bytes)),
-          });
+          result = _WorkerFrame(bytes);
         case _WorkerOperation.snapshot:
-          result = _prepareCoreEvent(
-            await proxy.watchSnapshot(payload as CoreWatchRequest),
+          result = _WorkerFrame(
+            await transport.request(
+              CoreTransportOperation.watchSnapshot,
+              encodeNativeCoreWatchSnapshotRequest(payload as CoreWatchRequest),
+            ),
           );
         case _WorkerOperation.watch:
-          watches[id] = proxy
-              .watchStream(payload as CoreWatchRequest)
-              .map(_prepareCoreEvent)
+          final subscription = 'worker-watch-$id';
+          watches[id] = transport
+              .watch(
+                subscription,
+                encodeNativeCoreWatchStreamRequest(
+                  subscription,
+                  payload as CoreWatchRequest,
+                ),
+              )
+              .map(_WorkerFrame.new)
               .listen(
                 (event) => replies.send((id, 1, event)),
-                onError: (Object error, StackTrace stack) =>
-                    replies.send((id, 2, _prepareCoreError(error, stack))),
+                onError: (Object error, StackTrace stack) => replies.send((
+                  id,
+                  2,
+                  (_prepareCoreError(error, stack), stack.toString()),
+                )),
                 onDone: () {
                   watches.remove(id);
                   replies.send((id, 3, null));
@@ -377,7 +479,11 @@ void _runCoreWorker((String, SendPort) bootstrap) {
       replies.send((id, 0, result));
       if (operation == _WorkerOperation.close) Isolate.exit();
     } catch (error, stack) {
-      replies.send((id, 2, _prepareCoreError(error, stack)));
+      replies.send((
+        id,
+        2,
+        (_prepareCoreError(error, stack), stack.toString()),
+      ));
       if (operation == _WorkerOperation.close) Isolate.exit();
     }
   });

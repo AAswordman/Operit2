@@ -1,7 +1,14 @@
+import 'dart:typed_data';
+
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:operit2/core/bridge/OperitRuntimeBridge.dart';
+import 'package:operit2/core/link/CoreLinkCodec.dart';
+import 'package:operit2/core/link/CoreLinkProtocol.dart';
+import 'package:operit2/core/proxy/generated/CoreProxyClients.g.dart';
 import 'package:operit2/core/proxy/generated/CoreProxyModels.g.dart';
 import 'package:operit2/l10n/generated/app_localizations.dart';
+import 'package:operit2/ui/features/packages/components/ExtensionAvatar.dart';
 import 'package:operit2/ui/features/settings/model/ProviderTypePicker.dart';
 
 void main() {
@@ -37,6 +44,34 @@ void main() {
     expect(find.text('Other'), findsNothing);
   });
 
+  testWidgets(
+    'a plugin entry shows its package logo once the clients are given',
+    (tester) async {
+      final entries = <ProviderCatalogEntry>[
+        _entry('OPENAI', 'OpenAI', 'vendor'),
+        _entry(
+          'toolpkg:fixture:provider',
+          'Fixture Provider',
+          'plugin',
+          pluginPackageName: 'fixture',
+        ),
+      ];
+      await _showPicker(tester, entries);
+      expect(find.byType(ExtensionLogoImage), findsNothing);
+
+      final bridge = _LogoBridge();
+      await _showPicker(
+        tester,
+        entries,
+        clients: GeneratedCoreProxyClients(bridge),
+      );
+      await tester.pumpAndSettle();
+      expect(find.byType(ExtensionLogoImage), findsOneWidget);
+      expect(bridge.reads, 1);
+      expect(tester.takeException(), isNull);
+    },
+  );
+
   testWidgets('explains the empty plugin group until a search is entered', (
     tester,
   ) async {
@@ -54,8 +89,9 @@ void main() {
 
 Future<void> _showPicker(
   WidgetTester tester,
-  List<ProviderCatalogEntry> entries,
-) async {
+  List<ProviderCatalogEntry> entries, {
+  GeneratedCoreProxyClients? clients,
+}) async {
   tester.view.devicePixelRatio = 1;
   tester.view.physicalSize = const Size(1000, 800);
   addTearDown(tester.view.resetDevicePixelRatio);
@@ -71,6 +107,7 @@ Future<void> _showPicker(
           configuredProviderTypeIds: const <String>{},
           selectedProviderTypeId: null,
           onSelected: (_) {},
+          clients: clients,
         ),
       ),
     ),
@@ -97,3 +134,29 @@ ProviderCatalogEntry _entry(
   operations: const [],
   models: const [],
 );
+
+/// Answers the package logo reads; any other Core call fails the test.
+class _LogoBridge extends OperitRuntimeBridge {
+  int reads = 0;
+
+  @override
+  Future<Uint8List> callBytes(CoreCallRequest request) async {
+    expect(request.methodName, 'readToolPkgLogoBytes');
+    reads += 1;
+    return encodeCoreLink({
+      'Ok': {
+        'resourceKey': 'package_logo',
+        'mimeType': 'image/svg+xml',
+        'fileName': 'logo.svg',
+        'bytes': Uint8List.fromList(
+          '<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24">'
+                  '<circle cx="12" cy="12" r="12" fill="#6E56CF"/></svg>'
+              .codeUnits,
+        ),
+      },
+    });
+  }
+
+  @override
+  dynamic noSuchMethod(Invocation invocation) => throw UnimplementedError();
+}

@@ -90,7 +90,7 @@ async fn list_chats(
             "- {} | {} | messages: {} | tokens: {}/{} | locked: {} | pinned: {}",
             chat.id,
             chat.title,
-            chat.messages.len(),
+            chat.messageCount,
             chat.inputTokens,
             chat.outputTokens,
             chat.locked,

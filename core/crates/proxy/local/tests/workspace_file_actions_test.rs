@@ -153,6 +153,24 @@ async fn workspace_file_actions_worker() {
             source_storage.clone(), sync_root);
         let target_sync = operit_store::WorkspaceFileSyncStore::WorkspaceFileSyncStore::new(
             storage.clone(), sync_root);
+        // Workspace management must persist discovery before removing an entire directory.
+        let removed_file = "workspaces/unbound-sync/nested/report.txt";
+        storage.writeBytes(removed_file, b"delete with workspace").unwrap();
+        target_sync.scan().unwrap();
+        let removed_count: i32 = fromCoreValue(CoreLinkSharedClient::call(&proxy,
+            CoreCallRequest::new("delete-unbound", service, "deleteUnboundWorkspaces",
+                toCoreValue(json!({"workspaceNames": ["unbound-sync"]})).unwrap()))
+            .await.result.unwrap()).unwrap();
+        assert_eq!(removed_count, 1);
+        assert!(!storage.exists("workspaces/unbound-sync").unwrap());
+        let dirty: Vec<String> = serde_json::from_slice(&storage.readBytes(
+            &format!("{sync_root}/workspace_dirty.json")).unwrap()).unwrap();
+        assert!(dirty.iter().any(|scope| scope == "workspaces/unbound-sync"));
+        target_sync.scan().unwrap();
+        let tombstones = operit_store::SyncOperationStore::SyncOperationStore::new(storage.clone(), sync_root)
+            .operationsSince(&operit_store::SyncOperationStore::SyncClock::empty(),
+                &[operit_store::RuntimeFileSyncStore::RUNTIME_FILE_SYNC_DOMAIN.into()], 1000).unwrap();
+        assert!(tombstones.iter().any(|operation| operation.entityId == removed_file && operation.operation == "delete"));
         let attachment = format!("runtime/data/chat_attachments/{chat_id}/received.txt");
         source_storage.writeBytes(&attachment, b"synced attachment").unwrap();
         source_sync.scan().unwrap();
@@ -246,6 +264,15 @@ async fn workspace_file_actions_worker() {
             .await.result.unwrap()).unwrap();
         let mounted = roots.iter().find(|entry| entry.name == "mounted-project").unwrap();
         assert!(mounted.path.starts_with(&format!("{local_node}://virtual/local/folders/")));
+        let picker_entries: Vec<WorkspaceFileEntry> = fromCoreValue(CoreLinkSharedClient::call(&proxy,
+            CoreCallRequest::new("mount-picker", service, "listWorkspaceBindingDirectories",
+                toCoreValue(json!({"path": mounted.path})).unwrap()))
+            .await.result.unwrap()).unwrap();
+        assert_eq!(picker_entries[0].name, "src");
+        assert!(picker_entries[0].isDirectory);
+        let existing = picker_entries.iter().find(|entry| entry.name == "existing.txt").unwrap();
+        assert!(!existing.isDirectory);
+        assert_eq!(existing.path, format!("{}/existing.txt", mounted.path));
 
         let remote_project = root.join("remote-project");
         std::fs::create_dir_all(remote_project.join("src")).unwrap();

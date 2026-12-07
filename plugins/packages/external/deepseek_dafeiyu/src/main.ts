@@ -1,4 +1,4 @@
-import type { ComposeDslContext, ComposeNode } from "../../../../types/compose-dsl";
+import type { ComposeDslContext, ComposeNode } from "../../../../types/v200/compose-dsl";
 
 export const PACKAGE = "com.operit.deepseek_dafeiyu";
 export const PET_ROUTE = `toolpkg:${PACKAGE}:ui:pet`;

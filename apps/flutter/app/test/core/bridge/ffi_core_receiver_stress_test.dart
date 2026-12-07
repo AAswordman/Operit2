@@ -1,6 +1,8 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:ffi';
 import 'dart:io';
+import 'dart:isolate';
 
 import 'package:ffi/ffi.dart';
 import 'package:flutter/services.dart';
@@ -80,6 +82,100 @@ Future<void> _memoryPressure() async {
   }
 }
 
+/// Waits until all requested gates have been reached on the other side of FFI.
+Future<void> _waitForGates(int mask, int Function() entered) async {
+  final clock = Stopwatch()..start();
+  while (entered() & mask != mask) {
+    if (clock.elapsed >= const Duration(seconds: 5)) {
+      fail('Gates $mask did not enter. Observed ${entered()}.');
+    }
+    await Future<void>.delayed(const Duration(milliseconds: 5));
+  }
+}
+
+class _OutboxProbe {
+  /// Adds the test post callback while keeping the production transport intact.
+  _OutboxProbe(DynamicLibrary library, String descriptor) {
+    final abi = jsonDecode(descriptor) as Map<String, dynamic>;
+    final session = Pointer<Void>.fromAddress(
+      int.parse(abi['session'] as String),
+    );
+    abi['attach'] = library
+        .lookup<NativeFunction<Void Function()>>('ffi_receiver_attach_probe')
+        .address
+        .toString();
+    this.descriptor = jsonEncode(abi);
+    final readDepth = library
+        .lookupFunction<
+          UintPtr Function(Pointer<Void>),
+          int Function(Pointer<Void>)
+        >('ffi_receiver_outbox_depth');
+    depth = () => readDepth(session);
+    posts = library.lookupFunction<UintPtr Function(), int Function()>(
+      'ffi_receiver_accepted_posts',
+    );
+    arm = library.lookupFunction<Void Function(Uint32), void Function(int)>(
+      'ffi_receiver_arm_post_gate',
+    );
+  }
+
+  late final String descriptor;
+  late final int Function() depth;
+  late final int Function() posts;
+  late final void Function(int) arm;
+}
+
+/// Runs the real FFI receiver on a Dart isolate that can be blocked on demand.
+Future<void> _runBlockedReceiver(
+  (String, int, int, int, int, SendPort) bootstrap,
+) async {
+  final (descriptor, blockAddress, callGate, receiverGate, watchGate, reports) =
+      bootstrap;
+  final transport = FfiCoreTransport.fromDescriptor(descriptor);
+  final proxy = FfiCoreProxy(transport: transport);
+  final commands = ReceivePort();
+  try {
+    final reply = proxy.call(
+      CoreCallRequest(
+        requestId: 'receiver-pending-call',
+        target: 'receiver-fixture',
+        methodName: 'suspend',
+        args: callGate,
+      ),
+    );
+    final watch = watchGate == 0
+        ? null
+        : proxy
+              .watchStream(
+                CoreWatchRequest(
+                  requestId: 'paused-receiver-watch',
+                  target: 'receiver-fixture',
+                  propertyName: 'burst',
+                  args: {
+                    'gate': watchGate,
+                    'count': 8192,
+                    'seed': 0,
+                    'size': 8192,
+                  },
+                ),
+              )
+              .map((event) => (event.value as List)[0] as int)
+              .toList();
+    reports.send(commands.sendPort);
+    await commands.first;
+    Pointer<NativeFunction<Void Function(Uint32)>>.fromAddress(
+      blockAddress,
+    ).asFunction<void Function(int)>()(receiverGate);
+    final result = await reply;
+    reports.send(watch == null ? result : (result, await watch));
+  } catch (error, stack) {
+    reports.send('$error\n$stack');
+  } finally {
+    commands.close();
+    await transport.close();
+  }
+}
+
 /// Exercises real Rust replies, stream batches and native ownership without malformed input.
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
@@ -91,9 +187,17 @@ void main() {
   late FfiCoreProxy proxy;
   late int connections;
   late Map<String, dynamic> descriptor;
+  late int Function() entered;
+  late void Function(int) release;
 
   setUpAll(() async {
     library = await _loadFixture();
+    entered = library.lookupFunction<Uint32 Function(), int Function()>(
+      'ffi_receiver_entered',
+    );
+    release = library.lookupFunction<Void Function(Uint32), void Function(int)>(
+      'ffi_receiver_release',
+    );
   });
   setUp(() async {
     await ClientLogger.initialize();
@@ -173,6 +277,378 @@ void main() {
     target: 'receiver-fixture',
     propertyName: property,
     args: {'count': count, 'seed': seed, 'size': size},
+  );
+
+  for (final (method, count, firstBit) in [
+    ('suspend', 12, 0),
+    ('block', 1, 12),
+  ]) {
+    test('native mixed traffic progresses with $count $method calls held', () async {
+      const deadline = Duration(seconds: 5);
+      final held = <Future<Object?>>[];
+      var mask = 0;
+
+      /// Keeps another Watch pending while proving the cancel acknowledgement returns.
+      Future<void> cancelWatch() async {
+        final first = Completer<void>();
+        final subscription = proxy
+            .watchStream(watch('cancel', 'slow', 128, 0, 127))
+            .listen((_) {
+              if (!first.isCompleted) first.complete();
+            }, onError: first.completeError);
+        try {
+          await first.future.timeout(deadline);
+        } finally {
+          await subscription.cancel().timeout(deadline);
+        }
+      }
+
+      /// Checks one stream's sequence while bursts compete for the same outbox.
+      Future<void> consumeWatch(int index) async {
+        final size = index.isEven ? 0 : 64 * 1024;
+        var received = 0;
+        await for (final event in proxy.watchStream(
+          watch('mixed-watch-$index', 'burst', 256, index * 256, size),
+        )) {
+          _checkValue(event.value, index * 256 + received, size);
+          received++;
+        }
+        expect(received, 256);
+      }
+
+      /// Checks the ordered Push data and close acknowledgement during the same burst.
+      Future<void> pushItems() async {
+        final sink = await proxy.push(
+          const CorePushRequest(
+            requestId: 'mixed-push',
+            target: 'receiver-fixture',
+            methodName: 'ordered',
+          ),
+        );
+        try {
+          for (var index = 0; index < 64; index++) {
+            await sink.add(index);
+          }
+        } finally {
+          await sink.close();
+        }
+      }
+
+      try {
+        for (var index = 0; index < count; index++) {
+          final gate = 1 << (firstBit + index);
+          mask |= gate;
+          held.add(proxy.call(call('held-$index', gate, method)));
+        }
+        await _waitForGates(mask, entered);
+        final clock = Stopwatch()..start();
+        await Future.wait([
+          cancelWatch(),
+          pushItems(),
+          ...List.generate(12, consumeWatch),
+          ...List.generate(256, (index) async {
+            expect(await proxy.call(call('echo-$index', index)), index);
+          }),
+          ...List.generate(32, (index) async {
+            final snapshot = await proxy.watchSnapshot(
+              watch('snapshot-$index', 'snapshot', 0, index, 0),
+            );
+            expect((snapshot.value as Map)['seed'], index);
+          }),
+        ], eagerError: true).timeout(deadline);
+        print(
+          'mixed method=$method held=$count elapsedMs=${clock.elapsedMilliseconds}',
+        );
+      } finally {
+        release(mask);
+        final replies = await Future.wait(held).timeout(deadline);
+        expect(
+          replies,
+          List.generate(count, (index) => 1 << (firstBit + index)),
+        );
+      }
+      expect(connections, 1);
+    });
+  }
+
+  test(
+    'native receiver stall isolates connections and drains after release',
+    () async {
+      const deadline = Duration(seconds: 5);
+      const callGate = 1 << 13;
+      const receiverGate = 1 << 14;
+      const rustGate = 1 << 15;
+      final address = library
+          .lookup<NativeFunction<Void Function(Uint32)>>('ffi_receiver_block')
+          .address;
+      final descriptor = (await const MethodChannel(
+        'operit/runtime',
+      ).invokeMethod<String>('connectCoreFfi'))!;
+      final reports = ReceivePort();
+      final commands = Completer<SendPort>();
+      final reply = Completer<Object?>();
+      reports.listen((message) {
+        if (message is SendPort) {
+          commands.complete(message);
+        } else {
+          reply.complete(message);
+        }
+      });
+      final isolate = await Isolate.spawn(_runBlockedReceiver, (
+        descriptor,
+        address,
+        callGate,
+        receiverGate,
+        0,
+        reports.sendPort,
+      ));
+      Future<Object?>? blockedCall;
+      try {
+        final mailbox = await commands.future.timeout(deadline);
+        await _waitForGates(callGate, entered);
+        mailbox.send(null);
+        await _waitForGates(receiverGate, entered);
+        blockedCall = proxy.call(call('simultaneous-block', rustGate, 'block'));
+        await _waitForGates(rustGate, entered);
+        release(callGate);
+        final clock = Stopwatch()..start();
+        await Future.wait(
+          List.generate(256, (index) async {
+            expect(await proxy.call(call('independent-$index', index)), index);
+          }),
+        ).timeout(deadline);
+        final independentMs = clock.elapsedMilliseconds;
+        await expectLater(
+          reply.future.timeout(const Duration(milliseconds: 250)),
+          throwsA(isA<TimeoutException>()),
+        );
+        release(receiverGate);
+        expect(await reply.future.timeout(deadline), callGate);
+        print('receiver stall independentCalls=256 elapsedMs=$independentMs');
+      } finally {
+        release(callGate | receiverGate | rustGate);
+        if (blockedCall != null) {
+          expect(await blockedCall.timeout(deadline), rustGate);
+        }
+        if (!reply.isCompleted) isolate.kill();
+        reports.close();
+      }
+      expect(connections, 2);
+    },
+  );
+
+  test('outbox watch flood with live Dart and a parked native post', () async {
+    const deadline = Duration(seconds: 15);
+    final descriptor = (await const MethodChannel(
+      'operit/runtime',
+    ).invokeMethod<String>('connectCoreFfi'))!;
+    final probe = _OutboxProbe(library, descriptor);
+    final target = FfiCoreTransport.fromDescriptor(probe.descriptor);
+    final receiver = FfiCoreProxy(transport: target);
+
+    /// Validates every sequence while generating mixed small and large frames.
+    Future<void> flood(int streams, int frames) async {
+      await Future.wait(
+        List.generate(streams, (index) async {
+          final seed = index * frames;
+          var next = seed;
+          await for (final event in receiver.watchStream(
+            watch(
+              'flood-$index',
+              'burst',
+              frames,
+              seed,
+              index.isEven ? 0 : 8192,
+            ),
+          )) {
+            expect((event.value as List)[0], next++);
+          }
+          expect(next - seed, frames);
+        }),
+      ).timeout(deadline);
+    }
+
+    try {
+      for (final streams in [4, 16, 48]) {
+        var peak = 0;
+        var fullSamples = 0;
+        final timer = Timer.periodic(const Duration(milliseconds: 1), (_) {
+          final depth = probe.depth();
+          if (depth > peak) peak = depth;
+          if (depth == 64) fullSamples++;
+        });
+        final clock = Stopwatch()..start();
+        try {
+          await Future.wait([
+            flood(streams, 512),
+            Future.wait(
+              List.generate(256, (index) async {
+                expect(
+                  await receiver.call(call('flood-call-$index', index)),
+                  index,
+                );
+              }),
+            ),
+          ]).timeout(deadline);
+        } finally {
+          timer.cancel();
+        }
+        expect(probe.depth(), 0);
+        print(
+          'outbox live streams=$streams events=${streams * 512} calls=256 peak=$peak fullSamples=$fullSamples elapsedMs=${clock.elapsedMilliseconds}',
+        );
+      }
+
+      const postGate = 1 << 19;
+      const callGate = 1 << 20;
+      final posts = probe.posts();
+      probe.arm(postGate);
+      final watched = flood(32, 512);
+      try {
+        await _waitForGates(postGate, entered);
+        final clock = Stopwatch()..start();
+        while (probe.depth() < 64) {
+          if (clock.elapsed > deadline)
+            fail('Outbox depth was ${probe.depth()}');
+          await Future<void>.delayed(const Duration(milliseconds: 1));
+        }
+        final fillMs = clock.elapsedMilliseconds;
+        release(callGate);
+        final ping = receiver.call(
+          call('behind-full-outbox', callGate, 'suspend'),
+        );
+        await expectLater(
+          ping.timeout(const Duration(seconds: 1)),
+          throwsA(isA<TimeoutException>()),
+        );
+        expect(probe.depth(), 64);
+        expect(probe.posts(), posts);
+        final callEnteredWhileFull = entered() & callGate != 0;
+        release(postGate);
+        expect(await ping.timeout(deadline), callGate);
+        print(
+          'outbox parked nativePost peak=64 fillMs=$fillMs observedHoldMs=1000 callEnteredWhileFull=$callEnteredWhileFull',
+        );
+      } finally {
+        probe.arm(0);
+        release(postGate | callGate);
+        await watched;
+      }
+      expect(probe.depth(), 0);
+    } finally {
+      await target.close();
+    }
+  });
+
+  test('outbox while the Dart receive isolate is synchronously parked', () async {
+    const deadline = Duration(seconds: 15);
+    const callGate = 1 << 21;
+    const receiverGate = 1 << 22;
+    const watchGate = 1 << 23;
+    final address = library
+        .lookup<NativeFunction<Void Function(Uint32)>>('ffi_receiver_block')
+        .address;
+    final descriptor = (await const MethodChannel(
+      'operit/runtime',
+    ).invokeMethod<String>('connectCoreFfi'))!;
+    final probe = _OutboxProbe(library, descriptor);
+    final reports = ReceivePort();
+    final commands = Completer<SendPort>();
+    final reply = Completer<Object?>();
+    final subscription = reports.listen((message) {
+      if (message is SendPort) {
+        commands.complete(message);
+      } else {
+        reply.complete(message);
+      }
+    });
+    final isolate = await Isolate.spawn(_runBlockedReceiver, (
+      probe.descriptor,
+      address,
+      callGate,
+      receiverGate,
+      watchGate,
+      reports.sendPort,
+    ));
+    try {
+      await _waitForGates(callGate | watchGate, entered);
+      (await commands.future.timeout(deadline)).send(null);
+      await _waitForGates(receiverGate, entered);
+      final before = probe.posts();
+      release(callGate | watchGate);
+      var peak = 0;
+      final clock = Stopwatch()..start();
+      while (clock.elapsedMilliseconds < 1000 || probe.posts() <= before) {
+        if (clock.elapsed > deadline)
+          fail('No native posts accepted while Dart was held');
+        final depth = probe.depth();
+        if (depth > peak) peak = depth;
+        await Future<void>.delayed(const Duration(milliseconds: 1));
+      }
+      expect(reply.isCompleted, isFalse);
+      final depthAfterHold = probe.depth();
+      final accepted = probe.posts() - before;
+      release(receiverGate);
+      final (callReply, events) =
+          (await reply.future.timeout(deadline)) as (Object?, List<int>);
+      expect(callReply, callGate);
+      expect(events, List.generate(8192, (index) => index));
+      print(
+        'outbox Dart parked events=8192 peak=$peak depthAfterHold=$depthAfterHold vmAcceptedPosts=$accepted',
+      );
+    } finally {
+      release(callGate | receiverGate | watchGate);
+      if (!reply.isCompleted) isolate.kill();
+      await subscription.cancel();
+      reports.close();
+    }
+  });
+
+  test(
+    'native cooperative worker exhaustion stops delivery until a worker is released',
+    () async {
+      const deadline = Duration(seconds: 5);
+      const gates = 7 << 16;
+      const capacity = 1024;
+      const overflow = 128;
+      final blockWorkers = library
+          .lookupFunction<Bool Function(Uint32), bool Function(int)>(
+            'ffi_receiver_block_workers',
+          );
+      expect(await proxy.call(call('warm', 0)).timeout(deadline), 0);
+      try {
+        expect(blockWorkers(gates), isTrue);
+        await _waitForGates(gates, entered);
+        final rejected = Completer<void>();
+        var rejectionCount = 0;
+        final queued = List.generate(capacity + overflow, (index) async {
+          try {
+            return await proxy.call(call('exhausted-$index', index));
+          } on CoreLinkError catch (error) {
+            if (++rejectionCount == overflow) rejected.complete();
+            return error.code;
+          }
+        });
+        await rejected.future.timeout(deadline);
+        await expectLater(
+          queued.first.timeout(const Duration(milliseconds: 250)),
+          throwsA(isA<TimeoutException>()),
+        );
+        release(1 << 16);
+        final replies = await Future.wait(queued).timeout(deadline);
+        expect(
+          replies.take(capacity),
+          List.generate(capacity, (index) => index),
+        );
+        expect(replies.skip(capacity), everyElement('FFI_SCHEDULE'));
+        print(
+          'worker exhaustion recovered=$capacity rejectedBeforeRelease=$rejectionCount',
+        );
+      } finally {
+        release(gates);
+      }
+      expect(connections, 1);
+    },
   );
 
   test(

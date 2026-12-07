@@ -299,6 +299,7 @@ pub fn send(text: String) -> Result<(), String> {
         ));
     }
     let request = HttpRequestData {
+        tlsProfile: None,
         url: chat.config.endpoint.clone(),
         method: "POST".into(),
         headers,
@@ -376,11 +377,12 @@ mod tests {
     use super::*;
     use operit_host_api::*;
     struct UnusedHttp;
+    #[operit_host_api::async_trait]
     impl HttpHost for UnusedHttp {
         fn imageDelivery(&self) -> HttpImageDelivery {
             HttpImageDelivery::Bytes
         }
-        fn executeHttpRequest(&self, _: HttpRequestData) -> HostResult<HttpResponseData> {
+        async fn executeHttpRequest(&self, _: HttpRequestData) -> HostResult<HttpResponseData> {
             unreachable!()
         }
         fn downloadFiles(

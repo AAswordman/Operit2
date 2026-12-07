@@ -107,6 +107,7 @@ impl Backend for HttpBackend {
                 .openHttpResponseStream(
                     lease.id.clone(),
                     HttpRequestData {
+                        tlsProfile: None,
                         url: self.config.endpoint.clone(),
                         method: "POST".into(),
                         headers,

@@ -83,8 +83,11 @@ class _ApiKeyTextFieldState extends State<ApiKeyTextField> {
       decoration: InputDecoration(
         labelText: widget.labelText,
         helperText: widget.helperText,
+        helperMaxLines: 2,
+        errorMaxLines: 3,
       ),
       validator: widget.validator,
+      autovalidateMode: AutovalidateMode.onUserInteractionIfError,
     );
   }
 }

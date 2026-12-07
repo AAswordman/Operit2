@@ -175,6 +175,7 @@ pub(super) struct OperitTui {
     pub(super) list_popup_search: String,
     pub(super) list_popup_filtered_indices: Vec<usize>,
     pub(super) list_popup_selected_index: usize,
+    pub(super) list_popup_command: Option<(String, Option<String>, Vec<Vec<String>>)>,
     /// Tool approval level picker (mirrors the Flutter tool settings panel):
     /// open via `/approval` without arguments.
     pub(super) approval_settings_open: bool,
@@ -997,6 +998,7 @@ pub(super) fn peer_transport_label(transport: &PeerTransport) -> &'static str {
         PeerTransport::Serial => "serial",
         PeerTransport::Bluetooth => "bluetooth",
         PeerTransport::Relay => "relay",
+        PeerTransport::Ice => "ice",
     }
 }
 
@@ -1267,7 +1269,7 @@ impl OperitTui {
                     self.handle_unpair_confirm_key(key).await;
                     return Ok(());
                 }
-                self.handle_list_popup_key(key)
+                self.handle_list_popup_key(key).await
             }
             OverlayKind::DeviceManager => self.handle_device_manager_key(key).await,
             OverlayKind::PairWizard => self.handle_pair_wizard_key(key).await,
@@ -1424,6 +1426,7 @@ impl OperitTui {
             list_popup_search: String::new(),
             list_popup_filtered_indices: Vec::new(),
             list_popup_selected_index: 0,
+            list_popup_command: None,
             approval_settings_open: false,
             approval_settings_selected: 0,
             approval_settings_current: None,
@@ -3069,7 +3072,7 @@ impl OperitTui {
                 self.open_diff_viewer().await?;
             }
             "quit" | "exit" => {
-                self.should_quit = true;
+                self.handle_quit_command(&parts[1..]).await?;
             }
             "new" => {
                 let shell_args = Self::parse_new_chat_args(&parts[1..])
@@ -3121,12 +3124,6 @@ impl OperitTui {
             "queue" => {
                 self.handle_pending_queue_command(&parts[1..]).await?;
             }
-            "character" => {
-                self.handle_character_command(&parts[1..]).await?;
-            }
-            "group" => {
-                self.handle_group_command(&parts[1..]).await?;
-            }
             "skill" => {
                 self.handle_skill_command(&parts[1..]).await?;
             }
@@ -3145,14 +3142,11 @@ impl OperitTui {
             "log" => {
                 self.open_control_panel(ControlPanelTab::Logs).await;
             }
-            "tag" => {
-                self.handle_tag_command(&parts[1..]).await?;
-            }
             "update" => {
                 self.handle_update_command().await?;
             }
             _ => {
-                self.handle_plugin_core_command(command, &parts[1..]).await;
+                self.handle_plugin_core_command(command, &parts[1..], self.current_chat_id_cache.clone()).await;
             }
         }
         Ok(())
@@ -3182,15 +3176,34 @@ impl OperitTui {
     }
 
     /// Executes a ToolPkg slash command through the shared Core command dispatcher.
-    async fn handle_plugin_core_command(&mut self, command: &str, args: &[String]) {
-        let mut command_args = vec![
-            "plugin".to_string(),
-            "exec".to_string(),
-            command.to_string(),
-        ];
+    async fn handle_plugin_core_command(&mut self, command: &str, args: &[String], chat_id: Option<String>) {
+        let mut command_args = vec!["plugin".to_string(), "exec".to_string()];
+        if let Some(id) = &chat_id {
+            command_args.extend(["--chat-context".to_string(), id.clone()]);
+        }
+        command_args.push(command.to_string());
         command_args.extend_from_slice(args);
         match self.core.runCoreCommand(&command_args).await {
             Ok(output) => {
+                if output.stderr.trim().is_empty() {
+                    if let Some(picker) = output.picker {
+                        let marker = self.text().current_marker();
+                        let selected = picker.choices.iter().position(|choice| choice.selected);
+                        let (labels, actions) = picker.choices.into_iter().map(|choice| {
+                            let label = if choice.selected { format!("{} · {marker}", choice.label) } else { choice.label };
+                            (label, choice.args)
+                        }).unzip();
+                        self.open_list_popup(picker.title, labels);
+                        if let Some(selected) = selected {
+                            self.list_popup_selected_index = selected;
+                        }
+                        self.list_popup_command = Some((command.to_string(), chat_id, actions));
+                        return;
+                    }
+                    if self.list_popup_command.is_some() {
+                        self.close_list_popup();
+                    }
+                }
                 let lines = output
                     .stdout
                     .lines()
@@ -4226,6 +4239,30 @@ impl OperitTui {
                 Ok(())
             }
         }
+    }
+
+    /// Quits the TUI without touching the Core; the gateway keeps serving
+    /// other frontends after this process is gone. `/exit core` additionally
+    /// asks the gateway to shut down: the owner records its stop intent first,
+    /// so the auto-restart supervisor in every attached TUI pauses instead of
+    /// immediately pulling the Core back up. A failed stop request keeps the
+    /// TUI open so the user can retry or fall back to a plain quit.
+    async fn handle_quit_command(&mut self, args: &[String]) -> Result<(), String> {
+        let stop_core = match parse_quit_args(args) {
+            Ok(stop_core) => stop_core,
+            Err(()) => {
+                self.status_message = self.text().usage_quit().to_string();
+                return Ok(());
+            }
+        };
+        if stop_core {
+            if let Err(error) = crate::gateway::request_shutdown().await {
+                self.status_message = self.text().quit_core_stop_failed(error);
+                return Ok(());
+            }
+        }
+        self.should_quit = true;
+        Ok(())
     }
 
     async fn handle_approval_key(&mut self, key: KeyEvent) {
@@ -5596,6 +5633,7 @@ impl OperitTui {
     }
 
     fn open_list_popup(&mut self, title: String, items: Vec<String>) {
+        self.list_popup_command = None;
         self.list_popup_title = title;
         self.list_popup_items = items;
         self.list_popup_search.clear();
@@ -5609,6 +5647,7 @@ impl OperitTui {
     }
 
     fn close_list_popup(&mut self) {
+        self.list_popup_command = None;
         self.show_list_popup = false;
         self.list_popup_title.clear();
         self.list_popup_items.clear();
@@ -5621,7 +5660,7 @@ impl OperitTui {
     }
 
     fn update_list_popup_filter(&mut self) {
-        let search = self.list_popup_search.to_ascii_lowercase();
+        let search = self.list_popup_search.to_lowercase();
         if search.is_empty() {
             self.list_popup_filtered_indices = (0..self.list_popup_items.len()).collect();
         } else {
@@ -5629,7 +5668,7 @@ impl OperitTui {
                 .list_popup_items
                 .iter()
                 .enumerate()
-                .filter(|(_, item)| item.to_ascii_lowercase().contains(&search))
+                .filter(|(_, item)| item.to_lowercase().contains(&search))
                 .map(|(index, _)| index)
                 .collect();
         }
@@ -5704,7 +5743,8 @@ impl OperitTui {
         }
     }
 
-    fn handle_list_popup_key(&mut self, key: KeyEvent) -> Result<(), String> {
+    /// Handles list navigation and submits the selected plugin command action on Enter.
+    async fn handle_list_popup_key(&mut self, key: KeyEvent) -> Result<(), String> {
         match key.code {
             KeyCode::Up => {
                 if self.list_popup_selected_index > 0 {
@@ -5720,7 +5760,14 @@ impl OperitTui {
                 self.close_list_popup();
             }
             KeyCode::Enter => {
-                self.close_list_popup();
+                if let Some((command, chat_id, actions)) = &self.list_popup_command {
+                    if let Some(&index) = self.list_popup_filtered_indices.get(self.list_popup_selected_index) {
+                        let (command, chat_id, args) = (command.clone(), chat_id.clone(), actions[index].clone());
+                        self.handle_plugin_core_command(&command, &args, chat_id).await;
+                    }
+                } else {
+                    self.close_list_popup();
+                }
             }
             KeyCode::Char(c) => {
                 self.list_popup_search.push(c);
@@ -5859,6 +5906,39 @@ impl OperitTui {
     }
 
     async fn create_new_chat(&mut self, shell_args: ShellArgs) -> Result<(), String> {
+        // Explicit source/input requests always build the derived conversation;
+        // plain requests reuse an existing empty conversation first so repeated
+        // `/new` (and Ctrl+N) do not stack blank chats.
+        if shell_args.sourceChatId.is_none() && shell_args.input.is_none() {
+            let current_chat_id = self.current_chat_id().ok();
+            let chats = self
+                .core
+                .chat_runtime_holder_main()
+                .chatHistoriesFlowSnapshot()
+                .await
+                .map_err(|error| error.to_string())?;
+            if let Some(chat_id) =
+                crate::chat_runtime::reusable_empty_chat_id_from_histories(
+                    &chats,
+                    current_chat_id.as_deref(),
+                )
+            {
+                if Some(chat_id.as_str()) == current_chat_id.as_deref() {
+                    self.status_message = self.text().already_in_new_chat().to_string();
+                    return Ok(());
+                }
+                let title = self
+                    .chats
+                    .iter()
+                    .find(|chat| chat.id == chat_id)
+                    .map(|chat| chat.title.clone())
+                    .unwrap_or_else(|| chat_id.clone());
+                self.switch_to_chat(chat_id.clone()).await?;
+                self.status_message =
+                    self.text().reused_empty_chat(&title).to_string();
+                return Ok(());
+            }
+        }
         self.core
             .runCoreCommand(&shell_args.new_chat_command_args())
             .await
@@ -7799,28 +7879,6 @@ impl OperitTui {
         }
     }
 
-    async fn handle_character_command(&mut self, args: &[String]) -> Result<(), String> {
-        let default_args = vec!["list".to_string()];
-        let args = if args.is_empty() || args == ["choose"] {
-            &default_args
-        } else {
-            args
-        };
-        self.handle_plugin_core_command("character", args).await;
-        Ok(())
-    }
-
-    async fn handle_group_command(&mut self, args: &[String]) -> Result<(), String> {
-        let default_args = vec!["list".to_string()];
-        let args = if args.is_empty() || args == ["choose"] {
-            &default_args
-        } else {
-            args
-        };
-        self.handle_plugin_core_command("group", args).await;
-        Ok(())
-    }
-
     /// Runs one direct extension command and shows its output in a popup.
     /// Bare commands open the control panel; this path keeps scripted
     /// subcommands such as `import` and `show` usable from the TUI.
@@ -7928,17 +7986,6 @@ impl OperitTui {
             return self.toggle_extension_by_name("mcp", name).await;
         }
         self.run_extension_cli_command("mcp", args).await;
-        Ok(())
-    }
-
-    async fn handle_tag_command(&mut self, args: &[String]) -> Result<(), String> {
-        let default_args = vec!["list".to_string()];
-        let args = if args.is_empty() || args == ["choose"] {
-            &default_args
-        } else {
-            args
-        };
-        self.handle_plugin_core_command("tag", args).await;
         Ok(())
     }
 
@@ -8502,6 +8549,16 @@ fn read_log_tail(path: &str, max_lines: usize) -> Vec<String> {
     lines
 }
 
+/// Parses `/exit` arguments. No argument quits the TUI only — the gateway
+/// keeps running for whatever attaches next; `core` additionally stops it.
+fn parse_quit_args(args: &[String]) -> Result<bool, ()> {
+    match args {
+        [] => Ok(false),
+        [target] if target.eq_ignore_ascii_case("core") => Ok(true),
+        _ => Err(()),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -8574,6 +8631,26 @@ mod tests {
     fn osc52_payload_is_standard_base64() {
         assert_eq!(osc52_payload("abc"), "YWJj");
         assert_eq!(osc52_payload("已复制"), "5bey5aSN5Yi2");
+    }
+
+    /// `/exit` quits the TUI only; `/exit core` additionally stops the
+    /// gateway. Anything else is a usage error.
+    #[test]
+    fn quit_args_select_the_exit_mode() {
+        assert_eq!(parse_quit_args(&[]), Ok(false));
+        assert_eq!(
+            parse_quit_args(&["core".to_string()]),
+            Ok(true)
+        );
+        assert_eq!(
+            parse_quit_args(&["CORE".to_string()]),
+            Ok(true)
+        );
+        assert_eq!(parse_quit_args(&["session".to_string()]), Err(()));
+        assert_eq!(
+            parse_quit_args(&["core".to_string(), "extra".to_string()]),
+            Err(())
+        );
     }
 
     /// Pasted CRLF endings become plain newlines and stray CR characters

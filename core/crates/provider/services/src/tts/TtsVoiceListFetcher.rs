@@ -14,7 +14,7 @@ use operit_model::TtsConfig::{
 pub struct TtsVoiceListFetcher;
 
 impl TtsVoiceListFetcher {
-    pub fn fetch(providerConfig: &TtsConfig) -> Result<Vec<AvailableTtsVoice>, String> {
+    pub async fn fetch(providerConfig: &TtsConfig) -> Result<Vec<AvailableTtsVoice>, String> {
         let providerCatalog = TtsCatalog::provider(&providerConfig.providerType)?;
         let operation = match providerCatalog
             .operations
@@ -24,13 +24,13 @@ impl TtsVoiceListFetcher {
             Some(operation) => operation,
             None => return Ok(Vec::new()),
         };
-        let response = requestJson(providerConfig, &providerCatalog, operation)?;
+        let response = requestJson(providerConfig, &providerCatalog, operation).await?;
         parseVoiceItems(providerConfig, operation, &response)
     }
 }
 
 #[allow(non_snake_case)]
-fn requestJson(
+async fn requestJson(
     providerConfig: &TtsConfig,
     providerCatalog: &TtsProviderCatalogEntry,
     operation: &TtsProviderOperationSpec,
@@ -69,7 +69,7 @@ fn requestJson(
         headers,
         body,
         &format!("TTS provider operation {}", operation.operationType),
-    )
+    ).await
 }
 
 #[allow(non_snake_case)]
@@ -177,7 +177,7 @@ fn parseVoiceItem(
 }
 
 #[allow(non_snake_case)]
-fn executeJsonRequest(
+async fn executeJsonRequest(
     method: String,
     url: String,
     headers: Vec<(String, String)>,
@@ -186,6 +186,7 @@ fn executeJsonRequest(
 ) -> Result<Value, String> {
     let response = defaultHttpHost()
         .executeHttpRequest(HttpRequestData {
+            tlsProfile: None,
             url,
             method,
             headers,
@@ -198,7 +199,7 @@ fn executeJsonRequest(
             ignoreSsl: false,
             proxyHost: String::new(),
             proxyPort: 0,
-        })
+        }).await
         .map_err(|error| error.to_string())?;
     if response.statusCode < 200 || response.statusCode >= 300 {
         let body = String::from_utf8_lossy(&response.body);

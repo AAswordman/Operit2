@@ -780,6 +780,7 @@ fn failed_configuration_preserves_the_error_and_allows_retry() {
     assert!(error.starts_with("Filesystem links require an explicit archival policy:"), "{error}");
     assert!(session.service.is_none());
     assert_eq!(session.execute(request.clone()).unwrap_err(), error);
+    fs::create_dir_all(fixture.0.join("data-rescue")).unwrap();
     fs::rename(&linked, fixture.0.join("data-rescue/linked-directory")).unwrap();
     let description = session.execute(request).unwrap();
     assert_eq!(description["roots"]["runtime"], json!(fixture.0.join("runtime")));
@@ -826,7 +827,7 @@ fn automatic_configuration_rejects_unconfirmed_location_records() {
 }
 
 /// Captures shared-engine counters while exercising the production native storage Host.
-struct RecordingHost { inner: NativeRescueHost, events: Mutex<Vec<RescueProgress>> }
+struct RecordingHost { inner: NativeRescueHost, events: Mutex<Vec<RescueProgress>>, deny_export: bool }
 impl RescueHost for RecordingHost {
     /// Retains a measured event for assertions without changing storage work.
     fn report_progress(&self, progress: RescueProgress) { self.events.lock().unwrap().push(progress); }
@@ -834,6 +835,15 @@ impl RescueHost for RecordingHost {
     fn layout(&self) -> &str { self.inner.layout() }
     /// Reads the production native metadata.
     fn describe(&self) -> Result<Value, String> { self.inner.describe() }
+    /// Delegates export source classification to the native storage boundary.
+    fn read_export_file(&self, path: &str, offset: u64, length: usize) -> Result<Vec<u8>, operit_data_rescue::archive::ArchiveReadError> {
+        if self.deny_export && path == "runtime/denied.bin" && offset >= operit_data_rescue::CHUNK_BYTES as u64 {
+            return Err(operit_data_rescue::archive::ArchiveReadError::Skip("permission denied".into()));
+        }
+        self.inner.read_export_file(path, offset, length)
+    }
+    /// Keeps native node declarations aligned with successfully copied payloads.
+    fn export_metadata(&self, files: &[RescueFile]) -> Result<Value, String> { self.inner.export_metadata(files) }
     /// Enumerates the fixture through the production Host.
     fn list_files(&self) -> Result<Vec<RescueFile>, String> { self.inner.list_files() }
     /// Reads real bounded source ranges.
@@ -863,6 +873,7 @@ fn rescue_progress_tracks_real_payloads_through_export_and_restore() {
     let host = Arc::new(RecordingHost {
         inner: NativeRescueHost::new(&fixture.0.join("runtime"), fixture.roots(), None).unwrap(),
         events: Mutex::new(Vec::new()),
+        deny_export: false,
     });
     let service = DataRescue { host: host.clone(), archives: Arc::new(NativeArchiveStagingHost::new(fixture.0.join("data-rescue/staging"))) };
     let archive = service.export().unwrap();
@@ -876,9 +887,9 @@ fn rescue_progress_tracks_real_payloads_through_export_and_restore() {
         assert_eq!(counters[0].completed, 0);
         assert_eq!(counters.last().unwrap().completed, payload_bytes(&manifest.files).unwrap());
         for counter in &counters {
-            assert_eq!(counter.total, Some(payload_bytes(&manifest.files).unwrap()));
+            assert_eq!(counter.total, if phase == "export" { None } else { Some(payload_bytes(&manifest.files).unwrap()) });
             assert_eq!(counter.unit, "bytes");
-            assert!(counter.completed <= counter.total.unwrap());
+            if let Some(total) = counter.total { assert!(counter.completed <= total); }
         }
         // A new archive verification pass begins at zero before restore; each pass is measured separately.
         for pair in counters.windows(2).filter(|pair| pair[1].completed != 0) {
@@ -889,6 +900,27 @@ fn rescue_progress_tracks_real_payloads_through_export_and_restore() {
     let publication = host.inner.progress.lock().unwrap().clone().unwrap();
     assert_eq!(publication.phase, "publish");
     assert_eq!(Some(publication.completed), publication.total);
+}
+
+/// A file losing access mid-copy cannot abort rescue or leave unmatched native node declarations.
+#[test]
+fn rescue_skips_inaccessible_payload_and_restores_readable_siblings() {
+    let fixture = Fixture::new();
+    fixture.write("runtime/denied.bin", &vec![42; operit_data_rescue::CHUNK_BYTES * 2]);
+    fixture.write("runtime/readable.bin", b"preserved");
+    let host = Arc::new(RecordingHost {
+        inner: NativeRescueHost::new(&fixture.0.join("runtime"), fixture.roots(), None).unwrap(),
+        events: Mutex::new(Vec::new()), deny_export: true,
+    });
+    let service = DataRescue { host: host.clone(), archives: Arc::new(NativeArchiveStagingHost::new(fixture.0.join("data-rescue/staging"))) };
+    let archive = service.export().unwrap();
+    let id = archive["archiveId"].as_str().unwrap();
+    let manifest = service.inspect(id).unwrap();
+    assert!(manifest.files.iter().any(|file| file.path == "runtime/readable.bin"));
+    assert!(!manifest.files.iter().any(|file| file.path == "runtime/denied.bin"));
+    assert!(manifest.metadata["skippedFiles"].as_array().unwrap().iter().any(|entry| entry["path"] == "runtime/denied.bin"));
+    service.restore(id).unwrap();
+    assert_eq!(fs::read(fixture.0.join("runtime/readable.bin")).unwrap(), b"preserved");
 }
 
 /// Copies an exported archive through the Host and reports the actual destination byte count.

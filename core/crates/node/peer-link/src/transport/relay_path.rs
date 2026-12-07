@@ -1,26 +1,9 @@
 //! A single agreed carrier is selected before any Link authentication or business bytes.
 use super::{wire, ByteConnection, Socket};
-use async_trait::async_trait;
+use super::super::IceBytes;
 use operit_host_api::{HostManager::HostManager, IceSession};
 use std::{future::Future, sync::Arc};
 use wire::{PathMessage, Response};
-
-struct Direct(Arc<dyn IceSession>);
-#[async_trait]
-impl ByteConnection for Direct {
-    /// Sends ordered reliable bytes through the Host-owned ICE connection.
-    async fn write(&self, bytes: &[u8]) -> Result<(), String> {
-        self.0.write(bytes).await.map_err(|e| e.to_string())
-    }
-    /// Preserves the same cancellation-safe byte-stream contract as the relay carrier.
-    async fn read(&self) -> Result<Option<Vec<u8>>, String> {
-        self.0.read().await.map_err(|e| e.to_string())
-    }
-    /// Releases all ICE candidates and wakes blocked I/O.
-    async fn close(&self) {
-        self.0.close().await;
-    }
-}
 
 /// Applies all negotiation deadlines through the installed platform scheduler.
 async fn bounded<T>(
@@ -154,7 +137,7 @@ pub(super) async fn choose(
         }).await?;
         socket.close().await;
         operit_host_api::tryLogHostConsole(4, "PeerPath", "Selected direct ICE data channel");
-        Ok(Arc::new(Direct(session)))
+        Ok(Arc::new(IceBytes(session)))
     } else {
         operit_host_api::tryLogHostConsole(4, "PeerPath", "Selected relay data channel");
         Ok(socket)

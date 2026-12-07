@@ -2806,7 +2806,11 @@ void main() {
       find.byKey(const ValueKey<String>('assistant-markdown-surface')),
       findsOneWidget,
     );
-    expect(find.byType(ToolCallRow), findsOneWidget);
+    final completedRenderer = tester.widget<StreamMarkdownRenderer>(
+      find.byType(StreamMarkdownRenderer),
+    );
+    expect(completedRenderer.contentStream, isNull);
+    expect(completedRenderer.content, contains('<tool name="read_file"'));
   });
 
   testWidgets(

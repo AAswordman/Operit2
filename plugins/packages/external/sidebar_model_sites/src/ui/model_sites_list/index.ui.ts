@@ -1,4 +1,4 @@
-import type { ComposeDslContext, ComposeNode } from "../../../../../../types/compose-dsl";
+import type { ComposeDslContext, ComposeNode } from "../../../../../../types/v200/compose-dsl";
 import {
   MODEL_SITES_ENV_KEY,
   MODEL_SITES_VIEWER_ROUTE,

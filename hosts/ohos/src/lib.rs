@@ -32,7 +32,7 @@ pub use operit_host_native_common::NativeHostRuntimeEventSchedulerHost as OhosHo
 pub use operit_host_native_common::NativeHostRuntimeTaskSchedulerHost as OhosHostRuntimeTaskSchedulerHost;
 pub use storage::OhosRuntimeStorageHost;
 pub use system_operation::{
-    OhosLanguageReader, OhosScreenshotCapturer, OhosSystemController, OhosSystemOperationHost,
+    OhosLanguageReader, OhosNotificationSender, OhosScreenshotCapturer, OhosSystemController, OhosSystemOperationHost,
     OhosTextRecognizer,
 };
 pub use terminal::OhosTerminalHost;
@@ -54,6 +54,7 @@ pub fn createRuntimeHostManager(
     screenshotCapturer: OhosScreenshotCapturer,
     textRecognizer: OhosTextRecognizer,
     systemController: OhosSystemController,
+    notificationSender: OhosNotificationSender,
     managedRuntimeHost: Arc<dyn operit_host_api::ManagedRuntimeHost>,
 ) -> HostManager {
     let archiveStagingHost = Arc::new(operit_host_native_common::NativeArchiveStagingHost::new(
@@ -71,6 +72,7 @@ pub fn createRuntimeHostManager(
         screenshotCapturer,
         textRecognizer,
         systemController,
+        notificationSender,
     ));
     let mut context = HostManager::withFileSystemWebVisitAndSystemOperationHosts(
         Arc::new(OhosFileSystemHost::fromPlatformActions(

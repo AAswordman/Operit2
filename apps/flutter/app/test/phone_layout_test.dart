@@ -1,3 +1,5 @@
+import 'dart:ui' as ui;
+
 import 'support/native_sidebar_bridge.dart';
 
 import 'package:flutter/gestures.dart';
@@ -19,6 +21,7 @@ import 'package:operit2/ui/main/layout/SidebarDockController.dart';
 import 'package:operit2/ui/main/MainLayoutController.dart';
 import 'package:operit2/ui/main/navigation/AppNavigationModels.dart';
 import 'package:operit2/ui/theme/OperitTheme.dart';
+import 'package:operit_ui/operit_ui.dart' show ThemeDesktopSidebarSurface;
 
 /// Verifies drawer transitions preserve the mounted conversation list and input.
 void main() {
@@ -117,6 +120,52 @@ void main() {
     await tester.pumpWidget(const SizedBox.shrink());
   });
 
+  testWidgets('default drawer covers the page during the opening swipe', (
+    tester,
+  ) async {
+    final drawerOpen = ValueNotifier(false);
+    addTearDown(drawerOpen.dispose);
+    const pageKey = ValueKey('drawer-overlap-page');
+    await _pumpSwipeTestLayout(
+      tester,
+      drawerOpen: drawerOpen,
+      enableNavigationAnimation: true,
+      content: const ColoredBox(key: pageKey, color: Colors.red),
+    );
+
+    await tester.dragFrom(const Offset(12, 400), const Offset(90, 0));
+    expect(drawerOpen.value, isTrue);
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 55));
+    final drawer = find.byType(ThemeDesktopSidebarSurface);
+    final drawerRight = tester.getTopRight(drawer).dx;
+    final pageLeft = tester.getTopLeft(find.byKey(pageKey)).dx;
+    expect(drawerRight, inExclusiveRange(pageLeft + 2, 300));
+    final x = ((drawerRight + pageLeft) / 2).floorToDouble();
+    final expected = Theme.of(tester.element(drawer)).colorScheme.surface;
+    final layer = tester.binding.renderViews.single.debugLayer! as OffsetLayer;
+    await tester.runAsync(() async {
+      final image = await layer.toImage(Rect.fromLTWH(x, 400, 1, 1));
+      try {
+        final pixel = (await image.toByteData(
+          format: ui.ImageByteFormat.rawRgba,
+        ))!;
+        expect(
+          Color.fromARGB(
+            pixel.getUint8(3),
+            pixel.getUint8(0),
+            pixel.getUint8(1),
+            pixel.getUint8(2),
+          ),
+          Color(expected.toARGB32()),
+        );
+      } finally {
+        image.dispose();
+      }
+    });
+    await tester.pumpAndSettle();
+  });
+
   for (final enableNavigationAnimation in <bool>[true, false]) {
     testWidgets(
       'hidden drawer skips keyboard builds and detaches layouts while retaining state (effects: $enableNavigationAnimation)',
@@ -175,6 +224,7 @@ void main() {
                 title: 'Latest $cycle',
                 updatedAt: '0',
                 displayOrder: 0,
+                messageCount: 0,
                 parentChatId: null,
                 group: null,
                 workspaceId: null,
@@ -788,6 +838,7 @@ void main() {
                 title: 'Running chat',
                 updatedAt: '2026-10-28T00:00:00Z',
                 displayOrder: 0,
+                messageCount: 0,
                 parentChatId: null,
                 group: null,
                 workspaceId: null,
@@ -841,6 +892,7 @@ void main() {
                   title: 'retained query $index',
                   updatedAt: '0',
                   displayOrder: index,
+                  messageCount: 0,
                   parentChatId: null,
                   group: null,
                   workspaceId: null,

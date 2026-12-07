@@ -1,0 +1,16 @@
+[Unit]
+Description=Operit node manager
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+WorkingDirectory=%h/.local/share/operit-manager
+EnvironmentFile=%h/.config/operit-manager/manager.env
+ExecStart=/usr/bin/flock --no-fork --nonblock %t/operit-manager.lock /usr/bin/node src/node/main.ts
+UMask=0077
+Restart=on-failure
+RestartSec=5s
+
+[Install]
+WantedBy=default.target

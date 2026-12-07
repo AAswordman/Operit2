@@ -80,13 +80,14 @@ impl HttpStreamHost for ControlledHttpHost {
     }
 }
 
+#[operit_host_api::async_trait]
 impl HttpHost for ControlledHttpHost {
     /// Selects byte delivery for the fixture.
     fn imageDelivery(&self) -> HttpImageDelivery {
         HttpImageDelivery::Bytes
     }
     /// Fails any accidental synchronous request in the update pipeline.
-    fn executeHttpRequest(&self, _: HttpRequestData) -> HostResult<HttpResponseData> {
+    async fn executeHttpRequest(&self, _: HttpRequestData) -> HostResult<HttpResponseData> {
         panic!("synchronous HTTP must not be used")
     }
     /// Fails any accidental synchronous file download in the update pipeline.

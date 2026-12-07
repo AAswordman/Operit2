@@ -1034,6 +1034,17 @@ class _ProviderEditorDialogState extends State<_ProviderEditorDialog> {
 
   bool get _addingAccount => _accountTarget != null;
 
+  /// Chooses an unused profile name for the selected provider.
+  String _availableProviderName(String baseName) {
+    var name = baseName;
+    var suffix = 2;
+    while (widget.occupiedProviderNames.contains(name)) {
+      name = '$baseName $suffix';
+      suffix += 1;
+    }
+    return name;
+  }
+
   /// Applies the selected definition while retaining the draft for the current type.
   Future<void> _onProviderTypeChanged(
     core_proxy.ProviderCatalogEntry entry,
@@ -1058,24 +1069,18 @@ class _ProviderEditorDialogState extends State<_ProviderEditorDialog> {
     setState(() {
       if (typeChanged) {
         _resetCredentialDraft();
-        _endpointController.text =
-            accountTarget?.endpoint ?? entry.defaultEndpoint;
+        _endpointController.text = entry.defaultEndpoint;
         _authMethodId = entry.authMethods.firstOrNull?.id;
       }
       _selectedProviderTypeId = entry.providerTypeId;
       _selectingProvider = false;
       if (accountTarget != null) {
-        _nameController.text = accountTarget.name;
+        _endpointController.text = accountTarget.endpoint;
         _authMethodId = accountTarget.authMethodId;
       } else if (widget.provider == null && !_providerNameEdited) {
-        final baseName = providerCatalogDisplayName(context, entry);
-        var name = baseName;
-        var suffix = 2;
-        while (widget.occupiedProviderNames.contains(name)) {
-          name = '$baseName $suffix';
-          suffix += 1;
-        }
-        _nameController.text = name;
+        _nameController.text = _availableProviderName(
+          providerCatalogDisplayName(context, entry),
+        );
       }
     });
     if (typeChanged) {
@@ -1385,18 +1390,20 @@ class _ProviderEditorDialogState extends State<_ProviderEditorDialog> {
       return;
     }
     final accountTarget = _accountTarget;
-    if (accountTarget != null) {
+    if (accountTarget != null && _draftEndpoint == accountTarget.endpoint) {
       Navigator.of(context).pop(
         _ProviderEditAddAccountResult(
           providerId: accountTarget.id,
-          apiKey: _apiKeyController.text,
+          apiKey: _apiKeyController.text.trim(),
         ),
       );
       return;
     }
     Navigator.of(context).pop(
       _ProviderEditSaveResult(
-        name: _nameController.text.trim(),
+        name: accountTarget == null
+            ? _nameController.text.trim()
+            : _availableProviderName(accountTarget.name),
         providerTypeId: catalog.providerTypeId,
         authMethodId: _authMethodId,
         signInAfterSave: authorize ? _interactiveAuthKind : null,
@@ -1405,6 +1412,8 @@ class _ProviderEditorDialogState extends State<_ProviderEditorDialog> {
             : _draftEndpoint,
         apiKey: !_usesApiKey
             ? ''
+            : _addingAccount
+            ? _apiKeyController.text.trim()
             : _isLocalProvider
             ? _apiKeyController.text
             : _primaryKey,
@@ -1460,6 +1469,7 @@ class _ProviderEditorDialogState extends State<_ProviderEditorDialog> {
             },
             selectedProviderTypeId: _selectedProviderTypeId,
             onSelected: _onProviderTypeChanged,
+            clients: widget.clients,
           ),
         ),
         actions: <Widget>[
@@ -1545,15 +1555,29 @@ class _ProviderEditorDialogState extends State<_ProviderEditorDialog> {
                         ),
                         child: Row(
                           children: <Widget>[
-                            ProviderBrandLogo(
-                              asset: selectedCatalog.logoAsset,
-                              colored: selectedCatalog.logoColored,
-                              name: providerCatalogDisplayName(
-                                context,
-                                selectedCatalog,
+                            if (selectedCatalog.pluginPackageName
+                                case final packageName?)
+                              ProviderLogo(
+                                providerTypeId: selectedCatalog.providerTypeId,
+                                fallbackName: providerCatalogDisplayName(
+                                  context,
+                                  selectedCatalog,
+                                ),
+                                size: 22,
+                                showBackdrop: false,
+                                clients: widget.clients,
+                                pluginPackageName: packageName,
+                              )
+                            else
+                              ProviderBrandLogo(
+                                asset: selectedCatalog.logoAsset,
+                                colored: selectedCatalog.logoColored,
+                                name: providerCatalogDisplayName(
+                                  context,
+                                  selectedCatalog,
+                                ),
+                                size: 22,
                               ),
-                              size: 22,
-                            ),
                             const SizedBox(width: 12),
                             Expanded(
                               child: Text(
@@ -1576,14 +1600,13 @@ class _ProviderEditorDialogState extends State<_ProviderEditorDialog> {
                   controller: _endpointController,
                   label: l10n.settingsModelApiEndpoint,
                   requiredField: !_isLocalProvider,
-                  readOnly:
-                      _isCodexProvider || _pluginAuthBusy || _addingAccount,
+                  readOnly: _isCodexProvider || _pluginAuthBusy,
                   keyboardType: TextInputType.url,
                   onChanged: (_) => unawaited(_refreshPluginAuthStatus()),
                   inputFormatters: <TextInputFormatter>[
                     FilteringTextInputFormatter.deny(RegExp(r'\s')),
                   ],
-                  suffixIcon: _isCodexProvider || _addingAccount
+                  suffixIcon: _isCodexProvider
                       ? const Icon(Icons.lock_outline, size: 20)
                       : (endpointOptions.isEmpty
                             ? null
@@ -1663,6 +1686,10 @@ class _ProviderEditorDialogState extends State<_ProviderEditorDialog> {
                     child: ApiKeyTextField(
                       key: ValueKey<String?>(_selectedProviderTypeId),
                       controller: _apiKeyController,
+                      validator: (_) =>
+                          _addingAccount && _apiKeyController.text.trim().isEmpty
+                          ? l10n.required
+                          : null,
                       labelText: _addingAccount
                           ? l10n.settingsModelProviderAddAccountKey
                           : selectedCatalog.pluginPackageName == null
@@ -1672,6 +1699,7 @@ class _ProviderEditorDialogState extends State<_ProviderEditorDialog> {
                   )
                 else if (_usesApiKey)
                   ApiKeyPoolEditor(
+                    key: ValueKey((_selectedProviderTypeId, _authMethodId)),
                     onResetHealth: widget.provider == null
                         ? null
                         : () => widget.clients.preferencesModelConfigManager
@@ -2656,7 +2684,7 @@ class _AvailableModelItemCard extends StatelessWidget {
                     mainAxisSize: MainAxisSize.min,
                     children: <Widget>[
                       Text(
-                        model.modelId,
+                        modelDisplayName(model.modelId, listedName: model.listed?.name),
                         style: textTheme.bodyMedium?.copyWith(
                           fontWeight: FontWeight.w600,
                           color: selected
@@ -3047,7 +3075,7 @@ class _ProviderCard extends StatelessWidget {
                           child: Text(
                             displayedModel == null
                                 ? l10n.settingsModelNoModels
-                                : formatModelDisplayName(displayedModel.id),
+                                : modelDisplayName(displayedModel.id, listedName: displayedModel.listed?.name),
                             maxLines: 1,
                             overflow: TextOverflow.ellipsis,
                             style: Theme.of(context).textTheme.bodySmall!
@@ -4953,7 +4981,7 @@ class _ProviderModelTile extends StatelessWidget {
                           child: Tooltip(
                             message: model.id,
                             child: Text(
-                              formatModelDisplayName(model.id),
+                              modelDisplayName(model.id, listedName: model.listed?.name),
                               maxLines: 1,
                               overflow: TextOverflow.ellipsis,
                               style: theme.textTheme.bodyMedium?.copyWith(
@@ -7854,7 +7882,7 @@ class _FunctionMappingRow extends StatelessWidget {
         : _functionMappingWarning(l10n, functionType, summary!);
     final bindingText = l10n.settingsModelFunctionMappingsCurrent(
       summary?.providerName ?? displayBinding.providerId,
-      formatModelDisplayName(displayBinding.modelId),
+      modelDisplayName(displayBinding.modelId, listedName: summary?.listedName),
     );
     final description = _functionTypeDescription(l10n, functionType);
 
@@ -8100,7 +8128,7 @@ class _FunctionModelSelectorDialogState
     final groups = <String, _ProviderModelGroupEntry>{};
     for (final summary in widget.summaries) {
       if (query.isNotEmpty &&
-          !'${summary.modelId} ${formatModelDisplayName(summary.modelId)} ${summary.providerName} ${summary.providerTypeId}'
+          !'${summary.modelId} ${formatModelDisplayName(summary.modelId)} ${summary.listedName ?? ''} ${summary.providerName} ${summary.providerTypeId}'
               .toLowerCase()
               .contains(query)) {
         continue;
@@ -8371,7 +8399,7 @@ class _FunctionModelOptionTile extends StatelessWidget {
                       Tooltip(
                         message: summary.modelId,
                         child: Text(
-                          formatModelDisplayName(summary.modelId),
+                          modelDisplayName(summary.modelId, listedName: summary.listedName),
                           maxLines: 1,
                           overflow: TextOverflow.ellipsis,
                         ),

@@ -156,7 +156,7 @@ mod tests {
             Ok(operit_command_core::CoreCommandOutput::new())
         };
         let consume = async move {
-            let first = stream.recv().await.unwrap();
+            let first: CoreEvent = stream.recv().await.unwrap();
             assert_eq!(first.kind, CoreEventKind::Changed);
             assert!(matches!(
                 operit_link::fromCoreValue::<CoreCommandEvent>(first.value).unwrap(),
@@ -172,7 +172,7 @@ mod tests {
                     progress: CoreCommandProgress::ChatSnapshot { .. }
                 }
             ));
-            let terminal = stream.recv().await.unwrap();
+            let terminal: CoreEvent = stream.recv().await.unwrap();
             assert_eq!(terminal.kind, CoreEventKind::Completed);
             assert!(matches!(
                 operit_link::fromCoreValue::<CoreCommandEvent>(terminal.value).unwrap(),
@@ -226,7 +226,7 @@ mod tests {
         let (sender, mut stream) = CoreEventStream::boundedChannel(1);
         let (_progress, receiver) = command_progress_channel();
         let consume = async move {
-            let terminal = stream.recv().await.unwrap();
+            let terminal: CoreEvent = stream.recv().await.unwrap();
             assert_eq!(terminal.kind, CoreEventKind::Completed);
             assert_eq!(
                 operit_link::fromCoreValue::<CoreCommandEvent>(terminal.value).unwrap(),
@@ -254,7 +254,7 @@ mod tests {
             Ok(operit_command_core::CoreCommandOutput::new())
         };
         let consume = async {
-            let event = stream.recv().await.unwrap();
+            let event: CoreEvent = stream.recv().await.unwrap();
             assert!(matches!(
                 operit_link::fromCoreValue::<CoreCommandEvent>(event.value).unwrap(),
                 CoreCommandEvent::Completed { .. }

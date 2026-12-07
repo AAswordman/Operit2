@@ -130,6 +130,10 @@ final class AppleRuntimeChannel: NSObject {
         }
         return encoded
       }
+    case "stopGateway":
+      runRuntime(result: result) { handle in
+        self.takeString(operit_flutter_bridge_gateway_stop(handle))
+      }
     case "localRuntimeStorageDefaults":
       localRuntimeStorageDefaults(result: result)
     case "dataRescue":

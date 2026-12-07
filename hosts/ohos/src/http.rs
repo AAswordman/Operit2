@@ -1,6 +1,6 @@
 use operit_host_api::{
     HostResult, HttpDownloadControl, HttpDownloadProgressCallback, HttpDownloadRequest,
-    HttpDownloadResult, HttpHost, HttpRequestData, HttpResponseData, HttpStreamChunkCallback,
+    HttpDownloadResult, HttpHost, HttpRequestData, HttpStreamChunkCallback,
     HttpStreamClosedCallback, HttpStreamHost, HttpStreamOpenedCallback, HttpStreamResponseCallback,
     WebSocketClosedCallback, WebSocketHost, WebSocketMessageCallback, WebSocketOpenedCallback,
     WebSocketRequestData,
@@ -61,11 +61,6 @@ impl HttpHost for OhosHttpHost {
     /// Declares the image delivery supported by this HTTP host.
     fn imageDelivery(&self) -> operit_host_api::HttpImageDelivery {
         self.inner.imageDelivery()
-    }
-
-    /// Executes an HTTP request through the OpenHarmony native networking stack.
-    fn executeHttpRequest(&self, request: HttpRequestData) -> HostResult<HttpResponseData> {
-        self.inner.executeHttpRequest(request)
     }
 
     /// Streams one HTTP response directly into the destination file.

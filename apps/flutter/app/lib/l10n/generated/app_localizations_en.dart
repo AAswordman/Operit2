@@ -1751,12 +1751,11 @@ class AppLocalizationsEn extends AppLocalizations {
   String get settingsModelApiKeyEnabled => 'Enable this key';
 
   @override
-  String get settingsModelPoolPaste =>
-      'Paste one key per line to add several at once.';
+  String get settingsModelPoolPaste => 'One key per line';
 
   @override
   String get settingsModelPoolNoEligible =>
-      'Enable at least one nonempty key that is not marked unavailable.';
+      'Add or enable an available API key.';
 
   @override
   String get settingsModelPoolUntested => 'Untested';
@@ -1827,7 +1826,7 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String settingsModelProviderAddAnotherAccountHint(Object provider) {
-    return 'The new key joins $provider\'s key pool and rotates with the existing accounts.';
+    return 'Use the same API endpoint to add the key to $provider\'s key pool, or change the endpoint to create a separate profile.';
   }
 
   @override
@@ -4122,6 +4121,10 @@ class AppLocalizationsEn extends AppLocalizations {
       'Runtime root and workspace root are required.';
 
   @override
+  String get storageDirectoriesMustDiffer =>
+      'Choose different directories for runtime and workspace storage.';
+
+  @override
   String get storageDirectoryTermuxUnsupported =>
       'Termux\'s document provider is not supported for local storage paths. Choose a directory in shared storage (such as Download or Documents) instead of Termux\'s private directory.';
 
@@ -4984,33 +4987,6 @@ class AppLocalizationsEn extends AppLocalizations {
   String get settingsPeerPortModeAutomatic => 'Automatic port';
 
   @override
-  String get settingsPeerNetworkDiscoveryHelp =>
-      'For discovery across routed networks, configure a shared directory and group key. To host the directory, leave the address empty and set a group key.';
-
-  @override
-  String get settingsPeerDiscoveryDirectory => 'Discovery directory (optional)';
-
-  @override
-  String get settingsPeerDiscoveryGroup => 'Discovery group key';
-
-  @override
-  String get settingsPeerDiscoveryGenerateKey => 'Generate new group key';
-
-  @override
-  String get settingsPeerDiscoveryCopyKey => 'Copy group key';
-
-  @override
-  String get settingsPeerDiscoveryPort => 'Directory listener port';
-
-  @override
-  String get settingsPeerDiscoveryPortHelp =>
-      'Only used on the directory host. Other devices use the port in the directory URL.';
-
-  @override
-  String get settingsPeerNetworkDiscoveryInvalid =>
-      'Check the discovery settings: use an HTTP(S) origin without a path, a shared key of 16–128 bytes, and a nonzero port when hosting the directory.';
-
-  @override
   String get settingsPeerAdvanced => 'Advanced options';
 
   @override
@@ -5631,8 +5607,11 @@ class AppLocalizationsEn extends AppLocalizations {
       'Create documents, images and small scripts right away. For project development, create or select a workspace, then mount a local project folder.';
 
   @override
+  String get workspaceMountFolder => 'Mount folder';
+
+  @override
   String get workspaceMountStorageHint =>
-      'Synced storage is for documents, images and small scripts. Keep projects, dependencies and build outputs in external mounts on their source device.';
+      'This synced folder is suitable for a few documents and attachments. Store large files and projects in a mounted folder.';
 
   @override
   String peerProtocolVersion(int version) {
@@ -5843,6 +5822,39 @@ class AppLocalizationsEn extends AppLocalizations {
   @override
   String get peerQrTrustHint =>
       'This QR code is valid for 5 minutes. Share it only with trusted devices. Confirming joins directly; this device automatically approves when it has administrator approval permissions.';
+
+  @override
+  String get peerIceGenerate => 'Generate a cross-network code';
+
+  @override
+  String get peerIceScanAnswer => 'Scan answer code';
+
+  @override
+  String get peerIceShowAnswer => 'Show answer code';
+
+  @override
+  String get peerIceOfferRequired =>
+      'Generate a cross-network code on this device before scanning its answer.';
+
+  @override
+  String get peerIceOfferHint =>
+      'Scan this code on the other device, then scan the answer it displays.';
+
+  @override
+  String get peerIceAnswerHint =>
+      'Keep this screen open while the other device scans this answer.';
+
+  @override
+  String get peerIceTrustHint =>
+      'This code expires in 3 minutes. Share it only with a trusted device. Public STUN services discover addresses for the direct connection.';
+
+  @override
+  String get peerIceOfferConfirmHint =>
+      'Show an answer for the other device to scan and begin connecting.';
+
+  @override
+  String get peerIceAnswerConfirmHint =>
+      'Connect directly to this device using the scanned answer.';
 
   @override
   String get peerQrConfirmJoin => 'Confirm join';
@@ -7091,6 +7103,12 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String get speechMultipart => 'Multipart request settings';
+
+  @override
+  String get speechMultimodalStt => 'Multimodal speech recognition';
+
+  @override
+  String get speechJsonRequest => 'JSON request settings';
 
   @override
   String get speechAudioField => 'Audio field name';
@@ -8375,7 +8393,7 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String get peerRelayReceivingHint =>
-      'After server authorization, online devices with the same discovery group token appear in Add device. Clear the address to disable.';
+      'Discover each other across networks using a relay. Clear the relay address to disable it.';
 
   @override
   String get peerRelayServer => 'Relay address';
@@ -8391,15 +8409,15 @@ class AppLocalizationsEn extends AppLocalizations {
   String get peerRelayDevice => 'Discovered through relay';
 
   @override
-  String get peerRelayDiscoveryToken => 'Discovery group token';
+  String get peerRelayDiscoveryToken => 'Discovery group key';
 
   @override
   String get peerRelayDiscoveryTokenHint =>
-      'Choose any value. Devices using the same value discover each other; no server registration is needed.';
+      'Choose a key. Online devices with the same key on this relay can find each other in Add device.';
 
   @override
   String get peerRelayDiscoveryTokenInvalid =>
-      'Enter a discovery group token (1–256 bytes).';
+      'Enter a discovery group key (1–256 bytes).';
 
   @override
   String get appUpdateDownloadOptions => 'Download options';

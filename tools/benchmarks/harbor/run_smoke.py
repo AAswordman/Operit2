@@ -6,18 +6,20 @@ import subprocess
 from pathlib import Path
 
 
-# Resolve local inputs and dispatch the selected sequential Harbor trials.
+# Resolve local inputs and dispatch the selected Harbor trials.
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--root", type=Path, required=True)
     parser.add_argument("--job-name", default="operit2-first-two")
+    parser.add_argument("--bundle", type=Path, default=Path("package-dbus/operit2-harbor-linux-x86_64.tar.gz"))
+    parser.add_argument("--concurrency", type=int, default=1)
     parser.add_argument("--task", action="append", help="Task name; repeat to select multiple tasks.")
     parser.add_argument("--dry-run", action="store_true")
     parser.add_argument("--install-only", action="store_true")
     args = parser.parse_args()
     root = args.root.resolve(strict=True)
     dataset = root / "terminal-bench-2-1-d49e28f1e4ddd13d289e85a5f312a66750951932" / "tasks"
-    bundle = root / "package-dbus" / "operit2-harbor-linux-x86_64.tar.gz"
+    bundle = root / args.bundle
     providers = root / "secrets" / "providers.json"
     for path in (dataset, bundle, providers):
         if not path.exists():
@@ -36,7 +38,7 @@ def main():
                "-a", "operit_agent:OperitAgent", "-m", "deepseek-v4-flash",
                "--ak", f"bundle_path={bundle}", "--ak", f"providers_path={providers}",
                "--ak", "thinking=high", "-e", "podman_local:LocalPodmanEnvironment",
-               "-k", "1", "-n", "1", "-r", "0",
+               "-k", "1", "-n", str(args.concurrency), "-r", "0",
                "--job-name", args.job_name, "--jobs-dir", str(root / "jobs")])
     if args.dry_run:
         command.append("--dry-run")

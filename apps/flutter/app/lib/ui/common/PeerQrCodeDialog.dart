@@ -22,12 +22,14 @@ Future<String?> showPeerQrCodeDialog(
   required GeneratedCoreProxyClients clients,
   PeerQrMode mode = PeerQrMode.scan,
   String? onlyNodeId,
+  ValueChanged<generated.PairedPeer>? onIcePaired,
 }) => showDialog<String>(
   context: context,
   builder: (_) => PeerQrCodeDialog(
     clients: clients,
     initialMode: mode,
     onlyNodeId: onlyNodeId,
+    onIcePaired: onIcePaired,
   ),
 );
 
@@ -37,10 +39,12 @@ class PeerQrCodeDialog extends StatefulWidget {
     required this.clients,
     this.initialMode = PeerQrMode.scan,
     this.onlyNodeId,
+    this.onIcePaired,
   });
   final GeneratedCoreProxyClients clients;
   final PeerQrMode initialMode;
   final String? onlyNodeId;
+  final ValueChanged<generated.PairedPeer>? onIcePaired;
   @override
   State<PeerQrCodeDialog> createState() => _PeerQrCodeDialogState();
 }
@@ -49,6 +53,8 @@ class _PeerQrCodeDialogState extends State<PeerQrCodeDialog> {
   late PeerQrMode _mode = widget.initialMode;
   final _paste = TextEditingController();
   String? _ownCode, _candidateCode, _lastScan;
+  String? _iceCode;
+  bool _answering = false;
   Object? _error;
   generated.PeerConnectionInfo? _candidate;
   bool _busy = false, _copied = false;
@@ -67,12 +73,14 @@ class _PeerQrCodeDialogState extends State<PeerQrCodeDialog> {
   @override
   void dispose() {
     _generation++;
+    final iceCode = _iceCode;
+    if (iceCode != null) unawaited(_cancelIce(iceCode));
     _paste.dispose();
     super.dispose();
   }
 
   void _switch(PeerQrMode mode) {
-    if (mode == _mode) return;
+    if (mode == _mode || _answering) return;
     _generation++;
     setState(() {
       _mode = mode;
@@ -80,7 +88,95 @@ class _PeerQrCodeDialogState extends State<PeerQrCodeDialog> {
       _error = null;
       _lastScan = null;
     });
-    if (mode == PeerQrMode.show) unawaited(_loadCode());
+    if (mode == PeerQrMode.show && _iceCode == null) unawaited(_loadCode());
+  }
+
+  /// Recognizes the visual answer envelope before asking Core to validate it.
+  bool _isAnswer(String code) =>
+      code.trim().startsWith('operit://ice/v1/answer/');
+
+  /// Recognizes the visual offer envelope before asking Core to validate it.
+  bool _isOffer(String code) =>
+      code.trim().startsWith('operit://ice/v1/offer/');
+
+  /// Releases any pending exchange owned by this dialog.
+  Future<void> _cancelIce(String code) async {
+    try {
+      await widget.clients.server.runtimeRemoteLinkService.cancelPeerIceCode(
+        code: code,
+      );
+    } catch (error) {
+      debugPrint('Could not close visual pairing: ${error.runtimeType}');
+    }
+  }
+
+  /// Displays the negotiated code and lets an answer wait while its QR is visible.
+  Future<void> _prepareIce([String? offer]) async {
+    final generation = ++_generation;
+    final service = widget.clients.server.runtimeRemoteLinkService;
+    setState(() {
+      _busy = true;
+      _error = null;
+      _copied = false;
+    });
+    try {
+      final code = await service.preparePeerIceCode(offer: offer);
+      if (!mounted || generation != _generation) {
+        await _cancelIce(code);
+        return;
+      }
+      setState(() {
+        _iceCode = code;
+        _answering = offer != null;
+        _busy = false;
+        _candidate = null;
+        _candidateCode = null;
+        _lastScan = null;
+        _mode = PeerQrMode.show;
+      });
+      if (offer != null) {
+        final peer = await service.completePeerIceCode(answer: code);
+        if (!mounted || generation != _generation || peer == null) return;
+        widget.onIcePaired?.call(peer);
+        Navigator.pop(context);
+      }
+    } catch (error) {
+      if (mounted && generation == _generation) {
+        setState(() {
+          if (_answering) _iceCode = null;
+          _answering = false;
+          _error = error;
+        });
+      }
+    } finally {
+      if (mounted && generation == _generation) setState(() => _busy = false);
+    }
+  }
+
+  /// Confirms the previewed invitation or completes the visual answer exchange.
+  Future<void> _confirmCode(String code) async {
+    if (_isOffer(code)) {
+      await _prepareIce(code);
+      return;
+    }
+    if (!_isAnswer(code)) {
+      Navigator.pop(context, code);
+      return;
+    }
+    final generation = ++_generation;
+    setState(() => _busy = true);
+    try {
+      await widget.clients.server.runtimeRemoteLinkService.completePeerIceCode(
+        answer: code,
+      );
+      if (!mounted || generation != _generation) return;
+      _iceCode = null;
+      Navigator.pop(context);
+    } catch (error) {
+      if (mounted && generation == _generation) setState(() => _error = error);
+    } finally {
+      if (mounted && generation == _generation) setState(() => _busy = false);
+    }
   }
 
   Future<void> _loadCode() async {
@@ -122,7 +218,10 @@ class _PeerQrCodeDialogState extends State<PeerQrCodeDialog> {
       final info = await widget.clients.server.runtimeRemoteLinkService
           .inspectPeerConnectionCode(code: value);
       if (!mounted || generation != _generation) return;
-      if (widget.onlyNodeId != null && info.nodeId != widget.onlyNodeId) {
+      if (_isAnswer(value) && _iceCode == null) {
+        setState(() => _error = l10n.peerIceOfferRequired);
+      } else if (widget.onlyNodeId != null &&
+          info.nodeId != widget.onlyNodeId) {
         setState(() => _error = l10n.peerQrWrongDevice);
       } else {
         setState(() {
@@ -199,11 +298,18 @@ class _PeerQrCodeDialogState extends State<PeerQrCodeDialog> {
 
   Widget _showCode() {
     final l10n = AppLocalizations.of(context)!;
-    final code = _ownCode;
+    final code = _iceCode ?? _ownCode;
     return Column(
       mainAxisSize: MainAxisSize.min,
       children: [
-        Text(l10n.peerQrShowHint, textAlign: TextAlign.center),
+        Text(
+          _iceCode == null
+              ? l10n.peerQrShowHint
+              : _answering
+              ? l10n.peerIceAnswerHint
+              : l10n.peerIceOfferHint,
+          textAlign: TextAlign.center,
+        ),
         const SizedBox(height: 20),
         if (_busy)
           const SizedBox(
@@ -213,7 +319,10 @@ class _PeerQrCodeDialogState extends State<PeerQrCodeDialog> {
         else if (code != null)
           LayoutBuilder(
             builder: (context, constraints) {
-              final size = constraints.maxWidth.clamp(0.0, 280.0);
+              final size = constraints.maxWidth.clamp(
+                0.0,
+                _iceCode == null ? 280.0 : 360.0,
+              );
               return Container(
                 decoration: BoxDecoration(
                   color: Colors.white,
@@ -223,7 +332,10 @@ class _PeerQrCodeDialogState extends State<PeerQrCodeDialog> {
                 child: QrImageView(
                   data: code,
                   version: QrVersions.auto,
-                  size: (size - 40).clamp(0.0, 240.0),
+                  size: (size - 40).clamp(
+                    0.0,
+                    _iceCode == null ? 240.0 : 320.0,
+                  ),
                   padding: EdgeInsets.zero,
                   backgroundColor: Colors.white,
                   eyeStyle: const QrEyeStyle(
@@ -243,7 +355,7 @@ class _PeerQrCodeDialogState extends State<PeerQrCodeDialog> {
           _status(Icons.wifi_off_rounded, l10n.peerQrListenerRequired),
         const SizedBox(height: 16),
         Text(
-          l10n.peerQrTrustHint,
+          _iceCode == null ? l10n.peerQrTrustHint : l10n.peerIceTrustHint,
           textAlign: TextAlign.center,
           style: Theme.of(context).textTheme.bodySmall?.copyWith(
             color: Theme.of(context).colorScheme.onSurfaceVariant,
@@ -268,11 +380,34 @@ class _PeerQrCodeDialogState extends State<PeerQrCodeDialog> {
               ),
               label: Text(_copied ? l10n.peerQrCopied : l10n.peerQrCopy),
             ),
-            TextButton.icon(
-              onPressed: _busy ? null : _loadCode,
-              icon: const Icon(Icons.refresh_rounded, size: 18),
-              label: Text(l10n.refresh),
-            ),
+            if (!_answering)
+              TextButton.icon(
+                onPressed: _busy
+                    ? null
+                    : _iceCode == null
+                    ? _loadCode
+                    : () => _prepareIce(),
+                icon: const Icon(Icons.refresh_rounded, size: 18),
+                label: Text(l10n.refresh),
+              ),
+            if (!_answering)
+              TextButton.icon(
+                onPressed: _busy
+                    ? null
+                    : _iceCode == null
+                    ? () => _prepareIce()
+                    : () => _switch(PeerQrMode.scan),
+                icon: Icon(
+                  _iceCode == null
+                      ? Icons.language_rounded
+                      : Icons.qr_code_scanner_rounded,
+                ),
+                label: Text(
+                  _iceCode == null
+                      ? l10n.peerIceGenerate
+                      : l10n.peerIceScanAnswer,
+                ),
+              ),
           ],
         ),
       ],
@@ -324,7 +459,14 @@ class _PeerQrCodeDialogState extends State<PeerQrCodeDialog> {
             ),
           ),
           const SizedBox(height: 16),
-          Text(l10n.peerQrConfirmJoinHint, textAlign: TextAlign.center),
+          Text(
+            _isOffer(_candidateCode!)
+                ? l10n.peerIceOfferConfirmHint
+                : _isAnswer(_candidateCode!)
+                ? l10n.peerIceAnswerConfirmHint
+                : l10n.peerQrConfirmJoinHint,
+            textAlign: TextAlign.center,
+          ),
           TextButton(
             onPressed: () => setState(() {
               _candidate = null;
@@ -417,11 +559,13 @@ class _PeerQrCodeDialogState extends State<PeerQrCodeDialog> {
         ),
         if (_mode == PeerQrMode.scan && _candidate != null)
           FilledButton.icon(
-            onPressed: _busy
-                ? null
-                : () => Navigator.pop(context, _candidateCode),
+            onPressed: _busy ? null : () => _confirmCode(_candidateCode!),
             icon: const Icon(Icons.link_rounded, size: 18),
-            label: Text(l10n.peerQrConfirmJoin),
+            label: Text(
+              _isOffer(_candidateCode!)
+                  ? l10n.peerIceShowAnswer
+                  : l10n.peerQrConfirmJoin,
+            ),
           ),
       ],
       child: SingleChildScrollView(

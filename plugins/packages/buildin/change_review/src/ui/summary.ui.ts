@@ -1,4 +1,4 @@
-import type { ComposeDslContext, ComposeNode } from "../../../../../types/compose-dsl";
+import type { ComposeDslContext, ComposeNode } from "../../../../../types/v200/compose-dsl";
 import { fileIcon } from "../icons";
 import { format, text } from "../lang.js";
 import { fileIdentity, reviewForMessage, type ReviewFile, type ReviewMessage } from "../model";

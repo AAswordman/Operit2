@@ -221,6 +221,7 @@ DrawerConversationState _drawerState({
       title: title,
       updatedAt: '2026-10-28T00:00:00Z',
       displayOrder: 0,
+      messageCount: 0,
       parentChatId: null,
       group: null,
       workspaceId: null,

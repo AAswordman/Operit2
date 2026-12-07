@@ -1,11 +1,14 @@
 // ignore_for_file: file_names
 
+import 'dart:async';
 import 'dart:math' as math;
 
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:operit_ui/operit_ui.dart';
 
 import '../../theme/OperitTheme.dart';
+import '../interactions/MessagePressShield.dart';
 import 'MarkdownInlineSpannable.dart';
 import 'MarkdownNodeGrouper.dart';
 import 'MarkdownSelectionArea.dart';
@@ -22,7 +25,8 @@ const double tableBorderWidth = 1;
 const double tableGridWidth = 0.5;
 const double tableLineHeight = markdownLineHeight;
 
-class EnhancedTableBlock extends StatelessWidget {
+class EnhancedTableBlock extends StatefulWidget {
+  /// Renders a selectable table with fixed copy and horizontal scroll controls.
   const EnhancedTableBlock({
     super.key,
     required this.tableText,
@@ -34,15 +38,50 @@ class EnhancedTableBlock extends StatelessWidget {
   final Color textColor;
   final MarkdownContentSplitter splitMarkdownContent;
 
+  /// Keeps the horizontal scroll position while streaming updates the table.
   @override
-  Widget build(BuildContext context) {
-    return LayoutBuilder(
-      builder: (context, constraints) => _buildTable(context),
-    );
+  State<EnhancedTableBlock> createState() => _EnhancedTableBlockState();
+}
+
+class _EnhancedTableBlockState extends State<EnhancedTableBlock> {
+  final _scrollController = ScrollController();
+  Timer? _copiedResetTimer;
+  bool _copied = false;
+
+  /// Clears copy feedback when the source changes during streaming.
+  @override
+  void didUpdateWidget(covariant EnhancedTableBlock oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.tableText != widget.tableText) {
+      _copiedResetTimer?.cancel();
+      _copied = false;
+    }
   }
 
-  Widget _buildTable(BuildContext context) {
-    final parsed = _parseTable(tableText);
+  /// Releases scrolling and feedback resources when the table leaves the tree.
+  @override
+  void dispose() {
+    _copiedResetTimer?.cancel();
+    _scrollController.dispose();
+    super.dispose();
+  }
+
+  /// Copies the complete source, retaining table rows and Markdown formatting.
+  Future<void> _copyTable() async {
+    final source = widget.tableText;
+    await Clipboard.setData(ClipboardData(text: source));
+    if (!mounted || widget.tableText != source) return;
+    _copiedResetTimer?.cancel();
+    setState(() => _copied = true);
+    _copiedResetTimer = Timer(const Duration(milliseconds: 1500), () {
+      if (mounted) setState(() => _copied = false);
+    });
+  }
+
+  /// Keeps controls outside the scrolling, selectable cell content.
+  @override
+  Widget build(BuildContext context) {
+    final parsed = _parseTable(widget.tableText);
     final rows = parsed.rows;
     final alignments = parsed.alignments;
     if (rows.isEmpty) {
@@ -72,7 +111,7 @@ class EnhancedTableBlock extends StatelessWidget {
         ? Colors.transparent
         : theme.colorScheme.surface;
     final bodyTextStyle = theme.textTheme.bodySmall?.copyWith(
-      color: textColor,
+      color: widget.textColor,
       height: tableLineHeight,
     );
     final headerTextStyle = bodyTextStyle?.copyWith(
@@ -82,79 +121,149 @@ class EnhancedTableBlock extends StatelessWidget {
       0,
       (value, row) => row.length > value ? row.length : value,
     );
-    return Padding(
-      padding: const EdgeInsets.symmetric(vertical: tableOuterVerticalPadding),
-      child: ClipRRect(
-        borderRadius: BorderRadius.circular(tableCornerRadius),
-        child: DecoratedBox(
-          position: DecorationPosition.foreground,
-          decoration: BoxDecoration(
-            border: Border.all(color: outline, width: tableBorderWidth),
-            borderRadius: BorderRadius.circular(tableCornerRadius),
-          ),
-          child: Padding(
-            padding: const EdgeInsets.all(tableBorderWidth),
-            child: MarkdownSelectionArea(
-              child: SingleChildScrollView(
-                scrollDirection: Axis.horizontal,
-                physics: const BouncingScrollPhysics(),
-                child: Table(
-                  key: ValueKey(maxColumns),
-                  defaultColumnWidth: const _MarkdownTableColumnWidth(),
-                  border: TableBorder(
-                    horizontalInside: BorderSide(
-                      color: grid,
-                      width: tableGridWidth,
+    const copyButtonSize = 24.0;
+    const copyButtonInset = 4.0;
+    final table = Table(
+      key: ValueKey(maxColumns),
+      defaultColumnWidth: const _MarkdownTableColumnWidth(),
+      border: TableBorder(
+        horizontalInside: BorderSide(color: grid, width: tableGridWidth),
+        verticalInside: BorderSide(color: grid, width: tableGridWidth),
+      ),
+      children: <TableRow>[
+        for (var rowIndex = 0; rowIndex < rows.length; rowIndex++)
+          TableRow(
+            decoration: BoxDecoration(
+              color: rowIndex == 0 ? headerColor : bodyColor,
+            ),
+            children: <Widget>[
+              for (var columnIndex = 0; columnIndex < maxColumns; columnIndex++)
+                ConstrainedBox(
+                  constraints: const BoxConstraints(
+                    minWidth: tableMinColumnWidth,
+                  ),
+                  child: Padding(
+                    padding: EdgeInsets.fromLTRB(
+                      tableCellHorizontalPadding,
+                      tableCellVerticalPadding,
+                      // Clear the pinned button when the last header is visible.
+                      rowIndex == 0 && columnIndex == maxColumns - 1
+                          ? copyButtonSize + copyButtonInset * 2
+                          : tableCellHorizontalPadding,
+                      tableCellVerticalPadding,
                     ),
-                    verticalInside: BorderSide(
-                      color: grid,
-                      width: tableGridWidth,
+                    child: _MarkdownTableCellText(
+                      splitMarkdownContent: widget.splitMarkdownContent,
+                      text: columnIndex < rows[rowIndex].length
+                          ? rows[rowIndex][columnIndex]
+                          : '',
+                      textColor: widget.textColor,
+                      style: rowIndex == 0 ? headerTextStyle : bodyTextStyle,
+                      textAlign: columnIndex < alignments.length
+                          ? alignments[columnIndex]
+                          : TextAlign.left,
                     ),
                   ),
-                  children: <TableRow>[
-                    for (var rowIndex = 0; rowIndex < rows.length; rowIndex++)
-                      TableRow(
-                        decoration: BoxDecoration(
-                          color: rowIndex == 0 ? headerColor : bodyColor,
+                ),
+            ],
+          ),
+      ],
+    );
+    final colors = theme.colorScheme;
+    return Padding(
+      padding: const EdgeInsets.symmetric(vertical: tableOuterVerticalPadding),
+      child: Stack(
+        children: [
+          ClipRRect(
+            borderRadius: BorderRadius.circular(tableCornerRadius),
+            child: DecoratedBox(
+              position: DecorationPosition.foreground,
+              decoration: BoxDecoration(
+                border: Border.all(color: outline, width: tableBorderWidth),
+                borderRadius: BorderRadius.circular(tableCornerRadius),
+              ),
+              child: Padding(
+                padding: const EdgeInsets.all(tableBorderWidth),
+                child: ColoredBox(
+                  color: bodyColor,
+                  child: MessagePressShieldRegion(
+                    child: ScrollConfiguration(
+                      behavior: ScrollConfiguration.of(
+                        context,
+                      ).copyWith(scrollbars: false),
+                      child: ScrollbarTheme(
+                        data: ScrollbarTheme.of(context).copyWith(
+                          thumbColor: WidgetStateProperty.resolveWith((states) {
+                            final active =
+                                states.contains(WidgetState.hovered) ||
+                                states.contains(WidgetState.dragged);
+                            return colors.onSurfaceVariant.withValues(
+                              alpha: active ? .76 : .48,
+                            );
+                          }),
+                          trackColor: WidgetStatePropertyAll(
+                            colors.onSurface.withValues(alpha: .07),
+                          ),
+                          trackBorderColor: const WidgetStatePropertyAll(
+                            Colors.transparent,
+                          ),
                         ),
-                        children: <Widget>[
-                          for (
-                            var columnIndex = 0;
-                            columnIndex < maxColumns;
-                            columnIndex++
-                          )
-                            ConstrainedBox(
-                              constraints: const BoxConstraints(
-                                minWidth: tableMinColumnWidth,
-                              ),
-                              child: Padding(
-                                padding: const EdgeInsets.symmetric(
-                                  horizontal: tableCellHorizontalPadding,
-                                  vertical: tableCellVerticalPadding,
-                                ),
-                                child: _MarkdownTableCellText(
-                                  splitMarkdownContent: splitMarkdownContent,
-                                  text: columnIndex < rows[rowIndex].length
-                                      ? rows[rowIndex][columnIndex]
-                                      : '',
-                                  textColor: textColor,
-                                  style: rowIndex == 0
-                                      ? headerTextStyle
-                                      : bodyTextStyle,
-                                  textAlign: columnIndex < alignments.length
-                                      ? alignments[columnIndex]
-                                      : TextAlign.left,
-                                ),
-                              ),
+                        child: Scrollbar(
+                          controller: _scrollController,
+                          thumbVisibility: true,
+                          trackVisibility: true,
+                          interactive: true,
+                          thickness: 8,
+                          radius: const Radius.circular(4),
+                          scrollbarOrientation: ScrollbarOrientation.bottom,
+                          child: MarkdownSelectionArea(
+                            child: SingleChildScrollView(
+                              controller: _scrollController,
+                              primary: false,
+                              scrollDirection: Axis.horizontal,
+                              padding: const EdgeInsets.only(bottom: 14),
+                              child: table,
                             ),
-                        ],
+                          ),
+                        ),
                       ),
-                  ],
+                    ),
+                  ),
                 ),
               ),
             ),
           ),
-        ),
+          Positioned(
+            top: copyButtonInset,
+            right: copyButtonInset,
+            child: SelectionContainer.disabled(
+              child: MessagePressShieldRegion(
+                child: IconButton(
+                  onPressed: _copyTable,
+                  tooltip: MaterialLocalizations.of(context).copyButtonLabel,
+                  icon: Icon(
+                    _copied ? Icons.check : Icons.content_copy_rounded,
+                  ),
+                  iconSize: 14,
+                  style: IconButton.styleFrom(
+                    fixedSize: const Size.square(copyButtonSize),
+                    minimumSize: const Size.square(copyButtonSize),
+                    padding: EdgeInsets.zero,
+                    tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                    foregroundColor: _copied
+                        ? colors.primary
+                        : colors.onSurfaceVariant,
+                    backgroundColor: colors.surfaceContainerLow,
+                    side: BorderSide(color: grid),
+                    shape: RoundedRectangleBorder(
+                      borderRadius: BorderRadius.circular(6),
+                    ),
+                  ),
+                ),
+              ),
+            ),
+          ),
+        ],
       ),
     );
   }

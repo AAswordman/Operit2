@@ -7,11 +7,11 @@ use operit_host_api::{HostRuntimeTaskSchedulerHost, TtsPlaybackHost, TtsPlayback
 use operit_util::AppLogger::AppLogger;
 
 pub(super) type SpeechStart =
-    Box<dyn FnOnce(&dyn TtsPlaybackHost) -> Result<TtsPlaybackStatus, String> + Send>;
+    Box<dyn for<'a> FnOnce(&'a dyn TtsPlaybackHost) -> futures_util::future::BoxFuture<'a, Result<TtsPlaybackStatus, String>> + Send>;
 
 const CANCELLED: &str = "TTS playback was cancelled";
 
-type PrepareSpeech = Box<dyn FnOnce() -> Result<Vec<SpeechStart>, String> + Send>;
+type PrepareSpeech = Box<dyn FnOnce() -> futures_util::future::BoxFuture<'static, Result<Vec<SpeechStart>, String>> + Send>;
 
 type QueueRegistry = Vec<(Weak<dyn TtsPlaybackHost>, Weak<SpeechQueue>)>;
 
@@ -28,7 +28,7 @@ struct SpeechEntry {
 }
 
 #[derive(Default)]
-struct SpeechQueue(Mutex<QueueState>);
+struct SpeechQueue(tokio::sync::Mutex<QueueState>);
 
 fn queue_for(host: &Arc<dyn TtsPlaybackHost>) -> Arc<SpeechQueue> {
     static QUEUES: OnceLock<Mutex<QueueRegistry>> = OnceLock::new();
@@ -47,34 +47,34 @@ fn queue_for(host: &Arc<dyn TtsPlaybackHost>) -> Arc<SpeechQueue> {
 }
 
 /// Cancels queued continuations atomically with a direct application playback operation.
-pub(super) fn replace_playback<T>(
+pub(super) async fn replace_playback<T>(
     host: &Arc<dyn TtsPlaybackHost>,
-    operation: impl FnOnce() -> Result<T, String>,
+    operation: impl std::future::Future<Output = Result<T, String>>,
 ) -> Result<T, String> {
     let queue = queue_for(host);
-    let mut state = queue.0.lock().map_err(|error| error.to_string())?;
+    let mut state = queue.0.lock().await;
     state.pending.clear();
     state.playing = None;
-    operation()
+    operation.await
 }
 
 /// Removes only the requested plugin's utterance and stops its current segment if still active.
-pub(super) fn cancel_configured_speech(
+pub(super) async fn cancel_configured_speech(
     host: &Arc<dyn TtsPlaybackHost>,
     owner: &str,
     id: &str,
 ) -> Result<bool, String> {
     let queue = queue_for(host);
-    let mut state = queue.0.lock().map_err(|error| error.to_string())?;
+    let mut state = queue.0.lock().await;
     let Some(index) = state.pending.iter().position(|entry| {
         entry.key.as_ref().is_some_and(|(entry_owner, entry_id)| entry_owner == owner && entry_id == id)
     }) else { return Ok(false); };
     let ticket = state.pending[index].ticket;
     if let Some((playing, path)) = state.playing.as_ref() {
         if *playing == ticket {
-            let status = host.speechState().map_err(|error| error.to_string())?;
+            let status = host.speechState().await.map_err(|error| error.to_string())?;
             if status.active && status.path == *path {
-                host.stopSpeech().map_err(|error| error.to_string())?;
+                host.stopSpeech().await.map_err(|error| error.to_string())?;
             }
             state.playing = None;
         }
@@ -84,27 +84,21 @@ pub(super) fn cancel_configured_speech(
 }
 
 impl SpeechQueue {
-    fn with_turn<T>(
-        &self,
-        ticket: u64,
-        operation: impl FnOnce(&mut QueueState) -> Result<T, String>,
-    ) -> Result<Option<T>, String> {
-        let mut state = self.0.lock().map_err(|error| error.to_string())?;
+    /// Acquires the playback turn without blocking the executor.
+    async fn turn(&self, ticket: u64) -> Result<Option<tokio::sync::MutexGuard<'_, QueueState>>, String> {
+        let state = self.0.lock().await;
         if !state.pending.iter().any(|entry| entry.ticket == ticket) {
             return Err(CANCELLED.into());
         }
-        if state.pending.front().map(|entry| entry.ticket) != Some(ticket) {
-            return Ok(None);
-        }
-        operation(&mut state).map(Some)
+        Ok((state.pending.front().map(|entry| entry.ticket) == Some(ticket)).then_some(state))
     }
 
-    fn finish(&self, ticket: u64) {
-        if let Ok(mut state) = self.0.lock() {
-            state.pending.retain(|entry| entry.ticket != ticket);
-            if state.playing.as_ref().is_some_and(|(playing, _)| *playing == ticket) {
-                state.playing = None;
-            }
+    /// Removes a completed or cancelled ticket from the ordered queue.
+    async fn finish(&self, ticket: u64) {
+        let mut state = self.0.lock().await;
+        state.pending.retain(|entry| entry.ticket != ticket);
+        if state.playing.as_ref().is_some_and(|(playing, _)| *playing == ticket) {
+            state.playing = None;
         }
     }
 }
@@ -120,14 +114,14 @@ pub(super) async fn start_configured_speech(
 ) -> Result<TtsPlaybackStatus, String> {
     let queue = queue_for(&host);
     let ticket = {
-        let mut state = queue.0.lock().map_err(|error| error.to_string())?;
+        let mut state = queue.0.lock().await;
         if key.is_some() && state.pending.iter().any(|entry| entry.key == key) {
             return Err("Speech playback ID is already in use".into());
         }
         if interrupt {
             state.pending.clear();
             state.playing = None;
-            host.stopSpeech().map_err(|error| error.to_string())?;
+            host.stopSpeech().await.map_err(|error| error.to_string())?;
         }
         let ticket = state.next;
         state.next = state.next.wrapping_add(1);
@@ -145,7 +139,7 @@ pub(super) async fn start_configured_speech(
                 let result = run_speech(
                     &task_queue, ticket, &host, &timer, prepare, &mut sender, wait_for_completion,
                 ).await;
-                task_queue.finish(ticket);
+                task_queue.finish(ticket).await;
                 if let Some(sender) = sender {
                     let _ = sender.send(result);
                 } else if let Err(error) = result {
@@ -155,7 +149,7 @@ pub(super) async fn start_configured_speech(
         }),
     );
     if let Err(error) = scheduled {
-        queue.finish(ticket);
+        queue.finish(ticket).await;
         return Err(error.to_string());
     }
     receiver
@@ -174,10 +168,8 @@ async fn run_speech(
 ) -> Result<TtsPlaybackStatus, String> {
     // Non-interrupting requests wait for both earlier plugin requests and host playback.
     loop {
-        if let Some(status) =
-            queue.with_turn(ticket, |_| host.speechState().map_err(|e| e.to_string()))?
-        {
-            if !status.active {
+        if let Some(_turn) = queue.turn(ticket).await? {
+            if !host.speechState().await.map_err(|e| e.to_string())?.active {
                 break;
             }
         }
@@ -186,20 +178,19 @@ async fn run_speech(
             .await
             .map_err(|e| e.to_string())?;
     }
-    let starts = prepare()?;
+    let starts = prepare().await?;
     if starts.is_empty() {
         return Err("TTS provider returned no audio segments".into());
     }
     let mut started = None;
     for start in starts {
         // Recheck cancellation after synthesis, before any audio can start.
-        let status = queue
-            .with_turn(ticket, |state| {
-                let status = start(host.as_ref())?;
-                state.playing = Some((ticket, status.path.clone()));
-                Ok(status)
-            })?
-            .ok_or("TTS playback lost its queue position")?;
+        let status = {
+            let mut turn = queue.turn(ticket).await?.ok_or("TTS playback lost its queue position")?;
+            let status = start(host.as_ref()).await?;
+            turn.playing = Some((ticket, status.path.clone()));
+            status
+        };
         if !status.active {
             return Err(format!(
                 "TTS host did not start playback: {}",
@@ -214,15 +205,17 @@ async fn run_speech(
             }
             started = Some(status);
         }
-        let initial_path = queue.with_turn(ticket, |state| {
-            let current = host.speechState().map_err(|error| error.to_string())?;
-            state.playing = Some((ticket, current.path.clone()));
-            Ok(current.path)
-        })?.ok_or("TTS playback lost its queue position")?;
+        let initial_path = {
+            let mut turn = queue.turn(ticket).await?.ok_or("TTS playback lost its queue position")?;
+            let current = host.speechState().await.map_err(|error| error.to_string())?;
+            turn.playing = Some((ticket, current.path.clone()));
+            current.path
+        };
         loop {
-            let status = queue
-                .with_turn(ticket, |_| host.speechState().map_err(|e| e.to_string()))?
-                .ok_or("TTS playback lost its queue position")?;
+            let status = {
+                let _turn = queue.turn(ticket).await?.ok_or("TTS playback lost its queue position")?;
+                host.speechState().await.map_err(|e| e.to_string())?
+            };
             if !status.active {
                 break;
             }
@@ -292,11 +285,12 @@ mod tests {
         }
     }
 
+    #[operit_host_api::async_trait]
     impl TtsPlaybackHost for TestHost {
         fn supportsSystemSpeech(&self) -> bool {
             true
         }
-        fn playAudio(&self, path: &str) -> HostResult<TtsPlaybackStatus> {
+        async fn playAudio(&self, path: &str) -> HostResult<TtsPlaybackStatus> {
             let mut state = self.state.lock().unwrap();
             state.status.path = path.into();
             state.status.active = !state.refuse_start;
@@ -305,38 +299,39 @@ mod tests {
             self.changed.notify_all();
             Ok(state.status.clone())
         }
-        fn speakText(&self, request: TtsPlaybackRequest) -> HostResult<TtsPlaybackStatus> {
-            self.playAudio(&format!("system:{}", request.text))
+        async fn speakText(&self, request: TtsPlaybackRequest) -> HostResult<TtsPlaybackStatus> {
+            self.playAudio(&format!("system:{}", request.text)).await
         }
-        fn pauseSpeech(&self) -> HostResult<TtsPlaybackStatus> {
+        async fn pauseSpeech(&self) -> HostResult<TtsPlaybackStatus> {
             self.state.lock().unwrap().status.paused = true;
-            self.speechState()
+            self.speechState().await
         }
-        fn resumeSpeech(&self) -> HostResult<TtsPlaybackStatus> {
+        async fn resumeSpeech(&self) -> HostResult<TtsPlaybackStatus> {
             self.state.lock().unwrap().status.paused = false;
-            self.speechState()
+            self.speechState().await
         }
-        fn stopSpeech(&self) -> HostResult<TtsPlaybackStatus> {
+        async fn stopSpeech(&self) -> HostResult<TtsPlaybackStatus> {
             self.complete();
-            self.speechState()
+            self.speechState().await
         }
-        fn speechState(&self) -> HostResult<TtsPlaybackStatus> {
+        async fn speechState(&self) -> HostResult<TtsPlaybackStatus> {
             Ok(self.state.lock().unwrap().status.clone())
         }
     }
 
-    fn prepare(paths: &[&str]) -> Box<dyn FnOnce() -> Result<Vec<SpeechStart>, String> + Send> {
+    fn prepare(paths: &[&str]) -> PrepareSpeech {
         let paths = paths.iter().map(|s| s.to_string()).collect::<Vec<_>>();
-        Box::new(move || {
+        Box::new(move || Box::pin(async move {
             Ok(paths
                 .into_iter()
                 .map(|path| {
-                    Box::new(move |host: &dyn TtsPlaybackHost| {
-                        host.playAudio(&path).map_err(|e| e.to_string())
-                    }) as SpeechStart
+                    let start: SpeechStart = Box::new(move |host| {
+                        Box::pin(async move { host.playAudio(&path).await.map_err(|e| e.to_string()) })
+                    });
+                    start
                 })
                 .collect())
-        })
+        }))
     }
 
     fn enqueue(
@@ -385,11 +380,11 @@ mod tests {
         host.complete();
     }
 
-    #[test]
-    fn paused_audio_does_not_advance_to_the_next_segment() {
+    #[tokio::test]
+    async fn paused_audio_does_not_advance_to_the_next_segment() {
         let host = TestHost::new();
         receipt(enqueue(host.clone(), true, prepare(&["first", "second"]))).unwrap();
-        host.pauseSpeech().unwrap();
+        host.pauseSpeech().await.unwrap();
         let (state, timeout) = host
             .changed
             .wait_timeout_while(
@@ -401,22 +396,22 @@ mod tests {
         assert!(timeout.timed_out());
         assert_eq!(state.played, ["first"]);
         drop(state);
-        host.resumeSpeech().unwrap();
+        host.resumeSpeech().await.unwrap();
         host.complete();
         host.wait_for_played(2);
         host.complete();
     }
 
-    #[test]
-    fn noninterrupting_speech_waits_for_existing_host_audio() {
+    #[tokio::test]
+    async fn noninterrupting_speech_waits_for_existing_host_audio() {
         let host = TestHost::new();
-        host.playAudio("external").unwrap();
+        host.playAudio("external").await.unwrap();
         let rx = enqueue(host.clone(), false, prepare(&["queued"]));
         assert!(matches!(
             rx.recv_timeout(Duration::from_millis(160)),
             Err(mpsc::RecvTimeoutError::Timeout)
         ));
-        assert!(host.speechState().unwrap().active);
+        assert!(host.speechState().await.unwrap().active);
         host.complete();
         assert_eq!(receipt(rx).unwrap().path, "queued");
         assert_eq!(host.wait_for_played(2), ["external", "queued"]);
@@ -441,26 +436,25 @@ mod tests {
         host.complete();
     }
 
-    #[test]
-    fn stop_during_synthesis_prevents_late_audio_from_starting() {
+    #[tokio::test]
+    async fn stop_during_synthesis_prevents_late_audio_from_starting() {
         let host = TestHost::new();
         let (entered_tx, entered_rx) = mpsc::channel();
         let (release_tx, release_rx) = mpsc::channel();
         let rx = enqueue(
             host.clone(),
             true,
-            Box::new(move || {
+            Box::new(move || Box::pin(async move {
                 entered_tx.send(()).unwrap();
                 release_rx.recv().unwrap();
-                prepare(&["stale"])()
-            }),
+                prepare(&["stale"])().await
+            })),
         );
         entered_rx.recv_timeout(Duration::from_secs(3)).unwrap();
         let playback_host: Arc<dyn TtsPlaybackHost> = host.clone();
-        replace_playback(&playback_host, || {
-            host.stopSpeech().map_err(|e| e.to_string())
-        })
-        .unwrap();
+        replace_playback(&playback_host, async {
+            host.stopSpeech().await.map_err(|e| e.to_string())
+        }).await.unwrap();
         release_tx.send(()).unwrap();
         assert!(receipt(rx).unwrap_err().contains("cancelled"));
         assert!(host.state.lock().unwrap().played.is_empty());
@@ -473,9 +467,8 @@ mod tests {
             "TTS provider returned no audio segments",
         ] {
             let host = TestHost::new();
-            let prepare = if error == "provider unavailable" {
-                Box::new(|| Err("provider unavailable".into()))
-                    as Box<dyn FnOnce() -> Result<Vec<SpeechStart>, String> + Send>
+            let prepare: PrepareSpeech = if error == "provider unavailable" {
+                Box::new(|| Box::pin(async { Err("provider unavailable".into()) }))
             } else {
                 prepare(&[])
             };

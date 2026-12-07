@@ -1,7 +1,7 @@
 # ToolPkg Compose runtime
 
 `sources.json` is the ordered source manifest used by the Rust SDK build and
-`tools/runtime/compose_scripts.mjs`. Page runtimes receive the prepared SDK
+`plugins/tools/compose_scripts.mjs`. Page runtimes receive the prepared SDK
 scripts through the host. They do not read this directory themselves.
 
 ## Execution model

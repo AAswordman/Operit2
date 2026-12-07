@@ -435,7 +435,7 @@ impl CoreNodeRouter {
         }
     }
 
-    /// Resolves one Binding to its selected device.
+    /// Resolves one Binding to its reachable owner or the local execution source.
     #[allow(non_snake_case)]
     fn bindingRouteNodeId(&self, key: &str) -> Result<String, CoreLinkError> {
         let targetNodeId = self.effectiveBinding(key)?.nodeId;
@@ -1184,12 +1184,9 @@ impl CoreNodeRouter {
                 self.localNodeId
             ),
         );
-        let targetNodeId = self
-            .routeNodeId(GeneratedCoreRoute::Binding {
-                scope: 0,
-                key: bindingKey.clone(),
-            })
-            .await?;
+        // Embedded stream IDs belong to the producing Core's process. A local
+        // persisted snapshot cannot host a remote generation's physical stream.
+        let targetNodeId = self.bindingStore.binding(&bindingKey)?.nodeId;
         self.requireRoutePermission(&route, &originNodeId, &targetNodeId)?;
         operit_util::AppLogger::AppLogger::trace(
             "CoreNodeRouteTrace",
@@ -1198,11 +1195,9 @@ impl CoreNodeRouter {
                 request.requestId.0, streamId, route.methodName, self.localNodeId, targetNodeId
             ),
         );
-        // A response is a logical watch too: opening during peer admission or
-        // losing its physical connection must not permanently end the UI stream.
-        // The producer's explicit Completed event remains terminal (unlike a
-        // StateFlow segment completing when it needs to be rebound).
-        self.watchBindingFlow(bindingKey, request, originNodeId, None)
+        // Preserve transport EOF and opening errors for the observer. A fresh
+        // message descriptor can reopen the source without restarting generation.
+        self.watchBindingNode(targetNodeId, request, originNodeId).await
     }
 
     /// Opens one push on an explicit target CoreNode.
@@ -1426,7 +1421,6 @@ impl CoreNodeRouter {
     ) {
         let requestId = request.requestId.0.clone();
         let propertyName = request.propertyName.clone();
-        let isEmbeddedStream = request.target == CORE_STREAM_TARGET;
         let mut segmentCount = 0_u64;
         let mut initialSnapshotForwarded = false;
         let (changes, mut routeChanges) = tokio::sync::mpsc::channel(1);
@@ -1531,7 +1525,6 @@ impl CoreNodeRouter {
                 ),
             );
             let mut firstEventLogged = false;
-            let mut peerChangedSinceOpen = false;
 
             loop {
                 tokio::select! {
@@ -1551,11 +1544,6 @@ impl CoreNodeRouter {
                         if matches!(peerChange, Err(tokio::sync::broadcast::error::RecvError::Closed)) {
                             break 'outer;
                         }
-                        // Connection replacement can be announced before the
-                        // old watch delivers EOF, without changing its owner.
-                        // Remember that evidence rather than consuming it and
-                        // then waiting forever for another notification at EOF.
-                        peerChangedSinceOpen = true;
                         // Lagged notifications also require a fresh route check.
                         if !self.bindingStillCurrent(&bindingKey, &binding) {
                             break;
@@ -1598,10 +1586,6 @@ impl CoreNodeRouter {
                             );
                         }
                         if event.kind == CoreEventKind::Completed {
-                            if isEmbeddedStream {
-                                let _ = sender.send(event);
-                                break 'outer;
-                            }
                             AppLogger::e(
                                 "CoreNodeRouter",
                                 &format!(
@@ -1659,7 +1643,6 @@ impl CoreNodeRouter {
                 }
             }
             if self.bindingStillCurrent(&bindingKey, &binding)
-                && !(isEmbeddedStream && peerChangedSinceOpen)
                 && self
                     .waitForBindingFlowRetryOrCancel(&mut cancelReceiver, &mut routeChanges, &mut peerChanges)
                     .await
@@ -2428,9 +2411,7 @@ impl CoreRouteRuntime for CoreNodeRouter {
                     Err(error) => return Err(error),
                 };
                 Ok(targetNodeId != self.localNodeId
-                    && self
-                        .nodeIsReachable(&targetNodeId)
-                        .map_err(CoreLinkError::internal)?)
+                    && self.nodeIsReachable(&targetNodeId).map_err(CoreLinkError::internal)?)
             }
         }
     }
@@ -2530,12 +2511,8 @@ impl CoreRouteRuntime for CoreNodeRouter {
             if request.target == CORE_STREAM_TARGET {
                 let route = embeddedStreamSourceRoute(&request)?;
                 let bindingKey = route.bindingKey(embeddedStreamSourceArgs(&request)?)?;
-                let targetNodeId = router
-                    .routeNodeId(GeneratedCoreRoute::Binding {
-                        scope: 0,
-                        key: bindingKey,
-                    })
-                    .await?;
+                let targetNodeId = router.bindingStore.binding(&bindingKey)?.nodeId;
+                router.requireRoutePermission(&route, &router.localNodeId, &targetNodeId)?;
                 if targetNodeId == router.localNodeId {
                     return Ok(localStream);
                 }
@@ -2886,6 +2863,7 @@ mod tests {
         }
     }
 
+    #[operit_host_api::async_trait]
     impl FileSystemHost for TestFileSystemHost {
         /// Returns the test environment label.
         #[allow(non_snake_case)]
@@ -3007,13 +2985,13 @@ mod tests {
 
         /// Rejects OS open because the route test does not access files.
         #[allow(non_snake_case)]
-        fn openFile(&self, _path: &str) -> HostResult<()> {
+        async fn openFile(&self, _path: &str) -> HostResult<()> {
             Err(Self::unsupported("openFile"))
         }
 
         /// Rejects OS share because the route test does not access files.
         #[allow(non_snake_case)]
-        fn shareFile(&self, _path: &str, _title: &str) -> HostResult<()> {
+        async fn shareFile(&self, _path: &str, _title: &str) -> HostResult<()> {
             Err(Self::unsupported("shareFile"))
         }
     }
@@ -3372,7 +3350,7 @@ mod tests {
         assert_eq!(*inputs.lock().unwrap(), vec![value]);
     }
 
-    /// Selects local sources without rewriting the persisted remote owner while offline.
+    /// Routes offline chat calls and observations locally without rewriting the remote owner.
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn offline_binding_uses_local_source_without_changing_owner() {
         let _globalGuard = routeTestGlobalLock().lock().await;
@@ -3380,7 +3358,7 @@ mod tests {
         let router = testCoreNodeRouter("offline-client", "offline-owner", "offline-chat");
         let peers = TestPeerService::new(router.localNodeId(), "offline-owner".into(), Arc::new(TestClientEndpoint));
         peers.close();
-        router.installNodeServices(NodeServices::new(peers)).unwrap();
+        router.installNodeServices(NodeServices::new(peers.clone())).unwrap();
         router.spaceStore.setDirectPeers(Vec::new()).unwrap();
         let args = CoreValue::Map(BTreeMap::from([
             ("chatId".to_string(), CoreValue::String("offline-chat".to_string())),
@@ -3390,12 +3368,40 @@ mod tests {
         assert_eq!(status.ownerNodeId, "offline-owner");
         assert!(!status.ownerReachable);
         assert!(status.activeIsLocal);
+        assert_eq!(status.activeNodeId, "offline-client");
         assert_eq!(router.bindingRouteNodeId("offline-chat").unwrap(), "offline-client");
         assert_eq!(router.bindingStore.bindingNodeId("offline-chat").unwrap(), "offline-owner");
+        let binding = router.bindingStore.binding("offline-chat").unwrap();
+        for (method, argument) in [("sendUserMessage", "chatIdOverride"), ("cancelMessage", "chatId"), ("chatModelBinding", "chatId")] {
+            let commandArgs = CoreValue::Map(BTreeMap::from([
+                (argument.into(), CoreValue::String("offline-chat".into())),
+            ]));
+            assert!(!router.shouldRoute(method, &commandArgs).unwrap(),
+                "an offline owner must select local execution of {method}");
+            let request = CoreCallRequest::new(
+                format!("offline-{method}"), CORE_INTERNAL_TARGET, method, commandArgs,
+            );
+            let route = crate::generated_core_call_route(&request).unwrap();
+            assert_eq!(router.routeNodeId(route).await.unwrap(), "offline-client",
+                "offline {method} must dispatch locally");
+            assert_eq!(router.bindingStore.binding("offline-chat").unwrap(), binding);
+        }
+        assert_eq!(router.routeNodeId(GeneratedCoreRoute::Node {
+            nodeId: "offline-owner".into(),
+        }).await.unwrap(), "offline-owner");
         for method in ["chatMessagesFlow", "chatStateFlow"] {
             assert!(!router.shouldRouteWatch(method, &args).unwrap());
             assert!(router.shouldUseLocalWatchSource(method, &args).unwrap());
         }
+        peers.attach(Arc::new(TestClientEndpoint));
+        let restored = router.bindingRouteStatus("offline-chat".into()).unwrap();
+        assert!(restored.ownerReachable);
+        assert!(!restored.activeIsLocal);
+        assert_eq!(restored.activeNodeId, "offline-owner");
+        assert_eq!(router.bindingRouteNodeId("offline-chat").unwrap(), "offline-owner");
+        assert!(router.shouldRoute("chatModelBinding", &args).unwrap());
+        assert_eq!(router.bindingStore.binding("offline-chat").unwrap(), binding);
+        peers.close();
     }
 
     #[tokio::test]
@@ -5232,7 +5238,7 @@ mod tests {
                     ("chatId".into(), CoreValue::String(key.into())),
                 ]))),
             ])));
-        let mut watch = router.watchBindingFlow(key.into(), request.clone(), local.into(), None).unwrap();
+        let mut watch = router.watchSpace(request.clone()).await.unwrap();
         let sender = tokio::time::timeout(Duration::from_secs(5), opened.recv()).await.unwrap().unwrap();
         let event = |index: i32| CoreEvent {
             requestId: Some(request.requestId.clone()), target: request.target.clone(),
@@ -5245,6 +5251,7 @@ mod tests {
         assert_eq!(first.value, CoreValue::String("-1".into()));
         let reads = binding.reads.load(Ordering::SeqCst);
         for index in 0..=350 { sender.send(event(index)).unwrap(); }
+        drop(sender);
         tokio::time::timeout(Duration::from_secs(5), async {
             for index in 0..=350 {
                 let event = watch.recv().await.unwrap();
@@ -5332,34 +5339,57 @@ mod tests {
         assert_eq!(result.recv_timeout(Duration::from_secs(5)).unwrap().unwrap(), committed.binding);
     }
 
-    /// A failed open must not become a permanently completed embedded response.
-    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn embedded_binding_watch_recovers_after_initial_open_failure() {
-        assertEmbeddedWatchRecovery(true, false).await;
+    /// Bounds asynchronous routing checks through the installed Host scheduler.
+    async fn embeddedWatchResult<T>(future: impl Future<Output = T>) -> T {
+        tokio::select! {
+            result = future => result,
+            delay = defaultHostRuntimeTaskSchedulerHost().waitForHostRuntimeDelay(5000) => {
+                delay.expect("routing test Host delay must succeed");
+                panic!("embedded watch did not settle within its Host deadline");
+            }
+        }
     }
 
-    /// A transport EOF is not the producer's explicit Completed event.
-    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn embedded_binding_watch_recovers_after_transport_closes() {
-        assertEmbeddedWatchRecovery(false, false).await;
+    /// Builds a generated chat-stream request with its producing route metadata.
+    fn embeddedChatWatch(requestId: &str, chatId: &str, streamId: &str) -> CoreWatchRequest {
+        CoreWatchRequest::new(requestId, CORE_STREAM_TARGET, "openCoreStream",
+            CoreValue::Map(BTreeMap::from([
+                ("streamId".into(), CoreValue::String(streamId.into())),
+                (CORE_ROUTE_STREAM_SOURCE_MODE_ARGUMENT.into(), CoreValue::String("watch".into())),
+                (CORE_ROUTE_STREAM_SOURCE_METHOD_ARGUMENT.into(), CoreValue::String("chatMessagesFlow".into())),
+                (CORE_ROUTE_STREAM_SOURCE_ARGS_ARGUMENT.into(), CoreValue::Map(BTreeMap::from([
+                    ("chatId".into(), CoreValue::String(chatId.into())),
+                ]))),
+            ])))
     }
 
+    /// Surfaces opening errors and permits a fresh descriptor to reopen the producer.
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn embedded_binding_watch_recovers_when_peer_change_precedes_eof() {
-        assertEmbeddedWatchRecovery(false, true).await;
+    async fn embedded_binding_watch_reports_open_failure_and_reopens_explicitly() {
+        assertEmbeddedWatchInterruption(true, false).await;
     }
 
-    async fn assertEmbeddedWatchRecovery(failFirstOpen: bool, peerChangeBeforeEof: bool) {
+    /// Exposes transport EOF instead of holding the observer open indefinitely.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn embedded_binding_watch_reports_eof_and_reopens_explicitly() {
+        assertEmbeddedWatchInterruption(false, false).await;
+    }
+
+    /// Keeps a physical stream on its producer when peer reachability changes.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn embedded_binding_watch_never_reopens_on_the_offline_local_snapshot() {
+        assertEmbeddedWatchInterruption(false, true).await;
+    }
+
+    /// Exercises independent producer lifetime, failed observations, and fresh subscriptions.
+    async fn assertEmbeddedWatchInterruption(failFirstOpen: bool, disconnectPeer: bool) {
         let _guard = routeTestGlobalLock().lock().await;
         installTestRuntimeScheduler();
-        let local = "embedded-recovery-client";
-        let remote = "embedded-recovery-owner";
-        let chatId = "embedded-recovery-chat";
-        let streamId = "embedded-recovery-stream";
+        let (local, remote, chatId, streamId) = (
+            "embedded-client", "embedded-owner", "embedded-chat", "embedded-stream");
         let router = testCoreNodeRouter(local, remote, chatId);
         let endpoint = TestSpaceEndpoint::new();
         let opens = Arc::new(AtomicUsize::new(0));
-        let (attempts, mut attempted) = tokio::sync::mpsc::unbounded_channel();
         let (segments, mut opened) = tokio::sync::mpsc::unbounded_channel();
         endpoint.streamPool.adoptAll(vec![operit_link::CoreStreamAttachment {
             streamId: streamId.into(),
@@ -5367,7 +5397,6 @@ mod tests {
                 let opens = opens.clone();
                 move |request| {
                     let attempt = opens.fetch_add(1, Ordering::SeqCst);
-                    attempts.send(attempt).unwrap();
                     if failFirstOpen && attempt == 0 {
                         return Err(CoreLinkError::new("CORE_NODE_UNREACHABLE", "simulated opening race"));
                     }
@@ -5379,64 +5408,55 @@ mod tests {
         }]);
         let peer = TestPeerService::new(local.into(), remote.into(), endpoint.clone());
         router.installNodeServices(NodeServices::new(peer.clone())).unwrap();
-        let request = CoreWatchRequest::new(
-            "embedded-recovery-watch", CORE_STREAM_TARGET, "openCoreStream",
-            CoreValue::Map(BTreeMap::from([
-                ("streamId".into(), CoreValue::String(streamId.into())),
-                (CORE_ROUTE_STREAM_SOURCE_MODE_ARGUMENT.into(), CoreValue::String("watch".into())),
-                (CORE_ROUTE_STREAM_SOURCE_METHOD_ARGUMENT.into(), CoreValue::String("chatMessagesFlow".into())),
-                (CORE_ROUTE_STREAM_SOURCE_ARGS_ARGUMENT.into(), CoreValue::Map(BTreeMap::from([
-                    ("chatId".into(), CoreValue::String(chatId.into())),
-                ]))),
-            ])),
-        );
-        let mut watch = router.watchSpace(request).await.expect("logical watch must survive an opening race");
-        tokio::time::timeout(Duration::from_secs(5), attempted.recv()).await.unwrap().unwrap();
-        if !failFirstOpen {
-            let (request, sender) = tokio::time::timeout(Duration::from_secs(5), opened.recv()).await.unwrap().unwrap();
+        let request = embeddedChatWatch("embedded-watch", chatId, streamId);
+        if failFirstOpen {
+            let error = embeddedWatchResult(router.watchSpace(request.clone())).await.err()
+                .expect("opening failure must reach the observer");
+            assert_eq!(error.code, "CORE_NODE_UNREACHABLE");
+        } else {
+            let mut watch = embeddedWatchResult(router.watchSpace(request.clone())).await.unwrap();
+            let (sourceRequest, sender) = embeddedWatchResult(opened.recv()).await.unwrap();
             sender.send(CoreEvent {
-                requestId: Some(request.requestId), target: request.target,
-                propertyName: request.propertyName, kind: CoreEventKind::Changed,
+                requestId: Some(sourceRequest.requestId), target: sourceRequest.target,
+                propertyName: sourceRequest.propertyName, kind: CoreEventKind::Changed,
                 value: CoreValue::String("before disconnect".into()),
             }).unwrap();
-            let event = tokio::time::timeout(Duration::from_secs(5), watch.recv()).await.unwrap().unwrap();
-            assert_eq!(event.value, CoreValue::String("before disconnect".into()));
-            if peerChangeBeforeEof {
-                peer.attach(endpoint.clone());
-                // The router's biased select consumes peer evidence before
-                // forwarding this event; close only after it was forwarded.
-                sender.send(CoreEvent {
-                    requestId: None, target: CORE_STREAM_TARGET.into(),
-                    propertyName: "openCoreStream".into(), kind: CoreEventKind::Changed,
-                    value: CoreValue::String("still connected".into()),
-                }).unwrap();
-                let event = tokio::time::timeout(Duration::from_secs(5), watch.recv()).await.unwrap().unwrap();
-                assert_eq!(event.value, CoreValue::String("still connected".into()));
+            assert_eq!(embeddedWatchResult(watch.recv()).await.unwrap().value,
+                CoreValue::String("before disconnect".into()));
+            if disconnectPeer {
+                peer.close();
+                assert_eq!(router.effectiveBinding(chatId).unwrap().nodeId, local);
             }
-            drop(sender); // Physical connection closes without a producer Completed event.
+            drop(sender);
+            assert!(embeddedWatchResult(watch.recv()).await.is_none(),
+                "EOF must reach Dart, which distinguishes interruption from Completed");
+            assert_eq!(opens.load(Ordering::SeqCst), 1);
         }
-        // The same peer can replace a connection without changing the persisted owner.
-        if !peerChangeBeforeEof {
+        if disconnectPeer {
+            let error = embeddedWatchResult(router.watchSpace(request.clone())).await.err()
+                .expect("an offline producer must not open its stream on the local Core");
+            assert_ne!(error.code, "WATCH_NOT_FOUND");
+            assert_eq!(opens.load(Ordering::SeqCst), 1);
             peer.attach(endpoint);
         }
-        let (request, sender) = tokio::time::timeout(Duration::from_secs(5), opened.recv())
-            .await.expect("embedded watch must reopen after peer recovery").unwrap();
+        let mut watch = embeddedWatchResult(router.watchSpace(request)).await.unwrap();
+        let (request, sender) = embeddedWatchResult(opened.recv()).await.unwrap();
         sender.send(CoreEvent {
             requestId: Some(request.requestId.clone()), target: request.target.clone(),
             propertyName: request.propertyName.clone(), kind: CoreEventKind::Changed,
-            value: CoreValue::String("after reconnect".into()),
+            value: CoreValue::String("replayed final output".into()),
         }).unwrap();
-        let event = tokio::time::timeout(Duration::from_secs(5), watch.recv()).await.unwrap().unwrap();
-        assert_eq!(event.value, CoreValue::String("after reconnect".into()));
         sender.send(CoreEvent {
             requestId: Some(request.requestId), target: request.target,
             propertyName: request.propertyName, kind: CoreEventKind::Completed,
             value: CoreValue::Null,
         }).unwrap();
-        let event = tokio::time::timeout(Duration::from_secs(5), watch.recv()).await.unwrap().unwrap();
-        assert_eq!(event.kind, CoreEventKind::Completed);
-        assert!(tokio::time::timeout(Duration::from_secs(5), watch.recv()).await.unwrap().is_none());
-        assert_eq!(opens.load(Ordering::SeqCst), 2, "normal completion must not reopen the producer");
+        drop(sender);
+        assert_eq!(embeddedWatchResult(watch.recv()).await.unwrap().value,
+            CoreValue::String("replayed final output".into()));
+        assert_eq!(embeddedWatchResult(watch.recv()).await.unwrap().kind, CoreEventKind::Completed);
+        assert!(embeddedWatchResult(watch.recv()).await.is_none());
+        assert_eq!(opens.load(Ordering::SeqCst), 2);
         peer.close();
     }
 

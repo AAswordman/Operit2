@@ -1,4 +1,4 @@
-import type { ComposeDslContext, ComposeNode } from "../../../../types/compose-dsl";
+import type { ComposeDslContext, ComposeNode } from "../../../../types/v201/compose-dsl";
 import { channel, chunkSize, formatOf, maxBase64, maxBytes, natural, text, type Command, type DocumentInfo, type FileInput, type Reply } from "./protocol";
 
 const origin = "https://office.operit.local/";
@@ -60,7 +60,7 @@ export default function screen(ctx: ComposeDslContext): ComposeNode {
       pending = undefined;
       unregister?.();
       void ToolPkg.ipc.call(channel.registry, { kind: "unregister", id: info.id }).catch(() => {});
-      controller.removeJavascriptInterface("OfficeHost");
+      void controller.removeJavascriptInterface("OfficeHost").catch(ctx.reportError);
     };
 
     try {
@@ -87,7 +87,7 @@ export default function screen(ctx: ComposeDslContext): ComposeNode {
           commandInFlight = false;
         }
       });
-      controller.addJavascriptInterface("OfficeHost", {
+      await controller.addJavascriptInterface("OfficeHost", {
         async bootstrap() {
           original = await readWorkingCopy();
           return { info, locale, length: original.length, chunkSize };

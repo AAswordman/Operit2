@@ -2009,6 +2009,37 @@ void main() {
   }
 
   testWidgets(
+    'collapsed create reuses the current empty conversation instead of stacking one',
+    (tester) async {
+      final emptyChats = [
+        _chat('chat-a', workspaceId: null, messageCount: 0),
+        _chat('chat-b', workspaceId: null, messageCount: 3),
+      ];
+      final bridge = _registry(chats: emptyChats);
+      var activations = 0;
+      await tester.pumpWidget(
+        _nativeDrawer(
+          bridge,
+          expanded: false,
+          currentChatId: 'chat-a',
+          histories: emptyChats,
+          onActivated: () => activations++,
+        ),
+      );
+      await tester.pumpAndSettle();
+      await tester.tap(find.byIcon(Icons.add_comment_outlined));
+      await tester.pumpAndSettle();
+      // The current empty conversation is kept: no new chat is created.
+      expect(
+        bridge.calls.where((call) => call.methodName == 'createNewChat'),
+        isEmpty,
+      );
+      expect(activations, 1);
+      expect(newChatIntroArmed.value, isTrue);
+    },
+  );
+
+  testWidgets(
     'collapsed creation respects committed plugin and workspace tab changes',
     (tester) async {
       final bridge = _registry();
@@ -2220,15 +2251,16 @@ ValueKey<String> _tabKey(String owner) =>
     ValueKey('chat-sidebar-tab:${chatSidebarTabIdentity(owner, 'history')}');
 
 /// Creates explicit registry fixtures for two unrelated packages and a toolbox entry.
-_SidebarRegistryBridge _registry() => _SidebarRegistryBridge(
-  entries: [
-    _entry('owner.first'),
-    _entry('owner.second'),
-    _entry('owner.toolbox', surface: 'toolbox'),
-  ],
-  routes: [_route('owner.first'), _route('owner.second')],
-  chats: [_chat('chat-a')],
-);
+_SidebarRegistryBridge _registry({List<core.ChatHistoryListItem>? chats}) =>
+    _SidebarRegistryBridge(
+      entries: [
+        _entry('owner.first'),
+        _entry('owner.second'),
+        _entry('owner.toolbox', surface: 'toolbox'),
+      ],
+      routes: [_route('owner.first'), _route('owner.second')],
+      chats: chats ?? [_chat('chat-a')],
+    );
 
 /// Supplies nested plugin input that the host must never decode into native modes.
 Object _input(String owner) => {
@@ -2277,11 +2309,13 @@ core.ChatHistoryListItem _chat(
   String id, {
   String? title,
   String? workspaceId = 'workspace-a',
+  int messageCount = 1,
 }) => core.ChatHistoryListItem.fromJson({
   'id': id,
   'title': title ?? 'Title $id',
   'updatedAt': '2026-10-08T12:00:00Z',
   'displayOrder': 3,
+  'messageCount': messageCount,
   'workspaceId': workspaceId,
   'workspaceName': workspaceId == null ? null : 'Workspace A',
   'locked': true,
@@ -2573,6 +2607,7 @@ String _render(Map<String, Object?> state, {Object? result}) => jsonEncode({
 /// Supplies complete real runtime metadata for the registered embedded Compose route.
 core.ToolPkgContainerRuntime _runtime(String owner) =>
     core.ToolPkgContainerRuntime(
+      suspends: const [],
       optionalRequires: const [],
       messageStreamTransforms: const [],
       messageTransformHooks: const [],
@@ -2630,6 +2665,8 @@ core.ToolPkgContainerRuntime _runtime(String owner) =>
       hostEventHooks: const [],
       toolLifecycleHooks: const [],
       toolPermissionHooks: const [],
+      networkTlsProfiles: false,
+      suspends: const [],
       promptInputHooks: const [],
       promptHistoryHooks: const [],
       promptEstimateHistoryHooks: const [],
@@ -2658,6 +2695,7 @@ core.ChatHistoryListItem _preparationChat(String id) =>
       title: id,
       updatedAt: '1',
       displayOrder: 0,
+      messageCount: 0,
       workspaceId: null,
       workspaceName: null,
       locked: false,

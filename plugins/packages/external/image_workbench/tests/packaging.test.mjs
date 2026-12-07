@@ -5,7 +5,7 @@ import path from 'node:path';
 import { readFile, access } from 'node:fs/promises';
 import { unzipSync } from 'fflate';
 import { buildPackage } from '../scripts/build.mjs';
-import { readSdkScript } from '../../../../../tools/runtime/compose_scripts.mjs';
+import { readSdkScript } from '../../../../tools/compose_scripts.mjs';
 import { composeStreamFixture } from '../../../../../tools/tests/support/compose_stream_fixture.mjs';
 
 /** Loads the installed archive with the same module ownership tags used by the production SDK. */

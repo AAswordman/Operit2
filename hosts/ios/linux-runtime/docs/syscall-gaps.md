@@ -35,7 +35,7 @@
 - `fchmodat2` 支持 EMPTY_PATH、NOFOLLOW、pinned dirfd / cwd，沿用虚拟文件及只读挂载约束；符号链接改 mode 明确拒绝。Linux 宿主旧 headers 缺少 `SYS_fchmodat2` 时，不能安全处理的 O_PATH 描述符返回 EOPNOTSUPP。
 - `getres*` 使用已有 guest credential registry，逐项按 real → effective → saved 写出；同步将旧 getuid / geteuid / getgid / getegid 和 setuid / setgid 路由到同一处理函数。身份 setter 仅允许不改变现有 real / effective / saved / filesystem 状态的请求；不调用宿主 setter，也不模拟已完成的权限切换。`setfs*` 拒绝变化时静默返回实际旧 filesystem ID。无 controller 的独立嵌入场景仅使用可可靠读取的宿主信息，读不到 saved / filesystem ID 时返回 ENOSYS。
 
-2026-11-03 使用已有 CLI 和已安装的 Alpine rootfs 调用以上 12 个编号，全部返回 errno 38（ENOSYS）。原始命令、CLI SHA-256、stdout / stderr 保存在 `tools/ios-runtime/arm64/build/reconciliation-current/syscall-extensions-baseline.json`。这是旧二进制的缺口证据，不能证明新源码行为通过。
+2026-11-03 使用已有 CLI 和已安装的 Alpine rootfs 调用以上 12 个编号，全部返回 errno 38（ENOSYS）。原始命令、CLI SHA-256、stdout / stderr 保存在 `tools/runtime/ios/arm64/build/reconciliation-current/syscall-extensions-baseline.json`。这是旧二进制的缺口证据，不能证明新源码行为通过。
 
 新回归入口：`arm64-process-vm`、`arm64-path-extensions`、`arm64-identity`。这里只登记 CMake / CTest 源码；用户负责构建，本轮不运行编译器，也不运行会编译 guest fixture 的 `tests/test_runtime.py`。
 
@@ -60,5 +60,5 @@
 
 - 11 个相关 C/C++ 文件已做语法树检查：未发现新增语法树错误，3 个解析器已有局限与 HEAD 一致。这不是编译或 C++ 类型检查。
 - 已核对固定版本的 12 个 ABI 编号、18 个新增 / 迁移路由、两个新源文件的 CMake 登记、三个独立回归入口、EXCHANGE 回调及本轮文件的 diff 空白检查。
-- 上述检查结果与文件 SHA-256 保存于 `tools/ios-runtime/arm64/build/reconciliation-current/syscall-extensions-source-review.json`。
+- 上述检查结果与文件 SHA-256 保存于 `tools/runtime/ios/arm64/build/reconciliation-current/syscall-extensions-source-review.json`。
 - Darwin 原子重命名与 chmod 的纯宿主 API 检查不等于新引擎的 guest 回归通过。三个新增 C++ 测试均未编译、未运行。

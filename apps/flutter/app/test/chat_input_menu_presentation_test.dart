@@ -1188,6 +1188,9 @@ CoreEvent _event(CoreWatchRequest request, Object? value) => CoreEvent.raw(
 /// Creates complete registered container metadata for the existing embedded launcher.
 core_proxy.ToolPkgContainerRuntime _runtime(String owner) =>
     core_proxy.ToolPkgContainerRuntime(
+      networkTlsProfiles: false,
+      toolPermissionHooks: const [],
+      suspends: const [],
       chatLifecycleHooks: const [],
       packageName: owner,
       displayName: const core_proxy.LocalizedText(

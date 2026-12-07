@@ -5,7 +5,7 @@ import { readFile } from 'node:fs/promises';
 import test from 'node:test';
 import { unzipSync } from 'fflate';
 import { buildPackage } from '../scripts/build.mjs';
-import { readSdkScript } from '../../../../../tools/runtime/compose_scripts.mjs';
+import { readSdkScript } from '../../../../tools/compose_scripts.mjs';
 import { composeStreamFixture } from '../../../../../tools/tests/support/compose_stream_fixture.mjs';
 import { message } from './runtime.mjs';
 

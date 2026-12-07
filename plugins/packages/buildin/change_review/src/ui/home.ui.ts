@@ -1,4 +1,4 @@
-import type { ComposeDslContext, ComposeNode } from '../../../../../types/compose-dsl';
+import type { ComposeDslContext, ComposeNode } from '../../../../../types/v200/compose-dsl';
 import { text } from '../lang.js';
 
 /** Offers a single, quiet entry to workspace changes. */

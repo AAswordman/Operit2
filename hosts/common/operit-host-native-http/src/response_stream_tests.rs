@@ -13,6 +13,7 @@ fn readRequest(stream: &mut TcpStream) {
 
 fn request(address: std::net::SocketAddr) -> HttpRequestData {
     HttpRequestData {
+        tlsProfile: None,
         url: format!("http://{address}/stream"),
         method: "GET".into(),
         headers: Vec::new(),
@@ -35,8 +36,8 @@ enum Event {
 }
 
 /// Reuses one real keep-alive socket across streamed and buffered Host requests.
-#[test]
-fn streamedAndBufferedRequestsShareConnections() {
+#[tokio::test]
+async fn streamedAndBufferedRequestsShareConnections() {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let address = listener.local_addr().unwrap();
     let server = std::thread::spawn(move || {
@@ -83,7 +84,7 @@ fn streamedAndBufferedRequestsShareConnections() {
         assert_eq!(body, b"test");
     }
     assert_eq!(
-        host.executeHttpRequest(request(address)).unwrap().body,
+        host.executeHttpRequest(request(address)).await.unwrap().body,
         b"test"
     );
     server.join().unwrap();

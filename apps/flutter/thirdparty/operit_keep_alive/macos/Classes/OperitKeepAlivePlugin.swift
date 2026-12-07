@@ -68,6 +68,9 @@ public final class OperitKeepAlivePlugin: NSObject, FlutterPlugin, NSWindowDeleg
         open.target = self
         menu.addItem(open)
         menu.addItem(.separator())
+        let keepCore = NSMenuItem(title: try string(arguments, "exitKeepCoreLabel"), action: #selector(exitKeepingCore), keyEquivalent: "")
+        keepCore.target = self
+        menu.addItem(keepCore)
         let exit = NSMenuItem(title: try string(arguments, "exitLabel"), action: #selector(exitApplication), keyEquivalent: "")
         exit.target = self
         menu.addItem(exit)
@@ -113,9 +116,16 @@ public final class OperitKeepAlivePlugin: NSObject, FlutterPlugin, NSWindowDeleg
         ownerWindow?.makeKeyAndOrderFront(nil)
     }
 
-    /// Honors the explicit menu-bar exit action without requesting another confirmation.
-    @objc private func exitApplication() {
+    /// Exits the frontend while the gateway keeps serving other frontends.
+    @objc private func exitKeepingCore() {
         NSApp.terminate(nil)
+    }
+
+    /// Full-stop exit: Dart stops the gateway through the runtime Host before
+    /// quitting via the `quit` method. Client exits never stop the gateway on
+    /// their own; this menu action is the explicit stop.
+    @objc private func exitApplication() {
+        channel.invokeMethod("exitRequested", arguments: ["mode": "stopCore"])
     }
 
     /// Owns App Nap protection for the entire period containing at least one execution lease.
@@ -221,6 +231,11 @@ public final class OperitKeepAlivePlugin: NSObject, FlutterPlugin, NSWindowDeleg
                 result(["updatesOwner": "client", "surface": "tray", "liveUpdates": false]); return
             case "workActionsReady": result(nil); return
             case "publishWork": try publishWork(arguments); result(nil); return
+            case "quit":
+                // Dart stops the gateway before calling this; terminate last.
+                result(nil)
+                NSApp.terminate(nil)
+                return
             case "initialize": try initialize(arguments)
             case "acquire":
                 guard initialized else { throw NSError(domain: "operit_keep_alive", code: 7) }

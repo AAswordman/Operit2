@@ -1,4 +1,4 @@
-import type { ComposeDslContext, ComposeNode, ComposeShape } from "../../../../types/compose-dsl";
+import type { ComposeDslContext, ComposeNode, ComposeShape } from "../../../../types/v200/compose-dsl";
 import { text } from "./lang.js";
 
 const CARD: ComposeShape = { type: "rounded", cornerRadius: 24 };

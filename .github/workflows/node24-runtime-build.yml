@@ -19,13 +19,13 @@ jobs:
       matrix:
         include:
           - platform: ios-arm64
-            script: tools/ios-runtime/arm64/build_rootfs_linux.sh
+            script: tools/runtime/ios/arm64/build_rootfs_linux.sh
             archive: apps/flutter/app/ios/Runner/arm64-rootfs.tar.gz
           - platform: android
-            script: tools/android-runtime/build_alpine_rootfs_wsl.sh
+            script: tools/runtime/android/build_alpine_rootfs_wsl.sh
             archive: apps/flutter/app/android/app/src/main/assets/android-runtime/arm64-v8a/rootfs.tar.gz.bin
           - platform: ohos
-            script: tools/ohos-runtime/build_alpine_rootfs_linux.sh
+            script: tools/runtime/ohos/build_alpine_rootfs_linux.sh
             archive: apps/flutter/app/ohos/entry/src/main/resources/rawfile/ohos-vroot/alpine-minirootfs-3.23.6-aarch64.tar.gz
     defaults:
       run:
@@ -79,7 +79,7 @@ jobs:
             libreadline-dev:i386 libncurses-dev:i386 \
             pax-utils python3-pyelftools patchelf cpio zip unzip curl
       - name: Build V86 runtime
-        run: bash tools/web-runtime/build_v86_runtime_wsl.sh
+        run: bash tools/runtime/web/build_v86_runtime_wsl.sh
       - name: Stage runtime artifacts
         run: |
           mkdir -p runtime-artifacts

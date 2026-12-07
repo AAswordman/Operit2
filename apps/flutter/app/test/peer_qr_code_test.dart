@@ -17,6 +17,8 @@ import 'device_space_actions_test.dart' show DeviceBridge;
 
 const sampleCode =
     'operit://connect/v2/eyJwIjp7InZlcnNpb24iOjIsIm5vZGVJZCI6ImNvcmUtdGFyZ2V0IiwiZGlzcGxheU5hbWUiOiJNYWMiLCJhZGRyZXNzZXMiOlsiaHR0cDovLzE5Mi4xNjguMS41OjM3MTk1Il19LCJpIjoiMDE5YjdiMTAtMDAwMC03MDAwLTgwMDAtMDAwMDAwMDAwMDAxIiwicyI6IkJ3Y0hCd2NIQndjSEJ3Y0hCd2NIQndjSEJ3Y0hCd2NIQndjSEJ3Y0hCd2MifQ';
+const iceOfferCode = 'operit://ice/v1/offer/test-offer';
+const iceAnswerCode = 'operit://ice/v1/answer/test-answer';
 
 class QrBridge extends DeviceBridge {
   bool failCode = false;
@@ -26,6 +28,18 @@ class QrBridge extends DeviceBridge {
   String? pairingFailure;
   @override
   Future<Uint8List> callBytes(CoreCallRequest request) async {
+    if (request.methodName == 'preparePeerIceCode') {
+      calls.add(request.methodName);
+      return encodeCoreLink({'Ok': iceOfferCode});
+    }
+    if (request.methodName == 'completePeerIceCode') {
+      calls.add(request.methodName);
+      expect((request.args as Map)['answer'], iceAnswerCode);
+      return encodeCoreLink({'Ok': null});
+    }
+    if (request.methodName == 'cancelPeerIceCode') {
+      return encodeCoreLink({'Ok': null});
+    }
     if (request.methodName == 'peerConnectionCode') {
       calls.add(request.methodName);
       if (failCode) throw StateError('Listener unavailable');
@@ -271,6 +285,27 @@ void main() {
     await close(tester, bridge);
   });
 
+  /// The offerer retains its live negotiation when switching from display to scan.
+  testWidgets('cross-network offer scans and confirms a matching answer', (tester) async {
+    final bridge = QrBridge()..code = iceAnswerCode;
+    await mount(tester, bridge, mode: PeerQrMode.show);
+    await tester.ensureVisible(find.text('生成跨网连接码'));
+    await tester.tap(find.text('生成跨网连接码'));
+    await tester.pumpAndSettle();
+    expect(find.byType(QrImageView), findsOneWidget);
+    expect(find.text('用另一台设备扫描此码，然后扫描对方显示的应答码。'), findsOneWidget);
+    await tester.ensureVisible(find.text('扫描应答码'));
+    await tester.tap(find.text('扫描应答码'));
+    await tester.pumpAndSettle();
+    await inspect(tester, iceAnswerCode);
+    expect(bridge.calls, isNot(contains('completePeerIceCode')));
+    await tester.tap(find.text('确认加入'));
+    await tester.pumpAndSettle();
+    expect(bridge.calls, contains('completePeerIceCode'));
+    expect(find.byType(PeerQrCodeDialog), findsNothing);
+    await close(tester, bridge);
+  });
+
   testWidgets('iOS camera stops in background and restarts on resume', (
     tester,
   ) async {
@@ -474,7 +509,7 @@ void main() {
         find.text(AppLocalizations.of(context)!.peerPairTimeoutHint),
         findsOneWidget,
       );
-      expect(find.textContaining('PAIRING_TIMEOUT:'), findsOneWidget);
+      expect(find.textContaining('PAIRING_TIMEOUT:'), findsNothing);
       expect(find.textContaining('COMMAND_ERROR'), findsNothing);
       expect(bridge.calls, isNot(contains('requestDeviceSpaceJoin')));
       await close(tester, bridge);

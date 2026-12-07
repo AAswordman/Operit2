@@ -1213,6 +1213,8 @@ pub struct ToolPkgCoreCommandEventPayload {
     pub args: Vec<String>,
     /// Reports whether the caller requested structured JSON output.
     pub json: bool,
+    /// Identifies the conversation displayed by an interactive command host.
+    pub chatId: Option<String>,
 }
 /// Selects an explicit interception decision with an exact wire discriminator.
 #[derive(Clone, Copy, Debug, Serialize, Deserialize)]
@@ -1291,6 +1293,24 @@ pub enum ToolPkgSummaryGenerateHookReturn {
     Void,
     Variant5(JsFuture<ToolPkgSummaryGenerateHookReturnVariant5Output>),
 }
+/// Describes one choice that submits arguments to the same registered command.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ToolPkgCoreCommandChoice {
+    /// Displays the choice and provides its searchable text.
+    pub label: String,
+    /// Supplies the arguments to the original command after confirmation.
+    pub args: Vec<String>,
+    /// Marks the current choice when the list opens.
+    pub selected: bool,
+}
+/// Describes a searchable list returned by a registered command.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ToolPkgCoreCommandPicker {
+    /// Provides the visible title for the selection.
+    pub title: String,
+    /// Provides choices in their preferred display order.
+    pub choices: Vec<ToolPkgCoreCommandChoice>,
+}
 /// Contains text and structured output returned by a Core command handler.
 pub struct ToolPkgCoreCommandResult {
     /// Contains text displayed as standard output.
@@ -1299,6 +1319,8 @@ pub struct ToolPkgCoreCommandResult {
     pub stderr: Option<String>,
     /// Contains the structured result used by JSON command invocations.
     pub json: Option<ToolPkgJsonValue>,
+    /// Presents an interactive list to hosts that support command pickers.
+    pub picker: Option<ToolPkgCoreCommandPicker>,
 }
 /// Accepts a Core command result immediately or asynchronously.
 pub enum ToolPkgCoreCommandHandlerOutput {
@@ -1975,6 +1997,9 @@ pub struct ToolPkgAiProviderBaseEventPayload {
     pub providerDescription: Option<String>,
     /// Contains active host configuration for the provider.
     pub config: ToolPkgAiProviderConfig,
+    /// The auth method the profile authenticates through and the account facts it stored at
+    /// sign-in; absent when the host has no binding for the profile.
+    pub auth: Option<ToolPkgAiProviderAuthContext>,
 }
 /// Carries a request to list the models available from an AI provider.
 pub struct ToolPkgAiProviderListModelsEvent {

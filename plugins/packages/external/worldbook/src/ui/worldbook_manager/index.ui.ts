@@ -22,7 +22,7 @@ import {
   type WorldBookListEntry,
   type WorldBookMutationParams
 } from "../../shared/worldbook_service.js";
-import type { ComposeColor, ComposeDslContext, ComposeNode } from "../../../../../../types/compose-dsl";
+import type { ComposeColor, ComposeDslContext, ComposeNode } from "../../../../../../types/v200/compose-dsl";
 
 type FormInjectTarget = "system" | "user" | "assistant";
 type FormInjectPosition = "prepend" | "append" | "at_depth";

@@ -1,7 +1,7 @@
 /**
  * Binds the handwritten v1 workflow surface to the workflow prerequisite's public API.
  * @param {<T>(method: string, payload: object) => Promise<T>} invoke
- * @returns {import('../../../../../../../plugins/types-v1/workflow').Workflow.Runtime}
+ * @returns {import('../../../../../../../plugins/types/v100/workflow').Workflow.Runtime}
  */
 function __operitCreateV1Workflow(invoke) {
     return {

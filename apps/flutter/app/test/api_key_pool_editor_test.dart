@@ -16,13 +16,11 @@ core.ApiKeyInfo _entry(String id) => core.ApiKeyInfo(
   errorCount: 2,
 );
 
-final _findAddInput = find.byKey(const ValueKey('account-add-input'));
+final _keyInput = find.byKey(const ValueKey('pool-key-input'));
 
 /// Exercises draft edits, eligibility validation, and explicit credential tests.
 void main() {
-  testWidgets('an account list needs one enabled key and adds it inline', (
-    tester,
-  ) async {
+  testWidgets('adding a key produces an enabled list item', (tester) async {
     tester.view.physicalSize = const Size(390, 1000);
     tester.view.devicePixelRatio = 1;
     addTearDown(tester.view.resetPhysicalSize);
@@ -33,10 +31,10 @@ void main() {
     final state = key.currentState!;
     expect(state.form.currentState!.validate(), isFalse);
     await tester.pump();
-    expect(find.textContaining('Enable at least one'), findsOneWidget);
-    await tester.enterText(_findAddInput, 'existing-single');
-    await _tapAdd(tester);
-    await tester.pump();
+    expect(find.textContaining('Add or enable'), findsOneWidget);
+    expect(_keyInput, findsNothing);
+    await _addKeys(tester, 'existing-single');
+    expect(_keyInput, findsNothing);
     expect(state.entries.single.key, 'existing-single');
     expect(state.entries.single.isEnabled, isTrue);
     expect(state.form.currentState!.validate(), isTrue);
@@ -55,24 +53,16 @@ void main() {
         _Harness(key: key, entries: [_entry('original')]),
       );
       await tester.pumpAndSettle();
-      await tester.enterText(
-        _findAddInput,
-        'fixture-original\nnew-a\nnew-b\nnew-a\n\n',
-      );
-      await _tapAdd(tester);
-      await tester.pump();
+      await _addKeys(tester, 'fixture-original\nnew-a\nnew-b\nnew-a\n\n');
       expect(state(key).entries.map((entry) => entry.key), [
         'fixture-original',
         'new-a',
         'new-b',
       ]);
 
-      await tester.tap(find.byTooltip('Edit key').first);
+      await tester.tap(find.byKey(const ValueKey('account-row-original')));
       await tester.pumpAndSettle();
-      await tester.enterText(
-        find.byKey(const ValueKey('pool-key-input')),
-        'rotated-key',
-      );
+      await tester.enterText(_keyInput, 'rotated-key');
       await tester.tap(find.text('Save'));
       await tester.pumpAndSettle();
       final rotated = state(key).entries.first;
@@ -87,20 +77,19 @@ void main() {
     },
   );
 
-  testWidgets('an account is renamed in place', (tester) async {
+  testWidgets('tapping an account opens its editor and preserves key usage', (
+    tester,
+  ) async {
     final key = GlobalKey<_HarnessState>();
     await tester.pumpWidget(_Harness(key: key, entries: [_entry('a')]));
-    await tester.tap(find.byKey(const ValueKey('account-name-a')));
-    await tester.pump();
-    await tester.enterText(
-      find.byKey(const ValueKey('account-rename-a')),
-      'Team',
-    );
-    await tester.testTextInput.receiveAction(TextInputAction.done);
-    await tester.pump();
+    await tester.tap(find.byKey(const ValueKey('account-row-a')));
+    await tester.pumpAndSettle();
+    await tester.enterText(find.widgetWithText(TextField, 'Key name'), 'Team');
+    await tester.tap(find.text('Save'));
+    await tester.pumpAndSettle();
     expect(state(key).entries.single.name, 'Team');
     expect(state(key).entries.single.usageCount, 7);
-    expect(find.text('Team'), findsOneWidget);
+    expect(find.text('Team · •••• re-a · Untested · 7 / 2'), findsOneWidget);
   });
 
   testWidgets(
@@ -121,7 +110,7 @@ void main() {
           },
         ),
       );
-      await tester.tap(find.text('Test untested keys'));
+      await tester.tap(find.byTooltip('Test untested keys'));
       await tester.pumpAndSettle();
       expect(tested, ['a', 'b']);
       final current = state(key);
@@ -134,7 +123,7 @@ void main() {
         isTrue,
       );
       expect(current.form.currentState!.validate(), isFalse);
-      await tester.tap(find.text('Reset key health'));
+      await tester.tap(find.byTooltip('Reset key health'));
       await tester.pump();
       expect(current.form.currentState!.validate(), isTrue);
       expect(
@@ -149,15 +138,16 @@ void main() {
   );
 }
 
-_HarnessState state(GlobalKey<_HarnessState> key) => key.currentState!;
-
-/// Brings the inline add button into the viewport before tapping it.
-Future<void> _tapAdd(WidgetTester tester) async {
-  final button = find.byTooltip('Add key');
-  await tester.ensureVisible(button);
-  await tester.pump();
-  await tester.tap(button);
+/// Adds keys through the list's add dialog.
+Future<void> _addKeys(WidgetTester tester, String keys) async {
+  await tester.tap(find.byTooltip('Add key'));
+  await tester.pumpAndSettle();
+  await tester.enterText(_keyInput, keys);
+  await tester.tap(find.widgetWithText(FilledButton, 'Add'));
+  await tester.pumpAndSettle();
 }
+
+_HarnessState state(GlobalKey<_HarnessState> key) => key.currentState!;
 
 class _Harness extends StatefulWidget {
   /// Creates an editable provider draft for the account widget.

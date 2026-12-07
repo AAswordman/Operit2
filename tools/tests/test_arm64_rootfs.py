@@ -7,7 +7,7 @@ import tarfile
 import tempfile
 import unittest
 
-SCRIPT = Path(__file__).resolve().parents[1] / 'ios-runtime/arm64/prepare_rootfs.py'
+SCRIPT = Path(__file__).resolve().parents[1] / 'runtime/ios/arm64/prepare_rootfs.py'
 SPEC = importlib.util.spec_from_file_location('arm64_rootfs', SCRIPT)
 ROOTFS = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(ROOTFS)

@@ -1,4 +1,4 @@
-import type { ComposeDslContext, ComposeNode } from "../../../../../../types/compose-dsl";
+import type { ComposeDslContext, ComposeNode } from "../../../../../../types/v200/compose-dsl";
 import {
   GoalService,
 } from "../../shared/goal_mode_ipc.js";

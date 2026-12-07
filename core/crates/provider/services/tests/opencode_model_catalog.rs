@@ -36,12 +36,13 @@ impl HttpStreamHost for CatalogHttpHost {
     }
 }
 
+#[operit_host_api::async_trait]
 impl HttpHost for CatalogHttpHost {
     fn imageDelivery(&self) -> HttpImageDelivery {
         HttpImageDelivery::Bytes
     }
 
-    fn executeHttpRequest(&self, request: HttpRequestData) -> HostResult<HttpResponseData> {
+    async fn executeHttpRequest(&self, request: HttpRequestData) -> HostResult<HttpResponseData> {
         let client = reqwest::blocking::Client::builder()
             .timeout(Duration::from_secs(20))
             .build()

@@ -4,7 +4,7 @@ import { Renderer } from "@openuidev/react-lang";
 import { ThemeProvider } from "@openuidev/react-ui";
 import { openuiLibrary } from "@openuidev/react-ui/genui-lib";
 import type { ActionEvent, McpClientLike, OpenUIError } from "@openuidev/react-lang";
-import type { ComposeThemeSnapshot } from "../../../../types/compose-dsl";
+import type { ComposeThemeSnapshot } from "../../../../types/v201/compose-dsl";
 import type { ProgramInput } from "../src/protocol";
 import "@openuidev/react-ui/styles/index.css";
 import "./surface.css";

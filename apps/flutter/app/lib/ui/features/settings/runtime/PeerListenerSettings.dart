@@ -1,7 +1,6 @@
 // ignore_for_file: file_names
 
 import 'dart:convert';
-import 'dart:math';
 
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
@@ -79,7 +78,7 @@ class _PeerListenerSettingsDialogState
   }
 }
 
-/// Manages node-local discovery, and explicit listener binding.
+/// Manages relay configuration, local discovery, and listener binding.
 class PeerListenerSettings extends StatefulWidget {
   /// Creates the node-local connection settings panel.
   const PeerListenerSettings({
@@ -101,14 +100,12 @@ class PeerListenerSettings extends StatefulWidget {
 class _PeerListenerSettingsState extends State<PeerListenerSettings> {
   final _bindHost = TextEditingController();
   final _bindPort = TextEditingController();
-  final _directoryUrl = TextEditingController();
-  final _groupKey = TextEditingController();
-  final _discoveryPort = TextEditingController();
   final _relayServer = TextEditingController();
   final _relayToken = TextEditingController();
   final _relayDiscoveryToken = TextEditingController();
   Set<PeerTransport> _transports = {};
   PeerListenerCapabilities? _capabilities;
+  PeerDiscoveryConfig? _savedDirectory;
   PeerHostPortMode? _portMode;
   bool _discoverable = false;
   bool _busy = true;
@@ -129,9 +126,6 @@ class _PeerListenerSettingsState extends State<PeerListenerSettings> {
   void dispose() {
     _bindHost.dispose();
     _bindPort.dispose();
-    _directoryUrl.dispose();
-    _groupKey.dispose();
-    _discoveryPort.dispose();
     _relayServer.dispose();
     _relayToken.dispose();
     _relayDiscoveryToken.dispose();
@@ -153,7 +147,6 @@ class _PeerListenerSettingsState extends State<PeerListenerSettings> {
       }
       final capabilities = await widget.clients.server.runtimeRemoteLinkService
           .listenerCapabilities();
-      final discovery = config.discovery;
       final relayServer = await widget.clients.server.runtimeRemoteLinkService
           .relayServer();
       final relayDiscoveryToken = await widget
@@ -163,9 +156,6 @@ class _PeerListenerSettingsState extends State<PeerListenerSettings> {
           .relayDiscoveryToken();
       if (!mounted) return;
       setState(() {
-        _directoryUrl.text = discovery?.directoryUrl ?? '';
-        _groupKey.text = discovery?.groupKey ?? '';
-        _discoveryPort.text = (discovery?.listenPort ?? 37196).toString();
         _relayServer.text = relayServer;
         _relayDiscoveryToken.text = relayDiscoveryToken;
         _capabilities = capabilities;
@@ -186,9 +176,10 @@ class _PeerListenerSettingsState extends State<PeerListenerSettings> {
   Future<bool> _apply() async {
     if (_busy || !_loaded || !widget.enabled) return false;
     final l10n = AppLocalizations.of(context)!;
-    if (_relayServer.text.trim().isNotEmpty &&
-        (_relayDiscoveryToken.text.isEmpty ||
-            utf8.encode(_relayDiscoveryToken.text).length > 256)) {
+    final relayServer = _relayServer.text.trim();
+    final discoveryToken = _relayDiscoveryToken.text;
+    if (relayServer.isNotEmpty &&
+        (discoveryToken.isEmpty || utf8.encode(discoveryToken).length > 256)) {
       setState(() => _error = l10n.peerRelayDiscoveryTokenInvalid);
       return false;
     }
@@ -212,36 +203,6 @@ class _PeerListenerSettingsState extends State<PeerListenerSettings> {
       setState(() => _error = l10n.settingsPeerPortRequired);
       return false;
     }
-    final directory = _directoryUrl.text.trim();
-    final group = _groupKey.text.trim();
-    final discoveryPort = int.tryParse(_discoveryPort.text.trim());
-    final uri = Uri.tryParse(directory);
-    if (discoveryPort == null ||
-        discoveryPort < (directory.isEmpty && group.isNotEmpty ? 1 : 0) ||
-        discoveryPort > 65535 ||
-        (group.isNotEmpty &&
-            (utf8.encode(group).length < 16 ||
-                utf8.encode(group).length > 128)) ||
-        (directory.isNotEmpty &&
-            (group.isEmpty ||
-                uri == null ||
-                !['http', 'https'].contains(uri.scheme) ||
-                uri.host.isEmpty ||
-                uri.userInfo.isNotEmpty ||
-                uri.hasQuery ||
-                uri.hasFragment ||
-                !['', '/'].contains(uri.path) ||
-                utf8.encode(directory).length > 2048))) {
-      setState(() => _error = l10n.settingsPeerNetworkDiscoveryInvalid);
-      return false;
-    }
-    final discovery = directory.isEmpty && group.isEmpty
-        ? null
-        : PeerDiscoveryConfig(
-            directoryUrl: directory,
-            groupKey: group,
-            listenPort: discoveryPort,
-          );
     setState(() {
       _busy = true;
       _error = null;
@@ -253,22 +214,22 @@ class _PeerListenerSettingsState extends State<PeerListenerSettings> {
         bindAddress: _composeBindAddress(host, portText),
         transports: _transports.toList(),
         discoveryEnabled: discoverable,
-        discovery: discovery,
+        discovery: _savedDirectory,
         portMode: _portMode!,
         updatedAt: DateTime.now().millisecondsSinceEpoch,
       );
       await service.stopListening();
       await service.saveLocalHostConfig(config: config);
       await service.configureRelay(
-        server: _relayServer.text.trim(),
+        server: relayServer,
         accessToken: _relayToken.text.trim(),
-        discoveryToken: _relayDiscoveryToken.text,
+        discoveryToken: discoveryToken,
       );
       _relayToken.clear();
       if (mounted) setState(() => _updateFields(config));
       if (activeTransports.isNotEmpty ||
-          discovery != null ||
-          _relayServer.text.trim().isNotEmpty) {
+          config.discovery != null ||
+          relayServer.isNotEmpty) {
         await service.startListening(transports: activeTransports);
       }
       final applied = await service.localHostConfig();
@@ -298,6 +259,7 @@ class _PeerListenerSettingsState extends State<PeerListenerSettings> {
     _bindHost.text = parts.host;
     _bindPort.text = parts.port;
     _transports = config.transports.toSet();
+    _savedDirectory = config.discovery;
     _portMode = config.portMode;
     _discoverable = config.discoveryEnabled;
   }
@@ -374,7 +336,7 @@ class _PeerListenerSettingsState extends State<PeerListenerSettings> {
     );
   }
 
-  /// Builds the relay address and access fields.
+  /// Builds the relay address, service credential, and shared discovery key.
   Widget _relaySection(
     AppLocalizations l10n,
     bool enabled,
@@ -422,7 +384,7 @@ class _PeerListenerSettingsState extends State<PeerListenerSettings> {
     );
   }
 
-  /// Builds the discovery directory, transports, and listener address fields.
+  /// Builds the local transports and listener address fields.
   Widget _advancedSection(
     BuildContext context,
     AppLocalizations l10n,
@@ -433,65 +395,6 @@ class _PeerListenerSettingsState extends State<PeerListenerSettings> {
       title: l10n.settingsPeerAdvanced,
       icon: Icons.tune_outlined,
       children: [
-        Text(l10n.settingsPeerNetworkDiscoveryHelp, style: helpStyle),
-        TextField(
-          key: const ValueKey('peer-discovery-directory'),
-          controller: _directoryUrl,
-          enabled: enabled,
-          keyboardType: TextInputType.url,
-          decoration: _fieldDecoration(
-            l10n.settingsPeerDiscoveryDirectory,
-            hint: 'http://192.168.1.2:37196',
-          ),
-        ),
-        TextField(
-          key: const ValueKey('peer-discovery-group'),
-          controller: _groupKey,
-          enabled: enabled,
-          obscureText: true,
-          autocorrect: false,
-          enableSuggestions: false,
-          decoration: _fieldDecoration(
-            l10n.settingsPeerDiscoveryGroup,
-            suffixIcon: IconButton(
-              tooltip: l10n.settingsPeerDiscoveryGenerateKey,
-              onPressed: enabled
-                  ? () {
-                      final random = Random.secure();
-                      _groupKey.text = base64UrlEncode(
-                        List<int>.generate(24, (_) => random.nextInt(256)),
-                      );
-                    }
-                  : null,
-              icon: const Icon(Icons.refresh),
-            ),
-          ),
-        ),
-        Align(
-          alignment: AlignmentDirectional.centerEnd,
-          child: TextButton.icon(
-            onPressed: enabled
-                ? () async {
-                    await Clipboard.setData(
-                      ClipboardData(text: _groupKey.text),
-                    );
-                  }
-                : null,
-            icon: const Icon(Icons.copy, size: 16),
-            label: Text(l10n.settingsPeerDiscoveryCopyKey),
-          ),
-        ),
-        TextField(
-          key: const ValueKey('peer-discovery-port'),
-          controller: _discoveryPort,
-          enabled: enabled,
-          keyboardType: TextInputType.number,
-          inputFormatters: [FilteringTextInputFormatter.digitsOnly],
-          decoration: _fieldDecoration(
-            l10n.settingsPeerDiscoveryPort,
-            help: l10n.settingsPeerDiscoveryPortHelp,
-          ),
-        ),
         Text(l10n.settingsPeerTransportHelp, style: helpStyle),
         Wrap(
           spacing: 8,

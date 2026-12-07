@@ -8,6 +8,8 @@ import android.system.Os
 import android.system.OsConstants
 import android.util.Log
 import java.io.File
+import java.io.IOException
+import java.util.UUID
 
 data class AndroidRuntimePaths(
     val abi: String,
@@ -79,12 +81,7 @@ object AndroidRuntimeAssets {
             Log.i(TAG, "runtime rootfs install start")
             copyAsset(context, "$runtimeAssetsDirectory/$abi/rootfs.tar.gz.bin", rootfsArchive)
             Log.i(TAG, "runtime rootfs copy done elapsedMs=" + (System.currentTimeMillis() - startedAtMillis))
-            rootfsDir.deleteRecursively()
-            rootfsDir.mkdirs()
-            runBusybox(
-                busybox,
-                listOf("tar", "-xzf", rootfsArchive.absolutePath, "-C", rootfsDir.absolutePath),
-            )
+            installRootfs(busybox, rootfsArchive, rootfsDir, installedShaFile)
             Log.i(TAG, "runtime rootfs extract done elapsedMs=" + (System.currentTimeMillis() - startedAtMillis))
             installedShaFile.writeText(packagedSha)
         } else {
@@ -175,6 +172,56 @@ object AndroidRuntimeAssets {
         File(rootfsDir, absolutePath.trimStart('/')).mkdirs()
     }
 
+    /** Replaces the bundled tree, moving an inaccessible old tree aside when necessary. */
+    internal fun installRootfs(busybox: File, archive: File, rootfs: File, installedShaFile: File) {
+        check(!installedShaFile.exists() || installedShaFile.delete()) {
+            "Could not clear the Android runtime installation marker at $installedShaFile"
+        }
+        try {
+            removeRootfsEntry(rootfs)
+        } catch (cleanupError: IOException) {
+            val retired = File(rootfs.parentFile, "rootfs-retired-${UUID.randomUUID()}")
+            try {
+                Os.rename(rootfs.absolutePath, retired.absolutePath)
+            } catch (renameError: ErrnoException) {
+                renameError.addSuppressed(cleanupError)
+                throw IllegalStateException(
+                    "Could not replace the previous Android runtime at $rootfs. " +
+                        "Manually delete this directory with a file manager that can access it (root may be required), " +
+                        "then restart Operit.\n${cleanupError.message}\n${renameError.message}",
+                    renameError,
+                )
+            }
+            Log.w(TAG, "Moved inaccessible Android runtime to $retired", cleanupError)
+        }
+        check(rootfs.mkdir()) { "Could not create the Android runtime directory at $rootfs" }
+        runBusybox(busybox, listOf("tar", "-xzf", archive.absolutePath, "-C", rootfs.absolutePath))
+    }
+
+    /** Removes a stale runtime entry without traversing symbolic links. */
+    private fun removeRootfsEntry(entry: File) {
+        val path = entry.absolutePath
+        try {
+            val stat = lstatIfPresent(path) ?: return
+            if (OsConstants.S_ISDIR(stat.st_mode)) {
+                val children = entry.listFiles() ?: throw IOException("Could not list Android runtime directory $path")
+                children.forEach(::removeRootfsEntry)
+            }
+            Os.remove(path)
+        } catch (error: ErrnoException) {
+            throw IOException("Could not remove Android runtime entry $path", error)
+        }
+    }
+
+    /** Returns metadata for an existing entry or link, including a dangling link. */
+    private fun lstatIfPresent(path: String) = try {
+        Os.lstat(path)
+    } catch (error: ErrnoException) {
+        if (error.errno != OsConstants.ENOENT) throw error
+        null
+    }
+
+    /** Runs a bundled runtime operation and preserves its filesystem diagnostics. */
     private fun runBusybox(busybox: File, args: List<String>) {
         val command = mutableListOf(busybox.absolutePath)
         command.addAll(args)
@@ -197,12 +244,7 @@ object AndroidRuntimeAssets {
             "Android runtime executable link parent is unavailable: link=$linkPath target=$targetPath"
         }
         try {
-            val existing = try {
-                Os.lstat(linkPath)
-            } catch (error: ErrnoException) {
-                if (error.errno != OsConstants.ENOENT) throw error
-                null
-            }
+            val existing = lstatIfPresent(linkPath)
             if (existing != null) {
                 if (OsConstants.S_ISLNK(existing.st_mode) && Os.readlink(linkPath) == targetPath) {
                     return

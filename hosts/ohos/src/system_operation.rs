@@ -9,10 +9,11 @@ use operit_host_api::{
 use serde_json::{json, Value};
 
 pub type OhosLanguageReader = Arc<dyn Fn() -> HostResult<String> + Send + Sync>;
-pub type OhosScreenshotCapturer = Arc<dyn Fn() -> HostResult<String> + Send + Sync>;
+pub type OhosScreenshotCapturer = Arc<dyn Fn() -> operit_host_api::HostOperationFuture<'static, String> + Send + Sync>;
 pub type OhosTextRecognizer =
     Arc<dyn Fn(&str, OCRLanguage, OCRQuality) -> HostResult<String> + Send + Sync>;
-pub type OhosSystemController = Arc<dyn Fn(&str, Value) -> HostResult<Value> + Send + Sync>;
+pub type OhosNotificationSender = Arc<dyn Fn(SystemNotificationRequest) -> operit_host_api::SystemNotificationFuture<'static> + Send + Sync>;
+pub type OhosSystemController = Arc<dyn for<'a> Fn(&'a str, Value) -> operit_host_api::HostOperationFuture<'a, Value> + Send + Sync>;
 
 #[derive(Clone)]
 pub struct OhosSystemOperationHost {
@@ -20,6 +21,7 @@ pub struct OhosSystemOperationHost {
     screenshotCapturer: OhosScreenshotCapturer,
     textRecognizer: OhosTextRecognizer,
     controller: OhosSystemController,
+    notificationSender: OhosNotificationSender,
 }
 
 impl OhosSystemOperationHost {
@@ -29,18 +31,20 @@ impl OhosSystemOperationHost {
         screenshotCapturer: OhosScreenshotCapturer,
         textRecognizer: OhosTextRecognizer,
         controller: OhosSystemController,
+    notificationSender: OhosNotificationSender,
     ) -> Self {
         Self {
             languageReader,
             screenshotCapturer,
             textRecognizer,
             controller,
+            notificationSender,
         }
     }
 
     /// Executes one owner-host system operation.
-    fn execute(&self, operation: &str, params: Value) -> HostResult<Value> {
-        (self.controller)(operation, params)
+    async fn execute(&self, operation: &str, params: Value) -> HostResult<Value> {
+        (self.controller)(operation, params).await
     }
 
     /// Reads a required string field from a JSON object.
@@ -245,6 +249,7 @@ impl OhosSystemOperationHost {
     }
 }
 
+#[operit_host_api::async_trait]
 impl SystemOperationHost for OhosSystemOperationHost {
     /// Reads the OpenHarmony system language code through the owner app.
     fn getSystemLanguageCode(&self) -> HostResult<String> {
@@ -252,20 +257,12 @@ impl SystemOperationHost for OhosSystemOperationHost {
     }
 
     /// Sends a notification through the OpenHarmony owner app.
-    fn sendNotification(&self, request: &SystemNotificationRequest) -> HostResult<()> {
-        self.execute(
-            "send_notification",
-            json!({
-                "title": request.title,
-                "message": request.message,
-                "activation": request.activation,
-            }),
-        )?;
-        Ok(())
+    fn sendNotification(&self, request: SystemNotificationRequest) -> operit_host_api::SystemNotificationFuture<'_> {
+        (self.notificationSender)(request)
     }
 
     /// Modifies an OpenHarmony system setting through the owner app.
-    fn modifySystemSetting(
+    async fn modifySystemSetting(
         &self,
         namespace: &str,
         setting: &str,
@@ -274,57 +271,57 @@ impl SystemOperationHost for OhosSystemOperationHost {
         Self::systemSetting(self.execute(
             "modify_system_setting",
             json!({ "namespace": namespace, "setting": setting, "value": value }),
-        )?)
+        ).await?)
     }
 
     /// Reads an OpenHarmony system setting through the owner app.
-    fn getSystemSetting(&self, namespace: &str, setting: &str) -> HostResult<SystemSettingData> {
+    async fn getSystemSetting(&self, namespace: &str, setting: &str) -> HostResult<SystemSettingData> {
         Self::systemSetting(self.execute(
             "get_system_setting",
             json!({ "namespace": namespace, "setting": setting }),
-        )?)
+        ).await?)
     }
 
     /// Installs an app through the OpenHarmony owner app.
-    fn installApp(&self, source: &dyn operit_host_api::FileSource, timing: operit_host_api::AppInstallTiming) -> HostResult<AppOperationData> {
+    async fn installApp(&self, source: &dyn operit_host_api::FileSource, timing: operit_host_api::AppInstallTiming) -> HostResult<AppOperationData> {
         timing.requireImmediate()?;
         let path = source.nativePath()?;
-        Self::appOperation(self.execute("install_app", json!({ "path": path }))?)
+        Self::appOperation(self.execute("install_app", json!({ "path": path })).await?)
     }
 
     /// Uninstalls an app through the OpenHarmony owner app.
-    fn uninstallApp(&self, packageName: &str) -> HostResult<AppOperationData> {
-        Self::appOperation(self.execute("uninstall_app", json!({ "packageName": packageName }))?)
+    async fn uninstallApp(&self, packageName: &str) -> HostResult<AppOperationData> {
+        Self::appOperation(self.execute("uninstall_app", json!({ "packageName": packageName })).await?)
     }
 
     /// Lists installed apps through the OpenHarmony owner app.
-    fn listInstalledApps(&self, includeSystemApps: bool) -> HostResult<AppListData> {
+    async fn listInstalledApps(&self, includeSystemApps: bool) -> HostResult<AppListData> {
         Self::appList(self.execute(
             "list_installed_apps",
             json!({ "includeSystemApps": includeSystemApps }),
-        )?)
+        ).await?)
     }
 
     /// Starts an app through the OpenHarmony owner app.
-    fn startApp(&self, packageName: &str) -> HostResult<AppOperationData> {
-        Self::appOperation(self.execute("start_app", json!({ "packageName": packageName }))?)
+    async fn startApp(&self, packageName: &str) -> HostResult<AppOperationData> {
+        Self::appOperation(self.execute("start_app", json!({ "packageName": packageName })).await?)
     }
 
     /// Stops an app through the OpenHarmony owner app.
-    fn stopApp(&self, packageName: &str) -> HostResult<AppOperationData> {
-        Self::appOperation(self.execute("stop_app", json!({ "packageName": packageName }))?)
+    async fn stopApp(&self, packageName: &str) -> HostResult<AppOperationData> {
+        Self::appOperation(self.execute("stop_app", json!({ "packageName": packageName })).await?)
     }
 
     /// Reads notifications through the OpenHarmony owner app.
-    fn getNotifications(&self, limit: i32, includeOngoing: bool) -> HostResult<NotificationData> {
+    async fn getNotifications(&self, limit: i32, includeOngoing: bool) -> HostResult<NotificationData> {
         Self::notifications(self.execute(
             "get_notifications",
             json!({ "limit": limit, "includeOngoing": includeOngoing }),
-        )?)
+        ).await?)
     }
 
     /// Reads app usage time through the OpenHarmony owner app.
-    fn getAppUsageTime(
+    async fn getAppUsageTime(
         &self,
         packageName: &str,
         sinceHours: i32,
@@ -339,11 +336,11 @@ impl SystemOperationHost for OhosSystemOperationHost {
                 "limit": limit,
                 "includeSystemApps": includeSystemApps
             }),
-        )?)
+        ).await?)
     }
 
     /// Reads device location through the OpenHarmony owner app.
-    fn getDeviceLocation(
+    async fn getDeviceLocation(
         &self,
         timeout: i32,
         highAccuracy: bool,
@@ -356,30 +353,30 @@ impl SystemOperationHost for OhosSystemOperationHost {
                 "highAccuracy": highAccuracy,
                 "includeAddress": includeAddress
             }),
-        )?)
+        ).await?)
     }
 
     /// Reads OpenHarmony device information through the owner app.
-    fn getDeviceInfo(&self) -> HostResult<DeviceInfoData> {
-        Self::deviceInfo(self.execute("device_info", json!({}))?)
+    async fn getDeviceInfo(&self) -> HostResult<DeviceInfoData> {
+        Self::deviceInfo(self.execute("device_info", json!({})).await?)
     }
 
     /// Captures an OpenHarmony screenshot through the owner app.
     /// Writes image bytes through the selected VFS capability and removes native staging.
-    fn captureScreenshotTo(&self, target: &dyn operit_host_api::FileTarget) -> HostResult<()> {
-        let path = self.captureScreenshot()?;
+    async fn captureScreenshotTo(&self, target: &dyn operit_host_api::FileTarget) -> HostResult<()> {
+        let path = self.captureScreenshot().await?;
         let bytes = std::fs::read(&path).map_err(|error| operit_host_api::HostError::new(error.to_string()))?;
         let written = target.writeBytes(&bytes);
         std::fs::remove_file(&path).map_err(|error| operit_host_api::HostError::new(error.to_string()))?;
         written
     }
 
-    fn captureScreenshot(&self) -> HostResult<String> {
-        (self.screenshotCapturer)()
+    async fn captureScreenshot(&self) -> HostResult<String> {
+        (self.screenshotCapturer)().await
     }
 
     /// Recognizes text through the OCR callback fixed by the OHOS host assembly.
-    fn recognizeText(
+    async fn recognizeText(
         &self,
         imagePath: &dyn operit_host_api::FileSource,
         language: OCRLanguage,

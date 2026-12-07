@@ -7,7 +7,7 @@ use operit_tools::tools::ToolResultDataClasses::{
 };
 use operit_tools::ConversationMarkupManager::ToolResult;
 use operit_tools::ToolExecutionManager::{
-    AITool, ToolAccessSpec, ToolBoundary, ToolEffect, ToolExecutor, ToolValidationResult,
+    AITool, ToolAccessSpec, ToolBoundary, ToolEffect, AsyncToolExecutor, ToolInvocationContext, ToolInvocationFuture, ToolValidationResult,
 };
 
 #[derive(Clone)]
@@ -56,7 +56,7 @@ impl StandardMusicTools {
     }
 
     #[allow(non_snake_case)]
-    fn play(&self, tool: &AITool) -> ToolResult {
+    async fn play(&self, tool: &AITool) -> ToolResult {
         let request = MusicPlaybackRequest {
             source: parameterValue(tool, "source"),
             sourceType: parameterValue(tool, "source_type"),
@@ -66,7 +66,8 @@ impl StandardMusicTools {
             volume: numberParameterValue(tool, "volume", 1.0),
             startPositionMs: integerParameterValue(tool, "start_position_ms", 0),
         };
-        let playback = self.host().and_then(|host| {
+        let playback = async {
+            let host = self.host()?;
             if request.sourceType == "path" {
                 let context =
                     crate::ToolExecutionManager::ToolExecutionManager::currentToolRuntimeContext();
@@ -80,11 +81,11 @@ impl StandardMusicTools {
                     .filesystem
                     .fileResource(directory.as_deref(), &request.source)
                     .map_err(HostError::new)?;
-                host.playMusicFile(request, &file)
+                host.playMusicFile(request, &file).await
             } else {
-                host.playMusic(request)
+                host.playMusic(request).await
             }
-        });
+        }.await;
         match playback {
             Ok(data) => toolSuccessData(
                 tool,
@@ -95,8 +96,8 @@ impl StandardMusicTools {
     }
 
     #[allow(non_snake_case)]
-    fn pause(&self, tool: &AITool) -> ToolResult {
-        match self.host().and_then(|host| host.pauseMusic()) {
+    async fn pause(&self, tool: &AITool) -> ToolResult {
+        match async { self.host()?.pauseMusic().await }.await {
             Ok(data) => toolSuccessData(
                 tool,
                 ToolResultData::MusicPlaybackResultData(MusicPlaybackResultData::from_host(data)),
@@ -106,8 +107,8 @@ impl StandardMusicTools {
     }
 
     #[allow(non_snake_case)]
-    fn resume(&self, tool: &AITool) -> ToolResult {
-        match self.host().and_then(|host| host.resumeMusic()) {
+    async fn resume(&self, tool: &AITool) -> ToolResult {
+        match async { self.host()?.resumeMusic().await }.await {
             Ok(data) => toolSuccessData(
                 tool,
                 ToolResultData::MusicPlaybackResultData(MusicPlaybackResultData::from_host(data)),
@@ -117,8 +118,8 @@ impl StandardMusicTools {
     }
 
     #[allow(non_snake_case)]
-    fn stop(&self, tool: &AITool) -> ToolResult {
-        match self.host().and_then(|host| host.stopMusic()) {
+    async fn stop(&self, tool: &AITool) -> ToolResult {
+        match async { self.host()?.stopMusic().await }.await {
             Ok(data) => toolSuccessData(
                 tool,
                 ToolResultData::MusicPlaybackResultData(MusicPlaybackResultData::from_host(data)),
@@ -128,9 +129,9 @@ impl StandardMusicTools {
     }
 
     #[allow(non_snake_case)]
-    fn seek(&self, tool: &AITool) -> ToolResult {
+    async fn seek(&self, tool: &AITool) -> ToolResult {
         let positionMs = integerParameterValue(tool, "position_ms", 0);
-        match self.host().and_then(|host| host.seekMusic(positionMs)) {
+        match async { self.host()?.seekMusic(positionMs).await }.await {
             Ok(data) => toolSuccessData(
                 tool,
                 ToolResultData::MusicPlaybackResultData(MusicPlaybackResultData::from_host(data)),
@@ -140,9 +141,9 @@ impl StandardMusicTools {
     }
 
     #[allow(non_snake_case)]
-    fn setVolume(&self, tool: &AITool) -> ToolResult {
+    async fn setVolume(&self, tool: &AITool) -> ToolResult {
         let volume = numberParameterValue(tool, "volume", 1.0);
-        match self.host().and_then(|host| host.setMusicVolume(volume)) {
+        match async { self.host()?.setMusicVolume(volume).await }.await {
             Ok(data) => toolSuccessData(
                 tool,
                 ToolResultData::MusicPlaybackResultData(MusicPlaybackResultData::from_host(data)),
@@ -155,8 +156,8 @@ impl StandardMusicTools {
     }
 
     #[allow(non_snake_case)]
-    fn status(&self, tool: &AITool) -> ToolResult {
-        match self.host().and_then(|host| host.musicStatus()) {
+    async fn status(&self, tool: &AITool) -> ToolResult {
+        match async { self.host()?.musicStatus().await }.await {
             Ok(data) => toolSuccessData(
                 tool,
                 ToolResultData::MusicPlaybackResultData(MusicPlaybackResultData::from_host(data)),
@@ -169,7 +170,7 @@ impl StandardMusicTools {
     }
 }
 
-impl ToolExecutor for MusicToolExecutor {
+impl AsyncToolExecutor for MusicToolExecutor {
     fn validateParameters(&self, tool: &AITool) -> ToolValidationResult {
         validateMusicTool(self.operation, tool)
     }
@@ -191,17 +192,19 @@ impl ToolExecutor for MusicToolExecutor {
     }
 
     /// Executes an independent request through the owning resource services.
-    fn invokeAndStream(&self, tool: &AITool) -> Vec<ToolResult> {
+    fn invokeAndStreamAsync<'a>(&'a self, tool: &'a AITool, _: &'a ToolInvocationContext) -> ToolInvocationFuture<'a> {
+        Box::pin(async move {
         let result = match self.operation {
-            MusicToolOperation::Play => self.tools.play(tool),
-            MusicToolOperation::Pause => self.tools.pause(tool),
-            MusicToolOperation::Resume => self.tools.resume(tool),
-            MusicToolOperation::Stop => self.tools.stop(tool),
-            MusicToolOperation::Seek => self.tools.seek(tool),
-            MusicToolOperation::SetVolume => self.tools.setVolume(tool),
-            MusicToolOperation::Status => self.tools.status(tool),
+            MusicToolOperation::Play => self.tools.play(tool).await,
+            MusicToolOperation::Pause => self.tools.pause(tool).await,
+            MusicToolOperation::Resume => self.tools.resume(tool).await,
+            MusicToolOperation::Stop => self.tools.stop(tool).await,
+            MusicToolOperation::Seek => self.tools.seek(tool).await,
+            MusicToolOperation::SetVolume => self.tools.setVolume(tool).await,
+            MusicToolOperation::Status => self.tools.status(tool).await,
         };
         vec![result]
+        })
     }
 }
 

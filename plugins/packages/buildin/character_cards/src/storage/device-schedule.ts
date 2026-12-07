@@ -1,4 +1,4 @@
-import type { Storage } from "../../../../../types/storage";
+import type { Storage } from "../../../../../types/v201/storage";
 
 /** Per-device scheduler cursor file; device-local storage never enters Space synchronization. */
 const SCHEDULE_FILE = "memory-schedule.preferences.json";

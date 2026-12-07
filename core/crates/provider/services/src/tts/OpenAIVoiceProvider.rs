@@ -16,8 +16,9 @@ impl OpenAIVoiceProvider {
     }
 }
 
+#[operit_host_api::async_trait]
 impl VoiceService for OpenAIVoiceProvider {
-    fn synthesize(&self, config: &TtsConfig, text: &str) -> Result<Vec<u8>, String> {
+    async fn synthesize(&self, config: &TtsConfig, text: &str) -> Result<Vec<u8>, String> {
         let mut headers = vec![("Content-Type".to_string(), "application/json".to_string())];
         if !config.apiKey.trim().is_empty() {
             headers.push((
@@ -35,6 +36,7 @@ impl VoiceService for OpenAIVoiceProvider {
         .map_err(|error| error.to_string())?;
         let response = defaultHttpHost()
             .executeHttpRequest(HttpRequestData {
+                tlsProfile: None,
                 url: config.endpoint.clone(),
                 method: "POST".to_string(),
                 headers,
@@ -47,7 +49,7 @@ impl VoiceService for OpenAIVoiceProvider {
                 ignoreSsl: false,
                 proxyHost: String::new(),
                 proxyPort: 0,
-            })
+            }).await
             .map_err(|error| error.to_string())?;
         if response.statusCode < 200 || response.statusCode >= 300 {
             let body = String::from_utf8_lossy(&response.body);

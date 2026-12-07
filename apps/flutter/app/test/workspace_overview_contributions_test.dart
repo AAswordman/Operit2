@@ -194,9 +194,16 @@ void main() {
           payload['chats'],
           scope.chats
               .map(
-                (chat) => chat.toJson()
-                  ..remove('group')
-                  ..remove('parentChatId'),
+                (chat) => <String, Object?>{
+                  'id': chat.id,
+                  'title': chat.title,
+                  'updatedAt': chat.updatedAt,
+                  'displayOrder': chat.displayOrder,
+                  'workspaceId': chat.workspaceId,
+                  'workspaceName': chat.workspaceName,
+                  'locked': chat.locked,
+                  'pinned': chat.pinned,
+                },
               )
               .toList(),
         );
@@ -367,6 +374,96 @@ void main() {
       expect(bridge.payloads, hasLength(1));
     },
   );
+
+  for (final refreshFails in [false, true]) {
+    test(
+      'same workspace retains avatars until refresh ${refreshFails ? 'fails' : 'succeeds'}',
+      () async {
+        final pending = _SectionsRequest();
+        final bridge = _WorkspaceCatalogBridge(
+          owners: ['owner.first'],
+          routes: [_route('owner.first')],
+          requests: [
+            _completedSections([
+              _sectionData('original', ['a']),
+            ]),
+            pending,
+          ],
+        );
+        final controller = WorkspaceOverviewContributionCatalog();
+        addTearDown(controller.dispose);
+        await controller.refresh(
+          catalog: _catalog(bridge),
+          chats: [_chat('a', 'workspace-a')],
+          contextKey: 'workspace-a',
+        );
+        final visible = controller.state;
+        final refresh = controller.refresh(
+          catalog: _catalog(bridge),
+          chats: [_chat('a', 'workspace-a'), _chat('b', 'workspace-a')],
+          contextKey: 'workspace-a',
+        );
+        await pending.started.future;
+        expect(controller.state, same(visible));
+        expect(_ready(controller).usages.single.sectionId, 'original');
+        final error = StateError('Refresh failed');
+        if (refreshFails) {
+          pending.data.completeError(error);
+        } else {
+          pending.data.complete({
+            'sections': [
+              _sectionData('updated', ['a', 'b']),
+            ],
+          });
+        }
+        await refresh;
+        if (refreshFails) {
+          expect(
+            (controller.state as WorkspaceContributionsFailed).error,
+            same(error),
+          );
+        } else {
+          expect(_ready(controller).usages.single.sectionId, 'updated');
+          expect(_ready(controller).usages.single.conversationCount, 2);
+        }
+      },
+    );
+  }
+
+  test('switching workspace clears the previous workspace avatars', () async {
+    final pending = _SectionsRequest();
+    final bridge = _WorkspaceCatalogBridge(
+      owners: ['owner.first'],
+      routes: [_route('owner.first')],
+      requests: [
+        _completedSections([
+          _sectionData('original', ['a']),
+        ]),
+        pending,
+      ],
+    );
+    final controller = WorkspaceOverviewContributionCatalog();
+    addTearDown(controller.dispose);
+    await controller.refresh(
+      catalog: _catalog(bridge),
+      chats: [_chat('a', 'workspace-a')],
+      contextKey: 'workspace-a',
+    );
+    final refresh = controller.refresh(
+      catalog: _catalog(bridge),
+      chats: [_chat('b', 'workspace-b')],
+      contextKey: 'workspace-b',
+    );
+    await pending.started.future;
+    expect(controller.state, isA<WorkspaceContributionsLoading>());
+    pending.data.complete({
+      'sections': [
+        _sectionData('current', ['b']),
+      ],
+    });
+    await refresh;
+    expect(_ready(controller).usages.single.sectionId, 'current');
+  });
 
   for (final oldFails in [false, true]) {
     test(
@@ -716,6 +813,7 @@ core.ChatHistoryListItem _chat(String id, String? workspaceId) =>
       'title': 'Chat $id',
       'updatedAt': '2026-10-08T12:00:00Z',
       'displayOrder': 0,
+      'messageCount': 42,
       'workspaceId': workspaceId,
       'workspaceName': workspaceId == null ? null : 'Same display name',
       'locked': false,

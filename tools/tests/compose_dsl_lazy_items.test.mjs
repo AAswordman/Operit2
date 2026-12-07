@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import vm from 'node:vm';
 import test from 'node:test';
-import { composeContextScript, wrapComposeScript } from '../runtime/compose_scripts.mjs';
+import { composeContextScript, wrapComposeScript } from '../../plugins/tools/compose_scripts.mjs';
 import { compileComposeModule } from '../../plugins/tools/compile_compose_module.mjs';
 import { composeStreamFixture } from './support/compose_stream_fixture.mjs';
 

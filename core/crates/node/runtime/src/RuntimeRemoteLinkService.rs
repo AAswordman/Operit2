@@ -201,7 +201,26 @@ impl RuntimeRemoteLinkService {
 
     /// Parses untrusted input without opening a connection or changing local state.
     pub fn inspectPeerConnectionCode(&self, code: String) -> Result<crate::NodeServices::PeerConnectionInfo, CoreLinkError> {
+        if let Some(result) = crate::HostRuntimePeerService::ice_qr::inspect(&code, &self.nodeRouter.localNodeId()) {
+            return result;
+        }
         crate::PeerConnectionCode::decode(&code, &self.nodeRouter.localNodeId()).map(|invitation| invitation.info)
+    }
+
+    /// Creates a cross-network offer, or answers an accepted offer from another device.
+    pub async fn preparePeerIceCode(&self, offer: Option<String>) -> Result<String, CoreLinkError> {
+        let space = self.spaceStore.initialize().map_err(CoreLinkError::internal)?;
+        self.nodeServices().map_err(CoreLinkError::internal)?.peers().prepareIceQr(offer, &space.spaceId).await
+    }
+
+    /// Applies a scanned answer or waits for this device's answer to be scanned.
+    pub async fn completePeerIceCode(&self, answer: String) -> Result<Option<crate::NodeServices::PairedPeer>, CoreLinkError> {
+        self.nodeServices().map_err(CoreLinkError::internal)?.peers().completeIceQr(answer).await
+    }
+
+    /// Cancels signaling owned by the closing connection-code dialog.
+    pub async fn cancelPeerIceCode(&self, code: String) -> Result<(), CoreLinkError> {
+        self.nodeServices().map_err(CoreLinkError::internal)?.peers().cancelIceQr(code).await
     }
 
     /// Returns the saved relay origin without exporting deployment credentials.

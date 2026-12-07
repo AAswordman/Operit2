@@ -435,7 +435,7 @@ pub(super) fn snapshot(tools: &AIToolHandler) -> Result<ExtensionCatalogSnapshot
     })
 }
 
-pub(super) fn check_updates(
+pub(super) async fn check_updates(
     tools: &AIToolHandler,
 ) -> Result<Vec<ExtensionCatalogUpdateCheck>, String> {
     let mut results = Vec::new();
@@ -444,7 +444,7 @@ pub(super) fn check_updates(
     for marker in MarketInstallSupport::installed_marker_origins(tools)?.into_values()
         .filter(|marker| checked_entry_ids.insert(marker.entry_id.clone()))
     {
-        let entry = api.get_entry_by_id(&marker.entry_id)?;
+        let entry = api.get_entry_by_id(&marker.entry_id).await?;
         let latest_version_id = entry
             .latest_version
             .map(|version| version.id.trim().to_string())

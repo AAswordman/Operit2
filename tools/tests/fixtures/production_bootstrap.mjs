@@ -1,4 +1,4 @@
-import { readSdkScript, composeContextScript, composeManifest, composeSource, wrapComposeScript } from "../../runtime/compose_scripts.mjs";
+import { readSdkScript, composeContextScript, composeManifest, composeSource, wrapComposeScript } from "../../../plugins/tools/compose_scripts.mjs";
 import assert from 'node:assert/strict';
 import { generatedToolsSource } from './scoped_host_runtime.mjs';
 import { readFileSync } from 'node:fs';
@@ -59,7 +59,7 @@ export function productionBootstrap() {
     source(bridge + 'RuntimeContext.script.js'),
     lazyBootstrapLibraries(),
     source(sdk + 'js_sdk/toolpkg_route_runtime.js') + '\n' +
-      source(sdk + 'JsExecutionRuntimeBridge.script.js') + '\n__operitInstallV1Runtime(globalThis);',
+      source(sdk + 'JsExecutionRuntimeBridge.script.js') + '\n__operitInstallV1Runtime(globalThis);\n__operitInstallComposeWebViewCompatibility(globalThis);',
   ];
   let position = 0;
   const result = text.slice(start, end).replace(/\{\{|\}\}|\{\}/g, token => {

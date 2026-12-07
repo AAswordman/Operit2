@@ -866,6 +866,8 @@ core_proxy.ToolPkgContainerRuntime _runtime(String owner) =>
       hostEventHooks: const [],
       toolLifecycleHooks: const [],
       toolPermissionHooks: const [],
+      networkTlsProfiles: false,
+      suspends: const [],
       promptInputHooks: const [],
       promptHistoryHooks: const [],
       promptEstimateHistoryHooks: const [],

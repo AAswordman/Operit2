@@ -30,12 +30,14 @@ fn managedInstanceId(value: &str) -> bool {
 
 /// Measures regular file bytes without following guest links into other filesystems.
 fn storageBytes(path: &Path) -> HostResult<u64> {
-    let metadata = fs::symlink_metadata(path)?;
+    let Some(metadata) = operit_host_api::FileScan::readPath(&path.to_string_lossy(), fs::symlink_metadata(path).map_err(Into::into))? else { return Ok(0); };
     if metadata.is_symlink() { return Ok(0); }
     if !metadata.is_dir() { return Ok(metadata.len()); }
     let mut bytes = 0u64;
-    for entry in fs::read_dir(path)? {
-        bytes = bytes.checked_add(storageBytes(&entry?.path())?)
+    let Some(entries) = operit_host_api::FileScan::readPath(&path.to_string_lossy(), fs::read_dir(path).map_err(Into::into))? else { return Ok(0); };
+    for entry in entries {
+        let Some(entry) = operit_host_api::FileScan::readPath(&path.to_string_lossy(), entry.map_err(Into::into))? else { continue; };
+        bytes = bytes.checked_add(storageBytes(&entry.path())?)
             .ok_or_else(|| HostError::new("Terminal storage size overflow"))?;
     }
     Ok(bytes)
@@ -49,16 +51,13 @@ pub fn storage(root: &Path, canOpenDirectory: bool) -> HostResult<TerminalDistri
         canOpenDirectory,
         instances: Vec::new(),
     };
-    let entries = match fs::read_dir(root) {
-        Ok(entries) => entries,
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(snapshot),
-        Err(error) => return Err(error.into()),
-    };
+    let Some(entries) = operit_host_api::FileScan::readPath(&root.to_string_lossy(), fs::read_dir(root).map_err(Into::into))? else { return Ok(snapshot); };
     for entry in entries {
-        let entry = entry?;
+        let Some(entry) = operit_host_api::FileScan::readPath(&root.to_string_lossy(), entry.map_err(Into::into))? else { continue; };
         let name = entry.file_name();
         let Some(name) = name.to_str() else { continue; };
-        if !entry.file_type()?.is_dir() { continue; }
+        let Some(kind) = operit_host_api::FileScan::readPath(&entry.path().to_string_lossy(), entry.file_type().map_err(Into::into))? else { continue; };
+        if !kind.is_dir() { continue; }
         if name == ".downloads" {
             snapshot.cacheBytes = storageBytes(&entry.path())?;
         } else if managedInstanceId(name) {

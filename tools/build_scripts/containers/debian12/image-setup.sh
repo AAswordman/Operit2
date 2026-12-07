@@ -32,13 +32,15 @@ apt-get update
 # compiler on arm64 bases, so both cross targets stay buildable. cmake is
 # required by the operit-local-models build script even without the
 # native-llm feature. The cross libc package provides the target-side
-# headers and libraries for the non-native architecture.
+# headers and libraries for the non-native architecture. clang + lld provide
+# the wasm32 toolchain used by ToolPkg prebuilds (music_studio DSP).
 cross_libc_dev=libc6-dev-arm64-cross
 if [ "$(dpkg --print-architecture)" != "amd64" ]; then
   cross_libc_dev=libc6-dev-amd64-cross
 fi
 apt-get install -y --no-install-recommends \
   build-essential \
+  clang \
   cmake \
   "$cross_libc_dev" \
   g++-aarch64-linux-gnu \
@@ -47,6 +49,7 @@ apt-get install -y --no-install-recommends \
   gcc-x86-64-linux-gnu \
   git \
   gnupg \
+  lld \
   pkg-config \
   libgtk-3-dev libatspi2.0-dev libxcomposite-dev libxrandr-dev libxtst-dev \
   libgstreamer1.0-dev libgstreamer-plugins-base1.0-dev libpipewire-0.3-dev \

@@ -11,6 +11,9 @@ use operit_host_api::{
 };
 use std::sync::Mutex;
 
+#[path = "ImmediateResponseScheduler.rs"]
+mod immediate_response_scheduler;
+
 #[derive(Default)]
 struct ControlledHost {
     initial: Vec<u8>,
@@ -22,6 +25,7 @@ struct ControlledHost {
 impl ControlledHost {
     /// Queues initial body bytes while leaving the response open under test control.
     fn new(initial: &str) -> Arc<Self> {
+        immediate_response_scheduler::install();
         Arc::new(Self {
             initial: initial.as_bytes().to_vec(),
             ..Self::default()
@@ -84,13 +88,14 @@ impl HttpStreamHost for ControlledHost {
     }
 }
 
+#[operit_host_api::async_trait]
 impl HttpHost for ControlledHost {
     /// Declares byte-delivered image support for the fixture Host.
     fn imageDelivery(&self) -> HttpImageDelivery {
         HttpImageDelivery::Bytes
     }
     /// Rejects synchronous networking from an asynchronous model request.
-    fn executeHttpRequest(&self, _: HttpRequestData) -> HostResult<HttpResponseData> {
+    async fn executeHttpRequest(&self, _: HttpRequestData) -> HostResult<HttpResponseData> {
         panic!("stream required")
     }
     /// Excludes file downloading from the provider transport fixture.

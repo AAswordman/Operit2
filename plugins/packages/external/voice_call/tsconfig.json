@@ -8,5 +8,5 @@
     "skipLibCheck": true,
     "noImplicitReturns": true
   },
-  "include": ["src/**/*.ts", "../../../types/**/*.d.ts"]
+  "include": ["src/**/*.ts", "../../../types/v200/**/*.d.ts"]
 }

@@ -47,6 +47,14 @@ impl CoreNodeIdentityStore {
         Self { storage }
     }
 
+    /// Resolves an address in the filesystem of the executing CoreNode.
+    pub fn localVfsPath(address: &str, storage: Option<Arc<dyn RuntimeStorageHost>>) -> Result<&str, String> {
+        let Some((owner, path)) = operit_vfs::VfsPath::splitNodePath(address) else { return Ok(address); };
+        let node = Self::new(storage.ok_or("Runtime storage is required for node-owned paths")?).identity()?;
+        (owner == node.nodeId).then_some(path)
+            .ok_or_else(|| format!("Open {address} on its owning device"))
+    }
+
     /// Reads the persisted CoreNode identity.
     pub fn identity(&self) -> Result<CoreNodeIdentity, String> {
         self.dataStore()

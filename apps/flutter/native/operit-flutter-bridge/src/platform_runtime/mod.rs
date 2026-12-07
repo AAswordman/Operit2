@@ -38,6 +38,7 @@ use web as selected;
 use windows as selected;
 
 /// Installs owner media capabilities shared by mobile owner integrations.
+#[cfg(any(target_os = "android", target_os = "ios", target_env = "ohos"))]
 pub(crate) fn install_owner_media(context: HostManager, system_speech: bool) -> HostManager {
     use crate::FlutterOwnerCapabilities::{FlutterAudioPlaybackHost, FlutterTtsPlaybackHost};
 
@@ -71,6 +72,20 @@ pub(crate) fn switch_gateway_identity(
     workspace: &std::path::Path,
 ) -> Result<String, String> {
     desktop_gateway::switch_identity(bridge, runtime, workspace)
+}
+
+/// Asks the attached desktop identity gateway to shut down (explicit full stop).
+#[cfg(any(windows, target_os = "macos", all(target_os = "linux", not(target_env = "ohos"))))]
+pub(crate) fn stop_gateway(bridge: &crate::OperitFlutterBridge) -> Result<(), String> {
+    desktop_gateway::stop_gateway(bridge)
+}
+
+/// Embedded runtimes own their Core in-process; there is no external gateway to stop.
+#[cfg(not(any(windows, target_os = "macos", all(target_os = "linux", not(target_env = "ohos")))))]
+pub(crate) fn stop_gateway(
+    _bridge: &crate::OperitFlutterBridge,
+) -> Result<(), String> {
+    Err("This runtime has no external gateway to stop".into())
 }
 
 /// Rejects live switching for embedded runtimes whose lifecycle requires a restart.

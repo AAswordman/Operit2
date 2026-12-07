@@ -1,0 +1,14 @@
+FROM docker.io/library/debian:bookworm-slim
+RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates dbus-daemon socat \
+    && rm -rf /var/lib/apt/lists/* \
+    && groupadd --gid 10001 operit \
+    && useradd --uid 10001 --gid 10001 --home-dir /var/lib/operit operit \
+    && install -d -m 0700 -o operit -g operit /var/lib/operit
+COPY --chmod=0755 operit2 /usr/local/bin/operit2
+COPY --chmod=0755 start-node.sh /usr/local/bin/start-node
+ENV HOME=/var/lib/operit \
+    DBUS_SESSION_BUS_ADDRESS=unix:path=/tmp/operit-bus \
+    DBUS_SYSTEM_BUS_ADDRESS=unix:path=/tmp/operit-bus
+WORKDIR /var/lib/operit
+USER 10001:10001
+CMD ["/usr/local/bin/start-node"]

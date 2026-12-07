@@ -35,6 +35,13 @@ Python PTY owner. The iOS ARM64 bridge supplies the script before loading the
 guest shell. OHOS preserves its QEMU launcher prefix and passes shell arguments
 through the guest directory bootstrap.
 
+Android chroot mounts are prepared as Root, then a host-native bootstrap enters
+the rootfs and applies the original app supplementary groups, GID and UID before
+executing any guest program. Both interactive and command modes use this boundary.
+Guest HOME is app-owned. Explicit `su` invokes the authorized Android Root manager
+with guest Bash, retaining the chroot and its private mount namespace. It does not
+require a guest Root password or a setuid executable in the rootfs.
+
 Windows uses a Host-owned temporary UTF-8 script file and launches Bash with the
 file path or PowerShell with `-File`. This avoids Windows command-line size limits
 and the observed silent truncation of long `-c` arguments in the packaged Bash

@@ -82,7 +82,7 @@ function __operitInstallV1Runtime(runtime) {
         return Promise.resolve().then(function() { return implementation(params || {}); });
     }
 
-    /** @type {typeof import('../../../../../../../plugins/types-v1/ffmpeg').FFmpeg} */
+    /** @type {typeof import('../../../../../../../plugins/types/v100/ffmpeg').FFmpeg} */
     var ffmpeg = {
         /** Executes legacy arguments through the VFS-aware runtime bridge. */
         execute(command) { return invoke('ffmpeg_execute', { command: command }); },
@@ -284,7 +284,7 @@ function __operitInstallV1Runtime(runtime) {
     var shellScope = Date.now().toString(36) + '_' + Math.random().toString(36).slice(2);
     /** Executes with the host's existing Android privilege policy and returns the v1 ADB receipt.
      * @param {string} command
-     * @returns {Promise<import('../../../../../../../plugins/types-v1/results').ADBResultData>}
+     * @returns {Promise<import('../../../../../../../plugins/types/v100/results').ADBResultData>}
      */
     async function androidShell(command) {
         if (typeof command !== 'string' || !command.trim() || command.includes('\0')) {
@@ -308,7 +308,7 @@ function __operitInstallV1Runtime(runtime) {
                 output: result.output,
                 exitCode: result.exitCode,
                 /** Preserves useful string conversion alongside the structured legacy fields.
-                 * @this {import('../../../../../../../plugins/types-v1/results').ADBResultData}
+                 * @this {import('../../../../../../../plugins/types/v100/results').ADBResultData}
                  */
                 toString: function() { return this.output; },
             };

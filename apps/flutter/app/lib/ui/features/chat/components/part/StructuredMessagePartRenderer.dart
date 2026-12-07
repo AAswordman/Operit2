@@ -14,6 +14,7 @@ class StreamingStructuredMessageRenderer extends StatefulWidget {
     super.key,
     required this.parts,
     required this.contentStream,
+    this.isComplete = false,
     required this.textColor,
     required this.backgroundColor,
     required this.showThinkingProcess,
@@ -29,6 +30,7 @@ class StreamingStructuredMessageRenderer extends StatefulWidget {
 
   final List<core_proxy.MessagePart> parts;
   final Stream<Object>? contentStream;
+  final bool isComplete;
   final Color textColor;
   final Color backgroundColor;
   final bool showThinkingProcess;
@@ -57,8 +59,8 @@ class _StreamingStructuredMessageRendererState
   @override
   void initState() {
     super.initState();
-    _retainedContentStream = widget.contentStream;
-    _retainedContentStreamDone = widget.contentStream == null;
+    _retainedContentStream = widget.isComplete ? null : widget.contentStream;
+    _retainedContentStreamDone = _retainedContentStream == null;
   }
 
   /// Tracks new generation streams while keeping the active subscription stable.
@@ -70,6 +72,12 @@ class _StreamingStructuredMessageRendererState
 
   /// Accepts a fresh replay watch only after an explicit failure of the old one.
   void _acceptReplacementStream(Stream<Object>? nextStream) {
+    if (widget.isComplete) {
+      _retainedContentStream = null;
+      _retainedContentStreamDone = true;
+      _retainedContentStreamFailed = false;
+      return;
+    }
     // Ordinary Flow wrapper changes must not reset a working or completed tree.
     if (nextStream != null &&
         (_retainedContentStream == null ||
@@ -90,7 +98,10 @@ class _StreamingStructuredMessageRendererState
       child: StreamMarkdownRenderer(
         content: _assistantProtocolMarkupForParts(widget.parts),
         contentStream: activeContentStream,
-        isStreaming: activeContentStream != null && !_retainedContentStreamDone,
+        isStreaming:
+            activeContentStream != null &&
+            !_retainedContentStreamDone &&
+            !_retainedContentStreamFailed,
         textColor: widget.textColor,
         backgroundColor: widget.backgroundColor,
         nodeGrouper: widget.nodeGrouper,

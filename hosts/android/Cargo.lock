@@ -2079,6 +2079,7 @@ dependencies = [
  "serde",
  "serde_json",
  "tempfile",
+ "tokio",
  "uuid",
 ]
 
@@ -2139,7 +2140,6 @@ dependencies = [
  "sha2",
  "tar",
  "tokio",
- "uuid",
  "windows-sys 0.61.2",
 ]
 

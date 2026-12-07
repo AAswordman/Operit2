@@ -21,4 +21,5 @@ flate2 = { version = "1", default-features = false, features = ["zlib"] }
 jni = "0.21"
 
 [dev-dependencies]
+tokio = { version = "1", features = ["macros", "rt"] }
 tempfile = "3"

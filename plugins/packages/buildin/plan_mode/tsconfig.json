@@ -21,7 +21,7 @@
     "skipLibCheck": true,
     "forceConsistentCasingInFileNames": true,
     "typeRoots": [
-      "../../../types",
+      "../../../types/v200",
       "./node_modules/@types",
       "../../node_modules/@types"
     ]
@@ -29,7 +29,7 @@
   "include": [
     "./src/**/*.ts",
     "./src/**/*.d.ts",
-    "../../../types/**/*.d.ts"
+    "../../../types/v200/**/*.d.ts"
   ],
   "exclude": [
     "node_modules",

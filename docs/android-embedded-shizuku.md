@@ -10,7 +10,7 @@ OP2 内置 owner-only Shizuku 分支，沿用 API 13 与 Binder 协议，库中�
 
 ## 许可与来源
 
-- Shizuku：Apache-2.0，固定源码版本与许可见 `tools/android-shizuku/README.md`。
+- Shizuku：Apache-2.0，固定源码版本与许可见 `tools/apps/builtin/android-shizuku/README.md`。
 - Shizuku-API：MIT；保留使用中的 server-shared 来源及许可。
 - 许可随库打入 Android assets，修改的上游文件包含 Operit 修改说明。
 - Stellar（MPL-2.0）和 ShizukuX（Apache-2.0）仅研究生命周期机制，未复制代码。
@@ -27,7 +27,7 @@ Android 17 的 `IPackageManager.getInstalledPackages(long,int)` 返回
 ## 内置结构与界面
 
 `app.operit.shizuku` 集中管理首页、配对、Binder Provider 和恢复生命周期。
-`tools/android-shizuku` 是 OP2 的 Android 库模块，只参与 OP2 APK 构建；
+`tools/apps/builtin/android-shizuku` 是 OP2 的 Android 库模块，只参与 OP2 APK 构建；
 没有独立应用入口、独立 APK 或发布配置。已移除 rish 客户端及其原生库，
 交互式 PTY 终端和非交互式命令均使用 Shizuku Binder 的 `IShizukuService.newProcess`。
 交互终端在独立进程中执行 JNI PTY 操作，普通管道 FD 通过自己的 Binder 交给应用，

@@ -29,6 +29,7 @@ pub enum PeerTransport {
     Serial,
     Bluetooth,
     Relay,
+    Ice,
 }
 
 /// Enumerates independently available inbound peer transports and LAN discovery.

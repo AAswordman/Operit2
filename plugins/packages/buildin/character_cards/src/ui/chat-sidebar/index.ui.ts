@@ -1,4 +1,4 @@
-import type { ComposeDslContext, ComposeNode } from "../../../../../../types/compose-dsl";
+import type { ComposeDslContext, ComposeNode } from "../../../../../../types/v201/compose-dsl";
 import { renderSidebarScreen } from "../../ui-sidebar";
 
 /** Renders the embedded sidebar without importing or evaluating the main service entry. */

@@ -246,27 +246,7 @@ impl WorkspaceService {
             return Ok(workspaceEntries);
         }
         let directoryPath = self.filePathForChat(&chatId, &relativePath)?;
-        let entries = self.listFiles(&directoryPath).await?;
-        let mut workspaceEntries = Vec::new();
-        for entry in entries {
-            let childRelativePath = joinRelativePath(&relativePath, &entry.name)?;
-            let path = joinFilePath(&directoryPath, &entry.name)?;
-            workspaceEntries.push(WorkspaceFileEntry {
-                name: entry.name,
-                path,
-                relativePath: childRelativePath,
-                isDirectory: entry.isDirectory,
-                size: entry.size,
-                lastModified: entry.lastModified,
-            });
-        }
-        workspaceEntries.sort_by(|left, right| {
-            left.isDirectory
-                .cmp(&right.isDirectory)
-                .reverse()
-                .then_with(|| left.name.to_lowercase().cmp(&right.name.to_lowercase()))
-        });
-        Ok(workspaceEntries)
+        self.listBrowserEntries(&directoryPath, Some(&relativePath)).await
     }
 
     /// Lists ranked file suggestions from the bound workspace or the chat output directory.
@@ -332,7 +312,7 @@ impl WorkspaceService {
             .collect())
     }
 
-    /// Lists directories that can be selected as workspace binding targets.
+    /// Lists the contents of a directory in the workspace binding browser.
     #[allow(non_snake_case)]
     pub async fn listWorkspaceBindingDirectories(
         &self,
@@ -342,28 +322,39 @@ impl WorkspaceService {
             Some((node, path)) => VfsPath::nodePath(node, &VfsPath::normalizeVfsPath(path)?),
             None => VfsPath::nodePath(
                 &operit_store::CoreNodeIdentityStore::CoreNodeIdentityStore::new(self.runtimeStorageHost.clone()).identity()?.nodeId,
-                &VfsPath::normalizeVfsPath(&path)?,
+                &match path.trim() {
+                    "/" => "/".into(),
+                    path => VfsPath::storageLocationPath(path)?,
+                },
             ),
         };
-        let entries = self.listFiles(&directoryPath).await?;
-        let mut directoryEntries = Vec::new();
+        self.listBrowserEntries(&directoryPath, None).await
+    }
+
+    /// Builds browser entries with workspace-relative paths or full binding addresses.
+    async fn listBrowserEntries(&self, directory: &str, workspaceRelative: Option<&str>) -> Result<Vec<WorkspaceFileEntry>, String> {
+        let entries = self.listFiles(directory).await?;
+        let mut browserEntries = Vec::with_capacity(entries.len());
         for entry in entries {
-            if !entry.isDirectory {
-                continue;
-            }
-            let childPath = joinFilePath(&directoryPath, &entry.name)?;
-            directoryEntries.push(WorkspaceFileEntry {
+            let path = joinFilePath(directory, &entry.name)?;
+            let relativePath = match workspaceRelative {
+                Some(parent) => joinRelativePath(parent, &entry.name)?,
+                None => path.clone(),
+            };
+            browserEntries.push(WorkspaceFileEntry {
                 name: entry.name,
-                path: childPath.clone(),
-                relativePath: childPath,
-                isDirectory: true,
+                path,
+                relativePath,
+                isDirectory: entry.isDirectory,
                 size: entry.size,
                 lastModified: entry.lastModified,
             });
         }
-        directoryEntries
-            .sort_by(|left, right| left.name.to_lowercase().cmp(&right.name.to_lowercase()));
-        Ok(directoryEntries)
+        browserEntries.sort_by(|left, right| {
+            right.isDirectory.cmp(&left.isDirectory)
+                .then_with(|| left.name.to_lowercase().cmp(&right.name.to_lowercase()))
+        });
+        Ok(browserEntries)
     }
 
     /// Lists every persisted workspace independently from chat history.
@@ -491,17 +482,14 @@ impl WorkspaceService {
                 continue;
             };
             for folder in &workspace.folders {
-                let path = folder.path.as_str();
-                let Some(relativePath) =
-                    VfsPath::relativePath(VfsPath::workspaceCollectionPath(), path)?
-                else {
-                    continue;
-                };
-                let components = relativePath.split('/').collect::<Vec<_>>();
-                if components.len() != 1 || components[0].is_empty() {
-                    continue;
+                // Compare folder paths within the shared workspace namespace.
+                let path = VfsPath::splitNodePath(&folder.path)
+                    .map_or(folder.path.as_str(), |(_, path)| path);
+                if let Some(name) = VfsPath::relativePath(&workspaceRootText, path)?
+                    .filter(|name| !name.is_empty() && !name.contains('/'))
+                {
+                    boundWorkspaceNames.insert(name);
                 }
-                boundWorkspaceNames.insert(components[0].to_string());
             }
         }
 
@@ -551,9 +539,10 @@ impl WorkspaceService {
                     "workspace is not an unbound runtime workspace: {workspaceName}"
                 ));
             }
-            storage
-                .delete(&format!("{WORKSPACE_DIR_PATH}/{workspaceName}"), true)
-                .map_err(|error| error.to_string())?;
+            let path = format!("{WORKSPACE_DIR_PATH}/{workspaceName}");
+            self.workspaceSyncStore().trackPaths(&[path.as_str()], || {
+                storage.delete(&path, true).map_err(|error| error.to_string())
+            })?;
             deletedCount += 1;
         }
         Ok(deletedCount)

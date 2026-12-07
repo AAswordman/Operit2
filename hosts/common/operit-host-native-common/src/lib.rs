@@ -70,7 +70,7 @@ pub use operit_host_native_ice::NativeIceHost;
 
 #[cfg(not(any(target_os = "espidf", target_arch = "wasm32")))]
 pub use operit_host_native_scheduler::{
-    scheduleNativeBlockingTask, scheduleNativeServiceTask, scheduleNativeServiceTasks,
+    runNativeBlockingOperation, scheduleNativeBlockingTask, scheduleNativeServiceTask, scheduleNativeServiceTasks,
     runTerminalCommandSynchronously, waitForTerminalPrompt,
     NativeHostRuntimeTaskSchedulerHost, NativeTaskHandle,
 };

@@ -1,5 +1,5 @@
-import type { ComposeDslContext, ComposeNode, ComposeColor, TextProps } from '../../../../../types/compose-dsl';
-import type { FileEntry } from '../../../../../types/results';
+import type { ComposeDslContext, ComposeNode, ComposeColor, TextProps } from '../../../../../types/v200/compose-dsl';
+import type { FileEntry } from '../../../../../types/v200/results';
 import { fileIdentity, reviewForMessage, type ReviewFile, type ReviewMessage } from '../model';
 import { parseDiff, diffItems, type DiffLine } from '../diff';
 import { resolvePath, resolveResource, openPath, loadWorkspaceChanges, loadFileDiff, type GitFile } from '../git';

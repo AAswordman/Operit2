@@ -31,7 +31,7 @@
 
 | # | 范围 | 已实现：执行体与子范围 | 已接线：实际路径 | 已验证：现有证据层级 | 具体缺口 |
 |---|---|---|---|---|---|
-| 1 | Alpine / 外部 root | `Filesystem` 接受 root；`tools/ios-runtime/arm64/{prepare_rootfs.py,build_rootfs_linux.sh,package_rootfs.py}` 制备工具 | CLI / C API → Machine → Filesystem；iOS 配置见 22 | 有基础 Alpine 历史运行记录 | 外部目录授权失效 / 恢复、损坏升级与最新 iOS 原位运行待验 |
+| 1 | Alpine / 外部 root | `Filesystem` 接受 root；`tools/runtime/ios/arm64/{prepare_rootfs.py,build_rootfs_linux.sh,package_rootfs.py}` 制备工具 | CLI / C API → Machine → Filesystem；iOS 配置见 22 | 有基础 Alpine 历史运行记录 | 外部目录授权失效 / 恢复、损坏升级与最新 iOS 原位运行待验 |
 | 2 | ELF / 动态解释器 | `src/elf/{loader,initial_stack}.cpp`、`runtime/process/image_loader.cpp` | CMake → `Machine::load` / exec 生命周期 → loader | 有动态 Alpine 与真实语言历史运行 | 新装载失败回滚、exec 与并发边界待验 |
 | 3 | CPU / FP / SIMD | `decoder/execute`、`vector_indexed/integer/widen`、`vector_fp_fixed/indexed` 有执行体；LDTR/STTR、FPCR/FPSR 分支存在；新增 CTR/DCZID 与 DC/IC/ZVA | CMake → execute → simd / floating；缓存路径 decoder → Op::Cache → Memory 排序 / 译码失效 | 有 CPU 测试及历史 ISA 抽样；新增缓存 / 生成代码 ELF 用例，旧二进制复现缺口，新实现未编译 | 尺寸 / lane / signedness / QC、FP 控制与异常、别名 / 保留编码未闭环；FPCR trap 请求仍不支持 |
 | 4 | 文件 / FD / 内存 / 挂载 | `fs/descriptor_table` 的共享 OpenDescription；`fs/mount/*`、`syscall_io/path/mount/memory`、`memory/*` | 中央分派 → 文件 / 映射；clone / exec 管理内存与 FD；Interpreter 已调用 validate_code | 已有行为用例，也存在未关闭的 filesystem / VFS 失败 | seals、共享写回、映射失效 / 并发、挂载移动 / 卸载与 FD 重用回归未闭环；`mremap` / `MAP_SHARED` 已有实现 |

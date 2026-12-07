@@ -26,6 +26,7 @@ void main() {
           'workspaceRoot': '/workspaces',
         };
       }
+      if (call.method == 'localRuntimeStoragePaths') return call.arguments;
       throw StateError('Unexpected host method: ${call.method}');
     });
   });
@@ -131,6 +132,53 @@ void main() {
       );
       expect(tester.takeException(), isNull);
     }
+  });
+
+  testWidgets('picking the runtime directory leaves the workspace unchanged', (
+    tester,
+  ) async {
+    OperitFolderAccessPlatform.instance = _FolderAccess(() async => '/runtime/.');
+    final l10n = await _pumpStoragePage(tester);
+
+    await tester.tap(find.byTooltip('选择工作区目录'));
+    await tester.pumpAndSettle();
+
+    expect(find.text(l10n.storageDirectoriesMustDiffer), findsOneWidget);
+    expect(
+      tester.widget<TextField>(_pathField('工作区目录')).controller!.text,
+      '/workspaces',
+    );
+  });
+
+  testWidgets('manually entered duplicate roots are rejected on confirmation', (
+    tester,
+  ) async {
+    final l10n = await _pumpStoragePage(tester);
+
+    await tester.enterText(_pathField('工作区目录'), '/runtime');
+    await tester.tap(find.text(l10n.onboardingConfirm));
+    await tester.pumpAndSettle();
+
+    expect(find.text(l10n.storageDirectoriesMustDiffer), findsOneWidget);
+    expect(find.byTooltip('选择工作区目录'), findsOneWidget);
+  });
+
+  test('different paths to the same native directory are rejected', () async {
+    messenger.setMockMethodCallHandler(runtimeChannel, (call) async {
+      return <String, Object?>{
+        'runtimeRoot': '/runtime',
+        'workspaceRoot': '/alias',
+        'sameDirectory': true,
+      };
+    });
+
+    await expectLater(
+      RuntimeBootstrapManager.instance.localRuntimeStoragePathsForRoots(
+        '/runtime',
+        '/alias',
+      ),
+      throwsA(isA<SameStorageDirectoryException>()),
+    );
   });
 
   testWidgets('a new identity skips path selection when roots are mounted', (

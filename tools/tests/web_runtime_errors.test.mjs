@@ -97,6 +97,9 @@ test('Rust panic reporter transports the original panic before the generic brows
 
 /** Creates two browser page adapters around the real origin coordinator implementation. */
 function runtimePages() {
+  const vendor = vm.createContext({ TextEncoder, TextDecoder });
+  vm.runInContext(readFileSync(new URL('apps/flutter/app/web/runtime/vendor/msgpack.min.js', root), 'utf8'), vendor);
+  const codec = vendor.MessagePack;
   const channels = [];
   const workers = [];
   let owner = false;
@@ -127,7 +130,7 @@ function runtimePages() {
       __operitShowWebError(source, message) { errors.push({ source, message }); },
     };
     const context = vm.createContext({
-      runtimeGlobal, BroadcastChannel: Channel, Worker, Uint8Array, TextDecoder,
+      runtimeGlobal, BroadcastChannel: Channel, Worker, Uint8Array, TextDecoder, MessagePack: codec,
       navigator: { locks: { request(name, options, callback) {
         if (owner) return new Promise(() => {});
         owner = true;
@@ -139,43 +142,40 @@ function runtimePages() {
       terminalFilesystemBuffer: null,
     });
     vm.runInContext(`${source}\ninstallRuntimeWorkerProxy();`, context);
-    const page = { runtime: runtimeGlobal.__operitRuntime, decoded: runtimeGlobal.__operitDecodedRuntime, errors };
+    const page = { runtime: runtimeGlobal.__operitRuntime, errors };
     pages.push(page);
     return page;
   }
   addPage();
   addPage();
-  return { pages, workers, addPage };
+  return { pages, workers, addPage, codec };
 }
 
-test('decoded Core calls and watches cross pages without page-side binary decoding', { timeout: 1000 }, async () => {
-  const { pages, workers } = runtimePages();
+test('binary Core calls and watches preserve their bytes across pages', { timeout: 1000 }, async () => {
+  const { pages, workers, codec } = runtimePages();
   const page = pages[1];
   const worker = workers[0];
-  const pending = page.decoded.invoke('call', ['request', 'core/test', 'echo', { text: '中文' }]);
+  const request = Uint8Array.from(codec.encode(['request', 'core/test', 'echo', { text: '中文' }]));
+  const pending = page.runtime.call(request);
   const call = worker.messages.at(-1);
-  assert.equal(call.payload.linkValue[3].text, '中文');
-  worker.listeners.get('message')({ data: { type: 'coreResult', id: call.id, clientId: call.clientId,
-    response: new Uint8Array([255]), decoded: { Ok: { text: '已解码', bytes: new Uint8Array([1, 2]) } } } });
-  const result = await pending;
-  assert.equal(result.Ok.text, '已解码');
-  assert.deepEqual(result.Ok.bytes, new Uint8Array([1, 2]));
+  assert.deepEqual(call.payload, request);
+  const response = Uint8Array.from(codec.encode({ Ok: { text: '原始结果', bytes: new Uint8Array([1, 2]) } }));
+  worker.listeners.get('message')({ data: { type: 'coreResult', id: call.id, clientId: call.clientId, response } });
+  assert.deepEqual(await pending, response);
   const events = [];
-  const opening = page.decoded.invoke('watchStream', ['watch-id', 'request', 'core/test', 'items', null], event => events.push(event));
+  const opening = page.runtime.watchStream(Uint8Array.from(codec.encode(['watch-id', 'request', 'core/test', 'items', null])), event => events.push(event));
   const watch = worker.messages.at(-1);
-  worker.listeners.get('message')({ data: { type: 'coreWatchEvent', id: watch.id, clientId: watch.clientId,
-    event: new Uint8Array([255]), decoded: [1, ['watch-id', { Ok: { type: 'Event' } }]] } });
-  worker.listeners.get('message')({ data: { type: 'coreResult', id: watch.id, clientId: watch.clientId,
-    response: new Uint8Array([255]), decoded: { Ok: 'watch-id' } } });
-  assert.equal((await opening).Ok, 'watch-id');
-  assert.equal(events[0][1][0], 'watch-id');
-  const closing = page.decoded.invoke('closeWatchStream', 'watch-id');
+  const event = new Uint8Array([1, 0, 0, 0, 0, 0, 0, 0, 0, 192]);
+  worker.listeners.get('message')({ data: { type: 'coreWatchEvent', id: watch.id, clientId: watch.clientId, event } });
+  const acknowledgement = Uint8Array.from(codec.encode({ Ok: 'watch-id' }));
+  worker.listeners.get('message')({ data: { type: 'coreResult', id: watch.id, clientId: watch.clientId, response: acknowledgement } });
+  assert.deepEqual(await opening, acknowledgement);
+  assert.deepEqual(events[0], event);
+  const closing = page.runtime.closeWatchStream('watch-id');
   const close = worker.messages.at(-1);
-  worker.listeners.get('message')({ data: { type: 'coreResult', id: close.id, clientId: close.clientId,
-    response: new Uint8Array([255]), decoded: { Ok: null } } });
+  worker.listeners.get('message')({ data: { type: 'coreResult', id: close.id, clientId: close.clientId, response: Uint8Array.from(codec.encode({ Ok: null })) } });
   await closing;
-  worker.listeners.get('message')({ data: { type: 'coreWatchEvent', id: watch.id, clientId: watch.clientId,
-    event: new Uint8Array([255]), decoded: [3, null] } });
+  worker.listeners.get('message')({ data: { type: 'coreWatchEvent', id: watch.id, clientId: watch.clientId, event } });
   assert.equal(events.length, 1);
 });
 

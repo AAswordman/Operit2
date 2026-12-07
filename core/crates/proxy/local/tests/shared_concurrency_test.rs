@@ -741,6 +741,56 @@ async fn child_chat_creation_preserves_parent_without_cloning_history() {
     }).await;
 }
 
+/// A persisted model choice must not prevent an empty chat from being created after its package is removed.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn chat_creation_survives_removing_its_model_provider_package() {
+    use operit_model::FunctionType::FunctionType;
+    use operit_model::ModelConfigData::{ApiProviderType, ModelProfile, ProviderProfile};
+    use operit_runtime::data::preferences::FunctionalConfigManager::FunctionalConfigManager;
+    use operit_runtime::data::preferences::ModelConfigManager::ModelConfigManager;
+    use operit_store::ExtensionStore::ExtensionStore;
+
+    let _testGuard = SHARED_CONCURRENCY_TEST_LOCK.lock().await;
+    tokio::task::LocalSet::new().run_until(async {
+        let storage = register_test_runtime_roots();
+        let mut hosts = HostManager::withFileSystemHost(Arc::new(PosixFileSystemHost::new()));
+        hosts.runtimeStorageHost = Some(storage.clone());
+        hosts.runtimeSqliteHost = Some(storage.clone());
+        hosts.hostSecretStore = Some(Arc::new(TestSecretStore::default()));
+        hosts.hostJavaScriptRuntimeHost = Some(Arc::new(NativeHostJavaScriptRuntimeHost::new()));
+        hosts.hostRuntimeTaskSchedulerHost = Some(Arc::new(NativeHostRuntimeTaskSchedulerHost::new()));
+        let proxy = proxy_with_loaded_packages(hosts);
+        let packages = ExtensionStore::new(storage.clone());
+        let package = "com.example.removed-provider";
+        let file_name = "provider.toolpkg";
+        let root = ExtensionStore::root("package", "device").unwrap();
+        operit_host_api::RuntimeStorageHost::writeBytes(&*storage, &format!("{root}/{file_name}"), b"fixture").unwrap();
+        packages.registerDevice("package", package, file_name, json!({
+            "members": [package], "builtin": false, "enabledNames": [], "disabledNames": [],
+            "subpackageStates": {}, "order": 0, "installationId": "0123456789abcdef0123456789abcdef",
+        })).unwrap();
+        let mut profile = ProviderProfile::new(
+            "removed-provider".into(), "Removed Provider".into(), ApiProviderType::OTHER, "https://example.test/v1".into(),
+        );
+        profile.providerTypeId = format!("toolpkg:{package}:chat");
+        profile.models.push(ModelProfile::new("removed-model".into()));
+        let models = ModelConfigManager::withStorage(storage.clone());
+        models.importAllProvidersFromBackupContent(&serde_json::to_string(&[&profile]).unwrap()).unwrap();
+        let bindings = FunctionalConfigManager::withStorage(storage.clone());
+        bindings.setModelForFunction(FunctionType::CHAT, profile.id.clone(), "removed-model".into()).unwrap();
+        packages.delete("package", package, storage.clone()).unwrap();
+        assert!(!models.getProviderIds().unwrap().contains(&profile.id));
+
+        let holder = proxy.chatRuntimeHolder();
+        let mut holder = holder.lock().await;
+        let target = LocalCoreProxy::generatedTargetForSchema("chatRuntimeHolderMain").unwrap();
+        let core = holder.coreForTarget(target).unwrap();
+        let chat = core.createNewChat(true, None, None, None, None).await.unwrap();
+        assert_eq!(core.currentChatIdFlow().await.unwrap().value(), Some(chat.clone()));
+        assert!(core.chatConfiguration(chat).await.unwrap().participants.is_empty());
+    }).await;
+}
+
 /// Verifies a generated chat proxy instance resolves to an isolated detached slot.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn generated_proxy_chat_instance_uses_detached_runtime_slot() {

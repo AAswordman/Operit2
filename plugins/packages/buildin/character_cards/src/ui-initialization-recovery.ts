@@ -1,4 +1,4 @@
-import type { ComposeDslContext, ComposeNode } from "../../../../types/compose-dsl";
+import type { ComposeDslContext, ComposeNode } from "../../../../types/v201/compose-dsl";
 import type { InitializationInspection, InitializationRecoveryRequest } from "./storage/initialization";
 import { text, format } from "./lang.js";
 

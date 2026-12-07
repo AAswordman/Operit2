@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import vm from 'node:vm';
 import { fileURLToPath } from 'node:url';
 import { build } from 'esbuild';
-import { readSdkScript, wrapComposeScript } from '../../../../../tools/runtime/compose_scripts.mjs';
+import { readSdkScript, wrapComposeScript } from '../../../../tools/compose_scripts.mjs';
 import { composeStreamFixture } from '../../../../../tools/tests/support/compose_stream_fixture.mjs';
 
 /** Bundles the actual plugin source without writing generated files into the package. */

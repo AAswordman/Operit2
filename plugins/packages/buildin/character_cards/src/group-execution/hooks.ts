@@ -1,5 +1,5 @@
 import { CharacterTrace, traceCharacterWork, logCharacterStatus, logCharacterFailure } from "../diagnostics";
-import type { ToolPkg as ToolPkgTypes } from "../../../../../types/index";
+import type { ToolPkg as ToolPkgTypes } from "../../../../../types/v201/index";
 import { findChatBinding } from "../chat-storage";
 import { parseChatSelection } from "../chat-bindings";
 import { jsonValue } from "../domain";

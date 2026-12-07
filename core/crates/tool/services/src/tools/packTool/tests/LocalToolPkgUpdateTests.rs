@@ -89,6 +89,7 @@ struct FaultFileSystem {
     failAfterPublication: Mutex<Option<(String, ToolPkgManager, String)>>,
 }
 
+#[operit_host_api::async_trait]
 impl FileSystemHost for FaultFileSystem {
     fn envLabel(&self) -> &str { self.inner.envLabel() }
     fn environmentDescriptor(&self) -> HostEnvironmentDescriptor { self.inner.environmentDescriptor() }
@@ -142,8 +143,8 @@ impl FileSystemHost for FaultFileSystem {
     fn grepCode(&self, request: GrepCodeRequest) -> HostResult<GrepCodeResult> { self.inner.grepCode(request) }
     fn zipFiles(&self, source: &str, destination: &str) -> HostResult<()> { self.inner.zipFiles(source, destination) }
     fn unzipFiles(&self, source: &str, destination: &str) -> HostResult<()> { self.inner.unzipFiles(source, destination) }
-    fn openFile(&self, path: &str) -> HostResult<()> { self.inner.openFile(path) }
-    fn shareFile(&self, path: &str, title: &str) -> HostResult<()> { self.inner.shareFile(path, title) }
+    async fn openFile(&self, path: &str) -> HostResult<()> { self.inner.openFile(path).await }
+    async fn shareFile(&self, path: &str, title: &str) -> HostResult<()> { self.inner.shareFile(path, title).await }
 }
 
 #[derive(Clone)]
@@ -665,22 +666,23 @@ impl ToolRuntimeSupport for TestPackageRuntimeSupport {
 
 struct LanguageHost;
 #[allow(unused_variables)]
+#[operit_host_api::async_trait]
 impl operit_host_api::SystemOperationHost for LanguageHost {
     fn getSystemLanguageCode(&self) -> operit_host_api::HostResult<String> { Ok("en".into()) }
-    fn sendNotification(&self, request: &operit_host_api::SystemNotificationRequest) -> operit_host_api::HostResult<()> { panic!("Unexpected host call: sendNotification") }
-    fn modifySystemSetting(&self, namespace: &str, setting: &str, value: &str,) -> operit_host_api::HostResult<operit_host_api::SystemSettingData> { panic!("Unexpected host call: modifySystemSetting") }
-    fn getSystemSetting(&self, namespace: &str, setting: &str) -> operit_host_api::HostResult<operit_host_api::SystemSettingData> { panic!("Unexpected host call: getSystemSetting") }
-    fn installApp(&self, source: &dyn operit_host_api::FileSource, timing: operit_host_api::AppInstallTiming) -> operit_host_api::HostResult<operit_host_api::AppOperationData> { panic!("Unexpected host call: installApp") }
-    fn uninstallApp(&self, packageName: &str) -> operit_host_api::HostResult<operit_host_api::AppOperationData> { panic!("Unexpected host call: uninstallApp") }
-    fn listInstalledApps(&self, includeSystemApps: bool) -> operit_host_api::HostResult<operit_host_api::AppListData> { panic!("Unexpected host call: listInstalledApps") }
-    fn startApp(&self, packageName: &str) -> operit_host_api::HostResult<operit_host_api::AppOperationData> { panic!("Unexpected host call: startApp") }
-    fn stopApp(&self, packageName: &str) -> operit_host_api::HostResult<operit_host_api::AppOperationData> { panic!("Unexpected host call: stopApp") }
-    fn getNotifications(&self, limit: i32, includeOngoing: bool) -> operit_host_api::HostResult<operit_host_api::NotificationData> { panic!("Unexpected host call: getNotifications") }
-    fn getAppUsageTime(&self, packageName: &str, sinceHours: i32, limit: i32, includeSystemApps: bool,) -> operit_host_api::HostResult<operit_host_api::AppUsageTimeResultData> { panic!("Unexpected host call: getAppUsageTime") }
-    fn getDeviceLocation(&self, timeout: i32, highAccuracy: bool, includeAddress: bool,) -> operit_host_api::HostResult<operit_host_api::LocationData> { panic!("Unexpected host call: getDeviceLocation") }
-    fn getDeviceInfo(&self) -> operit_host_api::HostResult<operit_host_api::DeviceInfoData> { panic!("Unexpected host call: getDeviceInfo") }
-    fn captureScreenshot(&self) -> operit_host_api::HostResult<String> { panic!("Unexpected host call: captureScreenshot") }
-    fn recognizeText(&self, imagePath: &dyn operit_host_api::FileSource, language: operit_host_api::OCRLanguage, quality: operit_host_api::OCRQuality,) -> operit_host_api::HostResult<String> { panic!("Unexpected host call: recognizeText") }
+    fn sendNotification(&self, request: operit_host_api::SystemNotificationRequest) -> operit_host_api::SystemNotificationFuture<'_> { panic!("Unexpected host call: sendNotification") }
+    async fn modifySystemSetting(&self, namespace: &str, setting: &str, value: &str,) -> operit_host_api::HostResult<operit_host_api::SystemSettingData> { panic!("Unexpected host call: modifySystemSetting") }
+    async fn getSystemSetting(&self, namespace: &str, setting: &str) -> operit_host_api::HostResult<operit_host_api::SystemSettingData> { panic!("Unexpected host call: getSystemSetting") }
+    async fn installApp(&self, source: &dyn operit_host_api::FileSource, timing: operit_host_api::AppInstallTiming) -> operit_host_api::HostResult<operit_host_api::AppOperationData> { panic!("Unexpected host call: installApp") }
+    async fn uninstallApp(&self, packageName: &str) -> operit_host_api::HostResult<operit_host_api::AppOperationData> { panic!("Unexpected host call: uninstallApp") }
+    async fn listInstalledApps(&self, includeSystemApps: bool) -> operit_host_api::HostResult<operit_host_api::AppListData> { panic!("Unexpected host call: listInstalledApps") }
+    async fn startApp(&self, packageName: &str) -> operit_host_api::HostResult<operit_host_api::AppOperationData> { panic!("Unexpected host call: startApp") }
+    async fn stopApp(&self, packageName: &str) -> operit_host_api::HostResult<operit_host_api::AppOperationData> { panic!("Unexpected host call: stopApp") }
+    async fn getNotifications(&self, limit: i32, includeOngoing: bool) -> operit_host_api::HostResult<operit_host_api::NotificationData> { panic!("Unexpected host call: getNotifications") }
+    async fn getAppUsageTime(&self, packageName: &str, sinceHours: i32, limit: i32, includeSystemApps: bool,) -> operit_host_api::HostResult<operit_host_api::AppUsageTimeResultData> { panic!("Unexpected host call: getAppUsageTime") }
+    async fn getDeviceLocation(&self, timeout: i32, highAccuracy: bool, includeAddress: bool,) -> operit_host_api::HostResult<operit_host_api::LocationData> { panic!("Unexpected host call: getDeviceLocation") }
+    async fn getDeviceInfo(&self) -> operit_host_api::HostResult<operit_host_api::DeviceInfoData> { panic!("Unexpected host call: getDeviceInfo") }
+    async fn captureScreenshot(&self) -> operit_host_api::HostResult<String> { panic!("Unexpected host call: captureScreenshot") }
+    async fn recognizeText(&self, imagePath: &dyn operit_host_api::FileSource, language: operit_host_api::OCRLanguage, quality: operit_host_api::OCRQuality,) -> operit_host_api::HostResult<String> { panic!("Unexpected host call: recognizeText") }
 }
 
 struct RejectingHttpHost;
@@ -698,12 +700,13 @@ impl operit_host_api::HttpStreamHost for RejectingHttpHost {
     fn closeHttpByteStream(&self, _: &str) -> operit_host_api::HostResult<()> { unreachable!() }
 }
 
+#[operit_host_api::async_trait]
 impl operit_host_api::HttpHost for RejectingHttpHost {
     /// Rejects image delivery unrelated to byte transfers.
     fn imageDelivery(&self) -> operit_host_api::HttpImageDelivery { unreachable!() }
 
     /// Rejects accidental buffered network reads in local transfer tests.
-    fn executeHttpRequest(&self, _: operit_host_api::HttpRequestData)
+    async fn executeHttpRequest(&self, _: operit_host_api::HttpRequestData)
         -> operit_host_api::HostResult<operit_host_api::HttpResponseData> { unreachable!() }
 
     /// Rejects accidental bulk downloads in local transfer tests.

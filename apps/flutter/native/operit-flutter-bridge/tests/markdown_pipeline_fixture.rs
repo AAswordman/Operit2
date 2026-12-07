@@ -85,8 +85,23 @@ impl CoreLinkSharedClient for MarkdownSource {
                 content: String,
             }
             let result = fromCoreValue::<StaticInput>(request.args)
+                .map_err(|error| CoreLinkError::internal(error.to_string()))
                 .and_then(|input| {
-                    toCoreValue(MarkdownRenderEventStream::fromContent(input.content))
+                    let scheduler = NativeHostRuntimeTaskSchedulerHost::new();
+                    let started = scheduler.monotonicTimeMillis().unwrap();
+                    let events = MarkdownRenderEventStream::fromContent(input.content);
+                    let parsed = scheduler.monotonicTimeMillis().unwrap();
+                    let count = events.len();
+                    let value = operit_link::codec::freezeLink(events);
+                    let converted = scheduler.monotonicTimeMillis().unwrap();
+                    *self.metrics.lock().unwrap() = Metrics {
+                        parseMicros: (parsed - started) * 1000,
+                        valueMicros: (converted - parsed) * 1000,
+                        sourceMicros: (converted - started) * 1000,
+                        events: count,
+                        chunks: 1,
+                    };
+                    value.map_err(|error| CoreLinkError::internal(error.to_string()))
                 })
                 .map_err(|error| CoreLinkError::internal(error.to_string()));
             return CoreCallResponse {
@@ -227,4 +242,74 @@ pub unsafe extern "C" fn markdown_bench_connect() -> *mut c_char {
 #[no_mangle]
 pub unsafe extern "C" fn markdown_bench_free_descriptor(pointer: *mut c_char) {
     drop(CString::from_raw(pointer));
+}
+
+/// Measures production parsing, value conversion and indexed encoding without a Dart VM.
+#[no_mangle]
+pub unsafe extern "C" fn markdown_bench_measure(pointer: *const u8, length: usize) -> *mut c_char {
+    let source = std::str::from_utf8(std::slice::from_raw_parts(pointer, length)).unwrap();
+    let scheduler = NativeHostRuntimeTaskSchedulerHost::new();
+    let started = scheduler.monotonicTimeMillis().unwrap();
+    let events = MarkdownRenderEventStream::fromContent(source.to_owned());
+    let parsed = scheduler.monotonicTimeMillis().unwrap();
+    let count = events.len();
+    let value = operit_link::codec::freezeLink(events).unwrap();
+    let converted = scheduler.monotonicTimeMillis().unwrap();
+    let encoded = operit_link::snapshot::freezeSnapshot(&value).unwrap();
+    let finished = scheduler.monotonicTimeMillis().unwrap();
+    CString::new(serde_json::json!({
+        "parseMs": parsed - started,
+        "valueMs": converted - parsed,
+        "encodeMs": finished - converted,
+        "events": count,
+        "bytes": encoded.bytes.len(),
+    }).to_string()).unwrap().into_raw()
+}
+
+/// Returns the production indexed event snapshot to a standalone Dart AOT consumer.
+#[no_mangle]
+pub unsafe extern "C" fn markdown_bench_snapshot(pointer: *const u8, length: usize, output_length: *mut usize) -> *mut u8 {
+    let source = std::str::from_utf8(std::slice::from_raw_parts(pointer, length)).unwrap();
+    let events = MarkdownRenderEventStream::fromContent(source.to_owned());
+    let snapshot = operit_link::snapshot::freezeSnapshot(events).unwrap();
+    let mut bytes = snapshot.bytes.to_vec().into_boxed_slice();
+    *output_length = bytes.len();
+    let pointer = bytes.as_mut_ptr();
+    std::mem::forget(bytes);
+    pointer
+}
+
+/// Releases the exact snapshot returned to the standalone AOT benchmark.
+#[no_mangle]
+pub unsafe extern "C" fn markdown_bench_free_snapshot(pointer: *mut u8, length: usize) {
+    drop(Box::from_raw(std::ptr::slice_from_raw_parts_mut(pointer, length)));
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Preserves mixed event semantics when absent fields are omitted from the shared wire schema.
+    #[test]
+    fn compact_markdown_events_roundtrip_through_production_codec() {
+        for source in [
+            "# Heading\n\n正文 **bold** and [link](https://example.com)\n\n- first\n- second\n",
+            "```rust\nlet x = 1;\n```\n\n<think>nested **text**</think>\n",
+            "<tool name=\"read_file\"><param name=\"path\">a.md</param></tool>\n",
+        ] {
+            let events = MarkdownRenderEventStream::fromContent(source.into());
+            let encoded = encodeLink(&events).unwrap();
+            let decoded: Vec<operit_util::MarkdownRenderStream::MarkdownStreamEvent> = decodeLink(&encoded).unwrap();
+            assert_eq!(serde_json::to_value(&decoded).unwrap(), serde_json::to_value(&events).unwrap());
+            let value = fromCoreValue::<Vec<operit_util::MarkdownRenderStream::MarkdownStreamEvent>>(
+                operit_link::codec::freezeLink(&events).unwrap(),
+            ).unwrap();
+            assert_eq!(serde_json::to_value(value).unwrap(), serde_json::to_value(&events).unwrap());
+            for event in events {
+                let fields = serde_json::to_value(&event).unwrap();
+                if event.xml.is_none() { assert!(fields.get("xml").is_none()); }
+                if event.value.is_none() { assert!(fields.get("value").is_none()); }
+            }
+        }
+    }
 }

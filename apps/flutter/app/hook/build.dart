@@ -110,11 +110,11 @@ void main(List<String> args) async {
 
     if (shouldBuildWebAssets) {
       final fontScript = File.fromUri(
-        repoRoot.uri.resolve('tools/prepare_flutter_web_fonts.py'),
+        repoRoot.uri.resolve('tools/build_scripts/flutter_assets/prepare_flutter_web_fonts.py'),
       );
       output.dependencies.add(fontScript.uri);
       output.dependencies.add(
-        repoRoot.uri.resolve('tools/flutter_web_fonts.lock.json'),
+        repoRoot.uri.resolve('tools/build_scripts/flutter_assets/flutter_web_fonts.lock.json'),
       );
       await _run(_pythonExecutable(repoRoot), [
         fontScript.path,

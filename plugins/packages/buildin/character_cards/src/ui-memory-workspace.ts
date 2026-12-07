@@ -1,4 +1,4 @@
-import type { ComposeDslContext, ComposeNode } from "../../../../types/compose-dsl";
+import type { ComposeDslContext, ComposeNode } from "../../../../types/v201/compose-dsl";
 import type { Memory, MemoryGraphPage, MemoryLink, MemorySearchDebug } from "./model";
 import { nativeUi, readUiJson, uiNumber, uiRequest, uiState } from "./ui-controls";
 import { renderMemoryGraph } from "./ui-memory-graph";

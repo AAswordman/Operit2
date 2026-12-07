@@ -15,6 +15,45 @@ from build_cache import maintain_build_cache
 REPO_ROOT = Path(os.path.abspath(__file__)).parents[2]
 
 
+def cargo_argument(command: Sequence[str], name: str) -> str | None:
+    """Reads a Cargo option in either its separate or equals form."""
+    args = [str(arg) for arg in command]
+    for index, value in enumerate(args):
+        if value.startswith(name + "="):
+            return value[len(name) + 1:]
+        if value == name and index + 1 < len(args):
+            return args[index + 1]
+    return None
+
+
+def managed_toolchain_environment(env: dict[str, str], repo_root: Path) -> dict[str, str]:
+    """Exposes installed managed tools without guessing Cargo's selected features."""
+    if sys.platform == "win32":
+        # cmake-rs replaces CMake's default C++ flags. MSVC still needs exception
+        # unwinding for BoringSSL's benchmark std::regex configuration probe.
+        for target in ("x86_64-pc-windows-msvc", "aarch64-pc-windows-msvc"):
+            variable = f"CXXFLAGS_{target}"
+            flags = env.get(variable, "")
+            if "/EHsc" not in flags.split():
+                env[variable] = (flags + " /EHsc").strip()
+            # bindgen omits --target for host builds, but a caller's libclang
+            # can have an embedded target default (for example ESP32).
+            variable = f"BINDGEN_EXTRA_CLANG_ARGS_{target}"
+            names = (variable, variable.replace("-", "_"), "BINDGEN_EXTRA_CLANG_ARGS")
+            flags = next((env[name] for name in names if name in env), "")
+            target_flag = f"--target={target}"
+            if target_flag not in flags.split():
+                flags = (flags + " " + target_flag).strip()
+            env[variable] = flags
+        nasm = repo_root / ".ci-tools" / "nasm"
+        libclang = repo_root / ".ci-tools" / "libclang" / "Lib" / "site-packages" / "clang" / "native"
+        if (nasm / "nasm.exe").is_file():
+            env["PATH"] = os.pathsep.join([str(nasm), env.get("PATH", "")])
+        if "LIBCLANG_PATH" not in env and (libclang / "libclang.dll").is_file():
+            env["LIBCLANG_PATH"] = str(libclang)
+    return env
+
+
 def cargo_build_environment(
     command: Sequence[str | Path],
     environment: Mapping[str, str] | None = None,
@@ -22,16 +61,12 @@ def cargo_build_environment(
     repo_root: Path = REPO_ROOT,
     cwd: Path | None = None,
 ) -> dict[str, str]:
-    env = dict(os.environ if environment is None else environment)
+    """Adds installed build tools and stable source path mappings to the Cargo environment."""
+    env = managed_toolchain_environment(dict(os.environ if environment is None else environment), repo_root)
     args = [str(arg) for arg in command]
 
     def argument(name: str) -> str | None:
-        for index, value in enumerate(args):
-            if value.startswith(name + "="):
-                return value[len(name) + 1:]
-            if value == name and index + 1 < len(args):
-                return args[index + 1]
-        return None
+        return cargo_argument(args, name)
 
     def absolute(path: Path) -> Path:
         return Path(os.path.abspath(path if path.is_absolute() else (cwd or Path.cwd()) / path))

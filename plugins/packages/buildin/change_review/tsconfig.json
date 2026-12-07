@@ -9,5 +9,5 @@
     "lib": ["ES2020"],
     "noEmit": true
   },
-  "include": ["src/**/*.ts", "../../../types/**/*.d.ts"]
+  "include": ["src/**/*.ts", "../../../types/v200/**/*.d.ts"]
 }

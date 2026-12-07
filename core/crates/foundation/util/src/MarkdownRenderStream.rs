@@ -15,13 +15,21 @@ pub struct MarkdownStreamEvent {
     pub chatId: String,
     #[serde(rename = "type")]
     pub eventType: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub value: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub blockId: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub inlineId: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub parentBlockId: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub nodeType: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub headerLevel: Option<usize>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub xml: Option<MarkdownXmlStreamEvent>,
 }
 

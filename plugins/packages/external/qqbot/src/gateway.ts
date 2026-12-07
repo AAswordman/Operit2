@@ -1,5 +1,5 @@
-import type { WebSocketResultData } from "../../../../types/results";
-import type { Net } from "../../../../types/network";
+import type { WebSocketResultData } from "../../../../types/v200/results";
+import type { Net } from "../../../../types/v200/network";
 import { errorText, inbound, integer, nonblank, object, type InboundEvent, type JsonObject } from "./model.js";
 import { QQOpenApi } from "./openapi.js";
 

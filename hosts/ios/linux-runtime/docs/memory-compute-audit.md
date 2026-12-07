@@ -41,7 +41,7 @@
 
 CPU 限额测试原版在约 0.927 秒耗尽 5 亿指令预算，先返回预算状态，无法等到 1 秒 CPU 限额触发。测试预算提高到 20 亿后通过；未修改运行时限额语义。
 
-冻结证据位于仓库根目录 `tools/ios-runtime/arm64/build/memory-compute-audit-2026-11-05/`，包括 profile-final.json、compute-final.sample.txt、phase-timing.json、imports-only.json、拷贝计数、交替计时、原版与最终 CLI、ctest-final.log、isa-audit.json 和 verification.json。
+冻结证据位于仓库根目录 `tools/runtime/ios/arm64/build/memory-compute-audit-2026-11-05/`，包括 profile-final.json、compute-final.sample.txt、phase-timing.json、imports-only.json、拷贝计数、交替计时、原版与最终 CLI、ctest-final.log、isa-audit.json 和 verification.json。
 
 
 ## 热路径修复后的复测
@@ -76,7 +76,7 @@ CPU 限额测试原版在约 0.927 秒耗尽 5 亿指令预算，先返回预算
 
 新增测试覆盖同一短片段中的多个块、缓存槽冲突、跨五个短片段的最大块及末尾修改、串行/并行切换、私有文件页每个 scope 的首次验证、fork COW 和截断。最终九项回归通过（原七项加 scheduling、realtime），5253 个指令形式的 ISA 硬件差分通过。
 
-本轮证据冻结于 `tools/ios-runtime/arm64/build/hotpath-fixes-2026-11-05/`，包括修改前/最终/中间 CLI、源码快照、两轮交替计时、计数探针源码与日志、CTest/ISA 报告和 verification.json。仅构建 macOS Release CLI，没有构建或运行 iOS。
+本轮证据冻结于 `tools/runtime/ios/arm64/build/hotpath-fixes-2026-11-05/`，包括修改前/最终/中间 CLI、源码快照、两轮交替计时、计数探针源码与日志、CTest/ISA 报告和 verification.json。仅构建 macOS Release CLI，没有构建或运行 iOS。
 
 
 ## 修复后当前占比的独立采样
@@ -131,4 +131,4 @@ ReadGuard 保存获取时的 ThreadState 指针，解锁复用该指针；PageAc
 
 共用 App 构建目录的 BUILD_TESTING 已被改为 OFF，存在旧测试二进制；本轮改用独立 macOS Release 构建目录，并验证所有请求目标的时间戳均不早于新库。最终新构建的九项回归通过，5253 个 ISA 硬件差分形式通过。构建为 arm64、-O3 -DNDEBUG、LTO OFF、macOS deployment target 13.0，没有构建或运行 iOS。
 
-本轮冻结证据：`tools/ios-runtime/arm64/build/code-validation-cleanup-2026-11-05/`，包括最终/修改前/只删缓存三个 CLI、交替计时、完整构建和测试日志、ISA、原始 sample/分类脚本、文件通知探针和源码前后快照。此前证据目录保持其历史二进制，不代表当前源码。
+本轮冻结证据：`tools/runtime/ios/arm64/build/code-validation-cleanup-2026-11-05/`，包括最终/修改前/只删缓存三个 CLI、交替计时、完整构建和测试日志、ISA、原始 sample/分类脚本、文件通知探针和源码前后快照。此前证据目录保持其历史二进制，不代表当前源码。

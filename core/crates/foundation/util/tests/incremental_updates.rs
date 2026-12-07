@@ -731,13 +731,14 @@ impl operit_host_api::HttpStreamHost for HttpFixture {
         Ok(())
     }
 }
+#[operit_host_api::async_trait]
 impl operit_host_api::HttpHost for HttpFixture {
     /// Keeps fixture responses in memory.
     fn imageDelivery(&self) -> operit_host_api::HttpImageDelivery {
         operit_host_api::HttpImageDelivery::Bytes
     }
     /// Detects accidental synchronous HTTP in the common updater.
-    fn executeHttpRequest(
+    async fn executeHttpRequest(
         &self,
         _: operit_host_api::HttpRequestData,
     ) -> operit_host_api::HostResult<operit_host_api::HttpResponseData> {

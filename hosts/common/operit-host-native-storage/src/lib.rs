@@ -790,7 +790,8 @@ impl RuntimeStorageHost for NativeRuntimeStorageHost {
             return Ok(entries);
         }
         for entry in fs::read_dir(&directory).map_err(|error| storageIoError("List storage directory", &directory, error))? {
-            let entry = entry.map_err(|error| storageIoError("Read storage directory entry", &directory, error))?;
+            let Some(entry) = operit_host_contract::FileScan::readPath(prefix,
+                entry.map_err(|error| storageIoError("Read storage directory entry", &directory, error)))? else { continue; };
             // The atomic writer stages a private sibling until commit; a killed
             // process leaves it behind and no listing may ever publish it.
             let name = entry.file_name();
@@ -805,18 +806,17 @@ impl RuntimeStorageHost for NativeRuntimeStorageHost {
                 continue;
             }
             let metadata = if managedWorkspace {
-                let metadata = match fs::symlink_metadata(entry.path()) {
-                    Ok(metadata) => metadata,
-                    Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
-                    Err(error) => return Err(storageIoError("Inspect storage entry", &entry.path(), error)),
-                };
+                let Some(metadata) = operit_host_contract::FileScan::readPath(&prefixedPath(&storagePrefix, Path::new(&name)),
+                    fs::symlink_metadata(entry.path()).map_err(|error| storageIoError("Inspect storage entry", &entry.path(), error)))? else { continue; };
                 // Do not copy link targets or try reading sockets, devices and FIFOs as files.
                 if isStorageLink(&metadata) || (!metadata.is_dir() && !metadata.is_file()) {
                     continue;
                 }
                 metadata
             } else {
-                entry.metadata().map_err(|error| storageIoError("Inspect storage entry", &entry.path(), error))?
+                let Some(metadata) = operit_host_contract::FileScan::readPath(&prefixedPath(&storagePrefix, Path::new(&name)),
+                    entry.metadata().map_err(|error| storageIoError("Inspect storage entry", &entry.path(), error)))? else { continue; };
+                metadata
             };
             entries.push(RuntimeStorageEntry {
                 path: prefixedPath(&storagePrefix, Path::new(&name)),

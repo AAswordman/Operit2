@@ -29,6 +29,16 @@ pub struct ProviderFunctionModelBinding {
 pub type ProviderToolPkgAiProviderRegistration =
     operit_plugin_sdk::toolpkg::ToolPkgHooks::ToolPkgAiProviderRegistration;
 
+/// The account facts Core keeps for a signed-in ToolPkg provider profile.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ProviderToolPkgAuthContext {
+    /// The auth method the profile signed in through.
+    pub authMethodId: String,
+    pub accountLabel: Option<String>,
+    /// The opaque object the plugin stored at sign-in (`pluginData`).
+    pub pluginData: Option<Value>,
+}
+
 /// Captures a timestamp for provider request timing logs.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ProviderMessageTiming {
@@ -380,6 +390,14 @@ pub trait ProviderRuntimeSupport: Send + Sync {
         providerId: &str,
         endpoint: &str,
     ) -> Pin<Box<dyn Future<Output = Result<Option<String>, String>> + Send + '_>>;
+
+    /// Resolves the signed-in facts a ToolPkg provider hook receives beside the token.
+    fn toolPkgProviderAuthContext(
+        &self,
+        providerTypeId: &str,
+        providerId: &str,
+        endpoint: &str,
+    ) -> Pin<Box<dyn Future<Output = Result<Option<ProviderToolPkgAuthContext>, String>> + Send + '_>>;
 
     /// Returns whether a tool package AI provider is registered.
     fn hasToolPkgAiProvider(&self, providerId: &str) -> bool;

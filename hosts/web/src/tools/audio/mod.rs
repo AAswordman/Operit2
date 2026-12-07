@@ -20,8 +20,9 @@ impl WebAudioPlaybackHost {
     }
 }
 
+#[operit_host_api::async_trait]
 impl AudioPlaybackHost for WebAudioPlaybackHost {
-    fn playAudio(&self, path: &str) -> HostResult<AudioPlaybackStatus> {
+    async fn playAudio(&self, path: &str) -> HostResult<AudioPlaybackStatus> {
         let value = call_music_playback("playAudio", &[JsValue::from_str(path)])?;
         Ok(AudioPlaybackStatus {
             path: read_string_property(&value, "path")?,
@@ -30,40 +31,40 @@ impl AudioPlaybackHost for WebAudioPlaybackHost {
         })
     }
 
-    fn playMusic(&self, request: MusicPlaybackRequest) -> HostResult<MusicPlaybackStatus> {
+    async fn playMusic(&self, request: MusicPlaybackRequest) -> HostResult<MusicPlaybackStatus> {
         music_playback_status(call_music_playback(
             "playMusic",
             &[music_playback_request_to_js(request)],
         )?)
     }
 
-    fn pauseMusic(&self) -> HostResult<MusicPlaybackStatus> {
+    async fn pauseMusic(&self) -> HostResult<MusicPlaybackStatus> {
         music_playback_status(call_music_playback("pauseMusic", &[])?)
     }
 
-    fn resumeMusic(&self) -> HostResult<MusicPlaybackStatus> {
+    async fn resumeMusic(&self) -> HostResult<MusicPlaybackStatus> {
         music_playback_status(call_music_playback("resumeMusic", &[])?)
     }
 
-    fn stopMusic(&self) -> HostResult<MusicPlaybackStatus> {
+    async fn stopMusic(&self) -> HostResult<MusicPlaybackStatus> {
         music_playback_status(call_music_playback("stopMusic", &[])?)
     }
 
-    fn seekMusic(&self, positionMs: i64) -> HostResult<MusicPlaybackStatus> {
+    async fn seekMusic(&self, positionMs: i64) -> HostResult<MusicPlaybackStatus> {
         music_playback_status(call_music_playback(
             "seekMusic",
             &[JsValue::from_f64(positionMs as f64)],
         )?)
     }
 
-    fn setMusicVolume(&self, volume: f64) -> HostResult<MusicPlaybackStatus> {
+    async fn setMusicVolume(&self, volume: f64) -> HostResult<MusicPlaybackStatus> {
         music_playback_status(call_music_playback(
             "setMusicVolume",
             &[JsValue::from_f64(volume)],
         )?)
     }
 
-    fn musicStatus(&self) -> HostResult<MusicPlaybackStatus> {
+    async fn musicStatus(&self) -> HostResult<MusicPlaybackStatus> {
         music_playback_status(call_music_playback("musicStatus", &[])?)
     }
 }

@@ -112,7 +112,7 @@ release code. They are not the AOT release acceptance result.
 Prepare plugin/model assets and use FVM for Flutter commands. On Linux with D-Bus and the built CLI:
 
 ```sh
-python tools/benchmark_gateway_app.py --aot --binary /absolute/path/to/operit2 --output /absolute/path/to/results.json
+python tools/benchmarks/benchmark_gateway_app.py --aot --binary /absolute/path/to/operit2 --output /absolute/path/to/results.json
 ```
 
 With `--aot`, the helper builds a minimal Linux Flutter release host using the

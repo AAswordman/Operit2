@@ -126,6 +126,50 @@ fn client() -> (GatewayCoreLinkClient, Arc<State>) {
     )
 }
 
+/// A failed call keeps its cause, and later requests use a fresh carrier.
+#[tokio::test]
+async fn failed_rpc_reconnects_for_new_calls_without_replaying_calls() {
+    tokio::task::LocalSet::new().run_until(async {
+        let connections = Arc::new(AtomicUsize::new(0));
+        let state = Arc::new(State::default());
+        let connect: GatewayConnector = Arc::new({
+            let connections = connections.clone();
+            move |_| {
+                let first = connections.fetch_add(1, Ordering::Relaxed) == 0;
+                let state = state.clone();
+                Box::pin(async move {
+                    let (mut server, client) = tokio::io::duplex(8192);
+                    tokio::task::spawn_local(async move {
+                        if first {
+                            read_link_frame(&mut server, &mut BytesMut::new()).await.unwrap();
+                            // The server has received the call, but the response cannot be read.
+                            tokio::io::AsyncWriteExt::write_all(&mut server, &[0; 4]).await.unwrap();
+                        } else {
+                            let _ = serve_link_connection(Box::new(server), Echo(state)).await;
+                        }
+                    });
+                    Ok(Box::new(client) as ControlStream)
+                })
+            }
+        });
+        let client = GatewayCoreLinkClient::with_connector("unused".into(), connect);
+        let first = CoreLinkSharedClient::call(
+            &client, CoreCallRequest::new("first", "echo", "echo", CoreValue::Null),
+        ).await.result.unwrap_err();
+        assert_eq!(first.code, "GATEWAY_TRANSPORT");
+        assert_eq!(first.message, "Gateway Link frame length is outside the allowed range");
+        assert_eq!(connections.load(Ordering::Relaxed), 1);
+        for id in ["second", "third"] {
+            let reply = CoreLinkSharedClient::call(
+                &client, CoreCallRequest::new(id, "echo", "echo", CoreValue::Bool(true)),
+            ).await;
+            assert_eq!(reply.requestId, CoreRequestId::new(id));
+            assert_eq!(reply.result.unwrap(), CoreValue::Bool(true));
+        }
+        assert_eq!(connections.load(Ordering::Relaxed), 2);
+    }).await;
+}
+
 /// An idle frontend keeps one carrier, and dropping its last clone closes that carrier.
 #[tokio::test]
 async fn idle_frontend_connection_follows_the_last_client_clone() {

@@ -5,10 +5,18 @@ edition = "2021"
 license = "MIT"
 publish = false
 
+# tls-profiles builds the BoringSSL client that presents another program's TLS fingerprint
+# (bindgen needs libclang; BoringSSL needs cmake, Perl and, on x86_64 Windows, NASM).
 [features]
+tls-profiles = ["dep:boring", "dep:boring-sys", "dep:foreign-types", "dep:tokio-boring", "dep:rustls-native-certs", "hyper/client"]
 web-visit = ["dep:encoding_rs", "dep:html2text", "dep:mime", "dep:scraper", "reqwest/gzip", "reqwest/brotli", "reqwest/deflate"]
 
 [dependencies]
+boring = { version = "5", optional = true }
+boring-sys = { version = "5", optional = true }
+foreign-types = { version = "0.5", optional = true }
+tokio-boring = { version = "5", optional = true }
+rustls-native-certs = { version = "0.8", optional = true }
 encoding_rs = { version = "0.8", optional = true }
 html2text = { version = "0.17", optional = true }
 mime = { version = "0.3", optional = true }

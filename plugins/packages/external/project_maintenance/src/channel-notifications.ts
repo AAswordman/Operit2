@@ -1,4 +1,4 @@
-import type { Storage } from "../../../../types/storage.js";
+import type { Storage } from "../../../../types/v201/storage.js";
 export interface Notice { eventId: string; messageKey: string; text: string }
 type Delivery = { eventId: string; state: "sending" | "sent" | "uncertain"; startedAt: number };
 /** A durable at-most-once reservation. Ambiguous network outcomes are never replayed. */

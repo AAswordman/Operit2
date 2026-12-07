@@ -795,37 +795,23 @@ const COMMAND_SPECS: &[TuiCommandSpec] = &[
     TuiCommandSpec {
         name: "quit",
         description_key: TuiTextKey::CommandQuitDescription,
-        args: &[],
+        args: &[TuiCommandArgSpec {
+            label: "core",
+            kind: TuiCommandArgKind::Enum(&["core"]),
+            required: false,
+            source: ArgSource::None,
+        }],
         options: &[],
     },
     TuiCommandSpec {
         name: "exit",
         description_key: TuiTextKey::CommandQuitDescription,
-        args: &[],
-        options: &[],
-    },
-    TuiCommandSpec {
-        name: "character",
-        description_key: TuiTextKey::CommandCharacterDescription,
-        args: &[],
-        options: &[],
-    },
-    TuiCommandSpec {
-        name: "character choose",
-        description_key: TuiTextKey::CommandCharacterChooseDescription,
-        args: &[],
-        options: &[],
-    },
-    TuiCommandSpec {
-        name: "group",
-        description_key: TuiTextKey::CommandGroupDescription,
-        args: &[],
-        options: &[],
-    },
-    TuiCommandSpec {
-        name: "group choose",
-        description_key: TuiTextKey::CommandGroupChooseDescription,
-        args: &[],
+        args: &[TuiCommandArgSpec {
+            label: "core",
+            kind: TuiCommandArgKind::Enum(&["core"]),
+            required: false,
+            source: ArgSource::None,
+        }],
         options: &[],
     },
     TuiCommandSpec {
@@ -894,12 +880,6 @@ const COMMAND_SPECS: &[TuiCommandSpec] = &[
     TuiCommandSpec {
         name: "log",
         description_key: TuiTextKey::CommandLogDescription,
-        args: &[],
-        options: &[],
-    },
-    TuiCommandSpec {
-        name: "tag",
-        description_key: TuiTextKey::CommandTagDescription,
         args: &[],
         options: &[],
     },

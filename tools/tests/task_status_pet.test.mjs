@@ -4,7 +4,7 @@ import { readFileSync, readdirSync } from 'node:fs';
 import test from 'node:test';
 import vm from 'node:vm';
 import { compileComposeModule } from '../../plugins/tools/compile_compose_module.mjs';
-import { composeContextScript, wrapComposeScript } from '../runtime/compose_scripts.mjs';
+import { composeContextScript, wrapComposeScript } from '../../plugins/tools/compose_scripts.mjs';
 import { composeStreamFixture } from './support/compose_stream_fixture.mjs';
 
 const require = createRequire(import.meta.url);

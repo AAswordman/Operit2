@@ -1,4 +1,4 @@
-import type { ComposeDslContext, ComposeNode } from "../../../../../types/compose-dsl.js";
+import type { ComposeDslContext, ComposeNode } from "../../../../../types/v200/compose-dsl.js";
 import { Agents } from "../client.js";
 import { DEFAULT_WAIT_MS, errorText, isActive, requireText, type Agent } from "../model.js";
 import { format, text } from "../lang.js";

@@ -75,6 +75,18 @@ pub fn scheduleNativeBlockingTask<T: Send + 'static>(
     Ok(NativeTaskHandle { result, completed })
 }
 
+/// Runs a synchronous platform operation while the caller waits asynchronously.
+pub async fn runNativeBlockingOperation<T: Send + 'static>(
+    name: &str,
+    work: impl FnOnce() -> HostResult<T> + Send + 'static,
+) -> HostResult<T> {
+    let (reply, result) = tokio::sync::oneshot::channel();
+    NativeHostRuntimeTaskSchedulerHost::new().scheduleHostRuntimeTask(name, Box::new(move || {
+        let _ = reply.send(work());
+    }))?;
+    result.await.map_err(|error| operit_host_api::HostError::new(format!("{name} stopped: {error}")))?
+}
+
 /// Returns joinable results after atomically admitting every component of an OS service group.
 pub fn scheduleNativeServiceTasks(
     name: &str,

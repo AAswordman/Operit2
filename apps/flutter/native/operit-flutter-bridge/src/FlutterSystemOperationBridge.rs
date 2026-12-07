@@ -3,17 +3,17 @@ use std::sync::Arc;
 use operit_host_api::{
     AppListData, AppOperationData, AppUsageTimeResultData, DeviceInfoData, HostError,
     HostResult, LocationData, NotificationData, OCRLanguage, OCRQuality,
-    SystemNotificationRequest, SystemOperationHost, SystemSettingData,
+    SystemNotificationFuture, SystemNotificationRequest, SystemOperationHost, SystemSettingData,
 };
 
 /// Selects concrete owner callbacks once, during host assembly.
 pub(crate) struct FlutterSystemBindings {
-    pub notificationSender: Arc<dyn Fn(&SystemNotificationRequest) -> HostResult<()> + Send + Sync>,
-    pub notifications: Arc<dyn Fn(i32, bool) -> HostResult<NotificationData> + Send + Sync>,
-    pub location: Arc<dyn Fn(i32, bool, bool) -> HostResult<LocationData> + Send + Sync>,
-    pub deviceInfo: Arc<dyn Fn() -> HostResult<DeviceInfoData> + Send + Sync>,
-    pub screenshot: Arc<dyn Fn() -> HostResult<String> + Send + Sync>,
-    pub recognition: Arc<dyn Fn(&dyn operit_host_api::FileSource, OCRLanguage, OCRQuality) -> HostResult<String> + Send + Sync>,
+    pub notificationSender: Arc<dyn Fn(SystemNotificationRequest) -> SystemNotificationFuture<'static> + Send + Sync>,
+    pub notifications: Arc<dyn Fn(i32, bool) -> operit_host_api::HostOperationFuture<'static, NotificationData> + Send + Sync>,
+    pub location: Arc<dyn Fn(i32, bool, bool) -> operit_host_api::HostOperationFuture<'static, LocationData> + Send + Sync>,
+    pub deviceInfo: Arc<dyn Fn() -> operit_host_api::HostOperationFuture<'static, DeviceInfoData> + Send + Sync>,
+    pub screenshot: Arc<dyn Fn() -> operit_host_api::HostOperationFuture<'static, String> + Send + Sync>,
+    pub recognition: Arc<dyn for<'a> Fn(&'a dyn operit_host_api::FileSource, OCRLanguage, OCRQuality) -> operit_host_api::HostOperationFuture<'a, String> + Send + Sync>,
 }
 
 /// Adds owner authorization and UI operations to an already selected system host.
@@ -29,6 +29,7 @@ impl FlutterSystemOperationBridge {
     }
 }
 
+#[operit_host_api::async_trait]
 impl SystemOperationHost for FlutterSystemOperationBridge {
     /// Preserves the selected host's lossless installer transformation capability.
     fn transformApplicationUpdate(
@@ -43,8 +44,8 @@ impl SystemOperationHost for FlutterSystemOperationBridge {
             .transformApplicationUpdate(source, target, transform, control, onProgress)
     }
     /// Preserves installed-package access instead of replacing it with the desktop default.
-    fn applicationUpdateBase(&self) -> HostResult<operit_host_api::ApplicationUpdateBase> {
-        self.host.applicationUpdateBase()
+    async fn applicationUpdateBase(&self) -> HostResult<operit_host_api::ApplicationUpdateBase> {
+        self.host.applicationUpdateBase().await
     }
     /// Forwards cache policy without requesting an installed package from the owner.
     fn retainsApplicationUpdatePackages(&self) -> bool {
@@ -61,96 +62,96 @@ impl SystemOperationHost for FlutterSystemOperationBridge {
         self.host.getSystemLanguageCode()
     }
     /// Sends a system notification using the owner's authorization UI.
-    fn sendNotification(&self, request: &SystemNotificationRequest) -> HostResult<()> {
+    fn sendNotification(&self, request: SystemNotificationRequest) -> SystemNotificationFuture<'_> {
         (self.bindings.notificationSender)(request)
     }
     /// Modifies settings through the selected system host.
-    fn modifySystemSetting(
+    async fn modifySystemSetting(
         &self,
         namespace: &str,
         setting: &str,
         value: &str,
     ) -> HostResult<SystemSettingData> {
-        self.host.modifySystemSetting(namespace, setting, value)
+        self.host.modifySystemSetting(namespace, setting, value).await
     }
     /// Reads settings through the selected system host.
-    fn getSystemSetting(&self, namespace: &str, setting: &str) -> HostResult<SystemSettingData> {
-        self.host.getSystemSetting(namespace, setting)
+    async fn getSystemSetting(&self, namespace: &str, setting: &str) -> HostResult<SystemSettingData> {
+        self.host.getSystemSetting(namespace, setting).await
     }
     /// Forwards the file reference and execution timing without resolving native paths.
-    fn installApp(&self, source: &dyn operit_host_api::FileSource, timing: operit_host_api::AppInstallTiming) -> HostResult<AppOperationData> {
-        self.host.installApp(source, timing)
+    async fn installApp(&self, source: &dyn operit_host_api::FileSource, timing: operit_host_api::AppInstallTiming) -> HostResult<AppOperationData> {
+        self.host.installApp(source, timing).await
     }
     /// Uninstalls an app through the selected system host.
-    fn uninstallApp(&self, name: &str) -> HostResult<AppOperationData> {
-        self.host.uninstallApp(name)
+    async fn uninstallApp(&self, name: &str) -> HostResult<AppOperationData> {
+        self.host.uninstallApp(name).await
     }
     /// Lists apps through the selected system host.
-    fn listInstalledApps(&self, includeSystem: bool) -> HostResult<AppListData> {
-        self.host.listInstalledApps(includeSystem)
+    async fn listInstalledApps(&self, includeSystem: bool) -> HostResult<AppListData> {
+        self.host.listInstalledApps(includeSystem).await
     }
     /// Starts an app through the selected system host.
-    fn startApp(&self, name: &str) -> HostResult<AppOperationData> {
-        self.host.startApp(name)
+    async fn startApp(&self, name: &str) -> HostResult<AppOperationData> {
+        self.host.startApp(name).await
     }
-    fn startAppWithActivity(
+    async fn startAppWithActivity(
         &self,
         name: &str,
         activity: Option<&str>,
     ) -> HostResult<AppOperationData> {
-        self.host.startAppWithActivity(name, activity)
+        self.host.startAppWithActivity(name, activity).await
     }
     /// Stops an app through the selected system host.
-    fn stopApp(&self, name: &str) -> HostResult<AppOperationData> {
-        self.host.stopApp(name)
+    async fn stopApp(&self, name: &str) -> HostResult<AppOperationData> {
+        self.host.stopApp(name).await
     }
     /// Reads notifications through the callback selected at host assembly.
-    fn getNotifications(&self, limit: i32, includeOngoing: bool) -> HostResult<NotificationData> {
-        (self.bindings.notifications)(limit, includeOngoing)
+    async fn getNotifications(&self, limit: i32, includeOngoing: bool) -> HostResult<NotificationData> {
+        (self.bindings.notifications)(limit, includeOngoing).await
     }
     /// Reads app usage through the selected system host.
-    fn getAppUsageTime(
+    async fn getAppUsageTime(
         &self,
         name: &str,
         hours: i32,
         limit: i32,
         includeSystem: bool,
     ) -> HostResult<AppUsageTimeResultData> {
-        self.host.getAppUsageTime(name, hours, limit, includeSystem)
+        self.host.getAppUsageTime(name, hours, limit, includeSystem).await
     }
     /// Reads current location through the owner's authorization UI.
-    fn getDeviceLocation(
+    async fn getDeviceLocation(
         &self,
         timeout: i32,
         highAccuracy: bool,
         includeAddress: bool,
     ) -> HostResult<LocationData> {
-        (self.bindings.location)(timeout, highAccuracy, includeAddress)
+        (self.bindings.location)(timeout, highAccuracy, includeAddress).await
     }
     /// Reads information through the callback selected at host assembly.
-    fn getDeviceInfo(&self) -> HostResult<DeviceInfoData> {
-        (self.bindings.deviceInfo)()
+    async fn getDeviceInfo(&self) -> HostResult<DeviceInfoData> {
+        (self.bindings.deviceInfo)().await
     }
     /// Captures a screen through the callback selected at host assembly.
     /// Writes image bytes through the selected VFS capability and removes native staging.
-    fn captureScreenshotTo(&self, target: &dyn operit_host_api::FileTarget) -> HostResult<()> {
-        let path = self.captureScreenshot()?;
+    async fn captureScreenshotTo(&self, target: &dyn operit_host_api::FileTarget) -> HostResult<()> {
+        let path = self.captureScreenshot().await?;
         let bytes = std::fs::read(&path).map_err(|error| operit_host_api::HostError::new(error.to_string()))?;
         let written = target.writeBytes(&bytes);
         std::fs::remove_file(&path).map_err(|error| operit_host_api::HostError::new(error.to_string()))?;
         written
     }
 
-    fn captureScreenshot(&self) -> HostResult<String> {
-        (self.bindings.screenshot)()
+    async fn captureScreenshot(&self) -> HostResult<String> {
+        (self.bindings.screenshot)().await
     }
     /// Recognizes text through the owner's OCR implementation.
-    fn recognizeText(
+    async fn recognizeText(
         &self,
         path: &dyn operit_host_api::FileSource,
         language: OCRLanguage,
         quality: OCRQuality,
     ) -> HostResult<String> {
-        (self.bindings.recognition)(path, language, quality)
+        (self.bindings.recognition)(path, language, quality).await
     }
 }

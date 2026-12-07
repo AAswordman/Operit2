@@ -5,6 +5,7 @@ import 'package:flutter/material.dart';
 import '../../../../core/proxy/generated/CoreProxyModels.g.dart' as core;
 import '../../../../l10n/generated/app_localizations.dart';
 import '../components/ApiKeyTextField.dart';
+import '../components/SettingsControlStyles.dart';
 
 /// Edits a provider's accounts, one key each, without writing application preferences.
 ///
@@ -36,15 +37,12 @@ class _ApiKeyPoolEditorState extends State<ApiKeyPoolEditor> {
   bool _pause = false;
   int _tested = 0;
   int _total = 0;
-  String? _renamingId;
-  final _addingController = TextEditingController();
-  final _renameController = TextEditingController();
+  final _field = GlobalKey<FormFieldState<List<core.ApiKeyInfo>>>();
 
-  @override
-  void dispose() {
-    _addingController.dispose();
-    _renameController.dispose();
-    super.dispose();
+  /// Updates the provider draft and refreshes the list’s form feedback.
+  void _change(List<core.ApiKeyInfo> entries) {
+    widget.onChanged(entries);
+    _field.currentState?.didChange(entries);
   }
 
   /// Copies an entry while preserving imported identity and usage metadata.
@@ -52,10 +50,10 @@ class _ApiKeyPoolEditorState extends State<ApiKeyPoolEditor> {
       core.ApiKeyInfo.fromJson({...entry.toJson(), ...changes});
 
   /// Creates one enabled, untested account.
-  core.ApiKeyInfo _account(String key, {String name = ''}) => core.ApiKeyInfo(
+  core.ApiKeyInfo _account(String key) => core.ApiKeyInfo(
     id: _newId(),
     key: key,
-    name: name,
+    name: '',
     isEnabled: true,
     availabilityStatus: core.ApiKeyAvailabilityStatus.untested,
     usageCount: 0,
@@ -64,7 +62,7 @@ class _ApiKeyPoolEditorState extends State<ApiKeyPoolEditor> {
   );
 
   /// Replaces one draft entry by stable identity.
-  void _replace(core.ApiKeyInfo entry) => widget.onChanged([
+  void _replace(core.ApiKeyInfo entry) => _change([
     for (final current in widget.entries)
       current.id == entry.id ? entry : current,
   ]);
@@ -78,85 +76,102 @@ class _ApiKeyPoolEditorState extends State<ApiKeyPoolEditor> {
     ).join();
   }
 
-  /// Adds every new line of pasted text as an account, skipping keys already listed.
-  void _add(String text) {
+  /// Parses nonempty keys that are absent from the account list.
+  Iterable<String> _newKeys(String text) {
     final seen = widget.entries.map((entry) => entry.key.trim()).toSet();
-    final keys = text
+    return text
         .split(RegExp(r'\r?\n'))
         .map((value) => value.trim())
-        .where((value) => value.isNotEmpty && seen.add(value))
-        .toList();
-    if (keys.isNotEmpty) {
-      widget.onChanged([
-        ...widget.entries,
-        for (final key in keys) _account(key),
-      ]);
-    }
-    _addingController.clear();
+        .where((value) => value.isNotEmpty && seen.add(value));
   }
 
-  /// Collects a new key or name for one account, keeping its place in the list.
-  Future<void> _edit(core.ApiKeyInfo entry) async {
+  /// Opens the shared entry form for a new batch or a saved key.
+  Future<void> _edit([core.ApiKeyInfo? entry]) async {
     final l10n = AppLocalizations.of(context)!;
-    final name = TextEditingController(text: entry.name);
-    final keyText = TextEditingController(text: entry.key);
+    final name = TextEditingController(text: entry?.name);
+    final keyText = TextEditingController(text: entry?.key);
     final form = GlobalKey<FormState>();
     final route = DialogRoute<bool>(
       context: context,
       builder: (context) => AlertDialog(
-        title: Text(l10n.settingsModelEditApiKey),
-        content: SizedBox(
-          width: 480,
-          child: SingleChildScrollView(
-            child: Form(
-              key: form,
-              child: Column(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  TextFormField(
+        title: Text(
+          entry == null
+              ? l10n.settingsModelAddApiKey
+              : l10n.settingsModelEditApiKey,
+        ),
+        content: Form(
+          key: form,
+          child: SizedBox(
+            width: 480,
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                if (entry != null) ...[
+                  TextField(
                     controller: name,
                     decoration: InputDecoration(
                       labelText: l10n.settingsModelApiKeyName,
                     ),
                   ),
                   const SizedBox(height: 12),
-                  ApiKeyTextField(
-                    key: const ValueKey('pool-key-input'),
-                    controller: keyText,
-                    labelText: l10n.settingsModelApiKey,
-                  ),
                 ],
-              ),
+                ApiKeyTextField(
+                  key: const ValueKey('pool-key-input'),
+                  controller: keyText,
+                  labelText: l10n.settingsModelApiKey,
+                  helperText: entry == null
+                      ? l10n.settingsModelPoolPaste
+                      : null,
+                  maxLines: entry == null ? 3 : 1,
+                  validator: (text) {
+                    final key = text?.trim() ?? '';
+                    if (key.isEmpty) return l10n.required;
+                    final duplicate = entry == null
+                        ? _newKeys(key).isEmpty
+                        : widget.entries.any(
+                            (other) =>
+                                other.id != entry.id && other.key.trim() == key,
+                          );
+                    return duplicate
+                        ? l10n.settingsModelProviderAlreadyAdded
+                        : null;
+                  },
+                ),
+              ],
             ),
           ),
         ),
+        scrollable: true,
         actions: [
+          if (entry != null)
+            TextButton(
+              onPressed: () => Navigator.pop(context, false),
+              child: Text(l10n.delete),
+            ),
           TextButton(
-            onPressed: () => Navigator.pop(context, false),
+            onPressed: () => Navigator.pop(context),
             child: Text(l10n.cancel),
           ),
           FilledButton(
             onPressed: () {
               if (form.currentState!.validate()) Navigator.pop(context, true);
             },
-            child: Text(l10n.save),
+            child: Text(entry == null ? l10n.settingsSectionAdd : l10n.save),
           ),
         ],
       ),
     );
     final saved = await Navigator.of(context).push(route);
-    if (saved == true && mounted) {
-      final changed = keyText.text.trim() != entry.key;
-      final duplicate = widget.entries.any(
-        (current) =>
-            current.id != entry.id && current.key.trim() == keyText.text.trim(),
-      );
-      if (!duplicate && keyText.text.trim().isNotEmpty) {
+    if (mounted && saved != null) {
+      if (saved && entry == null) {
+        _change([...widget.entries, ..._newKeys(keyText.text).map(_account)]);
+      } else if (entry != null && saved) {
+        final key = keyText.text.trim();
         _replace(
           _copy(entry, {
             'name': name.text.trim(),
-            'key': keyText.text.trim(),
-            if (changed) ...{
+            'key': key,
+            if (key != entry.key) ...{
               'availabilityStatus': 'UNTESTED',
               'usageCount': 0,
               'lastUsed': 0,
@@ -164,23 +179,13 @@ class _ApiKeyPoolEditorState extends State<ApiKeyPoolEditor> {
             },
           }),
         );
+      } else if (entry != null) {
+        _change(widget.entries.where((other) => other.id != entry.id).toList());
       }
     }
     await route.completed;
     name.dispose();
     keyText.dispose();
-  }
-
-  /// Renames one account in place when its inline field is submitted or left.
-  void _commitRename(core.ApiKeyInfo entry, String name) {
-    if (_renamingId != entry.id) {
-      return;
-    }
-    setState(() => _renamingId = null);
-    final trimmed = name.trim();
-    if (trimmed != entry.name) {
-      _replace(_copy(entry, {'name': trimmed}));
-    }
   }
 
   /// Tests enabled, untested entries and pauses after any in-flight probe finishes.
@@ -210,7 +215,7 @@ class _ApiKeyPoolEditorState extends State<ApiKeyPoolEditor> {
           for (final current in workingPool)
             current.id == result.id ? result : current,
         ];
-        widget.onChanged(workingPool);
+        _change(workingPool);
         setState(() => _tested++);
       }
     } catch (error) {
@@ -232,7 +237,7 @@ class _ApiKeyPoolEditorState extends State<ApiKeyPoolEditor> {
     try {
       await widget.onResetHealth?.call();
       if (!mounted) return;
-      widget.onChanged([
+      _change([
         for (final entry in widget.entries)
           _copy(entry, {'availabilityStatus': 'UNTESTED'}),
       ]);
@@ -260,88 +265,51 @@ class _ApiKeyPoolEditorState extends State<ApiKeyPoolEditor> {
   String _masked(core.ApiKeyInfo entry) {
     final key = entry.key.trim();
     final tail = key.length <= 4 ? '' : key.substring(key.length - 4);
-    return '••••••••$tail';
+    return '•••• $tail'.trimRight();
   }
 
-  /// Builds the name, or the masked key for an unnamed account, and its inline rename field.
-  Widget _name(AppLocalizations l10n, core.ApiKeyInfo entry) {
-    final style = Theme.of(context).textTheme.bodyMedium;
-    if (_renamingId == entry.id) {
-      return Focus(
-        key: ValueKey('account-rename-${entry.id}'),
-        onFocusChange: (focused) {
-          if (!focused && _renamingId == entry.id) {
-            _commitRename(entry, _renameController.text);
-          }
-        },
-        child: TextField(
-          autofocus: true,
-          controller: _renameController,
-          style: style,
-          decoration: InputDecoration(hintText: l10n.settingsModelApiKeyName),
-          onSubmitted: (value) => _commitRename(entry, value),
-        ),
-      );
-    }
-    final label = entry.name.isEmpty ? _masked(entry) : entry.name;
-    return InkWell(
-      key: ValueKey('account-name-${entry.id}'),
-      onTap: _testing
-          ? null
-          : () => setState(() {
-              _renameController.text = entry.name;
-              _renamingId = entry.id;
-            }),
-      child: Text(label, maxLines: 1, overflow: TextOverflow.ellipsis),
-    );
-  }
-
-  /// Builds one account row: its switch, name, masked key and actions.
-  Widget _row(AppLocalizations l10n, core.ApiKeyInfo entry) => Padding(
+  /// Keeps the account summary on one line with an independent trailing toggle.
+  Widget _row(AppLocalizations l10n, core.ApiKeyInfo entry) => ListTile(
     key: ValueKey('account-row-${entry.id}'),
-    padding: const EdgeInsets.symmetric(vertical: 2),
-    child: Row(
-      children: [
-        Tooltip(
-          message: entry.isEnabled
-              ? l10n.settingsModelPoolStopUsing
-              : l10n.settingsModelPoolUseToo,
-          child: Checkbox(
-            value: entry.isEnabled,
-            onChanged: _testing
-                ? null
-                : (value) =>
-                      _replace(_copy(entry, {'isEnabled': value ?? true})),
+    dense: true,
+    contentPadding: EdgeInsets.zero,
+    minTileHeight: 32,
+    minVerticalPadding: 0,
+    horizontalTitleGap: 8,
+    onTap: _testing ? null : () => _edit(entry),
+    title: Text.rich(
+      TextSpan(
+        text: entry.name.isEmpty ? _masked(entry) : entry.name,
+        children: [
+          TextSpan(
+            style: TextStyle(
+              color: Theme.of(context).colorScheme.onSurfaceVariant,
+            ),
+            text: [
+              if (entry.name.isNotEmpty) _masked(entry),
+              _status(l10n, entry.availabilityStatus),
+              if (entry.usageCount > 0 || entry.errorCount > 0)
+                '${entry.usageCount} / ${entry.errorCount}',
+            ].map((value) => ' · $value').join(),
           ),
-        ),
-        Expanded(
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              _name(l10n, entry),
-              Text(
-                '${entry.name.isEmpty ? '' : '${_masked(entry)} · '}${_status(l10n, entry.availabilityStatus)} · ${entry.usageCount} / ${entry.errorCount}',
-                style: Theme.of(context).textTheme.bodySmall,
-              ),
-            ],
-          ),
-        ),
-        IconButton(
-          tooltip: l10n.settingsModelEditApiKey,
-          onPressed: _testing ? null : () => _edit(entry),
-          icon: const Icon(Icons.edit_outlined),
-        ),
-        IconButton(
-          tooltip: l10n.delete,
-          onPressed: _testing
-              ? null
-              : () => widget.onChanged([
-                  for (final current in widget.entries)
-                    if (current.id != entry.id) current,
-                ]),
-          icon: const Icon(Icons.delete_outline),
-        ),
-      ],
+        ],
+      ),
+      maxLines: 1,
+      overflow: TextOverflow.ellipsis,
+    ),
+    trailing: Semantics(
+      toggled: entry.isEnabled,
+      child: SettingsEntityIconButton(
+        tooltip: entry.isEnabled
+            ? l10n.settingsModelPoolStopUsing
+            : l10n.settingsModelPoolUseToo,
+        icon: entry.isEnabled
+            ? Icons.check_circle_rounded
+            : Icons.circle_outlined,
+        onPressed: _testing
+            ? null
+            : () => _replace(_copy(entry, {'isEnabled': !entry.isEnabled})),
+      ),
     ),
   );
 
@@ -352,96 +320,78 @@ class _ApiKeyPoolEditorState extends State<ApiKeyPoolEditor> {
     final theme = Theme.of(context);
     return Padding(
       padding: const EdgeInsets.only(bottom: 12),
-      child: InputDecorator(
-        decoration: const InputDecoration(
-          contentPadding: EdgeInsets.symmetric(horizontal: 12, vertical: 4),
-        ),
-        child: FormField<bool>(
-          validator: (_) {
-            final enabled = widget.entries.where(
-              (entry) => entry.isEnabled && entry.key.trim().isNotEmpty,
-            );
-            return !enabled.any(
-                  (entry) =>
-                      entry.availabilityStatus !=
+      child: FormField<List<core.ApiKeyInfo>>(
+        key: _field,
+        initialValue: widget.entries,
+        autovalidateMode: AutovalidateMode.onUserInteractionIfError,
+        validator: (entries) =>
+            entries!.any(
+              (entry) =>
+                  entry.isEnabled &&
+                  entry.key.trim().isNotEmpty &&
+                  entry.availabilityStatus !=
                       core.ApiKeyAvailabilityStatus.unavailable,
-                )
-                ? l10n.settingsModelPoolNoEligible
-                : null;
-          },
-          builder: (field) => Column(
-            crossAxisAlignment: CrossAxisAlignment.stretch,
-            children: [
-              Wrap(
-                alignment: WrapAlignment.spaceBetween,
-                crossAxisAlignment: WrapCrossAlignment.center,
-                spacing: 4,
-                children: [
-                  Text(
+            )
+            ? null
+            : l10n.settingsModelPoolNoEligible,
+        builder: (field) => Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            Row(
+              children: [
+                Expanded(
+                  child: Text(
                     l10n.settingsModelProviderAccounts,
                     style: theme.textTheme.bodyMedium?.copyWith(
                       fontWeight: FontWeight.w600,
                     ),
                   ),
-                  Wrap(
-                    spacing: 4,
-                    children: [
-                      if (widget.entries.isNotEmpty)
-                        TextButton(
-                          onPressed: _testing ? null : _resetHealth,
-                          child: Text(l10n.settingsModelPoolClearMarks),
-                        ),
-                      if (widget.onTestEntry != null)
-                        TextButton(
-                          onPressed: _testing
-                              ? () => setState(() => _pause = true)
-                              : _test,
-                          child: Text(
-                            _testing ? l10n.pause : l10n.settingsModelPoolTest,
-                          ),
-                        ),
-                    ],
+                ),
+                if (widget.entries.isNotEmpty) ...[
+                  SettingsEntityIconButton(
+                    tooltip: l10n.settingsModelPoolClearMarks,
+                    icon: Icons.restart_alt_rounded,
+                    onPressed: _testing ? null : _resetHealth,
                   ),
-                ],
-              ),
-              for (final entry in widget.entries) _row(l10n, entry),
-              Row(
-                key: const ValueKey('account-add-row'),
-                children: [
-                  Expanded(
-                    child: ApiKeyTextField(
-                      key: const ValueKey('account-add-input'),
-                      controller: _addingController,
-                      labelText: l10n.settingsModelProviderAddAccountKey,
-                      helperText: l10n.settingsModelPoolPaste,
-                      maxLines: 3,
+                  if (widget.onTestEntry != null)
+                    SettingsEntityIconButton(
+                      tooltip: _testing
+                          ? l10n.pause
+                          : l10n.settingsModelPoolTest,
+                      icon: _testing
+                          ? Icons.pause_rounded
+                          : Icons.speed_outlined,
+                      onPressed: _testing
+                          ? () => setState(() => _pause = true)
+                          : _test,
                     ),
-                  ),
-                  IconButton(
-                    tooltip: l10n.settingsModelAddApiKey,
-                    onPressed: _testing
-                        ? null
-                        : () => _add(_addingController.text),
-                    icon: const Icon(Icons.add),
-                  ),
                 ],
-              ),
-              if (field.hasError)
-                Text(
-                  field.errorText!,
-                  style: TextStyle(color: theme.colorScheme.error),
+                SettingsEntityIconButton(
+                  tooltip: l10n.settingsModelAddApiKey,
+                  icon: Icons.add_rounded,
+                  onPressed: _testing ? null : () => _edit(),
                 ),
-              if (_testing) ...[
-                const LinearProgressIndicator(),
-                Text(l10n.settingsModelTestProgress(_tested, _total)),
               ],
-              if (widget.onTestEntry == null && widget.entries.isNotEmpty)
-                Text(
-                  l10n.settingsModelPoolNeedsModel,
-                  style: theme.textTheme.bodySmall,
+            ),
+            if (widget.entries.isNotEmpty) const Divider(height: 8),
+            for (final entry in widget.entries) _row(l10n, entry),
+            if (field.errorText case final error?)
+              Text(
+                error,
+                style: theme.textTheme.bodySmall?.copyWith(
+                  color: theme.colorScheme.error,
                 ),
+              ),
+            if (_testing) ...[
+              const LinearProgressIndicator(),
+              Text(l10n.settingsModelTestProgress(_tested, _total)),
             ],
-          ),
+            if (widget.onTestEntry == null && widget.entries.isNotEmpty)
+              Text(
+                l10n.settingsModelPoolNeedsModel,
+                style: theme.textTheme.bodySmall,
+              ),
+          ],
         ),
       ),
     );

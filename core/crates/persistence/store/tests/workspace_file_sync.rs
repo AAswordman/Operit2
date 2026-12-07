@@ -1,7 +1,7 @@
 use operit_host_api::{HostResult, RuntimeStorageEntry, RuntimeStorageHost};
 use operit_host_native_storage::NativeRuntimeStorageHost;
 use operit_store::RuntimeFileSyncStore::{RuntimeFileSyncStore, RUNTIME_FILE_SYNC_DOMAIN};
-use operit_store::SyncOperationStore::{SyncClock, SyncOperation, SyncOperationStore};
+use operit_store::SyncOperationStore::{SyncClock, SyncOperation, SyncOperationKnowledge, SyncOperationStore};
 use operit_store::WorkspaceFileSyncStore::WorkspaceFileSyncStore;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -510,6 +510,9 @@ struct CountingHost {
     batchFlushes: AtomicUsize,
     directoryListings: std::sync::Mutex<Vec<String>>,
     removeBeforeMetadata: std::sync::Mutex<Option<String>>,
+    deniedReads: std::sync::Mutex<std::collections::BTreeSet<String>>,
+    deniedExists: std::sync::Mutex<std::collections::BTreeSet<String>>,
+    deniedListings: std::sync::Mutex<std::collections::BTreeSet<String>>,
 }
 
 impl RuntimeStorageHost for CountingHost {
@@ -530,6 +533,9 @@ impl RuntimeStorageHost for CountingHost {
         self.inner.readBytes(path)
     }
     fn readBytesRange(&self, path: &str, offset: u64, length: usize) -> HostResult<Vec<u8>> {
+        if self.deniedReads.lock().unwrap().contains(path) {
+            return Err(std::io::Error::from(std::io::ErrorKind::PermissionDenied).into());
+        }
         if path.starts_with("workspaces/") && offset == 0 { self.workspaceReads.fetch_add(1, Ordering::SeqCst); }
         self.inner.readBytesRange(path, offset, length)
     }
@@ -573,9 +579,15 @@ impl RuntimeStorageHost for CountingHost {
         self.inner.delete(path, recursive)
     }
     fn exists(&self, path: &str) -> HostResult<bool> {
+        if self.deniedExists.lock().unwrap().contains(path) {
+            return Err(std::io::Error::from(std::io::ErrorKind::PermissionDenied).into());
+        }
         self.inner.exists(path)
     }
     fn list(&self, prefix: &str) -> HostResult<Vec<RuntimeStorageEntry>> {
+        if self.deniedListings.lock().unwrap().contains(prefix) {
+            return Err(std::io::Error::from(std::io::ErrorKind::PermissionDenied).into());
+        }
         self.directoryListings.lock().unwrap().push(prefix.to_string());
         self.inner.list(prefix)
     }
@@ -593,7 +605,7 @@ impl CountedNode {
     /// Reuses the native node fixture while instrumenting only workspace content reads.
     fn new() -> Self {
         let node = Node::new();
-        let host = Arc::new(CountingHost { inner: node.host.clone(), workspaceReads: AtomicUsize::new(0), inventoryWrites: AtomicUsize::new(0), failInventoryAt: AtomicUsize::new(0), failFlush: Default::default(), batchFlushes: AtomicUsize::new(0), directoryListings: Default::default(), removeBeforeMetadata: Default::default() });
+        let host = Arc::new(CountingHost { inner: node.host.clone(), workspaceReads: AtomicUsize::new(0), inventoryWrites: AtomicUsize::new(0), failInventoryAt: AtomicUsize::new(0), failFlush: Default::default(), batchFlushes: AtomicUsize::new(0), directoryListings: Default::default(), removeBeforeMetadata: Default::default(), deniedReads: Default::default(), deniedExists: Default::default(), deniedListings: Default::default() });
         let journal = SyncOperationStore::new(host.clone(), SYNC);
         Self { host, _node: node, _journal: journal }
     }
@@ -604,6 +616,37 @@ impl CountedNode {
         self.host.workspaceReads.load(Ordering::SeqCst)
     }
 
+}
+
+/// Inaccessible files and trees retain their observations while readable siblings keep syncing.
+#[test]
+fn permission_denials_skip_sources_without_publishing_deletions() {
+    for denied_operation in ["read", "list", "exists"] {
+        let node = CountedNode::new();
+        let path = "workspaces/project/private/file.txt";
+        node.host.writeBytes(path, b"original").unwrap();
+        node.workspace().scan().unwrap();
+        let before = node._node.ops().len();
+        match denied_operation {
+            "read" => {
+                node.host.writeBytes(path, b"changed and inaccessible").unwrap();
+                node.host.deniedReads.lock().unwrap().insert(path.into());
+            }
+            "list" => { node.host.deniedListings.lock().unwrap().insert("workspaces/project/private".into()); }
+            "exists" => {
+                node.host.delete(path, false).unwrap();
+                node.host.deniedExists.lock().unwrap().insert(path.into());
+            }
+            _ => unreachable!(),
+        }
+        node.host.writeBytes("workspaces/project/public.txt", b"readable").unwrap();
+        node.workspace().scan().unwrap();
+        let operations = node._node.ops();
+        assert_eq!(operations.len(), before + 1);
+        assert!(!operations.iter().any(|operation| operation.operation == "delete"));
+        let inventory: serde_json::Value = serde_json::from_slice(&node.host.readBytes("runtime/sync/workspace_inventory.json").unwrap()).unwrap();
+        assert!(inventory["files"].get(path).is_some());
+    }
 }
 
 /// A tracked write commits local bytes and intent without traversing unrelated trees.
@@ -1285,6 +1328,70 @@ fn batch_missing_blob_does_not_block_other_files_or_future_scans() {
     assert!(!target.log().shouldApplyOperation(operations.iter().find(|op|op.entityId.ends_with("a.txt")).unwrap()).unwrap());
     assert_eq!(target.workspace().deferredBlobs().unwrap().len(), 1);
     assert!(!target.log().shouldApplyOperation(operations.iter().find(|op|op.entityId.ends_with("b.txt")).unwrap()).unwrap());
+}
+
+/// Deleted source directories supersede undownloaded metadata without needing their old bytes.
+#[test]
+fn deleted_managed_directories_clear_deferred_bodies_without_downloading_them() {
+    for root in ["workspaces/project", "runtime/data/chat_outputs/2026-11-28_22-14-31-544"] {
+        let source = Node::new();
+        let target = Node::new();
+        let path = format!("{root}/.operit/Target-craft-anything.md");
+        source.write(&path, b"created before the directory was deleted");
+        source.workspace().scan().unwrap();
+        let original = source.ops().into_iter().find(|op| op.entityId == path).unwrap();
+        let reference = RuntimeFileSyncStore::requiredBlob(&original).unwrap().unwrap();
+        target.workspace().subscribe(&[root.into()]).unwrap();
+        target.log().receiveOperations(std::slice::from_ref(&original)).unwrap();
+        target.workspace().materializeOperation(&original, false).unwrap();
+        target.log().completeOperations(std::slice::from_ref(&original)).unwrap();
+        assert!(target.workspace().downloadPending(&path).unwrap());
+        assert_eq!(target.workspace().deferredBlobs().unwrap(), vec![reference.clone()]);
+
+        source.workspace().trackPaths(&[root], || source.host.delete(root, true).map_err(|e|e.to_string())).unwrap();
+        source.workspace().scan().unwrap();
+        let deletion = source.ops().into_iter().find(|op| op.entityId == path).unwrap();
+        assert_eq!(deletion.operation, "delete");
+        assert!(!RuntimeFileSyncStore::new(source.host.clone(), SYNC).hasBlob(&reference).unwrap());
+        target.log().receiveOperations(std::slice::from_ref(&deletion)).unwrap();
+        target.workspace().materializeOperation(&deletion, false).unwrap();
+        target.log().completeOperations(std::slice::from_ref(&deletion)).unwrap();
+        assert!(!target.workspace().downloadPending(&path).unwrap());
+        assert!(target.workspace().deferredBlobs().unwrap().is_empty());
+        assert_eq!(target.log().pendingOperationCount().unwrap(), 0);
+        assert!(!target.host.exists(&path).unwrap());
+        assert_eq!(target.workspace().scan().unwrap(), 0);
+    }
+}
+
+/// Explicit journal recovery republishes intentional deletions even after scan inventory was lost.
+#[test]
+fn resetting_transactions_replaces_stranded_output_upserts_with_tombstones() {
+    let source = Node::new();
+    let path = "runtime/data/chat_outputs/2026-11-28_22-14-31-544/.operit/Target-craft-anything.md";
+    source.write(path, b"removed output");
+    source.workspace().scan().unwrap();
+    let original = source.ops().into_iter().find(|op| op.entityId == path).unwrap();
+    let reference = RuntimeFileSyncStore::requiredBlob(&original).unwrap().unwrap();
+    source.host.delete("runtime/data/chat_outputs/2026-11-28_22-14-31-544", true).unwrap();
+    // Model a lost inventory checkpoint independently from the durable operation journal.
+    source.write("runtime/sync/workspace_inventory.json", br#"{"files":{},"references":{},"deferred":{},"pending":null}"#);
+    assert_eq!(source.workspace().scan().unwrap(), 0);
+    let files = RuntimeFileSyncStore::new(source.host.clone(), SYNC);
+    assert!(files.readBlob(&reference).is_err());
+    assert_eq!(source.ops(), vec![original.clone()]);
+
+    assert_eq!(files.resetTransactions().unwrap(), 1);
+    let repaired = source.ops();
+    assert_eq!(repaired.len(), 1);
+    assert_eq!(repaired[0].entityId, path);
+    assert_eq!(repaired[0].operation, "delete");
+    assert!(RuntimeFileSyncStore::requiredBlob(&repaired[0]).unwrap().is_none());
+    assert!(source.log().receipt().unwrap().containsSequence(&original.originDeviceId, original.sequence));
+    let target = Node::new();
+    source.send(&target);
+    assert!(!target.host.exists(path).unwrap());
+    assert!(target.workspace().deferredBlobs().unwrap().is_empty());
 }
 
 /// Remote metadata is durable before consent, without a body or an automatic download.

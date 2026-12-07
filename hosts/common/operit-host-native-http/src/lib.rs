@@ -3,6 +3,8 @@ pub mod server;
 mod web_visit;
 #[cfg(feature = "web-visit")]
 pub use web_visit::NativeHttpWebVisitHost;
+#[cfg(feature = "tls-profiles")]
+mod profiled;
 mod connector;
 use futures_util::{SinkExt, StreamExt};
 use operit_host_native_scheduler::NativeHostRuntimeTaskSchedulerHost;
@@ -21,7 +23,7 @@ use operit_host_api::{
     httpDownloadPartialTargetPath, HostError, HostResult, HttpDownloadControl,
     HttpDownloadFileRequest, HttpDownloadFileResult, HttpDownloadProgress,
     HttpDownloadProgressCallback, HttpDownloadProgressState, HttpDownloadRequest,
-    HttpDownloadResult, HttpFileDownloadResult, HttpHost, HttpRequestData, HttpResponseData,
+    HttpDownloadResult, HttpFileDownloadResult, HttpHost, HttpRequestData,
     HttpResponseHead, HttpStreamChunkCallback, HttpStreamClosedCallback, HttpStreamHost,
     HttpStreamOpenedCallback, HttpStreamResponseCallback, WebSocketClosedCallback, WebSocketHost,
     WebSocketMessageCallback, WebSocketOpenedCallback, WebSocketRequestData,
@@ -242,19 +244,26 @@ async fn executeNativeWebSocket(
         connected = connect => connected?,
     };
     onOpened();
-    loop {
+    let closeDeadline = loop {
         tokio::select! {
             biased;
-            _ = cancelled.changed() => {
-                let _ = tokio::time::timeout(Duration::from_millis(250), socket.close(None)).await;
-                return Ok(());
-            }
+            _ = cancelled.changed() => break tokio::time::Instant::now() + Duration::from_millis(250),
             command = commands.recv() => match command {
-                Some(message) => tokio::select! {
-                    biased;
-                    _ = cancelled.changed() => return Ok(()),
-                    sent = socket.send(message) => sent.map_err(|error| HostError::new(error.to_string()))?,
-                },
+                Some(message) => {
+                    let sending = socket.send(message);
+                    tokio::pin!(sending);
+                    tokio::select! {
+                        biased;
+                        _ = cancelled.changed() => {
+                            let deadline = tokio::time::Instant::now() + Duration::from_millis(250);
+                            tokio::time::timeout_at(deadline, sending).await
+                                .map_err(|_| HostError::timeout("WebSocket close deadline exceeded"))?
+                                .map_err(|error| HostError::new(error.to_string()))?;
+                            break deadline;
+                        },
+                        sent = &mut sending => sent.map_err(|error| HostError::new(error.to_string()))?,
+                    }
+                }
                 None => return Ok(()),
             },
             message = socket.next() => match message {
@@ -271,7 +280,16 @@ async fn executeNativeWebSocket(
                 Some(Err(error)) => return Err(HostError::new(error.to_string())),
             }
         }
-    }
+    };
+    // A successful enqueue grants ordering before the close frame, including a pairing acknowledgement.
+    commands.close();
+    tokio::time::timeout_at(closeDeadline, async {
+        while let Some(message) = commands.recv().await {
+            socket.send(message).await?;
+        }
+        socket.close(None).await
+    }).await.map_err(|_| HostError::timeout("WebSocket close deadline exceeded"))?
+        .map_err(|error| HostError::new(error.to_string()))
 }
 
 impl NativeHttpHost {
@@ -428,7 +446,13 @@ async fn executeHttpByteStream(
         });
     } else if !response.status().is_success() {
         let status = response.status();
-        let body = response.text().await.map_err(httpError)?;
+        let body = tokio::select! {
+            changed = cancelReceiver.changed() => {
+                changed.map_err(|error| HostError::new(error.to_string()))?;
+                return Ok(());
+            }
+            body = response.text() => body.map_err(httpError)?,
+        };
         return Err(HostError::new(format!("HTTP {status}: {body}")));
     }
     onOpened();
@@ -452,14 +476,6 @@ impl HttpHost for NativeHttpHost {
     /// Delivers image bytes through cancellable HTTP streams.
     fn imageDelivery(&self) -> operit_host_api::HttpImageDelivery {
         operit_host_api::HttpImageDelivery::Bytes
-    }
-
-    /// Executes buffered HTTP through the shared asynchronous network executor.
-    fn executeHttpRequest(&self, request: HttpRequestData) -> HostResult<HttpResponseData> {
-        let clients = self.state.httpClients.clone();
-        NativeHostRuntimeTaskSchedulerHost::new().runNetworkTask("native-http-request", move || {
-            executeHttpRequestAsync(request, clients)
-        })
     }
 
     /// Streams a response to disk through the same Host network executor.
@@ -497,35 +513,7 @@ async fn downloadToFileAsync(
     if targetPath.trim().is_empty() {
         return Err(HostError::new("HTTP download target path is empty"));
     }
-    let client = buildHttpStreamClient(
-        request.connectTimeoutSeconds,
-        request.readTimeoutSeconds,
-        request.followRedirects,
-        request.ignoreSsl,
-        &request.proxyHost,
-        request.proxyPort,
-    )?;
-    let method = Method::from_bytes(request.method.as_bytes())
-        .map_err(|error| HostError::new(error.to_string()))?;
-    let mut httpRequest = client.request(method, request.url);
-    httpRequest = httpRequest.headers(headersToReqwest(&request.headers)?);
-    if !request.fileParts.is_empty() || !request.formFields.is_empty() {
-        let mut form = reqwest::multipart::Form::new();
-        for (name, value) in request.formFields {
-            form = form.text(name, value);
-        }
-        for file in request.fileParts {
-            let part = reqwest::multipart::Part::bytes(file.content)
-                .file_name(file.fileName)
-                .mime_str(&file.contentType)
-                .map_err(httpError)?;
-            form = form.part(file.fieldName, part);
-        }
-        httpRequest = httpRequest.multipart(form);
-    } else if !request.body.is_empty() {
-        httpRequest = httpRequest.body(request.body);
-    }
-    let mut response = sendOnNetworkTask(httpRequest).await?;
+    let mut response = sendHttpRequestAsync(request, Arc::new(Mutex::new(BTreeMap::new()))).await?;
     if !response.status().is_success() {
         let status = response.status();
         let body = response.text().await.map_err(httpError)?;
@@ -563,38 +551,6 @@ async fn downloadToFileAsync(
 }
 
 /// Executes a buffered request on its Host-owned asynchronous network context.
-async fn executeHttpRequestAsync(
-    request: HttpRequestData,
-    clients: Arc<Mutex<BTreeMap<HttpClientPolicy, AsyncClient>>>,
-) -> HostResult<HttpResponseData> {
-    let response = sendHttpRequestAsync(request, clients).await?;
-    let finalUrl = response.url().to_string();
-    let status = response.status();
-    let statusCode = status.as_u16() as i32;
-    let statusMessage = match status.canonical_reason() {
-        Some(reason) => reason.to_string(),
-        None => String::new(),
-    };
-    let headers = response
-        .headers()
-        .iter()
-        .map(|(name, value)| {
-            value
-                .to_str()
-                .map(|text| (name.to_string(), text.to_string()))
-                .map_err(|error| HostError::new(error.to_string()))
-        })
-        .collect::<HostResult<Vec<_>>>()?;
-    let body = response.bytes().await.map_err(httpError)?.to_vec();
-    Ok(HttpResponseData {
-        finalUrl,
-        statusCode,
-        statusMessage,
-        headers,
-        body,
-    })
-}
-
 /// Sends buffered and file requests with the same headers, body, proxy and redirect policy.
 async fn sendHttpRequestAsync(
     request: HttpRequestData,
@@ -627,6 +583,17 @@ async fn sendHttpRequestAsync(
             client
         }
     };
+    if request.tlsProfile.is_some() {
+        return sendProfiledRequest(request, &client).await;
+    }
+    sendOnNetworkTask(buildHttpRequest(&client, request)?).await
+}
+
+/// Encodes headers and bodies identically for the default and profiled transports.
+fn buildHttpRequest(
+    client: &AsyncClient,
+    request: HttpRequestData,
+) -> HostResult<reqwest::RequestBuilder> {
     let method = Method::from_bytes(request.method.as_bytes())
         .map_err(|error| HostError::new(error.to_string()))?;
     let mut httpRequest = client.request(method, request.url);
@@ -647,7 +614,27 @@ async fn sendHttpRequestAsync(
     } else if !request.body.is_empty() {
         httpRequest = httpRequest.body(request.body);
     }
-    sendOnNetworkTask(httpRequest).await
+    Ok(httpRequest)
+}
+
+/// Sends an explicitly profiled request through the Host's BoringSSL transport.
+#[cfg(feature = "tls-profiles")]
+async fn sendProfiledRequest(
+    request: HttpRequestData,
+    client: &AsyncClient,
+) -> HostResult<reqwest::Response> {
+    profiled::send(request, client).await
+}
+
+/// Rejects unsupported TLS profiles before sending any request.
+#[cfg(not(feature = "tls-profiles"))]
+async fn sendProfiledRequest(
+    _request: HttpRequestData,
+    _client: &AsyncClient,
+) -> HostResult<reqwest::Response> {
+    Err(HostError::new(
+        "This host does not present TLS profiles (built without the tls-profiles feature)",
+    ))
 }
 
 /// Isolates request construction and HTTP handshaking from the caller's poll frame.
@@ -1272,6 +1259,7 @@ mod tests {
         for _ in 0..2 {
             let response = host
                 .executeHttpRequest(HttpRequestData {
+                    tlsProfile: None,
                     url: format!("http://{address}/reuse"),
                     method: "GET".to_string(),
                     headers: Vec::new(),
@@ -1285,6 +1273,7 @@ mod tests {
                     proxyHost: String::new(),
                     proxyPort: 0,
                 })
+                .await
                 .unwrap();
             assert_eq!(response.body, b"ok");
         }
@@ -1318,6 +1307,7 @@ mod tests {
         let response = NativeHttpHost::new()
             .downloadToFile(
                 HttpRequestData {
+                    tlsProfile: None,
                     url: format!("http://{address}/file"),
                     method: "GET".to_string(),
                     headers: Vec::new(),
@@ -1452,6 +1442,38 @@ mod tests {
             .recv_timeout(Duration::from_secs(3))
             .unwrap()
             .is_ok());
+    }
+
+    /// Queued frames must reach the peer before a close requested in the opening callback.
+    #[test]
+    fn websocketDrainsAcceptedFramesBeforeClosing() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = listener.local_addr().unwrap();
+        let server = std::thread::spawn(move || {
+            let (stream, _) = listener.accept().unwrap();
+            stream.set_read_timeout(Some(Duration::from_secs(3))).unwrap();
+            let mut socket = tungstenite::accept(stream).unwrap();
+            for frame in [vec![1], vec![2]] {
+                assert_eq!(socket.read().unwrap(), tungstenite::Message::Binary(frame));
+            }
+            assert!(matches!(socket.read().unwrap(), tungstenite::Message::Close(_)));
+        });
+        let host = NativeHttpHost::new();
+        let openedHost = host.clone();
+        let (closed, result) = mpsc::channel();
+        let id = "websocket-drain-test";
+        host.openWebSocket(id.into(), WebSocketRequestData {
+            url: format!("ws://{address}"), headers: Vec::new(), connectTimeoutSeconds: 3, ignoreSsl: false,
+        }, Arc::new(move || {
+            for frame in [vec![1], vec![2]] {
+                openedHost.sendWebSocketMessage(id, frame).unwrap();
+            }
+            openedHost.closeWebSocket(id).unwrap();
+        }), Arc::new(|_| {}), Arc::new(move |status| {
+            closed.send(status).unwrap();
+        })).unwrap();
+        server.join().unwrap();
+        assert!(result.recv_timeout(Duration::from_secs(3)).unwrap().is_ok());
     }
 
     /// Verifies two files enter the server concurrently and publish aggregate progress.
@@ -1735,6 +1757,8 @@ mod tests {
 }
 
 #[cfg(test)]
+#[cfg(feature = "tls-profiles")]
+mod profiled_tests;
 mod response_stream_tests;
 
 mod stream;

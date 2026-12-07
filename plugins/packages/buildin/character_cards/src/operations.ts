@@ -4,7 +4,7 @@ import type { DomainInput, DomainOperation, DomainOutput } from "./api";
 import { parseDomainPayload } from "./domain";
 import { combineCharacterPrompt } from "./character-prompt";
 import { listBindableChats } from "./chat-binding-catalog";
-import { parseChatSelection } from "./chat-bindings";
+import { parseChatSelection, selectionForActive } from "./chat-bindings";
 import { enqueueCandidate, startMemoryRebuild } from "./memory-jobs/scheduler";
 import { memoryJobProducer } from "./memory-jobs/producer";
 import { listMemoryChats, pruneMissingMemoryChats, requireChat } from "./memory-jobs/chat";
@@ -935,6 +935,11 @@ const handlers: DomainHandlers = {
   "chat.configuration.binding.read": (input, repository) => repository.chatBindings.readChatBinding(input.chatId),
   /** Stages a genuine selector submission in the shared publication. */
   "chat.configuration.binding.write": async (input, repository) => { await requireChat(input.chatId); return repository.chatBindings.writeChatBinding(input); },
+  /** Applies the persisted active selection as one chat's binding, matching creation-time defaults. */
+  "chat.configuration.binding.applyActive": async (input, repository) => {
+    await requireChat(input.chatId);
+    return repository.chatBindings.writeChatBinding({ chatId: input.chatId, selection: selectionForActive(await repository.readActive()) });
+  },
   /** Deletes the requested existing binding through the same file operation. */
   "chat.configuration.binding.delete": (input, repository) => repository.chatBindings.deleteChatBinding(input.chatId),
   /** Reads the complete real editor directories. */

@@ -26,6 +26,10 @@ fn main() {
     println!("cargo:rerun-if-changed={}", manifest_dir.join("../../node/runtime/src").display());
     // Model DTOs such as provider and model profiles appear in the client contracts.
     println!("cargo:rerun-if-changed={}", manifest_dir.join("../../foundation/model/src").display());
+    // Markdown event wire fields contribute to the generated client schemas.
+    println!("cargo:rerun-if-changed={}", manifest_dir.join("../../foundation/util/src").display());
+    // Marketplace DTO changes must regenerate their Dart contracts too.
+    println!("cargo:rerun-if-changed={}", manifest_dir.join("../../provider/services/src").display());
     let output = scan_core_proxy(CoreProxyScanConfig::from_proxy_manifest_dir(manifest_dir));
     write_rust_proxy_artifacts(
         &out_dir,
