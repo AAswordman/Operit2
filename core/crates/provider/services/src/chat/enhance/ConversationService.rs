@@ -733,7 +733,9 @@ impl ConversationService {
         })
         .await?;
         let completedAtMs = currentTimeMillis();
-        let title = sanitizeConversationTitle(&removeThinkingContent(&title_content));
+        let title = sanitizeConversationTitle(&ChatMarkupRegex::remove_meta_tags(
+            &removeThinkingContent(&title_content),
+        ));
         let (input_tokens, cached_input_tokens, cache_write_tokens, reasoning_tokens, output_tokens, reportedUsage) = {
             let service = title_service.lock().await;
             (

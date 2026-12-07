@@ -782,7 +782,7 @@ impl AIMessageManager {
         let mut assistantMarkup = String::new();
         for part in MessagePartCodec::orderedParts(&message.parts) {
             match part.kind {
-                MessagePartKind::Markdown | MessagePartKind::Thinking | MessagePartKind::Status => {
+                MessagePartKind::Markdown | MessagePartKind::Thinking | MessagePartKind::Status | MessagePartKind::Meta => {
                     assistantMarkup.push_str(&Self::assistantMarkupForPart(part));
                 }
                 MessagePartKind::ToolCall => {
@@ -1358,7 +1358,7 @@ fn condenseAssistantMessageForReview(message: &ChatMessage) -> String {
                 let condensed = condense_head_tail(&cleaned, 120, 48);
                 (!condensed.trim().is_empty()).then_some(condensed)
             }
-            MessagePartKind::Thinking => None,
+            MessagePartKind::Thinking | MessagePartKind::Meta => None,
             MessagePartKind::ToolCall => {
                 let tool_label = match &part.toolName {
                     Some(name) => format!("工具: {name}"),

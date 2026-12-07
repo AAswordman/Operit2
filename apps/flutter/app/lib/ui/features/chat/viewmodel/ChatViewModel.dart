@@ -10,6 +10,7 @@ import '../../../../core/bridge/ProxyCoreRuntimeBridge.dart';
 import '../../../../core/host/SelectedFileInput.dart';
 import '../../../../core/proxy/generated/CoreProxyClients.g.dart';
 import '../../../../core/proxy/generated/CoreProxyModels.g.dart' as core_proxy;
+import '../../../../util/ChatMarkupRegex.dart';
 import 'WorkspaceFileModels.dart';
 
 typedef ChatMessageLocatorPreview = core_proxy.ChatMessageLocatorPreview;
@@ -756,7 +757,7 @@ extension ChatMessagePresentation on core_proxy.ChatMessage {
               part.kind == core_proxy.MessagePartKind.markdown ||
               part.kind == core_proxy.MessagePartKind.status,
         )
-        .map((part) => part.content)
+        .map((part) => ChatMarkupRegex.removeProviderMetaTags(part.content))
         .join();
   }
 
@@ -771,7 +772,19 @@ extension ChatMessagePresentation on core_proxy.ChatMessage {
     for (final part in orderedParts) {
       switch (part.kind) {
         case core_proxy.MessagePartKind.markdown:
-          markup.write(part.content);
+          // Strip whitelisted provider metadata so copy/edit never expose it.
+          markup.write(ChatMarkupRegex.removeProviderMetaTags(part.content));
+        case core_proxy.MessagePartKind.meta:
+          // Preserve hidden provider metadata for lossless edit round-trips.
+          markup
+            ..write('<meta')
+            ..write(' provider="')
+            ..write(
+              _escapeProtocolAttribute(part.attributes['provider'] ?? ''),
+            )
+            ..write('">')
+            ..write(part.content)
+            ..write('</meta>');
         case core_proxy.MessagePartKind.thinking:
           markup
             ..write('<think>')

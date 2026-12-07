@@ -67,6 +67,7 @@ impl MessagePartCodec {
                 MessagePartKind::ToolCall => Self::appendToolCallMarkup(&mut markup, part),
                 MessagePartKind::ToolResult => Self::appendToolResultMarkup(&mut markup, part),
                 MessagePartKind::Status => Self::appendStatusMarkup(&mut markup, part),
+                MessagePartKind::Meta => Self::appendMetaMarkup(&mut markup, part),
             }
         }
         markup
@@ -102,6 +103,18 @@ impl MessagePartCodec {
             sequence,
             Self::tagBody(raw, &tagName)?,
             Self::openingAttributes(raw, &["type"]),
+        ))
+    }
+
+    /// Parses one hidden provider-metadata tag into a semantic message part.
+    fn parseMeta(partId: String, sequence: i32, raw: &str) -> Result<MessagePart, String> {
+        let tagName = ChatMarkupRegex::extract_opening_tag_name(raw)
+            .ok_or_else(|| "meta is missing an opening tag name".to_string())?;
+        Ok(MessagePart::meta(
+            partId,
+            sequence,
+            Self::tagBody(raw, &tagName)?,
+            Self::openingAttributes(raw, &["provider"]),
         ))
     }
 
@@ -291,6 +304,15 @@ impl MessagePartCodec {
         markup.push('>');
         markup.push_str(&part.content);
         markup.push_str("</status>");
+    }
+
+    /// Appends hidden provider metadata so stateless protocol replay can restore it.
+    fn appendMetaMarkup(markup: &mut String, part: &MessagePart) {
+        markup.push_str("<meta");
+        Self::appendAttributes(markup, &part.attributes);
+        markup.push('>');
+        markup.push_str(&part.content);
+        markup.push_str("</meta>");
     }
 
     /// Escapes a string used as an XML attribute value.
@@ -571,6 +593,10 @@ impl AssistantMarkupStreamState {
                             partId, sequence, raw[openEnd..].to_string(),
                             MessagePartCodec::openingAttributes(&openingTag, &["type"]),
                         ),
+                        "meta" => MessagePart::meta(
+                            partId, sequence, raw[openEnd..].to_string(),
+                            MessagePartCodec::openingAttributes(&openingTag, &["provider"]),
+                        ),
                         _ => unreachable!("unfinished semantic tags must match their parser"),
                     };
                     self.parts.push(part);
@@ -592,6 +618,7 @@ impl AssistantMarkupStreamState {
                 "tool" => MessagePartCodec::parseToolCall(partId, sequence, &raw),
                 "tool_result" => MessagePartCodec::parseToolResult(partId, sequence, &raw),
                 "status" => MessagePartCodec::parseStatus(partId, sequence, &raw),
+                "meta" => MessagePartCodec::parseMeta(partId, sequence, &raw),
                 _ => unreachable!("semantic tag classification must match its parser"),
             };
             let part = parsedPart?;
@@ -677,7 +704,7 @@ impl AssistantMarkupStreamState {
             return isSemanticTagName(&normalized);
         }
         isSemanticTagName(&normalized)
-            || ["think", "thinking", "tool", "tool_result", "status"]
+            || ["think", "thinking", "tool", "tool_result", "status", "meta"]
                 .iter()
                 .any(|name| name.starts_with(&normalized))
     }
@@ -708,7 +735,7 @@ fn isSemanticTagName(tagName: &str) -> bool {
 fn isSemanticTag(tagName: &str) -> bool {
     matches!(
         tagName,
-        "think" | "thinking" | "tool" | "tool_result" | "status"
+        "think" | "thinking" | "tool" | "tool_result" | "status" | "meta"
     )
 }
 
@@ -742,6 +769,58 @@ fn asciiCaseInsensitiveSuffixPrefixLength(content: &str, closingTag: &str) -> us
 #[cfg(test)]
 mod tests {
     use super::{AssistantMarkupStreamState, MessagePartCodec, MessagePartKind};
+
+    /// Provider continuation metadata is a semantic part: hidden from prose,
+    /// preserved byte-for-byte through storage and protocol replay.
+    #[test]
+    fn meta_tags_become_hidden_semantic_parts_with_lossless_round_trip() {
+        for source in [
+            "<meta provider=\"openai:responses_reasoning\">eyJyZWFzb25pbmciOiJ4In0=</meta>Answer",
+            "Before<meta provider=\"gemini:thought_signature\">c2ln</meta>After",
+            "Body<META provider=\"openai:responses_output_item\">e30=</META>Tail",
+            "Lead<meta provider=\"openai:responses_reasoning\">aGVsbG8=</meta><meta provider=\"gemini:thought_signature\">c2ln</meta>End",
+        ] {
+            let mut stream = AssistantMarkupStreamState::new();
+            for ch in source.chars() {
+                stream.push(&ch.to_string()).unwrap();
+            }
+            let parts = stream.finish().unwrap();
+            assert!(parts.iter().any(|part| part.kind == MessagePartKind::Meta), "{source}");
+            for part in parts.iter().filter(|part| part.kind == MessagePartKind::Meta) {
+                assert!(part.attributes.get("provider").is_some_and(|p| !p.is_empty()));
+                assert!(!part.content.contains('<'));
+            }
+            // Metadata never leaks into transcript text.
+            let visible = MessagePartCodec::visibleText(&parts);
+            assert!(!visible.contains("meta"), "{source}");
+            assert!(!visible.contains("eyJ"), "{source}");
+            // Storage round-trip and provider replay keep the payload intact.
+            let stored = serde_json::to_string(&parts).unwrap();
+            let restored: Vec<super::MessagePart> = serde_json::from_str(&stored).unwrap();
+            let markup = MessagePartCodec::assistantMarkup(&restored);
+            assert_eq!(MessagePartCodec::parseAssistantMarkup(&markup).unwrap(), parts);
+        }
+    }
+
+    /// An interrupted metadata tag finalizes as a hidden part, never as prose.
+    #[test]
+    fn unfinished_meta_never_leaks_payload_at_completion() {
+        let parts = MessagePartCodec::parseAssistantMarkup(
+            "Answer<meta provider=\"openai:responses_reasoning\">eyJpZCI6",
+        ).unwrap();
+        let meta = parts.iter().find(|part| part.kind == MessagePartKind::Meta).unwrap();
+        assert_eq!(meta.content, "eyJpZCI6");
+        assert_eq!(MessagePartCodec::visibleText(&parts), "Answer");
+    }
+
+    /// Historical import keeps interrupted metadata literal instead of failing.
+    #[test]
+    fn import_preserves_interrupted_meta_as_literal_markdown() {
+        let source = "旧正文<meta provider=\"openai:responses_reasoning\">eyJp";
+        let parts = MessagePartCodec::parseAssistantMarkupForImport(source);
+        assert!(parts.iter().all(|part| part.kind == MessagePartKind::Markdown));
+        assert_eq!(MessagePartCodec::assistantMarkup(&parts), source);
+    }
 
     #[test]
     fn tool_results_preserve_literal_tags_through_streaming_and_storage() {

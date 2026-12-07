@@ -264,6 +264,7 @@ fn partKindLabel(kind: &MessagePartKind) -> &'static str {
         MessagePartKind::ToolCall => "tool_call",
         MessagePartKind::ToolResult => "tool_result",
         MessagePartKind::Status => "status",
+        MessagePartKind::Meta => "meta",
     }
 }
 
@@ -275,6 +276,7 @@ fn partKindFromLabel(value: &str) -> Result<MessagePartKind, SqliteStoreError> {
         "tool_call" => Ok(MessagePartKind::ToolCall),
         "tool_result" => Ok(MessagePartKind::ToolResult),
         "status" => Ok(MessagePartKind::Status),
+        "meta" => Ok(MessagePartKind::Meta),
         _ => Err(SqliteStoreError::Message(format!(
             "unknown message-part kind: {value}"
         ))),

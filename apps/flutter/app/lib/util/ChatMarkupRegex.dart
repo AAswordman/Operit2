@@ -66,6 +66,43 @@ class ChatMarkupRegex {
     caseSensitive: false,
     dotAll: true,
   );
+
+  /// Providers whose continuation metadata must never surface as prose.
+  static const providerMetaProviders = <String>{
+    'openai:responses_reasoning',
+    'openai:responses_output_item',
+    'gemini:thought_signature',
+  };
+
+  static final _providerMetaTag = RegExp(
+    // Also matches an interrupted opening tag whose '>' never arrived, so a
+    // truncated whitelisted payload cannot leak as prose (Core parity).
+    r'''<meta\b[^>]*(?:>[\s\S]*?(?:</meta\s*>|$)|$)''',
+    caseSensitive: false,
+  );
+
+  static final _providerMetaProviderAttr = RegExp(
+    r'''\bprovider\s*=\s*(?:["']([^"']+)["']?|([^\s"'>]+))''',
+    caseSensitive: false,
+  );
+
+  /// Removes hidden provider continuation metadata from historical Markdown
+  /// parts. Only the known provider whitelist is stripped so user prose that
+  /// merely mentions `<meta>` stays untouched. An interrupted tag without its
+  /// closing delimiter is stripped to the end, matching Core's summary rules.
+  static String removeProviderMetaTags(String message) {
+    if (!message.toLowerCase().contains('<meta')) {
+      return message;
+    }
+    return message.replaceAllMapped(_providerMetaTag, (match) {
+      final source = match.group(0)!;
+      final attr = _providerMetaProviderAttr.firstMatch(source);
+      final provider = (attr?.group(1) ?? attr?.group(2))?.toLowerCase();
+      return provider != null && providerMetaProviders.contains(provider)
+          ? ''
+          : source;
+    });
+  }
   static final _mediaLinkAttribute = <String, RegExp>{
     'type': RegExp(
       r'''\btype\s*=\s*\\*["']?([^"'\\\s>]+)\\*["']?''',

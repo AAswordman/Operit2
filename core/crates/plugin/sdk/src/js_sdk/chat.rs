@@ -306,6 +306,8 @@ pub enum ChatMessagePartKind {
     ToolResult,
     #[serde(rename = "status")]
     Status,
+    #[serde(rename = "meta")]
+    Meta,
 }
 
 /// Publishes atomic semantic snapshots followed by the actual finalized receipt.

@@ -2273,6 +2273,16 @@ _ToolResultRenderState _extractToolResult(_ParsedXml parsed) {
   return _ToolResultRenderState(
     toolName: toolName.isEmpty ? 'Unknown tool' : toolName,
     isSuccess: status == 'success',
-    resultContent: resultContent,
+    resultContent: _unescapeToolResultBody(resultContent),
   );
+}
+
+
+/// Reverses the tool-result body escaping from StructuredMessagePartRenderer.
+String _unescapeToolResultBody(String value) {
+  return value
+      .replaceAll('&lt;', '<')
+      .replaceAll('&amp;', '&')
+      .replaceAll('&quot;', '"')
+      .replaceAll('&gt;', '>');
 }
