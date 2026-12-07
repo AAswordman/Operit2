@@ -75,6 +75,8 @@ pub(crate) fn buildAndroidProotCommandWithRootfs(executable: &str, cwd: Option<&
         )));
     }
 
+    #[cfg(target_os = "android")]
+    repairAndroidMountPlaceholders(rootfsDir)?;
     ensureRootfsAbsolutePath(&rootfsDir, &internalRoot)?;
     ensureRootfsAbsolutePath(&rootfsDir, &runtimeRoot)?;
     ensureRootfsAbsolutePath(&rootfsDir, &workspaceRoot)?;
@@ -155,4 +157,95 @@ fn ensureRootfsAbsolutePath(rootfsDir: &Path, absolutePath: &Path) -> HostResult
     }
     std::fs::create_dir_all(rootfsDir.join(value.trim_start_matches('/')))?;
     Ok(())
+}
+
+/// Restores owner access to empty top-level Android bind mount placeholders.
+#[cfg(target_os = "android")]
+fn repairAndroidMountPlaceholders(rootfsDir: &Path) -> HostResult<()> {
+    use std::fs::{self, OpenOptions, Permissions};
+    use std::os::fd::AsRawFd;
+    use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+    use std::sync::Mutex;
+
+    static REPAIR_LOCK: Mutex<()> = Mutex::new(());
+    let _guard = REPAIR_LOCK
+        .lock()
+        .expect("Android mount repair lock poisoned");
+    let openDirectory = |path: &Path, flags| {
+        OpenOptions::new()
+            .read(true)
+            .custom_flags(libc::O_PATH | libc::O_DIRECTORY | flags)
+            .open(path)
+    };
+    let root = openDirectory(rootfsDir, 0)?;
+    let rootHandle = PathBuf::from(format!("/proc/self/fd/{}", root.as_raw_fd()));
+    for name in ["storage", "sdcard"] {
+        let directory = match openDirectory(&rootHandle.join(name), libc::O_NOFOLLOW) {
+            Ok(directory) => directory,
+            Err(error)
+                if matches!(error.raw_os_error(), Some(libc::ENOENT | libc::ENOTDIR | libc::ELOOP)) =>
+            {
+                continue;
+            }
+            Err(error) => return Err(error.into()),
+        };
+        let original = directory.metadata()?.permissions();
+        if original.mode() & 0o777 != 0 {
+            continue;
+        }
+        // Use the open directory throughout so replacement of the named entry cannot redirect chmod.
+        let handle = format!("/proc/self/fd/{}", directory.as_raw_fd());
+        fs::set_permissions(&handle, Permissions::from_mode(original.mode() | 0o700))?;
+        let firstEntry = fs::read_dir(&handle).and_then(|mut entries| entries.next().transpose());
+        if !matches!(&firstEntry, Ok(None)) {
+            fs::set_permissions(&handle, original)?;
+        }
+        firstEntry?;
+    }
+    Ok(())
+}
+
+#[cfg(all(test, target_os = "android"))]
+mod mount_placeholder_tests {
+    use super::*;
+    use std::fs::{self, Permissions};
+    use std::os::unix::fs::{symlink, PermissionsExt};
+
+    /// Repairs empty bind mount directories while preserving other entries and linked targets.
+    #[test]
+    fn repairs_only_empty_android_mount_placeholders() {
+        let fixture = tempfile::tempdir().unwrap();
+        let root = fixture.path().join("rootfs");
+        let storage = root.join("storage");
+        let populated = root.join("sdcard");
+        let unrelated = root.join("other");
+        let outside = fixture.path().join("outside");
+        for directory in [&storage, &populated, &unrelated, &outside] {
+            fs::create_dir_all(directory).unwrap();
+        }
+        fs::write(populated.join("keep"), b"data").unwrap();
+        for directory in [&storage, &populated, &unrelated, &outside] {
+            fs::set_permissions(directory, Permissions::from_mode(0)).unwrap();
+        }
+
+        let target = Path::new("/storage/emulated/0/workspace");
+        assert!(ensureRootfsAbsolutePath(&root, target).is_err());
+        repairAndroidMountPlaceholders(&root).unwrap();
+        assert_eq!(fs::metadata(&storage).unwrap().permissions().mode() & 0o777, 0o700);
+        ensureRootfsAbsolutePath(&root, target).unwrap();
+        assert!(storage.join("emulated/0/workspace").is_dir());
+        assert_eq!(fs::metadata(&populated).unwrap().permissions().mode() & 0o777, 0);
+        assert_eq!(fs::metadata(&unrelated).unwrap().permissions().mode() & 0o777, 0);
+
+        fs::set_permissions(&populated, Permissions::from_mode(0o700)).unwrap();
+        assert_eq!(fs::read(populated.join("keep")).unwrap(), b"data");
+        fs::rename(&populated, root.join("populated")).unwrap();
+        symlink(&outside, &populated).unwrap();
+        repairAndroidMountPlaceholders(&root).unwrap();
+        assert_eq!(fs::metadata(&outside).unwrap().permissions().mode() & 0o777, 0);
+
+        for directory in [unrelated, outside] {
+            fs::set_permissions(directory, Permissions::from_mode(0o700)).unwrap();
+        }
+    }
 }
