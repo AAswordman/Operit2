@@ -12,6 +12,7 @@ use axum::{
 use operit_relay_protocol::{self as wire, Request, Response};
 use std::{
     collections::BTreeMap,
+    path::PathBuf,
     sync::{Arc, Mutex},
     time::{Duration, Instant},
 };
@@ -52,32 +53,68 @@ struct Group {
 /// One isolated relay instance with process-local leases and bounded connections.
 #[derive(Clone)]
 pub struct Relay {
-    token: Arc<str>,
+    access: Arc<RelayAccess>,
     registry: Arc<Mutex<Registry>>,
     sockets: Arc<Semaphore>,
     stunServers: Arc<Vec<String>>,
 }
+
+enum RelayAccess {
+    Deployment(String),
+    Workspaces(PathBuf),
+}
+
 impl Relay {
     /// Protects the deployment with one access token; clients choose their own discovery groups.
     pub fn new(token: String) -> Result<Self, String> {
         if !(24..=256).contains(&token.len()) {
             return Err("Server access token must contain 24–256 bytes".into());
         }
-        Ok(Self {
-            token: token.into(),
+        Ok(Self::with_access(RelayAccess::Deployment(token)))
+    }
+
+    /// Enables panel-issued credentials scoped to one discovery group each.
+    pub fn managed(directory: PathBuf) -> Result<Self, String> {
+        if !directory.is_dir() {
+            return Err("Managed relay grant directory must exist".into());
+        }
+        Ok(Self::with_access(RelayAccess::Workspaces(directory)))
+    }
+
+    /// Allocates independent in-memory leases for the selected access policy.
+    fn with_access(access: RelayAccess) -> Self {
+        Self {
+            access: Arc::new(access),
             registry: Default::default(),
             sockets: Arc::new(Semaphore::new(MAX_SOCKETS)),
             stunServers: Arc::new(Vec::new()),
-        })
+        }
     }
 
     /// Checks server access before accepting the client's bounded discovery namespace.
     fn authorize(&self, token: &str, group: &str) -> Result<(), &'static str> {
-        if !constant_time_equal(token.as_bytes(), self.token.as_bytes()) {
-            return Err("REGISTRATION_DENIED");
-        }
         if !wire::valid_id(group) { return Err("INVALID_GROUP"); }
-        Ok(())
+        let allowed = match self.access.as_ref() {
+            RelayAccess::Deployment(expected) => constant_time_equal(token.as_bytes(), expected.as_bytes()),
+            RelayAccess::Workspaces(directory) => {
+                std::fs::read(directory.join(group)).is_ok_and(|expected| {
+                    let digest = wire::digest("workspace-access", token);
+                    constant_time_equal(digest.as_bytes(), &expected)
+                })
+            }
+        };
+        allowed.then_some(()).ok_or("REGISTRATION_DENIED")
+    }
+
+    /// Waits for revocation without affecting the standalone relay's data path.
+    async fn revoked(&self, token: &str, group: &str) {
+        if matches!(self.access.as_ref(), RelayAccess::Deployment(_)) {
+            return std::future::pending().await;
+        }
+        let mut check = tokio::time::interval(Duration::from_secs(1));
+        while self.authorize(token, group).is_ok() {
+            check.tick().await;
+        }
     }
 
     /// Advertises deployment-owned STUN origins; empty selects the rendezvous origin's UDP port.
@@ -198,6 +235,7 @@ impl Relay {
             loop {
                 tokio::select! {
                     _ = stopped.changed() => return Ok(()),
+                    _ = self.revoked(&token, &group) => return Err("REGISTRATION_DENIED"),
                     ticket = incoming.recv() => match ticket {
                         Some(ticket) => send(socket, &Response::Incoming { ticket }).await?,
                         None => return Ok(()),
@@ -267,11 +305,19 @@ impl Relay {
             .map_err(|_| "CONNECT_TIMEOUT")?
             .map_err(|_| "RECEIVER_OFFLINE")?;
         // Once either endpoint sees Ready, this is an opaque stream. Never inject a control error.
-        let ready = if ice && peer.ice { Response::Negotiate { stunServers: self.stunServers.as_ref().clone() } } else { Response::Ready };
+        self.authorize(&token, &group)?;
+        let ready = if ice && peer.ice && matches!(self.access.as_ref(), RelayAccess::Deployment(_)) {
+            Response::Negotiate { stunServers: self.stunServers.as_ref().clone() }
+        } else {
+            Response::Ready
+        };
         if send(&mut peer.socket, &ready).await.is_ok()
             && send(socket, &ready).await.is_ok()
         {
-            let _ = bridge(socket, &mut peer.socket).await;
+            tokio::select! {
+                _ = bridge(socket, &mut peer.socket) => {},
+                _ = self.revoked(&token, &group) => {},
+            }
         }
         let _ = tokio::time::timeout(IO_TIMEOUT, peer.socket.close()).await;
         Ok(())

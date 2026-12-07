@@ -22,7 +22,11 @@ impl Drop for Server {
 
 /// Starts an isolated relay on an ephemeral loopback port.
 async fn server() -> Server {
+    serve(Relay::new(TOKEN.into()).unwrap()).await
+}
 
+/// Starts a relay with the caller's access policy.
+async fn serve(relay: Relay) -> Server {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let url = format!(
         "ws://{}{path}",
@@ -30,11 +34,35 @@ async fn server() -> Server {
         path = wire::PATH
     );
     let task = tokio::spawn(async move {
-        axum::serve(listener, Relay::new(TOKEN.into()).unwrap().router())
+        axum::serve(listener, relay.router())
             .await
             .unwrap();
     });
     Server { url, task }
+}
+
+/// One workspace grant cannot cross discovery groups, and revocation closes the live relay pipe.
+#[tokio::test]
+async fn managed_grant_scopes_discovery_and_interrupts_existing_connections() {
+    let directory = std::env::temp_dir().join(format!("operit-relay-test-{}", uuid::Uuid::new_v4()));
+    std::fs::create_dir(&directory).unwrap();
+    let group = wire::digest("discovery-group", "家");
+    let grant = directory.join(&group);
+    std::fs::write(&grant, wire::digest("workspace-access", TOKEN)).unwrap();
+    let relay = serve(Relay::managed(directory.clone()).unwrap()).await;
+    let mut outsider = request(&relay.url, Request::Discover {
+        version: wire::VERSION, group: wire::digest("discovery-group", "other"), token: TOKEN.into(),
+    }).await;
+    assert!(matches!(response(&mut outsider).await, Response::Error { code } if code == "REGISTRATION_DENIED"));
+    let secret = wire::digest("test", "managed-receiver");
+    let mut listener = group_receiver(&relay.url, &group, &secret, "Managed device").await;
+    let (mut caller, mut receiver, _) = pipe(&relay.url, &mut listener, &secret).await;
+    caller.send(Message::Binary(vec![1])).await.unwrap();
+    assert_eq!(receiver.next().await.unwrap().unwrap(), Message::Binary(vec![1]));
+    std::fs::remove_file(grant).unwrap();
+    std::fs::remove_dir(directory).unwrap();
+    let closed = tokio::time::timeout(Duration::from_secs(4), caller.next()).await.unwrap();
+    assert!(matches!(closed, None | Some(Ok(Message::Close(_))) | Some(Err(_))));
 }
 
 /// Registers explicit group metadata while keeping the test receiver secret independent of its token.

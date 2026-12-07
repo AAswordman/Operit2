@@ -1,0 +1,24 @@
+{
+  "name": "operit-manager",
+  "private": true,
+  "type": "module",
+  "engines": {
+    "node": ">=24"
+  },
+  "scripts": {
+    "start": "node src/control/main.ts",
+    "add-admin": "node src/control/main.ts add-admin",
+    "start-node": "node src/node/main.ts",
+    "check": "tsc --noEmit"
+  },
+  "dependencies": {
+    "express": "^5.2.1",
+    "ipaddr.js": "^2.3.0",
+    "zod": "^4.6.7"
+  },
+  "devDependencies": {
+    "@types/express": "^5.0.6",
+    "@types/node": "^24.19.4",
+    "typescript": "^5.9.3"
+  }
+}

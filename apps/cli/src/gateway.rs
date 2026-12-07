@@ -638,8 +638,12 @@ async fn assemble_identity_core(
     identity_id: &str,
     options: &RunOptions,
 ) -> Result<(IdentityCore, operit_core_application::CoreApplication), String> {
-    let (identity, identity_root, _) = crate::bootstrap::resolve_cli_identity(identity_id)?;
+    let (identity, identity_root, workspace_root) = crate::bootstrap::resolve_cli_identity(identity_id)?;
     let guard = IdentityCoreGuard::acquire(&identity, &identity_root)?;
+    let managed_relay = std::env::var_os("OPERIT_MANAGED_RELAY_FILE");
+    if managed_relay.is_some() {
+        std::fs::create_dir_all(workspace_root).map_err(|error| format!("Create managed workspace: {error}"))?;
+    }
     let assembled = async {
         let application =
             crate::bootstrap::create_cli_core_application_for_identity(identity_id, |local_core| {
@@ -648,6 +652,13 @@ async fn assemble_identity_core(
             })
             .await?;
         start_listeners(&application, options).await?;
+        if let Some(path) = managed_relay {
+            let result = configure_managed_relay(&application, Path::new(&path)).await;
+            if let Err(error) = result {
+                application.shutdown().await;
+                return Err(error);
+            }
+        }
         join_gateway_paired_nodes(&application, &options.join_nodes).await;
         let client = application.localClient();
         let link = crate::cli::link::LinkCommandContext::new(&application);
@@ -686,6 +697,26 @@ async fn assemble_identity_core(
         );
     }
     assembled
+}
+
+/// Applies the manager-issued tenant grant while reusing the persisted receiver identity.
+async fn configure_managed_relay(
+    application: &operit_core_application::CoreApplication,
+    path: &Path,
+) -> Result<(), String> {
+    #[derive(serde::Deserialize)]
+    #[serde(rename_all = "camelCase", deny_unknown_fields)]
+    struct Grant {
+        server: String,
+        access_token: String,
+        discovery_token: String,
+    }
+    let data = std::fs::read(path).map_err(|error| format!("Read managed relay grant: {error}"))?;
+    let grant: Grant = serde_json::from_slice(&data).map_err(|error| format!("Invalid managed relay grant: {error}"))?;
+    if !grant.server.starts_with("wss://") || grant.access_token.is_empty() || grant.discovery_token.is_empty() {
+        return Err("Managed relay grant requires WSS and both credentials".into());
+    }
+    application.accessServices().configureRelay(grant.server, grant.access_token, grant.discovery_token).await
 }
 
 /// Accepts control connections while the owning Core is alive. Every command
