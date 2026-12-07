@@ -1,6 +1,6 @@
 use std::cell::RefCell;
 use std::collections::hash_map::DefaultHasher;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::hash::{Hash, Hasher};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
@@ -60,6 +60,7 @@ thread_local! {
     static CURRENT_CALL_CONTEXT: RefCell<Option<JsCallContext>> = RefCell::new(None);
     static CURRENT_REGISTRATION_CONFIG_PARAMS: RefCell<Option<BTreeMap<String, Value>>> = RefCell::new(None);
     static CURRENT_CALL_RESULTS: RefCell<BTreeMap<String, JsExecutionResult<Value>>> = RefCell::new(BTreeMap::new());
+    static CURRENT_DETACHED_RESULTS: RefCell<BTreeSet<String>> = RefCell::new(BTreeSet::new());
 }
 
 #[derive(Clone)]
@@ -206,8 +207,6 @@ impl JsIpcTiming {
 struct JsPendingScriptExecution {
     callId: String,
     context: JsCallContext,
-    deadlineMillis: Option<u128>,
-    timeout: Option<Duration>,
     completion: JsScriptCompletion,
 }
 
@@ -252,14 +251,12 @@ struct JsScriptRequest {
     params: BTreeMap<String, Value>,
     envOverrides: BTreeMap<String, String>,
     onIntermediateResult: JsIntermediateCallback,
-    timeout: Option<Duration>,
     interrupt: HostJavaScriptExecutionInterrupt,
     executionListener: Option<JsExecutionListenerRef>,
     textResources: Option<Arc<PreparedComposeSources>>,
     useComposeDslTextResources: bool,
     completion: JsScriptCompletion,
     cancelled: Arc<AtomicBool>,
-    deadlineMillis: Option<u128>,
     ipcTiming: Option<JsIpcTiming>,
 }
 
@@ -509,12 +506,19 @@ impl JsEngineWorker {
                 Some(_) => return Err(JsExecutionError::invalid_request("Module snapshot requires Compose execution")),
                 None => None,
             };
-            let deadlineMillis = timeout.map(scriptRequestDeadline).transpose()?;
-            let interrupt = match timeout {
-                Some(duration) => HostJavaScriptExecutionInterrupt::new(
-                    u64::try_from(duration.as_millis()).map_err(|_| JsExecutionError::invalid_request("Before hook timeout exceeds the host range"))?,
-                ).map_err(javaScriptExecutionErrorFromHost)?,
-                None => HostJavaScriptExecutionInterrupt::unlimited(),
+            let scheduler = defaultHostRuntimeTaskSchedulerHost();
+            let (interrupt, deadline) = match timeout {
+                Some(timeout) => {
+                    let millis = u64::try_from(timeout.as_millis())
+                        .map_err(|_| JsExecutionError::invalid_request("Script timeout exceeds the host range"))?;
+                    let now = scheduler.monotonicTimeMillis().map_err(javaScriptExecutionErrorFromHost)?;
+                    let deadline = now.checked_add(millis)
+                        .ok_or_else(|| JsExecutionError::invalid_request("Script deadline exceeds the host clock range"))?;
+                    let interrupt = HostJavaScriptExecutionInterrupt::new(millis)
+                        .map_err(javaScriptExecutionErrorFromHost)?;
+                    (interrupt, Some((deadline, millis)))
+                }
+                None => (HostJavaScriptExecutionInterrupt::unlimited(), None),
             };
             let callId = format!("operit_call_{}", Uuid::new_v4().simple());
             let ipcTiming = params.get("__operit_ipc_trace_id").and_then(Value::as_str)
@@ -538,44 +542,14 @@ impl JsEngineWorker {
                 params,
                 envOverrides,
                 onIntermediateResult: on_intermediate_result,
-                timeout,
                 interrupt: interrupt.clone(),
                 executionListener,
                 textResources,
                 useComposeDslTextResources,
                 completion: completion.clone(),
                 cancelled: cancelled.clone(),
-                deadlineMillis,
                 ipcTiming: ipcTiming.clone(),
             };
-            // Only finite requests schedule a wall-clock completion deadline.
-            if let Some(deadlineMillis) = deadlineMillis {
-                let weakCompletion = Arc::downgrade(&completion);
-                let deadlineWorker = worker.clone();
-                let deadlineCallId = request.callId.clone();
-                let deadlineInterrupt = interrupt.clone();
-                defaultHostRuntimeTaskSchedulerHost()
-                    .scheduleDelayedHostRuntimeTask(
-                        "operit-js-deadline",
-                        remainingScriptRequestMillis(deadlineMillis)?,
-                        Box::new(move || {
-                            if let Some(completion) = weakCompletion.upgrade() {
-                                let sender = completion
-                                    .lock()
-                                    .expect("JavaScript completion mutex poisoned")
-                                    .take();
-                                if let Some(sender) = sender {
-                                    deadlineWorker.cancelScriptRequest(deadlineCallId, &cancelled, &deadlineInterrupt);
-                                    let _ = sender.send(Err(JsExecutionError::timeout(format!(
-                                        "Script execution timed out after {} milliseconds",
-                                        timeout.expect("Timed before hook must own a duration").as_millis(),
-                                    ))));
-                                }
-                            }
-                        }),
-                    )
-                    .map_err(javaScriptExecutionErrorFromHost)?;
-            }
             let completionForStart = completion.clone();
             let timingForStart = request.ipcTiming.clone();
             let aliveForStart = worker.alive.clone();
@@ -601,11 +575,25 @@ impl JsEngineWorker {
             ).map_err(javaScriptExecutionErrorFromHost)?;
             // The queued task owns completion; dropping an unstarted task must disconnect its caller.
             drop(completion);
-            let result = receiver.await.map_err(|_| {
-                JsExecutionError::worker_unavailable(
-                    "JavaScript execution completion channel disconnected",
-                )
-            }).and_then(|result| result);
+            let completion = async {
+                receiver.await.map_err(|_| {
+                    JsExecutionError::worker_unavailable("JavaScript execution completion channel disconnected")
+                }).and_then(|result| result)
+            };
+            let result = match deadline {
+                Some((deadline, millis)) => {
+                    let now = scheduler.monotonicTimeMillis().map_err(javaScriptExecutionErrorFromHost)?;
+                    tokio::select! {
+                        biased;
+                        result = completion => result,
+                        elapsed = scheduler.waitForHostRuntimeDelay(deadline.saturating_sub(now)) => {
+                            elapsed.map_err(javaScriptExecutionErrorFromHost)?;
+                            Err(JsExecutionError::timeout(format!("Script execution timed out after {millis} milliseconds")))
+                        }
+                    }
+                }
+                None => completion.await,
+            };
             let outcome = match &result {
                 Ok(_) => "success".to_string(),
                 Err(error) => format!("error kind={:?} error={}", error.kind, summarizeText(&error.message)),
@@ -692,28 +680,6 @@ fn scriptRequestStepTask(
         }
         Ok(Box::new(output) as HostJavaScriptRuntimeStateOutput)
     })))
-}
-
-/// Includes time spent queued behind other callers in the request deadline.
-fn scriptRequestDeadline(timeout: Duration) -> JsExecutionResult<u128> {
-    currentTimeMillisU128()
-        .checked_add(timeout.as_millis())
-        .ok_or_else(|| {
-            JsExecutionError::timeout("Script execution deadline exceeds host clock range")
-        })
-}
-
-#[allow(non_snake_case)]
-fn remainingScriptRequestMillis(deadline: u128) -> JsExecutionResult<u64> {
-    let remaining = deadline.saturating_sub(currentTimeMillisU128());
-    if remaining == 0 {
-        return Err(JsExecutionError::timeout(format!(
-            "Before hook timed out before execution"
-        )));
-    }
-    u64::try_from(remaining).map_err(|_| {
-        JsExecutionError::timeout("JavaScript execution timeout exceeds the host range")
-    })
 }
 
 /// Converts one structured Host failure into the JavaScript execution error contract.
@@ -1323,14 +1289,12 @@ impl JsEngineState {
             params,
             envOverrides,
             onIntermediateResult,
-            timeout,
             interrupt,
             executionListener,
             textResources,
             useComposeDslTextResources,
             completion,
             cancelled: _,
-            deadlineMillis,
             ipcTiming,
         } = request;
         let apiVersion = self.scriptApiVersion(&script, &params)?;
@@ -1428,8 +1392,6 @@ impl JsEngineState {
             Ok(JsPendingScriptExecution {
                 callId,
                 context: context.clone(),
-                deadlineMillis,
-                timeout,
                 completion,
             })
         }.await;
@@ -1769,17 +1731,7 @@ impl JsEngineState {
             let terminal = match &advanced {
                 Err(error) if interruptedCall.as_ref().is_none_or(|(owner, _)| owner == &callId) => Some(Err(error.clone())),
                 Err(_) => readNativeExecutionSession(&callId).map(|output| output.map(Some)),
-                Ok(()) => {
-                    let pending = &self.pendingScriptExecutions[&callId];
-                    if pending.deadlineMillis.is_some_and(|deadline| currentTimeMillisU128() >= deadline) {
-                        Some(Err(JsExecutionError::timeout(format!(
-                            "Script execution timed out after {} milliseconds",
-                            pending.timeout.expect("Timed before hook must own a duration").as_millis(),
-                        ))))
-                    } else {
-                        readNativeExecutionSession(&callId).map(|output| output.map(Some))
-                    }
-                }
+                Ok(()) => readNativeExecutionSession(&callId).map(|output| output.map(Some)),
             };
             if let Some(mut result) = terminal {
                 let pending = self
@@ -1787,10 +1739,10 @@ impl JsEngineState {
                     .remove(&callId)
                     .expect("terminal JavaScript session must remain registered");
                 installThreadLocalCallContext(&pending.context);
-                if result.is_ok() {
-                    if let Err(error) = self.rememberDetachedCallContext(&pending).await {
-                        result = Err(JsExecutionError::runtime(error));
-                    }
+                if result.is_ok() && CURRENT_DETACHED_RESULTS.with(|calls| calls.borrow_mut().remove(&callId)) {
+                    let mut context = pending.context.clone();
+                    context.interrupt = HostJavaScriptExecutionInterrupt::unlimited();
+                    self.detachedCallContexts.insert(callId.clone(), context);
                 }
                 if result.is_err() {
                     self.cancelJavaScriptExecutionAsync(&callId).await;
@@ -1876,35 +1828,6 @@ impl JsEngineState {
         }
         self.detachedCallContexts
             .retain(|callId, _| activeIds.iter().any(|activeId| activeId == callId));
-        Ok(())
-    }
-
-    /// Retains the callback context while a call owns pending Promise reactions or host work.
-    async fn rememberDetachedCallContext(
-        &mut self,
-        pending: &JsPendingScriptExecution,
-    ) -> Result<(), String> {
-        self.runtime.executeHostJavaScriptCommand(HostJavaScriptCommand::Call(
-            "__operitFinalizeDetachedCall",
-            &[Value::String(pending.callId.clone())],
-        )).await.map_err(|error| error.to_string())?;
-        let detached = self
-            .runtime
-            .executeHostJavaScriptCommand(HostJavaScriptCommand::Call(
-                "__operitIsCallDetached",
-                &[Value::String(pending.callId.clone())],
-            )).await
-            .map_err(|error| error.to_string())?;
-        let detached = detached
-            .as_bool()
-            .ok_or("Detached-call predicate must return a boolean")?;
-        if detached {
-            let mut context = pending.context.clone();
-            // The successful primary result ends its before-hook deadline; retained work owns its lifetime.
-            context.interrupt = HostJavaScriptExecutionInterrupt::unlimited();
-            self.detachedCallContexts
-                .insert(pending.callId.clone(), context);
-        }
         Ok(())
     }
 
@@ -2192,7 +2115,11 @@ impl JsEngineState {
                     "__operitNativeNotifyDetachedCall",
                     arguments.into_iter().map(operit_host_api::HostJavaScriptValue::into_json).collect::<HostResult<Vec<_>>>()?,
                 )?;
-                hostJavaScriptStringArgument(callId)?;
+                let callId = hostJavaScriptStringArgument(callId)?;
+                // The realm marks detachment after recording the primary result.
+                if CURRENT_CALL_RESULTS.with(|results| results.borrow().contains_key(&callId)) {
+                    CURRENT_DETACHED_RESULTS.with(|calls| calls.borrow_mut().insert(callId));
+                }
                 let wake = detachedWake.lock().expect("background wake mutex poisoned").clone();
                 if let Some(wake) = wake { wake(); }
                 Ok(Value::Null)
@@ -3909,6 +3836,7 @@ fn readNativeExecutionSession(callId: &str) -> Option<JsExecutionResult<Value>> 
 
 #[allow(non_snake_case)]
 fn clearNativeExecutionSession(callId: &str) {
+    CURRENT_DETACHED_RESULTS.with(|calls| calls.borrow_mut().remove(callId));
     CURRENT_CALL_RESULTS.with(|results| {
         results.borrow_mut().remove(callId);
     });

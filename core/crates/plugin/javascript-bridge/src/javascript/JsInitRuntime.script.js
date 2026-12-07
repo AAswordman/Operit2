@@ -226,12 +226,6 @@
         return true;
     }
 
-    /** Reports only the explicit detached flag instead of exposing the whole call object to Rust. */
-    function isCallDetached(callId) {
-        var state = getCallState(callId);
-        return Boolean(state && state.detached === true);
-    }
-
     /** Returns the structured registration capture required by the runtime lifecycle contract. */
     function readRegistrationCapture() {
         return root.__operitToolPkgRegistrationCapture;
@@ -437,7 +431,6 @@
     expose('__operitRetainCallReference', retainCallReference);
     expose('__operitReleaseCallReference', releaseCallReference);
     expose('__operitGetDetachedCallIds', detachedCallIds);
-    expose('__operitIsCallDetached', isCallDetached);
     expose('__operitReadRegistrationCapture', readRegistrationCapture);
     expose('__operitActivateCall', activateCall);
     expose('__operitPrepareDetachedCall', prepareDetachedCall);

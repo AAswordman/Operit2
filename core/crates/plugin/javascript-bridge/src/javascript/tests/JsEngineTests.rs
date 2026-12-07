@@ -4150,7 +4150,7 @@ fn finishGatedTool(host: &TestPluginConfigExecutionHost) {
         .expect("gated tool must still own its receiver");
 }
 
-/// Primary completion releases the request while a detached Promise retains its original context.
+/// Primary completion needs no realm query while a detached Promise retains its original context.
 #[tokio::test(flavor = "current_thread")]
 async fn completion_retains_detached_promise_context_until_host_event() {
     let host = Arc::new(TestPluginConfigExecutionHost::default());
@@ -4165,6 +4165,9 @@ async fn completion_retains_detached_promise_context_until_host_event() {
     let output = engine
         .execute_script_function(
             r#"exports.main = function() {
+            globalThis.__operitIsCallDetached = function() {
+                throw new Error('completed calls must not query the realm');
+            };
             globalThis.detachedRuns = 0;
             toolCall('gate', {}).then(function() {
                 globalThis.detachedRuns++;
@@ -5869,7 +5872,7 @@ async fn collector_owned_execution_has_no_wall_deadline_and_cancels_cleanly() {
     let output=engine.worker.runtimeHost.executeHostJavaScriptRuntimeStateAsyncTask(
         engine.worker.stateHandle, operit_host_api::HostJavaScriptExecutionInterrupt::unlimited(),Box::new(|state,_|Box::pin(async move {
             let state=state.downcast_mut::<JsEngineState>().unwrap();
-            Ok(Box::new(state.pendingScriptExecutions.len()==1 && state.pendingScriptExecutions.values().all(|pending|pending.deadlineMillis.is_none())) as operit_host_api::HostJavaScriptRuntimeStateOutput)
+            Ok(Box::new(state.pendingScriptExecutions.len()==1 && state.pendingScriptExecutions.values().all(|pending|pending.context.interrupt.deadlineMillis().is_none())) as operit_host_api::HostJavaScriptRuntimeStateOutput)
         })),
     ).await.unwrap();assert!(*output.downcast::<bool>().unwrap());
     drop(waiting);
