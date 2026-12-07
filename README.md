@@ -168,6 +168,8 @@ Terminal profiles and other application settings can be managed from the CLI.
 See [CLI settings and UI parity](docs/cli-settings.md) for commands and Windows WSL examples.
 See [CLI workspaces](docs/cli-workspaces.md) to create a workspace, mount the current
 folder, and bind chats by workspace ID.
+`operit2 acp` serves chats as an [ACP](https://agentclientprotocol.com) agent over stdio
+for editor clients; see [ACP agent frontend](docs/acp-agent-frontend.md).
 
 Run from the repository root:
 

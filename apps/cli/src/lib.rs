@@ -8,6 +8,7 @@ use error::CliError;
 use futures_util::FutureExt;
 use operit_util::AppLogger::AppLogger;
 
+mod acp;
 mod bootstrap;
 mod browser_callback;
 mod chat_runtime;
@@ -86,6 +87,9 @@ async fn run() -> Result<(), CliError> {
     }
 
     match args[0].as_str() {
+        "acp" => Box::pin(acp::run(&args[1..]))
+            .await
+            .map_err(CliError::user),
         "rescue" => rescue::run(&args[1..]).map_err(CliError::user),
         "help" | "-h" | "--help" => {
             cli::print_root_usage();
