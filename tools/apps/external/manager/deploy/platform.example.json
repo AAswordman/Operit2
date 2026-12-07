@@ -1,0 +1,24 @@
+{
+  "kind": "kubernetes",
+  "scope": "cluster-1 / operit",
+  "consoleUrl": "https://cluster.example.org/",
+  "context": "enterprise-cluster-1",
+  "namespace": "operit",
+  "versions": {
+    "2.0.0-preview.50": "registry.example.org/operit/kernel@sha256:0000000000000000000000000000000000000000000000000000000000000000"
+  },
+  "storage": {
+    "className": "enterprise-csi",
+    "size": "5Gi",
+    "ephemeralSize": "5Gi"
+  },
+  "resources": {
+    "requests": { "cpu": "500m", "memory": "512Mi" },
+    "limits": { "cpu": "2", "memory": "1Gi", "ephemeral-storage": "6Gi" }
+  },
+  "exports": {},
+  "egress": [{ "cidr": "192.0.2.10/32", "port": 443 }],
+  "nodeSelector": {},
+  "imagePullSecrets": [],
+  "observeNodes": false
+}

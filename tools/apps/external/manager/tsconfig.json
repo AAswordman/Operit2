@@ -3,5 +3,5 @@
     "target": "ES2024", "module": "NodeNext", "strict": true,
     "allowImportingTsExtensions": true, "erasableSyntaxOnly": true, "noEmit": true
   },
-  "include": ["src/**/*.ts"]
+  "include": ["src/**/*.ts", "tests/**/*.ts"]
 }

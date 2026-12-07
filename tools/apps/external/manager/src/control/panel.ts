@@ -5,7 +5,6 @@ import { origin } from '../shared/contracts.ts'
 import { browserAuth } from './accounts.ts'
 import { HttpError, type PanelResponse } from './http.ts'
 import { openStore } from './store.ts'
-import { migrateRuns } from './scheduler.ts'
 import { nodeApi, workspaces } from './workspaces.ts'
 
 const dist = fileURLToPath(new URL('../../web/dist/', import.meta.url))
@@ -15,7 +14,6 @@ export function createPanel(config: { state: string; relay: string; key: string;
   const relay = origin(config.relay, 'wss:').origin
   if (config.key.length < 32) throw new Error('OPERIT_PANEL_SESSION must contain at least 32 characters')
   const store = openStore(config.state)
-  migrateRuns(store)
   store.restoreGrants()
   const app = express()
   app.disable('x-powered-by')

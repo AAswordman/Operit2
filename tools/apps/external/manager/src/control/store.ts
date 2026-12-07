@@ -16,7 +16,15 @@ export function openStore(state: string) {
   }
   const db = new DatabaseSync(join(state, 'panel.sqlite3'), { timeout: 5000 })
   db.exec('PRAGMA journal_mode=WAL')
-  db.exec(readFileSync(new URL('./schema.sql', import.meta.url), 'utf8'))
+  db.exec('PRAGMA foreign_keys=ON')
+  const version = (db.prepare('PRAGMA user_version').get() as { user_version: number }).user_version
+  if (version !== 2) {
+    if (db.prepare("SELECT 1 FROM sqlite_master WHERE type='table'").get()) {
+      db.close()
+      throw new Error('Unreleased legacy manager database. Back up the old state and configure a new OPERIT_PANEL_STATE directory.')
+    }
+    db.exec(`BEGIN IMMEDIATE; ${readFileSync(new URL('./schema.sql', import.meta.url), 'utf8')} COMMIT;`)
+  }
 
   // Read a single typed row at a SQL query boundary.
   function get<T>(sql: string, ...args: SQLInputValue[]) { return db.prepare(sql).get(...args) as T | undefined }

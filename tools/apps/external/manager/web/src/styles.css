@@ -108,11 +108,12 @@ progress::-moz-progress-bar { background: #4c4c4c; border-radius: 4px; }
 .capacity-summary progress { width: 100%; height: 10px; }
 .capacity-nodes, .request-list { padding: 0 19px 10px; }
 .capacity-node, .request-row { display: grid; align-items: center; gap: 10px; border-top: 1px solid #ededed; }
-.capacity-node { grid-template-columns: minmax(95px, 1fr) minmax(40px, 1fr) 42px; min-height: 43px; }
+.capacity-node { grid-template-columns: minmax(95px, 1fr) minmax(40px, 1fr) max-content; min-height: 43px; }
 .capacity-node > span { display: flex; gap: 7px; align-items: center; font-size: 13px; font-weight: 630; overflow-wrap: anywhere; }
 .capacity-node svg { color: #727272; }
 .capacity-node progress { width: 100%; }
-.capacity-node small { text-align: right; color: var(--muted); font-variant-numeric: tabular-nums; }
+.capacity-node small { text-align: right; white-space: nowrap; color: var(--muted); font-variant-numeric: tabular-nums; }
+.surface-note { padding: 12px 19px 16px; color: var(--muted); font-size: 13px; line-height: 1.6; }
 .request-row { grid-template-columns: minmax(0,1fr) auto; min-height: 57px; }
 .request-row > div { min-width: 0; overflow-wrap: anywhere; }
 .request-row strong, .request-row small { display: block; }

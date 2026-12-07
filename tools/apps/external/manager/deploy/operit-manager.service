@@ -1,5 +1,5 @@
 [Unit]
-Description=Operit node manager
+Description=Operit enterprise platform connector
 After=network-online.target
 Wants=network-online.target
 
@@ -7,7 +7,7 @@ Wants=network-online.target
 Type=simple
 WorkingDirectory=%h/.local/share/operit-manager/current
 EnvironmentFile=%h/.config/operit-manager/manager.env
-ExecStart=/usr/bin/flock --no-fork --nonblock %t/operit-manager.lock /usr/bin/node src/node/main.ts
+ExecStart=/usr/bin/node src/platform/main.ts
 UMask=0077
 Restart=on-failure
 RestartSec=5s

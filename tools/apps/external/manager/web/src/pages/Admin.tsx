@@ -3,7 +3,7 @@ import { useState } from 'react'
 import type { Allocation, Manager, Workspace } from '../../../src/shared/contracts'
 import type { LiveData, Post } from '../api'
 import { RuntimeStatus } from '../components/RuntimeStatus'
-import { HostDetails, HostReportStatus, Usage, hostUsage, reportedAt } from './Host'
+import { HostDetails, reportedAt } from './Host'
 import { Empty, Field, PageTitle, Section, Status, Table, ViewAll, kernelStatus, workspaceStatus, type ModalSpec } from '../components/ui'
 
 export type Actions = { post: Post; modal: (spec: ModalSpec) => void; notify: (message: string) => void }
@@ -15,27 +15,26 @@ export function Overview({ data, go, ...actions }: AdminProps) {
   const online = (node: Manager) => node.seen >= data.expired
   const pending = data.workspaces.filter(item => item.state === 'pending')
   const active = data.workspaces.filter(item => item.execution === 'running')
-  const queued = data.workspaces.filter(item => item.execution === 'queued').length
+  const starting = data.workspaces.filter(item => item.execution === 'starting').length
   const onlineNodes = data.managers.filter(online)
   const nodesOnline = onlineNodes.length
-  const slots = onlineNodes.reduce((total, node) => total + node.slots, 0)
   const used = onlineNodes.reduce((total, node) => total + node.in_use, 0)
+  const hosts = onlineNodes.reduce((total, node) => total + (node.platform?.nodes.length ?? 0), 0)
   const cards = [
-    { name: '运行空间', amount: active.length, detail: `${queued} 个空间排队启动`, page: 'workspaces' },
+    { name: '运行空间', amount: active.length, detail: `${starting} 个空间正在申请资源`, page: 'workspaces' },
     { name: '待审批', amount: pending.length, detail: '工作空间申请', page: 'workspaces/pending' },
-    { name: '在线节点', amount: nodesOnline, detail: `共 ${data.managers.length} 台计算节点`, page: 'nodes' },
-    { name: '在线内核名额', amount: slots, detail: `${used} 个已占用`, page: 'nodes' },
+    { name: '在线部署目标', amount: nodesOnline, detail: `共 ${data.managers.length} 个部署目标`, page: 'nodes' },
+    { name: '申请的实例', amount: used, detail: `${hosts} 台平台节点已上报`, page: 'operations' },
   ]
   return <>
-    <PageTitle title="部署总览" description="查看运行容量、节点健康与待处理申请。" action={<button className="button primary" onClick={() => enroll(actions)}><Plus size={16} />注册节点</button>} />
+    <PageTitle title="部署总览" description="查看部署平台、实例健康与待处理申请。" action={<button className="button primary" onClick={() => enroll(actions)}><Plus size={16} />注册目标</button>} />
     <div className="metrics">{cards.map(({ name, amount, detail, page }) => <button type="button" key={name} className="metric" onClick={() => go(page)}><div className="metric-head"><span>{name}</span><ArrowRight size={15} className="metric-arrow" /></div><strong>{amount}</strong><small>{detail}</small></button>)}</div>
     <div className="overview-grid">
-      <Section title="计算容量" description="有近期心跳的节点及其名额占用。" action={<ViewAll onClick={() => go('nodes')}>查看节点</ViewAll>}>
-        <div className="capacity-summary"><div><strong>{used} <span>/ {slots}</span></strong><span>已占用名额</span></div>
-          <progress value={used} max={Math.max(1, slots)} aria-label="在线内核名额占用" /></div>
+      <Section title="部署平台" description="实例资源由各平台调度，平台容量和配额在原管理系统中维护。" action={<ViewAll onClick={() => go('nodes')}>查看平台</ViewAll>}>
+        <div className="capacity-summary"><div><strong>{used}</strong><span>正在申请或运行的实例</span></div></div>
         {onlineNodes.length ? <div className="capacity-nodes">{onlineNodes.slice(0, 4).map(node => <div className="capacity-node" key={node.id}>
-          <span>{node.name}</span><progress value={node.in_use} max={node.slots} aria-label={`${node.name} 名额占用`} /><small>{node.in_use} / {node.slots}</small>
-        </div>)}</div> : <Empty>计算节点上线后将在这里显示容量。</Empty>}
+          <span>{node.name}</span><span>{node.platform?.scope}</span><small>{node.in_use} 个实例</small>
+        </div>)}</div> : <Empty>连接器上线后将在这里显示部署平台。</Empty>}
       </Section>
       <Section title="待审批申请" description={`${pending.length} 个工作空间待处理`} action={<ViewAll onClick={() => go('workspaces/pending')} />}>
         {pending.length ? <div className="request-list">{pending.slice(0, 4).map(item => <div className="request-row" key={item.id}>
@@ -50,32 +49,49 @@ export function Overview({ data, go, ...actions }: AdminProps) {
   </>
 }
 
-// Show the eligible placement nodes before the owner requests compute.
+// Select the data-retention and idle policy of one explicitly chosen target.
+function TargetPolicy({ node, primary = false }: { node: Manager; primary?: boolean }) {
+  const policies = node.platform!.storagePolicies
+  const [storage, setStorage] = useState(policies[0])
+  return <div className="field"><label className="checks"><input type="checkbox" name="targets" value={node.id} defaultChecked={primary} disabled={primary} />{node.name}</label>
+    {primary && <input type="hidden" name="targets" value={node.id} />}
+    <Field label="实例数据"><select name={`storage-${node.id}`} value={storage} onChange={event => setStorage(event.target.value as typeof storage)}>
+      {policies.map(policy => <option value={policy} key={policy}>{policy === 'persistent' ? '保留完整实例卷' : '停止后销毁全部实例数据'}</option>)}</select></Field>
+    <label><input type="checkbox" name={`idle-${node.id}`} key={storage} defaultChecked={storage === 'persistent'} disabled={storage === 'ephemeral'} />允许聊天空闲回收计算实例</label>
+  </div>
+}
+
+// Choose exact deployment targets from the administrator-approved pairings.
 function ApproveFields({ data }: { data: LiveData }) {
-  const nodes = data.managers
+  const nodes = data.managers.filter(node => node.platform)
   const [selected, setSelected] = useState(nodes[0]?.id ?? '')
   const partners = new Set(data.pairings.flatMap(pair => pair.left_id === selected ? [pair.right_id] : pair.right_id === selected ? [pair.left_id] : []))
-  const count = nodes.filter(node => selected === node.id || partners.has(node.id)).length
-  return <><Field label="主节点"><select name="manager" value={selected} onChange={event => setSelected(event.target.value)} required>{!nodes.length && <option value="">尚未注册节点</option>}{nodes.map(node => <option key={node.id} value={node.id}>{node.name}</option>)}</select></Field><Field label="分配节点数" help={`主节点及手动配对节点共 ${count} 台。用户启动时再占用容量。`}><input type="number" name="count" key={selected} min={1} max={count} defaultValue={1} required /></Field></>
+  const primary = nodes.find(node => node.id === selected)
+  return <><Field label="主部署目标"><select value={selected} onChange={event => setSelected(event.target.value)} required>{!nodes.length && <option value="">等待平台连接器上报</option>}{nodes.map(node => <option key={node.id} value={node.id}>{node.name}</option>)}</select></Field>
+    {primary && <TargetPolicy key={primary.id} node={primary} primary />}
+    {nodes.filter(node => partners.has(node.id)).map(node => <TargetPolicy key={`${selected}-${node.id}`} node={node} />)}
+    <p>每个所选目标提供一个独立的 Operit 节点。集群内部的物理机器由平台分配。聊天空闲回收适用于可随时停止并保留卷的工作负载，后台常驻任务应关闭此项。</p>
+    <label><input type="checkbox" name="acceptEphemeralLoss" />确认临时实例停止、故障重建时，其聊天、文件和节点身份会全部丢弃，后续启动需要重新配对。</label></>
 }
 
 // Approve an application with a primary node and an explicit allocation count.
 function approve(data: LiveData, item: Workspace, { modal, post, notify }: Actions) {
   modal({ title: '审批工作空间', description: `${item.owner} 申请的「${item.title}」`, submit: '批准工作空间', fields: <ApproveFields data={data} />,
-    action: async fields => { await post('/workspace/approve', { id: item.id, manager: fields.get('manager'), count: Number(fields.get('count')) }); notify('已批准工作空间，用户可按需启动') } })
+    action: async fields => { await post('/workspace/approve', { id: item.id,
+      targets: fields.getAll('targets').map(manager => ({ manager, storage: fields.get(`storage-${manager}`), idleReclaim: fields.has(`idle-${manager}`) })),
+      acceptEphemeralLoss: fields.has('acceptEphemeralLoss') }); notify('已批准工作空间，用户可按需启动') } })
 }
 
 // Create a node enrollment and reveal its credential once after the request completes.
 function enroll({ modal, post }: Actions) {
-  modal({ title: '注册计算节点', description: '注册后，将签发凭证用于连接该节点上的 Operit 管理器。', submit: '注册并生成凭证',
-    fields: <><Field label="节点名称" help="3–48 个英文字母、数字、点、下划线或连字符。"><input name="name" placeholder="compute-01" required pattern="[a-zA-Z0-9][a-zA-Z0-9_.\-]{2,47}" /></Field><Field label="内核容量"><input name="slots" type="number" min={1} max={32} defaultValue={4} required /></Field></>,
+  modal({ title: '注册部署目标', description: '一个目标对应企业现有集群、虚拟化平台，或受管理的专用设备。', submit: '注册并生成凭证',
+    fields: <Field label="目标名称" help="3–48 个英文字母、数字、点、下划线或连字符。"><input name="name" placeholder="cluster-01" required pattern="[a-zA-Z0-9][a-zA-Z0-9_.\-]{2,47}" /></Field>,
     action: async fields => {
-      const { enrollment } = await post<{ enrollment: string }>('/managers/enroll', { name: fields.get('name'), slots: Number(fields.get('slots')) })
-      modal({ title: '节点注册成功', description: '在 Linux 节点安装管理器，配置面板地址、中继地址和节点凭证，再启动服务。凭证只显示一次。', secrets: [
-        { label: 'Linux 安装命令', value: 'bash install-agent.sh operit-manager-VERSION.tar.gz SHA256' },
-        { label: '配置文件', value: '~/.config/operit-manager/manager.env' },
+      const { enrollment } = await post<{ enrollment: string }>('/managers/enroll', { name: fields.get('name') })
+      modal({ title: '部署目标已注册', description: '给此目标部署一个连接器，配置现有平台的访问方式。连接器可在支持 Node.js 24 的 Windows、Linux 或 macOS 上原生运行。凭证只显示一次。', secrets: [
+        { label: '配置示例', value: 'deploy/manager.env.example 和 deploy/platform.example.json' },
         { label: '节点凭证（OPERIT_MANAGER_CREDENTIAL）', value: enrollment },
-        { label: '启动命令', value: 'systemctl --user enable --now operit-manager' },
+        { label: '启动命令', value: 'node --env-file=manager.env src/platform/main.ts' },
       ] })
       return false
     } })
@@ -85,9 +101,16 @@ function enroll({ modal, post }: Actions) {
 function mounts(data: LiveData, workspace: Workspace, node: Allocation, { modal, post, notify }: Actions) {
   const available = data.exports.filter(entry => entry.manager === node.manager)
   const selected = data.enabled_exports.filter(entry => entry.workspace === workspace.id && entry.manager === node.manager).map(entry => entry.name)
-  modal({ title: '管理宿主挂载', description: `${workspace.title} · ${node.name}。目录快照以只读方式挂载。保存后会重建该节点的内核。`, submit: '保存并重建',
+  modal({ title: '管理授权挂载', description: `${workspace.title} · ${node.name}。平台发布的数据卷以只读方式挂载。保存后会重建实例。${node.storage === 'ephemeral' ? '该临时实例的全部本地数据和节点身份会丢弃。' : ''}`, submit: '保存并重建', danger: node.storage === 'ephemeral',
     fields: available.length ? <fieldset className="checks"><legend>已发布目录</legend>{available.map(entry => <label key={entry.name}><input name="exports" type="checkbox" value={entry.name} defaultChecked={selected.includes(entry.name)} /><span><strong>{entry.name}</strong><small>/mnt/operit-host/{entry.name}</small></span></label>)}</fieldset> : <Empty>该节点尚未发布可挂载的目录。</Empty>,
     action: available.length || selected.length ? async fields => { await post('/workspace/exports', { id: workspace.id, manager: node.manager, exports: fields.getAll('exports') }); notify('挂载配置已保存') } : undefined })
+}
+
+// Adjust the idle policy without replacing the logical instance or changing its storage semantics.
+function policy(node: Allocation, { modal, post, notify }: Actions) {
+  modal({ title: '实例回收策略', description: '聊天空闲回收适用于可停止并保留卷的实例。常驻进程、独立同步和持续设备操作应关闭此项。', submit: '保存策略',
+    fields: <label><input type="checkbox" name="idleReclaim" defaultChecked={node.idleReclaim} disabled={node.storage === 'ephemeral'} />允许聊天空闲回收计算实例</label>,
+    action: async fields => { await post('/workspace/policy', { id: node.workspace, manager: node.manager, idleReclaim: fields.has('idleReclaim') }); notify('已更新回收策略') } })
 }
 
 // Confirm an operation that interrupts an existing workspace or account.
@@ -108,10 +131,22 @@ export function WorkspaceAdmin({ data, ...actions }: AdminProps) {
       <div className="toolbar"><label className="search"><Search size={16} /><input placeholder="搜索空间或申请人" aria-label="搜索空间或申请人" value={query} onChange={event => setQuery(event.target.value)} /></label><select aria-label="按状态筛选" value={filter} onChange={event => setFilter(event.target.value)}><option value="all">所有状态</option>{Object.entries(workspaceStatus).map(([state, [, label]]) => <option key={state} value={state}>{label}</option>)}</select></div>
       <Table key={`${filter}:${query}`} headers={['名称', '所属用户', '审批状态', '运行状态', '操作']} empty="没有符合条件的工作空间。">{visible.map(item => <tr key={item.id} className={selected === item.id ? 'selected' : undefined}><td><strong>{item.title}</strong></td><td>{item.owner}</td><td><Status tone={workspaceStatus[item.state][0]}>{workspaceStatus[item.state][1]}</Status></td><td>{item.state === 'active' && <RuntimeStatus workspace={item} />}</td><td>{item.state === 'pending' ? <button className="button secondary small" onClick={() => approve(data, item, actions)}>审批</button> : item.state === 'active' ? <button className="button secondary small" aria-expanded={selected === item.id} onClick={() => setSelected(selected === item.id ? undefined : item.id)}>{selected === item.id ? '收起详情' : '管理空间'}</button> : '—'}</td></tr>)}</Table>
     </Section>
-    {active && <Section title={active.title} description="分配与宿主挂载" action={<div className="row-actions">{(active.execution === 'queued' || active.execution === 'running') && <button className="button secondary" onClick={() => confirm(actions, '释放运行容量', '将取消排队或停止该工作空间的容器，数据卷会保留。', '/user/runtime/stop', { id: active.id }, true, '释放容量')}>释放容量</button>}<button className="button secondary red-text" onClick={() => confirm(actions, '撤销工作空间', '将停止所有内核并注销发现组访问。用户数据卷将保留。', '/workspace/revoke', { id: active.id }, true, '撤销访问')}>撤销访问</button></div>}>
-      <Table headers={['节点', '内核状态', '挂载目录', '操作']} empty="该空间还没有计算节点。">{allocations.map(node => {
-        const [tone, label] = node.seen < data.expired ? ['gray', '节点离线'] : active.execution === 'running' ? kernelStatus[node.status] : ['gray', '未运行']
-        return <tr key={node.manager}><td className="strong">{node.name}</td><td><Status tone={tone}>{label}</Status></td><td>{data.enabled_exports.filter(entry => entry.workspace === active.id && entry.manager === node.manager).length} 个</td><td><div className="row-actions"><button className="button secondary small" onClick={() => mounts(data, active, node, actions)}><HardDrive size={14} />管理挂载</button><button className="button secondary small" onClick={() => confirm(actions, '重建内核', `将停止 ${node.name} 上的内核，再使用原数据卷启动。正在执行的任务会中断。`, '/workspace/rebuild', { id: active.id, manager: node.manager }, false, '重建内核')}>重建</button></div></td></tr>
+    {active && <Section title={active.title} description="部署目标与授权挂载" action={<div className="row-actions">{(active.execution === 'starting' || active.execution === 'running') && <button className="button secondary" onClick={() => confirm(actions, '停止工作空间', '停止各平台上的实例。持久卷保留，临时实例的全部数据会销毁。', '/user/runtime/stop', { id: active.id }, true, '停止实例')}>停止实例</button>}<button className="button secondary red-text" onClick={() => confirm(actions, '撤销工作空间', '停止实例并撤销发现组访问。持久卷保留，临时实例的全部数据会销毁。', '/workspace/revoke', { id: active.id }, true, '撤销访问')}>撤销访问</button></div>}>
+      <Table headers={['部署目标', '内核状态', '数据策略', '挂载目录', '操作']} empty="该空间还没有部署目标。">{allocations.map(node => {
+        const executing = active.execution === 'starting' || active.execution === 'running'
+        const [tone, label] = node.seen < data.expired ? ['gray', '连接器离线'] : !executing ? ['gray', '未运行']
+          : node.status === 'ready' && node.observed < data.expired ? ['amber', '观测过期'] : kernelStatus[node.status]
+        return <tr key={node.manager}>
+          <td className="strong">{node.name}</td>
+          <td><Status tone={tone}>{label}</Status>{node.message && <small className="ops-sub">{node.message}</small>}</td>
+          <td>{node.storage === 'persistent' ? '保留完整实例卷' : '停止后销毁'}<small className="ops-sub">{node.idleReclaim ? '允许聊天空闲回收' : '手动停止'}</small></td>
+          <td>{data.enabled_exports.filter(entry => entry.workspace === active.id && entry.manager === node.manager).length} 个</td>
+          <td><div className="row-actions">
+            <button className="button secondary small" onClick={() => policy(node, actions)}>回收策略</button>
+            <button className="button secondary small" onClick={() => mounts(data, active, node, actions)}><HardDrive size={14} />管理挂载</button>
+            <button className="button secondary small" onClick={() => confirm(actions, '重建内核', `${node.name} 上的任务会中断。${node.storage === 'persistent' ? '重新挂载原实例卷。' : '全部实例数据和节点身份会丢弃，需要重新配对。'}`, '/workspace/rebuild', { id: active.id, manager: node.manager }, node.storage === 'ephemeral', '重建内核')}>重建</button>
+          </div></td>
+        </tr>
       })}</Table>
     </Section>}
   </>
@@ -132,18 +167,15 @@ export function Nodes({ data, nodeId, ...actions }: AdminProps & { nodeId?: stri
   if (selected) return <HostDetails node={selected} data={data} {...actions} />
   if (nodeId) return <><PageTitle title="节点不可用" description="请从节点清单选择已注册的服务器。" /><a className="text-button" href="#nodes">返回计算节点</a></>
   const search = query.trim().toLowerCase()
-  const visible = data.managers.filter(node => `${node.name} ${node.host?.hostname ?? ''}`.toLowerCase().includes(search))
-  return <><PageTitle title="计算节点" description="集中查看各台服务器的在线状态、资源占用和容器容量。" action={<button className="button primary" onClick={() => enroll(actions)}><Plus size={16} />注册节点</button>} />
-    <Section title="节点清单" description={`${data.managers.filter(online).length} / ${data.managers.length} 台管理器在线 · ${data.managers.filter(node => node.host && node.host.observed >= data.expired).length} 台宿主机有最新指标`}>
+  const visible = data.managers.filter(node => `${node.name} ${node.platform?.scope ?? ''}`.toLowerCase().includes(search))
+  return <><PageTitle title="部署目标" description="接入企业现有的集群、虚拟化平台和专用设备管理系统。" action={<button className="button primary" onClick={() => enroll(actions)}><Plus size={16} />注册目标</button>} />
+    <Section title="部署目标清单" description={`${data.managers.filter(online).length} / ${data.managers.length} 个连接器在线`}>
       <div className="toolbar"><label className="search"><Search size={16} /><input aria-label="搜索节点" placeholder="搜索节点或主机名" value={query} onChange={event => setQuery(event.target.value)} /></label></div>
-      <Table key={search} headers={['节点', '管理器', 'CPU', '内存', 'Podman 存储', '内核名额', '资源上报']} empty="没有符合条件的节点。">{visible.map(node => {
-        const metrics = node.host && node.host.observed >= data.expired ? hostUsage(node.host) : null
+      <Table key={search} headers={['部署目标', '连接器', '平台', '申请的实例', '最后心跳']} empty="没有符合条件的部署目标。">{visible.map(node => {
         return <tr key={node.id}>
-          <td><a className="host-link" href={`#nodes/${node.id}`}>{node.name}</a>{node.host && node.host.hostname !== node.name && <small className="ops-sub">{node.host.hostname}</small>}</td>
+          <td><a className="host-link" href={`#nodes/${node.id}`}>{node.name}</a><small className="ops-sub">{node.platform?.scope}</small></td>
           <td><Status tone={online(node) ? 'green' : 'gray'}>{online(node) ? '在线' : '离线'}</Status>{node.versions && <small className="ops-sub">v{node.versions.agent}</small>}</td>
-          {['CPU', '内存', '存储'].map((label, index) => <td key={label}>{metrics ? <Usage label={`${node.name} ${label}使用率`} value={metrics[index]} /> : <span className="muted">—</span>}</td>)}
-          <td><span className="capacity">{node.in_use} / {node.slots}</span></td>
-          <td><HostReportStatus node={node} expired={data.expired} />{node.host && <small className="ops-sub">{reportedAt(node.host.observed)}</small>}</td>
+          <td>{node.platform?.kind ?? '等待上报'}</td><td>{node.in_use}</td><td>{reportedAt(node.seen)}</td>
         </tr>
       })}</Table>
     </Section>

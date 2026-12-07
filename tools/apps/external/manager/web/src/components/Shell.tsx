@@ -5,7 +5,7 @@ import { Brand } from './ui'
 
 export const adminNav = [
   { id: 'overview', label: '总览' }, { id: 'workspaces', label: '工作空间' },
-  { id: 'nodes', label: '计算节点' }, { id: 'operations', label: '容器运维' },
+  { id: 'nodes', label: '部署目标' }, { id: 'operations', label: '实例运维' },
   { id: 'accounts', label: '用户管理' },
 ]
 export const userNav = [{ id: 'workspaces', label: '我的工作空间' }]

@@ -5,7 +5,7 @@ Wants=network-online.target
 
 [Service]
 Type=simple
-WorkingDirectory=%h/.local/share/operit-manager
+WorkingDirectory=%h/.local/share/operit-manager/current
 EnvironmentFile=%h/.config/operit-manager/panel.env
 ExecStart=/usr/bin/node src/control/main.ts
 UMask=0077
