@@ -2,14 +2,15 @@ import type { ComposeDslContext, ComposeNode } from "../../../../../../types/v20
 import {
   MODEL_SITES_ENV_KEY,
   MODEL_SITES_LIST_ROUTE,
-  getModelSiteById,
+  getLocalizedSiteById,
 } from "../../shared/site_catalog.js";
+import { format, text } from "../../lang.js";
 
 export default function Screen(ctx: ComposeDslContext): ComposeNode {
   const { UI } = ctx;
   const colors = ctx.MaterialTheme.colorScheme;
   const selectedSiteId = String(ctx.getEnv(MODEL_SITES_ENV_KEY) || "").trim();
-  const selectedSite = getModelSiteById(selectedSiteId);
+  const selectedSite = getLocalizedSiteById(selectedSiteId);
   console.log(
     `[sidebar_model_sites] viewer render: selectedSiteId=${selectedSiteId || "<empty>"}, found=${selectedSite ? "yes" : "no"}`
   );
@@ -19,7 +20,7 @@ export default function Screen(ctx: ComposeDslContext): ComposeNode {
   const [errorText, setErrorText] = ctx.useState("errorText", "");
   const [statusDetail, setStatusDetail] = ctx.useState(
     "statusDetail",
-    "正在准备打开站点"
+    text("preparingSite")
   );
   const [reloadToken, setReloadToken] = ctx.useState("reloadToken", "0");
 
@@ -44,12 +45,12 @@ export default function Screen(ctx: ComposeDslContext): ComposeNode {
         },
         [
           UI.Text({
-            text: "还没有选中要打开的网站",
+            text: text("noSiteSelected"),
             style: "titleMedium",
             color: colors.onSurface,
           }),
           UI.Text({
-            text: "请先回到“网站聚合”列表页，再点一个站点进入这里。",
+            text: text("noSiteSelectedHint"),
             style: "bodyMedium",
             color: colors.onSurfaceVariant,
             maxLines: 3,
@@ -62,7 +63,7 @@ export default function Screen(ctx: ComposeDslContext): ComposeNode {
               },
             },
             UI.Text({
-              text: "返回列表",
+              text: text("backToList"),
             })
           ),
         ]
@@ -150,7 +151,7 @@ export default function Screen(ctx: ComposeDslContext): ComposeNode {
         setPageLoading(true);
         setPageProgress(4);
         setErrorText("");
-        setStatusDetail(`正在打开 ${selectedSite.name}`);
+        setStatusDetail(format("openingSite", selectedSite.name));
       },
     },
     [
@@ -171,7 +172,7 @@ export default function Screen(ctx: ComposeDslContext): ComposeNode {
           );
           setPageLoading(true);
           setPageProgress(12);
-          setStatusDetail(`正在连接 ${selectedSite.name}`);
+          setStatusDetail(format("connectingSite", selectedSite.name));
         },
         onProgressChanged: (event) => {
           const nextProgress = clampProgress(Number(event?.progress ?? 0));
@@ -181,8 +182,8 @@ export default function Screen(ctx: ComposeDslContext): ComposeNode {
           setPageProgress(nextProgress > 0 ? nextProgress : 18);
           setStatusDetail(
             nextProgress > 0
-              ? `${selectedSite.name} 页面加载中`
-              : `正在建立 ${selectedSite.name} 页面连接`
+              ? format("sitePageLoading", selectedSite.name)
+              : format("establishingSite", selectedSite.name)
           );
         },
         onPageFinished: () => {
@@ -190,7 +191,7 @@ export default function Screen(ctx: ComposeDslContext): ComposeNode {
             `[sidebar_model_sites] webview onPageFinished: site=${selectedSite.name}`
           );
           setPageProgress(100);
-          setStatusDetail(`${selectedSite.name} 已打开`);
+          setStatusDetail(format("siteOpened", selectedSite.name));
           setPageLoading(false);
         },
         onReceivedError: (event) => {

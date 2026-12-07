@@ -124,7 +124,7 @@ function host(seed) {
   }
   return { get api() { return api; }, boot, enable, submit, idle, chats, messages, calls, registrations, extensions,
     menu: (action, chatId = 'chat-1', toggleId = 'ai_chat_presentation.enabled') => api.inputMenu({ eventPayload: { action, chatId, toggleId } }),
-    waifu: value => { waifu = value; }, language: value => { language = value; },
+    waifu: value => { waifu = value; }, language: value => { language = value; }, currentLanguage: () => language,
     state: () => clone(saved), generate: callback => { generate = callback; }, lost: () => { lostDelivery = true; },
     storageFail: value => { failStorage = value; }, caller: value => { callerChatId = value; } };
 }
@@ -370,7 +370,9 @@ async function screenDriver(h) {
   bridge(main.context);
   const service = main.load(path.join(root, 'src/service.ts'));
   main.context.RuntimeContext.register({ snapshot: service.snapshot, saveRule: service.saveRule, removeRule: service.removeRule, openOriginal: service.openOriginal, cancelChat: service.cancelChat, reconnectChat: service.reconnectChat });
-  const context = vm.createContext({ console, Date: main.context.Date, ToolPkg: {}, module: { exports: {} } });
+  // getLang is injected by the host prelude in production; the fixture provides it for lang.ts.
+  const context = vm.createContext({ console, Date: main.context.Date, ToolPkg: {}, module: { exports: {} },
+    getLang: () => h.currentLanguage() });
   bridge(context); vm.runInContext(composeContextScript() + wrapComposeScript(), context);
   context.module.exports = sourceLoader(context)(path.join(root, 'src/settings.ui.ts'));
   composeStreamFixture(context).adapt();

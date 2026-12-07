@@ -10,6 +10,7 @@ import {
   type ReplyRole,
   type Status,
 } from "../model.js";
+import { format, text } from "../lang.js";
 
 /** Renders native QR onboarding, role selection, lifecycle controls and delivery diagnostics. */
 export default function settings(ctx: ComposeDslContext): ComposeNode {
@@ -112,9 +113,9 @@ export default function settings(ctx: ComposeDslContext): ComposeNode {
       Number(deadline) < 1 ||
       Number(deadline) > 600
     ) {
-      throw new Error("回复等待时间请填写 1～600 秒。");
+      throw new Error(text("enterReplyWaitTimeBetween1600Seconds"));
     }
-    if (profile.trim() === "") throw new Error("请填写 Waifu 配置名称。");
+    if (profile.trim() === "") throw new Error(text("enterWaifuProfileName"));
     return {
       enabled,
       character_selection: selection,
@@ -224,20 +225,20 @@ export default function settings(ctx: ComposeDslContext): ComposeNode {
   );
 
   const labels = {
-    stopped: "机器人已停止",
-    connecting: "正在连接微信…",
-    ready: "微信已连接",
-    error: "微信连接失败",
+    stopped: text("botStopped"),
+    connecting: text("connectingWechat"),
+    ready: text("wechatConnected"),
+    error: text("wechatConnectionFailed"),
   };
   const state =
-    status === null ? "正在读取配置…" : labels[status.service.state];
+    status === null ? text("readingConfiguration") : labels[status.service.state];
   const choices = [
-    { selection: "", name: "跟随当前角色" },
-    { selection: "model:chat", name: "模型对话" },
+    { selection: "", name: text("followCurrentCharacter") },
+    { selection: "model:chat", name: text("modelChat") },
     ...roles,
   ];
   if (!choices.some((role) => role.selection === selection))
-    choices.push({ selection, name: "已保存的角色" });
+    choices.push({ selection, name: text("savedCharacter") });
   const qrSvg = ctx.useMemo(
     "qr",
     () => {
@@ -253,16 +254,16 @@ export default function settings(ctx: ComposeDslContext): ComposeNode {
   const connection: ComposeNode[] = [
     description(
       status?.account
-        ? `已登录 Bot：${status.account.botId}`
-        : "点击获取二维码，用微信扫码并确认。",
+        ? format("signedAsBot0", status.account.botId)
+        : text("getQrCodeThenScanConfirmWechat"),
     ),
     button(
       "login",
-      status?.account ? "重新扫码登录" : "获取登录二维码",
+      status?.account ? text("scanQrAgainSign") : text("getLoginQrCode"),
       () =>
-        operate("正在获取二维码…", async () => {
+        operate(text("gettingQrCode"), async () => {
           await call({ action: "login_start" });
-          return "请用微信扫描二维码并确认。";
+          return text("scanQrCodeWechatConfirm");
         }),
       true,
     ),
@@ -272,60 +273,60 @@ export default function settings(ctx: ComposeDslContext): ComposeNode {
       ctx.UI.Svg({ key: "qrCode", source: qrSvg, width: 260, height: 260 }),
       description(
         status?.login.state === "scaned"
-          ? "已扫码，请在微信中确认。"
-          : "等待扫码；二维码有效期约五分钟。",
+          ? text("scannedConfirmWechat")
+          : text("waitingScanQrCodeValidAboutFiveMinutes"),
       ),
       field(
         "qrLink",
-        "登录二维码内容（可复制到另一台设备）",
+        text("loginQrPayloadCanBeCopiedAnotherDevice"),
         status!.login.qrContent,
         () => {},
       ),
-      button("cancelLogin", "取消本次登录", () =>
-        operate("正在取消登录…", async () => {
+      button("cancelLogin", text("cancelSign"), () =>
+        operate(text("cancellingSign"), async () => {
           await call({ action: "login_cancel" });
-          return "已取消扫码登录。";
+          return text("qrSignCancelled");
         }),
       ),
     );
   if (status?.login.state === "need_verifycode")
     connection.push(
-      field("verifyCode", "微信显示的验证码", verifyCode, setVerifyCode),
+      field("verifyCode", text("verificationCodeShownWechat"), verifyCode, setVerifyCode),
       button(
         "verify",
-        "提交验证码",
+        text("submitCode"),
         () =>
-          operate("正在验证…", async () => {
+          operate(text("verifying"), async () => {
             await call({ action: "login_verify", code: verifyCode });
             setVerifyCode("");
-            return "验证码已提交。";
+            return text("verificationCodeSubmitted");
           }),
         true,
       ),
     );
   if (status?.login.error) connection.push(description(status.login.error));
   if (status?.account)
-    connection.push(button("logout", "退出登录", () => setConfirmLogout(true)));
+    connection.push(button("logout", text("signOut"), () => setConfirmLogout(true)));
   if (confirmLogout)
     connection.push(
       description(
-        "退出后会删除本设备登录凭据和待处理消息，已有原生聊天记录保留。",
+        text("signingOutDeletesDeviceSCredentialsPendingMessagesExistingNativeChatsKept"),
       ),
-      button("confirmLogout", "确认退出登录", () =>
-        operate("正在退出登录…", async () => {
+      button("confirmLogout", text("confirmSignOut"), () =>
+        operate(text("signingOut"), async () => {
           await call({ action: "logout" });
           setConfirmLogout(false);
-          return "已退出微信登录。";
+          return text("signedOutWechat");
         }),
       ),
-      button("keepAccount", "取消", () => setConfirmLogout(false)),
+      button("keepAccount", text("cancel"), () => setConfirmLogout(false)),
     );
 
   const reply: ComposeNode[] = [
     ctx.UI.DropdownMenu(
       {
         key: "role",
-        label: "回复角色",
+        label: text("replyCharacter"),
         text: choices.find((role) => role.selection === selection)!.name,
         enabled: busy === "",
         fillMaxWidth: true,
@@ -336,12 +337,12 @@ export default function settings(ctx: ComposeDslContext): ComposeNode {
       ),
     ),
     description(
-      "每位微信用户都有独立的原生聊天。角色变更用于新会话，旧会话保留原角色和历史。",
+      text("eachWechatUserHasTheirOwnNativeChatCharacterChangeAppliesNewConversationsExistingOnesKeepOriginalCharacterHistory"),
     ),
     ctx.UI.Row(
       { fillMaxWidth: true, verticalAlignment: "center", spacing: 12 },
       [
-        ctx.UI.Text({ text: "AI 自动回复", weight: 1 }),
+        ctx.UI.Text({ text: text("aiAutoReply"), weight: 1 }),
         ctx.UI.Switch({
           key: "autoReply",
           checked: enabled,
@@ -352,27 +353,27 @@ export default function settings(ctx: ComposeDslContext): ComposeNode {
     ),
     ...(roleError
       ? [
-          description(`角色列表读取失败：${roleError}`),
-          button("reloadRoles", "重新读取角色", loadRoles),
+          description(format("failedLoadCharacters0", roleError)),
+          button("reloadRoles", text("reloadCharacters"), loadRoles),
         ]
       : []),
-    button("advanced", advanced ? "收起高级设置" : "高级设置", () =>
+    button("advanced", advanced ? text("hideAdvancedSettings") : text("advancedSettings"), () =>
       setAdvanced(!advanced),
     ),
   ];
   if (advanced)
     reply.push(
-      field("deadline", "回复等待时间（秒）", deadline, setDeadline),
-      field("instruction", "回复要求", instruction, setInstruction, true),
-      field("chatGroup", "聊天记录分组", group, setGroup),
-      field("waifuProfile", "Waifu 配置名称", profile, setProfile),
-      description("分句、打字节奏、情绪表情和自拍效果在 Waifu 插件中配置。"),
+      field("deadline", text("replyWaitTimeSeconds"), deadline, setDeadline),
+      field("instruction", text("replyInstructions"), instruction, setInstruction, true),
+      field("chatGroup", text("chatHistoryGroup"), group, setGroup),
+      field("waifuProfile", text("waifuProfileName"), profile, setProfile),
+      description(text("sentenceSplittingTypingRhythmEmotionStickersSelfiesConfiguredWaifuPlugin")),
     );
   reply.push(
-    button("saveReplies", "保存回复设置", () =>
-      operate("正在保存设置…", async () => {
+    button("saveReplies", text("saveReplySettings"), () =>
+      operate(text("savingSettings"), async () => {
         await call({ action: "auto_configure", params: replies() });
-        return "回复设置已保存。";
+        return text("replySettingsSaved");
       }),
     ),
   );
@@ -380,11 +381,11 @@ export default function settings(ctx: ComposeDslContext): ComposeNode {
     reply.push(
       button(
         "stop",
-        "停止机器人",
+        text("stopBot"),
         () =>
-          operate("正在停止机器人…", async () => {
+          operate(text("stoppingBot"), async () => {
             await call({ action: "stop" });
-            return "机器人已停止，下次启动应用也会保持停止。";
+            return text("theBotStoppedWillStayStoppedNextTimeAppOpens");
           }),
         true,
       ),
@@ -393,23 +394,23 @@ export default function settings(ctx: ComposeDslContext): ComposeNode {
     reply.push(
       button(
         "start",
-        "保存并启动机器人",
+        text("saveStartBot"),
         () =>
-          operate("正在启动机器人…", async () => {
+          operate(text("startingBot"), async () => {
             await call({ action: "auto_configure", params: replies() });
             await call({ action: "start" });
-            return "机器人已启动，可以在微信中发消息。";
+            return text("theBotRunningTryMessagingWechat");
           }),
         true,
       ),
     );
 
   const children: ComposeNode[] = [
-    ctx.UI.Text({ text: "微信机器人", style: "headlineMedium" }),
-    description("扫码连接，选择角色，在微信中与你的 Operit 对话。"),
+    ctx.UI.Text({ text: text("wechatBot"), style: "headlineMedium" }),
+    description(text("scanConnectChooseCharacterChatOperitWechat")),
     card("statusCard", state, [
       description(
-        `待处理 ${status?.queue.size ?? 0} 条 · 已回复 ${status?.autoReply.repliedCount ?? 0} 条`,
+        format("pending0Replied1", status?.queue.size ?? 0, status?.autoReply.repliedCount ?? 0),
       ),
       ...(busy ? [description(busy)] : []),
       ...(status?.service.error
@@ -419,59 +420,59 @@ export default function settings(ctx: ComposeDslContext): ComposeNode {
       ...(message ? [description(message)] : []),
       ctx.UI.TextButton({
         key: "refresh",
-        text: "刷新状态",
+        text: text("refreshStatus"),
         enabled: busy === "",
         onClick: async () => {
           if (!initialized.current) await load();
           else
-            await operate("正在刷新…", async () => {
+            await operate(text("refreshing"), async () => {
               await refresh();
               return "";
             });
         },
       }),
     ]),
-    card("connectionCard", "接入微信", connection),
-    card("replyCard", "回复设置", reply),
+    card("connectionCard", text("connectWechat"), connection),
+    card("replyCard", text("replySettings"), reply),
   ];
   const deliveries = status?.autoReply.deliveries ?? (status?.autoReply.delivery ? [status.autoReply.delivery] : []);
   for (const [index, delivery] of deliveries.entries()) {
     children.push(
-      card(`deliveryCard${index}`, "回复状态", [
-        description(`用户 ${delivery.userId} · 消息 ${delivery.messageId} · 已发送 ${delivery.delivered} 段`),
-        ctx.UI.Text({ text: delivery.error || "正在回复…", color: colors.error }),
+      card(`deliveryCard${index}`, text("replyStatus"), [
+        description(format("user0Message12SegmentSSent", delivery.userId, delivery.messageId, delivery.delivered)),
+        ctx.UI.Text({ text: delivery.error || text("replying"), color: colors.error }),
         ...(delivery.state === "failed" ? [
-          description("该用户的后续自动回复已暂停，其他用户仍可处理。重试整个请求可能重复已发送的内容，请先在微信中核对。"),
-          button(`retryDelivery${index}`, "重试整个请求", () =>
-            operate("正在安排重试…", async () => {
+          description(text("furtherAutoRepliesUserPausedOtherUsersStillHandledRetryingWholeRequestMayResendContentWasAlreadySentSoCheckWechatFirst")),
+          button(`retryDelivery${index}`, text("retryWholeRequest"), () =>
+            operate(text("schedulingRetry"), async () => {
               await call({ action: "delivery_resolve", resolution: "retry", message_id: delivery.messageId, user_id: delivery.userId });
-              return "已安排重试。";
+              return text("retryScheduled");
             })),
-          button(`discardDelivery${index}`, "跳过这条回复", () =>
-            operate("正在跳过…", async () => {
+          button(`discardDelivery${index}`, text("skipReply"), () =>
+            operate(text("skipping"), async () => {
               await call({ action: "delivery_resolve", resolution: "discard", message_id: delivery.messageId, user_id: delivery.userId });
-              return "已跳过失败回复。";
+              return text("failedReplySkipped");
             })),
         ] : []),
       ]),
     );
   }
   children.push(
-    button("diagnostics", diagnostics ? "收起诊断信息" : "诊断信息", () =>
+    button("diagnostics", diagnostics ? text("hideDiagnostics") : text("diagnostics"), () =>
       setDiagnostics(!diagnostics),
     ),
   );
   if (diagnostics)
     children.push(
-      card("diagnosticsCard", "诊断信息", [
+      card("diagnosticsCard", text("diagnostics"), [
         description(
-          `已接收 ${status?.service.receivedCount ?? 0} 条 · 会话绑定 ${status?.autoReply.bindingCount ?? 0} 个`,
+          format("received01ChatBindingS", status?.service.receivedCount ?? 0, status?.autoReply.bindingCount ?? 0),
         ),
         description(
-          "应用需保持运行。登录凭据只保存在本设备，不随空间同步。停止和退出会等待当前网络请求结束。",
+          text("theAppMustStayRunningCredentialsStoredOnlyDeviceNotSyncedSpaceStoppingSigningOutWaitCurrentNetworkRequestFinish"),
         ),
-        button("peekEvents", "查看待处理消息", () =>
-          operate("正在读取消息…", async () => {
+        button("peekEvents", text("viewPendingMessages"), () =>
+          operate(text("readingMessages"), async () => {
             const result = await call({
               action: "receive",
               params: { limit: 10, consume: false },
@@ -480,19 +481,19 @@ export default function settings(ctx: ComposeDslContext): ComposeNode {
               setEvents(
                 result.events
                   .map(
-                    (event) => `${event.userId}: ${event.text || "[媒体消息]"}`,
+                    (event) => `${event.userId}: ${event.text || text("mediaMessage")}`,
                   )
                   .join("\n"),
               );
             return "";
           }),
         ),
-        description(events || "暂无消息预览。"),
-        button("clearEvents", "清空待处理消息", () =>
-          operate("正在清空消息…", async () => {
+        description(events || text("noMessagePreviewYet")),
+        button("clearEvents", text("clearPendingMessages"), () =>
+          operate(text("clearingMessages"), async () => {
             await call({ action: "clear" });
             setEvents("");
-            return "待处理消息已清空。";
+            return text("pendingMessagesCleared");
           }),
         ),
       ]),

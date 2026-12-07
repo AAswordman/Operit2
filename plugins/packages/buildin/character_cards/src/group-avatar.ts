@@ -1,5 +1,6 @@
 import type { ComposeDslContext, ComposeNode } from "../../../../types/v201/compose-dsl";
 import type { Card, Group } from "./model";
+import { text } from "./lang.js";
 
 /** Carries only the ordered portrait sources needed by the plugin's group views. */
 export interface GroupPortrait {
@@ -33,7 +34,7 @@ export function groupAvatarLayout(count: number, size: number): { tile: number; 
 /** Renders live member composition at any native portrait size, including unsaved group edits. */
 export function renderGroupAvatar(ctx: ComposeDslContext, portrait: GroupPortrait, defaultAvatar: string | null, size: number, key = "group-avatar"): ComposeNode {
   const props = { key, width: size, height: size, modifier: ctx.Modifier.clip({ cornerRadius: size / 5 }) };
-  if (portrait.uri !== null) return ctx.UI.Image({ ...props, uri: portrait.uri, contentScale: "crop", contentDescription: "群组头像" });
+  if (portrait.uri !== null) return ctx.UI.Image({ ...props, uri: portrait.uri, contentScale: "crop", contentDescription: text("groupAvatar") });
   if (portrait.members.length === 0) return ctx.UI.Box({ ...props, contentAlignment: "center" }, ctx.UI.Icon({ name: "Groups", size: size * 0.65, tint: ctx.MaterialTheme.colorScheme.onSurfaceVariant }));
   const layout = groupAvatarLayout(portrait.members.length, size);
   let offset = 0;

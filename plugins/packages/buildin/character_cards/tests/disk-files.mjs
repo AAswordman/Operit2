@@ -174,6 +174,8 @@ export async function createDiskHarness(testContext, { legacyIdentity = null } =
   return {
     directory, calls, files, storage,
     globals: {
+      /** The production execution prelude injects getLang into every plugin realm. */
+      getLang: () => "zh-CN",
       Tools: tools,
       ToolPkg: {
         wasm,

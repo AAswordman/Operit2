@@ -1,5 +1,6 @@
 import screen from "./settings.ui.js";
 import { cancelChat, composePrompt, defaultRule, inputHook as routeInput, openOriginal, publish, reconnectChat, removeRule, saveRule, snapshot } from "./service";
+import { text } from "./lang.js";
 import type { Rule } from "./model";
 
 const TOGGLE_ID = "ai_chat_presentation.enabled";
@@ -54,12 +55,9 @@ export async function inputMenu(event: ToolPkg.InputMenuToggleHookEvent): Promis
   const rule = await currentRule(chatId);
   if (!rule) return;
   if (action === "create") {
-    const chinese = getLang().toLowerCase().startsWith("zh");
-    return { toggles: [{ id: TOGGLE_ID, title: chinese ? "AI 分段对话" : "AI Segmented Chat",
+    return { toggles: [{ id: TOGGLE_ID, title: text("title"),
       icon: "AutoAwesome", isChecked: rule.enabled,
-      description: chinese
-        ? "仅展示 AI 主动发布的消息，内部记录保留在子对话中。使用前请关闭本聊天的 Waifu。"
-        : "Only show messages explicitly published by AI; keep internal records in a child chat. Disable Waifu for this chat.",
+      description: text("toggleDescription"),
     }] };
   }
   await prepareRule({ ...rule, enabled: !rule.enabled });

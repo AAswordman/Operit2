@@ -6,6 +6,7 @@ import { parseChatSelection } from "./chat-bindings";
 import { getService } from "./service-runtime";
 import { traceCharacterLoad } from "./diagnostics";
 import { groupPortrait, type GroupPortrait } from "./group-avatar";
+import { text } from "./lang.js";
 
 /** Selects one plugin-owned embedded sidebar view without creating a modal presentation. */
 export interface SidebarInput { view: "characters" | "groups" }
@@ -167,7 +168,7 @@ export function characterSidebarSections(directory: Pick<SnapshotRecord, "cards"
     if (state.selection !== null) parseChatSelection(state.selection);
     selectionByChat.set(state.chatId, state);
   }
-  const unbound: CharacterSidebarSection = { id: "unbound", title: "未绑定角色", avatarUri: null, kind: "unbound", selection: null, chats: [] };
+  const unbound: CharacterSidebarSection = { id: "unbound", title: text("noCharacterBound"), avatarUri: null, kind: "unbound", selection: null, chats: [] };
   for (const chat of chats) {
     const state = selectionByChat.get(chat.id);
     if (state === undefined) throw new Error("Sidebar has no explicit namespace selection state for chat: " + chat.id);
@@ -227,7 +228,7 @@ export async function readSidebarCatalog(value: CurrentSidebar): Promise<Sidebar
       /** Ensures an explicit unbound grouping scope remains available for real empty group creation. */
       section => section.selection === null,
     )) {
-      const unbound: CharacterSidebarSection = { id: "unbound", title: "未绑定角色", avatarUri: null, kind: "unbound", selection: null, chats: [] };
+      const unbound: CharacterSidebarSection = { id: "unbound", title: text("noCharacterBound"), avatarUri: null, kind: "unbound", selection: null, chats: [] };
       sections.push(unbound);
     }
     if (current.input.view === "characters") {

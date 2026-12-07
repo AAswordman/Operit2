@@ -1,6 +1,15 @@
 import type { ComposeDslContext, ComposeNode } from "../../../../../types/v201/compose-dsl";
 import { copy, type ToolDefinition, type ToolParameterSchema, type Workflow, type WorkflowNode, type Value, type Trigger } from "../model";
 import { parseNode } from "../validation";
+import { format, text } from "../lang.js";
+
+/**
+ * Picks the text for the host language.
+ *
+ * These forms are plain functions rather than components, so they cannot read
+ * a Compose state cell; the shared `lang.ts` dictionary resolves text through
+ * the same `getLang` source `main.ts` uses for its manifest strings.
+ */
 
 /** Creates a keyed, controlled text field. */
 export function field(ctx: ComposeDslContext, key: string, label: string, value: string, change: (value: string) => void, multiline = false): ComposeNode {
@@ -22,16 +31,16 @@ export function options(values: string[]): { value: string; label: string }[] { 
 function parameterField(ctx: ComposeDslContext, key: string, label: string, value: Value, workflow: Workflow, self: string, change: (value: Value) => void): ComposeNode {
   const referenced = "nodeId" in value;
   return ctx.UI.Column({ fillMaxWidth: true, spacing: 6 }, [
-    ctx.UI.Row({ verticalAlignment: "center", spacing: 8 }, [ctx.UI.Text({ text: label, weight: 1 }), ctx.UI.Text({ text: "引用节点", style: "labelSmall" }),
+    ctx.UI.Row({ verticalAlignment: "center", spacing: 8 }, [ctx.UI.Text({ text: label, weight: 1 }), ctx.UI.Text({ text: text("nodeReference"), style: "labelSmall" }),
       ctx.UI.Switch({ checked: referenced, onCheckedChange: checked => {
         if (checked) {
           const source = workflow.nodes.find(node => node.id !== self);
-          if (source === undefined) { void ctx.showToast("请先创建上游节点"); return; }
+          if (source === undefined) { void ctx.showToast(text("createUpstreamNodeFirst")); return; }
           change({ nodeId: source.id });
         } else change({ value: "" });
       } })]),
-    referenced ? choose(ctx, key, "来源", value.nodeId, workflow.nodes.filter(node => node.id !== self).map(node => ({ value: node.id, label: `${node.name} · ${node.id.slice(-6)}` })), nodeId => change({ nodeId }))
-      : field(ctx, key, "静态值", value.value, text => change({ value: text }), true),
+    referenced ? choose(ctx, key, text("source"), value.nodeId, workflow.nodes.filter(node => node.id !== self).map(node => ({ value: node.id, label: `${node.name} · ${node.id.slice(-6)}` })), nodeId => change({ nodeId }))
+      : field(ctx, key, text("staticValue"), value.value, value => change({ value }), true),
   ]);
 }
 
@@ -40,24 +49,24 @@ function toolParameterField(ctx: ComposeDslContext, key: string, schema: ToolPar
   const type = schema.type.trim().toLowerCase();
   const referenced = "nodeId" in value;
   const referenceToggle = ctx.UI.Row({ verticalAlignment: "center", spacing: 8 }, [
-    ctx.UI.Text({ text: schema.name + (schema.required ? " · 必填" : " · 可选"), weight: 1 }),
+    ctx.UI.Text({ text: schema.name + (schema.required ? text("required") : text("optional")), weight: 1 }),
     ctx.UI.Switch({ checked: referenced, onCheckedChange: checked => {
       if (checked) {
         const source = workflow.nodes.find(node => node.id !== self);
-        if (source === undefined) { void ctx.showToast("请先创建上游节点"); return; }
+        if (source === undefined) { void ctx.showToast(text("createUpstreamNodeFirst")); return; }
         change({ nodeId: source.id });
       } else change({ value: schema.default ?? "" });
     } }),
-    ctx.UI.Text({ text: referenced ? "引用节点" : "固定值", style: "labelSmall" }),
+    ctx.UI.Text({ text: referenced ? text("nodeReference") : text("fixedValue"), style: "labelSmall" }),
   ]);
   const input = referenced
-    ? choose(ctx, key + ":source", "来源", value.nodeId, workflow.nodes.filter(node => node.id !== self).map(node => ({ value: node.id, label: `${node.name} · ${node.id.slice(-6)}` })), nodeId => change({ nodeId }))
+    ? choose(ctx, key + ":source", text("source"), value.nodeId, workflow.nodes.filter(node => node.id !== self).map(node => ({ value: node.id, label: `${node.name} · ${node.id.slice(-6)}` })), nodeId => change({ nodeId }))
     : ["bool", "boolean"].includes(type)
       ? ctx.UI.Row({ verticalAlignment: "center", spacing: 8 }, [
-        ctx.UI.Text({ text: value.value === "true" ? "开启" : "关闭", weight: 1 }),
+        ctx.UI.Text({ text: value.value === "true" ? text("on") : text("off"), weight: 1 }),
         ctx.UI.Switch({ checked: value.value === "true", onCheckedChange: checked => change({ value: String(checked) }) }),
       ])
-      : field(ctx, key, schema.description || schema.name, value.value, text => change({ value: text }), ["array", "object", "json"].includes(type));
+      : field(ctx, key, schema.description || schema.name, value.value, value => change({ value }), ["array", "object", "json"].includes(type));
   return ctx.UI.Column({ fillMaxWidth: true, spacing: 5 }, [
     referenceToggle,
     ...(schema.description ? [ctx.UI.Text({ text: schema.description, style: "bodySmall", color: "onSurfaceVariant" })] : []),
@@ -67,9 +76,9 @@ function toolParameterField(ctx: ComposeDslContext, key: string, schema: ToolPar
 
 /** Edits integral values with visible validation instead of silently coercing text. */
 function integer(ctx: ComposeDslContext, key: string, label: string, value: number, change: (value: number) => void): ComposeNode {
-  return field(ctx, key, label, String(value), text => {
-    if (!/^-?\d+$/.test(text) || !Number.isSafeInteger(Number(text))) { void ctx.showToast("请输入完整整数"); return; }
-    change(Number(text));
+  return field(ctx, key, label, String(value), raw => {
+    if (!/^-?\d+$/.test(raw) || !Number.isSafeInteger(Number(raw))) { void ctx.showToast(text("enterCompleteInteger")); return; }
+    change(Number(raw));
   });
 }
 
@@ -79,19 +88,19 @@ export function scheduleForm(ctx: ComposeDslContext, node: Trigger, change: (nod
   /** Replaces one configured schedule field. */
   const set = (key: string, value: string): void => change({ ...node, triggerConfig: { ...c, [key]: value } });
   return [
-    choose(ctx, `${node.id}:schedule`, "定时类型", c.schedule_type, [{ value: "interval", label: "间隔执行" }, { value: "specific_time", label: "指定时间" }, { value: "cron", label: "Cron 表达式" }], value => {
+    choose(ctx, `${node.id}:schedule`, text("scheduleType"), c.schedule_type, [{ value: "interval", label: text("interval") }, { value: "specific_time", label: text("specificTime") }, { value: "cron", label: text("cronExpression") }], value => {
       const config = { enabled: "true", repeat: "true", schedule_type: value };
       if (value === "interval") change({ ...node, triggerConfig: { ...config, interval_ms: "900000" } });
       if (value === "specific_time") change({ ...node, triggerConfig: { ...config, repeat: "false", specific_time: "2026-12-31 12:00:00" } });
       if (value === "cron") change({ ...node, triggerConfig: { ...config, cron_expression: "0 9 * * *" } });
     }),
-    ...(c.schedule_type === "interval" ? [field(ctx, `${node.id}:interval`, "间隔（毫秒，最小 60000）", c.interval_ms, value => set("interval_ms", value))] : []),
-    ...(c.schedule_type === "specific_time" ? [field(ctx, `${node.id}:time`, "本地时间 YYYY-MM-DD HH:mm:ss", c.specific_time, value => set("specific_time", value))] : []),
-    ...(c.schedule_type === "cron" ? [field(ctx, `${node.id}:cron`, "Cron：分 时 日 月 周", c.cron_expression, value => set("cron_expression", value)),
-      choose(ctx, `${node.id}:presets`, "常用定时", c.cron_expression, [{ value: "0 9 * * *", label: "每天 09:00" }, { value: "0 9 * * 1-5", label: "工作日 09:00" }, { value: "*/15 * * * *", label: "每 15 分钟" }], value => set("cron_expression", value))] : []),
-    ctx.UI.Row({ spacing: 8, verticalAlignment: "center" }, [ctx.UI.Text({ text: "重复", weight: 1 }), ctx.UI.Switch({ checked: c.repeat === "true", onCheckedChange: value => set("repeat", String(value)) })]),
-    ctx.UI.Row({ spacing: 8, verticalAlignment: "center" }, [ctx.UI.Text({ text: "启用定时", weight: 1 }), ctx.UI.Switch({ checked: c.enabled === "true", onCheckedChange: value => set("enabled", String(value)) })]),
-    ctx.UI.Text({ text: "按宿主本地时间检查，精度为一分钟。后台运行能力取决于宿主生命周期。", style: "bodySmall", color: "onSurfaceVariant" }),
+    ...(c.schedule_type === "interval" ? [field(ctx, `${node.id}:interval`, text("intervalMsMinimum60000"), c.interval_ms, value => set("interval_ms", value))] : []),
+    ...(c.schedule_type === "specific_time" ? [field(ctx, `${node.id}:time`, text("localTimeYyyyMmDdHhMmSs"), c.specific_time, value => set("specific_time", value))] : []),
+    ...(c.schedule_type === "cron" ? [field(ctx, `${node.id}:cron`, text("cronMinuteHourDayMonthWeekday"), c.cron_expression, value => set("cron_expression", value)),
+      choose(ctx, `${node.id}:presets`, text("commonSchedules"), c.cron_expression, [{ value: "0 9 * * *", label: text("everyDay0900") }, { value: "0 9 * * 1-5", label: text("weekdays0900") }, { value: "*/15 * * * *", label: text("every15Minutes") }], value => set("cron_expression", value))] : []),
+    ctx.UI.Row({ spacing: 8, verticalAlignment: "center" }, [ctx.UI.Text({ text: text("repeat"), weight: 1 }), ctx.UI.Switch({ checked: c.repeat === "true", onCheckedChange: value => set("repeat", String(value)) })]),
+    ctx.UI.Row({ spacing: 8, verticalAlignment: "center" }, [ctx.UI.Text({ text: text("enableSchedule"), weight: 1 }), ctx.UI.Switch({ checked: c.enabled === "true", onCheckedChange: value => set("enabled", String(value)) })]),
+    ctx.UI.Text({ text: text("checkedAgainstHostLocalTimeOneMinutePrecisionBackgroundExecutionDependsHostLifecycle"), style: "bodySmall", color: "onSurfaceVariant" }),
   ];
 }
 
@@ -99,25 +108,25 @@ export function scheduleForm(ctx: ComposeDslContext, node: Trigger, change: (nod
 export function nodeForm(ctx: ComposeDslContext, workflow: Workflow, node: WorkflowNode, tools: ToolDefinition[], change: (node: WorkflowNode) => void, configureSchedule: () => void): ComposeNode[] {
   const UI = ctx.UI;
   const content: ComposeNode[] = [
-    field(ctx, `${node.id}:name`, "节点名称", node.name, name => change({ ...node, name })),
-    field(ctx, `${node.id}:description`, "说明", node.description, description => change({ ...node, description })),
+    field(ctx, `${node.id}:name`, text("nodeName"), node.name, name => change({ ...node, name })),
+    field(ctx, `${node.id}:description`, text("description"), node.description, description => change({ ...node, description })),
   ];
   if (node.type === "trigger") {
-    content.push(choose(ctx, `${node.id}:trigger`, "触发方式", node.triggerType, [{ value: "manual", label: "手动" }, { value: "schedule", label: "定时" }, { value: "app_open", label: "应用冷启动" }, { value: "event", label: "宿主事件" }], value => {
+    content.push(choose(ctx, `${node.id}:trigger`, text("triggerType"), node.triggerType, [{ value: "manual", label: text("manual") }, { value: "schedule", label: text("schedule") }, { value: "app_open", label: text("appColdStart") }, { value: "event", label: text("hostEvent") }], value => {
       const next = copy(node);
       next.triggerType = value as Trigger["triggerType"];
       next.triggerConfig = value === "schedule" ? { schedule_type: "interval", interval_ms: "900000", enabled: "true", repeat: "true" } : value === "event" ? { topic: "app.lifecycle.resumed" } : {};
       change(next);
     }));
-    if (node.triggerType === "schedule") content.push(UI.Button({ text: "配置定时触发", fillMaxWidth: true, onClick: configureSchedule }), UI.Text({ text: "已配置定时触发", style: "bodySmall", color: "primary" }));
-    if (node.triggerType === "app_open") content.push(UI.Text({ text: "应用启动后自动触发此工作流。", style: "bodySmall", color: "onSurfaceVariant" }));
-    if (node.triggerType === "event") content.push(choose(ctx, `${node.id}:topic`, "事件", node.triggerConfig.topic,
+    if (node.triggerType === "schedule") content.push(UI.Button({ text: text("configureScheduledTrigger"), fillMaxWidth: true, onClick: configureSchedule }), UI.Text({ text: text("scheduledTriggerConfigured"), style: "bodySmall", color: "primary" }));
+    if (node.triggerType === "app_open") content.push(UI.Text({ text: text("runsWorkflowOnceAppStarts"), style: "bodySmall", color: "onSurfaceVariant" }));
+    if (node.triggerType === "event") content.push(choose(ctx, `${node.id}:topic`, text("event"), node.triggerConfig.topic,
       options(["app.lifecycle.resumed", "system.network.changed", "system.power.connected", "system.power.disconnected", "system.screen.on", "system.screen.off", "system.battery.low", "system.battery.okay"]), topic => change({ ...node, triggerConfig: { topic } })));
   }
   if (node.type === "execute") {
     const orderedTools = [...tools].sort((left, right) => left.name.localeCompare(right.name));
     const selectedTool = orderedTools.find(tool => tool.name === node.actionType);
-    content.push(choose(ctx, `${node.id}:tools`, "执行工具", node.actionType, orderedTools.map(tool => ({ value: tool.name, label: tool.name })), actionType => {
+    content.push(choose(ctx, `${node.id}:tools`, text("toolRun"), node.actionType, orderedTools.map(tool => ({ value: tool.name, label: tool.name })), actionType => {
       const tool = orderedTools.find(item => item.name === actionType);
       if (tool === undefined) throw new Error(`工具元数据不存在：${actionType}`);
       const actionConfig = Object.fromEntries(tool.parameters.map(parameter => [parameter.name, node.actionConfig[parameter.name] ?? { value: parameter.default ?? "" }]));
@@ -129,39 +138,39 @@ export function nodeForm(ctx: ComposeDslContext, workflow: Workflow, node: Workf
         content.push(toolParameterField(ctx, `${node.id}:param:${schema.name}`, schema, node.actionConfig[schema.name] ?? { value: schema.default ?? "" }, workflow, node.id,
           next => change({ ...node, actionConfig: { ...node.actionConfig, [schema.name]: next } })));
       }
-      if (selectedTool.parameters.length === 0) content.push(UI.Text({ text: "此工具不需要参数", style: "bodySmall", color: "onSurfaceVariant" }));
+      if (selectedTool.parameters.length === 0) content.push(UI.Text({ text: text("thisToolTakesNoParameters"), style: "bodySmall", color: "onSurfaceVariant" }));
     }
-    content.push(UI.Row({ spacing: 8, verticalAlignment: "center" }, [UI.Text({ text: "JavaScript 执行模式", weight: 1 }), UI.Switch({ checked: node.jsCode !== null, onCheckedChange: value => change({ ...node, jsCode: value ? "return inputs;" : null }) })]));
-    if (node.jsCode !== null) content.push(field(ctx, `${node.id}:js`, "脚本（return 返回结果，支持 await）", node.jsCode, jsCode => change({ ...node, jsCode }), true), UI.Text({ text: "可用 inputs、trigger、Tools 和 toolCall。脚本直接运行在插件环境中。", style: "bodySmall" }));
+    content.push(UI.Row({ spacing: 8, verticalAlignment: "center" }, [UI.Text({ text: text("javascriptExecutionMode"), weight: 1 }), UI.Switch({ checked: node.jsCode !== null, onCheckedChange: value => change({ ...node, jsCode: value ? "return inputs;" : null }) })]));
+    if (node.jsCode !== null) content.push(field(ctx, `${node.id}:js`, text("scriptReturnResultAwaitSupported"), node.jsCode, jsCode => change({ ...node, jsCode }), true), UI.Text({ text: text("inputsTriggerToolsToolcallAvailableScriptRunsInsidePluginEnvironment"), style: "bodySmall" }));
   }
   if (node.type === "condition") content.push(
-    parameterField(ctx, `${node.id}:left`, "左值", node.left, workflow, node.id, left => change({ ...node, left })),
-    choose(ctx, `${node.id}:operator`, "比较方式", node.operator, [
+    parameterField(ctx, `${node.id}:left`, text("leftValue"), node.left, workflow, node.id, left => change({ ...node, left })),
+    choose(ctx, `${node.id}:operator`, text("comparison"), node.operator, [
       { value: "EQ", label: "=" }, { value: "NE", label: "≠" }, { value: "GT", label: ">" },
       { value: "GTE", label: "≥" }, { value: "LT", label: "<" }, { value: "LTE", label: "≤" },
-      { value: "CONTAINS", label: "包含" }, { value: "NOT_CONTAINS", label: "不包含" }, { value: "IN", label: "属于" }, { value: "NOT_IN", label: "不属于" },
+      { value: "CONTAINS", label: text("contains") }, { value: "NOT_CONTAINS", label: text("doesNotContain") }, { value: "IN", label: text("isOne") }, { value: "NOT_IN", label: text("isNotOne") },
     ], operator => change(parseNode({ ...node, operator }))),
-    parameterField(ctx, `${node.id}:right`, "右值（IN 使用 JSON 数组）", node.right, workflow, node.id, right => change({ ...node, right })),
+    parameterField(ctx, `${node.id}:right`, text("rightValueUseJsonArray"), node.right, workflow, node.id, right => change({ ...node, right })),
   );
-  if (node.type === "logic") content.push(choose(ctx, `${node.id}:logic`, "逻辑运算", node.operator, [{ value: "AND", label: "且" }, { value: "OR", label: "或" }], operator => change(parseNode({ ...node, operator }))), UI.Text({ text: "对输入连线中成功完成的布尔结果运算。", style: "bodySmall" }));
+  if (node.type === "logic") content.push(choose(ctx, `${node.id}:logic`, text("logicOperation"), node.operator, [{ value: "AND", label: text("and") }, { value: "OR", label: text("or") }], operator => change(parseNode({ ...node, operator }))), UI.Text({ text: text("combinesBooleanResultsSucceededIncomingConnections"), style: "bodySmall" }));
   if (node.type === "extract") {
-    content.push(choose(ctx, `${node.id}:mode`, "运算模式", node.mode, [
-      { value: "REGEX", label: "正则提取" }, { value: "JSON", label: "JSON 提取" }, { value: "SUB", label: "截取字符串" },
-      { value: "CONCAT", label: "拼接字符串" }, { value: "RANDOM_INT", label: "随机整数" }, { value: "RANDOM_STRING", label: "随机字符串" },
+    content.push(choose(ctx, `${node.id}:mode`, text("operationMode"), node.mode, [
+      { value: "REGEX", label: text("regexExtract") }, { value: "JSON", label: text("jsonExtract") }, { value: "SUB", label: text("substring") },
+      { value: "CONCAT", label: text("concatenate") }, { value: "RANDOM_INT", label: text("randomInteger") }, { value: "RANDOM_STRING", label: text("randomString") },
     ], mode => change(parseNode({ ...node, mode }))));
-    if (node.mode !== "RANDOM_INT" && node.mode !== "RANDOM_STRING") content.push(parameterField(ctx, `${node.id}:source`, "源数据", node.source, workflow, node.id, source => change({ ...node, source })));
-    if (node.mode === "REGEX" || node.mode === "JSON") content.push(field(ctx, `${node.id}:expression`, node.mode === "JSON" ? "JSON 路径，例如 $.data[0].name" : "正则表达式", node.expression, expression => change({ ...node, expression })));
-    if (node.mode === "REGEX") content.push(integer(ctx, `${node.id}:group`, "捕获组（0 表示整个匹配）", node.group, group => change({ ...node, group })));
-    if (node.mode === "SUB") content.push(integer(ctx, `${node.id}:start`, "起点", node.startIndex, startIndex => change({ ...node, startIndex })), integer(ctx, `${node.id}:length`, "长度（-1 表示到结尾）", node.length, length => change({ ...node, length })));
+    if (node.mode !== "RANDOM_INT" && node.mode !== "RANDOM_STRING") content.push(parameterField(ctx, `${node.id}:source`, text("sourceData"), node.source, workflow, node.id, source => change({ ...node, source })));
+    if (node.mode === "REGEX" || node.mode === "JSON") content.push(field(ctx, `${node.id}:expression`, node.mode === "JSON" ? text("jsonPathEGData0Name") : text("regularExpression"), node.expression, expression => change({ ...node, expression })));
+    if (node.mode === "REGEX") content.push(integer(ctx, `${node.id}:group`, text("captureGroup0WholeMatch"), node.group, group => change({ ...node, group })));
+    if (node.mode === "SUB") content.push(integer(ctx, `${node.id}:start`, text("start"), node.startIndex, startIndex => change({ ...node, startIndex })), integer(ctx, `${node.id}:length`, text("length1MeansEnd"), node.length, length => change({ ...node, length })));
     if (node.mode === "CONCAT") {
-      node.others.forEach((value, index) => content.push(parameterField(ctx, `${node.id}:other:${index}`, `拼接值 ${index + 1}`, value, workflow, node.id, next => change({ ...node, others: node.others.map((item, i) => i === index ? next : item) }))));
-      content.push(UI.Button({ text: "添加拼接值", onClick: () => change({ ...node, others: [...node.others, { value: "" }] }) }), UI.Button({ text: "移除最后一项", enabled: node.others.length > 0, onClick: () => change({ ...node, others: node.others.slice(0, -1) }) }));
+      node.others.forEach((value, index) => content.push(parameterField(ctx, `${node.id}:other:${index}`, format("valueN", index + 1), value, workflow, node.id, next => change({ ...node, others: node.others.map((item, i) => i === index ? next : item) }))));
+      content.push(UI.Button({ text: text("addValue"), onClick: () => change({ ...node, others: [...node.others, { value: "" }] }) }), UI.Button({ text: text("removeLast"), enabled: node.others.length > 0, onClick: () => change({ ...node, others: node.others.slice(0, -1) }) }));
     }
     if (node.mode === "RANDOM_INT" || node.mode === "RANDOM_STRING") {
-      content.push(UI.Row({ spacing: 8, verticalAlignment: "center" }, [UI.Text({ text: "使用固定值", weight: 1 }), UI.Switch({ checked: node.useFixed, onCheckedChange: useFixed => change({ ...node, useFixed }) })]));
-      if (node.useFixed) content.push(field(ctx, `${node.id}:fixed`, "固定值", node.fixedValue, fixedValue => change({ ...node, fixedValue })));
-      else if (node.mode === "RANDOM_INT") content.push(integer(ctx, `${node.id}:min`, "最小值", node.randomMin, randomMin => change({ ...node, randomMin })), integer(ctx, `${node.id}:max`, "最大值（包含）", node.randomMax, randomMax => change({ ...node, randomMax })));
-      else content.push(integer(ctx, `${node.id}:randomLength`, "长度", node.randomStringLength, randomStringLength => change({ ...node, randomStringLength })), field(ctx, `${node.id}:charset`, "字符集", node.randomStringCharset, randomStringCharset => change({ ...node, randomStringCharset })));
+      content.push(UI.Row({ spacing: 8, verticalAlignment: "center" }, [UI.Text({ text: text("useFixedValue"), weight: 1 }), UI.Switch({ checked: node.useFixed, onCheckedChange: useFixed => change({ ...node, useFixed }) })]));
+      if (node.useFixed) content.push(field(ctx, `${node.id}:fixed`, text("fixedValue"), node.fixedValue, fixedValue => change({ ...node, fixedValue })));
+      else if (node.mode === "RANDOM_INT") content.push(integer(ctx, `${node.id}:min`, text("minimum"), node.randomMin, randomMin => change({ ...node, randomMin })), integer(ctx, `${node.id}:max`, text("maximumInclusive"), node.randomMax, randomMax => change({ ...node, randomMax })));
+      else content.push(integer(ctx, `${node.id}:randomLength`, text("length"), node.randomStringLength, randomStringLength => change({ ...node, randomStringLength })), field(ctx, `${node.id}:charset`, text("characterSet"), node.randomStringCharset, randomStringCharset => change({ ...node, randomStringCharset })));
     }
   }
   return content;

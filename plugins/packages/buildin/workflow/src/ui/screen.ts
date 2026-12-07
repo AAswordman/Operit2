@@ -1,11 +1,20 @@
 import type { ComposeDslContext, ComposeNode } from "../../../../../types/v201/compose-dsl";
 import { copy, id, newNode, STYLES, values, type NodeKind, type Run, type Snapshot, type ToolDefinition, type Workflow, type WorkflowNode } from "../model";
 import type { Request } from "../service";
+import { format, text } from "../lang.js";
 import { errorText } from "../engine";
 import { validateGraph } from "../validation";
 import { templates } from "../templates";
 import { fitViewport, graphCanvas, snapPosition, type Viewport } from "./canvas";
 import { choose, field, nodeForm, scheduleForm } from "./forms";
+
+/**
+ * Text resolution lives in the shared `lang.ts` dictionary.
+ *
+ * This file mixes plain helpers (date and run formatting) with the Compose
+ * screen, so it cannot rely on a Compose state cell; the dictionary resolves
+ * through the same `getLang` source `main.ts` uses for the manifest strings.
+ */
 
 type Modal = "" | "create" | "templates" | "import" | "export" | "delete" | "meta" | "node" | "nodeMenu" | "deleteNode" | "connections" | "condition" | "logs" | "result";
 interface State {
@@ -30,19 +39,19 @@ function date(value: number): string {
 /** Describes the elapsed time since the most recent execution. */
 function relative(value: number): string {
   const minutes = Math.floor((Date.now() - value) / 60000);
-  if (minutes < 1) return "刚刚";
-  if (minutes < 60) return minutes + " 分钟前";
-  if (minutes < 1440) return Math.floor(minutes / 60) + " 小时前";
-  return Math.floor(minutes / 1440) + " 天前";
+  if (minutes < 1) return text("justNow");
+  if (minutes < 60) return format("minutesAgo", minutes);
+  if (minutes < 1440) return format("hoursAgo", Math.floor(minutes / 60));
+  return format("daysAgo", Math.floor(minutes / 1440));
 }
 
 /** Maps persisted run state to the original Material status presentation. */
 function status(run: Run["status"]): { text: string; color: string; icon: string } {
   return {
-    SUCCESS: { text: "执行成功", color: "tertiary", icon: "CheckCircle" },
-    FAILED: { text: "执行失败", color: "error", icon: "Error" },
-    RUNNING: { text: "正在执行", color: "primary", icon: "PlayCircle" },
-    CANCELLED: { text: "已取消", color: "onSurfaceVariant", icon: "Close" },
+    SUCCESS: { text: text("succeeded"), color: "tertiary", icon: "CheckCircle" },
+    FAILED: { text: text("failed"), color: "error", icon: "Error" },
+    RUNNING: { text: text("running"), color: "primary", icon: "PlayCircle" },
+    CANCELLED: { text: text("cancelled"), color: "onSurfaceVariant", icon: "Close" },
   }[run];
 }
 
@@ -238,7 +247,7 @@ export default function screen(ctx: ComposeDslContext): ComposeNode {
     }, UI.Column({ padding: 18, spacing: 12, fillMaxWidth: true }, [
       UI.Row({ fillMaxWidth: true, verticalAlignment: "center", spacing: 8 }, [
         UI.Text({ text: workflow.name, style: "titleMedium", fontWeight: "medium", maxLines: 1, overflow: "ellipsis", weight: 1 }),
-        ...(!workflow.enabled ? [UI.Text({ text: "已禁用", fontSize: 10, color: "error", paddingHorizontal: 6, paddingVertical: 2,
+        ...(!workflow.enabled ? [UI.Text({ text: text("disabled"), fontSize: 10, color: "error", paddingHorizontal: 6, paddingVertical: 2,
           modifier: ctx.Modifier.background(ctx.MaterialTheme.colorScheme.errorContainer.copy({ alpha: 0.5 }), { cornerRadius: 4 }) })] : []),
         state.selectionMode
           ? UI.Checkbox({ checked: selected, onCheckedChange: () => mark(workflow) })
@@ -250,7 +259,7 @@ export default function screen(ctx: ComposeDslContext): ComposeNode {
       ...executionStatus(workflow),
       UI.Row({ fillMaxWidth: true, spacing: 4, verticalAlignment: "center" }, [
         UI.Text({ text: String(workflow.nodes.length), style: "labelMedium", fontWeight: "semibold", color: "primary" }),
-        UI.Text({ text: "节点", style: "labelSmall", color: "onSurfaceVariant" }),
+        UI.Text({ text: text("nodes"), style: "labelSmall", color: "onSurfaceVariant" }),
         ...(workflow.totalExecutions > 0 ? [UI.Icon({ name: "PlayCircle", size: 14, tint: "onSurfaceVariant", paddingStart: 8 }),
           UI.Text({ text: String(workflow.totalExecutions), style: "labelSmall", color: "onSurfaceVariant" })] : []),
         UI.Box({ weight: 1 }),
@@ -275,22 +284,22 @@ export default function screen(ctx: ComposeDslContext): ComposeNode {
   /** Renders the centered empty state or responsive scrollable card rows. */
   function listView(): ComposeNode {
     if (!state.ready) return UI.Box({ fillMaxSize: true, contentAlignment: "center" },
-      state.error ? button("重新加载", initialize) : UI.CircularProgressIndicator());
+      state.error ? button(text("reload"), initialize) : UI.CircularProgressIndicator());
     if (state.snapshot.workflows.length === 0) return UI.Box({ fillMaxSize: true, contentAlignment: "center", padding: 24 },
       UI.Column({ horizontalAlignment: "center", spacing: 8 }, [
         UI.Box({ width: 72, height: 72, contentAlignment: "center",
           modifier: ctx.Modifier.background(ctx.MaterialTheme.colorScheme.primaryContainer.copy({ alpha: 0.3 }), { cornerRadius: 36 }) }, UI.Text({ text: "⚡", fontSize: 45 })),
         UI.Spacer({ height: 16 }),
-        UI.Text({ text: "开始创建工作流", style: "headlineSmall", fontWeight: "semibold" }),
-        UI.Text({ text: "自动化你的任务流程", style: "bodyMedium", color: "onSurfaceVariant" }),
+        UI.Text({ text: text("startByCreatingWorkflow"), style: "headlineSmall", fontWeight: "semibold" }),
+        UI.Text({ text: text("automateYourTaskFlow"), style: "bodyMedium", color: "onSurfaceVariant" }),
         UI.Spacer({ height: 24 }),
-        UI.FilledTonalButton({ text: "＋  新建工作流", height: 48, onClick: () => update({ modal: "create", name: "", description: "" }) }),
+        UI.FilledTonalButton({ text: text("newWorkflow"), height: 48, onClick: () => update({ modal: "create", name: "", description: "" }) }),
       ]));
     return UI.LazyColumn({ fillMaxSize: true, padding: 20, spacing: 12 }, [
       ...(state.selectionMode ? [UI.Card({ fillMaxWidth: true, elevation: 0, containerColor: "surfaceVariant" }, UI.Row({ padding: 12, spacing: 4, verticalAlignment: "center" }, [
-        UI.Text({ text: "已选择 " + state.marked.length + " / " + state.snapshot.workflows.length, weight: 1, style: "bodyMedium" }),
-        button("全选", () => update({ marked: state.snapshot.workflows.map(item => item.id) })),
-        button("清空", () => update({ marked: [] })),
+        UI.Text({ text: text("selected") + state.marked.length + " / " + state.snapshot.workflows.length, weight: 1, style: "bodyMedium" }),
+        button(text("selectAll"), () => update({ marked: state.snapshot.workflows.map(item => item.id) })),
+        button(text("clear"), () => update({ marked: [] })),
       ]))] : []),
       ...cardRows(),
       UI.Spacer({ height: 72 }),
@@ -301,17 +310,17 @@ export default function screen(ctx: ComposeDslContext): ComposeNode {
   function editor(workflow: Workflow): ComposeNode {
     return UI.Column({ fillMaxSize: true }, [
       UI.Row({ fillMaxWidth: true, spacing: 4, verticalAlignment: "center" }, [
-        iconButton("ArrowBack", "返回工作流列表", () => update({ workflow: null, menu: false, modal: "" }), !state.busy && !state.saving),
-        UI.TextButton({ key: "返回列表按钮", text: "返回工作流列表", enabled: !state.busy && !state.saving,
+        iconButton("ArrowBack", text("backWorkflowList"), () => update({ workflow: null, menu: false, modal: "" }), !state.busy && !state.saving),
+        UI.TextButton({ key: "返回列表按钮", text: text("backWorkflowList"), enabled: !state.busy && !state.saving,
           onClick: () => update({ workflow: null, menu: false, modal: "" }) }),
         UI.Text({ text: workflow.name, style: "titleMedium", weight: 1, maxLines: 1, overflow: "ellipsis" }),
       ]),
       UI.Box({ weight: 1, fillMaxWidth: true, paddingHorizontal: 16, paddingVertical: 8 }, workflow.nodes.length === 0
         ? UI.Box({ fillMaxSize: true, background: "surfaceVariant", contentAlignment: "center" }, UI.Column({ padding: 24, spacing: 8, horizontalAlignment: "center" }, [
           UI.Text({ text: "📋", fontSize: 45 }),
-          UI.Text({ text: "暂无节点", style: "bodyLarge", color: "onSurfaceVariant" }),
-          UI.Text({ text: "点击右下角 + 按钮添加节点", style: "bodyMedium", color: "onSurfaceVariant" }),
-          button("返回工作流列表", () => update({ workflow: null, menu: false, modal: "" }), !state.busy),
+          UI.Text({ text: text("noNodesYet"), style: "bodyLarge", color: "onSurfaceVariant" }),
+          UI.Text({ text: text("tapAtBottomRightAddNode"), style: "bodyMedium", color: "onSurfaceVariant" }),
+          button(text("backWorkflowList"), () => update({ workflow: null, menu: false, modal: "" }), !state.busy),
         ]))
         : graphCanvas(ctx, workflow, {
           viewport: state.viewport, run: state.latest, dragging: drag.current.nodeId,
@@ -352,24 +361,24 @@ export default function screen(ctx: ComposeDslContext): ComposeNode {
     const actions: MenuAction[] = [];
     if (state.workflow === null) {
       if (state.selectionMode) {
-        if (state.marked.length) actions.push({ label: "删除所选 (" + state.marked.length + ")", icon: "Delete", danger: true, action: () => update({ modal: "delete" }) });
-        actions.push({ label: "退出多选", icon: "CheckCircle", action: () => update({ selectionMode: false, marked: [] }) });
+        if (state.marked.length) actions.push({ label: text("deleteSelected") + state.marked.length + ")", icon: "Delete", danger: true, action: () => update({ modal: "delete" }) });
+        actions.push({ label: text("exitSelection"), icon: "CheckCircle", action: () => update({ selectionMode: false, marked: [] }) });
       } else actions.push(
-        { label: "创建空白工作流", icon: "Add", action: () => update({ modal: "create", name: "", description: "" }) },
-        { label: "从模板创建", icon: "PlayCircle", action: () => update({ modal: "templates" }) },
-        { label: "多选", icon: "CheckCircle", action: () => update({ selectionMode: true, marked: [] }) },
-        { label: "导入工作流", icon: "FileUpload", action: () => update({ modal: "import", text: "" }) },
+        { label: text("createBlankWorkflow"), icon: "Add", action: () => update({ modal: "create", name: "", description: "" }) },
+        { label: text("createFromTemplate"), icon: "PlayCircle", action: () => update({ modal: "templates" }) },
+        { label: text("select"), icon: "CheckCircle", action: () => update({ selectionMode: true, marked: [] }) },
+        { label: text("importWorkflow"), icon: "FileUpload", action: () => update({ modal: "import", text: "" }) },
       );
     } else {
-      if (state.workflow.enabled || state.busy) actions.push({ label: state.busy ? "取消执行" : "触发工作流", icon: state.busy ? "Close" : "PlayArrow",
+      if (state.workflow.enabled || state.busy) actions.push({ label: state.busy ? text("cancelRun") : text("runWorkflow"), icon: state.busy ? "Close" : "PlayArrow",
         action: state.busy ? async () => { await request({ action: "cancel", id: current().id }); } : run });
       actions.push(
-        { label: "查看日志", icon: "Call", action: async () => { await request({ action: "list" }); update({ modal: "logs", logId: null, logNode: null }); } },
-        { label: "添加节点", icon: "Add", enabled: !state.busy, action: () => showNode(null) },
-        { label: "编辑工作流", icon: "Edit", enabled: !state.busy, action: () => {
+        { label: text("viewLogs"), icon: "Call", action: async () => { await request({ action: "list" }); update({ modal: "logs", logId: null, logNode: null }); } },
+        { label: text("addNode"), icon: "Add", enabled: !state.busy, action: () => showNode(null) },
+        { label: text("editWorkflow"), icon: "Edit", enabled: !state.busy, action: () => {
           const workflow = current(); update({ modal: "meta", name: workflow.name, description: workflow.description, enabled: workflow.enabled });
         } },
-        { label: "删除工作流", icon: "Delete", enabled: !state.busy, danger: true, action: () => update({ modal: "delete" }) },
+        { label: text("deleteWorkflow"), icon: "Delete", enabled: !state.busy, danger: true, action: () => update({ modal: "delete" }) },
       );
     }
     return UI.Column({ key: "workflow-speed-dial", modifier: ctx.Modifier.align("bottomEnd").heightIn(0, 440),
@@ -396,24 +405,24 @@ export default function screen(ctx: ComposeDslContext): ComposeNode {
     const outgoing = workflow.connections.filter(edge => edge.sourceNodeId === source.id);
     const targets = workflow.nodes.filter(node => node.id !== source.id && !outgoing.some(edge => edge.targetNodeId === node.id));
     return [
-      UI.Text({ text: "源节点：" + source.name, style: "bodyMedium", color: "onSurfaceVariant" }),
-      ...(outgoing.length ? [UI.Text({ text: "已有连接", style: "titleSmall", color: "primary" })] : []),
+      UI.Text({ text: text("sourceNode") + source.name, style: "bodyMedium", color: "onSurfaceVariant" }),
+      ...(outgoing.length ? [UI.Text({ text: text("existingConnections"), style: "titleSmall", color: "primary" })] : []),
       ...outgoing.map(edge => {
         const target = workflow.nodes.find(node => node.id === edge.targetNodeId)!;
         return UI.Card({ fillMaxWidth: true, elevation: 0, containerColor: "errorContainer", containerAlpha: 0.3 }, UI.Row({ padding: 12, verticalAlignment: "center" }, [
           UI.Column({ weight: 1, spacing: 4 }, [UI.Text({ text: target.name }), UI.Text({ text: "→ " + (edge.condition === null
-            ? source.type === "condition" || source.type === "logic" ? "默认 true 分支" : "无条件" : edge.condition), style: "bodySmall", color: "onSurfaceVariant" })]),
-          iconButton("Edit", "编辑连接条件", () => update({ modal: "condition", edgeId: edge.id, text: edge.condition === null ? "" : edge.condition,
+            ? source.type === "condition" || source.type === "logic" ? text("defaultTrueBranch") : text("unconditional") : edge.condition), style: "bodySmall", color: "onSurfaceVariant" })]),
+          iconButton("Edit", text("editEdgeCondition"), () => update({ modal: "condition", edgeId: edge.id, text: edge.condition === null ? "" : edge.condition,
             conditionMode: edge.condition === null || edge.condition === "" ? "default" : edge.condition === "false" ? "false" : "custom" })),
-          iconButton("Delete", "删除连接", async () => { await commit({ ...current(), connections: current().connections.filter(item => item.id !== edge.id) }); }, !state.busy),
+          iconButton("Delete", text("deleteConnection"), async () => { await commit({ ...current(), connections: current().connections.filter(item => item.id !== edge.id) }); }, !state.busy),
         ]));
       }),
       ...(outgoing.length ? [UI.HorizontalDivider()] : []),
-      UI.Text({ text: targets.length ? "选择目标节点" : "没有可连接的节点", style: "titleSmall", color: "primary" }),
+      UI.Text({ text: targets.length ? text("chooseTargetNode") : text("noNodesAvailableConnect"), style: "titleSmall", color: "primary" }),
       ...targets.map(target => UI.Card({ fillMaxWidth: true, elevation: 0, containerColor: "surfaceVariant" }, UI.Row({ padding: 12, spacing: 8, verticalAlignment: "center" }, [
         UI.Text({ text: target.type === "trigger" ? "🎯" : "⚙️" }),
         UI.Column({ weight: 1, spacing: 4 }, [UI.Text({ text: target.name }), ...(target.description ? [UI.Text({ text: target.description, style: "bodySmall", maxLines: 1 })] : [])]),
-        iconButton("Add", "连接到 " + target.name, async () => {
+        iconButton("Add", text("connect") + target.name, async () => {
           const next = copy(current());
           next.connections.push({ id: id("edge"), sourceNodeId: source.id, targetNodeId: target.id, condition: null });
           await commit(next);
@@ -430,12 +439,12 @@ export default function screen(ctx: ComposeDslContext): ComposeNode {
       if (index >= 0) runs[index] = state.latest; else runs.unshift(state.latest);
     }
     const selected = state.logId === null ? runs[0] : runs.find(run => run.id === state.logId);
-    if (selected === undefined) return [UI.Text({ text: "暂无执行日志" })];
+    if (selected === undefined) return [UI.Text({ text: text("noRunLogsYet") })];
     return [
-      ...(runs.length > 1 ? [choose(ctx, "run-history", "执行记录", selected.id, runs.map(run => ({ value: run.id, label: date(run.startedAt) + " · " + status(run.status).text })), logId => update({ logId }))] : []),
+      ...(runs.length > 1 ? [choose(ctx, "run-history", text("runHistory"), selected.id, runs.map(run => ({ value: run.id, label: date(run.startedAt) + " · " + status(run.status).text })), logId => update({ logId }))] : []),
       UI.Text({ text: status(selected.status).text, style: "titleMedium", color: status(selected.status).color }),
-      UI.Text({ text: "开始时间：" + date(selected.startedAt), style: "bodySmall" }),
-      ...(selected.finishedAt === null ? [] : [UI.Text({ text: "耗时：" + (selected.finishedAt - selected.startedAt) + " ms", style: "bodySmall" })]),
+      UI.Text({ text: text("started") + date(selected.startedAt), style: "bodySmall" }),
+      ...(selected.finishedAt === null ? [] : [UI.Text({ text: text("duration") + (selected.finishedAt - selected.startedAt) + " ms", style: "bodySmall" })]),
       UI.HorizontalDivider(),
       ...Object.entries(selected.nodes).filter(([nodeId]) => state.logNode === null || nodeId === state.logNode).map(([nodeId, result]) => {
         const node = workflow.nodes.find(item => item.id === nodeId);
@@ -453,20 +462,20 @@ export default function screen(ctx: ComposeDslContext): ComposeNode {
   function modal(): ComposeNode[] {
     const workflow = state.workflow;
     const node = workflow === null ? undefined : workflow.nodes.find(item => item.id === state.selected);
-    const cancel = button("取消", dismiss);
-    const close = button("关闭", dismiss);
+    const cancel = button(text("cancel"), dismiss);
+    const close = button(text("close"), dismiss);
     switch (state.modal) {
       case "": return [];
-      case "create": return [dialog("create", "创建工作流", [
-        field(ctx, "create-name", "工作流名称", state.name, name => update({ name })),
-        field(ctx, "create-description", "工作流描述", state.description, description => update({ description }), true),
-      ], [close, button("创建", async () => openCreated(await request({ action: "create", name: live.current.name, description: live.current.description })), state.name.trim().length > 0)], 212)];
+      case "create": return [dialog("create", text("createWorkflow"), [
+        field(ctx, "create-name", text("workflowName"), state.name, name => update({ name })),
+        field(ctx, "create-description", text("workflowDescription"), state.description, description => update({ description }), true),
+      ], [close, button(text("create"), async () => openCreated(await request({ action: "create", name: live.current.name, description: live.current.description })), state.name.trim().length > 0)], 212)];
       case "templates": {
         const options = [
           ...templates().map(template => ({ key: `builtin:${template.id}`, name: template.name, description: template.description, builtin: template })),
           ...state.snapshot.manifestTemplates.map(template => ({ key: `${template.sourceToolPkgId}:${template.templateId}`, name: template.displayName, description: template.description, manifest: template })),
         ];
-        return [dialog("templates", "选择模板", options.map(option => UI.Card({
+        return [dialog("templates", text("chooseTemplate"), options.map(option => UI.Card({
           key: option.key,
           fillMaxWidth: true, elevation: 0, containerColor: "surfaceVariant",
           modifier: ctx.Modifier.clickable(() => perform(async () => {
@@ -477,62 +486,62 @@ export default function screen(ctx: ComposeDslContext): ComposeNode {
           })),
         }, UI.Column({ padding: 16, spacing: 8 }, [UI.Text({ text: option.name, style: "titleMedium" }), UI.Text({ text: option.description, style: "bodySmall", color: "onSurfaceVariant" })]))), [close], 320)];
       }
-      case "meta": return [dialog("meta", "编辑工作流", [
-        field(ctx, "workflow-name", "工作流名称", state.name, name => update({ name })),
-        field(ctx, "workflow-description", "工作流描述", state.description, description => update({ description }), true),
-        UI.Row({ fillMaxWidth: true, verticalAlignment: "center" }, [UI.Text({ text: "启用工作流", weight: 1 }), UI.Switch({ checked: state.enabled, onCheckedChange: (enabled: boolean) => update({ enabled }) })]),
+      case "meta": return [dialog("meta", text("editWorkflow"), [
+        field(ctx, "workflow-name", text("workflowName"), state.name, name => update({ name })),
+        field(ctx, "workflow-description", text("workflowDescription"), state.description, description => update({ description }), true),
+        UI.Row({ fillMaxWidth: true, verticalAlignment: "center" }, [UI.Text({ text: text("enableWorkflow"), weight: 1 }), UI.Switch({ checked: state.enabled, onCheckedChange: (enabled: boolean) => update({ enabled }) })]),
         UI.FlowRow({ spacing: 8 }, [
-          button("导出 JSON", () => update({ modal: "export", text: JSON.stringify(current(), null, 2), path: "" })),
-          button("复制工作流", async () => { await request({ action: "copy", id: current().id }); await ctx.showToast("已复制工作流"); }),
+          button(text("exportJson"), () => update({ modal: "export", text: JSON.stringify(current(), null, 2), path: "" })),
+          button(text("duplicateWorkflow"), async () => { await request({ action: "copy", id: current().id }); await ctx.showToast(text("workflowDuplicated")); }),
         ]),
-      ], [cancel, button("保存", async () => { await commit({ ...current(), name: live.current.name, description: live.current.description, enabled: live.current.enabled }); dismiss(); }, state.name.trim().length > 0 && !state.busy)], 340)];
+      ], [cancel, button(text("save"), async () => { await commit({ ...current(), name: live.current.name, description: live.current.description, enabled: live.current.enabled }); dismiss(); }, state.name.trim().length > 0 && !state.busy)], 340)];
       case "node": {
         const draft = state.nodeDraft;
         if (draft === null || workflow === null) throw new Error("节点编辑上下文不存在");
-        const dialogs = [dialog("node:" + draft.id, state.adding ? "添加节点" : "编辑节点", [
-          ...(state.adding ? [choose(ctx, "node-type", "节点类型", draft.type, (Object.keys(STYLES) as NodeKind[]).map(value => ({ value, label: STYLES[value].label + "节点" })), value => {
+        const dialogs = [dialog("node:" + draft.id, state.adding ? text("addNode") : text("editNode"), [
+          ...(state.adding ? [choose(ctx, "node-type", text("nodeType"), draft.type, (Object.keys(STYLES) as NodeKind[]).map(value => ({ value, label: STYLES[value].label + text("node") })), value => {
             const next = newNode(value as NodeKind);
             update({ nodeDraft: { ...next, id: draft.id, position: draft.position } });
           })] : []),
           ...nodeForm(ctx, workflow, draft, state.tools, nodeDraft => update({ nodeDraft }), () => update({ schedule: copy(live.current.nodeDraft) })),
-        ], [cancel, button(state.adding ? "添加" : "保存", saveNode, !state.busy)], 440)];
+        ], [cancel, button(state.adding ? text("add") : text("save"), saveNode, !state.busy)], 440)];
         const schedule = state.schedule;
-        if (schedule !== null && schedule.type === "trigger") dialogs.push(dialog("schedule", "定时配置",
+        if (schedule !== null && schedule.type === "trigger") dialogs.push(dialog("schedule", text("scheduleSettings"),
           scheduleForm(ctx, schedule, value => update({ schedule: value })), [
-            button("取消", () => update({ schedule: null })),
-            button("确认", () => update({ nodeDraft: live.current.schedule, schedule: null })),
+            button(text("cancel"), () => update({ schedule: null })),
+            button(text("confirm"), () => update({ nodeDraft: live.current.schedule, schedule: null })),
           ], 400, () => update({ schedule: null })));
         return dialogs;
       }
       case "nodeMenu": {
         if (node === undefined) throw new Error("选中的节点不存在");
         return [dialog("node-menu", node.name, [
-          UI.TextButton({ text: "✎  编辑节点", fillMaxWidth: true, enabled: !state.busy, onClick: () => showNode(node) }),
-          UI.TextButton({ text: "☎  查看日志", fillMaxWidth: true, onClick: () => update({ modal: "logs", logNode: node.id, logId: null }) }),
-          UI.TextButton({ text: "↗  创建连接", fillMaxWidth: true, enabled: !state.busy, onClick: () => update({ modal: "connections" }) }),
-          UI.TextButton({ text: "删除节点", contentColor: "error", fillMaxWidth: true, enabled: !state.busy, onClick: () => update({ modal: "deleteNode" }) }),
+          UI.TextButton({ text: text("editNode2"), fillMaxWidth: true, enabled: !state.busy, onClick: () => showNode(node) }),
+          UI.TextButton({ text: text("viewLogs2"), fillMaxWidth: true, onClick: () => update({ modal: "logs", logNode: node.id, logId: null }) }),
+          UI.TextButton({ text: text("createConnection"), fillMaxWidth: true, enabled: !state.busy, onClick: () => update({ modal: "connections" }) }),
+          UI.TextButton({ text: text("deleteNode"), contentColor: "error", fillMaxWidth: true, enabled: !state.busy, onClick: () => update({ modal: "deleteNode" }) }),
         ], [cancel], 236)];
       }
       case "connections":
         if (workflow === null || node === undefined) throw new Error("连线编辑上下文不存在");
-        return [dialog("connections", "管理连接", connections(workflow, node), [close], 400)];
+        return [dialog("connections", text("manageConnections"), connections(workflow, node), [close], 400)];
       case "condition": {
         const edge = current().connections.find(item => item.id === state.edgeId);
         if (edge === undefined) throw new Error("连线不存在");
         const source = current().nodes.find(item => item.id === edge.sourceNodeId)!;
         const target = current().nodes.find(item => item.id === edge.targetNodeId)!;
         const choices: { value: State["conditionMode"]; label: string }[] = [
-          { value: "default", label: source.type === "condition" || source.type === "logic" ? "默认（true 分支）" : "默认（无条件）" },
-          { value: "false", label: "false 分支" }, { value: "custom", label: "自定义（正则表达式 / 成功或失败分支）" },
+          { value: "default", label: source.type === "condition" || source.type === "logic" ? text("defaultTrueBranch2") : text("defaultUnconditional") },
+          { value: "false", label: text("falseBranch") }, { value: "custom", label: text("customRegexSuccessFailureBranch") },
         ];
-        return [dialog("condition", "编辑连接条件", [
+        return [dialog("condition", text("editEdgeCondition"), [
           UI.Text({ text: source.name + " → " + target.name, style: "bodyMedium" }),
           ...choices.map(choice => UI.Row({ verticalAlignment: "center", spacing: 8 }, [
             UI.RadioButton({ selected: state.conditionMode === choice.value, onClick: () => update({ conditionMode: choice.value }) }),
             UI.Text({ text: choice.label, weight: 1 }),
           ])),
-          ...(state.conditionMode === "custom" ? [field(ctx, "edge-condition", "正则表达式 / on_success / on_error", state.text, text => update({ text }))] : []),
-        ], [button("取消", () => update({ modal: "connections" })), button("确认", async () => {
+          ...(state.conditionMode === "custom" ? [field(ctx, "edge-condition", text("regexSuccessError"), state.text, value => update({ text: value }))] : []),
+        ], [button(text("cancel"), () => update({ modal: "connections" })), button(text("confirm"), async () => {
           const condition = live.current.conditionMode === "default" ? null : live.current.conditionMode === "false" ? "false" : live.current.text.trim();
           await commit({ ...current(), connections: current().connections.map(item => item.id === edge.id ? { ...item, condition } : item) });
           update({ modal: "connections" });
@@ -540,39 +549,39 @@ export default function screen(ctx: ComposeDslContext): ComposeNode {
       }
       case "logs":
         if (workflow === null) throw new Error("工作流不存在");
-        return [dialog("logs", state.logNode === null ? "执行日志" : "节点执行日志", logs(workflow), [close], 420)];
-      case "result": return [dialog("result", "执行结果", [
-        UI.Text({ text: state.latest === null ? "执行已结束" : status(state.latest.status).text }),
-      ], [button("查看日志", () => update({ modal: "logs", logNode: null, logId: null })), button("确定", dismiss)], 64)];
-      case "deleteNode": return [dialog("delete-node", "确认删除", [
-        UI.Text({ text: "确定删除节点「" + (node === undefined ? "" : node.name) + "」及相关连接？" }),
-      ], [cancel, button("删除", removeNode, !state.busy, true)], 72)];
-      case "delete": return [dialog("delete-workflow", "确认删除", [
-        UI.Text({ text: workflow === null ? "确定删除所选的 " + state.marked.length + " 个工作流？" : "确定删除工作流「" + workflow.name + "」？" }),
-      ], [cancel, button("删除", async () => {
+        return [dialog("logs", state.logNode === null ? text("runLogs") : text("nodeRunLog"), logs(workflow), [close], 420)];
+      case "result": return [dialog("result", text("runResult"), [
+        UI.Text({ text: state.latest === null ? text("runFinished") : status(state.latest.status).text }),
+      ], [button(text("viewLogs"), () => update({ modal: "logs", logNode: null, logId: null })), button(text("ok"), dismiss)], 64)];
+      case "deleteNode": return [dialog("delete-node", text("confirmDeletion"), [
+        UI.Text({ text: text("deleteNode2") + (node === undefined ? "" : node.name) + text("andConnections") }),
+      ], [cancel, button(text("delete"), removeNode, !state.busy, true)], 72)];
+      case "delete": return [dialog("delete-workflow", text("confirmDeletion"), [
+        UI.Text({ text: workflow === null ? text("delete2") + state.marked.length + text("selectedWorkflows") : text("deleteWorkflow2") + workflow.name + text("text") }),
+      ], [cancel, button(text("delete"), async () => {
         await request({ action: "delete", ids: workflow === null ? live.current.marked : [workflow.id] });
         update({ workflow: null, marked: [], selectionMode: false }); dismiss();
       }, !state.busy, true)], 72)];
-      case "import": return [dialog("import", "导入工作流", [
-        UI.Text({ text: "导入 Workflow JSON。导入后为停用状态，请检查节点配置后启用。", style: "bodySmall" }),
-        field(ctx, "import-json", "Workflow JSON", state.text, text => update({ text }), true),
-        button("选择 JSON 文件", async () => {
+      case "import": return [dialog("import", text("importWorkflow"), [
+        UI.Text({ text: text("importWorkflowJsonImportedWorkflowsStayDisabledReviewNodeConfigurationBeforeEnablingThem"), style: "bodySmall" }),
+        field(ctx, "import-json", "Workflow JSON", state.text, value => update({ text: value }), true),
+        button(text("chooseJsonFile"), async () => {
           const picked = await ctx.openFilePicker({ picker: "document", mimeTypes: ["application/json"] });
           if (picked.cancelled) return;
           if (picked.files.length !== 1) throw new Error("请选择一个工作流文件");
           update({ text: (await Tools.Files.read(picked.files[0].path)).content });
         }),
-      ], [cancel, button("导入", async () => openCreated(await request({ action: "import", json: live.current.text })), state.text.trim().length > 0)], 310)];
-      case "export": return [dialog("export", "导出工作流", [
+      ], [cancel, button(text("import"), async () => openCreated(await request({ action: "import", json: live.current.text })), state.text.trim().length > 0)], 310)];
+      case "export": return [dialog("export", text("exportWorkflow"), [
         UI.OutlinedTextField({ value: state.text, onValueChange: () => {}, readOnly: true, minLines: 5, maxLines: 10, fillMaxWidth: true }),
-        field(ctx, "export-path", "保存路径", state.path, path => update({ path })),
-      ], [close, button("导出", async () => {
-        await Tools.Files.create(live.current.path, live.current.text); await ctx.showToast("已导出工作流"); dismiss();
+        field(ctx, "export-path", text("savePath"), state.path, path => update({ path })),
+      ], [close, button(text("export"), async () => {
+        await Tools.Files.create(live.current.path, live.current.text); await ctx.showToast(text("workflowExported")); dismiss();
       }, state.path.trim().length > 0)], 340)];
     }
   }
 
-  return UI.Box({ fillMaxSize: true, key: "workflow-root", topBarTitle: UI.Text({ text: "工作流" }), onLoad: () => perform(initialize),
+  return UI.Box({ fillMaxSize: true, key: "workflow-root", topBarTitle: UI.Text({ text: text("workflows") }), onLoad: () => perform(initialize),
     modifier: ctx.Modifier.onSizeChanged(size => {
       if (size.width !== live.current.width) update({ width: size.width });
     }),
@@ -580,7 +589,7 @@ export default function screen(ctx: ComposeDslContext): ComposeNode {
     state.workflow === null ? listView() : editor(state.workflow),
     speedDial(),
     ...(state.error && state.modal === "" ? [UI.Row({ modifier: ctx.Modifier.align("topCenter"), background: "errorContainer", padding: 12, spacing: 8, fillMaxWidth: true }, [
-      UI.Text({ text: state.error, color: "onErrorContainer", weight: 1 }), button("关闭", () => update({ error: "" })),
+      UI.Text({ text: state.error, color: "onErrorContainer", weight: 1 }), button(text("close"), () => update({ error: "" })),
     ])] : []),
     ...modal(),
   ]);

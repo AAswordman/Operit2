@@ -73,3 +73,16 @@ test('xAI video controls invoke the video tool and switching providers restores 
   assert.ok(button(page, '开始生图'));
   assert.equal(page.nodes().some(node => node.type === 'TextField' && node.props.label === '视频时长（秒）'), false);
 });
+
+test('workbench renders English labels when the host language is not Chinese', async () => {
+  const io = host([], { OPENAI_API_KEY: 'configured' }), page = await screen(io, {}, undefined, 'en');
+  assert.ok(page.nodes().some(node => node.props.text === 'Image Workbench'));
+  for (const title of ['OpenAI', 'Qwen', 'Zhipu', 'xAI / Grok', 'MiniMax', 'Nano Banana']) assert.ok(button(page, title), title);
+  await page.dispatch(button(page, 'MiniMax'));
+  assert.ok(page.nodes().some(node => node.props.text?.includes('Local reference images are uploaded to Beeimg')));
+  await page.dispatch(button(page, 'OpenAI'));
+  await edit(page, 'Prompt', 'a garden');
+  assert.equal(page.nodes().some(node => node.type === 'TextField' && node.props.label === 'Model'), true);
+  assert.ok(button(page, 'Generate image'));
+  assert.equal(page.fixture.errors.length, 0);
+});

@@ -2,18 +2,19 @@ import type { ComposeDslContext, ComposeNode } from "../../../../../../types/v20
 import {
   MODEL_SITES_ENV_KEY,
   MODEL_SITES_VIEWER_ROUTE,
-  getModelSitesByCategory,
-  type ModelSiteEntry,
+  getLocalizedSitesByCategory,
+  type LocalizedSite,
 } from "../../shared/site_catalog.js";
+import { text } from "../../lang.js";
 
 function renderSiteCard(
   ctx: ComposeDslContext,
-  site: ModelSiteEntry
+  site: LocalizedSite
 ): ComposeNode {
   const { UI } = ctx;
   const colors = ctx.MaterialTheme.colorScheme;
 
-  const subtitle = [site.provider, site.requiresLogin ? "需登录" : "直达"]
+  const subtitle = [site.provider, site.requiresLogin ? text("signInRequired") : text("directLink")]
     .filter(Boolean)
     .join(" · ");
   const tagLine = site.tags.slice(0, 3).join(" · ");
@@ -122,7 +123,7 @@ function renderSiteCard(
 function renderSection(
   ctx: ComposeDslContext,
   title: string,
-  sites: ModelSiteEntry[]
+  sites: LocalizedSite[]
 ): ComposeNode[] {
   const { UI } = ctx;
   const colors = ctx.MaterialTheme.colorScheme;
@@ -144,8 +145,8 @@ function renderSection(
 export default function Screen(ctx: ComposeDslContext): ComposeNode {
   const { UI } = ctx;
   const colors = ctx.MaterialTheme.colorScheme;
-  const domesticSites = getModelSitesByCategory("domestic");
-  const globalSites = getModelSitesByCategory("global");
+  const domesticSites = getLocalizedSitesByCategory("domestic");
+  const globalSites = getLocalizedSitesByCategory("global");
 
   return UI.LazyColumn(
     {
@@ -154,8 +155,8 @@ export default function Screen(ctx: ComposeDslContext): ComposeNode {
       spacing: 10,
     },
     [
-      ...renderSection(ctx, "国内站点", domesticSites),
-      ...renderSection(ctx, "国际站点", globalSites),
+      ...renderSection(ctx, text("domesticSites"), domesticSites),
+      ...renderSection(ctx, text("globalSites"), globalSites),
     ]
   );
 }

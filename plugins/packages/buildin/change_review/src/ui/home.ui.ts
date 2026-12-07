@@ -1,10 +1,9 @@
 import type { ComposeDslContext, ComposeNode } from '../../../../../types/v200/compose-dsl';
+import { text } from '../lang.js';
 
 /** Offers a single, quiet entry to workspace changes. */
 export default function Home(ctx: ComposeDslContext): ComposeNode {
   const { UI, Modifier: M } = ctx, c = ctx.MaterialTheme.colorScheme;
-  const [locale] = ctx.useState('locale', 'zh');
-  const en = locale.startsWith('en');
   async function open(): Promise<void> {
     await ctx.navigate('toolpkg:com.operit.change_review:ui:workspace');
   }
@@ -13,9 +12,9 @@ export default function Home(ctx: ComposeDslContext): ComposeNode {
       UI.Icon({ name: 'difference_outlined', size: 18, tint: c.onSurfaceVariant }),
       UI.Spacer({ width: 10 }),
       UI.Column({ weight: 1, horizontalAlignment: 'start' }, [
-        UI.Text({ text: en ? 'Code changes' : '代码变更', style: 'bodyMedium', fontWeight: '500', color: c.onSurface }),
+        UI.Text({ text: text('codeChanges'), style: 'bodyMedium', fontWeight: '500', color: c.onSurface }),
         UI.Spacer({ height: 4 }),
-        UI.Text({ text: en ? 'Review file changes' : '查看文件改动与对比', style: 'bodySmall', color: c.onSurfaceVariant }),
+        UI.Text({ text: text('reviewFileChanges'), style: 'bodySmall', color: c.onSurfaceVariant }),
       ]),
       UI.Spacer({ width: 12 }),
       UI.Icon({ name: 'chevron_right_rounded', size: 16, tint: c.onSurfaceVariant }),

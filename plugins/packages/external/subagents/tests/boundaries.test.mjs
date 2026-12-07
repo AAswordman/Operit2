@@ -258,6 +258,31 @@ test("settings page commits behavior controls through the owner", async () => {
   ui.dispose();
 });
 
+/** Any non-Chinese host locale renders the English subagent UI text instead of Chinese. */
+test("non-Chinese locales render English subagent settings text instead of Chinese", async () => {
+  const h = harness();
+  const runtime = modules({ getLang: () => "en", ToolPkg: { ipc: { async call(_channel, request) {
+    if (request.action === "get") return h.manager.capacity();
+    if (request.action === "get_settings") return h.manager.getSettings();
+    if (request.action === "set_settings") return h.manager.setSettings(request.settings);
+    if (request.action === "set") return h.manager.setLimit(request.limit);
+    throw new Error("unexpected request");
+  }}}});
+  const ui = composition(runtime.load("./ui/settings.ui").default);
+  ui.render(); await flush();
+  const tree = ui.render();
+  /** Flattens every authored string prop so locale assertions read actual rendered text. */
+  function strings(node) { return [...Object.values(node.props).filter(value => typeof value === "string"), ...node.children.flatMap(strings)]; }
+  const rendered = strings(tree).join("\n");
+  assert.match(rendered, /Concurrency/);
+  assert.match(rendered, /Concurrent subagents/);
+  assert.match(rendered, /Refresh run status/);
+  assert.doesNotMatch(rendered, /并发执行/);
+  assert.doesNotMatch(rendered, /同时运行的子代理/);
+  assert.equal(ui.errors.length, 0);
+  ui.dispose();
+});
+
 /** Exercises real task identities and workspace navigation without a manual creation or modal path. */
 test("composer opens stable per-agent workspace identities without dialogs or creation controls", async () => {
   const h = harness(); const child = await h.spawn(); const other = await h.spawn({ name: "Other child" });

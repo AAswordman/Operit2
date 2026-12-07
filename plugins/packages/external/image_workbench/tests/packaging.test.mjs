@@ -10,7 +10,7 @@ import { composeStreamFixture } from '../../../../../tools/tests/support/compose
 
 /** Loads the installed archive with the same module ownership tags used by the production SDK. */
 function installed(files, registrationOnly) {
-  const context = vm.createContext({ console, Tools: { SoftwareSettings: { readEnvironmentVariable: async () => ({ exists: false, value: null }) } },
+  const context = vm.createContext({ getLang: () => 'zh-CN', console, Tools: { SoftwareSettings: { readEnvironmentVariable: async () => ({ exists: false, value: null }) } },
     __operitCurrentCallId: 'workbench-registration', __operitGetCallState: () => ({ params: { toolPkgId: 'com.operit.image_workbench', __operit_toolpkg_api_version: '2.0.0' } }) });
   context.__operitExpose = (name, value) => { context[name] = value; };
   vm.runInContext(readSdkScript('ToolPkgApiRuntimeScript.rs'), context);

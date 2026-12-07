@@ -8,6 +8,7 @@ import {
   PROMPT_TURN_KIND,
   TOGGLE_IDS,
 } from "./constants";
+import { format, text } from "./lang.js";
 
 function readEnv(key: (typeof ENV_KEYS)[keyof typeof ENV_KEYS]): string {
   if (typeof getEnv !== "function") {
@@ -89,17 +90,17 @@ export async function onInputMenuToggle(
         {
           id: TOGGLE_IDS.limiter,
           icon: "layers_outlined",
-          title: "楼层限制器",
+          title: text("limiterTitle"),
           description: limiterEnabled
-            ? `已开启 · 保留最近 ${floorLimit} 层`
-            : "已关闭",
+            ? format("limiterOn", floorLimit)
+            : text("limiterOff"),
           isChecked: limiterEnabled,
         },
         {
           id: TOGGLE_IDS.adjust,
           icon: "format_list_numbered",
-          title: `调节楼层数 ▶ ${floorLimit}`,
-          description: `点击切换: ${FLOOR_OPTIONS.join("/")}`,
+          title: format("adjustTitle", floorLimit),
+          description: format("adjustDescription", FLOOR_OPTIONS.join("/")),
           isChecked: true,
         },
       ],

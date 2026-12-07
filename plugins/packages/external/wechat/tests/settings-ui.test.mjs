@@ -10,6 +10,7 @@ async function screenFixture(options = {}) {
     effects = new Map();
   const screen = load("ui/settings.ui", {
     ...f.globals,
+    getLang: () => options.lang ?? "zh-CN",
     ToolPkg: {
       ...f.globals.ToolPkg,
       ipc: {
@@ -209,5 +210,17 @@ test("settings screen selects the intended failed delivery", async () => {
   await f.click("discardDelivery1");
   assert.equal(f.config.failedDeliveries.length, 1);
   assert.equal(f.config.failedDeliveries[0].event.userId, "alice");
+  f.dispose();
+});
+
+test("non-Chinese locales render English WeChat settings text instead of Chinese", async () => {
+  const f = await screenFixture({ lang: "en" });
+  const text = f.text();
+  assert.match(text, /WeChat Bot/);
+  assert.match(text, /Connect WeChat/);
+  assert.match(text, /Reply settings/);
+  assert.doesNotMatch(text, /微信机器人/);
+  assert.doesNotMatch(text, /接入微信/);
+  assert.doesNotMatch(text, /回复设置/);
   f.dispose();
 });

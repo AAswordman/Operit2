@@ -5,9 +5,10 @@ import {createRequire} from 'node:module';
 const screen=createRequire(import.meta.url)('../dist/console.ui.js').default;
 const conversation={key:'lark-room',channel:'feishu',title:'团队反馈'};
 
-function fixture({files=[{path:'/selected/image.png',name:'image.png',mimeType:'image/png'}], messages, latestReplyKey='target-b', feishu, qq, wechat=true, conversations=[conversation]}={}){
+function fixture({lang='zh-CN', files=[{path:'/selected/image.png',name:'image.png',mimeType:'image/png'}], messages, latestReplyKey='target-b', feishu, qq, wechat=true, conversations=[conversation]}={}){
   const state=new Map(), refs=new Map(), calls=[], saved=[], navigation=[];
   let login={state:'idle',qrContent:'',error:'',expiresAt:0};
+  globalThis.getLang=()=>lang;
   globalThis.ToolPkg={ipc:{async call(channel,request,options){
     assert.equal(channel,'connector-hub.console');assert.equal(options.targetRuntime,'main');calls.push(request);
     if(request.action==='dashboard')return {connectors:[
@@ -38,11 +39,12 @@ function fixture({files=[{path:'/selected/image.png',name:'image.png',mimeType:'
   const walk=node=>[node,...node.children.flatMap(walk)];
   const get=key=>walk(screen(ctx)).find(node=>node.props.key===key);
   const click=async key=>{const node=get(key);assert.ok(node,`missing ${key}`);assert.notEqual(node.props.enabled,false);await node.props.onClick();};
-  return {calls,state,get,click,saved,navigation,load:()=>screen(ctx).props.onLoad()};
+  return {calls,state,get,click,saved,navigation,text:()=>walk(screen(ctx)).map(node=>node.props.text??'').join('\n'),load:()=>screen(ctx).props.onLoad()};
 }
 
 test('the connector sidebar and toolbox share one registered route',()=>{
   const routes=[], entries=[];
+  globalThis.getLang=()=> 'zh-CN';
   globalThis.ToolPkg={ipc:{on(){}},registerApi(){},registerUiRoute:r=>routes.push(r),registerNavigationEntry:e=>entries.push(e)};
   const main=createRequire(import.meta.url)('../dist/main.js');
   assert.equal(main.registerToolPkg(),true);
@@ -156,4 +158,18 @@ test('the console saves selected attachment bytes without downloading on view',a
   await f.click('save-a-0');
   assert.deepEqual(f.calls.at(-1),{action:'attachment',channel:'feishu',conversationKey:'lark-room',messageId:'a',index:0});
   assert.deepEqual(f.saved,[{suggestedName:'photo.png',mimeType:'image/png',contentBase64:'cGhvdG8=',extensions:['png']}]);
+});
+
+test('non-Chinese locales render English console text instead of Chinese',async()=>{
+  const f=fixture({lang:'en-US', qq:{configured:true,listenerEnabled:true,service:'ready'}});
+  await f.load();
+  assert.match(f.text(),/External Connectors/);
+  assert.match(f.text(),/QQ Bot/);
+  assert.match(f.text(),/Overview/);
+  await f.click('tab-wechat');
+  assert.match(f.text(),/WeChat/);
+  assert.doesNotMatch(f.text(),/外部连接器/);
+  assert.doesNotMatch(f.text(),/总览/);
+  assert.doesNotMatch(f.text(),/微信/);
+  assert.doesNotMatch(f.text(),/读取中|不可用|未连接|已停止/);
 });

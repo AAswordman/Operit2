@@ -3,8 +3,6 @@ export type ImageOption = 'size' | 'aspect_ratio' | 'resolution' | 'count' | 'ne
 
 export interface Provider {
   id: ProviderId;
-  title: string;
-  description: string;
   model: string;
   apiKey: string;
   endpointKey?: string;

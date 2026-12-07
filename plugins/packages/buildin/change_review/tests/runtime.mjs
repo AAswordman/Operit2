@@ -15,9 +15,11 @@ export async function bundle(path) {
 /** Runs a bundled plugin module against the real Compose compiler and stream protocol. */
 export async function screen(path, state, options = {}) {
   const errors = [], toasts = [];
+  /** The production host injects getLang; this fixture mirrors it from the render input. */
+  let currentLang = state?.locale ?? 'zh';
   const context = vm.createContext({
     console: { ...console, error: error => { errors.push(String(error)); } },
-    module: { exports: {} }, Tools: options.tools,
+    module: { exports: {} }, Tools: options.tools, getLang: () => currentLang,
     toolCall: async (name, args) => { assert.equal(name, 'toast'); toasts.push(args.message); },
   });
   vm.runInContext(readSdkScript('ToolPkgComposeDslBridge.rs'), context);
@@ -42,6 +44,7 @@ export async function screen(path, state, options = {}) {
     },
     /** Updates semantic host input without remounting local plugin state. */
     async update(input) {
+      if (input.locale !== undefined) currentLang = input.locale;
       return context.__operit_render_compose_dsl({ executionContextKey: 'review-test', __operit_update_inputs: true, __operit_input_state: input });
     },
     /** Commits asynchronous effect state using the host's normal next-render entry point. */
