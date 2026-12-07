@@ -11,6 +11,9 @@ use operit_host_api::{
 };
 use std::sync::Mutex;
 
+#[path = "ImmediateResponseScheduler.rs"]
+mod immediate_response_scheduler;
+
 #[derive(Default)]
 struct ControlledHost {
     initial: Vec<u8>,
@@ -22,6 +25,7 @@ struct ControlledHost {
 impl ControlledHost {
     /// Queues initial body bytes while leaving the response open under test control.
     fn new(initial: &str) -> Arc<Self> {
+        immediate_response_scheduler::install();
         Arc::new(Self {
             initial: initial.as_bytes().to_vec(),
             ..Self::default()
