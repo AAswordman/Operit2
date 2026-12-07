@@ -2,6 +2,7 @@
 <p align="center"><a href="README.md">English</a> · <a href="README-zh.md">简体中文</a></p>
 <p align="center"><sub>An Agent core that connects your device space.</sub></p>
 <p align="center"><strong>Preview Release</strong> · <a href="docs/Operit2-Technical-Whitepaper.pdf">Read the technical whitepaper</a></p>
+<p align="center"><a href="https://x.com/OperitAI"><img src="https://img.shields.io/badge/X-%40OperitAI-black?logo=x" alt="X"></a></p>
 
 <p align="center">
   <img src="docs/assets/operit-device-space-concept-v7-en.png" alt="Operit2 device space concept" width="100%">
