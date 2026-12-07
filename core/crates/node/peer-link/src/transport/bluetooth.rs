@@ -1,7 +1,7 @@
 //! Bluetooth Classic 字节流适配；连接、收发和关闭全部调用 Host。
 //! BLE GATT 不是 Classic 字节流，不在这里假装成同一种传输。
 use super::{
-    inbox::{hostTask, Inbox},
+    inbox::Inbox,
     stream::{ByteConnection, FramedPeerConnection},
 };
 use crate::{PeerConnection, PeerEndpoint, PeerListener, PeerTransport};
@@ -20,27 +20,36 @@ struct Session {
     host: Arc<dyn BluetoothHost>,
     id: String,
     closed: AtomicBool,
+    scheduler: Arc<dyn HostRuntimeTaskSchedulerHost>,
 }
 impl Session {
-    fn close(&self) {
-        if !self.closed.swap(true, Ordering::SeqCst) {
-            let _ = self.host.bluetoothClose(&self.id);
+    /// Schedules exactly one close and lets an explicit caller await its receipt.
+    fn close(&self) -> Option<tokio::sync::oneshot::Receiver<()>> {
+        if self.closed.swap(true, Ordering::SeqCst) {
+            return None;
         }
+        let (sender, receiver) = tokio::sync::oneshot::channel();
+        let host = self.host.clone();
+        let id = self.id.clone();
+        self.scheduler.scheduleHostRuntimeAsyncTask("peer-bluetooth-close", Box::new(move || Box::pin(async move {
+            let _ = host.bluetoothClose(&id).await;
+            let _ = sender.send(());
+        }))).ok()?;
+        Some(receiver)
     }
 }
 impl Drop for Session {
     fn drop(&mut self) {
-        self.close();
+        let _ = self.close();
     }
 }
 struct Connection {
     session: Arc<Session>,
-    scheduler: Arc<dyn HostRuntimeTaskSchedulerHost>,
     inbox: Arc<Inbox>,
 }
 impl Drop for Connection {
     fn drop(&mut self) {
-        self.session.close();
+        let _ = self.session.close();
         self.inbox.finish(Ok(()));
     }
 }
@@ -48,31 +57,29 @@ impl Drop for Connection {
 impl ByteConnection for Connection {
     async fn write(&self, bytes: &[u8]) -> Result<(), String> {
         self.inbox.status()?;
-        let session = self.session.clone();
-        let bytes = bytes.to_vec();
-        hostTask(&self.scheduler, move || {
+        let session = &self.session;
             if session.closed.load(Ordering::SeqCst) {
-                return Err(HostError::new("Bluetooth Link closed"));
+                return Err("Bluetooth Link closed".into());
             }
             let result = session.host.bluetoothSend(
                 &session.id,
                 BluetoothPayload {
                     text: None,
-                    dataBase64: Some(STANDARD.encode(&bytes)),
+                    dataBase64: Some(STANDARD.encode(bytes)),
                 },
-            )?;
+            ).await.map_err(|e| e.to_string())?;
             if result.bytesWritten != bytes.len() as i64 {
-                return Err(HostError::new("Incomplete Bluetooth Link write"));
+                return Err("Incomplete Bluetooth Link write".into());
             }
-            Ok(())
-        })
-        .await
+        Ok(())
     }
     async fn read(&self) -> Result<Option<Vec<u8>>, String> {
         self.inbox.read().await
     }
     async fn close(&self) {
-        self.session.close();
+        if let Some(receipt) = self.session.close() {
+            let _ = receipt.await;
+        }
         self.inbox.finish(Ok(()));
     }
 }
@@ -88,20 +95,20 @@ fn wrap(
         host,
         id: data.sessionId,
         closed: AtomicBool::new(false),
+        scheduler: scheduler.clone(),
     });
     let inbox = Inbox::new(maxMessageBytes);
     let connection = Arc::new(Connection {
         session: session.clone(),
-        scheduler: scheduler.clone(),
         inbox: inbox.clone(),
     });
     // A single Host-owned pump preserves bytes if runtime cancels receive().
     // close() releases the Host session and wakes blocking read; no runtime timer loop.
     scheduler
-        .scheduleHostRuntimeTask(
+        .scheduleHostRuntimeAsyncTask(
             "peer-bluetooth-read",
-            Box::new(move || {
-                let result = (|| -> Result<(), String> {
+            Box::new(move || Box::pin(async move {
+                let result = async {
                     while !session.closed.load(Ordering::SeqCst) {
                         let data = session
                             .host
@@ -109,7 +116,7 @@ fn wrap(
                                 sessionId: session.id.clone(),
                                 maxBytes: 4096,
                                 timeoutMs: -1,
-                            })
+                            }).await
                             .map_err(|e| e.to_string())?;
                         if session.closed.load(Ordering::SeqCst) {
                             break;
@@ -130,10 +137,10 @@ fn wrap(
                         inbox.status()?;
                     }
                     Ok(())
-                })();
+                }.await;
                 inbox.finish(result);
-                session.close();
-            }),
+                let _ = session.close();
+            })),
         )
         .map_err(|e| e.to_string())?;
     Ok(FramedPeerConnection::new(
@@ -158,15 +165,10 @@ pub(super) async fn connect(
         .hostRuntimeTaskSchedulerHost
         .clone()
         .ok_or("Host task scheduler is not installed")?;
-    let io = provider.clone();
-    let address = target.address.clone();
-    let data = hostTask(&scheduler, move || {
-        io.bluetoothConnect(BluetoothClassicConnectRequest {
-            address,
-            uuid: LINK_SERVICE_UUID.into(),
-        })
-    })
-    .await?;
+    let data = provider.bluetoothConnect(BluetoothClassicConnectRequest {
+        address: target.address.clone(),
+        uuid: LINK_SERVICE_UUID.into(),
+    }).await.map_err(|e| e.to_string())?;
     wrap(provider, scheduler, data, source, target, maxMessageBytes)
 }
 struct Listener {
@@ -177,7 +179,7 @@ struct Listener {
 impl Drop for Listener {
     fn drop(&mut self) {
         self.stopped.send_replace(true);
-        self.session.close();
+        let _ = self.session.close();
     }
 }
 #[async_trait]
@@ -196,7 +198,9 @@ impl PeerListener for Listener {
     }
     async fn close(&self) {
         self.stopped.send_replace(true);
-        self.session.close();
+        if let Some(receipt) = self.session.close() {
+            let _ = receipt.await;
+        }
         self.incoming.lock().await.close();
     }
 }
@@ -213,19 +217,15 @@ pub(super) async fn listen(
         .hostRuntimeTaskSchedulerHost
         .clone()
         .ok_or("Host task scheduler is not installed")?;
-    let io = provider.clone();
-    let name = source.nodeId.clone();
-    let data = hostTask(&scheduler, move || {
-        io.bluetoothListen(BluetoothClassicListenRequest {
-            name,
-            uuid: LINK_SERVICE_UUID.into(),
-        })
-    })
-    .await?;
+    let data = provider.bluetoothListen(BluetoothClassicListenRequest {
+        name: source.nodeId.clone(),
+        uuid: LINK_SERVICE_UUID.into(),
+    }).await.map_err(|e| e.to_string())?;
     let session = Arc::new(Session {
         host: provider.clone(),
         id: data.sessionId,
         closed: AtomicBool::new(false),
+        scheduler: scheduler.clone(),
     });
     let (tx, rx) = mpsc::channel(32);
     let (stopped, _) = watch::channel(false);
@@ -236,17 +236,17 @@ pub(super) async fn listen(
     });
     let schedulerForConnections = scheduler.clone();
     scheduler
-        .scheduleHostRuntimeTask(
+        .scheduleHostRuntimeAsyncTask(
             "peer-bluetooth-accept",
-            Box::new(move || {
+            Box::new(move || Box::pin(async move {
                 while !session.closed.load(Ordering::SeqCst) {
                     let result = session.host.bluetoothAccept(BluetoothClassicAcceptRequest {
                         listenerSessionId: session.id.clone(),
                         timeoutMs: -1,
-                    });
+                    }).await;
                     if session.closed.load(Ordering::SeqCst) {
                         if let Ok(data) = result {
-                            let _ = session.host.bluetoothClose(&data.sessionId);
+                            let _ = session.host.bluetoothClose(&data.sessionId).await;
                         }
                         break;
                     }
@@ -270,8 +270,8 @@ pub(super) async fn listen(
                         break;
                     }
                 }
-                session.close();
-            }),
+                let _ = session.close();
+            })),
         )
         .map_err(|e| e.to_string())?;
     Ok(listener)

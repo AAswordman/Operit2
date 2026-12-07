@@ -50,7 +50,7 @@ pub async fn run_core_command(
     }
 
     match registry.resolve(&args[0])? {
-        RootCommandOwner::Plugin(selected) => registry.execute(&selected, &args[1..], output).await,
+        RootCommandOwner::Plugin(selected) => registry.execute(&selected, &args[1..], None, output).await,
         RootCommandOwner::Core(root) => {
             run_core_owned_command(application, &registry, root, &args[1..], output).await
         }
@@ -100,8 +100,8 @@ async fn run_core_owned_command(
         BuiltinRoot::Chat => chat::run_chat_command(application, args, output).await,
         BuiltinRoot::Workspace => workspace::run_workspace_command(application, args, output).await,
         BuiltinRoot::Storage => storage::run_storage_command(application, args, output),
-        BuiltinRoot::Stt => stt::run_stt_command(application, args, output),
-        BuiltinRoot::Tts => tts::run_tts_command(application, args, output),
+        BuiltinRoot::Stt => stt::run_stt_command(application, args, output).await,
+        BuiltinRoot::Tts => tts::run_tts_command(application, args, output).await,
         BuiltinRoot::Sync => sync::run_sync_command(application, args, output),
         BuiltinRoot::Update => update::run_update_command(&application.hostManager, args, output).await,
         BuiltinRoot::Usage => usage::run_usage_command(application, args, output),

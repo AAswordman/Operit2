@@ -16,7 +16,7 @@ for arch in ${ARCHS:-arm64}; do
 done
 archive="$script_dir/Runner/arm64-rootfs.tar.gz"
 if [[ ! -f "$archive" || -L "$archive" ]]; then
-    printf 'Missing ARM64 root archive: %s. Prepare it with tools/ios-runtime/arm64/build_rootfs_linux.sh before building iOS.\n' "$archive" >&2
+    printf 'Missing ARM64 root archive: %s. Prepare it with tools/runtime/ios/arm64/build_rootfs_linux.sh before building iOS.\n' "$archive" >&2
     exit 1
 fi
 output_dir="${DERIVED_FILE_DIR:?Xcode DERIVED_FILE_DIR is required}/Arm64Runtime"
@@ -47,10 +47,10 @@ if [[ -n "$aot_profile" ]]; then
         "-DOPERIT_ARM64_GUEST_AOT_REGISTER_MEMORY=ON"
     )
 fi
-bash "$repo_dir/tools/ios-runtime/arm64/build.sh" "$target" "${aot_args[@]}"
+bash "$repo_dir/tools/runtime/ios/arm64/build.sh" "$target" "${aot_args[@]}"
 if ! cmp -s "$OPERIT_ARM64_BUILD_DIR/liboperit_arm64.a" "$output_dir/liboperit_arm64.a"; then
     cp "$OPERIT_ARM64_BUILD_DIR/liboperit_arm64.a" "$output_dir/.liboperit_arm64.a.tmp"
     mv -f "$output_dir/.liboperit_arm64.a.tmp" "$output_dir/liboperit_arm64.a"
 fi
-python3 "$repo_dir/tools/ios-runtime/arm64/package_rootfs.py" \
+python3 "$repo_dir/tools/runtime/ios/arm64/package_rootfs.py" \
     --archive "$archive" --output "$output_dir/arm64-rootfs.tar.gz"

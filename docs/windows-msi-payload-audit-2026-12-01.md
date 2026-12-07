@@ -47,7 +47,7 @@ MSI 官方语义：
 
 ## 验证方式
 
-真实事务脚本：`tools/windows-installer/tests/payload_lifecycle.py`。
+真实事务脚本：`tools/release/windows-installer/tests/payload_lifecycle.py`。
 每次使用唯一 ProductCode、UpgradeCode、Component GUID、HKCU 注册表路径和目录。
 复用生产 payload 生成、目录发现、升级顺序、覆盖策略和关闭占用的动作。
 去掉生产 UI、快捷方式注册和用户数据清理动作，避免触及真实安装。
@@ -67,17 +67,17 @@ Python MSI、自动更新、运行库打包检查共 18 项通过；C# 安装器
 最终 MSI 的只读检查验证全包覆盖属性、早期升级顺序、日志与用户数据清理条件。
 
 ```powershell
-dotnet build tools/windows-installer/actions/OperitCleanupActions.csproj -c Release -p:RestoreLockedMode=true
-dotnet build tools/windows-installer/tests/CleanupTests.csproj -c Release -p:RestoreLockedMode=true
-.venv\Scripts\python.exe tools/windows-installer/tests/payload_lifecycle.py
+dotnet build tools/release/windows-installer/actions/OperitCleanupActions.csproj -c Release -p:RestoreLockedMode=true
+dotnet build tools/release/windows-installer/tests/CleanupTests.csproj -c Release -p:RestoreLockedMode=true
+.venv\Scripts\python.exe tools/release/windows-installer/tests/payload_lifecycle.py
 .venv\Scripts\python.exe -m unittest discover -s tools/tests -p test_windows_msi.py
 .venv\Scripts\python.exe -m unittest discover -s tools/tests -p test_windows_application_update.py
 .venv\Scripts\python.exe -m unittest discover -s tools/tests -p test_windows_runtime_packaging.py
-tools/windows-installer/build/tests/bin/Release/net472/CleanupTests.exe tools/release/dist/installer-fixed/operit2-app-windows-x86_64-2.0.0-preview.48.msi
-.venv\Scripts\python.exe -W ignore::DeprecationWarning tools/windows-installer/tests/verify_payload.py tools/release/dist/installer-fixed/operit2-app-windows-x86_64-2.0.0-preview.48.msi tools/windows-installer/build/Payload.wxs tools/windows-installer/build/final-payload-audit
+tools/release/windows-installer/build/tests/bin/Release/net472/CleanupTests.exe tools/release/dist/installer-fixed/operit2-app-windows-x86_64-2.0.0-preview.48.msi
+.venv\Scripts\python.exe -W ignore::DeprecationWarning tools/release/windows-installer/tests/verify_payload.py tools/release/dist/installer-fixed/operit2-app-windows-x86_64-2.0.0-preview.48.msi tools/release/windows-installer/build/Payload.wxs tools/release/windows-installer/build/final-payload-audit
 ```
 
-最终事务日志：`tools/windows-installer/build/lifecycle/494083c0-61dc-4851-aed9-b197f2a6330a/`。
+最终事务日志：`tools/release/windows-installer/build/lifecycle/494083c0-61dc-4851-aed9-b197f2a6330a/`。
 包内容检查工具只读 MSI 并解出 cabinet，对全部文件逐个进行 SHA-256 核对，不安装生产包。
 
 验证边界：没有在报告问题的用户电脑执行。额外的 major upgrade 故障测试曾恢复文件内容，
@@ -90,4 +90,4 @@ tools/windows-installer/build/tests/bin/Release/net472/CleanupTests.exe tools/re
 最终 MSI：`operit2-app-windows-x86_64-2.0.0-preview.48.msi`，127,758,680 字节。
 SHA-256：`456ad3fbdca3bafa0908dc26cdcf84e75be914497319fa3410d07e9704d2452c`。
 全部 523 个 cabinet 文件与打包来源的 SHA-256 一致。
-核对结果保存在 `tools/windows-installer/build/final-payload-audit/verification.json`。
+核对结果保存在 `tools/release/windows-installer/build/final-payload-audit/verification.json`。

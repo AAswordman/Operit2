@@ -14,11 +14,11 @@ description: "使用当前 Operit 随软件携带的类型定义，按需通过 
 
 ## API 版本与跨平台要求
 
-Operit2 的 ToolPkg API 支持版本为 `2.0.0`；对 `1.0.0` 和 `1.0.1` 的加载支持并不完整。Operit1 完整支持 ToolPkg API `1.0.0` 和 `1.0.1`，这两个版本主要面向 Android，是旧版 API 形式。
+Operit2 的 ToolPkg API 支持版本为 `2.0.0` 和 `2.0.1`；对 `1.0.0` 和 `1.0.1` 的加载支持并不完整。Operit1 完整支持 ToolPkg API `1.0.0` 和 `1.0.1`，这两个版本主要面向 Android，是旧版 API 形式。
 
-为 Operit2 新建 ToolPkg 显式声明 `"api_version": "2.0.0"`，使用本 Skill 的当前版本类型。不能把旧版兼容加载当作完整支持，也不能只修改旧包版本号就宣称完成迁移。
+为 Operit2 新建 ToolPkg 显式声明 `"api_version": "2.0.1"`，使用本 Skill 的当前版本类型。不能把旧版兼容加载当作完整支持，也不能只修改旧包版本号就宣称完成迁移。
 
-新建独立脚本包时，在 `METADATA` 根对象中同样声明 `"api_version": "2.0.0"`；JSON/HJSON 包写在元数据根对象中。未声明版本的脚本包一律按 `1.0.0` 兼容解析和执行。支持显式声明 `1.0.0`、`1.0.1`、`2.0.0`；ToolPkg 子包使用所属 manifest 的版本。
+新建独立脚本包时，在 `METADATA` 根对象中同样声明 `"api_version": "2.0.1"`；JSON/HJSON 包写在元数据根对象中。未声明版本的脚本包一律按 `1.0.0` 兼容解析和执行。支持显式声明 `1.0.0`、`1.0.1`、`2.0.0`、`2.0.1`；ToolPkg 子包使用所属 manifest 的版本。
 
 ToolPkg API `2.0.0` 面向多平台开发，基本所有公共接口都通过统一 host 能力提供跨平台兼容。常规功能直接使用当前版本接口即可，不必为每个平台重复实现。作者仍需注重跨平台兼容性：遇到平台特异接口时，明确其适用范围，考虑并验证其他平台的安装、界面与核心功能；不能把某个平台的专用能力当作所有平台都具备的接口。
 
@@ -57,7 +57,7 @@ PackageBuilder/
 1. 阅读 `references/PLUGIN_CREATION_WORKFLOW.md`。通过 operit_editor 工具的 `args: ["skill", "show", "PackageBuilder"]`（或系统工具 `execute_cli_command`） 读取真实 Skill 目录，通过终端 host 信息和实际文件访问确定用户同意使用的 `<dev_root>`；不要写死平台目录，也不要把 VFS 地址直接当作终端或导入路径。
 2. 确定稳定的 package id，在 `<dev_root>/<package_id>/` 保存项目，把本 Skill 的 `types/` 完整复制到 `<dev_root>/types/`。继续开发时先核验原项目与源码，不根据已安装包名声称源码已找到。
 3. 使用当前类型定义，按上述 VFS 入口自行查阅已安装插件中实际存在的 manifest、入口与源码作为参考。脚本开发看 `references/SCRIPT_DEV_GUIDE.md`，ToolPkg 清单、资源和 UI 注册看 `references/TOOLPKG_FORMAT_GUIDE.md`。
-4. 使用 TypeScript 编写源码并输出 CommonJS JavaScript，保留 `.ts`、`tsconfig.json` 和最终产物。项目按 `../types` 引用声明；在 `src/` 内直接引用声明时使用 `../../types/index.d.ts`。
+4. 使用 TypeScript 编写源码并输出 CommonJS JavaScript，保留 `.ts`、`tsconfig.json` 和最终产物。项目按 `../types/v201` 引用声明；在 `src/` 内直接引用声明时使用 `../../types/v201/index.d.ts`。
 5. 通过统一文件、网络与终端 host API 开发和打包，确认工具与路径可用。ToolPkg 归档根目录包含 manifest，成品放在源码目录之外，并包含二次开发源码。
 6. 调用 operit_editor 包的 `operit_editor` 工具，通过 `args` 字符串数组实际执行 `package import/enable/list/show/exec` 与 `log package`；`args: []` 读取命令帮助。该工具接入 `Tools.SoftwareSettings.exec(args)`，原样返回实际执行结果与错误，不接受自然语言 `query` 或任意脚本片段。变更前取得用户确认，逐项核验导入结果、真实启用状态及工具或界面测试结果。
 7. 同 ID 的普通本地 `.toolpkg` 更新先构建并核验新归档，取得更新授权后直接 `package import`，不先卸载；安装位置、配置和既有成员启用状态保留，新增子包默认关闭。内置、市场及随应用包沿用各自既有流程，其他重名及跨 scope 更新仍拒绝。核验新版本和回滚结果，并重新测试；遇到错误停止，不改 id、不自动删除重装、不宣称成功。

@@ -1,4 +1,4 @@
-import { readSdkScript, wrapComposeScript } from "../runtime/compose_scripts.mjs";
+import { readSdkScript, wrapComposeScript } from "../../plugins/tools/compose_scripts.mjs";
 import { composeStreamFixture } from './support/compose_stream_fixture.mjs';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
@@ -19,6 +19,7 @@ function session(source, { forbidCompilation = false, captureLog = null } = {}) 
       /** Receives each commit synchronously before the host polls command completion. */
       sendComposeResponse() { throw new Error("Fixture sink must be attached before execution"); }
     } });
+  context.__operitInvokeHostAsync = async (binding, args, decode) => decode(await binding("fixture", ...args));
   context.exports = context.module.exports;
   vm.runInContext(readFileSync(new URL('vendor/acorn.js', root), 'utf8'), context);
   context.__operitAcorn = context.module.exports;
@@ -432,14 +433,14 @@ function webViewSession() {
     } }, ready ? ctx.UI.WebView({ controller, url: 'https://characters.operit.local/' }) : ctx.UI.Text({text:'loading'}));
   };`);
   /** Records the structured Host command without serializing its callback descriptors. */
-  s.context.__operitNativeComposeWebViewControllerCommand = function(command) {
+  s.context.__operitNativeComposeWebViewControllerCommandSuspend = async function(_owner, command) {
     commands.push(command); return {success:true, data:null};
   };
   return {s, commands};
 }
 
 test('WebView interface action survives onLoad intermediate and final retained commits', async () => {
-  const {s, commands} = webViewSession(); s.render(); await s.action('onLoad');
+  const {s, commands} = webViewSession(); s.render(); await s.action('onLoad'); await drainComposeJobs();
   const id = commands[0].payload.object.currentTheme.__actionId;
   assert.match(id, /^__action_[0-9]+$/);
   for (let index = 0; index < 5; index++) {
@@ -449,57 +450,61 @@ test('WebView interface action survives onLoad intermediate and final retained c
 });
 
 test('WebView interface replacement keeps method IDs and releases removed methods explicitly', async () => {
-  const {s, commands} = webViewSession(); s.render(); await s.action('onLoad');
+  const {s, commands} = webViewSession(); s.render(); await s.action('onLoad'); await drainComposeJobs();
   const initial = commands[0].payload.object;
   vm.runInContext("controller.addJavascriptInterface('CharacterMemoryHost', {currentTheme: () => 'light'})", s.context);
+  await drainComposeJobs();
   assert.equal(commands[1].payload.object.currentTheme.__actionId, initial.currentTheme.__actionId);
   assert.equal(s.context.__operit_compose_bundle.invokeAction(initial.currentTheme.__actionId), 'light');
   assert.throws(() => s.context.__operit_compose_bundle.invokeAction(initial.request.__actionId), /compose action not found/);
   s.render();
   assert.equal(s.context.__operit_compose_bundle.invokeAction(initial.currentTheme.__actionId), 'light');
   s.context.controller.removeJavascriptInterface('CharacterMemoryHost');
+  await drainComposeJobs();
   assert.throws(() => s.context.__operit_compose_bundle.invokeAction(initial.currentTheme.__actionId), /compose action not found/);
 });
 
-test('actual packaged character-card screen keeps loadScreen callable after HTML path refresh', async () => {
+test('packaged character memory graph keeps its load callback after HTML path refresh', async () => {
   const source = readFileSync(new URL('../../plugins/packages/buildin/character_cards/dist/ui/main/index.ui.js', import.meta.url), 'utf8');
   const commands = [];
-  const s = session(source);
+  const s = session(source + `
+    module.exports = {default: function(ctx) {
+      return renderMemoryGraph(ctx, 'fixture-graph', {
+        data: {graph: {nodes: [], edges: []}, items: []}
+      }, () => {}, error => { throw Error(error); });
+    }};
+  `);
   /** Captures production interface descriptors crossing the structured Host boundary. */
-  s.context.__operitNativeComposeWebViewControllerCommand = function(command) {
+  s.context.__operitNativeComposeWebViewControllerCommandSuspend = async function(_owner, command) {
     commands.push(command); return {success:true, data:null};
   };
   s.context.ToolPkg = {
     /** Supplies a fixture resource path without reading personal application data. */
     async readResource() { return '/fixture/character-memory.html'; },
-    ipc: { async call(channel, request) {
-      assert.equal(channel, 'character-memory.request');
-      assert.equal(request.action, 'snapshot');
-      return { fixture: true };
-    } },
   };
-  s.render({theme:{brightness:'dark', colors:{primary:'#ff102030'}}});
-  await s.action('onLoad');
-  assert.equal(s.context.__operit_compose_bundle.stateStore['character-memory-html'], '/fixture/character-memory.html');
+  const initial = s.render({theme:{brightness:'dark', colors:{primary:'#ff102030'}}});
+  const loader = initial.nodes.find(node => node.props.key === 'memory-graph-loader');
+  const frame = await s.context.__operit_dispatch_compose_dsl_action({actionId: loader.props.onLoad.__actionId});
+  await drainComposeJobs();
+  assert.ok(frame.nodes.some(node => node.nodeType === 'WebView'));
   const methods = commands[0].payload.object;
   for (let index = 0; index < 5; index++) {
-    const response = await s.context.__operit_dispatch_compose_dsl_action({actionId:methods.loadScreen.__actionId, payload:[]});
-    assert.equal(response.actionResult.theme.brightness, 'dark'); noSnapshot(response);
-    assert.equal(response.actionResult.screen.input.mode, 'manage');
-    assert.equal(response.actionResult.snapshot.fixture, true);
+    const response = await s.context.__operit_dispatch_compose_dsl_action({actionId:methods.load.__actionId, payload:[]});
+    assert.equal(response.actionResult.data.items.length, 0);
+    noSnapshot(response);
   }
 });
 
 
 test('Host-rejected interface replacement preserves its last accepted callbacks', async () => {
-  const {s, commands} = webViewSession(); s.render(); await s.action('onLoad');
+  const {s, commands} = webViewSession(); s.render(); await s.action('onLoad'); await drainComposeJobs();
   const id = commands[0].payload.object.currentTheme.__actionId;
-  s.context.__operitNativeComposeWebViewControllerCommand =
+  s.context.__operitNativeComposeWebViewControllerCommandSuspend =
     /** Rejects the transport call before any interface descriptor is accepted. */
     function() { throw new Error('Host rejected interface command'); };
-  assert.throws(() => s.context.controller.addJavascriptInterface('CharacterMemoryHost', {currentTheme: () => 'light'}), /Host rejected interface command/);
+  await assert.rejects(s.context.controller.addJavascriptInterface('CharacterMemoryHost', {currentTheme: () => 'light'}), /Host rejected interface command/);
   assert.equal(s.context.__operit_compose_bundle.invokeAction(id), 'dark');
-  assert.throws(() => s.context.controller.removeJavascriptInterface('CharacterMemoryHost'), /Host rejected interface command/);
+  await assert.rejects(s.context.controller.removeJavascriptInterface('CharacterMemoryHost'), /Host rejected interface command/);
   assert.equal(s.context.__operit_compose_bundle.invokeAction(id), 'dark');
 });
 

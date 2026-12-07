@@ -1,4 +1,4 @@
-import type { Storage } from "../../../../../types/storage";
+import type { Storage } from "../../../../../types/v201/storage";
 import type { CharacterStorage } from "./preferences";
 import { assertObject } from "../validation";
 import { clone } from "./records";

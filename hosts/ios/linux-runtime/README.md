@@ -29,28 +29,28 @@ linux-runtime/
 └── docs/                         最新事实、功能矩阵、专题与历史审计
 ```
 
-构建、下载与 rootfs 制备工具位于仓库 `tools/ios-runtime/arm64/`。CPU 行为留在 `cpu/aarch64/`，Linux ABI 留在 `linux/` 各域，产品 UI / session / bookmark 留在 App 和 bridge 层。
+构建、下载与 rootfs 制备工具位于仓库 `tools/runtime/ios/arm64/`。CPU 行为留在 `cpu/aarch64/`，Linux ABI 留在 `linux/` 各域，产品 UI / session / bookmark 留在 App 和 bridge 层。
 
 ## 构建和执行
 
 以下是使用方法，须在仓库根目录执行；命令列在此处不代表本轮已执行或通过。ARM64 宿主需要 CMake、Python 3（构建时生成静态汇编执行单元）与 C++17 编译器，guest 测试需要 AArch64 Linux LLVM clang 和 `ld.lld`。非 Apple 构建需要 OpenSSL Crypto 开发库；Apple / iOS 使用系统 CommonCrypto。
 
 ```sh
-bash tools/ios-runtime/arm64/build.sh host
-python3 tools/ios-runtime/arm64/prepare_rootfs.py
-cmake -S hosts/ios/linux-runtime -B tools/ios-runtime/arm64/build/host \
-  -DOPERIT_ARM64_ROOTFS="$PWD/tools/ios-runtime/arm64/build/rootfs"
-cmake --build tools/ios-runtime/arm64/build/host --parallel 6
-ctest --test-dir tools/ios-runtime/arm64/build/host --output-on-failure
+bash tools/runtime/ios/arm64/build.sh host
+python3 tools/runtime/ios/arm64/prepare_rootfs.py
+cmake -S hosts/ios/linux-runtime -B tools/runtime/ios/arm64/build/host \
+  -DOPERIT_ARM64_ROOTFS="$PWD/tools/runtime/ios/arm64/build/rootfs"
+cmake --build tools/runtime/ios/arm64/build/host --parallel 6
+ctest --test-dir tools/runtime/ios/arm64/build/host --output-on-failure
 
-tools/ios-runtime/arm64/build/host/operit-arm64 \
-  --root tools/ios-runtime/arm64/build/rootfs --stats -- \
+tools/runtime/ios/arm64/build/host/operit-arm64 \
+  --root tools/runtime/ios/arm64/build/rootfs --stats -- \
   /bin/busybox sh -c 'i=0; while [ "$i" -lt 3 ]; do echo "$i"; i=$((i+1)); done'
 
-bash tools/ios-runtime/arm64/build.sh xcframework
+bash tools/runtime/ios/arm64/build.sh xcframework
 ```
 
-XCFramework 目标输出为 `tools/ios-runtime/arm64/build/OperitArm64.xcframework`，包含 iOS arm64 与 Simulator arm64 静态库和公开头文件。host 构建、XCFramework、Runner、模拟器与真机是不同验证层级，结果见交付状态。宿主链接需要 C++ 标准库与系统 `resolv` 库。
+XCFramework 目标输出为 `tools/runtime/ios/arm64/build/OperitArm64.xcframework`，包含 iOS arm64 与 Simulator arm64 静态库和公开头文件。host 构建、XCFramework、Runner、模拟器与真机是不同验证层级，结果见交付状态。宿主链接需要 C++ 标准库与系统 `resolv` 库。
 
 ## 外部 root 与 API 契约
 
@@ -73,4 +73,4 @@ operit-arm64 --root /host/linux-root \
 - [24 组功能矩阵与完成度计算口径](docs/completeness.md)
 - [文档目录与专题索引](docs/README.md)
 - [外部 root、迁移边界与历史性能](docs/status-and-migration.md)
-- [工具与可重复测量](../../../tools/ios-runtime/arm64/README.md)
+- [工具与可重复测量](../../../tools/runtime/ios/arm64/README.md)

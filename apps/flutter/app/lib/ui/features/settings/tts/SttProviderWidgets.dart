@@ -71,12 +71,11 @@ class _SttProviderTile extends StatelessWidget {
   Widget build(BuildContext context) {
     final l10n = AppLocalizations.of(context)!;
     final colorScheme = Theme.of(context).colorScheme;
-    final endpoint = config.endpoint.trim();
     final radius = BorderRadius.circular(12);
+    final endpoint = Uri.tryParse(config.endpoint.trim());
     final subtitle = <String>[
-      config.providerType,
-      if (endpoint.isNotEmpty) endpoint,
       if (config.model.trim().isNotEmpty) config.model.trim(),
+      if (endpoint != null && endpoint.hasAuthority) endpoint.authority,
     ].join(' · ');
 
     return Material(
@@ -99,12 +98,10 @@ class _SttProviderTile extends StatelessWidget {
           padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
           child: Row(
             children: <Widget>[
-              Icon(
-                Icons.mic_outlined,
-                size: 20,
-                color: current
-                    ? colorScheme.primary
-                    : colorScheme.onSurfaceVariant,
+              ProviderLogo(
+                providerTypeId: _sttLogoId(config.providerType),
+                fallbackName: config.name,
+                size: 34,
               ),
               const SizedBox(width: 10),
               Expanded(
@@ -120,15 +117,17 @@ class _SttProviderTile extends StatelessWidget {
                         fontWeight: FontWeight.w700,
                       ),
                     ),
-                    const SizedBox(height: 2),
-                    Text(
-                      subtitle,
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style: Theme.of(context).textTheme.bodySmall?.copyWith(
-                        color: colorScheme.onSurfaceVariant,
+                    if (subtitle.isNotEmpty) ...[
+                      const SizedBox(height: 2),
+                      Text(
+                        subtitle,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: Theme.of(context).textTheme.bodySmall?.copyWith(
+                          color: colorScheme.onSurfaceVariant,
+                        ),
                       ),
-                    ),
+                    ],
                   ],
                 ),
               ),

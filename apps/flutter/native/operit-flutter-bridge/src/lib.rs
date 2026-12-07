@@ -6,7 +6,9 @@ mod BridgeCodec;
 mod BridgeExports;
 mod BridgeRuntime;
 mod BridgeTransport;
+#[cfg(any(target_os = "android", target_os = "ios", target_env = "ohos"))]
 mod FlutterOwnerCapabilities;
+#[cfg(any(target_os = "android", target_os = "ios", target_env = "ohos"))]
 mod FlutterSystemOperationBridge;
 #[cfg(not(target_arch = "wasm32"))]
 mod LocalRuntimeTransport;

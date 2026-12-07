@@ -12,4 +12,7 @@
     <string name="operit_documents_workspaces">Operit2 工作区</string>
     <string name="operit_core_service_name">Operit 核心服务</string>
     <string name="operit_core_service_status">核心服务正在后台运行</string>
+    <string name="background_task_settings">持续任务</string>
+    <string name="background_battery_usage">设置应用电池用量（选择「无限制」）</string>
+    <string name="background_ignore_optimization">请求忽略电池优化</string>
 </resources>

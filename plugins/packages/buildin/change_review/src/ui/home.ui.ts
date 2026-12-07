@@ -1,4 +1,4 @@
-import type { ComposeDslContext, ComposeNode } from '../../../../../types/compose-dsl';
+import type { ComposeDslContext, ComposeNode } from '../../../../../types/v200/compose-dsl';
 
 /** Offers a single, quiet entry to workspace changes. */
 export default function Home(ctx: ComposeDslContext): ComposeNode {

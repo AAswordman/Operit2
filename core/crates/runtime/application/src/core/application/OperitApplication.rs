@@ -646,7 +646,8 @@ impl OperitApplication {
     pub fn checkExtensionCatalogUpdates(
         &self,
     ) -> impl std::future::Future<Output = Result<Vec<ExtensionCatalogUpdateCheck>, String>> + 'static {
-        super::ExtensionCatalogSupport::run(self.toolHandler.clone(), "operit-extension-updates", super::ExtensionCatalogSupport::check_updates)
+        let tools = self.toolHandler.clone();
+        async move { super::ExtensionCatalogSupport::check_updates(&tools).await }
     }
 
     /// Deletes one package-manager diagnostic after the redesigned card confirms it.

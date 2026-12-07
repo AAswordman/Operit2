@@ -6,11 +6,13 @@ class _SttConfigDialog extends StatefulWidget {
   const _SttConfigDialog({
     required this.config,
     required this.providerCatalogEntries,
+    required this.configuredProviderTypeIds,
     required this.loadModels,
   });
 
   final core_proxy.SttConfig? config;
   final List<core_proxy.SttProviderCatalogEntry> providerCatalogEntries;
+  final Set<String> configuredProviderTypeIds;
   final Future<List<core_proxy.AvailableSttModel>> Function(
     String providerTypeId,
   )
@@ -21,6 +23,7 @@ class _SttConfigDialog extends StatefulWidget {
     required BuildContext context,
     required core_proxy.SttConfig? config,
     required List<core_proxy.SttProviderCatalogEntry> providerCatalogEntries,
+    required Set<String> configuredProviderTypeIds,
     required Future<List<core_proxy.AvailableSttModel>> Function(
       String providerTypeId,
     )
@@ -31,6 +34,7 @@ class _SttConfigDialog extends StatefulWidget {
       builder: (context) => _SttConfigDialog(
         config: config,
         providerCatalogEntries: providerCatalogEntries,
+        configuredProviderTypeIds: configuredProviderTypeIds,
         loadModels: loadModels,
       ),
     );
@@ -44,6 +48,8 @@ class _SttConfigDialog extends StatefulWidget {
 class _SttConfigDialogState extends State<_SttConfigDialog> {
   final _formKey = GlobalKey<FormState>();
   late String _providerType;
+  late bool _selectingProvider;
+  late final TextEditingController _requestBodyController;
   late final TextEditingController _nameController;
   late final TextEditingController _endpointController;
   late final TextEditingController _apiKeyController;
@@ -55,6 +61,7 @@ class _SttConfigDialogState extends State<_SttConfigDialog> {
   late final TextEditingController _headersController;
   List<core_proxy.AvailableSttModel> _availableModels = const [];
   bool _loadingModels = true;
+  int _modelLoadGeneration = 0;
   String? _modelLoadError;
 
   /// Initializes controllers from one config or the first catalog entry.
@@ -62,6 +69,7 @@ class _SttConfigDialogState extends State<_SttConfigDialog> {
   void initState() {
     super.initState();
     final config = widget.config;
+    _selectingProvider = config == null;
     final catalog = config == null
         ? widget.providerCatalogEntries.first
         : _requiredSttProviderCatalog(
@@ -94,7 +102,10 @@ class _SttConfigDialogState extends State<_SttConfigDialog> {
     _headersController = TextEditingController(
       text: _encodeJsonList(config?.headers ?? catalog.defaultHeaders),
     );
-    _loadAvailableModels();
+    _requestBodyController = TextEditingController(
+      text: config == null ? catalog.defaultRequestBody : config.requestBody,
+    );
+    if (!_selectingProvider) _loadAvailableModels();
   }
 
   /// Releases every STT provider text controller.
@@ -109,19 +120,20 @@ class _SttConfigDialogState extends State<_SttConfigDialog> {
     _languageFieldController.dispose();
     _responsePathController.dispose();
     _headersController.dispose();
+    _requestBodyController.dispose();
     super.dispose();
   }
 
   /// Loads catalog or installed models for the selected STT provider.
   Future<void> _loadAvailableModels() async {
-    final requestedProviderType = _providerType;
+    final generation = ++_modelLoadGeneration;
     setState(() {
       _loadingModels = true;
       _modelLoadError = null;
     });
     try {
-      final models = await widget.loadModels(requestedProviderType);
-      if (!mounted || _providerType != requestedProviderType) {
+      final models = await widget.loadModels(_providerType);
+      if (!mounted || generation != _modelLoadGeneration) {
         return;
       }
       setState(() {
@@ -129,7 +141,7 @@ class _SttConfigDialogState extends State<_SttConfigDialog> {
         _loadingModels = false;
       });
     } catch (error) {
-      if (!mounted || _providerType != requestedProviderType) {
+      if (!mounted || generation != _modelLoadGeneration) {
         return;
       }
       setState(() {
@@ -141,12 +153,14 @@ class _SttConfigDialogState extends State<_SttConfigDialog> {
   }
 
   /// Applies one provider catalog entry and refreshes its model list.
-  void _selectProviderType(String providerType) {
-    final catalog = _requiredSttProviderCatalog(
-      widget.providerCatalogEntries,
-      providerType,
-    );
+  void _selectProviderType(core_proxy.SttProviderCatalogEntry catalog) {
+    if (catalog.providerTypeId == _providerType) {
+      setState(() => _selectingProvider = false);
+      if (_modelLoadGeneration == 0) _loadAvailableModels();
+      return;
+    }
     setState(() {
+      _selectingProvider = false;
       _providerType = catalog.providerTypeId;
       _nameController.text = catalog.displayName;
       _endpointController.text = catalog.defaultEndpoint;
@@ -157,6 +171,7 @@ class _SttConfigDialogState extends State<_SttConfigDialog> {
       _languageFieldController.text = catalog.defaultLanguageFieldName;
       _responsePathController.text = catalog.defaultResponseTextJsonPath;
       _headersController.text = _encodeJsonList(catalog.defaultHeaders);
+      _requestBodyController.text = catalog.defaultRequestBody ?? '';
     });
     _loadAvailableModels();
   }
@@ -165,9 +180,66 @@ class _SttConfigDialogState extends State<_SttConfigDialog> {
   @override
   Widget build(BuildContext context) {
     final l10n = AppLocalizations.of(context)!;
+    final catalog = _requiredSttProviderCatalog(
+      widget.providerCatalogEntries,
+      _providerType,
+    );
+    final title = Text(
+      widget.config == null
+          ? l10n.speechNewSttProvider
+          : l10n.speechEditSttProvider,
+    );
+    if (_selectingProvider) {
+      final size = MediaQuery.sizeOf(context);
+      return AlertDialog(
+        insetPadding: const EdgeInsets.symmetric(horizontal: 16, vertical: 24),
+        title: title,
+        contentPadding: const EdgeInsets.fromLTRB(16, 16, 16, 0),
+        content: SizedBox(
+          width: 560,
+          height: (size.height * 0.58).clamp(160.0, 500.0),
+          child: ProviderPicker(
+            entries: [
+              for (final entry in widget.providerCatalogEntries)
+                ProviderPickerEntry(
+                  id: entry.providerTypeId,
+                  name: _sttProviderName(l10n, entry),
+                  category: switch (entry.providerTypeId) {
+                    'LOCAL_MODEL' => 'local',
+                    'OPENAI_COMPATIBLE' ||
+                    'HTTP_STT' ||
+                    'MULTIMODAL_STT' => 'custom',
+                    _ => 'vendor',
+                  },
+                  logoAsset:
+                      providerLogoAssets[_sttLogoId(entry.providerTypeId)],
+                  onTap: () => _selectProviderType(entry),
+                ),
+            ],
+            configuredProviderTypeIds: widget.configuredProviderTypeIds,
+            selectedProviderTypeId: _modelLoadGeneration == 0
+                ? null
+                : _providerType,
+          ),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () {
+              if (_modelLoadGeneration == 0) {
+                Navigator.of(context).pop();
+              } else {
+                setState(() => _selectingProvider = false);
+              }
+            },
+            child: Text(l10n.cancel),
+          ),
+        ],
+      );
+    }
     final localModel = _isLocalSttProviderType(_providerType);
+    final jsonAudio = catalog.defaultRequestBody != null;
     return AlertDialog(
-      title: Text(widget.config == null ? l10n.speechNewSttProvider : l10n.speechEditSttProvider),
+      title: title,
       content: SizedBox(
         width: 560,
         child: SingleChildScrollView(
@@ -176,22 +248,23 @@ class _SttConfigDialogState extends State<_SttConfigDialog> {
             child: Column(
               mainAxisSize: MainAxisSize.min,
               children: <Widget>[
-                OperitFormStyles.dropdownButtonFormField<String>(
-                  context,
-                  key: ValueKey<String>(_providerType),
-                  initialValue: _providerType,
-                  decoration: InputDecoration(labelText: l10n.speechProviderType),
-                  items: _sttProviderCatalogItems(
-                    widget.providerCatalogEntries,
+                ListTile(
+                  contentPadding: EdgeInsets.zero,
+                  leading: ProviderLogo(
+                    providerTypeId: _sttLogoId(_providerType),
+                    fallbackName: _sttProviderName(l10n, catalog),
+                    size: 34,
                   ),
-                  onChanged: (value) {
-                    if (value != null) {
-                      _selectProviderType(value);
-                    }
-                  },
+                  title: Text(_sttProviderName(l10n, catalog)),
+                  trailing: const Icon(Icons.swap_horiz_rounded),
+                  onTap: () => setState(() => _selectingProvider = true),
                 ),
                 const SizedBox(height: 10),
-                _field(_nameController, l10n.speechProviderName, requiredField: true),
+                _field(
+                  _nameController,
+                  l10n.speechProviderName,
+                  requiredField: true,
+                ),
                 if (!localModel) ...<Widget>[
                   _field(_endpointController, 'Endpoint', requiredField: true),
                   Padding(
@@ -202,8 +275,31 @@ class _SttConfigDialogState extends State<_SttConfigDialog> {
                     ),
                   ),
                 ],
-                _buildModelField(localModel),
-                if (!localModel)
+                _buildModelField(localModel, jsonAudio),
+                if (jsonAudio)
+                  ExpansionTile(
+                    key: ValueKey(_providerType),
+                    initiallyExpanded: _providerType == 'MULTIMODAL_STT',
+                    tilePadding: EdgeInsets.zero,
+                    title: Text(l10n.speechJsonRequest),
+                    children: [
+                      _field(
+                        _requestBodyController,
+                        l10n.speechBodyTemplate,
+                        requiredField: true,
+                        minLines: 4,
+                        helperText:
+                            r'{audioBase64} · {audioDataUrl} · {audioMimeType} · {audioFormat} · {model} · {language}',
+                      ),
+                      _field(
+                        _responsePathController,
+                        l10n.speechTranscriptJsonPath,
+                        requiredField: true,
+                      ),
+                      _field(_headersController, 'Headers JSON', minLines: 3),
+                    ],
+                  )
+                else if (!localModel)
                   ExpansionTile(
                     tilePadding: EdgeInsets.zero,
                     childrenPadding: EdgeInsets.zero,
@@ -223,7 +319,10 @@ class _SttConfigDialogState extends State<_SttConfigDialog> {
                         helperText: l10n.speechModelFieldHelp,
                         onChanged: (_) => setState(() {}),
                       ),
-                      _field(_languageFieldController, l10n.speechLanguageField),
+                      _field(
+                        _languageFieldController,
+                        l10n.speechLanguageField,
+                      ),
                       _field(
                         _responsePathController,
                         l10n.speechTranscriptJsonPath,
@@ -251,9 +350,11 @@ class _SttConfigDialogState extends State<_SttConfigDialog> {
   }
 
   /// Builds an editable remote model field or an installed local model selector.
-  Widget _buildModelField(bool localModel) {
+  Widget _buildModelField(bool localModel, bool jsonAudio) {
     final l10n = AppLocalizations.of(context)!;
-    if (!localModel && _modelFieldController.text.trim().isEmpty) {
+    if (!localModel &&
+        !jsonAudio &&
+        _modelFieldController.text.trim().isEmpty) {
       return Padding(
         padding: const EdgeInsets.only(bottom: 10),
         child: Text(l10n.speechModelNotNeeded),
@@ -376,6 +477,7 @@ class _SttConfigDialogState extends State<_SttConfigDialog> {
         decoration: InputDecoration(
           labelText: label,
           helperText: helperText,
+          helperMaxLines: 3,
           suffixIcon: suffixIcon,
         ),
         minLines: minLines,
@@ -397,7 +499,15 @@ class _SttConfigDialogState extends State<_SttConfigDialog> {
       return;
     }
     final localModel = _isLocalSttProviderType(_providerType);
-    if ((localModel || _modelFieldController.text.trim().isNotEmpty) &&
+    final jsonAudio =
+        _requiredSttProviderCatalog(
+          widget.providerCatalogEntries,
+          _providerType,
+        ).defaultRequestBody !=
+        null;
+    if ((localModel ||
+            jsonAudio ||
+            _modelFieldController.text.trim().isNotEmpty) &&
         _modelController.text.trim().isEmpty) {
       ScaffoldMessenger.of(
         context,
@@ -430,6 +540,7 @@ class _SttConfigDialogState extends State<_SttConfigDialog> {
         languageFieldName: localModel
             ? ''
             : _languageFieldController.text.trim(),
+        requestBody: jsonAudio ? _requestBodyController.text.trim() : null,
         responseTextJsonPath: localModel
             ? r'$.text'
             : _responsePathController.text.trim(),
@@ -446,18 +557,23 @@ bool _isLocalSttProviderType(String providerType) {
   return providerType.trim().toUpperCase() == 'LOCAL_MODEL';
 }
 
-/// Builds STT provider catalog dropdown entries.
-List<DropdownMenuItem<String>> _sttProviderCatalogItems(
-  List<core_proxy.SttProviderCatalogEntry> entries,
+/// Uses localized names for the general-purpose providers.
+String _sttProviderName(
+  AppLocalizations l10n,
+  core_proxy.SttProviderCatalogEntry entry,
 ) {
-  return entries
-      .map(
-        (entry) => DropdownMenuItem<String>(
-          value: entry.providerTypeId,
-          child: Text(entry.displayName),
-        ),
-      )
-      .toList(growable: false);
+  return switch (entry.providerTypeId) {
+    'MULTIMODAL_STT' => l10n.speechMultimodalStt,
+    _ => entry.displayName,
+  };
+}
+
+/// Maps STT providers to their model provider logos.
+String _sttLogoId(String providerType) {
+  return switch (providerType) {
+    'OPENAI_COMPATIBLE' => 'OPENAI',
+    _ => providerType.replaceFirst(RegExp(r'_STT$'), ''),
+  };
 }
 
 /// Returns one exact STT provider catalog entry.

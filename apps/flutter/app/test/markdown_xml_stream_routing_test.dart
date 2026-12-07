@@ -13,6 +13,133 @@ import 'package:operit2/ui/common/markdown/StreamMarkdownRendererState.dart';
 void main() {
   setUpAll(ClientLogger.initialize);
 
+  testWidgets('ordinary XML updates locally and switches sources on rollback', (
+    tester,
+  ) async {
+    final controller = StreamController<Object>.broadcast();
+    final state = StreamMarkdownRendererState();
+    await tester.pumpWidget(
+      _surface(state: state, stream: controller.stream, split: (_) async => []),
+    );
+
+    void append(String value) => controller.add(
+      _event(
+        'markdownBlockChunk',
+        blockId: 1,
+        value: value,
+        xml: _metadata('note'),
+      ),
+    );
+
+    controller.add(
+      _event('markdownBlockStart', blockId: 1, nodeType: 'XmlBlock'),
+    );
+    append('<note>start');
+    controller.add(_event('savepoint', id: 'note-start'));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 250));
+    final snapshot = state.renderNodes.single;
+    expect(snapshot.content, isEmpty);
+
+    append(' appended');
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 250));
+    expect(find.text('start appended'), findsOneWidget);
+    expect(state.renderNodes.single, same(snapshot));
+
+    append(' discarded');
+    controller.add(_event('rollback', id: 'note-start'));
+    append(' restored</note>');
+    controller.add(
+      _event(
+        'markdownBlockEnd',
+        blockId: 1,
+        xml: _metadata('note', body: 'start restored', closed: true),
+      ),
+    );
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 250));
+    expect(find.text('start restored'), findsOneWidget);
+    expect(state.renderNodes.single.content, '<note>start restored</note>');
+    await tester.pumpWidget(const SizedBox());
+    await controller.close();
+  });
+
+  testWidgets('expanded thinking deltas reuse the outer XML snapshot', (
+    tester,
+  ) async {
+    final controller = StreamController<Object>.broadcast();
+    final state = StreamMarkdownRendererState();
+    await tester.pumpWidget(
+      _surface(state: state, stream: controller.stream, split: (_) async => []),
+    );
+    controller.add(
+      _event('markdownBlockStart', blockId: 1, nodeType: 'XmlBlock'),
+    );
+    controller.add(
+      _event(
+        'markdownBlockChunk',
+        blockId: 1,
+        value: '<think>outer body:',
+        xml: _metadata('think'),
+      ),
+    );
+    for (final event in _nestedEvents().skip(2).take(3)) {
+      controller.add(event);
+    }
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 250));
+    final header = find.byIcon(Icons.psychology_outlined);
+    await tester.tap(header);
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 250));
+    final snapshot = state.renderNodes.single;
+
+    final addition = '${' long streaming text' * 160} latest thought';
+    controller.add(_event('chunk', value: addition));
+    controller.add(
+      _event(
+        'markdownInlineChunk',
+        blockId: 2,
+        inlineId: 1,
+        parent: 1,
+        value: addition,
+      ),
+    );
+    controller.add(
+      _event(
+        'markdownBlockChunk',
+        blockId: 1,
+        value: addition,
+        xml: _metadata('think'),
+      ),
+    );
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 250));
+    expect(state.renderNodes.single, same(snapshot));
+    expect(
+      find.textContaining('latest thought', findRichText: true),
+      findsWidgets,
+    );
+    await tester.pump();
+    final position = tester
+        .widget<SingleChildScrollView>(find.byType(SingleChildScrollView).first)
+        .controller!
+        .position;
+    expect(position.maxScrollExtent, greaterThan(0));
+    expect(position.pixels, position.maxScrollExtent);
+
+    await tester.tap(header);
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 250));
+    expect(
+      find.text(addition.substring(addition.length - 1000)),
+      findsOneWidget,
+    );
+    await tester.pumpWidget(const SizedBox());
+    await controller.close();
+  });
+
   for (final live in [false, true]) {
     testWidgets('routes nested thinking events for live=$live', (tester) async {
       final controller = StreamController<Object>.broadcast();
@@ -72,7 +199,9 @@ void main() {
   }
 
   for (final live in [false, true]) {
-    testWidgets('contains missing XML parent 21 for live=$live', (tester) async {
+    testWidgets('contains missing XML parent 21 for live=$live', (
+      tester,
+    ) async {
       final controller = StreamController<Object>.broadcast();
       final state = StreamMarkdownRendererState();
       var errors = 0;
@@ -277,6 +406,7 @@ MarkdownXmlStreamEvent _metadata(
 /// Creates one Rust-shaped event with explicit nesting and optional XML data.
 MarkdownStreamEvent _event(
   String type, {
+  String? id,
   int? blockId,
   int? inlineId,
   int? parent,
@@ -288,7 +418,7 @@ MarkdownStreamEvent _event(
     chatId: 'routing-test',
     eventType: type,
     value: value,
-    id: null,
+    id: id,
     blockId: blockId,
     inlineId: inlineId,
     parentBlockId: parent,

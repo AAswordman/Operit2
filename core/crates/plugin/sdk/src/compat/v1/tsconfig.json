@@ -12,7 +12,7 @@
     "types": []
   },
   "files": [
-    "../../../../../../../plugins/types/toolpkg.d.ts",
+    "../../../../../../../plugins/types/v201/toolpkg.d.ts",
     "files.js",
     "chat.js",
     "workflow.js",

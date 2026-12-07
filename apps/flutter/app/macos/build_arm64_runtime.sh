@@ -6,7 +6,7 @@ repo_dir="$(cd "$script_dir/../../../.." && pwd)"
 output_dir="${DERIVED_FILE_DIR:?Xcode DERIVED_FILE_DIR is required}/Arm64Runtime"
 archive="${OPERIT_ARM64_ROOTFS_ARCHIVE:-$repo_dir/apps/flutter/app/ios/Runner/arm64-rootfs.tar.gz}"
 if [[ ! -f "$archive" || -L "$archive" ]]; then
-    printf 'Missing ARM64 root archive: %s. Prepare it with tools/ios-runtime/arm64/build_rootfs_linux.sh.\n' "$archive" >&2
+    printf 'Missing ARM64 root archive: %s. Prepare it with tools/runtime/ios/arm64/build_rootfs_linux.sh.\n' "$archive" >&2
     exit 1
 fi
 mkdir -p "$output_dir"
@@ -44,5 +44,5 @@ if ! cmp -s "$output_dir/.liboperit_arm64.a.tmp" "$output_dir/liboperit_arm64.a"
 else
     rm "$output_dir/.liboperit_arm64.a.tmp"
 fi
-python3 "$repo_dir/tools/ios-runtime/arm64/package_rootfs.py" \
+python3 "$repo_dir/tools/runtime/ios/arm64/package_rootfs.py" \
     --archive "$archive" --output "$output_dir/arm64-rootfs.tar.gz"

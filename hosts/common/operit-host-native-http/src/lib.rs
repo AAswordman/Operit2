@@ -23,7 +23,7 @@ use operit_host_api::{
     httpDownloadPartialTargetPath, HostError, HostResult, HttpDownloadControl,
     HttpDownloadFileRequest, HttpDownloadFileResult, HttpDownloadProgress,
     HttpDownloadProgressCallback, HttpDownloadProgressState, HttpDownloadRequest,
-    HttpDownloadResult, HttpFileDownloadResult, HttpHost, HttpRequestData, HttpResponseData,
+    HttpDownloadResult, HttpFileDownloadResult, HttpHost, HttpRequestData,
     HttpResponseHead, HttpStreamChunkCallback, HttpStreamClosedCallback, HttpStreamHost,
     HttpStreamOpenedCallback, HttpStreamResponseCallback, WebSocketClosedCallback, WebSocketHost,
     WebSocketMessageCallback, WebSocketOpenedCallback, WebSocketRequestData,
@@ -244,19 +244,26 @@ async fn executeNativeWebSocket(
         connected = connect => connected?,
     };
     onOpened();
-    loop {
+    let closeDeadline = loop {
         tokio::select! {
             biased;
-            _ = cancelled.changed() => {
-                let _ = tokio::time::timeout(Duration::from_millis(250), socket.close(None)).await;
-                return Ok(());
-            }
+            _ = cancelled.changed() => break tokio::time::Instant::now() + Duration::from_millis(250),
             command = commands.recv() => match command {
-                Some(message) => tokio::select! {
-                    biased;
-                    _ = cancelled.changed() => return Ok(()),
-                    sent = socket.send(message) => sent.map_err(|error| HostError::new(error.to_string()))?,
-                },
+                Some(message) => {
+                    let sending = socket.send(message);
+                    tokio::pin!(sending);
+                    tokio::select! {
+                        biased;
+                        _ = cancelled.changed() => {
+                            let deadline = tokio::time::Instant::now() + Duration::from_millis(250);
+                            tokio::time::timeout_at(deadline, sending).await
+                                .map_err(|_| HostError::timeout("WebSocket close deadline exceeded"))?
+                                .map_err(|error| HostError::new(error.to_string()))?;
+                            break deadline;
+                        },
+                        sent = &mut sending => sent.map_err(|error| HostError::new(error.to_string()))?,
+                    }
+                }
                 None => return Ok(()),
             },
             message = socket.next() => match message {
@@ -273,7 +280,16 @@ async fn executeNativeWebSocket(
                 Some(Err(error)) => return Err(HostError::new(error.to_string())),
             }
         }
-    }
+    };
+    // A successful enqueue grants ordering before the close frame, including a pairing acknowledgement.
+    commands.close();
+    tokio::time::timeout_at(closeDeadline, async {
+        while let Some(message) = commands.recv().await {
+            socket.send(message).await?;
+        }
+        socket.close(None).await
+    }).await.map_err(|_| HostError::timeout("WebSocket close deadline exceeded"))?
+        .map_err(|error| HostError::new(error.to_string()))
 }
 
 impl NativeHttpHost {
@@ -462,14 +478,6 @@ impl HttpHost for NativeHttpHost {
         operit_host_api::HttpImageDelivery::Bytes
     }
 
-    /// Executes buffered HTTP through the shared asynchronous network executor.
-    fn executeHttpRequest(&self, request: HttpRequestData) -> HostResult<HttpResponseData> {
-        let clients = self.state.httpClients.clone();
-        NativeHostRuntimeTaskSchedulerHost::new().runNetworkTask("native-http-request", move || {
-            executeHttpRequestAsync(request, clients)
-        })
-    }
-
     /// Streams a response to disk through the same Host network executor.
     fn downloadToFile(
         &self,
@@ -543,38 +551,6 @@ async fn downloadToFileAsync(
 }
 
 /// Executes a buffered request on its Host-owned asynchronous network context.
-async fn executeHttpRequestAsync(
-    request: HttpRequestData,
-    clients: Arc<Mutex<BTreeMap<HttpClientPolicy, AsyncClient>>>,
-) -> HostResult<HttpResponseData> {
-    let response = sendHttpRequestAsync(request, clients).await?;
-    let finalUrl = response.url().to_string();
-    let status = response.status();
-    let statusCode = status.as_u16() as i32;
-    let statusMessage = match status.canonical_reason() {
-        Some(reason) => reason.to_string(),
-        None => String::new(),
-    };
-    let headers = response
-        .headers()
-        .iter()
-        .map(|(name, value)| {
-            value
-                .to_str()
-                .map(|text| (name.to_string(), text.to_string()))
-                .map_err(|error| HostError::new(error.to_string()))
-        })
-        .collect::<HostResult<Vec<_>>>()?;
-    let body = response.bytes().await.map_err(httpError)?.to_vec();
-    Ok(HttpResponseData {
-        finalUrl,
-        statusCode,
-        statusMessage,
-        headers,
-        body,
-    })
-}
-
 /// Sends buffered and file requests with the same headers, body, proxy and redirect policy.
 async fn sendHttpRequestAsync(
     request: HttpRequestData,
@@ -1297,6 +1273,7 @@ mod tests {
                     proxyHost: String::new(),
                     proxyPort: 0,
                 })
+                .await
                 .unwrap();
             assert_eq!(response.body, b"ok");
         }
@@ -1465,6 +1442,38 @@ mod tests {
             .recv_timeout(Duration::from_secs(3))
             .unwrap()
             .is_ok());
+    }
+
+    /// Queued frames must reach the peer before a close requested in the opening callback.
+    #[test]
+    fn websocketDrainsAcceptedFramesBeforeClosing() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = listener.local_addr().unwrap();
+        let server = std::thread::spawn(move || {
+            let (stream, _) = listener.accept().unwrap();
+            stream.set_read_timeout(Some(Duration::from_secs(3))).unwrap();
+            let mut socket = tungstenite::accept(stream).unwrap();
+            for frame in [vec![1], vec![2]] {
+                assert_eq!(socket.read().unwrap(), tungstenite::Message::Binary(frame));
+            }
+            assert!(matches!(socket.read().unwrap(), tungstenite::Message::Close(_)));
+        });
+        let host = NativeHttpHost::new();
+        let openedHost = host.clone();
+        let (closed, result) = mpsc::channel();
+        let id = "websocket-drain-test";
+        host.openWebSocket(id.into(), WebSocketRequestData {
+            url: format!("ws://{address}"), headers: Vec::new(), connectTimeoutSeconds: 3, ignoreSsl: false,
+        }, Arc::new(move || {
+            for frame in [vec![1], vec![2]] {
+                openedHost.sendWebSocketMessage(id, frame).unwrap();
+            }
+            openedHost.closeWebSocket(id).unwrap();
+        }), Arc::new(|_| {}), Arc::new(move |status| {
+            closed.send(status).unwrap();
+        })).unwrap();
+        server.join().unwrap();
+        assert!(result.recv_timeout(Duration::from_secs(3)).unwrap().is_ok());
     }
 
     /// Verifies two files enter the server concurrently and publish aggregate progress.

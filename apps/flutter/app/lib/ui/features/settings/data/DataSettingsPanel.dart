@@ -6,7 +6,6 @@ import 'dart:typed_data';
 
 import 'package:file_selector/file_selector.dart';
 
-import 'package:operit_folder_access/operit_folder_access.dart';
 import 'package:flutter/material.dart';
 
 import '../../../../core/backup/ChatBackupService.dart';
@@ -140,18 +139,13 @@ class _DataSettingsPanelState extends State<DataSettingsPanel> {
     if (!mounted) {
       return;
     }
-    final selection = await _StorageLocationEditDialog.show(
+    final basePaths = await _StorageLocationEditDialog.show(
       context: context,
       initialPaths: currentPaths,
     );
-    if (selection == null) {
+    if (basePaths == null) {
       return;
     }
-    final basePaths = await RuntimeBootstrapManager.instance
-        .localRuntimeStoragePathsForRoots(
-          selection.runtimeRoot,
-          selection.workspaceRoot,
-        );
     final identityPaths = await RuntimeBootstrapManager.instance
         .localRuntimeStoragePathsForIdentityRoots(
           basePaths.runtimeRoot,
@@ -1110,27 +1104,17 @@ class _StorageLocationConfirmDialog extends StatelessWidget {
   }
 }
 
-class _StorageRootSelection {
-  const _StorageRootSelection({
-    required this.runtimeRoot,
-    required this.workspaceRoot,
-  });
-
-  final String runtimeRoot;
-  final String workspaceRoot;
-}
-
 class _StorageLocationEditDialog extends StatefulWidget {
   const _StorageLocationEditDialog({required this.initialPaths});
 
   final RuntimeStoragePaths initialPaths;
 
   /// Shows the editable runtime and workspace root dialog.
-  static Future<_StorageRootSelection?> show({
+  static Future<RuntimeStoragePaths?> show({
     required BuildContext context,
     required RuntimeStoragePaths initialPaths,
   }) {
-    return showDialog<_StorageRootSelection>(
+    return showDialog<RuntimeStoragePaths>(
       context: context,
       builder: (context) =>
           _StorageLocationEditDialog(initialPaths: initialPaths),
@@ -1170,39 +1154,22 @@ class _StorageLocationEditDialogState
   }
 
   /// Selects a new runtime root directory.
-  Future<void> _selectRuntimeRoot() =>
-      _selectStorageRoot(_runtimeRootController);
+  Future<void> _selectRuntimeRoot() => _selectStorageRoot(true);
 
   /// Selects a new workspace root directory.
-  Future<void> _selectWorkspaceRoot() =>
-      _selectStorageRoot(_workspaceRootController);
+  Future<void> _selectWorkspaceRoot() => _selectStorageRoot(false);
 
-  /// Keeps picker failures in the storage UI instead of the unhandled zone.
-  Future<void> _selectStorageRoot(TextEditingController controller) async {
-    try {
-      final path = await OperitFolderAccess.pickDirectory();
-      if (!mounted || path == null || path.trim().isEmpty) {
-        return;
-      }
-      setState(() {
-        controller.text = path.trim();
-        _errorText = null;
-      });
-    } catch (error) {
-      if (!mounted) {
-        return;
-      }
-      setState(() {
-        _errorText = storageDirectorySelectionErrorMessage(
-          AppLocalizations.of(context)!,
-          error,
-        );
-      });
-    }
-  }
+  /// Validates a picked root before updating the storage form.
+  Future<void> _selectStorageRoot(bool selectingRuntime) => pickStorageRoot(
+    context: context,
+    runtime: _runtimeRootController,
+    workspace: _workspaceRootController,
+    selectingRuntime: selectingRuntime,
+    showError: (error) => setState(() => _errorText = error),
+  );
 
-  /// Returns the explicitly entered runtime and workspace roots.
-  void _submit() {
+  /// Validates manually entered roots before confirming migration.
+  Future<void> _submit() async {
     final l10n = AppLocalizations.of(context)!;
     final runtimeRoot = _runtimeRootController.text.trim();
     final workspaceRoot = _workspaceRootController.text.trim();
@@ -1212,12 +1179,19 @@ class _StorageLocationEditDialogState
       });
       return;
     }
-    Navigator.of(context).pop(
-      _StorageRootSelection(
-        runtimeRoot: runtimeRoot,
-        workspaceRoot: workspaceRoot,
-      ),
-    );
+    try {
+      final roots = await RuntimeBootstrapManager.instance
+          .localRuntimeStoragePathsForRoots(runtimeRoot, workspaceRoot);
+      if (!mounted || ModalRoute.of(context)?.isCurrent != true) return;
+      if (runtimeRoot != _runtimeRootController.text.trim() ||
+          workspaceRoot != _workspaceRootController.text.trim()) {
+        return;
+      }
+      Navigator.of(context).pop(roots);
+    } catch (error) {
+      if (!mounted) return;
+      setState(() => _errorText = storageDirectorySelectionErrorMessage(l10n, error));
+    }
   }
 
   /// Builds the editable runtime and workspace root dialog.

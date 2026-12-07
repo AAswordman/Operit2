@@ -158,7 +158,7 @@ impl PreparedChatDeliveryService {
             .await
             .commitPreparedAssistantMessage(&request.chatId, Self::textMessage(&request.text, request.timestamp))?;
         let error = if request.notify && !duplicate {
-            send(host, &request.chatId, "Operit", &request.text).err()
+            send(host, &request.chatId, "Operit", &request.text).await.err()
         } else {
             None
         };
@@ -504,7 +504,7 @@ impl PreparedChatDeliveryService {
                     if !duplicate && !cfg!(target_os = "ios") {
                         entries[index].notificationAttempted = true;
                         Self::save(storage.as_ref(), &entries)?;
-                        entries[index].notificationError = send(host, &request.chatId, &request.title, &entries[index].text()).err();
+                        entries[index].notificationError = send(host, &request.chatId, &request.title, &entries[index].text()).await.err();
                         entries[index].notificationRegistered = entries[index].notificationError.is_none();
                     }
                 }
@@ -581,17 +581,19 @@ async fn context(
     Ok((history.getRuntimeChatHistory(chatId.into()), options))
 }
 
-fn send(host: &HostManager, chatId: &str, title: &str, text: &str) -> Result<(), String> {
+/// Sends a prepared reply notification through the asynchronous system host.
+async fn send(host: &HostManager, chatId: &str, title: &str, text: &str) -> Result<(), String> {
     host.systemOperationHost
         .as_ref()
         .ok_or("System notification host is unavailable")?
-        .sendNotification(&SystemNotificationRequest {
+        .sendNotification(SystemNotificationRequest {
             title: title.into(),
             message: text.into(),
             activation: SystemNotificationActivation::OpenChat {
                 chatId: chatId.into(),
             },
         })
+        .await
         .map_err(|e| e.message)
 }
 #[cfg(any(target_os = "ios", test))]
@@ -605,24 +607,21 @@ fn nativeNotificationId(owner: &str, id: &str) -> String {
 #[cfg(target_os = "ios")]
 async fn nativeNotification(operation: &'static str, entry: &Entry) -> Result<(), String> {
     use crate::services::RuntimeHostInteractionService::{
-        requestOwnerSystemOperation, RuntimeHostInteractionSystemOperationPayload,
+        requestOwnerSystemOperationAsync, RuntimeHostInteractionSystemOperationPayload,
     };
     let mut params = serde_json::json!({
         "id": entry.request.id, "chatId": entry.request.chatId, "title": entry.request.title,
         "text": entry.text(), "timestamp": entry.request.timestamp,
     });
     params["id"] = nativeNotificationId(&entry.owner, &entry.request.id).into();
-    let response = tokio::task::spawn_blocking(move || {
-        requestOwnerSystemOperation("",
-            RuntimeHostInteractionSystemOperationPayload {
-                operation: operation.into(),
-                paramsJson: params.to_string(),
-            },
-            std::time::Duration::from_secs(30),
-        )
-    })
-    .await
-    .map_err(|e| e.to_string())??;
+    let response = requestOwnerSystemOperationAsync(
+        "",
+        RuntimeHostInteractionSystemOperationPayload {
+            operation: operation.into(),
+            paramsJson: params.to_string(),
+        },
+        std::time::Duration::from_secs(30),
+    ).await?;
     let result: serde_json::Value =
         serde_json::from_str(&response.resultJson).map_err(|e| e.to_string())?;
     if result["success"].as_bool() != Some(true) {

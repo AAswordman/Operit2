@@ -13,7 +13,7 @@ use operit_link::LinkDeviceInfo;
 use super::{install_owner_media, BridgeStartup, StartupMetadata};
 use operit_runtime::services::OwnerViewHosts::OwnerWebVisitHost as FlutterWebVisitBridge;
 use crate::FlutterOwnerCapabilities::{
-    ownerBluetooth, ownerFileOpen, ownerFileShare, ownerScreenshot, ownerSystemOperation,
+    ownerBluetooth, ownerFileOpen, ownerFileShare, ownerScreenshot, ownerSendNotification, ownerSystemOperation,
 };
 
 /// Creates OpenHarmony hosts with every owner callback fixed during assembly.
@@ -39,10 +39,10 @@ pub(crate) fn create_host_context(startup: &BridgeStartup) -> Result<HostManager
         startup.runtimeRoot.clone(),
         startup.workspaceRoot.clone(),
         Arc::new(FlutterWebVisitBridge::new(String::new())),
-        Arc::new(ownerFileOpen),
-        Arc::new(ownerFileShare),
+        Arc::new(|path| Box::pin(ownerFileOpen(path))),
+        Arc::new(|path, title| Box::pin(ownerFileShare(path, title))),
         Arc::new(move || Ok(language.clone())),
-        Arc::new(ownerScreenshot),
+        Arc::new(|| Box::pin(ownerScreenshot())),
         Arc::new(move |path, language, quality| {
             operit_host_ohos_native::documents::recognizeText(
                 ocrTerminal.as_ref(),
@@ -52,12 +52,13 @@ pub(crate) fn create_host_context(startup: &BridgeStartup) -> Result<HostManager
                 quality,
             )
         }),
-        Arc::new(ownerSystemOperation::<serde_json::Value>),
+        Arc::new(|operation, params| Box::pin(ownerSystemOperation::<serde_json::Value>(operation, params))),
+        Arc::new(ownerSendNotification),
         managed,
     )
     .withTerminalHost(terminal)
     .withBluetoothHost(Arc::new(OhosBluetoothHost::fromController(Arc::new(
-        ownerBluetooth,
+        |command, params| Box::pin(ownerBluetooth(command, params)),
     ))));
     Ok(install_owner_media(context, false))
 }

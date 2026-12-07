@@ -112,13 +112,14 @@ impl HttpStreamHost for ScriptHost {
     }
 }
 
+#[operit_host_api::async_trait]
 impl HttpHost for ScriptHost {
     /// Uses in-memory image delivery for the fixture host.
     fn imageDelivery(&self) -> HttpImageDelivery {
         HttpImageDelivery::Bytes
     }
     /// Provides synchronous discovery responses through the same script.
-    fn executeHttpRequest(&self, request: HttpRequestData) -> HostResult<HttpResponseData> {
+    async fn executeHttpRequest(&self, request: HttpRequestData) -> HostResult<HttpResponseData> {
         let url = request.url.clone();
         let (status, broken) = self.respond(request);
         if broken {

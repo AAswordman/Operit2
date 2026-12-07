@@ -1,5 +1,5 @@
 import { traceCharacterWork } from "../diagnostics";
-import type { MessageSendResultData } from "../../../../../types/results";
+import type { MessageSendResultData } from "../../../../../types/v201/results";
 import { readMessageAuthor } from "../chat-storage";
 import { assertBoolean, assertInteger } from "../validation";
 import type { GroupContinuationTurn, GroupInitialTurn, GroupMessageLocator, GroupSelectedTurn, GroupSendDecision, GroupSequenceCompletion, GroupTurnTransport } from "./contracts";

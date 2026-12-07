@@ -49,12 +49,13 @@ impl HttpStreamHost for MarketHttpHost {
     }
 }
 
+#[operit_host_api::async_trait]
 impl HttpHost for MarketHttpHost {
     fn imageDelivery(&self) -> HttpImageDelivery {
         HttpImageDelivery::Bytes
     }
 
-    fn executeHttpRequest(&self, request: HttpRequestData) -> HostResult<HttpResponseData> {
+    async fn executeHttpRequest(&self, request: HttpRequestData) -> HostResult<HttpResponseData> {
         let body = if request.url.contains("/entries/") {
             json!({"entriesById": {"entry": self.entry.lock().unwrap().clone()}})
         } else {

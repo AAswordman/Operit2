@@ -1,4 +1,4 @@
-import { readSdkScript } from "../runtime/compose_scripts.mjs";
+import { readSdkScript } from "../../plugins/tools/compose_scripts.mjs";
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import vm from 'node:vm';
@@ -177,7 +177,7 @@ test('registration bridge exposes no standalone global registration aliases', ()
 
 /** Rejects duplicate global declarations in Rust-generated author-facing types. */
 test('generated ToolPkg declarations expose only namespaced registration operations', () => {
-  const source = readFileSync(new URL('plugins/types/toolpkg.d.ts', root), 'utf8');
+  const source = readFileSync(new URL('plugins/types/v201/toolpkg.d.ts', root), 'utf8');
   assert.doesNotMatch(source, /function registerToolPkg[A-Z]/);
   assert.doesNotMatch(source, /Requires the host to implement every global host operation/);
   assert.match(source, /registerUiRoute\(definition: UiRouteRegistration\): void;/);

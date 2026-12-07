@@ -1,4 +1,4 @@
-import type { ComposeDslContext, ComposeNode, ComposeThemeSnapshot } from "../../../../types/compose-dsl";
+import type { ComposeDslContext, ComposeNode, ComposeThemeSnapshot } from "../../../../types/v201/compose-dsl";
 import type { MemoryGraph } from "./model";
 
 export interface MemoryGraphDisplay { data: { graph: MemoryGraph; items: { uuid: string }[] }; selected: string | null; selectedEdge: string | null; theme: ComposeThemeSnapshot }
@@ -20,7 +20,7 @@ export function renderMemoryGraph(ctx: ComposeDslContext, key: string, display: 
   async function initialize(): Promise<void> {
     ready.current = false;
     try {
-      controller.addJavascriptInterface("MemoryGraphHost", {
+      await controller.addJavascriptInterface("MemoryGraphHost", {
         /** Returns an already-authorized graph projection without exposing service requests. */
         load: (...args: unknown[]) => { if (!active.current) throw new Error("Graph display is no longer active"); if (args.length !== 1 || !Array.isArray(args[0]) || args[0].length !== 0) throw new Error("Graph load expects no arguments"); ready.current = true; return current.current; },
         /** Validates canvas selections against the exact graph currently displayed. */

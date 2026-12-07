@@ -217,7 +217,7 @@ and the device's accessibility provider are separate host capabilities.
 | Linux/X11 | Bundled native AT-SPI / MIT-SHM / XComposite / GTK | Native trees, display/window discovery, selected capture, physical input and rounded live previews. Requires an interactive EWMH/XRandR desktop; previews require composition. No user-installed Python modules or media plugins. |
 | Linux/Wayland | Bundled PipeWire client / desktop portal | One user-authorized screen or window shared by capture and input; requires a RemoteDesktop/ScreenCast portal backend and supported GPU encoding. Real compositor/hardware validation remains outstanding. |
 | macOS | AX / System Events / WindowServer / ScreenCaptureKit | Local trees/input, native-window screenshots normalized to AX points and live rounded viewing panels on macOS 12.3+; requires Accessibility, Automation and Screen Recording authorization. |
-| Android | Authorized Shizuku/Root `tools/android-ui-server`, or the separate accessibility companion capability | Android 11+ shell automation uses system UiAutomation trees, compositor snapshots and native InputManager input without an installed/enabled AccessibilityService. The ordinary app capability uses the embedded companion. Dispatch selects its provider before execution; errors propagate. |
+| Android | Authorized Shizuku/Root `tools/apps/builtin/android-ui-server`, or the separate accessibility companion capability | Android 11+ shell automation uses system UiAutomation trees, compositor snapshots and native InputManager input without an installed/enabled AccessibilityService. The ordinary app capability uses the embedded companion. Dispatch selects its provider before execution; errors propagate. |
 | OpenHarmony | No system accessibility Host registered | Modern window enumeration and element APIs require system API access and `ohos.permission.ACCESSIBILITY_EXTENSION_ABILITY`; a normally signed application cannot call them. The earlier public window/root methods were removed from API 12. A system-authorized extension and transport are still required. |
 | iOS | No system accessibility Host registered | Ordinary application APIs do not expose other applications' native window trees or input control. A separately authorized external test/automation service is required for device-wide operation. |
 | Web | No system accessibility Host registered | Browser sandbox APIs cannot enumerate/control other applications' native windows. Device-wide automation must execute on a connected native host. |
@@ -229,7 +229,7 @@ The OpenHarmony restrictions are described in the official
 [public context API](https://github.com/openharmony/docs/blob/master/en/application-dev/reference/apis-accessibility-kit/js-apis-inner-application-accessibilityExtensionContext.md)
 and [system context API](https://github.com/openharmony/docs/blob/master/en/application-dev/reference/apis-accessibility-kit/js-apis-inner-application-accessibilityExtensionContext-sys.md).
 
-See [Android companion](../tools/android-accessibility/README.md) for its build,
+See [Android companion](../tools/apps/builtin/android-accessibility/README.md) for its build,
 authorization, signing and AIDL protocol.
 
 On Android 11+, an already-authorized Shizuku or Root Host launches applications
@@ -260,7 +260,7 @@ Window-list bounds describe the physical floating content area for the indicator
 tree bounds and automation coordinates refer to the virtual screen. Only the
 Android Host translates window IDs and coordinates. No Android-specific tool,
 transport selector or virtual-display field is added to shared contracts. See
-[native Android windows](../tools/android-ui-server/README.md) for deployment,
+[native Android windows](../tools/apps/builtin/android-ui-server/README.md) for deployment,
 lifecycle and device verification.
 
 `app_launch` opening one of these windows is normal operation. Selecting the

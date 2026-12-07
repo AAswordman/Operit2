@@ -1,4 +1,4 @@
-import type { ToolPkg as ToolPkgTypes } from "../../../../types/toolpkg";
+import type { ToolPkg as ToolPkgTypes } from "../../../../types/v201/toolpkg";
 import { parseChatSelection, selectionForActive } from "./chat-bindings";
 import { markerObject, decodeChatMarker, encodeChatMarker } from "./chat-markers";
 import { record } from "./domain";

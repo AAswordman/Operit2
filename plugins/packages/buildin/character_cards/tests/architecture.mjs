@@ -9,7 +9,7 @@ const packageRoot = "plugins/packages/buildin/character_cards";
 const coreScopes = [
   "core/crates/plugin/sdk/src", "core/crates/plugin/sdk/build.rs",
   "core/crates/plugin/javascript-bridge/src",
-  "plugins/types/chat.d.ts", "plugins/types/index.d.ts", "plugins/types/toolpkg.d.ts",
+  "plugins/types/v201/chat.d.ts", "plugins/types/v201/index.d.ts", "plugins/types/v201/toolpkg.d.ts",
 ];
 const coreBusinessScopes = [
   "core/crates/foundation/model/src", "core/crates/foundation/util/src/OperitPaths.rs",

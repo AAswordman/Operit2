@@ -432,10 +432,10 @@
 			inputPaths = (
 				"$(PROJECT_DIR)/build_arm64_runtime.sh",
 				"$(PROJECT_DIR)/Runner/arm64-rootfs.tar.gz",
-				"$(PROJECT_DIR)/../../../../tools/ios-runtime/arm64/build.sh",
-				"$(PROJECT_DIR)/../../../../tools/ios-runtime/arm64/package_rootfs.py",
-				"$(PROJECT_DIR)/../../../../tools/ios-runtime/arm64/prepare_rootfs.py",
-				"$(PROJECT_DIR)/../../../../tools/ios-runtime/arm64/rootfs.json",
+				"$(PROJECT_DIR)/../../../../tools/runtime/ios/arm64/build.sh",
+				"$(PROJECT_DIR)/../../../../tools/runtime/ios/arm64/package_rootfs.py",
+				"$(PROJECT_DIR)/../../../../tools/runtime/ios/arm64/prepare_rootfs.py",
+				"$(PROJECT_DIR)/../../../../tools/runtime/ios/arm64/rootfs.json",
 				"$(PROJECT_DIR)/../../../../hosts/ios/linux-runtime/CMakeLists.txt",
 			);
 			name = "Build ARM64 Runtime";

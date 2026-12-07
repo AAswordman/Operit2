@@ -73,9 +73,10 @@ fn speechLibraryDirectory(options: &str, directory: &str) -> HostResult<String> 
     }
     Ok(path.to_string_lossy().into_owned())
 }
+#[operit_host_contract::async_trait]
 impl LocalInferenceHost for NativeLocalInferenceHost {
     /// Executes speech through the configured platform backend.
-    fn transcribeLocalSpeech(
+    async fn transcribeLocalSpeech(
         &self,
         request: LocalSttInferenceHostRequest,
     ) -> HostResult<LocalSttInferenceHostResponse> {
@@ -83,7 +84,7 @@ impl LocalInferenceHost for NativeLocalInferenceHost {
             let mut request = request;
             request.engineLibraryDirectory =
                 speechLibraryDirectory(&request.optionsJson, &request.engineLibraryDirectory)?;
-            return host.transcribeLocalSpeech(request);
+            return host.transcribeLocalSpeech(request).await;
         }
         let runtime = runtime(
             &request.optionsJson,
@@ -98,7 +99,7 @@ impl LocalInferenceHost for NativeLocalInferenceHost {
         })
     }
     /// Synthesizes into the output capability selected by Core.
-    fn synthesizeLocalSpeech(
+    async fn synthesizeLocalSpeech(
         &self,
         request: LocalTtsInferenceHostRequest,
     ) -> HostResult<LocalTtsInferenceHostResponse> {
@@ -106,7 +107,7 @@ impl LocalInferenceHost for NativeLocalInferenceHost {
             let mut request = request;
             request.engineLibraryDirectory =
                 speechLibraryDirectory(&request.optionsJson, &request.engineLibraryDirectory)?;
-            return host.synthesizeLocalSpeech(request);
+            return host.synthesizeLocalSpeech(request).await;
         }
         let runtime = runtime(
             &request.optionsJson,

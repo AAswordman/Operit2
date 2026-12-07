@@ -4,5 +4,5 @@
     "lib": ["ES2022", "DOM", "DOM.Iterable"], "types": [],
     "strict": true, "noEmit": true, "skipLibCheck": true
   },
-  "include": ["src/**/*.ts", "web/**/*.ts", "../../../types/**/*.d.ts"]
+  "include": ["src/**/*.ts", "web/**/*.ts", "../../../types/v201/**/*.d.ts"]
 }

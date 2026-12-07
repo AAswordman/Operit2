@@ -399,7 +399,7 @@ def _typescript_command(repo_root: Path, *, dry_run: bool) -> str:
 def _generate_plugin_sdk_types(repo_root: Path, *, dry_run: bool) -> None:
     core_root = repo_root / "core"
     sdk_source_root = core_root / "crates" / "plugin" / "sdk" / "src"
-    declaration_root = repo_root / "plugins" / "types"
+    declaration_root = repo_root / "plugins" / "types" / "v201"
     _run_checked_command(
         [
             _platform_command("cargo"),

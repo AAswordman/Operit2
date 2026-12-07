@@ -2,8 +2,8 @@ import type { ActivePrompt } from "./model";
 import type { PresentationCancel, PresentationComplete, SelectScreen } from "./presentation";
 import { createUiScreenSession, chatIdentity, type UiPresentation, type UiScreenSession, callMainDomain, encodeSelection } from "./ui-contributions";
 import { resolveChatSelection } from "./chat-bindings";
-import type { ToolPkg as ToolPkgTypes } from "../../../../types/toolpkg";
-import type { ComposeDslContext, ComposeNode } from "../../../../types/compose-dsl";
+import type { ToolPkg as ToolPkgTypes } from "../../../../types/v201/toolpkg";
+import type { ComposeDslContext, ComposeNode } from "../../../../types/v201/compose-dsl";
 import { groupPortrait, renderGroupAvatar, type GroupPortrait } from "./group-avatar";
 
 /** Distinguishes an explicitly global choice from a real existing chat, never a missing target. */

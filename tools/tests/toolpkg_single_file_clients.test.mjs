@@ -15,7 +15,7 @@ const packages = [
   'external/music_studio', 'external/project_maintenance',
 ];
 const packageRoot = path.resolve('plugins/packages');
-const sdk = path.resolve('plugins/types/index.d.ts');
+const sdk = path.resolve('plugins/types/v201/index.d.ts');
 
 for (const name of packages) {
   test(`${name}: the manifest client compiles after copying only that file`, () => {
@@ -38,7 +38,7 @@ for (const name of packages) {
     try {
       const client = path.join(dir, 'api.ts');
       writeFileSync(client, source);
-      const roots = [client, sdk, path.resolve('plugins/types/quickjs-runtime.d.ts')];
+      const roots = [client, sdk, path.resolve('plugins/types/v201/quickjs-runtime.d.ts')];
       let fixture;
       if (name === 'external/qqbot' || name === 'external/wechat') {
         fixture = `import {request, peek, type ChannelMessage, type ChannelRequest, type ChannelStatus, type ActiveContext} from './api';

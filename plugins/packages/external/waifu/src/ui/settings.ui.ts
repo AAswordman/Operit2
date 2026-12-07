@@ -1,4 +1,4 @@
-import type { ComposeDslContext, ComposeNode } from "../../../../../types/compose-dsl";
+import type { ComposeDslContext, ComposeNode } from "../../../../../types/v200/compose-dsl";
 import { callAdmin } from "../admin.js";
 import type { Mode, ModeContext } from "../mode.js";
 import type { Settings } from "../api.js";

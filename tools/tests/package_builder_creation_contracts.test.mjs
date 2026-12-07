@@ -216,7 +216,7 @@ test('workflow documents installation, observed state, authorized replacement, a
   assert.match(text, /获得用户确认后执行/u);
   assert.match(text, /不会自动覆盖它的附件/u);
   assert.match(text, /manifest 必须位于 ZIP 根目录/u);
-  assert.match(source('plugins/types/files.d.ts'), /function zip\(source: string, destination: string, include_root_directory\?: boolean\)/u);
+  assert.match(source('plugins/types/v201/files.d.ts'), /function zip\(source: string, destination: string, include_root_directory\?: boolean\)/u);
   assert.match(text, /Tools\.Files\.zip\(sourceVfsPath, artifactVfsPath, false\)/u);
 });
 
@@ -263,7 +263,7 @@ test('first-script TypeScript example passes the documented strict configuration
     }
     return originalGetSourceFile(fileName, languageVersion, onError, shouldCreateNewSourceFile);
   };
-  const program = ts.createProgram([virtualFile, path.join(root, 'plugins/types/index.d.ts')], options, host);
+  const program = ts.createProgram([virtualFile, path.join(root, 'plugins/types/v201/index.d.ts')], options, host);
   const diagnostics = ts.getPreEmitDiagnostics(program);
   assert.deepEqual(diagnostics.map(diagnostic => ts.flattenDiagnosticMessageText(diagnostic.messageText, '\n')), []);
 });
@@ -278,20 +278,50 @@ test('operit_editor passes strict TypeScript checking with the real SDK types', 
   assert.deepEqual(diagnostics.map(diagnostic => ts.flattenDiagnosticMessageText(diagnostic.messageText, '\n')), []);
 });
 
+/** Checks both WebView contracts can be used with the matching UI factory. */
+test('generated WebView types preserve the 2.0.0 and 2.0.1 contracts', () => {
+  const options = {target: ts.ScriptTarget.ES2020, strict: true, skipLibCheck: true, noEmit: true, types: []};
+  for (const [directory, completion, state] of [
+    ['v200', 'void', 'ComposeWebViewState | null | undefined'],
+    ['v201', 'Promise<void>', 'Promise<ComposeWebViewState | null | undefined>'],
+  ]) {
+    const virtualFile = path.join(root, 'plugins/types', directory, '__webview_contract_test__.ts');
+    const example = `
+      import type { ComposeDslContext, ComposeWebViewState } from './compose-dsl';
+      declare const context: ComposeDslContext;
+      const controller = context.createWebViewController('web');
+      const result: ${completion} = controller.reload();
+      const state: ${state} = controller.getState();
+      const writes: (${directory === 'v201' ? 'Promise<void>' : 'Promise<void> | void'})[] = [
+        context.setEnv('name', 'value'), context.setEnvs({name: 'value'}),
+        context.navigate('settings'), context.showToast('done'),
+      ];
+      context.UI.WebView({ controller });
+    `;
+    const host = ts.createCompilerHost(options);
+    const getSourceFile = host.getSourceFile.bind(host);
+    host.getSourceFile = (fileName, languageVersion, ...args) => path.resolve(fileName) === virtualFile
+      ? ts.createSourceFile(fileName, example, languageVersion, true)
+      : getSourceFile(fileName, languageVersion, ...args);
+    const program = ts.createProgram([virtualFile], options, host);
+    assert.deepEqual(ts.getPreEmitDiagnostics(program).map(diagnostic => ts.flattenDiagnosticMessageText(diagnostic.messageText, '\n')), [], directory);
+  }
+});
+
 /** Keeps API support and platform scope explicit in every author-facing entry point. */
 test('creation materials distinguish v2 portability from incomplete Android-oriented v1 compatibility', async () => {
   for (const file of documents) {
     const text = source(file);
-    assert.match(text, /Operit2 的 ToolPkg API 支持版本为 `2\.0\.0`/u, file);
+    assert.match(text, /Operit2 的 ToolPkg API 支持版本为 `2\.0\.0` 和 `2\.0\.1`/u, file);
     assert.match(text, /对 `1\.0\.0` 和 `1\.0\.1` 的加载支持并不完整/u, file);
     assert.match(text, /Operit1 完整支持 ToolPkg API `1\.0\.0` 和 `1\.0\.1`/u, file);
     assert.match(text, /主要面向 Android，是旧版 API 形式/u, file);
-    assert.match(text, /"api_version": "2\.0\.0"/u, file);
+    assert.match(text, /"api_version": "2\.0\.1"/u, file);
     assert.match(text, /基本所有公共接口.*跨平台兼容/u, file);
     assert.match(text, /平台特异接口.*其他平台/u, file);
   }
   for (const text of [source(promptPath)]) {
-    assert.match(text, /显式声明 api_version 为 2\.0\.0/u);
+    assert.match(text, /显式声明 api_version 为 2\.0\.1/u);
     assert.match(text, /1\.0\.0 和 1\.0\.1 的加载支持并不完整/u);
     assert.match(text, /Operit1 完整支持 1\.0\.0 和 1\.0\.1/u);
     assert.match(text, /主要面向 Android，是旧版 API 形式/u);
@@ -300,7 +330,7 @@ test('creation materials distinguish v2 portability from incomplete Android-orie
   const manifest = /```json\n([\s\S]*?)\n```/u.exec(source(guideDirectory + 'TOOLPKG_FORMAT_GUIDE.md'));
   const parsed = JSON.parse(manifest[1]);
   assert.equal(parsed.schema_version, 1);
-  assert.equal(parsed.api_version, '2.0.0');
+  assert.equal(parsed.api_version, '2.0.1');
   assert.notEqual(parsed.version, parsed.api_version);
   assert.match(source(guideDirectory + 'TOOLPKG_FORMAT_GUIDE.md'), /\| `api_version` \| string \|/u);
   assert.match(source('plugins/docs/V1_COMPATIBILITY.md'), /loading compatibility[\s\S]*is incomplete/u);

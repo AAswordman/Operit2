@@ -175,14 +175,14 @@ impl SkillRepository {
 
     /// Downloads a GitHub repository zip and imports a skill from it.
     #[allow(non_snake_case)]
-    pub fn importSkillFromGitHubRepo(&self, repoUrl: &str) -> String {
+    pub async fn importSkillFromGitHubRepo(&self, repoUrl: &str) -> String {
         let Some(target) = parseGitHubSkillTarget(repoUrl) else {
             return "Invalid GitHub repository URL".to_string();
         };
 
         let refName = match target.refName.clone() {
             Some(value) => value,
-            None => match getGithubDefaultBranch(&target.owner, &target.repo) {
+            None => match getGithubDefaultBranch(&target.owner, &target.repo).await {
                 Some(value) => value,
                 None => {
                     return format!(
@@ -199,7 +199,7 @@ impl SkillRepository {
             target.repo,
             encodePathSegment(&refName)
         );
-        let archiveBytes = match downloadArchiveBytes(&zipUrl) {
+        let archiveBytes = match downloadArchiveBytes(&zipUrl).await {
             Ok(bytes) => bytes,
             Err(error) => {
                 return format!("Failed to download skill zip: {error}");
@@ -496,7 +496,7 @@ fn cleanRepoName(repoRaw: &str) -> String {
 }
 
 #[allow(non_snake_case)]
-fn getGithubDefaultBranch(owner: &str, repoName: &str) -> Option<String> {
+async fn getGithubDefaultBranch(owner: &str, repoName: &str) -> Option<String> {
     let url = format!("https://api.github.com/repos/{owner}/{repoName}");
     let response = defaultHttpHost()
         .executeHttpRequest(HttpRequestData {
@@ -519,7 +519,7 @@ fn getGithubDefaultBranch(owner: &str, repoName: &str) -> Option<String> {
             ignoreSsl: false,
             proxyHost: String::new(),
             proxyPort: 0,
-        })
+        }).await
         .ok()?;
     if !(200..300).contains(&response.statusCode) {
         return None;
@@ -532,7 +532,7 @@ fn getGithubDefaultBranch(owner: &str, repoName: &str) -> Option<String> {
 }
 
 #[allow(non_snake_case)]
-fn downloadArchiveBytes(url: &str) -> Result<Vec<u8>, String> {
+async fn downloadArchiveBytes(url: &str) -> Result<Vec<u8>, String> {
     let response = defaultHttpHost()
         .executeHttpRequest(HttpRequestData {
             tlsProfile: None,
@@ -551,7 +551,7 @@ fn downloadArchiveBytes(url: &str) -> Result<Vec<u8>, String> {
             ignoreSsl: false,
             proxyHost: String::new(),
             proxyPort: 0,
-        })
+        }).await
         .map_err(|error| error.to_string())?;
     if !(200..300).contains(&response.statusCode) {
         return Err(format!("HTTP {}", response.statusCode));

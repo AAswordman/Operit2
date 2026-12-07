@@ -20,9 +20,10 @@ impl OhosLocalInferenceHost {
     }
 }
 
+#[operit_host_api::async_trait]
 impl LocalInferenceHost for OhosLocalInferenceHost {
     /// Transcribes one WAV request with the installed OHOS Sherpa ONNX C API.
-    fn transcribeLocalSpeech(
+    async fn transcribeLocalSpeech(
         &self,
         request: LocalSttInferenceHostRequest,
     ) -> HostResult<LocalSttInferenceHostResponse> {
@@ -30,7 +31,7 @@ impl LocalInferenceHost for OhosLocalInferenceHost {
     }
 
     /// Synthesizes one WAV request with the installed OHOS Sherpa ONNX C API.
-    fn synthesizeLocalSpeech(
+    async fn synthesizeLocalSpeech(
         &self,
         request: LocalTtsInferenceHostRequest,
     ) -> HostResult<LocalTtsInferenceHostResponse> {

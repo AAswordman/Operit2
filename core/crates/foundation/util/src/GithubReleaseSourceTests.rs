@@ -136,13 +136,14 @@ impl HttpStreamHost for SourcesHost {
     }
 }
 
+#[operit_host_contract::async_trait]
 impl HttpHost for SourcesHost {
     /// Keeps test data in memory.
     fn imageDelivery(&self) -> HttpImageDelivery {
         HttpImageDelivery::Bytes
     }
     /// Rejects synchronous network requests.
-    fn executeHttpRequest(&self, _: HttpRequestData) -> HostResult<HttpResponseData> {
+    async fn executeHttpRequest(&self, _: HttpRequestData) -> HostResult<HttpResponseData> {
         panic!("async only")
     }
     /// Rejects downloads outside transactional runtime storage.

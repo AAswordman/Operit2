@@ -1,4 +1,4 @@
-import type { ComposeCanvasBrush, ComposeDslContext, ComposeNode, ComposeShape } from "../../../../types/compose-dsl";
+import type { ComposeCanvasBrush, ComposeDslContext, ComposeNode, ComposeShape } from "../../../../types/v200/compose-dsl";
 
 const FRAME: ComposeCanvasBrush = { type: "VerticalGradient", colors: ["#67F5E2", "#6C9CFF", "#A791FF"] };
 const GLASS: ComposeCanvasBrush = { type: "VerticalGradient", colors: ["#263854", "#101526"] };

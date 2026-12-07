@@ -36,6 +36,6 @@ mod fd_io;
 #[cfg(unix)]
 pub use fd_io::{scheduleNativeFdReader, NativeFdReader, NativeFdWriter};
 pub use task_handle::{
-    scheduleNativeBlockingTask, scheduleNativeServiceTask, scheduleNativeServiceTasks,
+    runNativeBlockingOperation, scheduleNativeBlockingTask, scheduleNativeServiceTask, scheduleNativeServiceTasks,
     NativeTaskHandle,
 };

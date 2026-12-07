@@ -1,4 +1,4 @@
-import type { Storage } from "../../../../../types/storage";
+import type { Storage } from "../../../../../types/v200/storage";
 
 export type PlanFileRecord = { chatId: string; content: string };
 let database: Promise<Storage.ObjectDatabase> | null = null;

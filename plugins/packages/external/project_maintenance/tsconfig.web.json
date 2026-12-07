@@ -9,5 +9,5 @@
     "skipLibCheck": true,
     "noEmit": true
   },
-  "include": ["web/**/*.ts", "web/**/*.tsx", "../../../types/index.d.ts", "../../../types/quickjs-runtime.d.ts"]
+  "include": ["web/**/*.ts", "web/**/*.tsx", "../../../types/v201/index.d.ts", "../../../types/v201/quickjs-runtime.d.ts"]
 }

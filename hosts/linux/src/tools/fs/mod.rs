@@ -22,6 +22,7 @@ impl LinuxFileSystemHost {
     }
 }
 
+#[operit_host_api::async_trait]
 impl FileSystemHost for LinuxFileSystemHost {
     /// Keeps the descriptor open for repeated log appends.
     fn openAppendFile(&self, path: &str) -> HostResult<Box<dyn operit_host_api::FileAppendHandle>> {
@@ -381,7 +382,7 @@ impl FileSystemHost for LinuxFileSystemHost {
         Ok(())
     }
 
-    fn openFile(&self, path: &str) -> HostResult<()> {
+    async fn openFile(&self, path: &str) -> HostResult<()> {
         self.validateReadableFile(path)?;
         let status = Command::new("xdg-open").arg(path).status()?;
         if !status.success() {
@@ -392,7 +393,7 @@ impl FileSystemHost for LinuxFileSystemHost {
         Ok(())
     }
 
-    fn shareFile(&self, path: &str, title: &str) -> HostResult<()> {
+    async fn shareFile(&self, path: &str, title: &str) -> HostResult<()> {
         self.validateReadableFile(path)?;
         let subject = if title.trim().is_empty() {
             "Share File"

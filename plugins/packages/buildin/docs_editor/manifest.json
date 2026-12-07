@@ -2,7 +2,7 @@
   "schema_version": 1,
   "toolpkg_id": "com.operit.office",
   "version": "0.1.5",
-  "api_version": "2.0.0",
+  "api_version": "2.0.1",
   "main": "dist/main.js",
   "display_name": { "zh": "Office 文档", "en": "Office documents" },
   "description": { "zh": "离线打开、编辑及保存 DOCX、PPTX 和 PDF，提供工作区文档操作工具。", "en": "Offline DOCX, PPTX and PDF editing, with live workspace document tools." },

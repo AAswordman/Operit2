@@ -74,7 +74,7 @@ impl MCPRepository {
 
     /// Installs an MCP server from a repository URL and metadata object.
     #[allow(non_snake_case)]
-    pub fn installMCPServerWithObject(
+    pub async fn installMCPServerWithObject(
         &self,
         pluginId: String,
         repoUrl: String,
@@ -82,7 +82,7 @@ impl MCPRepository {
         mcpConfig: String,
         progressCallback: impl Fn(InstallProgress),
     ) -> InstallResult {
-        let result = self.installPluginInternal(&pluginId, &repoUrl, &progressCallback);
+        let result = self.installPluginInternal(&pluginId, &repoUrl, &progressCallback).await;
         if let InstallResult::Success { pluginPath } = &result {
             if let Err(error) =
                 self.deployInstalledPlugin(&pluginId, pluginPath, &server, &mcpConfig)
@@ -116,7 +116,7 @@ impl MCPRepository {
 
     /// Installs an MCP server from a repository URL for Flutter bridge callers.
     #[allow(non_snake_case)]
-    pub fn installMCPServerWithObjectForFlutter(
+    pub async fn installMCPServerWithObjectForFlutter(
         &self,
         pluginId: String,
         repoUrl: String,
@@ -130,7 +130,7 @@ impl MCPRepository {
             author: String::new(),
             version: String::new(),
         };
-        match self.installMCPServerWithObject(pluginId, repoUrl, server, mcpConfig, |_| {}) {
+        match self.installMCPServerWithObject(pluginId, repoUrl, server, mcpConfig, |_| {}).await {
             InstallResult::Success { pluginPath } => Ok(pluginPath),
             InstallResult::Error { message } => Err(message),
         }
@@ -160,7 +160,7 @@ impl MCPRepository {
 
     /// Downloads and extracts a GitHub repository into the local plugin directory.
     #[allow(non_snake_case)]
-    fn installPluginInternal(
+    async fn installPluginInternal(
         &self,
         pluginId: &str,
         repoUrl: &str,
@@ -184,7 +184,7 @@ impl MCPRepository {
 
         progressCallback(InstallProgress::Downloading(0));
         let Some(zipBytes) =
-            self.downloadRepositoryZip(&owner, &repoName, pluginId, progressCallback)
+            self.downloadRepositoryZip(&owner, &repoName, pluginId, progressCallback).await
         else {
             return InstallResult::Error {
                 message: "Failed to download repository zip".to_string(),
@@ -304,19 +304,19 @@ impl MCPRepository {
 
     /// Downloads the default branch archive for a GitHub repository.
     #[allow(non_snake_case)]
-    fn downloadRepositoryZip(
+    async fn downloadRepositoryZip(
         &self,
         owner: &str,
         repoName: &str,
         _serverId: &str,
         progressCallback: &impl Fn(InstallProgress),
     ) -> Option<Vec<u8>> {
-        let defaultBranch = getGithubDefaultBranch(owner, repoName)?;
+        let defaultBranch = getGithubDefaultBranch(owner, repoName).await?;
         let zipUrl = format!(
             "https://github.com/{owner}/{repoName}/archive/refs/heads/{}.zip",
             encodePathSegment(&defaultBranch)
         );
-        downloadArchiveBytes(&zipUrl, progressCallback).ok()
+        downloadArchiveBytes(&zipUrl, progressCallback).await.ok()
     }
 
     /// Resolves the repository root after an archive has been extracted.
@@ -549,7 +549,7 @@ fn extractServerNameFromConfig(configJson: &str) -> Option<String> {
 }
 
 #[allow(non_snake_case)]
-fn getGithubDefaultBranch(owner: &str, repoName: &str) -> Option<String> {
+async fn getGithubDefaultBranch(owner: &str, repoName: &str) -> Option<String> {
     let url = format!("https://api.github.com/repos/{owner}/{repoName}");
     let response = defaultHttpHost()
         .executeHttpRequest(HttpRequestData {
@@ -572,7 +572,7 @@ fn getGithubDefaultBranch(owner: &str, repoName: &str) -> Option<String> {
             ignoreSsl: false,
             proxyHost: String::new(),
             proxyPort: 0,
-        })
+        }).await
         .ok()?;
     if !(200..300).contains(&response.statusCode) {
         return None;
@@ -585,7 +585,7 @@ fn getGithubDefaultBranch(owner: &str, repoName: &str) -> Option<String> {
 }
 
 #[allow(non_snake_case)]
-fn downloadArchiveBytes(
+async fn downloadArchiveBytes(
     zipUrl: &str,
     progressCallback: &impl Fn(InstallProgress),
 ) -> Result<Vec<u8>, String> {
@@ -607,7 +607,7 @@ fn downloadArchiveBytes(
             ignoreSsl: false,
             proxyHost: String::new(),
             proxyPort: 0,
-        })
+        }).await
         .map_err(|error| error.to_string())?;
     if !(200..300).contains(&response.statusCode) {
         return Err(format!("HTTP {}", response.statusCode));

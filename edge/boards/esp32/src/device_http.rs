@@ -94,6 +94,7 @@ fn run(
     }
     Ok(())
 }
+#[operit_host_api::async_trait]
 impl HttpHost for DeviceHttpHost {
     fn imageDelivery(&self) -> HttpImageDelivery {
         HttpImageDelivery::Bytes
@@ -108,7 +109,7 @@ impl HttpHost for DeviceHttpHost {
             "File downloads are not provided by this device host",
         ))
     }
-    fn executeHttpRequest(&self, _: HttpRequestData) -> HostResult<HttpResponseData> {
+    async fn executeHttpRequest(&self, _: HttpRequestData) -> HostResult<HttpResponseData> {
         Err(HostError::new(
             "Device applications must use bounded HTTP streaming",
         ))

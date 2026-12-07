@@ -13,7 +13,7 @@ var OperitComposeDslRuntime = function () {
       routeInstanceId: String(options.routeInstanceId || options.__operit_route_instance_id || ''),
       executionContextKey: String(options.executionContextKey || options.__operit_compose_execution_context_key || ''),
       callRuntime: options.__operit_call_runtime && typeof options.__operit_call_runtime === 'object' ? options.__operit_call_runtime : null,
-      webViewInterfaces: new Map(),
+      webViewControllers: new Map(),
       navigationCommands: [],
       stateObservers: new Map(),
       activeCommands: 0,

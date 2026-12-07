@@ -1,4 +1,4 @@
-import type { Chat } from "../../../../types/chat";
+import type { Chat } from "../../../../types/v200/chat";
 import type { RecordSend } from "./channel-store.js";
 
 export type Json = Record<string, unknown>;

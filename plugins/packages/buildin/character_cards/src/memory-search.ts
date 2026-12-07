@@ -93,7 +93,7 @@ export async function searchMemoryDatabase(database: CharacterMemoryDatabase, se
   const limit = options.limit ?? 100, wildcard = options.query.trim() === "*";
   if (!Number.isInteger(limit) || limit < 1 || limit > 1000) throw new Error("Memory search limit must be between 1 and 1000");
   if (wildcard) {
-    const where = ["collection='memories'", "key>=?", "key<?", "json_extract(value,'$.record.title')<>'.folder_placeholder'"], params: import("../../../../types/storage").Storage.SqlValue[] = [options.ownerKey + "/", options.ownerKey + "0"];
+    const where = ["collection='memories'", "key>=?", "key<?", "json_extract(value,'$.record.title')<>'.folder_placeholder'"], params: import("../../../../types/v201/storage").Storage.SqlValue[] = [options.ownerKey + "/", options.ownerKey + "0"];
     if (options.folderPath !== null) { where.push("(json_extract(value,'$.record.folderPath')=? OR substr(json_extract(value,'$.record.folderPath'),1,length(?)+1)=?||'/')"); params.push(options.folderPath, options.folderPath, options.folderPath); }
     if (options.createdAtStartMs !== null) { where.push("json_extract(value,'$.record.createdAt')>=?"); params.push(options.createdAtStartMs); }
     if (options.createdAtEndMs !== null) { where.push("json_extract(value,'$.record.createdAt')<=?"); params.push(options.createdAtEndMs); }

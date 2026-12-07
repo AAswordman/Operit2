@@ -95,449 +95,496 @@ impl Default for WindowsBluetoothHost {
     }
 }
 
+#[operit_host_api::async_trait]
 impl BluetoothHost for WindowsBluetoothHost {
     /// Declares whether this Host implements inbound classic Bluetooth sessions.
     fn supportsClassicListening(&self) -> bool { true }
 
-    fn requestBluetoothPermission(&self) -> HostResult<String> {
-        Ok("windows_bluetooth_permission_not_required".to_string())
+    async fn requestBluetoothPermission(&self) -> HostResult<String> {
+        operit_host_native_common::runNativeBlockingOperation("bluetooth", move || {
+            Ok("windows_bluetooth_permission_not_required".to_string())
+        }).await
     }
 
-    fn bluetoothState(&self) -> HostResult<BluetoothStateData> {
-        let radios = enumerate_radios();
-        Ok(BluetoothStateData {
-            supported: !radios.is_empty(),
-            enabled: !radios.is_empty(),
-            state: if radios.is_empty() {
-                "unavailable"
-            } else {
-                "enabled"
-            }
-            .to_string(),
-        })
+    async fn bluetoothState(&self) -> HostResult<BluetoothStateData> {
+        operit_host_native_common::runNativeBlockingOperation("bluetooth", move || {
+            let radios = enumerate_radios();
+            Ok(BluetoothStateData {
+                supported: !radios.is_empty(),
+                enabled: !radios.is_empty(),
+                state: if radios.is_empty() {
+                    "unavailable"
+                } else {
+                    "enabled"
+                }
+                .to_string(),
+            })
+        }).await
     }
 
-    fn requestEnableBluetooth(&self) -> HostResult<String> {
-        Err(HostError::new(
-            "Windows Bluetooth enable must be changed in system settings",
-        ))
+    async fn requestEnableBluetooth(&self) -> HostResult<String> {
+        operit_host_native_common::runNativeBlockingOperation("bluetooth", move || {
+            Err(HostError::new(
+                "Windows Bluetooth enable must be changed in system settings",
+            ))
+        }).await
     }
 
-    fn listBluetoothBondedDevices(&self) -> HostResult<BluetoothBondedDevicesData> {
-        let devices = enumerate_devices(false)
-            .into_values()
-            .filter(|device| device.authenticated || device.remembered)
-            .map(device_data)
-            .collect();
-        Ok(BluetoothBondedDevicesData { devices })
+    async fn listBluetoothBondedDevices(&self) -> HostResult<BluetoothBondedDevicesData> {
+        operit_host_native_common::runNativeBlockingOperation("bluetooth", move || {
+            let devices = enumerate_devices(false)
+                .into_values()
+                .filter(|device| device.authenticated || device.remembered)
+                .map(device_data)
+                .collect();
+            Ok(BluetoothBondedDevicesData { devices })
+        }).await
     }
 
-    fn scanBluetoothDevices(
+    async fn scanBluetoothDevices(
         &self,
         request: BluetoothScanRequest,
     ) -> HostResult<BluetoothScanResultData> {
-        let durationMs = request.durationMs.max(0);
-        let inquiry = durationMs > 0;
-        let devices = enumerate_devices(inquiry)
-            .into_values()
-            .map(|device| BluetoothScannedDeviceData {
-                name: device.name,
-                address: device.address,
-                r#type: "classic".to_string(),
-                bondState: bond_state(device.authenticated, device.remembered),
-                source: "windows.bluetooth".to_string(),
-                rssi: None,
+        operit_host_native_common::runNativeBlockingOperation("bluetooth", move || {
+            let durationMs = request.durationMs.max(0);
+            let inquiry = durationMs > 0;
+            let devices = enumerate_devices(inquiry)
+                .into_values()
+                .map(|device| BluetoothScannedDeviceData {
+                    name: device.name,
+                    address: device.address,
+                    r#type: "classic".to_string(),
+                    bondState: bond_state(device.authenticated, device.remembered),
+                    source: "windows.bluetooth".to_string(),
+                    rssi: None,
+                })
+                .collect();
+            if durationMs > 0 {
+                thread::sleep(Duration::from_millis(durationMs as u64));
+            }
+            Ok(BluetoothScanResultData {
+                devices,
+                durationMs,
+                includesBle: false,
             })
-            .collect();
-        if durationMs > 0 {
-            thread::sleep(Duration::from_millis(durationMs as u64));
-        }
-        Ok(BluetoothScanResultData {
-            devices,
-            durationMs,
-            includesBle: false,
-        })
+        }).await
     }
 
-    fn bluetoothConnect(
+    async fn bluetoothConnect(
         &self,
         request: BluetoothClassicConnectRequest,
     ) -> HostResult<BluetoothSessionData> {
-        ensure_winsock()?;
-        let address = bluetooth_address_value(&request.address)?;
-        let serviceClassId = parse_uuid(&request.uuid)?;
-        let socket = bluetooth_socket()?;
-        let sockaddr = SOCKADDR_BTH {
-            addressFamily: AF_BTH,
-            btAddr: address,
-            serviceClassId,
-            port: 0,
-        };
-        let result = unsafe {
-            connect(
-                socket,
-                &sockaddr as *const SOCKADDR_BTH as *const SOCKADDR,
-                size_of::<SOCKADDR_BTH>() as i32,
-            )
-        };
-        if result != 0 {
-            let error = winsock_error("Windows Bluetooth classic connect failed");
-            unsafe {
-                closesocket(socket);
+        let host = self.clone();
+        operit_host_native_common::runNativeBlockingOperation("bluetooth", move || {
+            ensure_winsock()?;
+            let address = bluetooth_address_value(&request.address)?;
+            let serviceClassId = parse_uuid(&request.uuid)?;
+            let socket = bluetooth_socket()?;
+            let sockaddr = SOCKADDR_BTH {
+                addressFamily: AF_BTH,
+                btAddr: address,
+                serviceClassId,
+                port: 0,
+            };
+            let result = unsafe {
+                connect(
+                    socket,
+                    &sockaddr as *const SOCKADDR_BTH as *const SOCKADDR,
+                    size_of::<SOCKADDR_BTH>() as i32,
+                )
+            };
+            if result != 0 {
+                let error = winsock_error("Windows Bluetooth classic connect failed");
+                unsafe {
+                    closesocket(socket);
+                }
+                return Err(error);
             }
-            return Err(error);
-        }
-        let sessionId = format!("windows-bt-classic-{}", Uuid::new_v4());
-        self.lockSessions()?.insert(
-            sessionId.clone(),
-            WindowsBluetoothSession::Classic(WindowsClassicSession {
-                socket,
-                listener: false,
-            }),
-        );
-        Ok(BluetoothSessionData {
-            sessionId,
-            address: request.address,
-            mode: "classic".to_string(),
-        })
+            let sessionId = format!("windows-bt-classic-{}", Uuid::new_v4());
+            host.lockSessions()?.insert(
+                sessionId.clone(),
+                WindowsBluetoothSession::Classic(WindowsClassicSession {
+                    socket,
+                    listener: false,
+                }),
+            );
+            Ok(BluetoothSessionData {
+                sessionId,
+                address: request.address,
+                mode: "classic".to_string(),
+            })
+        }).await
     }
 
-    fn bluetoothListen(
+    async fn bluetoothListen(
         &self,
         request: BluetoothClassicListenRequest,
     ) -> HostResult<BluetoothSessionData> {
-        ensure_winsock()?;
-        let serviceClassId = parse_uuid(&request.uuid)?;
-        let socket = bluetooth_socket()?;
-        let sockaddr = SOCKADDR_BTH {
-            addressFamily: AF_BTH,
-            btAddr: 0,
-            serviceClassId,
-            port: 0,
-        };
-        let bindResult = unsafe {
-            bind(
-                socket,
-                &sockaddr as *const SOCKADDR_BTH as *const SOCKADDR,
-                size_of::<SOCKADDR_BTH>() as i32,
-            )
-        };
-        if bindResult != 0 {
-            let error = winsock_error("Windows Bluetooth classic bind failed");
-            unsafe {
-                closesocket(socket);
+        let host = self.clone();
+        operit_host_native_common::runNativeBlockingOperation("bluetooth", move || {
+            ensure_winsock()?;
+            let serviceClassId = parse_uuid(&request.uuid)?;
+            let socket = bluetooth_socket()?;
+            let sockaddr = SOCKADDR_BTH {
+                addressFamily: AF_BTH,
+                btAddr: 0,
+                serviceClassId,
+                port: 0,
+            };
+            let bindResult = unsafe {
+                bind(
+                    socket,
+                    &sockaddr as *const SOCKADDR_BTH as *const SOCKADDR,
+                    size_of::<SOCKADDR_BTH>() as i32,
+                )
+            };
+            if bindResult != 0 {
+                let error = winsock_error("Windows Bluetooth classic bind failed");
+                unsafe {
+                    closesocket(socket);
+                }
+                return Err(error);
             }
-            return Err(error);
-        }
-        if unsafe { listen(socket, 1) } != 0 {
-            let error = winsock_error("Windows Bluetooth classic listen failed");
-            unsafe {
-                closesocket(socket);
+            if unsafe { listen(socket, 1) } != 0 {
+                let error = winsock_error("Windows Bluetooth classic listen failed");
+                unsafe {
+                    closesocket(socket);
+                }
+                return Err(error);
             }
-            return Err(error);
-        }
-        let sessionId = format!("windows-bt-listener-{}", Uuid::new_v4());
-        self.lockSessions()?.insert(
-            sessionId.clone(),
-            WindowsBluetoothSession::Classic(WindowsClassicSession {
-                socket,
-                listener: true,
-            }),
-        );
-        Ok(BluetoothSessionData {
-            sessionId,
-            address: request.name,
-            mode: "classic_listener".to_string(),
-        })
+            let sessionId = format!("windows-bt-listener-{}", Uuid::new_v4());
+            host.lockSessions()?.insert(
+                sessionId.clone(),
+                WindowsBluetoothSession::Classic(WindowsClassicSession {
+                    socket,
+                    listener: true,
+                }),
+            );
+            Ok(BluetoothSessionData {
+                sessionId,
+                address: request.name,
+                mode: "classic_listener".to_string(),
+            })
+        }).await
     }
 
-    fn bluetoothAccept(
+    async fn bluetoothAccept(
         &self,
         request: BluetoothClassicAcceptRequest,
     ) -> HostResult<BluetoothSessionData> {
-        let listener = {
-            let sessions = self.lockSessions()?;
-            match sessions.get(&request.listenerSessionId).ok_or_else(|| {
-                HostError::new(format!(
-                    "Windows Bluetooth listener session is not available: {}",
-                    request.listenerSessionId
-                ))
-            })? {
-                WindowsBluetoothSession::Classic(session) => *session,
-                WindowsBluetoothSession::Ble(_) => {
-                    return Err(HostError::new(format!(
-                        "Windows Bluetooth session is not a listener: {}",
+        let host = self.clone();
+        operit_host_native_common::runNativeBlockingOperation("bluetooth", move || {
+            let listener = {
+                let sessions = host.lockSessions()?;
+                match sessions.get(&request.listenerSessionId).ok_or_else(|| {
+                    HostError::new(format!(
+                        "Windows Bluetooth listener session is not available: {}",
                         request.listenerSessionId
-                    )))
+                    ))
+                })? {
+                    WindowsBluetoothSession::Classic(session) => *session,
+                    WindowsBluetoothSession::Ble(_) => {
+                        return Err(HostError::new(format!(
+                            "Windows Bluetooth session is not a listener: {}",
+                            request.listenerSessionId
+                        )))
+                    }
                 }
+            };
+            if !listener.listener {
+                return Err(HostError::new(format!(
+                    "Windows Bluetooth session is not a listener: {}",
+                    request.listenerSessionId
+                )));
             }
-        };
-        if !listener.listener {
-            return Err(HostError::new(format!(
-                "Windows Bluetooth session is not a listener: {}",
-                request.listenerSessionId
-            )));
-        }
-        let mut sockaddr: SOCKADDR_BTH = unsafe { zeroed() };
-        let mut sockaddr_len = size_of::<SOCKADDR_BTH>() as i32;
-        let socket = unsafe {
-            accept(
-                listener.socket,
-                &mut sockaddr as *mut SOCKADDR_BTH as *mut SOCKADDR,
-                &mut sockaddr_len,
-            )
-        };
-        if socket == INVALID_SOCKET {
-            return Err(winsock_error("Windows Bluetooth classic accept failed"));
-        }
-        let sessionId = format!("windows-bt-classic-{}", Uuid::new_v4());
-        let address = bluetooth_address_string(sockaddr.btAddr);
-        self.lockSessions()?.insert(
-            sessionId.clone(),
-            WindowsBluetoothSession::Classic(WindowsClassicSession {
-                socket,
-                listener: false,
-            }),
-        );
-        Ok(BluetoothSessionData {
-            sessionId,
-            address,
-            mode: "classic".to_string(),
-        })
+            let mut sockaddr: SOCKADDR_BTH = unsafe { zeroed() };
+            let mut sockaddr_len = size_of::<SOCKADDR_BTH>() as i32;
+            let socket = unsafe {
+                accept(
+                    listener.socket,
+                    &mut sockaddr as *mut SOCKADDR_BTH as *mut SOCKADDR,
+                    &mut sockaddr_len,
+                )
+            };
+            if socket == INVALID_SOCKET {
+                return Err(winsock_error("Windows Bluetooth classic accept failed"));
+            }
+            let sessionId = format!("windows-bt-classic-{}", Uuid::new_v4());
+            let address = bluetooth_address_string(sockaddr.btAddr);
+            host.lockSessions()?.insert(
+                sessionId.clone(),
+                WindowsBluetoothSession::Classic(WindowsClassicSession {
+                    socket,
+                    listener: false,
+                }),
+            );
+            Ok(BluetoothSessionData {
+                sessionId,
+                address,
+                mode: "classic".to_string(),
+            })
+        }).await
     }
 
-    fn bluetoothSend(
+    async fn bluetoothSend(
         &self,
         sessionId: &str,
         payload: BluetoothPayload,
     ) -> HostResult<BluetoothTransferData> {
-        let bytes = bluetooth_payload_bytes(payload)?;
-        let session = self.classicSession(sessionId)?;
-        let written = unsafe {
-            send(
-                session.socket,
-                bytes.as_ptr(),
-                i32::try_from(bytes.len()).map_err(|error| HostError::new(error.to_string()))?,
-                0,
-            )
-        };
-        if written < 0 {
-            return Err(winsock_error("Windows Bluetooth classic send failed"));
-        }
-        Ok(BluetoothTransferData {
-            sessionId: sessionId.to_string(),
-            bytesWritten: i64::from(written),
-        })
+        let host = self.clone();
+        let sessionId = sessionId.to_owned();
+        operit_host_native_common::runNativeBlockingOperation("bluetooth", move || {
+            let sessionId = sessionId.as_str();
+            let bytes = bluetooth_payload_bytes(payload)?;
+            let session = host.classicSession(sessionId)?;
+            let written = unsafe {
+                send(
+                    session.socket,
+                    bytes.as_ptr(),
+                    i32::try_from(bytes.len()).map_err(|error| HostError::new(error.to_string()))?,
+                    0,
+                )
+            };
+            if written < 0 {
+                return Err(winsock_error("Windows Bluetooth classic send failed"));
+            }
+            Ok(BluetoothTransferData {
+                sessionId: sessionId.to_string(),
+                bytesWritten: i64::from(written),
+            })
+        }).await
     }
 
-    fn bluetoothRead(&self, request: BluetoothReadRequest) -> HostResult<BluetoothReadData> {
-        let session = self.classicSession(&request.sessionId)?;
-        let mut buffer = vec![
-            0u8;
-            usize::try_from(request.maxBytes.max(1))
-                .map_err(|error| HostError::new(error.to_string()))?
-        ];
-        let read = unsafe {
-            recv(
-                session.socket,
-                buffer.as_mut_ptr(),
-                i32::try_from(buffer.len()).map_err(|error| HostError::new(error.to_string()))?,
-                0,
-            )
-        };
-        if read < 0 {
-            return Err(winsock_error("Windows Bluetooth classic read failed"));
-        }
-        buffer.truncate(read as usize);
-        Ok(bluetooth_read_data(request.sessionId, buffer))
+    async fn bluetoothRead(&self, request: BluetoothReadRequest) -> HostResult<BluetoothReadData> {
+        let host = self.clone();
+        operit_host_native_common::runNativeBlockingOperation("bluetooth", move || {
+            let session = host.classicSession(&request.sessionId)?;
+            let mut buffer = vec![
+                0u8;
+                usize::try_from(request.maxBytes.max(1))
+                    .map_err(|error| HostError::new(error.to_string()))?
+            ];
+            let read = unsafe {
+                recv(
+                    session.socket,
+                    buffer.as_mut_ptr(),
+                    i32::try_from(buffer.len()).map_err(|error| HostError::new(error.to_string()))?,
+                    0,
+                )
+            };
+            if read < 0 {
+                return Err(winsock_error("Windows Bluetooth classic read failed"));
+            }
+            buffer.truncate(read as usize);
+            Ok(bluetooth_read_data(request.sessionId, buffer))
+        }).await
     }
 
-    fn bluetoothSendAndRead(
+    async fn bluetoothSendAndRead(
         &self,
         sessionId: &str,
         payload: BluetoothPayload,
         read: BluetoothReadRequest,
     ) -> HostResult<BluetoothReadData> {
-        self.bluetoothSend(sessionId, payload)?;
-        self.bluetoothRead(read)
+        self.bluetoothSend(sessionId, payload).await?;
+        self.bluetoothRead(read).await
     }
 
-    fn bluetoothClose(&self, sessionId: &str) -> HostResult<String> {
-        if let Some(session) = self.lockSessions()?.remove(sessionId) {
-            match session {
-                WindowsBluetoothSession::Classic(session) => unsafe {
-                    shutdown(session.socket, SD_BOTH);
-                    closesocket(session.socket);
-                },
-                WindowsBluetoothSession::Ble(mut session) => {
-                    for (_, (characteristic, token)) in session.subscriptions.drain() {
-                        let _ = characteristic.RemoveValueChanged(token);
+    async fn bluetoothClose(&self, sessionId: &str) -> HostResult<String> {
+        let host = self.clone();
+        let sessionId = sessionId.to_owned();
+        operit_host_native_common::runNativeBlockingOperation("bluetooth", move || {
+            let sessionId = sessionId.as_str();
+            if let Some(session) = host.lockSessions()?.remove(sessionId) {
+                match session {
+                    WindowsBluetoothSession::Classic(session) => unsafe {
+                        shutdown(session.socket, SD_BOTH);
+                        closesocket(session.socket);
+                    },
+                    WindowsBluetoothSession::Ble(mut session) => {
+                        for (_, (characteristic, token)) in session.subscriptions.drain() {
+                            let _ = characteristic.RemoveValueChanged(token);
+                        }
+                        let _ = session.device.Close();
                     }
-                    let _ = session.device.Close();
                 }
             }
-        }
-        Ok(format!("windows_bluetooth_session_closed:{sessionId}"))
+            Ok(format!("windows_bluetooth_session_closed:{sessionId}"))
+        }).await
     }
 
-    fn bluetoothBleConnect(
+    async fn bluetoothBleConnect(
         &self,
         request: BluetoothBleConnectRequest,
     ) -> HostResult<BluetoothSessionData> {
-        let address = bluetooth_address_value(&request.address)?;
-        let device = BluetoothLEDevice::FromBluetoothAddressAsync(address)
-            .map_err(winrt_error("create Windows BLE connect operation"))?
-            .join()
-            .map_err(winrt_error("connect Windows BLE device"))?;
-        let sessionId = format!("windows-ble-{}", Uuid::new_v4());
-        self.lockSessions()?.insert(
-            sessionId.clone(),
-            WindowsBluetoothSession::Ble(WindowsBleSession {
-                address: request.address.clone(),
-                device,
-                notifications: Arc::new(Mutex::new(VecDeque::new())),
-                subscriptions: HashMap::new(),
-            }),
-        );
-        Ok(BluetoothSessionData {
-            sessionId,
-            address: request.address,
-            mode: "ble".to_string(),
-        })
+        let host = self.clone();
+        operit_host_native_common::runNativeBlockingOperation("bluetooth", move || {
+            let address = bluetooth_address_value(&request.address)?;
+            let device = BluetoothLEDevice::FromBluetoothAddressAsync(address)
+                .map_err(winrt_error("create Windows BLE connect operation"))?
+                .join()
+                .map_err(winrt_error("connect Windows BLE device"))?;
+            let sessionId = format!("windows-ble-{}", Uuid::new_v4());
+            host.lockSessions()?.insert(
+                sessionId.clone(),
+                WindowsBluetoothSession::Ble(WindowsBleSession {
+                    address: request.address.clone(),
+                    device,
+                    notifications: Arc::new(Mutex::new(VecDeque::new())),
+                    subscriptions: HashMap::new(),
+                }),
+            );
+            Ok(BluetoothSessionData {
+                sessionId,
+                address: request.address,
+                mode: "ble".to_string(),
+            })
+        }).await
     }
 
-    fn bluetoothBleDiscoverServices(
+    async fn bluetoothBleDiscoverServices(
         &self,
         sessionId: &str,
         timeoutMs: i64,
     ) -> HostResult<BluetoothBleServicesData> {
-        let session = self.bleSession(sessionId)?;
-        let result = session
-            .device
-            .GetGattServicesWithCacheModeAsync(BluetoothCacheMode::Uncached)
-            .map_err(winrt_error(
-                "create Windows BLE service discovery operation",
-            ))?
-            .join()
-            .map_err(winrt_error("discover Windows BLE services"))?;
-        let status = result
-            .Status()
-            .map_err(winrt_error("read Windows BLE service discovery status"))?;
-        ensure_gatt_success(status, "Windows BLE service discovery")?;
-        let services = result
-            .Services()
-            .map_err(winrt_error("read Windows BLE service collection"))?;
-        let mut output = Vec::new();
-        for service in vector_view_items(&services)? {
-            let serviceUuid = guid_string(
-                service
-                    .Uuid()
-                    .map_err(winrt_error("read Windows BLE service UUID"))?,
-            );
-            let characteristics = service
-                .GetCharacteristicsWithCacheModeAsync(BluetoothCacheMode::Uncached)
+        let host = self.clone();
+        let sessionId = sessionId.to_owned();
+        operit_host_native_common::runNativeBlockingOperation("bluetooth", move || {
+            let sessionId = sessionId.as_str();
+            let session = host.bleSession(sessionId)?;
+            let result = session
+                .device
+                .GetGattServicesWithCacheModeAsync(BluetoothCacheMode::Uncached)
                 .map_err(winrt_error(
-                    "create Windows BLE characteristic discovery operation",
+                    "create Windows BLE service discovery operation",
                 ))?
                 .join()
-                .map_err(winrt_error("discover Windows BLE characteristics"))?;
-            ensure_gatt_success(
-                characteristics.Status().map_err(winrt_error(
-                    "read Windows BLE characteristic discovery status",
-                ))?,
-                "Windows BLE characteristic discovery",
-            )?;
-            let mut characteristicData = Vec::new();
-            for characteristic in vector_view_items(
-                &characteristics
-                    .Characteristics()
-                    .map_err(winrt_error("read Windows BLE characteristic collection"))?,
-            )? {
-                characteristicData.push(BluetoothBleCharacteristicData {
-                    uuid: guid_string(
-                        characteristic
-                            .Uuid()
-                            .map_err(winrt_error("read Windows BLE characteristic UUID"))?,
-                    ),
-                    properties: gatt_properties(
-                        characteristic
-                            .CharacteristicProperties()
-                            .map_err(winrt_error("read Windows BLE characteristic properties"))?,
-                    ),
+                .map_err(winrt_error("discover Windows BLE services"))?;
+            let status = result
+                .Status()
+                .map_err(winrt_error("read Windows BLE service discovery status"))?;
+            ensure_gatt_success(status, "Windows BLE service discovery")?;
+            let services = result
+                .Services()
+                .map_err(winrt_error("read Windows BLE service collection"))?;
+            let mut output = Vec::new();
+            for service in vector_view_items(&services)? {
+                let serviceUuid = guid_string(
+                    service
+                        .Uuid()
+                        .map_err(winrt_error("read Windows BLE service UUID"))?,
+                );
+                let characteristics = service
+                    .GetCharacteristicsWithCacheModeAsync(BluetoothCacheMode::Uncached)
+                    .map_err(winrt_error(
+                        "create Windows BLE characteristic discovery operation",
+                    ))?
+                    .join()
+                    .map_err(winrt_error("discover Windows BLE characteristics"))?;
+                ensure_gatt_success(
+                    characteristics.Status().map_err(winrt_error(
+                        "read Windows BLE characteristic discovery status",
+                    ))?,
+                    "Windows BLE characteristic discovery",
+                )?;
+                let mut characteristicData = Vec::new();
+                for characteristic in vector_view_items(
+                    &characteristics
+                        .Characteristics()
+                        .map_err(winrt_error("read Windows BLE characteristic collection"))?,
+                )? {
+                    characteristicData.push(BluetoothBleCharacteristicData {
+                        uuid: guid_string(
+                            characteristic
+                                .Uuid()
+                                .map_err(winrt_error("read Windows BLE characteristic UUID"))?,
+                        ),
+                        properties: gatt_properties(
+                            characteristic
+                                .CharacteristicProperties()
+                                .map_err(winrt_error("read Windows BLE characteristic properties"))?,
+                        ),
+                    });
+                }
+                output.push(BluetoothBleServiceData {
+                    uuid: serviceUuid,
+                    characteristics: characteristicData,
                 });
             }
-            output.push(BluetoothBleServiceData {
-                uuid: serviceUuid,
-                characteristics: characteristicData,
-            });
-        }
-        let _ = timeoutMs;
-        Ok(BluetoothBleServicesData {
-            sessionId: sessionId.to_string(),
-            services: output,
-        })
+            let _ = timeoutMs;
+            Ok(BluetoothBleServicesData {
+                sessionId: sessionId.to_string(),
+                services: output,
+            })
+        }).await
     }
 
-    fn bluetoothBleReadCharacteristic(
+    async fn bluetoothBleReadCharacteristic(
         &self,
         address: BluetoothBleCharacteristicAddress,
     ) -> HostResult<BluetoothReadData> {
-        let characteristic = self.bleCharacteristic(
-            &address.sessionId,
-            &address.serviceUuid,
-            &address.characteristicUuid,
-        )?;
-        let result = characteristic
-            .ReadValueWithCacheModeAsync(BluetoothCacheMode::Uncached)
-            .map_err(winrt_error(
-                "create Windows BLE characteristic read operation",
-            ))?
-            .join()
-            .map_err(winrt_error("read Windows BLE characteristic"))?;
-        ensure_gatt_success(
-            result
-                .Status()
-                .map_err(winrt_error("read Windows BLE characteristic read status"))?,
-            "Windows BLE characteristic read",
-        )?;
-        let buffer = result
-            .Value()
-            .map_err(winrt_error("read Windows BLE characteristic value"))?;
-        Ok(bluetooth_read_data(
-            address.sessionId,
-            buffer_bytes(&buffer)?,
-        ))
+        let host = self.clone();
+        operit_host_native_common::runNativeBlockingOperation("bluetooth", move || {
+            let characteristic = host.bleCharacteristic(
+                &address.sessionId,
+                &address.serviceUuid,
+                &address.characteristicUuid,
+            )?;
+            let result = characteristic
+                .ReadValueWithCacheModeAsync(BluetoothCacheMode::Uncached)
+                .map_err(winrt_error(
+                    "create Windows BLE characteristic read operation",
+                ))?
+                .join()
+                .map_err(winrt_error("read Windows BLE characteristic"))?;
+            ensure_gatt_success(
+                result
+                    .Status()
+                    .map_err(winrt_error("read Windows BLE characteristic read status"))?,
+                "Windows BLE characteristic read",
+            )?;
+            let buffer = result
+                .Value()
+                .map_err(winrt_error("read Windows BLE characteristic value"))?;
+            Ok(bluetooth_read_data(
+                address.sessionId,
+                buffer_bytes(&buffer)?,
+            ))
+        }).await
     }
 
-    fn bluetoothBleWriteCharacteristic(
+    async fn bluetoothBleWriteCharacteristic(
         &self,
         request: BluetoothBleWriteRequest,
     ) -> HostResult<BluetoothTransferData> {
-        let characteristic = self.bleCharacteristic(
-            &request.sessionId,
-            &request.serviceUuid,
-            &request.characteristicUuid,
-        )?;
-        let bytes = bluetooth_payload_bytes(BluetoothPayload {
-            text: request.text,
-            dataBase64: request.dataBase64,
-        })?;
-        let buffer = bytes_buffer(&bytes)?;
-        let status = characteristic
-            .WriteValueWithOptionAsync(&buffer, GattWriteOption::WriteWithResponse)
-            .map_err(winrt_error(
-                "create Windows BLE characteristic write operation",
-            ))?
-            .join()
-            .map_err(winrt_error("write Windows BLE characteristic"))?;
-        ensure_gatt_success(status, "Windows BLE characteristic write")?;
-        Ok(BluetoothTransferData {
-            sessionId: request.sessionId,
-            bytesWritten: bytes.len() as i64,
-        })
+        let host = self.clone();
+        operit_host_native_common::runNativeBlockingOperation("bluetooth", move || {
+            let characteristic = host.bleCharacteristic(
+                &request.sessionId,
+                &request.serviceUuid,
+                &request.characteristicUuid,
+            )?;
+            let bytes = bluetooth_payload_bytes(BluetoothPayload {
+                text: request.text,
+                dataBase64: request.dataBase64,
+            })?;
+            let buffer = bytes_buffer(&bytes)?;
+            let status = characteristic
+                .WriteValueWithOptionAsync(&buffer, GattWriteOption::WriteWithResponse)
+                .map_err(winrt_error(
+                    "create Windows BLE characteristic write operation",
+                ))?
+                .join()
+                .map_err(winrt_error("write Windows BLE characteristic"))?;
+            ensure_gatt_success(status, "Windows BLE characteristic write")?;
+            Ok(BluetoothTransferData {
+                sessionId: request.sessionId,
+                bytesWritten: bytes.len() as i64,
+            })
+        }).await
     }
 
-    fn bluetoothBleWriteAndReadCharacteristic(
+    async fn bluetoothBleWriteAndReadCharacteristic(
         &self,
         request: BluetoothBleWriteAndReadRequest,
     ) -> HostResult<BluetoothReadData> {
@@ -547,137 +594,145 @@ impl BluetoothHost for WindowsBluetoothHost {
             characteristicUuid: request.writeCharacteristicUuid,
             text: request.text,
             dataBase64: request.dataBase64,
-        })?;
+        }).await?;
         self.bluetoothBleReadCharacteristic(BluetoothBleCharacteristicAddress {
             sessionId: request.sessionId,
             serviceUuid: request.readServiceUuid,
             characteristicUuid: request.readCharacteristicUuid,
             timeoutMs: request.timeoutMs,
-        })
+        }).await
     }
 
-    fn bluetoothBleSubscribeCharacteristic(
+    async fn bluetoothBleSubscribeCharacteristic(
         &self,
         request: BluetoothBleSubscribeRequest,
     ) -> HostResult<BluetoothTransferData> {
-        let characteristic = self.bleCharacteristic(
-            &request.sessionId,
-            &request.serviceUuid,
-            &request.characteristicUuid,
-        )?;
-        let key = ble_subscription_key(&request.serviceUuid, &request.characteristicUuid);
-        let mut sessions = self.lockSessions()?;
-        let session = match sessions.get_mut(&request.sessionId) {
-            Some(WindowsBluetoothSession::Ble(session)) => session,
-            Some(WindowsBluetoothSession::Classic(_)) => {
-                return Err(HostError::new(format!(
-                    "Windows Bluetooth session is not a BLE session: {}",
-                    request.sessionId
-                )))
-            }
-            None => {
-                return Err(HostError::new(format!(
-                    "Windows BLE session is not available: {}",
-                    request.sessionId
-                )))
-            }
-        };
-        if request.enable {
-            let queue = session.notifications.clone();
-            let characteristicUuid = request.characteristicUuid.clone();
-            let token = characteristic
-                .ValueChanged(&TypedEventHandler::<
-                    GattCharacteristic,
-                    GattValueChangedEventArgs,
-                >::new(move |_sender, args| {
-                    if let Some(args) = args.as_ref() {
-                        if let Ok(buffer) = args.CharacteristicValue() {
-                            if let Ok(bytes) = buffer_bytes(&buffer) {
-                                if let Ok(mut notifications) = queue.lock() {
-                                    notifications.push_back(ble_notification_entry(
-                                        characteristicUuid.clone(),
-                                        bytes,
-                                    ));
+        let host = self.clone();
+        operit_host_native_common::runNativeBlockingOperation("bluetooth", move || {
+            let characteristic = host.bleCharacteristic(
+                &request.sessionId,
+                &request.serviceUuid,
+                &request.characteristicUuid,
+            )?;
+            let key = ble_subscription_key(&request.serviceUuid, &request.characteristicUuid);
+            let mut sessions = host.lockSessions()?;
+            let session = match sessions.get_mut(&request.sessionId) {
+                Some(WindowsBluetoothSession::Ble(session)) => session,
+                Some(WindowsBluetoothSession::Classic(_)) => {
+                    return Err(HostError::new(format!(
+                        "Windows Bluetooth session is not a BLE session: {}",
+                        request.sessionId
+                    )))
+                }
+                None => {
+                    return Err(HostError::new(format!(
+                        "Windows BLE session is not available: {}",
+                        request.sessionId
+                    )))
+                }
+            };
+            if request.enable {
+                let queue = session.notifications.clone();
+                let characteristicUuid = request.characteristicUuid.clone();
+                let token = characteristic
+                    .ValueChanged(&TypedEventHandler::<
+                        GattCharacteristic,
+                        GattValueChangedEventArgs,
+                    >::new(move |_sender, args| {
+                        if let Some(args) = args.as_ref() {
+                            if let Ok(buffer) = args.CharacteristicValue() {
+                                if let Ok(bytes) = buffer_bytes(&buffer) {
+                                    if let Ok(mut notifications) = queue.lock() {
+                                        notifications.push_back(ble_notification_entry(
+                                            characteristicUuid.clone(),
+                                            bytes,
+                                        ));
+                                    }
                                 }
                             }
                         }
-                    }
-                    Ok(())
-                }))
-                .map_err(winrt_error(
-                    "subscribe Windows BLE characteristic value event",
-                ))?;
-            let status = characteristic
-                .WriteClientCharacteristicConfigurationDescriptorAsync(
-                    GattClientCharacteristicConfigurationDescriptorValue::Notify,
-                )
-                .map_err(winrt_error(
-                    "create Windows BLE notification enable operation",
-                ))?
-                .join()
-                .map_err(winrt_error("enable Windows BLE notifications"))?;
-            ensure_gatt_success(status, "Windows BLE notification enable")?;
-            if let Some((oldCharacteristic, oldToken)) =
-                session.subscriptions.insert(key, (characteristic, token))
-            {
+                        Ok(())
+                    }))
+                    .map_err(winrt_error(
+                        "subscribe Windows BLE characteristic value event",
+                    ))?;
+                let status = characteristic
+                    .WriteClientCharacteristicConfigurationDescriptorAsync(
+                        GattClientCharacteristicConfigurationDescriptorValue::Notify,
+                    )
+                    .map_err(winrt_error(
+                        "create Windows BLE notification enable operation",
+                    ))?
+                    .join()
+                    .map_err(winrt_error("enable Windows BLE notifications"))?;
+                ensure_gatt_success(status, "Windows BLE notification enable")?;
+                if let Some((oldCharacteristic, oldToken)) =
+                    session.subscriptions.insert(key, (characteristic, token))
+                {
+                    let _ = oldCharacteristic.RemoveValueChanged(oldToken);
+                }
+            } else if let Some((oldCharacteristic, oldToken)) = session.subscriptions.remove(&key) {
                 let _ = oldCharacteristic.RemoveValueChanged(oldToken);
+                let status = oldCharacteristic
+                    .WriteClientCharacteristicConfigurationDescriptorAsync(
+                        GattClientCharacteristicConfigurationDescriptorValue::None,
+                    )
+                    .map_err(winrt_error(
+                        "create Windows BLE notification disable operation",
+                    ))?
+                    .join()
+                    .map_err(winrt_error("disable Windows BLE notifications"))?;
+                ensure_gatt_success(status, "Windows BLE notification disable")?;
             }
-        } else if let Some((oldCharacteristic, oldToken)) = session.subscriptions.remove(&key) {
-            let _ = oldCharacteristic.RemoveValueChanged(oldToken);
-            let status = oldCharacteristic
-                .WriteClientCharacteristicConfigurationDescriptorAsync(
-                    GattClientCharacteristicConfigurationDescriptorValue::None,
-                )
-                .map_err(winrt_error(
-                    "create Windows BLE notification disable operation",
-                ))?
-                .join()
-                .map_err(winrt_error("disable Windows BLE notifications"))?;
-            ensure_gatt_success(status, "Windows BLE notification disable")?;
-        }
-        Ok(BluetoothTransferData {
-            sessionId: request.sessionId,
-            bytesWritten: 0,
-        })
+            Ok(BluetoothTransferData {
+                sessionId: request.sessionId,
+                bytesWritten: 0,
+            })
+        }).await
     }
 
-    fn bluetoothBleReadNotifications(
+    async fn bluetoothBleReadNotifications(
         &self,
         sessionId: &str,
         limit: i64,
     ) -> HostResult<BluetoothBleNotificationData> {
-        let mut sessions = self.lockSessions()?;
-        let session = match sessions.get_mut(sessionId) {
-            Some(WindowsBluetoothSession::Ble(session)) => session,
-            Some(WindowsBluetoothSession::Classic(_)) => {
-                return Err(HostError::new(format!(
-                    "Windows Bluetooth session is not a BLE session: {sessionId}"
-                )))
-            }
-            None => {
-                return Err(HostError::new(format!(
-                    "Windows BLE session is not available: {sessionId}"
-                )))
-            }
-        };
-        let mut queue = session.notifications.lock().map_err(|error| {
-            HostError::new(format!(
-                "Windows BLE notification queue lock failed: {error}"
-            ))
-        })?;
-        let count =
-            usize::try_from(limit.max(0)).map_err(|error| HostError::new(error.to_string()))?;
-        let mut notifications = Vec::new();
-        for _ in 0..count {
-            let Some(entry) = queue.pop_front() else {
-                break;
+        let host = self.clone();
+        let sessionId = sessionId.to_owned();
+        operit_host_native_common::runNativeBlockingOperation("bluetooth", move || {
+            let sessionId = sessionId.as_str();
+            let mut sessions = host.lockSessions()?;
+            let session = match sessions.get_mut(sessionId) {
+                Some(WindowsBluetoothSession::Ble(session)) => session,
+                Some(WindowsBluetoothSession::Classic(_)) => {
+                    return Err(HostError::new(format!(
+                        "Windows Bluetooth session is not a BLE session: {sessionId}"
+                    )))
+                }
+                None => {
+                    return Err(HostError::new(format!(
+                        "Windows BLE session is not available: {sessionId}"
+                    )))
+                }
             };
-            notifications.push(entry);
-        }
-        Ok(BluetoothBleNotificationData {
-            sessionId: sessionId.to_string(),
-            notifications,
-        })
+            let mut queue = session.notifications.lock().map_err(|error| {
+                HostError::new(format!(
+                    "Windows BLE notification queue lock failed: {error}"
+                ))
+            })?;
+            let count =
+                usize::try_from(limit.max(0)).map_err(|error| HostError::new(error.to_string()))?;
+            let mut notifications = Vec::new();
+            for _ in 0..count {
+                let Some(entry) = queue.pop_front() else {
+                    break;
+                };
+                notifications.push(entry);
+            }
+            Ok(BluetoothBleNotificationData {
+                sessionId: sessionId.to_string(),
+                notifications,
+            })
+        }).await
     }
 }
 

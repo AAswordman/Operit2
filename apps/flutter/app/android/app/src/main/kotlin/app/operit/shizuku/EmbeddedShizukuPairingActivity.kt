@@ -12,6 +12,7 @@ import android.widget.Toast
 import androidx.annotation.RequiresApi
 import androidx.core.view.isGone
 import androidx.core.view.isVisible
+import app.operit.appBatteryUsageIntent
 import app.operit.embeddedshizuku.R
 import app.operit.embeddedshizuku.databinding.AdbPairingTutorialActivityBinding
 import rikka.compatibility.DeviceCompatibility
@@ -23,6 +24,7 @@ class EmbeddedShizukuPairingActivity : ShizukuAppBarActivity() {
 
     private var notificationEnabled: Boolean = false
 
+    /** Starts the pairing search and binds the system settings links. */
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         title = getString(R.string.adb_pairing_tutorial_title)
@@ -40,6 +42,14 @@ class EmbeddedShizukuPairingActivity : ShizukuAppBarActivity() {
 
         binding.apply {
             syncNotificationEnabled()
+
+            if (Build.MANUFACTURER.equals("vivo", ignoreCase = true)) {
+                backgroundRestriction.setText(R.string.adb_pairing_tutorial_vivo_background)
+                appBatteryUsageIntent(context)?.let { batteryUsage ->
+                    backgroundOptions.isVisible = true
+                    backgroundOptions.setOnClickListener { startActivity(batteryUsage) }
+                }
+            }
 
             if (DeviceCompatibility.isMiui()) {
                 miui.isVisible = true

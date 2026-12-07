@@ -11,8 +11,8 @@
 
 ```sh
 python3 hosts/ios/linux-runtime/tests/isa/audit.py \
-  --runtime tools/ios-runtime/arm64/build/host/operit-arm64 \
-  --report tools/ios-runtime/arm64/build/isa-audit.json \
+  --runtime tools/runtime/ios/arm64/build/host/operit-arm64 \
+  --report tools/runtime/ios/arm64/build/isa-audit.json \
   --register-aliases --require-passing
 ```
 

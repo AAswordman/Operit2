@@ -29,9 +29,9 @@ def main():
     parser.add_argument('--library', type=Path, help='use an existing simulator static library instead of building')
     options = parser.parse_args()
     archive = options.archive.resolve(strict=True)
-    build = REPO / 'tools/ios-runtime/arm64/build/simulator-smoke'
+    build = REPO / 'tools/runtime/ios/arm64/build/simulator-smoke'
     if not options.skip_build and not options.library:
-        run(['bash', REPO / 'tools/ios-runtime/arm64/build.sh', 'ios-simulator'],
+        run(['bash', REPO / 'tools/runtime/ios/arm64/build.sh', 'ios-simulator'],
             env={**os.environ, 'OPERIT_ARM64_BUILD_DIR': str(build), 'OPERIT_ARM64_JOBS': '6'})
     library = options.library.resolve(strict=True) if options.library else build / 'liboperit_arm64.a'
     sdk = subprocess.check_output(['xcrun', '--sdk', 'iphonesimulator', '--show-sdk-path'], text=True).strip()

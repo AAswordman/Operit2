@@ -16,7 +16,7 @@ String providerCatalogDisplayName(
 }
 
 /// Searches and groups the provider definitions supplied by the active Core.
-class ProviderTypePicker extends StatefulWidget {
+class ProviderTypePicker extends StatelessWidget {
   const ProviderTypePicker({
     super.key,
     required this.entries,
@@ -34,11 +34,78 @@ class ProviderTypePicker extends StatefulWidget {
   /// Reads the logos of the plugin packages the entries come from.
   final GeneratedCoreProxyClients? clients;
 
+  /// Adapts model provider metadata to the shared picker.
   @override
-  State<ProviderTypePicker> createState() => _ProviderTypePickerState();
+  Widget build(BuildContext context) {
+    return ProviderPicker(
+      entries: [
+        for (final entry in entries)
+          if (entry.providerTypeId != core_proxy.ApiProviderType.other.value)
+            ProviderPickerEntry(
+              id: entry.providerTypeId,
+              name: providerCatalogDisplayName(context, entry),
+              category: entry.category,
+              searchNames: [entry.displayName, ...entry.displayNames.values],
+              logoAsset: entry.logoAsset,
+              logoColored: entry.logoColored,
+              packageName: entry.pluginPackageName,
+              onTap: () => onSelected(entry),
+            ),
+      ],
+      configuredProviderTypeIds: configuredProviderTypeIds,
+      selectedProviderTypeId: selectedProviderTypeId,
+      showEmptyPluginCategory: true,
+      clients: clients,
+    );
+  }
 }
 
-class _ProviderTypePickerState extends State<ProviderTypePicker> {
+/// Metadata and action for one choice in a provider picker.
+class ProviderPickerEntry {
+  const ProviderPickerEntry({
+    required this.id,
+    required this.name,
+    required this.category,
+    required this.onTap,
+    this.searchNames = const [],
+    this.logoAsset,
+    this.logoColored = false,
+    this.packageName,
+  });
+
+  final String id;
+  final String name;
+  final String category;
+  final VoidCallback onTap;
+  final List<String> searchNames;
+  final String? logoAsset;
+  final bool logoColored;
+  final String? packageName;
+}
+
+/// Displays searchable provider tiles grouped by category.
+class ProviderPicker extends StatefulWidget {
+  const ProviderPicker({
+    super.key,
+    required this.entries,
+    required this.configuredProviderTypeIds,
+    required this.selectedProviderTypeId,
+    this.showEmptyPluginCategory = false,
+    this.clients,
+  });
+
+  final List<ProviderPickerEntry> entries;
+  final Set<String> configuredProviderTypeIds;
+  final String? selectedProviderTypeId;
+  final bool showEmptyPluginCategory;
+  final GeneratedCoreProxyClients? clients;
+
+  /// Creates the search and scroll state.
+  @override
+  State<ProviderPicker> createState() => _ProviderPickerState();
+}
+
+class _ProviderPickerState extends State<ProviderPicker> {
   static const _categories = <String>[
     'subscription',
     'plugin',
@@ -65,21 +132,16 @@ class _ProviderTypePickerState extends State<ProviderTypePicker> {
     final colorScheme = Theme.of(context).colorScheme;
     final query = _query.trim().toLowerCase();
     final entries = widget.entries
-        // Existing OTHER profiles remain editable, but new choices use explicit protocols.
-        .where(
-          (entry) =>
-              entry.providerTypeId != core_proxy.ApiProviderType.other.value,
-        )
         .where((entry) {
           return query.isEmpty ||
-              entry.providerTypeId.toLowerCase().contains(query) ||
-              entry.displayName.toLowerCase().contains(query) ||
-              entry.displayNames.values.any(
+              entry.id.toLowerCase().contains(query) ||
+              entry.name.toLowerCase().contains(query) ||
+              entry.searchNames.any(
                 (name) => name.toLowerCase().contains(query),
               );
         })
         .toList(growable: false);
-    final groups = <String, List<core_proxy.ProviderCatalogEntry>>{
+    final groups = <String, List<ProviderPickerEntry>>{
       for (final category in _categories)
         category: entries
             .where((entry) => entry.category == category)
@@ -136,7 +198,9 @@ class _ProviderTypePickerState extends State<ProviderTypePicker> {
                 ),
               for (final group in groups.entries)
                 if (group.value.isNotEmpty ||
-                    (group.key == 'plugin' && query.isEmpty))
+                    (widget.showEmptyPluginCategory &&
+                        group.key == 'plugin' &&
+                        query.isEmpty))
                   SliverToBoxAdapter(
                     child: Padding(
                       padding: const EdgeInsets.only(bottom: 20),
@@ -169,6 +233,7 @@ class _ProviderTypePickerState extends State<ProviderTypePicker> {
                             ),
                           Wrap(
                             spacing: 8,
+                            runSpacing: 4,
                             children: <Widget>[
                               for (final entry in group.value)
                                 SizedBox(
@@ -177,11 +242,10 @@ class _ProviderTypePickerState extends State<ProviderTypePicker> {
                                   child: _ProviderTile(
                                     entry: entry,
                                     selected:
-                                        entry.providerTypeId ==
+                                        entry.id ==
                                         widget.selectedProviderTypeId,
                                     configured: widget.configuredProviderTypeIds
-                                        .contains(entry.providerTypeId),
-                                    onTap: () => widget.onSelected(entry),
+                                        .contains(entry.id),
                                     clients: widget.clients,
                                   ),
                                 ),
@@ -216,25 +280,23 @@ class _ProviderTile extends StatelessWidget {
     required this.entry,
     required this.selected,
     required this.configured,
-    required this.onTap,
     this.clients,
   });
 
-  final core_proxy.ProviderCatalogEntry entry;
+  final ProviderPickerEntry entry;
   final bool selected;
   final bool configured;
-  final VoidCallback onTap;
   final GeneratedCoreProxyClients? clients;
 
   @override
   Widget build(BuildContext context) {
     final l10n = AppLocalizations.of(context)!;
     final colorScheme = Theme.of(context).colorScheme;
-    final name = providerCatalogDisplayName(context, entry);
-    final packageName = entry.pluginPackageName;
+    final name = entry.name;
+    final packageName = entry.packageName;
     final logo = packageName != null
         ? ProviderLogo(
-            providerTypeId: entry.providerTypeId,
+            providerTypeId: entry.id,
             fallbackName: name,
             size: 22,
             showBackdrop: false,
@@ -261,7 +323,7 @@ class _ProviderTile extends StatelessWidget {
           borderRadius: radius,
           child: InkWell(
             borderRadius: radius,
-            onTap: onTap,
+            onTap: entry.onTap,
             child: Padding(
               padding: const EdgeInsets.symmetric(horizontal: 10),
               child: Row(
@@ -276,8 +338,7 @@ class _ProviderTile extends StatelessWidget {
                       style: Theme.of(context).textTheme.bodyMedium,
                     ),
                   ),
-                  if (entry.pluginPackageName
-                      case final packageName?) ...<Widget>[
+                  if (packageName != null) ...<Widget>[
                     const SizedBox(width: 8),
                     Tooltip(
                       message: packageName,

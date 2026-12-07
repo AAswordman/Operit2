@@ -142,8 +142,8 @@ type PersistedTerminalOutput = {
                 "targetParameter": "command"
             },
             "description": {
-                "zh": "每次启动一个独立命令进程，完整脚本在启动时传入，工作目录为当前文件目录。持续执行到真实进程退出；包调用返回 running 时使用 package_wait 领取后续输出和最终结果，不要重复执行。启动事件的 sessionId 在命令运行期间可用于读屏、输入或关闭。每次调用环境独立，变量和 cd 不跨调用保留；需要持久交互请用 terminal_open。输出收集完毕后立即关闭会话并释放资源；已交付的输出和最终结果仍可读取。",
-                "en": "Start a fresh command process with the full script supplied at launch in the current file directory. Execute through real process exit; if the package call returns running, use package_wait for further output and the final result without resubmitting. Use sessionId from the start event for screen, input or close while the command is running. Variables and directory changes do not carry across calls; use terminal_open for persistent interaction. Close the session and release its resources immediately after collecting output; delivered output and final results remain readable."
+                "zh": "在当前文件目录启动一次性命令，启动时传入完整脚本。包调用返回 running 时，用 execution_id 调用 package_wait 领取后续输出和最终结果。命令结束并收集完输出后，工具自动关闭会话，输出和最终结果仍可读取。运行期间可用启动事件的 sessionId 读屏、输入或提前终止。每次调用的环境独立，需要保留变量和目录等状态时用 terminal_open。",
+                "en": "Run the full script as a one-shot command in the current file directory. When the package call returns running, use its execution_id with package_wait to collect later output and the final result. The tool closes its session automatically after the command exits and output is collected. Output and the final result remain readable. While the command is running, its start-event sessionId supports screen reads, input and early termination. Use terminal_open to preserve shell state across commands."
             },
             "parameters": [
                 {
@@ -202,8 +202,8 @@ type PersistedTerminalOutput = {
                 "targetParameter": "sessionId"
             },
             "description": {
-                "zh": "关闭指定终端会话并释放资源，终止该会话中正在执行的命令。关闭后该会话 ID 不再可用；再次运行终端工具会创建新会话，原会话上下文不会保留。",
-                "en": "Close the specified terminal session, release its resources, and terminate its running command. The closed session ID is no longer usable. Running a terminal tool again creates a new session without the previous context."
+                "zh": "结束 terminal_open 创建的交互会话，或提前终止 terminal 启动且仍在运行的命令。关闭后会释放资源并使 sessionId 失效。",
+                "en": "End an interactive session created by terminal_open or stop a still-running terminal command early. Closing releases its resources and invalidates the sessionId."
             },
             "parameters": [
                 {

@@ -2,7 +2,6 @@ use super::ApiKeyProvider::KeyGetter;
 use super::FirstOutputDeadline::FirstOutputDeadline;
 use super::ProviderHttp::KeyAuthentication;
 use async_trait::async_trait;
-use futures_util::StreamExt;
 use http::header::{HeaderMap, HeaderName, HeaderValue, CONTENT_TYPE};
 use serde_json::{json, Map, Value};
 use std::sync::{Arc, Mutex};
@@ -1030,7 +1029,7 @@ impl ClaudeProvider {
                 return Err(AiServiceError::RequestCancelled);
             }
             let item = tokio::select! {
-                item = bytes_stream.next() => item,
+                item = bytes_stream.next_chunk(first_output.has_output()) => item,
                 _ = &mut cancelled => return Err(AiServiceError::RequestCancelled),
             };
             let Some(item) = item else {

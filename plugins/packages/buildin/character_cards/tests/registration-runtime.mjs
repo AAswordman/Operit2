@@ -1,4 +1,4 @@
-import { readSdkScript } from "../../../../../tools/runtime/compose_scripts.mjs";
+import { readSdkScript } from "../../../../tools/compose_scripts.mjs";
 import assert from "node:assert/strict";
 import vm from "node:vm";
 

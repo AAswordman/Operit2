@@ -96,7 +96,7 @@ class StreamMarkdownRenderer extends StatefulWidget {
   State<StreamMarkdownRenderer> createState() => _StreamMarkdownRendererState();
 }
 
-const Duration _streamRenderInterval = Duration(milliseconds: 200);
+const Duration markdownStreamRenderInterval = Duration(milliseconds: 200);
 const Duration _nodeFadeInDuration = Duration(milliseconds: 800);
 
 class _StreamMarkdownRendererState extends State<StreamMarkdownRenderer> {
@@ -266,15 +266,14 @@ class _StreamMarkdownRendererState extends State<StreamMarkdownRenderer> {
   /// Subscribes to Markdown events and schedules incremental node syncs.
   void _subscribe(Stream<Object> stream) {
     _subscription = stream
-        .map((event) {
-          // Stream transformations deliver parser exceptions to this subscription's onError.
-          _applyMarkdownEvent(event);
-          return event;
-        })
+        .map(_applyMarkdownEvent)
         .listen(
-          (_) {
-            if (!_streamDone) {
-              _renderTimer ??= Timer(_streamRenderInterval, _flushRenderNodes);
+          (needsRender) {
+            if (needsRender && !_streamDone) {
+              _renderTimer ??= Timer(
+                markdownStreamRenderInterval,
+                _flushRenderNodes,
+              );
             }
           },
           onDone: () {
@@ -367,9 +366,10 @@ class _StreamMarkdownRendererState extends State<StreamMarkdownRenderer> {
     _scheduleNodeFadeIn(keysToReveal);
   }
 
-  /// Applies semantic events; only lifecycle effects belong to the widget.
-  void _applyMarkdownEvent(Object event) {
-    switch (_rendererState.applyEvent(event)) {
+  /// Applies a semantic event and reports whether it changed this surface.
+  bool _applyMarkdownEvent(Object event) {
+    final eventType = _rendererState.applyEvent(event);
+    switch (eventType) {
       case 'reset':
         _scheduledVisibleNodeKeys.clear();
         _streamDone = false;
@@ -381,8 +381,11 @@ class _StreamMarkdownRendererState extends State<StreamMarkdownRenderer> {
           _completeLiveStreamRender();
         }
         _notifyStreamDone();
-        break;
+        return false;
     }
+    return eventType.isNotEmpty &&
+        eventType != 'chunk' &&
+        eventType != 'savepoint';
   }
 
   void _scheduleNodeFadeIn(List<String> nodeKeys) {
@@ -614,6 +617,8 @@ class _MarkdownNodeColumnState extends State<_MarkdownNodeColumn> {
       required Color textColor,
       Stream<String>? xmlStream,
       Map<String, String>? xmlAttributes,
+      bool? xmlIsClosed,
+      LiveXmlSource? liveXmlSource,
       Stream<Object>? xmlMarkdownEventStream,
       String? renderInstanceKey,
     }) {
@@ -623,6 +628,8 @@ class _MarkdownNodeColumnState extends State<_MarkdownNodeColumn> {
             : ValueKey<String>(renderInstanceKey),
         xmlContent: xmlContent,
         xmlAttributes: xmlAttributes,
+        xmlIsClosed: xmlIsClosed,
+        liveXmlSource: liveXmlSource,
         isStreaming: isStreaming,
         textColor: textColor,
         xmlStream: xmlStream,
@@ -640,6 +647,8 @@ class _MarkdownNodeColumnState extends State<_MarkdownNodeColumn> {
         return renderXmlContent(
           xmlContent: node.content,
           xmlAttributes: node.xmlAttributes,
+          xmlIsClosed: node.xmlIsClosed,
+          liveXmlSource: node.liveXmlSource,
           isStreaming: node.isStreaming,
           textColor: widget.textColor,
           xmlStream: widget.xmlNodeStreams[index],
@@ -1194,6 +1203,7 @@ int _lastRenderableNodeIndex(List<MarkdownNodeStable> nodes) {
 
 /// Core may retain separator newlines as inline nodes after a visible block.
 bool _hasMarkdownNodeContent(MarkdownNodeStable node) =>
+    node.liveXmlSource != null ||
     node.content.trim().isNotEmpty ||
     node.children.any(_hasMarkdownNodeContent);
 

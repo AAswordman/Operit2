@@ -47,7 +47,7 @@ struct CatalogState {
 
 static STATE: OnceLock<Mutex<CatalogState>> = OnceLock::new();
 /// Serializes downloads, so a background check and a fetch never download twice.
-static DOWNLOAD: Mutex<()> = Mutex::new(());
+static DOWNLOAD: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 static KEEPING_FRESH: AtomicBool = AtomicBool::new(false);
 
 /// Returns the process-wide catalog state.
@@ -117,27 +117,23 @@ pub(crate) fn catalogStatus() -> ModelCatalogStatus {
 }
 
 /// Downloads the catalog now and reports the result.
-pub(crate) fn refreshCatalog() -> ModelCatalogStatus {
+pub(crate) async fn refreshCatalog() -> ModelCatalogStatus {
     {
-        let _download = DOWNLOAD
-            .lock()
-            .expect("model catalog download lock poisoned");
-        downloadCatalog();
+        let _download = DOWNLOAD.lock().await;
+        downloadCatalog().await;
     }
     catalogStatus()
 }
 
 /// Downloads the catalog when the copy on this device is missing or over a day old.
-pub(crate) fn refreshCatalogIfStale() {
+pub(crate) async fn refreshCatalogIfStale() {
     if !needsDownload() {
         return;
     }
-    let _download = DOWNLOAD
-        .lock()
-        .expect("model catalog download lock poisoned");
+    let _download = DOWNLOAD.lock().await;
     // Another caller may have downloaded it while this one waited.
     if needsDownload() {
-        downloadCatalog();
+        downloadCatalog().await;
     }
 }
 
@@ -147,8 +143,13 @@ pub(crate) fn startKeepingFresh(storageHost: Arc<dyn operit_host_api::RuntimeSto
     if KEEPING_FRESH.swap(true, Ordering::SeqCst) {
         return;
     }
+    scheduleCatalogRefresh();
+}
+
+/// Queues a catalog refresh without waiting on the scheduler thread.
+fn scheduleCatalogRefresh() {
     let scheduled = defaultHostRuntimeTaskSchedulerHost()
-        .scheduleHostRuntimeTask("model-catalog-refresh", Box::new(checkAndReschedule));
+        .scheduleHostRuntimeAsyncTask("model-catalog-refresh", Box::new(|| Box::pin(checkAndReschedule())));
     if let Err(error) = scheduled {
         AppLogger::e(
             LOG_TAG,
@@ -158,12 +159,12 @@ pub(crate) fn startKeepingFresh(storageHost: Arc<dyn operit_host_api::RuntimeSto
 }
 
 /// Downloads a stale catalog, then schedules the next look.
-fn checkAndReschedule() {
-    refreshCatalogIfStale();
+async fn checkAndReschedule() {
+    refreshCatalogIfStale().await;
     let scheduled = defaultHostRuntimeTaskSchedulerHost().scheduleDelayedHostRuntimeTask(
         "model-catalog-refresh",
         CHECK_EVERY_MS,
-        Box::new(checkAndReschedule),
+        Box::new(scheduleCatalogRefresh),
     );
     if let Err(error) = scheduled {
         AppLogger::e(
@@ -190,9 +191,9 @@ fn needsDownload() -> bool {
 }
 
 /// Downloads both catalogs, stores them and puts them in use; a failure keeps the copy in use.
-fn downloadCatalog() {
+async fn downloadCatalog() {
     currentCatalog();
-    let downloaded = fetchCatalog().and_then(|(catalog, providerCatalog, labCatalog)| {
+    let downloaded = fetchCatalog().await.and_then(|(catalog, providerCatalog, labCatalog)| {
         let updatedAt = currentTimeMillis();
         storeCatalog(&providerCatalog, &labCatalog, updatedAt)?;
         Ok((catalog, updatedAt))
@@ -218,15 +219,15 @@ fn downloadCatalog() {
 }
 
 /// Downloads and indexes both catalogs, returning the index and the bytes to store.
-fn fetchCatalog() -> Result<(ModelsDevCatalog, Vec<u8>, Vec<u8>), String> {
-    let providerCatalog = download(PROVIDER_CATALOG_URL)?;
-    let labCatalog = download(LAB_CATALOG_URL)?;
+async fn fetchCatalog() -> Result<(ModelsDevCatalog, Vec<u8>, Vec<u8>), String> {
+    let providerCatalog = download(PROVIDER_CATALOG_URL).await?;
+    let labCatalog = download(LAB_CATALOG_URL).await?;
     let catalog = ModelsDevCatalog::parse(&providerCatalog, &labCatalog)?;
     Ok((catalog, providerCatalog, labCatalog))
 }
 
 /// Loads one catalog file through the runtime HTTP host.
-fn download(url: &str) -> Result<Vec<u8>, String> {
+async fn download(url: &str) -> Result<Vec<u8>, String> {
     let response = defaultHttpHost()
         .executeHttpRequest(HttpRequestData {
             tlsProfile: None,
@@ -242,7 +243,7 @@ fn download(url: &str) -> Result<Vec<u8>, String> {
             ignoreSsl: false,
             proxyHost: String::new(),
             proxyPort: 0,
-        })
+        }).await
         .map_err(|error| format!("{url}: {error}"))?;
     if !(200..300).contains(&response.statusCode) {
         return Err(format!("{url}: HTTP {}", response.statusCode));

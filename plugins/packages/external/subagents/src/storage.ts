@@ -1,4 +1,4 @@
-import type { Storage } from "../../../../types/storage";
+import type { Storage } from "../../../../types/v200/storage";
 import { concurrencyLimit, DEFAULT_SETTINGS, MAX_ACTIVE_AGENTS, parseAgent, parseSettings, requireText, summary, type Agent, type AgentSettings, type AgentSummary, type ParentSnapshot } from "./model.js";
 
 export interface AgentRepository {

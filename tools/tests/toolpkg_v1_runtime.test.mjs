@@ -8,7 +8,7 @@ import { createServer } from 'node:net';
 import { stripTypeScriptTypes, createRequire } from 'node:module';
 import test from 'node:test';
 import vm from 'node:vm';
-import { readSdkScript } from '../runtime/compose_scripts.mjs';
+import { readSdkScript } from '../../plugins/tools/compose_scripts.mjs';
 import { productionBootstrap } from './fixtures/production_bootstrap.mjs';
 
 const root = fileURLToPath(new URL('../../', import.meta.url));

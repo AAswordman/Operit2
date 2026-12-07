@@ -25,16 +25,8 @@ const MODES: [&str; 2] = ["com.operit.plan_mode_bundle", "com.operit.goal_mode_b
 /// Supplies a deterministic locale and rejects unrelated system side effects.
 struct TestSystemLocale;
 
-macro_rules! unsupported_system_operations {
-    ($($name:ident($($arg:ident: $ty:ty),*) -> $result:ty;)*) => {
-        $(#[allow(non_snake_case, unused_variables)]
-        /// Rejects unrelated system operations in this test.
-        fn $name(&self, $($arg: $ty),*) -> HostResult<$result> {
-            panic!("unexpected system operation: {}", stringify!($name));
-        })*
-    };
-}
 
+#[operit_host_api::async_trait]
 impl SystemOperationHost for TestSystemLocale {
     /// Returns the locale expected by the bundled mode fixtures.
     #[allow(non_snake_case)]
@@ -42,22 +34,25 @@ impl SystemOperationHost for TestSystemLocale {
         Ok("zh-CN".to_string())
     }
 
-    unsupported_system_operations! {
-        sendNotification(request: &SystemNotificationRequest) -> ();
-        modifySystemSetting(namespace: &str, setting: &str, value: &str) -> SystemSettingData;
-        getSystemSetting(namespace: &str, setting: &str) -> SystemSettingData;
-        installApp(source: &dyn operit_host_api::FileSource, timing: operit_host_api::AppInstallTiming) -> AppOperationData;
-        uninstallApp(packageName: &str) -> AppOperationData;
-        listInstalledApps(includeSystemApps: bool) -> AppListData;
-        startApp(packageName: &str) -> AppOperationData;
-        stopApp(packageName: &str) -> AppOperationData;
-        getNotifications(limit: i32, includeOngoing: bool) -> NotificationData;
-        getAppUsageTime(packageName: &str, sinceHours: i32, limit: i32, includeSystemApps: bool) -> AppUsageTimeResultData;
-        getDeviceLocation(timeout: i32, highAccuracy: bool, includeAddress: bool) -> LocationData;
-        getDeviceInfo() -> DeviceInfoData;
-        captureScreenshot() -> String;
-        recognizeText(imagePath: &dyn operit_host_api::FileSource, language: OCRLanguage, quality: OCRQuality) -> String;
+    async fn modifySystemSetting(&self, namespace: &str, setting: &str, value: &str) -> HostResult<SystemSettingData> { unreachable!() }
+    async fn getSystemSetting(&self, namespace: &str, setting: &str) -> HostResult<SystemSettingData> { unreachable!() }
+    async fn installApp(&self, source: &dyn operit_host_api::FileSource, timing: operit_host_api::AppInstallTiming) -> HostResult<AppOperationData> { unreachable!() }
+    async fn uninstallApp(&self, packageName: &str) -> HostResult<AppOperationData> { unreachable!() }
+    async fn listInstalledApps(&self, includeSystemApps: bool) -> HostResult<AppListData> { unreachable!() }
+    async fn startApp(&self, packageName: &str) -> HostResult<AppOperationData> { unreachable!() }
+    async fn stopApp(&self, packageName: &str) -> HostResult<AppOperationData> { unreachable!() }
+    async fn getNotifications(&self, limit: i32, includeOngoing: bool) -> HostResult<NotificationData> { unreachable!() }
+    async fn getAppUsageTime(&self, packageName: &str, sinceHours: i32, limit: i32, includeSystemApps: bool) -> HostResult<AppUsageTimeResultData> { unreachable!() }
+    async fn getDeviceLocation(&self, timeout: i32, highAccuracy: bool, includeAddress: bool) -> HostResult<LocationData> { unreachable!() }
+    async fn getDeviceInfo(&self) -> HostResult<DeviceInfoData> { unreachable!() }
+    async fn captureScreenshot(&self) -> HostResult<String> { unreachable!() }
+    async fn recognizeText(&self, imagePath: &dyn operit_host_api::FileSource, language: OCRLanguage, quality: OCRQuality) -> HostResult<String> { unreachable!() }
+
+    /// Rejects notifications outside this fixture's scope.
+    fn sendNotification(&self, _: operit_host_api::SystemNotificationRequest) -> operit_host_api::SystemNotificationFuture<'_> {
+        panic!("Unexpected host call: sendNotification")
     }
+
 }
 
 /// Runs the actual embedded mode hook in its cached main JavaScript context.

@@ -40,16 +40,16 @@ impl TtsPlaybackService {
     }
 
     /// Plays a generated speech file through the TTS playback host.
-    pub fn playAudio(&self, path: &str) -> Result<TtsPlaybackResult, String> {
+    pub async fn playAudio(&self, path: &str) -> Result<TtsPlaybackResult, String> {
         let path = path.trim();
         if path.is_empty() {
             return Err("audio path is empty".to_string());
         }
         let file = self.filesystem.fileResource(None, path)?;
         let host = self.ttsPlaybackHost()?;
-        let status = replace_playback(&host, || {
-            host.playFile(&file).map_err(|error| error.to_string())
-        })?;
+        let status = replace_playback(&host, async {
+            host.playFile(&file).await.map_err(|error| error.to_string())
+        }).await?;
         Ok(TtsPlaybackResult {
             path: status.path,
             started: status.active,
@@ -58,7 +58,7 @@ impl TtsPlaybackService {
     }
 
     /// Speaks text with the exact configuration selected by a resolved chat profile.
-    pub fn speakWithConfig(
+    pub async fn speakWithConfig(
         &self,
         ttsConfigId: &str,
         text: &str,
@@ -76,11 +76,11 @@ impl TtsPlaybackService {
             .ttsConfigManager
             .getTtsConfig(ttsConfigId)
             .map_err(|error| error.to_string())?;
-        self.speakWithResolvedConfig(config, cleanedText, interrupt, 1.0)
+        self.speakWithResolvedConfig(config, cleanedText, interrupt, 1.0).await
     }
 
     /// Starts system speech with one already resolved TTS configuration.
-    pub(crate) fn speakWithResolvedConfig(
+    pub(crate) async fn speakWithResolvedConfig(
         &self,
         config: TtsConfig,
         cleanedText: String,
@@ -96,11 +96,11 @@ impl TtsPlaybackService {
         }
         let host = self.ttsPlaybackHost()?;
         let request = systemSpeechRequest(config, cleanedText, interrupt, pitch);
-        let speak = || host.speakText(request).map_err(|error| error.to_string());
+        let speak = async { host.speakText(request).await.map_err(|error| error.to_string()) };
         let status = if interrupt {
-            replace_playback(&host, speak)?
+            replace_playback(&host, speak).await?
         } else {
-            speak()?
+            speak.await?
         };
         Ok(ttsHostPlaybackResult(status))
     }
@@ -138,64 +138,66 @@ impl TtsPlaybackService {
             interrupt,
             waitForCompletion,
             playbackKey,
-            Box::new(move || {
+            Box::new(move || Box::pin(async move {
                 if system {
                     let request = systemSpeechRequest(config, text, interrupt, pitch);
-                    return Ok(vec![Box::new(move |host: &dyn TtsPlaybackHost| {
-                        host.speakText(request).map_err(|error| error.to_string())
-                    }) as SpeechStart]);
+                    let start: SpeechStart = Box::new(move |host| {
+                        Box::pin(async move { host.speakText(request).await.map_err(|error| error.to_string()) })
+                    });
+                    return Ok(vec![start]);
                 }
-                let audio = synthesis.synthesizeWithResolvedConfig(&config.id, &config, &text)?;
+                let audio = synthesis.synthesizeWithResolvedConfig(&config.id, &config, &text).await?;
                 audio
                     .audioPaths
                     .into_iter()
                     .map(|path| {
                         let file = playback.filesystem.fileResource(None, &path)?;
-                        Ok(Box::new(move |host: &dyn TtsPlaybackHost| {
-                            host.playFile(&file).map_err(|error| error.to_string())
-                        }) as SpeechStart)
+                        let start: SpeechStart = Box::new(move |host| {
+                            Box::pin(async move { host.playFile(&file).await.map_err(|error| error.to_string()) })
+                        });
+                        Ok(start)
                     })
                     .collect()
-            }),
+            })),
         )
         .await?;
         Ok(ttsHostPlaybackResult(status))
     }
 
     /// Cancels only the supplied plugin's configured utterance.
-    pub(crate) fn cancelConfigured(&self, owner: &str, id: &str) -> Result<bool, String> {
-        cancel_configured_speech(&self.ttsPlaybackHost()?, owner, id)
+    pub(crate) async fn cancelConfigured(&self, owner: &str, id: &str) -> Result<bool, String> {
+        cancel_configured_speech(&self.ttsPlaybackHost()?, owner, id).await
     }
 
     /// Pauses host speech playback.
-    pub fn pauseSpeech(&self) -> Result<TtsHostPlaybackResult, String> {
+    pub async fn pauseSpeech(&self) -> Result<TtsHostPlaybackResult, String> {
         self.ttsPlaybackHost()?
-            .pauseSpeech()
+            .pauseSpeech().await
             .map(ttsHostPlaybackResult)
             .map_err(|error| error.to_string())
     }
 
     /// Resumes host speech playback.
-    pub fn resumeSpeech(&self) -> Result<TtsHostPlaybackResult, String> {
+    pub async fn resumeSpeech(&self) -> Result<TtsHostPlaybackResult, String> {
         self.ttsPlaybackHost()?
-            .resumeSpeech()
+            .resumeSpeech().await
             .map(ttsHostPlaybackResult)
             .map_err(|error| error.to_string())
     }
 
     /// Stops host speech playback.
-    pub fn stopSpeech(&self) -> Result<TtsHostPlaybackResult, String> {
+    pub async fn stopSpeech(&self) -> Result<TtsHostPlaybackResult, String> {
         let host = self.ttsPlaybackHost()?;
-        replace_playback(&host, || {
-            host.stopSpeech().map_err(|error| error.to_string())
-        })
+        replace_playback(&host, async {
+            host.stopSpeech().await.map_err(|error| error.to_string())
+        }).await
         .map(ttsHostPlaybackResult)
     }
 
     /// Reads current host speech playback state.
-    pub fn speechState(&self) -> Result<TtsHostPlaybackResult, String> {
+    pub async fn speechState(&self) -> Result<TtsHostPlaybackResult, String> {
         self.ttsPlaybackHost()?
-            .speechState()
+            .speechState().await
             .map(ttsHostPlaybackResult)
             .map_err(|error| error.to_string())
     }

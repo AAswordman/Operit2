@@ -952,6 +952,7 @@ impl OperitTui {
         }
     }
 
+    /// Renders a searchable list and the confirmation hint for command choices.
     fn render_list_popup(&mut self, frame: &mut Frame) {
         let popup = centered_rect(60, 70, frame.area());
         clear_popup_area(frame, popup);
@@ -961,12 +962,14 @@ impl OperitTui {
         self.popup_selection_rect = Some(inner);
         frame.render_widget(block, popup);
 
+        let is_picker = self.list_popup_command.is_some();
         let areas = Layout::default()
             .direction(Direction::Vertical)
             .constraints([
                 Constraint::Length(1),
                 Constraint::Length(1),
                 Constraint::Min(0),
+                Constraint::Length(u16::from(is_picker)),
             ])
             .split(inner);
 
@@ -1019,6 +1022,15 @@ impl OperitTui {
             ));
         }
         frame.render_stateful_widget(list, areas[2], &mut state);
+        if is_picker {
+            if self.list_popup_filtered_indices.is_empty() {
+                frame.render_widget(Paragraph::new(self.text().command_picker_no_matches()), areas[2]);
+            }
+            frame.render_widget(
+                Paragraph::new(self.text().command_picker_keys()).style(Style::default().fg(theme::TEXT_SUBTLE)),
+                areas[3],
+            );
+        }
     }
 
     fn render_help_modal(&mut self, frame: &mut Frame) {

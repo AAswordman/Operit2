@@ -57,12 +57,9 @@ impl HostRuntimeTaskSchedulerHost for Scheduler {
         panic!("immediate-response fixture must not schedule delayed tasks")
     }
 
-    /// Keeps first-output deadlines pending and rejects unexpected retry delays.
+    /// Keeps model output deadlines pending and rejects unexpected retry delays.
     fn waitForHostRuntimeDelay(&self, delay_ms: u64) -> HostRuntimeTurnFuture {
-        assert_eq!(
-            delay_ms, 120_000,
-            "immediate-response fixture must not retry"
-        );
+        assert!(matches!(delay_ms, 90_000 | 120_000), "unexpected model delay: {delay_ms}");
         Box::pin(std::future::pending())
     }
 }

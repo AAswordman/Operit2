@@ -80,7 +80,7 @@ Cargo 构建检查路由契约指纹与当前记录一致；CI 还会将版本�
 比较，拒绝覆盖历史 hash、回退版本或不递增版本的修改。可在本地运行：
 
 ```sh
-python3 tools/check_peer_protocol.py --base HEAD
+python3 tools/tests/check_peer_protocol.py --base HEAD
 cargo check --manifest-path core/Cargo.toml -p operit-node-runtime --no-default-features --features peer-runtime
 ```
 

@@ -161,24 +161,24 @@ impl TtsConfigManager {
 
     #[allow(non_snake_case)]
     /// Lists available voices reported by a provider configuration.
-    pub fn getAvailableTtsVoices(
+    pub async fn getAvailableTtsVoices(
         &self,
         providerConfigId: &str,
     ) -> Result<Vec<AvailableTtsVoice>, String> {
         let providerConfig = self.getTtsConfig(providerConfigId)?;
-        self.availableTtsVoicesForProvider(&providerConfig)
+        self.availableTtsVoicesForProvider(&providerConfig).await
     }
 
     #[allow(non_snake_case)]
     /// Creates a voice configuration from one provider-reported voice entry.
-    pub fn addTtsVoiceFromAvailable(
+    pub async fn addTtsVoiceFromAvailable(
         &self,
         providerConfigId: &str,
         model: String,
         voice: String,
     ) -> Result<TtsConfig, String> {
         let providerConfig = self.getTtsConfig(providerConfigId)?;
-        let voiceConfig = self.findAvailableTtsVoice(&providerConfig, &model, &voice)?;
+        let voiceConfig = self.findAvailableTtsVoice(&providerConfig, &model, &voice).await?;
         self.createTtsVoiceFromProvider(
             providerConfig,
             voiceConfig.model,
@@ -241,7 +241,7 @@ impl TtsConfigManager {
     }
 
     /// Lists voices exposed by one configured TTS provider.
-    fn availableTtsVoicesForProvider(
+    async fn availableTtsVoicesForProvider(
         &self,
         providerConfig: &TtsConfig,
     ) -> Result<Vec<AvailableTtsVoice>, String> {
@@ -249,17 +249,17 @@ impl TtsConfigManager {
         if providerType == TtsProviderType::LOCAL_MODEL {
             return self.localModelTtsVoices(providerConfig);
         }
-        availableTtsVoicesForProvider(providerConfig)
+        availableTtsVoicesForProvider(providerConfig).await
     }
 
     /// Finds one exact voice exposed by a configured TTS provider.
-    fn findAvailableTtsVoice(
+    async fn findAvailableTtsVoice(
         &self,
         providerConfig: &TtsConfig,
         model: &str,
         voice: &str,
     ) -> Result<AvailableTtsVoice, String> {
-        self.availableTtsVoicesForProvider(providerConfig)?
+        self.availableTtsVoicesForProvider(providerConfig).await?
             .into_iter()
             .find(|candidate| candidate.model == model.trim() && candidate.voice == voice.trim())
             .ok_or_else(|| format!("tts provider voice not found: {model}:{voice}"))
@@ -570,7 +570,7 @@ fn writeTtsConfig(preferences: &mut Preferences, config: &TtsConfig) {
 }
 
 #[allow(non_snake_case)]
-fn availableTtsVoicesForProvider(
+async fn availableTtsVoicesForProvider(
     providerConfig: &TtsConfig,
 ) -> Result<Vec<AvailableTtsVoice>, String> {
     let mut voices = TtsCatalog::voicesForProvider(
@@ -579,7 +579,7 @@ fn availableTtsVoicesForProvider(
         &providerConfig.responseFormat,
         providerConfig.speed,
     )?;
-    let remoteVoices = TtsVoiceListFetcher::fetch(providerConfig)?;
+    let remoteVoices = TtsVoiceListFetcher::fetch(providerConfig).await?;
     for remoteVoice in remoteVoices {
         if voices
             .iter()
@@ -593,14 +593,14 @@ fn availableTtsVoicesForProvider(
 }
 
 #[allow(non_snake_case)]
-fn findAvailableTtsVoice(
+async fn findAvailableTtsVoice(
     providerConfig: &TtsConfig,
     model: &str,
     voice: &str,
 ) -> Result<AvailableTtsVoice, String> {
     let model = model.trim();
     let voice = voice.trim();
-    availableTtsVoicesForProvider(providerConfig)?
+    availableTtsVoicesForProvider(providerConfig).await?
         .into_iter()
         .find(|entry| entry.model == model && entry.voice == voice)
         .ok_or_else(|| format!("available tts voice not found: {model}/{voice}"))

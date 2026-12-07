@@ -1,4 +1,4 @@
-import type { ComposeDslContext, ComposeNode } from "../../../../types/compose-dsl";
+import type { ComposeDslContext, ComposeNode } from "../../../../types/v201/compose-dsl";
 import type { Definition } from "./model";
 import { renderManagement } from "./ui-management";
 import { renderMemoryAttachment } from "./ui-memory-attachment";

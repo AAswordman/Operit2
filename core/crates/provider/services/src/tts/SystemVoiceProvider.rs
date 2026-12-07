@@ -18,8 +18,9 @@ impl SystemVoiceProvider {
     }
 }
 
+#[operit_host_api::async_trait]
 impl VoiceService for SystemVoiceProvider {
-    fn synthesize(&self, config: &TtsConfig, text: &str) -> Result<Vec<u8>, String> {
+    async fn synthesize(&self, config: &TtsConfig, text: &str) -> Result<Vec<u8>, String> {
         self.host
             .synthesizeSpeechBytes(TtsSynthesisRequest {
                 text: text.to_string(),
@@ -29,6 +30,7 @@ impl VoiceService for SystemVoiceProvider {
                 pitch: 1.0,
                 outputFormat: config.responseFormat.clone(),
             })
+            .await
             .map_err(|error| error.to_string())
     }
 }

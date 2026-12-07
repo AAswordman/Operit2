@@ -12,7 +12,7 @@ use operit_host_api::{
     HttpRequestData, RuntimeStorageHost, SystemOperationHost,
 };
 use operit_store::RuntimeFileSyncStore::RuntimeFileSyncStore;
-use operit_util::RuntimeStorageLayout::RUNTIME_SYNC_DIR_PATH;
+use operit_util::RuntimeStorageLayout::{RUNTIME_CLEAN_ON_EXIT_DIR_PATH, RUNTIME_SYNC_DIR_PATH};
 
 use crate::runtime_support::{RuntimeChatCallRequest, ToolRuntimeSupport};
 use operit_host_api::HostManager::HostManager;
@@ -39,6 +39,7 @@ use operit_tools::ToolExecutionManager::{
 use operit_util::ChatUtils::ChatUtils;
 use operit_util::DocumentConversionUtil::DocumentConversionUtil;
 use operit_util::FileUtils::FileUtils;
+use operit_util::ImageBitmapLimiter::ImageBitmapLimiter;
 use operit_util::ImagePoolManager::ImagePoolManager;
 use operit_util::MediaLinkBuilder::MediaLinkBuilder;
 use operit_util::MediaPoolManager::MediaPoolManager;
@@ -58,6 +59,33 @@ macro_rules! route_file {
             Err(error) => return toolError($tool, String::new(), error),
         }
     };
+}
+
+/// Keeps the staged PNG available for both OCR passes and removes it on cancellation.
+struct TemporaryOcrImage<'a> {
+    vfs: &'a VisualFileSystem,
+    path: String,
+}
+
+impl<'a> TemporaryOcrImage<'a> {
+    /// Writes the converted image to the runtime's ephemeral directory.
+    fn new(vfs: &'a VisualFileSystem, bytes: &[u8]) -> Result<Self, String> {
+        let png = ImageBitmapLimiter::prepare_ocr_png(bytes)?;
+        let path = VfsPath::runtimeDataPath(&format!(
+            "{RUNTIME_CLEAN_ON_EXIT_DIR_PATH}/ocr-{}.png",
+            uuid::Uuid::new_v4(),
+        ))?;
+        let staged = Self { vfs, path };
+        vfs.writeFileBytes(&staged.path, &png)?;
+        Ok(staged)
+    }
+}
+
+impl Drop for TemporaryOcrImage<'_> {
+    /// Removes the staging file once the recognizer releases it.
+    fn drop(&mut self) {
+        let _ = self.vfs.deleteFile(&self.path, false);
+    }
 }
 
 #[derive(Clone)]
@@ -260,7 +288,7 @@ impl StandardFileSystemTools {
                 }
                 if isSpecialFileType(&fileExt) {
                     return self
-                        .handleSpecialFileRead(tool, &vfs, &path, &fileExt)
+                        .handleSpecialFileRead(tool, &vfs, &path, &fileExt, &bytes)
                         .await;
                 }
 
@@ -304,17 +332,18 @@ impl StandardFileSystemTools {
         vfs: &VisualFileSystem,
         path: &str,
         fileExt: &str,
+        bytes: &[u8],
     ) -> ToolResult {
         match fileExt {
-            "jpg" | "jpeg" | "png" | "gif" | "bmp" | "webp" => {
-                self.handleImageFileRead(tool, vfs, path).await
+            extension if isImageFileType(extension) => {
+                self.handleImageFileRead(tool, vfs, path, extension, bytes).await
             }
-            "pdf" | "doc" | "docx" => self.handleDocumentFileRead(tool, vfs, path, fileExt),
+            "pdf" | "doc" | "docx" => self.handleDocumentFileRead(tool, path, fileExt, bytes),
             "mp3" | "wav" | "m4a" | "aac" | "flac" | "ogg" | "opus" => {
-                self.handleAudioFileRead(tool, vfs, path, fileExt)
+                self.handleMediaFileRead(tool, path, fileExt, bytes, "audio")
             }
             "mp4" | "mkv" | "mov" | "webm" | "avi" | "m4v" => {
-                self.handleVideoFileRead(tool, vfs, path, fileExt)
+                self.handleMediaFileRead(tool, path, fileExt, bytes, "video")
             }
             _ => toolError(
                 tool,
@@ -329,21 +358,11 @@ impl StandardFileSystemTools {
     fn handleDocumentFileRead(
         &self,
         tool: &AITool,
-        vfs: &VisualFileSystem,
         path: &str,
         fileExt: &str,
+        bytes: &[u8],
     ) -> ToolResult {
-        let bytes = match vfs.readFileBytes(path) {
-            Ok(bytes) => bytes,
-            Err(error) => {
-                return toolError(
-                    tool,
-                    String::new(),
-                    format!("Error reading document: {error}"),
-                );
-            }
-        };
-        match DocumentConversionUtil::extractText(&bytes, fileExt) {
+        match DocumentConversionUtil::extractText(bytes, fileExt) {
             Ok(content) => successData(
                 tool,
                 ToolResultData::FileContentData(FileContentData {
@@ -361,102 +380,32 @@ impl StandardFileSystemTools {
     }
 
     #[allow(non_snake_case)]
-    /// Reads audio bytes and returns either a canonical pool link or media metadata.
-    fn handleAudioFileRead(
+    /// Returns a pool link or metadata for an audio or video file.
+    fn handleMediaFileRead(
         &self,
         tool: &AITool,
-        vfs: &VisualFileSystem,
         path: &str,
         fileExt: &str,
-    ) -> ToolResult {
-        if parameterBool(tool, "direct_audio") {
-            return self.handleDirectMediaFileRead(tool, vfs, path, fileExt, "audio");
-        }
-        self.handleMediaInfoRead(tool, vfs, path, fileExt, "audio")
-    }
-
-    #[allow(non_snake_case)]
-    /// Reads video bytes and returns either a canonical pool link or media metadata.
-    fn handleVideoFileRead(
-        &self,
-        tool: &AITool,
-        vfs: &VisualFileSystem,
-        path: &str,
-        fileExt: &str,
-    ) -> ToolResult {
-        if parameterBool(tool, "direct_video") {
-            return self.handleDirectMediaFileRead(tool, vfs, path, fileExt, "video");
-        }
-        self.handleMediaInfoRead(tool, vfs, path, fileExt, "video")
-    }
-
-    #[allow(non_snake_case)]
-    /// Registers an audio or video file in the media pool and returns its link.
-    fn handleDirectMediaFileRead(
-        &self,
-        tool: &AITool,
-        vfs: &VisualFileSystem,
-        path: &str,
-        fileExt: &str,
+        bytes: &[u8],
         mediaType: &str,
     ) -> ToolResult {
-        let bytes = match vfs.readFileBytes(path) {
-            Ok(bytes) => bytes,
-            Err(error) => {
+        let mimeType = mediaMimeType(mediaType, fileExt);
+        let content = if parameterBool(tool, &format!("direct_{mediaType}")) {
+            let mediaId = MediaPoolManager::add_media_bytes(bytes, mimeType);
+            if mediaId == "error" {
                 return toolError(
                     tool,
                     String::new(),
-                    format!("Error reading {mediaType} file: {error}"),
+                    format!("Error registering {mediaType} file: {path}"),
                 );
             }
+            MediaLinkBuilder::media(mediaType, &mediaId)
+        } else {
+            format!(
+                "{} file info:\n- path: {path}\n- size_bytes: {}\n- extension: {fileExt}\n- mime_type: {mimeType}",
+                titleCase(mediaType), bytes.len(),
+            )
         };
-        let mediaId = MediaPoolManager::add_media_bytes(&bytes, mediaMimeType(mediaType, fileExt));
-        if mediaId == "error" {
-            return toolError(
-                tool,
-                String::new(),
-                format!("Error registering {mediaType} file: {path}"),
-            );
-        }
-        let content = MediaLinkBuilder::media(mediaType, &mediaId);
-        successData(
-            tool,
-            ToolResultData::FileContentData(FileContentData {
-                path: path.to_string(),
-                size: content.len() as i64,
-                content,
-            }),
-        )
-    }
-
-    #[allow(non_snake_case)]
-    /// Returns deterministic metadata for a non-direct audio or video read.
-    fn handleMediaInfoRead(
-        &self,
-        tool: &AITool,
-        vfs: &VisualFileSystem,
-        path: &str,
-        fileExt: &str,
-        mediaType: &str,
-    ) -> ToolResult {
-        let bytes = match vfs.readFileBytes(path) {
-            Ok(bytes) => bytes,
-            Err(error) => {
-                return toolError(
-                    tool,
-                    String::new(),
-                    format!("Error reading {mediaType} file: {error}"),
-                );
-            }
-        };
-        let content = format!(
-            "{} file info:\n- path: {}\n- size_bytes: {}\n- extension: {}\n- mime_type: {}",
-            titleCase(mediaType),
-            path,
-            bytes.len(),
-            fileExt,
-            mediaMimeType(mediaType, fileExt),
-        );
         successData(
             tool,
             ToolResultData::FileContentData(FileContentData {
@@ -475,13 +424,18 @@ impl StandardFileSystemTools {
         tool: &AITool,
         vfs: &VisualFileSystem,
         path: &str,
+        fileExt: &str,
+        bytes: &[u8],
     ) -> ToolResult {
         if parameterBool(tool, "direct_image") {
-            let directResult = self.handleDirectImageFileRead(tool, vfs, path);
-            // A failed direct registration must not abort the read. Kotlin falls back to
-            // intent recognition/OCR when ImagePoolManager cannot register the image.
-            if directResult.success {
-                return directResult;
+            let imageId = ImagePoolManager::add_image_bytes(bytes, None, None);
+            if imageId != "error" {
+                let content = MediaLinkBuilder::image(&imageId);
+                return successData(tool, ToolResultData::FileContentData(FileContentData {
+                    path: path.to_string(),
+                    size: content.len() as i64,
+                    content,
+                }));
             }
         }
 
@@ -491,7 +445,7 @@ impl StandardFileSystemTools {
             .to_string();
 
         if !intent.is_empty() {
-            if let Some(recognitionResult) = self.recognizeImageWithIntent(vfs, path, &intent).await
+            if let Some(recognitionResult) = self.recognizeImageWithIntent(bytes, path, &intent).await
             {
                 return successData(
                     tool,
@@ -504,7 +458,7 @@ impl StandardFileSystemTools {
             }
         }
 
-        let content = match vfs.file(path).and_then(|source| self.recognizeImageText(&source)) {
+        let content = match self.recognizeImageText(vfs, path, fileExt, bytes).await {
             Ok(ocrText) if ocrText.trim().is_empty() => "No text detected in image.".to_string(),
             Ok(ocrText) => ocrText,
             Err(error) => format!("Error extracting text from image: {error}"),
@@ -524,22 +478,11 @@ impl StandardFileSystemTools {
     /// Returns the model result when image registration and recognition succeed.
     async fn recognizeImageWithIntent(
         &self,
-        vfs: &VisualFileSystem,
+        bytes: &[u8],
         path: &str,
         intent: &str,
     ) -> Option<String> {
-        let bytes = match vfs.readFileBytes(path) {
-            Ok(bytes) => bytes,
-            Err(error) => {
-                operit_util::AppLogger::AppLogger::w(
-                    "StandardFileSystemTools",
-                    &format!("unable to read image for intent recognition: {error}"),
-                );
-                return None;
-            }
-        };
-        let imageId =
-            ImagePoolManager::add_image_bytes(&bytes, Some(imageMimeTypeFromPath(path)), None);
+        let imageId = ImagePoolManager::add_image_bytes(bytes, None, None);
         if imageId == "error" {
             operit_util::AppLogger::AppLogger::w(
                 "StandardFileSystemTools",
@@ -582,46 +525,14 @@ impl StandardFileSystemTools {
     }
 
     #[allow(non_snake_case)]
-    /// Reads an image file into the process image pool and returns its media-link tag.
-    fn handleDirectImageFileRead(
+    /// Gives the OCR host an oriented PNG for HEIF inputs through the runtime's VFS.
+    async fn recognizeImageText(
         &self,
-        tool: &AITool,
         vfs: &VisualFileSystem,
         path: &str,
-    ) -> ToolResult {
-        let bytes = match vfs.readFileBytes(path) {
-            Ok(bytes) => bytes,
-            Err(error) => {
-                return toolError(
-                    tool,
-                    String::new(),
-                    format!("Error reading image file: {error}"),
-                );
-            }
-        };
-        let imageId =
-            ImagePoolManager::add_image_bytes(&bytes, Some(imageMimeTypeFromPath(path)), None);
-        if imageId == "error" {
-            return toolError(
-                tool,
-                String::new(),
-                format!("Error registering image file: {path}"),
-            );
-        }
-        let content = MediaLinkBuilder::image(&imageId);
-        successData(
-            tool,
-            ToolResultData::FileContentData(FileContentData {
-                path: path.to_string(),
-                size: content.len() as i64,
-                content,
-            }),
-        )
-    }
-
-    #[allow(non_snake_case)]
-    /// Recognizes text contained in an image through the system operation host.
-    fn recognizeImageText(&self, source: &dyn operit_host_api::FileSource) -> Result<String, String> {
+        fileExt: &str,
+        bytes: &[u8],
+    ) -> Result<String, String> {
         let Some(systemOperationHost) = self.systemOperationHost.clone() else {
             return Err("SystemOperationHost is required for OCR".to_string());
         };
@@ -629,8 +540,13 @@ impl StandardFileSystemTools {
             systemOperationHost: Some(systemOperationHost),
             ..HostManager::new()
         };
-        let text = OCRUtils::recognizeFile(&context, source, OCRQuality::LOW);
-        Ok(text)
+        let staged = if matches!(fileExt, "heic" | "heif") {
+            Some(TemporaryOcrImage::new(vfs, bytes)?)
+        } else {
+            None
+        };
+        let source = vfs.file(staged.as_ref().map_or(path, |image| image.path.as_str()))?;
+        Ok(OCRUtils::recognizeFile(&context, &source, OCRQuality::LOW).await)
     }
 
     #[allow(non_snake_case)]
@@ -1263,7 +1179,7 @@ impl StandardFileSystemTools {
             ignoreSsl: false,
             proxyHost: String::new(),
             proxyPort: 0,
-        }) {
+        }).await {
             Ok(response) => response,
             Err(error) => {
                 let message = format!("Error downloading file: {error}");
@@ -1512,7 +1428,7 @@ impl StandardFileSystemTools {
         let tool = &route_file!(self, tool, self.fileRouting.prepare(tool, &["path"]));
         let path = parameterValue(tool, "path");
         let vfs = self.vfs();
-        match vfs.openFile(&path) {
+        match vfs.openFile(&path).await {
             Ok(()) => successData(
                 tool,
                 fileOperationResult("open", &path, true, format!("Requested open for {path}")),
@@ -1532,7 +1448,7 @@ impl StandardFileSystemTools {
         let title =
             optionalParameterValue(tool, "title").unwrap_or_else(|| "Share File".to_string());
         let vfs = self.vfs();
-        match vfs.shareFile(&path, &title) {
+        match vfs.shareFile(&path, &title).await {
             Ok(()) => successData(
                 tool,
                 fileOperationResult("share", &path, true, format!("Requested share for {path}")),
@@ -2321,15 +2237,9 @@ fn fileExtension(path: &str) -> String {
 }
 
 #[allow(non_snake_case)]
-/// Returns the declared image MIME type for a supported image extension.
-fn imageMimeTypeFromPath(path: &str) -> &'static str {
-    match fileExtension(path).as_str() {
-        "jpg" | "jpeg" => "image/jpeg",
-        "gif" => "image/gif",
-        "bmp" => "image/bmp",
-        "webp" => "image/webp",
-        _ => "image/png",
-    }
+/// Identifies image extensions handled by the file tools.
+fn isImageFileType(extension: &str) -> bool {
+    matches!(extension, "jpg" | "jpeg" | "png" | "gif" | "bmp" | "webp" | "heic" | "heif")
 }
 
 #[allow(non_snake_case)]
@@ -2378,16 +2288,11 @@ fn utf8Prefix(value: &str, maxBytes: usize) -> &str {
 }
 
 #[allow(non_snake_case)]
+/// Identifies file types that need processing before text pagination.
 fn isSpecialFileType(fileExtension: &str) -> bool {
-    matches!(
+    isImageFileType(fileExtension) || matches!(
         fileExtension,
-        "jpg"
-            | "jpeg"
-            | "png"
-            | "gif"
-            | "bmp"
-            | "webp"
-            | "pdf"
+        "pdf"
             | "doc"
             | "docx"
             | "mp3"

@@ -7,8 +7,8 @@ use crate::BridgeTransport::{
     BridgeStreams, StreamAction, StreamSubmission, WatchDelivery, WATCH_BATCH_CAPACITY,
 };
 use crate::OperitFlutterBridge;
+use futures_util::stream::{FuturesUnordered, StreamExt};
 use futures_util::FutureExt;
-use futures_util::{stream::FuturesUnordered, StreamExt};
 use operit_host_native_common::DartPort::{recent_post_diagnostics, DartPort, PostCObject};
 use operit_host_native_common::SharedBuffer::{
     shared_allocate, shared_data, shared_release, shared_retain, shared_seal, SharedBuffer,
@@ -17,7 +17,11 @@ use operit_link::{CoreLinkError, CoreLinkSharedClient, CoreLinkOutput};
 use std::ffi::{c_char, c_void, CString};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, OnceLock};
-use tokio::sync::mpsc;
+use tokio::sync::{mpsc, Semaphore};
+
+const CALL_WORKERS: usize = 4;
+const CALL_QUEUE_CAPACITY: usize = 1024;
+const MAX_IN_FLIGHT_CALLS: usize = 1024;
 
 pub struct FfiSession {
     bridge: Arc<OperitFlutterBridge>,
@@ -38,6 +42,12 @@ struct CallSubmission {
 }
 
 impl FfiSession {
+    /// Reports outstanding outbox slots for the receiver stress fixture.
+    pub(crate) fn outboxDepth(&self) -> usize {
+        let outbox = self.outbox.get().expect("FFI outbox attached");
+        outbox.max_capacity() - outbox.capacity()
+    }
+
     /// Hands encoded frames to the nonblocking platform sink without any delivery lock.
     fn postBatch(&self, frames: Vec<NativeFrame>) {
         if self.closed.load(Ordering::Acquire) {
@@ -104,55 +114,60 @@ impl FfiSession {
         if self.streams.set(streams).is_err() {
             return false;
         }
-        let (calls, incoming) = flume::bounded::<CallSubmission>(1024);
+        let (calls, incoming) = flume::bounded::<CallSubmission>(CALL_QUEUE_CAPACITY);
         if self.calls.set(calls).is_err() {
             return false;
         }
-        // Persistent workers share the Host executor; request bursts do not reschedule it per call.
-        for _ in 0..4 {
+        let in_flight = Arc::new(Semaphore::new(MAX_IN_FLIGHT_CALLS));
+        let (claimed, runnable) = flume::bounded(CALL_WORKERS);
+        for _ in 0..CALL_WORKERS {
             let incoming = incoming.clone();
-            let mut stopped = self.streams.get().unwrap().stopped();
-            let outbox = self.outbox.get().unwrap().clone();
-            let weak = Arc::downgrade(self);
-            let result = scheduler.scheduleHostRuntimeAsyncTask("operit-connection-call", Box::new(move || Box::pin(async move {
-                let mut active = FuturesUnordered::<std::pin::Pin<Box<dyn std::future::Future<Output = NativeFrame>>>>::new();
-                loop {
+            let mut claiming_stopped = stopped.clone();
+            let in_flight = in_flight.clone();
+            let claimed = claimed.clone();
+            let result = scheduler.scheduleHostRuntimePooledTask(
+                "operit-connection-call-claimer",
+                None,
+                Box::pin(async move {
                     tokio::select! {
                         biased;
-                        _ = stopped.changed() => return,
-                        Some(response) = active.next(), if !active.is_empty() => {
-                            let mut ready = vec![response];
-                            while ready.len() < WATCH_BATCH_CAPACITY {
-                                match active.next().now_or_never() {
-                                    Some(Some(response)) => ready.push(response),
-                                    _ => break,
-                                }
+                        _ = claiming_stopped.changed() => {},
+                        _ = async {
+                            loop {
+                                let Ok(permit) = in_flight.clone().acquire_owned().await else { return; };
+                                // The queue wakes one waiting claimer for each enqueued call.
+                                let Ok(submission) = incoming.recv_async().await else { return; };
+                                if claimed.send_async((submission, permit)).await.is_err() { return; }
                             }
-                            if outbox.send(ready).await.is_err() { return; }
-                        }
-                        submission = incoming.recv_async(), if active.len() < 256 => {
-                            let Ok(submission) = submission else { return; };
-                            let mut submissions = vec![submission];
-                            while submissions.len() < (256 - active.len()).min(WATCH_BATCH_CAPACITY) {
-                                match incoming.try_recv() {
-                                    Ok(submission) => submissions.push(submission),
-                                    Err(_) => break,
-                                }
-                            }
-                            for submission in submissions {
-                                let Some(session) = weak.upgrade() else { return; };
-                                active.push(Box::pin(async move {
-                                    let CallSubmission { core, operation, request, bytes, length, buffers } = submission;
-                                    std::panic::AssertUnwindSafe(session.dispatch(core, operation, request, &bytes[..length], buffers))
-                                        .catch_unwind().await.unwrap_or_else(|payload| NativeFrame::error(
-                                            0, request, "FATAL_CORE_PANIC", BridgeExports::panic_payload_message(payload.as_ref()),
-                                        ))
-                                }));
+                        } => {},
+                    }
+                }),
+            );
+            let runnable = runnable.clone();
+            let mut running_stopped = stopped.clone();
+            let outbox = self.outbox.get().unwrap().clone();
+            let result = result.and_then(|()| scheduler.scheduleHostRuntimeBlockingAsyncTask(
+                "operit-connection-call",
+                Box::new(move || Box::pin(async move {
+                    let mut active = FuturesUnordered::new();
+                    loop {
+                        tokio::select! {
+                            biased;
+                            _ = running_stopped.changed() => return,
+                            // Check woken calls on their owning worker before taking new work.
+                            Some(()) = active.next(), if !active.is_empty() => {},
+                            submission = runnable.recv_async() => {
+                                let Ok((submission, permit)) = submission else { return; };
+                                let replies = outbox.clone();
+                                active.push(async move {
+                                    let _permit = permit;
+                                    Self::executeCall(submission, replies).await;
+                                });
                             }
                         }
                     }
-                }
-            })));
+                })),
+            ));
             if let Err(error) = result {
                 operit_util::AppLogger::AppLogger::e(
                     "CoreFfiTransport",
@@ -190,6 +205,16 @@ impl FfiSession {
             return false;
         }
         true
+    }
+
+    /// Polls one admitted call and sends its reply under that call's execution slot.
+    async fn executeCall(submission: CallSubmission, outbox: mpsc::Sender<Vec<NativeFrame>>) {
+        let CallSubmission { core, operation, request, bytes, length, buffers } = submission;
+        let reply = std::panic::AssertUnwindSafe(Self::dispatch(core, operation, request, &bytes[..length], buffers))
+            .catch_unwind().await.unwrap_or_else(|payload| NativeFrame::error(
+                0, request, "FATAL_CORE_PANIC", BridgeExports::panic_payload_message(payload.as_ref()),
+            ));
+        let _ = outbox.send(vec![reply]).await;
     }
 
     /// Creates a socket-owned session without creating or transferring a Dart pointer.
@@ -309,16 +334,12 @@ impl FfiSession {
 
     /// Executes independent calls and snapshots without blocking the stream owner's mailbox.
     async fn dispatch(
-        &self,
         core: Arc<dyn CoreLinkSharedClient + Send + Sync>,
         operation: u32,
         request: i64,
         bytes: &[u8],
         buffers: Arc<[operit_link::CoreBytes]>,
     ) -> NativeFrame {
-        if self.closed.load(Ordering::Acquire) {
-            return NativeFrame::error(0, request, "FFI_CLOSED", "FFI connection is closed");
-        }
         match operation {
             0 => {
                 let result = async {
@@ -443,7 +464,7 @@ unsafe extern "C" fn ffi_report_failure(bytes: *const u8, length: usize) {
 }
 
 /// Installs the VM port and initializes this connection's shared stream owner exactly once.
-unsafe extern "C" fn ffi_attach(pointer: *const FfiSession, post: PostCObject, port: i64) -> bool {
+pub(crate) unsafe extern "C" fn ffi_attach(pointer: *const FfiSession, post: PostCObject, port: i64) -> bool {
     Arc::increment_strong_count(pointer);
     Arc::from_raw(pointer).attach(post, port)
 }

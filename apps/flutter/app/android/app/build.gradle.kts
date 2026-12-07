@@ -20,7 +20,7 @@ plugins {
     id("dev.flutter.flutter-gradle-plugin")
 }
 
-// Resolve patched Android embeddings and the arm64 release engine from our Maven repository.
+// Resolve patched Android embeddings and arm64 engines from our Maven repository.
 repositories {
     maven { url = uri("https://aaswordman.github.io/flutter-ohos-engine-maven") }
 }
@@ -28,8 +28,8 @@ configurations.configureEach {
     resolutionStrategy.eachDependency {
         if (requested.group == "io.flutter" &&
             (requested.name.startsWith("flutter_embedding_") ||
-                (name.contains("release", ignoreCase = true) && requested.name == "arm64_v8a_release"))) {
-            useVersion("1.0.0-42d3d75a-operit.13")
+                requested.name.startsWith("arm64_v8a_"))) {
+            useVersion("1.0.0-42d3d75a-operit.15-a0cb92615")
         }
     }
 }
@@ -97,7 +97,7 @@ val localProperties = Properties()
 val localPropertiesFile = rootProject.file("local.properties")
 localProperties.load(FileInputStream(localPropertiesFile))
 val accessibilityProviderVersion = Properties().apply {
-    layout.projectDirectory.file("../../../../../tools/android-accessibility/version.properties")
+    layout.projectDirectory.file("../../../../../tools/apps/builtin/android-accessibility/version.properties")
         .asFile.inputStream().use { load(it) }
 }
 
@@ -150,8 +150,8 @@ android {
     compileSdk = flutter.compileSdkVersion
     ndkVersion = flutter.ndkVersion
     buildFeatures { buildConfig = true; aidl = true }
-    sourceSets.getByName("main").aidl.srcDir("../../../../../tools/android-accessibility/contract/src/main/aidl")
-    sourceSets.getByName("main").aidl.srcDir("../../../../../tools/android-ui-server/contract/src/main/aidl")
+    sourceSets.getByName("main").aidl.srcDir("../../../../../tools/apps/builtin/android-accessibility/contract/src/main/aidl")
+    sourceSets.getByName("main").aidl.srcDir("../../../../../tools/apps/builtin/android-ui-server/contract/src/main/aidl")
 
     signingConfigs {
         create("release") {

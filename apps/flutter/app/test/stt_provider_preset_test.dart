@@ -25,8 +25,7 @@ void main() {
     final bridge = _SttPresetBridge();
     await _pumpSection(tester, bridge);
     final l10n = _sectionLocalizations(tester);
-    await tester.tap(find.byTooltip(l10n.speechAddSttProvider));
-    await tester.pumpAndSettle();
+    await _chooseProvider(tester, l10n, 'DeepSeek');
     expect(find.text(l10n.speechModelNotNeeded), findsOneWidget);
     final apiKey = find.byWidgetPredicate(
       (widget) =>
@@ -47,6 +46,25 @@ void main() {
     expect(tester.takeException(), isNull);
   });
 
+  testWidgets('MiMo saves the JSON audio preset from the provider picker', (
+    tester,
+  ) async {
+    final bridge = _SttPresetBridge();
+    await _pumpSection(tester, bridge);
+    final l10n = _sectionLocalizations(tester);
+    await _chooseProvider(tester, l10n, '小米 MiMo');
+    await tester.tap(find.widgetWithText(FilledButton, l10n.save));
+    await tester.pumpAndSettle();
+
+    final config = bridge.saved!;
+    expect(config.providerType, 'MIMO_STT');
+    expect(config.model, 'mimo-v2.5-asr');
+    expect(config.fileFieldName, isEmpty);
+    expect(config.requestBody, contains('{audioDataUrl}'));
+    expect(config.responseTextJsonPath, r'$.choices[0].message.content');
+    expect(tester.takeException(), isNull);
+  });
+
   for (final editing in <bool>[false, true]) {
     testWidgets(
       '${editing ? 'editing' : 'creating'} STT saves after its section is removed',
@@ -54,8 +72,7 @@ void main() {
         final bridge = _SttPresetBridge();
         final visible = await _pumpSection(tester, bridge);
         final l10n = _sectionLocalizations(tester);
-        await tester.tap(find.byTooltip(l10n.speechAddSttProvider));
-        await tester.pumpAndSettle();
+        await _chooseProvider(tester, l10n, 'DeepSeek');
         if (editing) {
           await tester.tap(find.widgetWithText(FilledButton, l10n.save));
           await tester.pumpAndSettle();
@@ -90,8 +107,7 @@ void main() {
           ..saveError = fails ? StateError('STT save rejected') : null;
         final visible = await _pumpSection(tester, bridge);
         final l10n = _sectionLocalizations(tester);
-        await tester.tap(find.byTooltip(l10n.speechAddSttProvider));
-        await tester.pumpAndSettle();
+        await _chooseProvider(tester, l10n, 'DeepSeek');
         await tester.tap(find.widgetWithText(FilledButton, l10n.save));
         await tester.pumpAndSettle();
         expect(bridge.methods.last, 'createSttConfig');
@@ -116,8 +132,7 @@ void main() {
       ..saveError = StateError('STT save rejected');
     await _pumpSection(tester, bridge);
     final l10n = _sectionLocalizations(tester);
-    await tester.tap(find.byTooltip(l10n.speechAddSttProvider));
-    await tester.pumpAndSettle();
+    await _chooseProvider(tester, l10n, 'DeepSeek');
     await tester.tap(find.widgetWithText(FilledButton, l10n.save));
     await tester.pumpAndSettle();
 
@@ -127,6 +142,18 @@ void main() {
     AppToastController.instance.clearSnackBars();
     await tester.pumpAndSettle();
   });
+}
+
+/// Opens the provider picker and selects the visible provider tile.
+Future<void> _chooseProvider(
+  WidgetTester tester,
+  AppLocalizations l10n,
+  String name,
+) async {
+  await tester.tap(find.byTooltip(l10n.speechAddSttProvider));
+  await tester.pumpAndSettle();
+  await tester.tap(find.text(name));
+  await tester.pumpAndSettle();
 }
 
 /// Reads the active locale before the settings section is removed.
@@ -196,7 +223,20 @@ class _SttPresetBridge extends OperitRuntimeBridge {
             defaultFileFieldName: 'file',
             defaultModelFieldName: '',
             defaultLanguageFieldName: '',
+            defaultRequestBody: null,
             defaultResponseTextJsonPath: r'$.text',
+            defaultHeaders: [],
+          ).toJson(),
+          const core.SttProviderCatalogEntry(
+            providerTypeId: 'MIMO_STT',
+            displayName: '小米 MiMo',
+            defaultEndpoint: 'https://api.xiaomimimo.com/v1/chat/completions',
+            defaultModel: 'mimo-v2.5-asr',
+            defaultFileFieldName: '',
+            defaultModelFieldName: '',
+            defaultLanguageFieldName: '',
+            defaultRequestBody: '{"audio":"{audioDataUrl}"}',
+            defaultResponseTextJsonPath: r'$.choices[0].message.content',
             defaultHeaders: [],
           ).toJson(),
         ];

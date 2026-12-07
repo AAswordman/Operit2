@@ -46,6 +46,7 @@ impl GatedHttpHost {
     }
 }
 
+#[operit_host_api::async_trait]
 impl HttpHost for GatedHttpHost {
     /// Retains the real Host's image-delivery capability.
     fn imageDelivery(&self) -> HttpImageDelivery {
@@ -53,7 +54,7 @@ impl HttpHost for GatedHttpHost {
     }
 
     /// Records immutable POST bodies and gates the completion observed by the transport.
-    fn executeHttpRequest(&self, request: HttpRequestData) -> HostResult<HttpResponseData> {
+    async fn executeHttpRequest(&self, request: HttpRequestData) -> HostResult<HttpResponseData> {
         assert_eq!(request.method, "POST");
         let active = self.active.fetch_add(1, Ordering::SeqCst) + 1;
         self.peak.fetch_max(active, Ordering::SeqCst);
@@ -73,7 +74,7 @@ impl HttpHost for GatedHttpHost {
                 headers: vec![],
                 body: vec![],
             }),
-            Ok(()) => self.inner.executeHttpRequest(request),
+            Ok(()) => self.inner.executeHttpRequest(request).await,
         };
         self.active.fetch_sub(1, Ordering::SeqCst);
         result

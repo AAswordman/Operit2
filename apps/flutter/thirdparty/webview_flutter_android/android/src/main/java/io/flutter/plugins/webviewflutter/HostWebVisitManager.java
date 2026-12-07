@@ -339,9 +339,8 @@ public final class HostWebVisitManager {
       }
     }
 
-    /** Presents the existing browser and its unchanged DOM inside a Flutter platform view. */
+    /** Hands presentation to the new platform view even if Flutter has yet to dispose the old one. */
     void attach(FrameLayout target, Object owner) {
-      if (presented != null) throw new IllegalStateException("This visit already has a presentation");
       presented = target;
       presentationOwner = owner;
       syncPresentation();
@@ -349,8 +348,8 @@ public final class HostWebVisitManager {
 
     /** Keeps the browser on an attached display while its workspace window is hidden. */
     void syncPresentation() {
-      if (finished || presented == null || webView == null) return;
-      boolean visible = presented.isAttachedToWindow() && presented.isShown()
+      if (finished || webView == null) return;
+      boolean visible = presented != null && presented.isAttachedToWindow() && presented.isShown()
           && presented.getWindowVisibility() == View.VISIBLE;
       FrameLayout target = visible ? presented : offscreen;
       if (webView.getParent() == target) return;
@@ -359,15 +358,12 @@ public final class HostWebVisitManager {
       target.addView(webView, new FrameLayout.LayoutParams(-1, -1));
     }
 
-    /** Returns a running browser to its private display when the workspace stops showing it. */
+    /** Releases presentation only when the disposing platform view still owns it. */
     void detach(FrameLayout target) {
       if (presented != target) return;
-      removeParent();
       presented = null;
       presentationOwner = null;
-      if (finished) { destroy(); return; }
-      viewContext.setBaseContext(presentation.getContext());
-      offscreen.addView(webView, new FrameLayout.LayoutParams(-1, -1));
+      syncPresentation();
     }
 
     /** Removes the view from its current container before transferring presentation ownership. */

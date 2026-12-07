@@ -100,11 +100,12 @@ impl HttpStreamHost for ResponseHost {
     }
 }
 
+#[operit_host_api::async_trait]
 impl HttpHost for ResponseHost {
     fn imageDelivery(&self) -> HttpImageDelivery {
         HttpImageDelivery::Bytes
     }
-    fn executeHttpRequest(&self, _request: HttpRequestData) -> HostResult<HttpResponseData> {
+    async fn executeHttpRequest(&self, _request: HttpRequestData) -> HostResult<HttpResponseData> {
         panic!("Streamable HTTP must never fall back to buffered requests")
     }
     fn downloadFiles(

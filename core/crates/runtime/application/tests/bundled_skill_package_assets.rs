@@ -55,7 +55,10 @@ fn package_builder_bundles_docs_and_types_with_live_vfs_paths() {
         .collect::<Vec<_>>();
     for required in [
         "SKILL.md",
-        "types/toolpkg.d.ts",
+        "types/v100/README.md",
+        "types/v200/README.md",
+        "types/v201/README.md",
+        "types/v201/toolpkg.d.ts",
         "references/PLUGIN_CREATION_WORKFLOW.md",
         "references/TOOLPKG_FORMAT_GUIDE.md",
     ] {
@@ -223,7 +226,7 @@ fn lightweight_skill_install_and_update_preserve_settings_and_installed_plugins(
     );
 
     // Updates still detect changed type definitions and missing documentation.
-    let types = updated.directory.join("types/toolpkg.d.ts");
+    let types = updated.directory.join("types/v201/toolpkg.d.ts");
     filesystem
         .writeFile(&types.to_string_lossy(), "old declarations", false)
         .unwrap();

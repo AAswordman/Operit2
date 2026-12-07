@@ -27,6 +27,12 @@ impl Default for HostPeerLink {
 }
 
 impl HostPeerLink {
+    /// Frames an already negotiated Host ICE session for the peer authentication protocol.
+    pub fn connectIce(&self, source: PeerEndpoint, target: PeerEndpoint, session: Arc<dyn operit_host_api::IceSession>) -> Arc<dyn PeerConnection> {
+        stream::FramedPeerConnection::new(source, target, PeerTransport::Ice,
+            Arc::new(IceBytes(session)), self.maxMessageBytes)
+    }
+
     /// Dials a private relay group using explicit node-local credentials and the configured frame limit.
     pub async fn connectRelay(
         &self,
@@ -97,6 +103,7 @@ impl PeerLink for HostPeerLink {
             PeerTransport::WebSocket => websocket::connect(&host, source, target, self.maxMessageBytes).await,
             PeerTransport::Bluetooth => bluetooth::connect(&host, source, target, self.maxMessageBytes).await,
             PeerTransport::Relay => Err("Relay connections require explicit registration settings".into()),
+            PeerTransport::Ice => Err("ICE requires a live signaling exchange".into()),
         }
     }
     /// Rejects unsupported inbound transports before acquiring any Host resource.
@@ -121,8 +128,27 @@ impl PeerLink for HostPeerLink {
             PeerTransport::WebSocket => websocket::listen(&self.networkServers, &host, source, self.maxMessageBytes).await,
             PeerTransport::Bluetooth => bluetooth::listen(&host, source, self.maxMessageBytes).await,
             PeerTransport::Relay => Err("Relay receivers require explicit registration settings".into()),
+            PeerTransport::Ice => Err("ICE requires a live signaling exchange".into()),
         }
     }
 }
 
 pub(crate) use stream::serialFrameCounters;
+
+struct IceBytes(Arc<dyn operit_host_api::IceSession>);
+
+#[async_trait]
+impl stream::ByteConnection for IceBytes {
+    /// Writes ordered bytes over the negotiated data channel.
+    async fn write(&self, bytes: &[u8]) -> Result<(), String> {
+        self.0.write(bytes).await.map_err(|e| e.to_string())
+    }
+    /// Reads the next ordered Host chunk.
+    async fn read(&self) -> Result<Option<Vec<u8>>, String> {
+        self.0.read().await.map_err(|e| e.to_string())
+    }
+    /// Releases the data channel and its ICE sockets.
+    async fn close(&self) {
+        self.0.close().await;
+    }
+}

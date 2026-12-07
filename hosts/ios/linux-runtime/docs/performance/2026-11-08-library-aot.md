@@ -71,7 +71,7 @@ Python 数学使用未修改的 `benchmarks/python_loop.py`，checksum 为 12678
 
 ## 证据与复现
 
-所有自身实验数据在仓库根目录下 `tools/ios-runtime/arm64/build/library-aot-2026-11-08/`：
+所有自身实验数据在仓库根目录下 `tools/runtime/ios/arm64/build/library-aot-2026-11-08/`：
 
 - `benchmark-round1/`：第一轮完整原始 stdout / stderr、命令、环境和 summary。
 - `benchmark-round2/`：第二轮五对完整数据，逐条含解析后的工作段、checksum 和 stats。
@@ -85,10 +85,10 @@ Python 数学使用未修改的 `benchmarks/python_loop.py`，checksum 为 12678
 
 ```sh
 python3 hosts/ios/linux-runtime/tools/benchmark_library_aot.py \
-  --control tools/ios-runtime/arm64/build/library-aot-2026-11-08/control-4096-round2 \
-  --candidate tools/ios-runtime/arm64/build/library-aot-2026-11-08/candidate-65536-round2 \
-  --root tools/ios-runtime/arm64/build/node-rootfs \
-  --output tools/ios-runtime/arm64/build/library-aot-2026-11-08/reproduce-round2 \
+  --control tools/runtime/ios/arm64/build/library-aot-2026-11-08/control-4096-round2 \
+  --candidate tools/runtime/ios/arm64/build/library-aot-2026-11-08/candidate-65536-round2 \
+  --root tools/runtime/ios/arm64/build/node-rootfs \
+  --output tools/runtime/ios/arm64/build/library-aot-2026-11-08/reproduce-round2 \
   --repeats 5
 ```
 

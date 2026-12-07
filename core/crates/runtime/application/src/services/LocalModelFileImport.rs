@@ -16,6 +16,11 @@ use super::{errorString, LocalModelImportFile};
 
 const GGUF_FILE: &str = "model.gguf";
 const GGUF_HEADER_BYTES: usize = 24;
+const GGUF_SCAN_BYTES: usize = 64 * 1024;
+const GGUF_STRING: u32 = 8;
+const GGUF_ARRAY: u32 = 9;
+const GGUF_CHAT_TEMPLATE: &[u8] = b"tokenizer.chat_template";
+const INVALID_GGUF_METADATA: &str = "The GGUF model metadata is invalid or incomplete";
 const MNN_CONFIG: &str = "config.json";
 const MAX_CONFIG_BYTES: u64 = 4 * 1024 * 1024;
 const MAX_CHUNK_BYTES: usize = 1024 * 1024;
@@ -138,6 +143,13 @@ impl LocalModelFileImport {
                 )
                 .await?,
             );
+            if manifest.engine == LocalEngineKind::LlamaCpp {
+                validateGgufChat(file.byteLength, |offset, length| {
+                    storage
+                        .readBytesRange(&path, offset, length)
+                        .map_err(errorString)
+                })?;
+            }
         }
         if !matches!(bytes.recv().await, Some(end) if end.is_empty())
             || bytes.recv().await.is_some()
@@ -294,6 +306,119 @@ fn validateGgufHeader(header: &[u8]) -> Result<(), String> {
     Ok(())
 }
 
+/// Checks for a chat template that the embedded llama.cpp runner can use.
+fn validateGgufChat(
+    fileLength: u64,
+    readRange: impl Fn(u64, usize) -> Result<Vec<u8>, String>,
+) -> Result<(), String> {
+    let mut cursor = GgufMetadataCursor {
+        fileLength,
+        readRange,
+        offset: 16,
+        bufferOffset: 16,
+        buffer: Vec::new(),
+    };
+    let entries = cursor.readU64()?;
+    for _ in 0..entries {
+        let keyLength = cursor.readU64()?;
+        let isChatTemplate = if keyLength == GGUF_CHAT_TEMPLATE.len() as u64 {
+            cursor.read(GGUF_CHAT_TEMPLATE.len())? == GGUF_CHAT_TEMPLATE
+        } else {
+            cursor.skip(keyLength)?;
+            false
+        };
+        let kind = cursor.readU32()?;
+        match kind {
+            GGUF_STRING if isChatTemplate => {
+                let templateLength = cursor.readU64()?;
+                cursor.skip(templateLength)?;
+                if templateLength != 0 {
+                    return Ok(());
+                }
+            }
+            GGUF_ARRAY => {
+                let itemKind = cursor.readU32()?;
+                let count = cursor.readU64()?;
+                cursor.skipValues(itemKind, count)?;
+            }
+            _ => cursor.skipValues(kind, 1)?,
+        }
+    }
+    Err(
+        "This GGUF has no embedded chat template. Select an instruct/chat model for llama.cpp."
+            .into(),
+    )
+}
+
+/// Scans GGUF key-value metadata with bounded reads and skips large scalar arrays by offset.
+struct GgufMetadataCursor<F> {
+    fileLength: u64,
+    readRange: F,
+    offset: u64,
+    bufferOffset: u64,
+    buffer: Vec<u8>,
+}
+
+impl<F: Fn(u64, usize) -> Result<Vec<u8>, String>> GgufMetadataCursor<F> {
+    /// Advances within the declared file, checking overflow and truncation.
+    fn skip(&mut self, length: u64) -> Result<(), String> {
+        self.offset = self
+            .offset
+            .checked_add(length)
+            .filter(|end| *end <= self.fileLength)
+            .ok_or(INVALID_GGUF_METADATA)?;
+        Ok(())
+    }
+
+    /// Reads a small field from the current window, reloading it as needed.
+    fn read(&mut self, length: usize) -> Result<&[u8], String> {
+        let start = self.offset;
+        self.skip(length as u64)?;
+        if self.offset - self.bufferOffset > self.buffer.len() as u64 {
+            let count = (self.fileLength - start).min(GGUF_SCAN_BYTES as u64) as usize;
+            self.buffer = (self.readRange)(start, count)?;
+            self.bufferOffset = start;
+        }
+        let index = (start - self.bufferOffset) as usize;
+        self.buffer
+            .get(index..index + length)
+            .ok_or_else(|| INVALID_GGUF_METADATA.into())
+    }
+
+    /// Reads a GGUF string length or array count.
+    fn readU64(&mut self) -> Result<u64, String> {
+        Ok(u64::from_le_bytes(
+            self.read(8)?.try_into().map_err(errorString)?,
+        ))
+    }
+
+    /// Reads a GGUF value type or an unsigned 32-bit scalar.
+    fn readU32(&mut self) -> Result<u32, String> {
+        Ok(u32::from_le_bytes(
+            self.read(4)?.try_into().map_err(errorString)?,
+        ))
+    }
+
+    /// Skips fixed-width values or length-prefixed strings in a flat GGUF array.
+    fn skipValues(&mut self, kind: u32, count: u64) -> Result<(), String> {
+        let width: u64 = match kind {
+            0 | 1 | 7 => 1,
+            2 | 3 => 2,
+            4 | 5 | 6 => 4,
+            10 | 11 | 12 => 8,
+            GGUF_STRING => {
+                for _ in 0..count {
+                    let length = self.readU64()?;
+                    self.skip(length)?;
+                }
+                return Ok(());
+            }
+            _ => return Err(INVALID_GGUF_METADATA.into()),
+        };
+        self.skip(width.checked_mul(count).ok_or(INVALID_GGUF_METADATA)?)
+    }
+}
+
 /// Recognizes llama.cpp's standard filename suffix for split weights.
 fn isGgufShard(stem: &str) -> bool {
     let Some((prefix, total)) = stem.rsplit_once("-of-") else {
@@ -339,4 +464,43 @@ fn validateMnnReference(name: &str) -> Result<(), String> {
         ));
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Checks that tokenizer arrays are skipped and only chat GGUFs are accepted.
+    #[test]
+    fn gguf_import_requires_chat_metadata() {
+        let mut bytes = vec![0; 16];
+        bytes.extend(2u64.to_le_bytes());
+        let tokens = b"tokenizer.ggml.tokens";
+        bytes.extend((tokens.len() as u64).to_le_bytes());
+        bytes.extend(tokens);
+        bytes.extend(GGUF_ARRAY.to_le_bytes());
+        bytes.extend(GGUF_STRING.to_le_bytes());
+        bytes.extend(1u64.to_le_bytes());
+        bytes.extend((GGUF_SCAN_BYTES as u64).to_le_bytes());
+        bytes.resize(bytes.len() + GGUF_SCAN_BYTES, b'x');
+
+        let template = b"tokenizer.chat_template";
+        bytes.extend((template.len() as u64).to_le_bytes());
+        bytes.extend(template);
+        bytes.extend(GGUF_STRING.to_le_bytes());
+        bytes.extend(1u64.to_le_bytes());
+        bytes.push(b'x');
+
+        let check = |bytes: &[u8]| {
+            validateGgufChat(bytes.len() as u64, |offset, length| {
+                let offset = offset as usize;
+                Ok(bytes[offset..offset + length].to_vec())
+            })
+        };
+        assert!(check(&bytes).is_ok());
+        bytes.pop();
+        assert_eq!(check(&bytes).unwrap_err(), INVALID_GGUF_METADATA);
+        bytes[16..24].copy_from_slice(&1u64.to_le_bytes());
+        assert!(check(&bytes).unwrap_err().contains("no embedded chat template"));
+    }
 }

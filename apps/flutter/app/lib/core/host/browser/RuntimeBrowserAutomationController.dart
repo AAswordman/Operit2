@@ -69,8 +69,7 @@ class RuntimeBrowserAutomationController {
 
   /// Resizes the owner WebView viewport for automation requests.
   Future<void> resizeViewport(Size size) async {
-    final platform = _requireWindowsController();
-    await platform.resizeBrowserSurface(size, _surfaceScaleFactor);
+    await controller.platform.resizeBrowserSurface(size, _surfaceScaleFactor);
     _surfaceSize = size;
   }
 

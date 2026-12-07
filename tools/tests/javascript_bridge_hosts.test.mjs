@@ -300,7 +300,7 @@ test('bridge source exposes only mandatory structured asynchronous transports', 
     'core/crates/plugin/javascript-bridge/src/javascript/CryptoJS.script.js',
     'core/crates/plugin/javascript-bridge/src/javascript/Jimp.script.js',
     'core/crates/plugin/javascript-bridge/src/javascript/pako.script.js',
-    'plugins/types/core.d.ts', 'plugins/types/index.d.ts',
+    'plugins/types/v201/core.d.ts', 'plugins/types/v201/index.d.ts',
   ]) {
     assert.doesNotMatch(source(path), /callToolAsync|callToolSerialized|JsAsyncCallback::Legacy|SdkCallback|JsCallbackDelivery|__operitNativeInvokeToolPkgIpcAsync|__operitParseToolResult|NativeInterface/);
   }

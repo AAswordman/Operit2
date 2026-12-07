@@ -204,14 +204,14 @@ function __operitInstallV1MigratorChat(java, isLegacyMigrator, callTool, importA
 
 /**
  * Adapts the v1.0.1 model-call contract without changing the current Chat namespace.
- * @param {typeof import('../../../../../../../plugins/types/chat').Chat.call} currentCall
- * @returns {typeof import('../../../../../../../plugins/types-v1/chat').Chat.call}
+ * @param {typeof import('../../../../../../../plugins/types/v201/chat').Chat.call} currentCall
+ * @returns {typeof import('../../../../../../../plugins/types/v100/chat').Chat.call}
  */
 function __operitCreateV1ChatCall(currentCall) {
     /**
      * Validates a JSON boundary value without widening the legacy metadata contract.
      * @param {unknown} value
-     * @returns {import('../../../../../../../plugins/types-v1/toolpkg').ToolPkg.JsonValue}
+     * @returns {import('../../../../../../../plugins/types/v100/toolpkg').ToolPkg.JsonValue}
      */
     function jsonValue(value) {
         if (value === null || typeof value === 'string' || typeof value === 'boolean') return value;
@@ -224,13 +224,13 @@ function __operitCreateV1ChatCall(currentCall) {
     /**
      * Converts a metadata object while retaining every declared JSON field.
      * @param {object} value
-     * @returns {import('../../../../../../../plugins/types-v1/toolpkg').ToolPkg.JsonObject}
+     * @returns {import('../../../../../../../plugins/types/v100/toolpkg').ToolPkg.JsonObject}
      */
     function jsonObject(value) {
         if (Object.prototype.toString.call(value) !== '[object Object]') {
             throw new Error('ToolPkg v1 Chat.call metadata must be a JSON object.');
         }
-        /** @type {import('../../../../../../../plugins/types-v1/toolpkg').ToolPkg.JsonObject} */
+        /** @type {import('../../../../../../../plugins/types/v100/toolpkg').ToolPkg.JsonObject} */
         var output = {};
         for (var [key, entry] of Object.entries(value)) {
             Object.defineProperty(output, key, { value: jsonValue(entry), enumerable: true });
@@ -241,7 +241,7 @@ function __operitCreateV1ChatCall(currentCall) {
     /**
      * Validates the explicit v1 prompt-role vocabulary.
      * @param {string} kind
-     * @returns {import('../../../../../../../plugins/types-v1/toolpkg').ToolPkg.PromptTurnKind}
+     * @returns {import('../../../../../../../plugins/types/v100/toolpkg').ToolPkg.PromptTurnKind}
      */
     function promptKind(kind) {
         switch (kind) {
@@ -253,11 +253,11 @@ function __operitCreateV1ChatCall(currentCall) {
 
     /**
      * Converts nullable tool names to the optional current field and validates returned enums.
-     * @param {import('../../../../../../../plugins/types-v1/chat').Chat.ChatCallOptions} options
-     * @returns {Promise<import('../../../../../../../plugins/types-v1/results').ChatCallResultData>}
+     * @param {import('../../../../../../../plugins/types/v100/chat').Chat.ChatCallOptions} options
+     * @returns {Promise<import('../../../../../../../plugins/types/v100/results').ChatCallResultData>}
      */
     return async function call(options) {
-        /** @type {import('../../../../../../../plugins/types/chat').Chat.CallOptions} */
+        /** @type {import('../../../../../../../plugins/types/v201/chat').Chat.CallOptions} */
         var request = {
             functionType: options.functionType,
             /** Copies each turn so the legacy caller's data stays unchanged. */
@@ -277,7 +277,7 @@ function __operitCreateV1ChatCall(currentCall) {
             text: response.text,
             /** Converts the current open role string to the closed legacy role contract. */
             turns: response.turns.map(function(turn) {
-                /** @type {import('../../../../../../../plugins/types-v1/toolpkg').ToolPkg.PromptTurn} */
+                /** @type {import('../../../../../../../plugins/types/v100/toolpkg').ToolPkg.PromptTurn} */
                 var converted = {
                     kind: promptKind(turn.kind),
                     content: turn.content,
@@ -294,18 +294,18 @@ function __operitCreateV1ChatCall(currentCall) {
 }
 /**
  * Bridges legacy positional chat calls to generic chat requests and plugin-owned role input.
- * @param {typeof import('../../../../../../../plugins/types/chat').Chat} current
+ * @param {typeof import('../../../../../../../plugins/types/v201/chat').Chat} current
  * @param {(id: string) => Promise<unknown>} requireCard
- * @param {(params: Record<string, unknown>) => Promise<import('../../../../../../../plugins/types/results').MessageSendResultData>} sendLegacy
- * @param {() => Promise<import('../../../../../../../plugins/types-v1/results').CharacterCardListResultData>} listCards
+ * @param {(params: Record<string, unknown>) => Promise<import('../../../../../../../plugins/types/v201/results').MessageSendResultData>} sendLegacy
+ * @param {() => Promise<import('../../../../../../../plugins/types/v100/results').CharacterCardListResultData>} listCards
  */
 function __operitCreateV1Chat(current, requireCard, sendLegacy, listCards) {
     /** Builds one persisted submission for controls supported by structured streaming.
      * @param {string} message
      * @param {string | undefined} chatId
      * @param {string | undefined} roleCardId
-     * @param {import('../../../../../../../plugins/types-v1/chat').Chat.SendMessageOptions} options
-     * @returns {Promise<import('../../../../../../../plugins/types/chat').Chat.SendRequest>}
+     * @param {import('../../../../../../../plugins/types/v100/chat').Chat.SendMessageOptions} options
+     * @returns {Promise<import('../../../../../../../plugins/types/v201/chat').Chat.SendRequest>}
      */
     async function request(message, chatId, roleCardId, options) {
         if (chatId === undefined) {
@@ -321,7 +321,7 @@ function __operitCreateV1Chat(current, requireCard, sendLegacy, listCards) {
     }
     return {
         /** Sends the explicit role as provider-scoped creation input, then assigns native folder membership.
-         * @type {typeof import('../../../../../../../plugins/types-v1/chat').Chat.createNew}
+         * @type {typeof import('../../../../../../../plugins/types/v100/chat').Chat.createNew}
          */
         async createNew(group, setAsCurrentChat, characterCardId) {
             if (characterCardId !== undefined) await requireCard(characterCardId);
@@ -334,7 +334,7 @@ function __operitCreateV1Chat(current, requireCard, sendLegacy, listCards) {
         /** Reads role identities from the prerequisite provider. */
         listCharacterCards: listCards,
         /** Converts the v1 positional signature to one native persisted submission.
-         * @type {typeof import('../../../../../../../plugins/types-v1/chat').Chat.sendMessage}
+         * @type {typeof import('../../../../../../../plugins/types/v100/chat').Chat.sendMessage}
          */
         async sendMessage(message, chatId, roleCardId, senderName, options = {}) {
             if (roleCardId !== undefined) await requireCard(roleCardId);
@@ -344,7 +344,7 @@ function __operitCreateV1Chat(current, requireCard, sendLegacy, listCards) {
                 senderName === undefined ? {} : { sender_name: senderName }));
         },
         /** Converts ordered growing text snapshots to the original callback and terminal Promise contract.
-         * @type {typeof import('../../../../../../../plugins/types-v1/chat').Chat.sendMessageStreaming}
+         * @type {typeof import('../../../../../../../plugins/types/v100/chat').Chat.sendMessageStreaming}
          */
         async sendMessageStreaming(message, chatId, roleCardId, senderName, options = {}) {
             if (options.waifu === true) throw new Error('Legacy waifu sentence aggregation requires an explicit streaming aggregation contract');

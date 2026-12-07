@@ -1,4 +1,4 @@
-import type { Chat } from "../../../../types/chat.js";
+import type { Chat } from "../../../../types/v200/chat.js";
 import type { AgentRepository } from "./storage.js";
 import { ownedForegroundTerminals } from "./terminal-cleanup.js";
 import {

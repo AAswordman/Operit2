@@ -1759,7 +1759,7 @@ class AppLocalizationsZh extends AppLocalizations {
 
   @override
   String settingsModelProviderAddAnotherAccountHint(Object provider) {
-    return '新 Key 会加入「$provider」的密钥池，和已有账号一起轮换使用。';
+    return '使用相同 API 地址可将新 Key 加入「$provider」的密钥池。修改地址会创建独立的供应商配置。';
   }
 
   @override
@@ -3961,6 +3961,9 @@ class AppLocalizationsZh extends AppLocalizations {
   String get settingsDataStorageRootsRequired => '运行时目录和工作区目录都不能为空。';
 
   @override
+  String get storageDirectoriesMustDiffer => '运行时目录和工作区目录不能是同一个位置，请选择不同的目录。';
+
+  @override
   String get storageDirectoryTermuxUnsupported =>
       '不支持将 Termux 文档提供器中的目录用作本地存储路径。请选择共享存储中的目录（如 Download 或 Documents），而不是 Termux 私有目录。';
 
@@ -4785,32 +4788,6 @@ class AppLocalizationsZh extends AppLocalizations {
   String get settingsPeerPortModeAutomatic => '自动分配端口';
 
   @override
-  String get settingsPeerNetworkDiscoveryHelp =>
-      '跨网络发现需要共同的目录地址和组密钥。要由本机提供目录，请留空目录地址并设置组密钥。';
-
-  @override
-  String get settingsPeerDiscoveryDirectory => '发现目录地址（可选）';
-
-  @override
-  String get settingsPeerDiscoveryGroup => '发现组密钥';
-
-  @override
-  String get settingsPeerDiscoveryGenerateKey => '生成新的发现组密钥';
-
-  @override
-  String get settingsPeerDiscoveryCopyKey => '复制发现组密钥';
-
-  @override
-  String get settingsPeerDiscoveryPort => '目录监听端口';
-
-  @override
-  String get settingsPeerDiscoveryPortHelp => '仅目录设备使用此端口；其他设备使用目录地址中的端口。';
-
-  @override
-  String get settingsPeerNetworkDiscoveryInvalid =>
-      '请检查发现设置：目录为不含路径的 HTTP(S) 地址，密钥为 16–128 字节；本机提供目录时，监听端口应为 1–65535。';
-
-  @override
   String get settingsPeerAdvanced => '高级选项';
 
   @override
@@ -5586,6 +5563,33 @@ class AppLocalizationsZh extends AppLocalizations {
   @override
   String get peerQrTrustHint =>
       '二维码有效期为 5 分钟，请仅分享给可信设备。对方确认加入后即可连接；本机有管理员审批权限时会自动批准加入。';
+
+  @override
+  String get peerIceGenerate => '生成跨网连接码';
+
+  @override
+  String get peerIceScanAnswer => '扫描应答码';
+
+  @override
+  String get peerIceShowAnswer => '显示应答码';
+
+  @override
+  String get peerIceOfferRequired => '请先在本机生成跨网连接码，再扫描对应的应答码。';
+
+  @override
+  String get peerIceOfferHint => '用另一台设备扫描此码，然后扫描对方显示的应答码。';
+
+  @override
+  String get peerIceAnswerHint => '保持此页面打开，等待另一台设备扫描应答码。';
+
+  @override
+  String get peerIceTrustHint => '连接码有效期为 3 分钟，仅与可信设备分享。公共 STUN 服务用于发现直连地址。';
+
+  @override
+  String get peerIceOfferConfirmHint => '显示应答码，供另一台设备扫描并开始连接。';
+
+  @override
+  String get peerIceAnswerConfirmHint => '使用已扫描的应答码，与此设备建立直连。';
 
   @override
   String get peerQrConfirmJoin => '确认加入';
@@ -6744,6 +6748,12 @@ class AppLocalizationsZh extends AppLocalizations {
 
   @override
   String get speechMultipart => 'Multipart 请求配置';
+
+  @override
+  String get speechMultimodalStt => '多模态语音识别';
+
+  @override
+  String get speechJsonRequest => 'JSON 请求配置';
 
   @override
   String get speechAudioField => '音频字段名';
@@ -7959,8 +7969,7 @@ class AppLocalizationsZh extends AppLocalizations {
   String get peerRelayReceiving => '中继器';
 
   @override
-  String get peerRelayReceivingHint =>
-      '服务鉴权通过后，发现组 token 相同的在线设备会显示在添加设备中。清空地址可关闭。';
+  String get peerRelayReceivingHint => '通过中继器跨网络互相发现。清空中继器地址可关闭。';
 
   @override
   String get peerRelayServer => '中继器地址';
@@ -7976,13 +7985,14 @@ class AppLocalizationsZh extends AppLocalizations {
   String get peerRelayDevice => '通过中继器发现';
 
   @override
-  String get peerRelayDiscoveryToken => '发现组 token';
+  String get peerRelayDiscoveryToken => '发现组密钥';
 
   @override
-  String get peerRelayDiscoveryTokenHint => '自己填写一个值，其他设备填相同值即可互相发现，无需在服务器登记。';
+  String get peerRelayDiscoveryTokenHint =>
+      '自行设置。同一中继器上，使用相同密钥的在线设备可在「添加设备」中互相找到。';
 
   @override
-  String get peerRelayDiscoveryTokenInvalid => '请填写发现组 token（1～256 字节）。';
+  String get peerRelayDiscoveryTokenInvalid => '请填写发现组密钥（1～256 字节）。';
 
   @override
   String get appUpdateDownloadOptions => '下载选项';

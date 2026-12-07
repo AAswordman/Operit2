@@ -22,7 +22,7 @@ jobs:
           sudo apt-get install -y ca-certificates curl python3 qemu-user-static binfmt-support
 
       - name: Build Alpine ARM64 rootfs
-        run: sudo bash tools/ios-runtime/arm64/build_rootfs_linux.sh
+        run: sudo bash tools/runtime/ios/arm64/build_rootfs_linux.sh
 
       - name: Upload Alpine ARM64 rootfs
         uses: actions/upload-artifact@v4
@@ -122,7 +122,7 @@ jobs:
           key: ${{ runner.os }}-${{ runner.arch }}-ios-v8-${{ steps.ios-build-toolchain.outputs.hash }}-${{ hashFiles('tools/build_scripts/prepare_ios_v8.py', 'apps/flutter/native/operit-flutter-bridge/Cargo.lock') }}
 
       - name: Build iOS ARM64 runtime
-        run: bash tools/ios-runtime/arm64/build.sh ios
+        run: bash tools/runtime/ios/arm64/build.sh ios
 
       - name: Cache Cargo outputs
         uses: actions/cache@v4

@@ -36,12 +36,13 @@ export async function onCodingPrompt(event: ToolPkg.SystemPromptComposeHookEvent
     return content === "" ? null : { systemPrompt: content + "\n\n" + payload.systemPrompt };
 }
 
-/** Records the memory destination only for an actual send, never an independent estimate. */
-export async function onCodingBinding(event: ToolPkg.PromptFinalizeHookEvent): Promise<null> {
+/** Records the memory destination and adds the send time to the current model input. */
+export async function onCodingBinding(event: ToolPkg.PromptFinalizeHookEvent): Promise<ToolPkg.PromptHookObjectResult | null> {
     const payload = event.eventPayload;
     if (payload.stage !== "before_send_to_model" || payload.promptFunctionType !== "CHAT" || !payload.chatId) return null;
     await ToolPkg.ipc.call("coding.binding", { chatId: payload.chatId, binding: promptBinding(payload.metadata) }, { targetRuntime: "main" });
-    return null;
+    if (!payload.processedInput) return null;
+    return { processedInput: `${payload.processedInput}\n\n[Supplementary information] Current time ${new Date().toISOString()}` };
 }
 
 /** Persists the executing conversation's authoritative destination in the main runtime. */

@@ -1,9 +1,8 @@
 //! Binary subprocess responses keep compressed video out of JSON and base64.
 use operit_host_api::UiAutomation::{UiVideoFeedback, UiVideoSink};
-use operit_host_api::{HostError, HostResult};
+use operit_host_api::{HostError, HostResult, HostRuntimeTaskSchedulerHost};
 use std::io::{BufReader, Write};
 use std::process::{Child, ChildStdin, Command, Stdio};
-use std::sync::mpsc::{sync_channel, Receiver};
 use std::time::Duration;
 
 use operit_host_api::UiVideoWire::{read_response, Response};
@@ -12,7 +11,7 @@ use operit_host_api::UiVideoWire::{read_response, Response};
 pub(super) struct VideoWorker {
     child: Child,
     input: ChildStdin,
-    responses: Option<Receiver<HostResult<Response>>>,
+    responses: Option<flume::Receiver<HostResult<Response>>>,
     failed: bool,
 }
 
@@ -31,7 +30,7 @@ impl VideoWorker {
         let mut child = command.spawn().map_err(io_error)?;
         let input = child.stdin.take().expect("piped video input");
         let output = child.stdout.take().expect("piped video output");
-        let (send, responses) = sync_channel(1);
+        let (send, responses) = flume::bounded(1);
         std::thread::spawn(move || {
             let mut output = BufReader::new(output);
             loop {
@@ -114,18 +113,18 @@ impl VideoWorker {
     pub(super) fn start(&mut self, session_id: &str, sink: UiVideoSink) -> HostResult<()> {
         self.write_request("start_surface_video", serde_json::json!({"session_id":session_id}))?;
         let responses = self.responses.take().ok_or_else(|| HostError::new("Video output is already subscribed"))?;
-        std::thread::spawn(move || {
-            while let Ok(response) = responses.recv() {
-                let result = match response {
-                    Ok(Response::Video(batch)) => Ok(batch),
-                    Ok(Response::Control(value)) => Err(HostError::new(value["error"].as_str().unwrap_or("Unexpected video control response"))),
-                    Err(error) => Err(error),
-                };
-                let failed = result.is_err();
-                if !sink(result) || failed { break; }
-            }
-        });
-        Ok(())
+        operit_host_native_common::NativeHostRuntimeTaskSchedulerHost::new()
+            .scheduleHostRuntimeAsyncTask("native-video-output", Box::new(move || Box::pin(async move {
+                while let Ok(response) = responses.recv_async().await {
+                    let result = match response {
+                        Ok(Response::Video(batch)) => Ok(batch),
+                        Ok(Response::Control(value)) => Err(HostError::new(value["error"].as_str().unwrap_or("Unexpected video control response"))),
+                        Err(error) => Err(error),
+                    };
+                    let failed = result.is_err();
+                    if !sink(result).await || failed { break; }
+                }
+            })))
     }
 
     /// Sends independent controls without a per-frame response exchange.

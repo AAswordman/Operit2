@@ -41,87 +41,88 @@ impl ServiceDiscoveryHost for DiscoveryFixture {
     fn subscribe(&self, _: &str, _: DiscoveryCallback) -> HostResult<Box<dyn DiscoverySubscription>> { panic!("Unexpected subscribe") }
 }
 struct BluetoothFixture(bool);
+#[operit_host_api::async_trait]
 impl BluetoothHost for BluetoothFixture {
     /// Returns classic listening capability independently of BLE support.
     fn supportsClassicListening(&self) -> bool { self.0 }
     /// Rejects I/O because capability queries must not invoke Bluetooth operations.
-    fn requestBluetoothPermission(&self) -> HostResult<String> { panic!("Capability inspection performed Bluetooth I/O") }
+    async fn requestBluetoothPermission(&self) -> HostResult<String> { panic!("Capability inspection performed Bluetooth I/O") }
     /// Rejects I/O because capability queries must not invoke Bluetooth operations.
-    fn bluetoothState(&self) -> HostResult<BluetoothStateData> { panic!("Capability inspection performed Bluetooth I/O") }
+    async fn bluetoothState(&self) -> HostResult<BluetoothStateData> { panic!("Capability inspection performed Bluetooth I/O") }
     /// Rejects I/O because capability queries must not invoke Bluetooth operations.
-    fn requestEnableBluetooth(&self) -> HostResult<String> { panic!("Capability inspection performed Bluetooth I/O") }
+    async fn requestEnableBluetooth(&self) -> HostResult<String> { panic!("Capability inspection performed Bluetooth I/O") }
     /// Rejects I/O because capability queries must not invoke Bluetooth operations.
-    fn listBluetoothBondedDevices(&self) -> HostResult<BluetoothBondedDevicesData> { panic!("Capability inspection performed Bluetooth I/O") }
+    async fn listBluetoothBondedDevices(&self) -> HostResult<BluetoothBondedDevicesData> { panic!("Capability inspection performed Bluetooth I/O") }
     /// Rejects I/O because capability queries must not invoke Bluetooth operations.
-    fn scanBluetoothDevices(
+    async fn scanBluetoothDevices(
         &self,
         request: BluetoothScanRequest,
     ) -> HostResult<BluetoothScanResultData> { panic!("Capability inspection performed Bluetooth I/O") }
     /// Rejects I/O because capability queries must not invoke Bluetooth operations.
-    fn bluetoothConnect(
+    async fn bluetoothConnect(
         &self,
         request: BluetoothClassicConnectRequest,
     ) -> HostResult<BluetoothSessionData> { panic!("Capability inspection performed Bluetooth I/O") }
     /// Rejects I/O because capability queries must not invoke Bluetooth operations.
-    fn bluetoothListen(
+    async fn bluetoothListen(
         &self,
         request: BluetoothClassicListenRequest,
     ) -> HostResult<BluetoothSessionData> { panic!("Capability inspection performed Bluetooth I/O") }
     /// Rejects I/O because capability queries must not invoke Bluetooth operations.
-    fn bluetoothAccept(
+    async fn bluetoothAccept(
         &self,
         request: BluetoothClassicAcceptRequest,
     ) -> HostResult<BluetoothSessionData> { panic!("Capability inspection performed Bluetooth I/O") }
     /// Rejects I/O because capability queries must not invoke Bluetooth operations.
-    fn bluetoothSend(
+    async fn bluetoothSend(
         &self,
         sessionId: &str,
         payload: BluetoothPayload,
     ) -> HostResult<BluetoothTransferData> { panic!("Capability inspection performed Bluetooth I/O") }
     /// Rejects I/O because capability queries must not invoke Bluetooth operations.
-    fn bluetoothRead(&self, request: BluetoothReadRequest) -> HostResult<BluetoothReadData> { panic!("Capability inspection performed Bluetooth I/O") }
+    async fn bluetoothRead(&self, request: BluetoothReadRequest) -> HostResult<BluetoothReadData> { panic!("Capability inspection performed Bluetooth I/O") }
     /// Rejects I/O because capability queries must not invoke Bluetooth operations.
-    fn bluetoothSendAndRead(
+    async fn bluetoothSendAndRead(
         &self,
         sessionId: &str,
         payload: BluetoothPayload,
         read: BluetoothReadRequest,
     ) -> HostResult<BluetoothReadData> { panic!("Capability inspection performed Bluetooth I/O") }
     /// Rejects I/O because capability queries must not invoke Bluetooth operations.
-    fn bluetoothClose(&self, sessionId: &str) -> HostResult<String> { panic!("Capability inspection performed Bluetooth I/O") }
+    async fn bluetoothClose(&self, sessionId: &str) -> HostResult<String> { panic!("Capability inspection performed Bluetooth I/O") }
     /// Rejects I/O because capability queries must not invoke Bluetooth operations.
-    fn bluetoothBleConnect(
+    async fn bluetoothBleConnect(
         &self,
         request: BluetoothBleConnectRequest,
     ) -> HostResult<BluetoothSessionData> { panic!("Capability inspection performed Bluetooth I/O") }
     /// Rejects I/O because capability queries must not invoke Bluetooth operations.
-    fn bluetoothBleDiscoverServices(
+    async fn bluetoothBleDiscoverServices(
         &self,
         sessionId: &str,
         timeoutMs: i64,
     ) -> HostResult<BluetoothBleServicesData> { panic!("Capability inspection performed Bluetooth I/O") }
     /// Rejects I/O because capability queries must not invoke Bluetooth operations.
-    fn bluetoothBleReadCharacteristic(
+    async fn bluetoothBleReadCharacteristic(
         &self,
         address: BluetoothBleCharacteristicAddress,
     ) -> HostResult<BluetoothReadData> { panic!("Capability inspection performed Bluetooth I/O") }
     /// Rejects I/O because capability queries must not invoke Bluetooth operations.
-    fn bluetoothBleWriteCharacteristic(
+    async fn bluetoothBleWriteCharacteristic(
         &self,
         request: BluetoothBleWriteRequest,
     ) -> HostResult<BluetoothTransferData> { panic!("Capability inspection performed Bluetooth I/O") }
     /// Rejects I/O because capability queries must not invoke Bluetooth operations.
-    fn bluetoothBleWriteAndReadCharacteristic(
+    async fn bluetoothBleWriteAndReadCharacteristic(
         &self,
         request: BluetoothBleWriteAndReadRequest,
     ) -> HostResult<BluetoothReadData> { panic!("Capability inspection performed Bluetooth I/O") }
     /// Rejects I/O because capability queries must not invoke Bluetooth operations.
-    fn bluetoothBleSubscribeCharacteristic(
+    async fn bluetoothBleSubscribeCharacteristic(
         &self,
         request: BluetoothBleSubscribeRequest,
     ) -> HostResult<BluetoothTransferData> { panic!("Capability inspection performed Bluetooth I/O") }
     /// Rejects I/O because capability queries must not invoke Bluetooth operations.
-    fn bluetoothBleReadNotifications(
+    async fn bluetoothBleReadNotifications(
         &self,
         sessionId: &str,
         limit: i64,

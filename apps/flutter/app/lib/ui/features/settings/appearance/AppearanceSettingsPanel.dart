@@ -3905,127 +3905,257 @@ Future<void> _showMessageColorDialog(
   );
 }
 
+/// Opens the shared picker for a theme, message, or background color.
 Future<Color?> _showSingleColorPickerDialog(
   BuildContext context, {
   required String title,
   required Color initialColor,
-}) {
-  var hsvColor = HSVColor.fromColor(initialColor);
-  return showDialog<Color>(
-    context: context,
-    builder: (dialogContext) {
-      return StatefulBuilder(
-        builder: (context, setDialogState) {
-          final color = hsvColor.toColor();
-          final l10n = AppLocalizations.of(context)!;
-          return OperitDialogScaffold(
-            title: title,
-            maxWidth: 420,
-            showCloseButton: true,
-            actions: <Widget>[
-              TextButton(
-                onPressed: () => Navigator.of(dialogContext).pop(),
-                child: Text(l10n.cancel),
-              ),
-              FilledButton(
-                onPressed: () => Navigator.of(dialogContext).pop(color),
-                child: Text(l10n.save),
-              ),
-            ],
-            child: SingleChildScrollView(
-              child: Column(
-                mainAxisSize: MainAxisSize.min,
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: <Widget>[
-                  _ColorPickerPreview(color: color),
-                  const SizedBox(height: 14),
-                  _ColorPickerSlider(
-                    label: l10n.settingsAppearanceHue,
-                    value: hsvColor.hue,
-                    min: 0,
-                    max: 360,
-                    divisions: 360,
-                    activeColor: color,
-                    valueLabel: '${hsvColor.hue.round()}',
-                    onChanged: (value) {
-                      setDialogState(() {
-                        hsvColor = HSVColor.fromAHSV(
-                          hsvColor.alpha,
-                          value,
-                          hsvColor.saturation,
-                          hsvColor.value,
-                        );
-                      });
-                    },
-                  ),
-                  _ColorPickerSlider(
-                    label: l10n.settingsAppearanceSaturation,
-                    value: hsvColor.saturation,
-                    min: 0,
-                    max: 1,
-                    divisions: 100,
-                    activeColor: color,
-                    valueLabel: '${(hsvColor.saturation * 100).round()}%',
-                    onChanged: (value) {
-                      setDialogState(() {
-                        hsvColor = HSVColor.fromAHSV(
-                          hsvColor.alpha,
-                          hsvColor.hue,
-                          value,
-                          hsvColor.value,
-                        );
-                      });
-                    },
-                  ),
-                  _ColorPickerSlider(
-                    label: l10n.settingsAppearanceBrightness,
-                    value: hsvColor.value,
-                    min: 0,
-                    max: 1,
-                    divisions: 100,
-                    activeColor: color,
-                    valueLabel: '${(hsvColor.value * 100).round()}%',
-                    onChanged: (value) {
-                      setDialogState(() {
-                        hsvColor = HSVColor.fromAHSV(
-                          hsvColor.alpha,
-                          hsvColor.hue,
-                          hsvColor.saturation,
-                          value,
-                        );
-                      });
-                    },
-                  ),
-                  const SizedBox(height: 12),
-                  Text(
-                    l10n.settingsAppearancePresets,
-                    style: Theme.of(context).textTheme.labelLarge,
-                  ),
-                  const SizedBox(height: 8),
-                  Wrap(
-                    spacing: 8,
-                    runSpacing: 8,
-                    children: <Widget>[
-                      for (final preset in _pickerPresetColors)
-                        _ColorSwatchButton(
-                          color: preset,
-                          selected: preset.toARGB32() == color.toARGB32(),
-                          onTap: () {
-                            setDialogState(() {
-                              hsvColor = HSVColor.fromColor(preset);
-                            });
-                          },
-                        ),
-                    ],
-                  ),
-                ],
-              ),
-            ),
-          );
-        },
+}) => showDialog<Color>(
+  context: context,
+  builder: (_) => _ColorPickerDialog(title: title, initialColor: initialColor),
+);
+
+enum _ColorPickerMode { hsv, rgb, hex }
+
+class _ColorPickerDialog extends StatefulWidget {
+  /// Creates a picker with an independent draft color.
+  const _ColorPickerDialog({required this.title, required this.initialColor});
+
+  final String title;
+  final Color initialColor;
+
+  /// Holds the draft across changes to the input mode.
+  @override
+  State<_ColorPickerDialog> createState() => _ColorPickerDialogState();
+}
+
+class _ColorPickerDialogState extends State<_ColorPickerDialog> {
+  static final _hexPattern = RegExp(r'^#?[0-9a-fA-F]{6}$');
+  final _fields = List.generate(3, (_) => TextEditingController());
+  late HSVColor _hsv = HSVColor.fromColor(widget.initialColor);
+  var _mode = _ColorPickerMode.hsv;
+
+  /// Reads the slider values in the current mode's displayed units.
+  List<double> get _values {
+    if (_mode == _ColorPickerMode.hsv) {
+      return [_hsv.hue, _hsv.saturation * 100, _hsv.value * 100];
+    }
+    final color = _hsv.toColor();
+    return [color.r * 255, color.g * 255, color.b * 255];
+  }
+
+  /// Sets up the initial field text from the existing color.
+  @override
+  void initState() {
+    super.initState();
+    _syncFields();
+  }
+
+  /// Releases the numeric and HEX editors with the dialog.
+  @override
+  void dispose() {
+    for (final field in _fields) {
+      field.dispose();
+    }
+    super.dispose();
+  }
+
+  /// Refreshes the visible fields after switching modes or choosing a preset.
+  void _syncFields() {
+    if (_mode == _ColorPickerMode.hex) {
+      _fields.first.text = _hexColorText(_hsv.toColor());
+      return;
+    }
+    for (final (index, value) in _values.indexed) {
+      _fields[index].text = _formatValue(value);
+    }
+  }
+
+  /// Shows up to two decimal places for converted HSV values.
+  String _formatValue(double value) =>
+      value.toStringAsFixed(2).replaceFirst(RegExp(r'\.?0+$'), '');
+
+  /// Parses a field in the current mode and checks its range.
+  double? _parseValue(String text, int max) {
+    final input = text.trim();
+    final value = switch (_mode) {
+      _ColorPickerMode.hex =>
+        _hexPattern.hasMatch(input)
+            ? int.parse(input.replaceFirst('#', ''), radix: 16).toDouble()
+            : null,
+      _ColorPickerMode.rgb => int.tryParse(input, radix: 10)?.toDouble(),
+      _ColorPickerMode.hsv => double.tryParse(input.replaceAll(',', '.')),
+    };
+    return value != null && value >= 0 && value <= max ? value : null;
+  }
+
+  /// Applies one input while keeping the alpha of the draft color.
+  void _changeChannel(int index, double value) {
+    _hsv = switch (_mode) {
+      _ColorPickerMode.hex => HSVColor.fromColor(
+        Color(0xFF000000 | value.toInt()),
+      ).withAlpha(_hsv.alpha),
+      _ColorPickerMode.rgb => HSVColor.fromColor(switch (index) {
+        0 => _hsv.toColor().withValues(red: value / 255),
+        1 => _hsv.toColor().withValues(green: value / 255),
+        _ => _hsv.toColor().withValues(blue: value / 255),
+      }),
+      _ColorPickerMode.hsv => switch (index) {
+        0 => _hsv.withHue(value),
+        1 => _hsv.withSaturation(value / 100),
+        _ => _hsv.withValue(value / 100),
+      },
+    };
+  }
+
+  /// Builds the preview, mode-specific inputs, and preset swatches.
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final l10n = AppLocalizations.of(context)!;
+    final color = _hsv.toColor();
+    final isHex = _mode == _ColorPickerMode.hex;
+    final isHsv = _mode == _ColorPickerMode.hsv;
+    final labels = switch (_mode) {
+      _ColorPickerMode.hex => ['HEX'],
+      _ColorPickerMode.rgb => ['R', 'G', 'B'],
+      _ColorPickerMode.hsv => [
+        l10n.settingsAppearanceHue,
+        l10n.settingsAppearanceSaturation,
+        l10n.settingsAppearanceBrightness,
+      ],
+    };
+    final values = _values;
+    var valid = true;
+    final inputs = <Widget>[];
+    for (final (index, label) in labels.indexed) {
+      final max = switch (_mode) {
+        _ColorPickerMode.hex => 0xFFFFFF,
+        _ColorPickerMode.rgb => 255,
+        _ColorPickerMode.hsv => index == 0 ? 360 : 100,
+      };
+      final unit = isHsv ? (index == 0 ? '°' : '%') : null;
+      final field = _fields[index];
+      final fieldValid = _parseValue(field.text, max) != null;
+      valid = valid && fieldValid;
+      final input = TextField(
+        key: ValueKey((_mode, index)),
+        controller: field,
+        autocorrect: false,
+        enableSuggestions: false,
+        keyboardType: isHex
+            ? TextInputType.text
+            : TextInputType.numberWithOptions(decimal: isHsv),
+        decoration: InputDecoration(
+          isDense: true,
+          border: const OutlineInputBorder(),
+          labelText: label,
+          suffixText: unit,
+          errorText: fieldValid ? null : (isHex ? '#RRGGBB' : '0–$max'),
+        ),
+        onChanged: (text) => setState(() {
+          final value = _parseValue(text, max);
+          if (value != null) _changeChannel(index, value);
+        }),
       );
-    },
-  );
+      inputs.add(
+        Padding(
+          padding: const EdgeInsets.only(top: 8),
+          child: isHex
+              ? input
+              : Row(
+                  children: [
+                    Expanded(
+                      child: Slider(
+                        value: values[index],
+                        max: max.toDouble(),
+                        divisions: max,
+                        semanticFormatterCallback: (value) =>
+                            '$label ${_formatValue(value)}${unit ?? ''}',
+                        onChanged: (value) => setState(() {
+                          _changeChannel(index, value);
+                          field.text = _formatValue(value);
+                        }),
+                      ),
+                    ),
+                    SizedBox(width: 104, child: input),
+                  ],
+                ),
+        ),
+      );
+    }
+    return OperitDialogScaffold(
+      title: widget.title,
+      maxWidth: 420,
+      showCloseButton: true,
+      actions: [
+        TextButton(
+          onPressed: () => Navigator.of(context).pop(),
+          child: Text(l10n.cancel),
+        ),
+        FilledButton(
+          onPressed: valid ? () => Navigator.of(context).pop(color) : null,
+          child: Text(l10n.save),
+        ),
+      ],
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Container(
+            height: 62,
+            decoration: BoxDecoration(
+              color: color,
+              borderRadius: BorderRadius.circular(12),
+              border: Border.all(color: theme.colorScheme.outlineVariant),
+            ),
+          ),
+          const SizedBox(height: 12),
+          SegmentedButton<_ColorPickerMode>(
+            expandedInsets: EdgeInsets.zero,
+            showSelectedIcon: false,
+            segments: [
+              for (final mode in _ColorPickerMode.values)
+                ButtonSegment(
+                  value: mode,
+                  label: Text(mode.name.toUpperCase()),
+                ),
+            ],
+            selected: {_mode},
+            onSelectionChanged: (selection) => setState(() {
+              FocusScope.of(context).unfocus();
+              _mode = selection.single;
+              _syncFields();
+            }),
+          ),
+          const SizedBox(height: 8),
+          ...inputs,
+          const SizedBox(height: 16),
+          Text(
+            l10n.settingsAppearancePresets,
+            style: theme.textTheme.labelLarge,
+          ),
+          const SizedBox(height: 8),
+          Wrap(
+            spacing: 8,
+            runSpacing: 8,
+            children: [
+              for (final preset in _pickerPresetColors)
+                _ColorSwatchButton(
+                  color: preset,
+                  selected: preset.toARGB32() == color.toARGB32(),
+                  onTap: () => setState(() {
+                    FocusScope.of(context).unfocus();
+                    _hsv = HSVColor.fromColor(preset);
+                    _syncFields();
+                  }),
+                ),
+            ],
+          ),
+        ],
+      ),
+    );
+  }
 }
 
 const List<Color> _pickerPresetColors = <Color>[
@@ -4050,84 +4180,6 @@ const List<Color> _pickerPresetColors = <Color>[
   Color(0xFF111827),
   Color(0xFFFFFFFF),
 ];
-
-class _ColorPickerPreview extends StatelessWidget {
-  const _ColorPickerPreview({required this.color});
-
-  final Color color;
-
-  @override
-  Widget build(BuildContext context) {
-    final colorScheme = Theme.of(context).colorScheme;
-    return DecoratedBox(
-      decoration: BoxDecoration(
-        color: color,
-        borderRadius: BorderRadius.circular(18),
-        border: Border.all(
-          color: colorScheme.outlineVariant.withValues(alpha: 0.72),
-        ),
-      ),
-      child: SizedBox(
-        height: 72,
-        child: Center(
-          child: DecoratedBox(
-            decoration: BoxDecoration(
-              color: colorScheme.surface.withValues(alpha: 0.78),
-              borderRadius: BorderRadius.circular(999),
-            ),
-            child: Padding(
-              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
-              child: Text(
-                _hexColorText(color),
-                style: Theme.of(context).textTheme.labelMedium?.copyWith(
-                  color: colorScheme.onSurface,
-                  fontWeight: FontWeight.w700,
-                ),
-              ),
-            ),
-          ),
-        ),
-      ),
-    );
-  }
-}
-
-class _ColorPickerSlider extends StatelessWidget {
-  const _ColorPickerSlider({
-    required this.label,
-    required this.value,
-    required this.min,
-    required this.max,
-    required this.divisions,
-    required this.activeColor,
-    required this.valueLabel,
-    required this.onChanged,
-  });
-
-  final String label;
-  final double value;
-  final double min;
-  final double max;
-  final int divisions;
-  final Color activeColor;
-  final String valueLabel;
-  final ValueChanged<double> onChanged;
-
-  @override
-  Widget build(BuildContext context) {
-    return SettingsSliderRow(
-      compact: true,
-      label: label,
-      value: value,
-      min: min,
-      max: max,
-      divisions: divisions,
-      activeColor: activeColor,
-      valueText: valueLabel,
-      onChanged: onChanged,
-    );
-  }
-}
 
 class _ColorSwatchButton extends StatelessWidget {
   const _ColorSwatchButton({

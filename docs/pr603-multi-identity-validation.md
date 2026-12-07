@@ -22,7 +22,7 @@ PRs #599, #602 and #603 from h4rm00n are retained as merge ancestry. The follow-
 - Focused Dart analysis: no issues. Linux runner C++ syntax check passed.
 - Linux release bridge check and real AOT Core-to-App run passed. The helper admitted a fresh identity with 8 concurrent requests, confirmed exactly one Core, checked two real chat stores in both directions, rejected an unsafe identity and rejected an already-held identity owner lock. Test chats were deleted before latency measurement.
 
-The reproducible command on Linux is `python tools/benchmark_gateway_app.py --aot --binary <release-operit2> --output <result.json>`. The harness uses a private D-Bus, disposable explicit storage profile, production Core, binary Link, production FFI and App Dart proxy in an AOT Flutter host. It does not render widgets.
+The reproducible command on Linux is `python tools/benchmarks/benchmark_gateway_app.py --aot --binary <release-operit2> --output <result.json>`. The harness uses a private D-Bus, disposable explicit storage profile, production Core, binary Link, production FFI and App Dart proxy in an AOT Flutter host. It does not render widgets.
 
 | Real Core operation | Single request p50 | 100 concurrent, whole batch median | Batch range, 10 batches |
 | --- | ---: | ---: | ---: |

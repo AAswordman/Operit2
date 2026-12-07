@@ -13,6 +13,9 @@
     <string name="data_rescue_shortcut_long">打开独立数据救援</string>
     <string name="operit_core_service_name">Operit Core</string>
     <string name="operit_core_service_status">Core runtime is available in the background</string>
+    <string name="background_task_settings">Background tasks</string>
+    <string name="background_battery_usage">App battery usage · Select “Unrestricted”</string>
+    <string name="background_ignore_optimization">Request to ignore battery optimization</string>
     <string name="ocr_cannot_read_image">无法读取图像文件: %1$s</string>
     <string name="ocr_cannot_decode_bitmap_from_uri">无法从URI解码Bitmap</string>
     <string name="ocr_cannot_open_uri_stream">无法打开URI的输入流</string>

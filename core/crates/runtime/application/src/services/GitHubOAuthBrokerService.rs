@@ -107,12 +107,12 @@ impl GitHubOAuthBrokerService {
     }
 
     /// Starts one broker transaction after an application prepares its completion destination.
-    pub fn startLogin(
+    pub async fn startLogin(
         &self,
         completionRedirectUri: String,
     ) -> Result<GitHubOAuthBrokerLoginStart, String> {
         let completion_redirect_uri = parse_completion_redirect_uri(&completionRedirectUri)?;
-        let transaction = self.start_transaction(completion_redirect_uri.as_str())?;
+        let transaction = self.start_transaction(completion_redirect_uri.as_str()).await?;
         if transaction.expires_at <= currentTimeMillis() {
             return Err("GitHub OAuth broker returned an expired transaction".to_string());
         }
@@ -132,7 +132,7 @@ impl GitHubOAuthBrokerService {
     }
 
     /// Validates one browser completion URL, claims its transaction once, and persists the session.
-    pub fn completeLogin(
+    pub async fn completeLogin(
         &self,
         completion: GitHubOAuthBrokerLoginCompletion,
     ) -> Result<GitHubOAuthBrokerLoginResult, String> {
@@ -161,7 +161,7 @@ impl GitHubOAuthBrokerService {
         }
         self.clear_pending_attempt()?;
         let result =
-            self.claim_transaction(&attempt.transaction_id, &attempt.delivery_credential)?;
+            self.claim_transaction(&attempt.transaction_id, &attempt.delivery_credential).await?;
         let user_info = GitHubUser {
             id: result.user.id.to_string(),
             login: result.user.login,
@@ -183,7 +183,7 @@ impl GitHubOAuthBrokerService {
     }
 
     /// Sends one JSON request through the Core-owned HTTP host.
-    fn request_json<T: DeserializeOwned>(
+    async fn request_json<T: DeserializeOwned>(
         &self,
         url: &str,
         payload: serde_json::Value,
@@ -209,7 +209,7 @@ impl GitHubOAuthBrokerService {
                 ignoreSsl: false,
                 proxyHost: String::new(),
                 proxyPort: 0,
-            })
+            }).await
             .map_err(|error| format!("GitHub OAuth broker request failed: {error}"))?;
         if response.statusCode != 200 {
             return Err(format!(
@@ -222,19 +222,19 @@ impl GitHubOAuthBrokerService {
     }
 
     /// Starts one short-lived GitHub OAuth broker transaction.
-    fn start_transaction(
+    async fn start_transaction(
         &self,
         completion_redirect_uri: &str,
     ) -> Result<GitHubOAuthBrokerStartResponse, String> {
         let response = self.request_json(
             GITHUB_OAUTH_BROKER_START_URL,
             serde_json::json!({ "completionRedirectUri": completion_redirect_uri }),
-        )?;
+        ).await?;
         validate_start_response(response)
     }
 
     /// Claims one completed GitHub OAuth broker transaction.
-    fn claim_transaction(
+    async fn claim_transaction(
         &self,
         transaction_id: &str,
         delivery_credential: &str,
@@ -245,7 +245,7 @@ impl GitHubOAuthBrokerService {
                 "transactionId": transaction_id,
                 "deliveryCredential": delivery_credential,
             }),
-        )?;
+        ).await?;
         validate_claim_response(response)
     }
 
@@ -502,6 +502,7 @@ mod tests {
         }
     }
 
+    #[operit_host_api::async_trait]
     impl HttpHost for TestHttpHost {
         /// Declares the image delivery supported by this HTTP host.
         fn imageDelivery(&self) -> operit_host_api::HttpImageDelivery {
@@ -509,7 +510,7 @@ mod tests {
         }
 
         /// Records one broker request and returns the next configured response.
-        fn executeHttpRequest(&self, request: HttpRequestData) -> HostResult<HttpResponseData> {
+        async fn executeHttpRequest(&self, request: HttpRequestData) -> HostResult<HttpResponseData> {
             self.requests
                 .lock()
                 .map_err(|error| HostError::new(error.to_string()))?
@@ -643,8 +644,8 @@ mod tests {
     }
 
     /// Stores the delivery credential only in the secret store and clears it after cancellation.
-    #[test]
-    fn starts_and_cancels_github_oauth_broker_attempt() {
+    #[tokio::test]
+    async fn starts_and_cancels_github_oauth_broker_attempt() {
         let expires_at = currentTimeMillis() + 60_000;
         let http_host = Arc::new(TestHttpHost::new(vec![json_broker_response(
             serde_json::json!({
@@ -659,7 +660,7 @@ mod tests {
         let service = test_service(http_host.clone(), secret_store.clone());
 
         let start = service
-            .startLogin("https://api.operit.app/oauth/github/complete".to_string())
+            .startLogin("https://api.operit.app/oauth/github/complete".to_string()).await
             .expect("broker start should succeed");
         let pending = secret_store
             .readSecret(GITHUB_OAUTH_PENDING_SECRET_KEY)
@@ -676,7 +677,7 @@ mod tests {
             .completeLogin(GitHubOAuthBrokerLoginCompletion {
                 attemptId: start.attemptId,
                 completionUrl: "https://api.operit.app/oauth/github/complete?transactionId=transaction-123&status=denied".to_string(),
-            })
+            }).await
             .expect_err("denied callback should stop the broker attempt");
         assert_eq!(error, "GitHub authorization was cancelled");
         assert!(

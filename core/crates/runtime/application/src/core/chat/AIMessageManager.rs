@@ -880,9 +880,8 @@ impl AIMessageManager {
                 .replace('>', "&gt;");
             return Ok(format!("<attachment {attributes}>{content}</attachment>"));
         }
-        let replica = filesystem.map(|files| {
-            let path = attachment.fileToolPath();
-            let address = attachment.nodeId.as_deref().map(|node| operit_vfs::VfsPath::nodePath(node, &path)).unwrap_or(path);
+        let replica = filesystem.zip(attachment.vfsPath.as_deref()).map(|(files, path)| {
+            let address = attachment.nodeId.as_deref().map(|node| operit_vfs::VfsPath::nodePath(node, path)).unwrap_or_else(|| path.to_owned());
             files.localFilePath(&address, currentNodeId).map(|path| path.map(|path| {
                 let mut local = attachment.clone(); local.filePath = path; local
             }))
@@ -1743,17 +1742,29 @@ mod tests {
         }
     }
 
+    /// Keeps inline attachment identifiers out of file resolution when preparing a send.
     #[test]
     fn inline_attachment_markup_keeps_its_content_identifier() {
-        let mut attachment = AttachmentInfo::new(
-            "pasted_text_1".into(), "pasted_text.txt".into(), "text/plain".into(), 3,
-        );
-        attachment.content = "text".into();
-        let tag = AIMessageManager::buildAttachmentTag(&attachment, None, None, false, false, false).unwrap();
-        assert!(tag.contains("id=\"pasted_text_1\""));
-        assert!(!tag.contains(" path="));
-        assert!(!tag.contains("node_id="));
-        assert!(tag.ends_with(">text</attachment>"));
+        use operit_host_native_filesystem::PosixFileSystemHost;
+        use operit_host_native_storage::NativeRuntimeStorageHost;
+
+        let root = std::env::temp_dir().join(uuid::Uuid::new_v4().to_string());
+        let storage = Arc::new(NativeRuntimeStorageHost::new(root.clone(), root.join("workspaces")));
+        let files = VisualFileSystem::fromStorage(Arc::new(PosixFileSystemHost::new()), storage).unwrap();
+        for (id, mimeType) in [
+            ("pasted_text_1", "text/plain"),
+            ("package_attach:subagents", "text/plain"),
+            ("package_attach:daily_life", "text/plain"),
+            ("workspace_mention:project/docs", "application/vnd.workspace-directory+plain"),
+            ("notifications_1", "application/json"),
+        ] {
+            let mut attachment = AttachmentInfo::new(id.into(), "attachment".into(), mimeType.into(), 4);
+            attachment.content = "text".into();
+            let tag = AIMessageManager::buildAttachmentTag(&attachment, Some(&files), None, false, false, false).unwrap();
+            assert!(tag.contains(&format!("id=\"{id}\"")));
+            assert!(!tag.contains(" path=") && !tag.contains("node_id="));
+            assert!(tag.ends_with(">text</attachment>"));
+        }
     }
 
     #[test]

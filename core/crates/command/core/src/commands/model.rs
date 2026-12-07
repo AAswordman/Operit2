@@ -489,7 +489,7 @@ pub async fn run_model_command(
         "catalog-status" | "catalog-refresh" => {
             let manager = command.modelManager();
             let status = if args[0] == "catalog-refresh" {
-                manager.refreshModelCatalog()
+                manager.refreshModelCatalog().await
             } else {
                 manager.getModelCatalogStatus()
             }

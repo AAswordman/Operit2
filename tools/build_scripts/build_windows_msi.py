@@ -5,18 +5,20 @@ import argparse
 import hashlib
 import re
 import shutil
+import struct
 import sys
 import uuid
 import xml.etree.ElementTree as ET
 from pathlib import Path
 
-from common import DIST_DIR, FLUTTER_APP_DIR, REPO_ROOT, require_command, run
+from common import DIST_DIR, FLUTTER_APP_DIR, REPO_ROOT, host_arch, require_command, run
 from release_artifacts import release_asset_name, release_version
 from windows_bash import prepare_windows_bash, REQUIRED_FILES as BASH_REQUIRED_FILES
 
 
-INSTALLER_DIR = REPO_ROOT / "tools/windows-installer"
-DEFAULT_RELEASE_DIR = FLUTTER_APP_DIR / "build/windows/x64/runner/Release"
+INSTALLER_DIR = REPO_ROOT / "tools/release/windows-installer"
+WINDOWS_ARCHITECTURES = {"x86_64": ("x64", "x64"), "aarch64": ("arm64", "ARM64")}
+PE_ARCHITECTURES = {0x8664: "x86_64", 0xAA64: "aarch64"}
 WORK_DIR = INSTALLER_DIR / "build"
 WIX_NAMESPACE = "http://wixtoolset.org/schemas/v4/wxs"
 COMPONENT_NAMESPACE = uuid.UUID("849bac31-cbcb-4ef2-a5a4-b33a9bc7ed58")
@@ -109,9 +111,38 @@ def write_payload(release_dir: Path, destination: Path) -> None:
     destination.write_bytes(ET.tostring(root, encoding="utf-8", xml_declaration=True))
 
 
+# Reads the PE machine field before selecting the installer toolchain.
+def executable_arch(path: Path) -> str:
+    with path.open("rb") as executable:
+        if executable.read(2) == b"MZ":
+            executable.seek(0x3C)
+            offset = executable.read(4)
+            if len(offset) == 4:
+                executable.seek(struct.unpack("<I", offset)[0])
+                signature, machine = executable.read(4), executable.read(2)
+                if signature == b"PE\x00\x00" and len(machine) == 2:
+                    arch = PE_ARCHITECTURES.get(struct.unpack("<H", machine)[0])
+                    if arch is not None:
+                        return arch
+    raise RuntimeError(f"Expected a Windows x86_64 or ARM64 executable: {path}")
+
+
 # Restores the pinned WiX tools and builds a validated, self-contained MSI.
 def build_windows_msi(release_dir: Path, destination: Path) -> Path:
-    prepare_windows_bash(release_dir)
+    arch = executable_arch(release_dir / "operit2.exe")
+    wix_arch, msbuild_platform = WINDOWS_ARCHITECTURES[arch]
+    for name in REQUIRED_FILES:
+        # PortableGit's ARM64 launcher starts a separate x64 MSYS process.
+        if name.startswith("bash/"):
+            continue
+        native = release_dir / name
+        if native.suffix == ".dll" and executable_arch(native) != arch:
+            raise RuntimeError(f"Installer contains a different native architecture: {native}")
+    bash = prepare_windows_bash(release_dir, arch=arch)
+    for relative, expected in (("bin/bash.exe", arch), ("usr/bin/bash.exe", "x86_64"),
+                               ("usr/bin/msys-2.0.dll", "x86_64")):
+        if executable_arch(bash / relative) != expected:
+            raise RuntimeError(f"Bundled Bash architecture mismatch: {bash / relative}")
     version = release_version()
     windows_version = msi_version(version)
     WORK_DIR.mkdir(parents=True, exist_ok=True)
@@ -123,19 +154,21 @@ def build_windows_msi(release_dir: Path, destination: Path) -> Path:
     payload = WORK_DIR / "Payload.wxs"
     write_payload(release_dir.resolve(), payload)
     run([dotnet, "build", INSTALLER_DIR / "ui/OperitInstaller.csproj", "-c", "Release",
-         "--nologo", "-p:RestoreLockedMode=true"], cwd=INSTALLER_DIR)
+         "--nologo", "-p:RestoreLockedMode=true", f"-p:Platform={msbuild_platform}",
+         f"-p:PlatformTarget={msbuild_platform}"], cwd=INSTALLER_DIR)
     run([dotnet, "build", INSTALLER_DIR / "actions/OperitCleanupActions.csproj", "-c", "Release",
-         "--nologo", "-p:RestoreLockedMode=true"], cwd=INSTALLER_DIR)
+         "--nologo", "-p:RestoreLockedMode=true", f"-p:Platform={msbuild_platform}",
+         f"-p:PlatformTarget={msbuild_platform}"], cwd=INSTALLER_DIR)
     run([dotnet, "tool", "restore"], cwd=INSTALLER_DIR)
     wix = [dotnet, "tool", "run", "wix", "--"]
     destination = destination.resolve()
     destination.parent.mkdir(parents=True, exist_ok=True)
     run([*wix, "build", INSTALLER_DIR / "Package.wxs", payload,
-         "-arch", "x64",
+         "-arch", wix_arch,
          "-d", f"MsiVersion={windows_version}", "-d", f"ReleaseVersion={version}",
          "-d", f"AppIcon={FLUTTER_APP_DIR / 'windows/runner/resources/app_icon.ico'}",
-         "-d", f"EmbeddedUI={WORK_DIR / 'ui/bin/x64/Release/net472/OperitInstaller.CA.dll'}",
-         "-d", f"CleanupActions={WORK_DIR / 'actions/bin/x64/Release/net472/OperitCleanupActions.CA.dll'}",
+         "-d", f"EmbeddedUI={WORK_DIR / 'ui/bin' / msbuild_platform / 'Release/net472/OperitInstaller.CA.dll'}",
+         "-d", f"CleanupActions={WORK_DIR / 'actions/bin' / msbuild_platform / 'Release/net472/OperitCleanupActions.CA.dll'}",
          "-intermediatefolder", WORK_DIR / "obj",
          "-pdbtype", "none", "-out", destination], cwd=INSTALLER_DIR)
     print(f"Windows installer: {destination} (MSI version {windows_version})", flush=True)
@@ -145,7 +178,8 @@ def build_windows_msi(release_dir: Path, destination: Path) -> Path:
 # Parses options for packaging an existing Windows release without recompilation.
 def parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--release-dir", type=Path, default=DEFAULT_RELEASE_DIR)
+    cmake_arch, _ = WINDOWS_ARCHITECTURES[host_arch()]
+    parser.add_argument("--release-dir", type=Path, default=FLUTTER_APP_DIR / "build/windows" / cmake_arch / "runner/Release")
     parser.add_argument("--installer-path", type=Path)
     return parser.parse_args()
 
@@ -153,7 +187,8 @@ def parse_args() -> argparse.Namespace:
 # Packages the selected release directory using the shared release asset naming.
 def main() -> int:
     args = parse_args()
-    destination = args.installer_path or DIST_DIR / release_asset_name("app", "windows", "x86_64", "msi")
+    arch = executable_arch(args.release_dir / "operit2.exe")
+    destination = args.installer_path or DIST_DIR / release_asset_name("app", "windows", arch, "msi")
     build_windows_msi(args.release_dir, destination)
     return 0
 

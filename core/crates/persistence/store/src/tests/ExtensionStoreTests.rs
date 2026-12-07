@@ -697,16 +697,19 @@ fn exact_record_reads_scale_linearly_for_one_hundred_plugins() {
     assert!(storage.lists.lock().unwrap().is_empty());
 }
 
-/// Selects space ownership while preserving exact-identity validation.
+/// Selects space ownership and leaves noncanonical backup files untouched.
 #[test]
-fn exact_record_read_selects_space_and_rejects_mismatched_paths() {
+fn record_selection_ignores_backups() {
     let storage = host();
     let store = ExtensionStore::new(storage.clone());
     register_package_owner(&store, "demo", &["demo"]);
     let mut record = store.record("package", "demo").unwrap();
     record.scope = "space".into();
     let shared = recordPath("package", "demo", "space").unwrap();
-    storage.writeBytes(&shared, &serde_json::to_vec(&record).unwrap()).unwrap();
+    let backup = format!("{shared}.bak-1206-0025");
+    let bytes = serde_json::to_vec(&record).unwrap();
+    storage.writeBytes(&shared, &bytes).unwrap();
+    storage.writeBytes(&backup, &bytes).unwrap();
     assert_eq!(store.record("package", "demo").unwrap().scope, "space");
     assert_eq!(store.packageOwner("demo").unwrap().scope, "space");
     let selection = store.selection("package").unwrap();
@@ -714,31 +717,22 @@ fn exact_record_read_selects_space_and_rejects_mismatched_paths() {
     assert_eq!(selection.shadowed.len(), 1);
     assert!(!(selection.sourceFilter("device"))("demo.toolpkg"));
     assert!((selection.sourceFilter("space"))("demo.toolpkg"));
-    record.id = "other".into();
-    storage.writeBytes(&shared, &serde_json::to_vec(&record).unwrap()).unwrap();
-    let message = store.record("package", "demo").unwrap_err();
-    let expected = recordPath("package", "other", "space").unwrap();
-    assert!(
-        message.contains("Extension identity does not match its record path"),
-        "{message}"
-    );
-    assert!(message.contains(&format!("expected {expected}")), "{message}");
-    assert!(message.contains(&format!("actual {shared}")), "{message}");
-    assert!(message.contains("kind=package, id=other, scope=space"), "{message}");
+    assert_eq!(storage.readBytes(&backup).unwrap(), bytes);
 }
 
 /// Reports both paths and the actual identity through scans and direct lookups.
 #[test]
 fn record_path_mismatch_reports_paths_and_identity() {
-    for (kind, id, scope) in [
-        ("package", "other", "device"),
-        ("package", "demo", "space"),
-        ("skill", "demo", "device"),
+    for (actual_scope, kind, id, scope) in [
+        ("device", "package", "other", "device"),
+        ("device", "package", "demo", "space"),
+        ("device", "skill", "demo", "device"),
+        ("space", "package", "other", "space"),
     ] {
         let storage = host();
         let store = ExtensionStore::new(storage.clone());
         register_package_owner(&store, "demo", &["demo"]);
-        let actual = recordPath("package", "demo", "device").unwrap();
+        let actual = recordPath("package", "demo", actual_scope).unwrap();
         let mut record = store.record("package", "demo").unwrap();
         record.kind = kind.into();
         record.id = id.into();

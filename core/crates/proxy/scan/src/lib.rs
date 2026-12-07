@@ -112,6 +112,7 @@ pub fn scan_core_proxy(config: CoreProxyScanConfig) -> CoreProxyScanOutput {
     let javascript_bridge_root = SourceRoot::new(roots.javascript_bridge_src, "operit_js_bridge");
     let plugin_theme_root = SourceRoot::new(roots.plugin_theme_src, "operit_plugin_theme");
     let restricted_source_roots = vec![
+        core_proxy_root.clone(),
         runtime_root.clone(),
         model_root.clone(),
         local_models_root.clone(),

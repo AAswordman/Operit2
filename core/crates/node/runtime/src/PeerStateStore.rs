@@ -727,11 +727,11 @@ impl PeerStateStore {
         {
             validateCredential(record.pairingServiceVersion, &record.sessionSecret)?;
             if record.deviceId != localNodeId
-                || record.endpoint.is_empty()
+                || (record.endpoint.is_empty() && record.transport != "ice")
                 || record.sessionId.is_empty()
                 || !matches!(
                     record.transport.as_str(),
-                    "http" | "ws" | "tcp" | "serial" | "bluetooth" | "relay"
+                    "http" | "ws" | "tcp" | "serial" | "bluetooth" | "relay" | "ice"
                 )
             {
                 return Err("Invalid outbound peer identity or transport".into());

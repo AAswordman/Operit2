@@ -23,6 +23,7 @@ impl WindowsFileSystemHost {
     }
 }
 
+#[operit_host_api::async_trait]
 impl FileSystemHost for WindowsFileSystemHost {
     /// Keeps the descriptor open for repeated log appends.
     fn openAppendFile(&self, path: &str) -> HostResult<Box<dyn operit_host_api::FileAppendHandle>> {
@@ -383,7 +384,7 @@ impl FileSystemHost for WindowsFileSystemHost {
     }
 
     /// Opens one file on Host-owned isolated COM capacity.
-    fn openFile(&self, path: &str) -> HostResult<()> {
+    async fn openFile(&self, path: &str) -> HostResult<()> {
         self.validateReadableFile(path)?;
         // The filename is data, not a cmd.exe command (spaces, %, &, and Unicode are valid).
         #[cfg(target_os = "windows")]
@@ -430,7 +431,7 @@ impl FileSystemHost for WindowsFileSystemHost {
         ))
     }
 
-    fn shareFile(&self, path: &str, _title: &str) -> HostResult<()> {
+    async fn shareFile(&self, path: &str, _title: &str) -> HostResult<()> {
         self.validateReadableFile(path)?;
         let parent = Path::new(path)
             .parent()

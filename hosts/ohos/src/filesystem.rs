@@ -6,8 +6,8 @@ use operit_host_native_common::PosixFileSystemHost;
 use std::path::Path;
 use std::sync::Arc;
 
-pub type OhosFileOpener = Arc<dyn Fn(&str) -> HostResult<()> + Send + Sync>;
-pub type OhosFileSharer = Arc<dyn Fn(&str, &str) -> HostResult<()> + Send + Sync>;
+pub type OhosFileOpener = Arc<dyn for<'a> Fn(&'a str) -> operit_host_api::HostOperationFuture<'a, ()> + Send + Sync>;
+pub type OhosFileSharer = Arc<dyn for<'a> Fn(&'a str, &'a str) -> operit_host_api::HostOperationFuture<'a, ()> + Send + Sync>;
 
 #[derive(Clone)]
 pub struct OhosFileSystemHost {
@@ -62,6 +62,7 @@ impl Default for OhosFileSystemHost {
     }
 }
 
+#[operit_host_api::async_trait]
 impl FileSystemHost for OhosFileSystemHost {
     /// Opens an app-owned log file through the native file host.
     fn openAppendFile(&self, path: &str) -> HostResult<Box<dyn operit_host_api::FileAppendHandle>> {
@@ -173,22 +174,22 @@ impl FileSystemHost for OhosFileSystemHost {
     }
 
     /// Reports that OpenHarmony open-file requires a platform owner bridge.
-    fn openFile(&self, path: &str) -> HostResult<()> {
+    async fn openFile(&self, path: &str) -> HostResult<()> {
         self.validateReadableFile(path)?;
         let opener = self
             .opener
             .as_ref()
             .ok_or_else(|| HostError::new("OpenHarmony file opener is not registered"))?;
-        opener(path)
+        opener(path).await
     }
 
     /// Reports that OpenHarmony share-file requires a platform owner bridge.
-    fn shareFile(&self, path: &str, title: &str) -> HostResult<()> {
+    async fn shareFile(&self, path: &str, title: &str) -> HostResult<()> {
         self.validateReadableFile(path)?;
         let sharer = self
             .sharer
             .as_ref()
             .ok_or_else(|| HostError::new("OpenHarmony file sharer is not registered"))?;
-        sharer(path, title)
+        sharer(path, title).await
     }
 }

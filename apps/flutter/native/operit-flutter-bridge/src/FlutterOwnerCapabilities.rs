@@ -28,12 +28,12 @@ use operit_runtime::services::RuntimeHostInteractionService::{
 };
 
 /// Reads the shared binary envelope and rejects trailing or non-video owner output.
-pub(crate) fn ownerSystemVideoRead(session_id: &str) -> HostResult<operit_host_api::UiAutomation::UiVideoBatch> {
+pub(crate) async fn ownerSystemVideoRead(session_id: &str) -> HostResult<operit_host_api::UiAutomation::UiVideoBatch> {
     use operit_runtime::services::RuntimeHostInteractionService::{requestOwnerSystemVideoRead, RuntimeHostInteractionSystemVideoReadPayload};
     let response = requestOwnerSystemVideoRead(
         RuntimeHostInteractionSystemVideoReadPayload { sessionId: session_id.to_owned() },
         Duration::from_secs(40),
-    ).map_err(HostError::new)?;
+    ).await.map_err(HostError::new)?;
     let mut input = std::io::Cursor::new(response.data);
     let batch = match operit_host_api::UiVideoWire::read_response(&mut input)? {
         operit_host_api::UiVideoWire::Response::Video(batch) => batch,
@@ -45,18 +45,14 @@ pub(crate) fn ownerSystemVideoRead(session_id: &str) -> HostResult<operit_host_a
     Ok(batch)
 }
 
-/// Executes an operation for an embedded owner whose interaction scope is empty.
-pub(crate) fn ownerSystemOperation<T: serde::de::DeserializeOwned>(operation: &str, params: serde_json::Value) -> HostResult<T> {
-    operit_runtime::services::OwnerViewHosts::ownerSystemOperation("", operation, params)
-}
 
-/// Requires explicit acknowledgement from an embedded owner's operation.
-pub(crate) fn ownerConfirmed(operation: &str, params: serde_json::Value) -> HostResult<()> {
-    operit_runtime::services::OwnerViewHosts::ownerConfirmed("", operation, params)
+/// Executes an operation for an embedded owner whose interaction scope is empty.
+pub(crate) async fn ownerSystemOperation<T: serde::de::DeserializeOwned + Send + 'static>(operation: &str, params: serde_json::Value) -> HostResult<T> {
+    operit_runtime::services::OwnerViewHosts::ownerSystemOperation("", operation, params).await
 }
 
 /// Reads a location from the owner that can display its authorization UI.
-pub(crate) fn ownerLocation(
+pub(crate) async fn ownerLocation(
     timeout: i32,
     highAccuracy: bool,
     includeAddress: bool,
@@ -66,11 +62,11 @@ pub(crate) fn ownerLocation(
         serde_json::json!({
             "timeout": timeout, "highAccuracy": highAccuracy, "includeAddress": includeAddress,
         }),
-    )
+    ).await
 }
 
 /// Reads a location through the foreground owner permission boundary.
-pub(crate) fn ownerLocationForeground(
+pub(crate) async fn ownerLocationForeground(
     timeout: i32,
     highAccuracy: bool,
     includeAddress: bool,
@@ -80,37 +76,50 @@ pub(crate) fn ownerLocationForeground(
         serde_json::json!({
             "timeout": timeout, "highAccuracy": highAccuracy, "includeAddress": includeAddress,
         }),
-    )
+    ).await
 }
 
-/// Sends a notification through the owner's authorization UI.
-pub(crate) fn ownerSendNotification(request: &SystemNotificationRequest) -> HostResult<()> {
-    ownerConfirmed(
-        "send_notification",
-        serde_json::json!({
-            "title": request.title, "message": request.message, "activation": request.activation,
-        }),
-    )
+/// Sends the owner a notification request and resumes on its matching reply.
+pub(crate) fn ownerSendNotification(request: SystemNotificationRequest) -> operit_host_api::SystemNotificationFuture<'static> {
+    Box::pin(async move {
+        let response = operit_runtime::services::RuntimeHostInteractionService::requestOwnerSystemOperationAsync(
+            "",
+            operit_runtime::services::RuntimeHostInteractionService::RuntimeHostInteractionSystemOperationPayload {
+                operation: "send_notification".into(),
+                paramsJson: serde_json::json!({
+                    "title": request.title, "message": request.message, "activation": request.activation,
+                }).to_string(),
+            },
+            Duration::from_secs(120),
+        ).await.map_err(HostError::new)?;
+        #[derive(serde::Deserialize)]
+        struct Confirmation { success: bool }
+        let confirmation: Confirmation = serde_json::from_str(&response.resultJson)
+            .map_err(|error| HostError::new(format!("send_notification response decode failed: {error}")))?;
+        if confirmation.success { Ok(()) } else {
+            Err(HostError::new("send_notification was not confirmed by the owner"))
+        }
+    })
 }
 
 /// Reads notifications through an explicitly authorized owner listener.
-pub(crate) fn ownerNotifications(limit: i32, includeOngoing: bool) -> HostResult<NotificationData> {
+pub(crate) async fn ownerNotifications(limit: i32, includeOngoing: bool) -> HostResult<NotificationData> {
     ownerSystemOperation(
         "get_notifications",
         serde_json::json!({ "limit": limit, "includeOngoing": includeOngoing }),
-    )
+    ).await
 }
 
 /// Reads a system setting through the owner's exact settings response schema.
-pub(crate) fn ownerGetSystemSetting(namespace: &str, setting: &str) -> HostResult<SystemSettingData> {
+pub(crate) async fn ownerGetSystemSetting(namespace: &str, setting: &str) -> HostResult<SystemSettingData> {
     ownerSystemSetting(
         "get_system_setting",
         serde_json::json!({ "namespace": namespace, "setting": setting }),
-    )
+    ).await
 }
 
 /// Modifies a system setting through the owner's settings authorization boundary.
-pub(crate) fn ownerModifySystemSetting(
+pub(crate) async fn ownerModifySystemSetting(
     namespace: &str,
     setting: &str,
     value: &str,
@@ -118,18 +127,18 @@ pub(crate) fn ownerModifySystemSetting(
     ownerSystemSetting(
         "modify_system_setting",
         serde_json::json!({ "namespace": namespace, "setting": setting, "value": value }),
-    )
+    ).await
 }
 
 /// Decodes the owner's required setting fields into the shared host data type.
-fn ownerSystemSetting(operation: &str, params: serde_json::Value) -> HostResult<SystemSettingData> {
+async fn ownerSystemSetting(operation: &str, params: serde_json::Value) -> HostResult<SystemSettingData> {
     #[derive(serde::Deserialize)]
     struct SettingResponse {
         namespace: String,
         setting: String,
         value: String,
     }
-    let response: SettingResponse = ownerSystemOperation(operation, params)?;
+    let response: SettingResponse = ownerSystemOperation(operation, params).await?;
     Ok(SystemSettingData {
         namespace: response.namespace,
         setting: response.setting,
@@ -138,63 +147,61 @@ fn ownerSystemSetting(operation: &str, params: serde_json::Value) -> HostResult<
 }
 
 /// Reads device information through the owner system API.
-pub(crate) fn ownerDeviceInfo() -> HostResult<DeviceInfoData> {
-    ownerSystemOperation("get_device_info", serde_json::json!({}))
+pub(crate) async fn ownerDeviceInfo() -> HostResult<DeviceInfoData> {
+    ownerSystemOperation("get_device_info", serde_json::json!({})).await
 }
 
 /// Captures a screenshot through the owner screen capture boundary.
-pub(crate) fn ownerScreenshot() -> HostResult<String> {
-    requestOwnerSystemCaptureScreenshot(Duration::from_secs(60))
+pub(crate) async fn ownerScreenshot() -> HostResult<String> {
+    requestOwnerSystemCaptureScreenshot(Duration::from_secs(60)).await
         .map(|response| response.path)
         .map_err(HostError::new)
 }
 
 /// Recognizes text through the owner OCR boundary.
-pub(crate) fn ownerRecognizeText(
+pub(crate) async fn ownerRecognizeText(
     source: &dyn operit_host_api::FileSource,
     language: OCRLanguage,
     quality: OCRQuality,
 ) -> HostResult<String> {
-    requestOwnerSystemRecognizeText(
-        RuntimeHostInteractionSystemRecognizeTextPayload {
-            imagePath: source.nativePath()?,
-            language: language.asHostValue().to_string(),
-            quality: quality.asHostValue().to_string(),
-        },
-        Duration::from_secs(60),
-    )
-    .map(|response| response.text)
-    .map_err(HostError::new)
+    let payload = RuntimeHostInteractionSystemRecognizeTextPayload {
+        imagePath: source.nativePath()?,
+        language: language.asHostValue().to_string(),
+        quality: quality.asHostValue().to_string(),
+    };
+    requestOwnerSystemRecognizeText(payload, Duration::from_secs(60)).await
+        .map(|response| response.text)
+        .map_err(HostError::new)
 }
 
 /// Forwards a typed Bluetooth command without interpreting or rewriting its operation name.
-pub(crate) fn ownerBluetooth(
+pub(crate) async fn ownerBluetooth(
     command: &str,
     params: serde_json::Value,
 ) -> HostResult<serde_json::Value> {
+    let command = command.to_owned();
     let response = requestOwnerBluetooth(
         RuntimeHostInteractionBluetoothPayload {
-            command: command.to_string(),
+            command,
             paramsJson: serde_json::to_string(&params).map_err(|error| {
                 HostError::new(format!("Bluetooth request encode failed: {error}"))
             })?,
         },
         Duration::from_secs(120),
-    )
-    .map_err(HostError::new)?;
+    ).await.map_err(HostError::new)?;
     serde_json::from_str(&response.resultJson)
         .map_err(|error| HostError::new(format!("Bluetooth response decode failed: {error}")))
 }
 
 /// Opens an owner-visible file using the installed platform file capability.
-pub(crate) fn ownerFileOpen(path: &str) -> HostResult<()> {
+pub(crate) async fn ownerFileOpen(path: &str) -> HostResult<()> {
+    let path = path.to_owned();
     let response = requestOwnerFileOpen(
         RuntimeHostInteractionFileOpenPayload {
-            path: path.to_string(),
+            path,
         },
         Duration::from_secs(60),
-    )
-    .map_err(HostError::new)?;
+    ).await.map_err(HostError::new)?;
     if response.success {
         return Ok(());
     }
@@ -204,15 +211,16 @@ pub(crate) fn ownerFileOpen(path: &str) -> HostResult<()> {
 }
 
 /// Shares an owner-visible file using the installed platform sharing capability.
-pub(crate) fn ownerFileShare(path: &str, title: &str) -> HostResult<()> {
+pub(crate) async fn ownerFileShare(path: &str, title: &str) -> HostResult<()> {
+    let path = path.to_owned();
+    let title = title.to_owned();
     let response = requestOwnerFileShare(
         RuntimeHostInteractionFileSharePayload {
-            path: path.to_string(),
-            title: title.to_string(),
+            path,
+            title,
         },
         Duration::from_secs(60),
-    )
-    .map_err(HostError::new)?;
+    ).await.map_err(HostError::new)?;
     if response.success {
         return Ok(());
     }
@@ -226,11 +234,11 @@ pub(crate) struct FlutterAudioPlaybackHost;
 
 impl FlutterAudioPlaybackHost {
     /// Sends one typed music payload and decodes the exact host status fields.
-    fn music(
+    async fn music(
         payload: RuntimeHostInteractionMusicPlaybackPayload,
     ) -> HostResult<MusicPlaybackStatus> {
         let result =
-            requestOwnerMusicPlayback(payload, Duration::from_secs(60)).map_err(HostError::new)?;
+            requestOwnerMusicPlayback(payload, Duration::from_secs(60)).await.map_err(HostError::new)?;
         Ok(MusicPlaybackStatus {
             state: result.state,
             source: result.source,
@@ -260,16 +268,17 @@ impl FlutterAudioPlaybackHost {
     }
 }
 
+#[operit_host_api::async_trait]
 impl AudioPlaybackHost for FlutterAudioPlaybackHost {
     /// Plays one explicit audio file through the owner.
-    fn playAudio(&self, path: &str) -> HostResult<AudioPlaybackStatus> {
+    async fn playAudio(&self, path: &str) -> HostResult<AudioPlaybackStatus> {
+        let path = path.to_owned();
         let result = requestOwnerAudioPlay(
             RuntimeHostInteractionAudioPlayPayload {
-                path: path.to_string(),
+                path,
             },
             Duration::from_secs(60),
-        )
-        .map_err(HostError::new)?;
+        ).await.map_err(HostError::new)?;
         Ok(AudioPlaybackStatus {
             path: result.path,
             started: result.started,
@@ -277,7 +286,7 @@ impl AudioPlaybackHost for FlutterAudioPlaybackHost {
         })
     }
     /// Plays the exact requested music source.
-    fn playMusic(&self, request: MusicPlaybackRequest) -> HostResult<MusicPlaybackStatus> {
+    async fn playMusic(&self, request: MusicPlaybackRequest) -> HostResult<MusicPlaybackStatus> {
         Self::music(RuntimeHostInteractionMusicPlaybackPayload {
             command: "play".to_string(),
             source: Some(request.source),
@@ -287,37 +296,37 @@ impl AudioPlaybackHost for FlutterAudioPlaybackHost {
             loopPlayback: request.loopPlayback,
             volume: request.volume,
             positionMs: request.startPositionMs,
-        })
+        }).await
     }
     /// Pauses the current music session.
-    fn pauseMusic(&self) -> HostResult<MusicPlaybackStatus> {
-        Self::music(Self::control("pause"))
+    async fn pauseMusic(&self) -> HostResult<MusicPlaybackStatus> {
+        Self::music(Self::control("pause")).await
     }
     /// Resumes the current music session.
-    fn resumeMusic(&self) -> HostResult<MusicPlaybackStatus> {
-        Self::music(Self::control("resume"))
+    async fn resumeMusic(&self) -> HostResult<MusicPlaybackStatus> {
+        Self::music(Self::control("resume")).await
     }
     /// Stops the current music session.
-    fn stopMusic(&self) -> HostResult<MusicPlaybackStatus> {
-        Self::music(Self::control("stop"))
+    async fn stopMusic(&self) -> HostResult<MusicPlaybackStatus> {
+        Self::music(Self::control("stop")).await
     }
     /// Seeks the current session to the requested position.
-    fn seekMusic(&self, positionMs: i64) -> HostResult<MusicPlaybackStatus> {
+    async fn seekMusic(&self, positionMs: i64) -> HostResult<MusicPlaybackStatus> {
         Self::music(RuntimeHostInteractionMusicPlaybackPayload {
             positionMs,
             ..Self::control("seek")
-        })
+        }).await
     }
     /// Sets the current session's explicit volume.
-    fn setMusicVolume(&self, volume: f64) -> HostResult<MusicPlaybackStatus> {
+    async fn setMusicVolume(&self, volume: f64) -> HostResult<MusicPlaybackStatus> {
         Self::music(RuntimeHostInteractionMusicPlaybackPayload {
             volume,
             ..Self::control("set_volume")
-        })
+        }).await
     }
     /// Reads the current music status.
-    fn musicStatus(&self) -> HostResult<MusicPlaybackStatus> {
-        Self::music(Self::control("status"))
+    async fn musicStatus(&self) -> HostResult<MusicPlaybackStatus> {
+        Self::music(Self::control("status")).await
     }
 }
 
@@ -328,9 +337,9 @@ pub(crate) struct FlutterTtsPlaybackHost {
 
 impl FlutterTtsPlaybackHost {
     /// Sends one speech operation with its exact typed payload.
-    fn send(payload: RuntimeHostInteractionTtsPlaybackPayload) -> HostResult<TtsPlaybackStatus> {
+    async fn send(payload: RuntimeHostInteractionTtsPlaybackPayload) -> HostResult<TtsPlaybackStatus> {
         let result =
-            requestOwnerTtsPlayback(payload, Duration::from_secs(120)).map_err(HostError::new)?;
+            requestOwnerTtsPlayback(payload, Duration::from_secs(120)).await.map_err(HostError::new)?;
         Ok(TtsPlaybackStatus {
             path: result.path,
             active: result.active,
@@ -353,21 +362,22 @@ impl FlutterTtsPlaybackHost {
     }
 }
 
+#[operit_host_api::async_trait]
 impl TtsPlaybackHost for FlutterTtsPlaybackHost {
     /// Reports the system speech capability selected during host assembly.
     fn supportsSystemSpeech(&self) -> bool {
         self.systemSpeech
     }
     /// Plays an explicit speech audio file.
-    fn playAudio(&self, path: &str) -> HostResult<TtsPlaybackStatus> {
+    async fn playAudio(&self, path: &str) -> HostResult<TtsPlaybackStatus> {
         Self::send(RuntimeHostInteractionTtsPlaybackPayload {
             audioPath: Some(path.to_string()),
             interrupt: true,
             ..Self::control("play")
-        })
+        }).await
     }
     /// Speaks an explicit request only when the selected owner supports system speech.
-    fn speakText(&self, request: TtsPlaybackRequest) -> HostResult<TtsPlaybackStatus> {
+    async fn speakText(&self, request: TtsPlaybackRequest) -> HostResult<TtsPlaybackStatus> {
         if !self.systemSpeech {
             return Err(HostError::new("This owner does not expose system speech"));
         }
@@ -380,40 +390,41 @@ impl TtsPlaybackHost for FlutterTtsPlaybackHost {
             speed: request.speed,
             pitch: request.pitch,
             interrupt: request.interrupt,
-        })
+        }).await
     }
     /// Pauses the current speech session.
-    fn pauseSpeech(&self) -> HostResult<TtsPlaybackStatus> {
-        Self::send(Self::control("pause"))
+    async fn pauseSpeech(&self) -> HostResult<TtsPlaybackStatus> {
+        Self::send(Self::control("pause")).await
     }
     /// Resumes the current speech session.
-    fn resumeSpeech(&self) -> HostResult<TtsPlaybackStatus> {
-        Self::send(Self::control("resume"))
+    async fn resumeSpeech(&self) -> HostResult<TtsPlaybackStatus> {
+        Self::send(Self::control("resume")).await
     }
     /// Stops the current speech session.
-    fn stopSpeech(&self) -> HostResult<TtsPlaybackStatus> {
-        Self::send(Self::control("stop"))
+    async fn stopSpeech(&self) -> HostResult<TtsPlaybackStatus> {
+        Self::send(Self::control("stop")).await
     }
     /// Reads the current speech session state.
-    fn speechState(&self) -> HostResult<TtsPlaybackStatus> {
-        Self::send(Self::control("state"))
+    async fn speechState(&self) -> HostResult<TtsPlaybackStatus> {
+        Self::send(Self::control("state")).await
     }
 }
 
 /// Synthesizes speech directly through the owner capability boundary.
 pub(crate) struct FlutterTtsSynthesisHost;
 
+#[operit_host_api::async_trait]
 impl TtsSynthesisHost for FlutterTtsSynthesisHost {
     /// Exports synthesized audio while keeping temporary native files inside the host.
-    fn synthesizeSpeechBytes(&self, request: TtsSynthesisRequest) -> HostResult<Vec<u8>> {
-        let result = self.synthesizeSpeech(request)?;
+    async fn synthesizeSpeechBytes(&self, request: TtsSynthesisRequest) -> HostResult<Vec<u8>> {
+        let result = self.synthesizeSpeech(request).await?;
         let bytes = std::fs::read(&result.audioPath).map_err(|error| operit_host_api::HostError::new(error.to_string()))?;
         std::fs::remove_file(&result.audioPath).map_err(|error| operit_host_api::HostError::new(error.to_string()))?;
         Ok(bytes)
     }
 
     /// Forwards the exact synthesis request to the authorized owner.
-    fn synthesizeSpeech(&self, request: TtsSynthesisRequest) -> HostResult<TtsSynthesisResponse> {
+    async fn synthesizeSpeech(&self, request: TtsSynthesisRequest) -> HostResult<TtsSynthesisResponse> {
         let result = requestOwnerTtsSynthesis(
             RuntimeHostInteractionTtsSynthesisPayload {
                 text: request.text,
@@ -424,8 +435,7 @@ impl TtsSynthesisHost for FlutterTtsSynthesisHost {
                 outputFormat: request.outputFormat,
             },
             Duration::from_secs(120),
-        )
-        .map_err(HostError::new)?;
+        ).await.map_err(HostError::new)?;
         Ok(TtsSynthesisResponse {
             audioPath: result.audioPath,
             details: result.details,
@@ -438,40 +448,41 @@ pub(crate) struct FlutterLocalInferenceHost;
 
 impl FlutterLocalInferenceHost {
     /// Executes one typed local inference operation and validates its response schema.
-    fn execute<T: serde::de::DeserializeOwned>(
+    async fn execute<T: serde::de::DeserializeOwned + Send + 'static>(
         method: &str,
-        request: impl serde::Serialize,
+        request: impl serde::Serialize + Send,
     ) -> HostResult<T> {
         let requestJson = serde_json::to_string(&request).map_err(|error| {
             HostError::new(format!("Local inference request encode failed: {error}"))
         })?;
+        let method = method.to_owned();
         let result = requestOwnerLocalInference(
             RuntimeHostInteractionLocalInferencePayload {
-                method: method.to_string(),
+                method,
                 requestJson,
             },
             Duration::from_secs(600),
-        )
-        .map_err(HostError::new)?;
+        ).await.map_err(HostError::new)?;
         serde_json::from_str(&result.resultJson).map_err(|error| {
             HostError::new(format!("Local inference response decode failed: {error}"))
         })
     }
 }
 
+#[operit_host_api::async_trait]
 impl LocalInferenceHost for FlutterLocalInferenceHost {
     /// Transcribes the requested audio using the owner's local model engine.
-    fn transcribeLocalSpeech(
+    async fn transcribeLocalSpeech(
         &self,
         request: LocalSttInferenceHostRequest,
     ) -> HostResult<LocalSttInferenceHostResponse> {
-        Self::execute("transcribeLocalSpeech", request)
+        Self::execute("transcribeLocalSpeech", request).await
     }
     /// Synthesizes the requested text using the owner's local model engine.
-    fn synthesizeLocalSpeech(
+    async fn synthesizeLocalSpeech(
         &self,
         request: LocalTtsInferenceHostRequest,
     ) -> HostResult<LocalTtsInferenceHostResponse> {
-        Self::execute("synthesizeLocalSpeech", request)
+        Self::execute("synthesizeLocalSpeech", request).await
     }
 }

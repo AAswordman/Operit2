@@ -13,7 +13,7 @@ import zipfile
 from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[2]
-sys.path.insert(0, str(ROOT / "tools/updates"))
+sys.path.insert(0, str(ROOT / "tools/release/updates"))
 sys.path.insert(0, str(ROOT / "tools/build_scripts"))
 import patch as delta
 import prepare

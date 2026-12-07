@@ -41,7 +41,7 @@ pub async fn run_mcp_command(
         Some("config") => print_mcp_config(context, args, output),
         Some("config-set") => save_mcp_config(context, args, output),
         Some("local-set") => save_local_mcp_server(context, args, output),
-        Some("install-github") => install_mcp_from_github(application, args, output),
+        Some("install-github") => install_mcp_from_github(application, args, output).await,
         Some("install-zip") => install_mcp_from_zip(application, args, output),
         Some("meta") => print_mcp_metadata(context, args, output),
         Some("meta-set") => save_mcp_metadata(context, args, output),
@@ -404,7 +404,7 @@ fn save_local_mcp_server(
 }
 
 /// Installs an MCP server from a GitHub repository.
-fn install_mcp_from_github(
+async fn install_mcp_from_github(
     application: &OperitApplication,
     args: &[String],
     output: &mut CoreCommandOutput,
@@ -422,7 +422,7 @@ fn install_mcp_from_github(
             metadata.clone(),
             mcpConfig,
             |_| {},
-        ) {
+        ).await {
         operit_tools::tools::mcp_runtime::MCPRepository::InstallResult::Success { pluginPath } => {
             output.push_stdout_line(format!("MCP server installed: {id}"));
             output.push_stdout_line(format!("Path: {pluginPath}"));

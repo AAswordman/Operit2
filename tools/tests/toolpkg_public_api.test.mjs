@@ -1,4 +1,4 @@
-import { readSdkScript } from "../runtime/compose_scripts.mjs";
+import { readSdkScript } from "../../plugins/tools/compose_scripts.mjs";
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
@@ -251,7 +251,7 @@ test('workflow single-file client supplies strict positive and negative type con
   host.readFile = file => path.resolve(file) === fixture ? text : read(file);
   /** Makes only the virtual fixture visible in addition to the actual source tree. */
   host.fileExists = file => path.resolve(file) === fixture || exists(file);
-  const program = ts.createProgram([fixture, path.resolve('plugins/types/index.d.ts')], options, host);
+  const program = ts.createProgram([fixture, path.resolve('plugins/types/v201/index.d.ts')], options, host);
   const diagnostics = ts.getPreEmitDiagnostics(program);
   assert.deepEqual(diagnostics.map(item => ts.flattenDiagnosticMessageText(item.messageText, '\n')), []);
 });

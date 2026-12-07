@@ -405,16 +405,6 @@ interface HttpFilePart {
   fileName: string;
 }
 
-interface HttpRequest {
-  method: string;
-  url: string;
-  headers?: HttpHeader[];
-  formFields?: HttpHeader[];
-  fileParts?: HttpFilePart[];
-  body?: Uint8Array;
-  followRedirects: boolean;
-}
-
 interface DownloadRequest {
   fileId: string;
   url: string;
@@ -4645,55 +4635,6 @@ exec /bin/sh ${session.launch.command === null ? "-i" : "-c " + quote(session.la
     }),
     // HTTP callbacks and runtime-storage writes belong to the worker that owns the Rust runtime.
     http: registerWorkerHostModule({
-      executeHttpRequest(request: HttpRequest) {
-        const xhr = new XMLHttpRequest();
-        xhr.open(request.method, request.url, false);
-        xhr.overrideMimeType("text/plain; charset=x-user-defined");
-        for (const pair of request.headers || []) {
-          const name = Array.isArray(pair) ? pair[0] : pair.key;
-          const value = Array.isArray(pair) ? pair[1] : pair.value;
-          xhr.setRequestHeader(name, value);
-        }
-        let body = null;
-        if ((request.fileParts && request.fileParts.length) || (request.formFields && request.formFields.length)) {
-          const form = new FormData();
-          for (const pair of request.formFields || []) {
-            const name = Array.isArray(pair) ? pair[0] : pair.key;
-            const value = Array.isArray(pair) ? pair[1] : pair.value;
-            form.append(name, value);
-          }
-          for (const part of request.fileParts || []) {
-            form.append(
-              part.fieldName,
-              new Blob([new Uint8Array(part.content)], { type: part.contentType }),
-              part.fileName,
-            );
-          }
-          body = form;
-        } else if (request.body && request.body.length) {
-          body = ownedBytes(request.body);
-        }
-        xhr.send(body);
-        const raw = xhr.responseText || "";
-        const responseBytes = new Uint8Array(raw.length);
-        for (let index = 0; index < raw.length; index += 1) {
-          responseBytes[index] = raw.charCodeAt(index) & 0xff;
-        }
-        return {
-          finalUrl: xhr.responseURL || request.url,
-          statusCode: xhr.status,
-          statusMessage: xhr.statusText || "",
-          headers: xhr.getAllResponseHeaders()
-            .trim()
-            .split(/\r?\n/)
-            .filter((line) => line.length > 0)
-            .map((line) => {
-              const index = line.indexOf(":");
-              return [line.slice(0, index).trim(), line.slice(index + 1).trim()];
-            }),
-          body: responseBytes,
-        };
-      },
       ...httpStreamHost,
       downloadFile(request: DownloadRequest) {
         const bytes = workerDownloads.get(request.url);

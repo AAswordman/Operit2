@@ -23,4 +23,14 @@ pub trait IceHost: Send + Sync {
         stunServers: Vec<String>,
         offer: Option<String>,
     ) -> HostResult<Arc<dyn IceSession>>;
+
+    /// Starts ICE with the time budget of a human-operated signaling exchange.
+    async fn createVisualSession(
+        &self,
+        stunServers: Vec<String>,
+        offer: Option<String>,
+        _windowMillis: u64,
+    ) -> HostResult<Arc<dyn IceSession>> {
+        self.createSession(stunServers, offer).await
+    }
 }

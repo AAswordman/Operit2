@@ -106,12 +106,13 @@ impl HttpStreamHost for StreamingHost {
     }
 }
 
+#[operit_host_api::async_trait]
 impl HttpHost for StreamingHost {
     fn imageDelivery(&self) -> HttpImageDelivery {
         HttpImageDelivery::Bytes
     }
 
-    fn executeHttpRequest(&self, request: HttpRequestData) -> HostResult<HttpResponseData> {
+    async fn executeHttpRequest(&self, request: HttpRequestData) -> HostResult<HttpResponseData> {
         // A buffered GET would block forever with an actual SSE server.
         assert_eq!(
             request.method, "POST",

@@ -94,7 +94,7 @@ fvm dart analyze ../thirdparty/operit_keep_alive/lib ../thirdparty/operit_keep_a
 
 | 宿主 | 工作展示 | 更新所有者 |
 | --- | --- | --- |
-| Android | 现有 Core 前台服务通知；Android 16 接入 ProgressStyle 和 promoted ongoing 请求；显示阶段、真实计时、步骤进度、多任务计数、查看和停止操作 | Rust 直接订阅进程工作流，通过 JNI 发给服务；不依赖 Flutter 引擎订阅 |
+| Android | 使用系统标准通知模板展示 Core 前台任务的阶段、计时、实际步骤进度、多任务计数以及查看和停止操作。Android 16 支持 promoted ongoing 请求 | Rust 直接订阅进程工作流，通过 JNI 发给服务。服务独立于 Flutter 引擎订阅运行 |
 | Windows / macOS / Linux | 托盘或菜单栏中的工作汇总、逐项状态与耗时、查看和停止操作 | 保留的主 Flutter 引擎 |
 | iOS | 已授权的本地工作通知及操作按钮；ActivityKit / Live Activities 未接入 | 受系统执行预算约束的 Flutter 引擎 |
 | OHOS | 已授权的服务信息通知及查看/停止操作；终态通知具有系统删除时间 | Flutter 引擎 |

@@ -112,449 +112,496 @@ impl Default for LinuxBluetoothHost {
     }
 }
 
+#[operit_host_api::async_trait]
 impl BluetoothHost for LinuxBluetoothHost {
     /// Declares whether this Host implements inbound classic Bluetooth sessions.
     fn supportsClassicListening(&self) -> bool {
         true
     }
 
-    fn requestBluetoothPermission(&self) -> HostResult<String> {
-        Ok("linux_bluetooth_permission_not_required".to_string())
+    async fn requestBluetoothPermission(&self) -> HostResult<String> {
+        operit_host_native_common::runNativeBlockingOperation("bluetooth", move || {
+            Ok("linux_bluetooth_permission_not_required".to_string())
+        }).await
     }
 
-    fn bluetoothState(&self) -> HostResult<BluetoothStateData> {
-        let output = bluetoothctl(&["show"])?;
-        let supported = !output.contains("No default controller available");
-        let enabled = output.lines().any(|line| line.trim() == "Powered: yes");
-        Ok(BluetoothStateData {
-            supported,
-            enabled,
-            state: if enabled {
-                "enabled"
-            } else if supported {
-                "disabled"
-            } else {
-                "unavailable"
-            }
-            .to_string(),
-        })
-    }
-
-    fn requestEnableBluetooth(&self) -> HostResult<String> {
-        bluetoothctl(&["power", "on"])?;
-        Ok("linux_bluetooth_power_on_requested".to_string())
-    }
-
-    fn listBluetoothBondedDevices(&self) -> HostResult<BluetoothBondedDevicesData> {
-        let devices = bluetoothctl(&["paired-devices"])?
-            .lines()
-            .filter_map(parse_device_line)
-            .map(|(address, name)| BluetoothDeviceData {
-                name,
-                address,
-                r#type: "unknown".to_string(),
-                bondState: "bonded".to_string(),
+    async fn bluetoothState(&self) -> HostResult<BluetoothStateData> {
+        operit_host_native_common::runNativeBlockingOperation("bluetooth", move || {
+            let output = bluetoothctl(&["show"])?;
+            let supported = !output.contains("No default controller available");
+            let enabled = output.lines().any(|line| line.trim() == "Powered: yes");
+            Ok(BluetoothStateData {
+                supported,
+                enabled,
+                state: if enabled {
+                    "enabled"
+                } else if supported {
+                    "disabled"
+                } else {
+                    "unavailable"
+                }
+                .to_string(),
             })
-            .collect();
-        Ok(BluetoothBondedDevicesData { devices })
+        }).await
     }
 
-    fn scanBluetoothDevices(
+    async fn requestEnableBluetooth(&self) -> HostResult<String> {
+        operit_host_native_common::runNativeBlockingOperation("bluetooth", move || {
+            bluetoothctl(&["power", "on"])?;
+            Ok("linux_bluetooth_power_on_requested".to_string())
+        }).await
+    }
+
+    async fn listBluetoothBondedDevices(&self) -> HostResult<BluetoothBondedDevicesData> {
+        operit_host_native_common::runNativeBlockingOperation("bluetooth", move || {
+            let devices = bluetoothctl(&["paired-devices"])?
+                .lines()
+                .filter_map(parse_device_line)
+                .map(|(address, name)| BluetoothDeviceData {
+                    name,
+                    address,
+                    r#type: "unknown".to_string(),
+                    bondState: "bonded".to_string(),
+                })
+                .collect();
+            Ok(BluetoothBondedDevicesData { devices })
+        }).await
+    }
+
+    async fn scanBluetoothDevices(
         &self,
         request: BluetoothScanRequest,
     ) -> HostResult<BluetoothScanResultData> {
-        let durationMs = request.durationMs.max(0);
-        bluetoothctl(&["scan", "on"])?;
-        if durationMs > 0 {
-            thread::sleep(Duration::from_millis(durationMs as u64));
-        }
-        bluetoothctl(&["scan", "off"])?;
-        let devices = bluetoothctl(&["devices"])?
-            .lines()
-            .filter_map(parse_device_line)
-            .map(|(address, name)| BluetoothScannedDeviceData {
-                name,
-                address,
-                r#type: "unknown".to_string(),
-                bondState: "unknown".to_string(),
-                source: "linux.bluez".to_string(),
-                rssi: None,
+        operit_host_native_common::runNativeBlockingOperation("bluetooth", move || {
+            let durationMs = request.durationMs.max(0);
+            bluetoothctl(&["scan", "on"])?;
+            if durationMs > 0 {
+                thread::sleep(Duration::from_millis(durationMs as u64));
+            }
+            bluetoothctl(&["scan", "off"])?;
+            let devices = bluetoothctl(&["devices"])?
+                .lines()
+                .filter_map(parse_device_line)
+                .map(|(address, name)| BluetoothScannedDeviceData {
+                    name,
+                    address,
+                    r#type: "unknown".to_string(),
+                    bondState: "unknown".to_string(),
+                    source: "linux.bluez".to_string(),
+                    rssi: None,
+                })
+                .collect();
+            Ok(BluetoothScanResultData {
+                devices,
+                durationMs,
+                includesBle: request.includeBle,
             })
-            .collect();
-        Ok(BluetoothScanResultData {
-            devices,
-            durationMs,
-            includesBle: request.includeBle,
-        })
+        }).await
     }
 
-    fn bluetoothConnect(
+    async fn bluetoothConnect(
         &self,
         request: BluetoothClassicConnectRequest,
     ) -> HostResult<BluetoothSessionData> {
-        #[cfg(not(target_os = "linux"))]
-        {
-            let _ = request;
-            return Err(HostError::new(
-                "Linux Bluetooth classic connect requires a Linux target",
-            ));
-        }
-        #[cfg(target_os = "linux")]
-        {
-            let channel = rfcomm_channel(&request.uuid)?;
-            let fd = rfcomm_socket()?;
-            let sockaddr = rfcomm_sockaddr(&request.address, channel)?;
-            let result = unsafe {
-                libc::connect(
-                    fd,
-                    &sockaddr as *const SockAddrRc as *const libc::sockaddr,
-                    size_of::<SockAddrRc>() as libc::socklen_t,
-                )
-            };
-            if result != 0 {
-                let error = os_error("Linux Bluetooth classic connect failed");
-                unsafe {
-                    libc::close(fd);
-                }
-                return Err(error);
+        let host = self.clone();
+        operit_host_native_common::runNativeBlockingOperation("bluetooth", move || {
+            #[cfg(not(target_os = "linux"))]
+            {
+                let _ = request;
+                return Err(HostError::new(
+                    "Linux Bluetooth classic connect requires a Linux target",
+                ));
             }
-            let stream = unsafe { std::net::TcpStream::from_raw_fd(fd) };
-            let sessionId = format!("linux-bt-classic-{}", Uuid::new_v4());
-            self.lockSessions()?
-                .insert(sessionId.clone(), LinuxBluetoothSession::Classic(stream));
-            Ok(BluetoothSessionData {
-                sessionId,
-                address: request.address,
-                mode: "classic".to_string(),
-            })
-        }
+            #[cfg(target_os = "linux")]
+            {
+                let channel = rfcomm_channel(&request.uuid)?;
+                let fd = rfcomm_socket()?;
+                let sockaddr = rfcomm_sockaddr(&request.address, channel)?;
+                let result = unsafe {
+                    libc::connect(
+                        fd,
+                        &sockaddr as *const SockAddrRc as *const libc::sockaddr,
+                        size_of::<SockAddrRc>() as libc::socklen_t,
+                    )
+                };
+                if result != 0 {
+                    let error = os_error("Linux Bluetooth classic connect failed");
+                    unsafe {
+                        libc::close(fd);
+                    }
+                    return Err(error);
+                }
+                let stream = unsafe { std::net::TcpStream::from_raw_fd(fd) };
+                let sessionId = format!("linux-bt-classic-{}", Uuid::new_v4());
+                host.lockSessions()?
+                    .insert(sessionId.clone(), LinuxBluetoothSession::Classic(stream));
+                Ok(BluetoothSessionData {
+                    sessionId,
+                    address: request.address,
+                    mode: "classic".to_string(),
+                })
+            }
+        }).await
     }
 
-    fn bluetoothListen(
+    async fn bluetoothListen(
         &self,
         request: BluetoothClassicListenRequest,
     ) -> HostResult<BluetoothSessionData> {
-        #[cfg(not(target_os = "linux"))]
-        {
-            let _ = request;
-            return Err(HostError::new(
-                "Linux Bluetooth classic listen requires a Linux target",
-            ));
-        }
-        #[cfg(target_os = "linux")]
-        {
-            let channel = rfcomm_channel(&request.uuid)?;
-            let fd = rfcomm_socket()?;
-            let sockaddr = rfcomm_any_sockaddr(channel);
-            let bind_result = unsafe {
-                libc::bind(
-                    fd,
-                    &sockaddr as *const SockAddrRc as *const libc::sockaddr,
-                    size_of::<SockAddrRc>() as libc::socklen_t,
-                )
-            };
-            if bind_result != 0 {
-                let error = os_error("Linux Bluetooth classic bind failed");
-                unsafe {
-                    libc::close(fd);
-                }
-                return Err(error);
+        let host = self.clone();
+        operit_host_native_common::runNativeBlockingOperation("bluetooth", move || {
+            #[cfg(not(target_os = "linux"))]
+            {
+                let _ = request;
+                return Err(HostError::new(
+                    "Linux Bluetooth classic listen requires a Linux target",
+                ));
             }
-            if unsafe { libc::listen(fd, 1) } != 0 {
-                let error = os_error("Linux Bluetooth classic listen failed");
-                unsafe {
-                    libc::close(fd);
+            #[cfg(target_os = "linux")]
+            {
+                let channel = rfcomm_channel(&request.uuid)?;
+                let fd = rfcomm_socket()?;
+                let sockaddr = rfcomm_any_sockaddr(channel);
+                let bind_result = unsafe {
+                    libc::bind(
+                        fd,
+                        &sockaddr as *const SockAddrRc as *const libc::sockaddr,
+                        size_of::<SockAddrRc>() as libc::socklen_t,
+                    )
+                };
+                if bind_result != 0 {
+                    let error = os_error("Linux Bluetooth classic bind failed");
+                    unsafe {
+                        libc::close(fd);
+                    }
+                    return Err(error);
                 }
-                return Err(error);
+                if unsafe { libc::listen(fd, 1) } != 0 {
+                    let error = os_error("Linux Bluetooth classic listen failed");
+                    unsafe {
+                        libc::close(fd);
+                    }
+                    return Err(error);
+                }
+                let sessionId = format!("linux-bt-listener-{}", Uuid::new_v4());
+                host.lockSessions()?
+                    .insert(sessionId.clone(), LinuxBluetoothSession::Listener(fd));
+                Ok(BluetoothSessionData {
+                    sessionId,
+                    address: request.name,
+                    mode: "classic_listener".to_string(),
+                })
             }
-            let sessionId = format!("linux-bt-listener-{}", Uuid::new_v4());
-            self.lockSessions()?
-                .insert(sessionId.clone(), LinuxBluetoothSession::Listener(fd));
-            Ok(BluetoothSessionData {
-                sessionId,
-                address: request.name,
-                mode: "classic_listener".to_string(),
-            })
-        }
+        }).await
     }
 
-    fn bluetoothAccept(
+    async fn bluetoothAccept(
         &self,
         request: BluetoothClassicAcceptRequest,
     ) -> HostResult<BluetoothSessionData> {
-        #[cfg(not(target_os = "linux"))]
-        {
-            let _ = request;
-            return Err(HostError::new(
-                "Linux Bluetooth classic accept requires a Linux target",
-            ));
-        }
-        #[cfg(target_os = "linux")]
-        {
-            let listener_fd = {
-                let sessions = self.lockSessions()?;
-                match sessions.get(&request.listenerSessionId) {
-                    Some(LinuxBluetoothSession::Listener(fd)) => *fd,
-                    Some(LinuxBluetoothSession::Classic(_)) => {
-                        return Err(HostError::new(format!(
-                            "Linux Bluetooth session is not a listener: {}",
-                            request.listenerSessionId
-                        )))
-                    }
-                    Some(LinuxBluetoothSession::Ble(_)) => {
-                        return Err(HostError::new(format!(
-                            "Linux Bluetooth session is not a listener: {}",
-                            request.listenerSessionId
-                        )))
-                    }
-                    None => {
-                        return Err(HostError::new(format!(
-                            "Linux Bluetooth listener session is not available: {}",
-                            request.listenerSessionId
-                        )))
-                    }
-                }
-            };
-            let mut sockaddr: SockAddrRc = unsafe { zeroed() };
-            let mut sockaddr_len = size_of::<SockAddrRc>() as libc::socklen_t;
-            let fd = unsafe {
-                libc::accept(
-                    listener_fd,
-                    &mut sockaddr as *mut SockAddrRc as *mut libc::sockaddr,
-                    &mut sockaddr_len,
-                )
-            };
-            if fd < 0 {
-                return Err(os_error("Linux Bluetooth classic accept failed"));
+        let host = self.clone();
+        operit_host_native_common::runNativeBlockingOperation("bluetooth", move || {
+            #[cfg(not(target_os = "linux"))]
+            {
+                let _ = request;
+                return Err(HostError::new(
+                    "Linux Bluetooth classic accept requires a Linux target",
+                ));
             }
-            let stream = unsafe { std::net::TcpStream::from_raw_fd(fd) };
-            let sessionId = format!("linux-bt-classic-{}", Uuid::new_v4());
-            let address = bluetooth_address_string(sockaddr.rc_bdaddr.bytes);
-            self.lockSessions()?
-                .insert(sessionId.clone(), LinuxBluetoothSession::Classic(stream));
-            Ok(BluetoothSessionData {
-                sessionId,
-                address,
-                mode: "classic".to_string(),
-            })
-        }
+            #[cfg(target_os = "linux")]
+            {
+                let listener_fd = {
+                    let sessions = host.lockSessions()?;
+                    match sessions.get(&request.listenerSessionId) {
+                        Some(LinuxBluetoothSession::Listener(fd)) => *fd,
+                        Some(LinuxBluetoothSession::Classic(_)) => {
+                            return Err(HostError::new(format!(
+                                "Linux Bluetooth session is not a listener: {}",
+                                request.listenerSessionId
+                            )))
+                        }
+                        Some(LinuxBluetoothSession::Ble(_)) => {
+                            return Err(HostError::new(format!(
+                                "Linux Bluetooth session is not a listener: {}",
+                                request.listenerSessionId
+                            )))
+                        }
+                        None => {
+                            return Err(HostError::new(format!(
+                                "Linux Bluetooth listener session is not available: {}",
+                                request.listenerSessionId
+                            )))
+                        }
+                    }
+                };
+                let mut sockaddr: SockAddrRc = unsafe { zeroed() };
+                let mut sockaddr_len = size_of::<SockAddrRc>() as libc::socklen_t;
+                let fd = unsafe {
+                    libc::accept(
+                        listener_fd,
+                        &mut sockaddr as *mut SockAddrRc as *mut libc::sockaddr,
+                        &mut sockaddr_len,
+                    )
+                };
+                if fd < 0 {
+                    return Err(os_error("Linux Bluetooth classic accept failed"));
+                }
+                let stream = unsafe { std::net::TcpStream::from_raw_fd(fd) };
+                let sessionId = format!("linux-bt-classic-{}", Uuid::new_v4());
+                let address = bluetooth_address_string(sockaddr.rc_bdaddr.bytes);
+                host.lockSessions()?
+                    .insert(sessionId.clone(), LinuxBluetoothSession::Classic(stream));
+                Ok(BluetoothSessionData {
+                    sessionId,
+                    address,
+                    mode: "classic".to_string(),
+                })
+            }
+        }).await
     }
 
-    fn bluetoothSend(
+    async fn bluetoothSend(
         &self,
         sessionId: &str,
         payload: BluetoothPayload,
     ) -> HostResult<BluetoothTransferData> {
-        #[cfg(not(target_os = "linux"))]
-        {
-            let _ = (sessionId, payload);
-            return Err(HostError::new(
-                "Linux Bluetooth classic send requires a Linux target",
-            ));
-        }
-        #[cfg(target_os = "linux")]
-        {
-            let bytes = bluetooth_payload_bytes(payload)?;
-            let mut sessions = self.lockSessions()?;
-            let stream = classic_stream(&mut sessions, sessionId)?;
-            stream.write_all(&bytes)?;
-            Ok(BluetoothTransferData {
-                sessionId: sessionId.to_string(),
-                bytesWritten: bytes.len() as i64,
-            })
-        }
+        let host = self.clone();
+        let sessionId = sessionId.to_owned();
+        operit_host_native_common::runNativeBlockingOperation("bluetooth", move || {
+            let sessionId = sessionId.as_str();
+            #[cfg(not(target_os = "linux"))]
+            {
+                let _ = (sessionId, payload);
+                return Err(HostError::new(
+                    "Linux Bluetooth classic send requires a Linux target",
+                ));
+            }
+            #[cfg(target_os = "linux")]
+            {
+                let bytes = bluetooth_payload_bytes(payload)?;
+                let mut sessions = host.lockSessions()?;
+                let stream = classic_stream(&mut sessions, sessionId)?;
+                stream.write_all(&bytes)?;
+                Ok(BluetoothTransferData {
+                    sessionId: sessionId.to_string(),
+                    bytesWritten: bytes.len() as i64,
+                })
+            }
+        }).await
     }
 
-    fn bluetoothRead(&self, request: BluetoothReadRequest) -> HostResult<BluetoothReadData> {
-        #[cfg(not(target_os = "linux"))]
-        {
-            let _ = request;
-            return Err(HostError::new(
-                "Linux Bluetooth classic read requires a Linux target",
-            ));
-        }
-        #[cfg(target_os = "linux")]
-        {
-            let mut buffer = vec![
-                0u8;
-                usize::try_from(request.maxBytes.max(1))
-                    .map_err(|error| HostError::new(error.to_string()))?
-            ];
-            let mut sessions = self.lockSessions()?;
-            let stream = classic_stream(&mut sessions, &request.sessionId)?;
-            let read = stream.read(&mut buffer)?;
-            buffer.truncate(read);
-            Ok(bluetooth_read_data(request.sessionId, buffer))
-        }
+    async fn bluetoothRead(&self, request: BluetoothReadRequest) -> HostResult<BluetoothReadData> {
+        let host = self.clone();
+        operit_host_native_common::runNativeBlockingOperation("bluetooth", move || {
+            #[cfg(not(target_os = "linux"))]
+            {
+                let _ = request;
+                return Err(HostError::new(
+                    "Linux Bluetooth classic read requires a Linux target",
+                ));
+            }
+            #[cfg(target_os = "linux")]
+            {
+                let mut buffer = vec![
+                    0u8;
+                    usize::try_from(request.maxBytes.max(1))
+                        .map_err(|error| HostError::new(error.to_string()))?
+                ];
+                let mut sessions = host.lockSessions()?;
+                let stream = classic_stream(&mut sessions, &request.sessionId)?;
+                let read = stream.read(&mut buffer)?;
+                buffer.truncate(read);
+                Ok(bluetooth_read_data(request.sessionId, buffer))
+            }
+        }).await
     }
 
-    fn bluetoothSendAndRead(
+    async fn bluetoothSendAndRead(
         &self,
         sessionId: &str,
         payload: BluetoothPayload,
         read: BluetoothReadRequest,
     ) -> HostResult<BluetoothReadData> {
-        self.bluetoothSend(sessionId, payload)?;
-        self.bluetoothRead(read)
+        self.bluetoothSend(sessionId, payload).await?;
+        self.bluetoothRead(read).await
     }
 
-    fn bluetoothClose(&self, sessionId: &str) -> HostResult<String> {
-        #[cfg(not(target_os = "linux"))]
-        {
-            let _ = sessionId;
-            return Ok(format!("linux_bluetooth_session_closed:{sessionId}"));
-        }
-        #[cfg(target_os = "linux")]
-        {
-            if let Some(session) = self.lockSessions()?.remove(sessionId) {
-                match session {
-                    LinuxBluetoothSession::Classic(stream) => {
-                        let _ = stream.shutdown(Shutdown::Both);
-                    }
-                    LinuxBluetoothSession::Listener(fd) => unsafe {
-                        libc::close(fd);
-                    },
-                    LinuxBluetoothSession::Ble(session) => {
-                        stop_linux_ble_session(&session)?;
+    async fn bluetoothClose(&self, sessionId: &str) -> HostResult<String> {
+        let host = self.clone();
+        let sessionId = sessionId.to_owned();
+        operit_host_native_common::runNativeBlockingOperation("bluetooth", move || {
+            let sessionId = sessionId.as_str();
+            #[cfg(not(target_os = "linux"))]
+            {
+                let _ = sessionId;
+                return Ok(format!("linux_bluetooth_session_closed:{sessionId}"));
+            }
+            #[cfg(target_os = "linux")]
+            {
+                if let Some(session) = host.lockSessions()?.remove(sessionId) {
+                    match session {
+                        LinuxBluetoothSession::Classic(stream) => {
+                            let _ = stream.shutdown(Shutdown::Both);
+                        }
+                        LinuxBluetoothSession::Listener(fd) => unsafe {
+                            libc::close(fd);
+                        },
+                        LinuxBluetoothSession::Ble(session) => {
+                            stop_linux_ble_session(&session)?;
+                        }
                     }
                 }
+                Ok(format!("linux_bluetooth_session_closed:{sessionId}"))
             }
-            Ok(format!("linux_bluetooth_session_closed:{sessionId}"))
-        }
+        }).await
     }
 
-    fn bluetoothBleConnect(
+    async fn bluetoothBleConnect(
         &self,
         request: BluetoothBleConnectRequest,
     ) -> HostResult<BluetoothSessionData> {
-        #[cfg(not(target_os = "linux"))]
-        {
-            let _ = request;
-            return Err(HostError::new("Linux BLE connect requires a Linux target"));
-        }
-        #[cfg(target_os = "linux")]
-        {
-            let connection = bluez_connection()?;
-            let devicePath = bluez_device_path(&connection, &request.address)?;
-            let device = bluez_proxy(&connection, &devicePath, BLUEZ_DEVICE_INTERFACE)?;
-            let _: () = device
-                .call("Connect", &())
-                .map_err(|error| bluez_call_error("connect Linux BlueZ BLE device", error))?;
-            drop(device);
-            let sessionId = format!("linux-ble-{}", Uuid::new_v4());
-            self.lockSessions()?.insert(
-                sessionId.clone(),
-                LinuxBluetoothSession::Ble(LinuxBleSession {
-                    address: request.address.clone(),
-                    devicePath,
-                    notifications: Arc::new(Mutex::new(VecDeque::new())),
-                    subscriptions: Arc::new(Mutex::new(HashMap::new())),
-                }),
-            );
-            Ok(BluetoothSessionData {
-                sessionId,
-                address: request.address,
-                mode: "ble".to_string(),
-            })
-        }
+        let host = self.clone();
+        operit_host_native_common::runNativeBlockingOperation("bluetooth", move || {
+            #[cfg(not(target_os = "linux"))]
+            {
+                let _ = request;
+                return Err(HostError::new("Linux BLE connect requires a Linux target"));
+            }
+            #[cfg(target_os = "linux")]
+            {
+                let connection = bluez_connection()?;
+                let devicePath = bluez_device_path(&connection, &request.address)?;
+                let device = bluez_proxy(&connection, &devicePath, BLUEZ_DEVICE_INTERFACE)?;
+                let _: () = device
+                    .call("Connect", &())
+                    .map_err(|error| bluez_call_error("connect Linux BlueZ BLE device", error))?;
+                drop(device);
+                let sessionId = format!("linux-ble-{}", Uuid::new_v4());
+                host.lockSessions()?.insert(
+                    sessionId.clone(),
+                    LinuxBluetoothSession::Ble(LinuxBleSession {
+                        address: request.address.clone(),
+                        devicePath,
+                        notifications: Arc::new(Mutex::new(VecDeque::new())),
+                        subscriptions: Arc::new(Mutex::new(HashMap::new())),
+                    }),
+                );
+                Ok(BluetoothSessionData {
+                    sessionId,
+                    address: request.address,
+                    mode: "ble".to_string(),
+                })
+            }
+        }).await
     }
 
-    fn bluetoothBleDiscoverServices(
+    async fn bluetoothBleDiscoverServices(
         &self,
         sessionId: &str,
         timeoutMs: i64,
     ) -> HostResult<BluetoothBleServicesData> {
-        #[cfg(not(target_os = "linux"))]
-        {
-            let _ = (sessionId, timeoutMs);
-            return Err(HostError::new(
-                "Linux BLE service discovery requires a Linux target",
-            ));
-        }
-        #[cfg(target_os = "linux")]
-        {
-            let session = self.bleSession(sessionId)?;
-            let connection = bluez_connection()?;
-            wait_for_bluez_services(&connection, &session.devicePath, timeoutMs)?;
-            let services = bluez_ble_services(&connection, &session.devicePath)?;
-            Ok(BluetoothBleServicesData {
-                sessionId: sessionId.to_string(),
-                services,
-            })
-        }
+        let host = self.clone();
+        let sessionId = sessionId.to_owned();
+        operit_host_native_common::runNativeBlockingOperation("bluetooth", move || {
+            let sessionId = sessionId.as_str();
+            #[cfg(not(target_os = "linux"))]
+            {
+                let _ = (sessionId, timeoutMs);
+                return Err(HostError::new(
+                    "Linux BLE service discovery requires a Linux target",
+                ));
+            }
+            #[cfg(target_os = "linux")]
+            {
+                let session = host.bleSession(sessionId)?;
+                let connection = bluez_connection()?;
+                wait_for_bluez_services(&connection, &session.devicePath, timeoutMs)?;
+                let services = bluez_ble_services(&connection, &session.devicePath)?;
+                Ok(BluetoothBleServicesData {
+                    sessionId: sessionId.to_string(),
+                    services,
+                })
+            }
+        }).await
     }
 
-    fn bluetoothBleReadCharacteristic(
+    async fn bluetoothBleReadCharacteristic(
         &self,
         address: BluetoothBleCharacteristicAddress,
     ) -> HostResult<BluetoothReadData> {
-        #[cfg(not(target_os = "linux"))]
-        {
-            let _ = address;
-            return Err(HostError::new(
-                "Linux BLE characteristic read requires a Linux target",
-            ));
-        }
-        #[cfg(target_os = "linux")]
-        {
-            let session = self.bleSession(&address.sessionId)?;
-            let connection = bluez_connection()?;
-            let path = bluez_characteristic_path(
-                &connection,
-                &session.devicePath,
-                &address.serviceUuid,
-                &address.characteristicUuid,
-            )?;
-            let characteristic =
-                bluez_proxy(&connection, &path, BLUEZ_GATT_CHARACTERISTIC_INTERFACE)?;
-            let bytes: Vec<u8> = characteristic
-                .call("ReadValue", &(HashMap::<String, Value<'_>>::new(),))
-                .map_err(|error| bluez_call_error("read Linux BlueZ BLE characteristic", error))?;
-            Ok(bluetooth_read_data(address.sessionId, bytes))
-        }
+        let host = self.clone();
+        operit_host_native_common::runNativeBlockingOperation("bluetooth", move || {
+            #[cfg(not(target_os = "linux"))]
+            {
+                let _ = address;
+                return Err(HostError::new(
+                    "Linux BLE characteristic read requires a Linux target",
+                ));
+            }
+            #[cfg(target_os = "linux")]
+            {
+                let session = host.bleSession(&address.sessionId)?;
+                let connection = bluez_connection()?;
+                let path = bluez_characteristic_path(
+                    &connection,
+                    &session.devicePath,
+                    &address.serviceUuid,
+                    &address.characteristicUuid,
+                )?;
+                let characteristic =
+                    bluez_proxy(&connection, &path, BLUEZ_GATT_CHARACTERISTIC_INTERFACE)?;
+                let bytes: Vec<u8> = characteristic
+                    .call("ReadValue", &(HashMap::<String, Value<'_>>::new(),))
+                    .map_err(|error| bluez_call_error("read Linux BlueZ BLE characteristic", error))?;
+                Ok(bluetooth_read_data(address.sessionId, bytes))
+            }
+        }).await
     }
 
-    fn bluetoothBleWriteCharacteristic(
+    async fn bluetoothBleWriteCharacteristic(
         &self,
         request: BluetoothBleWriteRequest,
     ) -> HostResult<BluetoothTransferData> {
-        #[cfg(not(target_os = "linux"))]
-        {
-            let _ = request;
-            return Err(HostError::new(
-                "Linux BLE characteristic write requires a Linux target",
-            ));
-        }
-        #[cfg(target_os = "linux")]
-        {
-            let session = self.bleSession(&request.sessionId)?;
-            let connection = bluez_connection()?;
-            let path = bluez_characteristic_path(
-                &connection,
-                &session.devicePath,
-                &request.serviceUuid,
-                &request.characteristicUuid,
-            )?;
-            let bytes = bluetooth_payload_bytes(BluetoothPayload {
-                text: request.text,
-                dataBase64: request.dataBase64,
-            })?;
-            let characteristic =
-                bluez_proxy(&connection, &path, BLUEZ_GATT_CHARACTERISTIC_INTERFACE)?;
-            let _: () = characteristic
-                .call(
-                    "WriteValue",
-                    &(bytes.clone(), HashMap::<String, Value<'_>>::new()),
-                )
-                .map_err(|error| bluez_call_error("write Linux BlueZ BLE characteristic", error))?;
-            Ok(BluetoothTransferData {
-                sessionId: request.sessionId,
-                bytesWritten: bytes.len() as i64,
-            })
-        }
+        let host = self.clone();
+        operit_host_native_common::runNativeBlockingOperation("bluetooth", move || {
+            #[cfg(not(target_os = "linux"))]
+            {
+                let _ = request;
+                return Err(HostError::new(
+                    "Linux BLE characteristic write requires a Linux target",
+                ));
+            }
+            #[cfg(target_os = "linux")]
+            {
+                let session = host.bleSession(&request.sessionId)?;
+                let connection = bluez_connection()?;
+                let path = bluez_characteristic_path(
+                    &connection,
+                    &session.devicePath,
+                    &request.serviceUuid,
+                    &request.characteristicUuid,
+                )?;
+                let bytes = bluetooth_payload_bytes(BluetoothPayload {
+                    text: request.text,
+                    dataBase64: request.dataBase64,
+                })?;
+                let characteristic =
+                    bluez_proxy(&connection, &path, BLUEZ_GATT_CHARACTERISTIC_INTERFACE)?;
+                let _: () = characteristic
+                    .call(
+                        "WriteValue",
+                        &(bytes.clone(), HashMap::<String, Value<'_>>::new()),
+                    )
+                    .map_err(|error| bluez_call_error("write Linux BlueZ BLE characteristic", error))?;
+                Ok(BluetoothTransferData {
+                    sessionId: request.sessionId,
+                    bytesWritten: bytes.len() as i64,
+                })
+            }
+        }).await
     }
 
-    fn bluetoothBleWriteAndReadCharacteristic(
+    async fn bluetoothBleWriteAndReadCharacteristic(
         &self,
         request: BluetoothBleWriteAndReadRequest,
     ) -> HostResult<BluetoothReadData> {
@@ -564,150 +611,158 @@ impl BluetoothHost for LinuxBluetoothHost {
             characteristicUuid: request.writeCharacteristicUuid,
             text: request.text,
             dataBase64: request.dataBase64,
-        })?;
+        }).await?;
         self.bluetoothBleReadCharacteristic(BluetoothBleCharacteristicAddress {
             sessionId: request.sessionId,
             serviceUuid: request.readServiceUuid,
             characteristicUuid: request.readCharacteristicUuid,
             timeoutMs: request.timeoutMs,
-        })
+        }).await
     }
 
-    fn bluetoothBleSubscribeCharacteristic(
+    async fn bluetoothBleSubscribeCharacteristic(
         &self,
         request: BluetoothBleSubscribeRequest,
     ) -> HostResult<BluetoothTransferData> {
-        #[cfg(not(target_os = "linux"))]
-        {
-            let _ = request;
-            return Err(HostError::new(
-                "Linux BLE characteristic subscribe requires a Linux target",
-            ));
-        }
-        #[cfg(target_os = "linux")]
-        {
-            let session = self.bleSession(&request.sessionId)?;
-            let connection = bluez_connection()?;
-            let path = bluez_characteristic_path(
-                &connection,
-                &session.devicePath,
-                &request.serviceUuid,
-                &request.characteristicUuid,
-            )?;
-            let characteristic =
-                bluez_proxy(&connection, &path, BLUEZ_GATT_CHARACTERISTIC_INTERFACE)?;
-            let subscriptionKey =
-                linux_ble_subscription_key(&request.serviceUuid, &request.characteristicUuid);
-            if request.enable {
-                {
-                    let subscriptions = session.subscriptions.lock().map_err(|error| {
-                        HostError::new(format!("Linux BLE subscription lock failed: {error}"))
-                    })?;
-                    if subscriptions.get(&subscriptionKey).is_some() {
-                        return Err(HostError::new(format!(
-                            "Linux BLE subscription is already active: {subscriptionKey}"
-                        )));
-                    }
-                }
-                let _: () = characteristic.call("StartNotify", &()).map_err(|error| {
-                    bluez_call_error("start Linux BlueZ BLE notifications", error)
-                })?;
-                drop(characteristic);
-                let stop = Arc::new(AtomicBool::new(false));
-                let notifications = session.notifications.clone();
-                let characteristicUuid = request.characteristicUuid.clone();
-                let workerPath = path.clone();
-                let workerStop = stop.clone();
-                if let Err(error) = operit_host_native_common::scheduleNativeServiceTask(
-                    "linux-ble-notify",
-                    move || {
-                        if let Err(error) = linux_ble_notification_worker(
-                            workerPath,
-                            characteristicUuid,
-                            notifications,
-                            workerStop,
-                        ) {
-                            eprintln!("Linux BLE notification worker stopped: {error}");
-                        }
-                    },
-                ) {
-                    let characteristic =
-                        bluez_proxy(&connection, &path, BLUEZ_GATT_CHARACTERISTIC_INTERFACE)?;
-                    let _: () = characteristic.call("StopNotify", &()).map_err(|error| {
-                        bluez_call_error("stop rejected Linux BLE notification", error)
-                    })?;
-                    return Err(error);
-                }
-                session
-                    .subscriptions
-                    .lock()
-                    .map_err(|error| {
-                        HostError::new(format!("Linux BLE subscription lock failed: {error}"))
-                    })?
-                    .insert(
-                        subscriptionKey,
-                        LinuxBleSubscription {
-                            characteristicPath: path,
-                            stop,
-                        },
-                    );
-            } else {
-                let subscription = session
-                    .subscriptions
-                    .lock()
-                    .map_err(|error| {
-                        HostError::new(format!("Linux BLE subscription lock failed: {error}"))
-                    })?
-                    .remove(&subscriptionKey)
-                    .ok_or_else(|| {
-                        HostError::new(format!(
-                            "Linux BLE subscription is not active: {subscriptionKey}"
-                        ))
-                    })?;
-                subscription.stop.store(true, Ordering::SeqCst);
-                let _: () = characteristic.call("StopNotify", &()).map_err(|error| {
-                    bluez_call_error("stop Linux BlueZ BLE notifications", error)
-                })?;
+        let host = self.clone();
+        operit_host_native_common::runNativeBlockingOperation("bluetooth", move || {
+            #[cfg(not(target_os = "linux"))]
+            {
+                let _ = request;
+                return Err(HostError::new(
+                    "Linux BLE characteristic subscribe requires a Linux target",
+                ));
             }
-            Ok(BluetoothTransferData {
-                sessionId: request.sessionId,
-                bytesWritten: 0,
-            })
-        }
+            #[cfg(target_os = "linux")]
+            {
+                let session = host.bleSession(&request.sessionId)?;
+                let connection = bluez_connection()?;
+                let path = bluez_characteristic_path(
+                    &connection,
+                    &session.devicePath,
+                    &request.serviceUuid,
+                    &request.characteristicUuid,
+                )?;
+                let characteristic =
+                    bluez_proxy(&connection, &path, BLUEZ_GATT_CHARACTERISTIC_INTERFACE)?;
+                let subscriptionKey =
+                    linux_ble_subscription_key(&request.serviceUuid, &request.characteristicUuid);
+                if request.enable {
+                    {
+                        let subscriptions = session.subscriptions.lock().map_err(|error| {
+                            HostError::new(format!("Linux BLE subscription lock failed: {error}"))
+                        })?;
+                        if subscriptions.get(&subscriptionKey).is_some() {
+                            return Err(HostError::new(format!(
+                                "Linux BLE subscription is already active: {subscriptionKey}"
+                            )));
+                        }
+                    }
+                    let _: () = characteristic.call("StartNotify", &()).map_err(|error| {
+                        bluez_call_error("start Linux BlueZ BLE notifications", error)
+                    })?;
+                    drop(characteristic);
+                    let stop = Arc::new(AtomicBool::new(false));
+                    let notifications = session.notifications.clone();
+                    let characteristicUuid = request.characteristicUuid.clone();
+                    let workerPath = path.clone();
+                    let workerStop = stop.clone();
+                    if let Err(error) = operit_host_native_common::scheduleNativeServiceTask(
+                        "linux-ble-notify",
+                        move || {
+                            if let Err(error) = linux_ble_notification_worker(
+                                workerPath,
+                                characteristicUuid,
+                                notifications,
+                                workerStop,
+                            ) {
+                                eprintln!("Linux BLE notification worker stopped: {error}");
+                            }
+                        },
+                    ) {
+                        let characteristic =
+                            bluez_proxy(&connection, &path, BLUEZ_GATT_CHARACTERISTIC_INTERFACE)?;
+                        let _: () = characteristic.call("StopNotify", &()).map_err(|error| {
+                            bluez_call_error("stop rejected Linux BLE notification", error)
+                        })?;
+                        return Err(error);
+                    }
+                    session
+                        .subscriptions
+                        .lock()
+                        .map_err(|error| {
+                            HostError::new(format!("Linux BLE subscription lock failed: {error}"))
+                        })?
+                        .insert(
+                            subscriptionKey,
+                            LinuxBleSubscription {
+                                characteristicPath: path,
+                                stop,
+                            },
+                        );
+                } else {
+                    let subscription = session
+                        .subscriptions
+                        .lock()
+                        .map_err(|error| {
+                            HostError::new(format!("Linux BLE subscription lock failed: {error}"))
+                        })?
+                        .remove(&subscriptionKey)
+                        .ok_or_else(|| {
+                            HostError::new(format!(
+                                "Linux BLE subscription is not active: {subscriptionKey}"
+                            ))
+                        })?;
+                    subscription.stop.store(true, Ordering::SeqCst);
+                    let _: () = characteristic.call("StopNotify", &()).map_err(|error| {
+                        bluez_call_error("stop Linux BlueZ BLE notifications", error)
+                    })?;
+                }
+                Ok(BluetoothTransferData {
+                    sessionId: request.sessionId,
+                    bytesWritten: 0,
+                })
+            }
+        }).await
     }
 
-    fn bluetoothBleReadNotifications(
+    async fn bluetoothBleReadNotifications(
         &self,
         sessionId: &str,
         limit: i64,
     ) -> HostResult<BluetoothBleNotificationData> {
-        #[cfg(not(target_os = "linux"))]
-        {
-            let _ = (sessionId, limit);
-            return Err(HostError::new(
-                "Linux BLE notification read requires a Linux target",
-            ));
-        }
-        #[cfg(target_os = "linux")]
-        {
-            let session = self.bleSession(sessionId)?;
-            let count =
-                usize::try_from(limit.max(0)).map_err(|error| HostError::new(error.to_string()))?;
-            let mut queue = session.notifications.lock().map_err(|error| {
-                HostError::new(format!("Linux BLE notification queue lock failed: {error}"))
-            })?;
-            let mut notifications = Vec::new();
-            for _ in 0..count {
-                let Some(entry) = queue.pop_front() else {
-                    break;
-                };
-                notifications.push(entry);
+        let host = self.clone();
+        let sessionId = sessionId.to_owned();
+        operit_host_native_common::runNativeBlockingOperation("bluetooth", move || {
+            let sessionId = sessionId.as_str();
+            #[cfg(not(target_os = "linux"))]
+            {
+                let _ = (sessionId, limit);
+                return Err(HostError::new(
+                    "Linux BLE notification read requires a Linux target",
+                ));
             }
-            Ok(BluetoothBleNotificationData {
-                sessionId: sessionId.to_string(),
-                notifications,
-            })
-        }
+            #[cfg(target_os = "linux")]
+            {
+                let session = host.bleSession(sessionId)?;
+                let count =
+                    usize::try_from(limit.max(0)).map_err(|error| HostError::new(error.to_string()))?;
+                let mut queue = session.notifications.lock().map_err(|error| {
+                    HostError::new(format!("Linux BLE notification queue lock failed: {error}"))
+                })?;
+                let mut notifications = Vec::new();
+                for _ in 0..count {
+                    let Some(entry) = queue.pop_front() else {
+                        break;
+                    };
+                    notifications.push(entry);
+                }
+                Ok(BluetoothBleNotificationData {
+                    sessionId: sessionId.to_string(),
+                    notifications,
+                })
+            }
+        }).await
     }
 }
 

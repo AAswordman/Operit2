@@ -6,7 +6,7 @@
 
 宿主为 Apple M5，10 核。冻结生产对照 /tmp/operit-native-flags-control 在一次预热后，五次无采样循环时间为 1.330094、1.305164、1.291998、1.299073、1.349454 秒，中位数 **1.305164 秒**；完整进程中位数为 1.843231625 秒。0.5 秒目标在这份对照上尚未达到。历史约 2.3 秒版本保存在另一个证据目录，不能将此轮对照称为 Git HEAD。
 
-证据目录：tools/ios-runtime/arm64/build/static-execution-multiagent-2026-11-06/。environment.json、baseline.json 和 baseline-summary.json 保存机器、二进制、客体 Python 与原始源文件的 SHA256、每次 stdout/stderr 和统计。验收源文件 SHA256 为 736118e90c7989f0352d26bce340ef3118a4efcf7d6b465ba4a71a99849e5eec。
+证据目录：tools/runtime/ios/arm64/build/static-execution-multiagent-2026-11-06/。environment.json、baseline.json 和 baseline-summary.json 保存机器、二进制、客体 Python 与原始源文件的 SHA256、每次 stdout/stderr 和统计。验收源文件 SHA256 为 736118e90c7989f0352d26bce340ef3118a4efcf7d6b465ba4a71a99849e5eec。
 
 ## 优化依据
 

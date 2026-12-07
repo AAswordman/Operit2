@@ -20,11 +20,14 @@ def main():
     package.mkdir(parents=True, exist_ok=False)
     library_dir = package / "lib"
     library_dir.mkdir()
-    shutil.copy2(binary, package / "operit2.real")
-    subprocess.run(["strip", "--strip-unneeded", str(package / "operit2.real")], check=True)
+    linked = subprocess.check_output(["ldd", str(binary)], text=True)
+    static_cli = linked.strip() == "statically linked"
+    cli = package / ("operit2" if static_cli else "operit2.real")
+    shutil.copy2(binary, cli)
+    if not static_cli:
+        subprocess.run(["strip", "--strip-unneeded", str(cli)], check=True)
     daemon = Path(shutil.which("dbus-daemon")).resolve(strict=True)
     shutil.copy2(daemon, package / "dbus-daemon")
-    linked = subprocess.check_output(["ldd", str(binary)], text=True)
     linked += subprocess.check_output(["ldd", str(daemon)], text=True)
     libraries = re.findall(r"(?:=>\s+|^\s*)(/[^\s]+)\s+\(", linked, re.MULTILINE)
     if not libraries or "not found" in linked:
@@ -35,9 +38,10 @@ def main():
     loader = library_dir / "ld-linux-x86-64.so.2"
     if not loader.is_file():
         raise RuntimeError("The x86_64 Linux dynamic loader was not included")
-    wrapper = package / "operit2"
-    wrapper.write_text('#!/bin/sh\nexec /opt/operit/lib/ld-linux-x86-64.so.2 --library-path /opt/operit/lib /opt/operit/operit2.real "$@"\n')
-    wrapper.chmod(0o755)
+    if not static_cli:
+        wrapper = package / "operit2"
+        wrapper.write_text('#!/bin/sh\nexec /opt/operit/lib/ld-linux-x86-64.so.2 --library-path /opt/operit/lib /opt/operit/operit2.real "$@"\n')
+        wrapper.chmod(0o755)
     (package / "dbus.conf").write_text('''<busconfig>
   <type>session</type>
   <listen>unix:tmpdir=/opt/operit-state</listen>
@@ -57,7 +61,7 @@ def main():
         for entry in package.iterdir():
             output.add(entry, arcname=entry.name)
     print(json.dumps({"archive": str(archive), "compressed_bytes": archive.stat().st_size,
-                      "binary_bytes": (package / "operit2.real").stat().st_size}))
+                      "binary_bytes": cli.stat().st_size}))
 
 
 if __name__ == "__main__":

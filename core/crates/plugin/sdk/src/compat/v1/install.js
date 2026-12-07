@@ -1,8 +1,8 @@
 /**
  * Preserves the copied v1 environment-variable signatures using the canonical v2 host methods.
- * @param {Pick<typeof import('../../../../../../../plugins/types/software_settings').SoftwareSettings, 'readEnvironmentVariable' | 'writeEnvironmentVariable'>} current
+ * @param {Pick<typeof import('../../../../../../../plugins/types/v201/software_settings').SoftwareSettings, 'readEnvironmentVariable' | 'writeEnvironmentVariable'>} current
  * @param {() => string} packageName
- * @returns {Pick<typeof import('../../../../../../../plugins/types-v1/software_settings').SoftwareSettings, 'readEnvironmentVariable' | 'writeEnvironmentVariable'>}
+ * @returns {Pick<typeof import('../../../../../../../plugins/types/v100/software_settings').SoftwareSettings, 'readEnvironmentVariable' | 'writeEnvironmentVariable'>}
  */
 function __operitCreateV1SoftwareSettings(current, packageName) {
     return {
@@ -19,8 +19,8 @@ function __operitCreateV1SoftwareSettings(current, packageName) {
 
 /**
  * Adapts historical one-shot speech to the configured host playback request.
- * @param {(request: import('../../../../../../../plugins/types/tts').Tts.SpeakRequest) => Promise<import('../../../../../../../plugins/types/results').TtsSpeakResultData>} speak
- * @returns {typeof import('../../../../../../../plugins/types-v1/software_settings').SoftwareSettings.testTtsPlayback}
+ * @param {(request: import('../../../../../../../plugins/types/v201/tts').Tts.SpeakRequest) => Promise<import('../../../../../../../plugins/types/v201/results').TtsSpeakResultData>} speak
+ * @returns {typeof import('../../../../../../../plugins/types/v100/software_settings').SoftwareSettings.testTtsPlayback}
  */
 function __operitCreateV1TtsPlayback(speak) {
     /** Preserves utterance overrides and reports the actual host start without changing saved settings. */
@@ -31,7 +31,7 @@ function __operitCreateV1TtsPlayback(speak) {
         if (options !== undefined && (!options || typeof options !== 'object' || Array.isArray(options))) {
             throw new TypeError('testTtsPlayback options must be an object');
         }
-        /** @type {import('../../../../../../../plugins/types/tts').Tts.SpeakRequest} */
+        /** @type {import('../../../../../../../plugins/types/v201/tts').Tts.SpeakRequest} */
         var request = { text: text };
         if (options !== undefined) {
             for (var key of Object.keys(options)) {
@@ -247,8 +247,8 @@ function __operitInstallV1SharedPreferences(runtime, api) {
 
 /**
  * Preserves the v1 boolean dialog contract over the canonical action interface.
- * @param {typeof import('../../../../../../../plugins/types/network').Net.browserDialog} current
- * @returns {typeof import('../../../../../../../plugins/types-v1/network').Net.browserHandleDialog}
+ * @param {typeof import('../../../../../../../plugins/types/v201/network').Net.browserDialog} current
+ * @returns {typeof import('../../../../../../../plugins/types/v100/network').Net.browserHandleDialog}
  */
 function __operitCreateV1BrowserDialog(current) {
     /** Resolves one existing dialog and retains the historical success receipt. */
@@ -256,7 +256,7 @@ function __operitCreateV1BrowserDialog(current) {
         if (!options || typeof options.accept !== 'boolean') {
             throw new TypeError('browserHandleDialog requires a boolean accept');
         }
-        /** @type {import('../../../../../../../plugins/types/network').Net.HostBrowserDialogOptionsAction} */
+        /** @type {import('../../../../../../../plugins/types/v201/network').Net.HostBrowserDialogOptionsAction} */
         var action = options.accept ? 'accept' : 'dismiss';
         await current(options.accept && options.promptText !== undefined
             ? { action: action, promptText: options.promptText }

@@ -29,6 +29,7 @@ impl AppleSystemOperationHost {
     }
 }
 
+#[operit_host_api::async_trait]
 impl SystemOperationHost for AppleSystemOperationHost {
     /// Reads the installed macOS distribution without exposing bundle paths to clients.
     fn applicationUpdateTarget(
@@ -86,49 +87,51 @@ impl SystemOperationHost for AppleSystemOperationHost {
         }
     }
 
-    fn sendNotification(&self, request: &SystemNotificationRequest) -> HostResult<()> {
-        #[cfg(target_os = "macos")]
-        {
-            let script = format!(
-                "display notification {} with title {}",
-                apple_script_string(&request.message),
-                apple_script_string(if request.title.trim().is_empty() {
-                    "Notification"
-                } else {
-                    &request.title
-                })
-            );
-            let status = Command::new("osascript")
-                .arg("-e")
-                .arg(script)
-                .status()
-                .map_err(|error| {
-                    HostError::new(format!("Failed to send macOS notification: {error}"))
-                })?;
-            if !status.success() {
-                return Err(HostError::new(format!(
-                    "macOS notification command exited with {status}"
-                )));
+    fn sendNotification(&self, request: SystemNotificationRequest) -> operit_host_api::SystemNotificationFuture<'_> {
+        Box::pin(operit_host_native_common::runNativeBlockingOperation("system-notification", move || {
+            #[cfg(target_os = "macos")]
+            {
+                let script = format!(
+                    "display notification {} with title {}",
+                    apple_script_string(&request.message),
+                    apple_script_string(if request.title.trim().is_empty() {
+                        "Notification"
+                    } else {
+                        &request.title
+                    })
+                );
+                let status = Command::new("osascript")
+                    .arg("-e")
+                    .arg(script)
+                    .status()
+                    .map_err(|error| {
+                        HostError::new(format!("Failed to send macOS notification: {error}"))
+                    })?;
+                if !status.success() {
+                    return Err(HostError::new(format!(
+                        "macOS notification command exited with {status}"
+                    )));
+                }
+                Ok(())
             }
-            Ok(())
-        }
-        #[cfg(target_os = "ios")]
-        {
-            let _ = request;
-            Err(HostError::new(
-                "iOS notifications must be requested through the app notification layer",
-            ))
-        }
-        #[cfg(not(any(target_os = "ios", target_os = "macos")))]
-        {
-            let _ = request;
-            Err(HostError::new(
-                "Apple notification host is available only on iOS or macOS",
-            ))
-        }
+            #[cfg(target_os = "ios")]
+            {
+                let _ = request;
+                Err(HostError::new(
+                    "iOS notifications must be requested through the app notification layer",
+                ))
+            }
+            #[cfg(not(any(target_os = "ios", target_os = "macos")))]
+            {
+                let _ = request;
+                Err(HostError::new(
+                    "Apple notification host is available only on iOS or macOS",
+                ))
+            }
+        }))
     }
 
-    fn modifySystemSetting(
+    async fn modifySystemSetting(
         &self,
         namespace: &str,
         setting: &str,
@@ -149,7 +152,7 @@ impl SystemOperationHost for AppleSystemOperationHost {
                     "macOS defaults write exited with {status}"
                 )));
             }
-            self.getSystemSetting(&domain, &key)
+            self.getSystemSetting(&domain, &key).await
         }
         #[cfg(target_os = "ios")]
         {
@@ -171,7 +174,7 @@ impl SystemOperationHost for AppleSystemOperationHost {
         }
     }
 
-    fn getSystemSetting(&self, namespace: &str, setting: &str) -> HostResult<SystemSettingData> {
+    async fn getSystemSetting(&self, namespace: &str, setting: &str) -> HostResult<SystemSettingData> {
         #[cfg(target_os = "macos")]
         {
             let domain = non_blank(namespace, "namespace")?;
@@ -204,7 +207,7 @@ impl SystemOperationHost for AppleSystemOperationHost {
     }
 
     /// Installs a VFS file reference using the requested platform execution timing.
-    fn installApp(&self, source: &dyn operit_host_api::FileSource, timing: operit_host_api::AppInstallTiming) -> HostResult<AppOperationData> {
+    async fn installApp(&self, source: &dyn operit_host_api::FileSource, timing: operit_host_api::AppInstallTiming) -> HostResult<AppOperationData> {
         timing.requireImmediate()?;
         let path = source.nativePath()?;
         let path = non_blank(&path, "path")?;
@@ -224,14 +227,14 @@ impl SystemOperationHost for AppleSystemOperationHost {
         }
     }
 
-    fn uninstallApp(&self, packageName: &str) -> HostResult<AppOperationData> {
+    async fn uninstallApp(&self, packageName: &str) -> HostResult<AppOperationData> {
         #[cfg(target_os = "macos")]
         { packages::uninstall(packageName) }
         #[cfg(not(target_os = "macos"))]
         { Err(HostError::new("iOS public APIs do not allow uninstalling arbitrary applications; use system application settings")) }
     }
 
-    fn listInstalledApps(&self, includeSystemApps: bool) -> HostResult<AppListData> {
+    async fn listInstalledApps(&self, includeSystemApps: bool) -> HostResult<AppListData> {
         #[cfg(target_os = "macos")]
         { packages::list(includeSystemApps) }
         #[cfg(target_os = "ios")]
@@ -250,7 +253,7 @@ impl SystemOperationHost for AppleSystemOperationHost {
         }
     }
 
-    fn startApp(&self, packageName: &str) -> HostResult<AppOperationData> {
+    async fn startApp(&self, packageName: &str) -> HostResult<AppOperationData> {
         let packageName = non_blank(packageName, "package_name")?;
         #[cfg(target_os = "macos")]
         { packages::start(&packageName) }
@@ -268,7 +271,7 @@ impl SystemOperationHost for AppleSystemOperationHost {
         }
     }
 
-    fn stopApp(&self, packageName: &str) -> HostResult<AppOperationData> {
+    async fn stopApp(&self, packageName: &str) -> HostResult<AppOperationData> {
         let packageName = non_blank(packageName, "package_name")?;
         #[cfg(target_os = "macos")]
         { packages::stop(&packageName) }
@@ -286,13 +289,13 @@ impl SystemOperationHost for AppleSystemOperationHost {
         }
     }
 
-    fn getNotifications(&self, _limit: i32, _includeOngoing: bool) -> HostResult<NotificationData> {
+    async fn getNotifications(&self, _limit: i32, _includeOngoing: bool) -> HostResult<NotificationData> {
         Err(HostError::new(
             "Apple notification history is not exposed to third-party hosts",
         ))
     }
 
-    fn getAppUsageTime(
+    async fn getAppUsageTime(
         &self,
         packageName: &str,
         sinceHours: i32,
@@ -328,7 +331,7 @@ impl SystemOperationHost for AppleSystemOperationHost {
         }
     }
 
-    fn getDeviceLocation(
+    async fn getDeviceLocation(
         &self,
         _timeout: i32,
         _highAccuracy: bool,
@@ -339,20 +342,20 @@ impl SystemOperationHost for AppleSystemOperationHost {
         ))
     }
 
-    fn getDeviceInfo(&self) -> HostResult<DeviceInfoData> {
-        get_apple_device_info()
+    async fn getDeviceInfo(&self) -> HostResult<DeviceInfoData> {
+        Self::readDeviceInfo()
     }
 
     /// Writes image bytes through the selected VFS capability and removes native staging.
-    fn captureScreenshotTo(&self, target: &dyn operit_host_api::FileTarget) -> HostResult<()> {
-        let path = self.captureScreenshot()?;
+    async fn captureScreenshotTo(&self, target: &dyn operit_host_api::FileTarget) -> HostResult<()> {
+        let path = self.captureScreenshot().await?;
         let bytes = std::fs::read(&path).map_err(|error| operit_host_api::HostError::new(error.to_string()))?;
         let written = target.writeBytes(&bytes);
         std::fs::remove_file(&path).map_err(|error| operit_host_api::HostError::new(error.to_string()))?;
         written
     }
 
-    fn captureScreenshot(&self) -> HostResult<String> {
+    async fn captureScreenshot(&self) -> HostResult<String> {
         #[cfg(target_os = "macos")]
         {
             let outputPath = temp_capture_path("macos_screen")?;
@@ -384,7 +387,7 @@ impl SystemOperationHost for AppleSystemOperationHost {
         }
     }
 
-    fn recognizeText(
+    async fn recognizeText(
         &self,
         imagePath: &dyn operit_host_api::FileSource,
         language: OCRLanguage,
@@ -452,7 +455,9 @@ print(text)
     }
 }
 
-fn get_apple_device_info() -> HostResult<DeviceInfoData> {
+impl AppleSystemOperationHost {
+    /// Reads device identity before the runtime begins serving requests.
+    pub fn readDeviceInfo() -> HostResult<DeviceInfoData> {
     #[cfg(target_os = "macos")]
     let model = run_command_output("uname", &["-m"])?.trim().to_string();
     #[cfg(target_os = "macos")]
@@ -492,6 +497,7 @@ fn get_apple_device_info() -> HostResult<DeviceInfoData> {
         networkType: String::new(),
         additionalInfo,
     })
+}
 }
 
 fn run_command_output(program: &str, args: &[&str]) -> HostResult<String> {

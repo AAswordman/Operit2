@@ -1,6 +1,6 @@
-import type { Storage } from "../../../../../types/storage";
+import type { Storage } from "../../../../../types/v201/storage";
 import merge from "./memory-merge.json";
-import type { StorageRecordGuard, StorageMergeDescriptor } from "../../../../../types/storage.generated";
+import type { StorageRecordGuard, StorageMergeDescriptor } from "../../../../../types/v201/storage.generated";
 
 import { closeMemoryIndexes } from "../search/state";
 

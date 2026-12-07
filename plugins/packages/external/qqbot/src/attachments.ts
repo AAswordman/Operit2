@@ -1,4 +1,4 @@
-import type { Chat } from "../../../../types/chat";
+import type { Chat } from "../../../../types/v200/chat";
 import { integer, nonblank, type InboundEvent } from "./model.js";
 import { messageAttachments } from "./messages.js";
 import type { ChannelAttachment } from "./channel-api.js";

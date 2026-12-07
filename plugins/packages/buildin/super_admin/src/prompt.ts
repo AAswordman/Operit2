@@ -1,4 +1,4 @@
-import type { TerminalProfileInfoData } from "../../../../types/results";
+import type { TerminalProfileInfoData } from "../../../../types/v200/results";
 
 /** Adds accurate execution-device and shell semantics to each actual chat request. */
 export async function onEnvironmentPrompt(event: ToolPkg.SystemPromptComposeHookEvent): Promise<ToolPkg.PromptHookObjectResult | null> {

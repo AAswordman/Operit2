@@ -14,6 +14,7 @@ import '../../../../../core/proxy/generated/CoreProxyModels.g.dart'
 import '../../../../../l10n/generated/app_localizations.dart';
 import '../../../../common/interactions/ChainedScrollController.dart';
 import '../../../../common/interactions/MessagePressShield.dart';
+import '../../../../common/markdown/MarkdownNodeGrouper.dart';
 import '../../../../common/markdown/StreamMarkdownRenderer.dart';
 import '../../../../common/markdown/Utf16Text.dart';
 import '../../../../common/markdown/XmlRenderPluginRegistry.dart';
@@ -38,6 +39,8 @@ class CustomXmlRenderer extends StatelessWidget {
     required this.textColor,
     this.xmlStream,
     this.xmlAttributes,
+    this.xmlIsClosed,
+    this.liveXmlSource,
     this.xmlMarkdownEventStream,
     this.showThinkingProcess = true,
     this.initialThinkingExpanded = false,
@@ -50,6 +53,8 @@ class CustomXmlRenderer extends StatelessWidget {
   final Color textColor;
   final Stream<String>? xmlStream;
   final Map<String, String>? xmlAttributes;
+  final bool? xmlIsClosed;
+  final LiveXmlSource? liveXmlSource;
   final Stream<Object>? xmlMarkdownEventStream;
   final bool showThinkingProcess;
   final bool initialThinkingExpanded;
@@ -58,8 +63,20 @@ class CustomXmlRenderer extends StatelessWidget {
 
   /// Builds the rendered XML message content.
   @override
-  Widget build(BuildContext context) {
-    final parsed = _ParsedXml.from(xmlContent, attributes: xmlAttributes);
+  Widget build(BuildContext context) => _XmlContentView(renderer: this);
+
+  /// Dispatches one block-local snapshot to the matching renderer.
+  Widget _buildXml(
+    BuildContext context,
+    String xmlContent,
+    ValueChanged<bool> onThinkingBodyActive,
+  ) {
+    final isClosed = xmlIsClosed ?? _isXmlFullyClosed(xmlContent);
+    final parsed = _ParsedXml.from(
+      xmlContent,
+      attributes: xmlAttributes,
+      isClosed: isClosed,
+    );
     if (_shouldHideGeminiThoughtSignatureMeta(xmlContent, parsed.tagName)) {
       return const SizedBox.shrink();
     }
@@ -85,17 +102,30 @@ class CustomXmlRenderer extends StatelessWidget {
       )),
       tagName: parsed.tagName,
       xmlContent: xmlContent,
+      liveXmlSource: liveXmlSource,
       isStreaming: isStreaming,
       textColor: textColor,
       splitMarkdownContent: splitMarkdownContent,
       chatCore: ChatRuntimeScope.maybeOf(context),
       chatId: ChatRuntimeScope.maybeChatIdOf(context),
-      defaultBuilder: (context) => _buildDefaultXml(context, parsed),
+      defaultBuilder: (context) => _buildDefaultXml(
+        context,
+        parsed,
+        xmlContent,
+        isClosed,
+        onThinkingBodyActive,
+      ),
     );
   }
 
   /// Builds the built-in XML renderer when no ToolPkg hook handles the tag.
-  Widget _buildDefaultXml(BuildContext context, _ParsedXml parsed) {
+  Widget _buildDefaultXml(
+    BuildContext context,
+    _ParsedXml parsed,
+    String xmlContent,
+    bool isClosed,
+    ValueChanged<bool> onThinkingBodyActive,
+  ) {
     if (parsed.tagName == 'svg') {
       return SvgTagRenderer(
         xmlContent: xmlContent,
@@ -103,7 +133,7 @@ class CustomXmlRenderer extends StatelessWidget {
         textColor: textColor,
       );
     }
-    if (!_isXmlFullyClosed(xmlContent) &&
+    if (!isClosed &&
         _builtInTags.contains(parsed.tagName) &&
         !const {
           'tool',
@@ -119,8 +149,9 @@ class CustomXmlRenderer extends StatelessWidget {
         return _ThinkPanel(
           text: parsed.body,
           textColor: textColor,
-          isStreaming: xmlStream != null && !_isXmlFullyClosed(xmlContent),
-          xmlStream: xmlStream,
+          isStreaming: xmlStream != null && !isClosed,
+          liveSource: liveXmlSource,
+          onBodyActive: onThinkingBodyActive,
           markdownEventStream: xmlMarkdownEventStream,
           splitMarkdownContent: splitMarkdownContent,
           initiallyExpanded: initialThinkingExpanded,
@@ -143,8 +174,8 @@ class CustomXmlRenderer extends StatelessWidget {
         return const SizedBox.shrink();
       case 'tool':
         return _ToolRequestRenderer(
-          xmlContent: xmlContent,
           parsed: parsed,
+          isClosed: isClosed,
           textColor: textColor,
           isStreaming: isStreaming,
           xmlStream: xmlStream,
@@ -199,11 +230,85 @@ class CustomXmlRenderer extends StatelessWidget {
   }
 }
 
+class _XmlContentView extends StatefulWidget {
+  const _XmlContentView({required this.renderer});
+
+  final CustomXmlRenderer renderer;
+
+  /// Keeps body updates within this XML block.
+  @override
+  State<_XmlContentView> createState() => _XmlContentViewState();
+}
+
+class _XmlContentViewState extends State<_XmlContentView> {
+  Timer? _refresh;
+  String? _content;
+  bool _thinkingBodyActive = false;
+
+  /// Attaches the initial open block.
+  @override
+  void initState() {
+    super.initState();
+    _attachSource();
+  }
+
+  /// Replaces the source at XML close, reset, or rollback.
+  @override
+  void didUpdateWidget(covariant _XmlContentView oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    final oldSource = oldWidget.renderer.liveXmlSource;
+    if (oldSource != widget.renderer.liveXmlSource) {
+      oldSource?.removeListener(_scheduleRefresh);
+      _refresh?.cancel();
+      _refresh = null;
+      _attachSource();
+    }
+  }
+
+  /// Reads the current source once and observes subsequent appends.
+  void _attachSource() {
+    final source = widget.renderer.liveXmlSource;
+    _content = source?.readXml();
+    source?.addListener(_scheduleRefresh);
+  }
+
+  /// Batches updates for renderers that consume XML strings.
+  void _scheduleRefresh() {
+    if (_thinkingBodyActive) return;
+    _refresh ??= Timer(markdownStreamRenderInterval, () {
+      _refresh = null;
+      if (!_thinkingBodyActive) {
+        setState(() => _content = widget.renderer.liveXmlSource!.readXml());
+      }
+    });
+  }
+
+  /// Records when the nested Markdown renderer is consuming thinking deltas.
+  void _setThinkingBodyActive(bool active) => _thinkingBodyActive = active;
+
+  /// Releases the block listener and its pending refresh.
+  @override
+  void dispose() {
+    widget.renderer.liveXmlSource?.removeListener(_scheduleRefresh);
+    _refresh?.cancel();
+    super.dispose();
+  }
+
+  /// Reads the cached snapshot without depending on the message's node list.
+  @override
+  Widget build(BuildContext context) => widget.renderer._buildXml(
+    context,
+    _content ?? widget.renderer.xmlContent,
+    _setThinkingBodyActive,
+  );
+}
+
 class _ToolPkgXmlRenderBridge extends StatefulWidget {
   const _ToolPkgXmlRenderBridge({
     super.key,
     required this.tagName,
     required this.xmlContent,
+    required this.liveXmlSource,
     required this.isStreaming,
     required this.textColor,
     required this.defaultBuilder,
@@ -214,6 +319,7 @@ class _ToolPkgXmlRenderBridge extends StatefulWidget {
 
   final String tagName;
   final String xmlContent;
+  final LiveXmlSource? liveXmlSource;
   final bool isStreaming;
   final Color textColor;
   final WidgetBuilder defaultBuilder;
@@ -291,7 +397,7 @@ class _ToolPkgXmlRenderBridgeState extends State<_ToolPkgXmlRenderBridge> {
   Future<Object?> _loadRender() {
     return (widget.chatCore ?? _clients.chatRuntimeHolderMain).renderToolPkgXml(
       tagName: widget.tagName,
-      xmlContent: widget.xmlContent,
+      xmlContent: widget.liveXmlSource?.readXml() ?? widget.xmlContent,
       chatId: widget.chatId,
     );
   }
@@ -478,15 +584,15 @@ const _builtInTags = <String>{
 
 class _ToolRequestRenderer extends StatelessWidget {
   const _ToolRequestRenderer({
-    required this.xmlContent,
     required this.parsed,
+    required this.isClosed,
     required this.textColor,
     required this.isStreaming,
     required this.xmlStream,
   });
 
-  final String xmlContent;
   final _ParsedXml parsed;
+  final bool isClosed;
   final Color textColor;
   final bool isStreaming;
   final Stream<String>? xmlStream;
@@ -494,11 +600,7 @@ class _ToolRequestRenderer extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final rawToolName = parsed.attr('name') ?? 'Unknown tool';
-    final paramText = _extractContentFromXml(
-      xmlContent,
-      tagName: 'tool',
-    ).trim();
-    final isClosed = _isXmlFullyClosed(xmlContent);
+    final paramText = parsed.body;
     final initialTokenEstimate = _estimateTokenCount(paramText);
 
     Widget renderWithEstimate(int paramTokenEstimate) {
@@ -551,7 +653,8 @@ class _ThinkPanel extends StatefulWidget {
     required this.text,
     required this.textColor,
     required this.isStreaming,
-    required this.xmlStream,
+    required this.liveSource,
+    required this.onBodyActive,
     required this.markdownEventStream,
     required this.initiallyExpanded,
     required this.fullHeight,
@@ -561,7 +664,8 @@ class _ThinkPanel extends StatefulWidget {
   final String text;
   final Color textColor;
   final bool isStreaming;
-  final Stream<String>? xmlStream;
+  final LiveXmlSource? liveSource;
+  final ValueChanged<bool> onBodyActive;
   final Stream<Object>? markdownEventStream;
   final bool initiallyExpanded;
   final bool fullHeight;
@@ -581,65 +685,70 @@ class _ThinkPanelState extends State<_ThinkPanel> {
   bool _userHasInteractedWithScroll = false;
   bool _isProgrammaticScroll = false;
   int _expandSession = 0;
+  String? _collapsedText;
   final ThinkingPreviewBuffer _previewBuffer = ThinkingPreviewBuffer();
 
   /// Initializes expansion, height, and scroll state.
   @override
   void initState() {
     super.initState();
-    _expanded = _targetExpandedFor(widget);
+    _expanded = widget.initiallyExpanded;
     _bodyFullHeight = widget.fullHeight && widget.initiallyExpanded;
     _expandSession = _expanded ? 1 : 0;
     _scrollController = ChainedScrollController();
+    _updateLiveSource();
   }
 
   /// Syncs expansion state when caller defaults change.
   @override
   void didUpdateWidget(covariant _ThinkPanel oldWidget) {
     super.didUpdateWidget(oldWidget);
-    if (oldWidget.initiallyExpanded != widget.initiallyExpanded) {
-      final targetExpanded = _targetExpandedFor(widget);
-      if (targetExpanded && !_expanded) {
-        _expandSession += 1;
-      }
-      if (_userOverride == null) {
-        _expanded = targetExpanded;
-      }
-      if (_expanded) {
-        _resetAutoScrollState();
-      }
+    if (oldWidget.text != widget.text ||
+        oldWidget.liveSource != widget.liveSource) {
+      _collapsedText = null;
     }
-
-    if (_expanded && widget.isStreaming && _autoScrollEnabled) {
-      _scrollToBottomAfterFrame();
+    if (oldWidget.initiallyExpanded != widget.initiallyExpanded &&
+        _userOverride == null) {
+      _setExpanded(widget.initiallyExpanded);
     }
+    _updateLiveSource();
   }
 
   /// Releases the body scroll controller.
   @override
   void dispose() {
+    widget.onBodyActive(false);
     _scrollController.dispose();
     super.dispose();
   }
 
-  /// Resolves the current expansion target from caller intent.
-  bool _targetExpandedFor(_ThinkPanel widget) {
-    if (widget.initiallyExpanded) {
-      return true;
+  /// Lets the XML view retain its snapshot while this body consumes deltas.
+  void _updateLiveSource() {
+    widget.onBodyActive(
+      _expanded && widget.isStreaming && widget.markdownEventStream != null,
+    );
+  }
+
+  /// Catches the preview up when the expanded body hands rendering back to it.
+  void _setExpanded(bool expanded) {
+    if (_expanded == expanded) return;
+    final source = widget.liveSource;
+    if (expanded) {
+      _collapsedText = null;
+      _expandSession += 1;
+      _resetAutoScrollState();
+    } else if (source != null) {
+      _collapsedText = _ParsedXml.from(source.readXml(), isClosed: false).body;
     }
-    return false;
+    _expanded = expanded;
+    _updateLiveSource();
   }
 
   /// Toggles visibility for the thinking body.
   void _handleHeaderTap() {
     setState(() {
-      final nextExpanded = !_expanded;
-      _userOverride = nextExpanded;
-      if (nextExpanded) {
-        _expandSession += 1;
-        _resetAutoScrollState();
-      }
-      _expanded = nextExpanded;
+      _userOverride = !_expanded;
+      _setExpanded(!_expanded);
     });
   }
 
@@ -656,10 +765,16 @@ class _ThinkPanelState extends State<_ThinkPanel> {
     _userHasInteractedWithScroll = false;
   }
 
-  /// Tracks user scroll position inside capped thinking bodies.
-  bool _handleScrollNotification(ScrollNotification notification) {
+  /// Follows the thinking body after its own layout and tracks user scrolling.
+  bool _handleScrollNotification(Notification notification) {
     if (!_expanded || _isProgrammaticScroll || !_scrollController.hasClients) {
       return false;
+    }
+    if (notification is ScrollMetricsNotification &&
+        notification.depth == 0 &&
+        widget.isStreaming &&
+        _autoScrollEnabled) {
+      _scrollToBottomAfterFrame();
     }
     final isUserScroll =
         notification is UserScrollNotification ||
@@ -687,16 +802,24 @@ class _ThinkPanelState extends State<_ThinkPanel> {
   /// Pins the capped thinking body to its latest streamed content.
   void _scrollToBottomAfterFrame() {
     WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (!mounted || !_scrollController.hasClients || !_autoScrollEnabled) {
+      if (!mounted ||
+          !_expanded ||
+          !_scrollController.hasClients ||
+          !_autoScrollEnabled) {
         return;
       }
       // AnimatedSwitcher can briefly keep the old and new body attached.
       // Scroll the newest position instead of assuming a single attachment.
       final target = _scrollController.positions.last;
+      if (!target.hasContentDimensions ||
+          target.pixels == target.maxScrollExtent) {
+        return;
+      }
       _isProgrammaticScroll = true;
       target.jumpTo(target.maxScrollExtent);
       _isProgrammaticScroll = false;
     });
+    WidgetsBinding.instance.ensureVisualUpdate();
   }
 
   /// Builds the expandable thinking panel.
@@ -704,7 +827,7 @@ class _ThinkPanelState extends State<_ThinkPanel> {
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
     final color = theme.colorScheme.secondary;
-    final contentText = widget.text.trim();
+    final contentText = _collapsedText ?? widget.text;
     if (contentText.isEmpty && !widget.isStreaming) {
       return const SizedBox.shrink();
     }
@@ -825,27 +948,22 @@ class _ThinkPanelState extends State<_ThinkPanel> {
                                   curve: Curves.easeOutCubic,
                                   child: ConstrainedBox(
                                     constraints: bodyConstraints,
-                                    child:
-                                        NotificationListener<
-                                          ScrollNotification
-                                        >(
-                                          onNotification:
-                                              _handleScrollNotification,
-                                          child: SingleChildScrollView(
-                                            controller: _scrollController,
-                                            physics: bodyScrollPhysics,
-                                            child: _ThinkMarkdownBody(
-                                              contentText: contentText,
-                                              contentStream:
-                                                  hasStreamingMarkdown
-                                                  ? widget.markdownEventStream
-                                                  : null,
-                                              textColor: widget.textColor,
-                                              splitMarkdownContent:
-                                                  widget.splitMarkdownContent,
-                                            ),
-                                          ),
+                                    child: NotificationListener<Notification>(
+                                      onNotification: _handleScrollNotification,
+                                      child: SingleChildScrollView(
+                                        controller: _scrollController,
+                                        physics: bodyScrollPhysics,
+                                        child: _ThinkMarkdownBody(
+                                          contentText: contentText,
+                                          contentStream: hasStreamingMarkdown
+                                              ? widget.markdownEventStream
+                                              : null,
+                                          textColor: widget.textColor,
+                                          splitMarkdownContent:
+                                              widget.splitMarkdownContent,
                                         ),
+                                      ),
+                                    ),
                                   ),
                                 ),
                               ),
@@ -1914,7 +2032,12 @@ class _ParsedXml {
     required this.body,
   });
 
-  factory _ParsedXml.from(String xml, {Map<String, String>? attributes}) {
+  /// Extracts the body using Core's block boundary when available.
+  factory _ParsedXml.from(
+    String xml, {
+    Map<String, String>? attributes,
+    required bool isClosed,
+  }) {
     xml = sanitizeUtf16(xml);
     final open = RegExp(
       r'^<([a-zA-Z_][\w:-]*)\b([^>]*)>',
@@ -1927,10 +2050,10 @@ class _ParsedXml {
     final tagName = ChatMarkupRegex.normalizeToolLikeTagName(rawTagName)!;
     final parsedAttributes =
         attributes ?? _parseAttributes(open.group(2) ?? '');
-    final closeTag = '</${rawTagName.toLowerCase()}>';
-    final lowerXml = xml.toLowerCase();
-    final closeIndex = lowerXml.lastIndexOf(closeTag);
-    final bodyEnd = closeIndex > open.end ? closeIndex : xml.length;
+    final closeIndex = isClosed
+        ? xml.toLowerCase().lastIndexOf('</${rawTagName.toLowerCase()}>')
+        : -1;
+    final bodyEnd = closeIndex >= open.end ? closeIndex : xml.length;
     return _ParsedXml(
       tagName: tagName,
       attributes: parsedAttributes,

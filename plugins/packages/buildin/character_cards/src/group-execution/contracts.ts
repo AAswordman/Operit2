@@ -1,8 +1,8 @@
 import { jsonValue } from "../domain";
 import { assertInteger } from "../validation";
-import type { ToolPkg as ToolPkgTypes } from "../../../../../types/index";
+import type { ToolPkg as ToolPkgTypes } from "../../../../../types/v201/index";
 
-import type { Chat } from "../../../../../types/chat";
+import type { Chat } from "../../../../../types/v201/chat";
 import type { ChatDisplayParticipant } from "../api";
 import type { GroupResponsePlan } from "./planner";
 
@@ -93,7 +93,7 @@ export interface GroupExecutionOutcome {
   receipts: GroupTurnReceipt[];
 }
 
-import type { MessageSendResultData } from "../../../../../types/results";
+import type { MessageSendResultData } from "../../../../../types/v201/results";
 
 /** Validates real JSON objects without casting an unimplemented SDK transport or accepting alternate field names. */
 function object(value: unknown, path: string): Record<string, unknown> {

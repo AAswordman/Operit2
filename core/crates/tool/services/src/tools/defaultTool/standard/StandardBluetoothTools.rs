@@ -15,7 +15,7 @@ use operit_tools::tools::ToolResultDataClasses::{
 };
 use operit_tools::ConversationMarkupManager::ToolResult;
 use operit_tools::ToolExecutionManager::{
-    AITool, ToolAccessSpec, ToolBoundary, ToolEffect, ToolExecutor, ToolValidationResult,
+    AITool, ToolAccessSpec, ToolBoundary, ToolEffect, AsyncToolExecutor, ToolInvocationContext, ToolInvocationFuture, ToolValidationResult,
 };
 
 const DEFAULT_CLASSIC_UUID: &str = "00001101-0000-1000-8000-00805f9b34fb";
@@ -67,10 +67,8 @@ impl StandardBluetoothTools {
     }
 
     #[allow(non_snake_case)]
-    fn requestPermission(&self, tool: &AITool) -> ToolResult {
-        match self
-            .host()
-            .and_then(|host| host.requestBluetoothPermission())
+    async fn requestPermission(&self, tool: &AITool) -> ToolResult {
+        match async { self.host()?.requestBluetoothPermission().await }.await
         {
             Ok(value) => toolSuccessString(tool, value),
             Err(error) => toolError(
@@ -81,8 +79,8 @@ impl StandardBluetoothTools {
     }
 
     #[allow(non_snake_case)]
-    fn getState(&self, tool: &AITool) -> ToolResult {
-        match self.host().and_then(|host| host.bluetoothState()) {
+    async fn getState(&self, tool: &AITool) -> ToolResult {
+        match async { self.host()?.bluetoothState().await }.await {
             Ok(data) => toolSuccessData(
                 tool,
                 ToolResultData::BluetoothStateData(BluetoothStateData::from_host(data)),
@@ -95,8 +93,8 @@ impl StandardBluetoothTools {
     }
 
     #[allow(non_snake_case)]
-    fn requestEnable(&self, tool: &AITool) -> ToolResult {
-        match self.host().and_then(|host| host.requestEnableBluetooth()) {
+    async fn requestEnable(&self, tool: &AITool) -> ToolResult {
+        match async { self.host()?.requestEnableBluetooth().await }.await {
             Ok(value) => toolSuccessString(tool, value),
             Err(error) => toolError(
                 tool,
@@ -106,10 +104,8 @@ impl StandardBluetoothTools {
     }
 
     #[allow(non_snake_case)]
-    fn listBondedDevices(&self, tool: &AITool) -> ToolResult {
-        match self
-            .host()
-            .and_then(|host| host.listBluetoothBondedDevices())
+    async fn listBondedDevices(&self, tool: &AITool) -> ToolResult {
+        match async { self.host()?.listBluetoothBondedDevices().await }.await
         {
             Ok(data) => toolSuccessData(
                 tool,
@@ -129,14 +125,12 @@ impl StandardBluetoothTools {
     }
 
     #[allow(non_snake_case)]
-    fn scanDevices(&self, tool: &AITool) -> ToolResult {
+    async fn scanDevices(&self, tool: &AITool) -> ToolResult {
         let request = BluetoothScanRequest {
             durationMs: integerParameterValue(tool, "duration_ms", 10000),
             includeBle: booleanParameterValue(tool, "include_ble", true),
         };
-        match self
-            .host()
-            .and_then(|host| host.scanBluetoothDevices(request))
+        match async { self.host()?.scanBluetoothDevices(request).await }.await
         {
             Ok(data) => toolSuccessData(
                 tool,
@@ -150,12 +144,12 @@ impl StandardBluetoothTools {
     }
 
     #[allow(non_snake_case)]
-    fn connect(&self, tool: &AITool) -> ToolResult {
+    async fn connect(&self, tool: &AITool) -> ToolResult {
         let request = BluetoothClassicConnectRequest {
             address: parameterValue(tool, "address"),
             uuid: nonEmptyParameterValue(tool, "uuid", DEFAULT_CLASSIC_UUID),
         };
-        match self.host().and_then(|host| host.bluetoothConnect(request)) {
+        match async { self.host()?.bluetoothConnect(request).await }.await {
             Ok(data) => toolSuccessData(
                 tool,
                 ToolResultData::BluetoothSessionData(BluetoothSessionData::from_host(data)),
@@ -168,12 +162,12 @@ impl StandardBluetoothTools {
     }
 
     #[allow(non_snake_case)]
-    fn listen(&self, tool: &AITool) -> ToolResult {
+    async fn listen(&self, tool: &AITool) -> ToolResult {
         let request = BluetoothClassicListenRequest {
             name: nonEmptyParameterValue(tool, "name", "OperitBluetooth"),
             uuid: nonEmptyParameterValue(tool, "uuid", DEFAULT_CLASSIC_UUID),
         };
-        match self.host().and_then(|host| host.bluetoothListen(request)) {
+        match async { self.host()?.bluetoothListen(request).await }.await {
             Ok(data) => toolSuccessData(
                 tool,
                 ToolResultData::BluetoothSessionData(BluetoothSessionData::from_host(data)),
@@ -186,12 +180,12 @@ impl StandardBluetoothTools {
     }
 
     #[allow(non_snake_case)]
-    fn accept(&self, tool: &AITool) -> ToolResult {
+    async fn accept(&self, tool: &AITool) -> ToolResult {
         let request = BluetoothClassicAcceptRequest {
             listenerSessionId: parameterValue(tool, "listener_session_id"),
             timeoutMs: integerParameterValue(tool, "timeout_ms", 30000),
         };
-        match self.host().and_then(|host| host.bluetoothAccept(request)) {
+        match async { self.host()?.bluetoothAccept(request).await }.await {
             Ok(data) => toolSuccessData(
                 tool,
                 ToolResultData::BluetoothSessionData(BluetoothSessionData::from_host(data)),
@@ -204,12 +198,10 @@ impl StandardBluetoothTools {
     }
 
     #[allow(non_snake_case)]
-    fn send(&self, tool: &AITool) -> ToolResult {
+    async fn send(&self, tool: &AITool) -> ToolResult {
         let sessionId = parameterValue(tool, "session_id");
         let payload = bluetoothPayload(tool);
-        match self
-            .host()
-            .and_then(|host| host.bluetoothSend(&sessionId, payload))
+        match async { self.host()?.bluetoothSend(&sessionId, payload).await }.await
         {
             Ok(data) => toolSuccessData(
                 tool,
@@ -223,9 +215,9 @@ impl StandardBluetoothTools {
     }
 
     #[allow(non_snake_case)]
-    fn read(&self, tool: &AITool) -> ToolResult {
+    async fn read(&self, tool: &AITool) -> ToolResult {
         let request = bluetoothReadRequest(tool);
-        match self.host().and_then(|host| host.bluetoothRead(request)) {
+        match async { self.host()?.bluetoothRead(request).await }.await {
             Ok(data) => toolSuccessData(
                 tool,
                 ToolResultData::BluetoothReadData(BluetoothReadData::from_host(data)),
@@ -238,13 +230,11 @@ impl StandardBluetoothTools {
     }
 
     #[allow(non_snake_case)]
-    fn sendAndRead(&self, tool: &AITool) -> ToolResult {
+    async fn sendAndRead(&self, tool: &AITool) -> ToolResult {
         let sessionId = parameterValue(tool, "session_id");
         let payload = bluetoothPayload(tool);
         let read = bluetoothReadRequest(tool);
-        match self
-            .host()
-            .and_then(|host| host.bluetoothSendAndRead(&sessionId, payload, read))
+        match async { self.host()?.bluetoothSendAndRead(&sessionId, payload, read).await }.await
         {
             Ok(data) => toolSuccessData(
                 tool,
@@ -261,9 +251,9 @@ impl StandardBluetoothTools {
     }
 
     #[allow(non_snake_case)]
-    fn close(&self, tool: &AITool) -> ToolResult {
+    async fn close(&self, tool: &AITool) -> ToolResult {
         let sessionId = parameterValue(tool, "session_id");
-        match self.host().and_then(|host| host.bluetoothClose(&sessionId)) {
+        match async { self.host()?.bluetoothClose(&sessionId).await }.await {
             Ok(value) => toolSuccessString(tool, value),
             Err(error) => toolError(
                 tool,
@@ -273,14 +263,12 @@ impl StandardBluetoothTools {
     }
 
     #[allow(non_snake_case)]
-    fn bleConnect(&self, tool: &AITool) -> ToolResult {
+    async fn bleConnect(&self, tool: &AITool) -> ToolResult {
         let request = BluetoothBleConnectRequest {
             address: parameterValue(tool, "address"),
             autoConnect: booleanParameterValue(tool, "auto_connect", false),
         };
-        match self
-            .host()
-            .and_then(|host| host.bluetoothBleConnect(request))
+        match async { self.host()?.bluetoothBleConnect(request).await }.await
         {
             Ok(data) => toolSuccessData(
                 tool,
@@ -294,12 +282,10 @@ impl StandardBluetoothTools {
     }
 
     #[allow(non_snake_case)]
-    fn bleDiscoverServices(&self, tool: &AITool) -> ToolResult {
+    async fn bleDiscoverServices(&self, tool: &AITool) -> ToolResult {
         let sessionId = parameterValue(tool, "session_id");
         let timeoutMs = integerParameterValue(tool, "timeout_ms", 30000);
-        match self
-            .host()
-            .and_then(|host| host.bluetoothBleDiscoverServices(&sessionId, timeoutMs))
+        match async { self.host()?.bluetoothBleDiscoverServices(&sessionId, timeoutMs).await }.await
         {
             Ok(data) => toolSuccessData(
                 tool,
@@ -313,11 +299,9 @@ impl StandardBluetoothTools {
     }
 
     #[allow(non_snake_case)]
-    fn bleReadCharacteristic(&self, tool: &AITool) -> ToolResult {
+    async fn bleReadCharacteristic(&self, tool: &AITool) -> ToolResult {
         let address = bleCharacteristicAddress(tool);
-        match self
-            .host()
-            .and_then(|host| host.bluetoothBleReadCharacteristic(address))
+        match async { self.host()?.bluetoothBleReadCharacteristic(address).await }.await
         {
             Ok(data) => toolSuccessData(
                 tool,
@@ -331,7 +315,7 @@ impl StandardBluetoothTools {
     }
 
     #[allow(non_snake_case)]
-    fn bleWriteCharacteristic(&self, tool: &AITool) -> ToolResult {
+    async fn bleWriteCharacteristic(&self, tool: &AITool) -> ToolResult {
         let request = BluetoothBleWriteRequest {
             sessionId: parameterValue(tool, "session_id"),
             serviceUuid: parameterValue(tool, "service_uuid"),
@@ -339,9 +323,7 @@ impl StandardBluetoothTools {
             text: optionalNonEmptyParameterValue(tool, "text"),
             dataBase64: optionalNonEmptyParameterValue(tool, "data_base64"),
         };
-        match self
-            .host()
-            .and_then(|host| host.bluetoothBleWriteCharacteristic(request))
+        match async { self.host()?.bluetoothBleWriteCharacteristic(request).await }.await
         {
             Ok(data) => toolSuccessData(
                 tool,
@@ -355,7 +337,7 @@ impl StandardBluetoothTools {
     }
 
     #[allow(non_snake_case)]
-    fn bleWriteAndReadCharacteristic(&self, tool: &AITool) -> ToolResult {
+    async fn bleWriteAndReadCharacteristic(&self, tool: &AITool) -> ToolResult {
         let request = BluetoothBleWriteAndReadRequest {
             sessionId: parameterValue(tool, "session_id"),
             writeServiceUuid: parameterValue(tool, "write_service_uuid"),
@@ -366,9 +348,7 @@ impl StandardBluetoothTools {
             dataBase64: optionalNonEmptyParameterValue(tool, "data_base64"),
             timeoutMs: integerParameterValue(tool, "timeout_ms", 30000),
         };
-        match self
-            .host()
-            .and_then(|host| host.bluetoothBleWriteAndReadCharacteristic(request))
+        match async { self.host()?.bluetoothBleWriteAndReadCharacteristic(request).await }.await
         {
             Ok(data) => toolSuccessData(
                 tool,
@@ -385,16 +365,14 @@ impl StandardBluetoothTools {
     }
 
     #[allow(non_snake_case)]
-    fn bleSubscribeCharacteristic(&self, tool: &AITool) -> ToolResult {
+    async fn bleSubscribeCharacteristic(&self, tool: &AITool) -> ToolResult {
         let request = BluetoothBleSubscribeRequest {
             sessionId: parameterValue(tool, "session_id"),
             serviceUuid: parameterValue(tool, "service_uuid"),
             characteristicUuid: parameterValue(tool, "characteristic_uuid"),
             enable: booleanParameterValue(tool, "enable", true),
         };
-        match self
-            .host()
-            .and_then(|host| host.bluetoothBleSubscribeCharacteristic(request))
+        match async { self.host()?.bluetoothBleSubscribeCharacteristic(request).await }.await
         {
             Ok(data) => toolSuccessData(
                 tool,
@@ -408,12 +386,10 @@ impl StandardBluetoothTools {
     }
 
     #[allow(non_snake_case)]
-    fn bleReadNotifications(&self, tool: &AITool) -> ToolResult {
+    async fn bleReadNotifications(&self, tool: &AITool) -> ToolResult {
         let sessionId = parameterValue(tool, "session_id");
         let limit = integerParameterValue(tool, "limit", 50);
-        match self
-            .host()
-            .and_then(|host| host.bluetoothBleReadNotifications(&sessionId, limit))
+        match async { self.host()?.bluetoothBleReadNotifications(&sessionId, limit).await }.await
         {
             Ok(data) => toolSuccessData(
                 tool,
@@ -429,7 +405,7 @@ impl StandardBluetoothTools {
     }
 }
 
-impl ToolExecutor for BluetoothToolExecutor {
+impl AsyncToolExecutor for BluetoothToolExecutor {
     fn validateParameters(&self, tool: &AITool) -> ToolValidationResult {
         validateBluetoothTool(self.operation, tool)
     }
@@ -463,35 +439,37 @@ impl ToolExecutor for BluetoothToolExecutor {
     }
 
     /// Executes an independent request through the owning resource services.
-    fn invokeAndStream(&self, tool: &AITool) -> Vec<ToolResult> {
+    fn invokeAndStreamAsync<'a>(&'a self, tool: &'a AITool, _: &'a ToolInvocationContext) -> ToolInvocationFuture<'a> {
+        Box::pin(async move {
         let result = match self.operation {
-            BluetoothToolOperation::RequestPermission => self.tools.requestPermission(tool),
-            BluetoothToolOperation::GetState => self.tools.getState(tool),
-            BluetoothToolOperation::RequestEnable => self.tools.requestEnable(tool),
-            BluetoothToolOperation::ListBondedDevices => self.tools.listBondedDevices(tool),
-            BluetoothToolOperation::ScanDevices => self.tools.scanDevices(tool),
-            BluetoothToolOperation::Connect => self.tools.connect(tool),
-            BluetoothToolOperation::Listen => self.tools.listen(tool),
-            BluetoothToolOperation::Accept => self.tools.accept(tool),
-            BluetoothToolOperation::Send => self.tools.send(tool),
-            BluetoothToolOperation::Read => self.tools.read(tool),
-            BluetoothToolOperation::SendAndRead => self.tools.sendAndRead(tool),
-            BluetoothToolOperation::Close => self.tools.close(tool),
-            BluetoothToolOperation::BleConnect => self.tools.bleConnect(tool),
-            BluetoothToolOperation::BleDiscoverServices => self.tools.bleDiscoverServices(tool),
-            BluetoothToolOperation::BleReadCharacteristic => self.tools.bleReadCharacteristic(tool),
+            BluetoothToolOperation::RequestPermission => self.tools.requestPermission(tool).await,
+            BluetoothToolOperation::GetState => self.tools.getState(tool).await,
+            BluetoothToolOperation::RequestEnable => self.tools.requestEnable(tool).await,
+            BluetoothToolOperation::ListBondedDevices => self.tools.listBondedDevices(tool).await,
+            BluetoothToolOperation::ScanDevices => self.tools.scanDevices(tool).await,
+            BluetoothToolOperation::Connect => self.tools.connect(tool).await,
+            BluetoothToolOperation::Listen => self.tools.listen(tool).await,
+            BluetoothToolOperation::Accept => self.tools.accept(tool).await,
+            BluetoothToolOperation::Send => self.tools.send(tool).await,
+            BluetoothToolOperation::Read => self.tools.read(tool).await,
+            BluetoothToolOperation::SendAndRead => self.tools.sendAndRead(tool).await,
+            BluetoothToolOperation::Close => self.tools.close(tool).await,
+            BluetoothToolOperation::BleConnect => self.tools.bleConnect(tool).await,
+            BluetoothToolOperation::BleDiscoverServices => self.tools.bleDiscoverServices(tool).await,
+            BluetoothToolOperation::BleReadCharacteristic => self.tools.bleReadCharacteristic(tool).await,
             BluetoothToolOperation::BleWriteCharacteristic => {
-                self.tools.bleWriteCharacteristic(tool)
+                self.tools.bleWriteCharacteristic(tool).await
             }
             BluetoothToolOperation::BleWriteAndReadCharacteristic => {
-                self.tools.bleWriteAndReadCharacteristic(tool)
+                self.tools.bleWriteAndReadCharacteristic(tool).await
             }
             BluetoothToolOperation::BleSubscribeCharacteristic => {
-                self.tools.bleSubscribeCharacteristic(tool)
+                self.tools.bleSubscribeCharacteristic(tool).await
             }
-            BluetoothToolOperation::BleReadNotifications => self.tools.bleReadNotifications(tool),
+            BluetoothToolOperation::BleReadNotifications => self.tools.bleReadNotifications(tool).await,
         };
         vec![result]
+        })
     }
 }
 
