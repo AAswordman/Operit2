@@ -46,6 +46,7 @@ const MODEL_CONFIG_ID: &str = "model";
 /// Config value id that clears a chat model override and follows the node default.
 const NODE_DEFAULT_MODEL_VALUE: &str = "default";
 
+
 /// Entry point of `operit2 acp`.
 pub(crate) async fn run(args: &[String]) -> Result<(), String> {
     if !args.is_empty() {
@@ -118,7 +119,22 @@ async fn serve(core: CliCore) -> Result<(), String> {
                     {
                         let state = state.clone();
                         async move |request: acp::PromptRequest, responder, cx| {
-                            prompt(state.clone(), request, responder, cx).await
+                            // Own the turn in a connection task so cancel,
+                            // mode, and model requests keep being dispatched.
+                            cx.spawn({
+                                let state = state.clone();
+                                let cx = cx.clone();
+                                async move {
+                                    match stream_prompt_turn(state, request, &cx).await {
+                                        Ok(stopReason) => {
+                                            responder.respond(acp::PromptResponse::new(stopReason))?;
+                                        }
+                                        Err(error) => responder.respond_with_error(error)?,
+                                    }
+                                    Ok(())
+                                }
+                            })?;
+                            Ok(())
                         }
                     },
                     agent_client_protocol::on_receive_request!(),
@@ -141,6 +157,7 @@ async fn serve(core: CliCore) -> Result<(), String> {
                     },
                     agent_client_protocol::on_receive_request!(),
                 )
+
                 .on_receive_notification(
                     {
                         let state = state.clone();
@@ -165,6 +182,7 @@ struct NodeModels {
     global: FunctionModelBinding,
     summaries: Vec<ProviderModelSummary>,
 }
+
 
 /// Shared handles handed to the protocol handlers.
 #[derive(Clone)]
@@ -316,14 +334,18 @@ async fn load_session(
     )
 }
 
-/// Handles `session/prompt`: forwards the prompt to `chat send` and streams
-/// chat snapshots back as session updates until the turn settles.
-async fn prompt(
+/// Drives one prompt turn: forwards the prompt to `chat send`, streams chat
+/// snapshots back as session updates, and returns why the turn stopped.
+///
+/// This runs in a connection task rather than in the dispatch handler: a turn
+/// can outlast the client's request timeout by minutes, and the dispatch loop
+/// must stay free to answer `session/cancel`, `session/set_mode`, and
+/// `session/set_config_option` while it runs.
+async fn stream_prompt_turn(
     state: Arc<AcpAgentState>,
     request: acp::PromptRequest,
-    responder: agent_client_protocol::v1::Responder<acp::PromptResponse>,
-    cx: ConnectionTo<Client>,
-) -> Result<(), AcpError> {
+    cx: &ConnectionTo<Client>,
+) -> Result<acp::StopReason, AcpError> {
     let chatId = request.session_id.0.to_string();
     let (message, attachmentPaths) = prompt_content_to_message(&request.prompt)?;
     let (events, mut eventRx) = mpsc::channel::<TurnEvent>(32);
@@ -357,7 +379,7 @@ async fn prompt(
             TurnEvent::Terminal(Err(error)) => return Err(acp_failure(error)),
         }
     }
-    responder.respond(acp::PromptResponse::new(stopReason))
+    Ok(stopReason)
 }
 
 /// Handles `session/set_mode` by switching the node approval policy.
@@ -1196,28 +1218,42 @@ async fn set_session_config_option(
             "the model config option expects a value id".to_string(),
         ));
     };
-    let value = value.0.to_string();
-    let binding = if value == NODE_DEFAULT_MODEL_VALUE {
-        None
-    } else {
-        Some(parse_model_value_id(&value).ok_or_else(|| {
-            AcpError::new(
-                ErrorCode::INVALID_PARAMS,
-                format!("unknown model value: {value}"),
-            )
-        })?)
-    };
-    driver_call(&state.core, |reply| CoreDriverRequest::SetChatModel {
-        chatId: chatId.clone(),
+    apply_model_value(&state.core, &chatId, &value.0).await?;
+    let options = session_model_config_options(&state.core, &chatId)
+        .await
+        .unwrap_or_default();
+    responder.respond(acp::SetSessionConfigOptionResponse::new(options))
+}
+
+/// Resolves one model config value id onto a chat binding: `default` clears
+/// the override, anything else must be an advertised `provider/model` id.
+fn model_binding_for_value(value: &str) -> Result<Option<FunctionModelBinding>, AcpError> {
+    if value == NODE_DEFAULT_MODEL_VALUE {
+        return Ok(None);
+    }
+    parse_model_value_id(value).map(Some).ok_or_else(|| {
+        AcpError::new(
+            ErrorCode::INVALID_PARAMS,
+            format!("unknown model value: {value}"),
+        )
+    })
+}
+
+/// Pins the chat model to one config value id (`default` restores inheritance).
+async fn apply_model_value(
+    core: &mpsc::Sender<CoreDriverRequest>,
+    chatId: &str,
+    value: &str,
+) -> Result<(), AcpError> {
+    let binding = model_binding_for_value(value)?;
+    driver_call(core, |reply| CoreDriverRequest::SetChatModel {
+        chatId: chatId.to_string(),
         binding,
         reply,
     })
     .await
     .map_err(acp_failure)?;
-    let options = session_model_config_options(&state.core, &chatId)
-        .await
-        .unwrap_or_default();
-    responder.respond(acp::SetSessionConfigOptionResponse::new(options))
+    Ok(())
 }
 
 /// The session mode list advertised with every session.
@@ -1594,6 +1630,21 @@ mod tests {
                 model_summary("deepseek", "DeepSeek", "deepseek-chat", Some("DeepSeek Chat")),
             ],
         }
+    }
+
+    /// The model option value accepts the inherited default and advertised
+    /// ids, and rejects anything else before reaching the core.
+    #[test]
+    fn model_config_values_map_to_bindings() {
+        assert!(matches!(model_binding_for_value(NODE_DEFAULT_MODEL_VALUE), Ok(None)));
+        let pinned = model_binding_for_value("deepseek/deepseek-chat").expect("valid id");
+        let pinned = pinned.expect("a pinned model carries its binding");
+        assert_eq!(pinned.providerId, "deepseek");
+        assert_eq!(pinned.modelId, "deepseek-chat");
+        assert!(matches!(
+            model_binding_for_value("no-slash"),
+            Err(error) if error.code == ErrorCode::INVALID_PARAMS
+        ));
     }
 
     /// Model value ids round-trip through parse and reject junk.

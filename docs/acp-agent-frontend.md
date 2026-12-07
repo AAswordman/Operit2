@@ -22,6 +22,8 @@ ACP is a frontend like the TUI: the process attaches to the identity gateway's C
 
 Streaming is append-only: the command stream delivers latest-state `ChatSnapshot`s per message, and the projector diffs consecutive snapshots — identical part prefixes become appended text chunks, tool parts become tool calls keyed by their part id, and a rollback surfaces as a full replacement chunk.
 
+Prompt turns run in connection tasks, not inside the dispatch handler, and the turn's response is sent only when it settles. A model switch (`session/set_config_option`), a mode change, or a cancellation therefore takes effect immediately even mid-turn; wedging those behind a long prompt would make clients time out (30 s is a common client deadline) while the turn was still legitimately running.
+
 Approval policy maps to ACP session modes: `read-only`, `workspace-write`, and `full`. The policy is node-global (one `ToolPermissionSystem` per runtime), so every session advertises the same three modes and the current node policy.
 
 ## Known boundaries
@@ -30,5 +32,6 @@ Approval policy maps to ACP session modes: `read-only`, `workspace-write`, and `
 - `fs/*` and `terminal/*` client callbacks are not advertised because Operit tools already run with node-side hosts.
 - Approval dialogs must be answered within the gateway's chat permission requester window (60 s), after which the tool call fails on the core side.
 - A second `session/prompt` on a session with a prompt in flight is rejected until the first turn settles.
+- Only the stable model surface is implemented: `session/set_config_option` with the `model` selector. The removed unstable `session/set_model` method is deliberately not answered (`-32601`); clients still using it are out of spec.
 - Prompt streaming is exercised end-to-end by `apps/cli/src/acp.rs` unit tests at the projector level; live model output needs a configured provider.
 - Pinning the same model as the node default folds back to the `default` entry (inheritance), matching the core binding semantics.
