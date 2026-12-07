@@ -79,12 +79,7 @@ object AndroidRuntimeAssets {
             Log.i(TAG, "runtime rootfs install start")
             copyAsset(context, "$runtimeAssetsDirectory/$abi/rootfs.tar.gz.bin", rootfsArchive)
             Log.i(TAG, "runtime rootfs copy done elapsedMs=" + (System.currentTimeMillis() - startedAtMillis))
-            removeStaleRootfs(rootfsDir)
-            rootfsDir.mkdirs()
-            runBusybox(
-                busybox,
-                listOf("tar", "-xzf", rootfsArchive.absolutePath, "-C", rootfsDir.absolutePath),
-            )
+            installRootfs(busybox, rootfsArchive, rootfsDir, installedShaFile)
             Log.i(TAG, "runtime rootfs extract done elapsedMs=" + (System.currentTimeMillis() - startedAtMillis))
             installedShaFile.writeText(packagedSha)
         } else {
@@ -170,51 +165,46 @@ object AndroidRuntimeAssets {
         }
     }
 
-    /// Clears the previous rootfs, refusing to extract over entries this process cannot unlink.
-    ///
-    /// `deleteRecursively()` reports failure by returning false instead of throwing, and an
-    /// earlier build may have left Root-owned directories behind: the app UID cannot unlink
-    /// anything inside them, so tar later fails on the surviving entry with a bare
-    /// `can't remove old file ...: Permission denied`. Naming the blocking path here keeps a
-    /// stalled runtime install diagnosable without a root shell.
-    private fun removeStaleRootfs(rootfsDir: File) {
-        if (!rootfsDir.exists()) return
-        if (rootfsDir.deleteRecursively()) return
-        val blocked = findUndeletableEntry(rootfsDir) ?: rootfsDir
-        throw IllegalStateException(
-            "Android runtime rootfs cannot be replaced: ${blocked.absolutePath} is owned by another user " +
-                "and cannot be removed by this app. A root manager shell must clear it first: " +
-                "rm -rf ${rootfsDir.absolutePath}",
-        )
-    }
-
-    /// Returns the first entry that survived a failed recursive delete, or null when none is found.
-    private fun findUndeletableEntry(directory: File): File? {
-        val children = directory.listFiles() ?: return null
-        for (child in children) {
-            // A dangling symlink reports exists() == false, so read the link itself.
-            val link = try {
-                Os.lstat(child.absolutePath)
-            } catch (error: ErrnoException) {
-                if (error.errno != OsConstants.ENOENT) throw error
-                null
-            }
-            if (link == null) continue
-            if (OsConstants.S_ISLNK(link.st_mode)) return child
-            if (OsConstants.S_ISDIR(link.st_mode)) {
-                val nested = findUndeletableEntry(child)
-                if (nested != null) return nested
-            }
-            return child
-        }
-        return null
-    }
-
     private fun ensureRootfsAbsolutePath(rootfsDir: File, absolutePath: String) {
         require(absolutePath.startsWith("/")) { "Android runtime path must be absolute: $absolutePath" }
         File(rootfsDir, absolutePath.trimStart('/')).mkdirs()
     }
 
+    /** Replaces the bundled tree and stops immediately if any previous entry cannot be removed. */
+    internal fun installRootfs(busybox: File, archive: File, rootfs: File, installedShaFile: File) {
+        check(!installedShaFile.exists() || installedShaFile.delete()) {
+            "Could not clear the Android runtime installation marker at $installedShaFile"
+        }
+        removeRootfsEntry(rootfs)
+        check(rootfs.mkdir()) { "Could not create the Android runtime directory at $rootfs" }
+        runBusybox(busybox, listOf("tar", "-xzf", archive.absolutePath, "-C", rootfs.absolutePath))
+    }
+
+    /** Removes a stale runtime entry without traversing symbolic links. */
+    private fun removeRootfsEntry(entry: File) {
+        val path = entry.absolutePath
+        val message = "Could not remove the previous Android runtime entry at $path. Restore access to this path, then restart Operit."
+        try {
+            val stat = lstatIfPresent(path) ?: return
+            if (OsConstants.S_ISDIR(stat.st_mode)) {
+                val children = checkNotNull(entry.listFiles()) { message }
+                children.forEach(::removeRootfsEntry)
+            }
+            Os.remove(path)
+        } catch (error: ErrnoException) {
+            throw IllegalStateException("$message\n${error.message}", error)
+        }
+    }
+
+    /** Returns metadata for an existing entry or link, including a dangling link. */
+    private fun lstatIfPresent(path: String) = try {
+        Os.lstat(path)
+    } catch (error: ErrnoException) {
+        if (error.errno != OsConstants.ENOENT) throw error
+        null
+    }
+
+    /** Runs a bundled runtime operation and preserves its filesystem diagnostics. */
     private fun runBusybox(busybox: File, args: List<String>) {
         val command = mutableListOf(busybox.absolutePath)
         command.addAll(args)
@@ -237,12 +227,7 @@ object AndroidRuntimeAssets {
             "Android runtime executable link parent is unavailable: link=$linkPath target=$targetPath"
         }
         try {
-            val existing = try {
-                Os.lstat(linkPath)
-            } catch (error: ErrnoException) {
-                if (error.errno != OsConstants.ENOENT) throw error
-                null
-            }
+            val existing = lstatIfPresent(linkPath)
             if (existing != null) {
                 if (OsConstants.S_ISLNK(existing.st_mode) && Os.readlink(linkPath) == targetPath) {
                     return
