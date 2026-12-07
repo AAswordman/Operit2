@@ -81,6 +81,8 @@ fn messagePartEntities(
     variantIndex: i32,
     parts: &[MessagePart],
 ) -> Vec<MessagePartEntity> {
+    let empty = [MessagePart::markdown("part-0".to_string(), 0, String::new())];
+    let parts = if parts.is_empty() { &empty } else { parts };
     parts
         .iter()
         .cloned()
@@ -433,12 +435,7 @@ impl ChatHistoryManager {
             .map(|messageEntity| {
                 let baseParts = partsByRevision
                     .remove(&(messageEntity.timestamp, 0))
-                    .ok_or_else(|| {
-                        ChatHistoryManagerError::IllegalState(format!(
-                            "Missing base parts for message {}",
-                            messageEntity.timestamp
-                        ))
-                    })?;
+                    .unwrap_or_default();
                 let baseMessage = messageEntity.toChatMessage(baseParts);
                 let messageVariants = variantsByTimestamp
                     .remove(&messageEntity.timestamp)
@@ -462,12 +459,7 @@ impl ChatHistoryManager {
                         })?;
                     let selectedParts = partsByRevision
                         .remove(&(messageEntity.timestamp, selectedVariant.variantIndex))
-                        .ok_or_else(|| {
-                            ChatHistoryManagerError::IllegalState(format!(
-                                "Missing parts for message {} variant {}",
-                                messageEntity.timestamp, selectedVariant.variantIndex
-                            ))
-                        })?;
+                        .unwrap_or_default();
                     Ok(selectedVariant.applyTo(baseMessage, selectedParts, variantCount))
                 }
             })
@@ -530,7 +522,7 @@ impl ChatHistoryManager {
                     .expect("every archived message must initialize a variant list");
                 let baseParts = partsByRevision
                     .remove(&(messageEntity.timestamp, 0))
-                    .expect("every archived message must have base parts");
+                    .unwrap_or_default();
                 OperitArchivedMessage {
                     baseMessage: ChatMessage {
                         variantCount: messageVariants.len() as i32 + 1,
@@ -541,7 +533,7 @@ impl ChatHistoryManager {
                         .map(|variant| {
                             let parts = partsByRevision
                                 .remove(&(messageEntity.timestamp, variant.variantIndex))
-                                .expect("every archived variant must have parts");
+                                .unwrap_or_default();
                             OperitArchivedMessageVariant::fromEntity(variant, parts)
                         })
                         .collect(),

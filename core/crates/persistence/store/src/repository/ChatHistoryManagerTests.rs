@@ -836,28 +836,29 @@ fn failed_message_update_keeps_the_complete_previous_revision() {
     assert_eq!(manager.syncClock().unwrap(), clockBefore);
 }
 
-/// Rejects an empty revision while continuing to store a canonical empty Markdown response.
+/// Saves empty replies and reads historical revisions without part rows.
 #[test]
-fn empty_part_list_cannot_create_a_message_without_base_parts() {
+fn empty_and_missing_message_parts_remain_readable() {
     let _guard = DATABASE_MUTEX.lock().unwrap();
     let (manager, database) = chatOrderFixture("atomic-empty-message");
     let mut message =
         ChatMessage::new_with_markdown_timestamp("ai".to_string(), String::new(), 100);
     message.parts.clear();
-    assert!(manager.updateMessage("older".to_string(), message).is_err());
-    assert!(database
-        .messageDao()
-        .getMessageByTimestamp("older", 100)
-        .unwrap()
-        .is_none());
-    let message = ChatMessage::new_with_markdown_timestamp("ai".to_string(), String::new(), 100);
-    manager.addMessage("older".to_string(), message).unwrap();
+    manager.updateMessage("older".to_string(), message.clone()).unwrap();
+    manager.addMessageVariant("older".to_string(), 100, message).unwrap();
     let loaded = manager
         .loadChatMessagesDesc("older".to_string(), 10, None)
         .unwrap();
     assert_eq!(loaded.len(), 1);
+    assert_eq!(loaded[0].selectedVariantIndex, 1);
     assert_eq!(loaded[0].parts.len(), 1);
     assert_eq!(loaded[0].displayText(), "");
+    database.store().executeBatch("DELETE FROM message_parts WHERE chatId = 'older' AND messageTimestamp = 100").unwrap();
+    let loaded = manager.loadChatMessagesDesc("older".to_string(), 10, None).unwrap();
+    assert_eq!(loaded[0].selectedVariantIndex, 1);
+    assert!(loaded[0].parts.is_empty());
+    manager.exportChatHistoriesToJson().unwrap();
+    manager.selectMessageVariant("older".to_string(), 100, 0).unwrap();
 }
 
 /// Keeps the base selection and variant numbering unchanged after a failed regenerated response.
@@ -1011,9 +1012,9 @@ fn message_snapshots_preserve_paging_and_summary_boundaries() {
     }
 }
 
-/// Rejects incomplete imported records without replacing the existing chat contents or sync state.
+/// Imports an empty reply and preserves existing chat and sync state if its write fails.
 #[test]
-fn incomplete_import_cannot_commit_a_message_without_parts() {
+fn empty_reply_import_is_atomic() {
     let _guard = DATABASE_MUTEX.lock().unwrap();
     let (manager, database) = chatOrderFixture("atomic-incomplete-import");
     let message =
@@ -1025,12 +1026,18 @@ fn incomplete_import_cannot_commit_a_message_without_parts() {
     let clockBefore = manager.syncClock().unwrap();
     let chat = database.chatDao().getChatById("older").unwrap().unwrap();
     let message = MessageEntity::fromChatMessage("older".to_string(), message, 0, 0);
+    database.store().executeBatch(
+        "CREATE TRIGGER reject_empty_parts BEFORE INSERT ON message_parts WHEN NEW.content = '' BEGIN SELECT RAISE(ABORT, 'injected import failure'); END;"
+    ).unwrap();
     assert!(manager
         .syncStore
-        .commitImportedChatRecords(chat, vec![message], Vec::new(), Vec::new())
+        .commitImportedChatRecords(chat.clone(), vec![message.clone()], Vec::new(), Vec::new())
         .is_err());
     assert_eq!(manager.loadChatMessagesRange("older".to_string(), "asc".to_string(), 0, 79).unwrap(), before);
     assert_eq!(manager.syncClock().unwrap(), clockBefore);
+    database.store().executeBatch("DROP TRIGGER reject_empty_parts").unwrap();
+    manager.syncStore.commitImportedChatRecords(chat, vec![message], Vec::new(), Vec::new()).unwrap();
+    assert_eq!(manager.loadChatMessagesDesc("older".to_string(), 10, None).unwrap()[0].displayText(), "");
 }
 
 /// Aggregates input and clamped cached input tokens per chat cleanly.

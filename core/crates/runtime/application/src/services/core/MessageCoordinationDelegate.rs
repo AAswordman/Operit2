@@ -548,8 +548,7 @@ impl MessageCoordinationDelegate {
                         content.push_str(&chunk);
                     })
                     .await;
-                variantMessage.parts = MessagePartCodec::parseAssistantMarkup(&content)
-                    .expect("regenerated assistant markup must parse into message parts");
+                variantMessage.parts = MessagePartCodec::parseAssistantMarkupForHistory(&content);
                 variantMessage.isVariantPreview = false;
                 history.addMessageVariant(targetMessage.timestamp, variantMessage, Some(chatId));
             })),

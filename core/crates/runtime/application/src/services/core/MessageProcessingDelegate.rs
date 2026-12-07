@@ -498,10 +498,9 @@ impl TurnCancellationSnapshot {
         aiMessage.outputTokens = tokens.outputTokens;
         aiMessage.cachedInputTokens = tokens.cachedInputTokens;
         let mut partStream = AssistantMarkupStreamState::forPartialSnapshot();
-        partStream.resetToSnapshot(&self.partialContent)
-            .expect("cancelled assistant snapshot must parse into message parts");
-        aiMessage.parts = partStream.finish()
-            .expect("cancelled assistant markup must parse into message parts");
+        aiMessage.parts = partStream.resetToSnapshot(&self.partialContent)
+            .and_then(|()| partStream.finish())
+            .unwrap_or_else(|_| MessagePartCodec::parseAssistantMarkupForHistory(&self.partialContent));
         if let Some(observer) = &self.turnOptions.outputObserver {
             observer.snapshot(aiMessage.timestamp, &aiMessage.parts);
         }
@@ -2327,7 +2326,6 @@ impl MessageProcessingDelegate {
         let completionAiMessage = workerAiMessage.clone();
         let completionChatHistoryDelegate = workerChatHistoryDelegate.clone();
         let completionRevisionTracker = workerRevisionTracker.clone();
-        let completionPartStream = workerPartStream.clone();
         let completionMessageProcessingDelegate = workerMessageProcessingDelegate.clone();
         let completionFirstResponseElapsed = workerFirstResponseElapsed.clone();
         let completionResponseStream = workerResponseStream.clone();
@@ -2359,11 +2357,11 @@ impl MessageProcessingDelegate {
                 .expect("worker AI message mutex poisoned")
                 .clone();
             let mut snapshotPartStream = AssistantMarkupStreamState::forPartialSnapshot();
-            snapshotPartStream
-                .resetToSnapshot(content)
-                .expect("streaming assistant snapshot must parse into message parts");
             // A persistence tick does not end the stream or require pending tags to close.
-            streamingMessage.parts = snapshotPartStream.parts().to_vec();
+            match snapshotPartStream.resetToSnapshot(content) {
+                Ok(()) => streamingMessage.parts = snapshotPartStream.parts().to_vec(),
+                Err(_) => streamingMessage.replace_with_markdown(content.to_string()),
+            }
             persistChatHistoryDelegate
                 .lock()
                 .expect("worker chat history mutex poisoned")
@@ -2476,17 +2474,7 @@ impl MessageProcessingDelegate {
                         let tokenSnapshot = workerTokenUsage.snapshot();
                         let completedElapsed = messageTimingNow().startedAtMs as i64;
                         let mut finalMessage = {
-                            let parts = {
-                                let mut partStream = completionPartStream
-                                    .lock()
-                                    .expect("assistant message-part stream mutex poisoned");
-                                partStream.resetToSnapshot(&finalContent).expect(
-                                    "terminal assistant snapshot must parse into message parts",
-                                );
-                                partStream.finish().expect(
-                                    "terminal assistant markup must parse into message parts",
-                                )
-                            };
+                            let parts = MessagePartCodec::parseAssistantMarkupForHistory(&finalContent);
                             let mut workerAiMessage = completionAiMessage
                                 .lock()
                                 .expect("worker AI message mutex poisoned");

@@ -38,7 +38,7 @@ pub(crate) fn extensionStatements(
     })
 }
 
-/// Reads complete records from the same transaction that performed their mutation.
+/// Reads mutated records, representing old empty revisions in the current sync format.
 pub(super) fn payloadInTransaction(
     transaction: &mut SqliteTransaction<'_>,
     chatId: &str,
@@ -47,6 +47,21 @@ pub(super) fn payloadInTransaction(
     let chat = transaction
         .queryOne("SELECT * FROM chats WHERE id = ?1", sqliteParams![chatId])?
         .ok_or_else(|| SqliteStoreError::Message(format!("Chat does not exist: {chatId}")))?;
+    transaction.execute(
+        "WITH revisions(timestamp, variantIndex) AS (
+            SELECT timestamp, 0 FROM messages WHERE chatId = ?1 AND (?2 IS NULL OR timestamp = ?2)
+            UNION ALL
+            SELECT messageTimestamp, variantIndex FROM message_variants
+            WHERE chatId = ?1 AND (?2 IS NULL OR messageTimestamp = ?2)
+        )
+        INSERT INTO message_parts (chatId, messageTimestamp, variantIndex, partId, sequence, kind, content, attributesJson)
+        SELECT ?1, revisions.timestamp, revisions.variantIndex, 'part-0', 0, 'markdown', '', '{}'
+        FROM revisions WHERE NOT EXISTS (
+            SELECT 1 FROM message_parts WHERE chatId = ?1 AND messageTimestamp = revisions.timestamp
+                AND variantIndex = revisions.variantIndex
+        )",
+        sqliteParams![chatId, timestamp],
+    )?;
     Ok(ChatSyncPayload {
         chatRows: vec![mapChatEntity(&chat)?],
         messageRows: transaction.queryRows("SELECT * FROM messages WHERE chatId = ?1 AND (?2 IS NULL OR timestamp = ?2) ORDER BY orderIndex, timestamp", sqliteParams![chatId, timestamp])?.iter().map(mapMessageEntity).collect::<Result<_, _>>()?,

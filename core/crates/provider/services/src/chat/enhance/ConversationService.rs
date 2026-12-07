@@ -830,7 +830,7 @@ impl ConversationService {
         for block in blocks {
             normalized.push_str(&content[cursor..block.start]);
             if attr_value(&block.raw, "model_content").is_some() {
-                let parts = operit_model::MessagePartCodec::MessagePartCodec::parseAssistantMarkupForImport(&block.raw);
+                let parts = operit_model::MessagePartCodec::MessagePartCodec::parseAssistantMarkupForHistory(&block.raw);
                 normalized.push_str(&operit_model::MessagePartCodec::MessagePartCodec::assistantMarkup(&parts));
                 cursor = block.end;
                 continue;

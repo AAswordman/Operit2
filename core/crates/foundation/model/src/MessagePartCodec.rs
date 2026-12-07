@@ -15,12 +15,8 @@ impl MessagePartCodec {
         state.finish()
     }
 
-    /// Imports historical assistant text without requiring live-output markup rules.
-    ///
-    /// Unsupported self-closing semantic tags remain literal Markdown, matching
-    /// Operit1's text-based storage. Valid semantic parts around them still parse.
-    /// Never reject or discard a historical message because its markup is invalid.
-    pub fn parseAssistantMarkupForImport(content: &str) -> Vec<MessagePart> {
+    /// Preserves assistant text in history even when it contains invalid markup.
+    pub fn parseAssistantMarkupForHistory(content: &str) -> Vec<MessagePart> {
         let mut state = AssistantMarkupStreamState {
             preserveUnsupportedTags: true,
             ..AssistantMarkupStreamState::new()
@@ -39,7 +35,7 @@ impl MessagePartCodec {
 
     /// Removes the retired content envelope only when importing legacy text storage.
     pub fn parseLegacyAssistantMarkupForImport(content: &str) -> Vec<MessagePart> {
-        let mut parts = Self::parseAssistantMarkupForImport(content);
+        let mut parts = Self::parseAssistantMarkupForHistory(content);
         for part in &mut parts {
             if part.kind == MessagePartKind::ToolResult {
                 let payload = part.content.trim();
@@ -775,7 +771,7 @@ mod tests {
         let parts = MessagePartCodec::parseLegacyAssistantMarkupForImport(&legacy);
         let part = parts.iter().find(|part| part.kind == MessagePartKind::ToolResult).unwrap();
         assert_eq!(part.content, payload);
-        let current = MessagePartCodec::parseAssistantMarkupForImport(&legacy);
+        let current = MessagePartCodec::parseAssistantMarkupForHistory(&legacy);
         let part = current.iter().find(|part| part.kind == MessagePartKind::ToolResult).unwrap();
         assert_eq!(part.content, format!("<content>{payload}</content>"));
     }
@@ -790,7 +786,7 @@ mod tests {
             "<tool_result_NtfY name=\"read_file\"/>",
             "<think/>正文<thinking />",
         ] {
-            let parts = MessagePartCodec::parseAssistantMarkupForImport(source);
+            let parts = MessagePartCodec::parseAssistantMarkupForHistory(source);
             assert!(parts
                 .iter()
                 .all(|part| part.kind == MessagePartKind::Markdown));
@@ -801,7 +797,7 @@ mod tests {
     /// Invalid historical fragments must not suppress valid neighboring semantics.
     #[test]
     fn import_preserves_valid_parts_around_unsupported_tags() {
-        let parts = MessagePartCodec::parseAssistantMarkupForImport(
+        let parts = MessagePartCodec::parseAssistantMarkupForHistory(
             "before<tool_NtfY/><think>reasoning</think><tool name=\"read_file\"><param name=\"path\">README.md</param></tool><status type=\"completion\"/>after",
         );
         assert_eq!(parts.len(), 4);
@@ -834,7 +830,7 @@ mod tests {
             "text<unknown/>end",
             "",
         ] {
-            let parts = MessagePartCodec::parseAssistantMarkupForImport(source);
+            let parts = MessagePartCodec::parseAssistantMarkupForHistory(source);
             assert_eq!(MessagePartCodec::assistantMarkup(&parts), source);
         }
     }
@@ -844,7 +840,7 @@ mod tests {
     fn import_matches_strict_parser_for_valid_markup() {
         let source = "answer<think>reasoning</think><tool name=\"read_file\"><param name=\"path\">README.md</param></tool><tool_result name=\"read_file\" status=\"success\">done</tool_result><status type=\"warning\">careful</status>";
         assert_eq!(
-            MessagePartCodec::parseAssistantMarkupForImport(source),
+            MessagePartCodec::parseAssistantMarkupForHistory(source),
             MessagePartCodec::parseAssistantMarkup(source).unwrap(),
         );
     }
@@ -856,7 +852,7 @@ mod tests {
         assert!(MessagePartCodec::parseAssistantMarkup(source).is_err());
         let mut stream = AssistantMarkupStreamState::new();
         assert!(stream.push(source).is_err());
-        let parts = MessagePartCodec::parseAssistantMarkupForImport(source);
+        let parts = MessagePartCodec::parseAssistantMarkupForHistory(source);
         assert_eq!(MessagePartCodec::assistantMarkup(&parts), source);
     }
 
@@ -1011,7 +1007,7 @@ mod tests {
                 assert_eq!(parts[0].content, "Before");
                 assert_eq!(parts[1].kind, MessagePartKind::Thinking);
                 assert_eq!(parts[1].content, content);
-                assert_eq!(MessagePartCodec::parseAssistantMarkupForImport(&source), parts);
+                assert_eq!(MessagePartCodec::parseAssistantMarkupForHistory(&source), parts);
             }
         }
     }
@@ -1081,7 +1077,7 @@ mod tests {
         );
         let expected = MessagePartCodec::parseAssistantMarkup(quoted).unwrap();
         assert_eq!(MessagePartCodec::parseAssistantMarkup(bare).unwrap(), expected);
-        assert_eq!(MessagePartCodec::parseAssistantMarkupForImport(bare), expected);
+        assert_eq!(MessagePartCodec::parseAssistantMarkupForHistory(bare), expected);
 
         let mut live = AssistantMarkupStreamState::new();
         for end in bare

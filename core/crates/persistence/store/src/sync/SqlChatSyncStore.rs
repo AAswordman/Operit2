@@ -15,7 +15,6 @@ use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
 use crate::dao::ChatDao::ChatDao;
-use crate::dao::MessageDao::MessageDao;
 use crate::db::AppDatabase::{AppDatabase, AppDatabaseError};
 use operit_model::ChatEntity::ChatEntity;
 use operit_model::ChatMessagePresentation::{ChatMessagePresentation, PRESENTATION_EXTENSION};
@@ -204,18 +203,7 @@ impl SqlChatSyncStore {
 
     /// Records a full chat snapshot including messages and variants.
     pub fn recordChatSnapshot(&self, chatId: &str) -> Result<(), SqlChatSyncStoreError> {
-        let payload = self.payloadForChatSnapshot(chatId)?;
-        if payload.chatRows.is_empty() {
-            return Ok(());
-        }
-        self.appendLocalOperation(
-            "chat",
-            chatId,
-            "upsert",
-            SyncOperationSemantics::EntityState,
-            payload,
-        )?;
-        Ok(())
+        self.recordSnapshot(chatId, None)
     }
 
     /// Records a snapshot for one message and its variants.
@@ -224,20 +212,24 @@ impl SqlChatSyncStore {
         chatId: &str,
         timestamp: i64,
     ) -> Result<(), SqlChatSyncStoreError> {
-        let payload = self.payloadForMessageSnapshot(chatId, timestamp)?;
-        if payload.chatRows.is_empty()
-            && payload.messageRows.is_empty()
-            && payload.partRows.is_empty()
-            && payload.variantRows.is_empty()
-        {
+        self.recordSnapshot(chatId, Some(timestamp))
+    }
+
+    /// Reads and records a chat or message snapshot in a single transaction.
+    fn recordSnapshot(&self, chatId: &str, timestamp: Option<i64>) -> Result<(), SqlChatSyncStoreError> {
+        if ChatDao::new(self.store.clone()).getChatById(chatId)?.is_none() {
             return Ok(());
         }
-        self.appendLocalOperation(
-            "message",
-            &format!("{chatId}:{timestamp}"),
+        let (entityType, entityId) = match timestamp {
+            Some(timestamp) => ("message", format!("{chatId}:{timestamp}")),
+            None => ("chat", chatId.to_owned()),
+        };
+        self.commitLocalOperation(
+            entityType,
+            &entityId,
             "upsert",
             SyncOperationSemantics::EntityState,
-            payload,
+            |transaction| Ok(((), extension_transactions::payloadInTransaction(transaction, chatId, timestamp)?)),
         )?;
         Ok(())
     }
@@ -875,56 +867,6 @@ impl SqlChatSyncStore {
         })
     }
 
-    /// Builds a payload containing a complete chat, message, and variant snapshot.
-    fn payloadForChatSnapshot(
-        &self,
-        chatId: &str,
-    ) -> Result<ChatSyncPayload, SqlChatSyncStoreError> {
-        let chatDao = ChatDao::new(self.store.clone());
-        let messageDao = MessageDao::new(self.store.clone());
-        let chatRows = chatDao.getChatById(chatId)?.into_iter().collect::<Vec<_>>();
-        let snapshot = messageDao.getSnapshot(
-            chatId,
-            "SELECT * FROM messages WHERE chatId = ?1 ORDER BY timestamp ASC",
-            sqliteParams![chatId],
-        )?;
-        let messageRows = snapshot.messages;
-        let partRows = snapshot.parts;
-        let variantRows = snapshot.variants;
-        Ok(ChatSyncPayload {
-            chatRows,
-            messageRows,
-            partRows,
-            variantRows,
-            deletions: Vec::new(),
-        })
-    }
-
-    /// Builds a payload containing one message snapshot and its variants.
-    fn payloadForMessageSnapshot(
-        &self,
-        chatId: &str,
-        timestamp: i64,
-    ) -> Result<ChatSyncPayload, SqlChatSyncStoreError> {
-        let chatDao = ChatDao::new(self.store.clone());
-        let messageDao = MessageDao::new(self.store.clone());
-        let chatRows = chatDao.getChatById(chatId)?.into_iter().collect::<Vec<_>>();
-        let snapshot = messageDao.getSnapshot(
-            chatId,
-            "SELECT * FROM messages WHERE chatId = ?1 AND timestamp = ?2",
-            sqliteParams![chatId, timestamp],
-        )?;
-        let messageRows = snapshot.messages;
-        let partRows = snapshot.parts;
-        let variantRows = snapshot.variants;
-        Ok(ChatSyncPayload {
-            chatRows,
-            messageRows,
-            partRows,
-            variantRows,
-            deletions: Vec::new(),
-        })
-    }
 }
 
 /// Decodes one versioned chat sync payload into the canonical structured representation.

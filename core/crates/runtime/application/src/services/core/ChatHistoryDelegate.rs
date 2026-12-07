@@ -275,7 +275,7 @@ impl ChatHistoryDelegate {
             return flow;
         }
         let messages =
-            self.collectNewestDisplayPages(chatId.clone(), self.displayWindowQueryLimit(), None);
+            self.collectNewestDisplayPages(chatId.clone(), None).expect("Chat history must load");
         AppLogger::trace(
             "ChatFlowTrace",
             &format!(
@@ -327,7 +327,7 @@ impl ChatHistoryDelegate {
             return flow.asStateFlow();
         }
         let messages =
-            self.collectNewestDisplayPages(chatId.clone(), self.displayWindowQueryLimit(), None);
+            self.collectNewestDisplayPages(chatId.clone(), None).expect("Chat history must load");
         let hasOlder = messages
             .first()
             .map(|message| {
@@ -719,29 +719,26 @@ impl ChatHistoryDelegate {
 
     #[allow(non_snake_case)]
     /// Loads the newest display window without hydrating the entire conversation.
-    pub fn collectNewestDisplayPages(
+    fn collectNewestDisplayPages(
         &self,
         chatId: String,
-        _pageCount: i32,
         endTimestampInclusive: Option<i64>,
-    ) -> Vec<ChatMessage> {
-        let messages = match endTimestampInclusive {
+    ) -> Result<Vec<ChatMessage>, String> {
+        let mut messages = match endTimestampInclusive {
             Some(endTimestamp) => self
                 .chatHistoryManager
                 .loadChatMessagesDescUpTo(
                     chatId,
                     endTimestamp,
                     DISPLAY_WINDOW_QUERY_BATCH_SIZE as i32,
-                )
-                .expect("ChatHistoryManager.loadChatMessagesDescUpTo must succeed"),
+                ),
             None => self
                 .chatHistoryManager
-                .loadChatMessagesDesc(chatId, DISPLAY_WINDOW_QUERY_BATCH_SIZE as i32, None)
-                .expect("ChatHistoryManager.loadChatMessagesDesc must succeed"),
-        };
-        let mut ordered = messages;
-        ordered.reverse();
-        ordered
+                .loadChatMessagesDesc(chatId, DISPLAY_WINDOW_QUERY_BATCH_SIZE as i32, None),
+        }
+        .map_err(|error| error.to_string())?;
+        messages.reverse();
+        Ok(messages)
     }
 
     #[allow(non_snake_case)]
@@ -790,7 +787,7 @@ impl ChatHistoryDelegate {
             .unwrap_or_default();
         let currentSummary = chat_flow_trace_summary(&previousMessages);
         let mut messages =
-            self.collectNewestDisplayPages(chatId.clone(), self.displayWindowQueryLimit(), None);
+            self.collectNewestDisplayPages(chatId.clone(), None).expect("Chat history must load");
         preserveLiveMessageStreams(&previousMessages, &mut messages, None);
         let loadedSummary = chat_flow_trace_summary(&messages);
         let hasOlder = messages
@@ -840,11 +837,8 @@ impl ChatHistoryDelegate {
             .last()
             .filter(|_| self.currentChatWindow.hasNewerDisplayHistory)
             .map(|message| message.timestamp);
-        let mut messages = self.collectNewestDisplayPages(
-            chatId.clone(),
-            self.displayWindowQueryLimit(),
-            displayEndTimestamp,
-        );
+        let mut messages = self.collectNewestDisplayPages(chatId.clone(), displayEndTimestamp)
+            .expect("Chat history must load");
         preserveLiveMessageStreams(
             &previousMessages,
             &mut messages,
@@ -1174,13 +1168,11 @@ impl ChatHistoryDelegate {
             if let Some(chatId) = selected {
                 let exists = self.chatHistoryManager.chatExists(chatId.clone())
                     .map_err(|error| error.to_string())?;
-                if !exists && self.chatHistoryManager.chatIsDeleted(&chatId)
-                    .map_err(|error| error.to_string())?
-                {
+                if exists {
+                    self.openChatHistory(chatId, false)?;
+                } else {
                     self.chatHistoryManager.clearCurrentChatId()
                         .map_err(|error| error.to_string())?;
-                } else {
-                    self.openChatHistory(chatId, false)?;
                 }
             }
         }
@@ -1189,15 +1181,19 @@ impl ChatHistoryDelegate {
     }
 
     #[allow(non_snake_case)]
-    /// Loads the newest indexed display window for one active chat.
-    pub fn loadChatMessages(&mut self, chatId: String) {
-        self.allowAddMessage = false;
+    /// Opens a chat only after its newest display window has been loaded successfully.
+    fn openChatRecord(
+        &mut self,
+        chatId: String,
+        syncToGlobal: bool,
+        resetConfiguration: bool,
+    ) -> Result<(), String> {
+        self.requireChatExists(&chatId)?;
         let previousMessages = self
             .openedChatMessageFlowSnapshot(&chatId)
             .unwrap_or_default();
         let currentSummary = chat_flow_trace_summary(&previousMessages);
-        let mut messages =
-            self.collectNewestDisplayPages(chatId.clone(), self.displayWindowQueryLimit(), None);
+        let mut messages = self.collectNewestDisplayPages(chatId.clone(), None)?;
         preserveLiveMessageStreams(&previousMessages, &mut messages, None);
         let loadedSummary = chat_flow_trace_summary(&messages);
         let hasOlder = messages
@@ -1205,10 +1201,25 @@ impl ChatHistoryDelegate {
             .map(|message| {
                 self.chatHistoryManager
                     .hasMessagesBefore(chatId.clone(), message.timestamp)
-                    .expect("ChatHistoryManager.hasMessagesBefore must succeed")
             })
+            .transpose()
+            .map_err(|error| error.to_string())?
             .unwrap_or(false);
 
+        if syncToGlobal && self.selectionMode == ChatSelectionMode::FOLLOW_GLOBAL {
+            self.chatHistoryManager
+                .setCurrentChatId(chatId.clone())
+                .map_err(|error| error.to_string())?;
+        }
+        if resetConfiguration {
+            self.chatConfigurationsFlow.update(|configurations| {
+                configurations.remove(&chatId);
+            });
+        }
+        if let Some(previousChatId) = self.currentChatIdFlow.value().filter(|previous| previous != &chatId) {
+            self.dispatchChatViewEvent(ChatViewEvent::ViewClosed, &previousChatId);
+        }
+        self.allowAddMessage = false;
         self.currentChatWindow.reset();
         self.currentChatWindow.hasOlderDisplayHistory = hasOlder;
         self.hasOlderDisplayHistory = hasOlder;
@@ -1226,10 +1237,12 @@ impl ChatHistoryDelegate {
         self.dispatchChatViewEvent(ChatViewEvent::ViewOpened, &chatId);
         self.emitDisplayWindowState();
         self.allowAddMessage = true;
+        self.isInitialized = true;
         AppLogger::trace(
             "ChatFlowTrace",
             &format!("load_chat.done chatId={} hasOlder={}", chatId, hasOlder),
         );
+        Ok(())
     }
 
     #[allow(non_snake_case)]
@@ -1256,9 +1269,8 @@ impl ChatHistoryDelegate {
         };
         let beforeSummary = chat_flow_trace_summary(&flow.value());
         let previousMessages = flow.value();
-        let messages =
-            self.collectNewestDisplayPages(chatId.clone(), self.displayWindowQueryLimit(), None);
-        let mut messages = messages;
+        let mut messages =
+            self.collectNewestDisplayPages(chatId.clone(), None).expect("Chat history must load");
         preserveLiveMessageStreams(&previousMessages, &mut messages, None);
         let loadedSummary = chat_flow_trace_summary(&messages);
         AppLogger::trace(
@@ -1463,6 +1475,7 @@ impl ChatHistoryDelegate {
                             self.openChatRecord(
                                 currentId.clone(),
                                 self.selectionMode == ChatSelectionMode::FOLLOW_GLOBAL,
+                                false,
                             )?;
                             return Ok(currentId);
                         }
@@ -1526,6 +1539,7 @@ impl ChatHistoryDelegate {
             self.openChatRecord(
                 committed.id.clone(),
                 self.selectionMode == ChatSelectionMode::FOLLOW_GLOBAL,
+                false,
             )?;
         }
         Ok(committed.id)
@@ -1533,11 +1547,7 @@ impl ChatHistoryDelegate {
 
     /// Opens a real history and marks its execution descriptor unresolved without inventing a configuration.
     pub fn openChatHistory(&mut self, chatId: String, syncToGlobal: bool) -> Result<(), String> {
-        self.requireChatExists(&chatId)?;
-        self.chatConfigurationsFlow.update(|configurations| {
-            configurations.remove(&chatId);
-        });
-        self.openChatRecord(chatId, syncToGlobal)
+        self.openChatRecord(chatId, syncToGlobal, true)
     }
 
     /// Requires an actual Core chat record before any configuration or history operation.
@@ -1552,25 +1562,6 @@ impl ChatHistoryDelegate {
         {
             return Err(format!("Chat does not exist: {chatId}"));
         }
-        Ok(())
-    }
-
-    /// Opens canonical persisted records independently of any optional runtime execution descriptor.
-    #[allow(non_snake_case)]
-    fn openChatRecord(&mut self, chatId: String, syncToGlobal: bool) -> Result<(), String> {
-        self.requireChatExists(&chatId)?;
-        if syncToGlobal && self.selectionMode == ChatSelectionMode::FOLLOW_GLOBAL {
-            self.chatHistoryManager
-                .setCurrentChatId(chatId.clone())
-                .map_err(|error| error.to_string())?;
-        }
-        if let Some(previousChatId) = self.currentChatIdFlow.value() {
-            if previousChatId != chatId {
-                self.dispatchChatViewEvent(ChatViewEvent::ViewClosed, &previousChatId);
-            }
-        }
-        self.loadChatMessages(chatId);
-        self.isInitialized = true;
         Ok(())
     }
 

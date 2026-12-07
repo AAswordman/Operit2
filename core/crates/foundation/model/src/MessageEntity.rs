@@ -52,7 +52,7 @@ impl MessageEntity {
             completedAt: self.completedAt,
             completedExecutionGeneration: self.completedExecutionGeneration,
             displayMode: match self.displayMode.as_str() {
-                "NORMAL" => ChatMessageDisplayMode::NORMAL,
+                "NORMAL" | "default" => ChatMessageDisplayMode::NORMAL,
                 "HIDDEN_PLACEHOLDER" => ChatMessageDisplayMode::HIDDEN_PLACEHOLDER,
                 other => panic!("unknown ChatMessageDisplayMode: {other}"),
             },
