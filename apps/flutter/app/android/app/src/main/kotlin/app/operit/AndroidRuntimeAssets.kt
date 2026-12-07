@@ -8,6 +8,8 @@ import android.system.Os
 import android.system.OsConstants
 import android.util.Log
 import java.io.File
+import java.io.IOException
+import java.util.UUID
 
 data class AndroidRuntimePaths(
     val abi: String,
@@ -170,12 +172,28 @@ object AndroidRuntimeAssets {
         File(rootfsDir, absolutePath.trimStart('/')).mkdirs()
     }
 
-    /** Replaces the bundled tree and stops immediately if any previous entry cannot be removed. */
+    /** Replaces the bundled tree, moving an inaccessible old tree aside when necessary. */
     internal fun installRootfs(busybox: File, archive: File, rootfs: File, installedShaFile: File) {
         check(!installedShaFile.exists() || installedShaFile.delete()) {
             "Could not clear the Android runtime installation marker at $installedShaFile"
         }
-        removeRootfsEntry(rootfs)
+        try {
+            removeRootfsEntry(rootfs)
+        } catch (cleanupError: IOException) {
+            val retired = File(rootfs.parentFile, "rootfs-retired-${UUID.randomUUID()}")
+            try {
+                Os.rename(rootfs.absolutePath, retired.absolutePath)
+            } catch (renameError: ErrnoException) {
+                renameError.addSuppressed(cleanupError)
+                throw IllegalStateException(
+                    "Could not replace the previous Android runtime at $rootfs. " +
+                        "Manually delete this directory with a file manager that can access it (root may be required), " +
+                        "then restart Operit.\n${cleanupError.message}\n${renameError.message}",
+                    renameError,
+                )
+            }
+            Log.w(TAG, "Moved inaccessible Android runtime to $retired", cleanupError)
+        }
         check(rootfs.mkdir()) { "Could not create the Android runtime directory at $rootfs" }
         runBusybox(busybox, listOf("tar", "-xzf", archive.absolutePath, "-C", rootfs.absolutePath))
     }
@@ -183,16 +201,15 @@ object AndroidRuntimeAssets {
     /** Removes a stale runtime entry without traversing symbolic links. */
     private fun removeRootfsEntry(entry: File) {
         val path = entry.absolutePath
-        val message = "Could not remove the previous Android runtime entry at $path. Restore access to this path, then restart Operit."
         try {
             val stat = lstatIfPresent(path) ?: return
             if (OsConstants.S_ISDIR(stat.st_mode)) {
-                val children = checkNotNull(entry.listFiles()) { message }
+                val children = entry.listFiles() ?: throw IOException("Could not list Android runtime directory $path")
                 children.forEach(::removeRootfsEntry)
             }
             Os.remove(path)
         } catch (error: ErrnoException) {
-            throw IllegalStateException("$message\n${error.message}", error)
+            throw IOException("Could not remove Android runtime entry $path", error)
         }
     }
 
