@@ -5,6 +5,7 @@ use async_trait::async_trait;
 use futures_util::StreamExt;
 use http::header::{HeaderMap, HeaderName, HeaderValue, CONTENT_TYPE};
 use serde_json::{json, Map, Value};
+use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
 
 use super::OpenAIProvider::{StreamingJsonXmlConverter, StreamingJsonXmlEvent};
@@ -53,6 +54,187 @@ struct ClaudeProviderState {
     outputTokenCount: i64,
     cancelled: bool,
     tokenCacheManager: TokenCacheManager,
+}
+
+/// One streaming Anthropic `tool_use` block, keyed by its content-block index.
+struct ClaudeToolBlock {
+    tagName: String,
+    parser: StreamingJsonXmlConverter,
+    buffered: String,
+    live: bool,
+    closed: bool,
+}
+
+/// Accumulates tool markup per content-block index so concurrent blocks cannot overwrite each other.
+///
+/// Anthropic orders blocks strictly (`start`/deltas/`stop` per index), and compatible gateways do
+/// not always follow it: several `tool_use` blocks can be open at once and a `stop` may never
+/// arrive. The first open block streams straight into the output; any later block buffers its
+/// markup so the emitted XML stays well-formed, and every block still open at the end of the
+/// response is closed instead of being dropped.
+#[derive(Default)]
+struct ClaudeToolBlocks {
+    blocks: BTreeMap<i64, ClaudeToolBlock>,
+    liveIndex: Option<i64>,
+    nextOrdinal: i64,
+}
+
+impl ClaudeToolBlocks {
+    /// Allocates a key for a block whose start event carries no index.
+    fn nextKey(&mut self) -> i64 {
+        let mut key = self.nextOrdinal;
+        while self.blocks.contains_key(&key) {
+            key += 1;
+        }
+        self.nextOrdinal = key + 1;
+        key
+    }
+
+    /// Appends converted JSON events to the live output or to the block's buffered markup.
+    fn appendEvents(
+        block: &mut ClaudeToolBlock,
+        events: Vec<StreamingJsonXmlEvent>,
+        chunks: &mut Vec<String>,
+    ) {
+        for event in events {
+            let text = match event {
+                StreamingJsonXmlEvent::Tag(text) | StreamingJsonXmlEvent::Content(text) => text,
+            };
+            if block.live {
+                chunks.push(text);
+            } else {
+                block.buffered.push_str(&text);
+            }
+        }
+    }
+
+    /// Opens one `tool_use` block; only the first concurrently open block streams live.
+    fn start(
+        &mut self,
+        index: Option<i64>,
+        toolName: &str,
+        input: Option<&Value>,
+        chunks: &mut Vec<String>,
+    ) {
+        let index = index.unwrap_or_else(|| self.nextKey());
+        let tagName = ChatMarkupRegex::generate_random_tool_tag_name();
+        let openTag = format!("\n<{tagName} name=\"{toolName}\">");
+        let wasLive = self
+            .blocks
+            .get(&index)
+            .map(|block| block.live)
+            .unwrap_or(false);
+        let mut block = ClaudeToolBlock {
+            tagName,
+            parser: StreamingJsonXmlConverter::new(),
+            buffered: String::new(),
+            live: wasLive || self.liveIndex.is_none(),
+            closed: false,
+        };
+        if block.live {
+            self.liveIndex = Some(index);
+            chunks.push(openTag);
+        } else {
+            block.buffered.push_str(&openTag);
+        }
+        if let Some(input) = input {
+            let events = block.parser.feed(&input.to_string());
+            Self::appendEvents(&mut block, events, chunks);
+        }
+        self.blocks.insert(index, block);
+    }
+
+    /// Routes one `input_json_delta` to its own block instead of the most recently opened one.
+    fn delta(&mut self, index: Option<i64>, partialJson: &str, chunks: &mut Vec<String>) {
+        let index = match index.or(self.liveIndex) {
+            Some(index) => index,
+            None => match self.blocks.keys().next().copied() {
+                Some(index) if self.blocks.len() == 1 => index,
+                _ => return,
+            },
+        };
+        let Some(block) = self.blocks.get_mut(&index) else {
+            return;
+        };
+        let events = block.parser.feed(partialJson);
+        Self::appendEvents(block, events, chunks);
+    }
+
+    /// Closes one block, flushing buffered markup when no later block is still live.
+    fn stop(&mut self, index: Option<i64>, chunks: &mut Vec<String>) -> bool {
+        let index = match index {
+            Some(index) if self.blocks.contains_key(&index) => index,
+            Some(_) => return false,
+            None => match self.liveIndex.or_else(|| {
+                (self.blocks.len() == 1)
+                    .then(|| self.blocks.keys().next().copied())
+                    .flatten()
+            }) {
+                Some(index) => index,
+                None => return false,
+            },
+        };
+        let Some(mut block) = self.blocks.remove(&index) else {
+            return false;
+        };
+        let events = block.parser.flush();
+        Self::appendEvents(&mut block, events, chunks);
+        let closeTag = format!("\n</{}>\n", block.tagName);
+        block.closed = true;
+        if block.live {
+            chunks.push(closeTag);
+            self.liveIndex = None;
+        } else {
+            block.buffered.push_str(&closeTag);
+            self.blocks.insert(index, block);
+        }
+        self.drainClosed(chunks);
+        true
+    }
+
+    /// Emits buffered blocks that already closed, in index order, once nothing is live.
+    fn drainClosed(&mut self, chunks: &mut Vec<String>) {
+        if self.liveIndex.is_some() {
+            return;
+        }
+        while let Some(index) = self.blocks.keys().next().copied() {
+            let closed = self
+                .blocks
+                .get(&index)
+                .map(|block| block.closed)
+                .unwrap_or(false);
+            if !closed {
+                break;
+            }
+            let block = self
+                .blocks
+                .remove(&index)
+                .expect("a closed block must exist while draining");
+            chunks.push(block.buffered);
+        }
+    }
+
+    /// Closes every block still open when the response ends, in index order.
+    fn finish(&mut self, chunks: &mut Vec<String>) {
+        let indices: Vec<i64> = self.blocks.keys().copied().collect();
+        for index in indices {
+            let Some(mut block) = self.blocks.remove(&index) else {
+                continue;
+            };
+            let events = block.parser.flush();
+            Self::appendEvents(&mut block, events, chunks);
+            let closeTag = format!("\n</{}>\n", block.tagName);
+            if block.live {
+                chunks.push(closeTag);
+                self.liveIndex = None;
+            } else if block.closed {
+                chunks.push(block.buffered);
+            } else {
+                block.buffered.push_str(&closeTag);
+                chunks.push(block.buffered);
+            }
+        }
+    }
 }
 
 impl ClaudeProvider {
@@ -1018,9 +1200,7 @@ impl ClaudeProvider {
         let mut accumulated_usage = Map::new();
         let mut decoder = SseDecoder::default();
         let mut bytes_stream = response.bytes_stream();
-        let mut current_tool_parser = None;
-        let mut current_tool_tag_name = None;
-        let mut is_in_tool_call = false;
+        let mut tool_blocks = ClaudeToolBlocks::default();
         let mut is_in_thinking_block = false;
         let mut completed = false;
         let cancelled = self.clone().waitUntilCancelled();
@@ -1041,9 +1221,7 @@ impl ClaudeProvider {
                     &data,
                     &mut chunks,
                     &mut accumulated_usage,
-                    &mut current_tool_parser,
-                    &mut current_tool_tag_name,
-                    &mut is_in_tool_call,
+                    &mut tool_blocks,
                     &mut is_in_thinking_block,
                     &mut completed,
                 )?;
@@ -1054,12 +1232,7 @@ impl ClaudeProvider {
                     output.emit_chunk(chunk);
                 }
                 if completed {
-                    if let Some(mut parser) = current_tool_parser.take() {
-                        append_converter_events(&mut chunks, parser.flush());
-                    }
-                    if let Some(tag) = current_tool_tag_name.take() {
-                        chunks.push(format!("\n</{tag}>\n"));
-                    }
+                    tool_blocks.finish(&mut chunks);
                     if is_in_thinking_block {
                         chunks.push("</think>\n".to_string());
                     }
@@ -1083,9 +1256,7 @@ impl ClaudeProvider {
         data: &str,
         chunks: &mut Vec<String>,
         accumulated_usage: &mut Map<String, Value>,
-        current_tool_parser: &mut Option<StreamingJsonXmlConverter>,
-        current_tool_tag_name: &mut Option<String>,
-        is_in_tool_call: &mut bool,
+        tool_blocks: &mut ClaudeToolBlocks,
         is_in_thinking_block: &mut bool,
         completed: &mut bool,
     ) -> Result<bool, AiServiceError> {
@@ -1129,6 +1300,7 @@ impl ClaudeProvider {
             }
             "content_block_start" => {
                 let content_block = json_response.get("content_block").unwrap_or(&Value::Null);
+                let block_index = json_response.get("index").and_then(Value::as_i64);
                 match content_block
                     .get("type")
                     .and_then(Value::as_str)
@@ -1141,19 +1313,12 @@ impl ClaudeProvider {
                             .unwrap_or("");
                         if !tool_name.is_empty() {
                             has_output = true;
-                            let tag = ChatMarkupRegex::generate_random_tool_tag_name();
-                            *current_tool_tag_name = Some(tag.clone());
-                            chunks.push(format!("\n<{tag} name=\"{tool_name}\">"));
-                            *current_tool_parser = Some(StreamingJsonXmlConverter::new());
-                            *is_in_tool_call = true;
-                            if let Some(input) = content_block.get("input") {
-                                if let Some(parser) = current_tool_parser.as_mut() {
-                                    append_converter_events(
-                                        chunks,
-                                        parser.feed(&input.to_string()),
-                                    );
-                                }
-                            }
+                            tool_blocks.start(
+                                block_index,
+                                tool_name,
+                                content_block.get("input"),
+                                chunks,
+                            );
                         }
                     }
                     "thinking" => {
@@ -1173,6 +1338,7 @@ impl ClaudeProvider {
             }
             "content_block_delta" => {
                 let delta = json_response.get("delta").unwrap_or(&Value::Null);
+                let block_index = json_response.get("index").and_then(Value::as_i64);
                 let delta_type = delta.get("type").and_then(Value::as_str).unwrap_or("");
                 if delta_type == "text_delta" || delta.get("text").is_some() {
                     if let Some(content) = delta.get("text").and_then(Value::as_str) {
@@ -1190,29 +1356,16 @@ impl ClaudeProvider {
                             chunks.push(thinking.to_string());
                         }
                     }
-                } else if self.enable_tool_call
-                    && *is_in_tool_call
-                    && delta_type == "input_json_delta"
-                {
+                } else if self.enable_tool_call && delta_type == "input_json_delta" {
                     if let Some(partial_json) = delta.get("partial_json").and_then(Value::as_str) {
                         has_output |= !partial_json.is_empty();
-                        if let Some(parser) = current_tool_parser.as_mut() {
-                            append_converter_events(chunks, parser.feed(partial_json));
-                        }
+                        tool_blocks.delta(block_index, partial_json, chunks);
                     }
                 }
             }
             "content_block_stop" => {
-                if *is_in_tool_call {
-                    if let Some(parser) = current_tool_parser.as_mut() {
-                        append_converter_events(chunks, parser.flush());
-                    }
-                    if let Some(tag) = current_tool_tag_name.take() {
-                        chunks.push(format!("\n</{tag}>\n"));
-                    }
-                    *is_in_tool_call = false;
-                    *current_tool_parser = None;
-                } else if *is_in_thinking_block {
+                let block_index = json_response.get("index").and_then(Value::as_i64);
+                if !tool_blocks.stop(block_index, chunks) && *is_in_thinking_block {
                     chunks.push("</think>\n".to_string());
                     *is_in_thinking_block = false;
                 }
@@ -1320,16 +1473,6 @@ fn fit_max_tokens_to_thinking_budget(
     Ok(())
 }
 
-fn append_converter_events(chunks: &mut Vec<String>, events: Vec<StreamingJsonXmlEvent>) {
-    for event in events {
-        match event {
-            StreamingJsonXmlEvent::Tag(text) | StreamingJsonXmlEvent::Content(text) => {
-                chunks.push(text)
-            }
-        }
-    }
-}
-
 fn sanitize_tool_call_id(raw: &str) -> String {
     let mut output = String::new();
     let mut previous_underscore = false;
@@ -1412,6 +1555,10 @@ fn stable_id_hash_part(raw: &str) -> String {
 #[cfg(test)]
 #[path = "../../../../tests/ClaudeProviderTests.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "../../../../tests/ClaudeProviderToolStreamTests.rs"]
+mod tool_stream_tests;
 
 /// Canonicalizes object keys while preserving array/content block order.
 fn stable_json_value(value: &Value) -> String {
