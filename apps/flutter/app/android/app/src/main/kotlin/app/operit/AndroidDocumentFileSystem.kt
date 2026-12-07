@@ -27,6 +27,11 @@ class AndroidDocumentFileSystem(
     private val prefix = "operit-resource:"
     private class Missing(message: String) : FileNotFoundException(message)
 
+    private companion object {
+        // Document providers may auto-rename when two callers create the same name.
+        val documentCreationLock = Any()
+    }
+
     fun execute(encoded: String): String = try {
         val request = JSONObject(encoded)
         val value: Any? = when (request.getString("operation")) {
@@ -199,6 +204,7 @@ class AndroidDocumentFileSystem(
             }
             return current
         }
+        /** Ensures each path component once across concurrent document operations. */
         fun ensure(directory: Boolean, parents: Boolean): String? {
             if (file != null) {
                 if (file.exists()) {
@@ -221,15 +227,17 @@ class AndroidDocumentFileSystem(
                 return current
             }
             for ((index, part) in parts.withIndex()) {
-                val existing = findChild(tree, current, part)
                 val isDirectory = index < parts.lastIndex || directory
-                if (existing != null) {
-                    require(documentInfo(tree, existing).getBoolean("isDirectory") == isDirectory) { "Existing document has a different file type" }
-                    current = existing
-                } else {
-                    if (index < parts.lastIndex && !parents) throw Missing("Parent directory does not exist")
-                    require(documents.describe(tree, current).writable) { "Provider does not support creating children in this directory" }
-                    current = documents.create(tree, current, part, isDirectory)
+                current = synchronized(documentCreationLock) {
+                    val existing = findChild(tree, current, part)
+                    if (existing != null) {
+                        require(documentInfo(tree, existing).getBoolean("isDirectory") == isDirectory) { "Existing document has a different file type" }
+                        existing
+                    } else {
+                        if (index < parts.lastIndex && !parents) throw Missing("Parent directory does not exist")
+                        require(documents.describe(tree, current).writable) { "Provider does not support creating children in this directory" }
+                        documents.create(tree, current, part, isDirectory)
+                    }
                 }
             }
             return current
