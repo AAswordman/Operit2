@@ -20,7 +20,6 @@
   },
   "include": [
     "web/**/*.ts",
-    "web/**/*.tsx",
-    "../../../types/**/*.d.ts"
+    "web/**/*.tsx"
   ]
 }

@@ -1,11 +1,10 @@
 import type { ComposeDslContext, ComposeNode, ComposeThemeSnapshot } from "../../../../types/v201/compose-dsl";
 import type { MemoryGraph } from "./model";
-import { text } from "./lang.js";
 
 export interface MemoryGraphDisplay { data: { graph: MemoryGraph; items: { uuid: string }[] }; selected: string | null; selectedEdge: string | null; theme: ComposeThemeSnapshot }
 
 /** Hosts only the graph canvas; all persistence, forms and navigation stay in DSL. */
-export function renderMemoryGraph(ctx: ComposeDslContext, key: string, display: MemoryGraphDisplay, select: (kind: "memory" | "edge", id: string) => void, fail: (error: string) => void): ComposeNode {
+export function renderMemoryGraph(ctx: ComposeDslContext, key: string, display: MemoryGraphDisplay, labels: { loading: string; zoomIn: string; zoomOut: string; fit: string }, select: (kind: "memory" | "edge", id: string) => void, fail: (error: string) => void): ComposeNode {
   const controller = ctx.createWebViewController(key + ":controller");
   const [path, setPath] = ctx.useState(key + ":path", "");
   // The canvas needs identities and geometry, never complete memory bodies.
@@ -51,7 +50,7 @@ export function renderMemoryGraph(ctx: ComposeDslContext, key: string, display: 
   }
   return ctx.UI.Box({ key: "memory-graph-display", fillMaxSize: true }, [
 
-    ctx.UI.Box({ key: "memory-graph-loader", fillMaxSize: true, onLoad: initialize }, path === "" ? ctx.UI.Text({ text: text("loadingMemoryGraph") }) : ctx.UI.WebView({ key, controller, fillMaxSize: true, url: origin, javaScriptEnabled: true, domStorageEnabled: false, supportZoom: false,
+    ctx.UI.Box({ key: "memory-graph-loader", fillMaxSize: true, onLoad: initialize }, path === "" ? ctx.UI.Text({ text: labels.loading }) : ctx.UI.WebView({ key, controller, fillMaxSize: true, url: origin, javaScriptEnabled: true, domStorageEnabled: false, supportZoom: false,
       /** Allows only the offline graph document to navigate this view. */
       onShouldOverrideUrlLoading: request => ({ action: request.url === origin ? "allow" : "cancel" }),
       /** Serves a single local resource and blocks all other requests. */
@@ -60,7 +59,7 @@ export function renderMemoryGraph(ctx: ComposeDslContext, key: string, display: 
       onLifecycleEvent: event => { if (event.type === "Disposed") ready.current = false; },
     })),
     ctx.UI.Box({ modifier: ctx.Modifier.align("bottomStart"), padding: 12 }, ctx.UI.Surface({ shape: { cornerRadius: 12 }, color: ctx.MaterialTheme.colorScheme.surfaceContainerHigh }, ctx.UI.Row({}, [
-      ...([ ["in", text("zoomIn"), "Add"], ["out", text("zoomOut"), "Remove"], ["fit", text("fitToCanvas"), "FitScreen"] ] as const).map(([command, label, icon]) => ctx.UI.IconButton({ key: "graph-" + command, tooltip: label, width: 36, height: 36, icon, onClick: () => camera(command) })),
+      ...([ ["in", labels.zoomIn, "Add"], ["out", labels.zoomOut, "Remove"], ["fit", labels.fit, "FitScreen"] ] as const).map(([command, label, icon]) => ctx.UI.IconButton({ key: "graph-" + command, tooltip: label, width: 36, height: 36, icon, onClick: () => camera(command) })),
     ]))),
   ]);
 }

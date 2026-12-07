@@ -168,7 +168,10 @@ export function renderMemoryWorkspace(ctx: ComposeDslContext, target: MemoryTarg
         ui.list("memory-inspector-list", [...details, ...items, ...(items.length === 0 ? [ui.text(state.searchResult ? (text("noMemoriesMetTheChatRetrievalThreshold")) : (text("noMatchingMemories")))] : [])]),
       ]);
       const canvas = ctx.UI.Box({ key: "memory-canvas", weight: 3, fillMaxWidth: true }, [
-        ...(state.panel === null ? [renderMemoryGraph(ctx, key + ":canvas", { data: projection, selected: state.linkSource ?? state.selected, selectedEdge: state.selectedEdge, theme: ctx.Theme.getCurrent() }, select, error => update({ error }))] : []),
+        ...(state.panel === null ? [renderMemoryGraph(ctx, key + ":canvas", { data: projection, selected: state.linkSource ?? state.selected, selectedEdge: state.selectedEdge, theme: ctx.Theme.getCurrent() }, {
+          loading: text("loadingMemoryGraph"), zoomIn: text("zoomIn"),
+          zoomOut: text("zoomOut"), fit: text("fitToCanvas"),
+        }, select, error => update({ error }))] : []),
         ctx.UI.Box({ modifier: ctx.Modifier.align("bottomEnd"), padding: 16 }, ctx.UI.FloatingActionButton({ key: "memory-create", shape: { cornerRadius: 16 }, icon: "Add", text: text("newMemory"), onClick: () => editMemory(null) })),
       ]);
       body = ctx.UI.Column({ fillMaxSize: true }, [filters, ...(state.busy ? [ctx.UI.LinearProgressIndicator({ fillMaxWidth: true })] : []), canvas, inspector]);
