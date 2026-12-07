@@ -75,6 +75,8 @@ pub(crate) fn buildAndroidProotCommandWithRootfs(executable: &str, cwd: Option<&
         )));
     }
 
+    #[cfg(target_os = "android")]
+    repairAndroidMountPlaceholders(rootfsDir)?;
     ensureRootfsAbsolutePath(&rootfsDir, &internalRoot)?;
     ensureRootfsAbsolutePath(&rootfsDir, &runtimeRoot)?;
     ensureRootfsAbsolutePath(&rootfsDir, &workspaceRoot)?;
@@ -153,107 +155,97 @@ fn ensureRootfsAbsolutePath(rootfsDir: &Path, absolutePath: &Path) -> HostResult
             "Android managed runtime path must be absolute: {value}"
         )));
     }
-    let target = rootfsDir.join(value.trim_start_matches('/'));
-    repairInaccessibleMountPointAncestors(rootfsDir, &target)?;
-    std::fs::create_dir_all(&target)?;
+    std::fs::create_dir_all(rootfsDir.join(value.trim_start_matches('/')))?;
     Ok(())
 }
 
-/// Restores traversal on empty mount-point placeholder directories left with mode 000.
-///
-/// Rootfs distributions ship `storage`/`sdcard` placeholders that some extractors
-/// create without any permission bits. The app uid cannot traverse them, so
-/// `create_dir_all` for the workspace bind chain fails with EACCES and the
-/// terminal never starts. Only empty, permission-less directories are repaired;
-/// populated or already-accessible directories are left untouched.
-///
-/// A mode-000 directory cannot be listed by its own owner either, so emptiness is
-/// decided by temporarily granting owner read/execute and restoring the original
-/// mode unless the directory proves empty. Skipping the repair on an unreadable
-/// directory would make the whole function a no-op for exactly the directories it
-/// exists for.
-fn repairInaccessibleMountPointAncestors(rootfsDir: &Path, target: &Path) -> HostResult<()> {
-    use std::os::unix::fs::PermissionsExt;
-    let Ok(relative) = target.strip_prefix(rootfsDir) else { return Ok(()); };
-    let mut current = rootfsDir.to_path_buf();
-    for component in relative.components() {
-        current.push(component);
-        let Ok(metadata) = std::fs::symlink_metadata(&current) else { continue; };
-        if !metadata.is_dir() || metadata.permissions().mode() & 0o777 != 0 {
-            continue;
-        }
-        let original = metadata.permissions();
-        // Probe with owner-only access: enough to enumerate, nothing world-readable.
-        if std::fs::set_permissions(&current, std::fs::Permissions::from_mode(0o700)).is_err() {
-            continue;
-        }
-        let isEmpty = std::fs::read_dir(&current)
-            .map(|mut entries| entries.next().is_none())
-            .unwrap_or(false);
-        let granted = if isEmpty {
-            std::fs::Permissions::from_mode(0o755)
-        } else {
-            original
+/// Restores owner access to empty top-level Android bind mount placeholders.
+#[cfg(target_os = "android")]
+fn repairAndroidMountPlaceholders(rootfsDir: &Path) -> HostResult<()> {
+    use std::fs::{self, OpenOptions, Permissions};
+    use std::os::fd::AsRawFd;
+    use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+    use std::sync::Mutex;
+
+    static REPAIR_LOCK: Mutex<()> = Mutex::new(());
+    let _guard = REPAIR_LOCK
+        .lock()
+        .expect("Android mount repair lock poisoned");
+    let openDirectory = |path: &Path, flags| {
+        OpenOptions::new()
+            .read(true)
+            .custom_flags(libc::O_PATH | libc::O_DIRECTORY | flags)
+            .open(path)
+    };
+    let root = openDirectory(rootfsDir, 0)?;
+    let rootHandle = PathBuf::from(format!("/proc/self/fd/{}", root.as_raw_fd()));
+    for name in ["storage", "sdcard"] {
+        let directory = match openDirectory(&rootHandle.join(name), libc::O_NOFOLLOW) {
+            Ok(directory) => directory,
+            Err(error)
+                if matches!(error.raw_os_error(), Some(libc::ENOENT | libc::ENOTDIR | libc::ELOOP)) =>
+            {
+                continue;
+            }
+            Err(error) => return Err(error.into()),
         };
-        std::fs::set_permissions(&current, granted)?;
+        let original = directory.metadata()?.permissions();
+        if original.mode() & 0o777 != 0 {
+            continue;
+        }
+        // Use the open directory throughout so replacement of the named entry cannot redirect chmod.
+        let handle = format!("/proc/self/fd/{}", directory.as_raw_fd());
+        fs::set_permissions(&handle, Permissions::from_mode(original.mode() | 0o700))?;
+        let firstEntry = fs::read_dir(&handle).and_then(|mut entries| entries.next().transpose());
+        if !matches!(&firstEntry, Ok(None)) {
+            fs::set_permissions(&handle, original)?;
+        }
+        firstEntry?;
     }
     Ok(())
 }
 
-#[cfg(test)]
-mod mount_point_repair_tests {
-    use super::repairInaccessibleMountPointAncestors;
-    use std::os::unix::fs::PermissionsExt;
+#[cfg(all(test, target_os = "android"))]
+mod mount_placeholder_tests {
+    use super::*;
+    use std::fs::{self, Permissions};
+    use std::os::unix::fs::{symlink, PermissionsExt};
 
-    fn tempRoot(tag: &str) -> std::path::PathBuf {
-        let root = std::env::temp_dir().join(format!(
-            "operit-mount-repair-{tag}-{}-{}",
-            std::process::id(),
-            std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()
-        ));
-        std::fs::create_dir_all(&root).unwrap();
-        root
-    }
-
-    /// Empty mode-000 placeholders on the bind chain regain traversal bits.
+    /// Repairs empty bind mount directories while preserving other entries and linked targets.
     #[test]
-    fn empty_mode000_placeholder_is_repaired() {
-        let root = tempRoot("repair");
+    fn repairs_only_empty_android_mount_placeholders() {
+        let fixture = tempfile::tempdir().unwrap();
+        let root = fixture.path().join("rootfs");
         let storage = root.join("storage");
-        std::fs::create_dir_all(&storage).unwrap();
-        std::fs::set_permissions(&storage, std::fs::Permissions::from_mode(0o000)).unwrap();
-        let target = root.join("storage/emulated/0/Documents/workspace");
-        repairInaccessibleMountPointAncestors(&root, &target).unwrap();
-        assert_eq!(std::fs::metadata(&storage).unwrap().permissions().mode() & 0o777, 0o755);
-        std::fs::create_dir_all(&target).unwrap();
-        std::fs::remove_dir_all(&root).unwrap();
-    }
+        let populated = root.join("sdcard");
+        let unrelated = root.join("other");
+        let outside = fixture.path().join("outside");
+        for directory in [&storage, &populated, &unrelated, &outside] {
+            fs::create_dir_all(directory).unwrap();
+        }
+        fs::write(populated.join("keep"), b"data").unwrap();
+        for directory in [&storage, &populated, &unrelated, &outside] {
+            fs::set_permissions(directory, Permissions::from_mode(0)).unwrap();
+        }
 
-    /// Populated mode-000 directories are foreign data; repair must not touch them.
-    #[test]
-    fn populated_mode000_directory_is_left_untouched() {
-        let root = tempRoot("populated");
-        let storage = root.join("storage");
-        std::fs::create_dir_all(&storage).unwrap();
-        std::fs::write(storage.join("payload"), b"data").unwrap();
-        std::fs::set_permissions(&storage, std::fs::Permissions::from_mode(0o000)).unwrap();
-        let target = root.join("storage/emulated");
-        repairInaccessibleMountPointAncestors(&root, &target).unwrap();
-        assert_eq!(std::fs::metadata(&storage).unwrap().permissions().mode() & 0o777, 0o000);
-        std::fs::set_permissions(&storage, std::fs::Permissions::from_mode(0o755)).unwrap();
-        std::fs::remove_dir_all(&root).unwrap();
-    }
+        let target = Path::new("/storage/emulated/0/workspace");
+        assert!(ensureRootfsAbsolutePath(&root, target).is_err());
+        repairAndroidMountPlaceholders(&root).unwrap();
+        assert_eq!(fs::metadata(&storage).unwrap().permissions().mode() & 0o777, 0o700);
+        ensureRootfsAbsolutePath(&root, target).unwrap();
+        assert!(storage.join("emulated/0/workspace").is_dir());
+        assert_eq!(fs::metadata(&populated).unwrap().permissions().mode() & 0o777, 0);
+        assert_eq!(fs::metadata(&unrelated).unwrap().permissions().mode() & 0o777, 0);
 
-    /// Already-accessible directories keep their original mode.
-    #[test]
-    fn accessible_directory_mode_is_preserved() {
-        let root = tempRoot("preserve");
-        let storage = root.join("storage");
-        std::fs::create_dir_all(&storage).unwrap();
-        std::fs::set_permissions(&storage, std::fs::Permissions::from_mode(0o700)).unwrap();
-        let target = root.join("storage/emulated");
-        repairInaccessibleMountPointAncestors(&root, &target).unwrap();
-        assert_eq!(std::fs::metadata(&storage).unwrap().permissions().mode() & 0o777, 0o700);
-        std::fs::remove_dir_all(&root).unwrap();
+        fs::set_permissions(&populated, Permissions::from_mode(0o700)).unwrap();
+        assert_eq!(fs::read(populated.join("keep")).unwrap(), b"data");
+        fs::rename(&populated, root.join("populated")).unwrap();
+        symlink(&outside, &populated).unwrap();
+        repairAndroidMountPlaceholders(&root).unwrap();
+        assert_eq!(fs::metadata(&outside).unwrap().permissions().mode() & 0o777, 0);
+
+        for directory in [unrelated, outside] {
+            fs::set_permissions(directory, Permissions::from_mode(0o700)).unwrap();
+        }
     }
 }
