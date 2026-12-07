@@ -168,11 +168,6 @@ pub(super) struct OperitTui {
     pub(super) show_model_chooser: bool,
     pub(super) model_chooser_search: String,
     pub(super) model_chooser_filtered_indices: Vec<usize>,
-    pub(super) character_choices: Vec<CharacterChoice>,
-    pub(super) selected_character_choice_index: usize,
-    pub(super) show_character_chooser: bool,
-    pub(super) character_chooser_search: String,
-    pub(super) character_chooser_filtered_indices: Vec<usize>,
     pub(super) model_list_mode: bool,
     pub(super) show_list_popup: bool,
     pub(super) list_popup_title: String,
@@ -180,6 +175,7 @@ pub(super) struct OperitTui {
     pub(super) list_popup_search: String,
     pub(super) list_popup_filtered_indices: Vec<usize>,
     pub(super) list_popup_selected_index: usize,
+    pub(super) list_popup_command: Option<(String, Option<String>, Vec<Vec<String>>)>,
     /// Tool approval level picker (mirrors the Flutter tool settings panel):
     /// open via `/approval` without arguments.
     pub(super) approval_settings_open: bool,
@@ -431,24 +427,6 @@ pub(super) struct ChatListItem {
     pub(super) secondary: String,
     pub(super) updated_at: i64,
     pub(super) display_order: i64,
-}
-
-/// One selectable actor in the character chooser: cards and groups carry
-/// their persisted ids, the model-only pseudo choice clears role selection.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub(super) enum CharacterChoiceKind {
-    Card,
-    Group,
-    Model,
-}
-
-#[derive(Clone, Debug)]
-pub(super) struct CharacterChoice {
-    pub(super) id: String,
-    pub(super) name: String,
-    pub(super) kind: CharacterChoiceKind,
-    pub(super) description: String,
-    pub(super) selected: bool,
 }
 
 #[derive(Clone, Debug)]
@@ -1138,7 +1116,6 @@ pub(super) struct QueuedAttachmentToken {
 pub(super) enum FocusArea {
     Chats,
     ModelChooser,
-    CharacterChooser,
     Queue,
     Input,
 }
@@ -1292,7 +1269,7 @@ impl OperitTui {
                     self.handle_unpair_confirm_key(key).await;
                     return Ok(());
                 }
-                self.handle_list_popup_key(key)
+                self.handle_list_popup_key(key).await
             }
             OverlayKind::DeviceManager => self.handle_device_manager_key(key).await,
             OverlayKind::PairWizard => self.handle_pair_wizard_key(key).await,
@@ -1442,11 +1419,6 @@ impl OperitTui {
             show_model_chooser: false,
             model_chooser_search: String::new(),
             model_chooser_filtered_indices: Vec::new(),
-            character_choices: Vec::new(),
-            selected_character_choice_index: 0,
-            show_character_chooser: false,
-            character_chooser_search: String::new(),
-            character_chooser_filtered_indices: Vec::new(),
             model_list_mode: false,
             show_list_popup: false,
             list_popup_title: String::new(),
@@ -1454,6 +1426,7 @@ impl OperitTui {
             list_popup_search: String::new(),
             list_popup_filtered_indices: Vec::new(),
             list_popup_selected_index: 0,
+            list_popup_command: None,
             approval_settings_open: false,
             approval_settings_selected: 0,
             approval_settings_current: None,
@@ -2073,14 +2046,6 @@ impl OperitTui {
                     self.update_model_chooser_filter();
                     return Ok(());
                 }
-                if self.show_character_chooser {
-                    self.status_message.clear();
-                    self.status_message_expires_at = None;
-                    self.transient_status_message = None;
-                    self.character_chooser_search.push_str(&text);
-                    self.update_character_chooser_filter();
-                    return Ok(());
-                }
                 self.handle_paste(text).await
             }
             _ => Ok(()),
@@ -2093,7 +2058,6 @@ impl OperitTui {
             || self.show_config_popup
             || self.show_list_popup
             || self.show_model_chooser
-            || self.show_character_chooser
             || self.startup_install_prompt.is_some()
             || self.startup_update_prompt.is_some()
             || self.startup_workspace_prompt.is_some()
@@ -2543,15 +2507,6 @@ impl OperitTui {
                     self.cancel_current_request().await?;
                     return Ok(());
                 }
-                if self.show_character_chooser {
-                    if !self.character_chooser_search.is_empty() {
-                        self.character_chooser_search.clear();
-                        self.update_character_chooser_filter();
-                    } else {
-                        self.close_character_chooser();
-                    }
-                    return Ok(());
-                }
                 if self.show_model_chooser {
                     if !self.model_chooser_search.is_empty() {
                         self.model_chooser_search.clear();
@@ -2590,7 +2545,6 @@ impl OperitTui {
         match self.focus {
             FocusArea::Chats => self.handle_chat_list_key(key).await,
             FocusArea::ModelChooser => self.handle_model_chooser_key(key).await,
-            FocusArea::CharacterChooser => self.handle_character_chooser_key(key).await,
             FocusArea::Queue => self.handle_pending_queue_key(key).await,
             FocusArea::Input => self.handle_input_key(key).await,
         }
@@ -3170,12 +3124,6 @@ impl OperitTui {
             "queue" => {
                 self.handle_pending_queue_command(&parts[1..]).await?;
             }
-            "character" => {
-                self.handle_character_command(&parts[1..]).await?;
-            }
-            "group" => {
-                self.handle_group_command(&parts[1..]).await?;
-            }
             "skill" => {
                 self.handle_skill_command(&parts[1..]).await?;
             }
@@ -3194,14 +3142,11 @@ impl OperitTui {
             "log" => {
                 self.open_control_panel(ControlPanelTab::Logs).await;
             }
-            "tag" => {
-                self.handle_tag_command(&parts[1..]).await?;
-            }
             "update" => {
                 self.handle_update_command().await?;
             }
             _ => {
-                self.handle_plugin_core_command(command, &parts[1..]).await;
+                self.handle_plugin_core_command(command, &parts[1..], self.current_chat_id_cache.clone()).await;
             }
         }
         Ok(())
@@ -3231,15 +3176,34 @@ impl OperitTui {
     }
 
     /// Executes a ToolPkg slash command through the shared Core command dispatcher.
-    async fn handle_plugin_core_command(&mut self, command: &str, args: &[String]) {
-        let mut command_args = vec![
-            "plugin".to_string(),
-            "exec".to_string(),
-            command.to_string(),
-        ];
+    async fn handle_plugin_core_command(&mut self, command: &str, args: &[String], chat_id: Option<String>) {
+        let mut command_args = vec!["plugin".to_string(), "exec".to_string()];
+        if let Some(id) = &chat_id {
+            command_args.extend(["--chat-context".to_string(), id.clone()]);
+        }
+        command_args.push(command.to_string());
         command_args.extend_from_slice(args);
         match self.core.runCoreCommand(&command_args).await {
             Ok(output) => {
+                if output.stderr.trim().is_empty() {
+                    if let Some(picker) = output.picker {
+                        let marker = self.text().current_marker();
+                        let selected = picker.choices.iter().position(|choice| choice.selected);
+                        let (labels, actions) = picker.choices.into_iter().map(|choice| {
+                            let label = if choice.selected { format!("{} · {marker}", choice.label) } else { choice.label };
+                            (label, choice.args)
+                        }).unzip();
+                        self.open_list_popup(picker.title, labels);
+                        if let Some(selected) = selected {
+                            self.list_popup_selected_index = selected;
+                        }
+                        self.list_popup_command = Some((command.to_string(), chat_id, actions));
+                        return;
+                    }
+                    if self.list_popup_command.is_some() {
+                        self.close_list_popup();
+                    }
+                }
                 let lines = output
                     .stdout
                     .lines()
@@ -5668,219 +5632,8 @@ impl OperitTui {
         self.status_message = self.text().model_chooser_closed().to_string();
     }
 
-    /// Opens the character chooser: one command round-trip per source keeps
-    /// the entry set structured (the plugin publishes JSON documents), and the
-    /// currently active selection is preselected so Enter re-applies it.
-    async fn open_character_chooser(&mut self) -> Result<(), String> {
-        if self.show_model_chooser {
-            self.close_model_chooser();
-        }
-        let cards = self
-            .core
-            .runCoreCommand(&[
-                "plugin".to_string(),
-                "exec".to_string(),
-                "character".to_string(),
-                "list".to_string(),
-                "--json".to_string(),
-            ])
-            .await
-            .map_err(|error| error.to_string())?;
-        let groups = self
-            .core
-            .runCoreCommand(&[
-                "plugin".to_string(),
-                "exec".to_string(),
-                "group".to_string(),
-                "list".to_string(),
-                "--json".to_string(),
-            ])
-            .await
-            .map_err(|error| error.to_string())?;
-        let active = self
-            .core
-            .runCoreCommand(&[
-                "plugin".to_string(),
-                "exec".to_string(),
-                "active-prompt".to_string(),
-                "show".to_string(),
-                "--json".to_string(),
-            ])
-            .await
-            .map_err(|error| error.to_string())?;
-        let cards: serde_json::Value = serde_json::from_str(&cards.stdout)
-            .map_err(|error| format!("character list is not JSON: {error}"))?;
-        let groups: serde_json::Value = serde_json::from_str(&groups.stdout)
-            .map_err(|error| format!("group list is not JSON: {error}"))?;
-        let active: serde_json::Value = serde_json::from_str(&active.stdout)
-            .map_err(|error| format!("active prompt is not JSON: {error}"))?;
-        self.character_choices = build_character_choices(
-            &cards,
-            &groups,
-            &active,
-            &self.text().character_kind_model(),
-        );
-        if self.character_choices.is_empty() {
-            self.status_message = self.text().character_none().to_string();
-            return Ok(());
-        }
-        self.selected_character_choice_index = self
-            .character_choices
-            .iter()
-            .position(|choice| choice.selected)
-            .unwrap_or(0);
-        self.show_character_chooser = true;
-        self.focus = FocusArea::CharacterChooser;
-        self.character_chooser_search.clear();
-        self.update_character_chooser_filter();
-        Ok(())
-    }
-
-    fn close_character_chooser(&mut self) {
-        self.show_character_chooser = false;
-        self.focus = FocusArea::Input;
-        self.character_chooser_search.clear();
-        self.character_chooser_filtered_indices.clear();
-    }
-
-    fn update_character_chooser_filter(&mut self) {
-        let search = self.character_chooser_search.to_ascii_lowercase();
-        if search.is_empty() {
-            self.character_chooser_filtered_indices = (0..self.character_choices.len()).collect();
-        } else {
-            self.character_chooser_filtered_indices = self
-                .character_choices
-                .iter()
-                .enumerate()
-                .filter(|(_, choice)| {
-                    choice.name.to_ascii_lowercase().contains(&search)
-                        || choice.description.to_ascii_lowercase().contains(&search)
-                })
-                .map(|(index, _)| index)
-                .collect();
-        }
-        if self.character_chooser_filtered_indices.is_empty() {
-            self.selected_character_choice_index = 0;
-        } else {
-            self.selected_character_choice_index = self
-                .selected_character_choice_index
-                .min(self.character_chooser_filtered_indices.len() - 1);
-        }
-    }
-
-    /// Applies the highlighted choice: sets the node default actor and rebinds
-    /// the current conversation so the change is visible immediately.
-    async fn apply_selected_character_choice(&mut self) -> Result<(), String> {
-        let Some(original_index) =
-            self.character_chooser_filtered_indices.get(self.selected_character_choice_index).copied()
-        else {
-            return Ok(());
-        };
-        let choice = self.character_choices[original_index].clone();
-        let activate = match choice.kind {
-            CharacterChoiceKind::Card => {
-                vec![
-                    "plugin".to_string(),
-                    "exec".to_string(),
-                    "character".to_string(),
-                    "set-active".to_string(),
-                    choice.id.clone(),
-                ]
-            }
-            CharacterChoiceKind::Group => {
-                vec![
-                    "plugin".to_string(),
-                    "exec".to_string(),
-                    "group".to_string(),
-                    "set-active".to_string(),
-                    choice.id.clone(),
-                ]
-            }
-            CharacterChoiceKind::Model => {
-                vec![
-                    "plugin".to_string(),
-                    "exec".to_string(),
-                    "active-prompt".to_string(),
-                    "set-model".to_string(),
-                ]
-            }
-        };
-        self.core
-            .runCoreCommand(&activate)
-            .await
-            .map_err(|error| error.to_string())?;
-        let mut status = self.text().character_activated(&choice.name);
-        match self.current_chat_id() {
-            Ok(chat_id) => {
-                let apply = vec![
-                    "plugin".to_string(),
-                    "exec".to_string(),
-                    "active-prompt".to_string(),
-                    "apply".to_string(),
-                    chat_id,
-                ];
-                match self.core.runCoreCommand(&apply).await {
-                    Ok(_) => status = self.text().character_applied(&choice.name),
-                    Err(error) => {
-                        status = self.text().character_apply_failed(&choice.name, &error.to_string());
-                    }
-                }
-            }
-            Err(error) => {
-                status = self.text().character_apply_failed(&choice.name, &error);
-            }
-        }
-        self.close_character_chooser();
-        self.status_message = status;
-        Ok(())
-    }
-
-    async fn handle_character_chooser_key(&mut self, key: KeyEvent) -> Result<(), String> {
-        match key.code {
-            KeyCode::Up => {
-                self.status_message.clear();
-                self.status_message_expires_at = None;
-                self.transient_status_message = None;
-                self.selected_character_choice_index = self
-                    .selected_character_choice_index
-                    .saturating_sub(1);
-            }
-            KeyCode::Down => {
-                self.status_message.clear();
-                self.status_message_expires_at = None;
-                self.transient_status_message = None;
-                if self.selected_character_choice_index + 1
-                    < self.character_chooser_filtered_indices.len()
-                {
-                    self.selected_character_choice_index += 1;
-                }
-            }
-            KeyCode::Enter => {
-                self.status_message.clear();
-                self.status_message_expires_at = None;
-                self.transient_status_message = None;
-                self.apply_selected_character_choice().await?;
-            }
-            KeyCode::Char(c) => {
-                self.status_message.clear();
-                self.status_message_expires_at = None;
-                self.transient_status_message = None;
-                self.character_chooser_search.push(c);
-                self.update_character_chooser_filter();
-            }
-            KeyCode::Backspace => {
-                self.status_message.clear();
-                self.status_message_expires_at = None;
-                self.transient_status_message = None;
-                self.character_chooser_search.pop();
-                self.update_character_chooser_filter();
-            }
-            _ => {}
-        }
-        Ok(())
-    }
-
     fn open_list_popup(&mut self, title: String, items: Vec<String>) {
+        self.list_popup_command = None;
         self.list_popup_title = title;
         self.list_popup_items = items;
         self.list_popup_search.clear();
@@ -5894,6 +5647,7 @@ impl OperitTui {
     }
 
     fn close_list_popup(&mut self) {
+        self.list_popup_command = None;
         self.show_list_popup = false;
         self.list_popup_title.clear();
         self.list_popup_items.clear();
@@ -5906,7 +5660,7 @@ impl OperitTui {
     }
 
     fn update_list_popup_filter(&mut self) {
-        let search = self.list_popup_search.to_ascii_lowercase();
+        let search = self.list_popup_search.to_lowercase();
         if search.is_empty() {
             self.list_popup_filtered_indices = (0..self.list_popup_items.len()).collect();
         } else {
@@ -5914,7 +5668,7 @@ impl OperitTui {
                 .list_popup_items
                 .iter()
                 .enumerate()
-                .filter(|(_, item)| item.to_ascii_lowercase().contains(&search))
+                .filter(|(_, item)| item.to_lowercase().contains(&search))
                 .map(|(index, _)| index)
                 .collect();
         }
@@ -5989,7 +5743,8 @@ impl OperitTui {
         }
     }
 
-    fn handle_list_popup_key(&mut self, key: KeyEvent) -> Result<(), String> {
+    /// Handles list navigation and submits the selected plugin command action on Enter.
+    async fn handle_list_popup_key(&mut self, key: KeyEvent) -> Result<(), String> {
         match key.code {
             KeyCode::Up => {
                 if self.list_popup_selected_index > 0 {
@@ -6005,7 +5760,14 @@ impl OperitTui {
                 self.close_list_popup();
             }
             KeyCode::Enter => {
-                self.close_list_popup();
+                if let Some((command, chat_id, actions)) = &self.list_popup_command {
+                    if let Some(&index) = self.list_popup_filtered_indices.get(self.list_popup_selected_index) {
+                        let (command, chat_id, args) = (command.clone(), chat_id.clone(), actions[index].clone());
+                        self.handle_plugin_core_command(&command, &args, chat_id).await;
+                    }
+                } else {
+                    self.close_list_popup();
+                }
             }
             KeyCode::Char(c) => {
                 self.list_popup_search.push(c);
@@ -6161,14 +5923,6 @@ impl OperitTui {
                     current_chat_id.as_deref(),
                 )
             {
-                // An adopted empty conversation behaves like a fresh one, so
-                // its stale plugin bindings are refreshed to the current
-                // active selection; explicit --chat/--resume keep theirs.
-                crate::chat_runtime::refresh_adopted_chat_bindings(
-                    &mut self.core,
-                    &chat_id,
-                )
-                .await;
                 if Some(chat_id.as_str()) == current_chat_id.as_deref() {
                     self.status_message = self.text().already_in_new_chat().to_string();
                     return Ok(());
@@ -8125,65 +7879,6 @@ impl OperitTui {
         }
     }
 
-    async fn handle_character_command(&mut self, args: &[String]) -> Result<(), String> {
-        // `/character choose <name>` resolves the card by unique name, sets it
-        // active, and rebinds the current conversation; bare `/character` and
-        // `/character choose` open the interactive chooser.
-        if args.is_empty() || args == ["choose"] {
-            self.open_character_chooser().await?;
-            return Ok(());
-        }
-        if args.first().map(String::as_str) == Some("choose") && args.len() >= 2 {
-            let name = args[1..].join(" ");
-            let activate = vec![
-                "plugin".to_string(),
-                "exec".to_string(),
-                "character".to_string(),
-                "choose".to_string(),
-                name.clone(),
-            ];
-            let output = match self.core.runCoreCommand(&activate).await {
-                Ok(output) => output,
-                Err(error) => {
-                    self.status_message = error.to_string();
-                    return Ok(());
-                }
-            };
-            let mut status = output.stdout.lines().chain(output.stderr.lines())
-                .collect::<Vec<_>>().join(" ");
-            if let Ok(chat_id) = self.current_chat_id() {
-                let apply = vec![
-                    "plugin".to_string(),
-                    "exec".to_string(),
-                    "active-prompt".to_string(),
-                    "apply".to_string(),
-                    chat_id,
-                ];
-                if let Ok(applied) = self.core.runCoreCommand(&apply).await {
-                    if let Some(line) = applied.stdout.lines().next() {
-                        status.push(' ');
-                        status.push_str(line);
-                    }
-                }
-            }
-            self.status_message = status;
-            return Ok(());
-        }
-        self.handle_plugin_core_command("character", args).await;
-        Ok(())
-    }
-
-    async fn handle_group_command(&mut self, args: &[String]) -> Result<(), String> {
-        let default_args = vec!["list".to_string()];
-        let args = if args.is_empty() || args == ["choose"] {
-            &default_args
-        } else {
-            args
-        };
-        self.handle_plugin_core_command("group", args).await;
-        Ok(())
-    }
-
     /// Runs one direct extension command and shows its output in a popup.
     /// Bare commands open the control panel; this path keeps scripted
     /// subcommands such as `import` and `show` usable from the TUI.
@@ -8291,17 +7986,6 @@ impl OperitTui {
             return self.toggle_extension_by_name("mcp", name).await;
         }
         self.run_extension_cli_command("mcp", args).await;
-        Ok(())
-    }
-
-    async fn handle_tag_command(&mut self, args: &[String]) -> Result<(), String> {
-        let default_args = vec!["list".to_string()];
-        let args = if args.is_empty() || args == ["choose"] {
-            &default_args
-        } else {
-            args
-        };
-        self.handle_plugin_core_command("tag", args).await;
         Ok(())
     }
 
@@ -8875,129 +8559,10 @@ fn parse_quit_args(args: &[String]) -> Result<bool, ()> {
     }
 }
 
-/// Builds the character chooser entries from the plugin's JSON documents:
-/// cards first, groups next, and the model-only pseudo choice last, with the
-/// persisted active selection marked so Enter re-applies it knowingly.
-fn build_character_choices(
-    cards: &serde_json::Value,
-    groups: &serde_json::Value,
-    active: &serde_json::Value,
-    model_label: &str,
-) -> Vec<CharacterChoice> {
-    let active_id = match active {
-        serde_json::Value::Object(active) => {
-            if let Some(card) = active.get("CharacterCard").and_then(|card| card.get("id")).and_then(serde_json::Value::as_str) {
-                Some(("card", card.to_string()))
-            } else if let Some(group) = active.get("CharacterGroup").and_then(|group| group.get("id")).and_then(serde_json::Value::as_str) {
-                Some(("group", group.to_string()))
-            } else if active.get("Model").is_some() {
-                Some(("model", String::new()))
-            } else {
-                None
-            }
-        }
-        _ => None,
-    };
-    let is_active = |kind: &str, id: &str| -> bool {
-        matches!(&active_id, Some((active_kind, active_id))
-            if active_kind == &kind && (kind == "model" || active_id == id))
-    };
-    let mut choices = Vec::new();
-    if let serde_json::Value::Array(cards) = cards {
-        for card in cards {
-            let Some(id) = card.get("id").and_then(serde_json::Value::as_str) else { continue };
-            choices.push(CharacterChoice {
-                id: id.to_string(),
-                name: card.get("name").and_then(serde_json::Value::as_str).unwrap_or(id).to_string(),
-                kind: CharacterChoiceKind::Card,
-                description: card.get("description").and_then(serde_json::Value::as_str).unwrap_or("").to_string(),
-                selected: is_active("card", id),
-            });
-        }
-    }
-    if let serde_json::Value::Array(groups) = groups {
-        for group in groups {
-            let Some(id) = group.get("id").and_then(serde_json::Value::as_str) else { continue };
-            choices.push(CharacterChoice {
-                id: id.to_string(),
-                name: group.get("name").and_then(serde_json::Value::as_str).unwrap_or(id).to_string(),
-                kind: CharacterChoiceKind::Group,
-                description: group.get("description").and_then(serde_json::Value::as_str).unwrap_or("").to_string(),
-                selected: is_active("group", id),
-            });
-        }
-    }
-    choices.push(CharacterChoice {
-        id: "model".to_string(),
-        name: model_label.to_string(),
-        kind: CharacterChoiceKind::Model,
-        description: String::new(),
-        selected: is_active("model", ""),
-    });
-    choices
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
     use operit_model::MessagePart::MessagePartKind;
-
-    /// Parses one chooser source document into a serde Value.
-    fn json(value: &str) -> serde_json::Value {
-        serde_json::from_str(value).expect("fixture must be valid JSON")
-    }
-
-    /// Cards, groups, and the model-only entry appear in a stable order with
-    /// the persisted active selection marked.
-    #[test]
-    fn character_choices_mark_the_active_selection() {
-        let cards = json(r#"[{"id":"card-a","name":"Alice","description":"first"},
-            {"id":"card-b","name":"Bob","description":"second"}]"#);
-        let groups = json(r#"[{"id":"group-a","name":"Travel","description":"party"}]"#);
-        let choices = build_character_choices(
-            &cards,
-            &groups,
-            &json(r#"{"CharacterCard":{"id":"card-b"}}"#),
-            "Model only",
-        );
-        assert_eq!(choices.len(), 4);
-        assert_eq!((choices[0].name.as_str(), choices[0].selected), ("Alice", false));
-        assert_eq!((choices[1].name.as_str(), choices[1].selected), ("Bob", true));
-        assert_eq!((choices[2].name.as_str(), choices[2].selected), ("Travel", false));
-        assert_eq!((choices[3].name.as_str(), choices[3].selected), ("Model only", false));
-        assert_eq!(choices[2].kind, CharacterChoiceKind::Group);
-    }
-
-    /// Group activation and the model-only fallback mark their own entries.
-    #[test]
-    fn character_choices_mark_group_and_model_activation() {
-        let cards = json(r#"[{"id":"card-a","name":"Alice","description":""}]"#);
-        let groups = json(r#"[{"id":"group-a","name":"Travel","description":""}]"#);
-        for (active, expected_index) in [
-            (r#"{"CharacterGroup":{"id":"group-a"}}"#, 1usize),
-            (r#"{"Model":true}"#, 2),
-        ] {
-            let choices = build_character_choices(&cards, &groups, &json(active), "Model only");
-            assert!(
-                choices.iter().enumerate().all(|(index, choice)| choice.selected == (index == expected_index)),
-                "active={active} must mark only index {expected_index}"
-            );
-        }
-    }
-
-    /// Malformed or missing documents degrade to the model-only fallback.
-    #[test]
-    fn character_choices_tolerate_missing_documents() {
-        let choices = build_character_choices(
-            &serde_json::Value::Null,
-            &serde_json::Value::Null,
-            &serde_json::Value::Null,
-            "Model only",
-        );
-        assert_eq!(choices.len(), 1);
-        assert!(!choices[0].selected, "unreadable active state marks nothing; the first entry is simply preselected");
-        assert_eq!(choices[0].kind, CharacterChoiceKind::Model);
-    }
     use operit_model::MessagePartCodec::MessagePartCodec;
     use operit_node_runtime::RuntimeRemoteLinkService::{
         RuntimeDeviceSpaceIdentity, SpaceJoinStatus,

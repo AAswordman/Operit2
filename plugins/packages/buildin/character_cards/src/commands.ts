@@ -4,6 +4,7 @@ import { parseImportSource, readImportSource } from "./import-source";
 import { dispatchDomain } from "./service-runtime";
 import { ACTIVE_PROMPT_USAGE, CHARACTER_MEMORY_USAGE, CHARACTER_USAGE, GROUP_USAGE, ITEM_USAGE, LINK_USAGE, MEMORY_USAGE, MOUNT_USAGE, SHARED_MEMORY_USAGE, TAG_USAGE, UNMOUNT_USAGE, USER_USAGE } from "./command-spec";
 import type { CommandFamily } from "./command-spec";
+import { parseChatSelection, requireChatSelection, resolveChatSelection, selectionForActive } from "./chat-bindings";
 
 /** Describes a fully parsed invocation that has not performed a business operation yet. */
 export interface DomainInvocation {
@@ -201,7 +202,7 @@ export function parseCharacterCommand(args: readonly string[]): CommandInvocatio
       return invocation("character.setActive", { id: args[1] }, value => result(lines([`Active character: ${value.id}`]), value));
     }
     case "choose": {
-      arity(args, 2, 2, CHARACTER_USAGE[8]);
+      arity(args, 2, 2, "operit2 character choose <name>");
       /** Resolves the character by exact unique name, then activates it. */
       return invocation("activePrompt.activateForChat", { characterCardName: args[1], characterGroupId: null }, value => result(lines([`Active character card: ${value.characterCardName}`]), value));
     }
@@ -728,7 +729,77 @@ async function execute(family: CommandFamily, parse: (args: readonly string[]) =
   catch (error) { return failure(family, "domain_operation_failed", error); }
 }
 /** Executes the plugin-owned character root. */
-export async function onCharacterCommand(event: ToolPkg.CoreCommandHookEvent): Promise<ToolPkg.CoreCommandResult> { return execute("character", parseCharacterCommand, event); }
+export async function onCharacterCommand(event: ToolPkg.CoreCommandHookEvent): Promise<ToolPkg.CoreCommandResult> {
+  return execute("character", args => {
+    const chatId = event.eventPayload.chatId ?? null;
+    if (chatId !== null && (args.length === 0 || args[0] === "choose" && (args.length === 1 || args.length === 2 && args[1] === "--default"))) {
+      return { kind: "deferred", execute: () => characterPicker(args[1] === "--default" ? null : chatId) };
+    }
+    if (args[0] === "select") {
+      const isDefault = args[1] === "--default";
+      const tokenIndex = isDefault ? 2 : 1;
+      arity(args, tokenIndex + 1, tokenIndex + 1, "character select [--default] <selection>");
+      const token = args[tokenIndex];
+      parseChatSelection(token);
+      return { kind: "deferred", execute: () => selectCharacter(isDefault ? null : chatId, token) };
+    }
+    if (chatId !== null && args[0] === "choose" && args.length >= 2) {
+      const name = args.slice(1).join(" ");
+      return { kind: "deferred", execute: async () => {
+        const cards = (await dispatchDomain("character.list", {})).filter(card => card.name === name);
+        if (cards.length !== 1) throw new Error(`Expected one character named ${name}, found ${cards.length}`);
+        return selectCharacter(chatId, "card:" + cards[0].id);
+      } };
+    }
+    return parseCharacterCommand(args);
+  }, event);
+}
+
+/** Projects the live character catalog into a searchable command picker for the chosen target. */
+async function characterPicker(chatId: string | null): Promise<ToolPkg.CoreCommandResult> {
+  const target = chatId === null
+    ? dispatchDomain("activePrompt.get", {}).then(selectionForActive)
+    : dispatchDomain("chat.configuration.binding.find", { chatId }).then(binding => binding?.selection ?? null);
+  const [cards, groups, selection] = await Promise.all([
+    dispatchDomain("character.list", {}), dispatchDomain("group.list", {}), target,
+  ]);
+  const selected = resolveChatSelection(selection, cards, groups);
+  const chinese = getLang().toLowerCase().startsWith("zh");
+  const title = chatId === null
+    ? (chinese ? "选择默认角色" : "Choose default character")
+    : (chinese ? "切换当前会话的角色" : "Choose character for this chat");
+  /** Binds the row to its stable plugin selection token. */
+  function choice(label: string, token: string, description = ""): ToolPkg.CoreCommandChoice {
+    return {
+      label: [label, description.replace(/\s+/gu, " ").trim()].filter(Boolean).join(" · "),
+      args: chatId === null ? ["select", "--default", token] : ["select", token],
+      selected: selected === token,
+    };
+  }
+  const choices = [
+    choice(chinese ? "仅使用模型" : "Model only", "model:chat"),
+    ...cards.map(card => choice(card.name, "card:" + card.id, card.description)),
+    ...groups.filter(group => group.members.length > 0).map(group =>
+      choice(`${group.name} (${chinese ? "群组" : "group"})`, "group:" + group.id, group.description)),
+  ];
+  return { ...result(lines([title, ...choices.map(row => row.label)]), { title, choices }), picker: { title, choices } };
+}
+
+/** Applies a confirmed selection through the owner of the current chat binding or the default. */
+async function selectCharacter(chatId: string | null, token: string): Promise<ToolPkg.CoreCommandResult> {
+  const [cards, groups] = await Promise.all([dispatchDomain("character.list", {}), dispatchDomain("group.list", {})]);
+  const { kind, id } = requireChatSelection(token, cards, groups);
+  const chinese = getLang().toLowerCase().startsWith("zh");
+  const label = kind === "model" ? (chinese ? "仅使用模型" : "Model only")
+    : (kind === "card" ? cards : groups).find(record => record.id === id)!.name;
+  if (chatId !== null) {
+    const binding = await dispatchDomain("chat.configuration.binding.write", { chatId, selection: token });
+    return result(lines([chinese ? `当前会话已切换为${label}` : `This chat now uses ${label}`]), binding);
+  }
+  const active = kind === "card" ? await dispatchDomain("activePrompt.setCard", { id })
+    : kind === "group" ? await dispatchDomain("activePrompt.setGroup", { id }) : await dispatchDomain("activePrompt.setModel", {});
+  return result(lines([chinese ? `默认角色已设为${label}` : `Default selection set to ${label}`]), active);
+}
 /** Executes the plugin-owned group root. */
 export async function onGroupCommand(event: ToolPkg.CoreCommandHookEvent): Promise<ToolPkg.CoreCommandResult> { return execute("group", parseGroupCommand, event); }
 /** Executes the plugin-owned prompt tag root. */

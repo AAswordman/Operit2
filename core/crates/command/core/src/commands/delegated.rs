@@ -64,6 +64,7 @@ impl ReadyCommandRegistry {
         &self,
         selected: &ResolvedToolPkgCoreCommand,
         args: &[String],
+        chat_id: Option<&str>,
         output: &mut CoreCommandOutput,
     ) -> Result<(), String> {
         execute_with_provider(
@@ -73,7 +74,7 @@ impl ReadyCommandRegistry {
             output,
             |handler, args, json_mode| {
                 self.manager
-                    .executeResolvedToolPkgCoreCommand(handler, args, json_mode)
+                    .executeResolvedToolPkgCoreCommand(handler, args, json_mode, chat_id)
             },
         )
         .await
@@ -85,10 +86,11 @@ pub(super) async fn run_delegated_command(
     registry: &ReadyCommandRegistry,
     command_name: &str,
     args: &[String],
+    chat_id: Option<&str>,
     output: &mut CoreCommandOutput,
 ) -> Result<(), String> {
     match registry.resolve(command_name)? {
-        RootCommandOwner::Plugin(selected) => registry.execute(&selected, args, output).await,
+        RootCommandOwner::Plugin(selected) => registry.execute(&selected, args, chat_id, output).await,
         RootCommandOwner::Core(root) => Err(format!(
             "command /{} is owned by Core; plugin exec requires a registered plugin command",
             root.name()
@@ -117,6 +119,7 @@ where
     } else {
         output.push_stdout(result.stdout);
         output.push_stderr(result.stderr);
+        output.picker = result.picker;
     }
     Ok(())
 }
@@ -162,6 +165,7 @@ mod tests {
                         stdout: "provider output\n".to_string(),
                         stderr: "provider diagnostic\n".to_string(),
                         json: Some(serde_json::json!({"owner": handler.0, "handler": handler.1})),
+                        picker: None,
                     }))
                 },
             ))
@@ -203,6 +207,7 @@ mod tests {
                     stdout: "registered usage\n".to_string(),
                     stderr: String::new(),
                     json: None,
+                    picker: None,
                 }))
             },
         ))
@@ -251,6 +256,7 @@ mod tests {
                     stdout: "{\"ok\":true}".to_string(),
                     stderr: "provider diagnostic".to_string(),
                     json: None,
+                    picker: None,
                 }))
             },
         ));
@@ -279,6 +285,7 @@ mod tests {
                     stdout: "provider text must not replace JSON".to_string(),
                     stderr: "exact error".to_string(),
                     json: Some(expected.clone()),
+                    picker: None,
                 }))
             },
         ))

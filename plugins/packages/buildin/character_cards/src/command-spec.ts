@@ -17,6 +17,8 @@ export const CHARACTER_USAGE = [
   "operit2 character import <operit|tavern> <json-content>",
   "operit2 character export-backup",
   "operit2 character import-backup <json-content>",
+  "operit2 character choose <name>",
+  "/character choose [--default]",
 ];
 /** Documents the legacy group tree and native interchange extensions. */
 export const GROUP_USAGE = [

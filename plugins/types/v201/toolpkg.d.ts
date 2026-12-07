@@ -1435,6 +1435,10 @@ export namespace ToolPkg {
      * Reports whether the caller requested structured JSON output.
      */
     json: boolean;
+    /**
+     * Identifies the conversation displayed by an interactive command host.
+     */
+    chatId?: string;
   }
 
   /**
@@ -1496,6 +1500,24 @@ export namespace ToolPkg {
    */
   export type SummaryGenerateHookReturn = string | SummaryHookObjectResult | null | void | Promise<SummaryGenerateHookReturnVariant5Output>;
 
+  /** Describes one choice that submits arguments to the same registered command. */
+  export interface CoreCommandChoice {
+    /** Displays the choice and provides its searchable text. */
+    label: string;
+    /** Supplies the arguments to the original command after confirmation. */
+    args: string[];
+    /** Marks the current choice when the list opens. */
+    selected: boolean;
+  }
+
+  /** Describes a searchable list returned by a registered command. */
+  export interface CoreCommandPicker {
+    /** Provides the visible title for the selection. */
+    title: string;
+    /** Provides choices in their preferred display order. */
+    choices: CoreCommandChoice[];
+  }
+
   /**
    * Contains text and structured output returned by a Core command handler.
    */
@@ -1512,6 +1534,10 @@ export namespace ToolPkg {
      * Contains the structured result used by JSON command invocations.
      */
     json?: JsonValue;
+    /**
+     * Presents an interactive list to hosts that support command pickers.
+     */
+    picker?: CoreCommandPicker;
   }
 
   /**

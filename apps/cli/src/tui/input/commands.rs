@@ -815,30 +815,6 @@ const COMMAND_SPECS: &[TuiCommandSpec] = &[
         options: &[],
     },
     TuiCommandSpec {
-        name: "character",
-        description_key: TuiTextKey::CommandCharacterDescription,
-        args: &[],
-        options: &[],
-    },
-    TuiCommandSpec {
-        name: "character choose",
-        description_key: TuiTextKey::CommandCharacterChooseDescription,
-        args: &[],
-        options: &[],
-    },
-    TuiCommandSpec {
-        name: "group",
-        description_key: TuiTextKey::CommandGroupDescription,
-        args: &[],
-        options: &[],
-    },
-    TuiCommandSpec {
-        name: "group choose",
-        description_key: TuiTextKey::CommandGroupChooseDescription,
-        args: &[],
-        options: &[],
-    },
-    TuiCommandSpec {
         name: "skill",
         description_key: TuiTextKey::CommandSkillDescription,
         args: &[],
@@ -904,12 +880,6 @@ const COMMAND_SPECS: &[TuiCommandSpec] = &[
     TuiCommandSpec {
         name: "log",
         description_key: TuiTextKey::CommandLogDescription,
-        args: &[],
-        options: &[],
-    },
-    TuiCommandSpec {
-        name: "tag",
-        description_key: TuiTextKey::CommandTagDescription,
         args: &[],
         options: &[],
     },

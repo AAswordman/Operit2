@@ -53,3 +53,23 @@ test("character choose parses to the name-based activation invocation", () => {
   assert.throws(() => parseActivePromptCommand(["apply", "chat-one", "extra"]), /usage: operit2 active-prompt apply/,
     "apply takes exactly one chat id");
 });
+
+test("the registered picker can change the displayed chat or the default independently", async t => {
+  const runtime = await selectorEnvironment(t, {}, { getLang: () => "en" });
+  await runtime.api("activePrompt.setModel", {});
+  const card = await runtime.api("character.create", { values: { name: "Chat character" } });
+  const command = runtime.commands.get("character");
+  /** Invokes the registered command with the terminal host's displayed chat context. */
+  const invoke = args => command.function({ eventPayload: { commandName: "character", args, chatId: "selector-chat", json: false } });
+  const first = await invoke([]);
+  assert.equal(first.picker.title, "Choose character for this chat");
+  assert.equal(first.picker.choices.find(choice => choice.selected).label, "Model only");
+  const chatChoice = first.picker.choices.find(choice => choice.label === "Chat character");
+  assert.equal((await invoke(chatChoice.args)).stderr, undefined);
+  assert.equal((await runtime.binding()).selection, `card:${card.id}`);
+  assert.equal((await invoke([])).picker.choices.find(choice => choice.selected).label, "Chat character");
+  const defaults = await invoke(["choose", "--default"]);
+  assert.equal(defaults.picker.choices.find(choice => choice.selected).label, "Model only");
+  assert.equal((await invoke(defaults.picker.choices.find(choice => choice.label === "Chat character").args)).stderr, undefined);
+  assert.equal((await invoke(["choose", "--default"])).picker.choices.find(choice => choice.selected).label, "Chat character");
+});

@@ -50,7 +50,7 @@ pub async fn run_core_command(
     }
 
     match registry.resolve(&args[0])? {
-        RootCommandOwner::Plugin(selected) => registry.execute(&selected, &args[1..], output).await,
+        RootCommandOwner::Plugin(selected) => registry.execute(&selected, &args[1..], None, output).await,
         RootCommandOwner::Core(root) => {
             run_core_owned_command(application, &registry, root, &args[1..], output).await
         }

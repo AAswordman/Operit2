@@ -130,6 +130,8 @@ pub struct ToolPkgCoreCommandExecutionResult {
     pub stderr: String,
     #[serde(default)]
     pub json: Option<serde_json::Value>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub picker: Option<operit_plugin_sdk::js_sdk::toolpkg::ToolPkgCoreCommandPicker>,
 }
 
 /// Creates SDK-owned ToolPkg execution engines through the installed JavaScript bridge.
@@ -2031,7 +2033,7 @@ impl RuntimePackageManager {
                     .getToolPkgCoreCommandCatalog(false)?
                     .resolve(&commandName, &[])?
                     .ok_or_else(|| format!("plugin command not found: /{commandName}"))?;
-                manager.prepareResolvedToolPkgCoreCommand(&resolved, &args, jsonMode)
+                manager.prepareResolvedToolPkgCoreCommand(&resolved, &args, jsonMode, None)
             };
             pending.await
         }
@@ -2044,9 +2046,10 @@ impl RuntimePackageManager {
         resolved: &ResolvedToolPkgCoreCommand,
         args: &[String],
         jsonMode: bool,
+        chatId: Option<&str>,
     ) -> Result<ToolPkgCoreCommandExecutionResult, String> {
         self.packageRegistryReadiness.wait_until_ready().await?;
-        self.prepareResolvedToolPkgCoreCommand(resolved, args, jsonMode)
+        self.prepareResolvedToolPkgCoreCommand(resolved, args, jsonMode, chatId)
             .await
     }
 
@@ -2057,11 +2060,17 @@ impl RuntimePackageManager {
         resolved: &ResolvedToolPkgCoreCommand,
         args: &[String],
         jsonMode: bool,
+        chatId: Option<&str>,
     ) -> impl Future<Output = Result<ToolPkgCoreCommandExecutionResult, String>> + 'static {
         let manager = self.toolPkgManager().clone();
         let enabled = self.getEnabledPackageNames();
         let info = resolved.info().clone();
         let command = resolved.declaration();
+        let mut event_payload = serde_json::json!({"commandId": command.id, "commandName": command.name,
+            "args": args, "json": jsonMode});
+        if let Some(chat_id) = chatId {
+            event_payload["chatId"] = serde_json::json!(chat_id);
+        }
         let invocation = ToolPkgHookInvocation {
             containerPackageName: info.containerPackageName.clone(),
             functionName: command.function.clone(),
@@ -2071,8 +2080,7 @@ impl RuntimePackageManager {
             eventName: Some("core_command".into()),
             pluginId: Some(command.id.clone()),
             inlineFunctionSource: command.functionSource.clone(),
-            eventPayload: serde_json::json!({"commandId": command.id, "commandName": command.name,
-                "args": args, "json": jsonMode}),
+            eventPayload: event_payload,
             executionContextKey: None,
             runtimeKind: None,
             envOverrides: BTreeMap::new(),

@@ -1,35 +1,9 @@
 use std::io::{self, Write};
 
-use crate::core_proxy::{local_cli_core, CliCoreBackend, CliCore};
-use operit_proxy_local::GeneratedCoreProxy;
-use operit_util::AppLogger::AppLogger;
+use crate::core_proxy::{local_cli_core, CliCore};
 use operit_model::ChatHistory::ChatHistory;
 use operit_model::ChatMessage::ChatMessage;
 use operit_store::repository::ChatHistoryManager::ChatHistoryManager;
-
-/// Refreshes an adopted empty conversation's plugin bindings to the current
-/// active selection. Reuse skips the creation lifecycle, so the character
-/// default would otherwise stay at the binding chosen when the conversation
-/// was first created. Best-effort: adoption must keep working when the plugin
-/// package is absent or the refresh command fails.
-pub(crate) async fn refresh_adopted_chat_bindings(
-    core: &mut GeneratedCoreProxy<CliCoreBackend>,
-    chatId: &str,
-) {
-    let args = [
-        "plugin".to_string(),
-        "exec".to_string(),
-        "active-prompt".to_string(),
-        "apply".to_string(),
-        chatId.to_string(),
-    ];
-    if let Err(error) = core.runCoreCommand(&args).await {
-        AppLogger::w(
-            "ChatAdoption",
-            &format!("character binding refresh failed for {chatId}: {error}"),
-        );
-    }
-}
 
 /// Picks an existing empty conversation for reuse so startup and `/new` do not
 /// stack blank conversations. The current conversation wins when it is empty;
@@ -525,7 +499,6 @@ async fn initialize_shell_chat_with_core(
                     .switchChat(chatId.clone())
                     .await
                     .map_err(|error| error.to_string())?;
-                refresh_adopted_chat_bindings(core, &chatId).await;
                 return Ok(chatId);
             }
         }
@@ -632,7 +605,6 @@ async fn handle_shell_command_with_core(
                             .await
                             .map_err(|error| error.to_string())?;
                     }
-                    refresh_adopted_chat_bindings(core, &chatId).await;
                     println!("Chat: {chatId}");
                 }
                 None => {

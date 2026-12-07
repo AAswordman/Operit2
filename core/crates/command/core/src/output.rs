@@ -1,9 +1,13 @@
 use serde::{Deserialize, Serialize};
 
+use operit_plugin_sdk::js_sdk::toolpkg::ToolPkgCoreCommandPicker;
+
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CoreCommandOutput {
     pub stdout: String,
     pub stderr: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub picker: Option<ToolPkgCoreCommandPicker>,
     #[serde(skip)]
     jsonMode: bool,
     #[serde(skip)]

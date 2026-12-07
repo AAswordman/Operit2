@@ -19,9 +19,9 @@ use super::app::{
     peer_transport_label,
     space_join_is_active,
     ControlPanelMode, ControlPanelTab, DeviceManagerAction, DeviceManagerMode, DeviceManagerModal,
-    CharacterChoiceKind, DeviceManagerRow, FocusArea, FullUpdateDownloadState, ListenerField,
-    NetworkHubModal, NetworkHubRow, OperitTui, OverlayKind, PairField, PairStage,
-    PAIR_WIZARD_TRANSPORTS, StartupInstallState,
+    DeviceManagerRow, FocusArea, FullUpdateDownloadState, ListenerField, NetworkHubModal,
+    NetworkHubRow, OperitTui, OverlayKind, PairField, PairStage, PAIR_WIZARD_TRANSPORTS,
+    StartupInstallState,
 };
 use crate::cli::network_control_ui::{network_device_label_by_id, network_role_summary};
 use super::helpers::{
@@ -74,9 +74,6 @@ impl OperitTui {
 
         if self.show_model_chooser {
             self.render_model_chooser(frame);
-        }
-        if self.show_character_chooser {
-            self.render_character_chooser(frame);
         }
 
         // Every other surface renders back-to-front from the overlay stack —
@@ -599,118 +596,6 @@ impl OperitTui {
         );
     }
 
-    /// Renders the character chooser with the same search-plus-list modal
-    /// shape as the model chooser, plus a bottom action hint line.
-    fn render_character_chooser(&mut self, frame: &mut Frame) {
-        let popup = centered_rect(84, 70, frame.area());
-        clear_popup_area(frame, popup);
-
-        let block = theme::popup_block().title(format!(
-            " {} ",
-            self.text().choose_character_title()
-        ));
-        let inner = block.inner(popup);
-        self.popup_selection_rect = Some(inner);
-        frame.render_widget(block, popup);
-
-        let areas = Layout::default()
-            .direction(Direction::Vertical)
-            .constraints([
-                Constraint::Length(1),
-                Constraint::Length(1),
-                Constraint::Min(0),
-                Constraint::Length(1),
-            ])
-            .split(inner);
-
-        let search_display = if self.character_chooser_search.is_empty() {
-            Span::styled(
-                self.text().model_chooser_search_hint(),
-                Style::default().fg(theme::TEXT_SUBTLE),
-            )
-        } else {
-            Span::styled(&self.character_chooser_search, Style::default())
-        };
-        frame.render_widget(
-            Paragraph::new(Line::from(vec![
-                Span::styled("> ", Style::default().fg(theme::ACCENT)),
-                search_display,
-            ])),
-            areas[0],
-        );
-
-        frame.render_widget(
-            Paragraph::new(Line::from(Span::styled(
-                "─".repeat(areas[1].width as usize),
-                Style::default().fg(theme::TEXT_SUBTLE),
-            ))),
-            areas[1],
-        );
-
-        let items = self
-            .character_chooser_filtered_indices
-            .iter()
-            .map(|&original_index| {
-                let choice = &self.character_choices[original_index];
-                let marker = if choice.selected {
-                    self.text().current_marker()
-                } else {
-                    ""
-                };
-                // The model-only entry's name already states its kind.
-                let kind_spans: Vec<Span> = match choice.kind {
-                    CharacterChoiceKind::Model => Vec::new(),
-                    CharacterChoiceKind::Card => vec![
-                        Span::raw(" "),
-                        Span::styled(self.text().character_kind_card(), Style::default().fg(theme::ACCENT)),
-                    ],
-                    CharacterChoiceKind::Group => vec![
-                        Span::raw(" "),
-                        Span::styled(self.text().character_kind_group(), Style::default().fg(theme::ACCENT)),
-                    ],
-                };
-                let mut title_spans = vec![Span::styled(
-                    &choice.name,
-                    Style::default().add_modifier(Modifier::BOLD),
-                )];
-                title_spans.extend(kind_spans);
-                title_spans.push(Span::raw(" "));
-                title_spans.push(Span::styled(marker, Style::default().fg(theme::ACCENT_STRONG)));
-                ListItem::new(vec![
-                    Line::from(title_spans),
-                    Line::from(Span::styled(
-                        &choice.description,
-                        Style::default().fg(theme::TEXT_SUBTLE),
-                    )),
-                ])
-            })
-            .collect::<Vec<_>>();
-        let list = List::new(items)
-            .highlight_style(
-                Style::default()
-                    .bg(theme::ACCENT_BG)
-                    .fg(theme::TEXT)
-                    .add_modifier(Modifier::BOLD),
-            )
-            .highlight_symbol(">> ");
-        let mut state = ListState::default();
-        if !self.character_chooser_filtered_indices.is_empty() {
-            state
-                .select(Some(self.selected_character_choice_index.min(
-                    self.character_chooser_filtered_indices.len().saturating_sub(1),
-                )));
-        }
-        frame.render_stateful_widget(list, areas[2], &mut state);
-
-        frame.render_widget(
-            Paragraph::new(Line::from(Span::styled(
-                self.text().character_chooser_hint(),
-                Style::default().fg(theme::TEXT_SUBTLE),
-            ))),
-            areas[3],
-        );
-    }
-
     fn render_model_chooser(&mut self, frame: &mut Frame) {
         let popup = centered_rect(84, 70, frame.area());
         clear_popup_area(frame, popup);
@@ -1067,6 +952,7 @@ impl OperitTui {
         }
     }
 
+    /// Renders a searchable list and the confirmation hint for command choices.
     fn render_list_popup(&mut self, frame: &mut Frame) {
         let popup = centered_rect(60, 70, frame.area());
         clear_popup_area(frame, popup);
@@ -1076,12 +962,14 @@ impl OperitTui {
         self.popup_selection_rect = Some(inner);
         frame.render_widget(block, popup);
 
+        let is_picker = self.list_popup_command.is_some();
         let areas = Layout::default()
             .direction(Direction::Vertical)
             .constraints([
                 Constraint::Length(1),
                 Constraint::Length(1),
                 Constraint::Min(0),
+                Constraint::Length(u16::from(is_picker)),
             ])
             .split(inner);
 
@@ -1134,6 +1022,15 @@ impl OperitTui {
             ));
         }
         frame.render_stateful_widget(list, areas[2], &mut state);
+        if is_picker {
+            if self.list_popup_filtered_indices.is_empty() {
+                frame.render_widget(Paragraph::new(self.text().command_picker_no_matches()), areas[2]);
+            }
+            frame.render_widget(
+                Paragraph::new(self.text().command_picker_keys()).style(Style::default().fg(theme::TEXT_SUBTLE)),
+                areas[3],
+            );
+        }
     }
 
     fn render_help_modal(&mut self, frame: &mut Frame) {
