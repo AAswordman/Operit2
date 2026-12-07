@@ -1060,6 +1060,7 @@ mod tests {
         archivePath: PathBuf,
     }
 
+    #[operit_host_api::async_trait]
     impl HttpHost for TestHttpHost {
         /// Declares the image delivery supported by this HTTP host.
         fn imageDelivery(&self) -> operit_host_api::HttpImageDelivery {
@@ -1067,7 +1068,7 @@ mod tests {
         }
 
         /// Rejects buffered HTTP requests in registry-only tests.
-        fn executeHttpRequest(&self, _request: HttpRequestData) -> HostResult<HttpResponseData> {
+        async fn executeHttpRequest(&self, _request: HttpRequestData) -> HostResult<HttpResponseData> {
             Err(HostError::new("test HTTP request is not configured"))
         }
 
@@ -1101,6 +1102,7 @@ mod tests {
         }
     }
 
+    #[operit_host_api::async_trait]
     impl HttpHost for FixtureArchiveHttpHost {
         /// Declares the image delivery supported by this HTTP host.
         fn imageDelivery(&self) -> operit_host_api::HttpImageDelivery {
@@ -1108,7 +1110,7 @@ mod tests {
         }
 
         /// Rejects buffered HTTP requests in archive installer tests.
-        fn executeHttpRequest(&self, _request: HttpRequestData) -> HostResult<HttpResponseData> {
+        async fn executeHttpRequest(&self, _request: HttpRequestData) -> HostResult<HttpResponseData> {
             Err(HostError::new("test HTTP request is not configured"))
         }
 

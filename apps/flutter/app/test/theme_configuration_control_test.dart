@@ -26,6 +26,138 @@ import 'package:operit_ui/operit_ui.dart' show buildOperitThemeData;
 /// Verifies the real named-theme selector and generated proxy calls without a platform runtime.
 void main() {
   setUp(ClientLogger.initialize);
+  testWidgets('theme color picker syncs HSV, RGB and HEX inputs', (
+    tester,
+  ) async {
+    final bridge = _ThemeBridge();
+    final capture = const bool.fromEnvironment('THEME_COLOR_PICKER_CAPTURE');
+    if (capture) {
+      await (FontLoader('Aptos')..addFont(
+            rootBundle.load('packages/operit_ui/assets/fonts/noto-sans-sc.ttf'),
+          ))
+          .load();
+      await (FontLoader(
+        'MaterialIcons',
+      )..addFont(rootBundle.load('fonts/MaterialIcons-Regular.otf'))).load();
+      tester.binding.platformDispatcher.localesTestValue = const [Locale('zh')];
+      addTearDown(tester.binding.platformDispatcher.clearLocalesTestValue);
+    }
+    final originalColor = capture ? 0xFF3380CC : 0x803380CC;
+    final snapshot = ThemePreferenceSnapshot.fromJson(
+      UserPreferencesManager.defaultThemePreferenceSnapshot.toJson()
+        ..['themeMode'] = 'light'
+        ..['useCustomColors'] = true
+        ..['customPrimaryColor'] = originalColor,
+    );
+    final boundary = capture ? GlobalKey() : null;
+    await _pumpEditor(
+      tester,
+      bridge,
+      size: capture ? const Size(1100, 840) : const Size(390, 844),
+      initialSnapshot: snapshot,
+      captureKey: boundary,
+    );
+    final l10n = AppLocalizations.of(tester.element(find.byType(TabBar)))!;
+    final custom = find.text(l10n.settingsAppearanceColorCustom).first;
+    await tester.ensureVisible(custom);
+    await tester.pumpAndSettle();
+    await tester.tap(custom);
+    await tester.pumpAndSettle();
+    final primary = find.text(l10n.settingsAppearancePrimaryColor);
+    await tester.tap(primary);
+    await tester.pumpAndSettle();
+    final dialog = find.byType(Dialog).last;
+    final save = find.widgetWithText(FilledButton, l10n.save).last;
+    final sliders = find.descendant(of: dialog, matching: find.byType(Slider));
+    final fields = find.descendant(
+      of: dialog,
+      matching: find.byType(TextField),
+    );
+
+    /// Reads the current channel text from its real editor.
+    String value(int index) =>
+        tester.widget<TextField>(fields.at(index)).controller!.text;
+
+    /// Selects a color input mode within the picker.
+    Future<void> mode(String label) async {
+      final segment = find.descendant(of: dialog, matching: find.text(label));
+      await tester.tap(segment.first);
+      await tester.pumpAndSettle();
+    }
+
+    expect(value(0), '209.8');
+    await tester.enterText(fields.at(0), '180');
+    await tester.pumpAndSettle();
+    expect(tester.widget<Slider>(sliders.first).value, 180);
+    await mode('RGB');
+    expect([value(0), value(1), value(2)], ['51', '204', '204']);
+    await tester.enterText(fields.at(0), '256');
+    await tester.pumpAndSettle();
+    expect(tester.widget<FilledButton>(save).onPressed, isNull);
+    expect(find.text('0–255'), findsOneWidget);
+    await tester.enterText(fields.at(0), '40');
+    await tester.pumpAndSettle();
+    expect(tester.widget<FilledButton>(save).onPressed, isNotNull);
+    await mode('HEX');
+    expect(value(0), '#28CCCC');
+    await tester.enterText(fields.first, '#269D8F');
+    await tester.pumpAndSettle();
+    await mode('HSV');
+    expect(double.parse(value(0)), closeTo(172.94, 0.01));
+
+    if (boundary != null) {
+      final extent = tester
+          .getRect(
+            find.descendant(of: dialog, matching: find.byType(Material)).first,
+          )
+          .inflate(20);
+      await tester.runAsync(() async {
+        final render =
+            boundary.currentContext!.findRenderObject()!
+                as RenderRepaintBoundary;
+        final image = await (render.layer! as OffsetLayer).toImage(
+          extent,
+          pixelRatio: 2,
+        );
+        final bytes = await image.toByteData(format: ui.ImageByteFormat.png);
+        await File(
+          Platform.environment['OPERIT_THEME_COLOR_PICKER_PNG']!,
+        ).writeAsBytes(bytes!.buffer.asUint8List());
+        image.dispose();
+      });
+    }
+
+    await mode('RGB');
+    await tester.tap(sliders.at(1));
+    await tester.pumpAndSettle();
+    final green = int.parse(value(1));
+    expect(green, isNot(157));
+    await tester.tap(save);
+    await tester.pumpAndSettle();
+    final hex = (0x26008F | (green << 8)).toRadixString(16).toUpperCase();
+    expect(find.text('#$hex'), findsOneWidget);
+    await tester.tap(primary);
+    await tester.pumpAndSettle();
+    final savedColor = Color(
+      (originalColor & 0xFF000000) | int.parse(hex, radix: 16),
+    );
+    expect(
+      tester
+          .widgetList<DecoratedBox>(
+            find.descendant(of: dialog, matching: find.byType(DecoratedBox)),
+          )
+          .any((box) => (box.decoration as BoxDecoration).color == savedColor),
+      isTrue,
+    );
+    await mode('HEX');
+    await tester.enterText(fields.first, '#FFFFFF');
+    await tester.pumpAndSettle();
+    await tester.tap(find.widgetWithText(TextButton, l10n.cancel).last);
+    await tester.pumpAndSettle();
+    expect(find.text('#$hex'), findsOneWidget);
+    expect(tester.takeException(), isNull);
+  });
+
   testWidgets('custom color swatch shows saved black and white seeds', (
     tester,
   ) async {

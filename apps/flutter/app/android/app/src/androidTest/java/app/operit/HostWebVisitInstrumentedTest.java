@@ -60,7 +60,7 @@ public class HostWebVisitInstrumentedTest {
     }
   }
 
-  /** Transfers one native browser between presentations and verifies that its DOM survives. */
+  /** Replaces a presentation before Flutter disposes it and verifies that the DOM survives. */
   @Test public void presentationBorrowsTheExecutingWebViewAndPreservesDom() throws Exception {
     String id = "transfer-" + UUID.randomUUID();
     Object owner = new Object();
@@ -105,23 +105,25 @@ public class HostWebVisitInstrumentedTest {
         target[0].presentation.show();
       });
       InstrumentationRegistry.getInstrumentation().waitForIdleSync();
+      CompletableFuture<Void> changed = new CompletableFuture<>();
       main(() -> {
         FrameLayout frame = (FrameLayout) surfaces[0].getView();
         assertEquals(1, frame.getChildCount());
         browser[0] = (WebView) frame.getChildAt(0);
-        surfaces[0].dispose();
-        assertEquals(0, frame.getChildCount());
-        surfaces[1] = host.surfaceFactory(owner).create(target[0].presentation.getContext(), 2, id);
-        target[0].presentation.setContentView(surfaces[1].getView());
-      });
-      InstrumentationRegistry.getInstrumentation().waitForIdleSync();
-      CompletableFuture<Void> changed = new CompletableFuture<>();
-      main(() -> {
-        assertSame(browser[0], ((FrameLayout) surfaces[1].getView()).getChildAt(0));
         browser[0].evaluateJavascript("document.body.textContent='Same live DOM'", raw -> changed.complete(null));
       });
       changed.get(5, TimeUnit.SECONDS);
-      main(() -> host.control(id, "extract"));
+      main(() -> {
+        surfaces[1] = host.surfaceFactory(owner).create(target[0].presentation.getContext(), 2, id);
+        assertEquals(0, ((FrameLayout) surfaces[0].getView()).getChildCount());
+        target[0].presentation.setContentView(surfaces[1].getView());
+      });
+      InstrumentationRegistry.getInstrumentation().waitForIdleSync();
+      main(() -> {
+        surfaces[0].dispose();
+        assertSame(browser[0], ((FrameLayout) surfaces[1].getView()).getChildAt(0));
+        host.control(id, "extract");
+      });
       Map<String, Object> response = result.get(10, TimeUnit.SECONDS);
       assertEquals(Boolean.TRUE, response.get("success"));
       assertEquals("Same live DOM", ((Map<?, ?>) response.get("result")).get("content"));

@@ -11,12 +11,14 @@ mod FfiTransport;
 
 use async_trait::async_trait;
 use operit_host_api::HostRuntimeTaskSchedulerHost;
+use operit_host_native_common::DartPort::{DartObject, PostCObject};
 use operit_host_native_common::NativeHostRuntimeTaskSchedulerHost;
 use operit_link::*;
 use serde::Deserialize;
 use std::ffi::{c_char, CString};
-use std::sync::Arc;
-use std::time::Duration;
+use std::sync::atomic::{AtomicU32, AtomicUsize, Ordering};
+use std::sync::{Arc, Condvar, Mutex, Once, OnceLock};
+use tokio::sync::Notify;
 
 mod BridgeExports {
     /// Preserves the original panic message at the production reply boundary.
@@ -62,11 +64,130 @@ impl PreparedCall {
 
 struct ReceiverSource;
 
+static GATES: Mutex<(u32, u32)> = Mutex::new((0, 0));
+static RELEASE_BLOCKING: Condvar = Condvar::new();
+static RELEASE_ASYNC: Notify = Notify::const_new();
+static VM_POST: OnceLock<PostCObject> = OnceLock::new();
+static POST_GATE: AtomicU32 = AtomicU32::new(0);
+static ACCEPTED_POSTS: AtomicUsize = AtomicUsize::new(0);
+
+/// Installs a controllable wrapper around the actual Dart VM callback.
+#[no_mangle]
+pub unsafe extern "C" fn ffi_receiver_attach_probe(
+    session: *const FfiTransport::FfiSession, post: PostCObject, port: i64,
+) -> bool {
+    assert!(std::ptr::fn_addr_eq(*VM_POST.get_or_init(|| post), post));
+    FfiTransport::ffi_attach(session, monitored_post, port)
+}
+
+/// Counts completed VM posts and optionally parks one invocation before posting.
+unsafe extern "C" fn monitored_post(port: i64, message: *mut DartObject) -> bool {
+    let gate = POST_GATE.swap(0, Ordering::AcqRel);
+    if gate != 0 {
+        ffi_receiver_block(gate);
+    }
+    let accepted = VM_POST.get().unwrap()(port, message);
+    if accepted {
+        ACCEPTED_POSTS.fetch_add(1, Ordering::Relaxed);
+    }
+    accepted
+}
+
+/// Arms the next VM post on a connection configured with the probe.
+#[no_mangle]
+pub extern "C" fn ffi_receiver_arm_post_gate(gate: u32) {
+    POST_GATE.store(gate, Ordering::Release);
+}
+
+/// Samples a live session's outstanding bounded outbox slots.
+#[no_mangle]
+pub unsafe extern "C" fn ffi_receiver_outbox_depth(session: *const FfiTransport::FfiSession) -> usize {
+    (*session).outboxDepth()
+}
+
+/// Counts messages accepted by the VM on probe connections.
+#[no_mangle]
+pub extern "C" fn ffi_receiver_accepted_posts() -> usize {
+    ACCEPTED_POSTS.load(Ordering::Relaxed)
+}
+
+/// Holds a real worker or isolate until the test releases this gate.
+#[no_mangle]
+pub extern "C" fn ffi_receiver_block(gate: u32) {
+    let mut gates = GATES.lock().unwrap();
+    gates.0 |= gate;
+    drop(RELEASE_BLOCKING.wait_while(gates, |state| state.1 & gate == 0).unwrap());
+}
+
+/// Holds one request without holding its executor worker.
+async fn wait_for_release(gate: u32) {
+    GATES.lock().unwrap().0 |= gate;
+    loop {
+        let notification = RELEASE_ASYNC.notified();
+        tokio::pin!(notification);
+        notification.as_mut().enable();
+        if GATES.lock().unwrap().1 & gate != 0 {
+            return;
+        }
+        notification.await;
+    }
+}
+
+/// Reports the gates actually reached by requests or the Dart receiver.
+#[no_mangle]
+pub extern "C" fn ffi_receiver_entered() -> u32 {
+    GATES.lock().unwrap().0
+}
+
+/// Releases the selected gates, including requests that reach them during cleanup.
+#[no_mangle]
+pub extern "C" fn ffi_receiver_release(gates: u32) {
+    GATES.lock().unwrap().1 |= gates;
+    RELEASE_BLOCKING.notify_all();
+    RELEASE_ASYNC.notify_waiters();
+}
+
+/// Occupies cooperative workers independently of the Call queue under test.
+#[no_mangle]
+pub extern "C" fn ffi_receiver_block_workers(mut gates: u32) -> bool {
+    let scheduler = NativeHostRuntimeTaskSchedulerHost::new();
+    while gates != 0 {
+        let gate = 1 << gates.trailing_zeros();
+        gates &= !gate;
+        if scheduler.scheduleHostRuntimePooledTask(
+            "ffi-receiver-fixture-blocker", None, Box::pin(async move { ffi_receiver_block(gate) }),
+        ).is_err() {
+            return false;
+        }
+    }
+    true
+}
+
+struct OrderedPush(u64);
+
+#[async_trait]
+impl CoreLinkPushSession for OrderedPush {
+    /// Checks that each input reaches Core once and in order.
+    async fn send(&mut self, value: CoreValue) -> Result<(), CoreLinkError> {
+        if value != CoreValue::Unsigned(self.0) {
+            return Err(CoreLinkError::internal("Unexpected fixture Push value"));
+        }
+        self.0 += 1;
+        Ok(())
+    }
+
+    /// Accepts completion after all ordered values were delivered.
+    async fn close(self: Box<Self>) -> Result<(), CoreLinkError> {
+        Ok(())
+    }
+}
+
 #[derive(Deserialize)]
 struct WatchInput {
     count: usize,
     seed: usize,
     size: usize,
+    gate: Option<u32>,
 }
 
 /// Builds recognizable binary aliases, slices and zero-length allocations.
@@ -87,6 +208,11 @@ impl CoreLinkSharedClient for ReceiverSource {
     /// Produces out-of-order normal replies and ordinary business errors.
     async fn call(&self, request: CoreCallRequest) -> CoreCallResponse {
         tokio::task::yield_now().await;
+        match request.methodName.as_str() {
+            "block" => ffi_receiver_block(fromCoreValue(request.args.clone()).unwrap()),
+            "suspend" => wait_for_release(fromCoreValue(request.args.clone()).unwrap()).await,
+            _ => {}
+        }
         if request.methodName == "error" {
             return CoreCallResponse::err(
                 request.requestId,
@@ -107,21 +233,19 @@ impl CoreLinkSharedClient for ReceiverSource {
         })
     }
 
-    /// Rejects unused push operations without changing the connection lifetime.
+    /// Opens one ordered input sink for the mixed traffic tests.
     async fn openPush(
         &self,
         _: CorePushRequest,
     ) -> Result<Box<dyn CoreLinkPushSession>, CoreLinkError> {
-        Err(CoreLinkError::new(
-            "FIXTURE_ERROR",
-            "Push is outside this fixture",
-        ))
+        Ok(Box::new(OrderedPush(0)))
     }
 
     /// Interleaves finite binary sources with slow openings and cancellation.
     async fn watch(&self, request: CoreWatchRequest) -> Result<CoreEventStream, CoreLinkError> {
         if request.propertyName == "slow" {
-            tokio::time::sleep(Duration::from_millis(5)).await;
+            NativeHostRuntimeTaskSchedulerHost::new().waitForHostRuntimeDelay(5).await
+                .map_err(|error| CoreLinkError::internal(error.to_string()))?;
         }
         if request.propertyName == "error" {
             return Err(CoreLinkError::new(
@@ -134,6 +258,9 @@ impl CoreLinkSharedClient for ReceiverSource {
         }
         let input: WatchInput = fromCoreValue(request.args)
             .map_err(|error| CoreLinkError::internal(error.to_string()))?;
+        if let Some(gate) = input.gate {
+            wait_for_release(gate).await;
+        }
         let (sender, stream) = CoreEventStream::channel();
         // Fill a bounded test burst before returning so early completion may race the reply.
         for index in 0..input.count {
@@ -158,6 +285,10 @@ impl CoreLinkSharedClient for ReceiverSource {
 /// Opens an independent production ABI-v6 session without booting application services.
 #[no_mangle]
 pub unsafe extern "C" fn ffi_receiver_connect() -> *mut c_char {
+    static LOG_SINK: Once = Once::new();
+    LOG_SINK.call_once(|| {
+        operit_host_api::setHostLogSink(Arc::new(|tag, message| eprintln!("{tag}: {message}")));
+    });
     let bridge = Arc::new(OperitFlutterBridge {
         localCore: Arc::new(ReceiverSource),
     });

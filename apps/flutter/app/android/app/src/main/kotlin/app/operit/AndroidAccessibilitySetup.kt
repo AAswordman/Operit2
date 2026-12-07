@@ -34,6 +34,9 @@ internal class AndroidAccessibilitySetup(private val activity: Activity) : Acces
     fun request(complete: (Throwable?) -> Unit) {
         if (hasPrivilegedAutomation()) { complete(null); return }
         check(Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) { "UI 自动化需要 Android 8.0 或更新版本。" }
+        check(activity.packageManager.checkSignatures(activity.packageName, PACKAGE) != PackageManager.SIGNATURE_NO_MATCH) {
+            "已安装的 Operit2 Accessibility 与当前 Operit 签名不一致。请在系统应用管理中卸载 Operit2 Accessibility，再回到这里点击授予。"
+        }
         flow.request(complete)
     }
 
@@ -49,7 +52,7 @@ internal class AndroidAccessibilitySetup(private val activity: Activity) : Acces
         flow.release()
     }
 
-    /** Compares the independently versioned provider with the version required by this build. */
+    /** Requires the provider version and the permission Android enforces at bind time. */
     override fun hasCurrentCompanion(): Boolean {
         val info = try {
             activity.packageManager.getPackageInfo(PACKAGE, 0)
@@ -58,7 +61,8 @@ internal class AndroidAccessibilitySetup(private val activity: Activity) : Acces
         }
         val installedVersion = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) info.longVersionCode
             else @Suppress("DEPRECATION") info.versionCode.toLong()
-        return installedVersion >= BuildConfig.OPERIT_ACCESSIBILITY_VERSION_CODE
+        return installedVersion >= BuildConfig.OPERIT_ACCESSIBILITY_VERSION_CODE &&
+            activity.checkSelfPermission("$PACKAGE.permission.AUTOMATE_UI") == PackageManager.PERMISSION_GRANTED
     }
 
     /** Checks the per-source installation authorization on supported Android versions. */

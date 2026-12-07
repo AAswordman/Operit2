@@ -1,5 +1,5 @@
 import schema from "./meta-schema.json";
-import type { Storage } from "../../../../../types/storage";
+import type { Storage } from "../../../../../types/v201/storage";
 import type { Card, GlobalMemoryPreferences, MemoryRecallSettings, MemorySpace } from "../model";
 import { readCharacter } from "../drafts";
 import { assertBoolean, assertObject, normalizeMemorySettings, requireId } from "../validation";

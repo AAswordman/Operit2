@@ -52,7 +52,7 @@ use std::pin::Pin;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, OnceLock, RwLock};
 
-use async_trait::async_trait;
+pub use async_trait::async_trait;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
@@ -901,7 +901,7 @@ fn androidOnboardingRequirements() -> Vec<HostOnboardingRequirement> {
         HostOnboardingRequirement {
             id: "android.batteryOptimization".to_string(),
             title: "持续任务".to_string(),
-            description: "Host 需要电池优化例外来保持同步、协作和长任务连续。".to_string(),
+            description: "用于后台同步、协作和长任务。「已授权」表示已忽略 Android 电池优化。若后台仍被系统冻结，可打开设置，将应用电池用量设为「无限制」。".to_string(),
             capabilityIds: vec!["runtime.background".to_string()],
             isRequired: true,
             status: HostRequirementStatus::Missing,
@@ -1113,8 +1113,11 @@ pub struct WebVisitResult {
     pub imageLinks: Vec<String>,
 }
 
+/// Completes a host operation without holding the calling executor.
+pub type HostOperationFuture<'a, T> = Pin<Box<dyn Future<Output = HostResult<T>> + Send + 'a>>;
+
 pub trait WebVisitHost: Send + Sync {
-    fn visitWeb(&self, request: WebVisitRequest) -> HostResult<WebVisitResult>;
+    fn visitWeb(&self, request: WebVisitRequest) -> HostOperationFuture<'_, WebVisitResult>;
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -1133,7 +1136,7 @@ pub trait BrowserAutomationHost: Send + Sync {
     fn executeBrowserTool(
         &self,
         request: BrowserAutomationRequest,
-    ) -> HostResult<BrowserAutomationResponse>;
+    ) -> HostOperationFuture<'_, BrowserAutomationResponse>;
 }
 
 /// Constructs a browser host with the file-system capability selected by its runtime.
@@ -1362,13 +1365,13 @@ impl ComposeDslFileSaveRequest {
 
 pub trait ComposeDslWebViewHost: Send + Sync {
     /// Executes one imperative WebView controller command for a Compose DSL screen.
-    fn handleControllerCommand(&self, payload: &Value) -> HostResult<Value>;
+    fn handleControllerCommand(&self, payload: Value) -> HostOperationFuture<'_, Value>;
 
     /// Opens one validated Compose DSL file picker through the platform owner.
-    fn openFilePicker(&self, request: ComposeDslFilePickerRequest) -> HostResult<Value>;
+    fn openFilePicker(&self, request: ComposeDslFilePickerRequest) -> HostOperationFuture<'_, Value>;
 
     /// Saves an export using a destination selected by the platform owner.
-    fn saveFile(&self, request: ComposeDslFileSaveRequest) -> HostResult<Value>;
+    fn saveFile(&self, request: ComposeDslFileSaveRequest) -> HostOperationFuture<'_, Value>;
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -1657,12 +1660,17 @@ pub enum HttpImageDelivery {
     DisplayUrl,
 }
 
+mod HttpResponse;
+
+#[async_trait]
 pub trait HttpHost: HttpStreamHost + Send + Sync {
     /// Selects image delivery before any request is started.
     fn imageDelivery(&self) -> HttpImageDelivery;
 
-    /// Executes one buffered HTTP request.
-    fn executeHttpRequest(&self, request: HttpRequestData) -> HostResult<HttpResponseData>;
+    /// Collects one asynchronous response while retaining HTTP error statuses and cancellation.
+    async fn executeHttpRequest(&self, request: HttpRequestData) -> HostResult<HttpResponseData> {
+        HttpResponse::request(self, request).await
+    }
 
     /// Streams one successful HTTP response to a file without a declared byte count.
     /// Implementations must not publish an incomplete response as the destination file.
@@ -3010,28 +3018,29 @@ pub struct MusicPlaybackStatus {
     pub message: String,
 }
 
+#[async_trait]
 pub trait AudioPlaybackHost: Send + Sync {
     /// Plays a file capability and returns its portable identity to Core.
-    fn playFile(&self, file: &dyn FileSource) -> HostResult<AudioPlaybackStatus> {
-        let mut status = self.playAudio(&file.nativePath()?)?;
+    async fn playFile(&self, file: &dyn FileSource) -> HostResult<AudioPlaybackStatus> {
+        let mut status = self.playAudio(&file.nativePath()?).await?;
         status.path = file.vfsPath().into();
         Ok(status)
     }
-    fn playAudio(&self, path: &str) -> HostResult<AudioPlaybackStatus>;
+    async fn playAudio(&self, path: &str) -> HostResult<AudioPlaybackStatus>;
     /// Plays local music using a VFS capability and keeps the public source virtual.
-    fn playMusicFile(&self, mut request: MusicPlaybackRequest, file: &dyn FileSource) -> HostResult<MusicPlaybackStatus> {
+    async fn playMusicFile(&self, mut request: MusicPlaybackRequest, file: &dyn FileSource) -> HostResult<MusicPlaybackStatus> {
         request.source = file.nativePath()?;
         request.sourceType = "path".into();
-        let mut status = self.playMusic(request)?;
+        let mut status = self.playMusic(request).await?;
         status.source = Some(file.vfsPath().into());
         Ok(status)
-    }    fn playMusic(&self, request: MusicPlaybackRequest) -> HostResult<MusicPlaybackStatus>;
-    fn pauseMusic(&self) -> HostResult<MusicPlaybackStatus>;
-    fn resumeMusic(&self) -> HostResult<MusicPlaybackStatus>;
-    fn stopMusic(&self) -> HostResult<MusicPlaybackStatus>;
-    fn seekMusic(&self, positionMs: i64) -> HostResult<MusicPlaybackStatus>;
-    fn setMusicVolume(&self, volume: f64) -> HostResult<MusicPlaybackStatus>;
-    fn musicStatus(&self) -> HostResult<MusicPlaybackStatus>;
+    }    async fn playMusic(&self, request: MusicPlaybackRequest) -> HostResult<MusicPlaybackStatus>;
+    async fn pauseMusic(&self) -> HostResult<MusicPlaybackStatus>;
+    async fn resumeMusic(&self) -> HostResult<MusicPlaybackStatus>;
+    async fn stopMusic(&self) -> HostResult<MusicPlaybackStatus>;
+    async fn seekMusic(&self, positionMs: i64) -> HostResult<MusicPlaybackStatus>;
+    async fn setMusicVolume(&self, volume: f64) -> HostResult<MusicPlaybackStatus>;
+    async fn musicStatus(&self) -> HostResult<MusicPlaybackStatus>;
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -3205,68 +3214,69 @@ pub struct BluetoothBleNotificationData {
     pub notifications: Vec<BluetoothBleNotificationEntry>,
 }
 
+#[crate::async_trait]
 pub trait BluetoothHost: Send + Sync {
     /// Declares inbound RFCOMM support independently of BLE operations and permissions.
     fn supportsClassicListening(&self) -> bool;
-    fn requestBluetoothPermission(&self) -> HostResult<String>;
-    fn bluetoothState(&self) -> HostResult<BluetoothStateData>;
-    fn requestEnableBluetooth(&self) -> HostResult<String>;
-    fn listBluetoothBondedDevices(&self) -> HostResult<BluetoothBondedDevicesData>;
-    fn scanBluetoothDevices(
+    async fn requestBluetoothPermission(&self) -> HostResult<String>;
+    async fn bluetoothState(&self) -> HostResult<BluetoothStateData>;
+    async fn requestEnableBluetooth(&self) -> HostResult<String>;
+    async fn listBluetoothBondedDevices(&self) -> HostResult<BluetoothBondedDevicesData>;
+    async fn scanBluetoothDevices(
         &self,
         request: BluetoothScanRequest,
     ) -> HostResult<BluetoothScanResultData>;
-    fn bluetoothConnect(
+    async fn bluetoothConnect(
         &self,
         request: BluetoothClassicConnectRequest,
     ) -> HostResult<BluetoothSessionData>;
-    fn bluetoothListen(
+    async fn bluetoothListen(
         &self,
         request: BluetoothClassicListenRequest,
     ) -> HostResult<BluetoothSessionData>;
-    fn bluetoothAccept(
+    async fn bluetoothAccept(
         &self,
         request: BluetoothClassicAcceptRequest,
     ) -> HostResult<BluetoothSessionData>;
-    fn bluetoothSend(
+    async fn bluetoothSend(
         &self,
         sessionId: &str,
         payload: BluetoothPayload,
     ) -> HostResult<BluetoothTransferData>;
-    fn bluetoothRead(&self, request: BluetoothReadRequest) -> HostResult<BluetoothReadData>;
-    fn bluetoothSendAndRead(
+    async fn bluetoothRead(&self, request: BluetoothReadRequest) -> HostResult<BluetoothReadData>;
+    async fn bluetoothSendAndRead(
         &self,
         sessionId: &str,
         payload: BluetoothPayload,
         read: BluetoothReadRequest,
     ) -> HostResult<BluetoothReadData>;
-    fn bluetoothClose(&self, sessionId: &str) -> HostResult<String>;
-    fn bluetoothBleConnect(
+    async fn bluetoothClose(&self, sessionId: &str) -> HostResult<String>;
+    async fn bluetoothBleConnect(
         &self,
         request: BluetoothBleConnectRequest,
     ) -> HostResult<BluetoothSessionData>;
-    fn bluetoothBleDiscoverServices(
+    async fn bluetoothBleDiscoverServices(
         &self,
         sessionId: &str,
         timeoutMs: i64,
     ) -> HostResult<BluetoothBleServicesData>;
-    fn bluetoothBleReadCharacteristic(
+    async fn bluetoothBleReadCharacteristic(
         &self,
         address: BluetoothBleCharacteristicAddress,
     ) -> HostResult<BluetoothReadData>;
-    fn bluetoothBleWriteCharacteristic(
+    async fn bluetoothBleWriteCharacteristic(
         &self,
         request: BluetoothBleWriteRequest,
     ) -> HostResult<BluetoothTransferData>;
-    fn bluetoothBleWriteAndReadCharacteristic(
+    async fn bluetoothBleWriteAndReadCharacteristic(
         &self,
         request: BluetoothBleWriteAndReadRequest,
     ) -> HostResult<BluetoothReadData>;
-    fn bluetoothBleSubscribeCharacteristic(
+    async fn bluetoothBleSubscribeCharacteristic(
         &self,
         request: BluetoothBleSubscribeRequest,
     ) -> HostResult<BluetoothTransferData>;
-    fn bluetoothBleReadNotifications(
+    async fn bluetoothBleReadNotifications(
         &self,
         sessionId: &str,
         limit: i64,
@@ -3338,10 +3348,11 @@ pub struct TtsSynthesisResponse {
     pub details: String,
 }
 
+#[async_trait]
 pub trait TtsSynthesisHost: Send + Sync {
-    fn synthesizeSpeech(&self, request: TtsSynthesisRequest) -> HostResult<TtsSynthesisResponse>;
+    async fn synthesizeSpeech(&self, request: TtsSynthesisRequest) -> HostResult<TtsSynthesisResponse>;
     /// Returns generated audio across the host boundary without exposing a temporary native path.
-    fn synthesizeSpeechBytes(&self, _request: TtsSynthesisRequest) -> HostResult<Vec<u8>> {
+    async fn synthesizeSpeechBytes(&self, _request: TtsSynthesisRequest) -> HostResult<Vec<u8>> {
         Err(HostError::new("TTS audio export is not supported by this host"))
     }
 }
@@ -3366,10 +3377,11 @@ pub struct TtsPlaybackStatus {
     pub details: String,
 }
 
+#[crate::async_trait]
 pub trait TtsPlaybackHost: Send + Sync {
     /// Plays a file capability and returns its portable identity to Core.
-    fn playFile(&self, file: &dyn FileSource) -> HostResult<TtsPlaybackStatus> {
-        let mut status = self.playAudio(&file.nativePath()?)?;
+    async fn playFile(&self, file: &dyn FileSource) -> HostResult<TtsPlaybackStatus> {
+        let mut status = self.playAudio(&file.nativePath()?).await?;
         status.path = file.vfsPath().into();
         Ok(status)
     }
@@ -3377,22 +3389,22 @@ pub trait TtsPlaybackHost: Send + Sync {
     fn supportsSystemSpeech(&self) -> bool;
 
     /// Starts playback for one generated speech audio file.
-    fn playAudio(&self, path: &str) -> HostResult<TtsPlaybackStatus>;
+    async fn playAudio(&self, path: &str) -> HostResult<TtsPlaybackStatus>;
 
     /// Starts one platform-provided system speech request.
-    fn speakText(&self, request: TtsPlaybackRequest) -> HostResult<TtsPlaybackStatus>;
+    async fn speakText(&self, request: TtsPlaybackRequest) -> HostResult<TtsPlaybackStatus>;
 
     /// Pauses the active speech session.
-    fn pauseSpeech(&self) -> HostResult<TtsPlaybackStatus>;
+    async fn pauseSpeech(&self) -> HostResult<TtsPlaybackStatus>;
 
     /// Resumes the active speech session.
-    fn resumeSpeech(&self) -> HostResult<TtsPlaybackStatus>;
+    async fn resumeSpeech(&self) -> HostResult<TtsPlaybackStatus>;
 
     /// Stops the active speech session.
-    fn stopSpeech(&self) -> HostResult<TtsPlaybackStatus>;
+    async fn stopSpeech(&self) -> HostResult<TtsPlaybackStatus>;
 
     /// Returns the current speech session state.
-    fn speechState(&self) -> HostResult<TtsPlaybackStatus>;
+    async fn speechState(&self) -> HostResult<TtsPlaybackStatus>;
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -3433,6 +3445,7 @@ pub struct LocalTtsInferenceHostResponse {
     pub outputFormat: String,
 }
 
+#[async_trait]
 pub trait LocalInferenceHost: Send + Sync {    /// Generates chat text using a model capability resolved by the platform host.
     fn generateLocalChat(&self, _engine: &str, _model: &dyn FileSource, _request: &str, _settings: &str) -> HostResult<String> {
         Err(HostError::new("Local chat inference is unavailable on this host"))
@@ -3440,31 +3453,31 @@ pub trait LocalInferenceHost: Send + Sync {    /// Generates chat text using a m
     /// Releases the native model cache on its owning host.
     fn unloadLocalChat(&self) -> HostResult<()> { Err(HostError::new("Local chat inference is unavailable on this host")) }
     /// Transcribes files whose native locations remain inside the consuming host.
-    fn transcribeLocalFiles(&self, mut request: LocalSttInferenceHostRequest, model: &dyn FileSource, engine: Option<&dyn FileSource>, audio: &dyn FileSource) -> HostResult<LocalSttInferenceHostResponse> {
+    async fn transcribeLocalFiles(&self, mut request: LocalSttInferenceHostRequest, model: &dyn FileSource, engine: Option<&dyn FileSource>, audio: &dyn FileSource) -> HostResult<LocalSttInferenceHostResponse> {
         request.modelDirectory = model.nativePath()?;
         if let Some(engine) = engine { request.engineLibraryDirectory = engine.nativePath()?; }
         request.audioPath = audio.nativePath()?;
-        self.transcribeLocalSpeech(request)
+        self.transcribeLocalSpeech(request).await
     }
     /// Synthesizes speech into a VFS output while retaining its public identity.
-    fn synthesizeLocalFiles(&self, mut request: LocalTtsInferenceHostRequest, model: &dyn FileSource, engine: Option<&dyn FileSource>, output: &dyn FileTarget) -> HostResult<LocalTtsInferenceHostResponse> {
+    async fn synthesizeLocalFiles(&self, mut request: LocalTtsInferenceHostRequest, model: &dyn FileSource, engine: Option<&dyn FileSource>, output: &dyn FileTarget) -> HostResult<LocalTtsInferenceHostResponse> {
         request.modelDirectory = model.nativePath()?;
         if let Some(engine) = engine { request.engineLibraryDirectory = engine.nativePath()?; }
         request.outputPath = output.nativePath()?;
         let expected = request.outputPath.clone();
-        let mut result = self.synthesizeLocalSpeech(request)?;
+        let mut result = self.synthesizeLocalSpeech(request).await?;
         if result.audioPath != expected { return Err(HostError::new("Inference host wrote outside the selected output capability")); }
         result.audioPath = output.vfsPath().into();
         Ok(result)
     }
     /// Transcribes one local audio request through a platform inference engine.
-    fn transcribeLocalSpeech(
+    async fn transcribeLocalSpeech(
         &self,
         request: LocalSttInferenceHostRequest,
     ) -> HostResult<LocalSttInferenceHostResponse>;
 
     /// Synthesizes one local speech request through a platform inference engine.
-    fn synthesizeLocalSpeech(
+    async fn synthesizeLocalSpeech(
         &self,
         request: LocalTtsInferenceHostRequest,
     ) -> HostResult<LocalTtsInferenceHostResponse>;
@@ -3493,7 +3506,7 @@ pub trait ToastHost: Send + Sync {
 
 pub trait ClipboardHost: Send + Sync {
     /// Replaces the system clipboard text and returns the stored text.
-    fn setClipboardText(&self, text: &str) -> HostResult<String>;
+    fn setClipboardText(&self, text: &str) -> HostOperationFuture<'_, String>;
 }
 
 impl<F> ToastHost for F
@@ -3511,8 +3524,8 @@ where
     F: Fn(&str) -> HostResult<String> + Send + Sync,
 {
     /// Invokes the frontend-owned clipboard writer.
-    fn setClipboardText(&self, text: &str) -> HostResult<String> {
-        self(text)
+    fn setClipboardText(&self, text: &str) -> HostOperationFuture<'_, String> {
+        Box::pin(std::future::ready(self(text)))
     }
 }
 
@@ -3590,6 +3603,10 @@ pub enum ApplicationUpdateTransform {
     RestoreApkEntries,
 }
 
+/// Completes a notification after its platform has accepted it.
+pub type SystemNotificationFuture<'a> = Pin<Box<dyn Future<Output = HostResult<()>> + Send + 'a>>;
+
+#[crate::async_trait]
 pub trait SystemOperationHost: Send + Sync {
     /// Transcodes a package into a disposable VFS target without installing or executing it.
     /// Reports completed and total work bytes synchronously; zero total means unknown work.
@@ -3605,7 +3622,7 @@ pub trait SystemOperationHost: Send + Sync {
         Err(HostError::new("Installer transformation is not supported by this host"))
     }
     /// Selects the platform's package source; desktop installers use node-local retained packages.
-    fn applicationUpdateBase(&self) -> HostResult<ApplicationUpdateBase> {
+    async fn applicationUpdateBase(&self) -> HostResult<ApplicationUpdateBase> {
         Ok(ApplicationUpdateBase::RetainedPackage)
     }
     /// Reports cache retention policy without querying an installer or its owner UI.
@@ -3617,47 +3634,48 @@ pub trait SystemOperationHost: Send + Sync {
         Ok(None)
     }
     fn getSystemLanguageCode(&self) -> HostResult<String>;
-    fn sendNotification(&self, request: &SystemNotificationRequest) -> HostResult<()>;
-    fn modifySystemSetting(
+    /// Sends a notification through the selected platform and awaits its acknowledgement.
+    fn sendNotification(&self, request: SystemNotificationRequest) -> SystemNotificationFuture<'_>;
+    async fn modifySystemSetting(
         &self,
         namespace: &str,
         setting: &str,
         value: &str,
     ) -> HostResult<SystemSettingData>;
-    fn getSystemSetting(&self, namespace: &str, setting: &str) -> HostResult<SystemSettingData>;
+    async fn getSystemSetting(&self, namespace: &str, setting: &str) -> HostResult<SystemSettingData>;
     /// Installs a file reference, resolving its native location inside the platform provider.
-    fn installApp(&self, source: &dyn FileSource, timing: AppInstallTiming) -> HostResult<AppOperationData>;
-    fn uninstallApp(&self, packageName: &str) -> HostResult<AppOperationData>;
-    fn listInstalledApps(&self, includeSystemApps: bool) -> HostResult<AppListData>;
-    fn startApp(&self, packageName: &str) -> HostResult<AppOperationData>;
-    fn startAppWithActivity(&self, packageName: &str, activity: Option<&str>) -> HostResult<AppOperationData> {
+    async fn installApp(&self, source: &dyn FileSource, timing: AppInstallTiming) -> HostResult<AppOperationData>;
+    async fn uninstallApp(&self, packageName: &str) -> HostResult<AppOperationData>;
+    async fn listInstalledApps(&self, includeSystemApps: bool) -> HostResult<AppListData>;
+    async fn startApp(&self, packageName: &str) -> HostResult<AppOperationData>;
+    async fn startAppWithActivity(&self, packageName: &str, activity: Option<&str>) -> HostResult<AppOperationData> {
         if activity.is_some() {
             return Err(HostError::new("Starting a specific activity is not supported by this host"));
         }
-        self.startApp(packageName)
+        self.startApp(packageName).await
     }
-    fn stopApp(&self, packageName: &str) -> HostResult<AppOperationData>;
-    fn getNotifications(&self, limit: i32, includeOngoing: bool) -> HostResult<NotificationData>;
-    fn getAppUsageTime(
+    async fn stopApp(&self, packageName: &str) -> HostResult<AppOperationData>;
+    async fn getNotifications(&self, limit: i32, includeOngoing: bool) -> HostResult<NotificationData>;
+    async fn getAppUsageTime(
         &self,
         packageName: &str,
         sinceHours: i32,
         limit: i32,
         includeSystemApps: bool,
     ) -> HostResult<AppUsageTimeResultData>;
-    fn getDeviceLocation(
+    async fn getDeviceLocation(
         &self,
         timeout: i32,
         highAccuracy: bool,
         includeAddress: bool,
     ) -> HostResult<LocationData>;
-    fn getDeviceInfo(&self) -> HostResult<DeviceInfoData>;
-    fn captureScreenshot(&self) -> HostResult<String>;
+    async fn getDeviceInfo(&self) -> HostResult<DeviceInfoData>;
+    async fn captureScreenshot(&self) -> HostResult<String>;
     /// Publishes captured image bytes to the selected VFS destination without returning a native locator.
-    fn captureScreenshotTo(&self, _target: &dyn FileTarget) -> HostResult<()> {
+    async fn captureScreenshotTo(&self, _target: &dyn FileTarget) -> HostResult<()> {
         Err(HostError::new("Screenshot file export is not supported by this host"))
     }
-    fn recognizeText(
+    async fn recognizeText(
         &self,
         imagePath: &dyn FileSource,
         language: OCRLanguage,
@@ -3673,6 +3691,7 @@ pub trait FileAppendHandle: Send {
     fn append(&mut self, content: &[u8]) -> HostResult<()>;
 }
 
+#[async_trait]
 pub trait FileSystemHost: Send + Sync {
     fn envLabel(&self) -> &str;
     fn environmentDescriptor(&self) -> HostEnvironmentDescriptor;
@@ -3714,8 +3733,8 @@ pub trait FileSystemHost: Send + Sync {
     fn grepCode(&self, request: GrepCodeRequest) -> HostResult<GrepCodeResult>;
     fn zipFiles(&self, source: &str, destination: &str) -> HostResult<()>;
     fn unzipFiles(&self, source: &str, destination: &str) -> HostResult<()>;
-    fn openFile(&self, path: &str) -> HostResult<()>;
-    fn shareFile(&self, path: &str, title: &str) -> HostResult<()>;
+    async fn openFile(&self, path: &str) -> HostResult<()>;
+    async fn shareFile(&self, path: &str, title: &str) -> HostResult<()>;
 }
 
 #[cfg(test)]

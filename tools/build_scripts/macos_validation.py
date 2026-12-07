@@ -1,14 +1,45 @@
 """Check the extracted macOS release bundle for signature and immediate launch failures."""
 from __future__ import annotations
 
+import os
 from pathlib import Path
 import plistlib
+import signal
 import subprocess
 import tempfile
 import time
 
 from common import run
 from macos_distribution import verify_app_type
+
+
+def _gateway_pids(executable: Path) -> set[int]:
+    """Find detached gateways started from this exact copy of the bundle."""
+    commands = {f"{path} gateway run" for path in (executable, executable.resolve())}
+    processes = subprocess.check_output(["ps", "-ww", "-axo", "pid=,command="], text=True)
+    pids = set()
+    for line in processes.splitlines():
+        fields = line.split(maxsplit=1)
+        if len(fields) == 2 and fields[1] in commands:
+            pids.add(int(fields[0]))
+    return pids
+
+
+def _stop_launch_gateways(executable: Path, existing: set[int]) -> None:
+    """Allow the check's detached Core to flush its state before deleting the bundle."""
+    started = _gateway_pids(executable) - existing
+    for pid in started:
+        try:
+            os.kill(pid, signal.SIGTERM)
+        except ProcessLookupError:
+            pass
+    if not started:
+        return
+    deadline = time.monotonic() + 10
+    while remaining := started & _gateway_pids(executable):
+        if time.monotonic() >= deadline:
+            raise RuntimeError(f"macOS launch check left its gateway running: {sorted(remaining)}")
+        time.sleep(0.1)
 
 
 def verify_app_launch(app: Path, startup_seconds: float = 15.0) -> None:
@@ -22,6 +53,7 @@ def verify_app_launch(app: Path, startup_seconds: float = 15.0) -> None:
     executable = app / "Contents" / "MacOS" / name
     if not executable.is_file():
         raise RuntimeError(f"macOS executable is missing: {executable}")
+    existing_gateways = _gateway_pids(executable)
     with tempfile.TemporaryFile() as log:
         process = subprocess.Popen(
             [str(executable)], cwd=app.parent, stdin=subprocess.DEVNULL,
@@ -42,13 +74,16 @@ def verify_app_launch(app: Path, startup_seconds: float = 15.0) -> None:
                 "Inspect ~/Library/Logs/DiagnosticReports for the macOS crash report."
             )
         finally:
-            if process.poll() is None:
-                process.terminate()
-                try:
-                    process.wait(timeout=5)
-                except subprocess.TimeoutExpired:
-                    process.kill()
-            process.wait(timeout=10)
+            try:
+                if process.poll() is None:
+                    process.terminate()
+                    try:
+                        process.wait(timeout=5)
+                    except subprocess.TimeoutExpired:
+                        process.kill()
+                process.wait(timeout=10)
+            finally:
+                _stop_launch_gateways(executable, existing_gateways)
 
 
 def verify_macos_archive(archive: Path, build_type: str) -> None:

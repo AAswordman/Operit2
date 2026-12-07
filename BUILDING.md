@@ -186,7 +186,7 @@ the referenced source files and CI workflows when changing a build dependency.
 
 | Input | Version or pin | Source of truth |
 | --- | --- | --- |
-| Flutter SDK | AAswordman/flutter-ohos, 3.41.10-ohos-0.0.2-beta.operit.14 | `apps/flutter/app/.fvmrc`, installed through FVM |
+| Flutter SDK | AAswordman/flutter-ohos, 3.41.10-ohos-0.0.2-beta.operit.15 | `apps/flutter/app/.fvmrc`, installed through FVM |
 | FVM | 4.3.0 | `FVM_VERSION` in the Flutter CI workflows; Dart pub global package |
 | Dart SDK | `^3.10.8` | `apps/flutter/app/pubspec.yaml`; supplied by the pinned Flutter SDK |
 | Rust toolchain | 1.95.0 | `RUST_TOOLCHAIN_VERSION` in `.github/workflows/`; rustup |
@@ -230,19 +230,19 @@ on those hosts; CI configuration alone cannot upgrade an end user's machine.
 
 The iOS runtime is built from the independent C++ sources under
 `hosts/ios/linux-runtime`. It has no iSH or external ARM64 emulator dependency.
-`tools/ios-runtime/arm64/build.sh` builds the host CLI, iOS device/simulator static
+`tools/runtime/ios/arm64/build.sh` builds the host CLI, iOS device/simulator static
 libraries and `OperitArm64.xcframework`. Runner invokes the same build through
 `apps/flutter/app/ios/build_arm64_runtime.sh`.
 
 | Component | Pin | Source and integrity |
 | --- | --- | --- |
 | Runtime | Repository sources, C++17 | `hosts/ios/linux-runtime/CMakeLists.txt` |
-| Alpine minirootfs | 3.23.6, aarch64 | Archive URL and SHA-256 in `tools/ios-runtime/arm64/rootfs.json` |
-| Alpine packages | v3.23 main/community, aarch64 | Signed APK packages installed by `tools/ios-runtime/arm64/build_rootfs_linux.sh` |
-| Node.js | Major 24 | Installed APK database checked by `tools/runtime/verify_alpine_node24.py` |
+| Alpine minirootfs | 3.23.6, aarch64 | Archive URL and SHA-256 in `tools/runtime/ios/arm64/rootfs.json` |
+| Alpine packages | v3.23 main/community, aarch64 | Signed APK packages installed by `tools/runtime/ios/arm64/build_rootfs_linux.sh` |
+| Node.js | Major 24 | Installed APK database checked by `tools/runtime/node24/verify_alpine_node24.py` |
 
 Build the complete development root on Linux using
-`sudo bash tools/ios-runtime/arm64/build_rootfs_linux.sh`. The script supports
+`sudo bash tools/runtime/ios/arm64/build_rootfs_linux.sh`. The script supports
 native AArch64 Linux and x86_64 Linux with qemu-user-static/binfmt configured for
 the build. QEMU is a build tool and is not embedded in the iOS app. The resulting
 `Runner/arm64-rootfs.tar.gz` and SHA-256 sidecar are consumed by the iOS workflow.
@@ -670,7 +670,7 @@ provide implicitly:
    ```
 
 4. **Android runtime (rootfs) artifacts**. `liboperit_busybox.so`, `liboperit_proot.so`,
-   and `rootfs.tar.gz.bin` are produced on CI by `tools/android-runtime/build_alpine_rootfs_wsl.sh`
+   and `rootfs.tar.gz.bin` are produced on CI by `tools/runtime/android/build_alpine_rootfs_wsl.sh`
    and require WSL. Without them the Gradle check
    (`requiredOperitAndroidRuntimeLibraries`) fails.
 
@@ -737,10 +737,12 @@ OpenHarmony builds require the OpenHarmony Flutter SDK maintained at:
 https://github.com/AAswordman/flutter-ohos.git
 ```
 
-All platforms use the pinned Operit fork release **3.41.10-ohos-0.0.2-beta.operit.14** configured in
+All platforms use the pinned Operit fork release **3.41.10-ohos-0.0.2-beta.operit.15** configured in
 `apps/flutter/app/.fvmrc`. FVM installs the tagged source at
-`.fvm/flutter_sdk`. The Windows engine cache uses the same version and downloads
-the Debug, Profile, and Release archives from the matching GitHub Release.
+`.fvm/flutter_sdk`. Android resolves the Java embedding and arm64 engine for
+Debug, Profile, and Release from Maven version `1.0.0-42d3d75a-operit.15-a0cb92615`.
+The SDK's Windows engine cache downloads its Debug, Profile, and Release
+archives from the `operit.14` release.
 After checkout, run `fvm install --skip-pub-get` and
 `fvm flutter precache --web --ohos` from `apps/flutter/app`.
 

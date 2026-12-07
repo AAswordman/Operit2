@@ -13,7 +13,7 @@ use operit_tools::tools::ToolResultDataClasses::{
 };
 use operit_tools::ConversationMarkupManager::ToolResult;
 use operit_tools::ToolExecutionManager::{
-    AITool, ToolExecutionManager, ToolAccessSpec, ToolBoundary, ToolEffect, ToolExecutor, ToolValidationResult,
+    AITool, ToolExecutionManager, ToolAccessSpec, ToolBoundary, ToolEffect, AsyncToolExecutor, ToolInvocationContext, ToolInvocationFuture, ToolValidationResult,
 };
 use operit_vfs::VisualFileSystem::VisualFileSystem;
 use operit_host_api::TerminalWorkingDirectory::{directoryChangeCommand, enterTerminalDirectory};
@@ -418,7 +418,7 @@ impl StandardTerminalTools {
     }
 }
 
-impl ToolExecutor for TerminalToolExecutor {
+impl AsyncToolExecutor for TerminalToolExecutor {
     fn validateParameters(&self, tool: &AITool) -> ToolValidationResult {
         validateTerminalTool(self.operation, tool)
     }
@@ -439,8 +439,28 @@ impl ToolExecutor for TerminalToolExecutor {
         })
     }
 
-    /// Executes an independent request through the owning resource services.
-    fn invokeAndStream(&self, tool: &AITool) -> Vec<ToolResult> {
+    /// Runs native terminal work on Host workers while the calling executor yields.
+    fn invokeAndStreamAsync<'a>(&'a self, tool: &'a AITool, context: &'a ToolInvocationContext) -> ToolInvocationFuture<'a> {
+        Box::pin(async move {
+            let Some(scheduler) = context.host().getContext().hostRuntimeTaskSchedulerHost else {
+                return vec![toolError(tool, "Runtime task scheduler host is unavailable".into())];
+            };
+            let executor = self.clone();
+            let request = tool.clone();
+            let context = context.clone();
+            match operit_host_api::TerminalCommand::runTerminalBlocking(scheduler, "terminal-tool", move || {
+                Ok(context.scopeSync(|| executor.invoke(&request)))
+            }).await {
+                Ok(results) => results,
+                Err(error) => vec![toolError(tool, error.message)],
+            }
+        })
+    }
+}
+
+impl TerminalToolExecutor {
+    /// Runs a validated operation on its native terminal worker.
+    fn invoke(&self, tool: &AITool) -> Vec<ToolResult> {
         match self.operation {
             TerminalToolOperation::GetTerminalInfo => vec![self.tools.getTerminalInfo(tool)],
             TerminalToolOperation::CreateSession => vec![self.tools.createOrGetSession(tool)],

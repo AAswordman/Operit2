@@ -3355,7 +3355,7 @@ abstract class AppLocalizations {
   /// No description provided for @settingsModelProviderAddAnotherAccountHint.
   ///
   /// In en, this message translates to:
-  /// **'The new key joins {provider}\'s key pool and rotates with the existing accounts.'**
+  /// **'Use the same API endpoint to add the key to {provider}\'s key pool, or change the endpoint to create a separate profile.'**
   String settingsModelProviderAddAnotherAccountHint(Object provider);
 
   /// No description provided for @settingsModelProviderOpenExisting.
@@ -7416,6 +7416,12 @@ abstract class AppLocalizations {
   /// **'Runtime root and workspace root are required.'**
   String get settingsDataStorageRootsRequired;
 
+  /// No description provided for @storageDirectoriesMustDiffer.
+  ///
+  /// In en, this message translates to:
+  /// **'Choose different directories for runtime and workspace storage.'**
+  String get storageDirectoriesMustDiffer;
+
   /// No description provided for @storageDirectoryTermuxUnsupported.
   ///
   /// In en, this message translates to:
@@ -8820,54 +8826,6 @@ abstract class AppLocalizations {
   /// **'Automatic port'**
   String get settingsPeerPortModeAutomatic;
 
-  /// No description provided for @settingsPeerNetworkDiscoveryHelp.
-  ///
-  /// In en, this message translates to:
-  /// **'For discovery across routed networks, configure a shared directory and group key. To host the directory, leave the address empty and set a group key.'**
-  String get settingsPeerNetworkDiscoveryHelp;
-
-  /// No description provided for @settingsPeerDiscoveryDirectory.
-  ///
-  /// In en, this message translates to:
-  /// **'Discovery directory (optional)'**
-  String get settingsPeerDiscoveryDirectory;
-
-  /// No description provided for @settingsPeerDiscoveryGroup.
-  ///
-  /// In en, this message translates to:
-  /// **'Discovery group key'**
-  String get settingsPeerDiscoveryGroup;
-
-  /// No description provided for @settingsPeerDiscoveryGenerateKey.
-  ///
-  /// In en, this message translates to:
-  /// **'Generate new group key'**
-  String get settingsPeerDiscoveryGenerateKey;
-
-  /// No description provided for @settingsPeerDiscoveryCopyKey.
-  ///
-  /// In en, this message translates to:
-  /// **'Copy group key'**
-  String get settingsPeerDiscoveryCopyKey;
-
-  /// No description provided for @settingsPeerDiscoveryPort.
-  ///
-  /// In en, this message translates to:
-  /// **'Directory listener port'**
-  String get settingsPeerDiscoveryPort;
-
-  /// No description provided for @settingsPeerDiscoveryPortHelp.
-  ///
-  /// In en, this message translates to:
-  /// **'Only used on the directory host. Other devices use the port in the directory URL.'**
-  String get settingsPeerDiscoveryPortHelp;
-
-  /// No description provided for @settingsPeerNetworkDiscoveryInvalid.
-  ///
-  /// In en, this message translates to:
-  /// **'Check the discovery settings: use an HTTP(S) origin without a path, a shared key of 16–128 bytes, and a nonzero port when hosting the directory.'**
-  String get settingsPeerNetworkDiscoveryInvalid;
-
   /// No description provided for @settingsPeerAdvanced.
   ///
   /// In en, this message translates to:
@@ -10264,6 +10222,60 @@ abstract class AppLocalizations {
   /// In en, this message translates to:
   /// **'This QR code is valid for 5 minutes. Share it only with trusted devices. Confirming joins directly; this device automatically approves when it has administrator approval permissions.'**
   String get peerQrTrustHint;
+
+  /// No description provided for @peerIceGenerate.
+  ///
+  /// In en, this message translates to:
+  /// **'Generate a cross-network code'**
+  String get peerIceGenerate;
+
+  /// No description provided for @peerIceScanAnswer.
+  ///
+  /// In en, this message translates to:
+  /// **'Scan answer code'**
+  String get peerIceScanAnswer;
+
+  /// No description provided for @peerIceShowAnswer.
+  ///
+  /// In en, this message translates to:
+  /// **'Show answer code'**
+  String get peerIceShowAnswer;
+
+  /// No description provided for @peerIceOfferRequired.
+  ///
+  /// In en, this message translates to:
+  /// **'Generate a cross-network code on this device before scanning its answer.'**
+  String get peerIceOfferRequired;
+
+  /// No description provided for @peerIceOfferHint.
+  ///
+  /// In en, this message translates to:
+  /// **'Scan this code on the other device, then scan the answer it displays.'**
+  String get peerIceOfferHint;
+
+  /// No description provided for @peerIceAnswerHint.
+  ///
+  /// In en, this message translates to:
+  /// **'Keep this screen open while the other device scans this answer.'**
+  String get peerIceAnswerHint;
+
+  /// No description provided for @peerIceTrustHint.
+  ///
+  /// In en, this message translates to:
+  /// **'This code expires in 3 minutes. Share it only with a trusted device. Public STUN services discover addresses for the direct connection.'**
+  String get peerIceTrustHint;
+
+  /// No description provided for @peerIceOfferConfirmHint.
+  ///
+  /// In en, this message translates to:
+  /// **'Show an answer for the other device to scan and begin connecting.'**
+  String get peerIceOfferConfirmHint;
+
+  /// No description provided for @peerIceAnswerConfirmHint.
+  ///
+  /// In en, this message translates to:
+  /// **'Connect directly to this device using the scanned answer.'**
+  String get peerIceAnswerConfirmHint;
 
   /// No description provided for @peerQrConfirmJoin.
   ///
@@ -12376,6 +12388,18 @@ abstract class AppLocalizations {
   /// In en, this message translates to:
   /// **'Multipart request settings'**
   String get speechMultipart;
+
+  /// No description provided for @speechMultimodalStt.
+  ///
+  /// In en, this message translates to:
+  /// **'Multimodal speech recognition'**
+  String get speechMultimodalStt;
+
+  /// No description provided for @speechJsonRequest.
+  ///
+  /// In en, this message translates to:
+  /// **'JSON request settings'**
+  String get speechJsonRequest;
 
   /// No description provided for @speechAudioField.
   ///
@@ -14600,7 +14624,7 @@ abstract class AppLocalizations {
   /// No description provided for @peerRelayReceivingHint.
   ///
   /// In en, this message translates to:
-  /// **'After server authorization, online devices with the same discovery group token appear in Add device. Clear the address to disable.'**
+  /// **'Discover each other across networks using a relay. Clear the relay address to disable it.'**
   String get peerRelayReceivingHint;
 
   /// No description provided for @peerRelayServer.
@@ -14630,19 +14654,19 @@ abstract class AppLocalizations {
   /// No description provided for @peerRelayDiscoveryToken.
   ///
   /// In en, this message translates to:
-  /// **'Discovery group token'**
+  /// **'Discovery group key'**
   String get peerRelayDiscoveryToken;
 
   /// No description provided for @peerRelayDiscoveryTokenHint.
   ///
   /// In en, this message translates to:
-  /// **'Choose any value. Devices using the same value discover each other; no server registration is needed.'**
+  /// **'Choose a key. Online devices with the same key on this relay can find each other in Add device.'**
   String get peerRelayDiscoveryTokenHint;
 
   /// No description provided for @peerRelayDiscoveryTokenInvalid.
   ///
   /// In en, this message translates to:
-  /// **'Enter a discovery group token (1–256 bytes).'**
+  /// **'Enter a discovery group key (1–256 bytes).'**
   String get peerRelayDiscoveryTokenInvalid;
 
   /// No description provided for @appUpdateDownloadOptions.

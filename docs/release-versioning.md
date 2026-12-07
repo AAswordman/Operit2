@@ -167,7 +167,7 @@ To package an already-built, current-version release directory without recompili
 .\.venv\Scripts\python.exe tools/build_scripts/build_windows_msi.py
 ```
 
-Installer sources and branding live in `tools/windows-installer`; the accessible,
+Installer sources and branding live in `tools/release/windows-installer`; the accessible,
 vector UI is implemented in WPF under `ui/`. MSI's three-number version encodes
 `major.minor.(patch * 1000 + revision)`.
 Revisions use dev 1–199, preview 201–399, rc 401–599, and stable 999. Counters above

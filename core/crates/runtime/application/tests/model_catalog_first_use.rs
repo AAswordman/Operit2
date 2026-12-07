@@ -76,6 +76,7 @@ impl HttpStreamHost for CatalogHttpHost {
     }
 }
 
+#[operit_host_api::async_trait]
 impl HttpHost for CatalogHttpHost {
     /// Declares host-owned byte delivery.
     fn imageDelivery(&self) -> HttpImageDelivery {
@@ -83,7 +84,7 @@ impl HttpHost for CatalogHttpHost {
     }
 
     /// Executes a scripted response, optionally pausing the first download in flight.
-    fn executeHttpRequest(&self, request: HttpRequestData) -> HostResult<HttpResponseData> {
+    async fn executeHttpRequest(&self, request: HttpRequestData) -> HostResult<HttpResponseData> {
         self.requests.lock().unwrap().push(request.url.clone());
         let response = self
             .responses
@@ -117,8 +118,8 @@ impl HttpHost for CatalogHttpHost {
 }
 
 /// Exercises offline first use, background replacement, retry delays and persisted precedence.
-#[test]
-fn bundled_catalog_is_immediate_and_downloaded_catalog_replaces_it() {
+#[tokio::test]
+async fn bundled_catalog_is_immediate_and_downloaded_catalog_replaces_it() {
     let root =
         std::env::temp_dir().join(format!("operit-catalog-first-use-{}", std::process::id()));
     let storage = Arc::new(NativeRuntimeStorageHost::new(
@@ -162,7 +163,7 @@ fn bundled_catalog_is_immediate_and_downloaded_catalog_replaces_it() {
 
     // A refused initial update is diagnostic only; resolution remains immediately usable.
     http.respond("api.json", Err("fixture offline".into()));
-    let failure = catalog::refreshCatalog();
+    let failure = catalog::refreshCatalog().await;
     assert!(failure.lastError.unwrap().contains("fixture offline"));
     assert!(failure.updatedAt.is_none());
     assert!(resolver::ModelSpecResolver::new(&provider).is_ok());
@@ -170,11 +171,11 @@ fn bundled_catalog_is_immediate_and_downloaded_catalog_replaces_it() {
     assert_eq!(http.requests.lock().unwrap().len(), 1);
 
     // Automatic checks respect their delay; an explicit update can retry immediately.
-    catalog::refreshCatalogIfStale();
+    catalog::refreshCatalogIfStale().await;
     assert_eq!(http.requests.lock().unwrap().len(), 1);
     http.respond("api.json", Ok(PROVIDERS.to_vec()));
     http.respond("models.json", Ok(b"invalid json".to_vec()));
-    assert!(catalog::refreshCatalog()
+    assert!(catalog::refreshCatalog().await
         .lastError
         .unwrap()
         .contains("models.json"));
@@ -190,7 +191,10 @@ fn bundled_catalog_is_immediate_and_downloaded_catalog_replaces_it() {
         gate: Some((entered, release.clone())),
     });
     http.respond("models.json", Ok(b"{}".to_vec()));
-    let download = std::thread::spawn(catalog::refreshCatalog);
+    let download = std::thread::spawn(|| {
+        tokio::runtime::Builder::new_current_thread()
+            .build().unwrap().block_on(catalog::refreshCatalog())
+    });
     downloadStarted
         .recv_timeout(Duration::from_secs(5))
         .unwrap();
@@ -245,7 +249,7 @@ fn bundled_catalog_is_immediate_and_downloaded_catalog_replaces_it() {
 
     // A later update failure preserves the complete catalog and its download time.
     http.respond("api.json", Err("fixture update failed".into()));
-    let failed = catalog::refreshCatalog();
+    let failed = catalog::refreshCatalog().await;
     assert_eq!(failed.updatedAt, status.updatedAt);
     assert!(failed.lastError.unwrap().contains("fixture update failed"));
     assert!(Arc::ptr_eq(&ready, &catalog::requireCatalog().unwrap()));

@@ -31,8 +31,8 @@ plugins {
 
 include(":app")
 include(":accessibilityCompanion")
-project(":accessibilityCompanion").projectDir = file("../../../../tools/android-accessibility")
+project(":accessibilityCompanion").projectDir = file("../../../../tools/apps/builtin/android-accessibility")
 include(":windowServer")
-project(":windowServer").projectDir = file("../../../../tools/android-ui-server")
+project(":windowServer").projectDir = file("../../../../tools/apps/builtin/android-ui-server")
 include(":embeddedShizuku")
-project(":embeddedShizuku").projectDir = file("../../../../tools/android-shizuku")
+project(":embeddedShizuku").projectDir = file("../../../../tools/apps/builtin/android-shizuku")

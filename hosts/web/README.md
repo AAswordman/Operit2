@@ -121,8 +121,8 @@ type SqliteRow = {
 ## Rendering resources
 
 The app and theme preview bootstrap configure Flutter to load its engine fonts from their own
-`fonts/` directory. `tools/prepare_flutter_web_fonts.py` reads the selected SDK's complete font
-inventory, requires an exact match with `tools/flutter_web_fonts.lock.json`, and verifies every
+`fonts/` directory. `tools/build_scripts/flutter_assets/prepare_flutter_web_fonts.py` reads the selected SDK's complete font
+inventory, requires an exact match with `tools/build_scripts/flutter_assets/flutter_web_fonts.lock.json`, and verifies every
 file's size and SHA-256 before staging. Invalid cache entries fail the build. The deployment
 includes the font source inventory, preserved font metadata, and accompanying Noto/Roboto licenses.
 Browser verification blocks both the renderer CDN and Google font CDN while exercising onboarding,

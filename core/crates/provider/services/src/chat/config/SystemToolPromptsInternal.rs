@@ -49,6 +49,14 @@ fn internalToolCategoriesEnSource() -> Vec<SystemToolPromptCategory> {
             "",
             vec![
                 tool(
+                    "sleep",
+                    "Wait for the specified duration before continuing.",
+                    "",
+                    vec![param("duration_ms", "integer", "Milliseconds, integer from 0 to 2147483647", false, Some("1000".to_string()))],
+                    "",
+                    "",
+                ),
+                tool(
                     "read_file_part",
                     "Read file content by line range.",
                     "",
@@ -1310,6 +1318,14 @@ fn internalToolCategoriesCnSource() -> Vec<SystemToolPromptCategory> {
             "内部工具",
             "",
             vec![
+                tool(
+                    "sleep",
+                    "等待指定时长后再继续执行。",
+                    "",
+                    vec![param("duration_ms", "integer", "毫秒，0 到 2147483647 之间的整数", false, Some("1000".to_string()))],
+                    "",
+                    "",
+                ),
                 tool(
                     "read_file_part",
                     "按行号范围读取文件内容。",

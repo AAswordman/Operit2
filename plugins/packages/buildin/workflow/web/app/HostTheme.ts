@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import type { ComposeThemeSnapshot } from "../../../../../types/compose-dsl";
+import type { ComposeThemeSnapshot } from "../../../../../types/v201/compose-dsl";
 
 declare global {
   interface Window {

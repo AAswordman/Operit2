@@ -1372,6 +1372,7 @@ mod tests {
         }
     }
 
+    #[operit_host_api::async_trait]
     impl FileSystemHost for TestFileSystemHost {
         /// Returns the test host label.
         fn envLabel(&self) -> &str {
@@ -1483,12 +1484,12 @@ mod tests {
         }
 
         /// Rejects host file opening.
-        fn openFile(&self, _path: &str) -> HostResult<()> {
+        async fn openFile(&self, _path: &str) -> HostResult<()> {
             Self::unsupported()
         }
 
         /// Rejects host file sharing.
-        fn shareFile(&self, _path: &str, _title: &str) -> HostResult<()> {
+        async fn shareFile(&self, _path: &str, _title: &str) -> HostResult<()> {
             Self::unsupported()
         }
     }

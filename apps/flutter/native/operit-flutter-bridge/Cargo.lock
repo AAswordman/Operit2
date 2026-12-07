@@ -3286,7 +3286,7 @@ checksum = "7e036b411754132fd6b74e94b74e9a13c5cf606fa93d1885c35860d3060820b1"
 
 [[package]]
 name = "operit-cli"
-version = "2.0.0-preview.49"
+version = "2.0.0-preview.50"
 dependencies = [
  "arboard",
  "async-trait",
@@ -3509,6 +3509,7 @@ dependencies = [
  "base64 0.22.1",
  "bytes",
  "chrono",
+ "futures-channel",
  "http",
  "http-body-util",
  "js-sys",
@@ -3553,6 +3554,7 @@ name = "operit-host-linux-native"
 version = "0.1.0"
 dependencies = [
  "base64 0.22.1",
+ "flume",
  "globset",
  "ignore",
  "image",
@@ -3588,6 +3590,7 @@ dependencies = [
 name = "operit-host-macos-native"
 version = "0.1.0"
 dependencies = [
+ "flume",
  "operit-host-api",
  "operit-host-apple-native",
  "operit-host-local-inference",
@@ -3769,6 +3772,7 @@ version = "0.1.0"
 dependencies = [
  "base64 0.22.1",
  "cc",
+ "flume",
  "globset",
  "ignore",
  "image",
@@ -3871,6 +3875,7 @@ dependencies = [
  "async-trait",
  "base64 0.22.1",
  "bytes",
+ "flate2",
  "futures-util",
  "http",
  "http-body-util",
@@ -4144,7 +4149,7 @@ dependencies = [
 
 [[package]]
 name = "operit-runtime"
-version = "2.0.0-preview.49"
+version = "2.0.0-preview.50"
 dependencies = [
  "aes",
  "async-trait",

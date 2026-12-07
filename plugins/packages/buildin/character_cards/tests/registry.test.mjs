@@ -44,7 +44,7 @@ test("plugin registers exactly the transferred provider roots using the actual g
     /** Compares declared root names without constructing caller command arrays. */
     definition => definition.name,
   ), roots);
-  const fields = interfaceMembers("../../../../types/toolpkg.d.ts", "CoreCommandRegistration");
+  const fields = interfaceMembers("../../../../types/v201/toolpkg.d.ts", "CoreCommandRegistration");
   for (const definition of definitions) {
     assert.deepEqual(Object.keys(definition).sort(), fields.filter(field => field !== "args" || Object.hasOwn(definition, field)).sort());
     assert.equal(definition.id, definition.name); assert.equal(typeof definition.function, "function");

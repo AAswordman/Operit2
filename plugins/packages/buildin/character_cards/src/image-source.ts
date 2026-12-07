@@ -1,4 +1,4 @@
-import type { ComposePickedFile } from "../../../../types/compose-dsl";
+import type { ComposePickedFile } from "../../../../types/v201/compose-dsl";
 
 export const MAX_AVATAR_BYTES = 8 * 1024 * 1024;
 

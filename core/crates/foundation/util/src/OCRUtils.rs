@@ -59,7 +59,7 @@ pub struct OCRUtils;
 
 impl OCRUtils {
     #[allow(non_snake_case)]
-    fn recognizeTextFromPathInternal(
+    async fn recognizeTextFromPathInternal(
         context: &HostManager,
         source: &dyn FileSource,
         language: Language,
@@ -80,7 +80,7 @@ impl OCRUtils {
             source,
             language.toHostLanguage(),
             quality.toHostQuality(),
-        ) {
+        ).await {
             Ok(text) => OCRResult::Success(text),
             Err(error) => {
                 if logError {
@@ -92,20 +92,20 @@ impl OCRUtils {
     }
 
     #[allow(non_snake_case)]
-    pub fn recognizeTextFromPath(
+    pub async fn recognizeTextFromPath(
         context: &HostManager,
         imagePath: &str,
         language: Language,
         quality: Quality,
     ) -> OCRResult {
         match context.vfs().and_then(|vfs| vfs.fileResource(None, imagePath)) {
-            Ok(source) => Self::recognizeTextFromPathInternal(context, &source, language, quality, true),
+            Ok(source) => Self::recognizeTextFromPathInternal(context, &source, language, quality, true).await,
             Err(error) => OCRResult::Error(error),
         }
     }
 
     #[allow(non_snake_case)]
-    pub fn recognizeText(context: &HostManager, imagePath: &str, quality: Quality) -> String {
+    pub async fn recognizeText(context: &HostManager, imagePath: &str, quality: Quality) -> String {
         let source = match context.vfs().and_then(|vfs| vfs.fileResource(None, imagePath)) {
             Ok(source) => source,
             Err(error) => {
@@ -113,25 +113,25 @@ impl OCRUtils {
                 return String::new();
             }
         };
-        Self::recognizeFile(context, &source, quality)
+        Self::recognizeFile(context, &source, quality).await
     }
 
     /// Recognizes a file capability without exposing its storage backend to the caller.
-    pub fn recognizeFile(context: &HostManager, source: &dyn FileSource, quality: Quality) -> String {
+    pub async fn recognizeFile(context: &HostManager, source: &dyn FileSource, quality: Quality) -> String {
         let latinResult = Self::recognizeTextFromPathInternal(
             context,
             source,
             Language::LATIN,
             quality,
             false,
-        );
+        ).await;
         let chineseResult = Self::recognizeTextFromPathInternal(
             context,
             source,
             Language::CHINESE,
             quality,
             false,
-        );
+        ).await;
 
         let latinText = match latinResult {
             OCRResult::Success(text) => text,
@@ -155,13 +155,13 @@ impl OCRUtils {
     }
 
     #[allow(non_snake_case)]
-    pub fn recognizeTextWithLanguage(
+    pub async fn recognizeTextWithLanguage(
         context: &HostManager,
         imagePath: &str,
         language: Language,
         quality: Quality,
     ) -> String {
-        match Self::recognizeTextFromPath(context, imagePath, language, quality) {
+        match Self::recognizeTextFromPath(context, imagePath, language, quality).await {
             OCRResult::Success(text) => text,
             OCRResult::Error(message) => {
                 AppLogger::e(TAG, &format!("Text recognition failed: {message}"));

@@ -264,12 +264,16 @@ class _ThinkToolsXmlGroupState extends State<_ThinkToolsXmlGroup> {
     _scheduleFollowLatest();
   }
 
-  bool _handleBodyScrollNotification(ScrollNotification notification) {
+  /// Follows body size changes and user scrolling in this group's viewport.
+  bool _handleBodyScrollNotification(Notification notification) {
     // Shrink-wrapped viewports can leave nested notifications at depth zero,
     // so also verify which scrollable actually sent the notification.
-    final source = notification.context;
-    if (notification.depth != 0 ||
-        source == null ||
+    final source = switch (notification) {
+      ScrollNotification(depth: 0, :final context) => context,
+      ScrollMetricsNotification(depth: 0, :final context) => context,
+      _ => null,
+    };
+    if (source == null ||
         !_bodyScrollController.hasClients ||
         Scrollable.maybeOf(source)?.position !=
             _bodyScrollController.position) {
@@ -293,7 +297,8 @@ class _ThinkToolsXmlGroupState extends State<_ThinkToolsXmlGroup> {
       } else if (delta > 0 && notification.metrics.extentAfter <= 1) {
         _followLatest = true;
       }
-    } else if (notification is ScrollEndNotification) {
+    } else if (notification is ScrollEndNotification ||
+        notification is ScrollMetricsNotification) {
       _scheduleFollowLatest();
     }
     return false;
@@ -499,7 +504,7 @@ class _ThinkToolsXmlGroupState extends State<_ThinkToolsXmlGroup> {
                       constraints: const BoxConstraints(
                         maxHeight: _maxBodyHeight,
                       ),
-                      child: NotificationListener<ScrollNotification>(
+                      child: NotificationListener<Notification>(
                         onNotification: _handleBodyScrollNotification,
                         child: Listener(
                           onPointerDown: _handleBodyPointerStart,

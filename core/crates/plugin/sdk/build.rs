@@ -11,7 +11,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         PathBuf::from(env::var_os("CARGO_MANIFEST_DIR").ok_or("missing manifest directory")?);
     let build_output =
         PathBuf::from(env::var_os("OUT_DIR").ok_or("missing build output directory")?);
-    let output_dir = build_output.join("types");
+    let output_dir = build_output.join("types/v201");
     println!("cargo:rerun-if-changed=src");
     println!("cargo:rerun-if-changed=../../foundation/host-contract/src/PluginStorage.rs");
     println!("cargo:rerun-if-changed=src/js_sdk/runtime_bindings.rs");

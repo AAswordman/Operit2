@@ -33,36 +33,37 @@ impl AndroidAudioPlaybackHost {
     }
 }
 
+#[operit_host_api::async_trait]
 impl AudioPlaybackHost for AndroidAudioPlaybackHost {
-    fn playAudio(&self, path: &str) -> HostResult<AudioPlaybackStatus> {
+    async fn playAudio(&self, path: &str) -> HostResult<AudioPlaybackStatus> {
         (self.player)(path)
     }
 
-    fn playMusic(&self, request: MusicPlaybackRequest) -> HostResult<MusicPlaybackStatus> {
+    async fn playMusic(&self, request: MusicPlaybackRequest) -> HostResult<MusicPlaybackStatus> {
         (self.musicPlayer)(AndroidMusicCommand::Play(request))
     }
 
-    fn pauseMusic(&self) -> HostResult<MusicPlaybackStatus> {
+    async fn pauseMusic(&self) -> HostResult<MusicPlaybackStatus> {
         (self.musicPlayer)(AndroidMusicCommand::Pause)
     }
 
-    fn resumeMusic(&self) -> HostResult<MusicPlaybackStatus> {
+    async fn resumeMusic(&self) -> HostResult<MusicPlaybackStatus> {
         (self.musicPlayer)(AndroidMusicCommand::Resume)
     }
 
-    fn stopMusic(&self) -> HostResult<MusicPlaybackStatus> {
+    async fn stopMusic(&self) -> HostResult<MusicPlaybackStatus> {
         (self.musicPlayer)(AndroidMusicCommand::Stop)
     }
 
-    fn seekMusic(&self, positionMs: i64) -> HostResult<MusicPlaybackStatus> {
+    async fn seekMusic(&self, positionMs: i64) -> HostResult<MusicPlaybackStatus> {
         (self.musicPlayer)(AndroidMusicCommand::Seek(positionMs))
     }
 
-    fn setMusicVolume(&self, volume: f64) -> HostResult<MusicPlaybackStatus> {
+    async fn setMusicVolume(&self, volume: f64) -> HostResult<MusicPlaybackStatus> {
         (self.musicPlayer)(AndroidMusicCommand::SetVolume(volume))
     }
 
-    fn musicStatus(&self) -> HostResult<MusicPlaybackStatus> {
+    async fn musicStatus(&self) -> HostResult<MusicPlaybackStatus> {
         (self.musicPlayer)(AndroidMusicCommand::Status)
     }
 }

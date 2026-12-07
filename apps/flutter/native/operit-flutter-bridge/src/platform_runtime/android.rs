@@ -7,7 +7,7 @@ use operit_host_android_native::{
     createRuntimeHostManager, AndroidBluetoothHost, AndroidFileSystemHost, AndroidSystemOperationHost, AndroidTerminalHost, AndroidWebVisitHost,
 };
 use operit_host_api::HostManager::HostManager;
-use operit_host_api::SystemOperationHost;
+use operit_host_api::{HostRuntimeTaskSchedulerHost, SystemOperationHost};
 use operit_link::LinkDeviceInfo;
 
 use super::{install_owner_media, BridgeStartup, StartupMetadata};
@@ -47,9 +47,9 @@ pub(crate) fn create_host_context(startup: &BridgeStartup) -> Result<HostManager
             Arc::new(FlutterWebVisitBridge::new(String::new())),
             Arc::new(AndroidSystemOperationHost::forPrivilegedRuntime(
                 language.clone(),
-                Arc::new(ownerGetSystemSetting),
-                Arc::new(ownerModifySystemSetting),
-                Arc::new(ownerSystemOperation::<serde_json::Value>),
+                Arc::new(|namespace, setting| Box::pin(ownerGetSystemSetting(namespace, setting))),
+                Arc::new(|namespace, setting, value| Box::pin(ownerModifySystemSetting(namespace, setting, value))),
+                Arc::new(|operation, params| Box::pin(ownerSystemOperation::<serde_json::Value>(operation, params))),
             )),
         )
     } else {
@@ -62,32 +62,33 @@ pub(crate) fn create_host_context(startup: &BridgeStartup) -> Result<HostManager
             archiveRuntimeRoot.clone(),
             Arc::new(AndroidWebVisitHost::new()),
             Arc::new(AndroidSystemOperationHost::new(
-                Arc::new(ownerGetSystemSetting),
-                Arc::new(ownerModifySystemSetting),
-                Arc::new(ownerSystemOperation::<serde_json::Value>),
+                Arc::new(|namespace, setting| Box::pin(ownerGetSystemSetting(namespace, setting))),
+                Arc::new(|namespace, setting, value| Box::pin(ownerModifySystemSetting(namespace, setting, value))),
+                Arc::new(|operation, params| Box::pin(ownerSystemOperation::<serde_json::Value>(operation, params))),
             )),
         )
     }
     .withTerminalHost(Arc::new(AndroidTerminalHost::new().withTermuxLauncher(Arc::new(
-        |request| ownerSystemOperation("launch_termux_terminal", request),
+        |request| Box::pin(ownerSystemOperation("launch_termux_terminal", request)),
     ))));
     context = context.withUiAutomationHost(Arc::new(operit_host_api::UiAutomation::OwnerUiAutomationHost {
-        invoke: Arc::new(|operation, parameters| ownerSystemOperation("ui_automation", serde_json::json!({ "operation": operation, "parameters": parameters }))),
+        invoke: Arc::new(|operation, parameters| Box::pin(ownerSystemOperation("ui_automation", serde_json::json!({ "operation": operation, "parameters": parameters })))),
         start_video: Arc::new(|session_id, sink| {
-            std::thread::Builder::new().name("android-video-output".into()).spawn(move || {
-                loop {
-                    let result = ownerSystemVideoRead(&session_id);
-                    let failed = result.is_err();
-                    if !sink(result) || failed { break; }
-                }
-            }).map(|_| ()).map_err(|error| operit_host_api::HostError::new(error.to_string()))
+            operit_host_native_common::NativeHostRuntimeTaskSchedulerHost::new()
+                .scheduleHostRuntimeAsyncTask("android-video-output", Box::new(move || Box::pin(async move {
+                    loop {
+                        let result = ownerSystemVideoRead(&session_id).await;
+                        let failed = result.is_err();
+                        if !sink(result).await || failed { break; }
+                    }
+                })))
         }),
     }));
     context.fileSystemHost = Some(Arc::new(AndroidFileSystemHost::withPresentation(Arc::new(
         |operation, path, title| match operation {
-            "openFile" => ownerFileOpen(path),
-            "shareFile" => ownerFileShare(path, title),
-            _ => Err(operit_host_api::HostError::new("Unsupported file presentation operation")),
+            "openFile" => Box::pin(ownerFileOpen(path)),
+            "shareFile" => Box::pin(ownerFileShare(path, title)),
+            _ => Box::pin(std::future::ready(Err(operit_host_api::HostError::new("Unsupported file presentation operation")))),
         },
     ))));
     if module.is_some() {
@@ -101,16 +102,16 @@ pub(crate) fn create_host_context(startup: &BridgeStartup) -> Result<HostManager
         system,
         FlutterSystemBindings {
             notificationSender: Arc::new(ownerSendNotification),
-            notifications: Arc::new(ownerNotifications),
-            location: Arc::new(ownerLocation),
-            deviceInfo: Arc::new(ownerDeviceInfo),
-            screenshot: Arc::new(ownerScreenshot),
-            recognition: Arc::new(ownerRecognizeText),
+            notifications: Arc::new(|limit, ongoing| Box::pin(ownerNotifications(limit, ongoing))),
+            location: Arc::new(|timeout, accuracy, address| Box::pin(ownerLocation(timeout, accuracy, address))),
+            deviceInfo: Arc::new(|| Box::pin(ownerDeviceInfo())),
+            screenshot: Arc::new(|| Box::pin(ownerScreenshot())),
+            recognition: Arc::new(|file, language, quality| Box::pin(ownerRecognizeText(file, language, quality))),
         },
     )));
     Ok(install_owner_media(context, true)
         .withBluetoothHost(Arc::new(AndroidBluetoothHost::fromController(Arc::new(
-            ownerBluetooth,
+            |command, params| Box::pin(ownerBluetooth(command, params)),
         ))))
         .withTtsSynthesisHost(Arc::new(FlutterTtsSynthesisHost)))
 }

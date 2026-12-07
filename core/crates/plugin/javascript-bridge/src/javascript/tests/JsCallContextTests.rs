@@ -324,7 +324,7 @@ async fn webview_callback_reads_its_page_resources_after_await() {
     let engine = newTestJsEngine(host.clone());
     let params = page_params();
     let script = r#"
-        __operitNativeComposeWebViewControllerCommand = function(command) {
+        __operitNativeComposeWebViewControllerCommandSuspend = async function(_owner, command) {
             globalThis.resourceInterfaceCommand = command;
             return {success: true, data: null};
         };

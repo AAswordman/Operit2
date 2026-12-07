@@ -2,7 +2,7 @@
 
 ## Supported versions and platform scope
 
-Operit2's supported ToolPkg API version is **2.0.0**. Its loading compatibility
+Operit2 supports ToolPkg API **2.0.0** and **2.0.1**. Its loading compatibility
 for **1.0.0** and **1.0.1** is incomplete; accepting those version identifiers
 does not imply complete implementation of their contracts.
 
@@ -17,18 +17,20 @@ interfaces, document their scope, and verify installation, UI, and core behavior
 on the other intended platforms. Migrating a legacy package requires checking
 API, path, and platform semantics, not merely changing its version declaration.
 
-New Operit2 ToolPkg manifests should explicitly declare `"api_version": "2.0.0"`
+New Operit2 ToolPkg manifests should explicitly declare `"api_version": "2.0.1"`
 and use the current bundled declarations. Manifest `schema_version`, ToolPkg
 `api_version`, and the plugin's release `version` identify different things.
 
 ## Contract ownership
 
-- **v1:** `plugins/types-v1/*.d.ts`, copied without edits from the handwritten v1 SDK.
-- **v2:** `core/crates/plugin/sdk/src/js_sdk/*.rs`, rendered to `plugins/types` by the existing code generator.
+- **v1:** `plugins/types/v100/*.d.ts`, copied without edits from the handwritten v1 SDK.
+- **v2:** `plugins/types/v200` contains the 2.0.0 snapshot. The code generator builds `plugins/types/v201` from `core/crates/plugin/sdk/src/js_sdk/*.rs`.
 - **Adapters:** `core/crates/plugin/sdk/src/compat/v1/*.js`. JSDoc imports check the input/output contract against v1 and calls against v2 using `tsc --checkJs --noEmit`.
 
-There are two contract families, not one declaration tree for every patch version.
-Minor/patch availability remains documented by upstream version annotations.
+Each Operit2 contract has its own declaration directory. Both directories export
+`ComposeDslContext` with the corresponding WebView signatures.
+The `2.0.0` controller submits mutations with a `void` return and reads the local
+state snapshot synchronously. The `2.0.1` controller exposes those commands as promises.
 No Flutter branches or alternative platform runtimes are introduced.
 
 ## Loading and dispatch
@@ -36,19 +38,19 @@ No Flutter branches or alternative platform runtimes are introduced.
 Standalone script packages declare the same `api_version` field at the root of
 their `METADATA` block (or JSON/HJSON metadata object). Omitted versions default
 to `1.0.0`, including v1 SDK dispatch during execution. Explicit `1.0.0`, `1.0.1`,
-and `2.0.0` are accepted; unsupported versions and non-string declarations are
+`2.0.0`, and `2.0.1` are accepted; unsupported versions and non-string declarations are
 rejected. ToolPkg subpackages inherit their container manifest's API contract.
 The version travels with each registered execution so pooled engines can safely
 execute packages from different API families.
 
 The archive parser accepts explicitly declared `api_version` values `1.0.0`,
-`1.0.1`, and `2.0.0`. The original version is retained for registration and execution.
+`1.0.1`, `2.0.0`, and `2.0.1`. The original version is retained for registration and execution.
 Unknown releases remain rejected until admitted explicitly.
 
 Omitted `api_version` selects the original ToolPkg contract (`1.0.0`), including
 its compatibility adapters and effective runtime prerequisites. Explicit `1.0.0`,
-`1.0.1`, and `2.0.0` declarations retain their exact versions. New Operit2 packages
-must declare `2.0.0`; versions are not inferred from filenames or source text.
+`1.0.1`, `2.0.0`, and `2.0.1` declarations retain their exact versions. New Operit2 packages
+use `2.0.1` with the current SDK declarations.
 Standalone scripts executed outside a ToolPkg context use the current SDK contract.
 
 The runtime method builder supports:

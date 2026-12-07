@@ -169,6 +169,8 @@ void main() {
     final relayField = find.byKey(const ValueKey('peer-relay-server'));
     final hostField = find.byKey(const ValueKey('peer-bind-host'));
     final portField = find.byKey(const ValueKey('peer-bind-port'));
+    expect(find.byType(TextField), findsNWidgets(5));
+    expect(find.text('Discovery group key'), findsOneWidget);
     await tester.ensureVisible(portField);
     await tester.pumpAndSettle();
     expect(tester.getSize(relayField).width, tester.getSize(portField).width);
@@ -182,31 +184,20 @@ void main() {
     expect(tester.takeException(), isNull);
   });
 
-  testWidgets('client-only Host saves a shared discovery directory', (
+  testWidgets('saving listener settings preserves an existing directory', (
     tester,
   ) async {
     final bridge = TestBridge()
       ..capabilities = {'transports': [], 'discoveryAdvertisement': false};
+    final directory = {
+      'directoryUrl': 'https://discovery.example',
+      'groupKey': 'shared-discovery-key',
+      'listenPort': 37196,
+    };
+    bridge.config!['discovery'] = directory;
     await mount(tester, bridge);
-    await tester.tap(find.text('Advanced options'));
-    await tester.pumpAndSettle();
-    await tester.enterText(
-      find.byKey(const ValueKey('peer-discovery-directory')),
-      'https://discovery.example',
-    );
-    await tester.enterText(
-      find.byKey(const ValueKey('peer-discovery-group')),
-      'shared-discovery-key',
-    );
     await save(tester);
-    expect(
-      (bridge.config!['discovery'] as Map)['directoryUrl'],
-      'https://discovery.example',
-    );
-    expect(
-      (bridge.config!['discovery'] as Map)['groupKey'],
-      'shared-discovery-key',
-    );
+    expect(bridge.writes.single['discovery'], directory);
     expect(bridge.startedTransports, [isEmpty]);
   });
 
@@ -243,24 +234,6 @@ void main() {
     expect(find.byType(PeerListenerSettingsDialog), findsNothing);
   });
 
-  testWidgets('invalid directory never stops or saves listeners', (
-    tester,
-  ) async {
-    final bridge = TestBridge();
-    await mount(tester, bridge);
-    await tester.tap(find.text('Advanced options'));
-    await tester.pumpAndSettle();
-    await tester.enterText(
-      find.byKey(const ValueKey('peer-discovery-directory')),
-      'http://example.com/path',
-    );
-    await save(tester);
-    expect(find.textContaining('Check the discovery settings'), findsOneWidget);
-    expect(bridge.calls.contains('stopListening'), false);
-    expect(bridge.calls.contains('saveLocalHostConfig'), false);
-    expect(bridge.writes, isEmpty);
-  });
-
   /// An existing server credential stays private while its editable discovery group is restored.
   testWidgets('saved discovery group loads and changes independently of server access', (tester) async {
     final bridge = TestBridge()..relayAddress = 'wss://relay.example.com'..discoveryToken = '家';
@@ -279,7 +252,7 @@ void main() {
     final bridge = TestBridge()..relayAddress = 'wss://relay.example.com';
     await mount(tester, bridge);
     await save(tester);
-    expect(find.text('Enter a discovery group token (1–256 bytes).'), findsOneWidget);
+    expect(find.text('Enter a discovery group key (1–256 bytes).'), findsOneWidget);
     expect(bridge.calls.contains('stopListening'), isFalse);
     expect(bridge.relayWrites, isEmpty);
   });

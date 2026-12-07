@@ -2,6 +2,8 @@
 
 import 'dart:async';
 
+import 'package:flutter/foundation.dart' show mapEquals;
+
 import '../../../core/proxy/generated/CoreProxyModels.g.dart' as core_proxy;
 import 'MarkdownNodeGrouper.dart';
 import 'Utf16Text.dart';
@@ -60,11 +62,13 @@ class StreamMarkdownRendererState {
         );
         break;
       case 'markdownBlockChunk':
-        eventBuilder.appendBlock(
+        if (!eventBuilder.appendBlock(
           blockId: event.blockId!,
           content: _markdownEventText(event)!,
           xml: event.xml,
-        );
+        )) {
+          return '';
+        }
         break;
       case 'markdownBlockEnd':
         eventBuilder.completeBlock(blockId: event.blockId!, xml: event.xml);
@@ -166,6 +170,10 @@ class MutableMarkdownNode {
   List<MarkdownXmlChildStable> xmlChildren;
   bool? xmlIsClosed;
   final StringBuffer content = StringBuffer();
+  late final liveXmlSource = LiveXmlSource(content);
+
+  /// Reports whether Core has identified this open XML element.
+  bool get isOpenXml => xmlIsClosed == false && xmlTagName != null;
   final List<MutableMarkdownNode> children = <MutableMarkdownNode>[];
   bool isStreaming = false;
 
@@ -192,12 +200,14 @@ class MutableMarkdownNode {
     return node;
   }
 
+  /// Freezes the structure of a live XML node without copying its contents.
   MarkdownNodeStable toStable() {
     final cached = _stable;
     if (cached != null && cached.isStreaming == isStreaming) return cached;
+    final source = isStreaming && isOpenXml ? liveXmlSource : null;
     return _stable = MarkdownNodeStable(
       type: type,
-      content: content.toString(),
+      content: source == null ? content.toString() : '',
       isStreaming: isStreaming,
       stableKey: stableKey,
       headerLevel: headerLevel,
@@ -208,6 +218,7 @@ class MutableMarkdownNode {
       xmlBody: xmlBody,
       xmlChildren: xmlChildren,
       xmlIsClosed: xmlIsClosed,
+      liveXmlSource: source,
       children: <MarkdownNodeStable>[
         for (final child in children) child.toStable(),
       ],
@@ -361,23 +372,37 @@ class MarkdownEventNodeBuilder {
     _pendingHtmlBreakCount = 0;
   }
 
-  /// Appends one block chunk and applies metadata emitted by the Rust stream.
-  void appendBlock({
+  /// Appends a chunk and reports whether the parent renderer needs a new node.
+  bool appendBlock({
     required int blockId,
     required String content,
     core_proxy.MarkdownXmlStreamEvent? xml,
   }) {
     if (_htmlBreakBlocks.contains(blockId)) {
-      return;
+      return false;
     }
     final node = _blocks[blockId];
     if (node == null) {
       throw StateError('Missing markdown block $blockId');
     }
     node.content.write(content);
-    node.invalidate();
     _xmlControllers[blockId]?.add(content);
+    if (node.isOpenXml) {
+      node.liveXmlSource.contentChanged();
+      if (xml != null &&
+          xml.isClosed == false &&
+          xml.tagName == node.xmlTagName &&
+          mapEquals(xml.attributes, node.xmlAttributes) &&
+          xml.bodyChunk == null &&
+          node.xmlBody == null &&
+          xml.children.isEmpty &&
+          node.xmlChildren.isEmpty) {
+        return false;
+      }
+    }
+    node.invalidate();
     _applyXmlMetadata(node, xml);
+    return true;
   }
 
   /// Marks one block boundary and stores its final structured XML metadata.
@@ -755,7 +780,9 @@ class MarkdownEventNodeBuilder {
 
 /// Reports whether a node should own the live streaming indicator.
 bool _isRenderableStreamingNode(MutableMarkdownNode node) {
-  return node.children.isNotEmpty || node.content.toString().trim().isNotEmpty;
+  return node.xmlTagName != null ||
+      node.children.isNotEmpty ||
+      node.content.toString().trim().isNotEmpty;
 }
 
 const int _maxConsecutiveRenderedNewlines = 2;

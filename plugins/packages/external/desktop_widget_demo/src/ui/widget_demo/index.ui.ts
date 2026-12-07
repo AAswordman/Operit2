@@ -1,7 +1,7 @@
 import type {
   ComposeDslContext,
   ComposeNode,
-} from "../../../../../../types/compose-dsl";
+} from "../../../../../../types/v200/compose-dsl";
 
 function buildTodaySummary() {
   const now = new Date();

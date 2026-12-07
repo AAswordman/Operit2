@@ -241,48 +241,54 @@ String _availableTtsVoiceSubtitle(core_proxy.AvailableTtsVoice voice) {
   return labels.join(' · ');
 }
 
-List<core_proxy.TtsHttpHeader> _decodeHeaders(String raw, String label) {
-  final decoded = _decodeJsonList(raw, label);
-  return decoded
-      .map((item) => core_proxy.TtsHttpHeader.fromJson(item))
+/// Decodes headers entered in a text field.
+List<core_proxy.TtsHttpHeader> _decodeHeaders(String raw, String label) =>
+    _parseHeaders(_decodeJsonList(raw, label), label);
+
+/// Reads the same header format at the top level and in pipeline steps.
+List<core_proxy.TtsHttpHeader> _parseHeaders(
+  List<Map<String, Object?>> items,
+  String label,
+) {
+  return items
+      .map((item) => core_proxy.TtsHttpHeader(
+        name: _jsonString(item['name'], '$label.name'),
+        value: _jsonString(item['value'], '$label.value'),
+      ))
       .toList(growable: false);
 }
 
+/// Identifies malformed steps by their position in the response pipeline.
 List<core_proxy.TtsHttpResponsePipelineStep> _decodePipeline(
   String raw,
   String label,
 ) {
-  final decoded = _decodeJsonList(raw, label);
-  return decoded
-      .map((item) {
-        final headersValue = item['headers'];
-        final headers = headersValue == null
-            ? const <core_proxy.TtsHttpHeader>[]
-            : (headersValue as List<Object?>)
-                  .map(
-                    (header) => core_proxy.TtsHttpHeader.fromJson(
-                      header as Map<String, Object?>,
-                    ),
-                  )
-                  .toList(growable: false);
-        final stepType =
-            (item['stepType'] as String?) ?? (item['type'] as String);
+  return _decodeJsonList(raw, label).indexed
+      .map((entry) {
+        final (index, item) = entry;
+        final step = '$label[${index + 1}]';
         return core_proxy.TtsHttpResponsePipelineStep(
-          stepType: stepType,
-          path: item['path'] as String,
-          headers: headers,
+          stepType: _jsonString(item['stepType'] ?? item['type'], '$step.stepType'),
+          path: _jsonString(item['path'], '$step.path'),
+          headers: _parseHeaders(
+            _jsonObjects(item['headers'] ?? const [], '$step.headers'),
+            '$step.headers',
+          ),
         );
       })
       .toList(growable: false);
 }
 
-List<Map<String, Object?>> _decodeJsonList(String raw, String label) {
-  final text = raw.isEmpty ? '[]' : raw;
-  final decoded = jsonDecode(text);
-  if (decoded is! List<Object?>) {
+/// Parses an optional JSON array entered in a text field.
+List<Map<String, Object?>> _decodeJsonList(String raw, String label) =>
+    _jsonObjects(raw.isEmpty ? const [] : jsonDecode(raw), label);
+
+/// Reads an array of objects with a field-specific diagnostic.
+List<Map<String, Object?>> _jsonObjects(Object? value, String label) {
+  if (value is! List<Object?>) {
     throw FormatException('$label 必须是数组');
   }
-  return decoded
+  return value
       .map((item) {
         if (item is! Map<String, Object?>) {
           throw FormatException('$label 每一项必须是对象');
@@ -290,6 +296,12 @@ List<Map<String, Object?>> _decodeJsonList(String raw, String label) {
         return item;
       })
       .toList(growable: false);
+}
+
+/// Reads a required JSON string, including a deliberately empty value.
+String _jsonString(Object? value, String field) {
+  if (value is String) return value;
+  throw FormatException('$field 必须是字符串');
 }
 
 String _encodeJsonList(List<Object> value) {

@@ -92,10 +92,16 @@ async fn execute_plugin_command(
     args: &[String],
     output: &mut CoreCommandOutput,
 ) -> Result<(), String> {
+    let (chat_id, args) = match args {
+        [flag, id, rest @ ..] if flag == "--chat-context" && !id.trim().is_empty() => {
+            (Some(id.as_str()), rest)
+        }
+        _ => (None, args),
+    };
     let command_name = args
         .first()
         .ok_or_else(|| "usage: operit2 plugin exec <command> [args...]".to_string())?;
-    super::delegated::run_delegated_command(registry, command_name, &args[1..], output).await
+    super::delegated::run_delegated_command(registry, command_name, &args[1..], chat_id, output).await
 }
 
 /// Lists loaded ToolPkg plugins.

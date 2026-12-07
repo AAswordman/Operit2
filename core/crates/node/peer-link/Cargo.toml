@@ -24,7 +24,7 @@ http-body = "1"
 url = "2"
 
 [dev-dependencies]
-operit-relay = { path = "../../../../tools/relay" }
+operit-relay = { path = "../../../../tools/apps/external/relay" }
 axum = { version = "0.7", features = ["ws"] }
 operit-host-native-common = { path = "../../../../hosts/common/operit-host-native-common", default-features = false, features = ["tcp"] }
 operit-host-native-http = { path = "../../../../hosts/common/operit-host-native-http" }

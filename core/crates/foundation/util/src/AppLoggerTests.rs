@@ -135,6 +135,7 @@ impl FileAppendHandle for TestAppendHandle {
     }
 }
 
+#[operit_host_api::async_trait]
 impl FileSystemHost for TestFileSystemHost {
     /// Opens a descriptor once and shares the test storage with it.
     fn openAppendFile(&self, path: &str) -> HostResult<Box<dyn FileAppendHandle>> {
@@ -353,12 +354,12 @@ impl FileSystemHost for TestFileSystemHost {
     }
 
     /// Implements the openFile operation for the logger.
-    fn openFile(&self, _path: &str) -> HostResult<()> {
+    async fn openFile(&self, _path: &str) -> HostResult<()> {
         unreachable!("unrelated file-system operation")
     }
 
     /// Implements the shareFile operation for the logger.
-    fn shareFile(&self, _path: &str, _title: &str) -> HostResult<()> {
+    async fn shareFile(&self, _path: &str, _title: &str) -> HostResult<()> {
         unreachable!("unrelated file-system operation")
     }
 }

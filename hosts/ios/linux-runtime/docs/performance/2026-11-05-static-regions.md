@@ -82,7 +82,7 @@ control 是本轮 B 阶段 CPU 源码快照，即稳定缓存链接、紧凑状�
 
 ## 可重复证据
 
-仓库下 `tools/ios-runtime/arm64/build/region-backend-2026-11-05/`：
+仓库下 `tools/runtime/ios/arm64/build/region-backend-2026-11-05/`：
 
 - `parts-final-forward.jsonl`、`parts-final-reverse.jsonl`：所有组件用例中位数、最小/最大值与校验和。
 - `edges-comparison.json`、`edge-control/provenance.json`：区域边原始对照及控制源码身份。

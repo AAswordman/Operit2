@@ -1,6 +1,6 @@
 // GENERATED CODE - DO NOT EDIT.
 // Source: FVM Flutter SDK packages/flutter/lib/src/material/icons.dart.
-// Regenerate: node tools/generate_material_icons.mjs
+// Regenerate: node tools/build_scripts/flutter_assets/generate_material_icons.mjs
 // ignore_for_file: deprecated_member_use
 
 import 'package:flutter/material.dart';

@@ -4,6 +4,6 @@
     "strict": true, "noImplicitReturns": true, "skipLibCheck": true,
     "lib": ["ES2020"], "rootDir": "src", "outDir": "dist"
   },
-  "include": ["src/**/*.ts", "../../../types/**/*.d.ts"],
+  "include": ["src/**/*.ts", "../../../types/v200/**/*.d.ts"],
   "exclude": ["dist"]
 }

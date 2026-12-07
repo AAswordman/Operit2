@@ -210,6 +210,7 @@ class _RuntimeBrowserOwnerHostState extends State<RuntimeBrowserOwnerHost> {
     _disposeWebVisitHandler = null;
   }
 
+  /// Returns browser action results, reporting unexpected failures to Flutter.
   Future<BrowserAutomationResponse> _handleRequest(
     BrowserAutomationRequest request,
   ) async {
@@ -227,14 +228,16 @@ class _RuntimeBrowserOwnerHostState extends State<RuntimeBrowserOwnerHost> {
         result: result,
       );
     } catch (error, stackTrace) {
-      FlutterError.reportError(
-        FlutterErrorDetails(
-          exception: error,
-          stack: stackTrace,
-          library: 'workspace browser automation host',
-          context: ErrorDescription('executing ${request.toolName}'),
-        ),
-      );
+      if (error is! UnsupportedError) {
+        FlutterError.reportError(
+          FlutterErrorDetails(
+            exception: error,
+            stack: stackTrace,
+            library: 'workspace browser automation host',
+            context: ErrorDescription('executing ${request.toolName}'),
+          ),
+        );
+      }
       return BrowserAutomationResponse(
         requestId: request.requestId,
         success: false,

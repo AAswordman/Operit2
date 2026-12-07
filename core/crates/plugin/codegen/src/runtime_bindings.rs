@@ -508,6 +508,7 @@ var __operitCanonicalTools = __operitCopyToolsNamespaces(Tools);
         "compat/v1/internal_runtime.js",
         "compat/v1/runtime.js",
         "compat/v1/install.js",
+        "compat/compose_webview.js",
         "DeviceTools.script.js",
     ] {
         output.push('\n');

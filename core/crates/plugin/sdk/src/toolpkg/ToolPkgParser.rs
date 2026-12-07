@@ -3216,6 +3216,7 @@ mod api_compatibility_tests {
             (Some("1.0.0"), "1.0.0"),
             (Some("1.0.1"), "1.0.1"),
             (Some("2.0.0"), "2.0.0"),
+            (Some("2.0.1"), "2.0.1"),
         ] {
             let mut manifest = serde_json::json!({
                 "schema_version": 1,
@@ -3274,7 +3275,7 @@ mod api_compatibility_tests {
             let catalog = ToolPkgArchiveParser::readToolPkgCatalog(&archive, ToolPkgSourceType::EXTERNAL, "compat_fixture.toolpkg", false).unwrap();
             assert_eq!(catalog.subpackagePackages[0].api_version, version);
             let requirements = &loaded.containerRuntime.requires;
-            if version == "2.0.0" {
+            if version.starts_with("2.") {
                 assert!(requirements.is_empty());
             } else {
                 assert_eq!(requirements.len(), 2);
@@ -3466,7 +3467,7 @@ mod api_compatibility_tests {
         )
         .expect("legacy manifest must parse");
         assert_eq!(manifest.apiVersion, "1.0.0");
-        for version in ["1.0.2", "2.0.1", "3.0.0"] {
+        for version in ["1.0.2", "2.0.2", "3.0.0"] {
             assert!(requireSupportedToolPkgApiVersion(version).is_err());
         }
     }

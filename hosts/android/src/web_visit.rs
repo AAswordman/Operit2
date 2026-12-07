@@ -12,16 +12,18 @@ impl AndroidWebVisitHost {
 
 impl WebVisitHost for AndroidWebVisitHost {
     /// Executes through the Java application Host without involving Flutter.
-    fn visitWeb(&self, request: WebVisitRequest) -> HostResult<WebVisitResult> {
-        let encoded = serde_json::json!({
-            "url": request.url,
-            "headers": request.headers.into_iter().map(|(name, value)| {
-                serde_json::json!({"name": name, "value": value})
-            }).collect::<Vec<_>>(),
-            "userAgent": request.userAgent,
-            "includeImageLinks": request.includeImageLinks,
-        });
-        decode_response(&execute(encoded.to_string())?)
+    fn visitWeb(&self, request: WebVisitRequest) -> operit_host_api::HostOperationFuture<'_, WebVisitResult> {
+        Box::pin(operit_host_native_common::runNativeBlockingOperation("web-visit", move || {
+            let encoded = serde_json::json!({
+                "url": request.url,
+                "headers": request.headers.into_iter().map(|(name, value)| {
+                    serde_json::json!({"name": name, "value": value})
+                }).collect::<Vec<_>>(),
+                "userAgent": request.userAgent,
+                "includeImageLinks": request.includeImageLinks,
+            });
+            decode_response(&execute(encoded.to_string())?)
+        }))
     }
 }
 

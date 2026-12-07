@@ -35,7 +35,7 @@
     ]
 }*/
 
-/// <reference path="../../types/index.d.ts" />
+/// <reference path="../../types/v200/index.d.ts" />
 
 type OperitEditorParams = {
     args: string[] | string;

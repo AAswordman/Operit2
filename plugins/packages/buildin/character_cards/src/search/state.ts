@@ -1,5 +1,5 @@
 import type { CharacterMemoryDatabase } from "../storage/memory";
-import type { Storage } from "../../../../../types/storage";
+import type { Storage } from "../../../../../types/v201/storage";
 import type { Memory, DocumentChunk, MemoryLink, MemorySearchOptions } from "../model";
 import type { SourceEmbedding } from "../memory-jobs/embeddings";
 import { VectorIndex } from "./usearch";

@@ -352,6 +352,11 @@ flutter::EncodableValue WindowsStoragePaths(const std::string& runtime_root,
       flutter::EncodableValue(runtime_root);
   paths[flutter::EncodableValue("workspaceRoot")] =
       flutter::EncodableValue(workspace_root);
+  // New storage roots may not exist yet. Existing roots can be aliases.
+  std::error_code path_error;
+  paths[flutter::EncodableValue("sameDirectory")] = flutter::EncodableValue(
+      std::filesystem::equivalent(PathFromUtf8(runtime_root),
+                                  PathFromUtf8(workspace_root), path_error));
   return flutter::EncodableValue(paths);
 }
 

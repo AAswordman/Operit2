@@ -6,7 +6,7 @@ use std::sync::Arc;
 use operit_host_api::{
     HostError, HostResult, HttpDownloadControl, HttpDownloadFileRequest, HttpDownloadFileResult,
     HttpDownloadProgress, HttpDownloadProgressCallback, HttpDownloadProgressState,
-    HttpDownloadRequest, HttpDownloadResult, HttpHost, HttpRequestData, HttpResponseData,
+    HttpDownloadRequest, HttpDownloadResult, HttpHost, HttpRequestData,
     HttpResponseHead, HttpStreamChunkCallback, HttpStreamClosedCallback, HttpStreamHost,
     HttpStreamOpenedCallback, HttpStreamResponseCallback,
 };
@@ -45,14 +45,6 @@ impl HttpHost for WebHttpHost {
     /// Uses image elements so display does not require a CORS-readable Fetch response.
     fn imageDelivery(&self) -> operit_host_api::HttpImageDelivery {
         operit_host_api::HttpImageDelivery::DisplayUrl
-    }
-
-    /// Executes one buffered HTTP request through the installed JavaScript host bridge.
-    fn executeHttpRequest(&self, request: HttpRequestData) -> HostResult<HttpResponseData> {
-        js_http_response(call_http(
-            "executeHttpRequest",
-            &[http_request_to_js(request)],
-        )?)
     }
 
     /// Downloads files through the browser host and writes them into runtime storage.

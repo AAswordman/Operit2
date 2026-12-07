@@ -1,4 +1,4 @@
-import type { ComposeDslContext, ComposeNode } from "../../../../../../types/compose-dsl";
+import type { ComposeDslContext, ComposeNode } from "../../../../../../types/v201/compose-dsl";
 import { renderGroupExecutionScreen } from "../../group-execution/control";
 
 /** Renders package-owned group controls through their independent Compose entry. */

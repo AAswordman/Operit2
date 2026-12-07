@@ -83,14 +83,14 @@ pub async fn run_local_models_command(
             &args[1],
             args.get(2).map(String::as_str),
             output,
-        ),
+        ).await,
         Some("hub-import") if (2..=4).contains(&args.len()) => import_hub_model(
             application,
             &args[1],
             args.get(2).map(String::as_str),
             args.get(3).map(String::as_str),
             output,
-        ),
+        ).await,
         Some("custom-remove") if args.len() == 3 => {
             remove_custom_model(application, &args[1], &args[2], output)
         }
@@ -408,7 +408,7 @@ fn set_preferred_source(
 }
 
 /// Searches Hugging Face or ModelScope repositories from the CLI.
-fn search_hub_models(
+async fn search_hub_models(
     application: &OperitApplication,
     query: &str,
     raw_source: Option<&str>,
@@ -418,7 +418,7 @@ fn search_hub_models(
         Some(raw) => Some(parse_local_model_source_kind(raw)?),
         None => None,
     };
-    let results = local_model_service(application)?.searchHubModels(query.to_string(), source)?;
+    let results = local_model_service(application)?.searchHubModels(query.to_string(), source).await?;
     output.push_stdout_line(format!("Hub models found: {}", results.len()));
     for item in &results {
         output.push_stdout_line(format!(
@@ -435,7 +435,7 @@ fn search_hub_models(
 }
 
 /// Inspects a remote Hub repository and imports it into the local catalog.
-fn import_hub_model(
+async fn import_hub_model(
     application: &OperitApplication,
     repository: &str,
     revision: Option<&str>,
@@ -450,7 +450,7 @@ fn import_hub_model(
         repository.to_string(),
         revision.map(str::to_string),
         source,
-    )?;
+    ).await?;
     output.push_stdout_line("Imported local model into catalog");
     print_catalog_row(&status, output);
     output.setJsonStdout(serde_json::to_value(&status).map_err(|error| error.to_string())?);

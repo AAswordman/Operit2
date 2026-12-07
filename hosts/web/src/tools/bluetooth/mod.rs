@@ -32,33 +32,34 @@ impl WebBluetoothHost {
     }
 }
 
+#[operit_host_api::async_trait]
 impl BluetoothHost for WebBluetoothHost {
     /// Declares whether this Host implements inbound classic Bluetooth sessions.
     fn supportsClassicListening(&self) -> bool { false }
 
-    fn requestBluetoothPermission(&self) -> HostResult<String> {
+    async fn requestBluetoothPermission(&self) -> HostResult<String> {
         js_string(
             call_bluetooth("requestBluetoothPermission", &[])?,
             "requestBluetoothPermission",
         )
     }
 
-    fn bluetoothState(&self) -> HostResult<BluetoothStateData> {
+    async fn bluetoothState(&self) -> HostResult<BluetoothStateData> {
         bluetooth_state_data(call_bluetooth("bluetoothState", &[])?)
     }
 
-    fn requestEnableBluetooth(&self) -> HostResult<String> {
+    async fn requestEnableBluetooth(&self) -> HostResult<String> {
         js_string(
             call_bluetooth("requestEnableBluetooth", &[])?,
             "requestEnableBluetooth",
         )
     }
 
-    fn listBluetoothBondedDevices(&self) -> HostResult<BluetoothBondedDevicesData> {
+    async fn listBluetoothBondedDevices(&self) -> HostResult<BluetoothBondedDevicesData> {
         bluetooth_bonded_devices_data(call_bluetooth("listBluetoothBondedDevices", &[])?)
     }
 
-    fn scanBluetoothDevices(
+    async fn scanBluetoothDevices(
         &self,
         request: BluetoothScanRequest,
     ) -> HostResult<BluetoothScanResultData> {
@@ -68,7 +69,7 @@ impl BluetoothHost for WebBluetoothHost {
         )?)
     }
 
-    fn bluetoothConnect(
+    async fn bluetoothConnect(
         &self,
         request: BluetoothClassicConnectRequest,
     ) -> HostResult<BluetoothSessionData> {
@@ -78,7 +79,7 @@ impl BluetoothHost for WebBluetoothHost {
         )?)
     }
 
-    fn bluetoothListen(
+    async fn bluetoothListen(
         &self,
         request: BluetoothClassicListenRequest,
     ) -> HostResult<BluetoothSessionData> {
@@ -88,7 +89,7 @@ impl BluetoothHost for WebBluetoothHost {
         )?)
     }
 
-    fn bluetoothAccept(
+    async fn bluetoothAccept(
         &self,
         request: BluetoothClassicAcceptRequest,
     ) -> HostResult<BluetoothSessionData> {
@@ -98,7 +99,7 @@ impl BluetoothHost for WebBluetoothHost {
         )?)
     }
 
-    fn bluetoothSend(
+    async fn bluetoothSend(
         &self,
         sessionId: &str,
         payload: BluetoothPayload,
@@ -112,14 +113,14 @@ impl BluetoothHost for WebBluetoothHost {
         )?)
     }
 
-    fn bluetoothRead(&self, request: BluetoothReadRequest) -> HostResult<BluetoothReadData> {
+    async fn bluetoothRead(&self, request: BluetoothReadRequest) -> HostResult<BluetoothReadData> {
         bluetooth_read_data(call_bluetooth(
             "bluetoothRead",
             &[bluetooth_read_request_to_js(request)],
         )?)
     }
 
-    fn bluetoothSendAndRead(
+    async fn bluetoothSendAndRead(
         &self,
         sessionId: &str,
         payload: BluetoothPayload,
@@ -135,14 +136,14 @@ impl BluetoothHost for WebBluetoothHost {
         )?)
     }
 
-    fn bluetoothClose(&self, sessionId: &str) -> HostResult<String> {
+    async fn bluetoothClose(&self, sessionId: &str) -> HostResult<String> {
         js_string(
             call_bluetooth("bluetoothClose", &[JsValue::from_str(sessionId)])?,
             "bluetoothClose",
         )
     }
 
-    fn bluetoothBleConnect(
+    async fn bluetoothBleConnect(
         &self,
         request: BluetoothBleConnectRequest,
     ) -> HostResult<BluetoothSessionData> {
@@ -152,7 +153,7 @@ impl BluetoothHost for WebBluetoothHost {
         )?)
     }
 
-    fn bluetoothBleDiscoverServices(
+    async fn bluetoothBleDiscoverServices(
         &self,
         sessionId: &str,
         timeoutMs: i64,
@@ -166,7 +167,7 @@ impl BluetoothHost for WebBluetoothHost {
         )?)
     }
 
-    fn bluetoothBleReadCharacteristic(
+    async fn bluetoothBleReadCharacteristic(
         &self,
         address: BluetoothBleCharacteristicAddress,
     ) -> HostResult<BluetoothReadData> {
@@ -176,7 +177,7 @@ impl BluetoothHost for WebBluetoothHost {
         )?)
     }
 
-    fn bluetoothBleWriteCharacteristic(
+    async fn bluetoothBleWriteCharacteristic(
         &self,
         request: BluetoothBleWriteRequest,
     ) -> HostResult<BluetoothTransferData> {
@@ -186,7 +187,7 @@ impl BluetoothHost for WebBluetoothHost {
         )?)
     }
 
-    fn bluetoothBleWriteAndReadCharacteristic(
+    async fn bluetoothBleWriteAndReadCharacteristic(
         &self,
         request: BluetoothBleWriteAndReadRequest,
     ) -> HostResult<BluetoothReadData> {
@@ -196,7 +197,7 @@ impl BluetoothHost for WebBluetoothHost {
         )?)
     }
 
-    fn bluetoothBleSubscribeCharacteristic(
+    async fn bluetoothBleSubscribeCharacteristic(
         &self,
         request: BluetoothBleSubscribeRequest,
     ) -> HostResult<BluetoothTransferData> {
@@ -206,7 +207,7 @@ impl BluetoothHost for WebBluetoothHost {
         )?)
     }
 
-    fn bluetoothBleReadNotifications(
+    async fn bluetoothBleReadNotifications(
         &self,
         sessionId: &str,
         limit: i64,

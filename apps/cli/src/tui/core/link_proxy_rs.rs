@@ -1001,6 +1001,7 @@ mod tests {
         }
     }
 
+    #[operit_host_api::async_trait]
     impl FileSystemHost for TestFileSystemHost {
         /// Returns the test environment label.
         #[allow(non_snake_case)]
@@ -1215,13 +1216,13 @@ mod tests {
 
         /// Rejects host opening because the embedded stream test does not open files.
         #[allow(non_snake_case)]
-        fn openFile(&self, _path: &str) -> HostResult<()> {
+        async fn openFile(&self, _path: &str) -> HostResult<()> {
             Err(Self::unsupported("openFile"))
         }
 
         /// Rejects host sharing because the embedded stream test does not share files.
         #[allow(non_snake_case)]
-        fn shareFile(&self, _path: &str, _title: &str) -> HostResult<()> {
+        async fn shareFile(&self, _path: &str, _title: &str) -> HostResult<()> {
             Err(Self::unsupported("shareFile"))
         }
     }

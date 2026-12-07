@@ -193,5 +193,5 @@ D:\Code\prog\assistance2\.venv\Scripts\python.exe C:\Users\12809\Documents\ChatG
 验证通过：`plugin_preferences` 25 项、`preference_migration_context` 5 项、
 `preference_snapshot_recovery` 12 项、`preference_sync_versions` 10 项、
 `transaction_checkpoint_laws` 9 项、`plugin_storage` 的 alias 相关 6 项，共 67 项。
-`tools/check_peer_protocol.py --base HEAD` 通过，确认 v27 追加且已发布的历史版本未被改写。
+`tools/tests/check_peer_protocol.py --base HEAD` 通过，确认 v27 追加且已发布的历史版本未被改写。
 设备安装与实机观察须使用修复后的应用；本次未更改运行中的手机设置或数据库。

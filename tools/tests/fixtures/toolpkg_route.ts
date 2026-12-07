@@ -1,5 +1,5 @@
-import type {} from "../../../plugins/types/toolpkg";
-import type {} from "../../../plugins/types/core";
+import type {} from "../../../plugins/types/v201/toolpkg";
+import type {} from "../../../plugins/types/v201/core";
 
 /** Implements ordinary async services used by the route integration tests. */
 class ExampleService {

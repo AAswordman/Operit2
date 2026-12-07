@@ -29,25 +29,22 @@ impl NativeHttpWebVisitHost {
 
 impl WebVisitHost for NativeHttpWebVisitHost {
     /// Fetches one textual resource and extracts HTML content without executing JavaScript.
-    fn visitWeb(&self, request: WebVisitRequest) -> HostResult<WebVisitResult> {
-        validate_url(&request.url)?;
-        let clients = self.http.state.httpClients.clone();
-        NativeHostRuntimeTaskSchedulerHost::new().runNetworkTask(
-            "http-web-visit",
-            move || async move {
-                let scheduler = NativeHostRuntimeTaskSchedulerHost::new();
-                tokio::select! {
-                    result = async {
-                        let (url, content_type, body) = fetch_page(request.clone(), clients).await?;
-                        extract_page(&url, &content_type, &body, request.includeImageLinks)
-                    } => result,
-                    result = scheduler.waitForHostRuntimeDelay(REQUEST_TIMEOUT_MS) => {
-                        result?;
-                        Err(HostError::timeout("Web visit timed out after 30 seconds"))
-                    }
+    fn visitWeb(&self, request: WebVisitRequest) -> operit_host_api::HostOperationFuture<'_, WebVisitResult> {
+        Box::pin(async move {
+            validate_url(&request.url)?;
+            let clients = self.http.state.httpClients.clone();
+            let scheduler = NativeHostRuntimeTaskSchedulerHost::new();
+            tokio::select! {
+                result = async {
+                    let (url, content_type, body) = fetch_page(request.clone(), clients).await?;
+                    extract_page(&url, &content_type, &body, request.includeImageLinks)
+                } => result,
+                result = scheduler.waitForHostRuntimeDelay(REQUEST_TIMEOUT_MS) => {
+                    result?;
+                    Err(HostError::timeout("Web visit timed out after 30 seconds"))
                 }
-            },
-        )
+            }
+        })
     }
 }
 
@@ -459,8 +456,8 @@ mod tests {
     }
 
     /// Exercises native HTTP redirects, request headers and final-URL link resolution without Chromium.
-    #[test]
-    fn visits_redirected_page_through_native_http() {
+    #[tokio::test]
+    async fn visits_redirected_page_through_native_http() {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let address = listener.local_addr().unwrap();
         let server = std::thread::spawn(move || {
@@ -481,7 +478,7 @@ mod tests {
             ("X-Visit-Test".into(), "present".into()),
             ("User-Agent".into(), "custom-agent".into()),
         ];
-        let result = NativeHttpWebVisitHost::new().visitWeb(input).unwrap();
+        let result = NativeHttpWebVisitHost::new().visitWeb(input).await.unwrap();
         server.join().unwrap();
         assert_eq!(result.url, format!("http://{address}/docs/page"));
         assert_eq!(result.title, "HTTP fixture");
@@ -489,8 +486,8 @@ mod tests {
     }
 
     /// Reports HTTP failures and unsupported response media as tool errors instead of page content.
-    #[test]
-    fn reports_http_and_media_errors() {
+    #[tokio::test]
+    async fn reports_http_and_media_errors() {
         for (status, content_type, expected) in [
             ("401 Unauthorized", "text/plain", "401"),
             ("200 OK", "image/png", "Unsupported web content type"),
@@ -503,7 +500,7 @@ mod tests {
                 write!(stream, "HTTP/1.1 {status}\r\nContent-Type: {content_type}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n").unwrap();
             });
             let error = NativeHttpWebVisitHost::new()
-                .visitWeb(request(&format!("http://{address}/")))
+                .visitWeb(request(&format!("http://{address}/"))).await
                 .unwrap_err();
             server.join().unwrap();
             assert!(error.to_string().contains(expected), "{error}");
@@ -511,8 +508,8 @@ mod tests {
     }
 
     /// Applies the size limit to decompressed bytes rather than accepting an oversized compressed page.
-    #[test]
-    fn rejects_oversized_compressed_response() {
+    #[tokio::test]
+    async fn rejects_oversized_compressed_response() {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let address = listener.local_addr().unwrap();
         let mut encoder = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::fast());
@@ -528,15 +525,15 @@ mod tests {
             stream.write_all(&body).unwrap();
         });
         let error = NativeHttpWebVisitHost::new()
-            .visitWeb(request(&format!("http://{address}/")))
+            .visitWeb(request(&format!("http://{address}/"))).await
             .unwrap_err();
         server.join().unwrap();
         assert!(error.to_string().contains("5 MiB"), "{error}");
     }
 
     /// Times out a trickling/open response under the overall Host budget, independently of read timeouts.
-    #[test]
-    fn enforces_overall_request_budget() {
+    #[tokio::test]
+    async fn enforces_overall_request_budget() {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let address = listener.local_addr().unwrap();
         let (release, released) = std::sync::mpsc::channel();
@@ -552,7 +549,7 @@ mod tests {
         });
         let scheduler = NativeHostRuntimeTaskSchedulerHost::new();
         let started = scheduler.monotonicTimeMillis().unwrap();
-        let result = NativeHttpWebVisitHost::new().visitWeb(request(&format!("http://{address}/")));
+        let result = NativeHttpWebVisitHost::new().visitWeb(request(&format!("http://{address}/"))).await;
         release.send(()).unwrap();
         server.join().unwrap();
         let elapsed = scheduler.monotonicTimeMillis().unwrap() - started;

@@ -110,6 +110,7 @@ class ThemeClientScene extends StatelessWidget {
                         child: ThemeDesktopSidebarSurface(
                           color: appearance.containerColor,
                           snapshot: snapshot,
+                          showGlobalBackground: true,
                           child: _PreviewSidebar(appearance: appearance),
                         ),
                       ),

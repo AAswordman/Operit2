@@ -9,7 +9,7 @@ import vm from 'node:vm';
 import { packageRuntime } from '../../plugins/packages/buildin/character_cards/tests/package-runtime.mjs';
 import { buildUiScreenScripts } from '../../plugins/packages/buildin/character_cards/scripts/build.mjs';
 import { composeStreamFixture } from '../tests/support/compose_stream_fixture.mjs';
-import { composeExecutionScript, composeManifest, composeRoot, composeSource } from '../runtime/compose_scripts.mjs';
+import { composeExecutionScript, composeManifest, composeRoot, composeSource } from '../../plugins/tools/compose_scripts.mjs';
 
 const count = Number(process.argv[2] ?? 129);
 const archive = process.argv[3];

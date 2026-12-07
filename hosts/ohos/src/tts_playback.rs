@@ -33,6 +33,7 @@ impl OhosTtsPlaybackHost {
     }
 }
 
+#[operit_host_api::async_trait]
 impl TtsPlaybackHost for OhosTtsPlaybackHost {
     /// Reports that OpenHarmony API 18 has no public system speech synthesis API.
     fn supportsSystemSpeech(&self) -> bool {
@@ -40,7 +41,7 @@ impl TtsPlaybackHost for OhosTtsPlaybackHost {
     }
 
     /// Starts one generated speech audio file through OpenHarmony AVPlayer.
-    fn playAudio(&self, path: &str) -> HostResult<TtsPlaybackStatus> {
+    async fn playAudio(&self, path: &str) -> HostResult<TtsPlaybackStatus> {
         let path = path.trim();
         if path.is_empty() {
             return Err(HostError::new("OHOS TTS audio path is empty"));
@@ -49,29 +50,29 @@ impl TtsPlaybackHost for OhosTtsPlaybackHost {
     }
 
     /// Reports that OpenHarmony API 18 has no public system speech synthesis host.
-    fn speakText(&self, _request: TtsPlaybackRequest) -> HostResult<TtsPlaybackStatus> {
+    async fn speakText(&self, _request: TtsPlaybackRequest) -> HostResult<TtsPlaybackStatus> {
         Err(HostError::new(
             "OpenHarmony API 18 does not provide a system TTS synthesis host",
         ))
     }
 
     /// Pauses the active OpenHarmony TTS AVPlayer session.
-    fn pauseSpeech(&self) -> HostResult<TtsPlaybackStatus> {
+    async fn pauseSpeech(&self) -> HostResult<TtsPlaybackStatus> {
         self.call("pause", None)
     }
 
     /// Resumes the active OpenHarmony TTS AVPlayer session.
-    fn resumeSpeech(&self) -> HostResult<TtsPlaybackStatus> {
+    async fn resumeSpeech(&self) -> HostResult<TtsPlaybackStatus> {
         self.call("resume", None)
     }
 
     /// Stops the active OpenHarmony TTS AVPlayer session.
-    fn stopSpeech(&self) -> HostResult<TtsPlaybackStatus> {
+    async fn stopSpeech(&self) -> HostResult<TtsPlaybackStatus> {
         self.call("stop", None)
     }
 
     /// Returns the current OpenHarmony TTS AVPlayer state.
-    fn speechState(&self) -> HostResult<TtsPlaybackStatus> {
+    async fn speechState(&self) -> HostResult<TtsPlaybackStatus> {
         self.call("state", None)
     }
 }

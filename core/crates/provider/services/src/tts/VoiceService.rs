@@ -2,8 +2,9 @@
 
 use operit_model::TtsConfig::TtsConfig;
 
+#[operit_host_api::async_trait]
 pub trait VoiceService: Send + Sync {
-    fn synthesize(&self, config: &TtsConfig, text: &str) -> Result<Vec<u8>, String>;
+    async fn synthesize(&self, config: &TtsConfig, text: &str) -> Result<Vec<u8>, String>;
 
     fn outputExtension(&self, config: &TtsConfig) -> Result<&'static str, String> {
         normalizedAudioExtension(&config.responseFormat)

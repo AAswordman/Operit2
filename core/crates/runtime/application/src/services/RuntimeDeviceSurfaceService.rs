@@ -135,9 +135,9 @@ impl ManualControlGuard {
     }
 
     /// Ends the lease on the Host worker and disarms cancellation cleanup.
-    fn release(mut self) -> Result<(), String> {
+    async fn release(mut self) -> Result<(), String> {
         let id = self.control_id.take().expect("active device control lease");
-        self.host.end_surface_control(&id).map_err(|error| error.message)
+        self.host.end_surface_control(&id).await.map_err(|error| error.message)
     }
 }
 
@@ -146,11 +146,11 @@ impl Drop for ManualControlGuard {
     fn drop(&mut self) {
         let Some(control_id) = self.control_id.take() else { return };
         let host = self.host.clone();
-        let _ = self.scheduler.scheduleHostRuntimeTask(
+        let _ = self.scheduler.scheduleHostRuntimeBlockingAsyncTask(
             "device-control-release",
-            Box::new(move || {
-                let _ = host.end_surface_control(&control_id);
-            }),
+            Box::new(move || Box::pin(async move {
+                let _ = host.end_surface_control(&control_id).await;
+            })),
         );
     }
 }
@@ -247,7 +247,7 @@ impl Drop for VideoSubscriptionGuard {
         if let Ok(mut registry) = video_sessions().lock() { registry.remove(&self.session.sessionId); }
         let (Some(host), Some(scheduler)) = (self.service.host.clone(), self.service.scheduler.clone()) else { return };
         let id = self.session.sessionId.clone();
-        let _ = scheduler.scheduleHostRuntimeTask("device-video-close", Box::new(move || { let _ = host.close_surface_video(&id); }));
+        let _ = scheduler.scheduleHostRuntimeBlockingAsyncTask("device-video-close", Box::new(move || Box::pin(async move { let _ = host.close_surface_video(&id).await; })));
     }
 }
 
@@ -286,8 +286,8 @@ impl RuntimeDeviceVideoStream {
         let owner = self.service.clone();
         let scheduler = self.service.scheduler.as_ref().ok_or("This device has no Host task scheduler")?;
         let opened_ms = scheduler.monotonicTimeMillis().map_err(|error| error.message)?;
-        let guard = service.execute(move |host| {
-            let session = host.open_surface_video(window_id.as_deref(), &config).map_err(|error| error.message)?;
+        let guard = service.execute(move |host| async move {
+            let session = host.open_surface_video(window_id.as_deref(), &config).await.map_err(|error| error.message)?;
             let state = Arc::new(VideoSubscriptionState {
                 host: Arc::downgrade(&host), token: uuid::Uuid::new_v4().to_string(),
                 window: Mutex::new(VideoWindow::new(config.bitrate_kbps, opened_ms)), controls: tokio::sync::Mutex::new(()), writer: AtomicBool::new(false),
@@ -315,7 +315,12 @@ impl RuntimeDeviceVideoStream {
         }
         let (send, mut output) = tokio::sync::mpsc::channel(1);
         let id = guard.session.sessionId.clone();
-        self.service.execute(move |host| host.start_surface_video(&id, Arc::new(move |batch| send.blocking_send(batch).is_ok())).map_err(|error| error.message)).await?;
+        self.service.execute(move |host| async move {
+            host.start_surface_video(&id, Arc::new(move |batch| {
+                let send = send.clone();
+                Box::pin(async move { send.send(batch).await.is_ok() })
+            })).await.map_err(|error| error.message)
+        }).await?;
         let mut reset_after_epoch = None;
         loop {
             let changed = guard.state.changed.notified();
@@ -392,7 +397,7 @@ impl RuntimeDeviceSurfaceService {
                 paused: !window.ready || window.full(), fps: window.fps, bitrate_kbps: window.rate.bitrate() }
         };
         let id = session_id.to_owned();
-        self.execute(move |host| host.update_surface_video(&id, &feedback).map_err(|error| error.message)).await
+        self.execute(move |host| async move { host.update_surface_video(&id, &feedback).await.map_err(|error| error.message) }).await
     }
 
     /// Creates a cold owner-routed subscription; native capture belongs to its collection lifetime.
@@ -461,8 +466,8 @@ impl RuntimeDeviceSurfaceService {
         let service = self.clone();
         async move {
             service
-                .execute(|host| {
-                    let caps = host.surface_capabilities().map_err(|e| e.message)?;
+                .execute(|host| async move {
+                    let caps = host.surface_capabilities().await.map_err(|e| e.message)?;
                     Ok(RuntimeDeviceSurfaceCapabilities {
                         maxFps: caps.max_fps,
                         physicalKeyboard: caps.physical_keyboard,
@@ -482,9 +487,9 @@ impl RuntimeDeviceSurfaceService {
     }
 
     /// Runs blocking native work on Host execution capacity, outside the Core chat lock.
-    async fn execute<T: Send + 'static>(
+    async fn execute<T: Send + 'static, F: std::future::Future<Output = Result<T, String>> + 'static>(
         &self,
-        task: impl FnOnce(Arc<dyn UiAutomationHost>) -> Result<T, String> + Send + 'static,
+        task: impl FnOnce(Arc<dyn UiAutomationHost>) -> F + Send + 'static,
     ) -> Result<T, String> {
         let host = self
             .host
@@ -496,11 +501,11 @@ impl RuntimeDeviceSurfaceService {
             .ok_or("This device has no Host task scheduler")?;
         let (send, receive) = tokio::sync::oneshot::channel();
         scheduler
-            .scheduleHostRuntimeTask(
+            .scheduleHostRuntimeBlockingAsyncTask(
                 "device-surface",
-                Box::new(move || {
-                    let _ = send.send(task(host));
-                }),
+                Box::new(move || Box::pin(async move {
+                    let _ = send.send(task(host).await);
+                })),
             )
             .map_err(|e| e.message)?;
         receive
@@ -519,9 +524,9 @@ impl RuntimeDeviceSurfaceService {
         let service = self.clone();
         async move {
             service
-                .execute(|host| {
-                    let displays = host.list_displays().map_err(|e| e.message)?;
-                    let windows = host.list_surface_windows().map_err(|e| e.message)?;
+                .execute(|host| async move {
+                    let displays = host.list_displays().await.map_err(|e| e.message)?;
+                    let windows = host.list_surface_windows().await.map_err(|e| e.message)?;
                     let mut displays = displays;
                     displays.sort_by_key(|display| !display.is_primary);
                     let mut result: Vec<_> = displays.into_iter().enumerate().map(|(index, display)| RuntimeDeviceSurface {
@@ -560,9 +565,9 @@ impl RuntimeDeviceSurfaceService {
                 return Err("Device frame width must be 320..3840 and JPEG quality 20..95".into());
             }
             service
-                .execute(move |host| {
+                .execute(move |host| async move {
                     let frame = host
-                        .capture_surface(windowId.as_deref(), maxWidth, quality)
+                        .capture_surface(windowId.as_deref(), maxWidth, quality).await
                         .map_err(|e| e.message)?;
                     Ok(RuntimeDeviceFrame {
                         data: frame.bytes,
@@ -592,12 +597,13 @@ impl RuntimeDeviceSurfaceService {
                 .scheduler
                 .clone()
                 .ok_or("This device has no Host scheduler")?;
+            let control_scheduler = scheduler.clone();
             let guard = service
-                .execute(move |host| {
-                    let control_id = host.begin_surface_control().map_err(|e| e.message)?;
+                .execute(move |host| async move {
+                    let control_id = host.begin_surface_control().await.map_err(|e| e.message)?;
                     Ok(ManualControlGuard {
                         host,
-                        scheduler,
+                        scheduler: control_scheduler,
                         control_id: Some(control_id),
                     })
                 })
@@ -620,8 +626,8 @@ impl RuntimeDeviceSurfaceService {
                 let target = windowId.clone();
                 let control_id = guard.id().to_owned();
                 service
-                    .execute(move |host| {
-                        host.interact_surface(&control_id, target.as_deref(), &[UiSurfaceInput::Release])
+                    .execute(move |host| async move {
+                        host.interact_surface(&control_id, target.as_deref(), &[UiSurfaceInput::Release]).await
                             .map_err(|e| e.message)
                     })
                     .await?;
@@ -639,9 +645,9 @@ impl RuntimeDeviceSurfaceService {
                     let transitions = inputs.iter().any(|input| {
                         !matches!(input, UiSurfaceInput::Pointer { phase, .. } if phase == "move")
                     });
+                    let started = scheduler.monotonicTimeMillis().map_err(|error| error.message)?;
                     let trace = transitions
-                        || motion_log.is_none_or(|last: std::time::Instant| last.elapsed().as_secs() >= 1);
-                    let started = std::time::Instant::now();
+                        || motion_log.is_none_or(|last| started.saturating_sub(last) >= 1000);
                     if trace {
                         AppLogger::i(
                             "DeviceSurface",
@@ -652,15 +658,17 @@ impl RuntimeDeviceSurfaceService {
                     let target = windowId.clone();
                     let control_id = guard.id().to_owned();
                     service
-                        .execute(move |host| {
-                            host.interact_surface(&control_id, target.as_deref(), &inputs)
+                        .execute(move |host| async move {
+                            host.interact_surface(&control_id, target.as_deref(), &inputs).await
                                 .map_err(|e| e.message)
                         })
                         .await?;
                     if trace {
+                        let elapsed = scheduler.monotonicTimeMillis()
+                            .map_err(|error| error.message)?.saturating_sub(started);
                         AppLogger::i(
                             "DeviceSurface",
-                            &format!("input.accepted window={windowId:?} batch={batch_number} elapsedMs={}", started.elapsed().as_millis()),
+                            &format!("input.accepted window={windowId:?} batch={batch_number} elapsedMs={elapsed}"),
                         );
                     }
                 }
@@ -796,9 +804,10 @@ mod tests {
         open_release: Mutex<Option<std::sync::mpsc::Receiver<()>>>,
     }
 
+    #[operit_host_api::async_trait]
     impl UiAutomationHost for TestUiHost {
         /// Opens a synthetic encoder so subscription ownership can be tested without capture hardware.
-        fn open_surface_video(&self, _: Option<&str>, _: &UiVideoConfig) -> HostResult<operit_host_api::UiAutomation::UiVideoSession> {
+        async fn open_surface_video(&self, _: Option<&str>, _: &UiVideoConfig) -> HostResult<operit_host_api::UiAutomation::UiVideoSession> {
             self.video_opened.store(true, Ordering::SeqCst);
             self.video_open_started.notify_one();
             if let Some(release) = self.open_release.lock().unwrap().take() { release.recv().unwrap(); }
@@ -806,37 +815,37 @@ mod tests {
                 codec: "h264".into(), encoder: "test".into(), cursor_mode: "embedded".into(), width: 640, height: 480, source_width: 640, source_height: 480 })
         }
         /// Retains the native notification endpoint independently of receiver feedback.
-        fn start_surface_video(&self, _: &str, sink: operit_host_api::UiAutomation::UiVideoSink) -> HostResult<()> {
+        async fn start_surface_video(&self, _: &str, sink: operit_host_api::UiAutomation::UiVideoSink) -> HostResult<()> {
             *self.video_sink.lock().unwrap() = Some(sink);
             self.video_started.notify_one();
             Ok(())
         }
         /// Accepts native controls without requiring a matching output event.
-        fn update_surface_video(&self, _: &str, feedback: &UiVideoFeedback) -> HostResult<()> { self.video_controls.lock().unwrap().push(feedback.clone()); Ok(()) }
+        async fn update_surface_video(&self, _: &str, feedback: &UiVideoFeedback) -> HostResult<()> { self.video_controls.lock().unwrap().push(feedback.clone()); Ok(()) }
         /// Publishes cancellation cleanup independently of the source's next frame.
-        fn close_surface_video(&self, _: &str) -> HostResult<()> {
+        async fn close_surface_video(&self, _: &str) -> HostResult<()> {
             self.video_opened.store(false, Ordering::SeqCst);
             self.video_closed.notify_one();
             Ok(())
         }
         /// Rejects unrelated discovery in input lifecycle tests.
-        fn list_windows(&self) -> HostResult<Vec<UiWindow>> {
+        async fn list_windows(&self) -> HostResult<Vec<UiWindow>> {
             Err(HostError::new("unexpected discovery"))
         }
         /// Rejects unrelated accessibility reads in input lifecycle tests.
-        fn get_page_info(&self, _: Option<&str>) -> HostResult<UiPage> {
+        async fn get_page_info(&self, _: Option<&str>) -> HostResult<UiPage> {
             Err(HostError::new("unexpected tree"))
         }
         /// Rejects unrelated screenshot reads in input lifecycle tests.
-        fn capture_screenshot(&self) -> HostResult<Vec<u8>> {
+        async fn capture_screenshot(&self) -> HostResult<Vec<u8>> {
             Err(HostError::new("unexpected screenshot"))
         }
         /// Rejects implicit-target input in explicit-target lifecycle tests.
-        fn perform_action(&self, _: &UiAction) -> HostResult<()> {
+        async fn perform_action(&self, _: &UiAction) -> HostResult<()> {
             Err(HostError::new("unexpected implicit input"))
         }
         /// Grants a single lease and publishes successful native acquisition.
-        fn begin_surface_control(&self) -> HostResult<String> {
+        async fn begin_surface_control(&self) -> HostResult<String> {
             self.controlled
                 .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
                 .map_err(|_| HostError::new("already controlled"))?;
@@ -844,7 +853,7 @@ mod tests {
             Ok("control-one".into())
         }
         /// Ignores duplicate cleanup for the already-released lease.
-        fn end_surface_control(&self, id: &str) -> HostResult<()> {
+        async fn end_surface_control(&self, id: &str) -> HostResult<()> {
             assert_eq!(id, "control-one");
             if self.controlled.swap(false, Ordering::SeqCst) {
                 self.ended.notify_one();
@@ -852,7 +861,7 @@ mod tests {
             Ok(())
         }
         /// Records the explicit native target independently of any selected-window state.
-        fn interact_surface(
+        async fn interact_surface(
             &self,
             control_id: &str,
             window: Option<&str>,
@@ -977,10 +986,10 @@ mod tests {
             let sink = host.video_sink.lock().unwrap().clone().unwrap();
             let produced = Arc::new(AtomicUsize::new(0));
             let count = produced.clone();
-            let producer = std::thread::spawn(move || {
+            let producer = tokio::spawn(async move {
                 for sequence in 1..=100 {
                     if !sink(Ok(UiVideoBatch { cursor: None, packets: vec![UiVideoPacket { data: vec![0, 0, 0, 1], pts_us: sequence * 33333, sequence, key_frame: sequence == 1 }],
-                        source_width: 640, source_height: 480, epoch: 1, thermal_status: 0 })) { break; }
+                        source_width: 640, source_height: 480, epoch: 1, thermal_status: 0 })).await { break; }
                     count.fetch_add(1, Ordering::SeqCst);
                 }
             });
@@ -996,7 +1005,7 @@ mod tests {
             let _ = collection.await;
             await_notification(&host.video_closed, scheduler.as_ref()).await;
             feedback.await.unwrap().unwrap();
-            producer.join().unwrap();
+            producer.await.unwrap();
             assert!(!host.video_opened.load(Ordering::SeqCst));
         }).await;
     }

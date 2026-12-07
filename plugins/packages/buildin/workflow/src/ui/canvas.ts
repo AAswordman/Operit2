@@ -1,4 +1,4 @@
-import type { ComposeCanvasCommand, ComposeColor, ComposeDslContext, ComposeNode } from "../../../../../types/compose-dsl";
+import type { ComposeCanvasCommand, ComposeColor, ComposeDslContext, ComposeNode } from "../../../../../types/v201/compose-dsl";
 import { STYLES, values, type Workflow, type WorkflowNode, type Run } from "../model";
 import { edgeMatches } from "../engine";
 

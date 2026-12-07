@@ -8,7 +8,7 @@ use operit_runtime::services::TtsSynthesisService::TtsSynthesisService;
 use serde_json::json;
 
 /// Shares speech configuration, provider voices and synthesis across local and remote commands.
-pub fn run_tts_command(
+pub async fn run_tts_command(
     application: &OperitApplication,
     args: &[String],
     output: &mut CoreCommandOutput,
@@ -23,9 +23,9 @@ pub fn run_tts_command(
     );
     let value = match args {
         [command] if command == "provider-list" => json!(manager.getProviderCatalogEntries()?),
-        [command, id] if command == "voices" => json!(manager.getAvailableTtsVoices(id)?),
+        [command, id] if command == "voices" => json!(manager.getAvailableTtsVoices(id).await?),
         [command, id, model, voice] if command == "voice-add" => {
-            json!(manager.addTtsVoiceFromAvailable(id, model.clone(), voice.clone())?)
+            json!(manager.addTtsVoiceFromAvailable(id, model.clone(), voice.clone()).await?)
         }
         [command, id, model, voice] if command == "voice-custom" => {
             json!(manager.createCustomTtsVoice(id, model.clone(), voice.clone())?)
@@ -49,7 +49,7 @@ pub fn run_tts_command(
                 .synthesizeWithConfig(
                     id.ok_or("--config is required")?,
                     text.ok_or("--text is required")?,
-                )?;
+                ).await?;
             json!({"audioPaths": result.audioPaths})
         }
         [] => {

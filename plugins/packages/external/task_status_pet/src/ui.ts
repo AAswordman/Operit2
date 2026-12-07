@@ -1,4 +1,4 @@
-import type { ComposeDslContext, ComposeNode } from "../../../../types/compose-dsl";
+import type { ComposeDslContext, ComposeNode } from "../../../../types/v200/compose-dsl";
 import { CHANNEL, DEFAULTS, LABELS, MIN_WIDTH, MAX_WIDTH, petCaption, taskProgress, selectView, type Request, type Status, type Settings, type View } from "./model";
 
 /** Sends UI operations to the main runtime instead of maintaining per-window task state. */

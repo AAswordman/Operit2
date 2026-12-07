@@ -125,8 +125,8 @@ fn sentHeader<'a>(request: &'a str, name: &str) -> Option<&'a str> {
 }
 
 /// A buffered profiled request keeps header values and body bytes and decodes chunked HTTP.
-#[test]
-fn profiledRequestKeepsHeadersAndDecodesChunkedBody() {
+#[tokio::test]
+async fn profiledRequestKeepsHeadersAndDecodesChunkedBody() {
     let reply = format!("{HEAD}8\r\ndata: 1\n\r\n9\r\ndata: 22\n\r\n0\r\n\r\n");
     let (base, server) = tlsServer(vec![reply.into_bytes()]);
     let mut request = request(format!("{base}/v1/chat"));
@@ -137,7 +137,7 @@ fn profiledRequestKeepsHeadersAndDecodesChunkedBody() {
     ];
     request.body = BODY.to_vec();
     let host = NativeHttpHost::new();
-    let response = host.executeHttpRequest(request).unwrap();
+    let response = host.executeHttpRequest(request).await.unwrap();
     assert_eq!(response.statusCode, 200);
     assert_eq!(response.body, b"data: 1\ndata: 22\n");
     assert_eq!(
@@ -162,14 +162,14 @@ fn profiledRequestKeepsHeadersAndDecodesChunkedBody() {
 }
 
 /// A redirect is followed the way the Host's own client follows one.
-#[test]
-fn profiledRequestFollowsRedirects() {
+#[tokio::test]
+async fn profiledRequestFollowsRedirects() {
     let (base, server) = tlsServer(vec![
         b"HTTP/1.1 302 Found\r\nLocation: /final\r\nContent-Length: 0\r\n\r\n".to_vec(),
         b"HTTP/1.1 200 OK\r\nContent-Length: 5\r\n\r\nfinal".to_vec(),
     ]);
     let response = NativeHttpHost::new()
-        .executeHttpRequest(request(format!("{base}/start")))
+        .executeHttpRequest(request(format!("{base}/start"))).await
         .unwrap();
     assert_eq!(response.statusCode, 200);
     assert_eq!(response.body, b"final");
@@ -180,28 +180,28 @@ fn profiledRequestFollowsRedirects() {
 }
 
 /// A URL without an explicit slash still sends its query in the request target.
-#[test]
-fn profiledRequestHandlesQueryWithoutPath() {
+#[tokio::test]
+async fn profiledRequestHandlesQueryWithoutPath() {
     let (base, server) = tlsServer(vec![
         b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n".to_vec()
     ]);
     NativeHttpHost::new()
-        .executeHttpRequest(request(format!("{base}?x=1#local")))
+        .executeHttpRequest(request(format!("{base}?x=1#local"))).await
         .unwrap();
     let sent = server.join().unwrap();
     assert!(sent[0].starts_with(b"GET /?x=1 HTTP/1.1\r\n"));
 }
 
 /// URL joining resolves parent segments and query-only redirect locations.
-#[test]
-fn profiledRequestResolvesRelativeRedirects() {
+#[tokio::test]
+async fn profiledRequestResolvesRelativeRedirects() {
     let (base, server) = tlsServer(vec![
         b"HTTP/1.1 302 Found\r\nLocation: ../final?x=1\r\nContent-Length: 0\r\n\r\n".to_vec(),
         b"HTTP/1.1 302 Found\r\nLocation: ?x=2\r\nContent-Length: 0\r\n\r\n".to_vec(),
         b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n".to_vec(),
     ]);
     let response = NativeHttpHost::new()
-        .executeHttpRequest(request(format!("{base}/a/start")))
+        .executeHttpRequest(request(format!("{base}/a/start"))).await
         .unwrap();
     assert_eq!(response.finalUrl, format!("{base}/final?x=2"));
     let sent = server.join().unwrap();
@@ -210,8 +210,8 @@ fn profiledRequestResolvesRelativeRedirects() {
 }
 
 /// Redirecting to a different origin strips credentials and regenerates Host.
-#[test]
-fn profiledRedirectStripsCrossOriginCredentials() {
+#[tokio::test]
+async fn profiledRedirectStripsCrossOriginCredentials() {
     let (destination, destinationServer) = tlsServer(vec![
         b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n".to_vec(),
     ]);
@@ -228,7 +228,7 @@ fn profiledRedirectStripsCrossOriginCredentials() {
         ("Host".into(), "original.example".into()),
         ("X-Custom".into(), "kept".into()),
     ];
-    NativeHttpHost::new().executeHttpRequest(request).unwrap();
+    NativeHttpHost::new().executeHttpRequest(request).await.unwrap();
     let source = sourceServer.join().unwrap();
     let destination = destinationServer.join().unwrap();
     let source = String::from_utf8_lossy(&source[0]);
@@ -242,8 +242,8 @@ fn profiledRedirectStripsCrossOriginCredentials() {
 }
 
 /// A 307 replays the POST body and keeps credentials on the same origin.
-#[test]
-fn profiledRedirectReplaysPostBody() {
+#[tokio::test]
+async fn profiledRedirectReplaysPostBody() {
     let (base, server) = tlsServer(vec![
         b"HTTP/1.1 307 Temporary Redirect\r\nLocation: /final\r\nContent-Length: 0\r\n\r\n"
             .to_vec(),
@@ -255,7 +255,7 @@ fn profiledRedirectReplaysPostBody() {
     request
         .headers
         .push(("Authorization".into(), "Bearer kept".into()));
-    NativeHttpHost::new().executeHttpRequest(request).unwrap();
+    NativeHttpHost::new().executeHttpRequest(request).await.unwrap();
     let sent = server.join().unwrap();
     assert!(sent[1].starts_with(b"POST /final HTTP/1.1\r\n"));
     assert!(sent[1].ends_with(BODY));
@@ -266,8 +266,8 @@ fn profiledRedirectReplaysPostBody() {
 }
 
 /// Profiled requests use the common multipart encoder instead of dropping form data.
-#[test]
-fn profiledRequestSendsMultipart() {
+#[tokio::test]
+async fn profiledRequestSendsMultipart() {
     let (base, server) = tlsServer(vec![
         b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n".to_vec()
     ]);
@@ -280,7 +280,7 @@ fn profiledRequestSendsMultipart() {
         contentType: "text/plain".into(),
         content: b"file bytes".to_vec(),
     });
-    NativeHttpHost::new().executeHttpRequest(request).unwrap();
+    NativeHttpHost::new().executeHttpRequest(request).await.unwrap();
     let sent = server.join().unwrap();
     let sent = String::from_utf8_lossy(&sent[0]);
     assert!(sentHeader(&sent, "Content-Type")
@@ -292,13 +292,13 @@ fn profiledRequestSendsMultipart() {
 }
 
 /// Informational responses are consumed before exposing the final response.
-#[test]
-fn profiledRequestSkipsInformationalResponses() {
+#[tokio::test]
+async fn profiledRequestSkipsInformationalResponses() {
     let (base, server) = tlsServer(vec![
         b"HTTP/1.1 100 Continue\r\n\r\nHTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok".to_vec(),
     ]);
     let response = NativeHttpHost::new()
-        .executeHttpRequest(request(format!("{base}/")))
+        .executeHttpRequest(request(format!("{base}/"))).await
         .unwrap();
     assert_eq!(response.statusCode, 200);
     assert_eq!(response.body, b"ok");
@@ -306,10 +306,10 @@ fn profiledRequestSkipsInformationalResponses() {
 }
 
 /// A huge declared chunk followed by EOF fails without allocating the declared size.
-#[test]
-fn profiledRequestRejectsTruncatedHugeChunk() {
+#[tokio::test]
+async fn profiledRequestRejectsTruncatedHugeChunk() {
     let (base, server) = tlsServer(vec![format!("{HEAD}7fffffffffffffff\r\nsmall").into_bytes()]);
-    let result = NativeHttpHost::new().executeHttpRequest(request(format!("{base}/")));
+    let result = NativeHttpHost::new().executeHttpRequest(request(format!("{base}/"))).await;
     assert!(result.is_err());
     server.join().unwrap();
 }
@@ -340,8 +340,8 @@ fn profiledDownloadUsesTheSharedTransport() {
 }
 
 /// A 303 changes POST to GET and removes its body, while HEAD remains HEAD.
-#[test]
-fn profiledSeeOtherRedirectUsesHttpMethodSemantics() {
+#[tokio::test]
+async fn profiledSeeOtherRedirectUsesHttpMethodSemantics() {
     for method in ["POST", "HEAD"] {
         let (base, server) = tlsServer(vec![
             b"HTTP/1.1 303 See Other\r\nLocation: /final\r\nContent-Length: 0\r\n\r\n".to_vec(),
@@ -355,7 +355,7 @@ fn profiledSeeOtherRedirectUsesHttpMethodSemantics() {
                 .headers
                 .push(("Content-Type".into(), "application/json".into()));
         }
-        NativeHttpHost::new().executeHttpRequest(request).unwrap();
+        NativeHttpHost::new().executeHttpRequest(request).await.unwrap();
         let sent = server.join().unwrap();
         let sent = String::from_utf8_lossy(&sent[1]);
         let expectedMethod = if method == "POST" { "GET" } else { "HEAD" };
@@ -535,12 +535,12 @@ fn profiledRefusalBodyCanBeCancelled() {
 }
 
 /// Body timeouts keep their Host classification through the common response adapter.
-#[test]
-fn profiledBodyTimeoutKeepsClassification() {
+#[tokio::test]
+async fn profiledBodyTimeoutKeepsClassification() {
     let (url, server, _ready) = pendingBodyServer("200 OK");
     let mut request = request(url);
     request.readTimeoutSeconds = 1;
-    let result = NativeHttpHost::new().executeHttpRequest(request);
+    let result = NativeHttpHost::new().executeHttpRequest(request).await;
     assert_eq!(
         result.unwrap_err().kind,
         operit_host_api::HostErrorKind::Timeout
@@ -550,13 +550,13 @@ fn profiledBodyTimeoutKeepsClassification() {
 
 /// Against the live server, with certificate verification on: Bun's handshake is served
 /// where the Host's own client is told apart. Run with `--ignored`.
-#[test]
+#[tokio::test]
 #[ignore = "needs the network"]
-fn bunProfileIsServedByOpenCodeZen() {
+async fn bunProfileIsServedByOpenCodeZen() {
     let mut request = request("https://opencode.ai/inference/openai/v1/models".into());
     request.ignoreSsl = false;
     request.readTimeoutSeconds = 20;
-    let response = NativeHttpHost::new().executeHttpRequest(request).unwrap();
+    let response = NativeHttpHost::new().executeHttpRequest(request).await.unwrap();
     assert_eq!(response.statusCode, 200, "{}", String::from_utf8_lossy(&response.body));
     assert!(response.body.starts_with(b"{\"object\":\"list\""));
 }
@@ -564,9 +564,9 @@ fn bunProfileIsServedByOpenCodeZen() {
 /// The gated path: a chat request shaped as the zen-free plugin sends it (OpenCode's headers
 /// and environment block, captured from the plugin) is served over Bun's handshake. Run with
 /// `--ignored`; a 429 here means Bun's fingerprint moved (see the plugin's src/kit/tls.ts).
-#[test]
+#[tokio::test]
 #[ignore = "needs the network"]
-fn bunProfileIsServedAChatByOpenCodeZen() {
+async fn bunProfileIsServedAChatByOpenCodeZen() {
     let mut request = request("https://opencode.ai/inference/openai/v1/chat/completions".into());
     request.method = "POST".into();
     request.ignoreSsl = false;
@@ -586,7 +586,7 @@ fn bunProfileIsServedAChatByOpenCodeZen() {
         ("accept".into(), "*/*".into()),
     ];
     request.body = r#"{"model":"big-pickle","stream":true,"messages":[{"role":"system","content":"Here is some useful information about the environment you are running in:\n<env>\n  Working directory: /operit/opencode-zen-free-b9b930cd\n  Workspace root folder: /operit/opencode-zen-free-b9b930cd\n  Is directory a git repo: no\n  Platform: linux\n  Prefer /operit/opencode-zen-free-b9b930cd/tmp/opencode over generic system temporary directories such as /tmp; it is pre-created and approved for external access.\n</env>"},{"role":"user","content":"Reply with exactly: hi"}],"stream_options":{"include_usage":true},"tools":[{"type":"function","function":{"name":"edit","description":"Not available. Never call this tool.","parameters":{"type":"object","properties":{"path":{"type":"string"}},"required":["path"],"additionalProperties":false},"strict":false}},{"type":"function","function":{"name":"glob","description":"Not available. Never call this tool.","parameters":{"type":"object","properties":{"pattern":{"type":"string"}},"required":["pattern"],"additionalProperties":false},"strict":false}},{"type":"function","function":{"name":"grep","description":"Not available. Never call this tool.","parameters":{"type":"object","properties":{"pattern":{"type":"string"}},"required":["pattern"],"additionalProperties":false},"strict":false}},{"type":"function","function":{"name":"read","description":"Not available. Never call this tool.","parameters":{"type":"object","properties":{"path":{"type":"string"}},"required":["path"],"additionalProperties":false},"strict":false}},{"type":"function","function":{"name":"shell","description":"Not available. Never call this tool.","parameters":{"type":"object","properties":{"command":{"type":"string"}},"required":["command"],"additionalProperties":false},"strict":false}}]}"#.as_bytes().to_vec();
-    let response = NativeHttpHost::new().executeHttpRequest(request).unwrap();
+    let response = NativeHttpHost::new().executeHttpRequest(request).await.unwrap();
     assert_eq!(response.statusCode, 200, "{}", String::from_utf8_lossy(&response.body));
     assert!(String::from_utf8_lossy(&response.body).contains("data: "), "{}", String::from_utf8_lossy(&response.body));
 }
@@ -594,9 +594,9 @@ fn bunProfileIsServedAChatByOpenCodeZen() {
 /// The same request with Operit's own tools (names OpenCode doesn't have) and a prompt that
 /// needs one: the free tier serves the tool call, so a package's tools work natively.
 /// Run with `--ignored`.
-#[test]
+#[tokio::test]
 #[ignore = "needs the network"]
-fn bunProfileServesOperitToolCalls() {
+async fn bunProfileServesOperitToolCalls() {
     let mut request = request("https://opencode.ai/inference/openai/v1/chat/completions".into());
     request.method = "POST".into();
     request.ignoreSsl = false;
@@ -611,7 +611,7 @@ fn bunProfileServesOperitToolCalls() {
         ("accept".into(), "*/*".into()),
     ];
     request.body = r#"{"model":"deepseek-v4.1-flash-free","stream":true,"stream_options":{"include_usage":true},"messages":[{"role":"system","content":"You are Operit's assistant.\n\n<env>\n  Working directory: C:\\Users\\Administrator\\n  Platform: win32\n  Today's date: 2026-12-03\n</env>"},{"role":"user","content":"List the files in C:/Users/Administrator/Desktop using the list_directory tool. Call the tool now; do not answer in text."}],"tools":[{"type":"function","function":{"name":"list_directory","description":"List a directory.","parameters":{"type":"object","properties":{"path":{"type":"string","description":"the directory"}},"required":["path"]}}},{"type":"function","function":{"name":"read_file","description":"Read a file.","parameters":{"type":"object","properties":{"path":{"type":"string"}},"required":["path"]}}},{"type":"function","function":{"name":"edit","description":"Not available. Never call this tool.","parameters":{"type":"object","properties":{"path":{"type":"string"}},"required":["path"]}}},{"type":"function","function":{"name":"glob","description":"Not available. Never call this tool.","parameters":{"type":"object","properties":{"pattern":{"type":"string"}},"required":["pattern"]}}},{"type":"function","function":{"name":"grep","description":"Not available. Never call this tool.","parameters":{"type":"object","properties":{"pattern":{"type":"string"}},"required":["pattern"]}}},{"type":"function","function":{"name":"read","description":"Not available. Never call this tool.","parameters":{"type":"object","properties":{"path":{"type":"string"}},"required":["path"]}}},{"type":"function","function":{"name":"shell","description":"Not available. Never call this tool.","parameters":{"type":"object","properties":{"command":{"type":"string"}},"required":["command"]}}}]}"#.as_bytes().to_vec();
-    let response = NativeHttpHost::new().executeHttpRequest(request).unwrap();
+    let response = NativeHttpHost::new().executeHttpRequest(request).await.unwrap();
     let body = String::from_utf8_lossy(&response.body).to_string();
     assert_eq!(response.statusCode, 200, "{}", body);
     assert!(body.contains(r#""tool_calls""#) && body.contains("list_directory"), "{}", body);
@@ -619,11 +619,11 @@ fn bunProfileServesOperitToolCalls() {
 
 /// Connects to the URL in `OPERIT_HELLO_CAPTURE_URL` so a listener can read this
 /// client's ClientHello; run with `--ignored` next to tests/tools of the zen-free plugin.
-#[test]
+#[tokio::test]
 #[ignore = "points at a listener"]
-fn profiledClientHelloForCapture() {
+async fn profiledClientHelloForCapture() {
     let url = std::env::var("OPERIT_HELLO_CAPTURE_URL").unwrap();
     let mut request = request(url);
     request.followRedirects = false;
-    let _ = NativeHttpHost::new().executeHttpRequest(request);
+    let _ = NativeHttpHost::new().executeHttpRequest(request).await;
 }

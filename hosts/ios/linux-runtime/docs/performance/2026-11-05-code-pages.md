@@ -91,7 +91,7 @@
 
 ## 证据与复现
 
-证据目录：`tools/ios-runtime/arm64/build/code-pages-2026-11-05/`。
+证据目录：`tools/runtime/ios/arm64/build/code-pages-2026-11-05/`。
 
 - `control/` 冻结旧 CLI、归档、旧头 / 源码及对应基准源；`candidate-operit-arm64*` 为最终二进制。
 - `component-comparison.json`、`components-*.jsonl` 保存所有秒数、次数、校验和与正反序结果。

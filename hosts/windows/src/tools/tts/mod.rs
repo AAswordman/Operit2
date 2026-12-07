@@ -54,6 +54,7 @@ impl WindowsTtsPlaybackHost {
     }
 }
 
+#[operit_host_api::async_trait]
 impl TtsPlaybackHost for WindowsTtsPlaybackHost {
     /// Reports Windows System.Speech availability.
     fn supportsSystemSpeech(&self) -> bool {
@@ -61,7 +62,7 @@ impl TtsPlaybackHost for WindowsTtsPlaybackHost {
     }
 
     /// Starts one generated speech audio file through Windows MCI.
-    fn playAudio(&self, path: &str) -> HostResult<TtsPlaybackStatus> {
+    async fn playAudio(&self, path: &str) -> HostResult<TtsPlaybackStatus> {
         let path = path.trim();
         if path.is_empty() {
             return Err(HostError::new("tts audio path is empty"));
@@ -84,7 +85,7 @@ impl TtsPlaybackHost for WindowsTtsPlaybackHost {
     }
 
     /// Synthesizes and starts one generation-checked Windows utterance.
-    fn speakText(&self, request: TtsPlaybackRequest) -> HostResult<TtsPlaybackStatus> {
+    async fn speakText(&self, request: TtsPlaybackRequest) -> HostResult<TtsPlaybackStatus> {
         let text = request.text.trim();
         if text.is_empty() {
             return Err(HostError::new("tts text is empty"));
@@ -108,7 +109,7 @@ impl TtsPlaybackHost for WindowsTtsPlaybackHost {
             speed: request.speed,
             pitch: request.pitch,
             outputFormat: "wav".to_string(),
-        }) {
+        }).await {
             Ok(synthesis) => synthesis,
             Err(error) => {
                 let mut state = self.state.lock().map_err(playbackLockError)?;
@@ -133,7 +134,7 @@ impl TtsPlaybackHost for WindowsTtsPlaybackHost {
     }
 
     /// Pauses active MCI playback.
-    fn pauseSpeech(&self) -> HostResult<TtsPlaybackStatus> {
+    async fn pauseSpeech(&self) -> HostResult<TtsPlaybackStatus> {
         let mut state = self.state.lock().map_err(playbackLockError)?;
         if !windowsPlaybackActive(&mut state)? {
             state.details = "Windows system TTS playback is not active".to_string();
@@ -154,7 +155,7 @@ impl TtsPlaybackHost for WindowsTtsPlaybackHost {
     }
 
     /// Resumes paused MCI playback.
-    fn resumeSpeech(&self) -> HostResult<TtsPlaybackStatus> {
+    async fn resumeSpeech(&self) -> HostResult<TtsPlaybackStatus> {
         let mut state = self.state.lock().map_err(playbackLockError)?;
         if !windowsPlaybackActive(&mut state)? {
             state.details = "Windows system TTS playback is not active".to_string();
@@ -175,7 +176,7 @@ impl TtsPlaybackHost for WindowsTtsPlaybackHost {
     }
 
     /// Invalidates preparation and stops active MCI playback.
-    fn stopSpeech(&self) -> HostResult<TtsPlaybackStatus> {
+    async fn stopSpeech(&self) -> HostResult<TtsPlaybackStatus> {
         let mut state = self.state.lock().map_err(playbackLockError)?;
         state.generation = state.generation.wrapping_add(1);
         state.preparing = false;
@@ -185,23 +186,24 @@ impl TtsPlaybackHost for WindowsTtsPlaybackHost {
     }
 
     /// Returns the current Windows speech playback state.
-    fn speechState(&self) -> HostResult<TtsPlaybackStatus> {
+    async fn speechState(&self) -> HostResult<TtsPlaybackStatus> {
         let mut state = self.state.lock().map_err(playbackLockError)?;
         windowsPlaybackStatus(&mut state)
     }
 }
 
+#[operit_host_api::async_trait]
 impl TtsSynthesisHost for WindowsTtsSynthesisHost {
     /// Exports synthesized audio while keeping temporary native files inside the host.
-    fn synthesizeSpeechBytes(&self, request: TtsSynthesisRequest) -> HostResult<Vec<u8>> {
-        let result = self.synthesizeSpeech(request)?;
+    async fn synthesizeSpeechBytes(&self, request: TtsSynthesisRequest) -> HostResult<Vec<u8>> {
+        let result = self.synthesizeSpeech(request).await?;
         let bytes = std::fs::read(&result.audioPath).map_err(|error| operit_host_api::HostError::new(error.to_string()))?;
         std::fs::remove_file(&result.audioPath).map_err(|error| operit_host_api::HostError::new(error.to_string()))?;
         Ok(bytes)
     }
 
     /// Synthesizes one utterance into a temporary WAV file.
-    fn synthesizeSpeech(&self, request: TtsSynthesisRequest) -> HostResult<TtsSynthesisResponse> {
+    async fn synthesizeSpeech(&self, request: TtsSynthesisRequest) -> HostResult<TtsSynthesisResponse> {
         let text = request.text.trim();
         if text.is_empty() {
             return Err(HostError::new("tts text is empty"));

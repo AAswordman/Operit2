@@ -1,5 +1,5 @@
-import type { Theme } from "../../../../types/theme";
-import type { Tts } from "../../../../types/tts";
+import type { Theme } from "../../../../types/v201/theme";
+import type { Tts } from "../../../../types/v201/tts";
 
 /** Constrains controlled boundary records to the sole officially generated independent configuration schema. */
 export type SelectionSettingsInput = {

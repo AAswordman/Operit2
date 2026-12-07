@@ -443,19 +443,19 @@ impl VisualFileSystem {
 
     /// Opens a mapped host file with the platform file opener.
     #[allow(non_snake_case)]
-    pub fn openFile(&self, path: &str) -> Result<(), String> {
+    pub async fn openFile(&self, path: &str) -> Result<(), String> {
         let resolved = self.resolvePath(path)?;
         self.host
-            .openFile(&resolved.physicalPath)
+            .openFile(&resolved.physicalPath).await
             .map_err(hostErrorMessage)
     }
 
     /// Shares a mapped host file through the platform share surface.
     #[allow(non_snake_case)]
-    pub fn shareFile(&self, path: &str, title: &str) -> Result<(), String> {
+    pub async fn shareFile(&self, path: &str, title: &str) -> Result<(), String> {
         let resolved = self.resolvePath(path)?;
         self.host
-            .shareFile(&resolved.physicalPath, title)
+            .shareFile(&resolved.physicalPath, title).await
             .map_err(hostErrorMessage)
     }
 }
@@ -533,13 +533,14 @@ mod tests {
         }
     }
 
+    #[operit_host_contract::async_trait]
     impl HttpHost for DownloadHost {
         /// Declares the test host's ordinary byte delivery capability.
         fn imageDelivery(&self) -> HttpImageDelivery {
             HttpImageDelivery::Bytes
         }
         /// Rejects buffered requests so a download cannot silently change transport.
-        fn executeHttpRequest(&self, _: HttpRequestData) -> HostResult<HttpResponseData> {
+        async fn executeHttpRequest(&self, _: HttpRequestData) -> HostResult<HttpResponseData> {
             unreachable!()
         }
         /// Consumes the virtual destination without extracting its backend locator.

@@ -614,7 +614,7 @@ void main() {
     final panelKey = GlobalKey<ModelSettingsPanelState>();
     await _pumpModelSettings(tester, bridge, panelKey);
     final l10n = AppLocalizations.of(panelKey.currentContext!)!;
-    await tester.tap(find.byTooltip('添加模型供应商'));
+    await tester.tap(find.byTooltip(l10n.settingsModelAddProvider));
     await tester.pumpAndSettle();
     await tester.tap(find.text('OpenAI'));
     await tester.pumpAndSettle();
@@ -627,7 +627,7 @@ void main() {
     expect(find.text(l10n.settingsModelEditProvider), findsOneWidget);
     await tester.tap(find.text(l10n.cancel).last);
     await tester.pumpAndSettle();
-    await tester.tap(find.byTooltip('添加模型供应商'));
+    await tester.tap(find.byTooltip(l10n.settingsModelAddProvider));
     await tester.pumpAndSettle();
     await tester.tap(find.text('OpenAI'));
     await tester.pumpAndSettle();
@@ -647,6 +647,39 @@ void main() {
     expect(bridge.addedAccount, (bridge.provider.id, 'another-account'));
     expect(bridge.savedProvider, isNull);
     expect(tester.takeException(), isNull);
+  });
+  testWidgets('another account can use a different API endpoint', (tester) async {
+    final bridge = _ModelSettingsBridge();
+    final panelKey = GlobalKey<ModelSettingsPanelState>();
+    await _pumpModelSettings(tester, bridge, panelKey);
+    final l10n = AppLocalizations.of(panelKey.currentContext!)!;
+    await tester.tap(find.byTooltip(l10n.settingsModelAddProvider));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('OpenAI'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text(l10n.settingsModelProviderAddAnotherAccount));
+    await tester.pumpAndSettle();
+    final endpoint = find.widgetWithText(
+      TextFormField,
+      l10n.settingsModelApiEndpoint,
+    );
+    expect(
+      tester.widget<EditableText>(find.descendant(
+        of: endpoint,
+        matching: find.byType(EditableText),
+      )).readOnly,
+      isFalse,
+    );
+    await tester.enterText(endpoint, 'https://another.example/v1');
+    await tester.enterText(find.byType(ApiKeyTextField), 'another-account');
+    await tester.tap(find.text(l10n.settingsModelProviderAddAnotherAccount).last);
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 400));
+    expect(bridge.addedAccount, isNull);
+    expect(bridge.provider.endpoint, 'https://example.com/v1');
+    expect(bridge.createdProvider?.endpoint, 'https://another.example/v1');
+    expect(bridge.createdProvider?.apiKey, 'another-account');
+    expect(bridge.createdProvider?.name, 'Test Provider 2');
   });
   testWidgets('model picker opens with a loading indicator immediately', (
     tester,
@@ -1341,6 +1374,7 @@ class _ModelSettingsBridge extends OperitRuntimeBridge {
 
   final Map<String, core.FunctionModelBinding> chatBindings = {};
   core.ProviderProfile? savedProvider;
+  core.ProviderProfile? createdProvider;
   (String providerId, String apiKey)? addedAccount;
   int? catalogUpdatedAt;
   int catalogRefreshCalls = 0;
@@ -1714,6 +1748,12 @@ class _ModelSettingsBridge extends OperitRuntimeBridge {
           (request.args as Map)['provider'] as Map<String, Object?>,
         );
         result = savedProvider!.toJson();
+      case 'createProviderProfile':
+        createdProvider = core.ProviderProfile.fromJson({
+          ...(request.args as Map)['provider'] as Map<String, Object?>,
+          'id': 'another-provider',
+        });
+        result = createdProvider!.toJson();
       case 'addProviderAccount':
         addedAccount = (
           (request.args as Map)['providerId']! as String,
@@ -1768,6 +1808,7 @@ class _ModelSettingsBridge extends OperitRuntimeBridge {
                   defaultFileFieldName: 'file',
                   defaultModelFieldName: 'model',
                   defaultLanguageFieldName: 'language',
+                  defaultRequestBody: null,
                   defaultResponseTextJsonPath: 'text',
                   defaultHeaders: [],
                 ).toJson(),

@@ -33,7 +33,7 @@ def main() -> int:
     if target not in allowed[platform]:
         raise ValueError(f'Unsupported relay release target for {platform}: {target}')
     version = release_version()
-    relay_root = REPO_ROOT / 'tools/relay'
+    relay_root = REPO_ROOT / 'tools/apps/external/relay'
     target_dir = args.target_dir.resolve()
     command = ['cargo', 'build', '--release', '--locked', '--manifest-path',
                str(relay_root / 'Cargo.toml'), '--target', target, '--target-dir', str(target_dir)]

@@ -170,7 +170,7 @@ async fn native_character_editor_webview_actions_preserve_session_revision_order
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).ancestors().nth(4).unwrap();
     let source = std::fs::read_to_string(root.join("plugins/packages/buildin/character_cards/dist/ui/main/index.ui.js")).unwrap();
     let setup = r#"exports.install = function() {
-        __operitNativeComposeWebViewControllerCommand = function(command) {
+        __operitNativeComposeWebViewControllerCommandSuspend = async function(_owner, command) {
             globalThis.characterControllerCommand = command;
             return {success:true, data:null};
         };
@@ -622,7 +622,7 @@ async fn native_character_avatar_picker_keeps_all_retained_revisions() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).ancestors().nth(4).unwrap();
     let source = std::fs::read_to_string(root.join("plugins/packages/buildin/character_cards/dist/ui/main/index.ui.js")).unwrap();
     let setup = r#"exports.install = function() {
-        __operitNativeComposeWebViewControllerCommand = function(command) {
+        __operitNativeComposeWebViewControllerCommandSuspend = async function(_owner, command) {
             if (command.command === 'addJavascriptInterface') globalThis.avatarControllerMethods = command.payload.object;
             return {success:true, data:null};
         };

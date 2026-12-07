@@ -54,21 +54,23 @@ impl AppleTtsPlaybackHost {
     }
 }
 
+#[operit_host_api::async_trait]
 impl TtsSynthesisHost for AppleTtsSynthesisHost {
     /// Exports synthesized audio while keeping temporary native files inside the host.
-    fn synthesizeSpeechBytes(&self, request: TtsSynthesisRequest) -> HostResult<Vec<u8>> {
-        let result = self.synthesizeSpeech(request)?;
+    async fn synthesizeSpeechBytes(&self, request: TtsSynthesisRequest) -> HostResult<Vec<u8>> {
+        let result = self.synthesizeSpeech(request).await?;
         let bytes = std::fs::read(&result.audioPath).map_err(|error| operit_host_api::HostError::new(error.to_string()))?;
         std::fs::remove_file(&result.audioPath).map_err(|error| operit_host_api::HostError::new(error.to_string()))?;
         Ok(bytes)
     }
 
     /// Synthesizes one Apple system speech request into an audio file.
-    fn synthesizeSpeech(&self, request: TtsSynthesisRequest) -> HostResult<TtsSynthesisResponse> {
+    async fn synthesizeSpeech(&self, request: TtsSynthesisRequest) -> HostResult<TtsSynthesisResponse> {
         (self.synthesizer)(request)
     }
 }
 
+#[operit_host_api::async_trait]
 impl TtsPlaybackHost for AppleTtsPlaybackHost {
     /// Reports Apple AVSpeechSynthesizer availability through the owner host.
     fn supportsSystemSpeech(&self) -> bool {
@@ -76,32 +78,32 @@ impl TtsPlaybackHost for AppleTtsPlaybackHost {
     }
 
     /// Starts one generated speech audio file in the Apple owner application.
-    fn playAudio(&self, path: &str) -> HostResult<TtsPlaybackStatus> {
+    async fn playAudio(&self, path: &str) -> HostResult<TtsPlaybackStatus> {
         self.call("play", Some(path.to_string()), None)
     }
 
     /// Starts one Apple system speech request.
-    fn speakText(&self, request: TtsPlaybackRequest) -> HostResult<TtsPlaybackStatus> {
+    async fn speakText(&self, request: TtsPlaybackRequest) -> HostResult<TtsPlaybackStatus> {
         self.call("speak", None, Some(request))
     }
 
     /// Pauses the active Apple speech session.
-    fn pauseSpeech(&self) -> HostResult<TtsPlaybackStatus> {
+    async fn pauseSpeech(&self) -> HostResult<TtsPlaybackStatus> {
         self.call("pause", None, None)
     }
 
     /// Resumes the active Apple speech session.
-    fn resumeSpeech(&self) -> HostResult<TtsPlaybackStatus> {
+    async fn resumeSpeech(&self) -> HostResult<TtsPlaybackStatus> {
         self.call("resume", None, None)
     }
 
     /// Stops the active Apple speech session.
-    fn stopSpeech(&self) -> HostResult<TtsPlaybackStatus> {
+    async fn stopSpeech(&self) -> HostResult<TtsPlaybackStatus> {
         self.call("stop", None, None)
     }
 
     /// Returns the current Apple speech session state.
-    fn speechState(&self) -> HostResult<TtsPlaybackStatus> {
+    async fn speechState(&self) -> HostResult<TtsPlaybackStatus> {
         self.call("status", None, None)
     }
 }

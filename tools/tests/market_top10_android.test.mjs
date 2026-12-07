@@ -4,7 +4,7 @@ import vm from 'node:vm';
 import { readFileSync, existsSync, readdirSync } from 'node:fs';
 import { join, resolve, dirname, relative } from 'node:path';
 import { installScopedHostRuntime, installGeneratedToolsRuntime } from './fixtures/scoped_host_runtime.mjs';
-import { readSdkScript, composeContextScript } from '../runtime/compose_scripts.mjs';
+import { readSdkScript, composeContextScript } from '../../plugins/tools/compose_scripts.mjs';
 
 // External market artifacts are deliberately not vendored. The audit report records versions/hashes.
 const directory = process.env.OPERIT_MARKET_TOP10_DIR;
@@ -135,7 +135,8 @@ test('market #8: original Moodlet force directive and XML renderer run', {skip: 
 });
 
 function contextSafeWebView(context) {
-  context.__operitNativeComposeWebViewControllerCommand = () => ({success: true, data: {}});
+  context.__operitInvokeHostAsync = async (binding, args, decode) => decode(await binding("fixture", ...args));
+  context.__operitNativeComposeWebViewControllerCommandSuspend = async () => ({success: true, data: {}});
 }
 
 /** Renders with the real Compose context; Android widgets/WebViews still need a device check. */

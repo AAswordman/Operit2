@@ -116,6 +116,7 @@ struct ResourceHost {
     corrupt_protection: bool,
 }
 
+#[operit_host_api::async_trait]
 impl FileSystemHost for ResourceHost {
     fn envLabel(&self) -> &str {
         "test"
@@ -222,10 +223,10 @@ impl FileSystemHost for ResourceHost {
     fn unzipFiles(&self, _: &str, _: &str) -> HostResult<()> {
         unimplemented!()
     }
-    fn openFile(&self, _: &str) -> HostResult<()> {
+    async fn openFile(&self, _: &str) -> HostResult<()> {
         unimplemented!()
     }
-    fn shareFile(&self, _: &str, _: &str) -> HostResult<()> {
+    async fn shareFile(&self, _: &str, _: &str) -> HostResult<()> {
         unimplemented!()
     }
 }

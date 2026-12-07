@@ -7,17 +7,21 @@ use operit_host_native_common::{
     NativeHostJavaScriptRuntimeHost, NativeHostRuntimeTaskSchedulerHost, NativeRuntimeStorageHost,
     PosixFileSystemHost,
 };
-use operit_link::{fromCoreValue, toCoreValue, CoreCallRequest, CoreLinkSharedClient};
+use operit_link::{fromCoreValue, toCoreValue, CoreCallRequest, CoreLinkSharedClient, CoreWatchRequest};
 use operit_proxy_local::LocalCoreProxy;
 use operit_runtime::core::application::OperitApplication::OperitApplication;
 use operit_runtime::plugins::toolpkg::{
     ToolPkgHookBridgeSupport::ToolPkgBridgeRuntime, ToolPkgXmlRenderBridge::ToolPkgXmlRenderBridge,
 };
+use operit_runtime::services::RuntimeHostInteractionService::{
+    requestOwnerSystemOperationAsync, RuntimeHostInteractionRequest,
+    RuntimeHostInteractionSystemOperationPayload,
+};
 use operit_tools::tools::packTool::RuntimePackageManager::RuntimePackageManager;
 use serde_json::json;
 
-/// Supplies only the locale needed to load this test plugin.
-struct TestLocale;
+/// Supplies a fixed locale and sends notifications through the real owner broker.
+struct TestSystemHost;
 
 /// Permits tool registration while rejecting model-provider traffic in accounting tests.
 struct NoNetworkHttpHost;
@@ -33,13 +37,14 @@ impl operit_host_api::HttpStreamHost for NoNetworkHttpHost {
     }
 }
 
+#[operit_host_api::async_trait]
 impl operit_host_api::HttpHost for NoNetworkHttpHost {
     /// Declares buffered delivery for tool registration.
     fn imageDelivery(&self) -> operit_host_api::HttpImageDelivery {
         operit_host_api::HttpImageDelivery::Bytes
     }
     /// Rejects unexpected provider requests.
-    fn executeHttpRequest(&self, _: operit_host_api::HttpRequestData) -> operit_host_api::HostResult<operit_host_api::HttpResponseData> {
+    async fn executeHttpRequest(&self, _: operit_host_api::HttpRequestData) -> operit_host_api::HostResult<operit_host_api::HttpResponseData> {
         panic!("context accounting must not issue HTTP requests")
     }
     /// Rejects unexpected downloads.
@@ -49,36 +54,78 @@ impl operit_host_api::HttpHost for NoNetworkHttpHost {
 }
 
 /// Rejects system operations outside the local rendering fixture.
-macro_rules! unsupported_system_operations {
-    ($($name:ident($($arg:ident: $ty:ty),*) -> $result:ty;)*) => {
-        $(/// Rejects a system operation outside this rendering fixture.
-        #[allow(non_snake_case, unused_variables)]
-        fn $name(&self, $($arg: $ty),*) -> operit_host_api::HostResult<$result> {
-            panic!("unexpected system operation: {}", stringify!($name));
-        })*
-    };
-}
 
-impl operit_host_api::SystemOperationHost for TestLocale {
+#[operit_host_api::async_trait]
+impl operit_host_api::SystemOperationHost for TestSystemHost {
     /// Keeps registration independent of the workstation's locale.
     fn getSystemLanguageCode(&self) -> operit_host_api::HostResult<String> {
         Ok("en".into())
     }
-    unsupported_system_operations! {
-        sendNotification(request: &operit_host_api::SystemNotificationRequest) -> ();
-        modifySystemSetting(namespace: &str, setting: &str, value: &str) -> operit_host_api::SystemSettingData;
-        getSystemSetting(namespace: &str, setting: &str) -> operit_host_api::SystemSettingData;
-        installApp(source: &dyn operit_host_api::FileSource, timing: operit_host_api::AppInstallTiming) -> operit_host_api::AppOperationData;
-        uninstallApp(packageName: &str) -> operit_host_api::AppOperationData;
-        listInstalledApps(includeSystemApps: bool) -> operit_host_api::AppListData;
-        startApp(packageName: &str) -> operit_host_api::AppOperationData;
-        stopApp(packageName: &str) -> operit_host_api::AppOperationData;
-        getNotifications(limit: i32, includeOngoing: bool) -> operit_host_api::NotificationData;
-        getAppUsageTime(packageName: &str, sinceHours: i32, limit: i32, includeSystemApps: bool) -> operit_host_api::AppUsageTimeResultData;
-        getDeviceLocation(timeout: i32, highAccuracy: bool, includeAddress: bool) -> operit_host_api::LocationData;
-        getDeviceInfo() -> operit_host_api::DeviceInfoData;
-        captureScreenshot() -> String;
-        recognizeText(imagePath: &dyn operit_host_api::FileSource, language: operit_host_api::OCRLanguage, quality: operit_host_api::OCRQuality) -> String;
+    /// Mirrors the asynchronous mobile Host call with a short test deadline.
+    fn sendNotification(&self, request: operit_host_api::SystemNotificationRequest) -> operit_host_api::SystemNotificationFuture<'_> {
+        Box::pin(async move {
+            requestOwnerSystemOperationAsync(
+                "",
+                RuntimeHostInteractionSystemOperationPayload {
+                    operation: "send_notification".into(),
+                    paramsJson: serde_json::to_string(&request).unwrap(),
+                },
+                Duration::from_secs(3),
+            ).await.map_err(operit_host_api::HostError::new)?;
+            Ok(())
+        })
+    }
+    async fn modifySystemSetting(&self, namespace: &str, setting: &str, value: &str) -> operit_host_api::HostResult<operit_host_api::SystemSettingData> { unreachable!() }
+    async fn getSystemSetting(&self, namespace: &str, setting: &str) -> operit_host_api::HostResult<operit_host_api::SystemSettingData> { unreachable!() }
+    async fn installApp(&self, source: &dyn operit_host_api::FileSource, timing: operit_host_api::AppInstallTiming) -> operit_host_api::HostResult<operit_host_api::AppOperationData> { unreachable!() }
+    async fn uninstallApp(&self, packageName: &str) -> operit_host_api::HostResult<operit_host_api::AppOperationData> { unreachable!() }
+    async fn listInstalledApps(&self, includeSystemApps: bool) -> operit_host_api::HostResult<operit_host_api::AppListData> { unreachable!() }
+    async fn startApp(&self, packageName: &str) -> operit_host_api::HostResult<operit_host_api::AppOperationData> { unreachable!() }
+    async fn stopApp(&self, packageName: &str) -> operit_host_api::HostResult<operit_host_api::AppOperationData> { unreachable!() }
+    async fn getNotifications(&self, limit: i32, includeOngoing: bool) -> operit_host_api::HostResult<operit_host_api::NotificationData> { unreachable!() }
+    async fn getAppUsageTime(&self, packageName: &str, sinceHours: i32, limit: i32, includeSystemApps: bool) -> operit_host_api::HostResult<operit_host_api::AppUsageTimeResultData> { unreachable!() }
+    async fn getDeviceLocation(&self, timeout: i32, highAccuracy: bool, includeAddress: bool) -> operit_host_api::HostResult<operit_host_api::LocationData> { unreachable!() }
+    async fn getDeviceInfo(&self) -> operit_host_api::HostResult<operit_host_api::DeviceInfoData> { unreachable!() }
+    async fn captureScreenshot(&self) -> operit_host_api::HostResult<String> { unreachable!() }
+    async fn recognizeText(&self, imagePath: &dyn operit_host_api::FileSource, language: operit_host_api::OCRLanguage, quality: operit_host_api::OCRQuality) -> operit_host_api::HostResult<String> { unreachable!() }
+}
+
+/// Keeps chat calls and the owner response live while a background notification is pending.
+async fn verify_pending_notification(proxy: &LocalCoreProxy, chat: &str) {
+    let scheduler = proxy.hostManager().hostRuntimeTaskSchedulerHost.as_ref().unwrap();
+    let owner = LocalCoreProxy::generatedTargetForSchema("services.runtimeHostInteractionService").unwrap();
+    let mut events = CoreLinkSharedClient::watch(
+        proxy,
+        CoreWatchRequest::new(
+            "owner-events", owner, "ownerHostInteractionEvents",
+            toCoreValue(json!({"kinds": ["system_operation"]})).unwrap(),
+        ),
+    ).await.unwrap();
+    let call = |target, method, args| CoreLinkSharedClient::call(
+        proxy, CoreCallRequest::new(method, target, method, toCoreValue(args).unwrap()),
+    );
+    let notify = call(owner, "sendSystemNotification", json!({
+        "title": "Chat", "message": "Done", "chatId": "chat-1",
+    }));
+    let reply = async {
+        let event = events.recv().await.expect("notification owner event");
+        let request: RuntimeHostInteractionRequest = fromCoreValue(event.value).unwrap();
+        let payload = request.systemOperation.unwrap();
+        assert_eq!(payload.operation, "send_notification");
+        let params: serde_json::Value = serde_json::from_str(&payload.paramsJson).unwrap();
+        assert_eq!(params["activation"], json!({"type": "open_chat", "chatId": "chat-1"}));
+        call(chat, "switchChat", json!({"chatId": "estimate-chat"}))
+            .await.result.expect("chat navigation must complete while the notification is pending");
+        call(chat, "splitMarkdownContent", json!({"content": "**ready**"}))
+            .await.result.expect("chat call must finish while the notification awaits its reply");
+        call(owner, "respondOwnerHostInteraction", json!({
+            "requestId": request.requestId,
+            "response": {"systemOperation": {"resultJson": r#"{"success":true}"#}},
+        })).await.result.expect("notification reply must reenter Core");
+    };
+    tokio::select! {
+        (result, ()) = async { tokio::join!(biased; notify, reply) } => { result.result.unwrap(); }
+        _ = scheduler.waitForHostRuntimeDelay(4_000) => panic!("notification blocked owner reply"),
     }
 }
 
@@ -95,7 +142,7 @@ async fn pending_xml_plugin_releases_chat_holder() {
     hosts.runtimeStorageHost = Some(storage.clone());
     hosts.runtimeSqliteHost = Some(storage);
     hosts.hostJavaScriptRuntimeHost = Some(Arc::new(NativeHostJavaScriptRuntimeHost::new()));
-    hosts.systemOperationHost = Some(Arc::new(TestLocale));
+    hosts.systemOperationHost = Some(Arc::new(TestSystemHost));
     hosts.httpHost = Some(Arc::new(NoNetworkHttpHost));
     hosts.hostRuntimeTaskSchedulerHost = Some(Arc::new(NativeHostRuntimeTaskSchedulerHost::new()));
     let application = OperitApplication::newWithContext(hosts.clone());
@@ -276,4 +323,5 @@ async fn pending_xml_plugin_releases_chat_holder() {
     let reopened: serde_json::Value = fromCoreValue(reopened.result.unwrap()).unwrap();
     assert_eq!(reopened["breakdown"], summary["breakdown"]);
     assert_eq!(reopened["currentWindowSize"], summary["currentWindowSize"]);
+    verify_pending_notification(&proxy, target).await;
 }

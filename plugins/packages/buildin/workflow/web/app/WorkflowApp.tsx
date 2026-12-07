@@ -81,7 +81,7 @@ declare global {
     WorkflowHost: {
       request(request: Request): Promise<Snapshot>;
       exportFile(path: string, content: string): Promise<void>;
-      currentTheme(): Promise<import("../../../../../types/compose-dsl").ComposeThemeSnapshot>;
+      currentTheme(): Promise<import("../../../../../types/v201/compose-dsl").ComposeThemeSnapshot>;
     };
     receiveWorkflowProgress?: (run: Run) => void;
   }

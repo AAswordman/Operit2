@@ -286,6 +286,7 @@ fn normalizeConfig(config: SttConfig) -> Result<SttConfig, String> {
     SttCatalog::provider(&providerType)?;
     let name = requiredText(&config.name, "STT config name")?;
     let model = if providerType == SttProviderType::LOCAL_MODEL
+        || SttProviderType::usesJsonAudio(&providerType)
         || !config.modelFieldName.trim().is_empty()
     {
         requiredText(&config.model, "STT model")?
@@ -306,7 +307,7 @@ fn normalizeConfig(config: SttConfig) -> Result<SttConfig, String> {
             return Err("LOCAL_MODEL STT model must use non-empty modelId@version".to_string());
         }
     } else {
-        validateRemoteConfig(&config)?;
+        validateRemoteConfig(&config, &providerType)?;
     }
     Ok(SttConfig {
         id: config.id.trim().to_string(),
@@ -318,6 +319,7 @@ fn normalizeConfig(config: SttConfig) -> Result<SttConfig, String> {
         fileFieldName: config.fileFieldName.trim().to_string(),
         modelFieldName: config.modelFieldName.trim().to_string(),
         languageFieldName: config.languageFieldName.trim().to_string(),
+        requestBody: config.requestBody.map(|body| body.trim().to_string()),
         responseTextJsonPath: config.responseTextJsonPath.trim().to_string(),
         headers: normalizeHeaders(config.headers)?,
         createdAt: config.createdAt,
@@ -325,8 +327,8 @@ fn normalizeConfig(config: SttConfig) -> Result<SttConfig, String> {
     })
 }
 
-/// Validates one remote multipart STT provider configuration.
-fn validateRemoteConfig(config: &SttConfig) -> Result<(), String> {
+/// Validates one remote STT provider configuration and its request format.
+fn validateRemoteConfig(config: &SttConfig, providerType: &str) -> Result<(), String> {
     let endpoint = requiredText(&config.endpoint, "STT endpoint")?;
     let url =
         url::Url::parse(&endpoint).map_err(|error| format!("invalid STT endpoint: {error}"))?;
@@ -334,7 +336,11 @@ fn validateRemoteConfig(config: &SttConfig) -> Result<(), String> {
         "http" | "https" => {}
         scheme => return Err(format!("unsupported STT endpoint scheme: {scheme}")),
     }
-    requiredText(&config.fileFieldName, "STT file field name")?;
+    if SttProviderType::usesJsonAudio(providerType) {
+        config.jsonAudioTemplate()?;
+    } else {
+        requiredText(&config.fileFieldName, "STT file field name")?;
+    }
     requiredText(&config.responseTextJsonPath, "STT response text JSON path")?;
     Ok(())
 }
@@ -431,6 +437,7 @@ mod tests {
             fileFieldName: entry.defaultFileFieldName,
             modelFieldName: entry.defaultModelFieldName,
             languageFieldName: entry.defaultLanguageFieldName,
+            requestBody: entry.defaultRequestBody,
             responseTextJsonPath: entry.defaultResponseTextJsonPath,
             headers: entry.defaultHeaders,
             createdAt: 0,

@@ -356,7 +356,7 @@ Debug uses a regular executable with dead-code stripping and disables exporting
 all global symbols. Used WebAssembly entry points and Swift-referenced Rust bridge
 entry points remain linked. The iSH runtime also namespaces its
 kernel printf/scanf functions so host V8 calls keep using Darwin libc. See
-`tools/ios-runtime/ish/README.md` for that native regression. Build/cache checks:
+`tools/runtime/ios/ish/README.md` for that native regression. Build/cache checks:
 
 ```bash
 python3 -m unittest discover -s tools/tests -p test_ios_v8_build.py -v

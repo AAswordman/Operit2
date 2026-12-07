@@ -116,7 +116,7 @@ Java 包装器直接传递参数数组并包装明确的对象句柄，不捕获
 工具 host 的 `execute_tool_call` 只提供最终结果。请求 `onIntermediateResult` 在提交前明确报错，
 不伪装流式工具执行；脚本自身的 `sendIntermediateResult` / `emit` 能力保持独立。
 
-已归档的 `plugins/types-v1` 保留原始来源快照，不参与当前运行时绑定。
+已归档的 `plugins/types/v100` 保留原始来源快照，不参与当前运行时绑定。
 当前 SDK 和 `plugins/types` 已删除整个旧命名空间及其算法类型。
 二进制结果的显式 base64 / binary handle 属于数据契约；公共 API 版本路由与 v1 语义适配器
 也不属于旧传输协议。

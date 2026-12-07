@@ -2,7 +2,7 @@
 
 use std::collections::{BTreeMap, VecDeque};
 use std::path::PathBuf;
-use std::sync::{Arc, Condvar, Mutex, MutexGuard, OnceLock};
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 
 
 use operit_host_api::HostManager::HostManager;
@@ -14,7 +14,7 @@ use operit_providers::stt::SpeechToTextServiceFactory::SpeechToTextServiceFactor
 use operit_store::RuntimeStorePaths::RuntimeStorePaths;
 use operit_util::RuntimeStorageLayout::RUNTIME_CLEAN_ON_EXIT_DIR_PATH;
 use operit_util::stream::Stream::{CollectFuture, Stream};
-use tokio::sync::mpsc;
+use tokio::sync::{mpsc, Notify};
 use uuid::Uuid;
 
 use crate::data::preferences::SttConfigManager::SttConfigManager;
@@ -64,7 +64,7 @@ impl SttRecognitionService {
     }
 
     /// Transcribes one in-memory audio payload with the selected STT configuration.
-    pub fn transcribeCurrent(
+    pub async fn transcribeCurrent(
         &self,
         audioBytes: Vec<u8>,
         fileName: String,
@@ -72,11 +72,11 @@ impl SttRecognitionService {
         language: Option<String>,
     ) -> Result<SttRecognitionResult, String> {
         let config = self.configManager.getCurrentSttConfig()?;
-        self.transcribeWithConfig(config, audioBytes, fileName, contentType, language)
+        self.transcribeWithConfig(config, audioBytes, fileName, contentType, language).await
     }
 
     /// Transcribes one in-memory audio payload with an explicit STT configuration id.
-    pub fn transcribeWithConfigId(
+    pub async fn transcribeWithConfigId(
         &self,
         configId: String,
         audioBytes: Vec<u8>,
@@ -85,11 +85,11 @@ impl SttRecognitionService {
         language: Option<String>,
     ) -> Result<SttRecognitionResult, String> {
         let config = self.configManager.getSttConfig(&configId)?;
-        self.transcribeWithConfig(config, audioBytes, fileName, contentType, language)
+        self.transcribeWithConfig(config, audioBytes, fileName, contentType, language).await
     }
 
     /// Routes one STT request to its configured provider implementation.
-    fn transcribeWithConfig(
+    async fn transcribeWithConfig(
         &self,
         config: SttConfig,
         audioBytes: Vec<u8>,
@@ -102,7 +102,7 @@ impl SttRecognitionService {
         }
         let providerType = SttProviderType::normalize(&config.providerType);
         if providerType == SttProviderType::LOCAL_MODEL {
-            let response = self.transcribeLocal(config.model, audioBytes, contentType, language)?;
+            let response = self.transcribeLocal(config.model, audioBytes, contentType, language).await?;
             return Ok(SttRecognitionResult {
                 text: response.text,
             });
@@ -113,11 +113,11 @@ impl SttRecognitionService {
             &fileName,
             &contentType,
             language.as_deref(),
-        )
+        ).await
     }
 
     /// Runs local STT from one runtime-owned temporary WAV file and removes it afterward.
-    fn transcribeLocal(
+    async fn transcribeLocal(
         &self,
         modelBinding: String,
         audioBytes: Vec<u8>,
@@ -129,11 +129,11 @@ impl SttRecognitionService {
         }
         let model = LocalProviderService::parseModelBinding(modelBinding)?;
         let localProvider = LocalProviderService::getInstance(&self.context)?;
-        self.transcribeLocalWithTemporaryInput(model, localProvider, audioBytes, language)
+        self.transcribeLocalWithTemporaryInput(model, localProvider, audioBytes, language).await
     }
 
     /// Runs local STT with a host-owned temporary audio file.
-    fn transcribeLocalWithTemporaryInput(
+    async fn transcribeLocalWithTemporaryInput(
         &self,
         model: operit_local_models::LocalInference::LocalModelSelection,
         localProvider: LocalProviderService,
@@ -159,7 +159,7 @@ impl SttRecognitionService {
         filesystem
             .writeFileBytes(&audioPath, &audioBytes)
             .map_err(errorString)?;
-        let recognition = localProvider.transcribeAudio(model, audioPath.clone(), language);
+        let recognition = localProvider.transcribeAudio(model, audioPath.clone(), language).await;
         let cleanup = filesystem
             .deleteFile(&audioPath, false)
             .map_err(errorString);
@@ -198,7 +198,7 @@ impl SttRecognitionService {
             events,
             eventReceiver: Mutex::new(Some(eventReceiver)),
             state: Mutex::new(SttStreamState::default()),
-            idle: Condvar::new(),
+            idle: Notify::new(),
         });
         lockSttStreamSessions()?.insert(sessionId.clone(), session);
         Ok(sessionId)
@@ -228,11 +228,11 @@ impl SttRecognitionService {
 
     /// Recognizes the remaining audio, returns the complete transcript and
     /// releases one live STT stream session.
-    pub fn finishStreamSession(&self, sessionId: String) -> Result<String, String> {
+    pub async fn finishStreamSession(&self, sessionId: String) -> Result<String, String> {
         let session = SttStreamSession::resolve(&sessionId)?;
-        let transcript = session.finish();
-        lockSttStreamSessions()?.remove(&sessionId);
-        transcript
+        session.finishInput()?;
+        let _cleanup = FinishedSttSession(sessionId);
+        session.waitForTranscript().await
     }
 
     /// Releases one live STT stream session without recognizing its audio.
@@ -485,7 +485,18 @@ struct SttStreamSession {
     events: mpsc::UnboundedSender<String>,
     eventReceiver: Mutex<Option<mpsc::UnboundedReceiver<String>>>,
     state: Mutex<SttStreamState>,
-    idle: Condvar,
+    idle: Notify,
+}
+
+struct FinishedSttSession(String);
+
+impl Drop for FinishedSttSession {
+    /// Releases a finishing session when its request returns or is cancelled.
+    fn drop(&mut self) {
+        if let Ok(mut sessions) = lockSttStreamSessions() {
+            sessions.remove(&self.0);
+        }
+    }
 }
 
 impl SttStreamSession {
@@ -509,7 +520,7 @@ impl SttStreamSession {
         if audio.is_empty() {
             return Ok(());
         }
-        let phrases = {
+        {
             let mut state = self.lockState()?;
             if let Some(failure) = &state.failure {
                 return Err(failure.clone());
@@ -518,42 +529,43 @@ impl SttStreamSession {
                 return Err("STT stream session has already finished".to_string());
             }
             if self.incremental {
-                state.segmenter.push(&audio)
+                let phrases = state.segmenter.push(&audio);
+                state.phrases.extend(phrases);
             } else {
                 state.audio.extend_from_slice(&audio);
-                Vec::new()
             }
-        };
-        for phrase in phrases {
-            self.enqueuePhrase(phrase)?;
         }
-        Ok(())
+        self.scheduleRecognition()
     }
 
-    /// Queues one closed phrase and keeps a single worker draining in order.
-    fn enqueuePhrase(self: &Arc<Self>, phrase: Vec<u8>) -> Result<(), String> {
+    /// Keeps a single worker draining queued phrases in order.
+    fn scheduleRecognition(self: &Arc<Self>) -> Result<(), String> {
         {
             let mut state = self.lockState()?;
-            state.phrases.push_back(phrase);
-            if state.recognizing {
+            if state.recognizing || state.phrases.is_empty() {
                 return Ok(());
             }
             state.recognizing = true;
         }
         let session = Arc::clone(self);
-        let scheduled = defaultHostRuntimeTaskSchedulerHost().scheduleHostRuntimeTask(
+        let scheduled = defaultHostRuntimeTaskSchedulerHost().scheduleHostRuntimeAsyncTask(
             "operit-stt-stream-phrase",
-            Box::new(move || session.recognizeQueuedPhrases()),
+            Box::new(move || Box::pin(async move { session.recognizeQueuedPhrases().await })),
         );
         if let Err(error) = scheduled {
-            self.lockState()?.recognizing = false;
-            return Err(errorString(error));
+            let error = errorString(error);
+            let mut state = self.lockState()?;
+            state.recognizing = false;
+            state.failure.get_or_insert_with(|| error.clone());
+            state.phrases.clear();
+            self.idle.notify_waiters();
+            return Err(error);
         }
         Ok(())
     }
 
     /// Recognizes queued phrases in arrival order until the queue is empty.
-    fn recognizeQueuedPhrases(self: &Arc<Self>) {
+    async fn recognizeQueuedPhrases(self: &Arc<Self>) {
         loop {
             let phrase = {
                 let mut state = match self.lockState() {
@@ -564,7 +576,7 @@ impl SttStreamSession {
                     Some(phrase) => phrase,
                     None => {
                         state.recognizing = false;
-                        self.idle.notify_all();
+                        self.idle.notify_waiters();
                         break;
                     }
                 }
@@ -576,7 +588,7 @@ impl SttStreamSession {
             let outcome = if skipped {
                 Ok(())
             } else {
-                self.recognizePhrase(&phrase)
+                self.recognizePhrase(&phrase).await
             };
             if let Err(error) = outcome {
                 if let Ok(mut state) = self.lockState() {
@@ -588,7 +600,7 @@ impl SttStreamSession {
     }
 
     /// Recognizes one phrase, extends the transcript and publishes it.
-    fn recognizePhrase(&self, phrase: &[u8]) -> Result<(), String> {
+    async fn recognizePhrase(&self, phrase: &[u8]) -> Result<(), String> {
         let fileName = format!("operit-stt-stream-{}.wav", Uuid::new_v4());
         let response = self.service.transcribeWithConfig(
             self.config.clone(),
@@ -596,7 +608,7 @@ impl SttStreamSession {
             fileName,
             "audio/wav".to_string(),
             self.language.clone(),
-        )?;
+        ).await?;
         let transcript = {
             let mut state = self.lockState()?;
             appendPhraseText(&mut state.transcript, &response.text);
@@ -607,38 +619,42 @@ impl SttStreamSession {
         Ok(())
     }
 
-    /// Recognizes the phrase still in progress, waits for queued phrases and
-    /// returns the complete transcript.
-    fn finish(self: &Arc<Self>) -> Result<String, String> {
-        {
-            let mut state = self.lockState()?;
-            if state.finished {
-                return Err("STT stream session has already finished".to_string());
-            }
-            state.finished = true;
-            let remainder = if self.incremental {
-                state.segmenter.finish()
-            } else {
-                std::mem::take(&mut state.audio)
-            };
-            if !remainder.is_empty() {
-                state.phrases.push_back(remainder);
-            }
-        }
+    /// Closes the input and queues the final phrase behind earlier audio.
+    fn finishInput(&self) -> Result<(), String> {
         let mut state = self.lockState()?;
-        while state.recognizing {
-            state = self
-                .idle
-                .wait(state)
-                .map_err(|_| "STT stream session mutex poisoned".to_string())?;
+        if state.finished {
+            return Err("STT stream session has already finished".to_string());
         }
-        drop(state);
-        self.recognizeQueuedPhrases();
-        let state = self.lockState()?;
-        if let Some(failure) = &state.failure {
-            return Err(failure.clone());
+        state.finished = true;
+        let remainder = if self.incremental {
+            state.segmenter.finish()
+        } else {
+            std::mem::take(&mut state.audio)
+        };
+        if !remainder.is_empty() {
+            state.phrases.push_back(remainder);
         }
-        Ok(state.transcript.clone())
+        Ok(())
+    }
+
+    /// Awaits the recognition worker and returns the complete transcript.
+    async fn waitForTranscript(self: &Arc<Self>) -> Result<String, String> {
+        self.scheduleRecognition()?;
+        loop {
+            let idle = self.idle.notified();
+            tokio::pin!(idle);
+            idle.as_mut().enable();
+            {
+                let state = self.lockState()?;
+                if !state.recognizing {
+                    return match &state.failure {
+                        Some(failure) => Err(failure.clone()),
+                        None => Ok(state.transcript.clone()),
+                    };
+                }
+            }
+            idle.await;
+        }
     }
 
     /// Drops queued audio and stops recognizing without returning a transcript.

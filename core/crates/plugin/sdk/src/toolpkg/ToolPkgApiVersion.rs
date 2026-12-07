@@ -9,8 +9,11 @@ pub const TOOLPKG_API_VERSION_1_0_1: &str = "1.0.1";
 /// Identifies the Operit2 ToolPkg API contract.
 pub const TOOLPKG_API_VERSION_2_0_0: &str = "2.0.0";
 
+/// Identifies the ToolPkg contract with awaitable Compose WebView commands.
+pub const TOOLPKG_API_VERSION_2_0_1: &str = "2.0.1";
+
 /// Identifies the ToolPkg API contract exposed by this SDK.
-pub const CURRENT_TOOLPKG_API_VERSION: &str = TOOLPKG_API_VERSION_2_0_0;
+pub const CURRENT_TOOLPKG_API_VERSION: &str = TOOLPKG_API_VERSION_2_0_1;
 
 /// Represents one parsed ToolPkg API semantic version.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -73,6 +76,7 @@ pub fn supportedToolPkgApiVersions() -> Vec<ToolPkgApiVersion> {
         TOOLPKG_API_VERSION_1_0_0,
         TOOLPKG_API_VERSION_1_0_1,
         TOOLPKG_API_VERSION_2_0_0,
+        TOOLPKG_API_VERSION_2_0_1,
     ]
     .into_iter()
     .map(|version| ToolPkgApiVersion::parse(version).expect("ToolPkg API constant must parse"))
@@ -123,13 +127,14 @@ mod tests {
                 .to_string(),
             "2.0.0"
         );
-        for version in ["1.0.0", "1.0.1"] {
+        assert_eq!(CURRENT_TOOLPKG_API_VERSION, "2.0.1");
+        for version in ["1.0.0", "1.0.1", "2.0.1"] {
             assert_eq!(
                 requireSupportedToolPkgApiVersion(version).unwrap().to_string(),
                 version
             );
         }
-        for version in ["1.0.2", "1.1.0", "2.0.1", "3.0.0", "", "1.0"] {
+        for version in ["1.0.2", "1.1.0", "2.0.2", "3.0.0", "", "1.0"] {
             assert!(requireSupportedToolPkgApiVersion(version).is_err());
         }
     }

@@ -24,6 +24,7 @@ impl LinuxSystemOperationHost {
     }
 }
 
+#[operit_host_api::async_trait]
 impl SystemOperationHost for LinuxSystemOperationHost {
     /// Selects the existing Linux portable application package.
     fn applicationUpdateTarget(
@@ -42,36 +43,38 @@ impl SystemOperationHost for LinuxSystemOperationHost {
         get_linux_system_language_code()
     }
 
-    fn sendNotification(&self, request: &SystemNotificationRequest) -> HostResult<()> {
-        let title = if request.title.trim().is_empty() {
-            "Notification"
-        } else {
-            &request.title
-        };
-        let output = Command::new("notify-send")
-            .arg(title)
-            .arg(&request.message)
-            .output()
-            .map_err(|error| HostError::new(format!("Failed to send notification: {error}")))?;
-        if output.status.success() {
-            return Ok(());
-        }
-        let stderr = String::from_utf8_lossy(&output.stderr);
-        let stderr = stderr.trim();
-        if stderr.is_empty() {
-            Err(HostError::new(format!(
-                "Notification command exited with {status}",
-                status = output.status
-            )))
-        } else {
-            Err(HostError::new(format!(
-                "Notification command exited with {status}: {stderr}",
-                status = output.status
-            )))
-        }
+    fn sendNotification(&self, request: SystemNotificationRequest) -> operit_host_api::SystemNotificationFuture<'_> {
+        Box::pin(operit_host_native_common::runNativeBlockingOperation("system-notification", move || {
+            let title = if request.title.trim().is_empty() {
+                "Notification"
+            } else {
+                &request.title
+            };
+            let output = Command::new("notify-send")
+                .arg(title)
+                .arg(&request.message)
+                .output()
+                .map_err(|error| HostError::new(format!("Failed to send notification: {error}")))?;
+            if output.status.success() {
+                return Ok(());
+            }
+            let stderr = String::from_utf8_lossy(&output.stderr);
+            let stderr = stderr.trim();
+            if stderr.is_empty() {
+                Err(HostError::new(format!(
+                    "Notification command exited with {status}",
+                    status = output.status
+                )))
+            } else {
+                Err(HostError::new(format!(
+                    "Notification command exited with {status}: {stderr}",
+                    status = output.status
+                )))
+            }
+        }))
     }
 
-    fn modifySystemSetting(
+    async fn modifySystemSetting(
         &self,
         namespace: &str,
         setting: &str,
@@ -80,38 +83,38 @@ impl SystemOperationHost for LinuxSystemOperationHost {
         modify_linux_system_setting(namespace, setting, value)
     }
 
-    fn getSystemSetting(&self, namespace: &str, setting: &str) -> HostResult<SystemSettingData> {
+    async fn getSystemSetting(&self, namespace: &str, setting: &str) -> HostResult<SystemSettingData> {
         get_linux_system_setting(namespace, setting)
     }
 
     /// Installs a VFS file reference using the requested platform execution timing.
-    fn installApp(&self, source: &dyn operit_host_api::FileSource, timing: operit_host_api::AppInstallTiming) -> HostResult<AppOperationData> {
+    async fn installApp(&self, source: &dyn operit_host_api::FileSource, timing: operit_host_api::AppInstallTiming) -> HostResult<AppOperationData> {
         timing.requireImmediate()?;
         let path = source.nativePath()?;
         packages::install(&path)
     }
 
-    fn uninstallApp(&self, packageName: &str) -> HostResult<AppOperationData> {
+    async fn uninstallApp(&self, packageName: &str) -> HostResult<AppOperationData> {
         packages::uninstall(packageName)
     }
 
-    fn listInstalledApps(&self, includeSystemApps: bool) -> HostResult<AppListData> {
+    async fn listInstalledApps(&self, includeSystemApps: bool) -> HostResult<AppListData> {
         packages::list(includeSystemApps)
     }
 
-    fn startApp(&self, packageName: &str) -> HostResult<AppOperationData> {
+    async fn startApp(&self, packageName: &str) -> HostResult<AppOperationData> {
         packages::start(packageName)
     }
 
-    fn stopApp(&self, packageName: &str) -> HostResult<AppOperationData> {
+    async fn stopApp(&self, packageName: &str) -> HostResult<AppOperationData> {
         packages::stop(packageName)
     }
 
-    fn getNotifications(&self, _limit: i32, _includeOngoing: bool) -> HostResult<NotificationData> {
+    async fn getNotifications(&self, _limit: i32, _includeOngoing: bool) -> HostResult<NotificationData> {
         get_linux_notifications(_limit)
     }
 
-    fn getAppUsageTime(
+    async fn getAppUsageTime(
         &self,
         packageName: &str,
         sinceHours: i32,
@@ -121,7 +124,7 @@ impl SystemOperationHost for LinuxSystemOperationHost {
         get_linux_app_usage_time(packageName, sinceHours, limit, includeSystemApps)
     }
 
-    fn getDeviceLocation(
+    async fn getDeviceLocation(
         &self,
         timeout: i32,
         highAccuracy: bool,
@@ -130,24 +133,24 @@ impl SystemOperationHost for LinuxSystemOperationHost {
         get_linux_device_location(timeout, highAccuracy, includeAddress)
     }
 
-    fn getDeviceInfo(&self) -> HostResult<DeviceInfoData> {
+    async fn getDeviceInfo(&self) -> HostResult<DeviceInfoData> {
         get_linux_device_info()
     }
 
     /// Writes image bytes through the selected VFS capability and removes native staging.
-    fn captureScreenshotTo(&self, target: &dyn operit_host_api::FileTarget) -> HostResult<()> {
-        let path = self.captureScreenshot()?;
+    async fn captureScreenshotTo(&self, target: &dyn operit_host_api::FileTarget) -> HostResult<()> {
+        let path = self.captureScreenshot().await?;
         let bytes = std::fs::read(&path).map_err(|error| operit_host_api::HostError::new(error.to_string()))?;
         let written = target.writeBytes(&bytes);
         std::fs::remove_file(&path).map_err(|error| operit_host_api::HostError::new(error.to_string()))?;
         written
     }
 
-    fn captureScreenshot(&self) -> HostResult<String> {
+    async fn captureScreenshot(&self) -> HostResult<String> {
         capture_linux_screenshot()
     }
 
-    fn recognizeText(
+    async fn recognizeText(
         &self,
         imagePath: &dyn operit_host_api::FileSource,
         language: OCRLanguage,

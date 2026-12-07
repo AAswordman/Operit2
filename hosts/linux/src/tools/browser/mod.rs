@@ -25,12 +25,14 @@ impl Default for LinuxWebVisitHost {
 }
 
 impl WebVisitHost for LinuxWebVisitHost {
-    fn visitWeb(&self, request: WebVisitRequest) -> HostResult<WebVisitResult> {
-        visit_with_chromium(
-            request,
-            browser_candidates(),
-            &["--no-sandbox", "--disable-dev-shm-usage"],
-        )
+    fn visitWeb(&self, request: WebVisitRequest) -> operit_host_api::HostOperationFuture<'_, WebVisitResult> {
+        Box::pin(operit_host_native_common::runNativeBlockingOperation("web-visit", move || {
+            visit_with_chromium(
+                request,
+                browser_candidates(),
+                &["--no-sandbox", "--disable-dev-shm-usage"],
+            )
+        }))
     }
 }
 
@@ -58,7 +60,7 @@ impl BrowserAutomationHost for LinuxBrowserAutomationHost {
     fn executeBrowserTool(
         &self,
         request: BrowserAutomationRequest,
-    ) -> HostResult<BrowserAutomationResponse> {
+    ) -> operit_host_api::HostOperationFuture<'_, BrowserAutomationResponse> {
         self.0.executeBrowserTool(request)
     }
 }

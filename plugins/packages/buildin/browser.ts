@@ -136,7 +136,7 @@
         {
             "name": "resize",
             "display": {"label": {"zh": "调整浏览器窗口", "en": "Resize browser"}, "icon": "web"},
-            "description": { "zh": "调整浏览器视口大小。", "en": "Resize the browser viewport." },
+            "description": { "zh": "调整浏览器视口大小。当前仅 Windows 浏览器宿主支持。", "en": "Resize the browser viewport. Currently supported on Windows browser hosts only." },
             "parameters": [
                 { "name": "width", "description": { "zh": "宽度。", "en": "Width." }, "type": "number", "required": true },
                 { "name": "height", "description": { "zh": "高度。", "en": "Height." }, "type": "number", "required": true }

@@ -58,7 +58,7 @@ jobs:
           corepack pnpm install --frozen-lockfile
 
       - name: Install Theme Studio dependencies
-        working-directory: tools/theme/studio
+        working-directory: tools/apps/external/theme-studio/studio
         run: npm ci --include=optional
 
       - name: Install FVM
@@ -106,17 +106,17 @@ jobs:
         run: |
           RELEASE_ID="ci-${GITHUB_SHA::12}"
           FLUTTER_SDK_DIR="$(cd apps/flutter/app && fvm flutter --version --machine | python3 -c 'import json,sys; print(json.load(sys.stdin)["flutterRoot"])')"
-          python3 tools/theme/build_preview.py \
+          python3 tools/apps/external/theme-studio/build_preview.py \
             --renderer-release-id "${RELEASE_ID}" \
             --flutter-sdk "${FLUTTER_SDK_DIR}" \
             --wasm-bindgen "$(command -v wasm-bindgen)" \
             --base-prefix "/theme"
-          cd tools/theme/studio
+          cd tools/apps/external/theme-studio/studio
           OPERIT_THEME_RENDERER_RELEASE_ID="${RELEASE_ID}" \
           OPERIT_STUDIO_BASE_PREFIX="/theme" \
           npm run build
-          mkdir -p ../../../apps/flutter/app/build/web/theme
-          cp -a dist/. ../../../apps/flutter/app/build/web/theme/
+          mkdir -p ../../../../../apps/flutter/app/build/web/theme
+          cp -a dist/. ../../../../../apps/flutter/app/build/web/theme/
 
       - name: Configure Web custom domain
         run: |

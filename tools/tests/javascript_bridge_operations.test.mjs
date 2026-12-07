@@ -72,7 +72,10 @@ function runtime(operations = {}) {
     const name = match[1];
     context[name] = registry.syncBinding((...args) => invoke(name, args));
   }
-  const asyncNames = Array.from(asyncBlock.matchAll(/"([^"]+)"/g), match => match[1]);
+  const asyncNames = new Set([
+    ...Array.from(asyncBlock.matchAll(/"([^"]+)"/g), match => match[1]),
+    ...Array.from(engine.matchAll(/self\.registerCoreRoute\("([^"]+)"/g), match => match[1]),
+  ]);
   for (const name of [...asyncNames, '__operitNativeCallToolStructured']) {
     context[name] = registry.binding((id, ...args) => {
       Promise.resolve().then(() => invoke(name, args)).then(
@@ -89,9 +92,9 @@ function runtime(operations = {}) {
   installTestJavaScriptCompiler(context);
   vm.runInContext(productionBootstrap(), context, { filename: 'production-bootstrap.js' });
   /** Opens a real execution session for direct public library calls. */
-  function openCall(id = 'owner') {
+  function openCall(id = 'owner', version = '2.0.0') {
     context.__operitRegisterCallSession(id, {
-      __operit_toolpkg_api_version: '2.0.0', toolPkgId: 'fixture', __operit_ui_package_name: 'fixture',
+      __operit_toolpkg_api_version: version, toolPkgId: 'fixture', __operit_ui_package_name: 'fixture',
     });
     context.__operitActivateCall(id);
   }
@@ -314,16 +317,17 @@ test('Java wrappers dispatch structured values and do not probe alternative memb
   assert.throws(() => vm.runInContext('Java.callStatic("Example", "run", {value:7})', context), /static call is unsupported/);
 });
 
-/** Checks Compose controller operations use typed sync/Promise bindings and preserve literal result data. */
+/** Checks the controller signatures on both sides of the API 2.0.1 boundary. */
 test('Compose WebView and file picker have no callback-ID or JSON-text bridge', async () => {
-  const { context, openCall } = runtime({
-    /** Accepts an explicit structured controller request. */
-    __operitNativeComposeWebViewControllerCommand(payload) {
-      assert.equal(payload.key, 'web'); return {success: true, data: '{"literal":true}'};
-    },
+  const commands = [];
+  const { context, calls, openCall } = runtime({
     /** Accepts a structured suspended command through the host Promise ABI. */
     __operitNativeComposeWebViewControllerCommandSuspend(payload) {
-      assert.equal(payload.command, 'evaluateJavascript'); return {success: true, data: '{"literal":true}'};
+      assert.equal(payload.key, 'web');
+      commands.push(payload.command);
+      if (payload.command === 'getState') return {success: true, data: {title: 'current'}};
+      if (payload.command === 'reload') return {success: false, message: 'Host refused reload'};
+      return {success: true, data: '{"literal":true}'};
     },
     /** Returns the file-picker's ordinary structured data contract. */
     __operitNativeComposeFilePickerCommand(payload) {
@@ -340,16 +344,40 @@ test('Compose WebView and file picker have no callback-ID or JSON-text bridge', 
       return { cancelled: false, path: '/selected/角色.json' };
     },
   });
-  openCall();
+  openCall('owner', '2.0.1');
   const compose = context.OperitComposeDslRuntime.createContext({routeInstanceId:'route', executionContextKey:'ui-owner'}).ctx;
   const web = compose.createWebViewController('web');
+  await assert.rejects(compose.navigate(''), /route is required/);
+  assert.equal(await compose.navigate('settings'), undefined);
+  await assert.rejects(web.loadUrl(''), /requires a non-empty url/);
   vm.runInContext('JSON.parse = JSON.stringify = function() { throw Error("JSON transport used"); };', context);
-  assert.equal(web.getState(), '{"literal":true}');
+  assert.equal(web.toJSON().onStateSnapshot, undefined);
+  assert.equal((await web.getState()).title, 'current');
+  await web.loadUrl('https://example.test');
   assert.equal(await web.evaluateJavascript('1'), '{"literal":true}');
+  assert.deepEqual(commands, ['getState', 'loadUrl', 'evaluateJavascript']);
+  await assert.rejects(web.reload(), /Host refused reload/);
+  assert.equal(commands.pop(), 'reload');
   assert.equal((await compose.openFilePicker({picker: 'document', allowedMimeTypes: ['image/png']})).files[0].path, '/picked/value');
   assert.equal((await compose.saveFile({ suggestedName: '角色.json', content: '{"name":"角色"}', mimeType: 'application/json', extensions: ['json'] })).path, '/selected/角色.json');
   await flush();
   assert.equal(context.__operitGetCallState('owner').pendingReferences, 0);
+  for (const version of ['2.0.0', '1.0.1', '1.0.0']) {
+    openCall(version, version);
+    const legacyCompose = context.OperitComposeDslRuntime.createContext({routeInstanceId:'route', executionContextKey:version}).ctx;
+    assert.throws(() => legacyCompose.navigate(''), /route is required/);
+    const legacy = legacyCompose.createWebViewController('web');
+    assert.throws(() => legacy.loadUrl(''), /requires a non-empty url/);
+    assert.equal(legacy.getState(), null);
+    legacy.toJSON().onStateSnapshot({state: {title: 'published'}});
+    assert.equal(legacy.getState().title, 'published');
+    assert.equal(legacy.loadUrl('https://example.test'), undefined);
+    assert.equal(legacy.reload(), undefined);
+    assert.equal(await legacy.evaluateJavascript('1'), '{"literal":true}');
+    assert.deepEqual(commands.splice(3), ['loadUrl', 'reload', 'evaluateJavascript']);
+  }
+  assert.deepEqual(calls.filter(call => call.name === '__operitNativeLog').map(call => call.args),
+    ['2.0.0', '1.0.1', '1.0.0'].map(version => ['error', version, 'Host refused reload']));
   assert.equal(Object.keys(context).some(key => /^__operit_compose_webview_/.test(key)), false);
 });
 

@@ -1,6 +1,6 @@
 //! One native desktop owner multiplexes authorization, input and bounded video output.
 use operit_host_api::UiAutomation::*;
-use operit_host_api::{HostError, HostResult};
+use operit_host_api::{HostError, HostResult, HostRuntimeTaskSchedulerHost};
 use std::{
     collections::HashMap,
     io::{BufReader, Read, Write},
@@ -15,7 +15,7 @@ type VideoOutput = Result<Vec<u8>, String>;
 #[derive(Default)]
 struct Dispatch {
     requests: HashMap<u64, mpsc::SyncSender<Reply>>,
-    videos: HashMap<u64, mpsc::SyncSender<VideoOutput>>,
+    videos: HashMap<u64, flume::Sender<VideoOutput>>,
     failure: Option<String>,
 }
 impl Dispatch {
@@ -210,29 +210,30 @@ impl LinuxUiAutomationHost {
         result
     }
 }
+#[operit_host_api::async_trait]
 impl UiAutomationHost for LinuxUiAutomationHost {
     /// Reads limits without initializing accessibility or capture authorization.
-    fn surface_capabilities(&self) -> HostResult<UiSurfaceCapabilities> {
+    async fn surface_capabilities(&self) -> HostResult<UiSurfaceCapabilities> {
         serde_json::from_value(self.invoke("surface_capabilities", serde_json::json!({}))?)
             .map_err(|e| HostError::new(e.to_string()))
     }
     /// Lists native displays or the desktop-portal-selected source.
-    fn list_displays(&self) -> HostResult<Vec<UiDisplay>> {
+    async fn list_displays(&self) -> HostResult<Vec<UiDisplay>> {
         serde_json::from_value(self.invoke("list_displays", serde_json::json!({}))?)
             .map_err(|e| HostError::new(e.to_string()))
     }
     /// Enumerates native accessible windows.
-    fn list_windows(&self) -> HostResult<Vec<UiWindow>> {
+    async fn list_windows(&self) -> HostResult<Vec<UiWindow>> {
         serde_json::from_value(self.invoke("list_windows", serde_json::json!({}))?)
             .map_err(|e| HostError::new(e.to_string()))
     }
     /// Exposes only capture targets supported by the active native desktop backend.
-    fn list_surface_windows(&self) -> HostResult<Vec<UiWindow>> {
+    async fn list_surface_windows(&self) -> HostResult<Vec<UiWindow>> {
         serde_json::from_value(self.invoke("list_surface_windows", serde_json::json!({}))?)
             .map_err(|e| HostError::new(e.to_string()))
     }
     /// Retains the exact accessible selection for subsequent automated actions.
-    fn get_page_info(&self, window_id: Option<&str>) -> HostResult<UiPage> {
+    async fn get_page_info(&self, window_id: Option<&str>) -> HostResult<UiPage> {
         let mut selection = self
             .selection
             .lock()
@@ -254,7 +255,7 @@ impl UiAutomationHost for LinuxUiAutomationHost {
         Ok(page)
     }
     /// Captures the automation selection as native PNG bytes.
-    fn capture_screenshot(&self) -> HostResult<Vec<u8>> {
+    async fn capture_screenshot(&self) -> HostResult<Vec<u8>> {
         let selection = self
             .selection
             .lock()
@@ -271,7 +272,7 @@ impl UiAutomationHost for LinuxUiAutomationHost {
         )?)
     }
     /// Excludes automated input while a manual control lease is active.
-    fn perform_action(&self, action: &UiAction) -> HostResult<()> {
+    async fn perform_action(&self, action: &UiAction) -> HostResult<()> {
         let mut selection = self
             .selection
             .lock()
@@ -306,7 +307,7 @@ impl UiAutomationHost for LinuxUiAutomationHost {
         .map(|_| ())
     }
     /// Grants exclusive manual ownership after releasing stale native transitions.
-    fn begin_surface_control(&self) -> HostResult<String> {
+    async fn begin_surface_control(&self) -> HostResult<String> {
         let _selection = self
             .selection
             .lock()
@@ -324,7 +325,7 @@ impl UiAutomationHost for LinuxUiAutomationHost {
         Ok(id)
     }
     /// Releases held input before returning ownership to automation.
-    fn end_surface_control(&self, control_id: &str) -> HostResult<()> {
+    async fn end_surface_control(&self, control_id: &str) -> HostResult<()> {
         let mut control = self
             .control
             .lock()
@@ -342,7 +343,7 @@ impl UiAutomationHost for LinuxUiAutomationHost {
         result
     }
     /// Validates the viewer's exact lease before sending source-local input.
-    fn interact_surface(
+    async fn interact_surface(
         &self,
         control_id: &str,
         window_id: Option<&str>,
@@ -362,7 +363,7 @@ impl UiAutomationHost for LinuxUiAutomationHost {
         .map(|_| ())
     }
     /// Reads compressed native pixels independently of automation selection.
-    fn capture_surface(
+    async fn capture_surface(
         &self,
         window_id: Option<&str>,
         max_width: u32,
@@ -371,7 +372,7 @@ impl UiAutomationHost for LinuxUiAutomationHost {
         decode_surface_frame(&self.invoke("capture_surface", serde_json::json!({"target_window_id":window_id,"max_width":max_width,"quality":quality}))?)
     }
     /// Opens one native encoder under the shared desktop authorization owner.
-    fn open_surface_video(
+    async fn open_surface_video(
         &self,
         window_id: Option<&str>,
         config: &UiVideoConfig,
@@ -383,11 +384,11 @@ impl UiAutomationHost for LinuxUiAutomationHost {
         .map_err(|e| HostError::new(e.to_string()))
     }
     /// Registers bounded delivery before allowing the native encoder to push output.
-    fn start_surface_video(&self, session_id: &str, sink: UiVideoSink) -> HostResult<()> {
+    async fn start_surface_video(&self, session_id: &str, sink: UiVideoSink) -> HostResult<()> {
         let id: u64 = session_id
             .parse()
             .map_err(|_| HostError::new("Invalid native video session ID"))?;
-        let (send, receive) = mpsc::sync_channel::<VideoOutput>(4);
+        let (send, receive) = flume::bounded::<VideoOutput>(4);
         let dispatch = {
             let slot = self
                 .worker
@@ -418,14 +419,16 @@ impl UiAutomationHost for LinuxUiAutomationHost {
                 .remove(&id);
             return Err(error);
         }
-        std::thread::spawn(move || {
+        let video_dispatch = Arc::clone(&dispatch);
+        let scheduled = operit_host_native_common::NativeHostRuntimeTaskSchedulerHost::new()
+            .scheduleHostRuntimeAsyncTask("linux-video-output", Box::new(move || Box::pin(async move {
             loop {
-                let output = match receive.recv() {
+                let output = match receive.recv_async().await {
                     Ok(output) => output,
                     Err(_) => {
-                        let error = dispatch.lock().ok().and_then(|state| state.failure.clone());
+                        let error = video_dispatch.lock().ok().and_then(|state| state.failure.clone());
                         if let Some(error) = error {
-                            sink(Err(HostError::new(error)));
+                            sink(Err(HostError::new(error))).await;
                         }
                         break;
                     }
@@ -443,18 +446,22 @@ impl UiAutomationHost for LinuxUiAutomationHost {
                     }
                 });
                 let failed = result.is_err();
-                if !sink(result) || failed {
+                if !sink(result).await || failed {
                     break;
                 }
             }
-            if let Ok(mut state) = dispatch.lock() {
+            if let Ok(mut state) = video_dispatch.lock() {
                 state.videos.remove(&id);
             }
-        });
-        Ok(())
+        })));
+        if scheduled.is_err() {
+            dispatch.lock().map_err(|_| HostError::new("Linux provider dispatch is poisoned"))?
+                .videos.remove(&id);
+        }
+        scheduled
     }
     /// Applies encoder feedback independently of receiver output delivery.
-    fn update_surface_video(&self, session_id: &str, feedback: &UiVideoFeedback) -> HostResult<()> {
+    async fn update_surface_video(&self, session_id: &str, feedback: &UiVideoFeedback) -> HostResult<()> {
         self.invoke(
             "update_surface_video",
             serde_json::json!({"session_id":session_id,"feedback":feedback}),
@@ -462,7 +469,7 @@ impl UiAutomationHost for LinuxUiAutomationHost {
         .map(|_| ())
     }
     /// Joins the native encoder before removing its delivery registration.
-    fn close_surface_video(&self, session_id: &str) -> HostResult<()> {
+    async fn close_surface_video(&self, session_id: &str) -> HostResult<()> {
         self.invoke(
             "close_surface_video",
             serde_json::json!({"session_id":session_id}),

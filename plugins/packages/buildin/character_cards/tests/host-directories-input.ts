@@ -1,6 +1,6 @@
-import type { Models } from "../../../../types/models";
-import type { Tts } from "../../../../types/tts";
-import type { Catalog } from "../../../../types/catalog";
+import type { Models } from "../../../../types/v201/models";
+import type { Tts } from "../../../../types/v201/tts";
+import type { Catalog } from "../../../../types/v201/catalog";
 import type { CharacterDirectories } from "../src/model";
 
 /** Derives controlled directory payloads from the generated tool result fields. */

@@ -490,6 +490,7 @@ mod tests {
             (r#", api_version: "1.0.0""#, "1.0.0"),
             (r#", api_version: "1.0.1""#, "1.0.1"),
             (r#", api_version: " 2.0.0 ""#, "2.0.0"),
+            (r#", api_version: "2.0.1""#, "2.0.1"),
         ] {
             let source = format!("/* METADATA {{name: versioned{declaration}, tools: [{{name: run}}]}} */ exports.run = function() {{}};");
             let package = JsPackageLoader::parse(&source).unwrap();
@@ -498,7 +499,7 @@ mod tests {
             let restored: crate::package::ToolPackage = serde_json::from_value(serde_json::to_value(&package).unwrap()).unwrap();
             assert_eq!(restored.api_version, expected);
         }
-        for declaration in ["null", "2", "true", "{}", r#""""#, r#""v1""#, r#""2.0.1""#, r#""3.0.0""#] {
+        for declaration in ["null", "2", "true", "{}", r#""""#, r#""v1""#, r#""2.0.2""#, r#""3.0.0""#] {
             let metadata = format!("{{name: invalid, api_version: {declaration}}}");
             assert!(JsPackageLoader::parse_metadata(&metadata, "").is_err(), "{declaration}");
         }

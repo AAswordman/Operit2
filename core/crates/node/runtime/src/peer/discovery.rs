@@ -263,14 +263,17 @@ impl HostRuntimePeerService {
         record: &StoredOutbound,
     ) -> Result<Vec<(String, PeerTransport)>, CoreLinkError> {
         let transport = parseTransport(&record.transport)?;
-        let mut endpoints = if isDiscoverableTransport(transport) {
+        let mut endpoints = if isDiscoverableTransport(transport) || transport == PeerTransport::Ice {
             self.discoveredPeerEndpoints(node)
         } else {
             Vec::new()
         };
         let saved = (record.endpoint.clone(), transport);
-        if !endpoints.contains(&saved) {
+        if transport != PeerTransport::Ice && !endpoints.contains(&saved) {
             endpoints.push(saved);
+        }
+        if endpoints.is_empty() {
+            return Err(CoreLinkError::new("PAIRING_QR_REQUIRED", "Exchange new cross-network codes to reconnect"));
         }
         Ok(endpoints)
     }

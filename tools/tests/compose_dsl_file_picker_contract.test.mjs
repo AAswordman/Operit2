@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import test from 'node:test';
 import vm from 'node:vm';
-import { composeContextScript } from '../runtime/compose_scripts.mjs';
+import { composeContextScript } from '../../plugins/tools/compose_scripts.mjs';
 
 const contract = JSON.parse(readFileSync(new URL('../../core/crates/foundation/host-contract/tests/fixtures/compose_file_picker.json', import.meta.url), 'utf8'));
 

@@ -1,4 +1,4 @@
-import type { ComposeDslContext, ComposeNode } from "../../../../types/compose-dsl";
+import type { ComposeDslContext, ComposeNode } from "../../../../types/v200/compose-dsl";
 
 const CONTROL_ROUTE = "toolpkg:com.operit.floating_window_demo:ui:control";
 const PET_ROUTE = "toolpkg:com.operit.floating_window_demo:ui:pet";

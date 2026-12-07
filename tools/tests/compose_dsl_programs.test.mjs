@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import vm from 'node:vm';
 import { readComposeBuffer } from './support/compose_buffer_fixture.mjs';
-import { composeContextScript } from '../runtime/compose_scripts.mjs';
+import { composeContextScript } from '../../plugins/tools/compose_scripts.mjs';
 
 /** Runs the production program writer and callback registry without projecting a host tree. */
 function runtime() {

@@ -1,4 +1,4 @@
-import type { Chat } from "../../../../types/chat";
+import type { Chat } from "../../../../types/v200/chat";
 
 /** Identifies the exact message revision whose semantic results are being reviewed. */
 export interface ReviewMessage {

@@ -4,7 +4,7 @@ import test from 'node:test';
 
 const root = new URL('../../', import.meta.url);
 const android = 'apps/flutter/app/android/app/src/main/kotlin/app/operit/';
-const payload = 'tools/android-ui-server/';
+const payload = 'tools/apps/builtin/android-ui-server/';
 
 test('floating windows bound their input layer to the card and expose the entire top drag strip', () => {
   const window = source(payload + 'src/main/java/app/operit/uiserver/DisplayWindow.java');
@@ -17,6 +17,11 @@ test('floating windows bound their input layer to the card and expose the entire
   assert.match(chrome, /addView\(grip, new FrameLayout\.LayoutParams\(-1, dp\(28\), Gravity\.TOP\)\)/);
 });
 
+test('shell window labels skip themed widgets and typeface factories that can recurse on HyperOS', () => {
+  const chrome = source(payload + 'src/main/java/app/operit/uiserver/WindowChrome.java');
+  assert.doesNotMatch(chrome, /\b(?:TextView|Button)\b|\bTypeface\.create\w*\s*\(/);
+});
+
 /** Reads each side of an Android build, Binder or JNI contract. */
 function source(path) { return readFileSync(new URL(path, root), 'utf8'); }
 
@@ -24,7 +29,7 @@ test('the independent DEX payload is built and embedded without installed Androi
   const settings = source('apps/flutter/app/android/settings.gradle.kts');
   const gradle = source('apps/flutter/app/android/app/build.gradle.kts');
   const module = source(payload + 'build.gradle.kts');
-  assert.match(settings, /project\(":windowServer"\)\.projectDir = file\("\.\.\/\.\.\/\.\.\/\.\.\/tools\/android-ui-server"\)/);
+  assert.match(settings, /project\(":windowServer"\)\.projectDir = file\("\.\.\/\.\.\/\.\.\/\.\.\/tools\/apps\/builtin\/android-ui-server"\)/);
   assert.match(gradle, /"path" to ":windowServer"/);
   assert.match(gradle, /rename \{ "operit-ui-server\.jar" \}/);
   assert.match(module, /SingleArtifact\.APK/);
@@ -133,6 +138,7 @@ test('standalone rendering initializes platform libraries and uses public displa
   assert.ok(main.indexOf('"setArgV0", String.class') < main.indexOf('Looper.prepare();'));
   assert.match(context, /set\(bindClass, bind, "processName", PROCESS_NAME\)/);
   assert.match(context, /ZygoteInit.*getDeclaredMethod\("preloadSharedLibraries"\)/);
+  assert.match(context, /getMethod\("setBounds", Rect\.class\)\.invoke\(window, bounds\);\s*if \(Build\.VERSION\.SDK_INT >= Build\.VERSION_CODES\.S\) \{\s*window\.getClass\(\)\.getMethod\("setMaxBounds", Rect\.class\)/);
   assert.match(context, /getMaximumWindowMetrics\(\)/);
   assert.match(context, /getInsetsIgnoringVisibility\(WindowInsets\.Type\.systemBars\(\) \| WindowInsets\.Type\.displayCutout\(\)\)/);
   assert.doesNotMatch(context, /calculateInsets|ApplicationSharedMemory/);
@@ -148,7 +154,7 @@ test('ordinary launch and window selection share the existing public abstraction
   assert.match(host, /result\.put\("windowId", targetId\)/);
   assert.match(host, /operation == "get_page_info" && targetId != null\) selectedWindowId = targetId/);
   assert.match(host, /overlay\.remove\("displayId"\)/);
-  const service = source('tools/android-accessibility/src/main/kotlin/app/operit/accessibility/UiAccessibilityService.kt');
+  const service = source('tools/apps/builtin/android-accessibility/src/main/kotlin/app/operit/accessibility/UiAccessibilityService.kt');
   assert.match(service, /it\.isActive && displayIdOf\(it\) == displayId/);
   assert.match(service, /builder\.setDisplayId\(displayId\)/);
   for (const path of [

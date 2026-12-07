@@ -1,5 +1,5 @@
-import type { Net } from "../../../../types/network";
-import type { HttpResponseData } from "../../../../types/results";
+import type { Net } from "../../../../types/v200/network";
+import type { HttpResponseData } from "../../../../types/v200/results";
 import type { RecordSend, SendSummary } from "./channel-store.js";
 import {
   API_BASE,

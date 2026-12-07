@@ -70,6 +70,7 @@ impl HttpStreamHost for CapturingHost {
     }
 }
 
+#[operit_host_api::async_trait]
 impl HttpHost for CapturingHost {
     /// Declares the fixture's image transport capability.
     fn imageDelivery(&self) -> HttpImageDelivery {
@@ -77,7 +78,7 @@ impl HttpHost for CapturingHost {
     }
 
     /// Rejects synchronous transport for model requests.
-    fn executeHttpRequest(&self, _: HttpRequestData) -> HostResult<HttpResponseData> {
+    async fn executeHttpRequest(&self, _: HttpRequestData) -> HostResult<HttpResponseData> {
         panic!("model requests must use response streaming")
     }
 

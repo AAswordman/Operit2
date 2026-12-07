@@ -175,6 +175,7 @@ pub(super) struct OperitTui {
     pub(super) list_popup_search: String,
     pub(super) list_popup_filtered_indices: Vec<usize>,
     pub(super) list_popup_selected_index: usize,
+    pub(super) list_popup_command: Option<(String, Option<String>, Vec<Vec<String>>)>,
     /// Tool approval level picker (mirrors the Flutter tool settings panel):
     /// open via `/approval` without arguments.
     pub(super) approval_settings_open: bool,
@@ -997,6 +998,7 @@ pub(super) fn peer_transport_label(transport: &PeerTransport) -> &'static str {
         PeerTransport::Serial => "serial",
         PeerTransport::Bluetooth => "bluetooth",
         PeerTransport::Relay => "relay",
+        PeerTransport::Ice => "ice",
     }
 }
 
@@ -1267,7 +1269,7 @@ impl OperitTui {
                     self.handle_unpair_confirm_key(key).await;
                     return Ok(());
                 }
-                self.handle_list_popup_key(key)
+                self.handle_list_popup_key(key).await
             }
             OverlayKind::DeviceManager => self.handle_device_manager_key(key).await,
             OverlayKind::PairWizard => self.handle_pair_wizard_key(key).await,
@@ -1424,6 +1426,7 @@ impl OperitTui {
             list_popup_search: String::new(),
             list_popup_filtered_indices: Vec::new(),
             list_popup_selected_index: 0,
+            list_popup_command: None,
             approval_settings_open: false,
             approval_settings_selected: 0,
             approval_settings_current: None,
@@ -3121,12 +3124,6 @@ impl OperitTui {
             "queue" => {
                 self.handle_pending_queue_command(&parts[1..]).await?;
             }
-            "character" => {
-                self.handle_character_command(&parts[1..]).await?;
-            }
-            "group" => {
-                self.handle_group_command(&parts[1..]).await?;
-            }
             "skill" => {
                 self.handle_skill_command(&parts[1..]).await?;
             }
@@ -3145,14 +3142,11 @@ impl OperitTui {
             "log" => {
                 self.open_control_panel(ControlPanelTab::Logs).await;
             }
-            "tag" => {
-                self.handle_tag_command(&parts[1..]).await?;
-            }
             "update" => {
                 self.handle_update_command().await?;
             }
             _ => {
-                self.handle_plugin_core_command(command, &parts[1..]).await;
+                self.handle_plugin_core_command(command, &parts[1..], self.current_chat_id_cache.clone()).await;
             }
         }
         Ok(())
@@ -3182,15 +3176,34 @@ impl OperitTui {
     }
 
     /// Executes a ToolPkg slash command through the shared Core command dispatcher.
-    async fn handle_plugin_core_command(&mut self, command: &str, args: &[String]) {
-        let mut command_args = vec![
-            "plugin".to_string(),
-            "exec".to_string(),
-            command.to_string(),
-        ];
+    async fn handle_plugin_core_command(&mut self, command: &str, args: &[String], chat_id: Option<String>) {
+        let mut command_args = vec!["plugin".to_string(), "exec".to_string()];
+        if let Some(id) = &chat_id {
+            command_args.extend(["--chat-context".to_string(), id.clone()]);
+        }
+        command_args.push(command.to_string());
         command_args.extend_from_slice(args);
         match self.core.runCoreCommand(&command_args).await {
             Ok(output) => {
+                if output.stderr.trim().is_empty() {
+                    if let Some(picker) = output.picker {
+                        let marker = self.text().current_marker();
+                        let selected = picker.choices.iter().position(|choice| choice.selected);
+                        let (labels, actions) = picker.choices.into_iter().map(|choice| {
+                            let label = if choice.selected { format!("{} · {marker}", choice.label) } else { choice.label };
+                            (label, choice.args)
+                        }).unzip();
+                        self.open_list_popup(picker.title, labels);
+                        if let Some(selected) = selected {
+                            self.list_popup_selected_index = selected;
+                        }
+                        self.list_popup_command = Some((command.to_string(), chat_id, actions));
+                        return;
+                    }
+                    if self.list_popup_command.is_some() {
+                        self.close_list_popup();
+                    }
+                }
                 let lines = output
                     .stdout
                     .lines()
@@ -5620,6 +5633,7 @@ impl OperitTui {
     }
 
     fn open_list_popup(&mut self, title: String, items: Vec<String>) {
+        self.list_popup_command = None;
         self.list_popup_title = title;
         self.list_popup_items = items;
         self.list_popup_search.clear();
@@ -5633,6 +5647,7 @@ impl OperitTui {
     }
 
     fn close_list_popup(&mut self) {
+        self.list_popup_command = None;
         self.show_list_popup = false;
         self.list_popup_title.clear();
         self.list_popup_items.clear();
@@ -5645,7 +5660,7 @@ impl OperitTui {
     }
 
     fn update_list_popup_filter(&mut self) {
-        let search = self.list_popup_search.to_ascii_lowercase();
+        let search = self.list_popup_search.to_lowercase();
         if search.is_empty() {
             self.list_popup_filtered_indices = (0..self.list_popup_items.len()).collect();
         } else {
@@ -5653,7 +5668,7 @@ impl OperitTui {
                 .list_popup_items
                 .iter()
                 .enumerate()
-                .filter(|(_, item)| item.to_ascii_lowercase().contains(&search))
+                .filter(|(_, item)| item.to_lowercase().contains(&search))
                 .map(|(index, _)| index)
                 .collect();
         }
@@ -5728,7 +5743,8 @@ impl OperitTui {
         }
     }
 
-    fn handle_list_popup_key(&mut self, key: KeyEvent) -> Result<(), String> {
+    /// Handles list navigation and submits the selected plugin command action on Enter.
+    async fn handle_list_popup_key(&mut self, key: KeyEvent) -> Result<(), String> {
         match key.code {
             KeyCode::Up => {
                 if self.list_popup_selected_index > 0 {
@@ -5744,7 +5760,14 @@ impl OperitTui {
                 self.close_list_popup();
             }
             KeyCode::Enter => {
-                self.close_list_popup();
+                if let Some((command, chat_id, actions)) = &self.list_popup_command {
+                    if let Some(&index) = self.list_popup_filtered_indices.get(self.list_popup_selected_index) {
+                        let (command, chat_id, args) = (command.clone(), chat_id.clone(), actions[index].clone());
+                        self.handle_plugin_core_command(&command, &args, chat_id).await;
+                    }
+                } else {
+                    self.close_list_popup();
+                }
             }
             KeyCode::Char(c) => {
                 self.list_popup_search.push(c);
@@ -7856,28 +7879,6 @@ impl OperitTui {
         }
     }
 
-    async fn handle_character_command(&mut self, args: &[String]) -> Result<(), String> {
-        let default_args = vec!["list".to_string()];
-        let args = if args.is_empty() || args == ["choose"] {
-            &default_args
-        } else {
-            args
-        };
-        self.handle_plugin_core_command("character", args).await;
-        Ok(())
-    }
-
-    async fn handle_group_command(&mut self, args: &[String]) -> Result<(), String> {
-        let default_args = vec!["list".to_string()];
-        let args = if args.is_empty() || args == ["choose"] {
-            &default_args
-        } else {
-            args
-        };
-        self.handle_plugin_core_command("group", args).await;
-        Ok(())
-    }
-
     /// Runs one direct extension command and shows its output in a popup.
     /// Bare commands open the control panel; this path keeps scripted
     /// subcommands such as `import` and `show` usable from the TUI.
@@ -7985,17 +7986,6 @@ impl OperitTui {
             return self.toggle_extension_by_name("mcp", name).await;
         }
         self.run_extension_cli_command("mcp", args).await;
-        Ok(())
-    }
-
-    async fn handle_tag_command(&mut self, args: &[String]) -> Result<(), String> {
-        let default_args = vec!["list".to_string()];
-        let args = if args.is_empty() || args == ["choose"] {
-            &default_args
-        } else {
-            args
-        };
-        self.handle_plugin_core_command("tag", args).await;
         Ok(())
     }
 

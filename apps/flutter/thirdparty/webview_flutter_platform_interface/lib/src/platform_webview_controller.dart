@@ -6,6 +6,7 @@ import 'local_resource.dart';
 import 'webview_download.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
+import 'package:flutter/widgets.dart' show Size;
 import 'package:plugin_platform_interface/plugin_platform_interface.dart';
 import 'package:url_launcher_platform_interface/url_launcher_platform_interface.dart';
 
@@ -27,6 +28,13 @@ abstract class PlatformWebViewController extends PlatformInterface {
 
   /// Reports whether a page dialog can wait for an asynchronous response.
   bool get supportsAsynchronousJavaScriptDialogs => true;
+
+  /// Resizes a viewport whose dimensions are controlled by the WebView host.
+  Future<void> resizeBrowserSurface(Size size, double scaleFactor) async {
+    throw UnsupportedError(
+      'This browser host does not support viewport resizing',
+    );
+  }
 
   /// Captures the current viewport as a PNG image.
   Future<Uint8List> captureScreenshot() {

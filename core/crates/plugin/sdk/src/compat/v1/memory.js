@@ -1,7 +1,7 @@
 /**
  * Converts legacy memory overloads to the role provider's executable tools.
  * @param {(name: string, params: Record<string, unknown>) => Promise<unknown>} invoke
- * @returns {typeof import('../../../../../../../plugins/types-v1/memory').Memory}
+ * @returns {typeof import('../../../../../../../plugins/types/v100/memory').Memory}
  */
 function __operitCreateV1Memory(invoke) {
     /** @type {Record<string, string>} */
@@ -52,7 +52,7 @@ function __operitCreateV1Memory(invoke) {
     }
     /** Validates the exact link fields shared by both contracts.
      * @param {unknown} value
-     * @returns {import('../../../../../../../plugins/types-v1/results').MemoryLinkResultData}
+     * @returns {import('../../../../../../../plugins/types/v100/results').MemoryLinkResultData}
      */
     function link(value) {
         if (value === null || typeof value !== 'object' || !('sourceTitle' in value) || !('targetTitle' in value) || !('linkType' in value) || !('weight' in value) || !('description' in value) ||
@@ -61,7 +61,7 @@ function __operitCreateV1Memory(invoke) {
     }
     /** Validates and projects one structured memory query from the actual provider result.
      * @param {unknown} value
-     * @returns {import('../../../../../../../plugins/types-v1/results').MemoryQueryResultData}
+     * @returns {import('../../../../../../../plugins/types/v100/results').MemoryQueryResultData}
      */
     function queryResult(value) {
         if (value === null || typeof value !== 'object' || !('memories' in value) || !Array.isArray(value.memories) ||
@@ -70,7 +70,7 @@ function __operitCreateV1Memory(invoke) {
             !('excludedBySnapshotCount' in value) || typeof value.excludedBySnapshotCount !== 'number') throw new Error('Invalid memory query result');
         /** Validates one provider match against the legacy structured record.
          * @param {unknown} item
-         * @returns {import('../../../../../../../plugins/types-v1/results').MemoryQueryResultMemoryInfo}
+         * @returns {import('../../../../../../../plugins/types/v100/results').MemoryQueryResultMemoryInfo}
          */
         function memory(item) {
             if (item === null || typeof item !== 'object' || !('title' in item) || typeof item.title !== 'string' ||

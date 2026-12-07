@@ -2610,6 +2610,7 @@ dependencies = [
  "base64 0.22.1",
  "bytes",
  "chrono",
+ "futures-channel",
  "http",
  "http-body-util",
  "js-sys",
@@ -2826,6 +2827,7 @@ dependencies = [
  "axum",
  "base64 0.22.1",
  "bytes",
+ "flate2",
  "futures-util",
  "http",
  "http-body-util",
@@ -3133,7 +3135,7 @@ dependencies = [
 
 [[package]]
 name = "operit-runtime"
-version = "2.0.0-preview.49"
+version = "2.0.0-preview.50"
 dependencies = [
  "aes",
  "async-trait",

@@ -279,9 +279,10 @@ impl ScriptUiAutomationHost {
     }
 }
 
+#[operit_host_api::async_trait]
 impl UiAutomationHost for ScriptUiAutomationHost {
     /// Opens an independent native hardware encoder and retains its exact lifetime pipe.
-    fn open_surface_video(&self, window_id: Option<&str>, config: &UiVideoConfig) -> HostResult<UiVideoSession> {
+    async fn open_surface_video(&self, window_id: Option<&str>, config: &UiVideoConfig) -> HostResult<UiVideoSession> {
         let mut sessions = self.videos.lock().map_err(|_| HostError::new("Video registry is poisoned"))?;
         sessions.retain(|_, slot| slot.lock().ok().is_some_and(|mut worker| worker.is_running()));
         if sessions.len() >= 4 {
@@ -297,31 +298,31 @@ impl UiAutomationHost for ScriptUiAutomationHost {
         Ok(session)
     }
     /// Attaches one bounded output consumer while leaving the command pipe independently usable.
-    fn start_surface_video(&self, session_id: &str, sink: operit_host_api::UiAutomation::UiVideoSink) -> HostResult<()> {
+    async fn start_surface_video(&self, session_id: &str, sink: operit_host_api::UiAutomation::UiVideoSink) -> HostResult<()> {
         let slot = self.videos.lock().map_err(|_| HostError::new("Video registry is poisoned"))?.get(session_id).cloned()
             .ok_or_else(|| HostError::new("This video session has ended"))?;
         let result = slot.lock().map_err(|_| HostError::new("Video worker lock is poisoned"))?.start(session_id, sink);
         result
     }
     /// Applies feedback without waiting for output or acquiring a video-consumer lock.
-    fn update_surface_video(&self, session_id: &str, feedback: &UiVideoFeedback) -> HostResult<()> {
+    async fn update_surface_video(&self, session_id: &str, feedback: &UiVideoFeedback) -> HostResult<()> {
         let slot = self.videos.lock().map_err(|_| HostError::new("Video registry is poisoned"))?.get(session_id).cloned()
             .ok_or_else(|| HostError::new("This video session has ended"))?;
         let result = slot.lock().map_err(|_| HostError::new("Video worker lock is poisoned"))?.update(session_id, feedback);
         result
     }
     /// Drops the exact helper lifetime pipe, including when output is blocked by backpressure.
-    fn close_surface_video(&self, session_id: &str) -> HostResult<()> {
+    async fn close_surface_video(&self, session_id: &str) -> HostResult<()> {
         self.videos.lock().map_err(|_| HostError::new("Video registry is poisoned"))?.remove(session_id);
         Ok(())
     }
     /// Reads provider capabilities through the persistent native transport.
-    fn surface_capabilities(&self) -> HostResult<operit_host_api::UiAutomation::UiSurfaceCapabilities> {
+    async fn surface_capabilities(&self) -> HostResult<operit_host_api::UiAutomation::UiSurfaceCapabilities> {
         serde_json::from_value(self.invoke_surface(&self.surface_capture, &self.capture_command, "surface_capabilities", serde_json::json!({}))?)
             .map_err(|e| HostError::new(e.to_string()))
     }
     /// Serializes takeover against automation commands before granting exclusive manual input.
-    fn begin_surface_control(&self) -> HostResult<String> {
+    async fn begin_surface_control(&self) -> HostResult<String> {
         let _selection = self.selection.lock().map_err(|_| HostError::new("UI selection lock is poisoned"))?;
         let mut control = self.manual_control.lock().map_err(|_| HostError::new("Manual control lock is poisoned"))?;
         if control.is_some() { return Err(HostError::new("Another page already controls this device")); }
@@ -335,24 +336,18 @@ impl UiAutomationHost for ScriptUiAutomationHost {
     }
 
     /// Releases held input before automation is allowed to resume.
-    fn end_surface_control(&self, control_id: &str) -> HostResult<()> {
-        let mut control = self.manual_control.lock().map_err(|_| HostError::new("Manual control lock is poisoned"))?;
-        if control.as_deref() != Some(control_id) { return Ok(()); }
-        let result = self.invoke_surface(&self.surface_input, &self.input_command, "interact_surface", serde_json::json!({
-            "target_window_id": null, "inputs": [UiSurfaceInput::Release],
-        })).map(|_| ());
-        *control = None;
-        result
+    async fn end_surface_control(&self, control_id: &str) -> HostResult<()> {
+        self.release_control(control_id)
     }
     /// Captures compressed native pixels independently of automation selection and preview.
-    fn capture_surface(&self, window_id: Option<&str>, max_width: u32, quality: u8) -> HostResult<UiSurfaceFrame> {
+    async fn capture_surface(&self, window_id: Option<&str>, max_width: u32, quality: u8) -> HostResult<UiSurfaceFrame> {
         decode_surface_frame(&self.invoke_surface(&self.surface_capture, &self.capture_command, "capture_surface", serde_json::json!({
             "target_window_id": window_id, "max_width": max_width, "quality": quality,
         }))?)
     }
 
     /// Sends explicit-target input on a separate channel so capture never queues input behind it.
-    fn interact_surface(&self, control_id: &str, window_id: Option<&str>, inputs: &[UiSurfaceInput]) -> HostResult<()> {
+    async fn interact_surface(&self, control_id: &str, window_id: Option<&str>, inputs: &[UiSurfaceInput]) -> HostResult<()> {
         let control = self.manual_control.lock().map_err(|_| HostError::new("Manual control lock is poisoned"))?;
         if control.as_deref() != Some(control_id) { return Err(HostError::new("This manual control lease has ended")); }
         self.invoke_surface(&self.surface_input, &self.input_command, "interact_surface", serde_json::json!({
@@ -360,24 +355,24 @@ impl UiAutomationHost for ScriptUiAutomationHost {
         })).map(|_| ())
     }
     /// Lists attached displays through the native capture provider.
-    fn list_displays(&self) -> HostResult<Vec<operit_host_api::UiAutomation::UiDisplay>> {
+    async fn list_displays(&self) -> HostResult<Vec<operit_host_api::UiAutomation::UiDisplay>> {
         serde_json::from_value(self.invoke_surface(&self.surface_capture, &self.capture_command, "list_displays", serde_json::json!({}))?["displays"].clone())
             .map_err(|e| HostError::new(format!("Invalid display list: {e}")))
     }
     /// macOS discovers viewable windows natively without sending Apple Events.
     #[cfg(target_os = "macos")]
-    fn list_surface_windows(&self) -> HostResult<Vec<UiWindow>> {
+    async fn list_surface_windows(&self) -> HostResult<Vec<UiWindow>> {
         serde_json::from_value(self.invoke_surface(&self.surface_capture, &self.capture_command, "list_surface_windows", serde_json::json!({}))?)
             .map_err(|error| HostError::new(format!("Invalid native surface window list: {error}")))
     }
     /// Lists native windows without changing foreground focus.
-    fn list_windows(&self) -> HostResult<Vec<UiWindow>> {
+    async fn list_windows(&self) -> HostResult<Vec<UiWindow>> {
         let _selection = self.selection.lock().map_err(|_| HostError::new("UI selection lock is poisoned"))?;
         serde_json::from_value(self.invoke("list_windows", &serde_json::json!({}))?)
             .map_err(|e| HostError::new(e.to_string()))
     }
     /// Decodes the canonical accessibility snapshot produced by this platform.
-    fn get_page_info(&self, window_id: Option<&str>) -> HostResult<UiPage> {
+    async fn get_page_info(&self, window_id: Option<&str>) -> HostResult<UiPage> {
         let mut selection = self.selection.lock().map_err(|_| HostError::new("UI selection lock is poisoned"))?;
         let parameters = match window_id.or(selection.as_deref()) {
             Some(id) => serde_json::json!({"window_id": id}),
@@ -393,7 +388,7 @@ impl UiAutomationHost for ScriptUiAutomationHost {
         Ok(page)
     }
     /// Captures through the provider while holding the same selection used by input.
-    fn capture_screenshot(&self) -> HostResult<Vec<u8>> {
+    async fn capture_screenshot(&self) -> HostResult<Vec<u8>> {
         let selection = self.selection.lock().map_err(|_| HostError::new("UI selection lock is poisoned"))?;
         if selection.is_some() { self.check_preview()?; }
         let parameters = match selection.as_deref() {
@@ -403,7 +398,7 @@ impl UiAutomationHost for ScriptUiAutomationHost {
         operit_host_api::UiAutomation::decode_ui_screenshot(&self.invoke("capture_screenshot", &parameters)?)
     }
     /// Sends one input command to the same platform provider.
-    fn perform_action(&self, action: &UiAction) -> HostResult<()> {
+    async fn perform_action(&self, action: &UiAction) -> HostResult<()> {
         let mut selection = self.selection.lock().map_err(|_| HostError::new("UI selection lock is poisoned"))?;
         if self.manual_control.lock().map_err(|_| HostError::new("Manual control lock is poisoned"))?.is_some() {
             return Err(HostError::new("A user is controlling this device; release manual control before UI automation continues"));
@@ -433,6 +428,17 @@ impl UiAutomationHost for ScriptUiAutomationHost {
 }
 
 impl ScriptUiAutomationHost {
+    /// Releases held input, including when the provider is dropped.
+    fn release_control(&self, control_id: &str) -> HostResult<()> {
+        let mut control = self.manual_control.lock().map_err(|_| HostError::new("Manual control lock is poisoned"))?;
+        if control.as_deref() != Some(control_id) { return Ok(()); }
+        let result = self.invoke_surface(&self.surface_input, &self.input_command, "interact_surface", serde_json::json!({
+            "target_window_id": null, "inputs": [UiSurfaceInput::Release],
+        })).map(|_| ());
+        *control = None;
+        result
+    }
+
     /// Exchanges bounded lines with one persistent native provider; failures end this worker.
     fn invoke_surface(&self, slot: &std::sync::Mutex<Option<SurfaceWorker>>, command: &std::sync::Arc<dyn Fn() -> HostResult<Command> + Send + Sync>, operation: &str, parameters: serde_json::Value) -> HostResult<serde_json::Value> {
         let mut slot = slot.lock().map_err(|_| HostError::new("Surface worker lock is poisoned"))?;
@@ -502,7 +508,7 @@ impl Drop for ScriptUiAutomationHost {
     fn drop(&mut self) {
         let control_id = self.manual_control.lock().ok().and_then(|control| control.clone());
         if let Some(control_id) = control_id {
-            if let Err(error) = self.end_surface_control(&control_id) { eprintln!("Could not release manual input: {error}"); }
+            if let Err(error) = self.release_control(&control_id) { eprintln!("Could not release manual input: {error}"); }
         }
         if let Err(error) = self.stop_preview() { eprintln!("Could not close native window preview: {error}"); }
     }

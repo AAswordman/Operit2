@@ -1,7 +1,7 @@
 import type {
   ComposeDslContext,
   ComposeNode,
-} from "../../../../../types/compose-dsl";
+} from "../../../../../types/v200/compose-dsl";
 import qrcode from "../vendor/qrcode.js";
 import { call } from "../rpc.js";
 import {

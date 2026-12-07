@@ -137,7 +137,7 @@ impl KeyAttempt {
 }
 
 /// Applies the same affinity and status policy to synchronous model discovery.
-pub(super) fn execute_with_key_getter(
+pub(super) async fn execute_with_key_getter(
     host: Arc<dyn HttpHost>,
     request: HttpRequestData,
     getter: KeyGetter,
@@ -156,7 +156,7 @@ pub(super) fn execute_with_key_getter(
         let mut request = request.clone();
         apply_key(&mut request, &auth, &key).map_err(|error| error.to_string())?;
         let started = operit_host_api::TimeUtils::currentTimeMillis();
-        match host.executeHttpRequest(request) {
+        match host.executeHttpRequest(request).await {
             Ok(response) => {
                 if let Some(outcome) = key_outcome(
                     response.statusCode,

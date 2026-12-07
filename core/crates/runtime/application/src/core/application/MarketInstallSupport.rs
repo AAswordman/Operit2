@@ -218,7 +218,7 @@ pub(super) async fn install_entry(
     entry_id: &str,
     requested_version_id: Option<&str>,
 ) -> Result<String, String> {
-    let entry = MarketStatsApiService::new(std::sync::Arc::new(crate::data::preferences::GitHubAuthPreferences::GitHubAuthPreferences::withStorage(host.runtimeStorageHost.clone().ok_or("Marketplace requires runtime storage")?)), host.httpHost.clone().ok_or("Marketplace requires HTTP")?).get_entry_by_id(entry_id)?;
+    let entry = MarketStatsApiService::new(std::sync::Arc::new(crate::data::preferences::GitHubAuthPreferences::GitHubAuthPreferences::withStorage(host.runtimeStorageHost.clone().ok_or("Marketplace requires runtime storage")?)), host.httpHost.clone().ok_or("Marketplace requires HTTP")?).get_entry_by_id(entry_id).await?;
     let version_id = requested_version_id
         .map(str::trim)
         .filter(|id| !id.is_empty())
@@ -275,7 +275,7 @@ pub(super) async fn install_entry(
             tools.getOrCreatePackageManager().lock().map_err(|e| e.to_string())?.reloadA2APackages();
         }
         "skill" => {
-            install_skill(host, tools, &entry, version_id)?;
+            install_skill(host, tools, &entry, version_id).await?;
         }
         "mcp" => {
             let config = entry
@@ -319,16 +319,16 @@ pub(super) async fn install_entry(
                     .mcp_plugins_dir()
                     .join(&plugin_id);
                 let backup = stage_existing_directory(&fs, &root)?;
-                let result = (|| {
+                let result = async {
                     operit_tools::tools::mcp_runtime::MCPRepository::MCPRepository::getInstance(host, tools.runtimeSupport()).installMCPServerWithObjectForFlutter(
                         plugin_id.clone(),
                         repo_url.into(),
                         entry.title.clone(),
                         entry.description.clone(),
                         config.into(),
-                    )?;
+                    ).await?;
                     write_marker(&fs, &root, &entry.id, version_id)
-                })();
+                }.await;
                 finish_directory_update(&fs, &root, backup.as_deref(), result)?;
             }
         }
@@ -337,7 +337,7 @@ pub(super) async fn install_entry(
     Ok(version_id.into())
 }
 
-fn install_skill(
+async fn install_skill(
     host: &HostManager,
     tools: &AIToolHandler,
     entry: &MarketEntrySummary,
@@ -365,7 +365,7 @@ fn install_skill(
         Some(root) => stage_existing_directory(&fs, root)?,
         None => None,
     };
-    let result = repo.importSkillFromGitHubRepo(repo_url);
+    let result = repo.importSkillFromGitHubRepo(repo_url).await;
     let imported = result
         .strip_prefix("Imported skill: ")
         .map(|value| value.split(" - ").next().unwrap_or(value).trim());

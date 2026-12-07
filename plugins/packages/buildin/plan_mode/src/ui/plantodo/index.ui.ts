@@ -1,5 +1,5 @@
 import { PlanModeShared } from "../../shared/plan_mode_runtime_ipc.js";
-import type { ComposeDslContext, ComposeNode } from "../../../../../../types/compose-dsl";
+import type { ComposeDslContext, ComposeNode } from "../../../../../../types/v200/compose-dsl";
 import { XML_TAG } from "../../shared/plan_mode_constants.js";
 import { resolvePlanModeI18n } from "../../shared/plan_mode_i18n.js";
 import {

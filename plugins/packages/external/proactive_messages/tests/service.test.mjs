@@ -5,7 +5,7 @@ import { readFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { composeContextScript, wrapComposeScript } from '../../../../../tools/runtime/compose_scripts.mjs';
+import { composeContextScript, wrapComposeScript } from '../../../../tools/compose_scripts.mjs';
 import { composeStreamFixture } from '../../../../../tools/tests/support/compose_stream_fixture.mjs';
 const root = fileURLToPath(new URL('..', import.meta.url));
 const require = createRequire(new URL('../../../buildin/workflow/package.json', import.meta.url));

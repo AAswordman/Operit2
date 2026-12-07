@@ -71,7 +71,7 @@ impl LocalProviderService {
             .map(Some)
     }
     /// Transcribes a virtual audio file through the owning platform host.
-    pub fn transcribeAudio(
+    pub async fn transcribeAudio(
         &self,
         model: LocalModelSelection,
         audioPath: String,
@@ -105,7 +105,7 @@ impl LocalProviderService {
                 &model,
                 engine.as_ref().map(|file| file as &dyn FileSource),
                 &audio,
-            )
+            ).await
             .map_err(|error| error.to_string())?;
         Ok(LocalSttResponse {
             text: response.text,
@@ -113,7 +113,7 @@ impl LocalProviderService {
         })
     }
     /// Synthesizes and consumes a temporary VFS output on every platform.
-    pub fn synthesizeAudio(
+    pub async fn synthesizeAudio(
         &self,
         model: LocalModelSelection,
         text: String,
@@ -152,7 +152,7 @@ impl LocalProviderService {
                 &model,
                 engine.as_ref().map(|file| file as &dyn FileSource),
                 &output,
-            )
+            ).await
             .map_err(|error| error.to_string())?;
         let audioBytes = self.filesystem.readFileBytes(&outputPath);
         let cleanup = self.filesystem.deleteFile(&outputPath, false);

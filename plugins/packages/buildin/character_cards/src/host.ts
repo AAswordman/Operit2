@@ -1,4 +1,4 @@
-import type { ComposeDslContext, ComposeNode } from "../../../../types/compose-dsl";
+import type { ComposeDslContext, ComposeNode } from "../../../../types/v201/compose-dsl";
 import type { Definition, Request, RequestOutput } from "./model";
 import type { DomainOperation, DomainOutput } from "./api";
 import { dispatch, dispatchDomain, initializeService, recoverService } from "./service-runtime";

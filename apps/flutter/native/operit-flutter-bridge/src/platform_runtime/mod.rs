@@ -38,6 +38,7 @@ use web as selected;
 use windows as selected;
 
 /// Installs owner media capabilities shared by mobile owner integrations.
+#[cfg(any(target_os = "android", target_os = "ios", target_env = "ohos"))]
 pub(crate) fn install_owner_media(context: HostManager, system_speech: bool) -> HostManager {
     use crate::FlutterOwnerCapabilities::{FlutterAudioPlaybackHost, FlutterTtsPlaybackHost};
 

@@ -1,4 +1,4 @@
-import type { Storage } from "../../../../../types/storage";
+import type { Storage } from "../../../../../types/v201/storage";
 import type { CharacterState } from "../model";
 
 import { readCharacter } from "../drafts";

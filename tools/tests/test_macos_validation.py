@@ -1,6 +1,7 @@
 """Exercise release launch failures without running macOS applications in unit tests."""
 from pathlib import Path
 import plistlib
+import signal
 import subprocess
 import sys
 import tempfile
@@ -37,7 +38,7 @@ class MacosValidationTests(unittest.TestCase):
                 options["stdout"].write(b"dyld: library load rejected: no Team ID")
                 return process
 
-            with self.subTest(status=status), patch.object(validation.subprocess, "Popen", side_effect=launch):
+            with self.subTest(status=status), patch.object(validation, "_gateway_pids", return_value=set()), patch.object(validation.subprocess, "Popen", side_effect=launch):
                 with self.assertRaisesRegex(RuntimeError, f"status {status}.*\n.*no Team ID"):
                     validation.verify_app_launch(self.app, 0.1)
             process.kill.assert_not_called()
@@ -47,12 +48,17 @@ class MacosValidationTests(unittest.TestCase):
         process = MagicMock()
         process.wait.side_effect = [subprocess.TimeoutExpired([], 15), -15, -15]
         process.poll.return_value = None
-        with patch.object(validation.subprocess, "Popen", return_value=process) as launch:
+        with (
+            patch.object(validation, "_gateway_pids", side_effect=[{123}, {123, 456}, {123}]),
+            patch.object(validation.os, "kill") as signal_process,
+            patch.object(validation.subprocess, "Popen", return_value=process) as launch,
+        ):
             validation.verify_app_launch(self.app)
         self.assertEqual(launch.call_args.args[0], [str(self.executable)])
         self.assertEqual(launch.call_args.kwargs["cwd"], self.root)
         process.terminate.assert_called_once_with()
         process.kill.assert_not_called()
+        signal_process.assert_called_once_with(456, signal.SIGTERM)
         self.assertEqual(process.wait.call_args_list[-1].kwargs, {"timeout": 10})
 
     def test_unresponsive_process_is_killed_after_termination_timeout(self):
@@ -60,11 +66,21 @@ class MacosValidationTests(unittest.TestCase):
         process = MagicMock()
         process.wait.side_effect = [subprocess.TimeoutExpired([], 15), subprocess.TimeoutExpired([], 5), -9]
         process.poll.return_value = None
-        with patch.object(validation.subprocess, "Popen", return_value=process):
+        with patch.object(validation, "_gateway_pids", return_value=set()), patch.object(validation.subprocess, "Popen", return_value=process):
             validation.verify_app_launch(self.app)
         process.terminate.assert_called_once_with()
         process.kill.assert_called_once_with()
         self.assertEqual(process.wait.call_args_list[-1].kwargs, {"timeout": 10})
+
+    def test_gateway_discovery_matches_only_the_checked_bundle(self):
+        """Distinguish a detached Core in the checked bundle from other app copies."""
+        processes = (
+            f" 101 {self.executable.resolve()} gateway run\n"
+            f" 102 {self.executable.resolve()}\n"
+            " 103 /Applications/Operit2.app/Contents/MacOS/Operit2 gateway run\n"
+        )
+        with patch.object(validation.subprocess, "check_output", return_value=processes):
+            self.assertEqual(validation._gateway_pids(self.executable), {101})
 
     def test_archive_validation_propagates_launch_failure_and_cleans_extraction(self):
         """Check the extracted ZIP and retain failures instead of publishing success."""

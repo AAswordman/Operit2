@@ -1,6 +1,6 @@
 import type { IndependentConfigurationAccess, ThemeChoice } from "./selection-application";
-import type { Theme } from "../../../../types/theme";
-import type { Tts } from "../../../../types/tts";
+import type { Theme } from "../../../../types/v201/theme";
+import type { Tts } from "../../../../types/v201/tts";
 import { assertObject, assertString, requireId } from "./validation";
 
 let configured: IndependentConfigurationAccess | null = null;

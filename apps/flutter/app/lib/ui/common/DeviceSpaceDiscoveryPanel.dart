@@ -282,13 +282,16 @@ class _AddDeviceDialogState extends State<_AddDeviceDialog> {
   Future<void> _pair([
     generated.DiscoveredPeer? peer,
     String? connectionCode,
+    generated.PairedPeer? icePeer,
   ]) async {
     if (_busy) return;
     final l10n = AppLocalizations.of(context)!;
     _setBusy(true);
     try {
       final _RemotePairResult? result;
-      if (connectionCode != null) {
+      if (icePeer != null) {
+        result = _RemotePairResult(peer: icePeer);
+      } else if (connectionCode != null) {
         final paired = await widget.clients.server.runtimeRemoteLinkService
             .startPairingFromCode(code: connectionCode);
         result = _RemotePairResult(peer: paired);
@@ -369,17 +372,21 @@ class _AddDeviceDialogState extends State<_AddDeviceDialog> {
     if (_busy) return;
     _setBusy(true);
     String? code;
+    generated.PairedPeer? icePeer;
     try {
       code = await showPeerQrCodeDialog(
         context,
         clients: widget.clients,
         mode: mode,
         onlyNodeId: widget.onlyNodeId,
+        onIcePaired: (peer) => icePeer = peer,
       );
     } finally {
       _setBusy(false);
     }
-    if (mounted && code != null) await _pair(null, code);
+    if (mounted && (code != null || icePeer != null)) {
+      await _pair(null, code, icePeer);
+    }
   }
 
   Widget _qrActions(AppLocalizations l10n) {

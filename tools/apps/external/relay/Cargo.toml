@@ -1,0 +1,18 @@
+[package]
+name = "operit-relay"
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+publish = false
+
+[dependencies]
+operit-relay-protocol = { path = "../../../../core/crates/node/relay-protocol" }
+axum = { version = "0.7", features = ["ws"] }
+tokio = { version = "1", features = ["macros", "net", "rt-multi-thread", "sync", "time", "signal"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+uuid = { version = "1", features = ["v4"] }
+
+[dev-dependencies]
+tokio-tungstenite = "0.24"
+futures-util = "0.3"

@@ -2,8 +2,12 @@
 
 The adapter runs the packaged Operit2 CLI inside the original task environment.
 Its model requests, prompts, tools, chat lifecycle, and execution loop remain
-owned by Operit2. Each trial gets a new isolated identity and a workspace rooted
-at the task's native `/app`. It enables full tool permissions inside that sandbox.
+owned by Operit2. Each trial gets a new isolated identity. The adapter creates
+a workspace rooted at the task's native `/app`, then binds the new chat to its
+workspace ID before sending the instruction. It saves the mount and binding in
+`agent/workspace.json` and enables full tool permissions inside that sandbox.
+Each trial enables Coding Suite and records its verified state in
+`agent/coding-suite.json` before the instruction is sent.
 The adapter saves the native chat transcript; it does not yet export ATIF or
 independently meter model calls and cost.
 
@@ -19,9 +23,10 @@ Run the Linux build on the WSL native filesystem to reuse its Cargo cache:
 .venv/bin/python tools/build_scripts/build_cli_linux.py --arches host
 ```
 
-`package_linux.py` makes a separate evaluation bundle containing a stripped CLI
-and the exact dynamic loader and libraries it was linked against. This allows a
-binary built on Fedora to run inside the original Ubuntu/Debian task images.
+`package_linux.py` makes a separate evaluation bundle from an extracted Linux
+release CLI or a local build. It keeps a static release executable byte-for-byte
+and packages the loader and libraries for a dynamically linked build. This lets
+the CLI run inside the original Ubuntu/Debian task images.
 The bundle's entry point expects installation under `/opt/operit`; it is not a
 general distribution archive or a replacement for the normal CLI release.
 
@@ -67,13 +72,16 @@ python3 tools/benchmarks/harbor/run_smoke.py --root ~/prog/operit-benchmark --ta
 ```
 
 Omitting `--task` runs the original two tasks. Pass it once for a single task or
-repeat it to select several; each selected task still runs once with no retries.
+repeat it to select several. Use `--bundle` to select a packaged release and
+`--concurrency` to set the number of simultaneous trials. Each selected task
+still runs once with no retries.
 
 Harbor writes the run configuration, each trial's verifier logs and score under
 `jobs/`. In each trial's `agent/` directory, `instruction.txt` holds the task and
 the CLI writes `receipt.json` and `stderr.txt` to Harbor's agent log directory
 inside the container. Harbor retains those files on the host through its log
-collection. The receipt is only complete when the CLI returns. The adapter
+collection. The adapter filters CLI message snapshots and deltas from stderr.
+The receipt is only complete when the CLI returns. The adapter
 exports `chat.json` before teardown on success, error, or timeout. For a timed
 out run it contains the history available at capture time. If the export fails,
 `transcript-error.txt` records why. The sandbox can then be deleted while its

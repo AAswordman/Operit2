@@ -26,14 +26,9 @@ pub(crate) fn startup_device_info(
     context: &HostManager,
     _metadata: &StartupMetadata,
 ) -> Result<LinkDeviceInfo, String> {
-    let system = context
-        .systemOperationHost
-        .as_ref()
-        .ok_or_else(|| "Runtime identity requires its browser system host".to_string())?;
     Ok(LinkDeviceInfo {
         platform: context.hostEnvironment.id.clone(),
-        model: system
-            .getDeviceInfo()
+        model: operit_host_web::WebSystemOperationHost::readDeviceInfo()
             .map_err(|error| error.to_string())?
             .model,
     pairingIncarnation: None,

@@ -1034,6 +1034,17 @@ class _ProviderEditorDialogState extends State<_ProviderEditorDialog> {
 
   bool get _addingAccount => _accountTarget != null;
 
+  /// Chooses an unused profile name for the selected provider.
+  String _availableProviderName(String baseName) {
+    var name = baseName;
+    var suffix = 2;
+    while (widget.occupiedProviderNames.contains(name)) {
+      name = '$baseName $suffix';
+      suffix += 1;
+    }
+    return name;
+  }
+
   /// Applies the selected definition while retaining the draft for the current type.
   Future<void> _onProviderTypeChanged(
     core_proxy.ProviderCatalogEntry entry,
@@ -1058,24 +1069,18 @@ class _ProviderEditorDialogState extends State<_ProviderEditorDialog> {
     setState(() {
       if (typeChanged) {
         _resetCredentialDraft();
-        _endpointController.text =
-            accountTarget?.endpoint ?? entry.defaultEndpoint;
+        _endpointController.text = entry.defaultEndpoint;
         _authMethodId = entry.authMethods.firstOrNull?.id;
       }
       _selectedProviderTypeId = entry.providerTypeId;
       _selectingProvider = false;
       if (accountTarget != null) {
-        _nameController.text = accountTarget.name;
+        _endpointController.text = accountTarget.endpoint;
         _authMethodId = accountTarget.authMethodId;
       } else if (widget.provider == null && !_providerNameEdited) {
-        final baseName = providerCatalogDisplayName(context, entry);
-        var name = baseName;
-        var suffix = 2;
-        while (widget.occupiedProviderNames.contains(name)) {
-          name = '$baseName $suffix';
-          suffix += 1;
-        }
-        _nameController.text = name;
+        _nameController.text = _availableProviderName(
+          providerCatalogDisplayName(context, entry),
+        );
       }
     });
     if (typeChanged) {
@@ -1385,18 +1390,20 @@ class _ProviderEditorDialogState extends State<_ProviderEditorDialog> {
       return;
     }
     final accountTarget = _accountTarget;
-    if (accountTarget != null) {
+    if (accountTarget != null && _draftEndpoint == accountTarget.endpoint) {
       Navigator.of(context).pop(
         _ProviderEditAddAccountResult(
           providerId: accountTarget.id,
-          apiKey: _apiKeyController.text,
+          apiKey: _apiKeyController.text.trim(),
         ),
       );
       return;
     }
     Navigator.of(context).pop(
       _ProviderEditSaveResult(
-        name: _nameController.text.trim(),
+        name: accountTarget == null
+            ? _nameController.text.trim()
+            : _availableProviderName(accountTarget.name),
         providerTypeId: catalog.providerTypeId,
         authMethodId: _authMethodId,
         signInAfterSave: authorize ? _interactiveAuthKind : null,
@@ -1405,6 +1412,8 @@ class _ProviderEditorDialogState extends State<_ProviderEditorDialog> {
             : _draftEndpoint,
         apiKey: !_usesApiKey
             ? ''
+            : _addingAccount
+            ? _apiKeyController.text.trim()
             : _isLocalProvider
             ? _apiKeyController.text
             : _primaryKey,
@@ -1591,14 +1600,13 @@ class _ProviderEditorDialogState extends State<_ProviderEditorDialog> {
                   controller: _endpointController,
                   label: l10n.settingsModelApiEndpoint,
                   requiredField: !_isLocalProvider,
-                  readOnly:
-                      _isCodexProvider || _pluginAuthBusy || _addingAccount,
+                  readOnly: _isCodexProvider || _pluginAuthBusy,
                   keyboardType: TextInputType.url,
                   onChanged: (_) => unawaited(_refreshPluginAuthStatus()),
                   inputFormatters: <TextInputFormatter>[
                     FilteringTextInputFormatter.deny(RegExp(r'\s')),
                   ],
-                  suffixIcon: _isCodexProvider || _addingAccount
+                  suffixIcon: _isCodexProvider
                       ? const Icon(Icons.lock_outline, size: 20)
                       : (endpointOptions.isEmpty
                             ? null
@@ -1678,6 +1686,10 @@ class _ProviderEditorDialogState extends State<_ProviderEditorDialog> {
                     child: ApiKeyTextField(
                       key: ValueKey<String?>(_selectedProviderTypeId),
                       controller: _apiKeyController,
+                      validator: (_) =>
+                          _addingAccount && _apiKeyController.text.trim().isEmpty
+                          ? l10n.required
+                          : null,
                       labelText: _addingAccount
                           ? l10n.settingsModelProviderAddAccountKey
                           : selectedCatalog.pluginPackageName == null

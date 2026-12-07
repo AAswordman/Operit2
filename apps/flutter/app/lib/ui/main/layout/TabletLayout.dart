@@ -354,6 +354,7 @@ class _TabletLayoutState extends State<TabletLayout> {
     return ThemeDesktopSidebarSurface(
       color: appearance.containerColor,
       snapshot: snapshot,
+      showGlobalBackground: usesDesktopWindowChrome,
       child: child,
     );
   }

@@ -1,4 +1,4 @@
-import { composeRoot, composeManifest } from '../../tools/runtime/compose_scripts.mjs';
+import { composeRoot, composeManifest } from './compose_scripts.mjs';
 import { readFileSync } from 'node:fs';
 import vm from 'node:vm';
 

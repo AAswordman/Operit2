@@ -114,7 +114,7 @@ CLI 大小从 24,098,976 降至 23,426,944 字节；这不是硬件指令缓存 
 
 ## 证据与复现
 
-仓库下 `tools/ios-runtime/arm64/build/memory-kernels-2026-11-05/`：
+仓库下 `tools/runtime/ios/arm64/build/memory-kernels-2026-11-05/`：
 
 - `memory-comparison.json`、`memory-{control,candidate}-{0,1}.jsonl`：每轮秒数、次数、校验结果与正反序中位数。
 - `access-profile.json`、`profile_static_backend.cpp`：真实访问结构的独立诊断计数与插桩源码。

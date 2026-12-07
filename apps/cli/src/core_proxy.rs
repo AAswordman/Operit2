@@ -213,6 +213,20 @@ pub(crate) async fn cli_core_attached_to_gateway() -> Result<CliCore, String> {
     })
 }
 
+/// Same as [`cli_core_attached_to_gateway`] without terminal announcements,
+/// for frontends like ACP that own stdout as a protocol transport.
+pub(crate) async fn cli_core_attached_to_gateway_quiet() -> Result<CliCore, String> {
+    crate::bootstrap::install_cli_client_scheduler();
+    crate::gateway::ensure_started_quiet(&[]).await?;
+    let remote = crate::gateway::attach_gateway_client().await
+        .ok_or("Cannot attach to the gateway; run 'operit2 gateway status'")?;
+    Ok(CliCore {
+        proxy: GeneratedCoreProxy::new(CliCoreBackend::Remote(remote)),
+        localHostManager: None,
+        _coreApplication: None,
+    })
+}
+
 impl CliCore {
     /// Returns the host context owned by an in-process CLI runtime.
     pub(crate) fn localHostManager(&self) -> Result<&HostManager, String> {

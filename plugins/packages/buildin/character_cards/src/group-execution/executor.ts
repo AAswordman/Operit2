@@ -1,4 +1,4 @@
-import type { ToolPkg as ToolPkgTypes } from "../../../../../types/index";
+import type { ToolPkg as ToolPkgTypes } from "../../../../../types/v201/index";
 import { parseChatSelection } from "../chat-bindings";
 import { jsonValue } from "../domain";
 import { requireId } from "../validation";
