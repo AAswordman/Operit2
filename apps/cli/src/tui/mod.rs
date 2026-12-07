@@ -136,33 +136,27 @@ pub(crate) async fn run_tui_command(args: &[String]) -> Result<(), String> {
     let saved_language = core.preferences_user_preferences_manager().getCurrentLanguage()
         .await.map_err(|error| error.to_string())?;
     let language = TuiLanguage::from_saved_language(&frontend_host, &saved_language)?;
-    let existing_chat_id = if let Some(chat_id) = &shell_args.chatId { Some(chat_id.clone()) }
-        else if shell_args.resume {
-            let chats = core.chat_runtime_holder_main().chatHistoriesFlowSnapshot().await.map_err(|error| error.to_string())?;
-            Some(chats.into_iter().max_by_key(|chat| chat.updatedAt.parse::<i64>().unwrap_or(0))
-                .ok_or_else(|| "no previous chat to resume".to_string())?.id)
-        } else if shell_args.sourceChatId.is_some() || shell_args.input.is_some() {
-            // Explicit creation requests always build the derived conversation.
-            None
-        } else {
-            // Plain starts reuse an existing empty conversation so repeated
-            // startups stop stacking blank chats; a new chat is created only
-            // when none exists.
-            let current_chat_id = core.chat_runtime_holder_main().currentChatIdFlowSnapshot().await.ok().flatten();
-            let chats = core.chat_runtime_holder_main().chatHistoriesFlowSnapshot().await.map_err(|error| error.to_string())?;
-            crate::chat_runtime::reusable_empty_chat_id_from_histories(
-                &chats,
-                current_chat_id.as_deref(),
-            )
-        };
-    let command = match existing_chat_id {
-        Some(chat_id) => vec!["chat".to_string(), "switch".to_string(), chat_id, "--json".to_string()],
+    // Only a plain start adopts an existing empty conversation; explicit
+    // --chat/--resume targets keep their own bindings.
+    let adopted_empty_chat_id = if shell_args.chatId.is_none() && !shell_args.resume
+        && shell_args.sourceChatId.is_none() && shell_args.input.is_none() {
+        let current_chat_id = core.chat_runtime_holder_main().currentChatIdFlowSnapshot().await.ok().flatten();
+        let chats = core.chat_runtime_holder_main().chatHistoriesFlowSnapshot().await.map_err(|error| error.to_string())?;
+        crate::chat_runtime::reusable_empty_chat_id_from_histories(&chats, current_chat_id.as_deref())
+    } else {
+        None
+    };
+    let command = match &adopted_empty_chat_id {
+        Some(chat_id) => vec!["chat".to_string(), "switch".to_string(), chat_id.clone(), "--json".to_string()],
         None => shell_args.new_chat_command_args(),
     };
     let output = core.runCoreCommand(&command).await.map_err(|error| error.to_string())?;
     let result: serde_json::Value = serde_json::from_str(&output.stdout).map_err(|error| error.to_string())?;
     let initial_chat_id = result.get("chatId").and_then(serde_json::Value::as_str)
         .ok_or_else(|| "chat initialization did not return a chatId".to_string())?.to_string();
+    if adopted_empty_chat_id.is_some() {
+        crate::chat_runtime::refresh_adopted_chat_bindings(&mut core, &initial_chat_id).await;
+    }
     let startup_install_prompt = build_startup_install_prompt()?;
     let startup_update_prompt =
         build_startup_update_prompt(shell_args.updateCurrentVersion.as_deref()).await?;

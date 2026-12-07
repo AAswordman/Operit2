@@ -7,6 +7,7 @@ impl OperitTui {
         self.focus = match self.focus {
             FocusArea::Chats => FocusArea::Input,
             FocusArea::ModelChooser => FocusArea::Input,
+            FocusArea::CharacterChooser => FocusArea::Input,
             FocusArea::Queue => {
                 if self.show_chat_list {
                     FocusArea::Chats
