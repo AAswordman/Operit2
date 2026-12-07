@@ -104,6 +104,11 @@ export async function chatConfigurationBindingWriteApi(event: ToolPkg.PublicApiE
   return dispatchDomain("chat.configuration.binding.write", parseDomainPayload("chat.configuration.binding.write", event.payload));
 }
 
+/** Validates and executes the chat.configuration.binding.applyActive public domain method. */
+export async function chatConfigurationBindingApplyActiveApi(event: ToolPkg.PublicApiEvent<DomainInput<"chat.configuration.binding.applyActive">>): Promise<DomainOutput<"chat.configuration.binding.applyActive">> {
+  return dispatchDomain("chat.configuration.binding.applyActive", parseDomainPayload("chat.configuration.binding.applyActive", event.payload));
+}
+
 /** Deletes an existing binding through the same authoritative file service. */
 export async function chatConfigurationBindingDeleteApi(event: ToolPkg.PublicApiEvent<DomainInput<"chat.configuration.binding.delete">>): Promise<DomainOutput<"chat.configuration.binding.delete">> {
   return dispatchDomain("chat.configuration.binding.delete", parseDomainPayload("chat.configuration.binding.delete", event.payload));
@@ -119,6 +124,7 @@ export function registerChatConfigurationApis(): void {
   ToolPkg.registerApi({ name: "chat.configuration.binding.find", function: chatConfigurationBindingFindApi });
   ToolPkg.registerApi({ name: "chat.configuration.binding.read", function: chatConfigurationBindingReadApi });
   ToolPkg.registerApi({ name: "chat.configuration.binding.write", function: chatConfigurationBindingWriteApi });
+  ToolPkg.registerApi({ name: "chat.configuration.binding.applyActive", function: chatConfigurationBindingApplyActiveApi });
   ToolPkg.registerApi({ name: "chat.configuration.binding.delete", function: chatConfigurationBindingDeleteApi });
 }
 

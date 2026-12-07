@@ -200,6 +200,11 @@ export function parseCharacterCommand(args: readonly string[]): CommandInvocatio
       /** Returns the actual activation result. */
       return invocation("character.setActive", { id: args[1] }, value => result(lines([`Active character: ${value.id}`]), value));
     }
+    case "choose": {
+      arity(args, 2, 2, CHARACTER_USAGE[8]);
+      /** Resolves the character by exact unique name, then activates it. */
+      return invocation("activePrompt.activateForChat", { characterCardName: args[1], characterGroupId: null }, value => result(lines([`Active character card: ${value.characterCardName}`]), value));
+    }
     case "combine": {
       arity(args, 2, 4, CHARACTER_USAGE[9]);
       const payload: Record<string, unknown> = { id: args[1] };
@@ -395,6 +400,11 @@ export function parseActivePromptCommand(args: readonly string[]): CommandInvoca
       arity(args, 1, 1, ACTIVE_PROMPT_USAGE[4]);
       /** Returns the manager's sending-card resolution. */
       return invocation("activePrompt.resolvedCard", {}, value => result(lines([`Resolved character card: ${value.id}`]), value));
+    }
+    case "apply": {
+      arity(args, 2, 2, ACTIVE_PROMPT_USAGE[6]);
+      /** Applies the active selection as one chat's binding, matching creation-time defaults. */
+      return invocation("chat.configuration.binding.applyActive", { chatId: args[1] }, value => result(lines([`Applied active selection to chat ${value.chatId}`]), value));
     }
     default: throw new Error(`unknown active-prompt action: ${args[0]}; use active-prompt help`);
   }

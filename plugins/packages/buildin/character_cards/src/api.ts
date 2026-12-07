@@ -273,6 +273,7 @@ export interface DomainOperations {
   "chat.configuration.binding.find": { input: { chatId: string }; output: ChatBindingRecord | null };
   "chat.configuration.binding.read": { input: { chatId: string }; output: ChatBindingRecord };
   "chat.configuration.binding.write": { input: ChatBindingRecord; output: ChatBindingRecord };
+  "chat.configuration.binding.applyActive": { input: { chatId: string }; output: ChatBindingRecord };
   "chat.configuration.binding.delete": { input: { chatId: string }; output: { chatId: string; deleted: boolean } };
   snapshot: { input: EmptyParams; output: SnapshotRecord };
   "character.list": { input: EmptyParams; output: CharacterRecord[] };
