@@ -45,8 +45,8 @@ versionCode 不得降低。增量工具不修改 SemVer 或平台 build number�
 ## 补丁协议
 
 当前生成器、APK/CAB 容器展开和补丁链的完整协议见
-[`tools/updates/README.md`](../tools/updates/README.md)。
-`tools/updates/patch.py` 使用 HDiffPatch 匹配，再编码为 gzip 压缩的 COPY/ADD/残差指令。
+[`tools/release/updates/README.md`](../tools/release/updates/README.md)。
+`tools/release/updates/patch.py` 使用 HDiffPatch 匹配，再编码为 gzip 压缩的 COPY/ADD/残差指令。
 客户端继续兼容早期 `O2PATCH1\0` 的 COPY/ADD 补丁。协议包含 base/target 的
 字节长度和 SHA-256；指令为 END=0、COPY=1（offset、length）、ADD=2（length、bytes），
 schema 2 及后续版本还支持残差指令 3（offset、length、逐字节相加的差值），
@@ -203,16 +203,16 @@ gh auth login
 .\.venv\Scripts\python.exe tools/build_scripts/build_flutter_windows.py --enforce-lockfile
 
 # 内测发包前保留一份准确原始包，不上传 GitHub，不需要 Release。
-.\.venv\Scripts\python.exe tools/updates/archive.py
+.\.venv\Scripts\python.exe tools/release/updates/archive.py
 
 # 首版没有 base，生成空补丁清单；后续自动使用本地历史并保留本次完整包。
-.\.venv\Scripts\python.exe tools/updates/prepare.py
+.\.venv\Scripts\python.exe tools/release/updates/prepare.py
 
 # 已经私下发过的历史包，也可以现在补入历史（使用当时的准确文件及原始文件名）。
-.\.venv\Scripts\python.exe tools/updates/archive.py --dist D:/private/preview34 --version 2.0.0-preview.34
+.\.venv\Scripts\python.exe tools/release/updates/archive.py --dist D:/private/preview34 --version 2.0.0-preview.34
 
 # 后续发布可显式提供多个旧版本完整包目录。
-.\.venv\Scripts\python.exe tools/updates/prepare.py --base tools/release/work/old-release --base tools/release/work/old-preview
+.\.venv\Scripts\python.exe tools/release/updates/prepare.py --base tools/release/work/old-release --base tools/release/work/old-preview
 
 # 完成补丁文件、摘要及 gh 权限检查，不上传。
 .\.venv\Scripts\python.exe tools/release/gh_publish.py --patch-only --check-only
@@ -248,8 +248,8 @@ gh auth login
 也可独立验证协议：
 
 ```powershell
-.\.venv\Scripts\python.exe tools/updates/patch.py build old.apk new.apk delta.patch.gz
-.\.venv\Scripts\python.exe tools/updates/patch.py apply old.apk delta.patch.gz rebuilt.apk
+.\.venv\Scripts\python.exe tools/release/updates/patch.py build old.apk new.apk delta.patch.gz
+.\.venv\Scripts\python.exe tools/release/updates/patch.py apply old.apk delta.patch.gz rebuilt.apk
 ```
 
 ## GitHub Actions

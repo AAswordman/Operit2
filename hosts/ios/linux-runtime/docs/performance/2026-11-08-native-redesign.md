@@ -6,7 +6,7 @@
 
 构图遇到其他已缓存图的入口时停止投机发现，保留外部边，并通过已有链接路径验证目标的生命周期和代码。根入口仍照常构建。详细实现和自修改代码回归见 `block_graph.cpp`、`execution_engine.cpp` 和 `execution_backend.cpp`。
 
-原冻结版本和缓存边界版本的五轮交替测试，Python 默认环境中位数：完整进程 1.4338 s 降至 0.7966 s，循环 0.5231 s 降至 0.5076 s，最大 RSS 586.5 MB 降至 139.7 MB。完整进程改善约 1.80 倍，循环约 1.03 倍。测试数据在 `tools/ios-runtime/arm64/build/runtime-redesign-2026-11-08/cache-boundary-round1/`。这是两版 Operit 的对照。
+原冻结版本和缓存边界版本的五轮交替测试，Python 默认环境中位数：完整进程 1.4338 s 降至 0.7966 s，循环 0.5231 s 降至 0.5076 s，最大 RSS 586.5 MB 降至 139.7 MB。完整进程改善约 1.80 倍，循环约 1.03 倍。测试数据在 `tools/runtime/ios/arm64/build/runtime-redesign-2026-11-08/cache-boundary-round1/`。这是两版 Operit 的对照。
 
 独立诊断运行中，编译基本块约由 48.2 万降到 8.5 万；诊断代码有额外开销，不用于验收计时。重新采样的三个非插桩运行显示，加载处理、页缓存地址翻译、块入口、跨图桥接和间接跳转都出现在主要热点中。调用栈采样是统计证据，不能将采样数当作精确的耗时占比。
 
@@ -19,7 +19,7 @@
 | Python 循环 | 501.914 ms | 513.976 ms | 2/9 |
 | 完整进程 | 786.824 ms | 797.894 ms | 2/9 |
 
-完整进程包括进程启动；客体退休指令数会随 Python 的实际执行路径略有变化。本实验只覆盖一项 Python 负载，不能将结果归因于特定微架构因素。内联代码已移除。原始数据为 `tools/ios-runtime/arm64/build/runtime-redesign-2026-11-08/inline-load-round1.jsonl`；缓存边界版的三份采样文件为同目录 `cache-boundary-sample-{0,1,2}.txt`。
+完整进程包括进程启动；客体退休指令数会随 Python 的实际执行路径略有变化。本实验只覆盖一项 Python 负载，不能将结果归因于特定微架构因素。内联代码已移除。原始数据为 `tools/runtime/ios/arm64/build/runtime-redesign-2026-11-08/inline-load-round1.jsonl`；缓存边界版的三份采样文件为同目录 `cache-boundary-sample-{0,1,2}.txt`。
 
 后续优化应针对多项叠加成本，评估更高效的执行表示及寄存器分配，同时维持图失效、精确预算和异常、自修改代码及并发语义。内联加载或单项局部改动的实验结果不能作为实现 5 倍加速的证据。
 
@@ -51,7 +51,7 @@ macOS Apple M5，同一 rootfs、相同 guest 环境、预热后轮换九对，�
 
 训练循环约 1.07 倍，远低于目标。控制和候选二进制分别约 5.4 MiB 和 5.5 MiB；该实验仍有构图查找、每操作参数加载、频繁页保护检查以及块边分派，不能用它推断直接特化客体指令的收益或瓶颈占比。诊断插桩数据不用于计时。完整 Mac 回归 44/44 通过，启用该原型的 iOS arm64 静态库交叉编译通过；没有 iPhone 真机或正式 App 分发验证。
 
-本实验以 `OPERIT_ARM64_SUPERBLOCK_PROFILE` 指向训练快照启用，留空时不生成、不链接组合处理器。生成器见 `tools/generate_profile_superblocks.py`，对照工具见 `tools/compare_superblocks.py`。冻结的两份二进制、训练快照、诊断数据、哈希和逐次样本在 `tools/ios-runtime/arm64/build/runtime-redesign-2026-11-08/profile-superblocks-round1/`。当前实现只是基础设施和受限实验，不应作为已达到 5 倍的交付；后续需设计具有精确内存故障及失效语义的直接寄存器/访存特化，并评估代码体积和未训练客体回退。
+本实验以 `OPERIT_ARM64_SUPERBLOCK_PROFILE` 指向训练快照启用，留空时不生成、不链接组合处理器。生成器见 `tools/generate_profile_superblocks.py`，对照工具见 `tools/compare_superblocks.py`。冻结的两份二进制、训练快照、诊断数据、哈希和逐次样本在 `tools/runtime/ios/arm64/build/runtime-redesign-2026-11-08/profile-superblocks-round1/`。当前实现只是基础设施和受限实验，不应作为已达到 5 倍的交付；后续需设计具有精确内存故障及失效语义的直接寄存器/访存特化，并评估代码体积和未训练客体回退。
 
 ## 操作数特化实验
 
@@ -66,7 +66,7 @@ Apple M5 macOS、相同 rootfs 和 guest 环境、每组预热并交替执行九
 
 相对不带组合的静态执行器，训练循环约 1.05 倍；与普通组合段相比，本轮特化没有带来收益。未训练 C 程序的完整进程中位数在两组中均约 0.55 秒。不能据此认为单个子优化必然无效，也不能认为当前特化接近 5 倍目标。普通组合和特化的源码配置以及二进制不是同一份构建，具体命令和哈希见逐次记录。
 
-特化构建的 macOS 完整 CTest 为 45/45；强制真实组合命中的执行器测试覆盖短预算、第二次加载故障和自修改失效；生成器另有七项针对性测试。这些测试不能证明全部 guard 组合和并发行为。启用特化的 iOS arm64 静态库交叉编译通过，但没有完成 App 链接或真机测试。原始数据在 `tools/ios-runtime/arm64/build/runtime-redesign-2026-11-08/specialized-vs-control-round1/` 及 `specialized-vs-generic-round1/`。尚无 iPhone 真机数据，不建议默认启用该实验。
+特化构建的 macOS 完整 CTest 为 45/45；强制真实组合命中的执行器测试覆盖短预算、第二次加载故障和自修改失效；生成器另有七项针对性测试。这些测试不能证明全部 guard 组合和并发行为。启用特化的 iOS arm64 静态库交叉编译通过，但没有完成 App 链接或真机测试。原始数据在 `tools/runtime/ios/arm64/build/runtime-redesign-2026-11-08/specialized-vs-control-round1/` 及 `specialized-vs-generic-round1/`。尚无 iPhone 真机数据，不建议默认启用该实验。
 
 ## 构建期客体指令翻译实验
 
@@ -85,7 +85,7 @@ Apple M5 macOS、相同 rootfs 和 guest 环境、每组预热并交替执行九
 
 加入逻辑立即数与位域后，候选数增至 2756，仍选 1024 个。与前述 1024 序列版本同轮比较，训练循环 483.545/479.672 ms（5/9 胜出），未训练工作段 326.108/321.972 ms（7/9），C 完整进程 544.301/548.845 ms（2/9）；不足以证明稳定收益。扩展仅保留在默认关闭的实验中，不作为性能结论或正式推荐配置。
 
-强制确认生成代码入口的差分测试覆盖随机状态、短预算、32 位/SP、访存权限和故障、自修改代码以及文件截断；普通完整 CTest 46/46、生成器测试 11/11，另用大训练快照交叉编译 iOS arm64 静态库成功。普通 CTest 不强制命中，强制命中测试单独运行；未完成 App 链接、分发审核或真机测试。仍需更广泛的编码边界、并发文件锁和自修改差分验证。原始记录及冻结二进制在 `tools/ios-runtime/arm64/build/runtime-redesign-2026-11-08/guest-aot-memory-compare-round1/`、`guest-aot-large-vs-control-round1/`、`guest-aot-large-vs-small-round1/` 和 `guest-aot-bitfield-round1/`；大训练快照也保存在 `guest-aot-large-vs-control-round1/training-profile.json`。这些结果未达到 5 倍目标。
+强制确认生成代码入口的差分测试覆盖随机状态、短预算、32 位/SP、访存权限和故障、自修改代码以及文件截断；普通完整 CTest 46/46、生成器测试 11/11，另用大训练快照交叉编译 iOS arm64 静态库成功。普通 CTest 不强制命中，强制命中测试单独运行；未完成 App 链接、分发审核或真机测试。仍需更广泛的编码边界、并发文件锁和自修改差分验证。原始记录及冻结二进制在 `tools/runtime/ios/arm64/build/runtime-redesign-2026-11-08/guest-aot-memory-compare-round1/`、`guest-aot-large-vs-control-round1/`、`guest-aot-large-vs-small-round1/` 和 `guest-aot-bitfield-round1/`；大训练快照也保存在 `guest-aot-large-vs-control-round1/training-profile.json`。这些结果未达到 5 倍目标。
 
 ## 长序列与成对访存
 

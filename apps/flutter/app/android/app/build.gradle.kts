@@ -97,7 +97,7 @@ val localProperties = Properties()
 val localPropertiesFile = rootProject.file("local.properties")
 localProperties.load(FileInputStream(localPropertiesFile))
 val accessibilityProviderVersion = Properties().apply {
-    layout.projectDirectory.file("../../../../../tools/android-accessibility/version.properties")
+    layout.projectDirectory.file("../../../../../tools/apps/builtin/android-accessibility/version.properties")
         .asFile.inputStream().use { load(it) }
 }
 
@@ -150,8 +150,8 @@ android {
     compileSdk = flutter.compileSdkVersion
     ndkVersion = flutter.ndkVersion
     buildFeatures { buildConfig = true; aidl = true }
-    sourceSets.getByName("main").aidl.srcDir("../../../../../tools/android-accessibility/contract/src/main/aidl")
-    sourceSets.getByName("main").aidl.srcDir("../../../../../tools/android-ui-server/contract/src/main/aidl")
+    sourceSets.getByName("main").aidl.srcDir("../../../../../tools/apps/builtin/android-accessibility/contract/src/main/aidl")
+    sourceSets.getByName("main").aidl.srcDir("../../../../../tools/apps/builtin/android-ui-server/contract/src/main/aidl")
 
     signingConfigs {
         create("release") {

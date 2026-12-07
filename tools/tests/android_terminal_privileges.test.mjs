@@ -64,7 +64,7 @@ test('Shizuku owns the PTY and transports ordinary pipes with the same process l
   assert.match(client, /Binder\.getCallingUid\(\) == launch\.uid/);
   assert.match(client, /pending\.remove\(nonce\)/);
   assert.match(service, /DirectProcessBinder\.publish/);
-  const bootstrap = source('tools/android-shizuku/src/main/java/app/operit/embeddedshizuku/DirectProcessBinder.java');
+  const bootstrap = source('tools/apps/builtin/android-shizuku/src/main/java/app/operit/embeddedshizuku/DirectProcessBinder.java');
   assert.match(bootstrap, /ownerUid \/ 100000/);
   assert.match(bootstrap, /packageName \+ "\.shizuku"/);
   assert.match(bootstrap, /"sendTerminalBinder"/);
@@ -155,7 +155,7 @@ test('one-shot commands and PTYs launch directly without UserService binding', (
 
 test('embedded ADB pairing and activation never resolve the endpoint port on an unconnected Socket', () => {
   for (const name of ['AdbClient.kt', 'AdbPairingClient.kt']) {
-    const client = source('tools/android-shizuku/upstream/adb/' + name);
+    const client = source('tools/apps/builtin/android-shizuku/upstream/adb/' + name);
     assert.doesNotMatch(client, /Socket\(\)\.(?:apply|run)\s*\{/);
     assert.match(client, /socket = Socket\(\)\s+socket\.connect\(java\.net\.InetSocketAddress\(host, port\), 10000\)/);
   }

@@ -83,7 +83,7 @@ class BrowserProcessTests(unittest.TestCase):
         """Compile only the small guest relay into an isolated temporary directory."""
         cls.directory = tempfile.TemporaryDirectory(prefix="operit-relay-")
         cls.executable = Path(cls.directory.name) / "relay"
-        subprocess.run(["gcc", "-Wall", "-Wextra", "-Werror", str(ROOT / "tools/web-runtime/operit-runtime-terminal.c"),
+        subprocess.run(["gcc", "-Wall", "-Wextra", "-Werror", str(ROOT / "tools/runtime/web/operit-runtime-terminal.c"),
                         "-o", str(cls.executable), "-lutil"], check=True)
 
     @classmethod

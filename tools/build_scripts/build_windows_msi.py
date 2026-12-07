@@ -16,7 +16,7 @@ from release_artifacts import release_asset_name, release_version
 from windows_bash import prepare_windows_bash, REQUIRED_FILES as BASH_REQUIRED_FILES
 
 
-INSTALLER_DIR = REPO_ROOT / "tools/windows-installer"
+INSTALLER_DIR = REPO_ROOT / "tools/release/windows-installer"
 WINDOWS_ARCHITECTURES = {"x86_64": ("x64", "x64"), "aarch64": ("arm64", "ARM64")}
 PE_ARCHITECTURES = {0x8664: "x86_64", 0xAA64: "aarch64"}
 WORK_DIR = INSTALLER_DIR / "build"

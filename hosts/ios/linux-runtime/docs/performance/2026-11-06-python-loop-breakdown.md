@@ -89,7 +89,7 @@
 
 ## 原始证据
 
-工作目录：`tools/ios-runtime/arm64/build/loop-analysis-2026-11-06/`。
+工作目录：`tools/runtime/ios/arm64/build/loop-analysis-2026-11-06/`。
 
 - `boundaries.json`、`boundaries-*.log`：原样生产版与第一版粗粒度诊断的六对运行，首次排除。
 - `epochs.json`、`epochs-*.log`：增加 epoch 观测的三次运行。

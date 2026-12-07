@@ -56,7 +56,7 @@ iOS arm64 与 iOS Simulator arm64 静态库分别构建成功，部署版本 15.
 
 最终 CLI 文件为 7,146,496 字节，对照为 21,115,360 字节；这是宿主 CLI 文件大小，不是 iOS 包体结论。汇编对象 __TEXT 为 4,367,508 字节。iOS / Simulator 静态 archive 分别为 16,265,416 / 16,220,656 字节，包含静态库符号及对象，不能直接当作最终 App 增量。
 
-证据目录为 `tools/ios-runtime/arm64/build/static-execution-2026-11-06/`，包含：
+证据目录为 `tools/runtime/ios/arm64/build/static-execution-2026-11-06/`，包含：
 
 - `python-matched-no-fixed.json`、`python-matched-comparison.json`：最终逐次输出、进程时间、峰值 RSS 和二进制 SHA256。
 - `builds.json`、`summary.json`：源码/产物 hash、构建链接命令、编译器及中位数；冻结对照和新 CLI 仅作性能复测。

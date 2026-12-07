@@ -4,7 +4,7 @@ import vm from 'node:vm';
 import { readFileSync, existsSync, readdirSync } from 'node:fs';
 import { join, resolve, dirname, relative } from 'node:path';
 import { installScopedHostRuntime, installGeneratedToolsRuntime } from './fixtures/scoped_host_runtime.mjs';
-import { readSdkScript, composeContextScript } from '../runtime/compose_scripts.mjs';
+import { readSdkScript, composeContextScript } from '../../plugins/tools/compose_scripts.mjs';
 
 // External market artifacts are deliberately not vendored. The audit report records versions/hashes.
 const directory = process.env.OPERIT_MARKET_TOP10_DIR;

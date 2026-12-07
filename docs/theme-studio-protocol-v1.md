@@ -5,7 +5,7 @@
 ## 1. 信任边界
 
 - 主题作者只提供声明式 JSON、PNG/JPEG、受限静态 SVG 和静态 TrueType（`.ttf`）字节，不含任何可执行脚本。
-- TypeScript 通道（`tools/theme/studio_message_port.ts`）、预览 JS Worker（`theme_contract_worker.js`）、Dart 预览壳（`tools/theme/preview`）与 `wasm-bindgen` 胶水均为受信任的应用代码。
+- TypeScript 通道（`tools/apps/external/theme-studio/studio_message_port.ts`）、预览 JS Worker（`theme_contract_worker.js`）、Dart 预览壳（`tools/apps/external/theme-studio/preview`）与 `wasm-bindgen` 胶水均为受信任的应用代码。
 - 父页声称的 `themeSha256` 或素材 SHA-256 仅用于一致性比对，**不授予媒体解析权限**。
 - 预览核在自身同源 Rust/WASM Worker 中独立执行闭合 JSON Schema/语义校验以及与客户端导入完全一致的 L4 图片/SVG/字体/九宫格像素检查；校验通过后才允许调用 Flutter 图片解码与 `FontLoader`。
 - SVG 仅支持标准命名空间下的路径、基本图形、分组、渐变和本地 clip/paint 引用；最大 1 MiB、512 个元素、32 层深、4096×4096 且不超过 16,777,216 像素。拒绝 DTD/实体、脚本、事件属性、CSS/style、外链、`foreignObject`、滤镜、动画、嵌入式文档和未知属性。Flutter 使用共享解码器按固有尺寸栅格化，气泡与输入框继续使用同一九宫格绘制器。
@@ -80,14 +80,14 @@ reserve revision → preview-owned Rust/WASM validation
 生成不可变预览核版本（需显式传入与应用一致的 Flutter SDK 与匹配 `core/Cargo.lock` 的 `wasm-bindgen` CLI）：
 
 ```powershell
-.venv/Scripts/python.exe tools/theme/build_preview.py --renderer-release-id <release-id> --flutter-sdk <flutter-sdk-root> --wasm-bindgen <wasm-bindgen-cli-path>
+.venv/Scripts/python.exe tools/apps/external/theme-studio/build_preview.py --renderer-release-id <release-id> --flutter-sdk <flutter-sdk-root> --wasm-bindgen <wasm-bindgen-cli-path>
 ```
 
 协议与契约测试入口：
 
 ```powershell
 cargo test --manifest-path core/Cargo.toml -p operit-plugin-theme
-node --experimental-strip-types --test tools/theme/studio_message_port.test.ts
+node --experimental-strip-types --test tools/apps/external/theme-studio/studio_message_port.test.ts
 ```
 
 编辑既有 ToolPkg 时，Studio 将所选模板的渲染结果写回对应声明，保留其他脚本、资源和模板；原包及所选模板 ID 随本地草稿一起保存在 IndexedDB。

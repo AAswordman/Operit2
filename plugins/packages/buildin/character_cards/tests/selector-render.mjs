@@ -1,4 +1,4 @@
-import { readSdkScript, wrapComposeScript } from "../../../../../tools/runtime/compose_scripts.mjs";
+import { readSdkScript, wrapComposeScript } from "../../../../tools/compose_scripts.mjs";
 import { composeStreamFixture } from '../../../../../tools/tests/support/compose_stream_fixture.mjs';
 import assert from "node:assert/strict";
 import vm from "node:vm";

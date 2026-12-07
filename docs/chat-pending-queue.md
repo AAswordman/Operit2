@@ -30,7 +30,7 @@ Focused verification:
 ```text
 cargo test --manifest-path core/Cargo.toml -p operit-runtime --lib pending_queue_attachment_tests -- --test-threads=1
 cargo test --manifest-path core/Cargo.toml -p operit-model --lib PendingQueueMessageItem
-python tools/check_peer_protocol.py --base origin/main
+python tools/tests/check_peer_protocol.py --base origin/main
 ```
 
 From `apps/flutter/app` with the pinned FVM SDK:

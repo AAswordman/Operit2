@@ -51,7 +51,7 @@ iOS device arm64 与 Simulator arm64 静态库构建通过。iPhone 18 Pro / iOS
 
 最终 macOS Release 完整 CTest **41/41 通过**，含 **5,253 项硬件 ISA 形式审计**；Node 单 CPU version/basic 的固定加速关闭/开启四种组合通过，basic 使用现有 `--jitless`。iOS arm64 和 Simulator arm64 静态库构建通过；未构建 Flutter Runner、未重打包 XCFramework、未运行设备或模拟器。本轮未重跑 Node workers/threadpool/network/default V8 JIT。
 
-测量方法、全部限制、代码范围和构建证据见 [2026-11-06 静态执行器实测](performance/2026-11-06-static-executor.md)；当前结构见 [静态执行器](static-execution.md)。证据冻结于 `tools/ios-runtime/arm64/build/static-execution-2026-11-06/`；最终以 `python-matched-*.json` 为准，较早中间报告的 LTO 设置不同。
+测量方法、全部限制、代码范围和构建证据见 [2026-11-06 静态执行器实测](performance/2026-11-06-static-executor.md)；当前结构见 [静态执行器](static-execution.md)。证据冻结于 `tools/runtime/ios/arm64/build/static-execution-2026-11-06/`；最终以 `python-matched-*.json` 为准，较早中间报告的 LTO 设置不同。
 
 ## 2026-11-05：区域编译与共享代码依赖优化（历史，已被静态汇编执行器替代）
 
@@ -61,7 +61,7 @@ iOS device arm64 与 Simulator arm64 静态库构建通过。iPhone 18 Pro / iOS
 
 同场全程采样：编译 **23.35% → 17.03%**，校验 **12.59% → 12.21%**。原样 Python 循环 **2.203204 → 2.125552 s**，完整进程 **3.308711 → 2.965695 s**；分别减少约 **3.52% / 10.37%**，不能用占比推算模块精确秒数。
 
-只验证 macOS ARM64 Release CLI，未构建 iOS、启动模拟器、使用设备或构建 Flutter App。完整 CTest **41/41 通过**；原 Python 基准未修改。证据在 `tools/ios-runtime/arm64/build/code-pages-2026-11-05/`。
+只验证 macOS ARM64 Release CLI，未构建 iOS、启动模拟器、使用设备或构建 Flutter App。完整 CTest **41/41 通过**；原 Python 基准未修改。证据在 `tools/runtime/ios/arm64/build/code-pages-2026-11-05/`。
 
 ## 2026-11-05：内存执行核热路径搬运消除（前一轮快照）
 
@@ -77,7 +77,7 @@ iOS device arm64 与 Simulator arm64 静态库构建通过。iPhone 18 Pro / iOS
 
 只构建 / 运行 macOS ARM64 Release CLI，**没有构建 iOS、启动模拟器、使用设备或构建 Flutter App**。
 最终完整 CTest **41/41 通过**，含 5,253 项硬件 ISA 审计与新增 3,840 组访存 ABI 组合。
-证据目录：`tools/ios-runtime/arm64/build/memory-kernels-2026-11-05/`，含冻结的前后二进制、
+证据目录：`tools/runtime/ios/arm64/build/memory-kernels-2026-11-05/`，含冻结的前后二进制、
 `binaries.json`、`memory-comparison.json`、`ctest.log`、`python-comparison.json` 及 `profile/`。
 
 
@@ -95,7 +95,7 @@ iOS device arm64 与 Simulator arm64 静态库构建通过。iPhone 18 Pro / iOS
 内存为 **24.25% → 25.50%**，编译 **14.43% → 19.73%**，校验 **9.08% → 10.51%**。
 这是互斥栈样本占比，不是独立硬件周期或绝对节省时间。组件用例和占比的适用范围以复测报告为准。
 
-证据目录：`tools/ios-runtime/arm64/build/region-backend-2026-11-05/`。
+证据目录：`tools/runtime/ios/arm64/build/region-backend-2026-11-05/`。
 其中 `full-regression.log`、`components-binaries.json`、`profile-after-components/` 和组件原始 JSON
 对应该历史快照；更早失败或探索测量保留用于说明时序，不为当前代码背书。
 
@@ -120,7 +120,7 @@ iOS device arm64 与 Simulator arm64 静态库构建通过。iPhone 18 Pro / iOS
 - 早期只有标量处理器的版本在 Python 启动时崩溃，原因是汇编宏局部标签冲突，已改为唯一标签。
   修复后第一轮对比基本持平；补充成对访存、搬运和分支连续路径后才得到上述最终结果。
 
-证据目录：`tools/ios-runtime/arm64/build/static-gadgets-2026-11-05/`。`build.log`、`ctest.log`、
+证据目录：`tools/runtime/ios/arm64/build/static-gadgets-2026-11-05/`。`build.log`、`ctest.log`、
 `ctest-detail.log`、`python-comparison.json` 和 `verification.json` 保留构建输出、逐项测试、
 交替样本、二进制与源码 SHA-256；目录还保存当时的 baseline/candidate CLI。
 构建目录为 `apps/flutter/app/build/macos/Build/Intermediates.noindex/Runner.build/Debug/Runner.build/DerivedSources/Arm64Runtime/build-arm64`，
@@ -137,9 +137,9 @@ iOS device arm64 与 Simulator arm64 静态库构建通过。iPhone 18 Pro / iOS
 - `seccomp` 已接入受限 BPF 过滤及 TSYNC 路径；strict 模式、listener 等不支持。namespace 不支持创建或加入新 namespace，也不完成多线程共享 FS / 文件表的拆分，不能作为容器隔离。
 - `ptrace` 已接入调试停止、wait、内存、syscall、受限 fork / clone 自动跟踪及进程生命周期；跟踪关系存在时回退串行。SEIZE、单步等仍不支持，详细边界见 [ptrace 说明](../src/linux/debug/ptrace.md)。
 
-此前独立 macOS Release runtime 的 CTest **35/35 通过**，构建目录为 `tools/ios-runtime/arm64/build/syscall-integration-2026-11-03/`，输出为该目录下的 `ctest-final.log`；该配置不包含 terminal / Alpine rootfs 集成项。随后含 rootfs 的构建在 futex 修复前为 **35/37**，失败为 `arm64-futex2` 和 `arm64-runtime` 中的 futex guest；日志为 `tools/ios-runtime/arm64/build/delivery-review-2026-11-03/ctest-integration.log`。源码继续修改中，最终同版本的全量结果必须重跑，不能引用上述数字宣称通过。
+此前独立 macOS Release runtime 的 CTest **35/35 通过**，构建目录为 `tools/runtime/ios/arm64/build/syscall-integration-2026-11-03/`，输出为该目录下的 `ctest-final.log`；该配置不包含 terminal / Alpine rootfs 集成项。随后含 rootfs 的构建在 futex 修复前为 **35/37**，失败为 `arm64-futex2` 和 `arm64-runtime` 中的 futex guest；日志为 `tools/runtime/ios/arm64/build/delivery-review-2026-11-03/ctest-integration.log`。源码继续修改中，最终同版本的全量结果必须重跑，不能引用上述数字宣称通过。
 
-较早版本使用 iOS 模拟器 SDK 成功编译独立静态库 `tools/ios-runtime/arm64/build/syscall-integration-iossim-2026-11-03/liboperit_arm64.a`，不代表当前修改后的源码已编译。这不是 App 构建、模拟器运行或真机测试。
+较早版本使用 iOS 模拟器 SDK 成功编译独立静态库 `tools/runtime/ios/arm64/build/syscall-integration-iossim-2026-11-03/liboperit_arm64.a`，不代表当前修改后的源码已编译。这不是 App 构建、模拟器运行或真机测试。
 
 用临时 Alpine 3.23.7 rootfs 副本和 `strace 6.17` 实测，`strace -f` 在 1 / 4 核均跟踪到子进程的 exec、write 和退出，未知 syscall 为零。该测试没有修改产品 rootfs，也不证明完整 strace 兼容；最终集成版本仍须复验。完整调用范围和已知限制见 [syscall-gaps.md](syscall-gaps.md)。
 
@@ -147,7 +147,7 @@ iOS device arm64 与 Simulator arm64 静态库构建通过。iPhone 18 Pro / iOS
 
 此前四项失败修复已构建独立 runtime CLI 与测试并通过回归；未构建 App。
 
-修复前，18 项实际执行的 CTest 中 14 项通过；`arm64-isa-audit` 当时未执行。再次单独运行四项失败，**0/4 通过**，日志为 `tools/ios-runtime/arm64/build/failure-fixes-evidence/before-ctest.log`。按用户要求分给四个子代理，分别负责 inotify、路径扩展、调度和 realtime，最终由主线冻结源码统一构建验收。
+修复前，18 项实际执行的 CTest 中 14 项通过；`arm64-isa-audit` 当时未执行。再次单独运行四项失败，**0/4 通过**，日志为 `tools/runtime/ios/arm64/build/failure-fixes-evidence/before-ctest.log`。按用户要求分给四个子代理，分别负责 inotify、路径扩展、调度和 realtime，最终由主线冻结源码统一构建验收。
 
 本轮修复与核实结果：
 
@@ -158,15 +158,15 @@ iOS device arm64 与 Simulator arm64 静态库构建通过。iPhone 18 Pro / iOS
 
 **最终统一验收：19/19 CTest 通过（含 ISA audit、runtime guest、terminal、Alpine）；四项原失败各连续运行 10 次，40/40 通过。** realtime 子代理另完成正式 CTest 100/100，以及修正用例链接首次冻结运行时库的独立 100/100 验证。未删除或跳过原失败断言。
 
-最终证据目录为 `tools/ios-runtime/arm64/build/failure-fixes-evidence/attempt-2/`，其中 `all-ctest.log`、`repeat-fixed-ctest.log` 保存完整输出，`verification.json` 保存命令、源码与二进制 SHA-256、19 项结果及 40 次成功执行计数。固定源码位于 `tools/ios-runtime/arm64/build/failure-fixes-integration-2/source`。首次验收抓到的偶发失败仍保留于上级证据目录；证据索引为 `tools/ios-runtime/arm64/build/failure-fixes-evidence/README.md`。以上证明本轮测试集合通过，不代表此前全部长期交付目标已完成。
+最终证据目录为 `tools/runtime/ios/arm64/build/failure-fixes-evidence/attempt-2/`，其中 `all-ctest.log`、`repeat-fixed-ctest.log` 保存完整输出，`verification.json` 保存命令、源码与二进制 SHA-256、19 项结果及 40 次成功执行计数。固定源码位于 `tools/runtime/ios/arm64/build/failure-fixes-integration-2/source`。首次验收抓到的偶发失败仍保留于上级证据目录；证据索引为 `tools/runtime/ios/arm64/build/failure-fixes-evidence/README.md`。以上证明本轮测试集合通过，不代表此前全部长期交付目标已完成。
 
-磁盘已有 `tools/ios-runtime/arm64/build/reconciliation-current/precheck-ctest.log` 的 **9/9 通过历史记录**。因此原文“最近一次完整基础 CTest 为 4/8”已经过时；下面的 8 项失败表与整合期协作表保留为历史。9/9 也不覆盖本轮缓存指令、epoll、inotify 桥接、PI futex requeue、调度属性 / FIFO / RR / RTTIME 或此前身份与 apk 源码修改，不能据此声称当前源码通过。
+磁盘已有 `tools/runtime/ios/arm64/build/reconciliation-current/precheck-ctest.log` 的 **9/9 通过历史记录**。因此原文“最近一次完整基础 CTest 为 4/8”已经过时；下面的 8 项失败表与整合期协作表保留为历史。9/9 也不覆盖本轮缓存指令、epoll、inotify 桥接、PI futex requeue、调度属性 / FIFO / RR / RTTIME 或此前身份与 apk 源码修改，不能据此声称当前源码通过。
 
 [功能矩阵](completeness.md) 的原 24 组范围继续保留。实现、生产调用、编译和实际运行分别记录；新加用例和旧二进制复现不等于新实现验收。
 
 ## 早期 syscall 补齐（历史）
 
-已登记 `process_vm_readv/writev`、`renameat2`、`fchmodat2`、`getresuid/getresgid` 与受限身份设置，共 12 个此前没有中央路由的编号。实现细节、限制和仍缺调用见 [syscall-gaps.md](syscall-gaps.md)。独立回归入口为 `arm64-process-vm`、`arm64-path-extensions`、`arm64-identity`；用户自行构建，本轮未编译或执行这些新用例。旧 CLI 的 12 项 ENOSYS 基线保存于 `tools/ios-runtime/arm64/build/reconciliation-current/syscall-extensions-baseline.json`，只证明旧二进制缺口。
+已登记 `process_vm_readv/writev`、`renameat2`、`fchmodat2`、`getresuid/getresgid` 与受限身份设置，共 12 个此前没有中央路由的编号。实现细节、限制和仍缺调用见 [syscall-gaps.md](syscall-gaps.md)。独立回归入口为 `arm64-process-vm`、`arm64-path-extensions`、`arm64-identity`；用户自行构建，本轮未编译或执行这些新用例。旧 CLI 的 12 项 ENOSYS 基线保存于 `tools/runtime/ios/arm64/build/reconciliation-current/syscall-extensions-baseline.json`，只证明旧二进制缺口。
 
 ## JS Worker 性能排查（历史，2026-11-03）
 
@@ -174,7 +174,7 @@ iOS device arm64 与 Simulator arm64 静态库构建通过。iPhone 18 Pro / iOS
 
 本轮运行的是已有 Release CLI，SHA-256 `dd6bbc8be4fd3566cd492b7f13dbda8a61cb4e83397d5e407e9840438376d2ed`；**未编译下面的新源码，也没有取得优化后的性能结果**。原始 `tests/node/workers.cjs` 的四 Worker、40000 次共享累加和 15000ms 截止均未修改，继续使用 guest `--jitless` 与固定助手。
 
-证据目录：`tools/ios-runtime/arm64/build/worker-performance-current/`。`baseline.json` 记录原脚本单核 wall 24.988s / host CPU 16.133s、四核 wall 32.540s / host CPU 46.377s，两档都触发 guest 超时；四核确实达到 `maximum_parallel_tasks=4`。`phases.json` 中同一原脚本宿主 Node 对照 0.093s 通过。耗时随运行条件有明显波动，不能从这一次测量推出固定速度比。
+证据目录：`tools/runtime/ios/arm64/build/worker-performance-current/`。`baseline.json` 记录原脚本单核 wall 24.988s / host CPU 16.133s、四核 wall 32.540s / host CPU 46.377s，两档都触发 guest 超时；四核确实达到 `maximum_parallel_tasks=4`。`phases.json` 中同一原脚本宿主 Node 对照 0.093s 通过。耗时随运行条件有明显波动，不能从这一次测量推出固定速度比。
 
 额外的临时副本只增加阶段日志，不用于验收。`host-timed-phases.json` 使用宿主单调时钟记录 stderr 到达：四核主脚本于 1.645s 开始，四 Worker 全部 ready 于 16.517s，最后结果于 16.722s；15 秒 guest 定时器于 16.684s 触发。由这次诊断可见，大部分耗时发生在 Worker 启动 / 初始化阶段；释放屏障到最后结果收取约 0.204s，包含计算和消息回传。最初诊断里的 guest `performance.now()` 差值曾出现回退，因此阶段结论采用独立的宿主收取时间，不使用那个差值。
 
@@ -206,11 +206,11 @@ iOS device arm64 与 Simulator arm64 静态库构建通过。iPhone 18 Pro / iOS
 | V8 缓存寄存器 | `cpu/aarch64/cache.h` 统一 guest 的 64 字节缓存模型；`execute.cpp` 读取 CTR_EL0 / DCZID_EL0，保留只读寄存器写入的特权异常 | 旧 CLI 执行 `tests/test_cache.py` 在 `0xd53b0023` 复现退出 125；新代码未编译 |
 | 缓存维护 / 生成代码 | decoder → `Op::Cache` → DC CVAU / CVAC / CIVAC、IC IVAU、DC ZVA；`Memory::synchronize_code` 验证 guest 地址、内存排序并使译码缓存重新校验；ZVA 精确清零对齐的 64 字节并遵守写权限 | C++ 用例覆盖寄存器、内存与权限边界；无需编译即可生成的 ELF 用例覆盖改写代码再执行、ZVA 相邻块；已用 llvm-objdump 核对编码 / 跳转。旧 CLI 在 ZVA 同样退出 125；新实现待运行 |
 | epoll_pwait2 | AArch64 syscall 441 → `dispatch_events` → 现有 epoll / Scheduler；复用 timespec 解码与饱和 deadline、临时信号 mask、阻塞与唤醒清理；不修改输入 timespec | 现有 Alpine Python `ctypes.syscall(441, ...)` 复现 ENOSYS，统计 last_unsupported_syscall=441。新增 C++ 与真实 guest timerfd/eventfd 用例并接入现有测试入口，新代码待编译运行 |
-| Darwin inotify data-open | 新增 `InotifyOpenFile`，共享 OpenDescription 接 OPEN / ACCESS / 两种 CLOSE；普通 / 定位 / 向量 / 目录读取和文件传输接 ACCESS；按 pinned parent + name 跟踪 hardlink、rename / unlink / 覆盖目标、IN_EXCL_UNLINK；mmap 保留引用，最后关闭后才释放未链接 inode 的 DELETE_SELF / IGNORED；Linux 用原生事件，向量读取保留 native readv/preadv 的 EOF 行为 | 旧 CLI + Alpine Python ctypes 已复现 OPEN / ACCESS / CLOSE_WRITE / CLOSE_NOWRITE 全部 errno 95，CREATE 可注册。基线日志：`tools/ios-runtime/arm64/build/reconciliation-current/inotify-guest-bridge-baseline.json`。新增 `tests/inotify.cpp` / `arm64-inotify` 和 guest 生命周期回归；仅完成源码解析与 diff 检查，未编译运行。虚拟节点、exec 装载、匿名 O_TMPFILE 的父目录名字事件、宿主外部 data-open 仍未覆盖 |
-| PI futex requeue | syscall 98 的 op 11 / 12 → `threads/futex_pi.cpp`；条件等待阶段不捐赠，迁移后接现有 PI 队列与传递捐赠，空闲目标先提交所有权再唤醒；保留绝对超时，按迁移阶段区分无 SA_RESTART 的自动重启 / EAGAIN；普通 WAKE / REQUEUE 拒绝混用 PI waiter，错误目标与部分转移按项报错；source 按实时优先级 / 同级 FIFO 排序 | 旧 CLI 两操作均复现 errno 38，基线 `tools/ios-runtime/arm64/build/reconciliation-current/futex-requeue-pi-baseline.json`。新增 `tests/futex_pi.cpp` / `arm64-futex-pi` 覆盖参数、顺序、部分迁移、超时、真实信号帧恢复、捐赠链、退出、共享别名 / 不同进程地址空间与失效映射；`guest/futex_requeue_pi.c` 登记单 / 四核共享与私有、空闲与占用目标。仅源码解析及接线检查通过，未编译运行；竞态、robust PI 与完整应用工作流仍待验 |
-| 调度属性 / NICE / RTPRIO | syscall 274 / 275 → `dispatch_threads` → `threads/scheduling.h` 的版本化 ABI → Task / 现有调度权限校验；`ResourceLimits::exchange` 开放 NICE / RTPRIO 变更，仍受 guest 硬限额与能力约束；普通 nice、实时优先级、reset-on-fork 与 KEEP_POLICY / KEEP_PARAMS 接入既有字段与 fork 重置；未知扩展、只读输入、短输出与 size 反馈按项处理 | 旧 CLI 的两个接口均复现 errno 38：`tools/ios-runtime/arm64/build/reconciliation-current/scheduling-attributes-baseline.json`。新增 `arm64-scheduling` C++ 用例与 `guest/scheduling.c`，覆盖 ABI、权限、限额、继承、错误不修改状态与实际 runnable 选择；只做源码解析 / 接线检查，未编译运行。Deadline、自定义 runtime / 利用率 / reclaim / overrun 标志明确不支持；FIFO / RR 的新执行接线另列下行；不能因此宣称调度子系统完整 |
-| FIFO / RR 执行与 guest yield | Scheduler 持久实时队列；高优先级抢占保留 FIFO 位置，阻塞 / 唤醒与 PI 降级更新队列；RR 从串行及 worker 的实测线程 CPU 计时扣除 100ms 预算，yield / 策略切换保留余量，新任务取得完整预算；124 → guest yield、127 → guest interval。多核匹配不同 eligible CPU；不足两个任务的批次不推进串行轮转 | 旧 CLI 的 127 复现 errno 38，124 返回 0 仅为旧行为：`tools/ios-runtime/arm64/build/reconciliation-current/realtime-scheduling-baseline.json`。新增 `arm64-realtime` 直接生成 FIFO / RR ELF，C++ harness 覆盖单 / 四核与实际 yield / CPU 预算；另加 PI 队列回落、策略切换与单 CPU 绑定的串行回退回归。已生成并反汇编 ELF，源码解析及 diff 检查通过；**全部新 C++ 未编译、未执行**。抢占发生于解释器安全点（串行 4096、并行最多 32768 指令），普通策略仍为按优先级轮转，不是完整 Linux CFS / 实时子系统 |
-| 连续实时 CPU / RLIMIT_RTTIME | 开放 164 / 261 的 RTTIME 变更，继承 / 硬限权限沿用既有 guest 规则；每线程累计有有限额时的实际实时 CPU 服务，普通 PI owner 暂时进入 RT 类也计入；真实唤醒重置，yield / 抢占保留；软限发进程级 SI_KERNEL SIGXCPU 并推进共享软限 1 秒，硬限优先发 SIGKILL。事件泵先结算并检查，再服务 timer 唤醒 | 旧 CLI 修改 RTTIME 复现 errno 95，见 `tools/ios-runtime/arm64/build/reconciliation-current/rttime-baseline.json`。新增阈值 / 单位 / 权限 / 继承 / 溢出 / 唤醒 / PI 回落用例；`arm64-realtime` 加入循环 gettid / yield 的原始 ELF，覆盖线程间不聚合计时、屏蔽 SIGXCPU 后硬限杀进程、普通策略不计入，以及 FIFO / RR 单 / 四核实际 CPU 触发。已生成并反汇编 ELF，源码解析 / 接线检查通过；**全部新 C++ 未编译、未执行**，不等同原生 Linux tick 精度或资源限制整组通过 |
+| Darwin inotify data-open | 新增 `InotifyOpenFile`，共享 OpenDescription 接 OPEN / ACCESS / 两种 CLOSE；普通 / 定位 / 向量 / 目录读取和文件传输接 ACCESS；按 pinned parent + name 跟踪 hardlink、rename / unlink / 覆盖目标、IN_EXCL_UNLINK；mmap 保留引用，最后关闭后才释放未链接 inode 的 DELETE_SELF / IGNORED；Linux 用原生事件，向量读取保留 native readv/preadv 的 EOF 行为 | 旧 CLI + Alpine Python ctypes 已复现 OPEN / ACCESS / CLOSE_WRITE / CLOSE_NOWRITE 全部 errno 95，CREATE 可注册。基线日志：`tools/runtime/ios/arm64/build/reconciliation-current/inotify-guest-bridge-baseline.json`。新增 `tests/inotify.cpp` / `arm64-inotify` 和 guest 生命周期回归；仅完成源码解析与 diff 检查，未编译运行。虚拟节点、exec 装载、匿名 O_TMPFILE 的父目录名字事件、宿主外部 data-open 仍未覆盖 |
+| PI futex requeue | syscall 98 的 op 11 / 12 → `threads/futex_pi.cpp`；条件等待阶段不捐赠，迁移后接现有 PI 队列与传递捐赠，空闲目标先提交所有权再唤醒；保留绝对超时，按迁移阶段区分无 SA_RESTART 的自动重启 / EAGAIN；普通 WAKE / REQUEUE 拒绝混用 PI waiter，错误目标与部分转移按项报错；source 按实时优先级 / 同级 FIFO 排序 | 旧 CLI 两操作均复现 errno 38，基线 `tools/runtime/ios/arm64/build/reconciliation-current/futex-requeue-pi-baseline.json`。新增 `tests/futex_pi.cpp` / `arm64-futex-pi` 覆盖参数、顺序、部分迁移、超时、真实信号帧恢复、捐赠链、退出、共享别名 / 不同进程地址空间与失效映射；`guest/futex_requeue_pi.c` 登记单 / 四核共享与私有、空闲与占用目标。仅源码解析及接线检查通过，未编译运行；竞态、robust PI 与完整应用工作流仍待验 |
+| 调度属性 / NICE / RTPRIO | syscall 274 / 275 → `dispatch_threads` → `threads/scheduling.h` 的版本化 ABI → Task / 现有调度权限校验；`ResourceLimits::exchange` 开放 NICE / RTPRIO 变更，仍受 guest 硬限额与能力约束；普通 nice、实时优先级、reset-on-fork 与 KEEP_POLICY / KEEP_PARAMS 接入既有字段与 fork 重置；未知扩展、只读输入、短输出与 size 反馈按项处理 | 旧 CLI 的两个接口均复现 errno 38：`tools/runtime/ios/arm64/build/reconciliation-current/scheduling-attributes-baseline.json`。新增 `arm64-scheduling` C++ 用例与 `guest/scheduling.c`，覆盖 ABI、权限、限额、继承、错误不修改状态与实际 runnable 选择；只做源码解析 / 接线检查，未编译运行。Deadline、自定义 runtime / 利用率 / reclaim / overrun 标志明确不支持；FIFO / RR 的新执行接线另列下行；不能因此宣称调度子系统完整 |
+| FIFO / RR 执行与 guest yield | Scheduler 持久实时队列；高优先级抢占保留 FIFO 位置，阻塞 / 唤醒与 PI 降级更新队列；RR 从串行及 worker 的实测线程 CPU 计时扣除 100ms 预算，yield / 策略切换保留余量，新任务取得完整预算；124 → guest yield、127 → guest interval。多核匹配不同 eligible CPU；不足两个任务的批次不推进串行轮转 | 旧 CLI 的 127 复现 errno 38，124 返回 0 仅为旧行为：`tools/runtime/ios/arm64/build/reconciliation-current/realtime-scheduling-baseline.json`。新增 `arm64-realtime` 直接生成 FIFO / RR ELF，C++ harness 覆盖单 / 四核与实际 yield / CPU 预算；另加 PI 队列回落、策略切换与单 CPU 绑定的串行回退回归。已生成并反汇编 ELF，源码解析及 diff 检查通过；**全部新 C++ 未编译、未执行**。抢占发生于解释器安全点（串行 4096、并行最多 32768 指令），普通策略仍为按优先级轮转，不是完整 Linux CFS / 实时子系统 |
+| 连续实时 CPU / RLIMIT_RTTIME | 开放 164 / 261 的 RTTIME 变更，继承 / 硬限权限沿用既有 guest 规则；每线程累计有有限额时的实际实时 CPU 服务，普通 PI owner 暂时进入 RT 类也计入；真实唤醒重置，yield / 抢占保留；软限发进程级 SI_KERNEL SIGXCPU 并推进共享软限 1 秒，硬限优先发 SIGKILL。事件泵先结算并检查，再服务 timer 唤醒 | 旧 CLI 修改 RTTIME 复现 errno 95，见 `tools/runtime/ios/arm64/build/reconciliation-current/rttime-baseline.json`。新增阈值 / 单位 / 权限 / 继承 / 溢出 / 唤醒 / PI 回落用例；`arm64-realtime` 加入循环 gettid / yield 的原始 ELF，覆盖线程间不聚合计时、屏蔽 SIGXCPU 后硬限杀进程、普通策略不计入，以及 FIFO / RR 单 / 四核实际 CPU 触发。已生成并反汇编 ELF，源码解析 / 接线检查通过；**全部新 C++ 未编译、未执行**，不等同原生 Linux tick 精度或资源限制整组通过 |
 | apk 索引落盘 | Darwin 不支持可发布的 O_TMPFILE 时在 open 阶段返回 EOPNOTSUPP；apk 可使用命名临时文件与 rename 回退 | 本地 HTTP 仓库在旧 CLI 复现 EXDEV；在独立 VM 中触发 apk 回退后索引保存通过。此项是能力回退，完整 linkable O_TMPFILE / proc FD 链接仍未实现 |
 | macOS Super Admin shell | `super_admin.ts` 的 macOS state 已声明 shell；类型 shell 进入 AppleTerminalHost 的 ARM64 后端，原生 bash / zsh 各用独立会话 | 插件路由 / 输出 18 项 JS 测试通过；App 未重新编译 |
 
@@ -228,11 +228,11 @@ iOS device arm64 与 Simulator arm64 静态库构建通过。iPhone 18 Pro / iOS
 
 | 项目 | 最新已知事实 | 来源 / 证据位置 | 尚未证明 |
 |---|---|---|---|
-| host 初步重建 | `cmake --build tools/ios-runtime/arm64/build/host --parallel 6`，会话 **6157 退出 0**；所有 host 目标成功，包括 CLI / API-tests。旧 47237 的三个 missing symbols 本轮未复现 | 主线最新确切工具结果；6157 对应完整落盘日志路径待补 | 不是最终冻结快照；不能覆盖此后源码变更，也不是测试运行通过 |
+| host 初步重建 | `cmake --build tools/runtime/ios/arm64/build/host --parallel 6`，会话 **6157 退出 0**；所有 host 目标成功，包括 CLI / API-tests。旧 47237 的三个 missing symbols 本轮未复现 | 主线最新确切工具结果；6157 对应完整落盘日志路径待补 | 不是最终冻结快照；不能覆盖此后源码变更，也不是测试运行通过 |
 | Interpreter / Memory | 主线已实际把 `Interpreter::revalidate` 改为调用 `Memory::validate_code`，包含 page 同步与 epoch；磁盘已有调用体 | `src/cpu/aarch64/interpreter.cpp`、`src/memory/address_space.h`；主线反馈 | 最新改动尚待重建及代码失效回归；Memory seal token / 锁优化未冻结 |
-| 完整基础 CTest | 最近一次真正完成的结果仍为 **4/8**；主线正诊断原四项失败 | `tools/ios-runtime/arm64/build/host/Testing/Temporary/LastTest.log`、`LastTestsFailed.log`；主线确认 | 修复后的统一完整重跑结果尚未提供 |
-| Worker | 原始 guest **15 秒**条件未改；本轮旧 CLI 单 / 四核仍失败，当前测量见上节；下表保留历史记录 | `tools/ios-runtime/arm64/build/worker-performance-current/baseline.json`；历史 `workers-integrated-latest.json` | 两处同步源码优化未构建，尚无优化后通过或 wall 加速证据 |
-| Worker 争用 | 本轮栈显示页级 `shared_mutex` 进入宿主 mutex 等待，以及全局访问门 / TLB refill 的 yield；历史 recursive_mutex 仅为此前记录 | `tools/ios-runtime/arm64/build/worker-performance-current/worker-4cpu.sample.txt`；历史 `workers-contention-sample.txt` | 已写 resident TLB 及轻量页锁源码；未构建，不声称提速 |
+| 完整基础 CTest | 最近一次真正完成的结果仍为 **4/8**；主线正诊断原四项失败 | `tools/runtime/ios/arm64/build/host/Testing/Temporary/LastTest.log`、`LastTestsFailed.log`；主线确认 | 修复后的统一完整重跑结果尚未提供 |
+| Worker | 原始 guest **15 秒**条件未改；本轮旧 CLI 单 / 四核仍失败，当前测量见上节；下表保留历史记录 | `tools/runtime/ios/arm64/build/worker-performance-current/baseline.json`；历史 `workers-integrated-latest.json` | 两处同步源码优化未构建，尚无优化后通过或 wall 加速证据 |
+| Worker 争用 | 本轮栈显示页级 `shared_mutex` 进入宿主 mutex 等待，以及全局访问门 / TLB refill 的 yield；历史 recursive_mutex 仅为此前记录 | `tools/runtime/ios/arm64/build/worker-performance-current/worker-4cpu.sample.txt`；历史 `workers-contention-sample.txt` | 已写 resident TLB 及轻量页锁源码；未构建，不声称提速 |
 | proc 统计与生命周期 | 主线此前指出新旧统计路径并存、退出 Pending 清理不全；本次后续磁盘核对已见 `syscall_proc` 直接调用 controller、相关旧 registry API 查不到，并新增 `discard_pending_signals` 及退出调用 | `src/linux/syscall_proc.cpp`、`src/fs/virtual/procfs.*`、`src/runtime/process/{controller.h,observability.cpp,signals.cpp,lifecycle.cpp}` | 仅更新代码事实；Hilbert 最终接口冻结、同版本构建和退出信号额度回收运行仍待确认 |
 | inotify | 核心实现与 syscall 已有；匿名 FD 分类现已包含 inotify。guest 文件操作事件桥接未落盘，Darwin OPEN / ACCESS / CLOSE 与虚拟节点不支持 | `src/linux/events/inotify.{h,cpp}`、`src/fs/descriptor_table.cpp` 的 `OpenDescription::is_anon_inode`、`src/linux/files/metadata.cpp`；主线反馈及源码核对 | 分类缺口有源码修复，尚无对应运行结果；新 guest 用例和 Node watcher 未执行，不能写成完整事件覆盖 |
 | iOS 外部 root | 配置 UI、目录 bookmark、安全作用域、Rust / Dart 与原位 rootfs 源码接入已有 | 仓库 `apps/flutter/app/ios/Runner/{Arm64RootFilesystem,Arm64TerminalBridge}.mm`、`apps/flutter/app/lib/core/runtime/Arm64RuntimeConfigurationService.dart`、`apps/flutter/app/lib/ui/features/settings/runtime/Arm64RuntimeSettings.dart` 及 App Rust bridge；主线反馈 | 最新完整 Runner / 模拟器运行未完成；静态证据见下节 |
@@ -257,7 +257,7 @@ VFS 的修正保留断言：按 Linux v6.12 的 ARM64 定义检查 `O_LARGEFILE 
 
 ## Worker 原始截止条件
 
-证据为 `tools/ios-runtime/arm64/build/workers-integrated-latest.json`，`guest_deadline_ms=15000`。wall / CPU 均取宿主测量字段；平均宿主核为 host CPU / host wall。
+证据为 `tools/runtime/ios/arm64/build/workers-integrated-latest.json`，`guest_deadline_ms=15000`。wall / CPU 均取宿主测量字段；平均宿主核为 host CPU / host wall。
 
 | execution_threads | host wall 秒 | host CPU 秒 | 平均宿主核 | maximum_parallel_tasks | 结果 |
 |---|---:|---:|---:|---:|---|
@@ -308,7 +308,7 @@ VFS 的修正保留断言：按 Linux v6.12 的 ARM64 定义检查 `O_LARGEFILE 
 
 ## 历史报告与证据解释
 
-机器证据根目录为仓库 `tools/ios-runtime/arm64/build/`。可变报告文件可能被后续运行覆盖；没有适用代码范围的新报告，不能为当前源码背书。
+机器证据根目录为仓库 `tools/runtime/ios/arm64/build/`。可变报告文件可能被后续运行覆盖；没有适用代码范围的新报告，不能为当前源码背书。
 
 | 历史证据 | 已记录范围 | 解释限制 |
 |---|---|---|
@@ -327,7 +327,7 @@ VFS 的修正保留断言：按 Linux v6.12 的 ARM64 定义检查 `O_LARGEFILE 
 
 详见 [memory-compute-audit.md](memory-compute-audit.md)。导入后主线程采样主要在静态/C++ 指令解释执行（约 58%），其次内存执行（17%）、代码校验（12%）、调度记账等（9%）和专门浮点路径（3%）。仅最后一项不代表算法的全部数学成本。已消除浮点 scalar 写回约 154 万次动态长度通用拷贝；交替测量观察到约 2.6% 时间减少，有样本波动。整页快照和 FP 控制寄存器条件写原型未获益，已移除。
 
-最终七项 macOS 回归通过，ISA 硬件差分 5253 个形式通过。CPU 限额测试原版在一秒前先耗尽指令预算，已将测试预算从 5 亿提高到 20 亿，不修改运行时 CPU 限额。冻结日志、采样、计数、计时与 CLI 位于 `tools/ios-runtime/arm64/build/memory-compute-audit-2026-11-05/`。本次没有 iOS 构建、模拟器或设备验证。
+最终七项 macOS 回归通过，ISA 硬件差分 5253 个形式通过。CPU 限额测试原版在一秒前先耗尽指令预算，已将测试预算从 5 亿提高到 20 亿，不修改运行时 CPU 限额。冻结日志、采样、计数、计时与 CLI 位于 `tools/runtime/ios/arm64/build/memory-compute-audit-2026-11-05/`。本次没有 iOS 构建、模拟器或设备验证。
 
 
 ## 2026-11-05 已落地的解释器热路径修复（macOS CLI）
@@ -336,7 +336,7 @@ VFS 的修正保留断言：按 Linux v6.12 的 ARM64 定义检查 `O_LARGEFILE 
 
 最终各预热一次、五轮交替计时，Python 循环中位数 1.298184 → 1.145850 秒，耗时减少 11.73%，吞吐约 1.133×；每次 checksum=1267865、退出 0、unsupported_syscalls=0。独立探针显示 thread_info 从 146,903 → 353，libc 可见代码比对从 11,712,538 → 873,265 次；固定宽度内联比对仍存在。最终九项回归与 5253 个 ISA 硬件差分形式通过。新增覆盖重叠块、槽冲突、五片段最大块、并行切换、私有文件 scope 验证/COW/截断。
 
-详见 [内存与计算审计](memory-compute-audit.md#热路径修复后的复测)。冻结证据：`tools/ios-runtime/arm64/build/hotpath-fixes-2026-11-05/`。本轮仅 macOS Release CLI；未构建 iOS、未启动模拟器或设备。
+详见 [内存与计算审计](memory-compute-audit.md#热路径修复后的复测)。冻结证据：`tools/runtime/ios/arm64/build/hotpath-fixes-2026-11-05/`。本轮仅 macOS Release CLI；未构建 iOS、未启动模拟器或设备。
 
 
 ## 2026-11-05 删除代码校验分片缓存（最新 macOS CLI）
@@ -347,4 +347,4 @@ VFS 的修正保留断言：按 Linux v6.12 的 ARM64 定义检查 `O_LARGEFILE 
 
 文件通知最小探针漏掉未 msync 的共享映射直接写入，因此未用于替代内容校验；新增测试覆盖该情形。共用构建目录 BUILD_TESTING=OFF 时的旧测试不作本轮证据，已在独立 macOS Release、arm64、deployment target 13.0、LTO OFF 目录重新构建全部请求目标，最终九项回归和 5253 个 ISA 差分形式通过。未构建 iOS 或启动模拟器/设备。
 
-详见 [审计记录](memory-compute-audit.md#删除代码校验分片缓存)。本轮冻结目录：`tools/ios-runtime/arm64/build/code-validation-cleanup-2026-11-05/`。旧 64 字节快照方案和 17.54% 数据属于被替代的历史版本。
+详见 [审计记录](memory-compute-audit.md#删除代码校验分片缓存)。本轮冻结目录：`tools/runtime/ios/arm64/build/code-validation-cleanup-2026-11-05/`。旧 64 字节快照方案和 17.54% 数据属于被替代的历史版本。

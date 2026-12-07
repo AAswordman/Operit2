@@ -7,7 +7,7 @@ does not join a Space, and cannot dispatch tools or read business messages.
 
 | Layer | Location | Responsibility |
 | --- | --- | --- |
-| Standalone service | `tools/relay` | Registration leases, token-authenticated device directory, connection tickets, STUN binding responses, opaque signaling/forwarding, deployment |
+| Standalone service | `tools/apps/external/relay` | Registration leases, token-authenticated device directory, connection tickets, STUN binding responses, opaque signaling/forwarding, deployment |
 | Minimal wire crate | `core/crates/node/relay-protocol` | Versioned control messages and relay coordinate validation |
 | Core transport | `core/crates/node/peer-link/src/transport/relay.rs` | Host WebSocket dialing, outbound receiving, control reconnection |
 | Connection selection | `core/crates/node/peer-link/src/transport/relay_path.rs` | Bounded ICE negotiation, two-party direct/relay selection before Link framing |
@@ -20,8 +20,8 @@ The CLI uses the same Core transport and restores a saved receiver, including
 when there are no local listeners. The relay executable is independently
 deployable; it is not an AI tool package and does not start the full CLI runtime.
 Native deployment is the supported setup: run the executable directly, install
-the Linux systemd unit through `tools/relay/install.sh`, or use the Windows
-foreground launcher `tools/relay/start.ps1`. Server access tokens are created once
+the Linux systemd unit through `tools/apps/external/relay/install.sh`, or use the Windows
+foreground launcher `tools/apps/external/relay/start.ps1`. Server access tokens are created once
 by the installers/launchers and retained across restarts. No container runtime is
 required. Prebuilt release publication is a separate distribution step.
 
@@ -143,7 +143,7 @@ path when direct connectivity fails. This does not guarantee a particular direct
 connection percentage: restrictive NATs/firewalls and UDP blocking still require
 relay forwarding. Both devices must reach the deployment for rendezvous. Runtime
 limits and the absence of a persistent/shared server registry are documented in
-the [deployment guide](../tools/relay/README.md).
+the [deployment guide](../tools/apps/external/relay/README.md).
 
 Server tests exercise real sockets, authorization, live discovery metadata, one-use
 tickets, large bidirectional payloads, malformed inputs, and connection isolation.

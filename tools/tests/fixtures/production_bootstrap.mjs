@@ -1,4 +1,4 @@
-import { readSdkScript, composeContextScript, composeManifest, composeSource, wrapComposeScript } from "../../runtime/compose_scripts.mjs";
+import { readSdkScript, composeContextScript, composeManifest, composeSource, wrapComposeScript } from "../../../plugins/tools/compose_scripts.mjs";
 import assert from 'node:assert/strict';
 import { generatedToolsSource } from './scoped_host_runtime.mjs';
 import { readFileSync } from 'node:fs';

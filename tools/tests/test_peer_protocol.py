@@ -3,7 +3,7 @@ import importlib.util
 from pathlib import Path
 import unittest
 
-spec = importlib.util.spec_from_file_location("peer_protocol_guard", Path(__file__).parents[1] / "check_peer_protocol.py")
+spec = importlib.util.spec_from_file_location("peer_protocol_guard", Path(__file__).with_name("check_peer_protocol.py"))
 guard = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(guard)
 

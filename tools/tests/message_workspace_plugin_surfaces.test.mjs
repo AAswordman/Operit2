@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import vm from 'node:vm';
 import test from 'node:test';
-import { readSdkScript } from '../runtime/compose_scripts.mjs';
+import { readSdkScript } from '../../plugins/tools/compose_scripts.mjs';
 
 /** Evaluates the actual public registration boundary with a known owning package. */
 function runtime() {

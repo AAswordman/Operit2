@@ -61,7 +61,7 @@ Python 数学七对均变快，Node 数学六对变快。逐对降幅的中位�
 
 ## 证据与复现
 
-证据根目录为仓库根目录下 `tools/ios-runtime/arm64/build/native-optimization-2026-11-08/`：
+证据根目录为仓库根目录下 `tools/runtime/ios/arm64/build/native-optimization-2026-11-08/`：
 
 - `numeric-round1/`：最终正收益测量，含 `environment.json`、`measurements.jsonl`、`summary.json`。
 - `candidate-final` 与 `candidate-numeric`：SHA-256 均为 `1aa41808cab3b7f33ee9f9c5306d7ace7bf976f78499fead1f4cc14f577f8cef`。清理实验后重新构建的最终 CLI 与已测候选逐字节相同。
@@ -74,9 +74,9 @@ Python 数学七对均变快，Node 数学六对变快。逐对降幅的中位�
 
 ```sh
 python3 hosts/ios/linux-runtime/tools/benchmark_library_aot.py \
-  --control tools/ios-runtime/arm64/build/library-aot-2026-11-08/control-4096-round2 \
-  --candidate tools/ios-runtime/arm64/build/native-optimization-2026-11-08/candidate-final \
-  --root tools/ios-runtime/arm64/build/node-rootfs \
-  --output tools/ios-runtime/arm64/build/native-optimization-2026-11-08/reproduce-final \
+  --control tools/runtime/ios/arm64/build/library-aot-2026-11-08/control-4096-round2 \
+  --candidate tools/runtime/ios/arm64/build/native-optimization-2026-11-08/candidate-final \
+  --root tools/runtime/ios/arm64/build/node-rootfs \
+  --output tools/runtime/ios/arm64/build/native-optimization-2026-11-08/reproduce-final \
   --repeats 7 --host-counters
 ```

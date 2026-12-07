@@ -1,4 +1,4 @@
-import { readSdkScript, wrapComposeScript } from "../runtime/compose_scripts.mjs";
+import { readSdkScript, wrapComposeScript } from "../../plugins/tools/compose_scripts.mjs";
 import { composeStreamFixture } from './support/compose_stream_fixture.mjs';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';

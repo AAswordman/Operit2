@@ -3,7 +3,7 @@ import { readFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import vm from 'node:vm';
 import test from 'node:test';
-import { readSdkScript, wrapComposeScript } from '../runtime/compose_scripts.mjs';
+import { readSdkScript, wrapComposeScript } from '../../plugins/tools/compose_scripts.mjs';
 import { composeStreamFixture } from './support/compose_stream_fixture.mjs';
 
 const plugin = new URL('../../plugins/packages/external/permission_overlay/', import.meta.url);

@@ -5,7 +5,7 @@ import vm from 'node:vm';
 import { join } from 'node:path';
 import test from 'node:test';
 import { installScopedHostRuntime } from './fixtures/scoped_host_runtime.mjs';
-import { composeContextScript } from '../runtime/compose_scripts.mjs';
+import { composeContextScript } from '../../plugins/tools/compose_scripts.mjs';
 import { createDiskHarness } from '../../plugins/packages/buildin/character_cards/tests/disk-files.mjs';
 import { loadModule } from '../../plugins/packages/buildin/character_cards/tests/runtime.mjs';
 

@@ -1,0 +1,25 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>net472</TargetFramework>
+    <UseWPF>true</UseWPF>
+    <PlatformTarget>x64</PlatformTarget>
+    <Platform>x64</Platform>
+    <AssemblyName>OperitInstaller</AssemblyName>
+    <EnableDefaultApplicationDefinition>false</EnableDefaultApplicationDefinition>
+    <RestorePackagesWithLockFile>true</RestorePackagesWithLockFile>
+    <LangVersion>latest</LangVersion>
+  </PropertyGroup>
+  <ItemGroup>
+    <Compile Include="../shared/UserDataCleanup.cs" Link="UserDataCleanup.cs" />
+    <Compile Include="../shared/SetupOperation.cs" Link="SetupOperation.cs" />
+    <Compile Include="../shared/SetupDiagnostics.cs" Link="SetupDiagnostics.cs" />
+    <Reference Include="System.Web.Extensions" />
+    <Reference Include="System.Web" />
+    <Reference Include="System.Windows.Forms" />
+    <Reference Include="Microsoft.CSharp" />
+    <PackageReference Include="WixToolset.Dtf.CustomAction" Version="5.0.2" />
+    <PackageReference Include="Microsoft.NETFramework.ReferenceAssemblies" Version="1.0.3" PrivateAssets="all" />
+    <Content Include="EmbeddedUI.config" CopyToOutputDirectory="PreserveNewest" />
+    <Resource Include="../../../../apps/flutter/app/macos/Runner/Assets.xcassets/AppIcon.appiconset/app_icon_256.png" Link="Assets/Logo.png" />
+  </ItemGroup>
+</Project>

@@ -61,4 +61,4 @@ ctest --test-dir /tmp/operit-global-on --output-on-failure
 
 对照构建将两个开关均设 OFF，再通过 `tools/profile_execution.py --before ... --after ... --root ... --output ... --repeats 5 --warmup 1` 运行原样 Python；单项实验只开一个开关。不要与构建、其他基准或采样同时运行。
 
-证据目录为 `tools/ios-runtime/arm64/build/global-optimizer-2026-11-08/`（本地构建产物，不提交二进制）：`loads-final/` 与 `combined-final/` 保存逐次 Python 输出、环境、二进制 hash 和 summary；`microbench.json` 保存微基准逐次输出与二进制 hash；`variants/` 保存冻结产物；`source-hashes.json` 保存实验实现源文件清单；`enabled-full-tests.log` 保存全量测试。早期失败轮次单独保留，不覆盖最终结果。
+证据目录为 `tools/runtime/ios/arm64/build/global-optimizer-2026-11-08/`（本地构建产物，不提交二进制）：`loads-final/` 与 `combined-final/` 保存逐次 Python 输出、环境、二进制 hash 和 summary；`microbench.json` 保存微基准逐次输出与二进制 hash；`variants/` 保存冻结产物；`source-hashes.json` 保存实验实现源文件清单；`enabled-full-tests.log` 保存全量测试。早期失败轮次单独保留，不覆盖最终结果。

@@ -36,7 +36,7 @@
 
 ## 历史来源与新增入口
 
-历史 `tools/ios-runtime/arm64/build/node-probe.json` 包含 version / basic / workers / threadpool / network / network-external 六类各两档，共十二个 guest 记录；**不含后来新增的 watch**。这与当前默认六类集合不同，不能根据记录数量相同推断 watch 已跑。
+历史 `tools/runtime/ios/arm64/build/node-probe.json` 包含 version / basic / workers / threadpool / network / network-external 六类各两档，共十二个 guest 记录；**不含后来新增的 watch**。这与当前默认六类集合不同，不能根据记录数量相同推断 watch 已跑。
 
 该报告的宿主对照记录 Node `v24.21.0`，包含 workers / threadpool / network；宿主版本与 guest 包版本不同，对照用于判断脚本及 host 条件，不能替代 guest。新增 watch 的 native 对照、guest 是否运行及日志来源集中到交付状态。
 
@@ -47,15 +47,15 @@
 在仓库根目录执行，报告可变文件会被新运行覆盖；正式验收应另保存对应版本和运行日志：
 
 ```sh
-python3 tools/ios-runtime/arm64/prepare_rootfs.py \
+python3 tools/runtime/ios/arm64/prepare_rootfs.py \
   --archive apps/flutter/app/android/app/src/main/assets/android-runtime/arm64-v8a/rootfs.tar.gz.bin \
   --sha256 141df6d9cb62073a9bb62225c54032e88e43020f2d66bcfb1d271ffc9bbd67fa \
-  --output tools/ios-runtime/arm64/build/node-rootfs
+  --output tools/runtime/ios/arm64/build/node-rootfs
 
 python3 hosts/ios/linux-runtime/tests/probe_node.py \
-  --runtime tools/ios-runtime/arm64/build/host/operit-arm64 \
-  --root tools/ios-runtime/arm64/build/node-rootfs \
-  --output tools/ios-runtime/arm64/build/node-probe.json
+  --runtime tools/runtime/ios/arm64/build/host/operit-arm64 \
+  --root tools/runtime/ios/arm64/build/node-rootfs \
+  --output tools/runtime/ios/arm64/build/node-probe.json
 ```
 
 可附加 `--external-network` 或 `--host-node /absolute/path/to/node`。JS 文件经只读绑定提供，不复制到 root。实际返回码由本次执行决定，不将历史失败写成固定预期，也不将旧通过当作当前回归结果。
@@ -70,9 +70,9 @@ python3 hosts/ios/linux-runtime/tests/probe_node.py \
 
 ```sh
 python3 hosts/ios/linux-runtime/tests/profile_workers.py \
-  --runtime tools/ios-runtime/arm64/build/host/operit-arm64 \
-  --root tools/ios-runtime/arm64/build/node-npm-check-kxc_6965/root \
-  --output tools/ios-runtime/arm64/build/worker-performance-after.json \
+  --runtime tools/runtime/ios/arm64/build/host/operit-arm64 \
+  --root tools/runtime/ios/arm64/build/node-npm-check-kxc_6965/root \
+  --output tools/runtime/ios/arm64/build/worker-performance-after.json \
   --host-node /Users/ylvira/.local/bin/node \
   --repeats 3 --target-cpus 4 --target-seconds 5 \
   --phases --sample-seconds 8

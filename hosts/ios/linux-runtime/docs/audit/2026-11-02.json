@@ -99,7 +99,7 @@
     }
   },
   "catalog_sha256": "a6d4bfc197e9084b1381137714521fb5f37f1696bc9b68f111ebfcaa10e4f4e3",
-  "full_report": "tools/ios-runtime/arm64/build/host/isa-audit.json",
+  "full_report": "tools/runtime/ios/arm64/build/host/isa-audit.json",
   "validation": {
     "host_ctest": "5/5 suites passed",
     "sanitizer_ctest": "5/5 suites passed with ASan/UBSan",

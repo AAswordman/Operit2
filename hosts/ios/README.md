@@ -2,7 +2,7 @@
 
 ## ARM64 Linux runtime
 
-独立运行时位于 [linux-runtime](linux-runtime/README.md)，按 CPU、内存、ELF、文件系统、Linux ABI 与固定组件加速分层。Flutter Runner 的终端通过 Rust 桥接调用 `Arm64TerminalBridge.mm`，使用原版 Alpine AArch64 软件包。构建与 rootfs 工具位于 `tools/ios-runtime/arm64/`；旧 x86 后端已从产品构建和终端路由移除。
+独立运行时位于 [linux-runtime](linux-runtime/README.md)，按 CPU、内存、ELF、文件系统、Linux ABI 与固定组件加速分层。Flutter Runner 的终端通过 Rust 桥接调用 `Arm64TerminalBridge.mm`，使用原版 Alpine AArch64 软件包。构建与 rootfs 工具位于 `tools/runtime/ios/arm64/`；旧 x86 后端已从产品构建和终端路由移除。
 
 ## Terminal storage and paths
 

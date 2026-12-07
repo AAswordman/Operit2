@@ -40,16 +40,16 @@ jobs:
 
       - name: Fetch Android runtime sources
         shell: pwsh
-        run: pwsh -NoProfile -File tools/android-runtime/fetch_sources.ps1
+        run: pwsh -NoProfile -File tools/runtime/android/fetch_sources.ps1
 
       - name: Fetch Android NDK
-        run: bash tools/android-runtime/fetch_ndk_wsl.sh
+        run: bash tools/runtime/android/fetch_ndk_wsl.sh
 
       - name: Build Android terminal runtime
         run: |
           export ANDROID_NDK_HOME="$HOME/.cache/operit-android-runtime/android-ndk-r29-beta4"
-          bash tools/android-runtime/build_android_tools_wsl.sh
-          bash tools/android-runtime/build_alpine_rootfs_wsl.sh
+          bash tools/runtime/android/build_android_tools_wsl.sh
+          bash tools/runtime/android/build_alpine_rootfs_wsl.sh
 
       - name: Upload Android terminal runtime
         uses: actions/upload-artifact@v4
