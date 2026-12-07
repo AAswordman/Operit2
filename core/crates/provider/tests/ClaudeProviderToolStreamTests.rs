@@ -17,10 +17,6 @@ fn provider() -> ClaudeProvider {
 
 /// Replays a list of SSE payloads through the streaming parser and returns one joined output.
 fn replay(events: &[Value]) -> String {
-    replay_with_blocks(events).0
-}
-
-fn replay_with_blocks(events: &[Value]) -> (String, ClaudeToolBlocks) {
     let mut provider = provider();
     let mut chunks = Vec::new();
     let mut accumulated_usage = Map::new();
@@ -45,7 +41,7 @@ fn replay_with_blocks(events: &[Value]) -> (String, ClaudeToolBlocks) {
             }
         }
     }
-    (chunks.join(""), tool_blocks)
+    chunks.join("")
 }
 
 fn tool_start(index: i64, name: &str) -> Value {
@@ -188,6 +184,60 @@ fn blocks_without_index_still_stream() {
     assert_eq!(calls.len(), 1, "{markup}");
     assert_eq!(calls[0].0, "read_file");
     assert!(calls[0].1.contains("README.md"));
+}
+
+/// Truncated arguments must not publish tool markup or hide valid sibling calls.
+#[test]
+fn truncated_arguments_are_not_published() {
+    let markup = replay(&[
+        tool_start(0, "incomplete"),
+        tool_delta(0, r#"{"path":"a.txt","content":"half"#),
+        tool_start(1, "complete"),
+        tool_delta(1, r#"{"query":"ready"}"#),
+        tool_start(2, "placeholder"),
+        message_stop(),
+    ]);
+    let calls = parsed_calls(&markup);
+    assert_eq!(calls.len(), 1, "{markup}");
+    assert_eq!(calls[0].0, "complete");
+    assert!(!markup.contains("incomplete") && !markup.contains("placeholder"));
+}
+
+/// Duplicate starts cannot overwrite active arguments or replay emitted calls.
+#[test]
+fn duplicate_starts_preserve_the_original_call() {
+    let markup = replay(&[
+        tool_start(0, "original"),
+        tool_delta(0, r#"{"query":"kept"}"#),
+        tool_start(0, "duplicate"),
+        block_stop(0),
+        tool_start(0, "duplicate"),
+        block_stop(0),
+        message_stop(),
+    ]);
+    let calls = parsed_calls(&markup);
+    assert_eq!(calls.len(), 1, "{markup}");
+    assert_eq!(calls[0].0, "original");
+    assert!(calls[0].1.contains("kept"));
+    assert_no_unclosed_tool_tags(&markup);
+}
+
+/// A later stopped block waits behind earlier open ones, and ignores late deltas.
+#[test]
+fn later_blocks_do_not_bypass_earlier_blocks() {
+    let markup = replay(&[
+        tool_start(0, "first"),
+        tool_start(1, "second"),
+        block_stop(0),
+        tool_start(2, "third"),
+        block_stop(2),
+        tool_delta(2, r#"{"ignored":true}"#),
+        block_stop(1),
+        message_stop(),
+    ]);
+    let names: Vec<_> = parsed_calls(&markup).into_iter().map(|call| call.0).collect();
+    assert_eq!(names, ["first", "second", "third"]);
+    assert!(!markup.contains("ignored"));
 }
 
 /// Every generated tool tag in the streamed markup must be closed exactly once.
