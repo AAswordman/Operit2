@@ -452,7 +452,7 @@ mod tests {
     };
     use operit_plugin_sdk::javascript::{
         JsExecutionEngine, JsExecutionHost, JsPackageRuntime, JsPackageToolSelection, JsToolCallRequest, JsToolCallResult,
-        JsToolNameResolutionRequest, JsToolPkgIpcCompletion, JsToolPkgIpcRequest,
+        JsToolNameResolutionRequest, JsToolPkgIpcRequest,
         JsToolPkgResourceRequest, JsToolPkgWasmRequest, JsToolPkgWasmResult, ToolPkgConfigScope,
         ToolPkgExecutionContext,
     };
@@ -661,13 +661,11 @@ mod tests {
         }
 
         /// Rejects ToolPkg IPC in manager tests.
-        fn invoke_toolpkg_ipc_async(
+        fn invoke_toolpkg_ipc(
             &self,
             _request: JsToolPkgIpcRequest,
-            completion: JsToolPkgIpcCompletion,
-        ) -> Result<(), String> {
-            completion(Err("ToolPkg IPC is not part of this test".to_string()));
-            Ok(())
+        ) -> operit_plugin_sdk::javascript::JsExecutionFuture<Result<Value, String>> {
+            Box::pin(async { Err("ToolPkg IPC is not part of this test".to_string()) })
         }
 
     }

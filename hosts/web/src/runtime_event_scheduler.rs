@@ -229,7 +229,7 @@ fn nextIntervalTime(scheduledAtMillis: u64, intervalMs: u64, nowMillis: u64) -> 
 
 /// Returns one timer API from the browser global object.
 #[allow(non_snake_case)]
-fn browserTimerFunction(name: &str) -> HostResult<js_sys::Function> {
+pub(super) fn browserTimerFunction(name: &str) -> HostResult<js_sys::Function> {
     js_sys::Reflect::get(&js_sys::global(), &JsValue::from_str(name))
         .map_err(|error| HostError::new(format!("read browser timer {name} failed: {error:?}")))?
         .dyn_into::<js_sys::Function>()

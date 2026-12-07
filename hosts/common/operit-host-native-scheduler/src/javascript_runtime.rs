@@ -407,7 +407,7 @@ mod bridge_tests {
     fn structured_bindings_reject_non_json_arguments() {
         let mut runtime = runtime();
         runtime
-            .registerHostJavaScriptAsyncJsonFunction("request", Arc::new(|_, _| Ok(())))
+            .registerHostJavaScriptAsyncJsonFunction("request", Arc::new(|_, _, _| Ok(())))
             .unwrap();
         runtime
             .evaluateHostJavaScriptVoid(
@@ -438,7 +438,7 @@ mod bridge_tests {
         runtime
             .registerHostJavaScriptAsyncJsonFunction(
                 "request",
-                Arc::new(move |id, args| {
+                Arc::new(move |id, _, args| {
                     received.lock().unwrap().push((id, args));
                     Ok(())
                 }),
@@ -511,7 +511,7 @@ mod bridge_tests {
     fn pending_limit_survives_reentrant_parameter_getters() {
         let mut runtime = runtime();
         runtime
-            .registerHostJavaScriptAsyncJsonFunction("request", Arc::new(|_, _| Ok(())))
+            .registerHostJavaScriptAsyncJsonFunction("request", Arc::new(|_, _, _| Ok(())))
             .unwrap();
         runtime.evaluateHostJavaScriptVoid("test", "for(let i=0;i<4095;i++)request('scope',{}); globalThis.limitFailure=false; try { request('scope',{get x(){request('scope',{});return 7;}}); } catch(e) {limitFailure=e instanceof RangeError;}").unwrap();
         assert_eq!(runtime.promises.borrow().len(), MAX_PENDING_PROMISES);
@@ -537,7 +537,7 @@ mod bridge_tests {
         runtime
             .registerHostJavaScriptAsyncJsonFunction(
                 "request",
-                Arc::new(move |id, _| {
+                Arc::new(move |id, _, _| {
                     received.store(id, Ordering::Relaxed);
                     Ok(())
                 }),
@@ -570,7 +570,7 @@ mod bridge_tests {
         runtime
             .registerHostJavaScriptAsyncJsonFunction(
                 "request",
-                Arc::new(|_, _| Err(HostError::new("submission failure"))),
+                Arc::new(|_, _, _| Err(HostError::new("submission failure"))),
             )
             .unwrap();
         runtime
@@ -588,7 +588,7 @@ mod bridge_tests {
         );
         assert!(runtime.promises.borrow().is_empty());
         runtime
-            .registerHostJavaScriptAsyncJsonFunction("pending", Arc::new(|_, _| Ok(())))
+            .registerHostJavaScriptAsyncJsonFunction("pending", Arc::new(|_, _, _| Ok(())))
             .unwrap();
         runtime
             .evaluateHostJavaScriptVoid("test", "pending('scope',{});")

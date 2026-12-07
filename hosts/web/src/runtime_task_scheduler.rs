@@ -4,6 +4,7 @@ use operit_host_api::{
 };
 use wasm_bindgen::closure::Closure;
 use wasm_bindgen::{JsCast, JsValue};
+use super::runtime_event_scheduler::browserTimerFunction;
 
 /// Schedules one-shot runtime tasks through the browser event queue.
 #[derive(Clone, Copy, Debug, Default)]
@@ -18,39 +19,33 @@ impl WebHostRuntimeTaskSchedulerHost {
 
 /// Waits for a browser-owned timer while exposing a scheduler-safe completion future.
 fn waitForBrowserRuntimeDelay(delayMs: u64) -> HostRuntimeTurnFuture {
-    let delayMs: i32 = match delayMs.try_into() {
-        Ok(delayMs) => delayMs,
-        Err(_) => {
-            return Box::pin(async {
-                Err(HostError::new(
-                    "browser runtime delay exceeds i32 milliseconds",
-                ))
-            });
-        }
-    };
-    let (sender, receiver) = tokio::sync::oneshot::channel();
-    let callback = Closure::once_into_js(move || {
-        let _ = sender.send(());
+    let (mut sender, receiver) = tokio::sync::oneshot::channel();
+    wasm_bindgen_futures::spawn_local(async move {
+        let (fire, fired) = tokio::sync::oneshot::channel();
+        let callback = Closure::once(move || { let _ = fire.send(()); });
+        let timer = (|| {
+            let delay = i32::try_from(delayMs).map_err(|_| HostError::new("browser runtime delay exceeds i32 milliseconds"))?;
+            let clear = browserTimerFunction("clearTimeout")?;
+            let id = browserTimerFunction("setTimeout")?
+                .call2(&js_sys::global(), callback.as_ref().unchecked_ref(), &JsValue::from_f64(f64::from(delay)))
+                .map_err(crate::common::js_error)?;
+            Ok((clear, id))
+        })();
+        let result = match timer {
+            Ok((clear, id)) => tokio::select! {
+                _ = sender.closed() => {
+                    let _ = clear.call1(&js_sys::global(), &id);
+                    return;
+                }
+                result = fired => result.map_err(|_| HostError::new("browser runtime timer was cancelled")),
+            },
+            Err(error) => Err(error),
+        };
+        let _ = sender.send(result);
     });
-    let function: &js_sys::Function = callback.unchecked_ref();
-    let global = js_sys::global();
-    let scheduleResult = js_sys::Reflect::get(&global, &JsValue::from_str("setTimeout"))
-        .and_then(|value| value.dyn_into::<js_sys::Function>())
-        .and_then(|setTimeout| {
-            setTimeout.call2(&global, function, &JsValue::from_f64(f64::from(delayMs)))
-        });
-    match scheduleResult {
-        Ok(_) => Box::pin(async move {
-            receiver
-                .await
-                .map_err(|_| HostError::new("browser runtime timer was cancelled"))
-        }),
-        Err(error) => Box::pin(async move {
-            Err(HostError::new(format!(
-                "schedule browser runtime timer failed: {error:?}"
-            )))
-        }),
-    }
+    Box::pin(async move {
+        receiver.await.map_err(|_| HostError::new("browser runtime timer was cancelled"))?
+    })
 }
 
 impl HostRuntimeTaskSchedulerHost for WebHostRuntimeTaskSchedulerHost {

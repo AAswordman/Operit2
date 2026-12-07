@@ -166,9 +166,6 @@ pub struct JsToolPkgIpcRequest {
     pub payload: Value,
 }
 
-/// Completes one asynchronous ToolPkg IPC request on the source execution host.
-pub type JsToolPkgIpcCompletion = Box<dyn FnOnce(Result<Value, String>) + Send + 'static>;
-
 /// Represents one locally polled JavaScript execution future.
 pub type JsExecutionFuture<T> = Pin<Box<dyn Future<Output = T> + 'static>>;
 
@@ -373,12 +370,11 @@ pub trait JsExecutionHost: Send + Sync {
     /// Resolves one package-aware JavaScript tool name.
     fn resolve_tool_name(&self, request: JsToolNameResolutionRequest) -> Result<String, String>;
 
-    /// Dispatches one ToolPkg IPC request to the selected runtime without blocking the source engine.
-    fn invoke_toolpkg_ipc_async(
+    /// Executes one ToolPkg IPC request in the selected runtime.
+    fn invoke_toolpkg_ipc(
         &self,
         request: JsToolPkgIpcRequest,
-        completion: JsToolPkgIpcCompletion,
-    ) -> Result<(), String>;
+    ) -> JsExecutionFuture<Result<Value, String>>;
 
     /// Registers image, audio, or video bytes and returns the canonical link JSON.
     fn register_media(&self, _request_json: &str) -> Result<String, String> {

@@ -2550,7 +2550,7 @@ pub type HostRuntimeTurnFuture = Pin<Box<dyn Future<Output = HostResult<()>> + S
 /// Submits an owned JSON-compatible request. The request id refers to a Promise
 /// whose JS resolve/reject functions remain on the runtime's owning executor.
 pub type HostJavaScriptAsyncJsonCallback =
-    Arc<dyn Fn(u64, Vec<Value>) -> HostResult<()> + Send + Sync + 'static>;
+    Arc<dyn Fn(u64, String, Vec<Value>) -> HostResult<()> + Send + Sync + 'static>;
 
 /// Owns an argument independently of the JavaScript heap that produced it.
 #[derive(Clone, Debug, PartialEq)]

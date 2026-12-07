@@ -13,7 +13,7 @@ use operit_host_api::HostManager::HostManager;
 use operit_link::{CoreCallRequest, CoreEventStream, CoreWatchRequest};
 use operit_plugin_sdk::javascript::{
     JsEnvironmentOwner, JsExecutionHost, JsToolCallRequest, JsToolCallResult, JsToolCallResultData,
-    JsToolNameResolutionRequest, JsToolPkgIpcCompletion, JsToolPkgIpcRequest,
+    JsToolNameResolutionRequest, JsToolPkgIpcRequest,
     JsToolPkgResourceRequest, JsToolPkgWasmRequest, JsToolPkgWasmResult, ToolPkgConfigScope,
 };
 use operit_plugin_sdk::js_sdk::chat::ChatSendEvent;
@@ -2046,51 +2046,13 @@ impl JsExecutionHost for AIToolHandler {
         crate::tools::ToolJsRuntime::resolveJsToolName(self, request)
     }
 
-    /// Submits one ToolPkg IPC request to the host scheduler.
-    fn invoke_toolpkg_ipc_async(
+    /// Executes IPC in the selected package runtime under the caller's Host task.
+    fn invoke_toolpkg_ipc(
         &self,
         request: JsToolPkgIpcRequest,
-        completion: JsToolPkgIpcCompletion,
-    ) -> Result<(), String> {
-        let packageTarget = request.package_target.clone();
-        let channel = request.channel.clone();
-        let targetContextKey = request.target_context_key.clone().unwrap_or_default();
-        let targetRuntime = request.target_runtime.clone().unwrap_or_default();
+    ) -> operit_plugin_sdk::javascript::JsExecutionFuture<Result<Value, String>> {
         let toolHandler = self.clone();
-        let scheduler = self
-            .getContext()
-            .hostRuntimeTaskSchedulerHost
-            .clone()
-            .ok_or_else(|| {
-                "HostRuntimeTaskSchedulerHost is required for ToolPkg IPC".to_string()
-            })?;
-        scheduler
-            .scheduleHostRuntimeAsyncTask(
-                "operit-toolpkg-ipc",
-                Box::new(move || {
-                    Box::pin(async move {
-                        let result =
-                            crate::tools::ToolJsRuntime::invokeToolPkgIpc(&toolHandler, request)
-                                .await;
-                        if let Err(error) = &result {
-                            ChainLogger::error(
-                                TOOL_CHAIN,
-                                "toolpkg.ipc.target_finish",
-                                &[
-                                    ("package", packageTarget),
-                                    ("channel", channel),
-                                    ("targetContext", targetContextKey),
-                                    ("targetRuntime", targetRuntime),
-                                    ("outcome", "error".to_string()),
-                                    ("error", error.clone()),
-                                ],
-                            );
-                        }
-                        completion(result);
-                    })
-                }),
-            )
-            .map_err(|error| error.to_string())
+        Box::pin(async move { crate::tools::ToolJsRuntime::invokeToolPkgIpc(&toolHandler, request).await })
     }
 
     /// Resolves the package installation and delegates the Binding decision to the Rust route runtime.

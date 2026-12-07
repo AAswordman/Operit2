@@ -173,7 +173,10 @@ impl WebHostJavaScriptRuntime {
                             .ok_or_else(|| {
                                 JsValue::from_str("Host request id must be a positive safe integer")
                             })?;
-                        callback(id, arguments.collect()).map(|()| serde_json::Value::Null)
+                        let Some(serde_json::Value::String(scope)) = arguments.next() else {
+                            return Err(JsValue::from_str("Host request scope must be a string"));
+                        };
+                        callback(id, scope, arguments.collect()).map(|()| serde_json::Value::Null)
                     }
                 }
                 .map_err(|error| JsValue::from_str(&error.to_string()))?;
@@ -328,7 +331,7 @@ impl HostJavaScriptRuntime for WebHostJavaScriptRuntime {
         name: &str,
         callback: HostJavaScriptAsyncJsonCallback,
     ) -> HostResult<()> {
-        self.execute(serde_json::json!({"operation":"binding","name":name,"factory":"binding"}))?;
+        self.execute(serde_json::json!({"operation":"binding","name":name,"factory":"scopedBinding"}))?;
         self.bindings.borrow_mut().insert(
             name.to_string(),
             WebJavaScriptBinding::Asynchronous(callback),

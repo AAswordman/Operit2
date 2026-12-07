@@ -506,6 +506,6 @@ async fn cancelled_action_reads_its_snapshot_during_cleanup() {
     ).await, "cancelled action cleanup result");
     assert_eq!(result, "[\"cancelled-action\",\"cancelled-action\"]");
     assert_eq!(host.toolPkgTextResourceReads.load(Ordering::Relaxed), 0);
-    finishGatedTool(&host);
+    assertGatedToolCancelled(&host).await;
     engine.destroy();
 }

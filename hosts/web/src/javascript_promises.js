@@ -91,7 +91,7 @@
     }
 
     /** Creates a binding whose completion functions remain inside this host runtime. */
-    function binding(submit) {
+    function binding(submit, includeScope) {
         /** Converts owned arguments before retaining a scoped pair of Promise functions. */
         return function(scope) {
             if (typeof scope !== 'string') throw new TypeError('Host execution scope must be a string');
@@ -112,9 +112,10 @@
             return new NativePromise(function(resolve, reject) {
                 apply(mapSet, pending, [id, { scope: scope, resolve: resolve, reject: reject }]);
                 try {
-                    var args = [id];
+                    var args = includeScope ? [id, scope] : [id];
+                    var offset = args.length;
                     for (var position = 0; position < owned.length; position++) {
-                        defineProperty(args, position + 1, { value: owned[position], writable: true, configurable: true });
+                        defineProperty(args, position + offset, { value: owned[position], writable: true, configurable: true });
                     }
                     apply(submit, undefined, args);
                 } catch (error) {
@@ -152,7 +153,7 @@
     });
 
     defineProperty(globalThis, '__operitHostPromiseRegistry', {
-        value: Object.freeze({ binding: binding, syncBinding: syncBinding, snapshotResult: snapshotResult, settle: settle, cancel: cancel }),
+        value: Object.freeze({ binding: binding, scopedBinding: submit => binding(submit, true), syncBinding: syncBinding, snapshotResult: snapshotResult, settle: settle, cancel: cancel }),
         writable: false, configurable: false, enumerable: false
     });
 })();

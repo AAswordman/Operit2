@@ -12,7 +12,7 @@ use operit_host_native_scheduler::{
 use operit_plugin_sdk::execution_result::JsExecutionErrorKind;
 use operit_plugin_sdk::javascript::{
     JsExecutionHost, JsToolCallRequest, JsToolCallResult, JsToolCallResultData,
-    JsToolNameResolutionRequest, JsToolPkgIpcCompletion, JsToolPkgIpcRequest,
+    JsToolNameResolutionRequest, JsToolPkgIpcRequest,
     JsToolPkgResourceRequest, JsToolPkgWasmRequest, JsToolPkgWasmResult, ToolPkgConfigScope,
     ToolPkgExecutionContext, ToolPkgTextResourceHost,
 };
@@ -328,6 +328,7 @@ pub(super) fn newTestJsEngineState(
         None,
         Arc::new(Mutex::new(None)),
         operit_host_api::HostJavaScriptExecutionInterrupt::unlimited(),
+        Arc::default(),
     )
         .expect("test JavaScript state must initialize")
 }
@@ -769,66 +770,53 @@ impl JsExecutionHost for TestPluginConfigExecutionHost {
     }
 
     /// Handles the asynchronous ToolPkg IPC regression request.
-    fn invoke_toolpkg_ipc_async(
+    fn invoke_toolpkg_ipc(
         &self,
         request: JsToolPkgIpcRequest,
-        completion: JsToolPkgIpcCompletion,
-    ) -> Result<(), String> {
+    ) -> operit_plugin_sdk::javascript::JsExecutionFuture<Result<Value, String>> {
         let threadName = self.toolPkgIpcThreadName.clone();
-        let target = self
-            .toolPkgIpcTarget
-            .lock()
-            .expect("test IPC target lock")
-            .clone();
-        std::thread::Builder::new()
-            .name("OperitToolPkgIpc".to_string())
-            .spawn(move || {
-                *threadName
-                    .lock()
-                    .expect("ToolPkg IPC thread-name mutex poisoned") =
-                    std::thread::current().name().map(str::to_string);
-                if let Some((engine, mainScript)) = target {
-                    let mut params = testParams();
-                    for (name, value) in [
-                        ("__operit_ui_package_name", request.package_target.clone()),
-                        ("__operit_execution_context_key", format!("toolpkg_main:{}", request.package_target)),
-                        ("__operit_toolpkg_runtime_kind", "main".to_string()),
-                        ("__operit_script_screen", "dist/main.js".to_string()),
-                        ("__operit_inline_function_name", "__test_ipc_dispatch__".to_string()),
-                        ("__operit_inline_function_source", r#"async function(params) {
-                            return await globalThis.__operitInvokeToolPkgIpcLocal(params.channel, params.payload, params.callerContextKey);
-                        }"#.to_string()),
-                    ] { params.insert(name.to_string(), Value::String(value)); }
-                    params.insert("channel".to_string(), Value::String(request.channel));
-                    params.insert("payload".to_string(), request.payload);
-                    params.insert("callerContextKey".to_string(), Value::String(request.caller_context_key));
-                    let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build()
-                        .expect("test target runtime must start");
-                    let output = runtime.block_on(engine.execute_script_function_async(
-                        mainScript, "__test_ipc_dispatch__".to_string(), params,
-                        BTreeMap::new(), None, true, None,
-                    ));
-                    let result = output.map_err(|error| error.to_string()).and_then(|output| {
-                        operit_plugin_sdk::execution_result::decode_js_execution_result_value(output.as_deref())
-                            .map_err(|error| error.to_string())
-                    });
-                    completion(result);
-                    return;
-                }
-                let valueSource = if request.channel == "operit.context.run" {
-                    request.payload.get("envs")
-                } else {
-                    Some(&request.payload)
-                };
-                let result = valueSource
-                    .and_then(|value| value.get("value"))
-                    .and_then(Value::as_i64)
-                    .map(|value| serde_json::json!({ "value": value + 1 }))
-                    .unwrap_or_else(|| serde_json::json!({}));
-                completion(Ok(result))
-            })
-            .map(|_| ())
-            .map_err(|error| error.to_string())
+        let target = self.toolPkgIpcTarget.lock().expect("test IPC target lock").clone();
+        Box::pin(async move {
+            *threadName
+                .lock()
+                .expect("ToolPkg IPC thread-name mutex poisoned") =
+                std::thread::current().name().map(str::to_string);
+            if let Some((engine, mainScript)) = target {
+                let mut params = testParams();
+                for (name, value) in [
+                    ("__operit_ui_package_name", request.package_target.clone()),
+                    ("__operit_execution_context_key", format!("toolpkg_main:{}", request.package_target)),
+                    ("__operit_toolpkg_runtime_kind", "main".to_string()),
+                    ("__operit_script_screen", "dist/main.js".to_string()),
+                    ("__operit_inline_function_name", "__test_ipc_dispatch__".to_string()),
+                    ("__operit_inline_function_source", r#"async function(params) {
+                        return await globalThis.__operitInvokeToolPkgIpcLocal(params.channel, params.payload, params.callerContextKey);
+                    }"#.to_string()),
+                ] { params.insert(name.to_string(), Value::String(value)); }
+                params.insert("channel".to_string(), Value::String(request.channel));
+                params.insert("payload".to_string(), request.payload);
+                params.insert("callerContextKey".to_string(), Value::String(request.caller_context_key));
+                let output = engine.execute_script_function_async(
+                    mainScript, "__test_ipc_dispatch__".to_string(), params,
+                    BTreeMap::new(), None, true, None,
+                ).await;
+                return output.map_err(|error| error.to_string()).and_then(|output| {
+                    operit_plugin_sdk::execution_result::decode_js_execution_result_value(output.as_deref())
+                        .map_err(|error| error.to_string())
+                });
+            }
+            let valueSource = if request.channel == "operit.context.run" {
+                request.payload.get("envs")
+            } else {
+                Some(&request.payload)
+            };
+            let result = valueSource
+                .and_then(|value| value.get("value"))
+                .and_then(Value::as_i64)
+                .map(|value| serde_json::json!({ "value": value + 1 }))
+                .unwrap_or_else(|| serde_json::json!({}));
+            Ok(result)
+        })
     }
 
 }
@@ -1119,6 +1107,34 @@ async fn detached_call_preparation_accepts_boolean_result() {
         .advanceDetachedJavaScriptExecution()
         .await
         .expect("detached JavaScript call preparation must accept a boolean predicate");
+}
+
+/// Reuses the native admission slots while one script repeatedly cancels long timers.
+#[tokio::test(flavor = "current_thread")]
+async fn cancelled_long_timers_release_host_admission() {
+    let engine = newTestJsEngine(Arc::new(TestPluginConfigExecutionHost::default()));
+    let result = engine.execute_script_function_with_timeout_millis(
+        r#"
+            exports.poll = async function() {
+                for (let batch = 0; batch < 80; batch++) {
+                    for (let index = 0; index < 64; index++) {
+                        clearTimeout(setTimeout(() => {}, 60_000));
+                    }
+                    await new Promise(resolve => setTimeout(resolve, 0));
+                }
+                return 'done';
+            };
+        "#,
+        "poll",
+        &testParams(),
+        &BTreeMap::new(),
+        None,
+        true,
+        15_000,
+        None,
+    ).await;
+    assert_eq!(expect_js_output(result, "repeated timer cancellation"), "\"done\"");
+    engine.destroy();
 }
 
 /// Verifies clearing a timer from another call releases the timer owner's reference.
@@ -1824,8 +1840,8 @@ async fn toolpkg_ipc_cross_runtime_dispatch_is_asynchronous() {
         host.toolPkgIpcThreadName
             .lock()
             .expect("ToolPkg IPC thread-name mutex poisoned")
-            .as_deref(),
-        Some("OperitToolPkgIpc")
+            .as_deref().map(|name| name.starts_with("operit-w-")),
+        Some(true)
     );
     engine.destroy();
 }
@@ -1863,7 +1879,7 @@ async fn toolpkg_ipc_retains_ui_target_after_overlapping_render() {
     finishGatedTool(&host);
     let result = expect_js_output(action.await, "IPC after overlapping render");
     assert_eq!(result["actionResult"], serde_json::json!({"explicit": {"value": 42}, "implicit": {"value": 43}}));
-    assert_eq!(host.toolPkgIpcThreadName.lock().unwrap().as_deref(), Some("OperitToolPkgIpc"));
+    assert_eq!(host.toolPkgIpcThreadName.lock().unwrap().as_deref().map(|name| name.starts_with("operit-w-")), Some(true));
     engine.destroy();
 }
 
@@ -2323,6 +2339,7 @@ fn abandoned_async_request_cancels_affine_session() {
             .expect("host wait must have started before cancellation");
         task.abort();
         assert!(task.await.unwrap_err().is_cancelled());
+        assertGatedToolCancelled(&toolHost).await;
     });
     let deadline = Instant::now() + Duration::from_secs(1);
     loop {
@@ -2349,7 +2366,6 @@ fn abandoned_async_request_cancels_affine_session() {
         assert!(Instant::now() < deadline, "abandoned affine session leaked");
         std::thread::sleep(Duration::from_millis(1));
     }
-    finishGatedTool(&host);
     engine.destroy();
 }
 
@@ -2392,7 +2408,7 @@ async fn cancelled_busy_cleanup_is_bounded_and_realm_is_reusable() {
         ).await;
         assert_eq!(expect_js_output(output, "realm after hostile cancellation cleanup"), "\"ready\"");
     }).await.expect("cancelled cleanup must terminate without occupying the JS worker");
-    finishGatedTool(&host);
+    assertGatedToolCancelled(&host).await;
     engine.destroy();
 }
 
@@ -2444,8 +2460,8 @@ fn runtime_context_cross_runtime_dispatch_is_asynchronous() {
         host.toolPkgIpcThreadName
             .lock()
             .expect("ToolPkg IPC thread-name mutex poisoned")
-            .as_deref(),
-        Some("OperitToolPkgIpc")
+            .as_deref().map(|name| name.starts_with("operit-w-")),
+        Some(true)
     );
     engine.destroy();
 }
@@ -4150,6 +4166,16 @@ fn finishGatedTool(host: &TestPluginConfigExecutionHost) {
         .expect("gated tool must still own its receiver");
 }
 
+/// Checks that the Host dropped the tool future without receiving a tool result.
+async fn assertGatedToolCancelled(host: &TestPluginConfigExecutionHost) {
+    let mut pending = host.gatedToolCalls.lock().unwrap().pop().expect("one gated tool must be pending");
+    let clock = operit_host_api::HostManager::defaultHostRuntimeTaskSchedulerHost();
+    tokio::select! {
+        _ = pending.closed() => {},
+        _ = clock.waitForHostRuntimeDelay(2_000) => panic!("abandoned Host tool future leaked"),
+    }
+}
+
 /// Primary completion needs no realm query while a detached Promise retains its original context.
 #[tokio::test(flavor = "current_thread")]
 async fn completion_retains_detached_promise_context_until_host_event() {
@@ -4295,7 +4321,7 @@ async fn destruction_completes_pending_request() {
         .unwrap()
         .expect_err("destroyed state must complete with an error");
     assert_eq!(error.kind, JsExecutionErrorKind::WorkerUnavailable);
-    finishGatedTool(&host);
+    assertGatedToolCancelled(&host).await;
 }
 
 /// A CPU-bound Promise continuation obeys the original request deadline, not a polling interval.

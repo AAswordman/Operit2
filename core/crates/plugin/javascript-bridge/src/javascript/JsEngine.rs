@@ -3,11 +3,11 @@ use std::collections::hash_map::DefaultHasher;
 use std::collections::{BTreeMap, BTreeSet};
 use std::hash::{Hash, Hasher};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock, Weak};
 use std::time::Duration;
 
 use serde_json::Value;
-use tokio::sync::mpsc;
+use tokio::sync::{mpsc, oneshot};
 use uuid::Uuid;
 
 use crate::javascript::JsHostOperations;
@@ -76,6 +76,7 @@ struct JsEngineWorker {
 
 struct JsEngineOwner {
     lifetimeInterrupt: HostJavaScriptExecutionInterrupt,
+    hostTasks: Arc<JsHostTasks>,
     runtimeHost: Arc<dyn HostJavaScriptRuntimeHost>,
     stateHandle: HostJavaScriptRuntimeStateHandle,
     alive: Arc<AtomicBool>,
@@ -120,6 +121,81 @@ enum JsAsyncCallback {
 }
 
 type JsAsyncCallbackSink = Arc<dyn Fn(JsAsyncCallback) + Send + Sync>;
+type JsPendingTasks = BTreeMap<String, BTreeMap<u64, oneshot::Sender<()>>>;
+
+#[derive(Default)]
+struct JsHostTasks {
+    pending: Mutex<JsPendingTasks>,
+    closed: AtomicBool,
+}
+
+struct JsHostTask {
+    tasks: Weak<JsHostTasks>,
+    key: (String, u64),
+}
+
+impl Drop for JsHostTask {
+    /// Removes completed and rejected work from its owning scope.
+    fn drop(&mut self) {
+        if let Some(tasks) = self.tasks.upgrade() {
+            let mut pending = tasks.pending.lock().expect("JavaScript Host tasks");
+            let (scope, requestId) = &self.key;
+            if let std::collections::btree_map::Entry::Occupied(mut entry) = pending.entry(scope.clone()) {
+                entry.get_mut().remove(requestId);
+                if entry.get().is_empty() {
+                    entry.remove();
+                }
+            }
+        }
+    }
+}
+
+impl JsHostTasks {
+    /// Cancels every pending operation in one Promise scope.
+    fn cancel(&self, scope: &str) -> bool {
+        self.pending.lock().expect("JavaScript Host tasks").remove(scope).is_some()
+    }
+
+    /// Stops admission and releases all remaining work when the realm is destroyed.
+    fn close(&self) {
+        self.closed.store(true, Ordering::Release);
+        self.pending.lock().expect("JavaScript Host tasks").clear();
+    }
+
+    /// Holds one Host reservation until the work or its Promise scope terminates.
+    fn schedule<F>(
+        self: &Arc<Self>, scope: String, requestId: u64, name: &str, blocking: bool,
+        work: impl FnOnce() -> F + Send + 'static,
+    ) -> HostResult<()>
+    where
+        F: std::future::Future<Output = ()> + 'static,
+    {
+        let (sender, cancelled) = oneshot::channel();
+        let key = (scope, requestId);
+        {
+            let mut pending = self.pending.lock().expect("JavaScript Host tasks");
+            if self.closed.load(Ordering::Acquire) {
+                return Err(HostError::new("JavaScript engine is closed"));
+            }
+            pending.entry(key.0.clone()).or_default().insert(requestId, sender);
+        }
+        let task = JsHostTask { tasks: Arc::downgrade(self), key };
+        let factory: operit_host_api::HostRuntimeAsyncTask = Box::new(move || Box::pin(async move {
+            let _task = task;
+            tokio::select! {
+                biased;
+                _ = cancelled => {},
+                _ = async { work().await } => {},
+            }
+        }));
+        let scheduler = defaultHostRuntimeTaskSchedulerHost();
+        if blocking {
+            scheduler.scheduleHostRuntimeBlockingAsyncTask(name, factory)
+        } else {
+            scheduler.scheduleHostRuntimeAsyncTask(name, factory)
+        }
+    }
+}
 type JsBackgroundWake = Arc<dyn Fn() + Send + Sync>;
 
 /// Identifies the authoritative module-resource owner for a single execution mode.
@@ -292,7 +368,7 @@ struct JsPackageBinding {
 
 struct JsEngineState {
     lifetimeInterrupt: HostJavaScriptExecutionInterrupt,
-    routeLifetime: tokio::sync::watch::Sender<()>,
+    hostTasks: Arc<JsHostTasks>,
     runtime: Box<dyn HostJavaScriptRuntime>,
     asyncCallbackSender: mpsc::UnboundedSender<JsAsyncCallback>,
     asyncCallbackReceiver: mpsc::UnboundedReceiver<JsAsyncCallback>,
@@ -325,6 +401,8 @@ impl JsEngineWorker {
         let workerExecutionHost = executionHost.clone();
         let lifetimeInterrupt = HostJavaScriptExecutionInterrupt::unlimited();
         let stateLifetimeInterrupt = lifetimeInterrupt.clone();
+        let hostTasks = Arc::new(JsHostTasks::default());
+        let stateHostTasks = hostTasks.clone();
         let backgroundWake = Arc::new(Mutex::new(None));
         let backgroundWakeForState = backgroundWake.clone();
         let stateHandle = runtimeHost
@@ -339,6 +417,7 @@ impl JsEngineWorker {
                         toolPkgContext,
                         backgroundWakeForState,
                         stateLifetimeInterrupt,
+                        stateHostTasks,
                     )
                     .map_err(HostError::new)?;
                     Ok(Box::new(state))
@@ -402,7 +481,7 @@ impl JsEngineWorker {
             .lock()
             .expect("background wake mutex poisoned") = Some(wake);
         Ok(Self {
-            owner: Arc::new(JsEngineOwner { lifetimeInterrupt, runtimeHost, stateHandle, alive,
+            owner: Arc::new(JsEngineOwner { lifetimeInterrupt, hostTasks, runtimeHost, stateHandle, alive,
                 preparedSources: Mutex::new(None) }),
             executionHost: workerExecutionHost,
         })
@@ -413,22 +492,18 @@ impl JsEngineWorker {
     fn cancelScriptRequest(&self, callId: String, cancelled: &AtomicBool, interrupt: &HostJavaScriptExecutionInterrupt) {
         interrupt.interrupt();
         cancelled.store(true, Ordering::Release);
+        self.hostTasks.cancel(&callId);
+        if !self.alive.load(Ordering::Acquire) {
+            return;
+        }
         AppLogger::trace("JsExecutionTiming", &format!(
             "kind=js_cancel callId={callId} timedOut={} runtimeAlive={}",
             interrupt.didTimeOut(), self.alive.load(Ordering::Acquire),
         ));
-        let worker = self.clone();
-        let result = defaultHostRuntimeTaskSchedulerHost().scheduleHostRuntimeAsyncTask(
-            "operit-js-cancel",
-            Box::new(move || {
-                Box::pin(async move {
-                    if worker.alive.load(Ordering::Acquire) {
-                        let _ = worker
-                            .executeScriptStepAsync(JsScriptRequestStep::Cancel(callId))
-                            .await;
-                    }
-                })
-            }),
+        let result = self.runtimeHost.enqueueHostJavaScriptRuntimeStateTask(
+            self.stateHandle,
+            HostJavaScriptExecutionInterrupt::unlimited(),
+            scriptRequestStepTask(JsScriptRequestStep::Cancel(callId)),
         );
         if let Err(error) = result {
             AppLogger::e(
@@ -436,24 +511,6 @@ impl JsEngineWorker {
                 &format!("schedule JavaScript cancellation failed: {error}"),
             );
         }
-    }
-
-    /// The async state task is deliberately one short step, not the lifetime of a JS call.
-    #[allow(non_snake_case)]
-    async fn executeScriptStepAsync(
-        &self,
-        step: JsScriptRequestStep,
-    ) -> JsExecutionResult<()> {
-        let output = self
-            .runtimeHost
-            .executeHostJavaScriptRuntimeStateAsyncTask(
-                self.stateHandle,
-                HostJavaScriptExecutionInterrupt::unlimited(),
-                scriptRequestStepTask(step),
-            )
-            .await
-            .map_err(javaScriptExecutionErrorFromHost)?;
-        downcastJavaScriptStateOutput(output)
     }
 
     /// Submits an owned request to the Host and awaits only its terminal completion event.
@@ -656,6 +713,7 @@ impl JsEngineOwner {
         if !self.alive.swap(false, Ordering::AcqRel) {
             return;
         }
+        self.hostTasks.close();
         self.preparedSources.lock().expect("Prepared Compose sources poisoned").take();
         if let Err(error) = self.runtimeHost.destroyHostJavaScriptRuntimeState(self.stateHandle) {
             AppLogger::e(TAG, &format!("JavaScript runtime cleanup failed: {error}"));
@@ -1152,6 +1210,7 @@ impl JsEngineState {
         toolPkgContext: Option<ToolPkgExecutionContext>,
         backgroundWake: Arc<Mutex<Option<JsBackgroundWake>>>,
         lifetimeInterrupt: HostJavaScriptExecutionInterrupt,
+        hostTasks: Arc<JsHostTasks>,
     ) -> Result<Self, String> {
         // JsEngineWorker::new already validates and binds this host before
         // creating the runtime state. Keep that same owner for worker requests
@@ -1165,7 +1224,7 @@ impl JsEngineState {
         let (asyncCallbackSender, asyncCallbackReceiver) = mpsc::unbounded_channel();
         let mut state = Self {
             lifetimeInterrupt,
-            routeLifetime: tokio::sync::watch::channel(()).0,
+            hostTasks,
             runtime,
             asyncCallbackSender,
             asyncCallbackReceiver,
@@ -1650,6 +1709,7 @@ impl JsEngineState {
     #[cfg(test)]
     #[allow(non_snake_case)]
     fn cancelJavaScriptExecution(&mut self, callId: &str) {
+        self.hostTasks.cancel(callId);
         // Rejection resumes finally blocks under a fresh deadline, independent of the cancelled request.
         let cleanup = HostJavaScriptExecutionInterrupt::new(100)
             .expect("cancellation cleanup deadline must fit the host clock");
@@ -1680,6 +1740,7 @@ impl JsEngineState {
 
     /// Runs bounded cancellation cleanup while leaving the Core event loop available.
     async fn cancelJavaScriptExecutionAsync(&mut self, callId: &str) {
+        self.hostTasks.cancel(callId);
         let cleanup = HostJavaScriptExecutionInterrupt::new(100)
             .expect("cancellation cleanup deadline must fit the host clock");
         let scope = ExecutionScope::enter(self, Some(cleanup.clone()));
@@ -1743,6 +1804,10 @@ impl JsEngineState {
                     let mut context = pending.context.clone();
                     context.interrupt = HostJavaScriptExecutionInterrupt::unlimited();
                     self.detachedCallContexts.insert(callId.clone(), context);
+                } else if result.is_ok() && self.hostTasks.cancel(&callId) {
+                    if let Err(error) = self.runtime.executeHostJavaScriptCommand(HostJavaScriptCommand::Cancel(&callId)).await {
+                        AppLogger::e(TAG, &format!("retire structured JavaScript promises failed: {error}"));
+                    }
                 }
                 if result.is_err() {
                     self.cancelJavaScriptExecutionAsync(&callId).await;
@@ -1819,6 +1884,10 @@ impl JsEngineState {
             .cloned()
             .collect::<Vec<_>>();
         for callId in completedCallIds {
+            if self.hostTasks.cancel(&callId) {
+                self.runtime.executeHostJavaScriptCommand(HostJavaScriptCommand::Cancel(&callId)).await
+                    .map_err(|error| error.to_string())?;
+            }
             self.runtime
                 .executeHostJavaScriptCommand(HostJavaScriptCommand::Call(
                     "__operitFinalizeDetachedCall",
@@ -2029,13 +2098,15 @@ impl JsEngineState {
         sink: JsAsyncCallbackSink,
         prepare: impl Fn(Arc<dyn JsExecutionHost>, [Value; N]) -> HostResult<CoreRouteCompletion> + Send + Sync + 'static,
     ) -> Result<(), String> {
-        let lifetime = self.routeLifetime.subscribe();
-        self.runtime.registerHostJavaScriptAsyncJsonFunction(name, Arc::new(move |requestId, arguments| {
+        let tasks = self.hostTasks.clone();
+        self.runtime.registerHostJavaScriptAsyncJsonFunction(name, Arc::new(move |requestId, scope, arguments| {
             let arguments = exactHostJavaScriptJsonArguments(name, arguments)?;
             let host = currentExecutionHost().map_err(HostError::new)?;
             let completion = prepare(host, arguments)?;
-            dispatchCoreRouteAsync(sink.clone(), lifetime.clone(), requestId, completion);
-            Ok(())
+            let sink = sink.clone();
+            tasks.schedule(scope, requestId, "operit-core-route", false, move || async move {
+                sink(JsAsyncCallback::Promise { requestId, result: completion().await });
+            })
         })).map_err(|error| error.to_string())
     }
 
@@ -2139,18 +2210,24 @@ impl JsEngineState {
             }
         });
         let windowSink = asyncCallbackSink.clone();
+        let windowTasks = self.hostTasks.clone();
         let permissionSink = asyncCallbackSink.clone();
         let toolSink = asyncCallbackSink.clone();
+        let toolTasks = self.hostTasks.clone();
         let timerSink = asyncCallbackSink.clone();
+        let timerTasks = self.hostTasks.clone();
         let httpSink = asyncCallbackSink.clone();
+        let httpTasks = self.hostTasks.clone();
         let ipcBinding = self.packageBinding.clone();
         let ipcSink = asyncCallbackSink.clone();
+        let ipcTasks = self.hostTasks.clone();
         let dependencyBinding = self.packageBinding.clone();
         let dependencySink = asyncCallbackSink.clone();
+        let dependencyTasks = self.hostTasks.clone();
         let asyncFunctions: Vec<(&str, HostJavaScriptAsyncJsonCallback)> = vec![
             (
                 "__operitNativeToolPermissionCommand",
-                Arc::new(move |requestId, arguments| {
+                Arc::new(move |requestId, _, arguments| {
                     let [payload] = exactHostJavaScriptJsonArguments("__operitNativeToolPermissionCommand", arguments)?;
                     requireHostObject(&payload)?;
                     let host = currentExecutionHost().map_err(HostError::new)?;
@@ -2161,27 +2238,27 @@ impl JsEngineState {
             ),
             (
                 "__operitNativeFloatingWindowCommand",
-                Arc::new(move |requestId, arguments| {
+                Arc::new(move |requestId, scope, arguments| {
                     let [payload] = exactHostJavaScriptJsonArguments("__operitNativeFloatingWindowCommand", arguments)?;
                     requireHostObject(&payload)?;
                     let host = currentExecutionHost().map_err(HostError::new)?;
                     let sink = windowSink.clone();
                     // A new surface must be able to acquire its own JS session
                     // while this caller awaits the host's startup acknowledgement.
-                    defaultHostRuntimeTaskSchedulerHost().scheduleHostRuntimeAsyncTask(
-                        "operit-floating-window",
-                        Box::new(move || Box::pin(async move {
+                    windowTasks.schedule(scope, requestId, "operit-floating-window", false,
+                        move || async move {
                             let result = host.floating_window_command(payload).await;
                             sink(JsAsyncCallback::Promise { requestId, result });
-                        })),
-                    )?;
-                    Ok(())
+                        },
+                    )
                 }),
             ),
             (
                 "__operitNativeCallToolStructured",
-                Arc::new(move |requestId, arguments| {
+                Arc::new(move |requestId, scope, arguments| {
                     dispatchStructuredToolCall(
+                        &toolTasks,
+                        scope,
                         toolSink.clone(),
                         requestId,
                         arguments,
@@ -2191,14 +2268,14 @@ impl JsEngineState {
             ),
             (
                 "__operitNativeHttpRequestStructured",
-                Arc::new(move |requestId, arguments| {
-                    dispatchStructuredHttpRequest(httpSink.clone(), requestId, arguments);
+                Arc::new(move |requestId, scope, arguments| {
+                    dispatchStructuredHttpRequest(&httpTasks, scope, httpSink.clone(), requestId, arguments);
                     Ok(())
                 }),
             ),
             (
                 "__operitNativeScheduleJavaScriptTimer",
-                Arc::new(move |requestId, arguments| {
+                Arc::new(move |requestId, scope, arguments| {
                     let [delay] = exactHostJavaScriptJsonArguments(
                         "__operitNativeScheduleJavaScriptTimer",
                         arguments,
@@ -2206,13 +2283,17 @@ impl JsEngineState {
                     let delayMs = delay.as_u64().ok_or_else(|| {
                         HostError::new("JavaScript timer delay must be a non-negative integer")
                     })?;
-                    dispatchJavaScriptTimer(timerSink.clone(), requestId, delayMs)
-                        .map_err(HostError::new)
+                    let sink = timerSink.clone();
+                    timerTasks.schedule(scope, requestId, "operit-js-timer", false, move || async move {
+                        let result = defaultHostRuntimeTaskSchedulerHost().waitForHostRuntimeDelay(delayMs)
+                            .await.map(|()| Value::Null).map_err(|error| error.to_string());
+                        sink(JsAsyncCallback::Promise { requestId, result });
+                    })
                 }),
             ),
             (
                 "__operitNativeInvokeToolPkgIpc",
-                Arc::new(move |requestId, arguments| {
+                Arc::new(move |requestId, scope, arguments| {
                     let [packageTarget, callerContextKey, targetContextKey, targetRuntime, channel, payload] =
                         exactHostJavaScriptJsonArguments(
                             "__operitNativeInvokeToolPkgIpc",
@@ -2237,13 +2318,12 @@ impl JsEngineState {
                         payload,
                     )
                     .map_err(HostError::new)?;
-                    dispatchToolPkgIpcAsync(Some(binding.executionHost.clone()), ipcSink.clone(), requestId, request);
-                    Ok(())
+                    dispatchToolPkgIpc(&ipcTasks, scope, binding.executionHost.clone(), ipcSink.clone(), requestId, request)
                 }),
             ),
             (
                 "__operitNativeCallDependency",
-                Arc::new(move |requestId, arguments| {
+                Arc::new(move |requestId, scope, arguments| {
                     let [packageTarget, methodName, payload] = exactHostJavaScriptJsonArguments(
                         "__operitNativeCallDependency",
                         arguments,
@@ -2262,13 +2342,7 @@ impl JsEngineState {
                     )
                     .map_err(HostError::new)?;
                     request.dependency_caller = Some(context.container_package_name.clone());
-                    dispatchToolPkgIpcAsync(
-                        Some(binding.executionHost.clone()),
-                        dependencySink.clone(),
-                        requestId,
-                        request,
-                    );
-                    Ok(())
+                    dispatchToolPkgIpc(&dependencyTasks, scope, binding.executionHost.clone(), dependencySink.clone(), requestId, request)
                 }),
             ),
 
@@ -2358,7 +2432,7 @@ impl JsEngineState {
             self.runtime
                 .registerHostJavaScriptAsyncJsonFunction(
                     name,
-                    Arc::new(move |requestId, arguments| {
+                    Arc::new(move |requestId, _, arguments| {
                         sink(JsAsyncCallback::Promise {
                             requestId, result: executeHostOperation(name, arguments).map_err(|error| error.to_string()),
                         });
@@ -2368,6 +2442,7 @@ impl JsEngineState {
                 .map_err(|error| error.to_string())?;
         }
         let cancellationSink = asyncCallbackSink.clone();
+        let tasks = self.hostTasks.clone();
         self.runtime
             .registerHostJavaScriptFunction(
                 "__operitNativeCancelJavaScriptPromises",
@@ -2376,9 +2451,9 @@ impl JsEngineState {
                         "__operitNativeCancelJavaScriptPromises",
                         arguments,
                     )?;
-                    cancellationSink(JsAsyncCallback::CancelScope {
-                        scope: hostJavaScriptStringArgument(scope)?,
-                    });
+                    let scope = hostJavaScriptStringArgument(scope)?;
+                    tasks.cancel(&scope);
+                    cancellationSink(JsAsyncCallback::CancelScope { scope });
                     Ok(Value::Null)
                 }),
             )
@@ -2412,11 +2487,23 @@ fn hostJavaScriptStringArgument(value: Value) -> HostResult<String> {
 
 type CoreRouteCompletion = Box<dyn FnOnce() -> JsExecutionFuture<Result<Value, String>> + Send>;
 
-/// Opens a provider-owned HTTP stream without routing it through ordinary tool calls.
-/// The callback queue is the only path that re-enters the affine JavaScript worker;
-/// the network host itself remains independently cancellable through the call interrupt.
+struct JsHttpStream {
+    host: Arc<dyn JsExecutionHost>,
+    id: String,
+}
+
+impl Drop for JsHttpStream {
+    /// Closes the underlying stream when its scoped future is released.
+    fn drop(&mut self) {
+        let _ = self.host.close_http_request_stream(&self.id);
+    }
+}
+
+/// Runs a provider HTTP stream for the lifetime of its Promise scope.
 #[allow(non_snake_case)]
 fn dispatchStructuredHttpRequest(
+    tasks: &Arc<JsHostTasks>,
+    scope: String,
     callbackSink: JsAsyncCallbackSink,
     requestId: u64,
     arguments: Vec<Value>,
@@ -2472,34 +2559,14 @@ fn dispatchStructuredHttpRequest(
             event,
         });
     });
-    let closeHost = executionHost.clone();
-    let closeStreamId = streamId.clone();
-    let interruptSubscription = context.interrupt.onInterrupt(Arc::new(move || {
-        let _ = closeHost.close_http_request_stream(&closeStreamId);
-    }));
-    let completion = executionHost.execute_http_request_stream(streamId.clone(), request, onIntermediateResult);
-    // The interrupt may win between the preflight check and stream registration.
-    // Close again after registration so that race cannot leave an HTTP source alive.
-    if context.interrupt.shouldInterrupt() {
-        let _ = executionHost.close_http_request_stream(&streamId);
-    }
     let sink = callbackSink.clone();
-    let scheduled = defaultHostRuntimeTaskSchedulerHost().scheduleHostRuntimeAsyncTask(
-        "operit-js-http-stream",
-        Box::new(move || {
-            Box::pin(async move {
-                let result = completion.await;
-                drop(interruptSubscription);
-                let result = match result {
-                    Ok(value) => Ok(serde_json::json!({"success": true, "data": value})),
-                    Err(error) => Err(error),
-                };
-                sink(JsAsyncCallback::Promise { requestId, result });
-            })
-        }),
-    );
+    let scheduled = tasks.schedule(scope, requestId, "operit-js-http-stream", false, move || async move {
+        let stream = JsHttpStream { host: executionHost, id: streamId };
+        let result = stream.host.execute_http_request_stream(stream.id.clone(), request, onIntermediateResult)
+            .await.map(|value| serde_json::json!({"success": true, "data": value}));
+        sink(JsAsyncCallback::Promise { requestId, result });
+    });
     if let Err(error) = scheduled {
-        let _ = executionHost.close_http_request_stream(&streamId);
         fail(format!("Schedule streaming HTTP request failed: {error}"));
     }
 }
@@ -2509,6 +2576,8 @@ fn dispatchStructuredHttpRequest(
 /// Only the JS continuation wake uses the cooperative reusable executor.
 #[allow(non_snake_case)]
 fn dispatchStructuredToolCall(
+    tasks: &Arc<JsHostTasks>,
+    scope: String,
     callbackSink: JsAsyncCallbackSink,
     requestId: u64,
     arguments: Vec<Value>,
@@ -2585,65 +2654,39 @@ fn dispatchStructuredToolCall(
     // commands, package I/O), so they run on the blocking pool. Coordination
     // deadlines and promise pumps must stay responsive behind a busy tool.
     let taskName = format!("operit-js-tool-call callId={callId} requestId={requestId} tool={toolName}");
-    let scheduled = defaultHostRuntimeTaskSchedulerHost().scheduleHostRuntimeBlockingAsyncTask(
-        &taskName,
-        Box::new(move || {
-            Box::pin(async move {
-                let result = async {
-                    if let Some(timing) = &timing { timing.mark("schedulerWaitMs")?; }
-                    let result = completion.await;
-                    let successful = result.success;
-                    if let Some(timing) = &timing { timing.mark("hostExecuteMs")?; }
-                    let value = JsHostOperations::toolExecutionResultValue(result);
-                    if let Some(timing) = &timing { timing.mark("resultEncodeMs")?; }
-                    Ok::<_, HostError>((value, successful))
-                }.await;
-                let (value, successful) = match result {
-                    Ok(result) => result,
-                    Err(error) => (serde_json::json!({"success": false, "message": error.to_string()}), false),
-                };
-                let callback = match timing {
-                    Some(timing) => JsAsyncCallback::ProfiledToolResult {
-                        requestId, result: value, timing, successful,
-                    },
-                    None => match observation {
-                        Some((callId, toolName)) => {
-                            AppLogger::trace("JsExecutionTiming", &format!(
-                                "kind=host_callback_ready callId={callId} requestId={requestId} tool={toolName}",
-                            ));
-                            JsAsyncCallback::ObservedToolResult { requestId, result: value, callId, toolName }
-                        }
-                        None => JsAsyncCallback::Promise { requestId, result: Ok(value) },
-                    },
-                };
-                sink(callback);
-            })
-        }),
-    );
+    let scheduled = tasks.schedule(scope, requestId, &taskName, true, move || async move {
+        let result = async {
+            if let Some(timing) = &timing { timing.mark("schedulerWaitMs")?; }
+            let result = completion.await;
+            let successful = result.success;
+            if let Some(timing) = &timing { timing.mark("hostExecuteMs")?; }
+            let value = JsHostOperations::toolExecutionResultValue(result);
+            if let Some(timing) = &timing { timing.mark("resultEncodeMs")?; }
+            Ok::<_, HostError>((value, successful))
+        }.await;
+        let (value, successful) = match result {
+            Ok(result) => result,
+            Err(error) => (serde_json::json!({"success": false, "message": error.to_string()}), false),
+        };
+        let callback = match timing {
+            Some(timing) => JsAsyncCallback::ProfiledToolResult {
+                requestId, result: value, timing, successful,
+            },
+            None => match observation {
+                Some((callId, toolName)) => {
+                    AppLogger::trace("JsExecutionTiming", &format!(
+                        "kind=host_callback_ready callId={callId} requestId={requestId} tool={toolName}",
+                    ));
+                    JsAsyncCallback::ObservedToolResult { requestId, result: value, callId, toolName }
+                }
+                None => JsAsyncCallback::Promise { requestId, result: Ok(value) },
+            },
+        };
+        sink(callback);
+    });
     if let Err(error) = scheduled {
         fail(format!("Schedule JavaScript tool call failed: {error}"));
     }
-}
-
-/// Schedules one scoped JavaScript timer and resolves its host-owned Promise.
-#[allow(non_snake_case)]
-fn dispatchJavaScriptTimer(
-    callbackSink: JsAsyncCallbackSink,
-    requestId: u64,
-    delayMs: u64,
-) -> Result<(), String> {
-    defaultHostRuntimeTaskSchedulerHost()
-        .scheduleDelayedHostRuntimeTask(
-            "operit-js-timer",
-            delayMs,
-            Box::new(move || {
-                callbackSink(JsAsyncCallback::Promise {
-                    requestId,
-                    result: Ok(Value::Null),
-                });
-            }),
-        )
-        .map_err(|error| format!("Schedule JavaScript timer failed: {error}"))
 }
 
 /// Builds one structured failure envelope without encoding JSON text.
@@ -2652,71 +2695,23 @@ fn buildToolPkgIpcFailure(message: &str) -> Value {
     serde_json::json!({"success": false, "message": message.trim()})
 }
 
-/// Submits owned IPC data and settles the source engine's scoped Promise.
+/// Runs IPC in the scope of the source Promise.
 #[allow(non_snake_case)]
-fn dispatchToolPkgIpcAsync(
-    executionHost: Option<Arc<dyn JsExecutionHost>>,
-    callbackSink: JsAsyncCallbackSink,
+fn dispatchToolPkgIpc(
+    tasks: &Arc<JsHostTasks>,
+    scope: String,
+    executionHost: Arc<dyn JsExecutionHost>,
+    sink: JsAsyncCallbackSink,
     requestId: u64,
     request: JsToolPkgIpcRequest,
-) {
-    let Some(executionHost) = executionHost else {
-        callbackSink(JsAsyncCallback::Promise {
-            requestId,
-            result: Ok(buildToolPkgIpcFailure("JavaScript execution host is unavailable")),
-        });
-        return;
-    };
-    let completionSink = callbackSink.clone();
-    let submitted = executionHost.invoke_toolpkg_ipc_async(
-        request,
-        Box::new(move |result| {
-            let result = match result {
-                Ok(value) => serde_json::json!({"success": true, "value": value}),
-                Err(error) => buildToolPkgIpcFailure(&error),
-            };
-            completionSink(JsAsyncCallback::Promise {
-                requestId,
-                result: Ok(result),
-            });
-        }),
-    );
-    if let Err(error) = submitted {
-        callbackSink(JsAsyncCallback::Promise {
-            requestId,
-            result: Ok(buildToolPkgIpcFailure(&format!("ToolPkg.ipc async dispatch failed: {error}"))),
-        });
-    }
-}
-
-/// Schedules one Core route Promise and settles it on the owning JavaScript runtime.
-#[allow(non_snake_case)]
-fn dispatchCoreRouteAsync(
-    callbackSink: JsAsyncCallbackSink,
-    mut lifetime: tokio::sync::watch::Receiver<()>,
-    requestId: u64,
-    completion: CoreRouteCompletion,
-) {
-    let sink = callbackSink.clone();
-    let scheduled = defaultHostRuntimeTaskSchedulerHost().scheduleHostRuntimeAsyncTask(
-        "operit-core-route",
-        Box::new(move || {
-            Box::pin(async move {
-                let result = tokio::select! {
-                    biased;
-                    _ = lifetime.changed() => return,
-                    result = completion() => result,
-                };
-                sink(JsAsyncCallback::Promise { requestId, result });
-            })
-        }),
-    );
-    if let Err(error) = scheduled {
-        callbackSink(JsAsyncCallback::Promise {
-            requestId,
-            result: Err(error.to_string()),
-        });
-    }
+) -> HostResult<()> {
+    tasks.schedule(scope, requestId, "operit-toolpkg-ipc", false, move || async move {
+        let result = match executionHost.invoke_toolpkg_ipc(request).await {
+            Ok(value) => serde_json::json!({"success": true, "value": value}),
+            Err(error) => buildToolPkgIpcFailure(&error),
+        };
+        sink(JsAsyncCallback::Promise { requestId, result: Ok(result) });
+    })
 }
 
 /// Normalizes execution identity once at the native entry, before any plugin code runs.

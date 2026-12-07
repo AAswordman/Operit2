@@ -131,12 +131,12 @@ await import(workerData);
     });
     await t.test('drains native Promise continuations before releasing command ownership', async () => {
       const requests = [];
-      call(runtime, { operation: 'binding', name: 'hostAsync', factory: 'binding' });
+      call(runtime, { operation: 'binding', name: 'hostAsync', factory: 'scopedBinding' });
       await callAsync(runtime, { operation: 'evaluateVoid', name: 'promise.js', source: 'globalThis.answer=null;hostAsync("scope",21).then(value=>Promise.resolve(value*2)).then(value=>{answer=value;});' }, (name, args) => {
         requests.push([name, args]);
         return null;
       });
-      assert.deepEqual(requests, [['hostAsync', [1, 21]]]);
+      assert.deepEqual(requests, [['hostAsync', [1, 'scope', 21]]]);
       await callAsync(runtime, { operation: 'settle', args: [1, 21, false] });
       assert.equal(call(runtime, { operation: 'evaluateString', name: 'answer.js', source: 'String(answer)' }), '42');
     });

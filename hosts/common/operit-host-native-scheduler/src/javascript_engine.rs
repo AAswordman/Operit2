@@ -577,11 +577,11 @@ fn dispatch<'s>(
             bindings.promises.borrow_mut().insert(
                 id,
                 NativePendingPromise {
-                    scope: owner,
+                    scope: owner.clone(),
                     resolver: v8::Global::new(scope, resolver),
                 },
             );
-            if let Err(error) = callback(id, values) {
+            if let Err(error) = callback(id, owner, values) {
                 let pending = bindings
                     .promises
                     .borrow_mut()
