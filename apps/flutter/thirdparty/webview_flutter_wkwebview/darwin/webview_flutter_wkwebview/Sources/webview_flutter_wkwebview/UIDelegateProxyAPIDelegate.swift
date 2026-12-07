@@ -4,6 +4,10 @@
 
 import WebKit
 
+#if os(macOS)
+  import AppKit
+#endif
+
 /// Implementation of `WKUIDelegate` that calls to Dart in callback methods.
 class UIDelegateImpl: NSObject, WKUIDelegate {
   let api: PigeonApiProtocolWKUIDelegate
@@ -13,6 +17,33 @@ class UIDelegateImpl: NSObject, WKUIDelegate {
     self.api = api
     self.registrar = registrar
   }
+
+  #if os(macOS)
+    #if compiler(>=6.0)
+      typealias OpenPanelCompletion = @MainActor ([URL]?) -> Void
+    #else
+      typealias OpenPanelCompletion = ([URL]?) -> Void
+    #endif
+
+    /// Presents the document picker in the window that owns the HTML file input.
+    func webView(
+      _ webView: WKWebView, runOpenPanelWith parameters: WKOpenPanelParameters,
+      initiatedByFrame frame: WKFrameInfo, completionHandler: @escaping OpenPanelCompletion
+    ) {
+      guard let window = webView.window else {
+        completionHandler(nil)
+        return
+      }
+
+      let panel = NSOpenPanel()
+      panel.allowsMultipleSelection = parameters.allowsMultipleSelection
+      panel.canChooseDirectories = parameters.allowsDirectories
+      panel.canChooseFiles = !parameters.allowsDirectories
+      panel.beginSheetModal(for: window) { response in
+        completionHandler(response == .OK ? panel.urls : nil)
+      }
+    }
+  #endif
 
   func webView(
     _ webView: WKWebView, createWebViewWith configuration: WKWebViewConfiguration,

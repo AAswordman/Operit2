@@ -20,5 +20,6 @@
     "@types/express": "^5.0.6",
     "@types/node": "^24.19.4",
     "typescript": "^5.9.3"
-  }
+  },
+  "version": "1.0.1"
 }

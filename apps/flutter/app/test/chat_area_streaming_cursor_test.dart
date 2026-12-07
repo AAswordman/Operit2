@@ -7,6 +7,7 @@ import 'dart:typed_data';
 import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/rendering.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:operit2/core/bridge/OperitRuntimeBridge.dart';
 import 'package:operit2/core/link/CoreLinkCodec.dart';
@@ -15,6 +16,7 @@ import 'package:operit2/core/proxy/generated/CoreProxyClients.g.dart';
 import 'package:operit2/core/proxy/generated/CoreProxyModels.g.dart'
     hide ChatMessageLocatorPreview;
 import 'package:operit2/data/preferences/UserPreferencesManager.dart';
+import 'package:operit2/l10n/generated/app_localizations.dart';
 import 'package:operit2/ui/common/markdown/MarkdownRemoteImage.dart';
 import 'package:operit2/ui/common/markdown/EnhancedCodeBlock.dart';
 import 'package:operit2/ui/common/markdown/MarkdownNodeGrouper.dart';
@@ -50,6 +52,123 @@ class _PositionPeakController extends ScrollController {
 
 /// Verifies transcript rendering and scroll ownership across asynchronous updates.
 void main() {
+  for (final style in ['bubble', 'cursor']) {
+    testWidgets('$style user text separates selection and message gestures', (
+      tester,
+    ) async {
+      final dispatcher = tester.binding.platformDispatcher;
+      dispatcher.localesTestValue = const [Locale('zh')];
+      addTearDown(dispatcher.clearLocalesTestValue);
+      final scroll = ScrollController();
+      final autoScroll = ValueNotifier(false);
+      addTearDown(scroll.dispose);
+      addTearDown(autoScroll.dispose);
+      const text = 'Alpha bravo charlie delta';
+      final message = ChatMessage.fromJson({
+        ..._heightTestMessageWithContent(0, text).toJson(),
+        'sender': 'user',
+      });
+      await tester.pumpWidget(
+        _chatArea(
+          messages: [message, _heightTestMessage(1, lines: 80)],
+          isLoading: false,
+          scrollController: scroll,
+          autoScrollToBottom: autoScroll,
+          themeSnapshot: ThemePreferenceSnapshot.fromJson({
+            ...UserPreferencesManager.defaultThemePreferenceSnapshot.toJson(),
+            'userChatStyle': style,
+          }),
+        ),
+      );
+      await tester.pumpAndSettle();
+      final body = find.text(text);
+      final l10n = AppLocalizations.of(tester.element(body))!;
+      final menuItem = find.text(l10n.chatEditResend);
+      scroll.jumpTo(tester.getTopLeft(body).dy - 2);
+      await tester.pumpAndSettle();
+      final offset = scroll.offset;
+      final editable = tester.state<EditableTextState>(body);
+      final bounds = tester.getRect(body);
+      final firstWord = bounds.centerLeft + const Offset(8, 0);
+      String? copied;
+      tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
+        SystemChannels.platform,
+        (call) async {
+          if (call.method == 'Clipboard.setData') {
+            copied = (call.arguments as Map)['text'] as String;
+          }
+          return null;
+        },
+      );
+
+      await tester.longPressAt(firstWord);
+      await tester.pumpAndSettle();
+      expect(menuItem, findsOneWidget);
+      expect(editable.widget.focusNode.hasFocus, isFalse);
+      expect(scroll.offset, offset);
+      Navigator.of(tester.element(menuItem)).pop();
+      await tester.pumpAndSettle();
+
+      await tester.tapAt(
+        firstWord,
+        kind: PointerDeviceKind.mouse,
+        buttons: kSecondaryMouseButton,
+      );
+      await tester.pumpAndSettle();
+      expect(menuItem, findsOneWidget);
+      expect(scroll.offset, offset);
+      Navigator.of(tester.element(menuItem)).pop();
+      await tester.pumpAndSettle();
+
+      await tester.dragFrom(
+        firstWord,
+        const Offset(90, 0),
+        kind: PointerDeviceKind.mouse,
+      );
+      await tester.pumpAndSettle();
+      expect(editable.textEditingValue.selection.isCollapsed, isFalse);
+      expect(menuItem, findsNothing);
+      expect(scroll.offset, offset);
+      await tester.sendKeyDownEvent(LogicalKeyboardKey.controlLeft);
+      await tester.sendKeyEvent(LogicalKeyboardKey.keyC);
+      await tester.sendKeyUpEvent(LogicalKeyboardKey.controlLeft);
+      expect(copied, editable.textEditingValue.selection.textInside(text));
+
+      await tester.tapAt(firstWord);
+      await tester.pump(const Duration(milliseconds: 75));
+      await tester.tapAt(firstWord);
+      await tester.pumpAndSettle();
+      expect(editable.textEditingValue.selection.textInside(text), 'Alpha');
+      expect(find.byType(AdaptiveTextSelectionToolbar), findsOneWidget);
+      expect(editable.widget.showSelectionHandles, isTrue);
+      expect(menuItem, findsNothing);
+      expect(scroll.offset, offset);
+
+      final copyLabel = MaterialLocalizations.of(
+        editable.context,
+      ).copyButtonLabel;
+      await tester.tap(find.text(copyLabel));
+      await tester.pumpAndSettle();
+      expect(copied, 'Alpha');
+
+      await tester.tapAt(firstWord);
+      await tester.pump(const Duration(milliseconds: 75));
+      await tester.longPressAt(firstWord);
+      await tester.pumpAndSettle();
+      expect(menuItem, findsOneWidget);
+      expect(editable.widget.focusNode.hasFocus, isFalse);
+      expect(find.byType(AdaptiveTextSelectionToolbar), findsNothing);
+      expect(scroll.offset, offset);
+      Navigator.of(tester.element(menuItem)).pop();
+      await tester.pumpAndSettle();
+
+      await tester.dragFrom(firstWord, const Offset(0, -90));
+      await tester.pumpAndSettle();
+      expect(scroll.offset, greaterThan(offset));
+      expect(menuItem, findsNothing);
+    });
+  }
+
   for (final tailOrigin in [false, true]) {
     testWidgets(
       'prepares bubbles before scrolling them into view, tail origin=$tailOrigin',
@@ -3317,6 +3436,7 @@ class _ScriptedGeneratedChatBridge extends OperitRuntimeBridge {
           }});
       case 'getToolPkgNavigationEntries':
       case 'getToolPkgUiRoutes':
+      case 'getToolPkgChatMessageMenuItems':
         return encodeCoreLink({'Ok': const <Object?>[]});
       default:
         throw UnimplementedError();

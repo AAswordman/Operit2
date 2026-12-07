@@ -116,7 +116,7 @@ class _TtsProviderSectionState extends State<TtsProviderSection> {
         context,
       ).showSnackBar(SnackBar(content: Text(l10n.speechTtsPreviewPlaying)));
     } catch (error) {
-      if (!mounted) {
+      if (!mounted || error is TtsPlaybackCancelledException) {
         return;
       }
       ScaffoldMessenger.of(

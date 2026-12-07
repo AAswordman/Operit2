@@ -618,7 +618,7 @@ where
 
     /// Reads a value and its publication revision under the writer's lock order.
     #[allow(non_snake_case)]
-    fn versionedValue(&self) -> (T, u64) {
+    pub fn versionedValue(&self) -> (T, u64) {
         let value = self
             .inner
             .value

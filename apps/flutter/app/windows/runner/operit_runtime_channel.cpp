@@ -10,6 +10,7 @@
 #include <shellapi.h>
 #include <algorithm>
 #include <atomic>
+#include <charconv>
 #include <chrono>
 #include <condition_variable>
 #include <cstdint>
@@ -22,6 +23,7 @@
 #include <memory>
 #include <mutex>
 #include <string>
+#include <string_view>
 #include <thread>
 #include <type_traits>
 #include <utility>
@@ -477,6 +479,47 @@ bool PngBytesFromBitmap(HBITMAP bitmap,
   return true;
 }
 
+struct ClipboardClose {
+  /// Closes the Win32 clipboard opened by this scope.
+  ~ClipboardClose() { ::CloseClipboard(); }
+};
+
+/// Reads one of the byte offsets in the Windows HTML clipboard header.
+size_t ClipboardHtmlOffset(std::string_view data, std::string_view field) {
+  const auto position = data.find(field);
+  if (position == std::string_view::npos) {
+    return std::string_view::npos;
+  }
+  const auto start = data.data() + position + field.size();
+  size_t offset = 0;
+  const auto parsed = std::from_chars(start, data.data() + data.size(), offset);
+  return parsed.ec == std::errc{} ? offset : std::string_view::npos;
+}
+
+/// Reads the UTF-8 fragment from the Windows HTML clipboard format.
+flutter::EncodableValue ReadWindowsClipboardHtml(HWND window) {
+  const UINT format = ::RegisterClipboardFormatW(L"HTML Format");
+  if (format == 0 || !::IsClipboardFormatAvailable(format) ||
+      !::OpenClipboard(window)) {
+    return {};
+  }
+  ClipboardClose close_clipboard;
+  const auto html_handle = ::GetClipboardData(format);
+  const auto* html = static_cast<const char*>(::GlobalLock(html_handle));
+  if (html == nullptr) {
+    return {};
+  }
+  const std::string_view data(html, ::GlobalSize(html_handle));
+  const auto start = ClipboardHtmlOffset(data, "StartFragment:");
+  const auto end = ClipboardHtmlOffset(data, "EndFragment:");
+  std::string fragment;
+  if (start < end && end <= data.size()) {
+    fragment = data.substr(start, end - start);
+  }
+  ::GlobalUnlock(html_handle);
+  return flutter::EncodableValue(std::move(fragment));
+}
+
 /// Reads PNG byte payloads from the Windows clipboard.
 bool ReadWindowsClipboardImages(HWND window,
                                 flutter::EncodableValue* output,
@@ -494,10 +537,7 @@ bool ReadWindowsClipboardImages(HWND window,
     }
     return false;
   }
-  struct ClipboardClose {
-    /// Closes the Win32 clipboard opened by this scope.
-    ~ClipboardClose() { ::CloseClipboard(); }
-  } close_clipboard;
+  ClipboardClose close_clipboard;
   if (!::IsClipboardFormatAvailable(CF_BITMAP)) {
     *output = flutter::EncodableValue(images);
     return true;
@@ -1175,6 +1215,10 @@ void RegisterOperitRuntimeChannel(flutter::FlutterEngine* engine, HWND window) {
             return;
           }
           result->Success(images);
+          return;
+        }
+        if (method_call.method_name() == "readClipboardHtml") {
+          result->Success(ReadWindowsClipboardHtml(channel_owner->window));
           return;
         }
         if (method_call.method_name().compare(

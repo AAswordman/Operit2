@@ -1,13 +1,15 @@
 import { json, type Request, type Router } from 'express'
 import { z } from 'zod'
 import type { PanelData, Workspace, Allocation, Pair, HostExport, ExportGrant, WorkspacePrompt } from '../shared/contracts.ts'
-import { exportName, nodeCredential, workspaceId } from '../shared/contracts.ts'
+import { exportName, nodeCredential, workspaceId, type KernelInstall } from '../shared/contracts.ts'
 import { authorize, body, HttpError, now, requireValue, type PanelResponse } from './http.ts'
 import { digest, equal, random } from './security.ts'
 import { hostMetricsSchema, inventorySchema, managersWithHostMetrics, nodeInventory } from './inventory.ts'
 import type { StoredWorkspace, Store } from './store.ts'
-import { acknowledgeStops, changeRun, dispatchRuns, offlineAfter, sessionSeconds, stopDirectives, stopRun } from './scheduler.ts'
+import { acknowledgeStops, changeRun, dispatchRuns, idleSeconds, observeRun, offlineAfter, stopDirectives, stopRun } from './scheduler.ts'
 import type { WorkspaceRun } from '../shared/contracts.ts'
+import { availableVersions, kernelInstall, kernelVersion, needsVersion, saveVersions, versionReport } from './versions.ts'
+import manifest from '../../package.json' with { type: 'json' }
 
 const id = z.string().regex(workspaceId)
 const exportsList = z.array(z.string().regex(exportName)).max(32)
@@ -43,10 +45,14 @@ export function workspaces(router: Router, store: Store, relay: string) {
     const filter = admin ? '' : 'WHERE w.owner=?'
     const args = admin ? [] : [account.name]
     res.json({
-      csrf, account, expired: now() - offlineAfter, sessionSeconds,
+      csrf, account, expired: now() - offlineAfter, idleSeconds, ...(admin && { managerVersion: manifest.version }),
       inventory: admin ? nodeInventory(store) : [],
-      workspaces: all<Workspace>(`SELECT w.id,w.owner,w.title,w.state,coalesce(r.state,'idle') AS execution,r.deadline FROM workspaces w
-        LEFT JOIN workspace_runs r ON r.workspace=w.id ${filter} ORDER BY w.rowid DESC`, ...args),
+      workspaces: all<Omit<Workspace, 'availableVersions' | 'requiresVersion'>>(`SELECT w.id,w.owner,w.title,w.state,coalesce(r.state,'idle') AS execution,
+        coalesce((SELECT sum(seconds) FROM allocation_usage WHERE workspace=w.id),0) AS usageSeconds,
+        k.version AS kernelVersion FROM workspaces w LEFT JOIN workspace_kernel_versions k ON k.workspace=w.id
+        LEFT JOIN workspace_runs r ON r.workspace=w.id ${filter} ORDER BY w.rowid DESC`, ...args)
+        .map(item => ({ ...item, availableVersions: !admin && item.state === 'active' ? availableVersions(store, item.id) : [],
+          requiresVersion: !admin && item.state === 'active' && needsVersion(store, item.id) })),
       allocations: all<Allocation>(`SELECT a.*, m.name, m.seen FROM allocations a JOIN managers m ON m.id=a.manager
         JOIN workspaces w ON w.id=a.workspace ${filter} ORDER BY m.name`, ...args),
       prompts: admin ? [] : all<WorkspacePrompt>(`SELECT p.* FROM pairing_prompts p JOIN workspaces w ON w.id=p.workspace
@@ -116,14 +122,31 @@ export function workspaces(router: Router, store: Store, relay: string) {
     res.json({ ok: true })
   })
 
+  router.post('/user/runtime/version', (req, res: PanelResponse) => {
+    const account = authorize(res)
+    const data = body(req, z.object({ id, version: kernelVersion }))
+    transaction(() => {
+      requireValue(get("SELECT 1 FROM workspaces WHERE id=? AND owner=? AND state='active'", data.id, account.name), 404, '找不到可用的工作空间')
+      requireValue(!get('SELECT 1 FROM workspace_runs WHERE workspace=?', data.id), 409, '停止运行并等待容器回收后可切换版本')
+      requireValue(availableVersions(store, data.id).includes(data.version), 409, '分配的节点尚未全部安装该版本')
+      run('INSERT INTO workspace_kernel_versions VALUES (?,?) ON CONFLICT(workspace) DO UPDATE SET version=excluded.version', data.id, data.version)
+    })
+    res.json({ ok: true })
+  })
+
   router.post('/user/runtime/:action', (req, res: PanelResponse) => {
     const account = authorize(res)
     const { id: workspace } = body(req, z.object({ id }))
     const action = req.params.action
-    requireValue(action === 'start' || action === 'stop' || action === 'extend', 404, '找不到该操作')
+    requireValue(action === 'start' || action === 'stop', 404, '找不到该操作')
     transaction(() => {
       const item = get<StoredWorkspace>("SELECT * FROM workspaces WHERE id=? AND state='active'", workspace)
       requireValue(item && (item.owner === account.name || (account.admin && action === 'stop')), 404, '找不到可用的工作空间')
+      if (action === 'start') {
+        const selected = get<{ version: string }>('SELECT version FROM workspace_kernel_versions WHERE workspace=?', workspace)
+        const versions = availableVersions(store, workspace)
+        requireValue(selected ? versions.includes(selected.version) : !needsVersion(store, workspace), 409, '请先选择分配节点均已安装的 Operit 版本')
+      }
       changeRun(store, workspace, action)
     })
     res.json({ ok: true })
@@ -189,13 +212,24 @@ export function workspaces(router: Router, store: Store, relay: string) {
     run('INSERT OR IGNORE INTO pairs VALUES (?,?)', left, right)
     res.json({ ok: true })
   })
+
+  router.post('/managers/install-kernel', (req, res: PanelResponse) => {
+    authorize(res, true)
+    const { manager, version, sha256 } = body(req, kernelInstall.extend({ manager: id }))
+    requireValue(get('SELECT 1 FROM node_versions WHERE manager=? AND can_install=1', manager), 409, '该节点未配置内核制品库')
+    const result = run(`INSERT INTO node_kernel_installs VALUES (?,?,?,'pending') ON CONFLICT(manager) DO UPDATE
+      SET version=excluded.version,sha256=excluded.sha256,status='pending' WHERE node_kernel_installs.status<>'pending'`, manager, version, sha256)
+    requireValue(result.changes, 409, '该节点已有安装任务')
+    res.json({ ok: true })
+  })
 }
 
 // Exchange observed and desired workload state over the existing authenticated node protocol.
 export function nodeApi(router: Router, store: Store, relay: string) {
   const { get, all, run, transaction } = store
   const prompt = z.object({ name: z.string(), code: z.string().regex(/^\d{6}$/) })
-  const observation = z.object({ generation: z.number().int(), status: z.enum(['ready', 'starting', 'error']), prompts: z.array(prompt).max(8).optional() })
+  const observation = z.object({ generation: z.number().int(), status: z.enum(['ready', 'starting', 'error']),
+    activity: z.object({ busy: z.boolean(), revision: z.string().max(48) }).optional(), prompts: z.array(prompt).max(8).optional() })
   // Authenticate both reporting paths using the registered node credential.
   function authenticate(req: Request) {
     const authorization = req.headers.authorization?.split(' ')
@@ -217,12 +251,16 @@ export function nodeApi(router: Router, store: Store, relay: string) {
 
   router.post('/api/manager', json({ limit: '4mb' }), (req, res) => {
     const manager = authenticate(req)
-    const report = body(req, z.object({ exports: exportsList, observations: z.record(id, observation), containers: inventorySchema.optional(), retired: z.array(z.object({ workspace: id, ticket: id })).max(128).optional() }))
+    const report = body(req, z.object({ exports: exportsList, observations: z.record(id, observation), containers: inventorySchema.optional(),
+      retired: z.array(z.object({ workspace: id, ticket: id })).max(128).optional(), versions: versionReport.optional() }))
     res.json(transaction(() => {
       const observed = now()
+      requireValue(report.versions || !get(`SELECT 1 FROM allocations a JOIN workspace_kernel_versions k ON k.workspace=a.workspace
+        JOIN workspaces w ON w.id=a.workspace WHERE a.manager=? AND w.state='active' LIMIT 1`, manager), 409,
+        '该节点需要升级管理器后才能处理固定内核版本的工作空间')
       run('UPDATE managers SET seen=? WHERE id=?', observed, manager)
+      if (report.versions) saveVersions(store, manager, report.versions)
       acknowledgeStops(store, manager, report.retired ?? [])
-      dispatchRuns(store, observed)
       if (report.containers) run(`INSERT INTO node_inventory VALUES (?,?,?) ON CONFLICT(manager)
         DO UPDATE SET observed=excluded.observed,containers=excluded.containers`, manager, observed, JSON.stringify(report.containers))
       run('DELETE FROM host_exports WHERE manager=?', manager)
@@ -232,20 +270,25 @@ export function nodeApi(router: Router, store: Store, relay: string) {
         (SELECT workspace FROM export_grants WHERE ${withdrawn})`, manager, manager, manager)
       run(`DELETE FROM export_grants WHERE ${withdrawn}`, manager, manager)
       run('DELETE FROM pairing_prompts WHERE manager=?', manager)
-      const assigned = all<StoredWorkspace & { generation: number }>(`SELECT w.*,a.generation FROM allocations a
-        JOIN workspaces w ON w.id=a.workspace JOIN workspace_runs r ON r.workspace=w.id
-        WHERE a.manager=? AND w.state='active' AND r.state='running'`, manager)
-      const workspaces = assigned.map(item => {
-        const observed = report.observations[item.id]
-        if (observed?.generation === item.generation) {
-          run('UPDATE allocations SET status=? WHERE workspace=? AND manager=?', observed.status, item.id, manager)
-          for (const entry of observed.prompts ?? []) run('INSERT OR IGNORE INTO pairing_prompts VALUES (?,?,?,?)', item.id, manager, entry.code, entry.name.slice(0, 160))
+      const assigned = `FROM allocations a JOIN workspaces w ON w.id=a.workspace JOIN workspace_runs r ON r.workspace=w.id
+        WHERE a.manager=? AND w.state='active' AND r.state='running'`
+      for (const item of all<{ id: string; generation: number }>(`SELECT w.id,a.generation ${assigned}`, manager)) {
+        const sample = report.observations[item.id]
+        if (sample?.generation === item.generation) {
+          observeRun(store, item.id, manager, sample, observed)
+          run('UPDATE allocations SET status=? WHERE workspace=? AND manager=?', sample.status, item.id, manager)
+          for (const entry of sample.prompts ?? []) run('INSERT OR IGNORE INTO pairing_prompts VALUES (?,?,?,?)', item.id, manager, entry.code, entry.name.slice(0, 160))
         }
-        return { id: item.id, generation: item.generation,
+      }
+      dispatchRuns(store, observed)
+      const workspaces = all<StoredWorkspace & { generation: number }>(`SELECT w.*,a.generation ${assigned}`, manager).map(item => {
+        const version = get<{ version: string }>('SELECT version FROM workspace_kernel_versions WHERE workspace=?', item.id)?.version
+        return { id: item.id, generation: item.generation, ...(version && { version }),
           exports: all<{ name: string }>('SELECT name FROM export_grants WHERE workspace=? AND manager=? ORDER BY name', item.id, manager).map(row => row.name),
           grant: { server: relay, accessToken: item.token, discoveryToken: item.discovery } }
       })
-      return { workspaces, retire: stopDirectives(store, manager) }
+      const install = report.versions?.canInstall && get<KernelInstall>("SELECT version,sha256 FROM node_kernel_installs WHERE manager=? AND status='pending'", manager)
+      return { workspaces, retire: stopDirectives(store, manager), ...(install && { install }) }
     }))
   })
 }

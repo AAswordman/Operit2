@@ -205,6 +205,51 @@ void main() {
     await tester.pump();
     expect(tester.takeException(), isNull);
   });
+
+  testWidgets('closing a preview dismisses it during pending host playback', (
+    tester,
+  ) async {
+    final bridge = _TtsSettingsBridge();
+    await _pumpSection(tester, bridge);
+    await tester.tap(find.text('TTS 供应商'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('系统 TTS'));
+    await tester.tap(find.text('SiliconFlow'));
+    await tester.pumpAndSettle();
+
+    final preview = find.byTooltip('试听');
+    final close = find.byTooltip('关闭');
+    await tester.tap(preview);
+    await tester.pump();
+    expect(bridge.calls.last.methodName, 'playAudio');
+    expect(close, findsOneWidget);
+
+    await tester.tap(close);
+    await tester.pump();
+    expect(bridge.calls.last.methodName, 'stopSpeech');
+    expect(close, findsNothing);
+    expect(preview, findsOneWidget);
+
+    bridge.playbackGate.complete();
+    bridge.stopGate.complete();
+    await tester.pumpAndSettle();
+    expect(close, findsNothing);
+    expect(find.byType(SnackBar), findsNothing);
+    expect(
+      bridge.calls.where((call) => call.methodName == 'stopSpeech'),
+      hasLength(2),
+    );
+
+    bridge.playbackGate = Completer<void>();
+    await tester.tap(preview);
+    await tester.pump();
+    expect(close, findsOneWidget);
+    await tester.tap(close);
+    bridge.playbackGate.complete();
+    await tester.pumpAndSettle();
+    expect(close, findsNothing);
+    expect(find.byType(SnackBar), findsNothing);
+  });
 }
 
 /// Mounts the same initially collapsed TTS section used by model settings.
@@ -283,6 +328,8 @@ class _TtsSettingsBridge extends OperitRuntimeBridge {
   String currentConfigId = 'system';
   late Completer<Uint8List> selection;
   late String requestedConfigId;
+  Completer<void> playbackGate = Completer<void>();
+  final stopGate = Completer<void>();
 
   /// Completes persistence separately from the button tap to expose loading frames.
   void completeSelection() {
@@ -296,6 +343,29 @@ class _TtsSettingsBridge extends OperitRuntimeBridge {
     calls.add(request);
     final Object? result;
     switch (request.methodName) {
+      case 'getTtsConfig':
+        final id = (request.args as Map)['id'] as String;
+        result = configs.singleWhere((config) => config.id == id).toJson();
+      case 'synthesizeWithConfig':
+        result = const core.TtsSynthesisResult(
+          audioPaths: ['runtime:audio/preview.wav'],
+          audioStoragePaths: ['audio/preview.wav'],
+        ).toJson();
+      case 'playAudio':
+        await playbackGate.future;
+        result = const core.TtsPlaybackResult(
+          path: 'runtime:audio/preview.wav',
+          started: true,
+          details: 'Started',
+        ).toJson();
+      case 'stopSpeech':
+        await stopGate.future;
+        result = const core.TtsHostPlaybackResult(
+          path: '',
+          active: false,
+          paused: false,
+          details: 'Stopped',
+        ).toJson();
       case 'getAllTtsConfigs':
         result = configs.map((config) => config.toJson()).toList();
       case 'getCurrentTtsConfigId':

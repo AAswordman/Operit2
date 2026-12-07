@@ -27,8 +27,7 @@ class _TtsFloatingPanelState extends State<TtsFloatingPanel> {
           return AnimatedBuilder(
             animation: controller,
             builder: (context, _) {
-              final state = controller.state;
-              if (state.phase == TtsPlaybackPhase.idle) {
+              if (!controller.isPanelVisible) {
                 return const SizedBox.shrink();
               }
               final panelWidth = constraints.maxWidth
@@ -63,7 +62,7 @@ class _TtsFloatingPanelState extends State<TtsFloatingPanel> {
                       child: _buildPanel(
                         context,
                         controller,
-                        state,
+                        controller.state,
                         panelWidth,
                         constraints.maxHeight,
                       ),
@@ -127,15 +126,7 @@ class _TtsFloatingPanelState extends State<TtsFloatingPanel> {
                       tooltip: l10n.close,
                       visualDensity: VisualDensity.compact,
                       icon: const Icon(Icons.close, size: 18),
-                      onPressed: () {
-                        if (state.phase == TtsPlaybackPhase.playing ||
-                            state.phase == TtsPlaybackPhase.paused ||
-                            state.phase == TtsPlaybackPhase.preparing) {
-                          controller.stop();
-                        } else {
-                          controller.clearStopped();
-                        }
-                      },
+                      onPressed: controller.dismiss,
                     ),
                   ],
                 ),

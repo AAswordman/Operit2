@@ -29,6 +29,11 @@ abstract class PlatformWebViewController extends PlatformInterface {
   /// Reports whether a page dialog can wait for an asynchronous response.
   bool get supportsAsynchronousJavaScriptDialogs => true;
 
+  /// Prepares the host's HTML file chooser before navigation.
+  ///
+  /// Engines that handle the chooser themselves need no controller setup.
+  Future<void> enableFileChooser() async {}
+
   /// Resizes a viewport whose dimensions are controlled by the WebView host.
   Future<void> resizeBrowserSurface(Size size, double scaleFactor) async {
     throw UnsupportedError(

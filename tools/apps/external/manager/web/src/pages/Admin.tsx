@@ -71,7 +71,12 @@ function enroll({ modal, post }: Actions) {
     fields: <><Field label="节点名称" help="3–48 个英文字母、数字、点、下划线或连字符。"><input name="name" placeholder="compute-01" required pattern="[a-zA-Z0-9][a-zA-Z0-9_.\-]{2,47}" /></Field><Field label="内核容量"><input name="slots" type="number" min={1} max={32} defaultValue={4} required /></Field></>,
     action: async fields => {
       const { enrollment } = await post<{ enrollment: string }>('/managers/enroll', { name: fields.get('name'), slots: Number(fields.get('slots')) })
-      modal({ title: '节点注册成功', description: '将凭证保存到节点的 OPERIT_MANAGER_CREDENTIAL 配置中。此凭证只显示一次。', secrets: [{ label: '节点凭证', value: enrollment }] })
+      modal({ title: '节点注册成功', description: '在 Linux 节点安装管理器，配置面板地址、中继地址和节点凭证，再启动服务。凭证只显示一次。', secrets: [
+        { label: 'Linux 安装命令', value: 'bash install-agent.sh operit-manager-VERSION.tar.gz SHA256' },
+        { label: '配置文件', value: '~/.config/operit-manager/manager.env' },
+        { label: '节点凭证（OPERIT_MANAGER_CREDENTIAL）', value: enrollment },
+        { label: '启动命令', value: 'systemctl --user enable --now operit-manager' },
+      ] })
       return false
     } })
 }
@@ -124,7 +129,7 @@ export function Nodes({ data, nodeId, ...actions }: AdminProps & { nodeId?: stri
     modal({ title: '配对计算节点', description: '审批时可将两台已配对的节点一起分配给同一工作空间。', submit: '建立配对', fields: <><Field label="节点一"><select name="left" defaultValue="" required><option value="" disabled>选择节点</option>{options}</select></Field><Field label="节点二"><select name="right" defaultValue="" required><option value="" disabled>选择节点</option>{options}</select></Field></>,
       action: async fields => { await post('/managers/pair', { left: fields.get('left'), right: fields.get('right') }); notify('节点已配对') } })
   }
-  if (selected) return <HostDetails node={selected} data={data} />
+  if (selected) return <HostDetails node={selected} data={data} {...actions} />
   if (nodeId) return <><PageTitle title="节点不可用" description="请从节点清单选择已注册的服务器。" /><a className="text-button" href="#nodes">返回计算节点</a></>
   const search = query.trim().toLowerCase()
   const visible = data.managers.filter(node => `${node.name} ${node.host?.hostname ?? ''}`.toLowerCase().includes(search))
@@ -135,7 +140,7 @@ export function Nodes({ data, nodeId, ...actions }: AdminProps & { nodeId?: stri
         const metrics = node.host && node.host.observed >= data.expired ? hostUsage(node.host) : null
         return <tr key={node.id}>
           <td><a className="host-link" href={`#nodes/${node.id}`}>{node.name}</a>{node.host && node.host.hostname !== node.name && <small className="ops-sub">{node.host.hostname}</small>}</td>
-          <td><Status tone={online(node) ? 'green' : 'gray'}>{online(node) ? '在线' : '离线'}</Status></td>
+          <td><Status tone={online(node) ? 'green' : 'gray'}>{online(node) ? '在线' : '离线'}</Status>{node.versions && <small className="ops-sub">v{node.versions.agent}</small>}</td>
           {['CPU', '内存', '存储'].map((label, index) => <td key={label}>{metrics ? <Usage label={`${node.name} ${label}使用率`} value={metrics[index]} /> : <span className="muted">—</span>}</td>)}
           <td><span className="capacity">{node.in_use} / {node.slots}</span></td>
           <td><HostReportStatus node={node} expired={data.expired} />{node.host && <small className="ops-sub">{reportedAt(node.host.observed)}</small>}</td>

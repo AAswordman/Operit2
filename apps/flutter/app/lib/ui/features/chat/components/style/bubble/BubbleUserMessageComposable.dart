@@ -19,6 +19,7 @@ import '../../attachments/ChatMessageImageAttachments.dart';
 import '../../../viewmodel/ChatViewModel.dart';
 import 'BubbleSurface.dart';
 import '../common/HiddenUserMessagePlaceholder.dart';
+import '../common/UserMessageText.dart';
 
 export '../../attachments/ChatMessageImageAttachments.dart'
     show AttachmentData, ChatMessageAttachments, ChatMessageImageAttachments;
@@ -305,6 +306,7 @@ class _UserBubbleWithAttachmentsState
             child: Container(
               key: _bubbleKey,
               child: _UserBubbleBody(
+                selectable: widget.enableDialogs,
                 backgroundColor: widget.backgroundColor,
                 textColor: widget.textColor,
                 bubbleShape: widget.bubbleShape,
@@ -556,7 +558,9 @@ class _NormalUserBubbleLayout extends StatelessWidget {
 }
 
 class _UserBubbleBody extends StatelessWidget {
+  /// Creates the text surface used by both bubble layouts.
   const _UserBubbleBody({
+    required this.selectable,
     required this.backgroundColor,
     required this.textColor,
     required this.bubbleShape,
@@ -566,6 +570,7 @@ class _UserBubbleBody extends StatelessWidget {
     required this.textContent,
   });
 
+  final bool selectable;
   final Color backgroundColor;
   final Color textColor;
   final BorderRadius bubbleShape;
@@ -574,6 +579,7 @@ class _UserBubbleBody extends StatelessWidget {
   final EdgeInsets contentPadding;
   final String textContent;
 
+  /// Paints the message body inside the configured bubble surface.
   @override
   Widget build(BuildContext context) {
     return BubbleSurface(
@@ -584,8 +590,9 @@ class _UserBubbleBody extends StatelessWidget {
       surfaceStyle: surfaceStyle,
       child: Padding(
         padding: contentPadding,
-        child: SelectableText(
+        child: UserMessageText(
           textContent,
+          selectable: selectable,
           style: Theme.of(
             context,
           ).textTheme.bodyMedium?.copyWith(color: textColor),

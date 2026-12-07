@@ -5,6 +5,7 @@ import type { HostMetrics } from '../shared/contracts.ts'
 
 // Sample Linux host resources from the node agent's namespace and Podman storage filesystem.
 export function hostSampler(graphRoot: string) {
+  const kernel = release()
   let previous: { idle: number; total: number } | undefined
   // Compare CPU counters across samples and measure available memory and disk space.
   return async function sampleHost(): Promise<HostMetrics> {
@@ -23,7 +24,7 @@ export function hostSampler(graphRoot: string) {
     previous = current
     const [oneMinute, fiveMinutes, fifteenMinutes] = loadavg()
     return {
-      hostname: hostname(), kernel: release(), architecture: arch(), uptime: Math.floor(uptime()),
+      hostname: hostname(), kernel, architecture: arch(), uptime: Math.floor(uptime()),
       cpuCount: cpu.length, cpuPercent, load: [oneMinute, fiveMinutes, fifteenMinutes],
       memory: { total: memoryTotal, used: memoryTotal - memoryAvailable, available: memoryAvailable },
       storage: { total: fs.blocks * fs.bsize, used: (fs.blocks - fs.bfree) * fs.bsize, available: fs.bavail * fs.bsize },

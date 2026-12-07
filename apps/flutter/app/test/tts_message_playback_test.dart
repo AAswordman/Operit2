@@ -14,13 +14,11 @@ void main() {
   final controller = TtsPlaybackController.instance;
 
   setUp(() async {
-    await controller.stop();
-    controller.clearStopped();
+    await controller.dismiss();
     await _flushEvents();
   });
   tearDown(() async {
-    await controller.stop();
-    controller.clearStopped();
+    await controller.dismiss();
     await _flushEvents();
   });
 

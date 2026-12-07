@@ -30,7 +30,19 @@ CREATE TABLE IF NOT EXISTS workspace_drains (
     workspace TEXT REFERENCES workspace_runs(workspace) ON DELETE CASCADE,
     manager TEXT REFERENCES managers(id), PRIMARY KEY (workspace, manager));
 CREATE INDEX IF NOT EXISTS workspace_drains_manager ON workspace_drains(manager);
+CREATE TABLE IF NOT EXISTS allocation_usage (
+    workspace TEXT, manager TEXT, generation INTEGER NOT NULL, observed INTEGER NOT NULL,
+    ready INTEGER NOT NULL, idle_since INTEGER, revision TEXT, seconds INTEGER NOT NULL,
+    PRIMARY KEY (workspace, manager), FOREIGN KEY (workspace, manager) REFERENCES allocations(workspace, manager));
 CREATE VIEW IF NOT EXISTS node_capacity AS SELECT m.id,m.name,m.slots,m.seen,
     (SELECT COUNT(*) FROM allocations a JOIN workspace_runs r ON r.workspace=a.workspace
       WHERE a.manager=m.id AND r.state='running') +
     (SELECT COUNT(*) FROM workspace_drains d WHERE d.manager=m.id) AS in_use FROM managers m;
+CREATE TABLE IF NOT EXISTS node_versions (
+    manager TEXT PRIMARY KEY REFERENCES managers(id), agent TEXT NOT NULL, can_install INTEGER NOT NULL, has_local INTEGER NOT NULL);
+CREATE TABLE IF NOT EXISTS node_kernel_versions (
+    manager TEXT REFERENCES managers(id), version TEXT NOT NULL, PRIMARY KEY (manager,version));
+CREATE TABLE IF NOT EXISTS workspace_kernel_versions (
+    workspace TEXT PRIMARY KEY REFERENCES workspaces(id), version TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS node_kernel_installs (
+    manager TEXT PRIMARY KEY REFERENCES managers(id), version TEXT NOT NULL, sha256 TEXT NOT NULL, status TEXT NOT NULL);

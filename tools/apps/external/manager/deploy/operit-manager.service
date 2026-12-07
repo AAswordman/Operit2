@@ -5,7 +5,7 @@ Wants=network-online.target
 
 [Service]
 Type=simple
-WorkingDirectory=%h/.local/share/operit-manager
+WorkingDirectory=%h/.local/share/operit-manager/current
 EnvironmentFile=%h/.config/operit-manager/manager.env
 ExecStart=/usr/bin/flock --no-fork --nonblock %t/operit-manager.lock /usr/bin/node src/node/main.ts
 UMask=0077

@@ -10,6 +10,7 @@ import '../../../../../theme/OperitTheme.dart';
 import '../../attachments/ChatMessageImageAttachments.dart';
 import '../bubble/BubbleSurface.dart';
 import '../common/HiddenUserMessagePlaceholder.dart';
+import '../common/UserMessageText.dart';
 import '../../../viewmodel/ChatViewModel.dart';
 import 'CursorMessageLayout.dart';
 
@@ -121,8 +122,9 @@ class _UserMessageComposableState extends State<UserMessageComposable> {
                 ),
                 child: Padding(
                   padding: contentPadding,
-                  child: SelectableText(
+                  child: UserMessageText(
                     parseResult.processedText,
+                    selectable: widget.enableDialogs,
                     style: theme.textTheme.bodyMedium?.copyWith(
                       color: effectiveTextColor,
                     ),

@@ -1,6 +1,7 @@
 import { z } from 'zod'
 import { workspaceId, type HostMetrics, type Manager, type NodeInventory } from '../shared/contracts.ts'
 import type { Store } from './store.ts'
+import { kernelVersion, nodeVersions } from './versions.ts'
 
 const device = z.string().min(1).max(128)
 const link = z.object({ peer: device, state: z.enum(['Online', 'Connecting', 'Offline', 'VersionMismatch', 'Unknown']),
@@ -10,7 +11,7 @@ export const inventorySchema = z.array(z.object({
   generation: z.number().int().positive(), state: z.string().max(32), startedAt: z.string().max(40),
   kernel: z.enum(['ready', 'starting', 'error', 'stopped']),
   diagnostic: z.enum(['reconcile', 'gateway', 'topology', 'pairing']).optional(), device: device.optional(),
-  links: z.array(link).max(128).optional(),
+  links: z.array(link).max(128).optional(), version: kernelVersion.optional(),
 })).max(128)
 
 const bytes = z.number().int().nonnegative()
@@ -25,11 +26,12 @@ export const hostMetricsSchema = z.object({
 
 // Include host health with the registered node and its scheduler capacity.
 export function managersWithHostMetrics(store: Store): Manager[] {
-  return store.all<Omit<Manager, 'host'> & { observed: number | null; metrics: string | null }>(`
+  const versions = nodeVersions(store)
+  return store.all<Omit<Manager, 'host' | 'versions'> & { observed: number | null; metrics: string | null }>(`
     SELECT n.*, h.observed, h.metrics FROM node_capacity n
     LEFT JOIN node_host_metrics h ON h.manager=n.id ORDER BY n.name`)
     .map(({ observed, metrics, ...manager }) => ({
-      ...manager, host: metrics === null ? null : { ...JSON.parse(metrics) as HostMetrics, observed: observed! },
+      ...manager, host: metrics === null ? null : { ...JSON.parse(metrics) as HostMetrics, observed: observed! }, versions: versions.get(manager.id) ?? null,
     }))
 }
 

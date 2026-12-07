@@ -1020,6 +1020,7 @@ class _InputBody extends StatelessWidget {
           enabled: true,
           onPasteImages: onPasteImages,
           child: ThemeComposerTextEditor(
+            contextMenuBuilder: ChatPastedImageHandler.buildContextMenu,
             controller: controller,
             focusNode: focusNode,
             hintText: '${l10n.askOperitHint}$hintSuffix',

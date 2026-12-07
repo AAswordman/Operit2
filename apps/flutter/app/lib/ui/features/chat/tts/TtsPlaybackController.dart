@@ -84,10 +84,15 @@ class TtsPlaybackController extends ChangeNotifier {
   GeneratedCoreProxyClients? _hostSpeechClients;
   _TtsPlaybackRequest? _currentRequest;
   Future<void>? _stopInProgress;
+  bool _panelDismissed = false;
   TtsPlaybackState _state = const TtsPlaybackState.idle();
 
   /// Returns the latest playback snapshot.
   TtsPlaybackState get state => _state;
+
+  /// Reports whether the current playback session should show its controls.
+  bool get isPanelVisible =>
+      !_panelDismissed && _state.phase != TtsPlaybackPhase.idle;
 
   /// Queues the displayed message locator before resolving its persisted execution voice.
   Future<void> speakForMessage({
@@ -151,6 +156,7 @@ class TtsPlaybackController extends ChangeNotifier {
   /// Attaches startup completion to the existing ordered and cancellable queue.
   Future<void> _queueRequest(_TtsPlaybackRequest request) async {
     _queue.add(request);
+    _panelDismissed = false;
     _publish(
       _state.copyWith(
         phase: _state.phase == TtsPlaybackPhase.idle
@@ -279,12 +285,11 @@ class TtsPlaybackController extends ChangeNotifier {
     );
   }
 
-  /// Clears a terminal stopped or error snapshot.
-  void clearStopped() {
-    if (_state.phase == TtsPlaybackPhase.stopped ||
-        _state.phase == TtsPlaybackPhase.error) {
-      _publish(const TtsPlaybackState.idle());
-    }
+  /// Closes the controls immediately while playback cancellation runs.
+  Future<void> dismiss() {
+    _panelDismissed = true;
+    notifyListeners();
+    return stop();
   }
 
   /// Drains queued requests in strict request order.

@@ -375,8 +375,7 @@ void main() {
   testWidgets('density changes remeasure the real user bubble and deck', (
     tester,
   ) async {
-    // Keep this sample around the 152dp boundary and measure the painted bubble;
-    // SelectableText can retain caret room in addition to the glyph advances.
+    // Keep this sample around the 152dp boundary and measure the painted bubble.
     await tester.pumpWidget(
       _bubbleAttachmentApp(text: 'abcdefghijklm', count: 2),
     );

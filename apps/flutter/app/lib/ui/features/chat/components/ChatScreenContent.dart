@@ -596,7 +596,7 @@ class ChatScreenContent extends StatelessWidget {
         text: text,
       );
     } catch (error) {
-      if (!context.mounted) {
+      if (!context.mounted || error is TtsPlaybackCancelledException) {
         return;
       }
       _showTtsSnack(context, l10n.chatPlaySpeechFailed(error.toString()));

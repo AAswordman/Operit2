@@ -1,4 +1,4 @@
-import type { ContainerObservation, LinkState, Observation } from '../shared/contracts.ts'
+import { releaseVersion, type ContainerObservation, type LinkState, type Observation } from '../shared/contracts.ts'
 import { command, containers, generationLabel } from './containers.ts'
 
 type Inspect = {
@@ -21,8 +21,10 @@ export async function observeContainers(observations: Record<string, Observation
     const workspace = workspaces.get(name)!
     const generation = Number(entry.Config.Labels[generationLabel])
     const observation = observations[workspace]
+    const version = entry.Config.Labels['app.operit.kernel']
     const result: ContainerObservation = { workspace, generation, container: entry.Id.slice(0, 12), state: entry.State.Status,
-      startedAt: entry.State.StartedAt, kernel: entry.State.Running ? 'starting' : 'stopped' }
+      startedAt: entry.State.StartedAt, kernel: entry.State.Running ? 'starting' : 'stopped',
+      ...(version && version.length <= 64 && releaseVersion.test(version) && { version }) }
     if (!entry.State.Running) return result
     if (observation?.status === 'error') return { ...result, kernel: 'error', diagnostic: 'reconcile' }
     if (observation?.status !== 'ready') return result

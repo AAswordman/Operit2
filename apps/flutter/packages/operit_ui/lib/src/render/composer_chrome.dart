@@ -55,6 +55,14 @@ class ThemeComposerHorizontalVisibility extends StatelessWidget {
   );
 }
 
+/// Builds the standard selection toolbar for a composer editor.
+Widget _composerContextMenu(BuildContext context, EditableTextState editor) {
+  if (SystemContextMenu.isSupportedByField(editor)) {
+    return SystemContextMenu.editableText(editableTextState: editor);
+  }
+  return AdaptiveTextSelectionToolbar.editableText(editableTextState: editor);
+}
+
 /// Shared Classic editor, including outline, inline settings and expansion.
 class ThemeClassicComposerTextEditor extends StatelessWidget {
   /// Creates the classic editor with the configured surface transparency.
@@ -73,6 +81,7 @@ class ThemeClassicComposerTextEditor extends StatelessWidget {
     required this.expandTooltip,
     required this.collapseTooltip,
     this.contentInsertionConfiguration,
+    this.contextMenuBuilder = _composerContextMenu,
   });
   final TextEditingController controller;
   final FocusNode focusNode;
@@ -89,6 +98,7 @@ class ThemeClassicComposerTextEditor extends StatelessWidget {
   final String expandTooltip;
   final String collapseTooltip;
   final ContentInsertionConfiguration? contentInsertionConfiguration;
+  final EditableTextContextMenuBuilder contextMenuBuilder;
 
   /// Builds the editor without covering the transparent composer surface.
   @override
@@ -112,6 +122,7 @@ class ThemeClassicComposerTextEditor extends StatelessWidget {
           readOnly: readOnly,
           textInputAction: TextInputAction.newline,
           contentInsertionConfiguration: contentInsertionConfiguration,
+          contextMenuBuilder: contextMenuBuilder,
           style: theme.textTheme.bodyMedium?.copyWith(height: 20 / 14),
           decoration: InputDecoration(
             hintText: hintText,
@@ -619,6 +630,7 @@ class ThemeComposerTextEditor extends StatelessWidget {
     required this.expandTooltip,
     required this.collapseTooltip,
     this.contentInsertionConfiguration,
+    this.contextMenuBuilder = _composerContextMenu,
   });
 
   final TextEditingController controller;
@@ -633,6 +645,7 @@ class ThemeComposerTextEditor extends StatelessWidget {
   final String expandTooltip;
   final String collapseTooltip;
   final ContentInsertionConfiguration? contentInsertionConfiguration;
+  final EditableTextContextMenuBuilder contextMenuBuilder;
 
   @override
   Widget build(BuildContext context) {
@@ -655,6 +668,7 @@ class ThemeComposerTextEditor extends StatelessWidget {
             readOnly: readOnly,
             textInputAction: TextInputAction.newline,
             contentInsertionConfiguration: contentInsertionConfiguration,
+            contextMenuBuilder: contextMenuBuilder,
             style: theme.textTheme.bodyMedium?.copyWith(height: 20 / 14),
             decoration: InputDecoration(
               hintText: hintText,

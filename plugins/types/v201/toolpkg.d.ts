@@ -1500,21 +1500,35 @@ export namespace ToolPkg {
    */
   export type SummaryGenerateHookReturn = string | SummaryHookObjectResult | null | void | Promise<SummaryGenerateHookReturnVariant5Output>;
 
-  /** Describes one choice that submits arguments to the same registered command. */
+  /**
+   * Describes one choice that submits arguments to the same registered command.
+   */
   export interface CoreCommandChoice {
-    /** Displays the choice and provides its searchable text. */
+    /**
+     * Displays the choice and provides its searchable text.
+     */
     label: string;
-    /** Supplies the arguments to the original command after confirmation. */
+    /**
+     * Supplies the arguments to the original command after confirmation.
+     */
     args: string[];
-    /** Marks the current choice when the list opens. */
+    /**
+     * Marks the current choice when the list opens.
+     */
     selected: boolean;
   }
 
-  /** Describes a searchable list returned by a registered command. */
+  /**
+   * Describes a searchable list returned by a registered command.
+   */
   export interface CoreCommandPicker {
-    /** Provides the visible title for the selection. */
+    /**
+     * Provides the visible title for the selection.
+     */
     title: string;
-    /** Provides choices in their preferred display order. */
+    /**
+     * Provides choices in their preferred display order.
+     */
     choices: CoreCommandChoice[];
   }
 

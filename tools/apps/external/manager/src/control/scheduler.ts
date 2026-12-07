@@ -1,14 +1,14 @@
 import { now, requireValue } from './http.ts'
 import { random } from './security.ts'
 import type { Store } from './store.ts'
-import type { RetireDirective, WorkspaceRun } from '../shared/contracts.ts'
+import type { Observation, RetireDirective, WorkspaceRun } from '../shared/contracts.ts'
 
 export const offlineAfter = 45
-const sessionMinutes = Number(process.env.OPERIT_SESSION_MINUTES ?? 120)
-if (!Number.isSafeInteger(sessionMinutes * 60) || !Number.isInteger(sessionMinutes) || sessionMinutes < 1) {
-  throw new Error('OPERIT_SESSION_MINUTES must be a positive integer')
+const idleMinutes = Number(process.env.OPERIT_IDLE_MINUTES ?? 15)
+if (!Number.isSafeInteger(idleMinutes * 60) || !Number.isInteger(idleMinutes) || idleMinutes < 1) {
+  throw new Error('OPERIT_IDLE_MINUTES must be a positive integer')
 }
-export const sessionSeconds = sessionMinutes * 60
+export const idleSeconds = idleMinutes * 60
 
 // Adopt the already-provisioned workspaces once when upgrading the prior control plane.
 export function migrateRuns(store: Store) {
@@ -16,10 +16,26 @@ export function migrateRuns(store: Store) {
     const version = store.get<{ user_version: number }>('PRAGMA user_version')!.user_version
     if (version !== 0) return
     const time = now()
-    store.run(`INSERT INTO workspace_runs SELECT w.id, lower(hex(randomblob(12))), 'running', ?, ?
-      FROM workspaces w WHERE w.state='active' AND EXISTS (SELECT 1 FROM allocations a WHERE a.workspace=w.id)`, time, time + sessionSeconds)
+    store.run(`INSERT INTO workspace_runs SELECT w.id, lower(hex(randomblob(12))), 'running', ?, NULL
+      FROM workspaces w WHERE w.state='active' AND EXISTS (SELECT 1 FROM allocations a WHERE a.workspace=w.id)`, time)
     store.db.exec('PRAGMA user_version=1')
   })
+}
+
+// Accumulate independently observed ready time per node and track a continuous idle streak.
+export function observeRun(store: Store, workspace: string, manager: string, observation: Observation, time: number) {
+  const ready = observation.status === 'ready'
+  const idle = ready && observation.activity?.busy === false ? time : null
+  store.run(`INSERT INTO allocation_usage VALUES (?,?,?,?,?,?,?,0)
+    ON CONFLICT(workspace,manager) DO UPDATE SET
+      seconds=allocation_usage.seconds+CASE WHEN excluded.ready AND allocation_usage.ready
+        AND excluded.generation=allocation_usage.generation AND excluded.observed-allocation_usage.observed BETWEEN 0 AND ?
+        THEN excluded.observed-allocation_usage.observed ELSE 0 END,
+      idle_since=CASE WHEN excluded.idle_since IS NOT NULL AND allocation_usage.idle_since IS NOT NULL AND excluded.revision=allocation_usage.revision
+        AND excluded.generation=allocation_usage.generation AND excluded.observed-allocation_usage.observed BETWEEN 0 AND ?
+        THEN allocation_usage.idle_since ELSE excluded.idle_since END,
+      generation=excluded.generation, observed=excluded.observed, ready=excluded.ready, revision=excluded.revision`,
+  workspace, manager, observation.generation, time, Number(ready), idle, observation.activity?.revision ?? null, offlineAfter, offlineAfter)
 }
 
 // Return outstanding stop directives for one node and match only acknowledged tickets.
@@ -48,14 +64,22 @@ export function stopRun(store: Store, workspace: string, activeRun: Pick<Workspa
   store.run('DELETE FROM pairing_prompts WHERE workspace=?', workspace)
 }
 
-// Expire sessions and schedule the oldest eligible workspaces as an atomic operation.
+// Reclaim workspaces whose assigned kernels all report sustained idle, then use available capacity.
 export function dispatchRuns(store: Store, time = now()) {
   const { all, run } = store
-  for (const entry of all<{ workspace: string }>("SELECT workspace FROM workspace_runs WHERE state='running' AND deadline<=?", time)) {
+  for (const entry of all<{ workspace: string }>(`SELECT r.workspace FROM workspace_runs r WHERE r.state='running' AND NOT EXISTS (
+    SELECT 1 FROM allocations a LEFT JOIN allocation_usage u USING (workspace,manager) WHERE a.workspace=r.workspace
+      AND (u.idle_since IS NULL OR u.generation<>a.generation OR u.observed<? OR u.idle_since>?))`, time - offlineAfter, time - idleSeconds)) {
     stopRun(store, entry.workspace, { state: 'running' })
   }
   const candidates = all<{ workspace: string; manager: string }>(`SELECT r.workspace,a.manager FROM workspace_runs r
-    JOIN allocations a ON a.workspace=r.workspace WHERE r.state='queued' ORDER BY r.rowid,a.manager`)
+    JOIN allocations a ON a.workspace=r.workspace LEFT JOIN workspace_kernel_versions k ON k.workspace=r.workspace
+    WHERE r.state='queued' AND NOT EXISTS (
+      SELECT 1 FROM allocations target LEFT JOIN node_versions node ON node.manager=target.manager
+      WHERE target.workspace=r.workspace AND (
+        (k.version IS NULL AND node.has_local=0) OR (k.version IS NOT NULL AND NOT EXISTS (
+          SELECT 1 FROM node_kernel_versions installed WHERE installed.manager=target.manager AND installed.version=k.version))))
+    ORDER BY r.rowid,a.manager`)
   if (!candidates.length) return
   const free = new Map(all<{ id: string; available: number }>('SELECT id,slots-in_use AS available FROM node_capacity WHERE seen>=?', time - offlineAfter).map(node => [node.id, node.available]))
   const workspaces = new Map<string, string[]>()
@@ -72,17 +96,17 @@ export function dispatchRuns(store: Store, time = now()) {
       continue
     }
     for (const node of nodes) free.set(node, free.get(node)! - 1)
-    run("UPDATE workspace_runs SET state='running', deadline=? WHERE workspace=?", time + sessionSeconds, workspace)
+    run("UPDATE workspace_runs SET state='running' WHERE workspace=?", workspace)
     run("UPDATE allocations SET generation=generation+1,status='waiting' WHERE workspace=?", workspace)
   }
 }
 
-// Start, extend or stop one workspace after the caller has checked ownership.
-export function changeRun(store: Store, workspace: string, action: string) {
+// Start or explicitly stop one workspace after the caller has checked ownership.
+export function changeRun(store: Store, workspace: string, action: 'start' | 'stop') {
   const { get, run } = store
   const time = now()
   dispatchRuns(store, time)
-  const active = get<WorkspaceRun>('SELECT state, requested, deadline FROM workspace_runs WHERE workspace=?', workspace)
+  const active = get<WorkspaceRun>('SELECT state FROM workspace_runs WHERE workspace=?', workspace)
   switch (action) {
     case 'start':
       requireValue(active?.state !== 'stopping', 409, '容器正在回收，请稍后启动')
@@ -90,13 +114,6 @@ export function changeRun(store: Store, workspace: string, action: string) {
       break
     case 'stop':
       stopRun(store, workspace, active)
-      break
-    case 'extend':
-      requireValue(active?.state === 'running', 409, '该工作空间当前没有可延长的运行时段')
-      const demand = get(`SELECT 1 FROM allocations own JOIN allocations other ON other.manager=own.manager
-        JOIN workspace_runs r ON r.workspace=other.workspace WHERE own.workspace=? AND r.state='queued' LIMIT 1`, workspace)
-      requireValue(!demand, 409, '同一节点有工作空间排队，请在到期释放后重新申请启动')
-      run('UPDATE workspace_runs SET deadline=? WHERE workspace=?', time + sessionSeconds, workspace)
       break
   }
   dispatchRuns(store, time)

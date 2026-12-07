@@ -4,20 +4,21 @@ import { join } from 'node:path'
 import { existsSync } from 'node:fs'
 import { rm } from 'node:fs/promises'
 import { z } from 'zod'
-import { exportName, origin, tokenId, workspaceId, type NodeReport, type Observation } from '../shared/contracts.ts'
+import { exportName, origin, releaseVersion, tokenId, workspaceId, type NodeReport, type Observation } from '../shared/contracts.ts'
 import { snapshotExports } from './exports.ts'
 
-const script = fileURLToPath(new URL('../../deploy/operit-manager.sh', import.meta.url))
+export const script = fileURLToPath(new URL('../../deploy/operit-manager.sh', import.meta.url))
 const prefix = 'operit-node-'
 export const generationLabel = 'app.operit.generation'
 const desired = z.object({ workspaces: z.array(z.object({
-  id: z.string().regex(workspaceId), generation: z.number().int().min(1).max(999999999),
+  id: z.string().regex(workspaceId), generation: z.number().int().min(1).max(999999999), version: z.string().max(64).regex(releaseVersion).optional(),
   exports: z.array(z.string().regex(exportName)).max(32), grant: z.object({
     server: z.string(), accessToken: z.string().regex(tokenId), discoveryToken: z.string().regex(tokenId),
   }),
 })) })
 type Container = { Config: { Labels: Record<string, string> }; State: { Running: boolean } }
 type KernelPrompt = { displayName: string; confirmationCode: string }
+type GatewayStatus = { running: boolean; status?: { startedAt: number; managedActivity?: { busy: boolean; revision: number } } }
 
 // Run a fixed executable with bounded output and execution time.
 export function command(program: string, args: string[], options: { input?: string; env?: NodeJS.ProcessEnv; timeout?: number } = {}) {
@@ -55,6 +56,7 @@ export async function reconcile(payload: unknown, relay: URL, snapshots: string,
   for (const [id, node] of existing) {
     const target = expected.get(id)
     try {
+      if (target?.version) await command('podman', ['image', 'exists', `localhost/operit-node:${target.version}`])
       const [container] = JSON.parse(await command('podman', ['inspect', node])) as Container[]
       const previous = container.Config.Labels[generationLabel]
       if (!/^[1-9][0-9]{0,8}$/.test(previous)) throw new Error('Invalid container generation label')
@@ -82,15 +84,17 @@ export async function reconcile(payload: unknown, relay: URL, snapshots: string,
           if (!existsSync(snapshot)) await snapshotExports(exportRoot, exports, snapshot)
           env.OPERIT_HOST_EXPORT_SNAPSHOT = snapshot
         }
-        await command('bash', [script, 'provision', id, String(generation)], { input: JSON.stringify(grant), env })
+        await command('bash', [script, 'provision', id, String(generation), ...(item.version ? [item.version] : [])], { input: JSON.stringify(grant), env })
       }
-      const status = JSON.parse(await command('podman', ['exec', node, 'operit2', 'gateway', 'status', '--json'])) as { running: boolean }
-      if (!status.running) {
+      const { running, status } = JSON.parse(await command('podman', ['exec', node, 'operit2', 'gateway', 'status', '--json'])) as GatewayStatus
+      if (!running || !status) {
         observations[id] = { generation, status: 'starting' }
         continue
       }
       const prompts = JSON.parse(await command('podman', ['exec', node, 'operit2', 'cli', 'link', 'prompts', '--json'])) as KernelPrompt[]
-      observations[id] = { generation, status: 'ready', prompts: prompts.slice(0, 8).map(prompt => ({ name: prompt.displayName, code: prompt.confirmationCode })) }
+      const { startedAt, managedActivity } = status
+      observations[id] = { generation, status: 'ready', ...(managedActivity && { activity: { busy: managedActivity.busy, revision: `${startedAt}/${managedActivity.revision}` } }),
+        prompts: prompts.slice(0, 8).map(prompt => ({ name: prompt.displayName, code: prompt.confirmationCode })) }
     } catch (error) {
       observations[id] = { generation, status: 'error' }
       console.error(`Workspace ${id}:`, (error as Error).message)

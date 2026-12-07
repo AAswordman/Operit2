@@ -2,7 +2,7 @@ import { useState } from 'react'
 import { ArrowRight, Plus } from 'lucide-react'
 import type { Discovery, Workspace } from '../../../src/shared/contracts'
 import type { LiveData } from '../api'
-import { Empty, Field, PageTitle, Section, Status, kernelStatus, workspaceStatus } from '../components/ui'
+import { Empty, Field, PageTitle, Section, Status, Table, kernelStatus, workspaceStatus } from '../components/ui'
 import type { Actions } from './Admin'
 import { RuntimeStatus } from '../components/RuntimeStatus'
 
@@ -15,21 +15,26 @@ async function reveal(item: Workspace, rotate: boolean, { post, modal }: Actions
   return false
 }
 
-// Expose on-demand compute, queue cancellation and timed session controls to the workspace owner.
+// Format sampled kernel uptime for the account and each workspace.
+function duration(seconds: number) {
+  if (seconds < 60) return `${seconds} 秒`
+  const minutes = Math.floor(seconds / 60)
+  return minutes < 60 ? `${minutes} 分钟` : `${Math.floor(minutes / 60)} 小时 ${minutes % 60} 分钟`
+}
+
+// Expose on-demand compute and queue controls to the workspace owner.
 function RuntimeControls({ item, data, post, modal, notify }: Actions & { item: Workspace; data: LiveData }) {
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
-  const { execution, deadline } = item
-  const minutes = data.sessionSeconds / 60
-  const duration = minutes % 60 === 0 ? `${minutes / 60} 小时` : `${minutes} 分钟`
+  const { execution } = item
   const details = {
-    idle: `需要使用时启动，默认分配 ${duration} 的运行时段。`,
+    idle: '启动时申请节点容量。',
     queued: '正在等待已分配的节点在线并提供可用容量。',
-    running: deadline ? `本次运行至 ${new Date(deadline * 1000).toLocaleString('zh-CN')}，到期将停止内核。` : '已分配节点容量。',
+    running: `所有内核连续空闲 ${duration(data.idleSeconds)}后自动回收。`,
     stopping: '正在等待节点确认停止，数据卷会保留。',
   }
   // Execute a runtime action and show the result in the owning workspace.
-  async function change(action: 'start' | 'stop' | 'extend') {
+  async function change(action: 'start' | 'stop') {
     setBusy(true)
     setError('')
     try { await post(`/user/runtime/${action}`, { id: item.id }) }
@@ -41,10 +46,24 @@ function RuntimeControls({ item, data, post, modal, notify }: Actions & { item: 
     modal({ title: '停止工作空间', description: '正在执行的任务会中断。重启后会继续使用原有数据卷。', submit: '停止并释放容量', danger: true,
       action: async () => { await post('/user/runtime/stop', { id: item.id }); notify('已请求停止工作空间') } })
   }
+  // Pin a kernel release while the workspace has no active or queued containers.
+  function chooseVersion() {
+    modal({ title: '选择 Operit 版本', description: '下次启动时，所有分配节点都会使用这个版本。切换版本沿用原数据卷。降级前请让管理员备份并确认数据格式兼容。', submit: '保存版本',
+      fields: <Field label="Operit 内核版本"><select name="version" defaultValue={item.kernelVersion ?? ''} required>
+        <option value="" disabled>选择版本</option>{item.availableVersions.map(version => <option key={version}>{version}</option>)}
+      </select></Field>, action: async fields => {
+        await post('/user/runtime/version', { id: item.id, version: fields.get('version') }); notify('已保存内核版本')
+      } })
+  }
+  const versionReady = item.kernelVersion ? item.availableVersions.includes(item.kernelVersion) : !item.requiresVersion
   return <><div className="access-bar runtime-bar"><div><div className="runtime-heading"><strong>运行状态</strong><RuntimeStatus workspace={item} /></div><p>{details[execution]}</p></div>
-    {execution === 'idle' && <button className="button primary" disabled={busy} onClick={() => void change('start')}>{busy ? '提交中…' : '启动工作空间'}</button>}
+    {execution === 'idle' && <button className="button primary" disabled={busy || !versionReady} onClick={() => void change('start')}>{busy ? '提交中…' : '启动工作空间'}</button>}
     {execution === 'queued' && <button className="button secondary" disabled={busy} onClick={() => void change('stop')}>取消排队</button>}
-    {execution === 'running' && <><button className="button secondary" disabled={busy} onClick={() => void change('extend')}>延长运行</button><button className="button secondary" onClick={stop}>停止运行</button></>}
+    {execution === 'running' && <button className="button secondary" onClick={stop}>立即停止</button>}
+  </div><div className="access-bar runtime-bar"><div><strong>Operit 版本</strong><p>{item.kernelVersion ?? (item.requiresVersion ? '请选择版本' : '未固定版本')}{item.kernelVersion && !versionReady && ' · 部分节点缺少该版本'}</p>
+    {item.requiresVersion && !item.availableVersions.length && <p>请联系管理员在所有分配节点安装相同版本。</p>}
+    {execution !== 'idle' && <p>工作空间空闲时可以切换版本。</p>}</div>
+    {item.availableVersions.length > 0 && <button className="button secondary" disabled={execution !== 'idle'} onClick={chooseVersion}>选择版本</button>}
   </div>{error && <div className="error" role="alert">{error}</div>}</>
 }
 
@@ -58,7 +77,12 @@ export function UserWorkspaces({ data, ...actions }: Actions & { data: LiveData 
       action: async fields => { await post('/workspace/request', { title: fields.get('title') }); notify('工作空间申请已提交') } })
   }
   const ordered = [...data.workspaces.filter(item => item.state === 'active'), ...data.workspaces.filter(item => item.state !== 'active')]
+  const usage = ordered.reduce((seconds, item) => seconds + item.usageSeconds, 0)
   return <><PageTitle title="我的工作空间" description="在 Operit 客户端连接管理员分配的计算节点。" action={<button className="button primary" onClick={request}><Plus size={16} />申请工作空间</button>} />
+    {ordered.length > 0 && <Section title="用量统计" description="按节点累计内核就绪的时长。多台节点同时运行时分别计入。">
+      <div className="capacity-summary"><div><strong>{duration(usage)}</strong><span>累计运行时长</span></div></div>
+      <Table headers={['工作空间', '累计运行时长']} empty="暂无用量">{ordered.map(item => <tr key={item.id}><td>{item.title}</td><td>{duration(item.usageSeconds)}</td></tr>)}</Table>
+    </Section>}
     {!data.workspaces.length && <Section title="工作空间"><Empty>还没有工作空间。提交申请开始使用。</Empty></Section>}
     {ordered.map(item => {
       const active = item.state === 'active'
