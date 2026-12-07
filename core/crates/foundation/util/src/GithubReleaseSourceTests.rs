@@ -136,7 +136,7 @@ impl HttpStreamHost for SourcesHost {
     }
 }
 
-#[operit_host_contract::async_trait]
+#[operit_host_api::async_trait]
 impl HttpHost for SourcesHost {
     /// Keeps test data in memory.
     fn imageDelivery(&self) -> HttpImageDelivery {
@@ -349,11 +349,17 @@ async fn host_deadline_closes_a_stalled_probe() {
         .clone()
         .withHttpHost(host.clone())
         .withHostRuntimeTaskSchedulerHost(host.clock.clone());
+    let mut pending = Box::pin(crate::UpdateSources::ranked(
+        &url,
+        NAME,
+        &context,
+        HttpDownloadControl::new(),
+        false,
+    ));
+    assertPending(pending.as_mut());
+    assert_eq!(host.pending.lock().unwrap().len(), 1);
     host.clock.expire();
-    let error =
-        crate::UpdateSources::ranked(&url, NAME, &context, HttpDownloadControl::new(), false)
-            .await
-            .unwrap_err();
+    let error = pending.await.unwrap_err();
     assert!(error.starts_with("Download source timed out"));
     assert!(host.pending.lock().unwrap().is_empty());
     assert_eq!(

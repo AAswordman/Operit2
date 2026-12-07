@@ -5,7 +5,9 @@ use crate::GithubReleaseUtil::{
 };
 use crate::UpdateHttp::{requestOptional, UpdateHttpEvent};
 use futures_util::{stream::FuturesUnordered, StreamExt};
-use operit_host_api::{HostManager::HostManager, HttpDownloadControl};
+use operit_host_api::{
+    HostManager::HostManager, HostRuntimeTaskSchedulerHost, HttpDownloadControl, HttpHost,
+};
 use std::sync::{Arc, Mutex};
 
 // Shared with Operit 1's GithubReleaseUtil.kt. Availability is measured per artifact.
@@ -46,7 +48,7 @@ const MIRRORS: &[&str] = &[
     "https://gh.xx9527.cn/",
 ];
 const SAMPLE_BYTES: usize = 64 * 1024;
-const PROBE_TIMEOUT_MS: u64 = 15_000;
+const UPDATE_PROBE_TIMEOUT_MS: u64 = 10_000;
 const SAMPLE_COMPLETE: &str = "UPDATE_SOURCE_SAMPLE_COMPLETE";
 
 /// Lists explicit choices from the same catalog used by automatic selection.
@@ -95,33 +97,25 @@ fn validateSample(prefix: &[u8], name: &str) -> Result<(), String> {
     validateDownloadedUpdatePackage(prefix, name)
 }
 
-/// Measures useful bytes including connection time, with a bounded sample and Host-owned deadline.
+/// Measures useful bytes including connection time with a bounded sample.
 async fn probe(
     url: &str,
-    context: &HostManager,
+    http: Arc<dyn HttpHost>,
+    clock: &dyn HostRuntimeTaskSchedulerHost,
     control: HttpDownloadControl,
     expectedRangeTotal: Option<u64>,
     validate: impl Fn(&[u8]) -> Result<(), String> + Send + 'static,
 ) -> Result<Option<u64>, String> {
-    let http = context
-        .httpHost
-        .clone()
-        .ok_or("HttpHost is required for updates")?;
-    let clock = context
-        .hostRuntimeTaskSchedulerHost
-        .clone()
-        .ok_or("Host clock is required for updates")?;
     let started = clock.monotonicTimeMillis().map_err(|e| e.to_string())?;
     let sample = Arc::new(Mutex::new((Vec::with_capacity(8), 0usize, SAMPLE_BYTES)));
     let sink = sample.clone();
     let mut request = updateHttpRequest(url, "GET");
     request.connectTimeoutSeconds = 8;
-    request.readTimeoutSeconds = PROBE_TIMEOUT_MS / 1000;
     request.headers.extend([
         ("Range".into(), format!("bytes=0-{}", SAMPLE_BYTES - 1)),
         ("Accept-Encoding".into(), "identity".into()),
     ]);
-    let pending = requestOptional(http, request, control.clone(), move |event| {
+    let result = requestOptional(http, request, control, move |event| {
         match event {
             UpdateHttpEvent::Head(head) => {
                 if let Some(total) = expectedRangeTotal {
@@ -176,16 +170,8 @@ async fn probe(
             }
         }
         Ok(())
-    });
-    let result = tokio::select! {
-        biased;
-        result = pending => result,
-        result = clock.waitForHostRuntimeDelay(PROBE_TIMEOUT_MS) => {
-            result.map_err(|e| e.to_string())?;
-            Err("Download source timed out".into())
-        }
-    };
-    ensureDownloadActive(&control)?;
+    })
+    .await;
     match result {
         Ok(false) => return Ok(None),
         Err(error) if error != SAMPLE_COMPLETE => return Err(error),
@@ -217,9 +203,15 @@ pub(crate) async fn ranked(
 ) -> Result<Vec<String>, String> {
     validateUpdatePackageSource(url, name)?;
     let name = name.to_owned();
-    rankSources(url, context, control, optional, None, move |prefix| {
-        validateSample(prefix, &name)
-    })
+    rankSources(
+        url,
+        context,
+        control,
+        optional,
+        None,
+        UPDATE_PROBE_TIMEOUT_MS,
+        move |prefix| validateSample(prefix, &name),
+    )
     .await
 }
 
@@ -245,6 +237,7 @@ pub async fn fastestTermuxRootfsSource(
         control,
         false,
         Some(expectedBytes),
+        15_000,
         |prefix| {
             if prefix.starts_with(b"\xfd7zXZ\0") {
                 Ok(())
@@ -259,29 +252,45 @@ pub async fn fastestTermuxRootfsSource(
     .ok_or_else(|| "No reachable rootfs download source".into())
 }
 
-/// Measures all candidates concurrently and ranks their effective throughput.
+/// Ranks concurrent probes that complete before the shared deadline.
 async fn rankSources(
     url: &str,
     context: &HostManager,
     control: HttpDownloadControl,
     optional: bool,
     expectedRangeTotal: Option<u64>,
+    timeoutMs: u64,
     validate: impl Fn(&[u8]) -> Result<(), String> + Clone + Send + 'static,
 ) -> Result<Vec<String>, String> {
     ensureDownloadActive(&control)?;
+    let http = context
+        .httpHost
+        .as_ref()
+        .ok_or("HttpHost is required for updates")?;
+    let clock = context
+        .hostRuntimeTaskSchedulerHost
+        .as_deref()
+        .ok_or("Host clock is required for updates")?;
+    let mut deadline = clock.waitForHostRuntimeDelay(timeoutMs);
     let mut probes = FuturesUnordered::new();
     for source in sources(url) {
-        let control = control.clone();
-        let validate = validate.clone();
+        let (http, control, validate) = (http.clone(), control.clone(), validate.clone());
         probes.push(async move {
-            let result = probe(&source, context, control, expectedRangeTotal, validate).await;
+            let result = probe(&source, http, clock, control, expectedRangeTotal, validate).await;
             (source, result)
         });
     }
     let mut available = Vec::new();
     let mut absent = false;
-    let mut originalError = String::new();
-    while let Some((source, result)) = probes.next().await {
+    let mut originalError = "Download source timed out".to_owned();
+    while let Some((source, result)) = tokio::select! {
+        biased;
+        elapsed = &mut deadline => {
+            elapsed.map_err(|e| e.to_string())?;
+            None
+        }
+        next = probes.next() => next,
+    } {
         ensureDownloadActive(&control)?;
         match result {
             Ok(Some(speed)) => available.push((source, speed)),
@@ -301,6 +310,7 @@ async fn rankSources(
             _ => {}
         }
     }
+    ensureDownloadActive(&control)?;
     if available.is_empty() && !(optional && absent) {
         return Err(format!("{originalError}; no reachable download source"));
     }
