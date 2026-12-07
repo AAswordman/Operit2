@@ -5901,6 +5901,14 @@ impl OperitTui {
                     current_chat_id.as_deref(),
                 )
             {
+                // An adopted empty conversation behaves like a fresh one, so
+                // its stale plugin bindings are refreshed to the current
+                // active selection; explicit --chat/--resume keep theirs.
+                crate::chat_runtime::refresh_adopted_chat_bindings(
+                    &mut self.core,
+                    &chat_id,
+                )
+                .await;
                 if Some(chat_id.as_str()) == current_chat_id.as_deref() {
                     self.status_message = self.text().already_in_new_chat().to_string();
                     return Ok(());
@@ -7858,6 +7866,45 @@ impl OperitTui {
     }
 
     async fn handle_character_command(&mut self, args: &[String]) -> Result<(), String> {
+        // `/character choose <name>` resolves the card by unique name, sets it
+        // active, and rebinds the current conversation; bare `/character` and
+        // `/character choose` keep listing the directory.
+        if args.first().map(String::as_str) == Some("choose") && args.len() >= 2 {
+            let name = args[1..].join(" ");
+            let activate = vec![
+                "plugin".to_string(),
+                "exec".to_string(),
+                "character".to_string(),
+                "choose".to_string(),
+                name.clone(),
+            ];
+            let output = match self.core.runCoreCommand(&activate).await {
+                Ok(output) => output,
+                Err(error) => {
+                    self.status_message = error.to_string();
+                    return Ok(());
+                }
+            };
+            let mut status = output.stdout.lines().chain(output.stderr.lines())
+                .collect::<Vec<_>>().join(" ");
+            if let Ok(chat_id) = self.current_chat_id() {
+                let apply = vec![
+                    "plugin".to_string(),
+                    "exec".to_string(),
+                    "active-prompt".to_string(),
+                    "apply".to_string(),
+                    chat_id,
+                ];
+                if let Ok(applied) = self.core.runCoreCommand(&apply).await {
+                    if let Some(line) = applied.stdout.lines().next() {
+                        status.push(' ');
+                        status.push_str(line);
+                    }
+                }
+            }
+            self.status_message = status;
+            return Ok(());
+        }
         let default_args = vec!["list".to_string()];
         let args = if args.is_empty() || args == ["choose"] {
             &default_args
