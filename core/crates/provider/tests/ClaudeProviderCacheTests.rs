@@ -298,10 +298,8 @@ fn anthropic_usage_includes_cache_creation_and_reads_in_total_input() {
 fn streaming_output_only_usage_preserves_input_and_cache_counts() {
     let mut provider = provider(false);
     let mut accumulated_usage = serde_json::Map::new();
-    let mut chunks = Vec::new();
-    let mut parser = None;
-    let mut tag = None;
-    let mut in_tool = false;
+    let mut chunks: Vec<String> = Vec::new();
+    let mut tool_blocks = Default::default();
     let mut in_thinking = false;
     let mut completed = false;
     for event in [
@@ -317,9 +315,7 @@ fn streaming_output_only_usage_preserves_input_and_cache_counts() {
                 &event.to_string(),
                 &mut chunks,
                 &mut accumulated_usage,
-                &mut parser,
-                &mut tag,
-                &mut in_tool,
+                &mut tool_blocks,
                 &mut in_thinking,
                 &mut completed,
             )
@@ -374,10 +370,8 @@ fn absent_or_unrecognized_usage_does_not_erase_estimates_or_measured_usage() {
 fn compatible_streaming_usage_input_alias_is_total_not_native_anthropic_input() {
     let mut provider = provider(false);
     let mut accumulated_usage = serde_json::Map::new();
-    let mut chunks = Vec::new();
-    let mut parser = None;
-    let mut tag = None;
-    let mut in_tool = false;
+    let mut chunks: Vec<String> = Vec::new();
+    let mut tool_blocks = Default::default();
     let mut in_thinking = false;
     let mut completed = false;
     for event in [
@@ -391,9 +385,7 @@ fn compatible_streaming_usage_input_alias_is_total_not_native_anthropic_input() 
                 &event.to_string(),
                 &mut chunks,
                 &mut accumulated_usage,
-                &mut parser,
-                &mut tag,
-                &mut in_tool,
+                &mut tool_blocks,
                 &mut in_thinking,
                 &mut completed,
             )
