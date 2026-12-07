@@ -352,6 +352,8 @@ pub const LEGACY_CHAT_ATTACHMENTS_DIR_PATH: &str = LEGACY_CHAT_ATTACHMENTS.path;
 pub const RUNTIME_SYNC: RuntimeStoragePathDefinition =
     RuntimeStoragePathDefinition::tree("runtime/sync", RuntimeStorageOwnership::CoreNode);
 pub const RUNTIME_SYNC_DIR_PATH: &str = RUNTIME_SYNC.path;
+/// Node-local sync journal identity; portable snapshots must never carry it to another device.
+pub const RUNTIME_SYNC_LOCAL_DEVICE_ID_PATH: &str = "runtime/sync/local_device_id";
 pub const RUNTIME_SYNC_PREFERENCE_LAYOUT_PATH: &str = "runtime/sync/preference_layout.preferences.json";
 pub const RUNTIME_SYNC_PREFERENCES_PAYLOADS_DIR_PATH: &str = "runtime/sync/preferences_payloads";
 pub const RUNTIME_MODEL_CONNECTION_TEST_CACHE_DIR_PATH: &str =

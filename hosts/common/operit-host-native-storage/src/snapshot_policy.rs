@@ -9,6 +9,9 @@ const PRIVATE_PATHS: &[&str] = &[
     "terminal/rootfs",
     "config/preferences/terminal_profiles.json",
     "ohos-vroot",
+    // The sync journal identity belongs to this device; importing it would make two
+    // installations share one origin and synchronize against themselves.
+    "sync/local_device_id",
 ];
 
 /// Classifies runtime-relative paths by components, including isolated identity owners.
@@ -72,6 +75,10 @@ mod tests {
             ("data/terminal/rootfs/file", false),
             ("identities/a/data/terminal/rootfs/file", false),
             ("config/preferences/terminal_profiles.json.backup", false),
+            ("sync/local_device_id", true),
+            ("identities/a/sync/local_device_id", true),
+            ("sync/local_device_id.backup", false),
+            ("data/sync/local_device_id", false),
         ] {
             assert_eq!(is_host_private_runtime_path(Path::new(path)), excluded, "{path}");
         }
