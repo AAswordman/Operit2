@@ -36,6 +36,16 @@ class ChatMessageExtent extends ChangeNotifier {
   double reservedHeight(double width) =>
       _width == width && _hasMeasuredHeight ? _height : 0;
 
+  /// A never-measured row must still occupy space: reserving zero collapses a
+  /// freshly sent static message (no stream updates to re-trigger layout) into
+  /// an invisible zero-height row until an async notification happens to land.
+  /// 64 is one compact bubble line plus vertical padding; real measurement
+  /// replaces it on the first performed layout.
+  static const double unmeasuredRowEstimate = 64;
+
+  /// Whether this row has produced a trusted measurement yet (diagnostics).
+  bool get hasMeasuredHeight => _hasMeasuredHeight;
+
   /// Records real layouts and retains their distance during pending rendering.
   void recordHeight(double width, double height) {
     final retainsMeasurement = _width == width && _hasMeasuredHeight;
@@ -157,8 +167,18 @@ class RenderChatMessageExtentBox extends RenderProxyBox {
     final reservedHeight = _extent.hasPendingContent
         ? _extent.reservedHeight(constraints.maxWidth)
         : 0.0;
+    // A row whose content measured zero while nothing is pending and no trusted
+    // measurement exists is the F1 wedge: keep a minimal bubble reservation so
+    // the message stays visible and a later real layout can replace it.
+    final minimum =
+        contentSize.height == 0 && !_extent.hasMeasuredHeight && !_extent.hasPendingContent
+        ? ChatMessageExtent.unmeasuredRowEstimate
+        : 0.0;
     return constraints.constrain(
-      Size(contentSize.width, math.max(contentSize.height, reservedHeight)),
+      Size(
+        contentSize.width,
+        math.max(math.max(contentSize.height, reservedHeight), minimum),
+      ),
     );
   }
 }

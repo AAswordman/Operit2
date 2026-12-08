@@ -360,15 +360,37 @@ class _StreamMarkdownRendererState extends State<StreamMarkdownRenderer> {
       (key, value) => !nextKeys.contains(key),
     );
     _scheduledVisibleNodeKeys.removeWhere((key) => !nextKeys.contains(key));
+    final hadNodes = _rendererState.renderNodes.isNotEmpty;
     _rendererState.renderNodes
       ..clear()
       ..addAll(nextNodes);
+    if (hadNodes && nextNodes.isEmpty) {
+      // F2 probe: rendered text went from non-empty to empty. Without a
+      // following replay this is the vanished-text moment.
+      ClientLogger.w(
+        'markdown.render_emptied rendererId=${_rendererState.rendererId} '
+        'isStreaming=$isStreaming streamDone=$_streamDone',
+        tag: 'ChatRenderTrace',
+      );
+    }
     _scheduleNodeFadeIn(keysToReveal);
   }
 
   /// Applies a semantic event and reports whether it changed this surface.
   bool _applyMarkdownEvent(Object event) {
     final eventType = _rendererState.applyEvent(event);
+    if (eventType == 'reset' || eventType == 'rollback') {
+      // F2 probe: reset/rollback clears rendered nodes; the next chunks must
+      // replay them. Log the transition so vanished-text reports can be
+      // matched against the event stream instead of guessing.
+      ClientLogger.v(
+        'markdown.render_reset rendererId=${_rendererState.rendererId} '
+        'event=$eventType nodesBefore=${_rendererState.renderNodes.length} '
+        'streamDone=$_streamDone',
+        tag: 'ChatRenderTrace',
+        verboseLevel: VerboseLevel.level2,
+      );
+    }
     switch (eventType) {
       case 'reset':
         _scheduledVisibleNodeKeys.clear();

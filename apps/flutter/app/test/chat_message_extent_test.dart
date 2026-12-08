@@ -287,6 +287,66 @@ void main() {
   }
 }
 
+  testWidgets('a zero-height unmeasured row keeps a minimal visible reservation', (
+    tester,
+  ) async {
+    // F1: a freshly sent static message can measure zero before its async
+    // content lands; the row must not collapse to an invisible zero height.
+    final extent = ChatMessageExtent();
+    addTearDown(extent.dispose);
+    await tester.pumpWidget(
+      Directionality(
+        textDirection: TextDirection.ltr,
+        child: Align(
+          alignment: Alignment.topLeft,
+          child: SizedBox(
+            width: 400,
+            child: observeChatMessageExtent(
+              key: const ValueKey('zero-row'),
+              extent: extent,
+              child: const SizedBox(height: 0),
+            ),
+          ),
+        ),
+      ),
+    );
+    expect(
+      tester.getSize(find.byType(ChatMessageExtentBox)).height,
+      ChatMessageExtent.unmeasuredRowEstimate,
+    );
+    expect(extent.hasMeasuredHeight, isFalse);
+    await tester.pumpWidget(const SizedBox());
+  });
+
+  testWidgets('a trusted measurement still replaces the minimal reservation', (
+    tester,
+  ) async {
+    final extent = ChatMessageExtent();
+    addTearDown(extent.dispose);
+    Widget row(double height) => Directionality(
+      textDirection: TextDirection.ltr,
+      child: Align(
+        alignment: Alignment.topLeft,
+        child: SizedBox(
+          width: 400,
+          child: observeChatMessageExtent(
+            key: const ValueKey('measured-row'),
+            extent: extent,
+            child: SizedBox(height: height),
+          ),
+        ),
+      ),
+    );
+    await tester.pumpWidget(row(120));
+    expect(tester.getSize(find.byType(ChatMessageExtentBox)).height, 120);
+    expect(extent.hasMeasuredHeight, isTrue);
+    // A later genuinely empty measurement (e.g. cleared content) is trusted
+    // and must not be inflated back to the estimate.
+    await tester.pumpWidget(row(0));
+    expect(tester.getSize(find.byType(ChatMessageExtentBox)).height, 0);
+    await tester.pumpWidget(const SizedBox());
+  });
+
 /// Emits the same preparation lifecycle as a Markdown surface without parsing.
 class _PendingExtentContent extends StatelessWidget {
   /// Configures one asynchronous descendant's layout state.
